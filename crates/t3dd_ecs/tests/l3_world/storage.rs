@@ -557,8 +557,16 @@ fn steady_state_allocates_nothing() -> Outcome {
     let mut world = World::new(&test_types()?, &rules_with_chunk(4096, 64))?;
     let visible = world.types().key_of::<Visible>().ok_or("visible")?;
     let position = world.types().key_of::<Position>().ok_or("position")?;
+    let velocity = world.types().key_of::<Velocity>().ok_or("velocity")?;
+    let holds = world.types().key_of::<Holds>().ok_or("holds")?;
     // Warm up: a population that oscillates around the edge of a chunk.
     let base = populate(&mut world, 250)?;
+    let grouped: Vec<EntityHandle> = (0..20_u32)
+        .map(|rank| world.create_now(&mut Two(Some(at(0.0)), Some(Zone(rank % 2)))))
+        .collect::<Result<_, _>>()?;
+    let archetype = world.place(*base.first().ok_or("base")?)?.archetype;
+    let mut binding = world.storage_binding()?;
+    let share = binding.share();
     let cycle = |world: &mut World| -> Result<(), EcsError> {
         let mut born = [EntityHandle::DANGLING; 20];
         for (rank, slot) in (0_u16..).zip(born.iter_mut()) {
@@ -568,12 +576,46 @@ fn steady_state_allocates_nothing() -> Outcome {
             world.set_enabled_now(*entity, visible, false)?;
             world.insert_now(*entity, Velocity::default())?;
             world.insert_now(*entity, Mood { level: 1.0 })?;
+            world.remove_now(*entity, velocity)?;
+        }
+        // Links made and undone.
+        for pair in born.windows(2) {
+            if let [source, target] = pair {
+                world.relate_now(holds, *source, *target, &Holds)?;
+            }
+        }
+        for pair in born.windows(2) {
+            if let [source, target] = pair {
+                world.unrelate_now(holds, *source, *target)?;
+            }
+        }
+        // Rows that change group, and back.
+        for (rank, entity) in (0_u32..).zip(&grouped) {
+            world.insert_now(*entity, Zone((rank + 1) % 2))?;
+        }
+        for (rank, entity) in (0_u32..).zip(&grouped) {
+            world.insert_now(*entity, Zone(rank % 2))?;
         }
         for entity in &born {
             world.destroy_now(*entity)?;
         }
         for entity in &base {
             drop(world.read_reflected(*entity, position)?);
+        }
+        // The path of a task: a store, the layouts, a chunk to read and one to write.
+        {
+            let store = share.read_store(position)?;
+            let layouts = share.layouts()?;
+            let mut first = None;
+            layouts.blocks(archetype, &mut |block, _| {
+                first.get_or_insert(block);
+            })?;
+            let block = first.ok_or(EcsError::NoSuchRow)?;
+            drop(store.block::<Position>(archetype, block)?);
+            let mut written = store.block_mut::<Position>(archetype, block)?;
+            if let Some(row) = written.first_mut() {
+                row.x += 0.0;
+            }
         }
         Ok(())
     };
@@ -583,5 +625,7 @@ fn steady_state_allocates_nothing() -> Outcome {
     let allocations = allocation_counter::measure(|| outcome = cycle(&mut world)).count_total;
     outcome?;
     assert_eq!(allocations, 0);
+    drop(share);
+    drop(binding);
     Ok(())
 }

@@ -9,7 +9,7 @@ use core::any::Any;
 use core::mem;
 
 use atomic_refcell::AtomicRefCell;
-use t3dd_alloc::MemoryAccount;
+use t3dd_alloc::{CacheAligned, MemoryAccount};
 use t3dd_reflect::{Reflect, Reflected};
 
 use crate::registry::ArchetypeId;
@@ -90,10 +90,25 @@ fn switch_place(offset: u32) -> (usize, u32) {
     (word, offset % SWITCH_WORD_BITS)
 }
 
+/// The cell of one chunk, alone on its cache line: two tasks that borrow two neighbouring
+/// chunks never write the same line.
+type ChunkCell<T> = CacheAligned<AtomicRefCell<Chunk<T>>>;
+
 /// The column of one archetype.
 struct Column<T> {
     shift: u32,
-    chunks: Vec<AtomicRefCell<Chunk<T>>>,
+    chunks: Vec<ChunkCell<T>>,
+    /// The bytes of the table of the cells of the chunks the account holds now: one block.
+    counted: usize,
+}
+
+impl<T> Column<T> {
+    /// The room of the table of the cells of the chunks.
+    fn table_room(&self) -> usize {
+        self.chunks
+            .capacity()
+            .saturating_mul(size_of::<ChunkCell<T>>())
+    }
 }
 
 /// Every column of one type: what the world holds per dense type, behind `ErasedColumns`.
@@ -144,6 +159,7 @@ impl<T: Reflected> DenseStore<T> {
         column
             .chunks
             .get(usize::try_from(slot).map_err(|_| EcsError::NoSuchRow)?)
+            .map(|cell| &cell.0)
             .ok_or(EcsError::NoSuchRow)
     }
 
@@ -161,6 +177,7 @@ impl<T: Reflected> DenseStore<T> {
             .chunks
             .get_mut(as_index(place.slot))
             .ok_or(EcsError::NoSuchRow)?
+            .0
             .get_mut();
         Ok((chunk, place.offset))
     }
@@ -236,6 +253,7 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         self.columns.push(Column {
             shift,
             chunks: Vec::new(),
+            counted: 0,
         });
     }
 
@@ -252,14 +270,23 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         let words = rows.div_ceil(usize::try_from(SWITCH_WORD_BITS).unwrap_or(1));
         let slot = usize::try_from(slot).unwrap_or(usize::MAX);
         while column.chunks.len() <= slot {
-            column.chunks.push(AtomicRefCell::new(Chunk {
+            column.chunks.push(CacheAligned(AtomicRefCell::new(Chunk {
                 rows: Vec::new(),
                 switches: Vec::new(),
                 switched_on: 0,
-            }));
+            })));
+        }
+        // The table of the cells is one block of the account, counted again when it grows.
+        let room = column.table_room();
+        if room != column.counted {
+            if column.counted > 0 {
+                account.block_given_back(column.counted);
+            }
+            account.block_taken(room);
+            column.counted = room;
         }
         if let Some(chunk) = column.chunks.get_mut(slot) {
-            let chunk = chunk.get_mut();
+            let chunk = chunk.0.get_mut();
             let before = chunk.held();
             if chunk.rows.capacity() < rows {
                 chunk.rows.reserve_exact(rows - chunk.rows.len());
@@ -347,6 +374,7 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
                 .chunks
                 .get_mut(as_index(place.slot))
                 .ok_or(EcsError::NoSuchRow)?
+                .0
                 .get_mut();
             if as_index(place.offset) != chunk.rows.len() {
                 return Err(EcsError::NoSuchRow);
@@ -393,6 +421,7 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
             .chunks
             .get(as_index(place.slot))
             .ok_or(EcsError::NoSuchRow)?
+            .0
             .shared()?;
         let value = chunk
             .rows
@@ -415,6 +444,7 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
             .chunks
             .get(as_index(place.slot))
             .ok_or(EcsError::NoSuchRow)?
+            .0
             .shared()?;
         Ok(chunk.switch(place.offset))
     }
@@ -439,7 +469,7 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         else {
             return 0;
         };
-        let chunk = chunk.get_mut();
+        let chunk = chunk.0.get_mut();
         if chunk.held() == 0 {
             return 0;
         }
@@ -458,23 +488,32 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
     }
 
     fn bytes(&self) -> u64 {
-        self.columns
+        let chunks = self
+            .columns
             .iter()
             .flat_map(|column| column.chunks.iter())
-            .map(|chunk| chunk.try_borrow().map_or(0, |chunk| chunk.bytes()))
-            .fold(0, u64::saturating_add)
+            .map(|chunk| chunk.0.try_borrow().map_or(0, |chunk| chunk.bytes()))
+            .fold(0, u64::saturating_add);
+        let tables: usize = self.columns.iter().map(Column::table_room).sum();
+        chunks.saturating_add(u64::try_from(tables).unwrap_or(u64::MAX))
     }
 }
 
 impl<T> Drop for DenseStore<T> {
-    /// The chunks still held go back to the account with the store.
+    /// The chunks still held, and the tables of their cells, go back to the account with the
+    /// store.
     fn drop(&mut self) {
+        for column in &self.columns {
+            if column.counted > 0 {
+                self.account.block_given_back(column.counted);
+            }
+        }
         for chunk in self
             .columns
             .iter_mut()
             .flat_map(|column| column.chunks.iter_mut())
         {
-            let held = chunk.get_mut().held();
+            let held = chunk.0.get_mut().held();
             if held > 0 {
                 self.account.block_given_back(held);
             }
@@ -496,6 +535,7 @@ fn take_row<T>(
         .chunks
         .get_mut(as_index(last_place.slot))
         .ok_or(EcsError::NoSuchRow)?
+        .0
         .get_mut();
     if as_index(last_place.offset).saturating_add(1) != last_chunk.rows.len() {
         return Err(EcsError::NoSuchRow);
@@ -512,6 +552,7 @@ fn take_row<T>(
         .chunks
         .get_mut(as_index(hole_place.slot))
         .ok_or(EcsError::NoSuchRow)?
+        .0
         .get_mut();
     let hole_switch = switched && hole_chunk.switch(hole_place.offset);
     if switched {
@@ -542,15 +583,26 @@ mod tests {
         store.ensure_chunk(archetype, 0);
         store.ensure_chunk(archetype, 2);
         store.ensure_chunk(archetype, 0);
-        // One block per chunk that holds memory, counted once.
-        assert_eq!(account.stats().blocks, 2);
-        assert_eq!(account.stats().reserved_bytes, 2 * CHUNK_BYTES);
+        // One block per chunk that holds memory, counted once, and one for the table of the
+        // cells of the chunks (three cells, each on its own cache line).
+        let table = |store: &DenseStore<MachineId>| {
+            store
+                .columns
+                .first()
+                .map_or(0, |column| u64::try_from(column.table_room()).unwrap_or(0))
+        };
+        assert_eq!(account.stats().blocks, 3);
+        assert_eq!(
+            account.stats().reserved_bytes,
+            2 * CHUNK_BYTES + table(&store)
+        );
         // A chunk given back once; a slot without memory gives nothing.
         assert_eq!(store.release_chunk(archetype, 2), CHUNK_BYTES);
         assert_eq!(store.release_chunk(archetype, 2), 0);
         assert_eq!(store.release_chunk(archetype, 1), 0);
-        assert_eq!(account.stats().blocks, 1);
-        assert_eq!(account.stats().reserved_bytes, CHUNK_BYTES);
+        assert_eq!(account.stats().blocks, 2);
+        assert_eq!(account.stats().reserved_bytes, CHUNK_BYTES + table(&store));
+        assert_eq!(store.bytes(), CHUNK_BYTES + table(&store));
         // A value staged and dropped leaves the column as it was.
         store.stage(BundleValue::Reflected(&MachineId(7)))?;
         store.unstage();

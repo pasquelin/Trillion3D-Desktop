@@ -795,8 +795,10 @@ mod tests {
     use crate::identity::ReplicationGroup;
     use crate::registry::frozen::TypeRegistry;
 
-    /// The attempts of each side.
+    /// The attempts of each side, at least.
     const ROUNDS: u32 = 200_000;
+    /// The attempts of each side at most, while one side has not seen both outcomes.
+    const ROUNDS_AT_MOST: u32 = 50_000_000;
 
     #[test]
     fn change_and_share_never_pass_together() -> Result<(), EcsError> {
@@ -810,27 +812,52 @@ mod tests {
         let in_change = AtomicBool::new(false);
         let in_share = AtomicBool::new(false);
         let together = AtomicU32::new(0);
+        // Passes and refusals of each side: the run goes on until each side has seen both.
+        let counts = [const { AtomicU32::new(0) }; 4];
+        let (change_passed, change_busy, share_passed, share_busy) = (0, 1, 2, 3);
+        let seen_all = || counts.iter().all(|count| count.load(Ordering::Relaxed) > 0);
+        let count = |at: usize| {
+            if let Some(count) = counts.get(at) {
+                count.fetch_add(1, Ordering::Relaxed);
+            }
+        };
         thread::scope(|scope| {
             scope.spawn(|| {
-                for _ in 0..ROUNDS {
+                let mut rounds = 0;
+                while rounds < ROUNDS || !seen_all() {
+                    rounds += 1;
+                    if rounds > ROUNDS_AT_MOST {
+                        break;
+                    }
                     let Ok(mut change) = stores.begin_change() else {
+                        count(change_busy);
                         continue;
                     };
                     if change.hold(&[key]).is_ok() {
+                        count(change_passed);
                         in_change.store(true, Ordering::SeqCst);
                         if in_share.load(Ordering::SeqCst) {
                             together.fetch_add(1, Ordering::SeqCst);
                         }
                         in_change.store(false, Ordering::SeqCst);
+                    } else {
+                        count(change_busy);
                     }
                     drop(change);
                 }
             });
             scope.spawn(|| {
-                for _ in 0..ROUNDS {
+                let mut rounds = 0;
+                while rounds < ROUNDS || !seen_all() {
+                    rounds += 1;
+                    if rounds > ROUNDS_AT_MOST {
+                        break;
+                    }
                     let Ok(guard) = stores.borrow_store(key) else {
+                        count(share_busy);
                         continue;
                     };
+                    count(share_passed);
                     in_share.store(true, Ordering::SeqCst);
                     if in_change.load(Ordering::SeqCst) {
                         together.fetch_add(1, Ordering::SeqCst);
@@ -840,8 +867,23 @@ mod tests {
                 }
             });
         });
-        // A change that holds its store and a share that holds it: never at once.
+        // A change that holds its store and a share that holds it: never at once; and each
+        // side both passed and was refused.
         assert_eq!(together.load(Ordering::SeqCst), 0);
+        for (at, what) in [
+            "changes passed",
+            "changes refused",
+            "shares passed",
+            "shares refused",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let seen = counts
+                .get(at)
+                .map_or(0, |count| count.load(Ordering::Relaxed));
+            assert!(seen > 0, "no {what}");
+        }
         // Alone, each passes.
         drop(stores.borrow_store(key)?);
         let change = stores.begin_change()?;

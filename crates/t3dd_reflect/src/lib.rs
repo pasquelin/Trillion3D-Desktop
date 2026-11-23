@@ -54,7 +54,7 @@ mod reader;
 mod reflect;
 #[cfg(feature = "serde")]
 mod serde_adapters;
-mod shape;
+pub mod shape;
 mod text_form;
 mod texts;
 mod unit;

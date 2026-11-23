@@ -256,6 +256,39 @@ fn refused_insertion_makes_no_archetype() -> Outcome {
     Ok(())
 }
 
+#[test]
+fn cascade_refused_whole_when_one_of_its_stores_is_read() -> Outcome {
+    let mut world = test_world()?;
+    let follows = world.types().key_of::<Follows>().ok_or("follows")?;
+    let velocity = world.types().key_of::<Velocity>().ok_or("velocity")?;
+    let leader = world.create_now(&mut One(Some(at(0.0))))?;
+    let mut followers = Vec::new();
+    for rank in 0..4_u8 {
+        let follower = if rank == 3 {
+            // The last of the cascade holds a velocity, read by a share.
+            world.create_now(&mut Two(Some(at(1.0)), Some(Velocity::default())))?
+        } else {
+            world.create_now(&mut One(Some(at(1.0))))?
+        };
+        world.relate_now(follows, follower, leader, &Follows)?;
+        followers.push(follower);
+    }
+    let mut binding = world.storage_binding()?;
+    let share = binding.share();
+    let held = share.read_store(velocity)?;
+    // Refused before it starts: nothing is destroyed, not even the leader.
+    assert_eq!(world.destroy_now(leader), Err(EcsError::Busy));
+    assert!(world.contains(leader));
+    assert!(followers.iter().all(|follower| world.contains(*follower)));
+    assert_eq!(world.status()?.links, 4);
+    drop(held);
+    drop(share);
+    drop(binding);
+    world.destroy_now(leader)?;
+    assert_eq!(world.status()?.entities, 0);
+    Ok(())
+}
+
 /// An observer that, at the destruction of `trigger`, destroys `also`: what an observer of a
 /// hierarchy does to the children.
 struct DestroysAlso {

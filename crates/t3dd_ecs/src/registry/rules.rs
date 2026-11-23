@@ -4,132 +4,133 @@
 //!
 //! The settings themselves are declared by the lot of the settings (`src/settings`), which
 //! gives each its name, scope and moment of effect; this module writes once what that
-//! declaration needs, and the values a world is made with (`EcsRules`).
+//! declaration needs, inside the crate (the defaults and the bounds), and the values a world
+//! is made with (`EcsRules`, `EcsFacts`), the only public part.
 
 /// The size the chunk rule takes for the first-level data cache when the fact
 /// `cpu.levels.l1d_bytes` is missing: 32 KiB, the most common size on x86-64 and Arm cores,
 /// and no more than half that of Apple chips. A wrong guess costs speed only, never a result;
 /// a constant rather than a setting because an author who knows the machine sets
 /// `ecs.chunk.target_bytes` directly (§9, constants kept).
-pub const L1D_UNKNOWN_BYTES: u32 = 32 * 1024;
+pub(crate) const L1D_UNKNOWN_BYTES: u32 = 32 * 1024;
 
 /// The greatest target size of a chunk: 1 MiB, the upper bound of `ecs.chunk.target_bytes`.
-pub const CHUNK_TARGET_BYTES_MAX: u32 = 1024 * 1024;
+pub(crate) const CHUNK_TARGET_BYTES_MAX: u32 = 1024 * 1024;
 
 /// Default of `ecs.chunk.l1_fraction`: one half of the cache, by fallback (`prep-ecs` read
 /// no gap out of the noise between 1/8 and 2; to settle by the second round, TM-E2).
-pub const DEFAULT_CHUNK_L1_FRACTION: f64 = 0.5;
+pub(crate) const DEFAULT_CHUNK_L1_FRACTION: f64 = 0.5;
 /// Lower bound of `ecs.chunk.l1_fraction`.
-pub const CHUNK_L1_FRACTION_MIN: f64 = 0.125;
+pub(crate) const CHUNK_L1_FRACTION_MIN: f64 = 0.125;
 /// Upper bound of `ecs.chunk.l1_fraction`.
-pub const CHUNK_L1_FRACTION_MAX: f64 = 4.0;
+pub(crate) const CHUNK_L1_FRACTION_MAX: f64 = 4.0;
 
 /// Default of `ecs.chunk.min_rows`: a chunk holds at least one whole 64-bit word of switch
 /// bits, which the walk of enabled runs reads at once, and its header weighs about 2 % of a
 /// chunk of 32-byte rows.
-pub const DEFAULT_CHUNK_MIN_ROWS: u32 = 64;
+pub(crate) const DEFAULT_CHUNK_MIN_ROWS: u32 = 64;
 /// Lower bound of `ecs.chunk.min_rows`.
-pub const CHUNK_MIN_ROWS_MIN: u32 = 1;
+pub(crate) const CHUNK_MIN_ROWS_MIN: u32 = 1;
 /// Upper bound of `ecs.chunk.min_rows`.
-pub const CHUNK_MIN_ROWS_MAX: u32 = 65_536;
+pub(crate) const CHUNK_MIN_ROWS_MAX: u32 = 65_536;
 
 /// Default of `ecs.chunk.max_rows`: past it, a chunk of an archetype of tiny components
 /// becomes a unit of work too big to share.
-pub const DEFAULT_CHUNK_MAX_ROWS: u32 = 16_384;
+pub(crate) const DEFAULT_CHUNK_MAX_ROWS: u32 = 16_384;
 /// Lower bound of `ecs.chunk.max_rows`.
-pub const CHUNK_MAX_ROWS_MIN: u32 = 64;
+pub(crate) const CHUNK_MAX_ROWS_MIN: u32 = 64;
 /// Upper bound of `ecs.chunk.max_rows`.
-pub const CHUNK_MAX_ROWS_MAX: u32 = 1_048_576;
+pub(crate) const CHUNK_MAX_ROWS_MAX: u32 = 1_048_576;
 
 /// Default of `ecs.chunk.spare_per_column`: a population that oscillates around the edge of
 /// a chunk allocates nothing; the emptied chunks past it go back at the step `trim` only.
-pub const DEFAULT_CHUNK_SPARE_PER_COLUMN: u32 = 1;
+pub(crate) const DEFAULT_CHUNK_SPARE_PER_COLUMN: u32 = 1;
 /// Upper bound of `ecs.chunk.spare_per_column` (the lower bound is zero).
-pub const CHUNK_SPARE_PER_COLUMN_MAX: u32 = 64;
+pub(crate) const CHUNK_SPARE_PER_COLUMN_MAX: u32 = 64;
 
 /// Default of `ecs.entity.max`: 2²⁴; it reserves the table of the blocks of entities (eight
 /// bytes per block), not the entities.
-pub const DEFAULT_ENTITY_MAX: u32 = 1 << 24;
+pub(crate) const DEFAULT_ENTITY_MAX: u32 = 1 << 24;
 /// Lower bound of `ecs.entity.max`.
-pub const ENTITY_MAX_MIN: u32 = 1 << 10;
+pub(crate) const ENTITY_MAX_MIN: u32 = 1 << 10;
 /// Upper bound of `ecs.entity.max`: 2³² − 1, so that the index `u32::MAX` is never handed
 /// out (`EntityHandle::DANGLING`).
-pub const ENTITY_MAX_MAX: u32 = u32::MAX;
+pub(crate) const ENTITY_MAX_MAX: u32 = u32::MAX;
 
 /// Default of `ecs.entity.block_entries`: 16 384 entries of 12 bytes (192 KiB per block); at
 /// 2²⁴ entities, the table of blocks has 1 024 entries.
-pub const DEFAULT_ENTITY_BLOCK_ENTRIES: u32 = 16_384;
+pub(crate) const DEFAULT_ENTITY_BLOCK_ENTRIES: u32 = 16_384;
 /// Lower bound of `ecs.entity.block_entries`.
-pub const ENTITY_BLOCK_ENTRIES_MIN: u32 = 1024;
+pub(crate) const ENTITY_BLOCK_ENTRIES_MIN: u32 = 1024;
 /// Upper bound of `ecs.entity.block_entries`.
-pub const ENTITY_BLOCK_ENTRIES_MAX: u32 = 1 << 20;
+pub(crate) const ENTITY_BLOCK_ENTRIES_MAX: u32 = 1 << 20;
 
 /// Default of `ecs.apply.batch_budget_fraction`: an eighth of the nominal step, for batches
 /// of origin `Service` only.
-pub const DEFAULT_APPLY_BATCH_BUDGET_FRACTION: f64 = 0.125;
+pub(crate) const DEFAULT_APPLY_BATCH_BUDGET_FRACTION: f64 = 0.125;
 /// Lower bound of `ecs.apply.batch_budget_fraction`.
-pub const APPLY_BATCH_BUDGET_FRACTION_MIN: f64 = 0.01;
+pub(crate) const APPLY_BATCH_BUDGET_FRACTION_MIN: f64 = 0.01;
 /// Upper bound of `ecs.apply.batch_budget_fraction`.
-pub const APPLY_BATCH_BUDGET_FRACTION_MAX: f64 = 1.0;
+pub(crate) const APPLY_BATCH_BUDGET_FRACTION_MAX: f64 = 1.0;
 /// Default of `ecs.apply.world_batch_rows_per_step`: a property of the game, never of the
 /// machine, so that a batch is cut at the same steps everywhere.
-pub const DEFAULT_WORLD_BATCH_ROWS_PER_STEP: u32 = 16_384;
+pub(crate) const DEFAULT_WORLD_BATCH_ROWS_PER_STEP: u32 = 16_384;
 /// Lower bound of `ecs.apply.world_batch_rows_per_step`.
-pub const WORLD_BATCH_ROWS_PER_STEP_MIN: u32 = 1;
+pub(crate) const WORLD_BATCH_ROWS_PER_STEP_MIN: u32 = 1;
 /// Upper bound of `ecs.apply.world_batch_rows_per_step`.
-pub const WORLD_BATCH_ROWS_PER_STEP_MAX: u32 = 1_048_576;
+pub(crate) const WORLD_BATCH_ROWS_PER_STEP_MAX: u32 = 1_048_576;
 /// Default of `ecs.apply.world_batch_bytes_per_step`: 2 MiB copied per step.
-pub const DEFAULT_WORLD_BATCH_BYTES_PER_STEP: u64 = 2 * 1024 * 1024;
+pub(crate) const DEFAULT_WORLD_BATCH_BYTES_PER_STEP: u64 = 2 * 1024 * 1024;
 /// Lower bound of `ecs.apply.world_batch_bytes_per_step`: 4 KiB.
-pub const WORLD_BATCH_BYTES_PER_STEP_MIN: u64 = 4 * 1024;
+pub(crate) const WORLD_BATCH_BYTES_PER_STEP_MIN: u64 = 4 * 1024;
 /// Upper bound of `ecs.apply.world_batch_bytes_per_step`: 1 GiB.
-pub const WORLD_BATCH_BYTES_PER_STEP_MAX: u64 = 1024 * 1024 * 1024;
+pub(crate) const WORLD_BATCH_BYTES_PER_STEP_MAX: u64 = 1024 * 1024 * 1024;
 
 /// The share of the memory allowed to the process that the structure log may hold:
 /// 1/1024 (`ecs.log.max_bytes`).
-pub const LOG_MAX_BYTES_DIVISOR: u64 = 1024;
+pub(crate) const LOG_MAX_BYTES_DIVISOR: u64 = 1024;
 /// Lower bound of the rule of `ecs.log.max_bytes`: 1 MiB.
-pub const LOG_MAX_BYTES_RULE_MIN: u64 = 1024 * 1024;
+pub(crate) const LOG_MAX_BYTES_RULE_MIN: u64 = 1024 * 1024;
 /// Upper bound of the rule of `ecs.log.max_bytes`: 256 MiB.
-pub const LOG_MAX_BYTES_RULE_MAX: u64 = 256 * 1024 * 1024;
+pub(crate) const LOG_MAX_BYTES_RULE_MAX: u64 = 256 * 1024 * 1024;
 /// Lower bound of `ecs.log.max_bytes`: 1 MiB.
-pub const LOG_MAX_BYTES_MIN: u64 = 1024 * 1024;
+pub(crate) const LOG_MAX_BYTES_MIN: u64 = 1024 * 1024;
 /// Upper bound of `ecs.log.max_bytes`: 4 GiB.
-pub const LOG_MAX_BYTES_MAX: u64 = 4 * 1024 * 1024 * 1024;
+pub(crate) const LOG_MAX_BYTES_MAX: u64 = 4 * 1024 * 1024 * 1024;
 /// The factor of the rule of `ecs.log.retained_ticks`: twice the backlog of a batch of steps
 /// (`frame.sim.max_backlog_ticks`), so that a reader out of the step that passes once per
 /// batch never misses a step, even one batch late.
-pub const LOG_RETAINED_TICKS_FACTOR: u32 = 2;
+pub(crate) const LOG_RETAINED_TICKS_FACTOR: u32 = 2;
 /// Lower bound of `ecs.log.retained_ticks`.
-pub const LOG_RETAINED_TICKS_MIN: u32 = 2;
+pub(crate) const LOG_RETAINED_TICKS_MIN: u32 = 2;
 /// Upper bound of `ecs.log.retained_ticks`.
-pub const LOG_RETAINED_TICKS_MAX: u32 = 65_536;
+pub(crate) const LOG_RETAINED_TICKS_MAX: u32 = 65_536;
 
 /// Default of `ecs.archetype.warn_tail_fraction`: a warning when the empty rows of the last
 /// chunks of archetypes pass a quarter of the memory of the chunks.
-pub const DEFAULT_ARCHETYPE_WARN_TAIL_FRACTION: f64 = 0.25;
+pub(crate) const DEFAULT_ARCHETYPE_WARN_TAIL_FRACTION: f64 = 0.25;
 /// Lower bound of `ecs.archetype.warn_tail_fraction`.
-pub const ARCHETYPE_WARN_TAIL_FRACTION_MIN: f64 = 0.05;
+pub(crate) const ARCHETYPE_WARN_TAIL_FRACTION_MIN: f64 = 0.05;
 /// Upper bound of `ecs.archetype.warn_tail_fraction`.
-pub const ARCHETYPE_WARN_TAIL_FRACTION_MAX: f64 = 1.0;
+pub(crate) const ARCHETYPE_WARN_TAIL_FRACTION_MAX: f64 = 1.0;
 /// Default of `ecs.spatial.level_pass_margin`: the cheapest form predicted, without bias.
-pub const DEFAULT_SPATIAL_LEVEL_PASS_MARGIN: f64 = 1.0;
+pub(crate) const DEFAULT_SPATIAL_LEVEL_PASS_MARGIN: f64 = 1.0;
 /// Lower bound of `ecs.spatial.level_pass_margin`.
-pub const SPATIAL_LEVEL_PASS_MARGIN_MIN: f64 = 0.25;
+pub(crate) const SPATIAL_LEVEL_PASS_MARGIN_MIN: f64 = 0.25;
 /// Upper bound of `ecs.spatial.level_pass_margin`.
-pub const SPATIAL_LEVEL_PASS_MARGIN_MAX: f64 = 4.0;
+pub(crate) const SPATIAL_LEVEL_PASS_MARGIN_MAX: f64 = 4.0;
 /// Default of `ecs.spatial.shear_tolerance`, on the dot product of the normed columns.
-pub const DEFAULT_SPATIAL_SHEAR_TOLERANCE: f64 = 1e-5;
+pub(crate) const DEFAULT_SPATIAL_SHEAR_TOLERANCE: f64 = 1e-5;
 /// Lower bound of `ecs.spatial.shear_tolerance`.
-pub const SPATIAL_SHEAR_TOLERANCE_MIN: f64 = 0.0;
+pub(crate) const SPATIAL_SHEAR_TOLERANCE_MIN: f64 = 0.0;
 /// Upper bound of `ecs.spatial.shear_tolerance`.
-pub const SPATIAL_SHEAR_TOLERANCE_MAX: f64 = 1e-2;
+pub(crate) const SPATIAL_SHEAR_TOLERANCE_MAX: f64 = 1e-2;
 /// Default of `ecs.events.retention_steps`: the step of the emission and the next one.
-pub const DEFAULT_EVENTS_RETENTION_STEPS: u32 = 2;
+pub(crate) const DEFAULT_EVENTS_RETENTION_STEPS: u32 = 2;
 /// Lower bound of `ecs.events.retention_steps`.
-pub const EVENTS_RETENTION_STEPS_MIN: u32 = 1;
+pub(crate) const EVENTS_RETENTION_STEPS_MIN: u32 = 1;
 /// Upper bound of `ecs.events.retention_steps`.
-pub const EVENTS_RETENTION_STEPS_MAX: u32 = 16;
+pub(crate) const EVENTS_RETENTION_STEPS_MAX: u32 = 16;
 
 /// What the rules of the world read of the machine and of the other designs, at start.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -314,7 +315,11 @@ fn bounded_real(value: f64, min: f64, max: f64, default: f64) -> f64 {
 /// first-level data cache of the frame workers (`L1D_UNKNOWN_BYTES` when the fact is
 /// missing), between one page and `CHUNK_TARGET_BYTES_MAX`. 64 KiB for a cache of 128 KiB at
 /// one half, 16 KiB for one of 32 or 48 KiB.
-pub fn chunk_target_bytes_rule(l1_fraction: f64, l1d_bytes: Option<u32>, page_bytes: u32) -> u32 {
+pub(crate) fn chunk_target_bytes_rule(
+    l1_fraction: f64,
+    l1d_bytes: Option<u32>,
+    page_bytes: u32,
+) -> u32 {
     let cache = f64::from(l1d_bytes.unwrap_or(L1D_UNKNOWN_BYTES));
     let fraction = l1_fraction.clamp(CHUNK_L1_FRACTION_MIN, CHUNK_L1_FRACTION_MAX);
     let wanted = cache * fraction;
@@ -332,7 +337,7 @@ pub fn chunk_target_bytes_rule(l1_fraction: f64, l1d_bytes: Option<u32>, page_by
 /// down to a power of two, at least one). A power of two, so that the chunk and the row are
 /// drawn from a row of the archetype by a shift and a mask; an archetype of markers only takes
 /// `max_rows`.
-pub fn rows_per_chunk_rule(
+pub(crate) fn rows_per_chunk_rule(
     target_bytes: u32,
     row_bytes: usize,
     min_rows: u32,
@@ -360,7 +365,7 @@ const fn power_of_two_at_or_below(value: u32) -> u32 {
 
 /// `ecs.log.max_bytes`: 1/1024 of the memory allowed to the process, between 1 MiB and
 /// 256 MiB (16 MiB for 16 GiB allowed).
-pub const fn log_max_bytes_rule(allowed_bytes: u64) -> u64 {
+pub(crate) const fn log_max_bytes_rule(allowed_bytes: u64) -> u64 {
     let share = allowed_bytes / LOG_MAX_BYTES_DIVISOR;
     if share < LOG_MAX_BYTES_RULE_MIN {
         LOG_MAX_BYTES_RULE_MIN
@@ -373,7 +378,7 @@ pub const fn log_max_bytes_rule(allowed_bytes: u64) -> u64 {
 
 /// `ecs.log.retained_ticks` = `auto`: twice `frame.sim.max_backlog_ticks`, within its bounds
 /// (32 at 120 steps per second, whose backlog is 16).
-pub const fn log_retained_ticks_rule(max_backlog_ticks: u32) -> u32 {
+pub(crate) const fn log_retained_ticks_rule(max_backlog_ticks: u32) -> u32 {
     let ticks = max_backlog_ticks.saturating_mul(LOG_RETAINED_TICKS_FACTOR);
     if ticks < LOG_RETAINED_TICKS_MIN {
         LOG_RETAINED_TICKS_MIN

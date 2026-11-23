@@ -11,6 +11,7 @@ pub(crate) mod stable_index;
 use t3dd_base::StableId;
 use t3dd_collections::NameId;
 use t3dd_math::draw;
+use t3dd_reflect::shape::Fnv;
 
 pub use cell_key::{CellKey, CellKey64, CellKey128, CellKeyText};
 pub use t3dd_base::AssetId;
@@ -90,25 +91,12 @@ impl WorldSeed {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub struct RuleId(pub u32);
 
-/// The offset basis of the 64-bit FNV-1a fingerprint of the name of a rule.
-const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-/// The prime of the 64-bit FNV-1a fingerprint.
-const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
-
 impl RuleId {
-    /// The identity of the rule of stable name `name`: its FNV-1a fingerprint on 64 bits,
-    /// folded on 32 by exclusive or of its halves. The same on every machine and in every
-    /// build.
+    /// The identity of the rule of stable name `name`: its FNV-1a fingerprint on 64 bits
+    /// (`t3dd_reflect::shape::Fnv`, the one of the engine), folded on 32 by exclusive or of
+    /// its halves. The same on every machine and in every build.
     pub const fn of_name(name: &str) -> Self {
-        let bytes = name.as_bytes();
-        let mut hash = FNV_OFFSET_BASIS;
-        let mut at = 0;
-        while at < bytes.len() {
-            // Widening: exact.
-            hash ^= bytes[at] as u64;
-            hash = hash.wrapping_mul(FNV_PRIME);
-            at += 1;
-        }
+        let hash = Fnv::start().bytes(name.as_bytes()).value();
         // The halves folded: the high one shifted down, the low one cut on purpose.
         Self(((hash >> 32) as u32) ^ (hash as u32))
     }

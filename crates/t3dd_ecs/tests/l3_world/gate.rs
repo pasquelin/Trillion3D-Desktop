@@ -230,7 +230,7 @@ mod tests {
 
 #[test]
 fn reader_reads_the_rules_to_their_end() -> Result<(), Box<dyn std::error::Error>> {
-    // Shifts and comparisons in the constants of the rules, read to the last item.
+    // Shifts and comparisons in the constants of the rules, read past them to the last item.
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/registry/rules.rs");
     let text = fs::read_to_string(path)?;
     let signatures = public_signatures(&code_lines(&text));
@@ -239,15 +239,23 @@ fn reader_reads_the_rules_to_their_end() -> Result<(), Box<dyn std::error::Error
             .iter()
             .any(|signature| words(signature).take(4).any(|word| word == name))
     };
+    // The public items, after the constants (`1 << 24` among them), to the last method.
+    for name in [
+        "EcsFacts",
+        "EcsRules",
+        "with_rules",
+        "chunk_target",
+        "bounded",
+    ] {
+        assert!(named(name), "`{name}` not read");
+    }
+    // The defaults and bounds stay inside the crate: no public signature names them.
     for name in [
         "DEFAULT_ENTITY_MAX",
         "LOG_MAX_BYTES_MAX",
-        "EVENTS_RETENTION_STEPS_MAX",
-        "EcsRules",
         "chunk_target_bytes_rule",
-        "log_retained_ticks_rule",
     ] {
-        assert!(named(name), "`{name}` not read");
+        assert!(!named(name), "`{name}` read as public");
     }
     Ok(())
 }

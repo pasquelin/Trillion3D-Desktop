@@ -7,7 +7,7 @@ pub(crate) mod decl;
 pub(crate) mod detached;
 pub(crate) mod error;
 pub(crate) mod frozen;
-pub mod rules;
+pub(crate) mod rules;
 
 /// Whether this build has the option `rollback`: read once, when the types are frozen.
 pub const ROLLBACK_BUILT: bool = cfg!(feature = "rollback");

@@ -7,6 +7,8 @@
 //! y, z): x = −1 and x = 0 are neighbors in a table as in the world. No conversion is implicit:
 //! no `From`, no `Into`, no operator; a width passes to the other by a named function.
 //!
+//! `cell_key_no_implicit_conversion`: the three refusals below, checked by the compiler.
+//!
 //! ```compile_fail
 //! // No conversion from an integer.
 //! let key = t3dd_ecs::CellKey64::from(5_u64);

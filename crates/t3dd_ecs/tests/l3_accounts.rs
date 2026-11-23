@@ -94,15 +94,14 @@ fn world_blocks_counted_in_their_accounts() -> Result<(), Box<dyn std::error::Er
             &ReplicationGroup(rank),
         )]))?);
     }
-    // Three chunks, each a block of its column and a block of the list of its entities; one
-    // block of the table of entities.
+    // Three chunks, each a block of its column and a block of the list of its entities, and
+    // the table of the cells of the chunks of the column (one cache line each); one block of
+    // the table of entities.
     let chunk = 1024 * 4 + 1024 * 8;
     assert_eq!(world.status()?.chunks, 3);
-    assert_eq!(storage.stats().blocks - storage_before.blocks, 6);
-    assert_eq!(
-        storage.stats().reserved_bytes - storage_before.reserved_bytes,
-        3 * chunk
-    );
+    assert_eq!(storage.stats().blocks - storage_before.blocks, 7);
+    let table = storage.stats().reserved_bytes - storage_before.reserved_bytes - 3 * chunk;
+    assert!(table > 0 && table <= 4 * 256, "{table} bytes of cells");
     assert_eq!(entities.stats().blocks - entities_before.blocks, 1);
     // Emptied, then trimmed: the one chunk kept in reserve stays counted.
     for entity in born {
@@ -110,10 +109,10 @@ fn world_blocks_counted_in_their_accounts() -> Result<(), Box<dyn std::error::Er
     }
     let mut report = TrimReport::new();
     world.trim(TrimScope::All, &mut report)?;
-    assert_eq!(storage.stats().blocks - storage_before.blocks, 2);
+    assert_eq!(storage.stats().blocks - storage_before.blocks, 3);
     assert_eq!(
         storage.stats().reserved_bytes - storage_before.reserved_bytes,
-        chunk
+        chunk + table
     );
     // A keyed value: its index page and the table of the pages, counted too and given back
     // with the world; and the list of entities of the chunk of the archetype without columns

@@ -5,7 +5,7 @@
 //! that only receive their share; every borrow in conflict refused at once, never waited for.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread;
 
 use t3dd_base::StableId;
@@ -189,43 +189,60 @@ fn share_that_comes_during_a_change_never_breaks_it() -> Outcome {
     let mut binding = world.storage_binding()?;
     let share = binding.share();
     let stop = Arc::new(AtomicBool::new(false));
+    // The borrows of the reader that passed, and those refused.
+    let reads = Arc::new([AtomicU32::new(0), AtomicU32::new(0)]);
     let reader = {
         let stop = Arc::clone(&stop);
+        let reads = Arc::clone(&reads);
         thread::spawn(move || {
-            let mut passed = 0_u32;
             while !stop.load(Ordering::Relaxed) {
-                if let Ok(store) = share.read_store(position) {
-                    drop(store);
-                    passed += 1;
+                let outcome = share.read_store(position).map(drop);
+                let at = usize::from(outcome.is_err());
+                if let Some(count) = reads.get(at) {
+                    count.fetch_add(1, Ordering::Relaxed);
                 }
                 if let Ok(layouts) = share.layouts() {
                     drop(layouts);
                 }
             }
-            (share, passed)
+            share
         })
     };
     // Changes while the share comes and goes: each goes to its end, or refuses before it
-    // starts; never half done.
-    let mut done = 0_u32;
-    for round in 0..2000_usize {
+    // starts; never half done. The run goes on until each side has passed and been refused.
+    let (mut done, mut refused) = (0_u32, 0_u32);
+    let read = |at: usize| {
+        reads
+            .get(at)
+            .map_or(0, |count| count.load(Ordering::Relaxed))
+    };
+    let mut round = 0_usize;
+    while round < 2000 || done == 0 || refused == 0 || read(0) == 0 || read(1) == 0 {
+        if round > 2_000_000 {
+            break;
+        }
         let Some(&entity) = entities.get(round % entities.len()) else {
             continue;
         };
-        let changed = if round % 2 == 0 {
+        let changed = if round.is_multiple_of(2) {
             world.insert_now(entity, Gauge(1))
         } else {
             world.remove_now(entity, gauge_key(&world)?)
         };
+        round += 1;
         match changed {
             Ok(()) => done += 1,
-            Err(EcsError::Busy | EcsError::NoComponent) => {}
+            Err(EcsError::Busy) => refused += 1,
+            Err(EcsError::NoComponent) => {}
             Err(other) => return Err(other.into()),
         }
     }
     stop.store(true, Ordering::Relaxed);
-    let (share, _) = reader.join().map_err(|_| "the reader panicked")?;
-    assert!(done > 0);
+    let share = reader.join().map_err(|_| "the reader panicked")?;
+    assert!(done > 0, "no change passed");
+    assert!(refused > 0, "no change refused");
+    assert!(read(0) > 0, "no borrow passed");
+    assert!(read(1) > 0, "no borrow refused");
     // Every entity kept its values, and the rows of the archetypes count the entities.
     for (rank, entity) in (0_u16..).zip(&entities) {
         assert_eq!(position_of(&world, *entity)?, at(f32::from(rank)));

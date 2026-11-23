@@ -21,7 +21,7 @@ use std::sync::Arc;
 use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
 use t3dd_alloc::{TrimReport, TrimScope, declare_account};
 use t3dd_base::StableId;
-use t3dd_collections::{BitSet, ContentHash};
+use t3dd_collections::{BitSet, ContentHash, ContentHasher};
 use t3dd_reflect::{Reflect, Reflected, value_as};
 
 use crate::entity::EntityHandle;
@@ -114,6 +114,10 @@ pub(crate) struct WorldCells {
     pub(crate) identity_order: AtomicRefCell<Vec<(StableId, EntityHandle)>>,
     /// The targets of a link of a fingerprint of identity, sorted, kept between two calls.
     pub(crate) link_order: AtomicRefCell<Vec<(u128, ContentHash)>>,
+    /// The hashers of a fingerprint by component, one per type covered, kept between two calls.
+    pub(crate) component_hashers: AtomicRefCell<Vec<(&'static str, ContentHasher)>>,
+    /// The hasher of each type in a fingerprint by component, by key.
+    pub(crate) hasher_slots: AtomicRefCell<Vec<u32>>,
     shares: AtomicU32,
     bindings: AtomicU32,
 }
@@ -188,6 +192,8 @@ pub struct World {
     sources: Vec<EntityHandle>,
     /// The records of a destruction, taken out of the world while the observers read them.
     records: Vec<StructureRecord>,
+    /// The entities of the cascade being destroyed, by index: each once.
+    doomed: BitSet,
 }
 
 /// Where an entity is: its archetype, its chunk and its row in the chunk.
@@ -353,6 +359,8 @@ impl World {
             outside_by_name: outside.into_boxed_slice(),
             identity_order: AtomicRefCell::new(Vec::new()),
             link_order: AtomicRefCell::new(Vec::new()),
+            component_hashers: AtomicRefCell::new(Vec::new()),
+            hasher_slots: AtomicRefCell::new(Vec::new()),
             shares: AtomicU32::new(0),
             bindings: AtomicU32::new(0),
         };
@@ -368,6 +376,7 @@ impl World {
             cascade: Vec::new(),
             sources: Vec::new(),
             records: Vec::new(),
+            doomed: BitSet::with_capacity(0),
         })
     }
 
@@ -701,27 +710,22 @@ impl World {
     /// `Stale`. Its links are cleaned: first every pair it is the source of, removed, type by
     /// type in the order of their stable names; then, type by type in the same order, the
     /// pairs that target it, which follow the rule of their type (removed, kept dangling, or
-    /// their source destroyed in cascade, each entity once). The observers receive, for each
-    /// entity destroyed, its record, then two records per pair undone (`Unrelate`, then
-    /// `LinkTarget`), in that order.
+    /// their source destroyed in cascade, each entity once). The whole cascade is one change:
+    /// its stores are all held before anything is destroyed, so it goes to its end or refuses
+    /// (`Busy`) with nothing destroyed. The observers then receive, for each entity destroyed
+    /// in order, its record, then two records per pair undone (`Unrelate`, then
+    /// `LinkTarget`).
     pub fn destroy_now(&mut self, entity: EntityHandle) -> Result<(), EcsError> {
         self.cells.entities()?.locate(entity)?;
         let mut cascade = mem::take(&mut self.cascade);
         let mut records = mem::take(&mut self.records);
         cascade.clear();
-        cascade.push(entity);
-        let mut next = 0;
-        let mut outcome = Ok(());
-        while let Some(&doomed) = cascade.get(next) {
-            next += 1;
-            if !self.contains(doomed) {
-                continue;
-            }
-            records.clear();
-            if let Err(error) = self.destroy_one(doomed, &mut cascade, &mut records) {
-                outcome = Err(error);
-                break;
-            }
+        records.clear();
+        let outcome = self.destroy_cascade(entity, &mut cascade, &mut records);
+        for doomed in &cascade {
+            self.doomed.remove(index_of(*doomed));
+        }
+        if outcome.is_ok() {
             self.notify(&records, AppliedFrom::Immediate);
         }
         cascade.clear();
@@ -731,111 +735,60 @@ impl World {
         outcome
     }
 
-    /// Destroys one entity: its records written into `records`, the sources its links
-    /// destroy in cascade pushed on `cascade`. Of the stores outside the archetype, only the
-    /// keyed stores and the stores of links are read, never the other types; each in shared
-    /// mode, and borrowed to write only when the entity is in it.
-    fn destroy_one(
+    /// Destroys `entity` and the cascade it causes as one change: the cascade found first
+    /// (the sources of the links that destroy their source, each entity once), then every
+    /// column of every entity of it held, then each destroyed in that order. It goes to its
+    /// end, or refuses before it starts.
+    fn destroy_cascade(
         &mut self,
         entity: EntityHandle,
         cascade: &mut Vec<EntityHandle>,
         records: &mut Vec<StructureRecord>,
     ) -> Result<(), EcsError> {
-        let Self { cells, sources, .. } = self;
+        let Self {
+            cells,
+            sources,
+            doomed,
+            ..
+        } = self;
         let cells: &WorldCells = cells;
         let mut change = cells.stores.begin_change()?;
-        let location = cells.entities()?.locate(entity)?;
-        let archetypes = cells.archetypes()?;
-        let columns = archetypes.get(location.archetype)?.columns();
-        // The columns held before anything changes, and kept until the change ends: no share
-        // borrows one in between, even for an instant.
-        change.hold(columns)?;
-        records.push(StructureRecord::new(
-            entity,
-            None,
-            StructureKind::Destroy,
-            0,
-        ));
-        // First every pair the entity is the source of, type by type in the order of the
-        // names; each store read in shared mode first, borrowed to write only when the entity
-        // is in it.
-        for &relation in cells.relations_by_name.iter() {
-            let cell = cells.pairs(relation)?;
-            if !cell.shared()?.has_targets(entity) {
-                continue;
-            }
-            cell.exclusive()?.unlink_source(entity, &mut |target| {
-                records.extend(link_records(
-                    entity,
-                    target,
-                    relation,
-                    StructureKind::Unrelate,
-                ));
-            });
+        let end = usize::try_from(cells.entities()?.end()).unwrap_or(usize::MAX);
+        if doomed.capacity() < end {
+            *doomed = BitSet::with_capacity(end.next_power_of_two());
         }
-        // Then, type by type, the pairs that target it: the rule of the type applies.
-        for &relation in cells.relations_by_name.iter() {
-            let cell = cells.pairs(relation)?;
-            if !cell.shared()?.has_sources(entity) {
-                continue;
-            }
-            let mut pairs = cell.exclusive()?;
-            sources.clear();
-            pairs.sources_of(entity, &mut |source, _| sources.push(source));
-            let rule = cells
-                .types
-                .decl(relation)?
-                .relation
-                .map_or(OnTargetDestroyed::Remove, |relation| {
-                    relation.on_target_destroyed
-                });
-            for &source in sources.iter() {
-                match rule {
-                    OnTargetDestroyed::Remove => {
-                        pairs.unlink(source, entity);
-                    }
-                    OnTargetDestroyed::KeepDangling => {
-                        pairs.dangle(source, entity);
-                    }
-                    OnTargetDestroyed::DestroySource => {
-                        pairs.unlink(source, entity);
-                        cascade.push(source);
-                    }
-                }
-                records.extend(link_records(
-                    source,
-                    entity,
-                    relation,
-                    StructureKind::Unrelate,
-                ));
-            }
-        }
-        // The keyed stores: an empty one is skipped, the others read in shared mode first.
-        for &key in cells.keyed_keys.iter() {
-            let cell = cells.keyed(key)?;
-            {
-                let store = cell.shared()?;
-                if store.len() == 0 || store.value(entity).is_none() {
+        doomed.insert(index_of(entity));
+        cascade.push(entity);
+        let mut next = 0;
+        while let Some(&source_of_cascade) = cascade.get(next) {
+            next += 1;
+            for &relation in cells.relations_by_name.iter() {
+                let rule = cells.types.decl(relation)?.relation;
+                if rule.map(|rule| rule.on_target_destroyed)
+                    != Some(OnTargetDestroyed::DestroySource)
+                {
                     continue;
                 }
+                cells
+                    .pairs(relation)?
+                    .shared()?
+                    .sources_of(source_of_cascade, &mut |source, _| {
+                        if doomed.insert(index_of(source)) {
+                            cascade.push(source);
+                        }
+                    });
             }
-            cell.exclusive()?.remove(entity);
         }
-        if let Some(id) = identity_in(cells, &mut change, location)? {
-            cells.index_mut()?.remove(id, entity);
+        let archetypes = cells.archetypes()?;
+        // Every column of the cascade held before anything changes, kept until the end.
+        for &doomed in cascade.iter() {
+            let location = cells.entities()?.locate(doomed)?;
+            change.hold(archetypes.get(location.archetype)?.columns())?;
         }
-        let mut entities = cells.entities_mut()?;
-        let moved = change.swap_remove(location.archetype, columns, location.row)?;
-        if let Some(moved) = moved {
-            entities.relocate(
-                moved.entity,
-                Location {
-                    archetype: location.archetype,
-                    row: moved.to,
-                },
-            )?;
+        for &doomed in cascade.iter() {
+            destroy_one(cells, &mut change, &archetypes, sources, doomed, records)?;
         }
-        entities.release(entity)
+        Ok(())
     }
 
     /// The component of type `key` of `entity`, read through the reflection. Its store is held
@@ -1098,6 +1051,15 @@ impl World {
             size_of::<(u128, ContentHash)>(),
         ));
         *links = Vec::new();
+        let mut hashers = self.cells.component_hashers.exclusive()?;
+        given_back = given_back.saturating_add(capacity_bytes(
+            hashers.capacity(),
+            size_of::<(&str, ContentHasher)>(),
+        ));
+        *hashers = Vec::new();
+        let mut slots = self.cells.hasher_slots.exclusive()?;
+        given_back = given_back.saturating_add(capacity_bytes(slots.capacity(), size_of::<u32>()));
+        *slots = Vec::new();
         Ok(given_back)
     }
 
@@ -1154,6 +1116,108 @@ impl World {
             links,
         })
     }
+}
+
+/// Destroys one entity of a cascade held by `change`: its records written into `records`. Of
+/// the stores outside the archetype, only the keyed stores and the stores of links are read,
+/// never the other types; each in shared mode, and borrowed to write only when the entity is
+/// in it.
+fn destroy_one(
+    cells: &WorldCells,
+    change: &mut Change<'_>,
+    archetypes: &ArchetypeGraph,
+    sources: &mut Vec<EntityHandle>,
+    entity: EntityHandle,
+    records: &mut Vec<StructureRecord>,
+) -> Result<(), EcsError> {
+    let location = cells.entities()?.locate(entity)?;
+    let columns = archetypes.get(location.archetype)?.columns();
+    records.push(StructureRecord::new(
+        entity,
+        None,
+        StructureKind::Destroy,
+        0,
+    ));
+    // First every pair the entity is the source of, type by type in the order of the names.
+    for &relation in cells.relations_by_name.iter() {
+        let cell = cells.pairs(relation)?;
+        if !cell.shared()?.has_targets(entity) {
+            continue;
+        }
+        cell.exclusive()?.unlink_source(entity, &mut |target| {
+            records.extend(link_records(
+                entity,
+                target,
+                relation,
+                StructureKind::Unrelate,
+            ));
+        });
+    }
+    // Then, type by type, the pairs that target it: the rule of the type applies (a source to
+    // destroy is in the cascade already).
+    for &relation in cells.relations_by_name.iter() {
+        let cell = cells.pairs(relation)?;
+        if !cell.shared()?.has_sources(entity) {
+            continue;
+        }
+        let mut pairs = cell.exclusive()?;
+        sources.clear();
+        pairs.sources_of(entity, &mut |source, _| sources.push(source));
+        let rule = cells
+            .types
+            .decl(relation)?
+            .relation
+            .map_or(OnTargetDestroyed::Remove, |relation| {
+                relation.on_target_destroyed
+            });
+        for &source in sources.iter() {
+            match rule {
+                OnTargetDestroyed::Remove | OnTargetDestroyed::DestroySource => {
+                    pairs.unlink(source, entity);
+                }
+                OnTargetDestroyed::KeepDangling => {
+                    pairs.dangle(source, entity);
+                }
+            }
+            records.extend(link_records(
+                source,
+                entity,
+                relation,
+                StructureKind::Unrelate,
+            ));
+        }
+    }
+    // The keyed stores: an empty one is skipped, the others read in shared mode first.
+    for &key in cells.keyed_keys.iter() {
+        let cell = cells.keyed(key)?;
+        {
+            let store = cell.shared()?;
+            if store.len() == 0 || store.value(entity).is_none() {
+                continue;
+            }
+        }
+        cell.exclusive()?.remove(entity);
+    }
+    if let Some(id) = identity_in(cells, change, location)? {
+        cells.index_mut()?.remove(id, entity);
+    }
+    let mut entities = cells.entities_mut()?;
+    let moved = change.swap_remove(location.archetype, columns, location.row)?;
+    if let Some(moved) = moved {
+        entities.relocate(
+            moved.entity,
+            Location {
+                archetype: location.archetype,
+                row: moved.to,
+            },
+        )?;
+    }
+    entities.release(entity)
+}
+
+/// The index of `entity`, as a rank of a set of bits.
+fn index_of(entity: EntityHandle) -> usize {
+    usize::try_from(entity.raw().index()).unwrap_or(usize::MAX)
 }
 
 /// The two records of a link made or undone: the source and the type, then the target.

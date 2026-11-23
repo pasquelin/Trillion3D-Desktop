@@ -172,6 +172,28 @@ fn component_fingerprints_stable() -> Outcome {
     Ok(())
 }
 
+#[test]
+fn component_fingerprints_allocate_nothing_once_warm() -> Outcome {
+    let world = scripted(&test_types()?, &rules())?;
+    let mut out = [("", ContentHash::of(b"")); 32];
+    let run = |out: &mut [(&'static str, ContentHash)]| -> Result<(), EcsError> {
+        for keys in [IdentityKeys::Layout, IdentityKeys::Identity] {
+            world.fingerprint_components(&ComponentFilter::All, keys, out)?;
+        }
+        Ok(())
+    };
+    run(&mut out)?;
+    let first = out;
+    run(&mut out)?;
+    let mut outcome = Ok(());
+    let allocations = allocation_counter::measure(|| outcome = run(&mut out)).count_total;
+    outcome?;
+    assert_eq!(allocations, 0);
+    // The same fingerprints from one call to the next.
+    assert_eq!(out, first);
+    Ok(())
+}
+
 /// The fingerprint by identity of the type named `name` in `world`.
 fn by_identity(world: &World, name: &str) -> Result<ContentHash, EcsError> {
     let mut out = [("", ContentHash::of(b"")); 1];

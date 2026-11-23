@@ -19,6 +19,8 @@
 //!   machines that hold the same state give the same fingerprints, even when their worlds
 //!   do not have the same modules.
 
+use core::mem;
+
 use t3dd_base::{AssetId, Rate, RawHandle, StableId, Timecode, TimecodeFormat};
 use t3dd_collections::{ContentHash, ContentHasher};
 use t3dd_reflect::{
@@ -440,6 +442,25 @@ fn walk_components(
     visitor: &mut HashVisitor<'_, '_>,
     covered: &dyn Fn(ComponentKey) -> bool,
 ) -> Result<(), EcsError> {
+    for_each_type(cells, entity, archetype, &mut |key| {
+        if !covered(key) {
+            return Ok(());
+        }
+        visitor.byte(tag::COMPONENT);
+        visitor.bytes(cells.types.name_of(key).as_bytes());
+        walk_value(cells, entity, location, key, visitor)
+    })
+}
+
+/// Calls `f` with each type `entity` has, in the order of the stable names: the types of its
+/// archetype merged with the keyed types and the links (both lists sorted by name), never
+/// every type of the world.
+fn for_each_type(
+    cells: &WorldCells,
+    entity: EntityHandle,
+    archetype: &Archetype,
+    f: &mut dyn FnMut(ComponentKey) -> Result<(), EcsError>,
+) -> Result<(), EcsError> {
     let inside = archetype.by_name();
     let outside = &cells.outside_by_name;
     let (mut at_inside, mut at_outside) = (0, 0);
@@ -463,14 +484,23 @@ fn walk_components(
         } else {
             at_outside += 1;
         }
-        if !covered(key) || (!from_archetype && !has_type(cells, entity, archetype, key)?) {
-            continue;
+        if from_archetype || has_type(cells, entity, archetype, key)? {
+            f(key)?;
         }
-        visitor.byte(tag::COMPONENT);
-        visitor.bytes(cells.types.name_of(key).as_bytes());
-        walk_value(cells, entity, location, key, visitor)?;
     }
     Ok(())
+}
+
+/// No hasher for a type, in the table of the slots of `fingerprint_components`.
+const NO_SLOT: u32 = u32::MAX;
+
+/// What marks the row of an entity in a fingerprint by component.
+#[derive(Clone, Copy)]
+enum Mark {
+    /// Its index.
+    Index(u32),
+    /// Its stable identity.
+    Identity(StableId),
 }
 
 impl World {
@@ -547,9 +577,17 @@ impl World {
         if keys == IdentityKeys::Identity {
             identity_order(cells, &mut order)?;
         }
-        let entities = cells.entities()?;
-        let archetypes = cells.archetypes()?;
-        let mut written = 0;
+        let references = match keys {
+            IdentityKeys::Layout => References::ByHandle,
+            IdentityKeys::Identity => References::ByIdentity(cells),
+        };
+        // One hasher per type covered that has a place in `out`, kept between two calls, and
+        // the slot of each type: the entities are walked once.
+        let mut hashers = cells.component_hashers.exclusive()?;
+        let mut slots = cells.hasher_slots.exclusive()?;
+        hashers.clear();
+        slots.clear();
+        slots.resize(cells.types.len(), NO_SLOT);
         let mut total = 0;
         for &key in cells.types.keys_by_name() {
             let name = cells.types.name_of(key);
@@ -557,43 +595,61 @@ impl World {
                 continue;
             }
             total += 1;
-            let Some(slot) = out.get_mut(written) else {
+            if hashers.len() >= out.len() {
                 continue;
-            };
+            }
+            let slot = u32::try_from(hashers.len()).map_err(|_| EcsError::Full)?;
+            if let Some(entry) = slots.get_mut(key.index()) {
+                *entry = slot;
+            }
             let mut hasher = ContentHasher::new();
-            let mut visitor = HashVisitor {
+            HashVisitor {
                 hasher: &mut hasher,
-                references: References::ByHandle,
-            };
-            visitor.bytes(name.as_bytes());
-            match keys {
-                IdentityKeys::Layout => {
-                    for index in 0..entities.end() {
-                        let Some((entity, location)) = entities.live_at(index) else {
-                            continue;
-                        };
-                        if !has_type(cells, entity, archetypes.get(location.archetype)?, key)? {
-                            continue;
-                        }
-                        visitor.byte(tag::COMPONENT);
-                        visitor.word(u64::from(index));
-                        walk_value(cells, entity, location, key, &mut visitor)?;
-                    }
+                references,
+            }
+            .bytes(name.as_bytes());
+            hashers.push((name, hasher));
+        }
+        let entities = cells.entities()?;
+        let archetypes = cells.archetypes()?;
+        let mut write = |entity: EntityHandle, location: Location, mark: Mark| {
+            let archetype = archetypes.get(location.archetype)?;
+            for_each_type(cells, entity, archetype, &mut |key| {
+                let Some(&slot) = slots.get(key.index()).filter(|slot| **slot != NO_SLOT) else {
+                    return Ok(());
+                };
+                let Some((_, hasher)) = usize::try_from(slot)
+                    .ok()
+                    .and_then(|slot| hashers.get_mut(slot))
+                else {
+                    return Ok(());
+                };
+                let mut visitor = HashVisitor { hasher, references };
+                visitor.byte(tag::COMPONENT);
+                match mark {
+                    Mark::Index(index) => visitor.word(u64::from(index)),
+                    Mark::Identity(id) => visitor.stable(id),
                 }
-                IdentityKeys::Identity => {
-                    visitor.references = References::ByIdentity(cells);
-                    for &(id, entity) in order.iter() {
-                        let location = entities.locate(entity)?;
-                        if !has_type(cells, entity, archetypes.get(location.archetype)?, key)? {
-                            continue;
-                        }
-                        visitor.byte(tag::COMPONENT);
-                        visitor.stable(id);
-                        walk_value(cells, entity, location, key, &mut visitor)?;
+                walk_value(cells, entity, location, key, &mut visitor)
+            })
+        };
+        match keys {
+            IdentityKeys::Layout => {
+                for index in 0..entities.end() {
+                    if let Some((entity, location)) = entities.live_at(index) {
+                        write(entity, location, Mark::Index(index))?;
                     }
                 }
             }
-            *slot = (name, hasher.finish());
+            IdentityKeys::Identity => {
+                for &(id, entity) in order.iter() {
+                    write(entity, entities.locate(entity)?, Mark::Identity(id))?;
+                }
+            }
+        }
+        let mut written = 0;
+        for ((name, hasher), place) in hashers.iter_mut().zip(out.iter_mut()) {
+            *place = (*name, mem::take(hasher).finish());
             written += 1;
         }
         Ok(FingerprintsWritten { written, total })
