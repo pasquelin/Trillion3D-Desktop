@@ -15,16 +15,12 @@ use t3dd_scene::migrate::{
 };
 
 use common::types::{
-    Body, Crate, EffectInstance, Kind, Lamp, LampMode, Placement, STEPS, Surface, migrations,
-    one_object, read, read_with,
+    Body, Crate, EffectInstance, Kind, Lamp, LampMode, Placement, SECOND_OBJECT, STEPS, Surface,
+    migrations, one_object, read, read_with,
 };
 
 /// The outcome of a test: a failure says what went wrong.
 type Outcome = Result<(), Box<dyn std::error::Error>>;
-
-/// An object whose line is indented: the cut of the file does not see it, its block holds
-/// two objects and is read through the tree.
-const SECOND_OBJECT: &str = "\n  [[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000002b\"\n";
 
 /// The problems the check of the examples of `steps` finds, in the order of the steps.
 fn fixture_problems(

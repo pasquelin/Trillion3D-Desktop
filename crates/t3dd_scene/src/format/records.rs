@@ -785,11 +785,11 @@ fn trimmed(text: &str, start: usize, end: usize) -> &str {
         .trim_end_matches([' ', '\t', '\r', '\n'])
 }
 
-/// The count of objects of a block read into a tree.
-fn objects_in(values: &ValueTree) -> usize {
+/// Whether a block read into a tree holds more than one object.
+fn several_objects(values: &ValueTree) -> bool {
     values
         .find(ROOT, "object")
-        .map_or(0, |list| values.children(list).count())
+        .is_some_and(|list| values.children(list).nth(1).is_some())
 }
 
 /// The object of a block read into a tree: the first table of its list `object`.
@@ -1168,11 +1168,7 @@ impl RecordReader {
             let end = pending.map_or(to_u32(block.end), |(first, _)| self.store.start(first));
             self.end_kept(kept, text, end);
         }
-        if let Some((first, end)) = pending.take() {
-            for index in first..end {
-                self.feed(text, index);
-            }
-        }
+        self.feed_pending(text, pending.take());
         if let Some((at, problem)) = self.syntax.values.error() {
             return Ok(Pass::Unreadable(SceneError::ParseFailed(
                 self.syntax.lines.spot(text, at as usize, None),
@@ -1185,7 +1181,7 @@ impl RecordReader {
                 ParseProblem::Grammar(OBJECT_BLOCK_EXPECTED),
             )));
         };
-        if objects_in(&self.syntax.values) > 1 {
+        if several_objects(&self.syntax.values) {
             // Objects written inline, `object = [{ … }, { … }]`: each read through the tree.
             return Ok(Pass::Again);
         }
@@ -1253,13 +1249,18 @@ impl RecordReader {
         }
     }
 
-    /// Feeds the comments waiting, then the piece `index`, to the tree.
-    fn feed_after(&mut self, text: &str, pending: Option<(usize, usize)>, index: usize) {
+    /// Feeds the comments waiting to the tree.
+    fn feed_pending(&mut self, text: &str, pending: Option<(usize, usize)>) {
         if let Some((first, end)) = pending {
             for comment in first..end {
                 self.feed(text, comment);
             }
         }
+    }
+
+    /// Feeds the comments waiting, then the piece `index`, to the tree.
+    fn feed_after(&mut self, text: &str, pending: Option<(usize, usize)>, index: usize) {
+        self.feed_pending(text, pending);
         self.feed(text, index);
     }
 

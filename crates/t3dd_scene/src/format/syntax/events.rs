@@ -356,8 +356,8 @@ impl Receiver<'_, '_> {
         self.parts.clear();
     }
 
-    // The frames are followed in both modes: a key inside a value is no key of an entry.
-
+    /// An inline table opens. The frames of the values are followed in both modes: a key
+    /// inside a value is no key of an entry.
     fn inline_table_open(&mut self, span: Span) {
         self.line_has_content = true;
         self.frames.push(Frame::Inline { implicit: 0 });

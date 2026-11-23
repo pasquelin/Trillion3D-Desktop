@@ -331,6 +331,10 @@ pub fn read(text: &str) -> Result<(Records, ReadReport), Box<dyn std::error::Err
     read_with(text, &migrations()?)
 }
 
+/// An object whose line is indented: the cut of the file does not see it, its block holds
+/// two objects and is read through the tree.
+pub const SECOND_OBJECT: &str = "\n  [[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000002b\"\n";
+
 /// A scene of one object holding `blocks`.
 pub fn one_object(blocks: &str) -> String {
     format!(

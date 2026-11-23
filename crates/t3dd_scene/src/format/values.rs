@@ -249,10 +249,15 @@ impl Visitor<'_, '_, '_> {
 
     /// Writes a scalar given by `write`.
     fn scalar(&mut self, shape: ValueShape, write: impl FnOnce(&mut String)) {
+        self.written(shape, false, write);
+    }
+
+    /// Writes a value given by `write` in one piece; `composite` as `before_value` takes it.
+    fn written(&mut self, shape: ValueShape, composite: bool, write: impl FnOnce(&mut String)) {
         if self.skipping(false, false) {
             return;
         }
-        self.before_value(shape, false);
+        self.before_value(shape, composite);
         write(&mut self.tree.text);
         self.after_value(None);
     }
@@ -473,21 +478,17 @@ impl ValueVisitor for Visitor<'_, '_, '_> {
     }
 
     fn world_position(&mut self, value: [f64; 3]) {
-        if self.skipping(false, false) {
-            return;
-        }
         // A list, as the tree of values sees it: a list of positions one per line.
-        self.before_value(ValueShape::List, true);
-        let out = &mut self.tree.text;
-        out.push('[');
-        for (index, coordinate) in value.iter().enumerate() {
-            if index > 0 {
-                out.push_str(", ");
+        self.written(ValueShape::List, true, |out| {
+            out.push('[');
+            for (index, coordinate) in value.iter().enumerate() {
+                if index > 0 {
+                    out.push_str(", ");
+                }
+                write_f64(*coordinate, out);
             }
-            write_f64(*coordinate, out);
-        }
-        out.push(']');
-        self.after_value(None);
+            out.push(']');
+        });
     }
 
     fn asset_ref(&mut self, value: AssetId) {

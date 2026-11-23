@@ -59,10 +59,12 @@ impl LineCursor {
         }
         let bytes = text.as_bytes();
         if offset >= self.offset {
+            // One pass: the count of the line breaks between, and the last of them.
             let between = bytes.get(self.offset..offset).unwrap_or_default();
-            let breaks = memchr::memchr_iter(b'\n', between).count();
-            if let Some(last) = memchr::memrchr(b'\n', between) {
-                self.line_start = self.offset + last + 1;
+            let mut breaks = 0_usize;
+            for at in memchr::memchr_iter(b'\n', between) {
+                breaks += 1;
+                self.line_start = self.offset + at + 1;
             }
             self.line = self
                 .line
@@ -73,7 +75,8 @@ impl LineCursor {
             self.line = self
                 .line
                 .saturating_sub(u32::try_from(breaks).unwrap_or(u32::MAX));
-            if breaks > 0 || offset < self.line_start {
+            // Without a line break between, the offset lies on the line of the cursor.
+            if breaks > 0 {
                 // The start of the line, searched back from the offset: one line long.
                 self.line_start = memchr::memrchr(b'\n', bytes.get(..offset).unwrap_or_default())
                     .map_or(0, |at| at + 1);

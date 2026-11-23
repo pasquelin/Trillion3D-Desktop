@@ -73,10 +73,14 @@ const HEAD: &str = "format = \"t3dd.scene.v1\"\n";
 
 /// Reads `text` and writes it again.
 fn rewrite(text: &str) -> Result<String, SceneError> {
-    let tree = tree_of(text)?;
-    let mut out = String::new();
-    write_source_tree(&tree, &mut out);
-    Ok(out)
+    Ok(written(&tree_of(text)?))
+}
+
+/// The text of `tree`.
+fn written(tree: &SourceTree) -> String {
+    let mut text = String::new();
+    write_source_tree(tree, &mut text);
+    text
 }
 
 /// Reads `text` into a tree.
@@ -595,8 +599,7 @@ fn texts_with_lines_like_headers_or_comments_stay_on_one_line() -> Outcome {
         tree.push_text("notes", notes);
         tree.end_object();
     }
-    let mut written = String::new();
-    write_source_tree(&tree, &mut written);
+    let written = written(&tree);
     // Only the last text, whose lines are safe, takes several lines.
     assert_eq!(written.matches("\"\"\"").count(), 2, "{written}");
     let read = tree_of(&written)?;
@@ -1012,9 +1015,7 @@ fn cell_delta_base_mismatch_kept() -> Outcome {
         })
         .collect();
     assert_eq!(said, vec![(core::str::from_utf8(&hex)?, 1, 1)], "said once");
-    let mut out = String::new();
-    write_source_tree(&tree, &mut out);
-    assert_eq!(out, text, "kept as it is, never applied");
+    assert_eq!(written(&tree), text, "kept as it is, never applied");
     Ok(())
 }
 
@@ -1242,19 +1243,18 @@ mod meaning {
 
     use t3dd_base::{AssetId, RawHandle, StableId};
     use t3dd_math::WorldPosition;
-    use t3dd_scene::format::syntax::{
-        DocumentFormat, SourceTree, TableKind, cut_blocks, write_source_tree,
-    };
+    use t3dd_scene::format::syntax::{DocumentFormat, SourceTree, Table, TableKind, cut_blocks};
     use t3dd_scene::format::{
         ComponentWriter, EntityIds, KeptReason, NoEntities, ReadContext, ReadReport, RecordReader,
         SceneError, codes,
     };
     use t3dd_scene::migrate::MigrationRegistry;
 
-    use super::Outcome;
     use super::common::types::{
-        Crate, EffectInstance, Kind, Numbers, Path, Records, Speed, one_object, read, types,
+        Crate, EffectInstance, Kind, Numbers, Path, Records, SECOND_OBJECT, Speed, one_object,
+        read, types,
     };
+    use super::{Outcome, written};
 
     /// A tree with the header of a scene and the object `id` open.
     fn open_tree(id: StableId) -> SourceTree {
@@ -1265,11 +1265,13 @@ mod meaning {
         tree
     }
 
-    /// The text of `tree`.
-    fn written(tree: &SourceTree) -> String {
-        let mut text = String::new();
-        write_source_tree(tree, &mut text);
-        text
+    /// The first component block of the first object of `tree`.
+    fn first_block(tree: &SourceTree) -> Result<&Table, &'static str> {
+        let object = tree.objects().first().ok_or("the object")?;
+        tree.tables(object)
+            .iter()
+            .find(|table| table.kind() == TableKind::Component)
+            .ok_or("the block")
     }
 
     #[test]
@@ -1326,12 +1328,7 @@ mod meaning {
         let mut tree = open_tree(StableId::from_parts(1, 2));
         ComponentWriter::new().write_component(&source, &NoEntities, &mut tree)?;
         tree.end_object();
-        let object = tree.objects().first().ok_or("the object")?;
-        let block = tree
-            .tables(object)
-            .iter()
-            .find(|table| table.kind() == TableKind::Component)
-            .ok_or("the block")?;
+        let block = first_block(&tree)?;
         let text_of = |key: &str| {
             tree.entry(block, key)
                 .and_then(|entry| tree.text(entry))
@@ -1514,10 +1511,8 @@ mod meaning {
 
     #[test]
     fn a_type_without_a_starting_value_is_said_on_every_path() -> Outcome {
-        // Read directly, then through the tree: an indented second object, which the cut of
-        // the file does not see, makes a block of two objects.
-        let second = "\n  [[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000002b\"\n";
-        for extra in ["", second] {
+        // Read directly, then through the tree (a block of two objects).
+        for extra in ["", SECOND_OBJECT] {
             let text = one_object(&format!("\n[object.\"test.raw@1\"]\nlevel = 1.0\n{extra}"));
             let (records, report) = read(&text)?;
             let said: Vec<&str> = report
@@ -1669,12 +1664,7 @@ mod meaning {
         assert!(matches!(refused, Err(SceneError::ValueUnwritable(_))));
         assert_eq!(tree.objects(), before.as_slice());
         tree.end_object();
-        let object = tree.objects().first().ok_or("the object")?;
-        let block = tree
-            .tables(object)
-            .iter()
-            .find(|table| table.kind() == TableKind::Component)
-            .ok_or("the block")?;
+        let block = first_block(&tree)?;
         let target = tree.entry(block, "target").ok_or("the target")?;
         assert_eq!(tree.text(target), Some("0000000000000001-0000000000000002"));
         let mut expected = open_tree(StableId::from_parts(1, 9));
