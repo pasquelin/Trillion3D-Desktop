@@ -1,21 +1,22 @@
-//! The refusals of the macros at compile time (`docs/design/commandes.md` §14, lot L2): each an
-//! example of documentation that must not compile, in a module named after its test. Read
-//! only by the tests of the documentation (`cfg(doctest)`), which link the registry as a
-//! development dependency.
+//! The refusals of the macros of `t3dd_command_macros` at compile time
+//! (`docs/design/commandes.md` §14, lot L2; amendment 20): each an example of documentation
+//! that must not compile, in a module named after its test. Read only by the tests of the
+//! documentation (`cfg(doctest)`). They live here, and not in `t3dd_command_macros`, because
+//! they need the registry, which that crate may not depend on: the registry depends on it.
 //!
 //! A refusal of the expansion has no error code, so an example that does not compile proves
 //! its refusal only beside a twin that compiles: `twins_compile` holds, in a module named
 //! after each refused example, the same text with its one defect removed. A refusal at
 //! compile time by a constant is `E0080`; a type that is not `Copy`, `E0277`; a capability
 //! that does not exist, `E0599`: those have their twin too. The texts of the refusals are
-//! proven by the tests of this crate (`src/set/tests.rs`).
+//! proven by the tests of `t3dd_command_macros` (`src/set/tests.rs`).
 
 /// The twins of the examples refused below, each in a module named after it: the same text,
 /// its one defect removed. They compile.
 ///
 /// ```
 /// mod command_without_name_refused {
-///     #[t3dd_command_macros::command_set(module = "demo")]
+///     #[t3dd_command::command_set(module = "demo")]
 ///     pub mod demo {
 ///         use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
 ///
@@ -28,7 +29,7 @@
 /// }
 ///
 /// mod command_without_plan_refused {
-///     #[t3dd_command_macros::command_set(module = "demo")]
+///     #[t3dd_command::command_set(module = "demo")]
 ///     pub mod demo {
 ///         use t3dd_command::{CommandError, ControlCtx, NoArgs, NoResult, ObserveCtx, Plan};
 ///
@@ -47,7 +48,7 @@
 /// }
 ///
 /// mod context_of_another_class_refused {
-///     #[t3dd_command_macros::command_set(module = "demo")]
+///     #[t3dd_command::command_set(module = "demo")]
 ///     pub mod demo {
 ///         use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
 ///
@@ -60,7 +61,7 @@
 /// }
 ///
 /// mod edit_applied_immediately_refused {
-///     #[t3dd_command_macros::command_set(module = "demo")]
+///     #[t3dd_command::command_set(module = "demo")]
 ///     pub mod demo {
 ///         use t3dd_command::{CommandError, EditCtx, NoArgs, NoResult, ObserveCtx, Plan};
 ///
@@ -79,7 +80,7 @@
 /// }
 ///
 /// mod background_job_answers_in_place_refused {
-///     #[t3dd_command_macros::command_set(module = "demo")]
+///     #[t3dd_command::command_set(module = "demo")]
 ///     pub mod demo {
 ///         use t3dd_command::{CommandError, JobCtx, JobStep, NoArgs, NoResult};
 ///
@@ -97,7 +98,7 @@
 /// }
 ///
 /// mod command_declared_twice_refused {
-///     #[t3dd_command_macros::command_set(module = "demo")]
+///     #[t3dd_command::command_set(module = "demo")]
 ///     pub mod demo {
 ///         use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
 ///
@@ -116,7 +117,7 @@
 /// }
 ///
 /// mod topic_without_description_refused {
-///     #[t3dd_command_macros::command_set(module = "demo")]
+///     #[t3dd_command::command_set(module = "demo")]
 ///     pub mod demo {
 ///         /// The demo changed.
 ///         #[event_topic(name = "demo.state.changed")]
@@ -125,7 +126,7 @@
 /// }
 ///
 /// mod mark_on_another_item_refused {
-///     #[t3dd_command_macros::command_set(module = "demo")]
+///     #[t3dd_command::command_set(module = "demo")]
 ///     pub mod demo {
 ///         /// Not a command.
 ///         pub struct State;
@@ -133,11 +134,11 @@
 /// }
 ///
 /// mod game_action_without_alloc_free_refused {
-///     #[t3dd_command_macros::command_set(module = "demo")]
+///     #[t3dd_command::command_set(module = "demo")]
 ///     pub mod demo {
 ///         use t3dd_command::{CommandError, NoResult, ObserveCtx, Plan, PlayCtx};
 ///
-///         #[t3dd_command_macros::command_args]
+///         #[t3dd_command::command_args]
 ///         #[reflect(name = "demo.walk_args", default)]
 ///         #[derive(Clone, Copy, Default)]
 ///         pub struct WalkArgs {
@@ -198,7 +199,7 @@
 ///         }
 ///     }
 ///
-///     #[t3dd_command_macros::command_set(module = "demo")]
+///     #[t3dd_command::command_set(module = "demo")]
 ///     pub mod demo {
 ///         use t3dd_command::{CommandError, NoResult, ObserveCtx, Plan, PlayCtx};
 ///
@@ -219,7 +220,7 @@
 /// }
 ///
 /// mod trust_on_arguments_refused {
-///     #[t3dd_command_macros::command_args]
+///     #[t3dd_command::command_args]
 ///     #[reflect(name = "demo.label_args", default)]
 ///     #[derive(Default)]
 ///     pub struct LabelArgs {
@@ -228,11 +229,11 @@
 /// }
 ///
 /// mod gesture_without_phase_argument_refused {
-///     #[t3dd_command_macros::command_set(module = "demo")]
+///     #[t3dd_command::command_set(module = "demo")]
 ///     pub mod demo {
 ///         use t3dd_command::{CommandError, EditCtx, NoResult, ObserveCtx, Plan};
 ///
-///         #[t3dd_command_macros::command_args]
+///         #[t3dd_command::command_args]
 ///         #[reflect(name = "demo.gesture_phase", default)]
 ///         #[derive(Clone, Copy, Default)]
 ///         pub enum GesturePhase {
@@ -242,7 +243,7 @@
 ///             End,
 ///         }
 ///
-///         #[t3dd_command_macros::command_args]
+///         #[t3dd_command::command_args]
 ///         #[reflect(name = "demo.drag_args", default)]
 ///         #[derive(Clone, Default)]
 ///         pub struct DragArgs {
@@ -266,7 +267,7 @@
 /// }
 ///
 /// mod arguments_without_starting_value_refused {
-///     #[t3dd_command_macros::command_args]
+///     #[t3dd_command::command_args]
 ///     #[reflect(name = "demo.count_args", default)]
 ///     #[derive(Default)]
 ///     pub struct CountArgs {
@@ -275,11 +276,11 @@
 /// }
 ///
 /// mod game_action_arguments_too_large_refused {
-///     #[t3dd_command_macros::command_set(module = "demo")]
+///     #[t3dd_command::command_set(module = "demo")]
 ///     pub mod demo {
 ///         use t3dd_command::{CommandError, NoResult, ObserveCtx, Plan, PlayCtx};
 ///
-///         #[t3dd_command_macros::command_args]
+///         #[t3dd_command::command_args]
 ///         #[reflect(name = "demo.aim_args", default)]
 ///         #[derive(Clone, Copy, Default)]
 ///         pub struct AimArgs {
@@ -301,7 +302,7 @@
 /// }
 ///
 /// mod unknown_capability_refused {
-///     #[t3dd_command_macros::command_set(module = "demo")]
+///     #[t3dd_command::command_set(module = "demo")]
 ///     pub mod demo {
 ///         use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
 ///
@@ -320,7 +321,7 @@ mod command_without_name_refused {
     //! A command that does not say its name:
     //!
     //! ```compile_fail
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
     //!
@@ -337,7 +338,7 @@ mod command_without_effect_refused {
     //! A command that does not say its class of effect (twin: `command_without_name_refused`):
     //!
     //! ```compile_fail
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
     //!
@@ -354,7 +355,7 @@ mod command_without_description_refused {
     //! A command without its `///` comment (twin: `command_without_name_refused`):
     //!
     //! ```compile_fail
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
     //!
@@ -370,7 +371,7 @@ mod command_without_example_refused {
     //! A command that shows no example call (twin: `command_without_name_refused`):
     //!
     //! ```compile_fail
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
     //!
@@ -387,7 +388,7 @@ mod command_without_plan_refused {
     //! A command that changes something, without the plan of its dry run:
     //!
     //! ```compile_fail
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, ControlCtx, NoArgs, NoResult};
     //!
@@ -404,7 +405,7 @@ mod plan_without_command_refused {
     //! A plan whose name names no command of the set (twin: `command_without_plan_refused`):
     //!
     //! ```compile_fail
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, ControlCtx, NoArgs, NoResult, ObserveCtx, Plan};
     //!
@@ -427,7 +428,7 @@ mod context_of_another_class_refused {
     //! An observation that receives the context of a control:
     //!
     //! ```compile_fail
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, ControlCtx, NoArgs, NoResult};
     //!
@@ -444,7 +445,7 @@ mod handler_of_another_shape_refused {
     //! A handler without its context (twin: `context_of_another_class_refused`):
     //!
     //! ```compile_fail
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, NoArgs, NoResult};
     //!
@@ -461,7 +462,7 @@ mod generic_handler_refused {
     //! A handler with a parameter of type (twin: `context_of_another_class_refused`):
     //!
     //! ```compile_fail
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
     //!
@@ -478,7 +479,7 @@ mod async_handler_refused {
     //! An `async` handler (twin: `context_of_another_class_refused`):
     //!
     //! ```compile_fail
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
     //!
@@ -495,7 +496,7 @@ mod arguments_written_refused {
     //! A handler that would change its arguments (twin: `context_of_another_class_refused`):
     //!
     //! ```compile_fail
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
     //!
@@ -512,7 +513,7 @@ mod unknown_key_refused {
     //! A key the attribute does not know (twin: `context_of_another_class_refused`):
     //!
     //! ```compile_fail
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
     //!
@@ -529,7 +530,7 @@ mod key_given_twice_refused {
     //! A key written twice (twin: `context_of_another_class_refused`):
     //!
     //! ```compile_fail
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
     //!
@@ -547,7 +548,7 @@ mod gesture_off_an_edit_refused {
     //! A gesture on an observation (twin: `context_of_another_class_refused`):
     //!
     //! ```compile_fail
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
     //!
@@ -565,7 +566,7 @@ mod destructive_off_external_refused {
     //! `destructive` on an observation (twin: `context_of_another_class_refused`):
     //!
     //! ```compile_fail
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
     //!
@@ -583,7 +584,7 @@ mod rate_off_a_game_action_refused {
     //! `context_of_another_class_refused`):
     //!
     //! ```compile_fail
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
     //!
@@ -602,7 +603,7 @@ mod job_key_off_a_background_job_refused {
     //! `context_of_another_class_refused`):
     //!
     //! ```compile_fail
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
     //!
@@ -620,7 +621,7 @@ mod edit_applied_immediately_refused {
     //! An edit `immediate`: the documents are held by the boundary of the track.
     //!
     //! ```compile_fail
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, EditCtx, NoArgs, NoResult, ObserveCtx, Plan};
     //!
@@ -644,7 +645,7 @@ mod background_job_answers_in_place_refused {
     //! A background job that answers its result instead of running step by step:
     //!
     //! ```compile_fail
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, JobCtx, NoArgs, NoResult};
     //!
@@ -662,7 +663,7 @@ mod command_declared_twice_refused {
     //! Two commands of one name in a set:
     //!
     //! ```compile_fail
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
     //!
@@ -685,7 +686,7 @@ mod topic_without_name_refused {
     //! A topic that does not say its name (twin: `topic_without_description_refused`):
     //!
     //! ```compile_fail
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     /// The demo changed.
     //!     #[event_topic]
@@ -698,7 +699,7 @@ mod topic_without_description_refused {
     //! A topic without its `///` comment:
     //!
     //! ```compile_fail
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     #[event_topic(name = "demo.state.changed")]
     //!     pub type StateChanged = t3dd_command::NoResult;
@@ -713,7 +714,7 @@ mod mark_outside_a_set_refused {
     //! use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
     //!
     //! /// Read the demo.
-    //! #[t3dd_command_macros::command(name = "demo.state.get", effect = observe,
+    //! #[t3dd_command::command(name = "demo.state.get", effect = observe,
     //!                                example(args = "{}"))]
     //! fn state(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<NoResult, CommandError> {
     //!     Ok(NoResult::default())
@@ -725,7 +726,7 @@ mod mark_on_another_item_refused {
     //! A mark of command on a structure:
     //!
     //! ```compile_fail
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     /// Not a command.
     //!     #[command(name = "demo.state.get", effect = observe, example(args = "{}"))]
@@ -738,11 +739,11 @@ mod game_action_of_another_class_refused {
     //! A game action of class `edit` (DEC-136; twin: `game_action_without_alloc_free_refused`):
     //!
     //! ```compile_fail
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, NoResult, ObserveCtx, Plan, PlayCtx};
     //!
-    //!     #[t3dd_command_macros::command_args]
+    //!     #[t3dd_command::command_args]
     //!     #[reflect(name = "demo.walk_args", default)]
     //!     #[derive(Clone, Copy, Default)]
     //!     pub struct WalkArgs {
@@ -769,11 +770,11 @@ mod game_action_of_global_scope_refused {
     //! A game action of scope `global` (DEC-136; twin: `game_action_without_alloc_free_refused`):
     //!
     //! ```compile_fail
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, NoResult, ObserveCtx, Plan, PlayCtx};
     //!
-    //!     #[t3dd_command_macros::command_args]
+    //!     #[t3dd_command::command_args]
     //!     #[reflect(name = "demo.walk_args", default)]
     //!     #[derive(Clone, Copy, Default)]
     //!     pub struct WalkArgs {
@@ -801,11 +802,11 @@ mod game_action_applied_immediately_refused {
     //! `game_action_without_alloc_free_refused`):
     //!
     //! ```compile_fail
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, NoResult, ObserveCtx, Plan, PlayCtx};
     //!
-    //!     #[t3dd_command_macros::command_args]
+    //!     #[t3dd_command::command_args]
     //!     #[reflect(name = "demo.walk_args", default)]
     //!     #[derive(Clone, Copy, Default)]
     //!     pub struct WalkArgs {
@@ -833,11 +834,11 @@ mod game_action_undone_refused {
     //! `game_action_without_alloc_free_refused`):
     //!
     //! ```compile_fail
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, NoResult, ObserveCtx, Plan, PlayCtx};
     //!
-    //!     #[t3dd_command_macros::command_args]
+    //!     #[t3dd_command::command_args]
     //!     #[reflect(name = "demo.walk_args", default)]
     //!     #[derive(Clone, Copy, Default)]
     //!     pub struct WalkArgs {
@@ -864,11 +865,11 @@ mod game_action_without_alloc_free_refused {
     //! A game action that does not say it allocates nothing (DEC-136):
     //!
     //! ```compile_fail
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, NoResult, ObserveCtx, Plan, PlayCtx};
     //!
-    //!     #[t3dd_command_macros::command_args]
+    //!     #[t3dd_command::command_args]
     //!     #[reflect(name = "demo.walk_args", default)]
     //!     #[derive(Clone, Copy, Default)]
     //!     pub struct WalkArgs {
@@ -895,11 +896,11 @@ mod game_action_arguments_not_copy_refused {
     //! `game_action_without_alloc_free_refused`):
     //!
     //! ```compile_fail,E0277
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, NoResult, ObserveCtx, Plan, PlayCtx};
     //!
-    //!     #[t3dd_command_macros::command_args]
+    //!     #[t3dd_command::command_args]
     //!     #[reflect(name = "demo.walk_args", default)]
     //!     #[derive(Clone, Default)]
     //!     pub struct WalkArgs {
@@ -925,11 +926,11 @@ mod game_action_arguments_too_large_refused {
     //! A game action whose arguments pass `PLAY_ARGS_MAX_BYTES` (DEC-136):
     //!
     //! ```compile_fail,E0080
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, NoResult, ObserveCtx, Plan, PlayCtx};
     //!
-    //!     #[t3dd_command_macros::command_args]
+    //!     #[t3dd_command::command_args]
     //!     #[reflect(name = "demo.aim_args", default)]
     //!     #[derive(Clone, Copy, Default)]
     //!     pub struct AimArgs {
@@ -996,7 +997,7 @@ mod play_input_refuses_path_argument {
     //!     }
     //! }
     //!
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, NoResult, ObserveCtx, Plan, PlayCtx};
     //!
@@ -1021,7 +1022,7 @@ mod trust_on_arguments_refused {
     //! `trusted` on a field of arguments: the trust of a text is said of a result.
     //!
     //! ```compile_fail
-    //! #[t3dd_command_macros::command_args]
+    //! #[t3dd_command::command_args]
     //! #[reflect(name = "demo.label_args", default)]
     //! #[derive(Default)]
     //! pub struct LabelArgs {
@@ -1036,7 +1037,7 @@ mod reflection_derived_twice_refused {
     //! `trust_on_arguments_refused`):
     //!
     //! ```compile_fail
-    //! #[t3dd_command_macros::command_args]
+    //! #[t3dd_command::command_args]
     //! #[reflect(name = "demo.label_args", default)]
     //! #[derive(Default, t3dd_reflect::Reflect)]
     //! pub struct LabelArgs {
@@ -1049,7 +1050,7 @@ mod arguments_without_starting_value_refused {
     //! Arguments without a starting value for the reader to fill:
     //!
     //! ```compile_fail,E0080
-    //! #[t3dd_command_macros::command_args]
+    //! #[t3dd_command::command_args]
     //! #[reflect(name = "demo.count_args")]
     //! pub struct CountArgs {
     //!     pub count: u32,
@@ -1061,7 +1062,7 @@ mod name_longer_than_the_bound_refused {
     //! A name longer than `NAME_MAX_BYTES` (twin: `command_without_name_refused`):
     //!
     //! ```compile_fail,E0080
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
     //!
@@ -1079,7 +1080,7 @@ mod name_with_too_many_segments_refused {
     //! A name of three subdomains (twin: `command_without_name_refused`):
     //!
     //! ```compile_fail,E0080
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
     //!
@@ -1096,7 +1097,7 @@ mod name_segment_outside_the_grammar_refused {
     //! A segment with a capital (twin: `command_without_name_refused`):
     //!
     //! ```compile_fail,E0080
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
     //!
@@ -1113,7 +1114,7 @@ mod verb_outside_the_list_refused {
     //! A last segment that is no verb of the closed list (twin: `command_without_name_refused`):
     //!
     //! ```compile_fail,E0080
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
     //!
@@ -1131,7 +1132,7 @@ mod summary_too_long_refused {
     //! `command_without_name_refused`):
     //!
     //! ```compile_fail,E0080
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
     //!
@@ -1150,7 +1151,7 @@ mod module_of_two_segments_refused {
     //! `command_without_name_refused`):
     //!
     //! ```compile_fail,E0080
-    //! #[t3dd_command_macros::command_set(module = "demo.sub")]
+    //! #[t3dd_command::command_set(module = "demo.sub")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
     //!
@@ -1167,7 +1168,7 @@ mod topic_name_outside_the_grammar_refused {
     //! A topic named with a capital (twin: `topic_without_description_refused`):
     //!
     //! ```compile_fail,E0080
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     /// The demo changed.
     //!     #[event_topic(name = "demo.state.Changed")]
@@ -1180,11 +1181,11 @@ mod gesture_without_phase_argument_refused {
     //! A gesture command whose arguments have no `phase`:
     //!
     //! ```compile_fail,E0080
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, EditCtx, NoResult, ObserveCtx, Plan};
     //!
-    //!     #[t3dd_command_macros::command_args]
+    //!     #[t3dd_command::command_args]
     //!     #[reflect(name = "demo.drag_args", default)]
     //!     #[derive(Clone, Default)]
     //!     pub struct DragArgs {
@@ -1212,11 +1213,11 @@ mod gesture_kind_of_two_segments_refused {
     //! `gesture_without_phase_argument_refused`):
     //!
     //! ```compile_fail,E0080
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, EditCtx, NoResult, ObserveCtx, Plan};
     //!
-    //!     #[t3dd_command_macros::command_args]
+    //!     #[t3dd_command::command_args]
     //!     #[reflect(name = "demo.gesture_phase", default)]
     //!     #[derive(Clone, Copy, Default)]
     //!     pub enum GesturePhase {
@@ -1226,7 +1227,7 @@ mod gesture_kind_of_two_segments_refused {
     //!         End,
     //!     }
     //!
-    //!     #[t3dd_command_macros::command_args]
+    //!     #[t3dd_command::command_args]
     //!     #[reflect(name = "demo.drag_args", default)]
     //!     #[derive(Clone, Default)]
     //!     pub struct DragArgs {
@@ -1254,7 +1255,7 @@ mod unknown_capability_refused {
     //! A capability that does not exist:
     //!
     //! ```compile_fail,E0599
-    //! #[t3dd_command_macros::command_set(module = "demo")]
+    //! #[t3dd_command::command_set(module = "demo")]
     //! pub mod demo {
     //!     use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
     //!

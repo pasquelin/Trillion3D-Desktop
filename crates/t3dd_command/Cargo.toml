@@ -20,8 +20,9 @@ web-target = true
 # t3dd_base is public: errors, identities, steps, tracks, players, rates and time codes are
 # its types. t3dd_collections through the content hash of the catalogue and the interned
 # names; t3dd_reflect through the descriptors and the values every command reads and
-# writes.
-public-deps = ["t3dd_base", "t3dd_collections", "t3dd_reflect"]
+# writes. t3dd_command_macros is public: its macros are re-exported, so that a crate that
+# declares commands depends on this crate alone (docs/design/commandes.md, amendment 20).
+public-deps = ["t3dd_base", "t3dd_collections", "t3dd_reflect", "t3dd_command_macros"]
 
 [features]
 # The journal of applied game actions that a resimulation replays (`PlayLog`,
@@ -39,6 +40,7 @@ paired-tracks = []
 [dependencies]
 t3dd_base = { path = "../t3dd_base" }
 t3dd_collections = { path = "../t3dd_collections" }
+t3dd_command_macros = { path = "../t3dd_command_macros" }
 t3dd_reflect = { path = "../t3dd_reflect", features = ["serde"] }
 serde = { workspace = true }
 serde_json = { workspace = true }

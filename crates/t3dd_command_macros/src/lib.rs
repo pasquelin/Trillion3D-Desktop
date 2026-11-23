@@ -4,14 +4,16 @@
 //! declaration.
 //!
 //! Work package P1, lot `commandes-L2`. Design: `docs/design/commandes.md` (§3.3, §3.3.1, §3.4,
-//! §3.6, §3.7.1, §3.9.4, §3.16, §3.18.4, §3.18.6, §4, §9.3, §14; amendments 1 to 19, §15).
+//! §3.6, §3.7.1, §3.9.4, §3.16, §3.18.4, §3.18.6, §4, §9.3, §14; amendments 1 to 20, §15).
 //!
 //! The expansion writes what a person would write by hand with the types of `t3dd_command`
 //! (as `t3dd_command` declares its own commands): a static `CommandDecl` per command, the
 //! erased entry and plan that call the typed functions, and the static list of the module,
-//! `SET`, which its step `declare` gives the registry. `t3dd_command` re-exports every macro:
-//! a crate that declares commands names `t3dd_command`; `t3dd_reflect`, for the derivation of
-//! its types; and `t3dd_base`, for the codes and the messages of its errors.
+//! `SET`, which its step `declare` gives the registry. `t3dd_command` re-exports every macro,
+//! and the code they write names `::t3dd_command` alone: what it needs of the reflection and
+//! of the foundation goes through `t3dd_command::__macro_support`, hidden (amendment 20).
+//! `#[command_args]` and `#[command_result]` pose the derivation of the reflection, whose own
+//! code names `t3dd_reflect`: a crate that declares its own types of arguments depends on it.
 //!
 //! ```text
 //! #[command_args]
@@ -46,8 +48,8 @@
 //! | Item | What it is |
 //! |------|------------|
 //! | `commands::SET` | the `CommandSet` of the module: its commands and topics, a static |
-//! | `commands::Step` | the type of the command `frame.step`, named after its function in `UpperCamelCase`, with the visibility of its function: `TypedCommand` (its arguments, its result, `DECL`), `Step::REF` (its `CommandRef`), `SystemSendable` when it is of scope `track`, `PlayInput` when it is a game action |
-//! | a static `CommandDecl` per command | its address is the identity of the command, `Step::DECL` and `SET` share it |
+//! | `commands::StepCommand` | the type of the command `frame.step`, named after its function in `UpperCamelCase` followed by `Command`, with the visibility of its function: `TypedCommand` (its arguments, its result, `DECL`), `StepCommand::REF` (its `CommandRef`), `SystemSendable` for what a system may send (a `control` of scope `track` applied at the boundary, or a game action), `PlayInput` when it is a game action |
+//! | a static `CommandDecl` per command | its address is the identity of the command, `StepCommand::DECL` and `SET` share it |
 //! | `commands::JOB_PROGRESS` | the `TopicDecl` of a topic, named after its type alias in `SCREAMING_SNAKE_CASE` |
 //!
 //! The functions keep their names and bodies; what the expansion adds is named `__t3dd_…`.
@@ -149,12 +151,11 @@
 //!
 //! The texts of the refusals are proven by the tests of this crate (`src/set/tests.rs`), on
 //! the expansion; the examples that must not compile, each beside a twin that does, by the
-//! tests of the documentation of `t3dd_command` (`src/derive_refusals.rs`): this crate may not
+//! tests of the documentation of `t3dd_command` (`src/derive_refusals.rs`), and the expansion
+//! compiled against the registry by its tests (`tests/derive_commands.rs`): this crate may not
 //! depend on `t3dd_command`, even for its tests, since `t3dd_command` depends on it.
 
 mod attrs;
-#[cfg(doctest)]
-mod derive_refusals;
 mod set;
 mod types;
 

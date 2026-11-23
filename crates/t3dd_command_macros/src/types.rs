@@ -152,13 +152,13 @@ pub(crate) fn command_type(
     );
     let check = quote_spanned! {ident.span() =>
         ::core::assert!(
-            <#ident as ::t3dd_reflect::Reflected>::TYPE_DESC.default_value.is_some(),
+            <#ident as ::t3dd_command::__macro_support::Reflected>::TYPE_DESC.default_value.is_some(),
             "{}",
             #refusal
         );
     };
     Ok(quote! {
-        #[derive(::t3dd_reflect::Reflect)]
+        #[derive(::t3dd_command::__macro_support::Reflect)]
         #input
         const _: () = { #check };
     })

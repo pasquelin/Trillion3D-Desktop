@@ -137,8 +137,8 @@ fn accepted_set_writes_its_parts() -> Result<(), String> {
         "details : \"Answers the step reached;\\none step at least.\"",
         "phase : :: t3dd_command :: Phase :: FrameBoundary",
         "scope : :: t3dd_command :: Scope :: Track",
-        "args : < StepArgs as :: t3dd_reflect :: Reflected > :: TYPE_DESC",
-        "result : < StepDone as :: t3dd_reflect :: Reflected > :: TYPE_DESC",
+        "args : < StepArgs as :: t3dd_command :: __macro_support :: Reflected > :: TYPE_DESC",
+        "result : < StepDone as :: t3dd_command :: __macro_support :: Reflected > :: TYPE_DESC",
         "examples : & [:: t3dd_command :: Example { args : r#\"{\"steps\": 1}\"# , result : :: core :: option :: Option :: Some (r#\"{\"tick\": 1}\"#) }]",
         "errors : & [& codes :: NOT_PAUSED]",
         "requires : :: t3dd_command :: Capabilities :: NONE . union (:: t3dd_command :: Capabilities :: GPU) . union (:: t3dd_command :: Capabilities :: DOCUMENT_OPEN)",
@@ -159,14 +159,14 @@ fn accepted_set_writes_its_parts() -> Result<(), String> {
         "available : :: core :: option :: Option :: Some (super :: when_paused)",
         "apply : :: core :: option :: Option :: None",
         "gate_check : :: core :: option :: Option :: None",
-        "enum Step { }",
-        "impl :: t3dd_command :: TypedCommand for Step { type Args = StepArgs ; type Result = StepDone ; const DECL : & 'static :: t3dd_command :: CommandDecl = & __T3DD_COMMAND_STEP ; }",
+        "enum StepCommand { }",
+        "impl :: t3dd_command :: TypedCommand for StepCommand { type Args = StepArgs ; type Result = StepDone ; const DECL : & 'static :: t3dd_command :: CommandDecl = & __T3DD_COMMAND_STEP ; }",
         "pub const REF : :: t3dd_command :: CommandRef = :: t3dd_command :: CommandRef :: new (\"demo.sim.step\")",
-        "impl :: t3dd_command :: SystemSendable for Step { }",
+        "impl :: t3dd_command :: SystemSendable for StepCommand { }",
         "* out = step (args , ctx) ? ; :: core :: result :: Result :: Ok (:: t3dd_command :: Applied :: Done)",
-        "fn __t3dd_plan_step (args : & dyn :: t3dd_reflect :: Reflect , ctx : & mut :: t3dd_command :: ObserveCtx < '_ > ,)",
-        "pub static SIM_STEPPED : :: t3dd_command :: TopicDecl = :: t3dd_command :: TopicDecl { name : \"demo.sim.stepped\" , summary : \"The simulation stepped.\" , payload : < SimStepped as :: t3dd_reflect :: Reflected > :: TYPE_DESC , }",
-        "pub static SET : :: t3dd_command :: CommandSet = :: t3dd_command :: CommandSet { module : :: core :: option :: Option :: Some (:: t3dd_base :: ModuleName (\"demo\")) , commands : & [< Step as :: t3dd_command :: TypedCommand > :: DECL] , topics : & [& SIM_STEPPED] , }",
+        "fn __t3dd_plan_step (args : & dyn :: t3dd_command :: __macro_support :: Reflect , ctx : & mut :: t3dd_command :: ObserveCtx < '_ > ,)",
+        "pub static SIM_STEPPED : :: t3dd_command :: TopicDecl = :: t3dd_command :: TopicDecl { name : \"demo.sim.stepped\" , summary : \"The simulation stepped.\" , payload : < SimStepped as :: t3dd_command :: __macro_support :: Reflected > :: TYPE_DESC , }",
+        "pub static SET : :: t3dd_command :: CommandSet = :: t3dd_command :: CommandSet { module : :: core :: option :: Option :: Some (:: t3dd_command :: __macro_support :: ModuleName (\"demo\")) , commands : & [< StepCommand as :: t3dd_command :: TypedCommand > :: DECL] , topics : & [& SIM_STEPPED] , }",
         "fn __t3dd_types_mismatch () -> :: t3dd_command :: CommandError",
     ] {
         holds(&code, part)?;
@@ -231,8 +231,8 @@ fn names_follow_grammar() -> Result<(), String> {
     )?;
     holds(
         &code,
-        ":: t3dd_reflect :: derive_support :: is_name_segment (\"demo\") && :: t3dd_reflect :: \
-         derive_support :: is_name_segment (\"sim\") && :: t3dd_reflect :: derive_support :: \
+        ":: t3dd_command :: __macro_support :: is_name_segment (\"demo\") && :: t3dd_command :: __macro_support :: \
+         is_name_segment (\"sim\") && :: t3dd_command :: __macro_support :: \
          is_name_segment (\"step\")",
     )?;
     holds(&code, "__t3dd_command_checks :: is_verb (\"step\")")?;
@@ -258,7 +258,7 @@ fn names_follow_grammar() -> Result<(), String> {
     // A module is one segment, checked whole: a dot in it is refused.
     holds(
         &code,
-        ":: t3dd_reflect :: derive_support :: is_name_segment (\"demo\") , \"{}\" , \"the module `demo`",
+        ":: t3dd_command :: __macro_support :: is_name_segment (\"demo\") , \"{}\" , \"the module `demo`",
     )?;
     // The summary, against its bound.
     holds(
@@ -322,8 +322,8 @@ fn play_inputs_follow_their_rules() -> Result<(), String> {
         "play_rate : 30u32",
         "alloc_free : true",
         "undo : :: t3dd_command :: UndoKind :: None",
-        "impl :: t3dd_command :: PlayInput for Step { }",
-        "impl :: t3dd_command :: SystemSendable for Step { }",
+        "impl :: t3dd_command :: PlayInput for StepCommand { }",
+        "impl :: t3dd_command :: SystemSendable for StepCommand { }",
         "ctx : & mut :: t3dd_command :: PlayCtx < '_ >",
         // By value: copied out of the value the reader filled.
         "* out = step (* args , ctx) ?",
@@ -446,7 +446,7 @@ fn play_input_refuses_path_argument() -> Result<(), String> {
     )?;
     holds(
         &code,
-        "! __t3dd_command_checks :: takes_path (< StepArgs as :: t3dd_reflect :: Reflected > :: TYPE_DESC)",
+        "! __t3dd_command_checks :: takes_path (< StepArgs as :: t3dd_command :: __macro_support :: Reflected > :: TYPE_DESC)",
     )?;
     holds(
         &code,
@@ -456,7 +456,7 @@ fn play_input_refuses_path_argument() -> Result<(), String> {
     // The helper reads the flag of each field, and of each field of a variant.
     holds(
         &code,
-        "fields [rank] . flags . contains (:: t3dd_reflect :: FieldFlags :: PATH)",
+        "fields [rank] . flags . contains (:: t3dd_command :: __macro_support :: FieldFlags :: PATH)",
     )?;
     holds(&code, "flags_path (variants [rank] . fields)")?;
     // A command that is not a game action does not look for one, nor writes the helper.
@@ -798,8 +798,8 @@ fn gesture_command_names_its_phase() -> Result<(), String> {
     for part in [
         "gesture : :: core :: option :: Option :: Some (\"drag\")",
         "undo : :: t3dd_command :: UndoKind :: Step",
-        ":: t3dd_reflect :: derive_support :: is_name_segment (\"drag\")",
-        "__t3dd_command_checks :: has_field (< StepArgs as :: t3dd_reflect :: Reflected > :: TYPE_DESC , \"phase\")",
+        ":: t3dd_command :: __macro_support :: is_name_segment (\"drag\")",
+        "__t3dd_command_checks :: has_field (< StepArgs as :: t3dd_command :: __macro_support :: Reflected > :: TYPE_DESC , \"phase\")",
         "the gesture command `demo.drag.run` takes the argument `phase`",
         "the kind of gesture `drag` of the command `demo.drag.run` is outside `[a-z][a-z0-9_]*`",
     ] {
@@ -836,17 +836,17 @@ fn handler_shapes() -> Result<(), String> {
     holds(
         &code,
         "fn __t3dd_check_step (registry : & :: t3dd_command :: Registry , args : & dyn :: \
-         t3dd_reflect :: Reflect , grants : :: t3dd_command :: Grants ,)",
+         t3dd_command :: __macro_support :: Reflect , grants : :: t3dd_command :: Grants ,)",
     )?;
     holds(&code, "check (registry , args , grants)")?;
     // Each value is taken as the type it is declared, never converted.
     holds(
         &code,
-        "let :: core :: option :: Option :: Some (args) = :: t3dd_reflect :: value_as :: < StepArgs > (args) else { return :: core :: result :: Result :: Err (__t3dd_types_mismatch ()) ; } ;",
+        "let :: core :: option :: Option :: Some (args) = :: t3dd_command :: __macro_support :: value_as :: < StepArgs > (args) else { return :: core :: result :: Result :: Err (__t3dd_types_mismatch ()) ; } ;",
     )?;
     holds(
         &code,
-        "let :: core :: option :: Option :: Some (out) = :: t3dd_reflect :: value_as_mut :: < StepDone > (out) else",
+        "let :: core :: option :: Option :: Some (out) = :: t3dd_command :: __macro_support :: value_as_mut :: < StepDone > (out) else",
     )?;
     for (function, rule) in [
         (
@@ -1097,11 +1097,11 @@ fn helpers_are_written_when_needed() -> Result<(), String> {
 #[test]
 fn derived_names() {
     let ident = |text: &str| syn::Ident::new(text, proc_macro2::Span::call_site());
-    assert_eq!(marker_name(&ident("step")), "Step");
-    assert_eq!(marker_name(&ident("set_counter")), "SetCounter");
+    assert_eq!(marker_name(&ident("step")), "StepCommand");
+    assert_eq!(marker_name(&ident("set_counter")), "SetCounterCommand");
     assert_eq!(
         marker_name(&syn::Ident::new_raw("move", proc_macro2::Span::call_site())),
-        "Move"
+        "MoveCommand"
     );
     assert_eq!(topic_static(&ident("CounterChanged")), "COUNTER_CHANGED");
     assert_eq!(
@@ -1133,11 +1133,11 @@ fn command_types_pose_the_reflection_only() -> Result<(), String> {
     let code = typed(Role::Args, TokenStream::new(), item.clone())?;
     holds(
         &code,
-        "# [derive (:: t3dd_reflect :: Reflect)] # [reflect (name = \"demo.step_args\" , default)]",
+        "# [derive (:: t3dd_command :: __macro_support :: Reflect)] # [reflect (name = \"demo.step_args\" , default)]",
     )?;
     holds(
         &code,
-        "< StepArgs as :: t3dd_reflect :: Reflected > :: TYPE_DESC . default_value . is_some ()",
+        "< StepArgs as :: t3dd_command :: __macro_support :: Reflected > :: TYPE_DESC . default_value . is_some ()",
     )?;
     holds(
         &code,
@@ -1179,7 +1179,7 @@ fn command_types_pose_the_reflection_only() -> Result<(), String> {
             Role::Args,
             TokenStream::new(),
             quote! {
-                #[derive(Default, t3dd_reflect::Reflect)]
+                #[derive(Default, t3dd_command::Reflect)]
                 pub struct Twice { pub a: u32 }
             },
             "`#[command_args]` poses the derivation of the reflection: remove `Reflect`",
@@ -1224,5 +1224,148 @@ fn command_types_pose_the_reflection_only() -> Result<(), String> {
     )?;
     holds(&code, "# [reflect (untrusted)] pub label : String")?;
     holds(&code, "# [reflect (trusted)] pub code : String")?;
+    Ok(())
+}
+
+#[test]
+fn only_what_run_sent_plays_is_sendable() -> Result<(), String> {
+    let sendable = "SystemSendable for StepCommand";
+    let code = written(
+        module(),
+        one_command(
+            quote!(
+                name = "demo.sim.step",
+                effect = control,
+                example(args = "{}")
+            ),
+            control_step(),
+        ),
+    )?;
+    holds(&code, sendable)?;
+    let code = written(
+        module(),
+        one_command(
+            quote!(
+                name = "demo.walk.run",
+                play = input,
+                alloc_free,
+                example(args = "{}")
+            ),
+            walk(),
+        ),
+    )?;
+    holds(&code, sendable)?;
+    let code = written(
+        module(),
+        one_command(
+            quote!(
+                name = "demo.sim.step",
+                effect = control,
+                scope = global,
+                example(args = "{}")
+            ),
+            control_step(),
+        ),
+    )?;
+    lacks(&code, sendable)?;
+    let code = written(
+        module(),
+        one_command(
+            quote!(
+                name = "demo.sim.get",
+                effect = observe,
+                example(args = "{}")
+            ),
+            quote! {
+                /// Read.
+                fn step(args: &StepArgs, ctx: &ObserveCtx<'_>) -> Result<StepDone, CommandError> {
+                    Ok(StepDone::default())
+                }
+            },
+        ),
+    )?;
+    lacks(&code, sendable)?;
+    let code = written(
+        module(),
+        one_command(
+            quote!(
+                name = "demo.bake.run",
+                effect = control,
+                phase = background,
+                example(args = "{}")
+            ),
+            quote! {
+                /// Bake.
+                fn step(args: &StepArgs, result: &mut StepDone, ctx: &mut JobCtx<'_>) -> Result<JobStep, CommandError> {
+                    Ok(JobStep::Done)
+                }
+            },
+        ),
+    )?;
+    lacks(&code, sendable)?;
+    Ok(())
+}
+
+#[test]
+fn expansion_names_only_t3dd_command() -> Result<(), String> {
+    let mut codes = vec![
+        written(
+            module(),
+            one_command(
+                quote!(
+                    name = "demo.walk.run",
+                    play = input,
+                    alloc_free,
+                    example(args = "{}")
+                ),
+                walk(),
+            ),
+        )?,
+        written(
+            module(),
+            one_command(
+                quote!(
+                    name = "demo.drag.run",
+                    effect = edit,
+                    gesture = "drag",
+                    deprecated(replaced_by = "demo.drag.set", until = "P3"),
+                    example(args = "{}")
+                ),
+                quote! {
+                    /// Drag.
+                    fn step(args: &StepArgs, ctx: &mut EditCtx<'_>) -> Result<StepDone, CommandError> {
+                        Ok(StepDone::default())
+                    }
+                },
+            ),
+        )?,
+        written(
+            module(),
+            quote! {
+                mod commands {
+                    /// Stepped.
+                    #[event_topic(name = "demo.sim.stepped")]
+                    pub type Stepped = StepDone;
+                }
+            },
+        )?,
+    ];
+    for role in [Role::Args, Role::Result] {
+        codes.push(typed(
+            role,
+            TokenStream::new(),
+            quote!(
+                pub struct Pair {
+                    pub a: u32,
+                }
+            ),
+        )?);
+    }
+    for code in &codes {
+        for foreign in [":: t3dd_reflect", ":: t3dd_base", ":: t3dd_command_macros"] {
+            lacks(code, foreign)?;
+        }
+        holds(code, ":: t3dd_command :: __macro_support ::")?;
+    }
     Ok(())
 }

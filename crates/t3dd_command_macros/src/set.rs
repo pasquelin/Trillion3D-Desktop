@@ -8,7 +8,7 @@
 //! What the tokens tell, the expansion checks at once, each refusal naming the command and
 //! the rule. What they do not tell (the bounds of the grammar, the verbs, the descriptor of
 //! the arguments, their size), the expansion asks the compiler through constants of
-//! `t3dd_command` and `t3dd_reflect`; a refusal there is a compile error whose text names
+//! `t3dd_command`; a refusal there is a compile error whose text names
 //! the command.
 //!
 //! The functions of the set keep their names and their bodies: a test calls them as they
@@ -47,7 +47,7 @@ fn command_crate() -> TokenStream {
 
 /// The path of the reflection, as the expansion names it.
 fn reflect_crate() -> TokenStream {
-    quote!(::t3dd_reflect)
+    quote!(::t3dd_command::__macro_support)
 }
 
 /// A local name of the expansion, invisible to the code of the module.
@@ -946,10 +946,14 @@ fn optional(value: Option<TokenStream>) -> TokenStream {
     }
 }
 
-/// The name of the type of a command: its function in `UpperCamelCase`.
+/// What ends the name of the type of a command: its function alone in `UpperCamelCase` would
+/// meet the types of its arguments and results (`session_info` and `SessionInfo`).
+const MARKER_SUFFIX: &str = "Command";
+
+/// The name of the type of a command: its function in `UpperCamelCase`, then `Command`.
 fn marker_name(function: &Ident) -> Ident {
     let text = function.unraw().to_string();
-    let mut camel = String::with_capacity(text.len());
+    let mut camel = String::with_capacity(text.len() + MARKER_SUFFIX.len());
     for part in text.split('_').filter(|part| !part.is_empty()) {
         let mut chars = part.chars();
         if let Some(first) = chars.next() {
@@ -957,6 +961,7 @@ fn marker_name(function: &Ident) -> Ident {
             camel.push_str(chars.as_str());
         }
     }
+    camel.push_str(MARKER_SUFFIX);
     Ident::new(&camel, function.span())
 }
 
@@ -1289,7 +1294,7 @@ fn name_checks(
     ));
     let segments = value
         .split('.')
-        .map(|segment| quote!(#r::derive_support::is_name_segment(#segment)))
+        .map(|segment| quote!(#r::is_name_segment(#segment)))
         .reduce(|all, one| quote!(#all && #one))
         .unwrap_or_else(|| quote!(false));
     checks.extend(check_at(
@@ -1320,11 +1325,7 @@ fn name_checks(
 /// in it is refused.
 fn segment_check(text: &LitStr, refusal: &str) -> TokenStream {
     let r = reflect_crate();
-    check_at(
-        text.span(),
-        &quote!(#r::derive_support::is_name_segment(#text)),
-        refusal,
-    )
+    check_at(text.span(), &quote!(#r::is_name_segment(#text)), refusal)
 }
 
 /// The check that `ty` is `Copy`, placed where the type is written, its refusal saying
@@ -1591,7 +1592,13 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
              the catalogue.",
             command.text
         );
-        let sendable = if command.scope == ScopeWord::Track {
+        // What `run_sent` plays, and only that (amendment 20, point 4): a game action, or a
+        // control of its track applied at the boundary.
+        let sendable = command.play == PlayWord::Input
+            || (command.scope == ScopeWord::Track
+                && command.effect == EffectWord::Control
+                && command.phase != PhaseWord::Background);
+        let sendable = if sendable {
             quote!(impl #c::SystemSendable for #marker {})
         } else {
             TokenStream::new()
@@ -1651,7 +1658,7 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
             fn #mismatch() -> #c::CommandError {
                 #c::CommandError::new(
                     #c::codes::INTERNAL,
-                    ::t3dd_base::message!(
+                    ::t3dd_command::__macro_support::message!(
                         "a value is not of the types its command declares; a report is written to the log"
                     ),
                 )
@@ -1670,7 +1677,7 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
             );
             written.extend(quote!(const _: () = { #check };));
             (
-                quote!(::core::option::Option::Some(::t3dd_base::ModuleName(#module))),
+                quote!(::core::option::Option::Some(::t3dd_command::__macro_support::ModuleName(#module))),
                 format!(
                     "The commands and topics of the module `{}`: what its step `declare` gives the \
                      registry.",

@@ -14,7 +14,7 @@ use t3dd_command::{
     ShippedOutput, Status, StepSink, SystemSendable, TypedCommand, UndoKind, WorldAccess,
     WorldRead, codes,
 };
-use t3dd_command_macros::{command_args, command_result, command_set};
+use t3dd_command::{command_args, command_result, command_set};
 
 type Outcome = Result<(), Box<dyn std::error::Error>>;
 
@@ -258,7 +258,7 @@ fn declared_set_enters_the_registry() -> Outcome {
     assert_eq!(sum.details, "Answers their sum; changes nothing.");
     assert!(sum.idempotent && sum.plan.is_none());
     assert_eq!(sum.examples[0].result, Some(r#"{"value": 3}"#));
-    let bake = <demo::Bake as TypedCommand>::DECL;
+    let bake = <demo::BakeCommand as TypedCommand>::DECL;
     assert!(matches!(
         bake.entry,
         Entry::Background {
@@ -277,7 +277,7 @@ fn declared_set_enters_the_registry() -> Outcome {
     assert_eq!(bake.undo, UndoKind::None);
     // The type of a command, its declaration and the list of its set share one address.
     assert!(core::ptr::eq(
-        <demo::SetCounter as TypedCommand>::DECL,
+        <demo::SetCounterCommand as TypedCommand>::DECL,
         demo::SET.commands[1]
     ));
     assert_eq!(demo::SET.module, Some(ModuleName("demo")));
@@ -298,10 +298,10 @@ fn input<C: PlayInput>() -> &'static str {
 
 #[test]
 fn typed_commands_follow_their_declaration() {
-    assert_eq!(sendable::<demo::Walk>(), "demo.walk.run");
-    assert_eq!(sendable::<demo::SetCounter>(), "demo.counter.set");
-    assert_eq!(input::<demo::Walk>(), "demo.walk.run");
-    assert_eq!(demo::Walk::REF, CommandRef::new("demo.walk.run"));
+    assert_eq!(sendable::<demo::WalkCommand>(), "demo.walk.run");
+    assert_eq!(sendable::<demo::SetCounterCommand>(), "demo.counter.set");
+    assert_eq!(input::<demo::WalkCommand>(), "demo.walk.run");
+    assert_eq!(demo::WalkCommand::REF, CommandRef::new("demo.walk.run"));
 }
 
 #[test]
@@ -433,12 +433,12 @@ fn call_through_the_expansion_allocates_nothing() -> Outcome {
     let walk = WalkArgs { x: 0.5, y: -1.0 };
     let counter = CounterArgs { value: 7 };
     // Warm: the first call of each path, then counted.
-    t3dd_command::run_sent::<demo::Walk>(&walk, &mut world, &mut sink);
-    t3dd_command::run_sent::<demo::SetCounter>(&counter, &mut world, &mut sink);
+    t3dd_command::run_sent::<demo::WalkCommand>(&walk, &mut world, &mut sink);
+    t3dd_command::run_sent::<demo::SetCounterCommand>(&counter, &mut world, &mut sink);
     let counted = allocation_counter::measure(|| {
         for _ in 0..64 {
-            t3dd_command::run_sent::<demo::Walk>(&walk, &mut world, &mut sink);
-            t3dd_command::run_sent::<demo::SetCounter>(&counter, &mut world, &mut sink);
+            t3dd_command::run_sent::<demo::WalkCommand>(&walk, &mut world, &mut sink);
+            t3dd_command::run_sent::<demo::SetCounterCommand>(&counter, &mut world, &mut sink);
         }
     })
     .count_total;
@@ -469,7 +469,7 @@ fn reload_rereg_commands_same_names() -> Outcome {
         );
         assert_eq!(
             without
-                .resolve(&demo::Walk::REF)
+                .resolve(&demo::WalkCommand::REF)
                 .err()
                 .map(|error| error.code()),
             Some(codes::REF_DANGLING),
@@ -493,11 +493,11 @@ fn reload_rereg_commands_same_names() -> Outcome {
         );
         assert_eq!(back.fingerprint(), fingerprint, "round {round}");
         assert_eq!(back.generation(), 1 + 2 * round, "round {round}");
-        let id = back.resolve(&demo::Walk::REF)?;
+        let id = back.resolve(&demo::WalkCommand::REF)?;
         assert_eq!(back.decl(id).map(|decl| decl.name), Some("demo.walk.run"));
         assert!(core::ptr::eq(
             back.decl(id).ok_or("decl")?,
-            <demo::Walk as TypedCommand>::DECL
+            <demo::WalkCommand as TypedCommand>::DECL
         ));
         previous = back;
     }
@@ -507,5 +507,5 @@ fn reload_rereg_commands_same_names() -> Outcome {
 #[test]
 fn no_result_is_the_foundations() {
     // The arguments of `demo.bake.run` are the foundation's own empty type.
-    let _: <demo::Bake as TypedCommand>::Args = NoResult::default();
+    let _: <demo::BakeCommand as TypedCommand>::Args = NoResult::default();
 }
