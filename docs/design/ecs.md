@@ -5278,6 +5278,13 @@ statut et le bloc « Validation » ne changent pas.
 | 6 | option `cell-key-128` : le repli sur 64 bits mélange les 128 bits par un vrai hachage (un tour de `draw::block`), au lieu d'un XOR qui fait se croiser les champs ; les valeurs publiées du test changent | §3.22 |
 | 7 | des variantes d'`EcsError` justes pour un numéro d'archétype inconnu, l'échec d'ouverture d'un compte mémoire et le débordement d'une colonne, au lieu de `UnknownType` et `Full` | §4 |
 
+**Amendement 12 (2026-11-23, validé par DEC-233)** : ce que la relecture d'`ecs-L3` (tour 2) a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | un changement de structure du monde se signale par un drapeau « changement en cours », seul sur sa ligne de cache, par exclusion croisée : le changement pose le drapeau, barrière, puis vérifie que les magasins visés sont libres ; une part emprunte sa propre cellule, barrière, lit le drapeau et rend `Busy` s'il est posé. Côté part, une seule lecture d'une ligne que personne n'écrit pendant une frame ; les deux opérations atomiques par magasin et par tâche du §3 restent les seules écritures | §3, T-ECS-1 |
+| 2 | `reserve_rows(archetype, rows, group: Option<GroupKey>)` réserve les lignes et la liste de blocs du groupe nommé (le groupe sans clé si `None`) ; aucune allocation ensuite pour ce groupe | §4 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
