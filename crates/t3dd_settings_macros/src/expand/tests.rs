@@ -139,7 +139,8 @@ fn default_exists_once() -> Result<(), String> {
             /// A default per key.
             #[reflect(range(0..=99_999), unit = "none")]
             #[setting(default = 6543, machine = none, origin = "reasoning: a test",
-                      sources = "project", writer = author, keys = "kit_channels")]
+                      sources = "project", writer = author, keys = "kit_channels",
+                      renamed_from = ["kit.former_level.*"])]
             level: KeyedSetting<u32>,
         }
     };
@@ -195,6 +196,17 @@ fn default_exists_once() -> Result<(), String> {
     )?;
     holds(&code, "3u16 => self . level . read (key)")?;
     holds(&code, "3u16 => self . level . write (key , value)")?;
+    // Its former name is a template too: each key replaces its `*`, checked aside.
+    holds(&code, "renamed_from : & [\"kit.former_level.*\"]")?;
+    holds(
+        &code,
+        ":: t3dd_reflect :: derive_support :: is_name_segment (\"former_level\")",
+    )?;
+    if count(&code, "is_name_segment (\"*\")") != 0 {
+        return Err(format!(
+            "the `*` of a template is checked as a name: {code}"
+        ));
+    }
     Ok(())
 }
 
@@ -388,7 +400,8 @@ fn interior_mutability_refused() -> Result<(), String> {
             ),
         )?;
     }
-    Ok(())
+    // A type of the author whose name only begins like an atomic passes.
+    written(&of_type(parse_quote!(AtomicityMode))).map(drop)
 }
 
 #[test]
@@ -556,6 +569,7 @@ fn numbers_are_bounded_and_have_a_unit_at_compile_time() -> Result<(), String> {
         "const fn admitted < T : :: t3dd_settings :: SettingType > () { } admitted :: < u8 >",
         ":: t3dd_reflect :: derive_support :: is_name_segment (\"shadow\")",
         ":: t3dd_reflect :: derive_support :: is_name_segment (\"cascades\")",
+        ":: t3dd_reflect :: derive_support :: is_name_segment (\"shadow_budget\")",
     ] {
         holds(&code, part)?;
     }
@@ -640,7 +654,26 @@ fn attribute_forms_refused() -> Result<(), String> {
     ] {
         holds(&refused(&one_setting(setting))?, refusal)?;
     }
-    Ok(())
+    // An attribute that does not read does not hide the refusals of the other fields.
+    let input: DeriveInput = parse_quote! {
+        #[settings(domain = "kit", group = none)]
+        struct KitSettings {
+            /// No writer.
+            #[setting(default = true, machine = none, origin = "reasoning: a test",
+                      sources = "project")]
+            first: bool,
+            /// A writer that does not exist.
+            #[setting(default = true, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = nobody)]
+            second: bool,
+        }
+    };
+    let text = refused(&input)?;
+    holds(
+        &text,
+        "the setting `kit.first` does not say who may change it in a shipped game",
+    )?;
+    holds(&text, "this is `author` or `player`")
 }
 
 #[test]
@@ -692,6 +725,19 @@ fn set_shapes_refused() -> Result<(), String> {
                 }
             },
             "would share its constant with the declaration of the set, `KitSettings::DECL`",
+        ),
+        (
+            parse_quote! {
+                #[settings(domain = "kit", group = none)]
+                struct KitSettings {
+                    /// Named like the declaration once in capitals.
+                    #[reflect(rename = "decl_flag")]
+                    #[setting(default = true, machine = none, origin = "reasoning: a test",
+                              sources = "project", writer = author)]
+                    Decl: bool,
+                }
+            },
+            "a setting named `decl_flag` would share its constant with the declaration of the set",
         ),
     ] {
         holds(&refused(&input)?, refusal)?;

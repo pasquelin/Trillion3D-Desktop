@@ -202,37 +202,33 @@ fn default_exists_once() {
     );
     // The registry resolves to it, per host, and the rule follows the facts.
     let facts = FactSet::new().with("memory.allowed_bytes", FactValue::Unsigned(4_096 << 20));
-    let registry = registry(HostProfile::Development, facts);
+    let development_registry = registry(HostProfile::Development, facts);
     assert_eq!(
-        value(&registry, "shadow.cascades"),
+        value(&development_registry, "shadow.cascades"),
         SettingValue::Unsigned(4)
     );
     assert_eq!(
-        value(&registry, "shadow.distance"),
+        value(&development_registry, "shadow.distance"),
         SettingValue::Float(250.0)
     );
     assert_eq!(
-        value(&registry, "shadow.atlas_size"),
+        value(&development_registry, "shadow.atlas_size"),
         SettingValue::Unsigned(4_096)
     );
     assert_eq!(
-        value(&registry, "shadow.bias.spot"),
+        value(&development_registry, "shadow.bias.spot"),
         SettingValue::Unsigned(3)
     );
-    let registry = shipped_registry();
+    // A shipped game's registry, on a machine that tells nothing.
+    let shipped_registry = registry(HostProfile::ShippedGame, FactSet::new());
     assert_eq!(
-        value(&registry, "shadow.distance"),
+        value(&shipped_registry, "shadow.distance"),
         SettingValue::Float(120.0)
     );
     assert_eq!(
-        value(&registry, "shadow.bias.sun"),
+        value(&shipped_registry, "shadow.bias.sun"),
         SettingValue::Unsigned(2)
     );
-}
-
-/// A shipped game's registry, on a machine that tells nothing.
-fn shipped_registry() -> SettingsRegistry {
-    registry(HostProfile::ShippedGame, FactSet::new())
 }
 
 #[test]

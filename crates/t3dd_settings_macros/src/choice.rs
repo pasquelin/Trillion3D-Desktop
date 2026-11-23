@@ -3,14 +3,11 @@
 //! written, the order of their names in the reflection (`snake_case`, by `#[derive(Reflect)]`).
 //! Never a text, never a conversion: a rank past the variants is refused.
 
-use proc_macro2::{Span, TokenStream};
+use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{Data, DeriveInput, Fields, Ident};
+use syn::{Data, DeriveInput, Fields};
 
-/// A local name of the expansion, invisible to the code of the crate that derives.
-fn local(name: &str) -> Ident {
-    Ident::new(name, Span::mixed_site())
-}
+use crate::expand::{local, settings_crate};
 
 /// Writes the `SettingType` of a closed choice.
 pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
@@ -55,7 +52,7 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
         variants.push(&variant.ident);
         ranks.push(rank);
     }
-    let s = quote!(::t3dd_settings);
+    let s = settings_crate();
     let (value, rank) = (local("value"), local("rank"));
     let mismatch = quote!(::core::result::Result::Err(#s::KindMismatch));
     Ok(quote! {

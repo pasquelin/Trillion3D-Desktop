@@ -18,8 +18,9 @@ design = "docs/design/reglages.md"
 
 # The analysis of the syntax, and nothing of the engine (docs/design/reglages.md §10, §14 lot
 # L2): the expansion names `t3dd_settings` and `t3dd_reflect`, which a crate that declares
-# settings depends on. No dependency for the tests either: `t3dd_settings` depends on this
-# crate, and the graph of the workspace refuses any cycle, development edges included.
+# settings depends on, and `t3dd_base` for a default `by_host` (amendment 11, point 4). No
+# dependency for the tests either: `t3dd_settings` depends on this crate, and the graph of
+# the workspace refuses any cycle, development edges included.
 [dependencies]
 syn = { workspace = true }
 quote = { workspace = true }

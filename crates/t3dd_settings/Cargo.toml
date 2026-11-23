@@ -22,7 +22,9 @@ web-target = true
 # is public: a selector holds an interned name, and the fingerprint of the simulation
 # settings is a content hash. t3dd_math is public: its small vectors are types a setting
 # holds. t3dd_settings_macros is public: its two derivations are re-exported, so that a crate
-# that declares settings names this crate alone.
+# that declares settings takes them from this crate; it also depends on t3dd_reflect for the
+# reflection every set derives, and on t3dd_base for a default `by_host` (reglages.md,
+# amendment 11, point 4).
 public-deps = ["t3dd_base", "t3dd_reflect", "t3dd_collections", "t3dd_math", "t3dd_settings_macros"]
 
 [features]

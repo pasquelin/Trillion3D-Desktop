@@ -3,7 +3,7 @@
 //! structure is what the systems read.
 //!
 //! Work package P1, lot L2. Design: `docs/design/reglages.md` (§3.3, §3.17, §3.18, §3.20,
-//! §4, §14; amendments 3 to 10, §15).
+//! §4, §14; amendments 3 to 11, §15).
 //!
 //! The derivation writes what a person would write by hand with the types of `t3dd_settings`
 //! (as `t3dd_settings` declares its own settings, `setting.*`): a static `SettingSetDecl`, one

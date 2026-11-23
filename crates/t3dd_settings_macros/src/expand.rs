@@ -38,10 +38,11 @@ const KEY_SEGMENT: &str = "*";
 /// The name of the constant that holds the declaration of the set.
 const DECL_CONSTANT: &str = "DECL";
 /// The types whose value changes behind a shared reference: a read of a setting is a plain
-/// load of a field, which they would make something else (§3.9). Matched on the last
-/// segment of a path; the atomics by their prefix. The raw cell of the standard library is
-/// not listed: it is not shared between threads, which `Reflect` asks of every set.
-const INTERIOR_MUTABILITY: [&str; 9] = [
+/// load of a field, which they would make something else (§3.9). Matched on each segment of
+/// a path, by its exact name, so that a type of the author named `AtomicityMode` passes. The
+/// raw cell of the standard library is not listed: it is not shared between threads, which
+/// `Reflect` asks of every set.
+const INTERIOR_MUTABILITY: [&str; 21] = [
     "Cell",
     "RefCell",
     "OnceCell",
@@ -51,9 +52,19 @@ const INTERIOR_MUTABILITY: [&str; 9] = [
     "Mutex",
     "RwLock",
     "ReentrantLock",
+    "AtomicBool",
+    "AtomicI8",
+    "AtomicI16",
+    "AtomicI32",
+    "AtomicI64",
+    "AtomicIsize",
+    "AtomicU8",
+    "AtomicU16",
+    "AtomicU32",
+    "AtomicU64",
+    "AtomicUsize",
+    "AtomicPtr",
 ];
-/// The prefix of the atomic types of the standard library.
-const ATOMIC_PREFIX: &str = "Atomic";
 /// The container of an optional value.
 const OPTION: &str = "Option";
 /// The container of a list of settings.
@@ -64,7 +75,7 @@ const KEYED_SETTING: &str = "KeyedSetting";
 const TEXT: &str = "String";
 
 /// The path of the registry, as the expansion names it.
-fn settings_crate() -> TokenStream {
+pub(crate) fn settings_crate() -> TokenStream {
     quote!(::t3dd_settings)
 }
 
@@ -74,7 +85,7 @@ fn reflect_crate() -> TokenStream {
 }
 
 /// A local name of the expansion, invisible to the code of the crate that derives.
-fn local(name: &str) -> Ident {
+pub(crate) fn local(name: &str) -> Ident {
     Ident::new(name, Span::mixed_site())
 }
 
@@ -94,7 +105,7 @@ impl Refusals {
         self.push(syn::Error::new(span, text));
     }
 
-    /// Adds `error`.
+    /// Adds `error`, an attribute that does not read.
     fn push(&mut self, error: syn::Error) {
         match &mut self.0 {
             Some(all) => all.combine(error),
@@ -162,8 +173,7 @@ fn holder_of(ty: &Type) -> (Holder, Option<&Type>) {
 fn interior_mutability(ty: &Type) -> Option<&Ident> {
     match bare(ty) {
         Type::Path(path) => path.path.segments.iter().find_map(|segment| {
-            let name = segment.ident.to_string();
-            if INTERIOR_MUTABILITY.contains(&name.as_str()) || name.starts_with(ATOMIC_PREFIX) {
+            if INTERIOR_MUTABILITY.iter().any(|name| segment.ident == name) {
                 return Some(&segment.ident);
             }
             match &segment.arguments {
@@ -193,6 +203,8 @@ struct SettingField<'a> {
     ty: &'a Type,
     /// What it holds.
     holder: Holder,
+    /// The type of its item, when it is a container.
+    item: Option<&'a Type>,
     /// Its rank, in the set and in the reflection.
     rank: u16,
     /// The name of its field in the reflection.
@@ -253,13 +265,25 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
             );
             break;
         };
-        let attrs = SettingAttrs::read(&field.attrs)?;
-        let reflect = ReflectFieldAttrs::read(&field.attrs)?;
+        // An attribute that does not read is one refusal among the others: the next fields
+        // are still checked, so that one compilation names every refusal.
+        let (attrs, reflect) = match (
+            SettingAttrs::read(&field.attrs),
+            ReflectFieldAttrs::read(&field.attrs),
+        ) {
+            (Ok(attrs), Ok(reflect)) => (attrs, reflect),
+            (attrs, reflect) => {
+                for error in [attrs.err(), reflect.err()].into_iter().flatten() {
+                    refusals.push(error);
+                }
+                continue;
+            }
+        };
         let (field_name, field_name_span) = match &reflect.rename {
             Some(rename) => (rename.value(), rename.span()),
             None => (field_ident.unraw().to_string(), field_ident.span()),
         };
-        let (holder, _) = holder_of(&field.ty);
+        let (holder, item) = holder_of(&field.ty);
         let mut name = format!("{}.{field_name}", domain.value());
         if holder == Holder::Keyed {
             name.push('.');
@@ -269,6 +293,7 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
             ident: field_ident,
             ty: &field.ty,
             holder,
+            item,
             rank,
             field_name,
             field_name_span,
@@ -324,7 +349,7 @@ fn check_field(
             ),
         );
     }
-    if field.ident.unraw() == DECL_CONSTANT.to_lowercase() {
+    if constant_name(field.ident) == DECL_CONSTANT {
         refusals.at(
             span,
             format!(
@@ -521,12 +546,11 @@ fn check_type(field: &SettingField, refusals: &mut Refusals) {
         );
         return;
     }
-    let (holder, item) = holder_of(field.ty);
-    let Some(item) = item else {
+    let Some(item) = field.item else {
         return;
     };
     let (inner, _) = holder_of(item);
-    let refusal = match (holder, inner) {
+    let refusal = match (field.holder, inner) {
         (Holder::Optional, Holder::Optional) => {
             Some("an optional setting holds one value or none, never an optional one")
         }
@@ -611,7 +635,7 @@ fn setting_decl(field: &SettingField) -> TokenStream {
     let attrs = &field.attrs;
     let name = LitStr::new(&field.name, field.field_name_span);
     let rank = u32::from(field.rank);
-    let default = match attrs.default.as_ref().map(|default| &default.value) {
+    let default = match attrs.default_rule() {
         Some(DefaultAttr::ByHost { .. }) => quote!(#s::DefaultRule::ByHost),
         Some(DefaultAttr::Derived { rule, reads }) => {
             quote!(#s::DefaultRule::Derived { rule: #rule, reads: &[#(#reads),*] })
@@ -786,15 +810,12 @@ fn write_set(
     );
     let decls = fields.iter().map(setting_decl);
 
-    let by_host = fields.iter().any(|field| {
-        matches!(
-            field.attrs.default.as_ref().map(|default| &default.value),
-            Some(DefaultAttr::ByHost { .. })
-        )
-    });
+    let by_host = fields
+        .iter()
+        .any(|field| matches!(field.attrs.default_rule(), Some(DefaultAttr::ByHost { .. })));
     let any_derived = fields.iter().any(|field| {
         matches!(
-            field.attrs.default.as_ref().map(|default| &default.value),
+            field.attrs.default_rule(),
             Some(DefaultAttr::Derived { .. })
         )
     });
@@ -889,9 +910,8 @@ fn write_set(
     let keyed_methods = if keyed.is_empty() {
         TokenStream::new()
     } else {
-        let ranks = keyed.iter().map(|field| field.rank);
+        let ranks: Vec<u16> = keyed.iter().map(|field| field.rank).collect();
         let members: Vec<&Ident> = keyed.iter().map(|field| field.ident).collect();
-        let ranks_again = ranks.clone();
         quote! {
             fn read_keyed(&self, #field: #s::FieldIndex, #key: usize) -> #s::SettingValue {
                 match #field.0 {
@@ -906,14 +926,14 @@ fn write_set(
                 #value: &#s::SettingValue,
             ) -> ::core::result::Result<(), #s::KindMismatch> {
                 match #field.0 {
-                    #(#ranks_again => self.#members.write(#key, #value),)*
+                    #(#ranks => self.#members.write(#key, #value),)*
                     _ => #mismatch,
                 }
             }
         }
     };
 
-    let checks = compile_checks(ident, domain, fields);
+    let checks = compile_checks(ident, domain, set.group.as_ref(), fields);
     let count = fields.len();
     let field_count = format!(
         "every field of `{owner}` is a setting the reflection describes, in the same order"
@@ -1000,7 +1020,12 @@ fn write_set(
 
 /// The checks at compile time: each type admitted, each number bounded and with its unit,
 /// each name in the grammar of the names of the engine.
-fn compile_checks(ident: &Ident, domain: &LitStr, fields: &[SettingField]) -> TokenStream {
+fn compile_checks(
+    ident: &Ident,
+    domain: &LitStr,
+    group: Option<&GroupAttr>,
+    fields: &[SettingField],
+) -> TokenStream {
     let (s, r) = (settings_crate(), reflect_crate());
     let mut checks = name_checks(
         domain,
@@ -1011,13 +1036,23 @@ fn compile_checks(ident: &Ident, domain: &LitStr, fields: &[SettingField]) -> To
             domain.value()
         ),
     );
+    if let Some(GroupAttr::Named(group)) = group {
+        checks.extend(name_checks(
+            group,
+            false,
+            &format!(
+                "the group of render levels `{}` of `{ident}` is outside `[a-z][a-z0-9_]*`",
+                group.value()
+            ),
+        ));
+    }
     let desc = quote!(<#ident as #r::Reflected>::TYPE_DESC);
     for field in fields {
         let name = &field.name;
         let rank = usize::from(field.rank);
         let ty = field.ty;
         let span = ty.span();
-        let admitted_type = match (field.holder, holder_of(ty).1) {
+        let admitted_type = match (field.holder, field.item) {
             (Holder::Keyed, Some(item)) => item,
             _ => ty,
         };
@@ -1090,6 +1125,9 @@ fn text_checks(field: &SettingField) -> TokenStream {
     if let Some(keys) = &attrs.keys {
         segment(keys, "set of keys");
     }
+    if let Some(GroupAttr::Named(group)) = &attrs.group {
+        segment(group, "group of render levels");
+    }
     for rebuilt in attrs.rebuilds.iter().flatten() {
         segment(rebuilt, "rebuilt part");
     }
@@ -1116,18 +1154,19 @@ fn text_checks(field: &SettingField) -> TokenStream {
             ),
         ));
     };
-    if let Some(DefaultAttr::Derived { reads, .. }) =
-        attrs.default.as_ref().map(|default| &default.value)
-    {
+    if let Some(DefaultAttr::Derived { reads, .. }) = attrs.default_rule() {
         for read in reads {
             dotted(read, true, "read");
         }
     }
+    // The former names and the replacement of a setting per key are templates, like its
+    // name: each key replaces their last segment `*` (`journal.former_level.*`).
+    let keyed = field.holder == Holder::Keyed;
     for former in attrs.renamed_from.iter().flatten() {
-        dotted(former, false, "former name");
+        dotted(former, keyed, "former name");
     }
     if let Some((replaced_by, _)) = &attrs.deprecated {
-        dotted(replaced_by, false, "replacement");
+        dotted(replaced_by, keyed, "replacement");
     }
     checks
 }

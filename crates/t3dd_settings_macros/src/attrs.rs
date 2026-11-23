@@ -217,19 +217,19 @@ fn set_once<T>(slot: &mut Option<T>, value: T, meta: &ParseNestedMeta) -> syn::R
     Ok(())
 }
 
-/// The word `ident` among `words`; refused with the list `expected` otherwise.
-fn word_of<T: Copy>(ident: &Ident, words: Words<T>, expected: &str) -> syn::Result<T> {
+/// The variant `text` names among `words`.
+fn find_word<T: Copy>(words: Words<T>, text: &str) -> Option<T> {
     words
         .iter()
-        .find(|(text, _)| ident == text)
-        .map(|(_, word)| *word)
-        .ok_or_else(|| syn::Error::new(ident.span(), format!("this is {expected}")))
+        .find(|(word, _)| *word == text)
+        .map(|(_, value)| *value)
 }
 
-/// Reads `= <word>` among `words`.
+/// Reads `= <word>` among `words`; refused with the list `expected` otherwise.
 fn word_value<T: Copy>(meta: &ParseNestedMeta, words: Words<T>, expected: &str) -> syn::Result<T> {
     let ident: Ident = meta.value()?.parse()?;
-    word_of(&ident, words, expected)
+    find_word(words, &ident.to_string())
+        .ok_or_else(|| syn::Error::new(ident.span(), format!("this is {expected}")))
 }
 
 /// Reads `= "…"`.
@@ -358,11 +358,7 @@ fn origin_value(meta: &ParseNestedMeta) -> syn::Result<At<(OriginKind, String)>>
         )
     };
     let (prefix, rest) = value.split_once(':').ok_or_else(refused)?;
-    let kind = OriginKind::WORDS
-        .iter()
-        .find(|(word, _)| *word == prefix.trim())
-        .map(|(_, kind)| *kind)
-        .ok_or_else(refused)?;
+    let kind = find_word(OriginKind::WORDS, prefix.trim()).ok_or_else(refused)?;
     let rest = rest.trim();
     if rest.is_empty() {
         return Err(refused());
@@ -378,19 +374,15 @@ fn sources_value(meta: &ParseNestedMeta) -> syn::Result<At<Vec<SourceWord>>> {
     let text = text_value(meta)?;
     let mut sources = Vec::new();
     for part in text.value().split(',').map(str::trim) {
-        let source = SourceWord::WORDS
-            .iter()
-            .find(|(word, _)| *word == part)
-            .map(|(_, source)| *source)
-            .ok_or_else(|| {
-                syn::Error::new(
-                    text.span(),
-                    format!(
-                        "`{part}` is not a source: `project`, `platform`, `scene`, `user` or \
-                         `session`, separated by commas; the default is always one"
-                    ),
-                )
-            })?;
+        let source = find_word(SourceWord::WORDS, part).ok_or_else(|| {
+            syn::Error::new(
+                text.span(),
+                format!(
+                    "`{part}` is not a source: `project`, `platform`, `scene`, `user` or \
+                     `session`, separated by commas; the default is always one"
+                ),
+            )
+        })?;
         if sources.contains(&source) {
             return Err(syn::Error::new(
                 text.span(),
@@ -550,6 +542,11 @@ impl SetAttrs {
 }
 
 impl SettingAttrs {
+    /// How the default is made, when one is given.
+    pub(crate) fn default_rule(&self) -> Option<&DefaultAttr> {
+        self.default.as_ref().map(|default| &default.value)
+    }
+
     /// Reads the attributes of a setting.
     pub(crate) fn read(attrs: &[Attribute]) -> syn::Result<Self> {
         let mut read = Self::default();
