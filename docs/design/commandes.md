@@ -4146,6 +4146,24 @@ le bloc « Validation » ne changent pas.
 | 7 | un point de reprise est verrouillé tant que son travail tourne ; le ménage n'efface jamais un point dont le verrou n'est pas libre (travail vivant d'un autre processus) | §3.4 |
 | 8 | la fin d'une connexion retire de la table des confirmations les appels de cette source, approuvés compris | §3.13 |
 
+**Amendement 11 (2026-11-23, validé par DEC-233)** : ce que les corrections du tour 3 de `commandes-L1` ont précisé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | le nombre de pertes est exact pour un abonnement ; pour une lecture par numéro (`event.read` sans abonnement), c'est une borne haute (au plus ce que l'anneau a écrasé, au plus l'écart de numéros), exacte quand le sujet est seul à émettre | §3.10 |
+| 2 | formes candidates de la recherche : un mot de trois lettres ou moins n'a que lui-même ; `-ies` donne aussi `-y` (complète l'amendement 10 point 3) | §3.12.2 |
+| 3 | une écriture relit `pending/` au plus une fois, quand elle trouve une fiche qu'aucune lecture n'a nommée ; le verrou de chaque fichier est rendu juste après son renommage, et le journal de rejeu garde la prise du verrou (un rejeu ne recrée jamais le temporaire) | §3.6 |
+
+**Amendement 12 (2026-11-23, validé par DEC-233)** : ce que la conformité de `commandes-L1` a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | le verrou d'un point de reprise est pris sur un fichier voisin qui ne se lit jamais (`<nom>.lock`), tenu tant que le travail tourne ; le ménage teste ce fichier ; le point de reprise lui-même se lit toujours, Windows compris ; précise l'amendement 10 point 7 | §3.4 |
+| 2 | `job.resume` d'un point de reprise lit et retire le point d'abord, puis lance le travail : aucune opération de stockage après le lancement (un rejeu ne relance jamais) | §3.4 |
+| 3 | un pas de `command.run_batch` refuse une commande `Phase::Immediate` (elle se joue sur le fil de l'appelant, jamais à une frontière) ; le résultat gardé d'un travail se lit sous un verrou, sur le fil de l'appelant seulement, jamais dans une frame ; remplace « `job.status` lit sans verrou » du §3.15 | §3.11, §3.15 |
+| 4 | une marque de pertes écrasée ne compte pas comme un événement perdu : le compte d'un abonnement reste exact | §3.10 |
+| 5 | une fiche de `pending/` dont un temporaire est encore verrouillé (écriture d'un autre processus en cours) n'est pas reprise : l'écriture répond `busy`, à réessayer | §3.6 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
