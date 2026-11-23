@@ -1,0 +1,1218 @@
+//! The one gate (docs/design/commandes.md §3.5.1): `Registry::call`, for every origin. It
+//! never panics and always gives an envelope. In order: the name, the scopes, the
+//! availability, the arguments (read and bounded in one pass by the reflection, then the
+//! stamp of a game action), the confirmation, the key of request, then the queue of the
+//! phase. The context of a handler carries neither the surface nor the client.
+
+use core::fmt::Write as _;
+use core::sync::atomic::Ordering;
+
+use serde::de::DeserializeSeed;
+use t3dd_base::{BuiltDetail, MessageTemplate, PlayerId, RationalTime, TickIndex, TrackId};
+use t3dd_reflect::{NameRule, Reflect, ReflectSeed, UnknownFields, ValueToSerde};
+
+use crate::codes;
+use crate::context::{CallSite, ControlCtx, ObserveCtx};
+use crate::decl::{
+    Applied, CommandDecl, CommandId, Entry, Phase, Plan, PlayKind, Scope, WhenModuleOff,
+};
+use crate::endpoint::{CallSource, Grants};
+use crate::envelope::{Envelope, Status, Warnings};
+use crate::error::{BUILT, CommandError, built};
+use crate::ids::{CallOrigin, InvocationId, SourceId, StepGroup};
+use crate::play::{DateKind, DateTarget, PlayStamp, StampTarget, TimeBaseIndex};
+use crate::registry::Registry;
+use crate::settings::{LiveSettings, NS_PER_MS};
+
+/// The arguments of a call: JSON read by the reflection, or a value already typed (the
+/// interface, the code of the game).
+pub enum CallArgs<'a> {
+    /// A JSON text.
+    Json(&'a str),
+    /// A value of the type of the arguments.
+    Value(Box<dyn Reflect>),
+}
+
+/// The stamp a script line or a remote client brings: reimposed by the gate.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct RecordedStamp {
+    /// The player recorded.
+    pub player: PlayerId,
+    /// The source recorded.
+    pub source: SourceId,
+    /// The number recorded.
+    pub seq: u32,
+}
+
+/// One call, as a surface gives it.
+pub struct CallRequest<'a> {
+    /// The name of the command.
+    pub name: &'a str,
+    /// The arguments.
+    pub args: CallArgs<'a>,
+    /// The track; the main track when absent.
+    pub track: Option<TrackId>,
+    /// Whether it is a dry run.
+    pub dry_run: bool,
+    /// How long the caller waits for a job, in milliseconds.
+    pub wait_ms: u32,
+    /// The key of request: calling again with it gives the kept result.
+    pub request_key: Option<&'a str>,
+    /// The date of a game action or of a dated command.
+    pub at: Option<DateTarget>,
+    /// The stamp reimposed by a script or brought by a remote client.
+    pub recorded: Option<RecordedStamp>,
+    /// What groups the step (a batch, a gesture).
+    pub group: StepGroup,
+}
+
+impl<'a> CallRequest<'a> {
+    /// A call of `name` with JSON arguments.
+    pub fn json(name: &'a str, args: &'a str) -> Self {
+        Self {
+            name,
+            args: CallArgs::Json(args),
+            track: None,
+            dry_run: false,
+            wait_ms: 0,
+            request_key: None,
+            at: None,
+            recorded: None,
+            group: StepGroup::Call,
+        }
+    }
+
+    /// A call of `name` with typed arguments.
+    pub fn value(name: &'a str, args: Box<dyn Reflect>) -> Self {
+        Self {
+            args: CallArgs::Value(args),
+            ..Self::json(name, "")
+        }
+    }
+
+    /// On `track`.
+    #[must_use]
+    pub fn on(mut self, track: TrackId) -> Self {
+        self.track = Some(track);
+        self
+    }
+
+    /// As a dry run.
+    #[must_use]
+    pub fn dry_run(mut self) -> Self {
+        self.dry_run = true;
+        self
+    }
+
+    /// With a key of request.
+    #[must_use]
+    pub fn key(mut self, key: &'a str) -> Self {
+        self.request_key = Some(key);
+        self
+    }
+
+    /// Dated.
+    #[must_use]
+    pub fn at(mut self, date: DateTarget) -> Self {
+        self.at = Some(date);
+        self
+    }
+
+    /// Waiting up to `wait_ms` for a job.
+    #[must_use]
+    pub fn wait(mut self, wait_ms: u32) -> Self {
+        self.wait_ms = wait_ms;
+        self
+    }
+}
+
+/// What the gate gives back: the envelope now, or the number of a call whose envelope comes
+/// through the outbound queue.
+pub enum CallTicket {
+    /// The envelope.
+    Ready(Box<Envelope>),
+    /// Queued for the boundary of its track: its envelope comes later.
+    Queued(InvocationId),
+}
+
+impl CallTicket {
+    /// The envelope, when ready.
+    pub fn ready(self) -> Option<Box<Envelope>> {
+        match self {
+            Self::Ready(envelope) => Some(envelope),
+            Self::Queued(_) => None,
+        }
+    }
+}
+
+/// What the checks of the gate decided.
+enum Checked {
+    /// Run the command.
+    Run(&'static CommandDecl),
+    /// Give back the result kept for the key of request.
+    Kept(Box<Envelope>),
+}
+
+/// The main track: the one that accepts the global commands.
+pub const MAIN_TRACK: TrackId = TrackId::from_raw(0);
+
+/// The confirmations that wait for a person: fixed places, each a box of one call.
+pub(crate) struct Confirmations {
+    /// The places, as many as `confirmation.max_pending`; taken and given back under the
+    /// lock, by the gate and the endpoints only, never by a frame.
+    table: std::sync::Mutex<ConfirmTable>,
+    /// The size the table has: read in one atomic word by the service lot, which takes the
+    /// lock only when `confirmation.max_pending` differs.
+    size: core::sync::atomic::AtomicU32,
+}
+
+#[derive(Default)]
+struct ConfirmTable {
+    places: Vec<Option<Parked>>,
+    /// The number of the next token.
+    next: u32,
+}
+
+/// A call waiting for a person.
+struct Parked {
+    token: u64,
+    call: Box<Envelope>,
+    expires_ns: u64,
+    /// What the call would do, said with the request.
+    plan: String,
+    /// A person approved: its source takes it again, with itself (`service_waits`).
+    approved: bool,
+}
+
+impl Parked {
+    /// Still waiting for a person: neither approved nor past its time.
+    fn waits(&self, now_ns: u64) -> bool {
+        self.expires_ns > now_ns && !self.approved
+    }
+}
+
+/// A call parked, as `confirmation.list` reads it.
+pub(crate) struct ParkedView {
+    pub(crate) token: u64,
+    pub(crate) command: Option<CommandId>,
+    pub(crate) plan: String,
+}
+
+impl Confirmations {
+    pub(crate) fn new(count: u32) -> Self {
+        let mut table = ConfirmTable::default();
+        table
+            .places
+            .resize_with(usize::try_from(count.max(1)).unwrap_or(1), || None);
+        Self {
+            table: std::sync::Mutex::new(table),
+            size: core::sync::atomic::AtomicU32::new(count.max(1)),
+        }
+    }
+
+    /// Whether the table must take the size `count`: one atomic read.
+    pub(crate) fn needs_size(&self, count: u32) -> bool {
+        self.size.load(Ordering::Acquire) != count.max(1)
+    }
+
+    /// Takes the expired calls out, for their callers to be told.
+    #[expect(
+        clippy::vec_box,
+        reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
+    )]
+    fn expire(table: &mut ConfirmTable, now_ns: u64, out: &mut Vec<Box<Envelope>>) {
+        for place in &mut table.places {
+            // An approved call waits for its source, past its time too: a person said yes.
+            if place
+                .as_ref()
+                .is_some_and(|parked| !parked.approved && parked.expires_ns <= now_ns)
+                && let Some(parked) = place.take()
+            {
+                out.push(parked.call);
+            }
+        }
+    }
+
+    /// Parks a call until a person approves: its token, or the call back when every place
+    /// is taken. The calls past their time are given back in `expired`.
+    #[expect(
+        clippy::vec_box,
+        reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
+    )]
+    fn park(
+        &self,
+        call: Box<Envelope>,
+        plan: String,
+        now_ns: u64,
+        ttl_ns: u64,
+        expired: &mut Vec<Box<Envelope>>,
+    ) -> Result<u64, Box<Envelope>> {
+        let Ok(mut table) = self.table.lock() else {
+            return Err(call);
+        };
+        Self::expire(&mut table, now_ns, expired);
+        let Some(rank) = table.places.iter().position(Option::is_none) else {
+            return Err(call);
+        };
+        table.next = table.next.wrapping_add(1).max(1);
+        let token = (u64::try_from(rank).unwrap_or(u64::MAX) << 32) | u64::from(table.next);
+        table.places[rank] = Some(Parked {
+            token,
+            call,
+            expires_ns: now_ns.saturating_add(ttl_ns),
+            plan,
+            approved: false,
+        });
+        Ok(token)
+    }
+
+    /// Takes the call of `token`, when it still waits.
+    pub(crate) fn take(&self, token: u64, now_ns: u64) -> Option<Box<Envelope>> {
+        let mut table = self.table.lock().ok()?;
+        let place = table
+            .places
+            .iter_mut()
+            .find(|place| place.as_ref().is_some_and(|parked| parked.token == token))?;
+        // Past its time, or approved already (its source takes it): not to be taken.
+        if place
+            .as_ref()
+            .is_some_and(|parked| parked.approved || parked.expires_ns <= now_ns)
+        {
+            return None;
+        }
+        place.take().map(|parked| parked.call)
+    }
+
+    /// Marks the call of `token` approved: its source takes it again. Its command.
+    fn approve(&self, token: u64, now_ns: u64) -> Option<Option<CommandId>> {
+        let mut table = self.table.lock().ok()?;
+        let parked = table.places.iter_mut().flatten().find(|parked| {
+            parked.token == token && !parked.approved && parked.expires_ns > now_ns
+        })?;
+        parked.approved = true;
+        Some(parked.call.command)
+    }
+
+    /// The calls of `source` a person approved, and those past their time.
+    #[expect(
+        clippy::vec_box,
+        reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
+    )]
+    fn take_settled(
+        &self,
+        source: crate::ids::SourceId,
+        now_ns: u64,
+    ) -> (Vec<Box<Envelope>>, Vec<Box<Envelope>>) {
+        let (mut approved, mut expired) = (Vec::new(), Vec::new());
+        if let Ok(mut table) = self.table.lock() {
+            Self::expire(&mut table, now_ns, &mut expired);
+            for place in &mut table.places {
+                if place.as_ref().is_some_and(|parked| {
+                    parked.approved && parked.call.invocation.source == source
+                }) && let Some(parked) = place.take()
+                {
+                    approved.push(parked.call);
+                }
+            }
+        }
+        (approved, expired)
+    }
+
+    /// Takes every call of `source` out of the table, approved ones included: its
+    /// connection ended, no one is left to take them again nor to be told.
+    pub(crate) fn drop_source(&self, source: crate::ids::SourceId) {
+        let Ok(mut table) = self.table.lock() else {
+            return;
+        };
+        for place in &mut table.places {
+            if place
+                .as_ref()
+                .is_some_and(|parked| parked.call.invocation.source == source)
+            {
+                *place = None;
+            }
+        }
+    }
+
+    /// Takes the size of `confirmation.max_pending`: the calls past a smaller table are
+    /// given back, for their callers to be told.
+    #[expect(
+        clippy::vec_box,
+        reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
+    )]
+    pub(crate) fn resize(&self, count: u32, out: &mut Vec<Box<Envelope>>) {
+        let Ok(mut table) = self.table.lock() else {
+            return;
+        };
+        self.size.store(count.max(1), Ordering::Release);
+        let count = usize::try_from(count.max(1)).unwrap_or(1);
+        if table.places.len() == count {
+            return;
+        }
+        if table.places.len() > count {
+            out.extend(
+                table
+                    .places
+                    .drain(count..)
+                    .flatten()
+                    .map(|parked| parked.call),
+            );
+        } else {
+            table.places.resize_with(count, || None);
+        }
+    }
+
+    /// How many calls wait for a person: counted in place.
+    pub(crate) fn count(&self, now_ns: u64) -> usize {
+        self.table.lock().map_or(0, |table| {
+            table
+                .places
+                .iter()
+                .flatten()
+                .filter(|parked| parked.waits(now_ns))
+                .count()
+        })
+    }
+
+    /// The calls waiting, with their commands and plans.
+    pub(crate) fn waiting(&self, now_ns: u64) -> Vec<ParkedView> {
+        self.table
+            .lock()
+            .map(|table| {
+                table
+                    .places
+                    .iter()
+                    .flatten()
+                    .filter(|parked| parked.waits(now_ns))
+                    .map(|parked| ParkedView {
+                        token: parked.token,
+                        command: parked.call.command,
+                        plan: parked.plan.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+/// The template of a confirmation asked: its token in the details.
+static NEEDS_CONFIRMATION: MessageTemplate = MessageTemplate::checked(
+    "{what}",
+    &["what"],
+    Some("a person approves it at the interface or by `t3dd confirm <token>`"),
+    Some("confirmation.approve"),
+);
+
+/// The template of `busy`, with the delay advised.
+static BUSY: MessageTemplate = MessageTemplate::checked(
+    "the queue of the track is full; retry in {retry_after_ms} ms",
+    &["retry_after_ms"],
+    None,
+    None,
+);
+
+/// The template of a refused argument.
+static INVALID_ARGUMENTS: MessageTemplate = MessageTemplate::checked(
+    "{what}",
+    &["what"],
+    Some("read the schema of the arguments"),
+    Some("command.describe"),
+);
+
+impl Registry {
+    /// The one gate. Never panics; always an envelope, now or through the outbound queue.
+    pub fn call(&self, source: &mut CallSource, request: CallRequest<'_>) -> CallTicket {
+        if request.name == crate::batch::CALL_BY_NAME {
+            return self.call_by_name(source, &request);
+        }
+        let invocation = source.next_invocation();
+        let track = request.track.unwrap_or(MAIN_TRACK);
+        let mut envelope = Box::new(Envelope::new(
+            invocation,
+            track,
+            source.origin,
+            source.author,
+        ));
+        envelope.request_key = request.request_key.map(str::to_owned);
+        envelope.dry_run = request.dry_run;
+        envelope.group = request.group;
+        match self.check(source, &request, &mut envelope) {
+            Ok(Checked::Run(decl)) => self.dispatch(envelope, decl, Some(source), request.wait_ms),
+            Ok(Checked::Kept(kept)) => CallTicket::Ready(kept),
+            Err(error) => {
+                envelope.fail(error);
+                CallTicket::Ready(envelope)
+            }
+        }
+    }
+
+    /// The steps 1 to 6 of the gate.
+    fn check(
+        &self,
+        source: &mut CallSource,
+        request: &CallRequest<'_>,
+        envelope: &mut Envelope,
+    ) -> Result<Checked, CommandError> {
+        // 1. The name.
+        let id = self
+            .find(request.name)
+            .ok_or_else(|| self.unknown(request.name))?;
+        envelope.command = Some(id);
+        let decl = self.decl(id).ok_or_else(|| self.unknown(request.name))?;
+        // 2. The scopes, 3. the availability; a command whose class follows from its
+        // arguments (a batch, a script) checks its scopes once they are read.
+        if source.origin == CallOrigin::Network && decl.play != PlayKind::Input {
+            return Err(CommandError::new(
+                codes::NOT_FROM_REMOTE,
+                t3dd_base::message!("a remote origin sends game actions only"),
+            ));
+        }
+        let mut confirm = self.admit(id, decl, source.grants, decl.gate_check.is_none())?;
+        self.check_available(decl, envelope.track, envelope.invocation)?;
+        // 4. The arguments, then the stamp of a game action.
+        let args = match &request.args {
+            CallArgs::Json(text) => read_args(decl, text)?,
+            CallArgs::Value(value) => {
+                let mut copy = (decl.args.default_value.ok_or_else(internal)?)();
+                t3dd_reflect::copy_value(copy.as_mut(), value.as_ref()).map_err(|_| {
+                    built(
+                        codes::INVALID_ARGUMENTS,
+                        format!("the arguments are not of the type of {}", decl.name),
+                    )
+                })?;
+                copy
+            }
+        };
+        if let Some(check) = decl.gate_check {
+            confirm = check(self, args.as_ref(), source.grants)?;
+        }
+        self.finish_check(source, request, envelope, decl, id, args, confirm)
+    }
+
+    /// The dynamic condition of `decl`, when it declares one.
+    pub(crate) fn check_available(
+        &self,
+        decl: &'static CommandDecl,
+        track: TrackId,
+        invocation: InvocationId,
+    ) -> Result<(), CommandError> {
+        let Some(available) = decl.available else {
+            return Ok(());
+        };
+        let mut warnings = Warnings::default();
+        let ctx = ObserveCtx {
+            site: CallSite {
+                registry: self,
+                track,
+                tick: TickIndex(0),
+                warnings: &mut warnings,
+                source: None,
+                gestures: None,
+                steps: None,
+                files: None,
+                invocation,
+                spawned: None,
+            },
+            world: None,
+        };
+        available(&ctx)
+    }
+
+    /// Whether `grants` hold the class `effect`: `true` when it waits for a person.
+    pub(crate) fn admit_class(
+        &self,
+        effect: crate::decl::Effect,
+        grants: Grants,
+    ) -> Result<bool, CommandError> {
+        if grants.grants(effect) {
+            return Ok(false);
+        }
+        if grants.confirms(effect) {
+            return Ok(true);
+        }
+        Err(CommandError::new(
+            codes::PERMISSION_DENIED,
+            t3dd_base::message!("this session is not granted a class of effect that this call needs"; hint_command = "session.info"),
+        ))
+    }
+
+    /// The scopes alone of `decl` for `grants` (its class, `admin`): whether it waits for a
+    /// person. What a line of a script is checked against before the script runs: the
+    /// availability is the gate's, when the line is called (a module the script switches
+    /// on is off before it starts).
+    pub(crate) fn admit_scopes(
+        decl: &'static CommandDecl,
+        grants: Grants,
+        scopes: bool,
+    ) -> Result<bool, CommandError> {
+        let effect = decl.effect();
+        let confirm = scopes && grants.confirms(effect);
+        if scopes && !grants.grants(effect) && !confirm {
+            return Err(permission_denied(decl.name, effect.as_str()));
+        }
+        if decl.admin && !grants.admin() {
+            return Err(permission_denied(decl.name, "admin"));
+        }
+        Ok(confirm)
+    }
+
+    /// The scopes and the availability of `decl` for `grants`: whether it waits for a
+    /// person. `scopes`: whether its class is checked here (not for a command whose class
+    /// follows from its arguments).
+    pub(crate) fn admit(
+        &self,
+        id: crate::decl::CommandId,
+        decl: &'static CommandDecl,
+        grants: Grants,
+        scopes: bool,
+    ) -> Result<bool, CommandError> {
+        let confirm = Self::admit_scopes(decl, grants, scopes)?;
+        if let Some(state) = self.module_state(id)
+            && !state.on.load(Ordering::Acquire)
+            && decl.when_module_off == WhenModuleOff::Refuse
+        {
+            let module = state.name;
+            return Err(CommandError::built(
+                codes::MODULE_OFF,
+                &MODULE_OFF,
+                format!(
+                    "the module {module} is off; module.enable {{\"name\":\"{module}\"}} switches it on"
+                ),
+                vec![("module", BuiltDetail::Text(module.to_owned()))],
+            ));
+        }
+        let missing = decl.requires.missing_from(self.host.capabilities);
+        if !missing.is_empty() {
+            let names: Vec<&str> = missing.names().collect();
+            return Err(built(
+                codes::UNSUPPORTED_IN_MODE,
+                format!(
+                    "this host lacks {}; relaunch it with them to call {}",
+                    names.join(", "),
+                    decl.name
+                ),
+            ));
+        }
+        Ok(confirm)
+    }
+
+    /// The end of the gate: the journal of arguments, the stamp, the confirmation, the key.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the parts of a call checked so far, each borrowed apart"
+    )]
+    fn finish_check(
+        &self,
+        source: &mut CallSource,
+        request: &CallRequest<'_>,
+        envelope: &mut Envelope,
+        decl: &'static CommandDecl,
+        id: crate::decl::CommandId,
+        args: Box<dyn Reflect>,
+        confirm: bool,
+    ) -> Result<Checked, CommandError> {
+        envelope.grants = source.grants;
+        // A game action of a solo world (one player, a local origin) skips the copy in JSON
+        // and the place in the journal; its confirmation and its key of request stay.
+        let solo_play = decl.play == PlayKind::Input
+            && source.origin != CallOrigin::Network
+            && self
+                .track(envelope.track)
+                .is_some_and(|inbound| inbound.players.issued() <= 1);
+        if !solo_play {
+            let canonical = if crate::batch::carries_nested_args(decl) {
+                let mut value =
+                    serde_json::to_value(ValueToSerde(args.as_ref())).unwrap_or_default();
+                crate::batch::nested_args_as_objects(decl, &mut value);
+                serde_json::to_vec(&value).unwrap_or_default()
+            } else {
+                serde_json::to_vec(&ValueToSerde(args.as_ref())).unwrap_or_default()
+            };
+            let log_bytes = self.live.session_args_log_bytes.load(Ordering::Relaxed);
+            envelope.args_ref = source.args_log.write(&canonical, log_bytes);
+        }
+        envelope.args = Some(args);
+        envelope.result = Some((decl.result.default_value.ok_or_else(internal)?)());
+        if decl.play == PlayKind::Input {
+            envelope.stamp = Some(self.stamp(source, request, envelope.track)?);
+        }
+        // The new tool: a connection that saw an older catalogue asks a person first.
+        let seen = *source.seen_generation.get_or_insert(self.generation);
+        let generation = self.commands[id.index()].generation;
+        let new_tool = generation > seen && !source.approved.contains(&decl.name);
+        // 5. The confirmation.
+        if (confirm || new_tool) && !request.dry_run {
+            return Err(self.park_for_confirmation(envelope, decl));
+        }
+        // 6. The key of request.
+        if let Some(key) = request.request_key
+            && let Some(kept) = source.kept(key)
+        {
+            return Ok(Checked::Kept(kept));
+        }
+        Ok(Checked::Run(decl))
+    }
+
+    /// Parks the call and answers `needs_confirmation` with its token.
+    fn park_for_confirmation(
+        &self,
+        envelope: &mut Envelope,
+        decl: &'static CommandDecl,
+    ) -> CommandError {
+        let now = self.clock.now().0;
+        let ttl = u64::from(LiveSettings::get(&self.live.confirmation_ttl_ms)) * NS_PER_MS;
+        // The plan goes with the request: a person decides on what the call would do.
+        let plan = {
+            let mut probe = Envelope::new(
+                envelope.invocation,
+                envelope.track,
+                envelope.origin,
+                envelope.author,
+            );
+            probe.args = envelope.args.as_deref().and_then(|args| {
+                let mut copy = (decl.args.default_value?)();
+                t3dd_reflect::copy_value(copy.as_mut(), args).ok()?;
+                Some(copy)
+            });
+            self.plan_now(&mut probe, decl, None);
+            probe
+                .result_as::<crate::decl::Plan>()
+                .map(|plan| plan.summary.clone())
+                .unwrap_or_default()
+        };
+        let parked = envelope.hand_over();
+        let mut expired = Vec::new();
+        let parked = self
+            .confirmations
+            .park(parked, plan.clone(), now, ttl, &mut expired);
+        self.tell_expired(expired);
+        match parked {
+            Ok(token) => {
+                self.emit_core(
+                    crate::events::CoreTopic::ConfirmationRequested,
+                    envelope.track,
+                    TickIndex(0),
+                    envelope.invocation,
+                    [
+                        token,
+                        envelope.command.map_or(u64::MAX, |id| u64::from(id.0)),
+                        0,
+                    ],
+                );
+                CommandError::built(
+                    codes::NEEDS_CONFIRMATION,
+                    &NEEDS_CONFIRMATION,
+                    format!("{} waits for a person to confirm it", decl.name),
+                    vec![
+                        ("token", BuiltDetail::Text(format!("{token:x}"))),
+                        ("plan", BuiltDetail::Text(plan)),
+                    ],
+                )
+            }
+            Err(_) => CommandError::built(
+                codes::BUSY,
+                &BUILT,
+                "too many confirmations wait already".to_owned(),
+                Vec::new(),
+            )
+            .worth_retrying(),
+        }
+    }
+
+    /// Tells the callers of the calls a person did not confirm in time.
+    #[expect(
+        clippy::vec_box,
+        reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
+    )]
+    pub(crate) fn tell_expired(&self, expired: Vec<Box<Envelope>>) {
+        for mut call in expired {
+            call.fail(CommandError::new(
+                codes::CONFIRMATION_EXPIRED,
+                t3dd_base::message!("no person confirmed the call in time"; hint_command = "confirmation.list"),
+            ));
+            self.deliver(call);
+        }
+    }
+
+    /// Approves a parked call: its source takes it again and dispatches it with itself, at
+    /// its next service (`service_waits`); the command approved joins what it may call.
+    pub(crate) fn approve(&self, token: u64) -> Result<InvocationId, CommandError> {
+        let now = self.clock.now().0;
+        self.confirmations
+            .approve(token, now)
+            .ok_or_else(|| built(codes::NOT_FOUND, format!("no confirmation {token:x} waits")))?;
+        self.emit_core(
+            crate::events::CoreTopic::ConfirmationResolved,
+            MAIN_TRACK,
+            TickIndex(0),
+            InvocationId::NONE,
+            [token, 1, 0],
+        );
+        self.wake();
+        Ok(InvocationId::NONE)
+    }
+
+    /// The calls of `source` a person approved, dispatched with it; the calls past their
+    /// time told. What `service_waits` does first.
+    #[expect(
+        clippy::vec_box,
+        reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
+    )]
+    pub(crate) fn service_confirmations(
+        &self,
+        source: &mut CallSource,
+        answered: &mut Vec<Box<Envelope>>,
+    ) {
+        let (approved, expired) = self
+            .confirmations
+            .take_settled(source.id(), self.clock.now().0);
+        self.tell_expired(expired);
+        for call in approved {
+            let Some(decl) = call.command.and_then(|id| self.decl(id)) else {
+                continue;
+            };
+            if !source.approved.contains(&decl.name) {
+                source.approved.push(decl.name);
+            }
+            if let CallTicket::Ready(done) = self.dispatch(call, decl, Some(&mut *source), 0) {
+                answered.push(done);
+            }
+        }
+    }
+
+    /// Rejects a parked call: its caller gets `cancelled`.
+    pub(crate) fn reject(&self, token: u64) -> Result<InvocationId, CommandError> {
+        let mut envelope = self.take_confirmation(token)?;
+        let invocation = envelope.invocation;
+        self.emit_core(
+            crate::events::CoreTopic::ConfirmationResolved,
+            envelope.track,
+            TickIndex(0),
+            invocation,
+            [token, 0, 0],
+        );
+        envelope.fail(CommandError::new(
+            codes::CANCELLED,
+            t3dd_base::message!("a person refused the command"),
+        ));
+        self.deliver(envelope);
+        Ok(invocation)
+    }
+
+    /// The parked call of `token`, when it still waits.
+    fn take_confirmation(&self, token: u64) -> Result<Box<Envelope>, CommandError> {
+        self.confirmations
+            .take(token, self.clock.now().0)
+            .ok_or_else(|| built(codes::NOT_FOUND, format!("no confirmation {token:x} waits")))
+    }
+
+    /// Puts an envelope in the outbound queue for its caller, off the frame.
+    pub(crate) fn deliver(&self, envelope: Box<Envelope>) {
+        if let Err(envelope) = self.outbound.push(envelope) {
+            // Off the frame: a slow endpoint finds it after the queue, never lost.
+            if let Ok(mut overflow) = self.overflow.lock() {
+                overflow.push_back(envelope);
+                self.overflowed.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+        self.wake();
+    }
+
+    /// The stamp of a game action, set by the gate, never by the caller.
+    fn stamp(
+        &self,
+        source: &mut CallSource,
+        request: &CallRequest<'_>,
+        track: TrackId,
+    ) -> Result<PlayStamp, CommandError> {
+        let inbound = self.track(track).ok_or_else(|| unknown_track(track))?;
+        let target = match request.at {
+            None => StampTarget::tick(TickIndex(inbound.next_tick.load(Ordering::Acquire))),
+            Some(date) => self.resolve_date(date)?,
+        };
+        let (player, stamp_source, seq) = match request.recorded {
+            // A recorded stamp comes from a replay of a script only: a call never names
+            // the author of another; and never the world as a player.
+            Some(_) if source.id.run == 0 => {
+                return Err(built(
+                    codes::PERMISSION_DENIED,
+                    "only a replay of a script gives a recorded stamp".to_owned(),
+                ));
+            }
+            Some(recorded) if recorded.player == PlayerId::WORLD => {
+                return Err(crate::boundary::play_error(
+                    crate::play::Admission::UnknownPlayer,
+                    false,
+                ));
+            }
+            Some(recorded) => (recorded.player, recorded.source, recorded.seq),
+            None => (
+                source.bindings.player(track),
+                source.id,
+                source.next_play_seq(),
+            ),
+        };
+        Ok(PlayStamp {
+            player,
+            source: stamp_source,
+            seq,
+            target,
+            origin: source.origin,
+            sub_step: 0,
+        })
+    }
+
+    /// Resolves a date into its stored form: a time base by its name, a time code into an
+    /// index of images by its source's format, after checking it.
+    pub(crate) fn resolve_date(&self, date: DateTarget) -> Result<StampTarget, CommandError> {
+        match date {
+            DateTarget::Tick(tick) => Ok(StampTarget::tick(tick)),
+            DateTarget::SequenceTime { sequence, at } => {
+                let (base, _) = self
+                    .time_bases
+                    .iter()
+                    .enumerate()
+                    .find(|(_, base)| base.sequence() == Some(sequence))
+                    .ok_or_else(no_time_base)?;
+                Ok(StampTarget {
+                    kind: DateKind::SequenceTime,
+                    base: TimeBaseIndex(u16::try_from(base).map_err(|_| internal())?),
+                    value: at.value,
+                    rate: at.rate,
+                })
+            }
+            DateTarget::AudioSample { clock, at } => {
+                let (index, base) = self.time_base(clock).ok_or_else(no_time_base)?;
+                if base.rate() != at.rate {
+                    return Err(CommandError::new(
+                        codes::SAMPLE_RATE_MISMATCH,
+                        t3dd_base::message!("the sample is counted at another rate than its clock"; hint_command = "command.time_base.list"),
+                    ));
+                }
+                Ok(StampTarget {
+                    kind: DateKind::AudioSample,
+                    base: index,
+                    value: at.value,
+                    rate: at.rate,
+                })
+            }
+            DateTarget::Timecode { source, at, format } => {
+                let (index, base) = self.time_base(source).ok_or_else(no_time_base)?;
+                let source_format = base.timecode_format().ok_or_else(no_time_base)?;
+                if format.is_some_and(|given| given != source_format) {
+                    return Err(CommandError::new(
+                        codes::TIMECODE_FORMAT_MISMATCH,
+                        t3dd_base::message!("the format given is not the format of the source of time codes"; hint_command = "command.time_base.list"),
+                    ));
+                }
+                let frame = at.to_index(source_format).map_err(|error| {
+                    built(
+                        codes::INVALID_ARGUMENTS,
+                        format!("the time code is not valid: {error}"),
+                    )
+                })?;
+                Ok(StampTarget {
+                    kind: DateKind::Timecode,
+                    base: index,
+                    value: i64::try_from(frame).unwrap_or(i64::MAX),
+                    rate: source_format.rate,
+                })
+            }
+        }
+    }
+
+    /// The step 7: the queue of the phase.
+    pub(crate) fn dispatch(
+        &self,
+        mut envelope: Box<Envelope>,
+        decl: &'static CommandDecl,
+        source: Option<&mut CallSource>,
+        wait_ms: u32,
+    ) -> CallTicket {
+        if envelope.dry_run && (decl.phase != Phase::FrameBoundary || decl.scope == Scope::Global) {
+            self.plan_now(&mut envelope, decl, None);
+            return CallTicket::Ready(envelope);
+        }
+        let to_job = decl.phase == Phase::Background
+            || matches!(decl.entry, Entry::Persist(_) | Entry::Background { .. });
+        if to_job && !envelope.dry_run {
+            self.start_job(&mut envelope, decl, wait_ms);
+            // A caller that waits gets one answer: the final envelope when the job ends in
+            // time, its `pending` at the deadline otherwise.
+            if let (Some(job), Some(deadline), Some(source)) =
+                (envelope.job, self.wait_deadline(wait_ms), source)
+                && envelope.status == Status::Pending
+                && self.register_wait(
+                    source,
+                    envelope.invocation,
+                    deadline,
+                    crate::jobs::WaitOn::Job { job, report: false },
+                )
+            {
+                return CallTicket::Queued(envelope.invocation);
+            }
+            return CallTicket::Ready(envelope);
+        }
+        if decl.phase == Phase::Immediate {
+            self.run_immediate(&mut envelope, decl, source);
+            return CallTicket::Ready(envelope);
+        }
+        let track = if decl.scope == Scope::Global {
+            MAIN_TRACK
+        } else {
+            envelope.track
+        };
+        let Some(inbound) = self.track(track) else {
+            envelope.fail(unknown_track(track));
+            return CallTicket::Ready(envelope);
+        };
+        let invocation = envelope.invocation;
+        match inbound.inbound.push(envelope) {
+            Ok(()) => CallTicket::Queued(invocation),
+            Err(mut envelope) => {
+                self.counters.busy_refusals.fetch_add(1, Ordering::Relaxed);
+                envelope.fail(self.busy());
+                CallTicket::Ready(envelope)
+            }
+        }
+    }
+
+    /// `busy`, with the delay advised from the step of the main track.
+    pub(crate) fn busy(&self) -> CommandError {
+        let budget = crate::settings::BoundaryBudget::with_defaults(
+            crate::settings::NS_PER_MS * 1000 / u64::from(self.host.steps_per_second.max(1)),
+        );
+        CommandError::new(
+            codes::BUSY,
+            t3dd_base::ErrorMessage::Encoded {
+                template: &BUSY,
+                args: {
+                    let mut args = t3dd_base::MessageArgs::EMPTY;
+                    args.writer().write_all(&[&budget.retry_after_ms()]);
+                    args
+                },
+            },
+        )
+        .worth_retrying()
+    }
+
+    /// Runs the plan of a dry run, now.
+    pub(crate) fn plan_now(
+        &self,
+        envelope: &mut Envelope,
+        decl: &'static CommandDecl,
+        world: Option<&dyn crate::context::WorldRead>,
+    ) {
+        let Some(args) = envelope.args.take() else {
+            envelope.fail(internal());
+            return;
+        };
+        let mut warnings = Warnings::default();
+        let outcome = {
+            let mut ctx = ObserveCtx {
+                site: CallSite {
+                    registry: self,
+                    track: envelope.track,
+                    tick: TickIndex(0),
+                    warnings: &mut warnings,
+                    source: None,
+                    gestures: None,
+                    steps: None,
+                    files: None,
+                    invocation: envelope.invocation,
+                    spawned: None,
+                },
+                world,
+            };
+            match decl.plan {
+                Some(plan) => plan(args.as_ref(), &mut ctx),
+                None => Ok(Plan {
+                    summary: format!("{} changes nothing", decl.name),
+                    ..Plan::default()
+                }),
+            }
+        };
+        envelope.warnings = warnings;
+        match outcome {
+            Ok(plan) => {
+                envelope.status = Status::Done;
+                envelope.result = Some(Box::new(plan));
+            }
+            Err(error) => envelope.fail(error),
+        }
+    }
+
+    /// Runs an `immediate` command on the caller's thread.
+    fn run_immediate(
+        &self,
+        envelope: &mut Envelope,
+        decl: &'static CommandDecl,
+        source: Option<&mut CallSource>,
+    ) {
+        let (Some(args), Some(mut result)) = (envelope.args.take(), envelope.result.take()) else {
+            envelope.fail(internal());
+            return;
+        };
+        let mut warnings = Warnings::default();
+        let site = CallSite {
+            registry: self,
+            track: envelope.track,
+            tick: TickIndex(0),
+            warnings: &mut warnings,
+            source,
+            gestures: None,
+            steps: None,
+            files: None,
+            invocation: envelope.invocation,
+            spawned: None,
+        };
+        // The caller of a job the handler starts, read back when the call goes on as a job.
+        let mut spawned = None;
+        let outcome = match decl.entry {
+            Entry::Observe(handler) => {
+                let mut ctx = ObserveCtx { site, world: None };
+                let outcome = handler(args.as_ref(), result.as_mut(), &mut ctx);
+                spawned = ctx.site.spawned.take();
+                outcome
+            }
+            Entry::Control(handler) => {
+                let mut ctx = ControlCtx { site, world: None };
+                let outcome = handler(args.as_ref(), result.as_mut(), &mut ctx);
+                spawned = ctx.site.spawned.take();
+                outcome
+            }
+            _ => Err(built(
+                codes::INTERNAL,
+                format!(
+                    "{} is immediate but of a class that needs a boundary",
+                    decl.name
+                ),
+            )),
+        };
+        envelope.warnings = warnings;
+        if crate::boundary::is_files_in_job(&outcome) {
+            envelope.args = Some(args);
+            envelope.spawned = spawned;
+            self.continue_as_job(envelope, decl);
+            return;
+        }
+        // Over here: a place taken for a job it did not start goes back.
+        self.free_reserved(spawned);
+        envelope.result = Some(result);
+        finish(envelope, outcome);
+    }
+}
+
+/// Marks an envelope from the outcome of its handler.
+pub(crate) fn finish(envelope: &mut Envelope, outcome: Result<Applied, CommandError>) {
+    match outcome {
+        Ok(Applied::Done) => envelope.status = Status::Done,
+        Ok(Applied::Unchanged) => envelope.status = Status::Unchanged,
+        Ok(Applied::Pending) => envelope.status = Status::Pending,
+        Err(error) => envelope.fail(error),
+    }
+}
+
+/// Reads the arguments of `decl` from JSON, in one pass, bounds checked as they are read.
+pub(crate) fn read_args(
+    decl: &'static CommandDecl,
+    text: &str,
+) -> Result<Box<dyn Reflect>, CommandError> {
+    match crate::batch::nested_args_as_text(decl, text)? {
+        Some(text) => read_reflected_args(decl, &text),
+        None => read_reflected_args(decl, text),
+    }
+}
+
+/// Reads arguments already in the form of their reflection.
+fn read_reflected_args(
+    decl: &'static CommandDecl,
+    text: &str,
+) -> Result<Box<dyn Reflect>, CommandError> {
+    let mut target = (decl.args.default_value.ok_or_else(internal)?)();
+    let text = if text.trim().is_empty() { "{}" } else { text };
+    let mut deserializer = serde_json::Deserializer::from_str(text);
+    let outcome = {
+        let mut seed =
+            ReflectSeed::new(target.as_mut(), UnknownFields::Refuse, NameRule::LookupOnly);
+        let read = (&mut seed).deserialize(&mut deserializer);
+        (read, seed.error, seed.key)
+    };
+    match outcome {
+        (Ok(()), _, _) => {
+            deserializer
+                .end()
+                .map_err(|error| invalid(format!("{error}"), None))?;
+            Ok(target)
+        }
+        (Err(error), Some(read), key) => {
+            let mut text = String::new();
+            if read.write_with_names(decl.args, &mut text).is_err() {
+                text = error.to_string();
+            }
+            if !key.is_empty() {
+                let _ = write!(text, " (key `{key}`)");
+            }
+            Err(invalid(text, Some(read.path)))
+        }
+        (Err(error), None, _) => Err(invalid(error.to_string(), None)),
+    }
+}
+
+fn invalid(text: String, field: Option<t3dd_base::FieldPath>) -> CommandError {
+    let error = CommandError::built(
+        codes::INVALID_ARGUMENTS,
+        &INVALID_ARGUMENTS,
+        text,
+        Vec::new(),
+    );
+    match field {
+        Some(field) => error.at_field(field),
+        None => error,
+    }
+}
+
+/// `permission_denied`, naming the scope missing.
+fn permission_denied(name: &str, scope: &str) -> CommandError {
+    built(
+        codes::PERMISSION_DENIED,
+        format!("this session is not granted the scope {scope} that {name} needs"),
+    )
+}
+
+/// The template of `module_off`.
+static MODULE_OFF: MessageTemplate = MessageTemplate::checked(
+    "{what}",
+    &["what"],
+    Some("switch the module on"),
+    Some("module.enable"),
+);
+
+/// A defect of the engine.
+pub(crate) fn internal() -> CommandError {
+    CommandError::new(
+        codes::INTERNAL,
+        t3dd_base::message!("a defect of the engine; a report is written to the log"),
+    )
+}
+
+/// A track that does not exist.
+pub(crate) fn unknown_track(track: TrackId) -> CommandError {
+    CommandError::new(
+        codes::NOT_FOUND,
+        t3dd_base::message!("no track {track} is open", track = u32::from(track.to_raw()); hint_command = "frame.track.list"),
+    )
+}
+
+/// A date on a base nobody registered.
+fn no_time_base() -> CommandError {
+    CommandError::new(
+        codes::NO_TIME_BASE,
+        t3dd_base::message!("no time base of that name is registered"; hint_command = "command.time_base.list"),
+    )
+}
+
+/// The instant of a stored date, as a rational time.
+pub(crate) fn instant(target: &StampTarget) -> RationalTime {
+    RationalTime::new(target.value, target.rate)
+}

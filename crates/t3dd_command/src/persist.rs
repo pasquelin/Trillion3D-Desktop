@@ -1,0 +1,3422 @@
+//! The one way a command writes files, and the one store of kept copies of the engine
+//! (docs/design/commandes.md §3.4.1, §3.18.7). Every file goes through `StorageBackend`, a
+//! logical path (`StoragePath`) and never an absolute path of the system: `NativeFiles` on
+//! the native platforms, `MemoryStorage` for the tests and the test host; the web brings its
+//! own. A write is six times: temporaries (locked, hashed, synced per `persist.sync`), kept
+//! copies (a hard link when it can, a copy otherwise, never none), a resume record, the
+//! folders synced, the renames, the record removed. A write cut by a crash is completed or
+//! rolled back at the next write of one of its files, or by `persist.pending.resume`; a
+//! read never writes.
+
+use core::fmt::{self, Write as _};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+use t3dd_collections::ContentHash;
+
+use crate::codes;
+use crate::error::{CommandError, built};
+use crate::settings::PersistSync;
+
+/// The roots of the logical paths.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub enum StorageRoot {
+    /// The files of the project.
+    Project,
+    /// The files of the user, outside the project.
+    User,
+    /// The local files of the machine.
+    Local,
+    /// The kept copies and the resume records.
+    Backup,
+    /// The checkpoints of the jobs.
+    Checkpoint,
+}
+
+impl StorageRoot {
+    /// Every root.
+    pub const ALL: [StorageRoot; 5] = [
+        Self::Project,
+        Self::User,
+        Self::Local,
+        Self::Backup,
+        Self::Checkpoint,
+    ];
+
+    /// The text form.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Project => "project",
+            Self::User => "user",
+            Self::Local => "local",
+            Self::Backup => "backup",
+            Self::Checkpoint => "checkpoint",
+        }
+    }
+
+    /// Reads the text form.
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|root| root.as_str() == text)
+    }
+}
+
+/// A logical path: a root and a path relative to it, `/`-separated, without `..`.
+#[derive(Clone, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub struct StoragePath {
+    /// The root.
+    pub root: StorageRoot,
+    /// The path under the root.
+    pub relative: String,
+}
+
+impl StoragePath {
+    /// A path under `root`; `None` when `relative` climbs out of it or is empty.
+    pub fn new(root: StorageRoot, relative: &str) -> Option<Self> {
+        let clean = relative.trim_matches('/');
+        // No climbing, no other separator, no root, no control character: a name is a name
+        // on every system.
+        let valid = !clean.is_empty()
+            && clean.split('/').all(|part| {
+                !part.is_empty()
+                    && part != ".."
+                    && part != "."
+                    && !part
+                        .chars()
+                        .any(|letter| letter == '\\' || letter == ':' || letter.is_control())
+            });
+        valid.then(|| Self {
+            root,
+            relative: clean.to_owned(),
+        })
+    }
+
+    /// The folder holding the file, its root for a file at the root.
+    pub fn folder(&self) -> StoragePath {
+        self.parent().unwrap_or_else(|| StoragePath {
+            root: self.root,
+            relative: String::new(),
+        })
+    }
+
+    /// The folder holding the file; `None` at the root.
+    pub fn parent(&self) -> Option<StoragePath> {
+        let (folder, _) = self.relative.rsplit_once('/')?;
+        StoragePath::new(self.root, folder)
+    }
+
+    /// The name of the file.
+    pub fn file_name(&self) -> &str {
+        self.relative
+            .rsplit_once('/')
+            .map_or(self.relative.as_str(), |(_, name)| name)
+    }
+
+    /// The path `name` next to this one.
+    pub fn sibling(&self, name: &str) -> Option<StoragePath> {
+        match self.relative.rsplit_once('/') {
+            Some((folder, _)) => StoragePath::new(self.root, &format!("{folder}/{name}")),
+            None => StoragePath::new(self.root, name),
+        }
+    }
+
+    /// The path `name` under this one.
+    pub fn join(&self, name: &str) -> Option<StoragePath> {
+        StoragePath::new(self.root, &format!("{}/{name}", self.relative))
+    }
+
+    /// The text form, `root:relative`.
+    pub fn to_text(&self) -> String {
+        self.to_string()
+    }
+
+    /// Reads the text form.
+    pub fn parse(text: &str) -> Option<Self> {
+        let (root, relative) = text.split_once(':')?;
+        StoragePath::new(StorageRoot::parse(root)?, relative)
+    }
+}
+
+impl fmt::Display for StoragePath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}", self.root.as_str(), self.relative)
+    }
+}
+
+/// An error of storage, with its cause.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct StorageError {
+    /// The path concerned.
+    pub path: String,
+    /// The cause, in words.
+    pub cause: String,
+    /// Whether the path does not exist.
+    pub not_found: bool,
+    /// Whether the operation answers later: the handler stops and runs again once the
+    /// answer is there; never an error a caller sees.
+    pub waiting: bool,
+}
+
+impl StorageError {
+    /// A failure on `path`, for `cause`.
+    fn failed(path: &StoragePath, cause: String) -> Self {
+        Self {
+            path: path.to_text(),
+            cause,
+            not_found: false,
+            waiting: false,
+        }
+    }
+
+    fn into_command(self) -> CommandError {
+        if self.waiting {
+            return storage_waiting();
+        }
+        built(
+            codes::IO_FAILED,
+            format!("input or output failed on {}: {}", self.path, self.cause),
+        )
+    }
+}
+
+/// The error a handler stops with while an operation of storage answers later: its job is
+/// parked on the ticket, never answered with it.
+pub(crate) fn storage_waiting() -> CommandError {
+    built(
+        codes::STORAGE_WAITING,
+        "the storage answers later; the call runs again then".to_owned(),
+    )
+}
+
+/// A lock on a temporary, released when dropped (or by the system when the process dies).
+pub struct StorageLock {
+    _guard: Box<dyn Send>,
+}
+
+impl StorageLock {
+    /// A lock held by `guard`.
+    pub fn new(guard: Box<dyn Send>) -> Self {
+        Self { _guard: guard }
+    }
+}
+
+/// One operation of storage, borrowing what it names: a backend that answers later copies
+/// what it keeps, one that answers at once copies nothing.
+#[derive(Clone, Copy, Debug)]
+pub enum StorageOp<'a> {
+    /// The bytes of a file.
+    Read(&'a StoragePath),
+    /// Writes a file whole, creating its folders; synced when `sync`.
+    Write {
+        /// Where.
+        path: &'a StoragePath,
+        /// What.
+        bytes: &'a [u8],
+        /// Whether the file is synced.
+        sync: bool,
+    },
+    /// Renames `from` onto `to`, replacing it.
+    Rename {
+        /// The file renamed.
+        from: &'a StoragePath,
+        /// Its new path.
+        to: &'a StoragePath,
+    },
+    /// Removes a file; a missing file is not an error.
+    Remove(&'a StoragePath),
+    /// Whether a file exists.
+    Exists(&'a StoragePath),
+    /// The names of the files of a folder; empty when it does not exist.
+    List(&'a StoragePath),
+    /// The names of the folders a folder holds; empty when it does not exist.
+    ListFolders(&'a StoragePath),
+    /// Removes an empty folder; a missing one is not an error, one that holds anything is.
+    RemoveFolder(&'a StoragePath),
+    /// Makes `to` hold the bytes of `from`: a hard link when it can (no byte copied), a copy
+    /// otherwise, synced when `sync`.
+    LinkOrCopy {
+        /// The file.
+        from: &'a StoragePath,
+        /// The link or the copy.
+        to: &'a StoragePath,
+        /// Whether a copy is synced.
+        sync: bool,
+    },
+    /// Syncs the entries of a folder (macOS, Linux); nothing where the system has none.
+    SyncFolder(&'a StoragePath),
+}
+
+/// What an operation of storage answers.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum StorageAnswer {
+    /// The bytes read.
+    Bytes(Vec<u8>),
+    /// Done.
+    Done,
+    /// Whether the file exists, or whether its lock was free.
+    Flag(bool),
+    /// The names of a folder.
+    Names(Vec<String>),
+}
+
+/// The answer of an operation of storage.
+pub type StorageResult = Result<StorageAnswer, StorageError>;
+
+/// The ticket of an operation begun and not yet finished.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct StorageTicket(pub u64);
+
+/// Who waits on an operation: a word the registry gives at its start and reads back at its
+/// end (the handle of the job that waits). Opaque to the backend.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct StorageWake(pub u64);
+
+impl StorageWake {
+    /// Nobody waits: a caller that only takes answers given at once.
+    pub const NOBODY: Self = Self(0);
+}
+
+/// How an operation starts.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum StorageStart {
+    /// Finished in the call.
+    Ready(StorageResult),
+    /// Begun: its end is announced through `StorageBackend::woken`, then taken by
+    /// `StorageBackend::take`.
+    Later(StorageTicket),
+}
+
+/// The one path of a file (docs/design/commandes.md §3.18.7): every operation **begins** and
+/// answers at once or gives a ticket; a ticket's end is announced by a wake, collected by
+/// `Registry::service_storage`, and the job that waits on it is taken again by the
+/// scheduler. Nothing waits on a thread of a frame: the registry calls a backend from the
+/// tasks of jobs only (`files` of a context), where a native file is written in the call.
+pub trait StorageBackend: Send + Sync {
+    /// Begins `op` for `wake`.
+    fn begin(&self, op: StorageOp<'_>, wake: StorageWake) -> StorageStart;
+    /// The answer of a finished ticket, once; `None` while it runs.
+    fn take(&self, ticket: StorageTicket) -> Option<StorageResult>;
+    /// Calls `out` with the wake of each operation finished since the last call.
+    fn woken(&self, out: &mut dyn FnMut(StorageWake));
+    /// Whether every operation answers at once (`Ready`): its answers are then never kept
+    /// for a replay.
+    fn answers_at_once(&self) -> bool;
+    /// Takes the exclusive lock of a file; `None` when another holder has it. Never waits:
+    /// a lock taken or refused at once.
+    fn try_lock(&self, path: &StoragePath) -> Result<Option<StorageLock>, StorageError>;
+    /// Creates `path` (and its folders), takes its exclusive lock and writes `bytes`, synced
+    /// when `sync`, all by the same handle: a lock never blocks its own write, on any
+    /// system. `None`, nothing written, when another holder has the lock. Never waits.
+    fn write_locked(
+        &self,
+        path: &StoragePath,
+        bytes: &[u8],
+        sync: bool,
+    ) -> Result<Option<StorageLock>, StorageError>;
+    /// Creates the empty file `path` already held by the lock it gives back: there is no
+    /// instant when it exists without being held (made aside, locked, then renamed onto its
+    /// name). An error when it exists already. Never waits.
+    fn create_locked(&self, path: &StoragePath) -> Result<StorageLock, StorageError>;
+    /// The names of the resume records this process knows, kept once listed: `pending/`
+    /// is listed once per process. `None`: no memory, listed at each write.
+    fn pending_names(&self) -> Option<&PendingNames> {
+        None
+    }
+}
+
+/// The names of the resume records of a backend, once listed.
+#[derive(Debug, Default)]
+pub struct PendingNames {
+    names: Mutex<Option<Vec<String>>>,
+}
+
+impl PendingNames {
+    fn get(&self) -> Option<Vec<String>> {
+        self.names.lock().ok().and_then(|names| names.clone())
+    }
+
+    fn set(&self, listed: &[String]) {
+        if let Ok(mut names) = self.names.lock() {
+            *names = Some(listed.to_vec());
+        }
+    }
+
+    fn add(&self, name: &str) {
+        if let Ok(mut names) = self.names.lock()
+            && let Some(names) = names.as_mut()
+            && !names.iter().any(|known| known == name)
+        {
+            names.push(name.to_owned());
+        }
+    }
+
+    fn forget(&self, name: &str) {
+        if let Ok(mut names) = self.names.lock()
+            && let Some(names) = names.as_mut()
+        {
+            names.retain(|known| known != name);
+        }
+    }
+}
+
+/// The answers of the operations of one run of a handler, kept for its replay: a handler
+/// whose operation answers later stops, and runs again from its start once the answer is
+/// there; the operations already answered are not begun again, their answers are given back
+/// in order. A handler is a function of its arguments and of these answers: it reads files
+/// before it writes its result.
+#[derive(Debug, Default)]
+pub struct StorageLog {
+    wake: Option<StorageWake>,
+    answers: Vec<StorageResult>,
+    cursor: usize,
+    waiting: Option<StorageTicket>,
+    batch: Option<u64>,
+    locks: Vec<StorageLockHeld>,
+}
+
+/// A lock taken by a log across the runs of its handler: whether it was taken, and the lock
+/// while it is held. Given back, its answer stays for the replays.
+struct StorageLockHeld {
+    path: StoragePath,
+    taken: bool,
+    lock: Option<StorageLock>,
+    /// The write failed: a replay fails the same.
+    failure: Option<StorageError>,
+}
+
+impl fmt::Debug for StorageLockHeld {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StorageLockHeld")
+            .field("path", &self.path)
+            .field("taken", &self.taken)
+            .field("held", &self.lock.is_some())
+            .field("failure", &self.failure)
+            .finish()
+    }
+}
+
+impl StorageLog {
+    /// A log for the operations of `wake`.
+    pub fn new(wake: StorageWake) -> Self {
+        Self {
+            wake: Some(wake),
+            ..Self::default()
+        }
+    }
+
+    /// Whether the last run stopped on an operation that answers later.
+    pub fn is_waiting(&self) -> bool {
+        self.waiting.is_some()
+    }
+
+    /// Starts a new run: the answers are read again from the first.
+    pub(crate) fn rewind(&mut self) {
+        self.cursor = 0;
+    }
+
+    /// The next answer kept by an earlier run, on a replay.
+    fn replayed(&mut self) -> Option<StorageResult> {
+        let answer = self.answers.get(self.cursor)?.clone();
+        self.cursor += 1;
+        Some(answer)
+    }
+
+    /// Keeps an answer for the next runs.
+    fn keep(&mut self, answer: StorageResult) {
+        self.answers.push(answer);
+        self.cursor += 1;
+    }
+
+    /// Takes the answer an earlier run waits on, if any, and forgets it: `false` while it
+    /// has not come. No answer is ever left with the backend.
+    pub(crate) fn settle(&mut self, backend: &dyn StorageBackend) -> bool {
+        let Some(ticket) = self.waiting else {
+            return true;
+        };
+        if backend.take(ticket).is_none() {
+            return false;
+        }
+        self.waiting = None;
+        true
+    }
+
+    /// Forgets every answer and frees the locks: the handler is over.
+    pub(crate) fn clear(&mut self) {
+        self.answers.clear();
+        self.cursor = 0;
+        self.waiting = None;
+        self.batch = None;
+        self.locks.clear();
+    }
+}
+
+/// The error of an operation that answers later: the handler stops, its log keeps the ticket.
+fn waiting_error() -> StorageError {
+    StorageError {
+        path: String::new(),
+        cause: "the storage answers later".to_owned(),
+        not_found: false,
+        waiting: true,
+    }
+}
+
+/// A log borrowed or owned.
+enum LogSlot<'a> {
+    Borrowed(&'a mut StorageLog),
+    Owned(StorageLog),
+}
+
+/// The operations of storage of one handler, through its log: what a context hands as
+/// `files()`. Each method answers at once, from the log or from the backend, or stops the
+/// handler (`StorageError::waiting`).
+pub struct StorageCalls<'a> {
+    backend: &'a dyn StorageBackend,
+    log: LogSlot<'a>,
+}
+
+impl<'a> StorageCalls<'a> {
+    /// The operations of a handler, kept in `log`.
+    pub fn new(backend: &'a dyn StorageBackend, log: &'a mut StorageLog) -> Self {
+        Self {
+            backend,
+            log: LogSlot::Borrowed(log),
+        }
+    }
+
+    /// The operations of a caller off the frame that takes only answers given at once (a
+    /// host at its start, a tool, a test): an operation that would answer later fails.
+    pub fn immediate(backend: &'a dyn StorageBackend) -> Self {
+        Self {
+            backend,
+            log: LogSlot::Owned(StorageLog::new(StorageWake::NOBODY)),
+        }
+    }
+
+    fn log(&mut self) -> &mut StorageLog {
+        match &mut self.log {
+            LogSlot::Borrowed(log) => log,
+            LogSlot::Owned(log) => log,
+        }
+    }
+
+    /// Runs `op`: its answer from the log on a replay, from the backend otherwise.
+    fn run(&mut self, op: StorageOp<'_>) -> StorageResult {
+        let backend = self.backend;
+        let keep = !self.answers_at_once();
+        let log = self.log();
+        if let Some(answer) = log.replayed() {
+            return answer;
+        }
+        let answer = match log.waiting {
+            Some(ticket) => match backend.take(ticket) {
+                Some(answer) => {
+                    log.waiting = None;
+                    answer
+                }
+                None => return Err(waiting_error()),
+            },
+            None => match backend.begin(op, log.wake.unwrap_or(StorageWake::NOBODY)) {
+                StorageStart::Ready(answer) => answer,
+                StorageStart::Later(ticket) => {
+                    log.waiting = Some(ticket);
+                    return Err(waiting_error());
+                }
+            },
+        };
+        if keep {
+            log.keep(answer.clone());
+        }
+        answer
+    }
+
+    /// The bytes of a file.
+    pub fn read(&mut self, path: &StoragePath) -> Result<Vec<u8>, StorageError> {
+        match self.run(StorageOp::Read(path))? {
+            StorageAnswer::Bytes(bytes) => Ok(bytes),
+            other => Err(unexpected(path, &other)),
+        }
+    }
+
+    /// Writes a file whole, creating its folders; synced when `sync`.
+    pub fn write(
+        &mut self,
+        path: &StoragePath,
+        bytes: &[u8],
+        sync: bool,
+    ) -> Result<(), StorageError> {
+        self.done(path, StorageOp::Write { path, bytes, sync })
+    }
+
+    /// Renames `from` onto `to`, replacing it.
+    pub fn rename(&mut self, from: &StoragePath, to: &StoragePath) -> Result<(), StorageError> {
+        self.done(from, StorageOp::Rename { from, to })
+    }
+
+    /// Removes a file; a missing file is not an error.
+    pub fn remove(&mut self, path: &StoragePath) -> Result<(), StorageError> {
+        self.done(path, StorageOp::Remove(path))
+    }
+
+    /// Whether a file exists.
+    pub fn exists(&mut self, path: &StoragePath) -> Result<bool, StorageError> {
+        match self.run(StorageOp::Exists(path))? {
+            StorageAnswer::Flag(flag) => Ok(flag),
+            other => Err(unexpected(path, &other)),
+        }
+    }
+
+    /// The names of the files of a folder; empty when it does not exist.
+    pub fn list(&mut self, folder: &StoragePath) -> Result<Vec<String>, StorageError> {
+        match self.run(StorageOp::List(folder))? {
+            StorageAnswer::Names(names) => Ok(names),
+            other => Err(unexpected(folder, &other)),
+        }
+    }
+
+    /// The names of the folders a folder holds.
+    pub fn list_folders(&mut self, folder: &StoragePath) -> Result<Vec<String>, StorageError> {
+        match self.run(StorageOp::ListFolders(folder))? {
+            StorageAnswer::Names(names) => Ok(names),
+            other => Err(unexpected(folder, &other)),
+        }
+    }
+
+    /// Removes an empty folder.
+    pub fn remove_folder(&mut self, folder: &StoragePath) -> Result<(), StorageError> {
+        self.done(folder, StorageOp::RemoveFolder(folder))
+    }
+
+    /// Makes `to` hold the bytes of `from`: a hard link when it can, a copy otherwise.
+    pub fn link_or_copy(
+        &mut self,
+        from: &StoragePath,
+        to: &StoragePath,
+        sync: bool,
+    ) -> Result<(), StorageError> {
+        self.done(from, StorageOp::LinkOrCopy { from, to, sync })
+    }
+
+    /// Syncs the entries of a folder.
+    pub fn sync_folder(&mut self, folder: &StoragePath) -> Result<(), StorageError> {
+        self.done(folder, StorageOp::SyncFolder(folder))
+    }
+
+    fn done(&mut self, path: &StoragePath, op: StorageOp<'_>) -> Result<(), StorageError> {
+        match self.run(op)? {
+            StorageAnswer::Done => Ok(()),
+            other => Err(unexpected(path, &other)),
+        }
+    }
+
+    /// Creates, locks and writes `path` by one handle (`StorageBackend::write_locked`), and
+    /// keeps the lock until `release_lock`: `false` when another holder has it. Done once:
+    /// a replay answers from the log, the lock given back or not, a failure the same.
+    pub fn write_holding_lock(
+        &mut self,
+        path: &StoragePath,
+        bytes: &[u8],
+        sync: bool,
+    ) -> Result<bool, StorageError> {
+        let backend = self.backend;
+        let log = self.log();
+        if let Some(held) = log.locks.iter().find(|held| held.path == *path) {
+            return match &held.failure {
+                Some(failure) => Err(failure.clone()),
+                None => Ok(held.taken),
+            };
+        }
+        let (lock, failure) = match backend.write_locked(path, bytes, sync) {
+            Ok(lock) => (lock, None),
+            Err(failure) => (None, Some(failure)),
+        };
+        let taken = lock.is_some();
+        log.locks.push(StorageLockHeld {
+            path: path.clone(),
+            taken,
+            lock,
+            failure: failure.clone(),
+        });
+        match failure {
+            Some(failure) => Err(failure),
+            None => Ok(taken),
+        }
+    }
+
+    /// Gives back the lock of `path` taken by `write_holding_lock`; a replay still answers
+    /// that it was taken.
+    pub fn release_lock(&mut self, path: &StoragePath) {
+        if let Some(held) = self.log().locks.iter_mut().find(|held| held.path == *path) {
+            held.lock = None;
+        }
+    }
+
+    /// Whether the lock of `path` is free now (taken and freed at once). Asked once: a
+    /// replay answers from the log.
+    pub fn lock_is_free(&mut self, path: &StoragePath) -> Result<bool, StorageError> {
+        let backend = self.backend;
+        let keep = !self.answers_at_once();
+        let log = self.log();
+        if let Some(answer) = log.replayed() {
+            return match answer? {
+                StorageAnswer::Flag(free) => Ok(free),
+                other => Err(unexpected(path, &other)),
+            };
+        }
+        let free = backend.try_lock(path)?.is_some();
+        if keep {
+            log.keep(Ok(StorageAnswer::Flag(free)));
+        }
+        Ok(free)
+    }
+
+    /// Whether the backend answers every operation at once.
+    fn answers_at_once(&self) -> bool {
+        self.backend.answers_at_once()
+    }
+
+    /// The names of `pending/` the backend keeps.
+    fn pending_names(&self) -> Option<Vec<String>> {
+        self.backend.pending_names().and_then(PendingNames::get)
+    }
+
+    fn set_pending_names(&self, names: &[String]) {
+        if let Some(kept) = self.backend.pending_names() {
+            kept.set(names);
+        }
+    }
+
+    fn remember_pending_name(&self, name: &str) {
+        if let Some(kept) = self.backend.pending_names() {
+            kept.add(name);
+        }
+    }
+
+    fn forget_pending_name(&self, name: &str) {
+        if let Some(kept) = self.backend.pending_names() {
+            kept.forget(name);
+        }
+    }
+
+    /// The number of the batch of this handler: drawn once, the same on a replay.
+    pub(crate) fn batch_number(&mut self) -> u64 {
+        *self
+            .log()
+            .batch
+            .get_or_insert_with(|| NEXT_BATCH.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// The name of the batch of this handler: the token of the process and its number, so
+    /// that two processes, or one relaunched after a cut, never take the same.
+    pub(crate) fn batch_name(&mut self) -> String {
+        format!("b{:032x}-{}", process_token(), self.batch_number())
+    }
+}
+
+/// An answer of the wrong kind: a defect of the backend.
+fn unexpected(path: &StoragePath, answer: &StorageAnswer) -> StorageError {
+    StorageError::failed(
+        path,
+        format!("the storage answered {answer:?} to this operation"),
+    )
+}
+
+/// A file to write.
+#[derive(Clone, Copy, Debug)]
+pub struct FileWrite<'a> {
+    /// Where.
+    pub path: &'a StoragePath,
+    /// What.
+    pub bytes: &'a [u8],
+}
+
+/// One file written.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct WrittenFile {
+    /// The path.
+    pub path: StoragePath,
+    /// The bytes written.
+    pub bytes: u64,
+    /// The hash of the new content.
+    pub hash: ContentHash,
+    /// The kept copy of the previous version, when there was one.
+    pub backup: Option<StoragePath>,
+}
+
+/// What a `persist` write did.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct WrittenFiles {
+    /// The files.
+    pub files: Vec<WrittenFile>,
+    /// The interrupted writes resumed on the way.
+    pub resumed: Vec<ResumeOutcome>,
+    /// The resume records that could not be read: their temporaries are kept.
+    pub unreadable_records: Vec<String>,
+    /// The old kept copies that could not be removed once the write held: a warning.
+    pub copies_left: Vec<StoragePath>,
+}
+
+/// A point where a test cuts a write, as a crash would: compiled for every build, used by
+/// the tests only, through `PersistOptions`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum CutPoint {
+    /// After the temporaries.
+    AfterTemporaries,
+    /// After the resume record, before the folders are synced.
+    AfterRecord,
+    /// After the first rename.
+    AfterFirstRename,
+    /// After the last rename, before the record is removed.
+    AfterLastRename,
+}
+
+/// How a write runs.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct PersistOptions {
+    /// `persist.sync`.
+    pub sync: PersistSync,
+    /// `persist.backups_kept`, at least one.
+    pub backups_kept: u32,
+    /// Whether the write keeps copies of the files it replaces, `backups_kept` of them: the
+    /// files of the project and of the user do; a checkpoint, the state of a job running,
+    /// does not. A write without copy carries one file, with no resume record and no
+    /// reading of its previous version (`write_without_copy`): its rename alone never
+    /// leaves it half written.
+    pub keeps_copies: bool,
+    /// Where a test cuts the write.
+    pub cut: Option<CutPoint>,
+}
+
+/// The folder of the resume records, under the reserve.
+const PENDING_FOLDER: &str = "pending";
+/// The folder of the kept copies, under the reserve.
+const COPIES_FOLDER: &str = "copies";
+/// The suffix of a temporary.
+const TEMP_SUFFIX: &str = "t3dd-writing";
+/// The suffix of a resume record.
+const RECORD_SUFFIX: &str = "record";
+
+/// Whether `name` is the name of a temporary of a write (`.<file>.<batch>.t3dd-writing`).
+pub(crate) fn is_temporary(name: &str) -> bool {
+    name.strip_suffix(TEMP_SUFFIX)
+        .is_some_and(|rest| rest.starts_with('.') && rest.ends_with('.'))
+}
+
+/// The first line of a resume record: its format.
+const RECORD_FORMAT: &str = "t3dd.persist-record.v1";
+/// Digits of the number of a kept copy: copies sort by name.
+const COPY_DIGITS: usize = 8;
+
+/// The number drawn for the next batch of this process.
+static NEXT_BATCH: AtomicU64 = AtomicU64::new(1);
+
+/// A token drawn anew at each call, different from every other of this process and, by the
+/// token of the process, of every other process: the folder of checkpoints of a registry.
+pub(crate) fn fresh_token() -> u128 {
+    static DRAWN: AtomicU64 = AtomicU64::new(0);
+    process_token().wrapping_add(u128::from(DRAWN.fetch_add(1, Ordering::Relaxed)))
+}
+
+/// The token of this process: 128 bits drawn at its start (the random keys the standard
+/// library gives each process, over the clock and the number of the process).
+pub(crate) fn process_token() -> u128 {
+    static TOKEN: std::sync::OnceLock<u128> = std::sync::OnceLock::new();
+    *TOKEN.get_or_init(|| {
+        use std::hash::{BuildHasher, Hasher};
+        let draw = |salt: u64| {
+            let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+            hasher.write_u64(salt);
+            hasher.write_u128(t3dd_base::MonotonicClock::start().now().0.into());
+            hasher.finish()
+        };
+        (u128::from(draw(1)) << 64) | u128::from(draw(2))
+    })
+}
+
+/// One file of a resume record.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct RecordLine {
+    path: StoragePath,
+    temp: StoragePath,
+    copy: Option<StoragePath>,
+    old: Option<ContentHash>,
+    new: ContentHash,
+}
+
+/// A resume record: one per batch.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct Record {
+    batch: String,
+    synced: bool,
+    lines: Vec<RecordLine>,
+}
+
+impl Record {
+    fn to_text(&self) -> String {
+        let mut text = format!(
+            "{RECORD_FORMAT}\nbatch\t{}\nsynced\t{}\n",
+            self.batch, self.synced
+        );
+        // Writing into a `String` cannot fail.
+        for line in &self.lines {
+            let _ = write!(text, "file\t{}\t{}\t", line.path, line.temp);
+            let _ = match &line.copy {
+                Some(copy) => write!(text, "{copy}\t"),
+                None => write!(text, "-\t"),
+            };
+            let _ = match &line.old {
+                Some(old) => write!(text, "{old}\t"),
+                None => write!(text, "absent\t"),
+            };
+            let _ = writeln!(text, "{}", line.new);
+        }
+        text
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        let mut lines = text.lines();
+        if lines.next()? != RECORD_FORMAT {
+            return None;
+        }
+        let batch = lines.next()?.strip_prefix("batch\t")?.to_owned();
+        let synced = lines.next()?.strip_prefix("synced\t")? == "true";
+        let mut record = Record {
+            batch,
+            synced,
+            lines: Vec::new(),
+        };
+        for line in lines {
+            let mut fields = line.strip_prefix("file\t")?.split('\t');
+            let path = StoragePath::parse(fields.next()?)?;
+            let temp = StoragePath::parse(fields.next()?)?;
+            let copy = match fields.next()? {
+                "-" => None,
+                copy => Some(StoragePath::parse(copy)?),
+            };
+            let old = match fields.next()? {
+                "absent" => None,
+                hash => Some(ContentHash::parse(hash).ok()?),
+            };
+            let new = ContentHash::parse(fields.next()?).ok()?;
+            record.lines.push(RecordLine {
+                path,
+                temp,
+                copy,
+                old,
+                new,
+            });
+        }
+        Some(record)
+    }
+}
+
+/// What a resume did with an interrupted write.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ResumeKind {
+    /// The write is finished.
+    Completed,
+    /// Every file is back to its previous version.
+    RolledBack,
+    /// It could neither: nothing was touched (`persist.write_torn`).
+    Torn,
+    /// The disk is kept as it is, explicitly (`accept`).
+    Accepted,
+}
+
+impl ResumeKind {
+    /// The text form.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::RolledBack => "rolled_back",
+            Self::Torn => "torn",
+            Self::Accepted => "accepted",
+        }
+    }
+}
+
+/// What a resume did with one batch.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ResumeOutcome {
+    /// The batch.
+    pub batch: String,
+    /// The files of the batch.
+    pub files: Vec<StoragePath>,
+    /// What was done.
+    pub kind: ResumeKind,
+}
+
+impl ResumeOutcome {
+    /// The number of the batch within its process, for an event.
+    pub fn batch_number(&self) -> u64 {
+        self.batch
+            .rsplit_once('-')
+            .and_then(|(_, number)| number.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The token of the process that wrote the batch (`b{token}-{number}`), for an
+    /// event: the number alone names a batch only within its process.
+    pub fn batch_token(&self) -> u128 {
+        self.batch
+            .strip_prefix('b')
+            .and_then(|rest| rest.split_once('-'))
+            .and_then(|(token, _)| u128::from_str_radix(token, 16).ok())
+            .unwrap_or(0)
+    }
+}
+
+/// An interrupted write concerning a file, for a reader.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PendingWrite {
+    /// The batch.
+    pub batch: String,
+    /// Every file of the batch.
+    pub files: Vec<StoragePath>,
+}
+
+/// The state of the files of a record on the disk.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum FileState {
+    Renamed,
+    NotRenamed,
+    Foreign,
+}
+
+/// The reserve: kept copies and resume records, under the root `Backup`.
+fn pending_folder() -> Option<StoragePath> {
+    StoragePath::new(StorageRoot::Backup, PENDING_FOLDER)
+}
+
+/// The folder of the kept copies of `path`.
+fn copies_folder(path: &StoragePath) -> Option<StoragePath> {
+    StoragePath::new(
+        StorageRoot::Backup,
+        &format!("{COPIES_FOLDER}/{}/{}", path.root.as_str(), path.relative),
+    )
+}
+
+/// The hash of a file, `None` when it is absent.
+fn hash_of(
+    storage: &mut StorageCalls<'_>,
+    path: &StoragePath,
+) -> Result<Option<ContentHash>, CommandError> {
+    match storage.read(path) {
+        Ok(bytes) => Ok(Some(ContentHash::of(&bytes))),
+        Err(error) if error.not_found => Ok(None),
+        Err(error) => Err(io(error)),
+    }
+}
+
+pub(crate) fn io(error: StorageError) -> CommandError {
+    error.into_command()
+}
+
+fn bad_path(text: &str) -> CommandError {
+    built(
+        codes::INVALID_ARGUMENTS,
+        format!("not a logical path: {text}"),
+    )
+}
+
+/// The resume records waiting, by batch.
+fn records(storage: &mut StorageCalls<'_>) -> Result<BTreeMap<String, Record>, CommandError> {
+    Ok(records_and_unreadable(storage, false)?.0)
+}
+
+/// The resume records waiting, by batch, and the names of those that cannot be read. The
+/// folder is listed once per process: the backend keeps its names after; `relist` lists it
+/// again (a record met that this process did not know: another process wrote it since).
+fn records_and_unreadable(
+    storage: &mut StorageCalls<'_>,
+    relist: bool,
+) -> Result<(BTreeMap<String, Record>, Vec<String>), CommandError> {
+    let folder = pending_folder().ok_or_else(|| bad_path(PENDING_FOLDER))?;
+    // Kept in memory only by a backend that answers at once: listed once per process.
+    let keep = storage.answers_at_once();
+    let names = match storage.pending_names().filter(|_| keep && !relist) {
+        Some(names) => names,
+        None => {
+            let names = storage.list(&folder).map_err(io)?;
+            if keep {
+                storage.set_pending_names(&names);
+            }
+            names
+        }
+    };
+    let mut found = BTreeMap::new();
+    let mut unreadable = Vec::new();
+    for name in names {
+        if !name.ends_with(RECORD_SUFFIX) {
+            continue;
+        }
+        let path = folder.join(&name).ok_or_else(|| bad_path(&name))?;
+        let text = match storage.read(&path) {
+            Ok(text) => text,
+            // Removed since it was listed: resumed by another write.
+            Err(error) if error.not_found => {
+                storage.forget_pending_name(&name);
+                continue;
+            }
+            Err(error) => return Err(io(error)),
+        };
+        match core::str::from_utf8(&text).ok().and_then(Record::parse) {
+            Some(record) => {
+                found.insert(record.batch.clone(), record);
+            }
+            None => unreadable.push(name),
+        }
+    }
+    Ok((found, unreadable))
+}
+
+/// Removes a resume record and forgets its name.
+fn remove_record(
+    storage: &mut StorageCalls<'_>,
+    record_file: &StoragePath,
+) -> Result<(), CommandError> {
+    storage.remove(record_file).map_err(io)?;
+    storage.forget_pending_name(record_file.file_name());
+    Ok(())
+}
+
+/// The path of the record of `batch`.
+fn record_path(batch: &str) -> Option<StoragePath> {
+    pending_folder()?.join(&format!("{batch}.{RECORD_SUFFIX}"))
+}
+
+/// Read side: an interrupted write concerning `path`, without writing anything.
+pub fn pending_write(
+    storage: &mut StorageCalls<'_>,
+    path: &StoragePath,
+) -> Result<Option<PendingWrite>, CommandError> {
+    Ok(records(storage)?
+        .into_values()
+        .find(|record| record.lines.iter().any(|line| &line.path == path))
+        .map(pending_of))
+}
+
+/// The interrupted writes waiting, and the orphan temporaries next to their files.
+pub fn pending_list(storage: &mut StorageCalls<'_>) -> Result<Vec<PendingWrite>, CommandError> {
+    Ok(records(storage)?.into_values().map(pending_of).collect())
+}
+
+/// What a reader is told of a record.
+fn pending_of(record: Record) -> PendingWrite {
+    PendingWrite {
+        batch: record.batch,
+        files: record.lines.into_iter().map(|line| line.path).collect(),
+    }
+}
+
+/// Resumes the interrupted writes (all, or `batch`); `accept` keeps the disk as it is and
+/// removes the record.
+pub fn resume(
+    storage: &mut StorageCalls<'_>,
+    batch: Option<&str>,
+    accept: bool,
+    options: &PersistOptions,
+) -> Result<Vec<ResumeOutcome>, CommandError> {
+    let mut outcomes = Vec::new();
+    for (name, record) in records(storage)? {
+        if batch.is_some_and(|wanted| wanted != name) {
+            continue;
+        }
+        outcomes.push(resume_record(storage, &record, accept, options)?);
+    }
+    Ok(outcomes)
+}
+
+/// Resumes one record.
+fn resume_record(
+    storage: &mut StorageCalls<'_>,
+    record: &Record,
+    accept: bool,
+    options: &PersistOptions,
+) -> Result<ResumeOutcome, CommandError> {
+    let files: Vec<StoragePath> = record.lines.iter().map(|line| line.path.clone()).collect();
+    let record_file = record_path(&record.batch).ok_or_else(|| bad_path(&record.batch))?;
+    let outcome = |kind| ResumeOutcome {
+        batch: record.batch.clone(),
+        files: files.clone(),
+        kind,
+    };
+    if accept {
+        remove_record(storage, &record_file)?;
+        return Ok(outcome(ResumeKind::Accepted));
+    }
+    let mut states = Vec::with_capacity(record.lines.len());
+    for line in &record.lines {
+        states.push(match hash_of(storage, &line.path)? {
+            Some(hash) if hash == line.new => FileState::Renamed,
+            Some(hash) if Some(hash) == line.old => FileState::NotRenamed,
+            None if line.old.is_none() => FileState::NotRenamed,
+            _ => FileState::Foreign,
+        });
+    }
+    if states.contains(&FileState::Foreign) {
+        return Ok(outcome(ResumeKind::Torn));
+    }
+    let mut can_complete = record.synced;
+    for (line, state) in record.lines.iter().zip(&states) {
+        if can_complete && *state != FileState::Renamed {
+            can_complete = hash_of(storage, &line.temp)? == Some(line.new);
+        }
+    }
+    let sync = options.sync == PersistSync::Full;
+    if can_complete {
+        for (line, state) in record.lines.iter().zip(&states) {
+            if *state == FileState::NotRenamed {
+                if let Some(copy) = &line.copy
+                    && storage.exists(&line.path).map_err(io)?
+                    && !storage.exists(copy).map_err(io)?
+                {
+                    storage.link_or_copy(&line.path, copy, sync).map_err(io)?;
+                }
+                storage.rename(&line.temp, &line.path).map_err(io)?;
+            }
+        }
+        sync_parents(storage, record.lines.iter().map(|line| &line.path), sync)?;
+        remove_record(storage, &record_file)?;
+        return Ok(outcome(ResumeKind::Completed));
+    }
+    let mut can_roll_back = true;
+    for (line, state) in record.lines.iter().zip(&states) {
+        if can_roll_back && *state != FileState::NotRenamed {
+            can_roll_back = match (&line.copy, line.old) {
+                (Some(copy), Some(old)) => hash_of(storage, copy)? == Some(old),
+                (_, None) => true,
+                (None, Some(_)) => false,
+            };
+        }
+    }
+    if !can_roll_back {
+        return Ok(outcome(ResumeKind::Torn));
+    }
+    for (line, state) in record.lines.iter().zip(&states) {
+        if *state == FileState::Renamed {
+            match (&line.copy, line.old) {
+                (Some(copy), Some(_)) => {
+                    let bytes = storage.read(copy).map_err(io)?;
+                    storage.write(&line.path, &bytes, sync).map_err(io)?;
+                }
+                _ => storage.remove(&line.path).map_err(io)?,
+            }
+        }
+        storage.remove(&line.temp).map_err(io)?;
+    }
+    remove_record(storage, &record_file)?;
+    Ok(outcome(ResumeKind::RolledBack))
+}
+
+/// Syncs the folders of `paths`, once each.
+fn sync_parents<'a>(
+    storage: &mut StorageCalls<'_>,
+    paths: impl Iterator<Item = &'a StoragePath>,
+    sync: bool,
+) -> Result<(), CommandError> {
+    if !sync {
+        return Ok(());
+    }
+    let mut folders: Vec<StoragePath> = Vec::new();
+    for path in paths {
+        let folder = path.folder();
+        if !folders.contains(&folder) {
+            folders.push(folder);
+        }
+    }
+    for folder in folders {
+        storage.sync_folder(&folder).map_err(io)?;
+    }
+    Ok(())
+}
+
+/// Removes the orphan temporaries of `path`: those no record names and whose lock is free.
+/// `true` when it met a temporary whose record exists though none read named it: a record
+/// written by another process after `pending/` was read.
+fn remove_orphans(
+    storage: &mut StorageCalls<'_>,
+    path: &StoragePath,
+    named: &[StoragePath],
+    listed: &mut Vec<(StoragePath, Vec<String>)>,
+) -> Result<bool, CommandError> {
+    let prefix = format!(".{}.", path.file_name());
+    let folder = path.folder();
+    let rank = match listed.iter().position(|(seen, _)| *seen == folder) {
+        Some(rank) => rank,
+        None => {
+            let names = storage.list(&folder).map_err(io)?;
+            listed.push((folder, names));
+            listed.len() - 1
+        }
+    };
+    let mut unknown = false;
+    for name in &listed[rank].1 {
+        // `.{file}.{batch}.{TEMP_SUFFIX}`: the batch between the two.
+        let Some(batch) = name
+            .strip_prefix(&prefix)
+            .and_then(|rest| rest.strip_suffix(TEMP_SUFFIX))
+        else {
+            continue;
+        };
+        let Some(temp) = path.sibling(name) else {
+            continue;
+        };
+        if named.contains(&temp) {
+            continue;
+        }
+        // The record of its batch exists: a write of another process, listed after this
+        // one read `pending/`; never an orphan, and its record is to be read.
+        if let Some(record) = batch.strip_suffix('.').and_then(record_path)
+            && storage.exists(&record).map_err(io)?
+        {
+            unknown = true;
+            continue;
+        }
+        if storage.lock_is_free(&temp).map_err(io)? {
+            storage.remove(&temp).map_err(io)?;
+        }
+    }
+    Ok(unknown)
+}
+
+/// The kept copies of `path`, oldest first.
+pub fn copies_of(
+    storage: &mut StorageCalls<'_>,
+    path: &StoragePath,
+) -> Result<Vec<StoragePath>, CommandError> {
+    let folder = copies_folder(path).ok_or_else(|| bad_path(&path.to_text()))?;
+    copies_in(storage, &folder)
+}
+
+/// The kept copies in `folder`, oldest first.
+fn copies_in(
+    storage: &mut StorageCalls<'_>,
+    folder: &StoragePath,
+) -> Result<Vec<StoragePath>, CommandError> {
+    let mut names = storage.list(folder).map_err(io)?;
+    // A name that is not a number is not a copy of ours.
+    names.retain(|name| !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_digit()));
+    names.sort();
+    Ok(names.iter().filter_map(|name| folder.join(name)).collect())
+}
+
+/// The path of the next kept copy of `path`, and the copies to drop to keep `kept` in all.
+fn next_copy(
+    storage: &mut StorageCalls<'_>,
+    path: &StoragePath,
+    kept: u32,
+) -> Result<(StoragePath, Vec<StoragePath>), CommandError> {
+    let folder = copies_folder(path).ok_or_else(|| bad_path(&path.to_text()))?;
+    let existing = copies_in(storage, &folder)?;
+    let last = existing
+        .last()
+        .and_then(|copy| copy.file_name().parse::<u64>().ok())
+        .unwrap_or(0);
+    let next = folder
+        .join(&format!("{:0width$}", last + 1, width = COPY_DIGITS))
+        .ok_or_else(|| bad_path(&path.to_text()))?;
+    let keep = usize::try_from(kept.max(1)).unwrap_or(1);
+    let drop_count = (existing.len() + 1).saturating_sub(keep);
+    Ok((next, existing.into_iter().take(drop_count).collect()))
+}
+
+/// Writes `files` in one batch, keeping the previous versions (docs/design/commandes.md
+/// §3.4.1). In a job only: `storage` comes from the `files` of its context. A write that
+/// keeps no copy carries one file, written by `write_without_copy` after its folder is
+/// listed.
+pub fn replace_files(
+    storage: &mut StorageCalls<'_>,
+    files: &[FileWrite<'_>],
+    options: &PersistOptions,
+) -> Result<WrittenFiles, CommandError> {
+    if !options.keeps_copies {
+        let [file] = files else {
+            return Err(built(
+                codes::INVALID_ARGUMENTS,
+                format!(
+                    "a write that keeps no copy carries one file, not {}: write each file by its own call, or keep copies",
+                    files.len()
+                ),
+            ));
+        };
+        let listed = storage.list(&file.path.folder()).map_err(io)?;
+        write_without_copy(storage, file, &listed, options)?;
+        return Ok(WrittenFiles {
+            files: vec![WrittenFile {
+                path: file.path.clone(),
+                bytes: u64::try_from(file.bytes.len()).unwrap_or(u64::MAX),
+                hash: ContentHash::of(file.bytes),
+                backup: None,
+            }],
+            ..WrittenFiles::default()
+        });
+    }
+    let sync = options.sync == PersistSync::Full;
+    let mut written = WrittenFiles::default();
+    // Interrupted writes of these files first, then their orphans. A record met there that
+    // was not read (another process wrote it since): `pending/` is listed again, once, and
+    // its files resumed like the others before any is written; a file a record names is
+    // never written over while that record waits.
+    let mut relist = false;
+    loop {
+        let (waiting, unreadable) = records_and_unreadable(storage, relist)?;
+        written.unreadable_records = unreadable;
+        let mut named = Vec::new();
+        for record in waiting.values() {
+            named.extend(record.lines.iter().map(|line| line.temp.clone()));
+            if record
+                .lines
+                .iter()
+                .any(|line| files.iter().any(|file| file.path == &line.path))
+            {
+                // A temporary still locked: the write of another process goes on; never
+                // resumed under it, the write is asked again later.
+                for line in &record.lines {
+                    if storage.exists(&line.temp).map_err(io)?
+                        && !storage.lock_is_free(&line.temp).map_err(io)?
+                    {
+                        return Err(CommandError::new(
+                            codes::BUSY,
+                            t3dd_base::message!("another process is writing these files"; hint = "ask again once its write ends"),
+                        ));
+                    }
+                }
+                let outcome = resume_record(storage, record, false, options)?;
+                if outcome.kind == ResumeKind::Torn {
+                    return Err(torn(&outcome.batch));
+                }
+                written.resumed.push(outcome);
+            }
+        }
+        // A record that cannot be read names temporaries no one knows: none is removed then.
+        if !written.unreadable_records.is_empty() {
+            break;
+        }
+        let mut listed = Vec::new();
+        let mut unknown = false;
+        for file in files {
+            unknown |= remove_orphans(storage, file.path, &named, &mut listed)?;
+        }
+        if !unknown || relist {
+            break;
+        }
+        relist = true;
+    }
+    let batch = storage.batch_name();
+    // 1. Temporaries, locked until the end of the batch.
+    let mut lines = Vec::with_capacity(files.len());
+    for file in files {
+        let temp_name = format!(".{}.{batch}.{TEMP_SUFFIX}", file.path.file_name());
+        let temp = file
+            .path
+            .sibling(&temp_name)
+            .ok_or_else(|| bad_path(&temp_name))?;
+        // Created, locked and written by one handle: no other writer takes it for an
+        // orphan, and the lock never blocks its own write.
+        if !storage
+            .write_holding_lock(&temp, file.bytes, sync)
+            .map_err(io)?
+        {
+            return Err(built(
+                codes::IO_FAILED,
+                format!("another writer holds {}", temp.to_text()),
+            ));
+        }
+        let old = hash_of(storage, file.path)?;
+        lines.push(RecordLine {
+            path: file.path.clone(),
+            temp,
+            copy: None,
+            old,
+            new: ContentHash::of(file.bytes),
+        });
+    }
+    if options.cut == Some(CutPoint::AfterTemporaries) {
+        return Ok(written);
+    }
+    // 2. Kept copies of the files that exist; the oldest go only once the write holds.
+    let mut dropped_copies = Vec::new();
+    for line in &mut lines {
+        if line.old.is_some() {
+            let (copy, dropped) = next_copy(storage, &line.path, options.backups_kept)?;
+            storage.link_or_copy(&line.path, &copy, sync).map_err(io)?;
+            dropped_copies.extend(dropped);
+            line.copy = Some(copy);
+        }
+    }
+    // 3. The resume record.
+    let record = Record {
+        batch: batch.clone(),
+        synced: sync,
+        lines,
+    };
+    let record_file = record_path(&batch).ok_or_else(|| bad_path(&batch))?;
+    storage
+        .write(&record_file, record.to_text().as_bytes(), sync)
+        .map_err(io)?;
+    storage.remember_pending_name(record_file.file_name());
+    if options.cut == Some(CutPoint::AfterRecord) {
+        return Ok(written);
+    }
+    // 4. Folders, before the first rename: those of the temporaries, of the kept copies.
+    sync_parents(
+        storage,
+        record
+            .lines
+            .iter()
+            .flat_map(|line| core::iter::once(&line.temp).chain(line.copy.as_ref())),
+        sync,
+    )?;
+    if sync && let Some(folder) = pending_folder() {
+        storage.sync_folder(&folder).map_err(io)?;
+    }
+    // 5. Renames, each lock given back right after its own (held until its temporary is
+    // its file: no other writer takes it for an orphan meanwhile), then the folders of
+    // arrival.
+    for (rank, line) in record.lines.iter().enumerate() {
+        storage.rename(&line.temp, &line.path).map_err(io)?;
+        storage.release_lock(&line.temp);
+        if rank == 0 && options.cut == Some(CutPoint::AfterFirstRename) {
+            return Ok(written);
+        }
+    }
+    sync_parents(storage, record.lines.iter().map(|line| &line.path), sync)?;
+    if options.cut == Some(CutPoint::AfterLastRename) {
+        return Ok(written);
+    }
+    // 6. The record removed: the write succeeded; then the oldest copies go.
+    remove_record(storage, &record_file)?;
+    for old in dropped_copies {
+        // The write holds: a copy left is said, never a failure of what is written.
+        if storage.remove(&old).is_err() {
+            written.copies_left.push(old);
+        }
+    }
+    for (line, file) in record.lines.into_iter().zip(files) {
+        written.files.push(WrittenFile {
+            path: line.path,
+            bytes: u64::try_from(file.bytes.len()).unwrap_or(u64::MAX),
+            hash: line.new,
+            backup: line.copy,
+        });
+    }
+    Ok(written)
+}
+
+/// Writes one file without keeping a copy of what it replaces (docs/design/commandes.md
+/// §3.6, amendment 19): no resume record, no reading of its previous version. Its
+/// temporary is written under its lock (synced per `persist.sync`), renamed onto it, its
+/// folder synced per `persist.sync`. Cut, it leaves the new file, or the previous one and
+/// an orphan temporary. `listed`: the names of its folder, read by the caller; the orphan
+/// temporaries of this file among them go first. Such a file has one writer at a time (a
+/// checkpoint, its job): a temporary of its name is a write of its own cut before. A write
+/// or a rename that fails (a full disk) erases its temporary at once.
+pub(crate) fn write_without_copy(
+    storage: &mut StorageCalls<'_>,
+    file: &FileWrite<'_>,
+    listed: &[String],
+    options: &PersistOptions,
+) -> Result<(), CommandError> {
+    let sync = options.sync == PersistSync::Full;
+    let prefix = format!(".{}.", file.path.file_name());
+    for name in listed {
+        if !name.starts_with(&prefix) || !is_temporary(name) {
+            continue;
+        }
+        if let Some(orphan) = file.path.sibling(name)
+            && let Err(error) = storage.remove(&orphan)
+            && error.waiting
+        {
+            return Err(io(error));
+        }
+    }
+    let temp_name = format!(
+        ".{}.{}.{TEMP_SUFFIX}",
+        file.path.file_name(),
+        storage.batch_name()
+    );
+    let temp = file
+        .path
+        .sibling(&temp_name)
+        .ok_or_else(|| bad_path(&temp_name))?;
+    match storage.write_holding_lock(&temp, file.bytes, sync) {
+        Ok(true) => {}
+        Ok(false) => {
+            return Err(built(
+                codes::IO_FAILED,
+                format!("another writer holds {}", temp.to_text()),
+            ));
+        }
+        Err(failure) => return Err(erase_failed_temporary(storage, &temp, failure)),
+    }
+    if options.cut == Some(CutPoint::AfterTemporaries) {
+        return Ok(());
+    }
+    if let Err(failure) = storage.rename(&temp, file.path) {
+        if failure.waiting {
+            return Err(io(failure));
+        }
+        storage.release_lock(&temp);
+        return Err(erase_failed_temporary(storage, &temp, failure));
+    }
+    storage.release_lock(&temp);
+    if matches!(
+        options.cut,
+        Some(CutPoint::AfterFirstRename | CutPoint::AfterLastRename)
+    ) {
+        return Ok(());
+    }
+    if sync {
+        storage.sync_folder(&file.path.folder()).map_err(io)?;
+    }
+    Ok(())
+}
+
+/// The temporary `temp` of a write that failed, erased at once; the error of the write,
+/// or the wait on the storage of its erasing.
+fn erase_failed_temporary(
+    storage: &mut StorageCalls<'_>,
+    temp: &StoragePath,
+    failure: StorageError,
+) -> CommandError {
+    match storage.remove(temp) {
+        Err(error) if error.waiting => io(error),
+        _ => io(failure),
+    }
+}
+
+/// The error of a write that can neither complete nor roll back.
+fn torn(batch: &str) -> CommandError {
+    CommandError::built(
+        codes::WRITE_TORN,
+        &TORN,
+        format!(
+            "the interrupted write {batch} can neither complete nor roll back; nothing was touched"
+        ),
+        vec![("batch", t3dd_base::BuiltDetail::Text(batch.to_owned()))],
+    )
+}
+
+/// The template of a torn write: what to call next.
+static TORN: t3dd_base::MessageTemplate = t3dd_base::MessageTemplate::checked(
+    "{what}",
+    &["what"],
+    Some(
+        "restore a kept copy, or keep the disk as it is: persist.pending.resume with its batch and accept: true",
+    ),
+    Some("backup.restore"),
+);
+
+/// Files in memory, with a point of failure for the tests: the promise of `persist` proved
+/// without a disk. Answers at once by default; `answer_later` makes every operation give a
+/// ticket that ends only at `release`, as a slow disk or the web would. For the tests and the
+/// test host.
+#[derive(Default)]
+pub struct MemoryStorage {
+    files: Mutex<BTreeMap<StoragePath, Vec<u8>>>,
+    locked: Mutex<Vec<StoragePath>>,
+    /// Locks as some systems take them: held until dropped, refusing another lock and any
+    /// reading of their file (`exclusive_locks`).
+    exclusive: AtomicBool,
+    /// The files whose lock is held, in that mode.
+    taken: std::sync::Arc<Mutex<Vec<StoragePath>>>,
+    fail_writes_after: AtomicU64,
+    writes: AtomicU64,
+    later: AtomicBool,
+    /// An operation that answers later is applied when its answer is released, not when it
+    /// is begun: the order the tests see is the order of the answers.
+    at_release: AtomicBool,
+    /// The operations begun, all modes.
+    begun: AtomicU64,
+    /// The locks tried alone (`try_lock`), taken or not: those of a locked write apart.
+    locks_tried: AtomicU64,
+    /// The removals of the files whose names end so fail (`""` for all).
+    fail_removes: Mutex<Option<String>>,
+    next_ticket: AtomicU64,
+    /// Operations begun later: their ticket, wake, and answer or operation, until released.
+    held: Mutex<Vec<(StorageTicket, StorageWake, HeldOp)>>,
+    /// Operations released, until taken.
+    finished: Mutex<Vec<(StorageTicket, StorageResult)>>,
+    /// Wakes of the operations released, until collected.
+    wakes: Mutex<Vec<StorageWake>>,
+    pending: PendingNames,
+}
+
+impl MemoryStorage {
+    /// An empty storage.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Makes every write after the `count`-th fail (0: never).
+    pub fn fail_writes_after(&self, count: u64) {
+        self.fail_writes_after.store(count, Ordering::Relaxed);
+        self.writes.store(0, Ordering::Relaxed);
+    }
+
+    /// Makes the locks exclusive, as some systems take them: a lock is held until dropped,
+    /// and a file locked refuses another lock and any reading.
+    pub fn exclusive_locks(&self, exclusive: bool) {
+        self.exclusive.store(exclusive, Ordering::Relaxed);
+    }
+
+    /// Applies an operation that answers later when its answer is released (`true`), or
+    /// when it is begun (`false`, the default).
+    pub fn apply_at_release(&self, at_release: bool) {
+        self.at_release.store(at_release, Ordering::Relaxed);
+    }
+
+    /// The operations begun so far.
+    pub fn begun(&self) -> u64 {
+        self.begun.load(Ordering::Relaxed)
+    }
+
+    /// The locks tried alone so far (`try_lock`), taken or not.
+    pub fn locks_tried(&self) -> u64 {
+        self.locks_tried.load(Ordering::Relaxed)
+    }
+
+    /// The answers not yet taken: held, or released and never taken.
+    pub fn unanswered(&self) -> usize {
+        self.held()
+            + self
+                .finished
+                .lock()
+                .map(|finished| finished.len())
+                .unwrap_or_default()
+    }
+
+    /// Makes every operation answer later (`true`) or at once (`false`).
+    pub fn answer_later(&self, later: bool) {
+        self.later.store(later, Ordering::Relaxed);
+    }
+
+    /// Ends every operation begun later: their wakes are announced. The number ended.
+    pub fn release(&self) -> usize {
+        let held = self
+            .held
+            .lock()
+            .map(|mut held| core::mem::take(&mut *held))
+            .unwrap_or_default();
+        let count = held.len();
+        // Applied now, in the order begun, the operations held whole.
+        let answered: Vec<_> = held
+            .into_iter()
+            .map(|(ticket, wake, op)| {
+                let answer = match op {
+                    HeldOp::Answered(answer) => answer,
+                    HeldOp::Whole(op) => self.apply(op.as_op()),
+                };
+                (ticket, wake, answer)
+            })
+            .collect();
+        if let (Ok(mut finished), Ok(mut wakes)) = (self.finished.lock(), self.wakes.lock()) {
+            for (ticket, wake, answer) in answered {
+                finished.push((ticket, answer));
+                wakes.push(wake);
+            }
+        }
+        count
+    }
+
+    /// The operations begun later and not yet released.
+    pub fn held(&self) -> usize {
+        self.held.lock().map(|held| held.len()).unwrap_or_default()
+    }
+
+    /// Every file and its bytes.
+    pub fn snapshot(&self) -> BTreeMap<StoragePath, Vec<u8>> {
+        self.files
+            .lock()
+            .map(|files| files.clone())
+            .unwrap_or_default()
+    }
+
+    /// The bytes of a file, now.
+    pub fn read(&self, path: &StoragePath) -> Result<Vec<u8>, StorageError> {
+        if self.exclusive.load(Ordering::Relaxed)
+            && self
+                .taken
+                .lock()
+                .map_err(|_| Self::poisoned(path))?
+                .contains(path)
+        {
+            return Err(StorageError::failed(
+                path,
+                "the file is locked by another handle".to_owned(),
+            ));
+        }
+        let files = self.files.lock().map_err(|_| Self::poisoned(path))?;
+        files.get(path).cloned().ok_or_else(|| not_found(path))
+    }
+
+    /// Writes a file, now.
+    pub fn write(&self, path: &StoragePath, bytes: &[u8]) -> Result<(), StorageError> {
+        self.count_write(path)?;
+        let mut files = self.files.lock().map_err(|_| Self::poisoned(path))?;
+        files.insert(path.clone(), bytes.to_vec());
+        Ok(())
+    }
+
+    /// Removes a file, now.
+    pub fn remove(&self, path: &StoragePath) -> Result<(), StorageError> {
+        let fails = self.fail_removes.lock().is_ok_and(|ending| {
+            ending
+                .as_ref()
+                .is_some_and(|ending| path.relative.ends_with(ending.as_str()))
+        });
+        if fails {
+            return Err(StorageError::failed(path, "failure of test".to_owned()));
+        }
+        let mut files = self.files.lock().map_err(|_| Self::poisoned(path))?;
+        files.remove(path);
+        Ok(())
+    }
+
+    /// Whether a file exists, now.
+    pub fn exists(&self, path: &StoragePath) -> bool {
+        self.files
+            .lock()
+            .is_ok_and(|files| files.contains_key(path))
+    }
+
+    /// The names of the files of a folder, now.
+    pub fn list(&self, folder: &StoragePath) -> Result<Vec<String>, StorageError> {
+        let files = self.files.lock().map_err(|_| Self::poisoned(folder))?;
+        // The root lists the files at the root.
+        let prefix = if folder.relative.is_empty() {
+            String::new()
+        } else {
+            format!("{}/", folder.relative)
+        };
+        Ok(files
+            .keys()
+            .filter(|path| path.root == folder.root)
+            .filter_map(|path| path.relative.strip_prefix(&prefix))
+            .filter(|rest| !rest.contains('/'))
+            .map(str::to_owned)
+            .collect())
+    }
+
+    /// The names of the folders a folder holds, now.
+    pub fn list_folders(&self, folder: &StoragePath) -> Result<Vec<String>, StorageError> {
+        let files = self.files.lock().map_err(|_| Self::poisoned(folder))?;
+        let prefix = if folder.relative.is_empty() {
+            String::new()
+        } else {
+            format!("{}/", folder.relative)
+        };
+        let mut names: Vec<String> = files
+            .keys()
+            .filter(|path| path.root == folder.root)
+            .filter_map(|path| path.relative.strip_prefix(&prefix))
+            .filter_map(|rest| rest.split_once('/').map(|(first, _)| first.to_owned()))
+            .collect();
+        names.dedup();
+        Ok(names)
+    }
+
+    /// Makes every removal fail (`true`), for the tests of a point that cannot be erased.
+    pub fn fail_removes(&self, fail: bool) {
+        self.fail_removes_ending(fail.then_some(""));
+    }
+
+    /// Makes the removals of the files whose names end with `ending` fail (`None`: none).
+    pub fn fail_removes_ending(&self, ending: Option<&str>) {
+        if let Ok(mut failing) = self.fail_removes.lock() {
+            *failing = ending.map(str::to_owned);
+        }
+    }
+
+    /// Holds the lock of `path` as another writer would, for the tests of orphans.
+    pub fn hold_lock(&self, path: &StoragePath) {
+        if let Ok(mut locked) = self.locked.lock() {
+            locked.push(path.clone());
+        }
+    }
+
+    fn apply(&self, op: StorageOp<'_>) -> StorageResult {
+        match op {
+            StorageOp::Read(path) => self.read(path).map(StorageAnswer::Bytes),
+            StorageOp::Write { path, bytes, .. } => {
+                self.write(path, bytes).map(|()| StorageAnswer::Done)
+            }
+            StorageOp::Rename { from, to } => {
+                self.count_write(to)?;
+                let mut files = self.files.lock().map_err(|_| Self::poisoned(from))?;
+                let bytes = files.remove(from).ok_or_else(|| not_found(from))?;
+                files.insert(to.clone(), bytes);
+                Ok(StorageAnswer::Done)
+            }
+            StorageOp::Remove(path) => self.remove(path).map(|()| StorageAnswer::Done),
+            StorageOp::Exists(path) => Ok(StorageAnswer::Flag(self.exists(path))),
+            StorageOp::List(folder) => self.list(folder).map(StorageAnswer::Names),
+            StorageOp::ListFolders(folder) => self.list_folders(folder).map(StorageAnswer::Names),
+            // No folder without a file in it here: an empty one is already gone.
+            StorageOp::RemoveFolder(folder) => {
+                if self.list(folder)?.is_empty() && self.list_folders(folder)?.is_empty() {
+                    Ok(StorageAnswer::Done)
+                } else {
+                    Err(StorageError::failed(
+                        folder,
+                        "the folder is not empty".to_owned(),
+                    ))
+                }
+            }
+            StorageOp::LinkOrCopy { from, to, .. } => {
+                let bytes = self.read(from)?;
+                self.write(to, &bytes).map(|()| StorageAnswer::Done)
+            }
+            StorageOp::SyncFolder(_) => Ok(StorageAnswer::Done),
+        }
+    }
+
+    fn count_write(&self, path: &StoragePath) -> Result<(), StorageError> {
+        let limit = self.fail_writes_after.load(Ordering::Relaxed);
+        let done = self.writes.fetch_add(1, Ordering::Relaxed);
+        if limit != 0 && done >= limit {
+            return Err(StorageError::failed(path, "failure of test".to_owned()));
+        }
+        Ok(())
+    }
+
+    /// Takes the lock of `path`: `None` when another holder has it.
+    fn lock_file(&self, path: &StoragePath) -> Result<Option<StorageLock>, StorageError> {
+        let locked = self.locked.lock().map_err(|_| Self::poisoned(path))?;
+        if locked.contains(path) {
+            return Ok(None);
+        }
+        if !self.exclusive.load(Ordering::Relaxed) {
+            return Ok(Some(StorageLock::new(Box::new(MemoryLock { held: None }))));
+        }
+        let mut taken = self.taken.lock().map_err(|_| Self::poisoned(path))?;
+        if taken.contains(path) {
+            return Ok(None);
+        }
+        taken.push(path.clone());
+        Ok(Some(StorageLock::new(Box::new(MemoryLock {
+            held: Some((std::sync::Arc::clone(&self.taken), path.clone())),
+        }))))
+    }
+
+    fn poisoned(path: &StoragePath) -> StorageError {
+        StorageError::failed(path, "the storage of test is poisoned".to_owned())
+    }
+}
+
+/// A file that does not exist.
+fn not_found(path: &StoragePath) -> StorageError {
+    StorageError {
+        not_found: true,
+        ..StorageError::failed(path, "no such file".to_owned())
+    }
+}
+
+/// The lock of a file of a `MemoryStorage`: freed when dropped. With exclusive locks, the
+/// table it is held in, and its file.
+struct MemoryLock {
+    held: Option<(std::sync::Arc<Mutex<Vec<StoragePath>>>, StoragePath)>,
+}
+
+impl Drop for MemoryLock {
+    fn drop(&mut self) {
+        if let Some((taken, path)) = self.held.take()
+            && let Ok(mut taken) = taken.lock()
+            && let Some(rank) = taken.iter().position(|held| *held == path)
+        {
+            taken.swap_remove(rank);
+        }
+    }
+}
+
+/// An operation a `MemoryStorage` holds until it releases its answer: answered already, or
+/// whole, to apply then.
+enum HeldOp {
+    Answered(StorageResult),
+    Whole(OwnedOp),
+}
+
+/// An operation of storage with what it names copied.
+enum OwnedOp {
+    Read(StoragePath),
+    Write {
+        path: StoragePath,
+        bytes: Vec<u8>,
+        sync: bool,
+    },
+    Rename {
+        from: StoragePath,
+        to: StoragePath,
+    },
+    Remove(StoragePath),
+    Exists(StoragePath),
+    List(StoragePath),
+    ListFolders(StoragePath),
+    RemoveFolder(StoragePath),
+    LinkOrCopy {
+        from: StoragePath,
+        to: StoragePath,
+        sync: bool,
+    },
+    SyncFolder(StoragePath),
+}
+
+impl OwnedOp {
+    fn of(op: StorageOp<'_>) -> Self {
+        match op {
+            StorageOp::Read(path) => Self::Read(path.clone()),
+            StorageOp::Write { path, bytes, sync } => Self::Write {
+                path: path.clone(),
+                bytes: bytes.to_vec(),
+                sync,
+            },
+            StorageOp::Rename { from, to } => Self::Rename {
+                from: from.clone(),
+                to: to.clone(),
+            },
+            StorageOp::Remove(path) => Self::Remove(path.clone()),
+            StorageOp::Exists(path) => Self::Exists(path.clone()),
+            StorageOp::List(folder) => Self::List(folder.clone()),
+            StorageOp::ListFolders(folder) => Self::ListFolders(folder.clone()),
+            StorageOp::RemoveFolder(folder) => Self::RemoveFolder(folder.clone()),
+            StorageOp::LinkOrCopy { from, to, sync } => Self::LinkOrCopy {
+                from: from.clone(),
+                to: to.clone(),
+                sync,
+            },
+            StorageOp::SyncFolder(folder) => Self::SyncFolder(folder.clone()),
+        }
+    }
+
+    fn as_op(&self) -> StorageOp<'_> {
+        match self {
+            Self::Read(path) => StorageOp::Read(path),
+            Self::Write { path, bytes, sync } => StorageOp::Write {
+                path,
+                bytes,
+                sync: *sync,
+            },
+            Self::Rename { from, to } => StorageOp::Rename { from, to },
+            Self::Remove(path) => StorageOp::Remove(path),
+            Self::Exists(path) => StorageOp::Exists(path),
+            Self::List(folder) => StorageOp::List(folder),
+            Self::ListFolders(folder) => StorageOp::ListFolders(folder),
+            Self::RemoveFolder(folder) => StorageOp::RemoveFolder(folder),
+            Self::LinkOrCopy { from, to, sync } => StorageOp::LinkOrCopy {
+                from,
+                to,
+                sync: *sync,
+            },
+            Self::SyncFolder(folder) => StorageOp::SyncFolder(folder),
+        }
+    }
+}
+
+impl StorageBackend for MemoryStorage {
+    fn begin(&self, op: StorageOp<'_>, wake: StorageWake) -> StorageStart {
+        self.begun.fetch_add(1, Ordering::Relaxed);
+        if !self.later.load(Ordering::Relaxed) {
+            return StorageStart::Ready(self.apply(op));
+        }
+        let held_op = if self.at_release.load(Ordering::Relaxed) {
+            HeldOp::Whole(OwnedOp::of(op))
+        } else {
+            HeldOp::Answered(self.apply(op))
+        };
+        let ticket = StorageTicket(self.next_ticket.fetch_add(1, Ordering::Relaxed) + 1);
+        match self.held.lock() {
+            Ok(mut held) => {
+                held.push((ticket, wake, held_op));
+                StorageStart::Later(ticket)
+            }
+            Err(_) => StorageStart::Ready(match held_op {
+                HeldOp::Answered(answer) => answer,
+                HeldOp::Whole(op) => self.apply(op.as_op()),
+            }),
+        }
+    }
+
+    fn take(&self, ticket: StorageTicket) -> Option<StorageResult> {
+        let mut finished = self.finished.lock().ok()?;
+        let rank = finished.iter().position(|(done, _)| *done == ticket)?;
+        Some(finished.swap_remove(rank).1)
+    }
+
+    fn woken(&self, out: &mut dyn FnMut(StorageWake)) {
+        let wakes = self
+            .wakes
+            .lock()
+            .map(|mut wakes| core::mem::take(&mut *wakes))
+            .unwrap_or_default();
+        for wake in wakes {
+            out(wake);
+        }
+    }
+
+    fn answers_at_once(&self) -> bool {
+        !self.later.load(Ordering::Relaxed)
+    }
+
+    fn pending_names(&self) -> Option<&PendingNames> {
+        Some(&self.pending)
+    }
+
+    fn try_lock(&self, path: &StoragePath) -> Result<Option<StorageLock>, StorageError> {
+        self.locks_tried.fetch_add(1, Ordering::Relaxed);
+        self.lock_file(path)
+    }
+
+    fn create_locked(&self, path: &StoragePath) -> Result<StorageLock, StorageError> {
+        // The file and its lock in one hold of the files: never seen unheld.
+        let mut files = self.files.lock().map_err(|_| Self::poisoned(path))?;
+        if files.contains_key(path) {
+            return Err(StorageError::failed(path, "the file exists".to_owned()));
+        }
+        let held = if self.exclusive.load(Ordering::Relaxed) {
+            let mut taken = self.taken.lock().map_err(|_| Self::poisoned(path))?;
+            taken.push(path.clone());
+            Some((std::sync::Arc::clone(&self.taken), path.clone()))
+        } else {
+            None
+        };
+        files.insert(path.clone(), Vec::new());
+        Ok(StorageLock::new(Box::new(MemoryLock { held })))
+    }
+
+    fn write_locked(
+        &self,
+        path: &StoragePath,
+        bytes: &[u8],
+        _sync: bool,
+    ) -> Result<Option<StorageLock>, StorageError> {
+        let Some(lock) = self.lock_file(path)? else {
+            return Ok(None);
+        };
+        self.write(path, bytes)?;
+        Ok(Some(lock))
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+mod native {
+    //! The files of the native platforms: `std::fs` in a blocking task, the synchronisation
+    //! of `persist.sync` per platform (`File::sync_all` is a full flush on Apple systems).
+
+    use std::fs::{self, File, OpenOptions};
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+
+    use super::{
+        PendingNames, StorageAnswer, StorageBackend, StorageError, StorageLock, StorageOp,
+        StoragePath, StorageResult, StorageRoot, StorageStart, StorageTicket, StorageWake,
+    };
+
+    /// The times a file made already held is made aside before one is held: each is lost
+    /// only to another that took it in the instant between its making and its lock.
+    const ASIDE_ATTEMPTS: u32 = 4;
+
+    /// The files of the native platforms, each root at a folder given by the host.
+    pub struct NativeFiles {
+        roots: Vec<(StorageRoot, PathBuf)>,
+        pending: PendingNames,
+    }
+
+    impl NativeFiles {
+        /// The folders of the roots; a root not given refuses its paths.
+        pub fn new(roots: Vec<(StorageRoot, PathBuf)>) -> Self {
+            Self {
+                roots,
+                pending: PendingNames::default(),
+            }
+        }
+
+        fn path(&self, path: &StoragePath) -> Result<PathBuf, StorageError> {
+            let root = self
+                .roots
+                .iter()
+                .find(|(root, _)| *root == path.root)
+                .map(|(_, folder)| folder)
+                .ok_or_else(|| {
+                    StorageError::failed(
+                        path,
+                        format!("no folder for the root {}", path.root.as_str()),
+                    )
+                })?;
+            Ok(path
+                .relative
+                .split('/')
+                .fold(root.clone(), |acc, part| acc.join(part)))
+        }
+    }
+
+    fn error(path: &Path, error: &std::io::Error) -> StorageError {
+        StorageError {
+            path: path.display().to_string(),
+            cause: error.to_string(),
+            not_found: error.kind() == std::io::ErrorKind::NotFound,
+            waiting: false,
+        }
+    }
+
+    fn make_parent(path: &Path) -> Result<(), StorageError> {
+        match path.parent() {
+            Some(parent) => fs::create_dir_all(parent).map_err(|failure| error(parent, &failure)),
+            None => Ok(()),
+        }
+    }
+
+    /// A lock on an open file, released when the file closes.
+    struct FileLock {
+        _file: File,
+    }
+
+    impl StorageBackend for NativeFiles {
+        fn begin(&self, op: StorageOp<'_>, _wake: StorageWake) -> StorageStart {
+            StorageStart::Ready(self.run(op))
+        }
+
+        fn take(&self, _ticket: StorageTicket) -> Option<StorageResult> {
+            None
+        }
+
+        fn woken(&self, _out: &mut dyn FnMut(StorageWake)) {}
+
+        fn answers_at_once(&self) -> bool {
+            true
+        }
+
+        fn pending_names(&self) -> Option<&PendingNames> {
+            Some(&self.pending)
+        }
+
+        fn try_lock(&self, path: &StoragePath) -> Result<Option<StorageLock>, StorageError> {
+            let real = self.path(path)?;
+            let file = match OpenOptions::new().read(true).open(&real) {
+                Ok(file) => file,
+                Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(failure) => return Err(error(&real, &failure)),
+            };
+            match file.try_lock() {
+                Ok(()) => Ok(Some(StorageLock::new(Box::new(FileLock { _file: file })))),
+                Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+                Err(std::fs::TryLockError::Error(failure)) => Err(error(&real, &failure)),
+            }
+        }
+
+        fn create_locked(&self, path: &StoragePath) -> Result<StorageLock, StorageError> {
+            let real = self.path(path)?;
+            make_parent(&real)?;
+            // Made aside under a name no one else draws, locked, then renamed onto its
+            // name: the lock follows the file, so the name is never seen unheld. The
+            // standard library opens a file with the right to rename it while open, on
+            // every system. A file made aside that another takes before it is locked (one
+            // that harvests what a death left) is left to it: another name is drawn.
+            let mut attempt = 0;
+            let (aside, file) = loop {
+                attempt += 1;
+                let mut aside = real.clone().into_os_string();
+                aside.push(format!(".{:032x}.new", super::fresh_token()));
+                let aside = PathBuf::from(aside);
+                let file = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&aside)
+                    .map_err(|failure| error(&aside, &failure))?;
+                match file.try_lock() {
+                    Ok(()) => break (aside, file),
+                    Err(std::fs::TryLockError::WouldBlock) if attempt < ASIDE_ATTEMPTS => {}
+                    Err(std::fs::TryLockError::WouldBlock) => {
+                        return Err(error(
+                            &aside,
+                            &std::io::Error::from(std::io::ErrorKind::WouldBlock),
+                        ));
+                    }
+                    Err(std::fs::TryLockError::Error(failure)) => {
+                        let _ = fs::remove_file(&aside);
+                        return Err(error(&aside, &failure));
+                    }
+                }
+            };
+            if real.exists() {
+                let _ = fs::remove_file(&aside);
+                return Err(error(
+                    &real,
+                    &std::io::Error::from(std::io::ErrorKind::AlreadyExists),
+                ));
+            }
+            if let Err(failure) = fs::rename(&aside, &real) {
+                let _ = fs::remove_file(&aside);
+                return Err(error(&real, &failure));
+            }
+            Ok(StorageLock::new(Box::new(FileLock { _file: file })))
+        }
+
+        fn write_locked(
+            &self,
+            path: &StoragePath,
+            bytes: &[u8],
+            sync: bool,
+        ) -> Result<Option<StorageLock>, StorageError> {
+            let real = self.path(path)?;
+            make_parent(&real)?;
+            // Opened without emptying it: a file another holder locks is left untouched.
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&real)
+                .map_err(|failure| error(&real, &failure))?;
+            match file.try_lock() {
+                Ok(()) => {}
+                Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+                Err(std::fs::TryLockError::Error(failure)) => return Err(error(&real, &failure)),
+            }
+            file.set_len(0).map_err(|failure| error(&real, &failure))?;
+            file.write_all(bytes)
+                .map_err(|failure| error(&real, &failure))?;
+            if sync {
+                file.sync_all().map_err(|failure| error(&real, &failure))?;
+            }
+            Ok(Some(StorageLock::new(Box::new(FileLock { _file: file }))))
+        }
+    }
+
+    impl NativeFiles {
+        /// Runs `op` in the calling task: the registry calls a backend from the tasks of
+        /// jobs only, on the scheduler's bands, never on a thread of a frame.
+        fn run(&self, op: StorageOp<'_>) -> StorageResult {
+            match op {
+                StorageOp::Read(path) => self.read(path).map(StorageAnswer::Bytes),
+                StorageOp::Write { path, bytes, sync } => {
+                    self.write(path, bytes, sync).map(|()| StorageAnswer::Done)
+                }
+                StorageOp::Rename { from, to } => {
+                    self.rename(from, to).map(|()| StorageAnswer::Done)
+                }
+                StorageOp::Remove(path) => self.remove(path).map(|()| StorageAnswer::Done),
+                StorageOp::Exists(path) => Ok(StorageAnswer::Flag(self.exists(path))),
+                StorageOp::List(folder) => self.list(folder).map(StorageAnswer::Names),
+                StorageOp::ListFolders(folder) => {
+                    self.list_folders(folder).map(StorageAnswer::Names)
+                }
+                StorageOp::RemoveFolder(folder) => {
+                    let real = self.path(folder)?;
+                    match fs::remove_dir(&real) {
+                        Ok(()) => Ok(StorageAnswer::Done),
+                        Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => {
+                            Ok(StorageAnswer::Done)
+                        }
+                        Err(failure) => Err(error(&real, &failure)),
+                    }
+                }
+                StorageOp::LinkOrCopy { from, to, sync } => self
+                    .link_or_copy(from, to, sync)
+                    .map(|()| StorageAnswer::Done),
+                StorageOp::SyncFolder(folder) => {
+                    self.sync_folder(folder).map(|()| StorageAnswer::Done)
+                }
+            }
+        }
+
+        fn read(&self, path: &StoragePath) -> Result<Vec<u8>, StorageError> {
+            let real = self.path(path)?;
+            fs::read(&real).map_err(|failure| error(&real, &failure))
+        }
+
+        fn write(&self, path: &StoragePath, bytes: &[u8], sync: bool) -> Result<(), StorageError> {
+            let real = self.path(path)?;
+            make_parent(&real)?;
+            let mut file = File::create(&real).map_err(|failure| error(&real, &failure))?;
+            file.write_all(bytes)
+                .map_err(|failure| error(&real, &failure))?;
+            if sync {
+                file.sync_all().map_err(|failure| error(&real, &failure))?;
+            }
+            Ok(())
+        }
+
+        fn rename(&self, from: &StoragePath, to: &StoragePath) -> Result<(), StorageError> {
+            let (from, to) = (self.path(from)?, self.path(to)?);
+            make_parent(&to)?;
+            fs::rename(&from, &to).map_err(|failure| error(&from, &failure))
+        }
+
+        fn remove(&self, path: &StoragePath) -> Result<(), StorageError> {
+            let real = self.path(path)?;
+            match fs::remove_file(&real) {
+                Ok(()) => Ok(()),
+                Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(failure) => Err(error(&real, &failure)),
+            }
+        }
+
+        fn exists(&self, path: &StoragePath) -> bool {
+            self.path(path).is_ok_and(|real| real.is_file())
+        }
+
+        fn list(&self, folder: &StoragePath) -> Result<Vec<String>, StorageError> {
+            let real = self.path(folder)?;
+            let entries = match fs::read_dir(&real) {
+                Ok(entries) => entries,
+                Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => {
+                    return Ok(Vec::new());
+                }
+                Err(failure) => return Err(error(&real, &failure)),
+            };
+            let mut names = Vec::new();
+            for entry in entries {
+                let entry = entry.map_err(|failure| error(&real, &failure))?;
+                if entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                    names.push(entry.file_name().to_string_lossy().into_owned());
+                }
+            }
+            Ok(names)
+        }
+
+        fn list_folders(&self, folder: &StoragePath) -> Result<Vec<String>, StorageError> {
+            let real = self.path(folder)?;
+            let entries = match fs::read_dir(&real) {
+                Ok(entries) => entries,
+                Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => {
+                    return Ok(Vec::new());
+                }
+                Err(failure) => return Err(error(&real, &failure)),
+            };
+            let mut names = Vec::new();
+            for entry in entries {
+                let entry = entry.map_err(|failure| error(&real, &failure))?;
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    names.push(entry.file_name().to_string_lossy().into_owned());
+                }
+            }
+            Ok(names)
+        }
+
+        fn link_or_copy(
+            &self,
+            from: &StoragePath,
+            to: &StoragePath,
+            sync: bool,
+        ) -> Result<(), StorageError> {
+            let (from, to) = (self.path(from)?, self.path(to)?);
+            make_parent(&to)?;
+            if fs::hard_link(&from, &to).is_ok() {
+                return Ok(());
+            }
+            fs::copy(&from, &to).map_err(|failure| error(&from, &failure))?;
+            if sync {
+                File::open(&to)
+                    .and_then(|file| file.sync_all())
+                    .map_err(|failure| error(&to, &failure))?;
+            }
+            Ok(())
+        }
+
+        fn sync_folder(&self, folder: &StoragePath) -> Result<(), StorageError> {
+            if cfg!(windows) {
+                // No synchronisation of a folder exists on Windows.
+                return Ok(());
+            }
+            let real = self.path(folder)?;
+            match File::open(&real) {
+                Ok(file) => file.sync_all().map_err(|failure| error(&real, &failure)),
+                Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(failure) => Err(error(&real, &failure)),
+            }
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub use native::NativeFiles;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type Outcome = Result<(), Box<dyn std::error::Error>>;
+
+    fn path(relative: &str) -> Result<StoragePath, Box<dyn std::error::Error>> {
+        StoragePath::new(StorageRoot::Project, relative).ok_or_else(|| "bad path".into())
+    }
+
+    /// The bytes of `path`, read at once.
+    fn read_now(storage: &dyn StorageBackend, path: &StoragePath) -> Result<Vec<u8>, CommandError> {
+        StorageCalls::immediate(storage).read(path).map_err(io)
+    }
+
+    fn options(sync: PersistSync, cut: Option<CutPoint>) -> PersistOptions {
+        PersistOptions {
+            sync,
+            backups_kept: 5,
+            keeps_copies: true,
+            cut,
+        }
+    }
+
+    /// Writes `a` and `b` once, then cuts a second write at `cut`.
+    fn cut_second_write(
+        storage: &dyn StorageBackend,
+        sync: PersistSync,
+        cut: CutPoint,
+    ) -> Result<(StoragePath, StoragePath), Box<dyn std::error::Error>> {
+        let (a, b) = (path("scenes/a.toml")?, path("scenes/b.toml")?);
+        replace_files(
+            &mut StorageCalls::immediate(storage),
+            &[
+                FileWrite {
+                    path: &a,
+                    bytes: b"a1",
+                },
+                FileWrite {
+                    path: &b,
+                    bytes: b"b1",
+                },
+            ],
+            &options(sync, None),
+        )?;
+        replace_files(
+            &mut StorageCalls::immediate(storage),
+            &[
+                FileWrite {
+                    path: &a,
+                    bytes: b"a2",
+                },
+                FileWrite {
+                    path: &b,
+                    bytes: b"b2",
+                },
+            ],
+            &options(sync, Some(cut)),
+        )?;
+        Ok((a, b))
+    }
+
+    fn backends() -> Vec<(Box<dyn StorageBackend>, Option<std::path::PathBuf>)> {
+        let mut backends: Vec<(Box<dyn StorageBackend>, Option<std::path::PathBuf>)> =
+            vec![(Box::new(MemoryStorage::new()), None)];
+        let folder = std::env::temp_dir().join(format!(
+            "t3dd-persist-{}-{}",
+            std::process::id(),
+            NEXT_BATCH.fetch_add(1, Ordering::Relaxed)
+        ));
+        let native = NativeFiles::new(vec![
+            (StorageRoot::Project, folder.join("project")),
+            (StorageRoot::Backup, folder.join("backup")),
+        ]);
+        backends.push((Box::new(native), Some(folder)));
+        backends
+    }
+
+    fn clean(folder: Option<std::path::PathBuf>) {
+        if let Some(folder) = folder {
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    }
+
+    #[test]
+    fn persist_keeps_backup() -> Outcome {
+        for (storage, folder) in backends() {
+            let a = path("a.toml")?;
+            for version in [&b"one"[..], b"two", b"three"] {
+                replace_files(
+                    &mut StorageCalls::immediate(storage.as_ref()),
+                    &[FileWrite {
+                        path: &a,
+                        bytes: version,
+                    }],
+                    &options(PersistSync::Full, None),
+                )?;
+            }
+            assert_eq!(read_now(storage.as_ref(), &a)?, b"three");
+            let copies = copies_of(&mut StorageCalls::immediate(storage.as_ref()), &a)?;
+            assert_eq!(copies.len(), 2);
+            assert_eq!(read_now(storage.as_ref(), &copies[1])?, b"two");
+            clean(folder);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn persist_cut_before_first_rename_keeps_old() -> Outcome {
+        for (storage, folder) in backends() {
+            let (a, b) = cut_second_write(
+                storage.as_ref(),
+                PersistSync::Full,
+                CutPoint::AfterTemporaries,
+            )?;
+            assert_eq!(read_now(storage.as_ref(), &a)?, b"a1");
+            assert_eq!(read_now(storage.as_ref(), &b)?, b"b1");
+            // No record yet: the temporaries are orphans, removed by the next write.
+            assert!(pending_list(&mut StorageCalls::immediate(storage.as_ref()))?.is_empty());
+            replace_files(
+                &mut StorageCalls::immediate(storage.as_ref()),
+                &[
+                    FileWrite {
+                        path: &a,
+                        bytes: b"a3",
+                    },
+                    FileWrite {
+                        path: &b,
+                        bytes: b"b3",
+                    },
+                ],
+                &options(PersistSync::Full, None),
+            )?;
+            let mut names = StorageCalls::immediate(storage.as_ref())
+                .list(&path("scenes")?)
+                .map_err(io)?;
+            names.sort();
+            assert_eq!(names, ["a.toml", "b.toml"]);
+            clean(folder);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn persist_cut_after_record_completes_when_synced() -> Outcome {
+        for (storage, folder) in backends() {
+            let (a, _) =
+                cut_second_write(storage.as_ref(), PersistSync::Full, CutPoint::AfterRecord)?;
+            assert_eq!(read_now(storage.as_ref(), &a)?, b"a1");
+            let outcomes = resume(
+                &mut StorageCalls::immediate(storage.as_ref()),
+                None,
+                false,
+                &options(PersistSync::Full, None),
+            )?;
+            assert_eq!(outcomes[0].kind, ResumeKind::Completed);
+            assert_eq!(read_now(storage.as_ref(), &a)?, b"a2");
+            assert!(pending_list(&mut StorageCalls::immediate(storage.as_ref()))?.is_empty());
+            clean(folder);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn persist_cut_between_renames_completes() -> Outcome {
+        for (storage, folder) in backends() {
+            let (a, b) = cut_second_write(
+                storage.as_ref(),
+                PersistSync::Full,
+                CutPoint::AfterFirstRename,
+            )?;
+            assert_eq!(read_now(storage.as_ref(), &a)?, b"a2");
+            assert_eq!(read_now(storage.as_ref(), &b)?, b"b1");
+            // The next write of one of its files resumes it first.
+            let written = replace_files(
+                &mut StorageCalls::immediate(storage.as_ref()),
+                &[FileWrite {
+                    path: &b,
+                    bytes: b"b3",
+                }],
+                &options(PersistSync::Full, None),
+            )?;
+            assert_eq!(written.resumed[0].kind, ResumeKind::Completed);
+            assert_eq!(read_now(storage.as_ref(), &b)?, b"b3");
+            assert_eq!(read_now(storage.as_ref(), &a)?, b"a2");
+            clean(folder);
+        }
+        Ok(())
+    }
+
+    /// Runs `op` through a log until it ends: at once, or run again after each release of a
+    /// storage that answers later.
+    fn through_log<T>(
+        storage: &MemoryStorage,
+        mut op: impl FnMut(&mut StorageCalls<'_>) -> Result<T, CommandError>,
+    ) -> Result<T, CommandError> {
+        let mut log = StorageLog::new(StorageWake::NOBODY);
+        for _ in 0..4096 {
+            log.rewind();
+            let done = op(&mut StorageCalls::new(storage, &mut log));
+            if !log.is_waiting() {
+                return done;
+            }
+            storage.release();
+        }
+        Err(storage_waiting())
+    }
+
+    /// The options of the write of a checkpoint: no copy kept.
+    fn point_options(sync: PersistSync, cut: Option<CutPoint>) -> PersistOptions {
+        PersistOptions {
+            sync,
+            backups_kept: 5,
+            keeps_copies: false,
+            cut,
+        }
+    }
+
+    /// A storage answering at once (`false`) or later, each operation applied when its
+    /// answer is released (`true`), and a checkpoint written once there, then written
+    /// again and cut at `cut`, under `sync`.
+    fn cut_second_point(
+        later: bool,
+        sync: PersistSync,
+        cut: CutPoint,
+    ) -> Result<(MemoryStorage, StoragePath), Box<dyn std::error::Error>> {
+        let storage = MemoryStorage::new();
+        storage.answer_later(later);
+        storage.apply_at_release(later);
+        let point = StoragePath::new(
+            StorageRoot::Checkpoint,
+            "0123456789abcdef0123456789abcdef/demo.run/1-1.ckpt",
+        )
+        .ok_or("a path")?;
+        for (bytes, cut) in [(&b"stage 1"[..], None), (&b"stage 2"[..], Some(cut))] {
+            through_log(&storage, |calls| {
+                replace_files(
+                    calls,
+                    &[FileWrite {
+                        path: &point,
+                        bytes,
+                    }],
+                    &point_options(sync, cut),
+                )
+            })?;
+        }
+        Ok((storage, point))
+    }
+
+    /// The resume records kept in `pending/`, now.
+    fn records_kept(storage: &MemoryStorage) -> usize {
+        let pending = pending_folder().map(|folder| folder.relative);
+        storage
+            .snapshot()
+            .keys()
+            .filter(|file| Some(file.folder().relative) == pending)
+            .count()
+    }
+
+    /// The names of the folder of `point`, now.
+    fn listed(storage: &MemoryStorage, point: &StoragePath) -> Vec<String> {
+        storage.list(&point.folder()).unwrap_or_default()
+    }
+
+    #[test]
+    fn persist_point_cut_before_its_rename_leaves_the_old_and_an_orphan() -> Outcome {
+        for later in [false, true] {
+            for sync in [PersistSync::None, PersistSync::Full] {
+                let case = format!("later {later}, {sync:?}");
+                let (storage, point) = cut_second_point(later, sync, CutPoint::AfterTemporaries)?;
+                // No record: nothing to resume; the old point and an orphan temporary.
+                assert_eq!(records_kept(&storage), 0, "{case}");
+                assert_eq!(storage.read(&point).map_err(io)?, b"stage 1", "{case}");
+                let orphans = |storage: &MemoryStorage| {
+                    listed(storage, &point)
+                        .into_iter()
+                        .filter(|name| is_temporary(name))
+                        .count()
+                };
+                assert_eq!(orphans(&storage), 1, "{case}");
+                // The next write of the point takes the orphan away.
+                through_log(&storage, |calls| {
+                    replace_files(
+                        calls,
+                        &[FileWrite {
+                            path: &point,
+                            bytes: b"stage 3",
+                        }],
+                        &point_options(sync, None),
+                    )
+                })?;
+                assert_eq!(storage.read(&point).map_err(io)?, b"stage 3", "{case}");
+                assert_eq!(orphans(&storage), 0, "{case}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn persist_point_whose_rename_fails_leaves_no_temporary() -> Outcome {
+        for later in [false, true] {
+            let storage = MemoryStorage::new();
+            storage.answer_later(later);
+            storage.apply_at_release(later);
+            let point = StoragePath::new(
+                StorageRoot::Checkpoint,
+                "0123456789abcdef0123456789abcdef/demo.run/1-1.ckpt",
+            )
+            .ok_or("a path")?;
+            let write = |bytes: &[u8]| {
+                through_log(&storage, |calls| {
+                    replace_files(
+                        calls,
+                        &[FileWrite {
+                            path: &point,
+                            bytes,
+                        }],
+                        &point_options(PersistSync::Full, None),
+                    )
+                })
+            };
+            write(b"stage 1")?;
+            // The disk full at the rename: its temporary goes at once.
+            storage.fail_writes_after(1);
+            assert!(write(b"stage 2").is_err(), "later {later}");
+            storage.fail_writes_after(0);
+            assert_eq!(
+                storage.read(&point).map_err(io)?,
+                b"stage 1",
+                "later {later}"
+            );
+            assert!(
+                !listed(&storage, &point)
+                    .iter()
+                    .any(|name| is_temporary(name)),
+                "later {later}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn persist_point_cut_after_its_rename_is_the_new_point() -> Outcome {
+        for later in [false, true] {
+            let (storage, point) =
+                cut_second_point(later, PersistSync::None, CutPoint::AfterLastRename)?;
+            assert_eq!(records_kept(&storage), 0, "later {later}");
+            assert_eq!(
+                storage.read(&point).map_err(io)?,
+                b"stage 2",
+                "later {later}"
+            );
+            assert!(
+                !listed(&storage, &point)
+                    .iter()
+                    .any(|name| is_temporary(name)),
+                "later {later}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn persist_write_without_copy_carries_one_file_and_reads_nothing() -> Outcome {
+        let storage = MemoryStorage::new();
+        let (a, b) = (path("a.bin")?, path("b.bin")?);
+        let two = replace_files(
+            &mut StorageCalls::immediate(&storage),
+            &[
+                FileWrite {
+                    path: &a,
+                    bytes: b"a",
+                },
+                FileWrite {
+                    path: &b,
+                    bytes: b"b",
+                },
+            ],
+            &point_options(PersistSync::Full, None),
+        );
+        assert_eq!(
+            two.err().map(|error| error.code()),
+            Some(codes::INVALID_ARGUMENTS)
+        );
+        assert_eq!(storage.begun(), 0);
+        // One file: its folder listed, its temporary written, renamed, its folder synced;
+        // the previous version never read.
+        for _ in 0..3 {
+            let begun = storage.begun();
+            replace_files(
+                &mut StorageCalls::immediate(&storage),
+                &[FileWrite {
+                    path: &a,
+                    bytes: b"a",
+                }],
+                &point_options(PersistSync::Full, None),
+            )?;
+            assert_eq!(storage.begun() - begun, 3);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn persist_cut_between_renames_unsynced_rolls_back() -> Outcome {
+        for (storage, folder) in backends() {
+            let (a, b) = cut_second_write(
+                storage.as_ref(),
+                PersistSync::None,
+                CutPoint::AfterFirstRename,
+            )?;
+            let outcomes = resume(
+                &mut StorageCalls::immediate(storage.as_ref()),
+                None,
+                false,
+                &options(PersistSync::None, None),
+            )?;
+            assert_eq!(outcomes[0].kind, ResumeKind::RolledBack);
+            assert_eq!(read_now(storage.as_ref(), &a)?, b"a1");
+            assert_eq!(read_now(storage.as_ref(), &b)?, b"b1");
+            clean(folder);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn persist_cut_after_last_rename_closes_record() -> Outcome {
+        for (storage, folder) in backends() {
+            let (a, b) = cut_second_write(
+                storage.as_ref(),
+                PersistSync::Full,
+                CutPoint::AfterLastRename,
+            )?;
+            let outcomes = resume(
+                &mut StorageCalls::immediate(storage.as_ref()),
+                None,
+                false,
+                &options(PersistSync::Full, None),
+            )?;
+            assert_eq!(outcomes[0].kind, ResumeKind::Completed);
+            assert_eq!(read_now(storage.as_ref(), &a)?, b"a2");
+            assert_eq!(read_now(storage.as_ref(), &b)?, b"b2");
+            assert!(pending_list(&mut StorageCalls::immediate(storage.as_ref()))?.is_empty());
+            clean(folder);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn persist_cut_between_record_and_folders_rolls_back() -> Outcome {
+        for (storage, folder) in backends() {
+            let (a, _) =
+                cut_second_write(storage.as_ref(), PersistSync::Full, CutPoint::AfterRecord)?;
+            // A temporary and a kept copy lost by the crash: nothing renamed.
+            let Some(record) = records(&mut StorageCalls::immediate(storage.as_ref()))?
+                .into_values()
+                .next()
+            else {
+                return Err("a record".into());
+            };
+            StorageCalls::immediate(storage.as_ref())
+                .remove(&record.lines[0].temp)
+                .map_err(io)?;
+            if let Some(copy) = &record.lines[1].copy {
+                StorageCalls::immediate(storage.as_ref())
+                    .remove(copy)
+                    .map_err(io)?;
+            }
+            let outcomes = resume(
+                &mut StorageCalls::immediate(storage.as_ref()),
+                None,
+                false,
+                &options(PersistSync::Full, None),
+            )?;
+            assert_eq!(outcomes[0].kind, ResumeKind::RolledBack);
+            assert_eq!(read_now(storage.as_ref(), &a)?, b"a1");
+            assert!(pending_list(&mut StorageCalls::immediate(storage.as_ref()))?.is_empty());
+            assert!(
+                !StorageCalls::immediate(storage.as_ref())
+                    .exists(&record.lines[1].temp)
+                    .map_err(io)?
+            );
+            clean(folder);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn persist_renamed_without_copy_is_torn() -> Outcome {
+        for (storage, folder) in backends() {
+            let (a, _) = cut_second_write(
+                storage.as_ref(),
+                PersistSync::Full,
+                CutPoint::AfterFirstRename,
+            )?;
+            let Some(record) = records(&mut StorageCalls::immediate(storage.as_ref()))?
+                .into_values()
+                .next()
+            else {
+                return Err("a record".into());
+            };
+            StorageCalls::immediate(storage.as_ref())
+                .remove(&record.lines[1].temp)
+                .map_err(io)?;
+            if let Some(copy) = &record.lines[0].copy {
+                StorageCalls::immediate(storage.as_ref())
+                    .remove(copy)
+                    .map_err(io)?;
+            }
+            let outcomes = resume(
+                &mut StorageCalls::immediate(storage.as_ref()),
+                None,
+                false,
+                &options(PersistSync::Full, None),
+            )?;
+            assert_eq!(outcomes[0].kind, ResumeKind::Torn);
+            assert_eq!(read_now(storage.as_ref(), &a)?, b"a2");
+            assert_eq!(
+                pending_list(&mut StorageCalls::immediate(storage.as_ref()))?.len(),
+                1
+            );
+            let refused = replace_files(
+                &mut StorageCalls::immediate(storage.as_ref()),
+                &[FileWrite {
+                    path: &a,
+                    bytes: b"x",
+                }],
+                &options(PersistSync::Full, None),
+            );
+            assert_eq!(
+                refused.err().map(|error| error.code()),
+                Some(codes::WRITE_TORN)
+            );
+            let accepted = resume(
+                &mut StorageCalls::immediate(storage.as_ref()),
+                None,
+                true,
+                &options(PersistSync::Full, None),
+            )?;
+            assert_eq!(accepted[0].kind, ResumeKind::Accepted);
+            clean(folder);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn persist_torn_file_untouched() -> Outcome {
+        let storage = MemoryStorage::new();
+        let (a, b) = cut_second_write(&storage, PersistSync::Full, CutPoint::AfterFirstRename)?;
+        storage.write(&b, b"changed elsewhere").map_err(io)?;
+        let outcomes = resume(
+            &mut StorageCalls::immediate(&storage),
+            None,
+            false,
+            &options(PersistSync::Full, None),
+        )?;
+        assert_eq!(outcomes[0].kind, ResumeKind::Torn);
+        assert_eq!(storage.read(&b).map_err(io)?, b"changed elsewhere");
+        assert_eq!(storage.read(&a).map_err(io)?, b"a2");
+        Ok(())
+    }
+
+    #[test]
+    fn persist_orphan_temp_removed() -> Outcome {
+        let storage = MemoryStorage::new();
+        let a = path("scenes/a.toml")?;
+        let free = path("scenes/.a.toml.b0.t3dd-writing")?;
+        let held = path("scenes/.a.toml.b00.t3dd-writing")?;
+        storage.write(&free, b"orphan").map_err(io)?;
+        storage.write(&held, b"writing").map_err(io)?;
+        storage.hold_lock(&held);
+        replace_files(
+            &mut StorageCalls::immediate(&storage),
+            &[FileWrite {
+                path: &a,
+                bytes: b"a",
+            }],
+            &options(PersistSync::Full, None),
+        )?;
+        assert!(!storage.exists(&free));
+        assert!(storage.exists(&held));
+        Ok(())
+    }
+
+    #[test]
+    fn persist_read_reports_without_writing() -> Outcome {
+        let storage = MemoryStorage::new();
+        let (a, _) = cut_second_write(&storage, PersistSync::Full, CutPoint::AfterFirstRename)?;
+        let before = storage.snapshot();
+        let pending = pending_write(&mut StorageCalls::immediate(&storage), &a)?;
+        assert!(pending.is_some_and(|pending| pending.files.contains(&a)));
+        assert_eq!(storage.snapshot(), before);
+        Ok(())
+    }
+
+    #[test]
+    fn memory_storage_matches_native() -> Outcome {
+        let mut contents = Vec::new();
+        for (storage, folder) in backends() {
+            let (a, b) = (path("x/a.toml")?, path("x/b.toml")?);
+            replace_files(
+                &mut StorageCalls::immediate(storage.as_ref()),
+                &[
+                    FileWrite {
+                        path: &a,
+                        bytes: b"1",
+                    },
+                    FileWrite {
+                        path: &b,
+                        bytes: b"2",
+                    },
+                ],
+                &options(PersistSync::Full, None),
+            )?;
+            replace_files(
+                &mut StorageCalls::immediate(storage.as_ref()),
+                &[FileWrite {
+                    path: &a,
+                    bytes: b"3",
+                }],
+                &options(PersistSync::Full, None),
+            )?;
+            let mut files = StorageCalls::immediate(storage.as_ref())
+                .list(&path("x")?)
+                .map_err(io)?;
+            files.sort();
+            contents.push((
+                files,
+                read_now(storage.as_ref(), &a)?,
+                read_now(storage.as_ref(), &b)?,
+                copies_of(&mut StorageCalls::immediate(storage.as_ref()), &a)?.len(),
+            ));
+            clean(folder);
+        }
+        assert_eq!(contents[0], contents[1]);
+        Ok(())
+    }
+
+    #[test]
+    fn persist_promise_holds_on_every_backend() -> Outcome {
+        // A failure at every point of a write of two files leaves each file whole, old or
+        // new, once resumed.
+        for fail_at in 1..12 {
+            let storage = MemoryStorage::new();
+            let (a, b) = (path("a")?, path("b")?);
+            replace_files(
+                &mut StorageCalls::immediate(&storage),
+                &[
+                    FileWrite {
+                        path: &a,
+                        bytes: b"a1",
+                    },
+                    FileWrite {
+                        path: &b,
+                        bytes: b"b1",
+                    },
+                ],
+                &options(PersistSync::Full, None),
+            )?;
+            storage.fail_writes_after(fail_at);
+            let _ = replace_files(
+                &mut StorageCalls::immediate(&storage),
+                &[
+                    FileWrite {
+                        path: &a,
+                        bytes: b"a2",
+                    },
+                    FileWrite {
+                        path: &b,
+                        bytes: b"b2",
+                    },
+                ],
+                &options(PersistSync::Full, None),
+            );
+            storage.fail_writes_after(0);
+            resume(
+                &mut StorageCalls::immediate(&storage),
+                None,
+                false,
+                &options(PersistSync::Full, None),
+            )?;
+            for (file, old, new) in [(&a, b"a1", b"a2"), (&b, b"b1", b"b2")] {
+                let bytes = storage.read(file).map_err(io)?;
+                assert!(bytes == old || bytes == new, "cut at {fail_at}: {bytes:?}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn persist_records_of_two_processes_kept_and_resumed_after_relaunch() -> Outcome {
+        let first = MemoryStorage::new();
+        let (a, _) = cut_second_write(&first, PersistSync::Full, CutPoint::AfterRecord)?;
+        let ours = pending_list(&mut StorageCalls::immediate(&first))?;
+        assert_eq!(ours.len(), 1);
+        // The batch is named by the token of this process and its number.
+        let token = format!("{:032x}", process_token());
+        assert!(
+            ours[0].batch.starts_with(&format!("b{token}-")),
+            "{}",
+            ours[0].batch
+        );
+        // Another process drew the same number: its token keeps its record apart.
+        let other = ours[0]
+            .batch
+            .replacen(&token, &format!("{:032x}", !process_token()), 1);
+        let ours_path = record_path(&ours[0].batch).ok_or("a record")?;
+        let text = String::from_utf8(first.read(&ours_path).map_err(io)?)?.replacen(
+            &ours[0].batch,
+            &other,
+            1,
+        );
+        first
+            .write(&record_path(&other).ok_or("a record")?, text.as_bytes())
+            .map_err(io)?;
+        // A relaunch: a new process lists the folder again and resumes both records.
+        let second = MemoryStorage::new();
+        for (file, bytes) in first.snapshot() {
+            second.write(&file, &bytes).map_err(io)?;
+        }
+        let outcomes = resume(
+            &mut StorageCalls::immediate(&second),
+            None,
+            false,
+            &options(PersistSync::Full, None),
+        )?;
+        assert_eq!(outcomes.len(), 2);
+        assert_eq!(read_now(&second, &a)?, b"a2");
+        assert!(pending_list(&mut StorageCalls::immediate(&second))?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn logical_path_refuses_separators_and_controls() {
+        for text in ["..\\..\\x", "a:b", "a\u{1}b", "a\nb", "a/\u{7f}"] {
+            assert!(
+                StoragePath::new(StorageRoot::Project, text).is_none(),
+                "{text:?}"
+            );
+        }
+        assert!(StoragePath::parse("project:..\\..\\x").is_none());
+        assert!(StoragePath::parse("project:scenes/a.toml").is_some());
+    }
+
+    /// A storage that keeps the order of what it is asked: the creation of a file (empty),
+    /// its write, its lock.
+    struct Ordered<'a> {
+        inner: &'a MemoryStorage,
+        asked: std::sync::Mutex<Vec<(&'static str, String)>>,
+    }
+
+    impl Ordered<'_> {
+        fn note(&self, kind: &'static str, path: &StoragePath) {
+            if let Ok(mut asked) = self.asked.lock() {
+                asked.push((kind, path.to_text()));
+            }
+        }
+
+        fn first(&self, kind: &str, path: &str) -> Option<usize> {
+            self.asked.lock().ok().and_then(|asked| {
+                asked
+                    .iter()
+                    .position(|(seen, seen_path)| *seen == kind && seen_path == path)
+            })
+        }
+    }
+
+    impl StorageBackend for Ordered<'_> {
+        fn begin(&self, op: StorageOp<'_>, wake: StorageWake) -> StorageStart {
+            if let StorageOp::Write { path, bytes, .. } = &op {
+                self.note(if bytes.is_empty() { "create" } else { "write" }, path);
+            }
+            self.inner.begin(op, wake)
+        }
+        fn take(&self, ticket: StorageTicket) -> Option<StorageResult> {
+            self.inner.take(ticket)
+        }
+        fn woken(&self, out: &mut dyn FnMut(StorageWake)) {
+            self.inner.woken(out);
+        }
+        fn answers_at_once(&self) -> bool {
+            self.inner.answers_at_once()
+        }
+        fn try_lock(&self, path: &StoragePath) -> Result<Option<StorageLock>, StorageError> {
+            self.note("lock", path);
+            self.inner.try_lock(path)
+        }
+        fn write_locked(
+            &self,
+            path: &StoragePath,
+            bytes: &[u8],
+            sync: bool,
+        ) -> Result<Option<StorageLock>, StorageError> {
+            self.note("locked write", path);
+            self.inner.write_locked(path, bytes, sync)
+        }
+        fn create_locked(&self, path: &StoragePath) -> Result<StorageLock, StorageError> {
+            self.note("created locked", path);
+            self.inner.create_locked(path)
+        }
+    }
+
+    #[test]
+    fn persist_temporary_locked_before_it_is_written() -> Outcome {
+        let inner = MemoryStorage::new();
+        let ordered = Ordered {
+            inner: &inner,
+            asked: std::sync::Mutex::new(Vec::new()),
+        };
+        let a = path("scenes/a.toml")?;
+        replace_files(
+            &mut StorageCalls::immediate(&ordered),
+            &[FileWrite {
+                path: &a,
+                bytes: b"a1",
+            }],
+            &options(PersistSync::Full, None),
+        )?;
+        let asked = ordered.asked.lock().map_err(|_| "poisoned")?.clone();
+        let temps: Vec<&String> = asked
+            .iter()
+            .filter(|(_, path)| path.ends_with(TEMP_SUFFIX))
+            .map(|(_, path)| path)
+            .collect();
+        assert_eq!(temps.len(), 1, "{asked:?}");
+        // Created, locked and written by one handle: never a write of its own outside its
+        // lock, never a time unlocked with bytes in it.
+        assert!(ordered.first("locked write", temps[0]).is_some());
+        assert!(ordered.first("create", temps[0]).is_none());
+        assert!(ordered.first("write", temps[0]).is_none());
+        assert_eq!(inner.held(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn persist_root_file_orphans_removed() -> Outcome {
+        let storage = MemoryStorage::new();
+        let settings = path("t3dd.toml")?;
+        let orphan = path(".t3dd.toml.b0.t3dd-writing")?;
+        storage.write(&orphan, b"orphan").map_err(io)?;
+        replace_files(
+            &mut StorageCalls::immediate(&storage),
+            &[FileWrite {
+                path: &settings,
+                bytes: b"[project]",
+            }],
+            &options(PersistSync::Full, None),
+        )?;
+        assert!(!storage.exists(&orphan));
+        assert_eq!(read_now(&storage, &settings)?, b"[project]");
+        Ok(())
+    }
+
+    #[test]
+    fn persist_copies_ignore_names_not_numbers() -> Outcome {
+        let storage = MemoryStorage::new();
+        let a = path("a.toml")?;
+        let folder = copies_folder(&a).ok_or("a folder")?;
+        let notes = folder.join("notes.txt").ok_or("a name")?;
+        storage.write(&notes, b"mine").map_err(io)?;
+        for version in [&b"one"[..], b"two", b"three"] {
+            replace_files(
+                &mut StorageCalls::immediate(&storage),
+                &[FileWrite {
+                    path: &a,
+                    bytes: version,
+                }],
+                &options(PersistSync::Full, None),
+            )?;
+        }
+        let copies = copies_of(&mut StorageCalls::immediate(&storage), &a)?;
+        assert_eq!(copies.len(), 2);
+        assert!(copies.iter().all(|copy| copy.file_name() != "notes.txt"));
+        assert_eq!(read_now(&storage, &notes)?, b"mine");
+        Ok(())
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn temporary_of_another_process_with_its_record_is_never_an_orphan() -> Outcome {
+        let folder = std::env::temp_dir().join(format!(
+            "t3dd-persist-two-{}-{}",
+            std::process::id(),
+            NEXT_BATCH.fetch_add(1, Ordering::Relaxed)
+        ));
+        let roots = || {
+            vec![
+                (StorageRoot::Project, folder.join("project")),
+                (StorageRoot::Backup, folder.join("backup")),
+            ]
+        };
+        // This process lists `pending/` once, while it is empty.
+        let this = NativeFiles::new(roots());
+        let other_file = path("other.toml")?;
+        replace_files(
+            &mut StorageCalls::immediate(&this),
+            &[FileWrite {
+                path: &other_file,
+                bytes: b"x",
+            }],
+            &options(PersistSync::Full, None),
+        )?;
+        // Another process cuts its write after its record: temporaries and record stay.
+        let other = NativeFiles::new(roots());
+        let (a, _) = cut_second_write(&other, PersistSync::Full, CutPoint::AfterRecord)?;
+        let scenes = path("scenes")?;
+        let temporaries = |storage: &NativeFiles| -> Result<usize, CommandError> {
+            Ok(StorageCalls::immediate(storage)
+                .list(&scenes)
+                .map_err(io)?
+                .iter()
+                .filter(|name| name.ends_with(TEMP_SUFFIX))
+                .count())
+        };
+        assert_eq!(temporaries(&other)?, 2);
+        // This process writes the same file: it does not know the record, finds it before
+        // taking the other's temporary for an orphan, lists `pending/` again and ends the
+        // other's write first (both its files), never writing over it half done.
+        let written = replace_files(
+            &mut StorageCalls::immediate(&this),
+            &[FileWrite {
+                path: &a,
+                bytes: b"a3",
+            }],
+            &options(PersistSync::Full, None),
+        )?;
+        assert_eq!(written.resumed.len(), 1);
+        assert_eq!(written.resumed[0].kind, ResumeKind::Completed);
+        assert_eq!(temporaries(&this)?, 0);
+        assert_eq!(read_now(&this, &a)?, b"a3");
+        assert_eq!(read_now(&this, &path("scenes/b.toml")?)?, b"b2");
+        clean(Some(folder));
+        Ok(())
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn write_of_another_process_still_going_is_never_resumed() -> Outcome {
+        // Erased at the end of the test, failed or not.
+        let folder = crate::tests::TestFolder(std::env::temp_dir().join(format!(
+            "t3dd-persist-live-{}-{}",
+            std::process::id(),
+            NEXT_BATCH.fetch_add(1, Ordering::Relaxed)
+        )));
+        let roots = || {
+            vec![
+                (StorageRoot::Project, folder.0.join("project")),
+                (StorageRoot::Backup, folder.0.join("backup")),
+            ]
+        };
+        // Another process has written its record and its temporaries, and still holds the
+        // lock of one: its write goes on.
+        let other = NativeFiles::new(roots());
+        let (a, _) = cut_second_write(&other, PersistSync::Full, CutPoint::AfterRecord)?;
+        let scenes = path("scenes")?;
+        let temporary = StorageCalls::immediate(&other)
+            .list(&scenes)
+            .map_err(io)?
+            .into_iter()
+            .find(|name| name.ends_with(TEMP_SUFFIX))
+            .and_then(|name| scenes.join(&name))
+            .ok_or("a temporary")?;
+        let held = other.try_lock(&temporary).map_err(io)?;
+        assert!(held.is_some());
+        // This process writes the same file: busy, nothing of the other's touched.
+        let this = NativeFiles::new(roots());
+        let busy = replace_files(
+            &mut StorageCalls::immediate(&this),
+            &[FileWrite {
+                path: &a,
+                bytes: b"a3",
+            }],
+            &options(PersistSync::Full, None),
+        );
+        assert_eq!(busy.err().map(|error| error.code()), Some(codes::BUSY));
+        assert_eq!(read_now(&this, &a)?, b"a1");
+        // Its write over (the lock given back), the record is resumed, then the file written.
+        drop(held);
+        let written = replace_files(
+            &mut StorageCalls::immediate(&this),
+            &[FileWrite {
+                path: &a,
+                bytes: b"a3",
+            }],
+            &options(PersistSync::Full, None),
+        )?;
+        assert_eq!(written.resumed.len(), 1);
+        assert_eq!(read_now(&this, &a)?, b"a3");
+        Ok(())
+    }
+}

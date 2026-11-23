@@ -412,7 +412,8 @@ impl<'de> DeserializeSeed<'de> for &mut ReflectSeed<'_> {
             UnknownFields::Refuse => UnknownFields::Refuse,
             UnknownFields::Keep(sink) => UnknownFields::Keep(&mut **sink),
         };
-        let mut reader = ReflectReader::new(&mut *self.target, unknown, self.names);
+        let mut reader =
+            ReflectReader::new(&mut *self.target, unknown, self.names).with_one_integer_form();
         let root = reader.root_desc();
         let mut feed = Feed {
             reader: &mut reader,

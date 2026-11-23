@@ -1,0 +1,874 @@
+//! The loop of a worker (§3.9, §3.15, §3.16): it poses its class on itself first, makes its
+//! arena, then takes work in the order of §3.6 and runs it; with nothing to do, it spins for
+//! the time its family allows, runs the speed probe or joins a measure when its turn comes,
+//! announces its sleep, checks once more, and parks. Asked to leave, it finishes the task
+//! it runs and leaves at its next rest; its class changed, it poses it again at its rest.
+
+use core::sync::atomic::Ordering;
+use std::sync::Arc;
+
+use t3dd_alloc::{TaskScratch, WorkerArena, trim_requested_epoch};
+use t3dd_base::NanoDuration;
+use t3dd_topology::{WorkerPlacement, place_current_thread, worker_placement};
+
+use super::perf_hint::{perf_hint_pending, serve_perf_hint};
+use super::post::notify_shelf;
+use super::take::{Found, has_work};
+use super::{Family, Occupant, Shared, TaskContext, lock, put_cell, take_class};
+use crate::counters::Counter;
+use crate::fixed::PooledTask;
+use crate::queue::{Band, Shelf};
+use crate::sleep::{
+    StopSearch, calibrate_as_ponger, keeper_leaves, park, spin, stop_searching,
+    wake_one_after_write,
+};
+use crate::threads::{CoreOccupancy, PinState, ThreadKind, ThreadRecord, ThreadState};
+
+/// Wakes the participant of place `place`, if it has a thread.
+#[inline]
+pub(crate) fn unpark_participant(shared: &Shared, place: usize) {
+    if let Some(slot) = shared.slots.get(place)
+        && let Ok(thread) = slot.thread.try_borrow()
+        && let Some(thread) = thread.as_ref()
+    {
+        thread.unpark();
+    }
+}
+
+/// Runs the task of slot `slot` of the reserve on participant `place`, in `band`, with the
+/// arena lent as `scratch`; then frees the slot and wakes who waits for it.
+#[inline]
+fn run_pooled(shared: &Shared, place: usize, band: Band, scratch: &TaskScratch<'_>, slot: u32) {
+    let Some(task) = shared.pool.take(slot) else {
+        return;
+    };
+    let ctx = TaskContext {
+        shared,
+        participant: place,
+        band,
+        scratch,
+        pooled: Some(slot),
+        started: (!band.is_frame()).then(|| shared.clock.now()),
+        node_rank: super::NodeRank::default(),
+        version: 0,
+    };
+    match task {
+        PooledTask::Fixed { kind, payload } => (kind.run)(&ctx, payload),
+        PooledTask::Boxed(body) => body(&ctx),
+    }
+    if let Some(waiter) = shared.pool.finish(slot) {
+        unpark_participant(shared, waiter);
+    }
+}
+
+/// Runs on the spot a task that found every queue full (`Placed::RunNow`), on participant
+/// `place`, marking it as the task it runs so that the probe sees it in flight; the band it
+/// ran before, if it was inside a task, is marked again after.
+pub(crate) fn run_inline(
+    shared: &Shared,
+    place: usize,
+    band: Band,
+    scratch: &TaskScratch<'_>,
+    slot: u32,
+) {
+    let state = &shared.slots[place].state;
+    let before = state.running.swap(
+        u8::try_from(band.index() + 1).unwrap_or(0),
+        Ordering::AcqRel,
+    );
+    run_pooled(shared, place, band, scratch, slot);
+    state.running.store(before, Ordering::Release);
+}
+
+/// The participant of place `place` leaves: what its queues hold goes to the global queues
+/// of their bands (what does not fit stays there, stolen as before), and the bit of each
+/// queue emptied leaves its mask. Its place is free again once its queues are empty.
+pub(crate) fn hand_over_queues(shared: &Shared, place: usize) {
+    let Some(slot) = shared.slots.get(place) else {
+        return;
+    };
+    for band in Band::ALL {
+        let queue = &slot.queues[band.index()];
+        while let Some(task) = queue.pop() {
+            if let Err(task) = shared.globals.push(Shelf::Band(band), task) {
+                // The global queue is full: the task goes back where thieves find it.
+                let _ = queue.push(task);
+                break;
+            }
+            notify_shelf(shared, Shelf::Band(band), place, false);
+        }
+        if queue.len() == 0 {
+            shared.band_masks[band.index()].remove(place, Ordering::SeqCst);
+        }
+    }
+}
+
+/// The stage a participant's arena was last reset at, and the request of trim it last saw.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Stage {
+    epoch: u64,
+    trim: u64,
+}
+
+impl Stage {
+    /// The stage now.
+    pub(crate) fn now(shared: &Shared) -> Self {
+        Self {
+            epoch: shared.stage_epoch.load(Ordering::Acquire),
+            trim: trim_requested_epoch(),
+        }
+    }
+}
+
+/// Runs a task found by participant `place`, whose arena is `arena`, and counts it.
+#[inline]
+pub(crate) fn run_found(
+    shared: &Shared,
+    place: usize,
+    arena: &mut WorkerArena,
+    stage: &mut Stage,
+    found: Found,
+) {
+    // The arena of a stage that ended is reset before the next task, with exclusive access:
+    // one atomic read per task (§3.16); the request of trim is read once per stage.
+    let now = shared.stage_epoch.load(Ordering::Acquire);
+    if now != stage.epoch {
+        stage.epoch = now;
+        let trim = trim_requested_epoch();
+        let scope = (trim != stage.trim).then_some(t3dd_alloc::TrimScope::Arenas);
+        stage.trim = trim;
+        arena.end_stage(scope);
+    }
+    let slot = &shared.slots[place];
+    slot.state.running.store(
+        u8::try_from(found.band.index() + 1).unwrap_or(0),
+        Ordering::Release,
+    );
+    if let Some(pooled) = found.task.pool_slot() {
+        let scratch = arena.lend();
+        run_pooled(shared, place, found.band, &scratch, pooled);
+    }
+    slot.state.running.store(0, Ordering::Release);
+    if found.blocking {
+        shared.running_blocking.fetch_sub(1, Ordering::AcqRel);
+    }
+    if shared.counting() {
+        slot.counters.add(Counter::tasks_of(found.band), 1);
+    }
+}
+
+/// What a worker is told when it starts.
+pub(crate) struct WorkerStart {
+    /// Its place.
+    pub(crate) place: usize,
+    /// Its family.
+    pub(crate) family: Family,
+    /// Its place in the list of threads.
+    pub(crate) thread_place: usize,
+    /// The units `task.pin_workers` gives it; `None`: not placed.
+    pub(crate) placed_on: Option<WorkerPlacement>,
+}
+
+/// Starts a worker of `family` in place `place`, through the provider.
+pub(crate) fn spawn_worker(
+    shared: &Arc<Shared>,
+    place: usize,
+    family: Family,
+    placed_on: Option<WorkerPlacement>,
+) -> Result<(), super::TaskError> {
+    let class = shared.tunables.class_of(family);
+    let stack = lock(&shared.creation).stack_bytes[family.index()];
+    let name = format!("t3dd-{}-{place}", family.name());
+    let enlisted = shared.threads.enlist(ThreadRecord {
+        name: name.clone(),
+        kind: ThreadKind::Worker(family),
+        requested: class,
+        read_back: t3dd_topology::ReadBack::NotReadable,
+        state: ThreadState::Ok,
+        stack_bytes: Some(stack),
+        occupancy: CoreOccupancy::Sleeping,
+        participant: Some(super::ParticipantIndex(place)),
+        pinned: PinState::NotAsked,
+    })?;
+    let slot = &shared.slots[place];
+    let occupant = match family {
+        Family::Frame => Occupant::FrameWorker,
+        Family::Service => Occupant::ServiceWorker,
+    };
+    slot.state
+        .departure
+        .store(super::STAYING, Ordering::Release);
+    slot.state.occupant.store(occupant as u8, Ordering::Release);
+    slot.state.thread_place.store(
+        u64::try_from(enlisted.at).unwrap_or(0) + 1,
+        Ordering::Release,
+    );
+    shared.live_workers.fetch_add(1, Ordering::AcqRel);
+    let owned = Arc::clone(shared);
+    let start = WorkerStart {
+        place,
+        family,
+        thread_place: enlisted.at,
+        placed_on,
+    };
+    let spawned = shared
+        .provider
+        .spawn(&name, stack, Box::new(move || worker_main(&owned, start)));
+    if let Err(error) = spawned {
+        slot.state
+            .occupant
+            .store(Occupant::Free as u8, Ordering::Release);
+        shared.threads.release(enlisted.at);
+        shared.live_workers.fetch_sub(1, Ordering::AcqRel);
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// The body of a worker.
+fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
+    let place = start.place;
+    let slot = &shared.slots[place];
+    put_cell(&slot.thread, Some(std::thread::current()));
+    slot.state
+        .os_id
+        .store(os_thread_id(place), Ordering::Release);
+    // The journal gives the thread its ring now, off the frame; without it, the first
+    // record would make it.
+    let _ = t3dd_journal::register_current_thread();
+    let mut family = start.family;
+    take_class(shared, start.thread_place, shared.tunables.class_of(family));
+    // `task.pin_workers`: off, no call is made; refused, the thread runs on where the
+    // system puts it, and the refusal is kept for `task.worker.list`.
+    let mut pinned = start
+        .placed_on
+        .as_ref()
+        .is_some_and(|placement| place_and_record(shared, start.thread_place, placement, false));
+    let mut placement_epoch = shared.tunables.placement_epoch.load(Ordering::Acquire);
+    let mut class_epoch = shared.tunables.class_epoch.load(Ordering::Acquire);
+    let mut arena = WorkerArena::new(shared.account, shared.arena_initial_bytes);
+    let mut stage = Stage::now(shared);
+    super::scheduler::worker_ready(shared);
+    while !shared.gate_open.load(Ordering::Acquire) && !shared.stopping.load(Ordering::Acquire) {
+        std::thread::park();
+    }
+    if let Some(pinger) = super::scheduler::ponger_role(shared, place) {
+        calibrate_as_ponger(shared, pinger);
+    } else if let Some(ponger) = super::scheduler::pinger_role(shared, place) {
+        super::scheduler::calibrate(shared, ponger);
+    }
+    let mut seeker = super::Seeker::new(place, slot.occupant());
+    let mut joined_epoch = 0_u64;
+    let mut searching = false;
+    // It kept time in its last sleep and left the role when it woke.
+    let mut left_keeper = false;
+    loop {
+        // Asked to leave, it decides here, at its rest; kept by a growth meanwhile, it stays.
+        if shared.stopping.load(Ordering::Acquire)
+            || (slot.state.departure_asked() && slot.state.decide_to_leave())
+        {
+            break;
+        }
+        if let Some(found) = seeker.find(shared) {
+            // The keeper of time that takes work while a deadline is set hands the role over
+            // now, and only if it is not counted as searching at this moment: counted, the
+            // chain of wakes sees to it (amendment 10 point 3).
+            let hands_over = core::mem::take(&mut left_keeper)
+                && !searching
+                && family == Family::Service
+                && shared.sleep.deadline().is_some();
+            if searching {
+                searching = false;
+                // The last searcher found work: it wakes the next, and the rise in load
+                // follows the work.
+                stop_searching(shared, family, place, StopSearch::Found);
+            }
+            if hands_over {
+                wake_one_after_write(shared, Family::Service, place);
+            }
+            run_found(shared, place, &mut arena, &mut stage, found);
+            continue;
+        }
+        if shared.counting() {
+            slot.counters.add(Counter::EmptySearches, 1);
+        }
+        // At rest: a class changed is posed again on the thread itself, and read back.
+        let now_class = shared.tunables.class_epoch.load(Ordering::Acquire);
+        if now_class != class_epoch {
+            class_epoch = now_class;
+            if let Some(now_family) = slot.occupant().family() {
+                family = now_family;
+                seeker = super::Seeker::new(place, slot.occupant());
+            }
+            take_class(shared, start.thread_place, shared.tunables.class_of(family));
+        }
+        // At rest: a placement or a topology changed, the worker places itself again.
+        let now_placement = shared.tunables.placement_epoch.load(Ordering::Acquire);
+        if now_placement != placement_epoch {
+            placement_epoch = now_placement;
+            pinned = replace_at_rest(shared, place, family, start.thread_place, pinned);
+        }
+        // The measure of the ratio of the levels, when one runs and this worker has a place
+        // in it it has not taken yet; a measure past its deadline is closed by who sees it.
+        if let Some(epoch) = shared.throttle.place_for(shared, joined_epoch) {
+            joined_epoch = epoch;
+            shared.throttle.join_measure(shared, epoch);
+            continue;
+        }
+        shared.throttle.close_if_due(shared);
+        if family == Family::Service {
+            // A worker of service at rest is the keeper of time and the owner of the
+            // performance hint.
+            serve_perf_hint(shared);
+        }
+        let spin_for =
+            NanoDuration(shared.tunables.spin_ns[family.index()].load(Ordering::Relaxed));
+        let may_spin = searching
+            || shared.sleep.searching(family)
+                < shared.tunables.max_searching[family.index()].load(Ordering::Relaxed);
+        if may_spin && spin_for.0 > 0 {
+            if !searching {
+                searching = true;
+                shared.sleep.begin_search(family);
+            }
+            let occupant = slot.occupant();
+            let (found, spent) = spin(shared, spin_for, || has_work(shared, occupant, place));
+            if shared.counting() {
+                slot.counters.add(Counter::SpinNanos, spent.0);
+            }
+            if found {
+                continue;
+            }
+        }
+        if searching {
+            stop_searching(
+                shared,
+                family,
+                place,
+                StopSearch::Sleeping { attached: false },
+            );
+        }
+        if family == Family::Frame {
+            shared.throttle.maybe_probe(shared, place);
+            shared.throttle.maybe_launch(shared);
+        }
+        let rest = sleep(shared, place, family, &seeker, joined_epoch);
+        searching = rest.woken;
+        if rest.declined && !rest.woken {
+            // It declined to sleep — work seen, a departure, the stop: it counts again as
+            // searching, so that leaving from here passes the wake on.
+            shared.sleep.begin_search(family);
+            searching = true;
+        }
+        // It left the role of keeper; whether it hands it over is decided when it finds work.
+        left_keeper = rest.kept_time && rest.due.is_none();
+        if let Some((kind, payload)) = rest.due {
+            run_due(shared, place, &arena, kind, payload);
+        }
+    }
+    // Leaving while counted as searching: by the rule, the wake goes on if work waits.
+    if searching {
+        stop_searching(shared, family, place, StopSearch::Leaving);
+    }
+    // The keeper of time that leaves — a reduction — gave the role back when it woke,
+    // counted as searching or not: the deadline left goes to a worker of service asleep
+    // (amendment 11 point 1).
+    if left_keeper && family == Family::Service {
+        keeper_leaves(shared, place);
+    }
+    leave(shared, place, start.thread_place);
+}
+
+/// What a rest ended with.
+struct Rest {
+    /// Woken by another: it counts as searching.
+    woken: bool,
+    /// It did not park: its last look saw work, a departure, the stop.
+    declined: bool,
+    /// It parked as the keeper of time.
+    kept_time: bool,
+    /// What the keeper of time found due.
+    due: Option<(&'static crate::fixed::TaskKind, crate::fixed::TaskPayload)>,
+}
+
+/// Announces the sleep of participant `place`, checks once more, and parks; the keeper of
+/// time parks until its deadline.
+fn sleep(
+    shared: &Shared,
+    place: usize,
+    family: Family,
+    seeker: &super::Seeker,
+    joined_epoch: u64,
+) -> Rest {
+    let slot = &shared.slots[place];
+    let sleepers = &shared.sleep.sleepers[family.index()];
+    sleepers.insert(place, Ordering::SeqCst);
+    core::sync::atomic::fence(Ordering::SeqCst);
+    if has_work(shared, seeker.occupant, place)
+        || shared.stopping.load(Ordering::Acquire)
+        || slot.state.departure_asked()
+        || shared.throttle.place_for(shared, joined_epoch).is_some()
+        || (family == Family::Service && perf_hint_pending(shared))
+    {
+        return Rest {
+            woken: !sleepers.remove(place, Ordering::SeqCst),
+            declined: true,
+            kept_time: false,
+            due: None,
+        };
+    }
+    if shared.counting() {
+        slot.counters.add(Counter::Sleeps, 1);
+    }
+    let kept_time = park(shared, place, family == Family::Service);
+    let due = if kept_time {
+        shared.sleep.take_due(shared.clock.now())
+    } else {
+        None
+    };
+    let woken = !sleepers.remove(place, Ordering::SeqCst);
+    if woken && shared.counting() {
+        slot.counters.add(Counter::WakesReceived, 1);
+    }
+    // The role of keeper is handed over only when it takes work (the loop): a deadline set
+    // again, which wakes the keeper only, or a wake from nowhere, wakes no second worker.
+    Rest {
+        woken,
+        declined: false,
+        kept_time,
+        due,
+    }
+}
+
+/// Runs what the keeper of time found due, on its own thread, in the band `Service`.
+pub(crate) fn run_due(
+    shared: &Shared,
+    place: usize,
+    arena: &WorkerArena,
+    kind: &'static crate::fixed::TaskKind,
+    payload: crate::fixed::TaskPayload,
+) {
+    let scratch = arena.lend();
+    let ctx = TaskContext {
+        shared,
+        participant: place,
+        band: Band::Service,
+        scratch: &scratch,
+        pooled: None,
+        started: Some(shared.clock.now()),
+        node_rank: super::NodeRank::default(),
+        version: 0,
+    };
+    (kind.run)(&ctx, payload);
+}
+
+/// The worker of place `place` leaves.
+fn leave(shared: &Shared, place: usize, thread_place: usize) {
+    let slot = &shared.slots[place];
+    hand_over_queues(shared, place);
+    put_cell(&slot.thread, None);
+    slot.state
+        .occupant
+        .store(Occupant::Free as u8, Ordering::Release);
+    slot.state.thread_place.store(0, Ordering::Release);
+    shared.threads.release(thread_place);
+    shared.live_workers.fetch_sub(1, Ordering::AcqRel);
+    super::scheduler::wake_waiter(shared);
+}
+
+/// Places the calling worker on `placement` and records the answer: refused, the thread runs
+/// on where the system puts it, and the refusal is kept for `task.worker.list`. Whether it
+/// is placed.
+fn place_and_record(
+    shared: &Shared,
+    thread_place: usize,
+    placement: &WorkerPlacement,
+    placed_before: bool,
+) -> bool {
+    let (state, placed) = match place_current_thread(placement) {
+        Ok(()) => (PinState::Placed, true),
+        // Placed before, it stays on the units it had, and the record says so.
+        Err(refusal) if placed_before => (PinState::ReleaseRefused(refusal), true),
+        Err(refusal) => (PinState::Refused(refusal), false),
+    };
+    shared
+        .threads
+        .update(thread_place, |record| record.pinned = state);
+    placed
+}
+
+/// The worker of place `place` places itself again at its rest, by the rule on the plan and
+/// the topology in force. Placed before and given no unit now (`off`, or the rule gives
+/// none), it is given back every unit the process may use (amendment 7 point 4); never
+/// placed, nothing is called. The record says what holds. Whether it is placed now.
+fn replace_at_rest(
+    shared: &Shared,
+    place: usize,
+    family: Family,
+    thread_place: usize,
+    pinned: bool,
+) -> bool {
+    let rank = usize::try_from(shared.slots[place].state.rank.load(Ordering::Relaxed))
+        .unwrap_or(usize::MAX);
+    let placement = shared.tunables.placement();
+    let units = {
+        let plan = lock(&shared.plan);
+        worker_placement(
+            &lock(&shared.topology),
+            &plan,
+            placement,
+            family == Family::Frame,
+            rank,
+        )
+    };
+    match units {
+        // Refused, a worker placed before stays on the units it had: still placed.
+        Some(units) => place_and_record(shared, thread_place, &units, pinned),
+        None if pinned => {
+            let everywhere = WorkerPlacement {
+                units: lock(&shared.topology).permitted_units().clone(),
+                soft: false,
+            };
+            let (state, still) = match place_current_thread(&everywhere) {
+                Ok(()) => (PinState::NotAsked, false),
+                Err(refusal) => (PinState::ReleaseRefused(refusal), true),
+            };
+            shared
+                .threads
+                .update(thread_place, |record| record.pinned = state);
+            still
+        }
+        None => {
+            shared
+                .threads
+                .update(thread_place, |record| record.pinned = PinState::NotAsked);
+            false
+        }
+    }
+}
+
+/// The id given to the performance hint: the system's under Linux and Android.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn os_thread_id(_place: usize) -> u64 {
+    u64::from(
+        rustix::thread::gettid()
+            .as_raw_nonzero()
+            .get()
+            .unsigned_abs(),
+    )
+}
+
+/// The id given to the performance hint: the engine's number of the thread, where no id of
+/// the system is read.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn os_thread_id(place: usize) -> u64 {
+    u64::try_from(place).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use core::time::Duration;
+    use std::time::Instant;
+
+    use crate::fixed::{PooledTask, TaskKind, TaskPayload};
+    use crate::participant::{
+        Count, Family, Occupant, Scheduler, SchedulerConfig, TaskContext, TaskError, given_machine,
+    };
+    use crate::queue::{Band, Shelf, TaskRef};
+
+    /// The bound of time of the test.
+    const LIMIT: Duration = Duration::from_secs(60);
+
+    static RELEASE: AtomicBool = AtomicBool::new(false);
+    static HOLDING: AtomicU64 = AtomicU64::new(0);
+    static AFTER: AtomicU64 = AtomicU64::new(0);
+
+    fn after(_: &TaskContext<'_>, _: TaskPayload) {
+        AFTER.fetch_add(1, Ordering::AcqRel);
+    }
+
+    static AFTER_KIND: TaskKind = TaskKind {
+        name: "test.after",
+        run: after,
+    };
+
+    /// Queues work in the worker's own queue, then holds the worker until the test lets go.
+    fn hold(ctx: &TaskContext<'_>, _: TaskPayload) {
+        for _ in 0..4 {
+            let _ = ctx.spawn_fixed(&AFTER_KIND, TaskPayload::default(), Band::Frame);
+        }
+        HOLDING.fetch_add(1, Ordering::AcqRel);
+        let started = Instant::now();
+        while !RELEASE.load(Ordering::Acquire) && started.elapsed() < LIMIT {
+            std::thread::yield_now();
+        }
+    }
+
+    static HOLD: TaskKind = TaskKind {
+        name: "test.hold",
+        run: hold,
+    };
+
+    /// Waits until `done`, at most `LIMIT`.
+    fn until(mut done: impl FnMut() -> bool) -> bool {
+        let started = Instant::now();
+        while !done() {
+            if started.elapsed() > LIMIT {
+                return false;
+            }
+            std::thread::yield_now();
+        }
+        true
+    }
+
+    /// A frame worker that leaves with work in its own queue hands it over: the work runs,
+    /// and no queue of a frame is left marked as holding work.
+    #[test]
+    fn a_leaving_worker_hands_its_queued_work_over() -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 4)])?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(2);
+        config.service_workers = Count::Set(0);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        for _ in 0..2 {
+            scheduler.spawn_fixed(&HOLD, TaskPayload::default(), Band::Frame)?;
+        }
+        assert!(until(|| HOLDING.load(Ordering::Acquire) == 2));
+        config.frame_workers = Count::Set(1);
+        scheduler.apply(&config, &topology)?;
+        RELEASE.store(true, Ordering::Release);
+        assert!(until(|| AFTER.load(Ordering::Acquire) == 8));
+        assert!(until(|| scheduler.status().live_workers == 1));
+        assert!(until(|| !scheduler.shared.frame_queued()));
+        Ok(())
+    }
+
+    /// A family shrunk then grown again: one worker asked to leave is gone, another is kept;
+    /// the new worker takes the rank the one gone left, never one a kept worker holds.
+    #[test]
+    fn a_new_worker_never_takes_a_rank_held() -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 8)])?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(4);
+        config.service_workers = Count::Set(1);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let shared = &scheduler.shared;
+        let frame_places: Vec<usize> = (0..shared.worker_places)
+            .filter(|place| shared.slots[*place].occupant().family() == Some(Family::Frame))
+            .collect();
+        let [.., gone, kept] = frame_places[..] else {
+            panic!("four frame workers: {frame_places:?}");
+        };
+        // Asked to leave, both; only one is woken to go, the other sleeps on, still asked.
+        assert!(shared.slots[kept].state.ask_to_leave());
+        assert!(shared.slots[gone].state.ask_to_leave());
+        super::unpark_participant(shared, gone);
+        assert!(until(|| shared.slots[gone].occupant() == Occupant::Free));
+        config.frame_workers = Count::Set(4);
+        scheduler.apply(&config, &topology)?;
+        assert!(until(|| scheduler.status().live_workers == 5));
+        let mut ranks: Vec<u32> = (0..shared.worker_places)
+            .filter(|place| shared.slots[*place].occupant().family() == Some(Family::Frame))
+            .map(|place| shared.slots[place].state.rank.load(Ordering::Acquire))
+            .collect();
+        ranks.sort_unstable();
+        assert_eq!(ranks, [0, 1, 2, 3]);
+        Ok(())
+    }
+
+    static LEFT_BEHIND: AtomicU64 = AtomicU64::new(0);
+
+    fn left_behind(_: &TaskContext<'_>, _: TaskPayload) {
+        LEFT_BEHIND.fetch_add(1, Ordering::AcqRel);
+    }
+
+    static LEFT_BEHIND_KIND: TaskKind = TaskKind {
+        name: "test.left_behind",
+        run: left_behind,
+    };
+
+    /// A frame worker woken for a task, asked to leave before it found it, passes the wake
+    /// on as it leaves: the other frame worker, asleep, runs the task. The post is played by
+    /// hand, so that the one woken is the one that leaves.
+    #[test]
+    fn a_worker_that_leaves_passes_its_wake_on() -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 4)])?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(2);
+        config.service_workers = Count::Set(0);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let shared = &scheduler.shared;
+        let frame_sleepers = &shared.sleep.sleepers[Family::Frame.index()];
+        assert!(until(|| frame_sleepers.count() == 2));
+        // The task in the global queue, nobody told yet.
+        let posted = shared
+            .pool
+            .put(PooledTask::Fixed {
+                kind: &LEFT_BEHIND_KIND,
+                payload: TaskPayload::default(),
+            })
+            .map_err(|_| TaskError::PoolFull)?;
+        let shelf = Shelf::Band(Band::Frame);
+        assert!(
+            shared
+                .globals
+                .push(shelf, TaskRef::pooled(posted.slot))
+                .is_ok()
+        );
+        // One worker is woken for the task as a post wakes — counted as searching, its bit
+        // taken — and asked to leave before it runs: it sees it must leave before it looks
+        // for the task. Its bit is taken first: a wake from nowhere before that only delays
+        // the play (it sleeps again), one after it finds the task itself, which the test
+        // also accepts.
+        let leaving = (0..shared.worker_places)
+            .find(|place| shared.slots[*place].occupant() == Occupant::FrameWorker)
+            .ok_or(TaskError::Stopping)?;
+        assert!(until(|| {
+            shared.sleep.begin_search(Family::Frame);
+            if frame_sleepers.remove(leaving, Ordering::SeqCst) {
+                return true;
+            }
+            // Awake by itself for now: given back, tried again once it sleeps.
+            shared.sleep.end_search(Family::Frame);
+            false
+        }));
+        assert!(shared.slots[leaving].state.ask_to_leave());
+        super::unpark_participant(shared, leaving);
+        assert!(
+            until(|| LEFT_BEHIND.load(Ordering::Acquire) == 1),
+            "the wake left with the worker: the task waits forever"
+        );
+        Ok(())
+    }
+
+    /// Whether the timer of the busy keeper fired, and whether it fired while the long task
+    /// still ran.
+    static KEEPER_FIRED: AtomicBool = AtomicBool::new(false);
+    static KEEPER_TASK_DONE: AtomicBool = AtomicBool::new(false);
+    static KEEPER_FIRED_DURING: AtomicBool = AtomicBool::new(false);
+
+    fn fire_keeper(_: &TaskContext<'_>, _: TaskPayload) {
+        KEEPER_FIRED_DURING.store(!KEEPER_TASK_DONE.load(Ordering::Acquire), Ordering::Release);
+        KEEPER_FIRED.store(true, Ordering::Release);
+    }
+
+    static FIRE_KEEPER: TaskKind = TaskKind {
+        name: "test.fire_keeper",
+        run: fire_keeper,
+    };
+
+    /// The longest the long task holds its worker.
+    const LONG_TASK: Duration = Duration::from_secs(5);
+
+    /// The keeper of time, not counted as searching, takes a long task while a deadline is
+    /// set: it hands the role over, and the timer fires while the task still runs. The play
+    /// is made by hand: a phantom searcher keeps the chain of wakes from waking anyone, and
+    /// the keeper is woken directly, as a deadline set again wakes it.
+    #[test]
+    fn a_keeper_that_takes_work_hands_its_timer_over() -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 4)])?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(2);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let shared = &scheduler.shared;
+        let service = &shared.sleep.sleepers[Family::Service.index()];
+        assert!(until(|| service.count() == 2));
+        let at = t3dd_base::Nanos(shared.clock.now().0 + 200_000_000);
+        crate::sleep::Sleep::set_deadline(shared, Some((at, &FIRE_KEEPER, TaskPayload::default())));
+        assert!(until(
+            || shared.sleep.keeper_place().is_some() && service.count() == 2
+        ));
+        let keeper = shared.sleep.keeper_place().ok_or(TaskError::Stopping)?;
+        // A phantom searcher: the post wakes nobody, no chain follows.
+        shared.sleep.begin_search(Family::Service);
+        scheduler.spawn_boxed(
+            Band::Service,
+            crate::fixed::TaskTraits::default(),
+            Box::new(|_| {
+                let since = Instant::now();
+                while !KEEPER_FIRED.load(Ordering::Acquire) && since.elapsed() < LONG_TASK {
+                    std::thread::yield_now();
+                }
+                KEEPER_TASK_DONE.store(true, Ordering::Release);
+            }),
+        )?;
+        // The keeper woken directly: it takes the task, the other sleeps on.
+        super::unpark_participant(shared, keeper);
+        assert!(until(|| KEEPER_FIRED.load(Ordering::Acquire)));
+        shared.sleep.end_search(Family::Service);
+        assert!(
+            KEEPER_FIRED_DURING.load(Ordering::Acquire),
+            "the timer waited for its busy keeper: the role was not handed over"
+        );
+        Ok(())
+    }
+
+    /// A task of the keeper's test that ran.
+    static KEEPER_COUNTED_RAN: AtomicBool = AtomicBool::new(false);
+
+    fn keeper_counted_ran(_: &TaskContext<'_>, _: TaskPayload) {
+        KEEPER_COUNTED_RAN.store(true, Ordering::Release);
+    }
+
+    static KEEPER_COUNTED_TASK: TaskKind = TaskKind {
+        name: "test.keeper_counted",
+        run: keeper_counted_ran,
+    };
+
+    /// The keeper of time woken without being counted (as a deadline set again wakes it)
+    /// spins — counted as searching — and finds a task posted meanwhile: counted when it finds
+    /// it, it hands no role over; the chain alone wakes one worker (amendment 10 point 3).
+    #[test]
+    fn a_keeper_counted_when_it_finds_work_hands_nothing_over() -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 6)])?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(3);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let shared = &scheduler.shared;
+        let service = &shared.sleep.sleepers[Family::Service.index()];
+        assert!(until(|| service.count() == 3));
+        let far = t3dd_base::Nanos(shared.clock.now().0 + 60_000_000_000);
+        crate::sleep::Sleep::set_deadline(
+            shared,
+            Some((far, &KEEPER_COUNTED_TASK, TaskPayload::default())),
+        );
+        assert!(until(
+            || shared.sleep.keeper_place().is_some() && service.count() == 3
+        ));
+        let keeper = shared.sleep.keeper_place().ok_or(TaskError::Stopping)?;
+        // A long spin: woken, the keeper searches long enough for the post to find it so.
+        shared.tunables.spin_ns[Family::Service.index()].store(1_000_000_000, Ordering::Relaxed);
+        let woken = |shared: &crate::participant::Shared| {
+            shared
+                .slots
+                .iter()
+                .map(|slot| slot.counters.get(crate::counters::Counter::WakesReceived))
+                .sum::<u64>()
+        };
+        let before = woken(shared);
+        super::unpark_participant(shared, keeper);
+        assert!(until(|| shared.sleep.searching(Family::Service) == 1));
+        scheduler.spawn_fixed(
+            &KEEPER_COUNTED_TASK,
+            TaskPayload([1, 0, 0, 0]),
+            Band::Service,
+        )?;
+        assert!(until(|| KEEPER_COUNTED_RAN.load(Ordering::Acquire)));
+        shared.tunables.spin_ns[Family::Service.index()].store(0, Ordering::Relaxed);
+        assert!(until(|| service.count() == 3));
+        assert_eq!(
+            woken(shared) - before,
+            1,
+            "a counted keeper handed its role over"
+        );
+        Ok(())
+    }
+}

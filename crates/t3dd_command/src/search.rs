@@ -1,0 +1,413 @@
+//! The search of the catalogue (`command.search`, docs/design/commandes.md §3.12.2): a
+//! lexical score, BM25F over four fields (the name, the summary, the details, the
+//! examples), weighted per field before the saturation (Robertson, Zaragoza and Taylor,
+//! CIKM 2004). Words are cut into runs of letters and digits, lowered, the stop words
+//! dropped; each word gives its candidate forms (itself and what its English plural may come
+//! from), and two words meet when they share one. The table of synonyms widens the query,
+//! never the index. Built once, when the catalogue is frozen.
+
+use t3dd_collections::FastMap;
+
+use crate::settings::{SearchSettings, Stemming, bounds};
+
+/// The four fields, in the order of `command.search.field_weights`.
+pub const FIELDS: usize = 4;
+
+/// The table of synonyms shipped with the engine: the default of `command.search.synonyms`,
+/// written by its own lot from the real catalogue.
+pub const SHIPPED_SYNONYMS: &str = include_str!("../data/search_synonyms.tsv");
+
+/// What is wrong with a table of synonyms.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum SynonymError {
+    /// A line that is not two words separated by a tab.
+    Line(usize),
+    /// More pairs than the bound.
+    TooMany(usize),
+}
+
+/// Reads a table of synonyms: one pair per line, `common word<TAB>word of the catalogue`;
+/// a line starting with `#` and an empty line are skipped. At most 4 096 pairs.
+pub fn parse_synonyms(text: &str) -> Result<Vec<(String, String)>, SynonymError> {
+    let mut pairs = Vec::new();
+    for (number, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (from, to) = line
+            .split_once('\t')
+            .ok_or(SynonymError::Line(number + 1))?;
+        let (from, to) = (from.trim(), to.trim());
+        if from.is_empty() || to.is_empty() {
+            return Err(SynonymError::Line(number + 1));
+        }
+        pairs.push((from.to_lowercase(), to.to_lowercase()));
+        if pairs.len() > bounds::SEARCH_SYNONYMS_MAX {
+            return Err(SynonymError::TooMany(pairs.len()));
+        }
+    }
+    Ok(pairs)
+}
+
+/// The words of a text: runs of letters and digits, lowered, the stop words dropped.
+fn words<'a>(text: &'a str, settings: &'a Rules) -> impl Iterator<Item = String> + 'a {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .filter(|word| !settings.stop_words.iter().any(|stop| stop == word))
+}
+
+/// The longest word that is its only form: shorter, a plural would fold to too little to
+/// tell words apart (`commandes.md`, amendment 11 point 2). Not a setting: it belongs to the
+/// rule of the forms themselves, as the endings `s` and `es` do, not to a taste of search;
+/// what a project tunes is `command.search.stemming` (the forms on or off), the stop words,
+/// the synonyms and the weights.
+const SHORT_WORD_LETTERS: usize = 3;
+
+/// The candidate forms of a word, each once: the word itself; without its final `s`,
+/// unless it ends in `ss` (`cameras` → `camera`, `pauses` → `pause`); without its final
+/// `es` after `s`, `x`, `ch` or `sh` (`statuses` → `status`, `boxes` → `box`); `-ies` as
+/// `-y` (`entities` → `entity`). Two words meet when they share a form: `aliases` and
+/// `alias`, `cases` and `case`, a singular and its plural whatever its ending. A word of
+/// three letters or fewer, or with the plural not folded, is its only form.
+fn forms(word: &str, stemming: Stemming) -> Vec<String> {
+    let mut forms = vec![word.to_owned()];
+    if stemming == Stemming::None || word.len() <= SHORT_WORD_LETTERS {
+        return forms;
+    }
+    let mut add = |form: String| {
+        if !forms.contains(&form) {
+            forms.push(form);
+        }
+    };
+    if let Some(stem) = word.strip_suffix("ies") {
+        add(format!("{stem}y"));
+    }
+    if let Some(stem) = word.strip_suffix('s')
+        && !stem.ends_with('s')
+    {
+        add(stem.to_owned());
+    }
+    if let Some(stem) = word.strip_suffix("es")
+        && ["s", "x", "ch", "sh"]
+            .iter()
+            .any(|ending| stem.ends_with(ending))
+    {
+        add(stem.to_owned());
+    }
+    forms
+}
+
+/// The rules of a search, from its settings.
+struct Rules {
+    stemming: Stemming,
+    stop_words: Vec<String>,
+}
+
+/// One document of the index: the counts of its words, per field.
+struct Document {
+    counts: Vec<FastMap<String, u32>>,
+    lengths: [f64; FIELDS],
+}
+
+/// The index of the catalogue.
+pub struct SearchIndex {
+    documents: Vec<Document>,
+    averages: [f64; FIELDS],
+    frequencies: FastMap<String, u32>,
+    rules: Rules,
+    weights: [f64; FIELDS],
+    k1: f64,
+    b: f64,
+    synonyms: Vec<(String, String)>,
+}
+
+/// One hit of a search.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Hit {
+    /// The rank of the command in the catalogue.
+    pub rank: usize,
+    /// Its score.
+    pub score: f64,
+}
+
+impl SearchIndex {
+    /// The index of `documents`, each the four fields of a command.
+    pub fn build(documents: &[[&str; FIELDS]], settings: &SearchSettings) -> Self {
+        let rules = Rules {
+            stemming: settings.stemming,
+            stop_words: settings.stop_words.clone(),
+        };
+        let mut index_documents = Vec::with_capacity(documents.len());
+        let mut frequencies: FastMap<String, u32> = FastMap::default();
+        let mut totals = [0.0; FIELDS];
+        for fields in documents {
+            let mut counts: Vec<FastMap<String, u32>> = Vec::with_capacity(FIELDS);
+            let mut lengths = [0.0; FIELDS];
+            for (field, text) in fields.iter().enumerate() {
+                let mut count: FastMap<String, u32> = FastMap::default();
+                for word in words(text, &rules) {
+                    lengths[field] += 1.0;
+                    // Counted under each of its forms: a query word meets it by any.
+                    for form in forms(&word, rules.stemming) {
+                        *count.entry(form).or_insert(0) += 1;
+                    }
+                }
+                totals[field] += lengths[field];
+                counts.push(count);
+            }
+            // The words of the document, each once: the keys of its tables of counts, a word
+            // counted in the first field that holds it.
+            for (field, count) in counts.iter().enumerate() {
+                for word in count.keys() {
+                    if !counts[..field]
+                        .iter()
+                        .any(|before| before.contains_key(word))
+                    {
+                        *frequencies.entry(word.clone()).or_insert(0) += 1;
+                    }
+                }
+            }
+            index_documents.push(Document { counts, lengths });
+        }
+        let count = documents.len().max(1) as f64;
+        let mut averages = [0.0; FIELDS];
+        for (average, total) in averages.iter_mut().zip(totals) {
+            *average = (total / count).max(f64::MIN_POSITIVE);
+        }
+        Self {
+            documents: index_documents,
+            averages,
+            frequencies,
+            rules,
+            weights: settings.field_weights,
+            k1: settings.bm25_k1,
+            b: settings.bm25_b,
+            synonyms: settings.synonyms.clone(),
+        }
+    }
+
+    /// The commands that match `query`, best first, at most `limit`; equal scores keep the
+    /// order of the catalogue, so the ranks are deterministic.
+    pub fn search(&self, query: &str, limit: usize) -> Vec<Hit> {
+        // Each word of the query once, with its forms.
+        let mut terms: Vec<Vec<String>> = Vec::new();
+        let add = |terms: &mut Vec<Vec<String>>, word: &str| {
+            if !terms.iter().any(|forms| forms[0] == word) {
+                terms.push(forms(word, self.rules.stemming));
+            }
+        };
+        for word in words(query, &self.rules) {
+            add(&mut terms, &word);
+        }
+        let lowered = query.to_lowercase();
+        let query_words: Vec<&str> = lowered
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect();
+        for (from, to) in &self.synonyms {
+            let present = query_words.contains(&from.as_str())
+                || terms.iter().any(|forms| forms.contains(from));
+            if present {
+                for word in words(to, &self.rules) {
+                    add(&mut terms, &word);
+                }
+            }
+        }
+        let total = self.documents.len() as f64;
+        // Per word, its forms some document holds, each with its inverse frequency.
+        let terms: Vec<Vec<(String, f64)>> = terms
+            .into_iter()
+            .map(|forms| {
+                forms
+                    .into_iter()
+                    .filter_map(|form| {
+                        let idf = self.idf(&form, total)?;
+                        Some((form, idf))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .filter(|forms| !forms.is_empty())
+            .collect();
+        let mut hits: Vec<Hit> = self
+            .documents
+            .iter()
+            .enumerate()
+            .filter_map(|(rank, document)| {
+                // A word scores by the best of its forms: met by one, never counted twice.
+                let score: f64 = terms
+                    .iter()
+                    .map(|forms| {
+                        forms
+                            .iter()
+                            .map(|(form, idf)| self.term_score(document, form, *idf))
+                            .fold(0.0, f64::max)
+                    })
+                    .sum();
+                (score > 0.0).then_some(Hit { rank, score })
+            })
+            .collect();
+        hits.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.rank.cmp(&b.rank)));
+        hits.truncate(limit);
+        hits
+    }
+
+    /// The inverse frequency of `term` among the `total` documents; `None` when none holds it.
+    fn idf(&self, term: &str, total: f64) -> Option<f64> {
+        let frequency = f64::from(*self.frequencies.get(term)?);
+        Some((1.0 + (total - frequency + 0.5) / (frequency + 0.5)).ln())
+    }
+
+    /// The BM25F score of one term, of inverse frequency `idf`, in one document.
+    fn term_score(&self, document: &Document, term: &str, idf: f64) -> f64 {
+        let mut weighted = 0.0;
+        for field in 0..FIELDS {
+            let count = f64::from(document.counts[field].get(term).copied().unwrap_or(0));
+            if count == 0.0 {
+                continue;
+            }
+            let norm = 1.0 - self.b + self.b * document.lengths[field] / self.averages[field];
+            weighted += self.weights[field] * count / norm;
+        }
+        if weighted == 0.0 {
+            return 0.0;
+        }
+        idf * weighted * (self.k1 + 1.0) / (weighted + self.k1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn catalogue() -> Vec<[&'static str; FIELDS]> {
+        vec![
+            ["entity.list", "List the entities of a world.", "", ""],
+            ["setting.set", "Set the value of one setting.", "", ""],
+            ["scene.save", "Write the open scene to its file.", "", ""],
+            [
+                "frame.step",
+                "Advance the simulation by fixed steps.",
+                "",
+                "{\"steps\":1}",
+            ],
+        ]
+    }
+
+    #[test]
+    fn search_plural_folded() {
+        let index = SearchIndex::build(&catalogue(), &SearchSettings::default());
+        assert_eq!(index.search("entities", 3)[0].rank, 0);
+        assert_eq!(index.search("settings", 3)[0].rank, 1);
+        let none = SearchIndex::build(
+            &catalogue(),
+            &SearchSettings {
+                stemming: Stemming::None,
+                ..SearchSettings::default()
+            },
+        );
+        assert!(none.search("entities", 3).iter().all(|hit| hit.rank != 1));
+    }
+
+    /// Whether two words share a form.
+    fn meet(first: &str, second: &str) -> bool {
+        let second = forms(second, Stemming::Plural);
+        forms(first, Stemming::Plural)
+            .iter()
+            .any(|form| second.contains(form))
+    }
+
+    #[test]
+    fn a_plural_meets_its_singular_whatever_its_ending() {
+        for (plural, singular) in [
+            ("pauses", "pause"),
+            ("causes", "cause"),
+            ("houses", "house"),
+            ("aliases", "alias"),
+            ("atlases", "atlas"),
+            ("cameras", "camera"),
+            ("schemas", "schema"),
+            ("areas", "area"),
+            ("cases", "case"),
+            ("phases", "phase"),
+            ("statuses", "status"),
+            ("releases", "release"),
+            ("databases", "database"),
+            ("classes", "class"),
+            ("boxes", "box"),
+            ("entities", "entity"),
+        ] {
+            assert!(meet(plural, singular), "{plural} / {singular}");
+            assert!(meet(singular, plural), "{singular} / {plural}");
+        }
+        // A singular in `ss` keeps its `s`.
+        assert_eq!(forms("class", Stemming::Plural), ["class"]);
+        assert!(!meet("pause", "phase"));
+        let documents = vec![
+            ["scene.camera", "Give the camera of a scene.", "", ""],
+            ["job.pause", "Pause a job.", "", ""],
+            ["job.status", "Give the status of a job.", "", ""],
+        ];
+        let index = SearchIndex::build(&documents, &SearchSettings::default());
+        assert_eq!(index.search("cameras", 1)[0].rank, 0);
+        assert_eq!(index.search("pauses", 1)[0].rank, 1);
+        assert_eq!(index.search("statuses", 1)[0].rank, 2);
+    }
+
+    #[test]
+    fn search_stop_words_ignored() {
+        let index = SearchIndex::build(&catalogue(), &SearchSettings::default());
+        assert!(index.search("the of a", 3).is_empty());
+        assert_eq!(index.search("the scene", 3)[0].rank, 2);
+    }
+
+    #[test]
+    fn search_field_weights_applied() {
+        let documents = vec![
+            ["alpha.get", "Read beta.", "", ""],
+            ["beta.get", "Read alpha.", "", ""],
+        ];
+        let by_name = SearchIndex::build(&documents, &SearchSettings::default());
+        assert_eq!(by_name.search("beta", 2)[0].rank, 1);
+        let by_summary = SearchIndex::build(
+            &documents,
+            &SearchSettings {
+                field_weights: [0.5, 3.0, 1.0, 1.0],
+                ..SearchSettings::default()
+            },
+        );
+        assert_eq!(by_summary.search("beta", 2)[0].rank, 0);
+    }
+
+    #[test]
+    fn synonyms_widen_the_query() {
+        let index = SearchIndex::build(
+            &catalogue(),
+            &SearchSettings {
+                synonyms: vec![("advance".to_owned(), "step".to_owned())],
+                ..SearchSettings::default()
+            },
+        );
+        assert_eq!(index.search("advance", 3)[0].rank, 3);
+    }
+
+    #[test]
+    fn shipped_synonyms_read_and_bounded() -> Result<(), SynonymError> {
+        let pairs = parse_synonyms(SHIPPED_SYNONYMS)?;
+        assert!(pairs.len() <= bounds::SEARCH_SYNONYMS_MAX);
+        assert_eq!(
+            parse_synonyms("move\tset\n# note\n\n")?,
+            [("move".to_owned(), "set".to_owned())]
+        );
+        assert_eq!(parse_synonyms("one word"), Err(SynonymError::Line(1)));
+        let many: String = (0..=bounds::SEARCH_SYNONYMS_MAX)
+            .map(|rank| format!("a{rank}\tb\n"))
+            .collect();
+        assert!(matches!(
+            parse_synonyms(&many),
+            Err(SynonymError::TooMany(_))
+        ));
+        Ok(())
+    }
+}

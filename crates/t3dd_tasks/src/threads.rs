@@ -1,0 +1,420 @@
+//! Where the threads come from, and what the scheduler knows of each (§3.11, §3.19,
+//! §3.23 point 6, §3.24 point 6). The scheduler never starts a thread itself: it asks a
+//! provider, chosen once by the facade — the threads of the system (`NativeThreads`), or
+//! none at all (`NoThreads`), where the caller is the only participant. Each thread it
+//! starts or attaches is listed with its role, the class asked and the class read back,
+//! and whether it occupies a core during the frame.
+
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use t3dd_topology::{PinRefusal, ReadBack, ThreadClass};
+
+use crate::participant::{AttachedRole, Family, ParticipantIndex, Shared, TaskError, lock};
+
+/// The provider of threads (§3.24 point 6): called only when a thread is made, never on the
+/// path of a task.
+pub trait ThreadProvider: Send + Sync {
+    /// Starts a thread named `name`, with a stack of `stack_bytes`, that runs `body`.
+    ///
+    /// # Errors
+    ///
+    /// `task.thread_spawn_failed` when no thread can be started.
+    fn spawn(
+        &self,
+        name: &str,
+        stack_bytes: usize,
+        body: Box<dyn FnOnce() + Send>,
+    ) -> Result<(), TaskError>;
+
+    /// The threads it can give: 0 for `NoThreads`.
+    fn max_threads(&self) -> u32;
+
+    /// Whether the calling thread may block in a wait: false on the main thread of the
+    /// browser, and wherever no other thread exists to end the wait.
+    fn caller_may_block(&self) -> bool;
+}
+
+/// The threads of the system, by the standard library.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NativeThreads;
+
+impl ThreadProvider for NativeThreads {
+    #[cfg(not(target_family = "wasm"))]
+    fn spawn(
+        &self,
+        name: &str,
+        stack_bytes: usize,
+        body: Box<dyn FnOnce() + Send>,
+    ) -> Result<(), TaskError> {
+        std::thread::Builder::new()
+            .name(name.to_owned())
+            .stack_size(stack_bytes)
+            .spawn(body)
+            .map(drop)
+            .map_err(|_| TaskError::ThreadSpawnFailed {
+                reason: "the system refused a new thread",
+            })
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn spawn(
+        &self,
+        _name: &str,
+        _stack_bytes: usize,
+        _body: Box<dyn FnOnce() + Send>,
+    ) -> Result<(), TaskError> {
+        Err(TaskError::UnsupportedOnPlatform {
+            what: "a thread of the system",
+        })
+    }
+
+    fn max_threads(&self) -> u32 {
+        if cfg!(target_family = "wasm") {
+            0
+        } else {
+            u32::MAX
+        }
+    }
+
+    fn caller_may_block(&self) -> bool {
+        !cfg!(target_family = "wasm")
+    }
+}
+
+/// No thread at all: the caller, attached as a participant, runs everything, and never
+/// blocks, since nobody else could end its wait.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoThreads;
+
+impl ThreadProvider for NoThreads {
+    fn spawn(
+        &self,
+        _name: &str,
+        _stack_bytes: usize,
+        _body: Box<dyn FnOnce() + Send>,
+    ) -> Result<(), TaskError> {
+        Err(TaskError::ThreadSpawnFailed {
+            reason: "the provider gives no thread (zero worker threads)",
+        })
+    }
+
+    fn max_threads(&self) -> u32 {
+        0
+    }
+
+    fn caller_may_block(&self) -> bool {
+        false
+    }
+}
+
+/// Whether a thread that runs no task occupies a core during the frame (§3.19): the rule
+/// of the numbers of workers takes it out of the units of the frame family.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum CoreOccupancy {
+    /// It works during the frame (submission to the GPU, the device of sound).
+    DuringFrame,
+    /// It sleeps most of the time (the entry point, the conductor).
+    Sleeping,
+}
+
+/// The role of a dedicated thread (§3.11, §3.23 point 6).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum DedicatedRole {
+    /// A thread that blocks in the system for a service (the socket of the entry point).
+    Service,
+    /// A thread that waits for a device; `clock`: an outer clock that leads the loop.
+    Peripheral {
+        /// Whether the device's clock leads the loop (frame.md §3.16).
+        clock: bool,
+    },
+}
+
+/// What a dedicated thread is made with.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct DedicatedSpec {
+    /// Its name (`t3dd-link-accept`…).
+    pub name: &'static str,
+    /// Its role.
+    pub role: DedicatedRole,
+    /// Its class; `None`: the setting of its role (`task.dedicated_class.*`).
+    pub class: Option<ThreadClass>,
+    /// Its stack; `None`: `task.stack_bytes.dedicated.<role>`.
+    pub stack_bytes: Option<usize>,
+    /// Whether it occupies a core during the frame.
+    pub occupancy: CoreOccupancy,
+}
+
+/// What a thread of the scheduler is.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ThreadKind {
+    /// A worker of a family.
+    Worker(Family),
+    /// A thread attached, of a role.
+    Attached(AttachedRole),
+    /// A dedicated thread, of a role.
+    Dedicated(DedicatedRole),
+}
+
+/// Whether the class of a thread was taken.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ThreadState {
+    /// The class read back is the one asked, or cannot be read.
+    Ok,
+    /// The system took another class, or refused it: the thread goes on with what the
+    /// system took (`task.thread.class_refused`).
+    Refused,
+}
+
+/// Whether a worker was fixed to its units (`task.pin_workers`, §3.4).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum PinState {
+    /// Not asked: `task.pin_workers` is off, or the thread is not a worker; a worker placed
+    /// before runs again on every unit the process may use.
+    NotAsked,
+    /// Placed on the units the rule gives it.
+    Placed,
+    /// Refused, and why: the thread runs where the system puts it.
+    Refused(PinRefusal),
+    /// Placed before, and the system refused to move it — to the units of a new rule, or
+    /// back to every unit: it stays on the units it had.
+    ReleaseRefused(PinRefusal),
+}
+
+/// A thread of the scheduler, as `task.thread.list` gives it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct ThreadRecord {
+    /// Its name.
+    pub name: String,
+    /// What it is.
+    pub kind: ThreadKind,
+    /// The class asked.
+    pub requested: ThreadClass,
+    /// The class read back.
+    pub read_back: ReadBack,
+    /// Whether the class was taken.
+    pub state: ThreadState,
+    /// Its stack, when the scheduler made it.
+    pub stack_bytes: Option<usize>,
+    /// Whether it occupies a core during the frame.
+    pub occupancy: CoreOccupancy,
+    /// Its place among the participants, when it runs tasks.
+    pub participant: Option<ParticipantIndex>,
+    /// Whether it was fixed to its units.
+    pub pinned: PinState,
+}
+
+/// A place of the list, and the generation it was taken at.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Enlisted {
+    /// The place.
+    pub(crate) at: usize,
+    /// Its generation.
+    pub(crate) generation: u64,
+}
+
+/// The most dedicated threads: the high bound of `task.max_dedicated_threads` (§9). The
+/// list is sized for it, so that the setting takes effect at once, without growing.
+pub const MOST_DEDICATED_THREADS: usize = 256;
+
+/// The list of the threads of the scheduler (amendment 6, point 1): a fixed table under an
+/// ordinary lock, which serves only off the frame — a thread that starts, changes class or
+/// place, or ends; the commands that read it. Whether a dedicated thread was asked to stop,
+/// and whether it ended, are atomics of its place, read without the lock.
+pub(crate) struct ThreadRegistry {
+    records: Mutex<Box<[Option<ThreadRecord>]>>,
+    stops: Box<[AtomicBool]>,
+    /// Moved, under the lock, each time a place is freed: a handle of an older generation
+    /// reads its thread ended.
+    generations: Box<[AtomicU64]>,
+}
+
+impl ThreadRegistry {
+    /// A list of `places` places.
+    pub(crate) fn new(places: usize) -> Self {
+        Self {
+            records: Mutex::new((0..places).map(|_| None).collect()),
+            stops: (0..places).map(|_| AtomicBool::new(false)).collect(),
+            generations: (0..places).map(|_| AtomicU64::new(0)).collect(),
+        }
+    }
+
+    /// Takes a free place for `record`.
+    pub(crate) fn enlist(&self, record: ThreadRecord) -> Result<Enlisted, TaskError> {
+        let mut records = lock(&self.records);
+        let (at, place) = records
+            .iter_mut()
+            .enumerate()
+            .find(|(_, place)| place.is_none())
+            .ok_or(TaskError::TooManyThreads {
+                places: "the threads of the scheduler",
+            })?;
+        *place = Some(record);
+        if let Some(stop) = self.stops.get(at) {
+            stop.store(false, Ordering::Release);
+        }
+        Ok(Enlisted {
+            at,
+            generation: self
+                .generations
+                .get(at)
+                .map_or(0, |generation| generation.load(Ordering::Acquire)),
+        })
+    }
+
+    /// Changes the record of place `at`.
+    pub(crate) fn update(&self, at: usize, change: impl FnOnce(&mut ThreadRecord)) {
+        if let Some(record) = lock(&self.records).get_mut(at).and_then(Option::as_mut) {
+            change(record);
+        }
+    }
+
+    /// Frees place `at`: its thread ended. Its generation moves first, under the lock.
+    pub(crate) fn release(&self, at: usize) {
+        let mut records = lock(&self.records);
+        if let (Some(place), Some(generation)) = (records.get_mut(at), self.generations.get(at)) {
+            generation.fetch_add(1, Ordering::AcqRel);
+            *place = None;
+        }
+    }
+
+    /// Asks the thread of place `at` to stop.
+    pub(crate) fn ask_stop(&self, at: usize) {
+        if let Some(stop) = self.stops.get(at) {
+            stop.store(true, Ordering::Release);
+        }
+    }
+
+    /// Whether the thread of place `at` was asked to stop.
+    pub(crate) fn stop_asked(&self, at: usize) -> bool {
+        self.stops
+            .get(at)
+            .is_none_or(|stop| stop.load(Ordering::Acquire))
+    }
+
+    /// Whether the thread enlisted as `enlisted` ended: one read, without the lock.
+    pub(crate) fn finished(&self, enlisted: Enlisted) -> bool {
+        self.generations
+            .get(enlisted.at)
+            .is_none_or(|generation| generation.load(Ordering::Acquire) != enlisted.generation)
+    }
+
+    /// The threads listed now: off the frame, it allocates.
+    pub(crate) fn list(&self) -> Vec<ThreadRecord> {
+        lock(&self.records).iter().flatten().cloned().collect()
+    }
+
+    /// The threads listed whose record passes `test`.
+    fn count_where(&self, test: impl Fn(&ThreadRecord) -> bool) -> u32 {
+        let count = lock(&self.records)
+            .iter()
+            .flatten()
+            .filter(|record| test(record))
+            .count();
+        u32::try_from(count).unwrap_or(u32::MAX)
+    }
+
+    /// The threads listed that occupy a core during the frame (the fact
+    /// `cpu.occupied_units`).
+    pub(crate) fn occupying(&self) -> u32 {
+        self.count_where(|record| record.occupancy == CoreOccupancy::DuringFrame)
+    }
+
+    /// The dedicated threads listed now.
+    pub(crate) fn dedicated(&self) -> u32 {
+        self.count_where(|record| matches!(record.kind, ThreadKind::Dedicated(_)))
+    }
+}
+
+/// What a dedicated thread's body receives.
+pub struct DedicatedContext {
+    shared: Arc<Shared>,
+    place: usize,
+    name: &'static str,
+}
+
+impl DedicatedContext {
+    /// Whether the thread was asked to stop: its body returns soon after.
+    pub fn should_stop(&self) -> bool {
+        self.shared.threads.stop_asked(self.place)
+    }
+
+    /// Its name.
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+}
+
+/// The handle of a dedicated thread: asks it to stop, tells whether it ended.
+pub struct DedicatedThread {
+    shared: Arc<Shared>,
+    place: Enlisted,
+}
+
+impl DedicatedThread {
+    /// Asks the thread to stop (its module stops): its body reads it by `should_stop`.
+    pub fn request_stop(&self) {
+        if !self.is_finished() {
+            self.shared.threads.ask_stop(self.place.at);
+        }
+    }
+
+    /// Whether its body returned.
+    pub fn is_finished(&self) -> bool {
+        self.shared.threads.finished(self.place)
+    }
+}
+
+/// Starts a dedicated thread through the provider (`Scheduler::spawn_dedicated`).
+pub(crate) fn spawn_dedicated(
+    shared: &Arc<Shared>,
+    spec: DedicatedSpec,
+    body: Box<dyn FnOnce(&DedicatedContext) + Send>,
+) -> Result<DedicatedThread, TaskError> {
+    if shared.threads.dedicated() >= shared.tunables.max_dedicated() {
+        return Err(TaskError::TooManyThreads {
+            places: "the dedicated threads (`task.max_dedicated_threads`)",
+        });
+    }
+    let rules = *lock(&shared.creation);
+    let class = spec.class.unwrap_or(match spec.role {
+        DedicatedRole::Service => rules.dedicated,
+        DedicatedRole::Peripheral { clock: false } => rules.peripheral,
+        DedicatedRole::Peripheral { clock: true } => rules.peripheral_clock,
+    });
+    let stack_bytes = spec.stack_bytes.unwrap_or(rules.stack_bytes_dedicated);
+    let enlisted = shared.threads.enlist(ThreadRecord {
+        name: spec.name.to_owned(),
+        kind: ThreadKind::Dedicated(spec.role),
+        requested: class,
+        read_back: ReadBack::NotReadable,
+        state: ThreadState::Ok,
+        stack_bytes: Some(stack_bytes),
+        occupancy: spec.occupancy,
+        participant: None,
+        pinned: PinState::NotAsked,
+    })?;
+    let place = enlisted.at;
+    let context = DedicatedContext {
+        shared: Arc::clone(shared),
+        place,
+        name: spec.name,
+    };
+    let spawned = shared.provider.spawn(
+        spec.name,
+        stack_bytes,
+        Box::new(move || {
+            crate::participant::take_class(&context.shared, place, class);
+            body(&context);
+            context.shared.threads.release(context.place);
+        }),
+    );
+    if let Err(error) = spawned {
+        shared.threads.release(place);
+        return Err(error);
+    }
+    Ok(DedicatedThread {
+        shared: Arc::clone(shared),
+        place: enlisted,
+    })
+}

@@ -499,13 +499,22 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
     - `frame-L1` (temps et pistes) : **fusionné** après trois tours et la conformité (`frame.md`
       amendements 4 à 6) ; à `frame-L6` : déclarer les réglages et cibles de l'horloge, et le test
       d'une valeur relevée qui attend le rechargement de l'anneau ;
-    - `commandes-L1` : trois tours, sept passages de conformité ; des courses entre processus
-      revenaient sur les points de reprise : les points appartiennent à un processus (`commandes.md`
-      amendements 14 à 17 : prise unique, récolte, rejeu, points sans copie gardée), en correction ;
-    - `ordonnanceur-L2` (noyau d'exécution) : trois tours, six passages de conformité ; des
-      réveils perdus revenaient à chaque correction locale : protocole de recherche et de sommeil
-      écrit une fois (`ordonnanceur.md` amendements 9 et 10) avec un modèle loom fidèle et un
-      scénario ciblé par mécanisme ; septième passage en cours ;
+    - `commandes-L1` : **fusionné** (`c521b4bf`) après trois tours et neuf passages de
+      conformité ; les points de reprise appartiennent à un processus (`commandes.md` amendements
+      14 à 19 : prise unique, récolte qui lit avant de verrouiller et retient, rejeu qui repose
+      toutes les lectures, points sans fiche ni copie) ; la dernière correction relue par l'agent
+      qui conduit ; à vérifier sous Windows : renommer un fichier tenu garde-t-il son verrou ;
+    - en écriture depuis la fusion de `commandes-L1` : `commandes-L2` (macro des commandes),
+      `ecs-L2b` (attributs `untrusted`, `trusted`, `path`, infinis, lecteur réutilisable),
+      `reglages-L3` (fichiers de réglages ; ajoute `t3dd_command`, `toml_edit`, `zmij` à son
+      manifeste, DEC-234) ; `ordonnanceur-L3` (graphe ; `ordonnanceur.md` amendement 12) ;
+    - `ordonnanceur-L2` (noyau d'exécution) : **fusionné** (`c11bfd30`) après trois tours et huit
+      passages de conformité ; protocole de recherche et de sommeil écrit une fois
+      (`ordonnanceur.md` amendements 9 à 11), modèle loom fidèle, un scénario ciblé par mécanisme ;
+      la dernière correction (une barrière à l'armement d'une échéance) relue par l'agent qui
+      conduit ; `ordonnanceur-L3` (graphe) en écriture, `ordonnanceur-L4` attend `commandes-L1` ;
+    - `scene-L2` (document, identités, index) : tour 1 fait (`scene.md` amendements 10 et 11),
+      en correction ;
   - test instable vu par `reglages-L1` : `t3dd_project::window::a_creation_of_the_same_game_running_is_refused`
     (`project.creation_running` sur un dossier temporaire), passé à la relance ; à corriger ;
   Puis `ordonnanceur-L1` (`dc047a1`, `t3dd_topology` : lecture du processeur), après trois tours,

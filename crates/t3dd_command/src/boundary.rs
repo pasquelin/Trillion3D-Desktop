@@ -1,0 +1,1643 @@
+//! The boundary of a track (docs/design/commandes.md §5, §3.15, §3.16): the work of the two
+//! nodes of the graph of a step, which `t3dd_frame` builds; this crate knows the world only
+//! through `WorldAccess` and `WorldRead`. Node 1 ("boundary and clock", exclusive) gives back
+//! the envelopes left waiting, takes the calls of the surfaces, applies the game actions of
+//! the step in the order of their stamps (out of the budget), then the other calls in their
+//! order of arrival under the budget, and ranges the reads of the step for node 2 ("boundary
+//! reads", parallel). Nothing allocates and nothing waits: the boxes of the calls are moved,
+//! the tables were reserved when the track was born, a full outbound queue keeps its
+//! envelopes in the waiting table of the track.
+
+use core::ops::Range;
+use core::sync::atomic::{AtomicU64, Ordering};
+use std::borrow::Cow;
+use std::collections::VecDeque;
+
+use t3dd_base::{IdSource, Nanos, PlayerId, TickIndex, TrackId};
+use t3dd_collections::{BoundedQueue, SequencedRing};
+use t3dd_reflect::{Reflect, Reflected};
+
+use crate::codes;
+use crate::context::{
+    CallSite, ControlCtx, DestroyCtx, EditCtx, ExternalCtx, ObserveCtx, PlayCtx, WorldAccess,
+    WorldRead,
+};
+use crate::decl::{CommandDecl, CommandId, Effect, Entry, PlayKind, Scope, SystemSendable};
+use crate::envelope::{CallKind, Envelope, Status, Warnings};
+use crate::error::{CommandError, built};
+use crate::events::CoreTopic;
+use crate::gate::finish;
+use crate::history::StepSink;
+use crate::ids::{CallOrigin, DocumentId, GestureId, SourceId, StepGroup, StepScope};
+use crate::play::{Admission, DateKind, PlayLimits, PlayStamp, PlayerTable, StampTarget};
+use crate::record::CallRecordEntry;
+use crate::registry::{Registry, capacity};
+use crate::settings::{BoundaryBudget, LiveSettings, NS_PER_MS};
+
+/// The reads of a step, ranged by node 1 for node 2: a resource of the world of each track
+/// (wrapped by the ECS in a resource of the foundation).
+pub struct BoundaryReads {
+    pending: BoundedQueue<Box<Envelope>>,
+    finished: BoundedQueue<Box<Envelope>>,
+}
+
+impl BoundaryReads {
+    /// The table of reads of a track, reserved when the track is born.
+    pub fn new(inbound_capacity: u32) -> Self {
+        Self {
+            pending: BoundedQueue::new(capacity(inbound_capacity)),
+            finished: BoundedQueue::new(capacity(inbound_capacity)),
+        }
+    }
+}
+
+/// The open gestures of a track: a gesture belongs to the source that opened it.
+pub(crate) struct GestureTable {
+    pub(crate) open: Vec<OpenGesture>,
+    /// Changed since the last publication.
+    changed: bool,
+}
+
+/// One open gesture.
+#[derive(Clone, Debug)]
+pub(crate) struct OpenGesture {
+    pub(crate) id: GestureId,
+    pub(crate) document: Option<DocumentId>,
+    pub(crate) source: SourceId,
+    /// The command of gesture that opened it (borrowed: nothing allocates on the frame), or
+    /// the label given to `gesture.open`.
+    pub(crate) label: Cow<'static, str>,
+    /// Opened by `gesture.open`: every edit of its source joins it until it closes.
+    pub(crate) explicit: bool,
+    pub(crate) opened_ns: u64,
+}
+
+/// One gesture as `gesture.list` reads it, published by node 1.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct GestureView {
+    pub(crate) id: GestureId,
+    pub(crate) document: Option<DocumentId>,
+    pub(crate) source: SourceId,
+    pub(crate) opened_ns: u64,
+    /// The command of gesture that opened it; `None` for `gesture.open`.
+    pub(crate) command: Option<CommandId>,
+}
+
+/// The gestures open on a track, published by node 1 for the immediate reads: one slot per
+/// place of the table, written by node 1 only, read without a lock. A slot's number is
+/// written last and read around the rest: a slot that changed while read is passed over.
+pub(crate) struct PublishedGestures {
+    slots: Box<[[AtomicU64; 5]]>,
+}
+
+/// The word of an absent document or command.
+const NO_WORD: u64 = u64::MAX;
+
+impl PublishedGestures {
+    /// Places for as many gestures as `gesture.max_open` may ever allow: a change of the
+    /// setting never resizes what readers read without a lock.
+    pub(crate) fn new() -> Self {
+        Self {
+            slots: (0..crate::settings::bounds::GESTURE_MAX_OPEN.1.max(1))
+                .map(|_| core::array::from_fn(|_| AtomicU64::new(0)))
+                .collect(),
+        }
+    }
+
+    /// Publishes the table, at node 1.
+    fn publish(&self, registry: &Registry, table: &GestureTable) {
+        for (rank, slot) in self.slots.iter().enumerate() {
+            let Some(gesture) = table.open.get(rank) else {
+                if slot[0].load(Ordering::Relaxed) == 0 {
+                    // The places past the last gesture are empty already: nothing more.
+                    break;
+                }
+                slot[0].store(0, Ordering::Release);
+                continue;
+            };
+            if slot[0].load(Ordering::Relaxed) == gesture.id.0 {
+                // The same gesture in the same place: its words never change, nothing to
+                // write, and a reader never sees it vanish.
+                continue;
+            }
+            slot[0].store(0, Ordering::Relaxed);
+            // The place reads empty before any of its words changes.
+            core::sync::atomic::fence(Ordering::Release);
+            slot[1].store(
+                gesture.document.map_or(NO_WORD, |document| {
+                    crate::events::handle_word(document.raw())
+                }),
+                Ordering::Relaxed,
+            );
+            slot[2].store(gesture.source.to_word(), Ordering::Relaxed);
+            slot[3].store(gesture.opened_ns, Ordering::Relaxed);
+            let command = (!gesture.explicit)
+                .then(|| registry.find(&gesture.label))
+                .flatten()
+                .map_or(NO_WORD, |id| u64::from(id.0));
+            slot[4].store(command, Ordering::Relaxed);
+            slot[0].store(gesture.id.0, Ordering::Release);
+        }
+    }
+
+    /// The gestures published.
+    pub(crate) fn read(&self) -> impl Iterator<Item = GestureView> + '_ {
+        self.slots.iter().filter_map(|slot| {
+            let id = slot[0].load(Ordering::Acquire);
+            if id == 0 {
+                return None;
+            }
+            let document = slot[1].load(Ordering::Relaxed);
+            let source = slot[2].load(Ordering::Relaxed);
+            let opened_ns = slot[3].load(Ordering::Relaxed);
+            let command = slot[4].load(Ordering::Relaxed);
+            // The words are read before the identifier is read again: changed meanwhile,
+            // the place is passed over.
+            core::sync::atomic::fence(Ordering::Acquire);
+            (slot[0].load(Ordering::Relaxed) == id).then(|| GestureView {
+                id: GestureId(id),
+                document: (document != NO_WORD)
+                    .then(|| DocumentId::from_raw(crate::events::raw_of_word(document))),
+                source: SourceId::from_word(source),
+                opened_ns,
+                command: u32::try_from(command).ok().map(CommandId),
+            })
+        })
+    }
+}
+
+impl GestureTable {
+    fn new(max_open: u32) -> Self {
+        Self {
+            open: Vec::with_capacity(usize::try_from(max_open).unwrap_or(0)),
+            changed: false,
+        }
+    }
+
+    /// Opens a gesture, at most `max_open`, at `now_ns`; its number drawn from `groups`, the
+    /// counter batches draw from too.
+    pub(crate) fn open(
+        &mut self,
+        document: Option<DocumentId>,
+        source: SourceId,
+        label: Cow<'static, str>,
+        (now_ns, max_open): (u64, u32),
+        explicit: bool,
+        groups: &AtomicU64,
+    ) -> Option<GestureId> {
+        if self.open.len() >= usize::try_from(max_open).unwrap_or(0) {
+            return None;
+        }
+        let id = GestureId(groups.fetch_add(1, Ordering::Relaxed) + 1);
+        self.open.push(OpenGesture {
+            id,
+            document,
+            source,
+            label,
+            explicit,
+            opened_ns: now_ns,
+        });
+        self.changed = true;
+        Some(id)
+    }
+
+    /// Closes a gesture.
+    pub(crate) fn close(&mut self, id: GestureId) -> bool {
+        let before = self.open.len();
+        self.open.retain(|gesture| gesture.id != id);
+        let closed = self.open.len() != before;
+        self.changed |= closed;
+        closed
+    }
+
+    /// The gesture of `source` on `document`.
+    fn of(&self, source: SourceId, label: &str) -> Option<&OpenGesture> {
+        self.open
+            .iter()
+            .find(|gesture| gesture.source == source && gesture.label == label)
+    }
+
+    /// Closes the gestures past their duration, each told to `closed`.
+    fn expire(&mut self, now_ns: u64, max_ns: u64, mut closed: impl FnMut(GestureId)) {
+        let mut changed = false;
+        self.open.retain(|gesture| {
+            let alive = now_ns.saturating_sub(gesture.opened_ns) < max_ns;
+            if !alive {
+                closed(gesture.id);
+                changed = true;
+            }
+            alive
+        });
+        self.changed |= changed;
+    }
+}
+
+/// What the boundary of a track holds of its own, reserved when the track is born, written
+/// by its boundary only.
+pub struct TrackCommands {
+    waiting: VecDeque<Box<Envelope>>,
+    deferred: VecDeque<Box<Envelope>>,
+    /// Calls not over, run again first at the next boundary: a sliced undo, the end of a
+    /// job applied in several slices.
+    again: VecDeque<Box<Envelope>>,
+    #[expect(
+        clippy::vec_box,
+        reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
+    )]
+    dated: Vec<Box<Envelope>>,
+    #[expect(
+        clippy::vec_box,
+        reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
+    )]
+    order: Vec<Box<Envelope>>,
+    capacity: usize,
+    pub(crate) record: SequencedRing<CallRecordEntry>,
+    pub(crate) ids: IdSource,
+    pub(crate) gestures: GestureTable,
+    rank: u32,
+}
+
+impl TrackCommands {
+    /// The number of envelopes waiting for a place in the outbound queue.
+    pub fn waiting(&self) -> usize {
+        self.waiting.len()
+    }
+
+    /// The number of calls accepted and not yet applied.
+    pub fn deferred(&self) -> usize {
+        self.deferred.len()
+    }
+
+    /// The number of game actions waiting for their date.
+    pub fn dated(&self) -> usize {
+        self.dated.len()
+    }
+
+    /// Installs the source of identities of a replayed script; gives back the one it
+    /// replaces.
+    pub fn install_ids(&mut self, ids: IdSource) -> IdSource {
+        core::mem::replace(&mut self.ids, ids)
+    }
+}
+
+/// What node 1 receives: the world of its track in exclusive, the history, the step, the
+/// budget and the bounds of the game actions read in the version of settings applied to
+/// this world, and what the boundary holds of its own.
+pub struct BoundaryInput<'w> {
+    /// The world of the track.
+    pub world: &'w mut dyn WorldAccess,
+    /// The history of the documents of the track.
+    pub steps: &'w mut dyn StepSink,
+    /// The step that begins.
+    pub tick: TickIndex,
+    /// The track.
+    pub track: TrackId,
+    /// The budget of the boundary.
+    pub budget: BoundaryBudget,
+    /// The bounds of node 1.
+    pub play_limits: PlayLimits,
+    /// What the boundary holds of its own.
+    pub commands: &'w mut TrackCommands,
+}
+
+/// What a boundary did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct BoundaryReport {
+    /// Calls applied.
+    pub applied: u32,
+    /// Game actions applied.
+    pub play_applied: u32,
+    /// Game actions refused at node 1.
+    pub play_refused: u32,
+    /// Calls left for the next boundary by the budget.
+    pub deferred_by_budget: u32,
+    /// Reads ranged for node 2.
+    pub reads: u32,
+    /// Global commands handed to the service lot.
+    pub global: u32,
+    /// Commands that alone passed the budget.
+    pub slow: u32,
+    /// Whether the endpoint was woken.
+    pub woke: bool,
+}
+
+/// What node 2 did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct ReadReport {
+    /// Reads played.
+    pub played: u32,
+    /// Reads left for the next step: not begun at the deadline.
+    pub left: u32,
+}
+
+impl Registry {
+    /// Opens the commands of a track, when it is born: its inbound queue, its tables
+    /// reserved now.
+    pub fn open_track(&self, track: TrackId, limits: &PlayLimits) -> Option<TrackCommands> {
+        let inbound = self.open_inbound(track, limits)?;
+        inbound.next_tick.store(0, Ordering::Release);
+        inbound.players.forget();
+        inbound.history_bytes.store(0, Ordering::Release);
+        // A track opened again: the calls left in its queue answer that it closed.
+        while let Some(mut left) = inbound.inbound.pop() {
+            if left.kind == CallKind::SourceEnded {
+                continue;
+            }
+            left.fail(crate::gate::unknown_track(track));
+            self.deliver(left);
+        }
+        // Its record, reserved now; the readers of the session read it from its birth.
+        let record = SequencedRing::new(capacity(LiveSettings::get(
+            &self.live.session_calls_capacity,
+        )));
+        if let Ok(mut reader) = inbound.record.lock() {
+            *reader = Some(record.reader());
+        }
+        let capacity = usize::try_from(LiveSettings::get(&self.live.inbound_capacity)).ok()?;
+        let pending = usize::try_from(limits.pending_capacity).ok()?;
+        let per_step =
+            usize::try_from(limits.max_per_tick.saturating_mul(limits.max_players)).ok()?;
+        Some(TrackCommands {
+            waiting: VecDeque::with_capacity(capacity + pending),
+            deferred: VecDeque::with_capacity(capacity),
+            again: VecDeque::with_capacity(capacity),
+            dated: Vec::with_capacity(pending),
+            order: Vec::with_capacity(per_step.min(pending).max(1)),
+            capacity,
+            record,
+            ids: self.track_ids()?,
+            gestures: GestureTable::new(crate::settings::bounds::GESTURE_MAX_OPEN.1),
+            rank: 0,
+        })
+    }
+
+    /// Closes a track: its calls are refused afterwards.
+    pub fn close_track(&self, track: TrackId) {
+        if let Some(inbound) = self.tracks.get(usize::from(track.to_raw())) {
+            inbound.open.store(false, Ordering::Release);
+            // Its histories leave with it: the total of the process no longer counts them.
+            inbound.history_bytes.store(0, Ordering::Release);
+        }
+    }
+}
+
+/// Puts an envelope out: the outbound queue, or the waiting table of the track when it is
+/// full. Nothing is lost, nothing waits.
+fn put_out(
+    registry: &Registry,
+    waiting: &mut VecDeque<Box<Envelope>>,
+    envelope: Box<Envelope>,
+    woke: &mut bool,
+) {
+    match registry.outbound.push(envelope) {
+        Ok(()) => *woke = true,
+        Err(envelope) => waiting.push_back(envelope),
+    }
+}
+
+/// Gives the envelopes left waiting to the outbound queue, in their order, while it has room.
+fn flush_waiting(registry: &Registry, waiting: &mut VecDeque<Box<Envelope>>, woke: &mut bool) {
+    while let Some(envelope) = waiting.pop_front() {
+        if let Err(envelope) = registry.outbound.push(envelope) {
+            waiting.push_front(envelope);
+            break;
+        }
+        *woke = true;
+    }
+}
+
+/// The work of node 1: envelopes left waiting, game actions of the step, surface writes
+/// under the budget, then the reads of the step ranged for node 2.
+pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> BoundaryReport {
+    let BoundaryInput {
+        world,
+        steps,
+        tick,
+        track,
+        budget,
+        play_limits,
+        commands,
+    } = input;
+    let mut report = BoundaryReport::default();
+    let start = registry.clock.now().0;
+    let mut woke = false;
+    commands.rank = 0;
+    // `history.max_steps` and `history.max_bytes` changed: in force from this boundary.
+    if let Some(store) = steps.store() {
+        let bounds = registry.history_bounds();
+        if store.bounds() != bounds {
+            store.set_bounds(bounds);
+        }
+    }
+    let Some(inbound) = registry.track(track) else {
+        return report;
+    };
+    inbound.next_tick.store(tick.0 + 1, Ordering::Release);
+    if !registry.sleepers.is_empty() {
+        registry.wake_sleepers(track, tick);
+    }
+    let gesture_max_ns =
+        u64::from(LiveSettings::get(&registry.live.gesture_max_duration_ms)) * NS_PER_MS;
+    commands.gestures.expire(start, gesture_max_ns, |gesture| {
+        registry.emit_core(
+            CoreTopic::GestureClosed,
+            track,
+            tick,
+            crate::ids::InvocationId::NONE,
+            [gesture.0, GESTURE_EXPIRED, 0],
+        );
+    });
+    // 1. The envelopes left waiting, then the reads finished by node 2.
+    flush_waiting(registry, &mut commands.waiting, &mut woke);
+    // The reads still with node 2 hold their places: admission counts them.
+    let in_flight = crate::context::with_resource::<BoundaryReads, _>(&*world, |reads| {
+        while let Some(envelope) = reads.finished.pop() {
+            put_out(registry, &mut commands.waiting, envelope, &mut woke);
+        }
+        reads.pending.len() + reads.finished.len()
+    })
+    .unwrap_or(0);
+    // 2. The calls not over at the last boundary first, then those of the surfaces: every
+    // accepted call has a place for its envelope.
+    while let Some(envelope) = commands.again.pop_back() {
+        commands.deferred.push_front(envelope);
+    }
+    while commands.waiting.len() + commands.deferred.len() + in_flight < commands.capacity {
+        let Some(envelope) = inbound.inbound.pop() else {
+            break;
+        };
+        if envelope.kind == CallKind::SourceEnded {
+            let source = envelope.invocation.source;
+            crate::context::with_resource_mut::<PlayerTable, _>(&mut *world, |table| {
+                table.source_ended(source);
+            })
+            .ok();
+            continue;
+        }
+        let is_play = envelope.stamp.is_some()
+            && envelope
+                .command
+                .and_then(|id| registry.decl(id))
+                .is_some_and(|decl| decl.play == PlayKind::Input);
+        if is_play {
+            if commands.dated.len() < commands.dated.capacity() {
+                commands.dated.push(envelope);
+            } else {
+                let mut envelope = envelope;
+                envelope.fail(play_error(Admission::TooManySources, true));
+                put_out(registry, &mut commands.waiting, envelope, &mut woke);
+            }
+        } else {
+            commands.deferred.push_back(envelope);
+        }
+    }
+    // 3. (a′) The game actions of this step, in the order of their stamps, out of the budget.
+    play_actions(
+        registry,
+        world,
+        tick,
+        budget,
+        play_limits,
+        commands,
+        &mut report,
+        &mut woke,
+    );
+    // 4. The other calls, in their order of arrival, under the budget.
+    let budget_ns = budget.budget_ns();
+    while let Some(mut envelope) = commands.deferred.pop_front() {
+        let now = registry.clock.now().0;
+        if let Some(budget_ns) = budget_ns
+            && report.applied > 0
+            && now.saturating_sub(start) >= budget_ns
+        {
+            commands.deferred.push_front(envelope);
+            report.deferred_by_budget = u32::try_from(commands.deferred.len()).unwrap_or(u32::MAX);
+            // A call left over several boundaries is counted once.
+            let mut newly = 0_u64;
+            for left in &mut commands.deferred {
+                if !left.counted {
+                    left.counted = true;
+                    newly += 1;
+                }
+            }
+            registry
+                .counters
+                .deferred_by_budget
+                .fetch_add(newly, Ordering::Relaxed);
+            break;
+        }
+        let Some(decl) = envelope.command.and_then(|id| registry.decl(id)) else {
+            envelope.fail(crate::gate::internal());
+            put_out(registry, &mut commands.waiting, envelope, &mut woke);
+            continue;
+        };
+        envelope.applied_at_tick = Some(tick);
+        if envelope.kind == CallKind::JobEnd {
+            let ran = apply_job_end(
+                registry,
+                &mut envelope,
+                decl,
+                world,
+                steps,
+                tick,
+                track,
+                &mut commands.ids,
+            );
+            if ran == Ran::Again {
+                commands.again.push_back(envelope);
+                continue;
+            }
+            registry.job_applied(&envelope);
+            report.applied += 1;
+            record_call(registry, commands, &envelope, tick);
+            put_out(registry, &mut commands.waiting, envelope, &mut woke);
+            continue;
+        }
+        if decl.scope == Scope::Global {
+            match registry.global_queue.push(envelope) {
+                Ok(()) => report.global += 1,
+                Err(mut envelope) => {
+                    envelope.fail(registry.busy());
+                    put_out(registry, &mut commands.waiting, envelope, &mut woke);
+                }
+            }
+            continue;
+        }
+        let node1_read = envelope
+            .command
+            .is_some_and(|id| registry.node1_reads.contains(&Some(id)));
+        if !node1_read && (envelope.dry_run || decl.effect() == Effect::Observe) {
+            // Left in the slot when the table is full, or when the world has none.
+            let mut slot = Some(envelope);
+            crate::context::with_resource::<BoundaryReads, _>(&*world, |reads| {
+                if let Some(envelope) = slot.take()
+                    && let Err(back) = reads.pending.push(envelope)
+                {
+                    slot = Some(back);
+                }
+            })
+            .ok();
+            match slot {
+                None => report.reads += 1,
+                Some(mut back) => {
+                    back.fail(registry.busy());
+                    put_out(registry, &mut commands.waiting, back, &mut woke);
+                }
+            }
+            continue;
+        }
+        let began = registry.clock.now().0;
+        let ran = apply_one(
+            registry,
+            &mut envelope,
+            decl,
+            world,
+            steps,
+            tick,
+            track,
+            commands,
+        );
+        if ran == Ran::Again {
+            commands.again.push_back(envelope);
+            report.applied += 1;
+            continue;
+        }
+        let took = registry.clock.now().0.saturating_sub(began);
+        if budget_ns.is_some_and(|budget_ns| took > budget_ns) {
+            report.slow += 1;
+            registry
+                .counters
+                .slow_commands
+                .fetch_add(1, Ordering::Relaxed);
+            envelope.warnings.push(codes::SLOW_AT_BOUNDARY);
+        }
+        report.applied += 1;
+        record_call(registry, commands, &envelope, tick);
+        put_out(registry, &mut commands.waiting, envelope, &mut woke);
+    }
+    // The gestures changed: published for `gesture.list`, read at once.
+    if core::mem::take(&mut commands.gestures.changed) {
+        inbound.gestures.publish(registry, &commands.gestures);
+    }
+    // The players change by `play.player.*`, by the game, or by a table replaced: the
+    // revision of the table says it, read here; published only when it moved.
+    crate::context::with_resource::<PlayerTable, _>(&*world, |table| {
+        inbound.players.publish(table)
+    })
+    .ok();
+    if woke {
+        registry.wake();
+    }
+    report.woke = woke;
+    report
+}
+
+/// Applies the game actions due at `tick`: joined from the table of dated actions, sorted
+/// in place by `(date, player, source, seq)`, admitted by the table of players (known,
+/// duplicate, quota), then run.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the parts of node 1, each borrowed apart"
+)]
+fn play_actions(
+    registry: &Registry,
+    world: &mut dyn WorldAccess,
+    tick: TickIndex,
+    budget: BoundaryBudget,
+    limits: PlayLimits,
+    commands: &mut TrackCommands,
+    report: &mut BoundaryReport,
+    woke: &mut bool,
+) {
+    let lead = limits.max_lead_steps(budget.step_ns);
+    let mut rank = 0;
+    while rank < commands.dated.len() {
+        let target = commands.dated[rank].stamp.map(|stamp| stamp.target);
+        let due = target.is_some_and(|target| is_due(registry, &target, tick));
+        let too_early = target
+            .and_then(|target| target.as_tick())
+            .is_some_and(|aimed| aimed.0 > tick.0 + lead);
+        if too_early {
+            let mut envelope = commands.dated.swap_remove(rank);
+            envelope.fail(CommandError::new(
+                codes::TOO_EARLY,
+                t3dd_base::message!("the step aimed at is further than allowed ahead"),
+            ));
+            report.play_refused += 1;
+            put_out(registry, &mut commands.waiting, envelope, woke);
+            continue;
+        }
+        if due && commands.order.len() < commands.order.capacity() {
+            commands.order.push(commands.dated.swap_remove(rank));
+        } else {
+            rank += 1;
+        }
+    }
+    if commands.order.is_empty() {
+        return;
+    }
+    commands
+        .order
+        .sort_unstable_by_key(|envelope| envelope.stamp.map(|stamp| stamp.order_key()));
+    let steps_per_second = u64::from(registry.host.steps_per_second.max(1));
+    let order = &mut commands.order;
+    let admitted = crate::context::with_resource_mut::<PlayerTable, _>(&mut *world, |table| {
+        for envelope in order.iter_mut() {
+            let Some(stamp) = envelope.stamp else {
+                continue;
+            };
+            let rate = envelope
+                .command
+                .and_then(|id| registry.decl(id))
+                .map_or(0, |decl| decl.play_rate);
+            let quota = if rate == 0 {
+                limits.max_per_tick
+            } else {
+                u32::try_from(u64::from(rate).div_ceil(steps_per_second).max(1)).unwrap_or(u32::MAX)
+            };
+            let late = stamp.target.as_tick().is_some_and(|aimed| aimed < tick);
+            match table.admit(&stamp, tick, quota, late) {
+                Admission::Apply => {}
+                Admission::Duplicate => {
+                    envelope.status = Status::Unchanged;
+                    envelope.warnings.push(codes::DUPLICATE);
+                }
+                refusal => envelope.fail(play_error(refusal, false)),
+            }
+        }
+    });
+    if admitted.is_err() {
+        for envelope in order.iter_mut() {
+            if envelope
+                .stamp
+                .is_some_and(|stamp| stamp.player != PlayerId::WORLD)
+            {
+                envelope.fail(play_error(Admission::UnknownPlayer, false));
+            }
+        }
+    }
+    let mut order = core::mem::take(&mut commands.order);
+    for mut envelope in order.drain(..) {
+        if envelope.status == Status::Pending {
+            run_play(registry, &mut envelope, world);
+            if envelope.status != Status::Failed {
+                report.play_applied += 1;
+            }
+        } else if envelope.status == Status::Failed {
+            report.play_refused += 1;
+        }
+        envelope.applied_at_tick = Some(tick);
+        if let Some(aimed) = envelope.stamp.and_then(|stamp| stamp.target.as_tick()) {
+            envelope.late_by = tick.0.saturating_sub(aimed.0);
+        }
+        record_call(registry, commands, &envelope, tick);
+        put_out(registry, &mut commands.waiting, envelope, woke);
+    }
+    commands.order = order;
+}
+
+/// Whether a stored date is due at `tick`.
+fn is_due(registry: &Registry, target: &StampTarget, tick: TickIndex) -> bool {
+    match target.kind {
+        DateKind::Tick => target.as_tick().is_some_and(|aimed| aimed <= tick),
+        _ => {
+            let Some(base) = registry.time_bases.get(usize::from(target.base.0)) else {
+                return true;
+            };
+            match base.span_of_step(tick) {
+                Some((_, end)) => crate::gate::instant(target) < end,
+                None => false,
+            }
+        }
+    }
+}
+
+/// The error of a refusal of node 1.
+pub(crate) fn play_error(admission: Admission, table_full: bool) -> CommandError {
+    if table_full {
+        return CommandError::new(
+            codes::TOO_MANY_PENDING,
+            t3dd_base::message!("the table of dated actions of the track is full"),
+        )
+        .worth_retrying();
+    }
+    match admission {
+        Admission::UnknownPlayer => CommandError::new(
+            codes::UNKNOWN_PLAYER,
+            t3dd_base::message!("the player is unknown or removed in this world"; hint_command = "play.player.list"),
+        ),
+        Admission::RateLimited => CommandError::new(
+            codes::RATE_LIMITED,
+            t3dd_base::message!("the quota of the player for this step is spent"),
+        )
+        .worth_retrying(),
+        Admission::TooManySources => CommandError::new(
+            codes::TOO_MANY_SOURCES,
+            t3dd_base::message!("more living sources for this player than its windows"),
+        ),
+        Admission::Apply | Admission::Duplicate => crate::gate::internal(),
+    }
+}
+
+/// Runs a game action.
+fn run_play(registry: &Registry, envelope: &mut Envelope, world: &mut dyn WorldAccess) {
+    let Some(decl) = envelope.command.and_then(|id| registry.decl(id)) else {
+        envelope.fail(crate::gate::internal());
+        return;
+    };
+    let (Some(args), Some(mut result), Some(stamp)) =
+        (envelope.args.take(), envelope.result.take(), envelope.stamp)
+    else {
+        envelope.fail(crate::gate::internal());
+        return;
+    };
+    let outcome = match decl.entry {
+        Entry::Play(handler) => handler(
+            args.as_ref(),
+            result.as_mut(),
+            &mut PlayCtx {
+                world,
+                stamp: &stamp,
+            },
+        ),
+        _ => Err(crate::gate::internal()),
+    };
+    envelope.args = Some(args);
+    envelope.result = Some(result);
+    finish(envelope, outcome);
+}
+
+/// Whether a call applied at a boundary is over.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Ran {
+    /// Over: its envelope goes out.
+    Over,
+    /// Not over: it runs again first at the next boundary.
+    Again,
+}
+
+/// Applies the end of a job on the world of its track: an internal continuation, one slice
+/// per boundary while it answers `Continue`, all under the scope of its call (one step).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the parts of node 1, each borrowed apart"
+)]
+fn apply_job_end(
+    registry: &Registry,
+    envelope: &mut Envelope,
+    decl: &'static CommandDecl,
+    world: &mut dyn WorldAccess,
+    steps: &mut dyn StepSink,
+    tick: TickIndex,
+    track: TrackId,
+    ids: &mut IdSource,
+) -> Ran {
+    let (Some(apply), Some(args), Some(mut result)) =
+        (decl.apply, envelope.args.take(), envelope.result.take())
+    else {
+        envelope.fail(crate::gate::internal());
+        return Ran::Over;
+    };
+    let mut warnings = core::mem::take(&mut envelope.warnings);
+    let mut ctx = EditCtx {
+        site: CallSite {
+            registry,
+            track,
+            tick,
+            warnings: &mut warnings,
+            source: None,
+            gestures: None,
+            steps: None,
+            files: None,
+            invocation: envelope.invocation,
+            spawned: None,
+        },
+        world,
+        steps,
+        ids,
+        scope: StepScope {
+            invocation: envelope.invocation,
+            group: envelope.group,
+            label: decl.name,
+            author: envelope.author,
+        },
+        gesture: None,
+        undo: None,
+        again: false,
+    };
+    let outcome = apply(args.as_ref(), result.as_mut(), &mut ctx);
+    let undo = ctx.undo;
+    envelope.warnings = warnings;
+    envelope.args = Some(args);
+    envelope.result = Some(result);
+    match outcome {
+        Ok(crate::decl::JobStep::Continue) => Ran::Again,
+        Ok(crate::decl::JobStep::Done) => {
+            envelope.undo = undo;
+            finish(envelope, Ok(crate::decl::Applied::Done));
+            Ran::Over
+        }
+        Err(error) => {
+            finish(envelope, Err(error));
+            Ran::Over
+        }
+    }
+}
+
+/// Applies one call of a surface on the world of its track.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the parts of node 1, each borrowed apart"
+)]
+fn apply_one(
+    registry: &Registry,
+    envelope: &mut Envelope,
+    decl: &'static CommandDecl,
+    world: &mut dyn WorldAccess,
+    steps: &mut dyn StepSink,
+    tick: TickIndex,
+    track: TrackId,
+    commands: &mut TrackCommands,
+) -> Ran {
+    let (Some(args), Some(mut result)) = (envelope.args.take(), envelope.result.take()) else {
+        envelope.fail(crate::gate::internal());
+        return Ran::Over;
+    };
+    let mut warnings = core::mem::take(&mut envelope.warnings);
+    let mut undo = None;
+    let mut again = false;
+    let edit_group = match decl.entry {
+        Entry::Edit(_) => Some(gesture_group(
+            registry,
+            envelope,
+            decl,
+            args.as_ref(),
+            commands,
+            tick,
+        )),
+        _ => None,
+    };
+    let outcome = {
+        let is_edit = edit_group.is_some();
+        let is_read = matches!(decl.entry, Entry::Observe(_));
+        let mut steps: Option<&mut dyn StepSink> = Some(&mut *steps);
+        let site = CallSite {
+            registry,
+            track,
+            tick,
+            warnings: &mut warnings,
+            source: None,
+            gestures: if is_edit {
+                None
+            } else {
+                Some(&mut commands.gestures)
+            },
+            steps: if is_read { steps.take() } else { None },
+            files: None,
+            invocation: envelope.invocation,
+            spawned: None,
+        };
+        match decl.entry {
+            Entry::Control(handler) => handler(
+                args.as_ref(),
+                result.as_mut(),
+                &mut ControlCtx {
+                    site,
+                    world: Some(world),
+                },
+            ),
+            Entry::Edit(handler) => match (edit_group, steps.take()) {
+                (Some(Ok((group, gesture))), Some(steps)) => {
+                    let mut ctx = EditCtx {
+                        site,
+                        world,
+                        steps,
+                        ids: &mut commands.ids,
+                        scope: StepScope {
+                            invocation: envelope.invocation,
+                            group,
+                            label: decl.name,
+                            author: envelope.author,
+                        },
+                        gesture,
+                        undo: None,
+                        again: false,
+                    };
+                    let outcome = handler(args.as_ref(), result.as_mut(), &mut ctx);
+                    undo = ctx.undo;
+                    again = ctx.again;
+                    outcome
+                }
+                (Some(Err(error)), _) => Err(error),
+                _ => Err(crate::gate::internal()),
+            },
+            Entry::Destroy(handler) => handler(
+                args.as_ref(),
+                result.as_mut(),
+                &mut DestroyCtx {
+                    site,
+                    world: Some(world),
+                },
+            ),
+            Entry::External(handler) => handler(
+                args.as_ref(),
+                result.as_mut(),
+                &mut ExternalCtx {
+                    site,
+                    world: Some(world),
+                },
+            ),
+            Entry::Observe(handler) => handler(
+                args.as_ref(),
+                result.as_mut(),
+                &mut ObserveCtx {
+                    site,
+                    world: Some(&*world),
+                },
+            ),
+            Entry::Play(_) | Entry::Persist(_) | Entry::Background { .. } => {
+                Err(crate::gate::internal())
+            }
+        }
+    };
+    envelope.warnings = warnings;
+    envelope.undo = undo;
+    envelope.args = Some(args);
+    if again && outcome.is_ok() {
+        envelope.result = Some(result);
+        return Ran::Again;
+    }
+    if is_files_in_job(&outcome) {
+        registry.continue_as_job(envelope, decl);
+        return Ran::Over;
+    }
+    envelope.result = Some(result);
+    finish(envelope, outcome);
+    Ran::Over
+}
+
+/// Whether a handler stopped because it reached files on a thread of a frame.
+pub(crate) fn is_files_in_job(outcome: &crate::decl::HandlerResult) -> bool {
+    outcome
+        .as_ref()
+        .is_err_and(|error| error.code() == codes::FILES_IN_JOB)
+}
+
+/// The document an `edit` call names in its argument `document`, when it names one.
+fn edit_document(decl: &'static CommandDecl, args: &dyn Reflect) -> Option<DocumentId> {
+    let field = args.field(decl.args.field_rank("document")?)?;
+    let text = t3dd_reflect::value_as::<String>(field)?;
+    DocumentId::parse(text).ok()
+}
+
+/// The group of the step of an `edit` call: a command of gesture opens, feeds and closes
+/// its gesture by its argument `phase` (`begin`, `update`, `end`).
+fn gesture_group(
+    registry: &Registry,
+    envelope: &Envelope,
+    decl: &'static CommandDecl,
+    args: &dyn Reflect,
+    commands: &mut TrackCommands,
+    tick: TickIndex,
+) -> Result<(StepGroup, Option<(DocumentId, GestureId)>), CommandError> {
+    let source = envelope.invocation.source;
+    let phase = decl.gesture.map(|_| {
+        decl.args
+            .field_rank("phase")
+            .and_then(|rank| args.field(rank))
+            .and_then(Reflect::variant_rank)
+            .unwrap_or(GESTURE_UPDATE)
+    });
+    // The gesture the call names, or the one its source opened by `gesture.open` on the
+    // document the call edits (or on every document): the edit joins it, one step. The
+    // document is read only when an explicit gesture is held on one.
+    let document = if commands
+        .gestures
+        .open
+        .iter()
+        .any(|gesture| gesture.explicit && gesture.document.is_some())
+    {
+        edit_document(decl, args)
+    } else {
+        None
+    };
+    let joined = commands
+        .gestures
+        .open
+        .iter()
+        .find(|gesture| {
+            gesture.source == source
+                && (Some(gesture.id) == group_gesture(envelope.group)
+                    || (gesture.explicit
+                        && (gesture.document.is_none() || gesture.document == document)))
+        })
+        .map(|gesture| (gesture.id, gesture.document));
+    if let Some((id, on)) = joined {
+        // The gesture of its own the call ends closes, and says it, whether the call joined
+        // it by its group or joined another.
+        if phase == Some(GESTURE_END)
+            && let Some(implicit) = commands.gestures.of(source, decl.name).map(|open| open.id)
+        {
+            close_gesture(registry, commands, implicit, envelope, tick);
+        }
+        return Ok((StepGroup::Gesture(id), on.map(|document| (document, id))));
+    }
+    let Some(phase) = phase else {
+        return Ok((envelope.group, None));
+    };
+    let now = registry.clock.now().0;
+    let max_open = LiveSettings::get(&registry.live.gesture_max_open);
+    // Every phase joins the open gesture of the source, or opens one.
+    let id = match commands.gestures.of(source, decl.name) {
+        Some(open) => open.id,
+        None => commands
+            .gestures
+            .open(
+                None,
+                source,
+                Cow::Borrowed(decl.name),
+                (now, max_open),
+                false,
+                &registry.counters.groups,
+            )
+            .ok_or_else(|| {
+                CommandError::new(
+                    codes::LIMIT_EXCEEDED,
+                    t3dd_base::message!("too many gestures are open on this track"; hint_command = "gesture.list"),
+                )
+            })?,
+    };
+    if phase == GESTURE_END {
+        close_gesture(registry, commands, id, envelope, tick);
+    }
+    Ok((StepGroup::Gesture(id), None))
+}
+
+/// Closes a gesture by the `end` of its command: `gesture.closed`, reason closed.
+fn close_gesture(
+    registry: &Registry,
+    commands: &mut TrackCommands,
+    id: GestureId,
+    envelope: &Envelope,
+    tick: TickIndex,
+) {
+    if commands.gestures.close(id) {
+        registry.emit_core(
+            CoreTopic::GestureClosed,
+            envelope.track,
+            tick,
+            envelope.invocation,
+            [id.0, GESTURE_CLOSED, 0],
+        );
+    }
+}
+
+/// The gesture of a group, when it is one.
+fn group_gesture(group: StepGroup) -> Option<GestureId> {
+    match group {
+        StepGroup::Gesture(id) => Some(id),
+        _ => None,
+    }
+}
+
+/// The reason of `gesture.closed`: closed by a call.
+pub(crate) const GESTURE_CLOSED: u64 = 0;
+/// The reason of `gesture.closed`: past `gesture.max_duration_ms`.
+pub(crate) const GESTURE_EXPIRED: u64 = 1;
+
+/// The rank of the variant `update` of the argument `phase` of a command of gesture; `begin`
+/// (rank 0) acts as it.
+const GESTURE_UPDATE: usize = 1;
+/// The rank of the variant `end`.
+const GESTURE_END: usize = 2;
+
+/// Writes the fixed record of an applied call in the ring of its track.
+fn record_call(
+    registry: &Registry,
+    commands: &mut TrackCommands,
+    envelope: &Envelope,
+    tick: TickIndex,
+) {
+    let rank = commands.rank;
+    commands.rank += 1;
+    commands
+        .record
+        .push(CallRecordEntry::of(registry, envelope, tick, rank));
+    // `command.applied`, on explicit subscription: one atomic read when nobody listens.
+    registry.emit_core(
+        crate::events::CoreTopic::Applied,
+        envelope.track,
+        tick,
+        envelope.invocation,
+        [
+            envelope.command.map_or(u64::MAX, |id| u64::from(id.0)),
+            envelope.status as u64,
+            u64::from(rank),
+        ],
+    );
+}
+
+/// The number of reads ranged for node 2: zero, the node finishes in place without a task.
+pub fn boundary_read_count(world: &dyn WorldRead) -> u32 {
+    crate::context::with_resource::<BoundaryReads, _>(world, |reads| {
+        u32::try_from(reads.pending.len()).unwrap_or(u32::MAX)
+    })
+    .unwrap_or(0)
+}
+
+/// The work of node 2: plays up to `range.len()` reads, each seeing the state after the
+/// writes of node 1; a read not begun at `deadline` waits for the next step.
+pub fn play_boundary_reads(
+    registry: &Registry,
+    world: &dyn WorldRead,
+    range: Range<u32>,
+    deadline: Nanos,
+) -> ReadReport {
+    let mut report = ReadReport::default();
+    let wanted = range.end.saturating_sub(range.start);
+    crate::context::with_resource::<BoundaryReads, _>(world, |reads| {
+        for begun in 0..wanted {
+            if registry.clock.now() >= deadline {
+                // The reads not begun stay in the table, in their order, for the next step.
+                let pending = u32::try_from(reads.pending.len()).unwrap_or(u32::MAX);
+                report.left = pending.min(wanted - begun);
+                break;
+            }
+            let Some(mut envelope) = reads.pending.pop() else {
+                break;
+            };
+            play_read(registry, &mut envelope, world);
+            report.played += 1;
+            if let Err(envelope) = registry.outbound.push(envelope)
+                && let Err(envelope) = reads.finished.push(envelope)
+            {
+                drop(envelope);
+            }
+        }
+    })
+    .ok();
+    if report.played > 0 {
+        registry.wake();
+    }
+    report
+}
+
+/// Plays one read.
+fn play_read(registry: &Registry, envelope: &mut Envelope, world: &dyn WorldRead) {
+    let Some(decl) = envelope.command.and_then(|id| registry.decl(id)) else {
+        envelope.fail(crate::gate::internal());
+        return;
+    };
+    if envelope.dry_run {
+        registry.plan_now(envelope, decl, Some(world));
+        return;
+    }
+    let (Some(args), Some(mut result)) = (envelope.args.take(), envelope.result.take()) else {
+        envelope.fail(crate::gate::internal());
+        return;
+    };
+    let mut warnings = Warnings::default();
+    let outcome = match decl.entry {
+        Entry::Observe(handler) => handler(
+            args.as_ref(),
+            result.as_mut(),
+            &mut ObserveCtx {
+                site: CallSite {
+                    registry,
+                    track: envelope.track,
+                    tick: envelope.applied_at_tick.unwrap_or(TickIndex(0)),
+                    warnings: &mut warnings,
+                    source: None,
+                    gestures: None,
+                    steps: None,
+                    files: None,
+                    invocation: envelope.invocation,
+                    spawned: None,
+                },
+                world: Some(world),
+            },
+        ),
+        _ => Err(crate::gate::internal()),
+    };
+    envelope.warnings = warnings;
+    envelope.args = Some(args);
+    if is_files_in_job(&outcome) {
+        registry.continue_as_job(envelope, decl);
+        return;
+    }
+    envelope.result = Some(result);
+    finish(envelope, outcome);
+}
+
+impl Registry {
+    /// The bounds of one history, as the settings say now.
+    pub(crate) fn history_bounds(&self) -> crate::history::HistoryBounds {
+        crate::history::HistoryBounds {
+            max_steps: LiveSettings::get(&self.live.history_max_steps),
+            max_bytes: self.live.history_max_bytes.load(Ordering::Relaxed),
+        }
+    }
+
+    /// The work of node S5 for the histories of `track`: publishes their bytes and, when
+    /// every history of the process passes `history.max_total_bytes`, brings those of the
+    /// track under their share of it (the bound in proportion of what the track holds),
+    /// `history.trimmed` emitted for each document. The documents trimmed.
+    pub fn hold_history_share(
+        &self,
+        track: TrackId,
+        tick: TickIndex,
+        steps: &mut dyn StepSink,
+    ) -> u32 {
+        let (Some(inbound), Some(store)) = (self.track(track), steps.store()) else {
+            return 0;
+        };
+        let own = store.total_bytes();
+        inbound.history_bytes.store(own, Ordering::Release);
+        let total: u64 = self
+            .tracks
+            .iter()
+            .map(|other| other.history_bytes.load(Ordering::Acquire))
+            .fold(0, u64::saturating_add);
+        let max = self.live.history_max_total_bytes.load(Ordering::Relaxed);
+        if total <= max || own == 0 {
+            return 0;
+        }
+        let share = u64::try_from(u128::from(max) * u128::from(own) / u128::from(total))
+            .unwrap_or(u64::MAX);
+        let mut trimmed = Vec::new();
+        store.trim_to(share, &mut trimmed);
+        inbound
+            .history_bytes
+            .store(store.total_bytes(), Ordering::Release);
+        for recorded in &trimmed {
+            self.history_trimmed(track, tick, crate::ids::InvocationId::NONE, recorded);
+        }
+        u32::try_from(trimmed.len()).unwrap_or(u32::MAX)
+    }
+}
+
+/// What node S2 of the service lot receives: what it lends, the history, the step.
+pub struct GlobalInput<'w> {
+    /// The modules and worlds the service lot lends, presented as resources.
+    pub lent: &'w mut dyn WorldAccess,
+    /// The history.
+    pub steps: &'w mut dyn StepSink,
+    /// The step of the main track that accepted them.
+    pub tick: TickIndex,
+    /// The envelopes left waiting by a full outbound queue.
+    pub waiting: &'w mut VecDeque<Box<Envelope>>,
+    /// The source of identities of the service lot: what the end of a global job creates.
+    pub ids: &'w mut IdSource,
+}
+
+/// The work of node S2: the global commands accepted at the boundary of the main track,
+/// run on a worker of the service lot, never in a boundary nor on the conductor.
+pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> BoundaryReport {
+    let GlobalInput {
+        lent,
+        steps,
+        tick,
+        waiting,
+        ids,
+    } = input;
+    // The ends of global jobs not over at this pass go on at the next one: each envelope
+    // of the queue is taken once per pass.
+    let mut report = BoundaryReport::default();
+    let mut woke = false;
+    // The jobs whose operation of storage ended go on: a service of the lot, never a frame.
+    registry.service_storage();
+    // `confirmation.max_pending` changed: the table takes its size here, off the frame;
+    // unchanged, one atomic read, no lock.
+    let wanted = LiveSettings::get(&registry.live.confirmation_max_pending);
+    if registry.confirmations.needs_size(wanted) {
+        let mut dropped = Vec::new();
+        registry.confirmations.resize(wanted, &mut dropped);
+        registry.tell_expired(dropped);
+    }
+    flush_waiting(registry, waiting, &mut woke);
+    let mut left = registry.global_queue.len();
+    while left > 0 {
+        left -= 1;
+        let Some(mut envelope) = registry.global_queue.pop() else {
+            break;
+        };
+        let Some(decl) = envelope.command.and_then(|id| registry.decl(id)) else {
+            continue;
+        };
+        if envelope.kind == CallKind::JobEnd {
+            let ran = apply_job_end(
+                registry,
+                &mut envelope,
+                decl,
+                &mut *lent,
+                &mut *steps,
+                tick,
+                crate::gate::MAIN_TRACK,
+                &mut *ids,
+            );
+            if ran == Ran::Again {
+                if let Err(mut envelope) = registry.global_queue.push(envelope) {
+                    envelope.fail(registry.busy());
+                    registry.job_applied(&envelope);
+                    waiting.push_back(envelope);
+                }
+                continue;
+            }
+            registry.job_applied(&envelope);
+            report.applied += 1;
+            put_out(registry, waiting, envelope, &mut woke);
+            continue;
+        }
+        let (Some(args), Some(mut result)) = (envelope.args.take(), envelope.result.take()) else {
+            continue;
+        };
+        let mut warnings = Warnings::default();
+        let site = CallSite {
+            registry,
+            track: crate::gate::MAIN_TRACK,
+            tick,
+            warnings: &mut warnings,
+            source: None,
+            gestures: None,
+            steps: None,
+            files: None,
+            invocation: envelope.invocation,
+            spawned: None,
+        };
+        let outcome = match decl.entry {
+            Entry::Control(handler) => handler(
+                args.as_ref(),
+                result.as_mut(),
+                &mut ControlCtx {
+                    site,
+                    world: Some(&mut *lent),
+                },
+            ),
+            Entry::Destroy(handler) => handler(
+                args.as_ref(),
+                result.as_mut(),
+                &mut DestroyCtx {
+                    site,
+                    world: Some(&mut *lent),
+                },
+            ),
+            Entry::External(handler) => handler(
+                args.as_ref(),
+                result.as_mut(),
+                &mut ExternalCtx {
+                    site,
+                    world: Some(&mut *lent),
+                },
+            ),
+            _ => Err(crate::gate::internal()),
+        };
+        envelope.warnings = warnings;
+        envelope.args = Some(args);
+        if is_files_in_job(&outcome) {
+            registry.continue_as_job(&mut envelope, decl);
+        } else {
+            envelope.result = Some(result);
+            finish(&mut envelope, outcome);
+        }
+        report.applied += 1;
+        put_out(registry, waiting, envelope, &mut woke);
+    }
+    if woke {
+        registry.wake();
+    }
+    report.woke = woke;
+    report
+}
+
+/// What the drain of the commands sent by systems receives next to the world (ECS §3.8):
+/// the registry, the step, the track, the history, the source of identities, and where the
+/// outcome is recorded.
+pub trait SentCommandSink {
+    /// The registry.
+    fn registry(&self) -> &Registry;
+    /// The step being applied.
+    fn tick(&self) -> TickIndex;
+    /// The track.
+    fn track(&self) -> TrackId;
+    /// The history.
+    fn steps(&mut self) -> &mut dyn StepSink;
+    /// The source of identities of the track.
+    fn ids(&mut self) -> &mut IdSource;
+    /// The rank of the next command in the order of the key: the number of a game action.
+    fn next_rank(&mut self) -> u32;
+    /// Records the outcome of a command (counted for the diagnosis, not replayed).
+    fn record(&mut self, command: CommandId, status: Status);
+}
+
+/// Runs a command sent by a system, on `&mut World`, without serialization: the drain
+/// function monomorphized for `C`, which `World::drain_sent_commands` calls in the order of
+/// the key. Its result lives on the stack: nothing allocates for a type whose starting value
+/// is its `Default`.
+#[inline]
+pub fn run_sent<C: SystemSendable>(
+    args: &C::Args,
+    world: &mut dyn WorldAccess,
+    sink: &mut dyn SentCommandSink,
+) {
+    // The rule of the sendable commands, evaluated at the build of each sender.
+    const { <C as SystemSendable>::TRACK_ONLY };
+    match <C::Result as Reflected>::starting() {
+        Some(mut result) => run_sent_erased(C::DECL, args, &mut result, world, sink),
+        None => record_refusal(C::DECL, sink),
+    }
+}
+
+/// The erased core of `run_sent`.
+pub fn run_sent_erased(
+    decl: &'static CommandDecl,
+    args: &dyn Reflect,
+    result: &mut dyn Reflect,
+    world: &mut dyn WorldAccess,
+    sink: &mut dyn SentCommandSink,
+) {
+    let Some(command) = sink.registry().find_decl(decl) else {
+        return;
+    };
+    if decl.scope != Scope::Track {
+        sink.record(command, Status::Failed);
+        return;
+    }
+    let tick = sink.tick();
+    let track = sink.track();
+    let mut warnings = Warnings::default();
+    let outcome = match decl.entry {
+        Entry::Play(handler) => {
+            let stamp = PlayStamp {
+                player: PlayerId::WORLD,
+                source: SourceId::SYSTEM,
+                seq: sink.next_rank(),
+                target: StampTarget::tick(tick),
+                origin: CallOrigin::System,
+                sub_step: 0,
+            };
+            handler(
+                args,
+                result,
+                &mut PlayCtx {
+                    world,
+                    stamp: &stamp,
+                },
+            )
+        }
+        Entry::Control(handler) => handler(
+            args,
+            result,
+            &mut ControlCtx {
+                site: CallSite {
+                    registry: sink.registry(),
+                    track,
+                    tick,
+                    warnings: &mut warnings,
+                    source: None,
+                    gestures: None,
+                    steps: None,
+                    files: None,
+                    invocation: crate::ids::InvocationId::NONE,
+                    spawned: None,
+                },
+                world: Some(world),
+            },
+        ),
+        _ => Err(not_sendable(decl)),
+    };
+    sink.record(
+        command,
+        match outcome {
+            Ok(crate::decl::Applied::Done) => Status::Done,
+            Ok(crate::decl::Applied::Unchanged) => Status::Unchanged,
+            Ok(crate::decl::Applied::Pending) => Status::Pending,
+            Err(_) => Status::Failed,
+        },
+    );
+}
+
+fn record_refusal(decl: &'static CommandDecl, sink: &mut dyn SentCommandSink) {
+    if let Some(command) = sink.registry().find_decl(decl) {
+        sink.record(command, Status::Failed);
+    }
+}
+
+/// The refusal of a command a system may not send, on the paths where the type is not known
+/// at compile time.
+pub fn not_sendable(decl: &'static CommandDecl) -> CommandError {
+    let why = if decl.scope == Scope::Global {
+        "is global and applies in the service lot; a system sends commands of its track only; go through a data of the world"
+    } else {
+        "is not a game action nor a command of control; a system sends those only"
+    };
+    built(
+        codes::NOT_SENDABLE_FROM_SYSTEM,
+        format!("{} {why}", decl.name),
+    )
+}
+
+/// Marks the end of a source on `track`: node 1 frees its places in the windows of
+/// duplicates at the step it reads the mark.
+pub fn source_ended(registry: &Registry, source: SourceId, track: TrackId) -> bool {
+    let Some(inbound) = registry.track(track) else {
+        return false;
+    };
+    let mut mark = Box::new(Envelope::new(
+        crate::ids::InvocationId { source, seq: 0 },
+        track,
+        CallOrigin::Local,
+        crate::ids::Author::FIRST_PERSON,
+    ));
+    mark.kind = CallKind::SourceEnded;
+    inbound.inbound.push(mark).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn published_gestures_never_read_torn() -> Result<(), Box<dyn std::error::Error>> {
+        let registry = crate::tests::registry()?;
+        let published = PublishedGestures::new();
+        let done = core::sync::atomic::AtomicBool::new(false);
+        let torn = std::thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                let mut torn = 0_u32;
+                while !done.load(Ordering::Acquire) {
+                    for gesture in published.read() {
+                        // Each gesture was written whole: its words agree with its number.
+                        let id = gesture.id.0;
+                        if u64::from(gesture.source.number) != id || gesture.opened_ns != id * 3 {
+                            torn += 1;
+                        }
+                    }
+                }
+                torn
+            });
+            let mut table = GestureTable::new(4);
+            let groups = AtomicU64::new(0);
+            for _ in 0..20_000 {
+                let id = groups.load(Ordering::Relaxed) + 1;
+                let source = SourceId::live(u32::try_from(id).unwrap_or(u32::MAX));
+                let opened = table.open(
+                    None,
+                    source,
+                    Cow::Borrowed("drag"),
+                    (id * 3, 4),
+                    true,
+                    &groups,
+                );
+                published.publish(&registry, &table);
+                if let Some(opened) = opened {
+                    table.close(opened);
+                }
+                published.publish(&registry, &table);
+            }
+            done.store(true, Ordering::Release);
+            reader.join().unwrap_or(u32::MAX)
+        });
+        assert_eq!(torn, 0);
+        Ok(())
+    }
+}

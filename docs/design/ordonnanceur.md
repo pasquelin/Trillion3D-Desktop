@@ -4028,6 +4028,41 @@ change pas : elle n'a pas de cible, chaque crate choisit la sienne ; seul son co
 | 4 | le scénario loom du départ avec échéance est à part (3 fils : un worker qui s'endort et peut devenir gardien, un chercheur qui part sans travail, une échéance ; variantes : un gardien déjà en place, le gardien qui part) ; il vérifie à la fin qu'une échéance restante a un gardien ou un worker éveillé ; les autres scénarios ne posent pas d'échéance | §12 |
 | 5 | l'armement d'une échéance (`set_deadline`) a une barrière `SeqCst` entre l'écriture de l'échéance et la lecture du gardien, en face de celle du gardien qui part (rendre le rôle, barrière, lire l'échéance) ; le scénario de l'échéance a les variantes « le gardien part, compté ou non, pendant que l'échéance est posée » | §3.9, §12 |
 
+**Amendement 12 (2026-11-23, validé par DEC-233)** : ce que le début de L3 (graphe) a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | complète l'amendement 5 point 1 : pour se brancher sur le noyau de L2, et pour cela seulement, chacun par un point d'accroche court, L3 touche aussi `participant/mod.rs` (un champ de `Shared` dont le type vit dans `graph/` : table des graphes et des ports de fin ; les ré-exports utiles), `participant/config.rs` (un champ `graph: GraphConfig` de `SchedulerConfig`, le type dans `graph/`, qui porte les réglages `task.graphs.*`, `task.ports.max`, `task.graph_cache_entries`, `task.inline_plans_max`, `task.batches_per_participant`, `task.min_blocks_per_batch`, `task.chain_exclusive`, `task.wake_worth_ratio`, `task.cost_learning_weight`, `task.cost_sample_period`, `task.node_timing`, `task.panic.on_system`, `task.test.shuffle_seed`), `participant/scheduler.rs` (la création de ces tables dans `start_with`), `participant/worker.rs` (le cas « tâche de graphe » de `run_found`, et le vidage du cache de graphes au repos), `participant/attached.rs` (une seule attente commune aux poignées de la réserve et aux exécutions, les méthodes `run_graph*`, `wait(RunTicket)`, `is_done`, et un `Drop` qui rend les nœuds liés à ce thread à leur exécution), `participant/context.rs` (le nœud du lot en cours, pour `spawn_child` et `is_cancelled`) et `participant/post.rs` (une pose de tâche de graphe qui suit les règles de réveil communes, sans les recopier). Le protocole de sommeil et de réveil de L2 ne change pas ; le modèle loom gagne un scénario pour la fin d'un nœud | §14 |
+| 2 | `NodeSpec` porte `origin: NodeOrigin { System, Template }` : un nœud de système (déclaré par un module, `SystemDecl` d'`ecs.md`) ou un nœud du gabarit de l'étape (posé par le moteur). Une panique dans un nœud de système suit `task.panic.on_system` ; dans un nœud du gabarit, elle arrête toujours dans l'ordre | §3.24, §4 |
+| 3 | « arrêter le moteur dans l'ordre », pour `t3dd_tasks` : l'exécution finit en `RunOutcome::Failed { node, code: task.node_panicked }` (code ajouté à la liste fermée du §4 et au §9), l'entrée rendue ; le propriétaire de l'entrée (la façade, `core-L7`) arrête le moteur et publie `engine.stopped_on_panic`, qui n'appartient pas à cette crate | §3.24, §4, §9 |
+| 4 | `NodeId` est le rang d'un nœud dans son graphe compilé (`NodeRank`, un `u32`) ; `SuspendedSystem.step` est un `u64` opaque donné par le propriétaire de l'entrée à chaque exécution (`t3dd_frame` y met son numéro de pas) : `t3dd_tasks` ne connaît pas `TickIndex` | §4 |
+| 5 | `AccessSet` porte des `AccessKey(u32)` opaques définies dans `t3dd_tasks` ; l'ECS donne à chaque clé du monde (`ecs.md` §3.4) son numéro : la couche du dessous ne voit pas celle du dessus | §3.7, §4 |
+
+**Amendement 13 (2026-11-24, validé par DEC-233)** : ce que l'écriture de L3 a précisé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | les erreurs de compilation, de liaison et d'installation d'un graphe ont leur type, `GraphError` (pas `TaskError`) ; codes ajoutés à la liste fermée et au §9 : `task.graph_unknown_node`, `task.graph_too_large` (au-delà de 65 534 nœuds ou 65 535 blocs), `task.output_out_of_range`, `task.bound_thread_gone` (un nœud lié à un thread parti avant de l'exécuter : le lot échoue proprement) | §4, §9 |
+| 2 | `install_graph` rend `InstallRefused` avec le graphe (pour le réessayer) ; `signal_milestone` rend un résultat ; `RunInput::step_mark()` (0 par défaut) est le pas opaque de l'amendement 12 point 4 ; une contrainte d'ordre désigne un nœud par sa place dans la liste ; `SuspendedSystem` porte aussi le nom du système et l'emplacement de son graphe | §4 |
+| 3 | l'entrée d'une exécution vit, pendant un lot, dans une file d'une seule place : un nœud exclusif la retire puis la remet (une prise et un rendu atomiques, sans demander que l'entrée soit `Sync`) | §3.8 |
+| 4 | après l'installation d'un graphe, chaque worker endormi est réveillé une fois pour vider son cache, afin que l'ancien graphe soit libéré ; jamais en régime établi | §3.7 |
+| 5 | `Scheduler::suspended_systems()` et `resume_system()` sont à L3 ; la commande `task.system.resume` et ses sujets restent à L5 | §3.24, §14 |
+
+**Amendement 14 (2026-11-24, validé par DEC-233)** : ce que le tour 1 de la relecture de L3 a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | « son poseur la prend » (§3.20) ne vaut que pour un poseur worker : une tâche de graphe posée par un thread attaché prévient toujours, car il peut quitter `pump` ou `wait` en laissant sa file | §3.20 |
+| 2 | la panique est attrapée aussi autour d'une tâche enfant (à toute profondeur) et autour du `plan()` d'un nœud de système, et traitée comme celle d'un lot : l'unité du nœud est comptée, l'entrée revient toujours | §3.24 |
+| 3 | une tâche enfant porte le nœud de son parent, à toute profondeur : un petit-enfant est compté dans le nœud, qui ne finit qu'après lui | §3.7 |
+| 4 | chaque participant, attachés compris, dit son cache propre (« au repos ») aussi au départ d'une exécution qu'il lance, pas seulement dans `pump`, `wait` et à son départ | §3.7 |
+| 5 | code ajouté à la liste fermée et au §9 : `task.output_needs_growth` (un manque de place de `BlockOutput`, distinct de `task.output_busy`) ; la pose dans une boîte de réception distingue « pleine » de « thread parti » (`task.inbox_full`, `task.bound_thread_gone`) | §3.18, §4, §9 |
+| 6 | l'issue d'un nœud exclusif (`RepeatStep`, `EndRun`, comme `Continue` et `Finish`) s'applique à sa dernière unité, quand ses enfants ont fini | §3.7 |
+| 7 | `signal_milestone` est refusé hors d'une exécution en vol, et un jalon ne compte qu'un signal par pas | §3.7, §4 |
+| 8 | la pile des nœuds finis d'un participant grandit au repos (`at_rest`), jamais pendant une image : la table tient le plus grand nombre de nœuds installé ; le cache des graphes est réservé à la création du participant, suit le nombre de graphes vivants (agrandi au repos) et remonte en tête l'entrée qui sert ; le défaut de `task.graph_cache_entries` est « le nombre de graphes vivants » | §3.7, §9 |
+| 9 | une exécution lancée sans port (`run_graph`) qui échoue le dit à son attente : `wait` et `is_done` rendent l'issue (`Done`, `Ended`, `Failed`) | §4 |
+| 10 | quand toutes les files sont pleines, un départ ou une suite se fait par une boucle, jamais par un appel récursif ; le retrait d'un graphe qu'un lecteur tient rend `Busy` | §3.7 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.

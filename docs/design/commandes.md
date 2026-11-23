@@ -4234,8 +4234,19 @@ le bloc « Validation » ne changent pas.
 
 | # | Ce qui change | Où |
 |:--:|---------------|----|
-| 1 | une écriture sans copie gardée porte **un seul fichier**, et n'a **ni fiche dans `pending/` ni empreinte ancienne** : temporaire écrit (et synchronisé selon `persist.sync`), renommé, dossier synchronisé selon `persist.sync`. Coupée, elle laisse soit le point neuf, soit l'ancien et un temporaire orphelin, retiré par l'écriture suivante du même dossier ou par la récolte. `keeps_copies: false` avec plus d'un fichier est refusé. Remplace l'amendement 18 point 1 : la reprise sans copie disparaît, faute de fiche. Le dossier d'un point est listé une fois par point | §3.4, §3.6 |
-| 2 | précise l'amendement 17 point 2 : un registre retient aussi pour sa vie les jetons dont le verrou a été trouvé tenu (un registre vivant) et les dossiers gardés (`Kept`) ; son ménage ne les revisite plus, son gel suivant si ; un jeton retenu tient dans un entier de 128 bits, pas dans un texte | §3.4 |
+| 1 | une écriture sans copie gardée porte **un seul fichier**, et n'a **ni fiche dans `pending/` ni empreinte ancienne** : temporaire écrit (et synchronisé selon `persist.sync`), renommé, dossier synchronisé selon `persist.sync`. Coupée, elle laisse soit le point neuf, soit l'ancien et un temporaire orphelin, retiré par l'écriture suivante du même point ou par la récolte (jamais le temporaire d'un autre point : un autre travail de la même commande peut écrire le sien). `keeps_copies: false` avec plus d'un fichier est refusé. Remplace l'amendement 18 point 1 : la reprise sans copie disparaît, faute de fiche. Le dossier d'un point est listé une fois par point | §3.4, §3.6 |
+| 2 | précise l'amendement 17 point 2 : un registre retient aussi pour sa vie les jetons dont le verrou a été trouvé tenu (un registre vivant) et les dossiers gardés parce qu'ils tiennent un autre fichier (`Kept`) ; un essai de verrou ou un effacement qui échoue n'est pas retenu, la récolte suivante réessaie ; son ménage ne les revisite plus, son gel suivant si ; un jeton retenu tient dans un entier de 128 bits, pas dans un texte | §3.4 |
+
+**Amendement 20 (2026-11-24, validé par DEC-233)** : ce que l'écriture de `commandes-L2` (macros) a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | précise l'amendement 4 points 1 et 12 : `commandes-L2` possède aussi, dans `t3dd_command`, la ligne `t3dd_command_macros` du manifeste et de `public-deps`, la ligne de réexportation des macros et `#[cfg(doctest)] mod derive_refusals;` de `lib.rs`, `src/derive_refusals.rs`, `tests/derive_commands.rs` (les tests de la macro vivent là : le graphe refuse un cycle, comme pour `t3dd_settings`), `extern crate self as t3dd_command;` et `src/commands.rs` (les commandes du socle réécrites par les macros) | §14 |
+| 2 | précise l'amendement 3 : le code produit ne nomme que `::t3dd_command` ; ce dont il a besoin dans `t3dd_reflect` et `t3dd_base` passe par un module caché de `t3dd_command` (`#[doc(hidden)] pub mod __macro_support`) : une crate qui déclare des commandes ne dépend que de `t3dd_command` | §4 |
+| 3 | formes retenues : un gestionnaire prend ses arguments par `&` (par valeur s'ils sont `Copy`) ; il rend son résultat (« fait ») ou l'écrit sur place et rend « rien à faire » ou « en attente » (un travail de fond prend toujours cette forme) ; `errors(...)` prend les chemins des codes `error_code!` ; le résumé est le premier paragraphe du `///` ; le plan d'une commande `x` est `x_plan` ; un sujet s'écrit `#[event_topic(name = "…")] pub type X = Charge;` ; une action de jeu écrit `alloc_free` ; le type d'une commande a la visibilité de sa fonction ; un plan est permis sur une commande `observe` | §3.2, §4 |
+| 4 | `SystemSendable` n'est écrit que pour ce que `run_sent` joue : une commande `control` de portée `track` et une action de jeu | §4 |
+| 5 | un chemin dans les arguments d'une action de jeu est refusé à la compilation sur les champs et variantes du premier niveau, plus profond par le registre à l'inscription (L1) | §3.2 |
+| 6 | le type qui nomme une commande est `<Fonction>Command` (`SessionInfoCommand`) : le nom de la fonction seul tomberait sur ses types de résultat | §4 |
 
 ## 16. Validation
 
