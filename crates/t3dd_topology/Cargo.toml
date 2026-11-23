@@ -15,10 +15,50 @@ design = "docs/design/ordonnanceur.md"
 # Part of the foundation (docs/design/ordonnanceur.md §3.2): every thread the engine makes
 # is placed by what this crate reads.
 kind = "socle"
+# t3dd_base is public: the probe reads a `MonotonicClock` and gives `NanoDuration`s, a
+# level is labelled by a `NameKey` it wraps, and every error gives its `ErrorCode`.
+public-deps = ["t3dd_base"]
 
 # Each lot of docs/design/ordonnanceur.md adds the lines of the dependencies its code
 # starts to use, with their targets from §10 (DEC-234, amendment 2), and names in
-# `public-deps` those its interface shows.
+# `public-deps` those its interface shows. Lot L1: the foundation types, and the readings
+# of each system below, none of them seen through the interface. The foundation's types
+# and its noise rule (DEC-103, amendment 3, point 9); the logarithm of the cut of the
+# durations from the engine's maths.
+[dependencies]
+t3dd_base = { path = "../t3dd_base" }
+t3dd_math = { path = "../t3dd_math" }
+
+# The classes of threads posed through `gdt-cpus` (§3.4, §10), and under Windows the
+# processors, their kinds, their caches and their memory nodes (§3.3, amendment 3): only on
+# the three systems where the library acts (amendment 3, point 2); elsewhere it would only
+# answer "unsupported", which this crate says itself.
+[target.'cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))'.dependencies]
+gdt-cpus = { workspace = true }
+
+# Every Apple system (amendment 1): the class of a thread read back, the low power mode and
+# the thermal state (`NSThread`, `NSProcessInfo`), each reading in its own pool of released
+# objects (`objc2::rc::autoreleasepool`).
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2 = { workspace = true }
+objc2-foundation = { workspace = true }
+
+# Linux and Android (amendment 3, points 3 and 4): the mask of the process
+# (`thread::sched_getaffinity` of the process's id) and, under Android, the class of a
+# thread posed and read back by its niceness (`thread::gettid`,
+# `process::setpriority_process`, `process::getpriority_process`).
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+rustix = { workspace = true, features = ["process"] }
+
+# The Apple systems `sysctl` builds for (amendment 1; not watchOS): the levels of cores and
+# their caches, by the keys of each level.
+[target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dependencies]
+sysctl = { workspace = true }
+
+# For the tests only, never in what the crate ships: counts the allocations of one thread,
+# for the test that proves the speed probe allocates nothing.
+[dev-dependencies]
+allocation-counter = { workspace = true }
 
 [lints]
 workspace = true

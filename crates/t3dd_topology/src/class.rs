@@ -1,0 +1,207 @@
+//! The classes of threads (docs/design/ordonnanceur.md §3.4, §3.23 point 7): each role asks
+//! the system for a class named by what it asks, never a priority of its own; the engine
+//! poses it on the thread itself, first, then reads back what the system took.
+
+use crate::error::TopologyError;
+
+/// A class of thread, named by what it asks of the system. Posed through one level of
+/// `gdt-cpus`, which the library translates for each system (§3.4).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ThreadClass {
+    /// Latency and throughput at their best: the path of the frame.
+    Critical,
+    /// The user waits for the result.
+    Prompt,
+    /// No particular intent.
+    Standard,
+    /// Throughput that saves energy: service, entry point, background work.
+    Economy,
+    /// Work nobody waits for.
+    Idle,
+    /// A fixed priority, without decay: takes the thread out of the system's classes for
+    /// good under macOS; never a default (DEC-108).
+    FixedRealtime,
+    /// A block of sound on time, always: the thread of the audio device. No safe way to pose
+    /// it exists in this version: refused everywhere, and said (§3.23 point 7).
+    RealtimeAudio,
+}
+
+impl ThreadClass {
+    /// Every class.
+    pub const ALL: [ThreadClass; 7] = [
+        Self::Critical,
+        Self::Prompt,
+        Self::Standard,
+        Self::Economy,
+        Self::Idle,
+        Self::FixedRealtime,
+        Self::RealtimeAudio,
+    ];
+
+    /// The name of the class, as the settings write it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Critical => "critical",
+            Self::Prompt => "prompt",
+            Self::Standard => "standard",
+            Self::Economy => "economy",
+            Self::Idle => "idle",
+            Self::FixedRealtime => "fixed_realtime",
+            Self::RealtimeAudio => "realtime_audio",
+        }
+    }
+
+    /// The order of the classes of the system, from `Idle` (0) to `Critical` (4); the two
+    /// classes outside the system's classes rank above them.
+    pub const fn rank(self) -> u8 {
+        match self {
+            Self::Idle => 0,
+            Self::Economy => 1,
+            Self::Standard => 2,
+            Self::Prompt => 3,
+            Self::Critical => 4,
+            Self::FixedRealtime => 5,
+            Self::RealtimeAudio => 6,
+        }
+    }
+}
+
+/// What the read back of a class says.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ReadBack {
+    /// The class read is the one asked (for `current_thread_class`: the class read).
+    Exact(ThreadClass),
+    /// The system took another class: the thread is `refused`, and the engine goes on with
+    /// what the system took.
+    Differs(ThreadClass),
+    /// Nothing reads the class back here.
+    NotReadable,
+}
+
+/// The mechanism of the system a class landed on.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ClassMechanism {
+    /// A quality of service class of the system (macOS); the relative offset within the
+    /// class is not read back.
+    QualityOfService,
+    /// A fixed priority of a round-robin policy, at this value.
+    FixedPriority(i8),
+    /// A niceness (Linux), at this value.
+    Niceness(i8),
+    /// A priority of thread (Windows), at this value.
+    ThreadPriority(i8),
+    /// Another mechanism of the system, not named here.
+    Other,
+}
+
+/// Why a class was not posed.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ClassRefusal {
+    /// Nothing poses this class on this system in this version.
+    UnavailableOnPlatform,
+    /// The system refused it to this process.
+    NotPermitted,
+    /// The call to the system failed.
+    SystemFailed,
+}
+
+impl ClassRefusal {
+    /// The reason, in words.
+    pub const fn words(self) -> &'static str {
+        match self {
+            Self::UnavailableOnPlatform => "not available on this platform",
+            Self::NotPermitted => "the system does not permit it to this process",
+            Self::SystemFailed => "the call to the system failed",
+        }
+    }
+
+    /// The name of the reason, as `task.thread.list` gives it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::UnavailableOnPlatform => "unavailable_on_platform",
+            Self::NotPermitted => "not_permitted",
+            Self::SystemFailed => "system_failed",
+        }
+    }
+}
+
+/// What posing a class gave.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct ClassReport {
+    /// The class asked.
+    pub requested: ThreadClass,
+    /// What the read back says.
+    pub read_back: ReadBack,
+    /// The mechanism it landed on.
+    pub mechanism: ClassMechanism,
+}
+
+/// Poses `class` on the calling thread, then reads it back (§3.4: the system lets a class
+/// be posed on the current thread only). Under macOS the read back is the class of the
+/// thread read by the system when the request lands on a class of quality of service, what
+/// `gdt-cpus` applied otherwise; under Linux and Windows, what `gdt-cpus` says was applied;
+/// under Android, the niceness of the thread, posed and read by `rustix`. Refused under iOS,
+/// iPadOS, tvOS, visionOS and watchOS (no safe interface: P7) and in the browser.
+/// Off the frame: each thread does it first, then at its next rest when the class changes.
+///
+/// # Errors
+///
+/// `task.class_refused` when the class cannot be posed here (`RealtimeAudio` everywhere in
+/// this version, every class where no library poses one) or the system refuses it outright.
+/// A class the system takes lower comes back as `Ok` with `ReadBack::Differs`.
+pub fn apply_class_to_current_thread(class: ThreadClass) -> Result<ClassReport, TopologyError> {
+    crate::system::apply_class(class)
+}
+
+/// The class of the calling thread, read from the system: under the Apple systems, its
+/// quality of service; under Android, its niceness; elsewhere `NotReadable`.
+pub fn current_thread_class() -> ReadBack {
+    crate::system::current_class()
+}
+
+/// The second sign of a bridled process (§3.25 point 3): the class the main thread reads
+/// at start, lower than `Critical` (the class the system gives the main thread), says the
+/// process was started bridled (`utility` under a cap of class). Read on the Apple systems
+/// only (amendment 3, point 16): elsewhere a class read back is no such sign (under Android,
+/// the main thread's niceness of 0 reads below `Critical` on a free machine), and this gives
+/// `None`. `None` too when the class cannot be read: the sign is missing, a limit said by
+/// `task.topology.get`.
+pub fn main_thread_says_throttled(read_back: ReadBack) -> Option<bool> {
+    main_thread_says_throttled_on(cfg!(target_vendor = "apple"), read_back)
+}
+
+/// The second sign where the system's classes say it (`apple`), or nowhere else.
+pub(crate) fn main_thread_says_throttled_on(apple: bool, read_back: ReadBack) -> Option<bool> {
+    if !apple {
+        return None;
+    }
+    match read_back {
+        ReadBack::Exact(class) | ReadBack::Differs(class) => {
+            Some(class.rank() < ThreadClass::Critical.rank())
+        }
+        ReadBack::NotReadable => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classes_are_named_and_ranked() {
+        let mut ranks: Vec<u8> = ThreadClass::ALL.iter().map(|c| c.rank()).collect();
+        ranks.sort_unstable();
+        ranks.dedup();
+        assert_eq!(ranks.len(), ThreadClass::ALL.len());
+        assert_eq!(ThreadClass::Economy.name(), "economy");
+        assert_eq!(ClassRefusal::NotPermitted.name(), "not_permitted");
+        // The second sign of a bridle is read on the Apple systems only.
+        let economy = ReadBack::Exact(ThreadClass::Economy);
+        assert_eq!(main_thread_says_throttled_on(true, economy), Some(true));
+        assert_eq!(main_thread_says_throttled_on(false, economy), None);
+        assert_eq!(
+            main_thread_says_throttled_on(true, ReadBack::Exact(ThreadClass::Critical)),
+            Some(false)
+        );
+    }
+}
