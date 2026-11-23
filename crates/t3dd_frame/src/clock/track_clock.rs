@@ -311,7 +311,9 @@ impl TrackClock {
             return plan;
         }
         let most = self.limits.max_ticks_per_job.min(room);
-        let last = match self.mode {
+        // Under an external source, the instant its last beat reached, computed once: the
+        // steps due follow from it, and so does the time dropped.
+        let (last, reached) = match self.mode {
             ClockMode::Lockstep => {
                 plan.ticks = self.substeps.min(room);
                 return plan;
@@ -320,15 +322,18 @@ impl TrackClock {
                 plan.ticks = most;
                 return plan;
             }
-            ClockMode::Realtime => self.last_due_real(now),
-            ClockMode::External => self.last_due_external(),
+            ClockMode::Realtime => (self.last_due_real(now), None),
+            ClockMode::External => {
+                let reached = self.reached_external();
+                (reached.map(|at| tick_at(self.anchor, at)), reached)
+            }
         };
         let Some(last) = last.filter(|last| *last >= self.next) else {
             return plan;
         };
         let mut backlog = (last.0 - self.next.0).saturating_add(1);
         if backlog > u64::from(self.limits.max_backlog_ticks) {
-            plan.dropped = Some(self.drop_lag(backlog, room, now));
+            plan.dropped = Some(self.drop_lag(backlog, room, now, reached));
             backlog = 1;
         }
         plan.ticks = u32::try_from(backlog).unwrap_or(u32::MAX).min(most);
@@ -337,15 +342,22 @@ impl TrackClock {
 
     /// Drops the lag of `backlog` steps due: counted, then a new anchor so that
     /// the next step is due now (at the current beat, under an external source).
-    fn drop_lag(&mut self, backlog: u64, room: u32, now: Nanos) -> TimeDropped {
-        // The lag of the first step not begun, taken before the new anchor: in real time,
-        // or, driven by a source, in the source's time — the instant its last beat reached,
-        // whatever real time passed or the track's speed (`frame.md` amendment 5, point 3).
-        let lag = match (self.mode, self.reached_external()) {
-            (ClockMode::External, Some(reached)) => reached
+    /// `reached` is the instant the last beat of the source reached, in the external mode.
+    fn drop_lag(
+        &mut self,
+        backlog: u64,
+        room: u32,
+        now: Nanos,
+        reached: Option<SimInstant>,
+    ) -> TimeDropped {
+        // The lag of the first step not begun, taken before the new anchor: driven by a
+        // source, in the source's time, whatever real time passed or the track's speed
+        // (`frame.md` amendment 5, point 3); otherwise in real time.
+        let lag = match reached {
+            Some(reached) => reached
                 .0
                 .saturating_sub(tick_start(self.anchor, self.next).0),
-            _ => now.0.saturating_sub(self.due_at(self.next).0),
+            None => now.0.saturating_sub(self.due_at(self.next).0),
         };
         let dropped = TimeDropped {
             ticks: backlog - 1,

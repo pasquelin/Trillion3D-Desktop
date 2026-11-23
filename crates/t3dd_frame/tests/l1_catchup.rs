@@ -356,10 +356,10 @@ fn time_scale_does_not_change_results() {
     );
 }
 
-/// A track at 120 per second driven by a source at 24, at `speed`: the source skips five
-/// images (from image 9 to image 15) while the conductor reads the real instant `skip_at`.
-/// The time dropped.
-fn external_skip(speed: SimSpeed, skip_at: Nanos) -> TimeDropped {
+/// A track at 120 per second driven by a source at 24, at `speed`: the source jumps from
+/// image 9 to image `to` while the conductor reads the real instant `skip_at`. The time
+/// dropped.
+fn external_skip(speed: SimSpeed, to: u64, skip_at: Nanos) -> TimeDropped {
     let rate = Rate::whole(120);
     let mut clock = TrackClock::new(rate, StepMode::Fixed, settings(rate, speed), Nanos(0));
     clock.set_mode(ClockMode::External, Nanos(0));
@@ -373,7 +373,7 @@ fn external_skip(speed: SimSpeed, skip_at: Nanos) -> TimeDropped {
     }
     // Five steps per image: steps 0 to 45 played, step 46 (383.3 ms) the next.
     assert_eq!(clock.next_tick(), TickIndex(46));
-    let dropped = beat(&mut clock, 15, skip_at);
+    let dropped = beat(&mut clock, to, skip_at);
     let [drop] = dropped.as_slice() else {
         panic!("one drop, not {dropped:?}");
     };
@@ -386,7 +386,7 @@ fn external_drop_is_measured_in_the_source_time() {
     // the first step not begun, the five images skipped and the part of an image before
     // them, whatever real time the conductor reads.
     let expected = 625 * NS_PER_MS - 383_333_333;
-    let on_time = external_skip(SimSpeed::NORMAL, Nanos(625 * NS_PER_MS));
+    let on_time = external_skip(SimSpeed::NORMAL, 15, Nanos(625 * NS_PER_MS));
     assert_eq!(on_time.real_ns, expected);
     assert!(on_time.real_ns > 5 * 41_666_666 && on_time.real_ns <= 6 * 41_666_667);
     // The speed of the track does not pace a source: the same time.
@@ -394,12 +394,18 @@ fn external_drop_is_measured_in_the_source_time() {
         panic!("0.5 is a speed");
     };
     assert_eq!(
-        external_skip(half, Nanos(625 * NS_PER_MS)).real_ns,
+        external_skip(half, 15, Nanos(625 * NS_PER_MS)).real_ns,
         expected
     );
     // The source paused ten seconds of real time before it skipped: the same time.
     assert_eq!(
-        external_skip(SimSpeed::NORMAL, Nanos(10_625 * NS_PER_MS)).real_ns,
+        external_skip(SimSpeed::NORMAL, 15, Nanos(10_625 * NS_PER_MS)).real_ns,
         expected
+    );
+    // Image 14 is at 583 333 333⅓ ns of the source, rounded up to the nanosecond:
+    // 583 333 334 − 383 333 333 ns dropped, not a nanosecond less.
+    assert_eq!(
+        external_skip(SimSpeed::NORMAL, 14, Nanos(584 * NS_PER_MS)).real_ns,
+        200_000_001
     );
 }
