@@ -73,18 +73,16 @@ impl Counting {
             return Err(BaseError::TimecodeRateInvalid { rate });
         }
         let dropped = if format.drop_frame {
-            let mut found = None;
             let mut at = 0;
-            while at < DROP_FRAME_RATES.len() {
+            loop {
+                if at == DROP_FRAME_RATES.len() {
+                    return Err(BaseError::TimecodeDropFrameInvalid { rate });
+                }
                 let (num, den, dropped) = DROP_FRAME_RATES[at];
                 if num == rate.num() && den == rate.den() {
-                    found = Some(dropped);
+                    break dropped;
                 }
                 at += 1;
-            }
-            match found {
-                Some(dropped) => dropped,
-                None => return Err(BaseError::TimecodeDropFrameInvalid { rate }),
             }
         } else {
             0

@@ -5,8 +5,8 @@
 
 use t3dd_base::{AssetId, Rate, RawHandle, StableId, Timecode, TimecodeFormat};
 use t3dd_reflect::{
-    CellCoords, FieldDesc, NameRule, Reflect, ReflectReader, TypeDesc, TypeKind, UnknownFields,
-    ValueEvent as E, ValueVisitor, VariantDesc,
+    CellCoords, FieldDesc, NameRule, Reflect, ReflectReader, TextSpan, TypeDesc, TypeKind,
+    UnknownFields, ValueEvent as E, ValueVisitor, VariantDesc,
 };
 
 use crate::Outcome;
@@ -188,7 +188,7 @@ pub fn write_then_read(value: &dyn Reflect, target: &mut dyn Reflect) -> Outcome
     value.visit(&mut recorder);
     let mut reader = ReflectReader::new(target, UnknownFields::Refuse, NameRule::Intern);
     for event in &recorder.events {
-        reader.push(event.event(), t3dd_reflect::TextSpan::NONE)?;
+        reader.push(event.event(), TextSpan::NONE)?;
     }
     reader.finish()?;
     Ok(())

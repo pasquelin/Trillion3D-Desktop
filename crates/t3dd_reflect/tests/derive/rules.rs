@@ -6,8 +6,8 @@ use core::num::NonZeroU32;
 
 use t3dd_base::RawHandle;
 use t3dd_reflect::{
-    NameRule, Reflect, ReflectError, ReflectReader, Reflected, TextSpan, UnknownFields,
-    ValueEvent as E,
+    NameRule, NumericRange, Reflect, ReflectError, ReflectReader, Reflected, TextSpan,
+    UnknownFields, ValueEvent as E, value_as,
 };
 
 use crate::Outcome;
@@ -45,14 +45,14 @@ fn a_wrapper_takes_bounds_in_the_kind_of_its_number() {
     let fields = Wrapped::TYPE_DESC.fields;
     assert_eq!(
         fields[0].range,
-        Some(t3dd_reflect::NumericRange::Float {
+        Some(NumericRange::Float {
             min: 0.0,
             max: 10.0
         })
     );
     assert_eq!(
         fields[1].range,
-        Some(t3dd_reflect::NumericRange::Signed { min: -5, max: 5 })
+        Some(NumericRange::Signed { min: -5, max: 5 })
     );
     // Crossed with the bounds inside: 500 fits the meters (to 1000), not the field (to 10).
     let mut wrapped = Wrapped::default();
@@ -241,7 +241,7 @@ fn defaults_name_self() -> Outcome {
     let boxed = (Gain::TYPE_DESC
         .default_value
         .ok_or("shown in the descriptor")?)();
-    assert_eq!(t3dd_reflect::value_as::<Gain>(&*boxed), Some(&gain));
+    assert_eq!(value_as::<Gain>(&*boxed), Some(&gain));
     let mut level = Level::Mute;
     level.select_variant(1)?;
     assert_eq!(level, Level::Set(255));

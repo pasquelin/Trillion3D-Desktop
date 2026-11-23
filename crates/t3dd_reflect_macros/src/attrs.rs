@@ -260,7 +260,8 @@ fn pattern_value(meta: &ParseNestedMeta) -> syn::Result<LitStr> {
 }
 
 /// Reads a rate, `120` or `24000/1001`: digits only, a fraction for a rate that is not
-/// whole. Whether the rate is valid is checked by `Rate::new_const`, at compile time.
+/// whole. Whether the format is valid is checked at compile time, by
+/// `derive_support::checked_timecode_format`.
 fn rate(text: &LitStr) -> syn::Result<(u32, u32)> {
     let value = text.value();
     let number = |part: &str| {

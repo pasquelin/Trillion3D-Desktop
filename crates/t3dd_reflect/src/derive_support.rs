@@ -9,7 +9,8 @@
 
 use core::marker::PhantomData;
 
-pub use t3dd_base::{ColorSpace, Rate, TimecodeFormat, is_name_segment};
+pub use t3dd_base::is_name_segment;
+use t3dd_base::{ColorSpace, Rate, TimecodeFormat};
 
 use crate::desc::{NumericRange, TypeDesc, TypeKind, ValueKind};
 use crate::error::ReflectError;

@@ -11,7 +11,7 @@
 //! (`Span::mixed_site`), and the items of the prelude are named by their full paths: an
 //! expression of `default = …` sees only the names of its own crate, and `Self`.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 
 use proc_macro2::{Span, TokenStream};
 use quote::{quote, quote_spanned};
@@ -142,12 +142,25 @@ fn check_at(span: Span, condition: &TokenStream, text: &str) -> TokenStream {
     quote_spanned!(span => assert!(#condition, "{}", #text);)
 }
 
+/// The checks that each former name of `aliases` follows `rule` (a test of `derive_support`),
+/// each at its place; `refusal` writes the text that refuses one.
+fn check_aliases(
+    rule: &TokenStream,
+    aliases: &[LitStr],
+    refusal: impl Fn(&str) -> String,
+) -> TokenStream {
+    aliases
+        .iter()
+        .map(|alias| check_at(alias.span(), &quote!(#rule(#alias)), &refusal(&alias.value())))
+        .collect()
+}
+
 /// Refuses a name given twice among `names` (names and former names, in the order written),
 /// at the place of the second; `among` says where.
 fn refuse_twice(names: &[(String, Span)], among: &str) -> syn::Result<()> {
-    let mut seen: HashMap<&str, ()> = HashMap::new();
+    let mut seen = HashSet::new();
     for (name, span) in names {
-        if seen.insert(name.as_str(), ()).is_some() {
+        if !seen.insert(name.as_str()) {
             return Err(syn::Error::new(
                 *span,
                 format!(
@@ -196,7 +209,6 @@ fn field_code(
     let name = &field.name;
     let span = field.span;
     let item_kind = quote!(<#ty as #r::Reflected>::ITEM_KIND);
-    let value_kind = quote!(<#ty as #r::Reflected>::VALUE_KIND);
     let mut desc = quote!(#r::FieldDesc::of::<#ty>(#name));
     let mut checks = TokenStream::new();
     let label = format!("the field `{name}` of `{owner}`");
@@ -210,16 +222,11 @@ fn field_code(
     }
     if !attrs.aliases.is_empty() {
         let aliases = &attrs.aliases;
-        for alias in aliases {
-            checks.extend(check_at(
-                alias.span(),
-                &quote!(#r::derive_support::is_name_segment(#alias)),
-                &format!(
-                    "the former name `{}` of {label} is outside `[a-z][a-z0-9_]*`",
-                    alias.value()
-                ),
-            ));
-        }
+        checks.extend(check_aliases(
+            &quote!(#r::derive_support::is_name_segment),
+            aliases,
+            |alias| format!("the former name `{alias}` of {label} is outside `[a-z][a-z0-9_]*`"),
+        ));
         desc.extend(quote!(.with_aliases(&[#(#aliases),*])));
     }
     if attrs.text_key {
@@ -314,7 +321,10 @@ fn field_code(
     if let Some((min, max)) = attrs.length {
         checks.extend(check_at(
             span,
-            &quote!(#r::derive_support::takes_length(#value_kind, #item_kind)),
+            &quote!(#r::derive_support::takes_length(
+                <#ty as #r::Reflected>::VALUE_KIND,
+                #item_kind
+            )),
             &format!(
                 "{label} takes no `length`: a text, a list or an optional text does, not a wrapper"
             ),
@@ -470,16 +480,7 @@ fn field_start(r: &TokenStream, field: &FieldInfo, made: Made) -> TokenStream {
     }
 }
 
-/// The value of a field when every field of its structure has a `default`.
-fn field_default(field: &FieldInfo) -> TokenStream {
-    let ty = field.ty;
-    match &field.attrs.default {
-        Some(FieldDefault::Expr(expr)) => quote!(#expr),
-        _ => quote!(<#ty as ::core::default::Default>::default()),
-    }
-}
-
-/// Builds `Self::#path { member: value, … }`, every field at the value `start` gives it.
+/// Builds `#path { member: value, … }`, every field at the value `start` gives it.
 fn build(
     path: &TokenStream,
     fields: &[FieldInfo],
@@ -531,16 +532,11 @@ fn type_checks(r: &TokenStream, ident: &Ident, attrs: &TypeAttrs, name: &LitStr)
             name.value()
         ),
     );
-    for alias in &attrs.aliases {
-        checks.extend(check_at(
-            alias.span(),
-            &quote!(#r::derive_support::is_stable_name(#alias)),
-            &format!(
-                "the former stable name `{}` of `{owner}` is outside `module.name`",
-                alias.value()
-            ),
-        ));
-    }
+    checks.extend(check_aliases(
+        &quote!(#r::derive_support::is_stable_name),
+        &attrs.aliases,
+        |alias| format!("the former stable name `{alias}` of `{owner}` is outside `module.name`"),
+    ));
     if attrs.default {
         checks.extend(check_at(
             ident.span(),
@@ -604,17 +600,30 @@ fn derive_struct(
     }
     let (some, none) = (some(), none());
     let make = local("make");
-    let fieldwise = build(&quote!(Self), &fields, |field| {
-        field_start(&r, field, Made::Optional)
-    });
-    let starting = quote! {
-        match #r::derive_support::DefaultProbe::<Self>::STARTING {
-            #some(#make) => #some(#make()),
-            #none => #some(#fieldwise),
+    let fieldwise = || {
+        build(&quote!(Self), &fields, |field| {
+            field_start(&r, field, Made::Optional)
+        })
+    };
+    // A type that says `default` has one, and a type with a field `default` has none, both
+    // checked above: only the other ones ask at compile time.
+    let starting = if attrs.default {
+        quote!(#r::derive_support::DefaultProbe::<Self>::STARTING.map(|#make| #make()))
+    } else if defaults > 0 {
+        let fieldwise = fieldwise();
+        quote!(#some(#fieldwise))
+    } else {
+        let fieldwise = fieldwise();
+        quote! {
+            match #r::derive_support::DefaultProbe::<Self>::STARTING {
+                #some(#make) => #some(#make()),
+                #none => #some(#fieldwise),
+            }
         }
     };
     let boxed = if defaults == fields.len() && defaults > 0 {
-        let every = build(&quote!(Self), &fields, field_default);
+        // Every field has a `default`: the same value as `starting`, which no `?` can miss.
+        let every = fieldwise();
         quote!(#some((|| -> ::std::boxed::Box<dyn #r::Reflect> {
             ::std::boxed::Box::new(#every)
         }) as fn() -> ::std::boxed::Box<dyn #r::Reflect>))
@@ -767,18 +776,22 @@ fn derive_enum(
             &quote!(#r::derive_support::is_name_segment(#name)),
             &format!("the name `{name}` of a variant of `{owner}` is outside `[a-z][a-z0-9_]*`"),
         ));
-        for alias in &variant_attrs.aliases {
-            variant_names.push((alias.value(), alias.span()));
-            checks.extend(check_at(
-                alias.span(),
-                &quote!(#r::derive_support::is_name_segment(#alias)),
-                &format!(
-                    "the former name `{}` of the variant `{name}` of `{owner}` is outside \
-                     `[a-z][a-z0-9_]*`",
-                    alias.value()
-                ),
-            ));
-        }
+        variant_names.extend(
+            variant_attrs
+                .aliases
+                .iter()
+                .map(|alias| (alias.value(), alias.span())),
+        );
+        checks.extend(check_aliases(
+            &quote!(#r::derive_support::is_name_segment),
+            &variant_attrs.aliases,
+            |alias| {
+                format!(
+                    "the former name `{alias}` of the variant `{name}` of `{owner}` is outside \
+                     `[a-z][a-z0-9_]*`"
+                )
+            },
+        ));
         let (shape, fields) = read_fields(&variant.fields)?;
         let reflected: Vec<&FieldInfo> = fields.iter().filter(|field| !field.attrs.skip).collect();
         let label = format!("{owner}::{}", variant.ident);
