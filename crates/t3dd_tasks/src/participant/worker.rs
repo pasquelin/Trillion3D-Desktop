@@ -18,7 +18,9 @@ use super::{Family, Occupant, Shared, TaskContext, lock, put_cell, take_class};
 use crate::counters::Counter;
 use crate::fixed::PooledTask;
 use crate::queue::{Band, Shelf};
-use crate::sleep::{calibrate_as_ponger, park, spin, wake_one_after_write};
+use crate::sleep::{
+    StopSearch, calibrate_as_ponger, park, spin, stop_searching, wake_one_after_write,
+};
 use crate::threads::{CoreOccupancy, PinState, ThreadKind, ThreadRecord, ThreadState};
 
 /// Wakes the participant of place `place`, if it has a thread.
@@ -257,6 +259,8 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     let mut seeker = super::Seeker::new(place, slot.occupant());
     let mut joined_epoch = 0_u64;
     let mut searching = false;
+    // It kept time in its last sleep and left the role when it woke.
+    let mut left_keeper = false;
     loop {
         // Asked to leave, it decides here, at its rest; kept by a growth meanwhile, it stays.
         if shared.stopping.load(Ordering::Acquire)
@@ -267,11 +271,17 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         if let Some(found) = seeker.find(shared) {
             if searching {
                 searching = false;
-                if shared.sleep.end_search(family) {
-                    // The last searcher found work: it wakes the next, and the rise in
-                    // load follows the work.
-                    crate::sleep::notify(shared, family, place);
-                }
+                // The last searcher found work: it wakes the next, and the rise in load
+                // follows the work.
+                stop_searching(shared, family, place, StopSearch::Found);
+            }
+            // The keeper of time that takes work while a deadline is set hands the role over
+            // now (amendment 8 point 6): another worker of service asleep keeps it.
+            if core::mem::take(&mut left_keeper)
+                && family == Family::Service
+                && shared.sleep.deadline().is_some()
+            {
+                wake_one_after_write(shared, Family::Service, place);
             }
             run_found(shared, place, &mut arena, &mut stage, found);
             continue;
@@ -328,7 +338,12 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
             }
         }
         if searching {
-            shared.sleep.end_search(family);
+            stop_searching(
+                shared,
+                family,
+                place,
+                StopSearch::Sleeping { attached: false },
+            );
         }
         if family == Family::Frame {
             shared.throttle.maybe_probe(shared, place);
@@ -336,13 +351,20 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         }
         let rest = sleep(shared, place, family, &seeker, joined_epoch);
         searching = rest.woken;
+        if rest.declined && !rest.woken {
+            // It declined to sleep — work seen, a departure, the stop: it counts again as
+            // searching, so that leaving from here passes the wake on.
+            shared.sleep.begin_search(family);
+            searching = true;
+        }
+        left_keeper = rest.kept_time && rest.due.is_none();
         if let Some((kind, payload)) = rest.due {
             run_due(shared, place, &arena, kind, payload);
         }
     }
-    // Leaving while counted as searching, the last searcher passes the wake it was given on.
-    if searching && shared.sleep.end_search(family) {
-        crate::sleep::notify(shared, family, place);
+    // Leaving while counted as searching: by the rule, the wake goes on if work waits.
+    if searching {
+        stop_searching(shared, family, place, StopSearch::Leaving);
     }
     leave(shared, place, start.thread_place);
 }
@@ -351,6 +373,10 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
 struct Rest {
     /// Woken by another: it counts as searching.
     woken: bool,
+    /// It did not park: its last look saw work, a departure, the stop.
+    declined: bool,
+    /// It parked as the keeper of time.
+    kept_time: bool,
     /// What the keeper of time found due.
     due: Option<(&'static crate::fixed::TaskKind, crate::fixed::TaskPayload)>,
 }
@@ -376,6 +402,8 @@ fn sleep(
     {
         return Rest {
             woken: !sleepers.remove(place, Ordering::SeqCst),
+            declined: true,
+            kept_time: false,
             due: None,
         };
     }
@@ -392,14 +420,14 @@ fn sleep(
     if woken && shared.counting() {
         slot.counters.add(Counter::WakesReceived, 1);
     }
-    // It gives the role of keeper back (amendment 8 point 6) — woken by a post, for work,
-    // before the deadline: a deadline still set goes to another worker of service asleep.
-    // A deadline set again (which wakes the keeper only) or a wake from nowhere keeps the
-    // role here: no second worker is woken.
-    if kept_time && woken && due.is_none() && shared.sleep.deadline().is_some() {
-        wake_one_after_write(shared, Family::Service, place);
+    // The role of keeper is handed over only when it takes work (the loop): a deadline set
+    // again, which wakes the keeper only, or a wake from nowhere, wakes no second worker.
+    Rest {
+        woken,
+        declined: false,
+        kept_time,
+        due,
     }
-    Rest { woken, due }
 }
 
 /// Runs what the keeper of time found due, on its own thread, in the band `Service`.
@@ -681,13 +709,24 @@ mod tests {
                 .push(shelf, TaskRef::pooled(posted.slot))
                 .is_ok()
         );
-        // One worker is asked to leave, then woken for the task as a post wakes: counted as
-        // searching, its bit taken. It sees it must leave before it looks for the task.
-        let leaving = frame_sleepers.take_one(0).ok_or(TaskError::Stopping)?;
-        frame_sleepers.insert(leaving, Ordering::SeqCst);
+        // One worker is woken for the task as a post wakes — counted as searching, its bit
+        // taken — and asked to leave before it runs: it sees it must leave before it looks
+        // for the task. Its bit is taken first: a wake from nowhere before that only delays
+        // the play (it sleeps again), one after it finds the task itself, which the test
+        // also accepts.
+        let leaving = (0..shared.worker_places)
+            .find(|place| shared.slots[*place].occupant() == Occupant::FrameWorker)
+            .ok_or(TaskError::Stopping)?;
+        assert!(until(|| {
+            shared.sleep.begin_search(Family::Frame);
+            if frame_sleepers.remove(leaving, Ordering::SeqCst) {
+                return true;
+            }
+            // Awake by itself for now: given back, tried again once it sleeps.
+            shared.sleep.end_search(Family::Frame);
+            false
+        }));
         assert!(shared.slots[leaving].state.ask_to_leave());
-        shared.sleep.begin_search(Family::Frame);
-        assert!(frame_sleepers.remove(leaving, Ordering::SeqCst));
         super::unpark_participant(shared, leaving);
         assert!(
             until(|| LEFT_BEHIND.load(Ordering::Acquire) == 1),

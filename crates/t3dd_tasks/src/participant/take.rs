@@ -297,23 +297,49 @@ pub(crate) fn between_runs(shared: &Shared) -> bool {
         && shared.runs_open.load(Ordering::Acquire) == 0
 }
 
+/// Whether a task of `band` waits: in a participant's queue or on the global shelf.
+fn band_has(shared: &Shared, band: Band) -> bool {
+    let mask = &shared.band_masks[band.index()];
+    let mut found = false;
+    if !mask.is_empty(Ordering::SeqCst) {
+        mask.each_from(0, usize::MAX, Within::All, |victim| {
+            found = shared
+                .slots
+                .get(victim)
+                .is_some_and(|slot| slot.queues[band.index()].len() > 0);
+            !found
+        });
+    }
+    found || shared.globals.len(Shelf::Band(band)) > 0
+}
+
+/// Whether a task waits in the bands of `family` — those its workers serve, or the attached
+/// participants when it has none; the shelf of the frame workers is `shelf_waits`.
+pub(crate) fn bands_wait(shared: &Shared, family: Family) -> bool {
+    match family {
+        Family::Frame => band_has(shared, Band::Urgent) || band_has(shared, Band::Frame),
+        Family::Service => {
+            band_has(shared, Band::Service)
+                || band_has(shared, Band::Deferred)
+                || shared.globals.len(Shelf::Blocking(Band::Service)) > 0
+                || shared.globals.len(Shelf::Blocking(Band::Deferred)) > 0
+        }
+    }
+}
+
+/// Whether the shelf of the frame workers holds work they take now and an attached thread
+/// does not: between two runs, with frame workers.
+pub(crate) fn shelf_waits(shared: &Shared, family: Family) -> bool {
+    family == Family::Frame
+        && shared.family_size(Family::Frame) > 0
+        && between_runs(shared)
+        && shared.globals.len(Shelf::DeferredForFrame) > 0
+}
+
 /// Whether there may be work for `seeker`, without taking it: what a participant checks
 /// while it spins, and once more after it announced its sleep.
 pub(crate) fn has_work(shared: &Shared, occupant: Occupant, place: usize) -> bool {
-    let band_has = |band: Band| -> bool {
-        let mask = &shared.band_masks[band.index()];
-        let mut found = false;
-        if !mask.is_empty(Ordering::SeqCst) {
-            mask.each_from(0, usize::MAX, Within::All, |victim| {
-                found = shared
-                    .slots
-                    .get(victim)
-                    .is_some_and(|slot| slot.queues[band.index()].len() > 0);
-                !found
-            });
-        }
-        found || shared.globals.len(Shelf::Band(band)) > 0
-    };
+    let band_has = |band: Band| band_has(shared, band);
     let inbox_has = || {
         shared
             .slots

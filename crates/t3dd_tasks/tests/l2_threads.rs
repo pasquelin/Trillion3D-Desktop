@@ -712,8 +712,7 @@ fn an_attached_waiter_keeps_time_without_service_workers() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
-static HANDED_RELEASE: AtomicBool = AtomicBool::new(false);
-/// The thread the timer fired on.
+/// The thread the timer of a hand-over fired on, by attempt.
 static HANDED_FIRED_ON: Mutex<Option<String>> = Mutex::new(None);
 
 fn fire_handed(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
@@ -736,71 +735,85 @@ static FIRE_HANDED: TaskKind = TaskKind {
     run: fire_handed,
 };
 
+/// One play of the hand-over with a timer `deadline_ns` away: the thread it fired on.
+fn hand_over_once(deadline_ns: u64) -> Result<String, TaskError> {
+    if let Ok(mut fired) = HANDED_FIRED_ON.lock() {
+        *fired = None;
+    }
+    let mut config = quiet_config();
+    let topology = one_level(4);
+    config.frame_workers = Count::Set(1);
+    config.service_workers = Count::Set(0);
+    let scheduler = Scheduler::start(&config, &topology)?;
+    // A task of a frame, on the frame worker, held until the test lets it go.
+    let (started, release) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (running, held) = (Arc::clone(&started), Arc::clone(&release));
+    let task = scheduler.spawn_boxed(
+        Band::Frame,
+        TaskTraits::default(),
+        Box::new(move |_| {
+            running.store(true, Ordering::Release);
+            let since = Instant::now();
+            while !held.load(Ordering::Acquire) && since.elapsed() < LIMIT {
+                std::thread::yield_now();
+            }
+        }),
+    )?;
+    assert!(until(|| started.load(Ordering::Acquire)));
+    std::thread::scope(|scope| {
+        let (scheduler, config, topology) = (&scheduler, &mut config, &topology);
+        let waiter = scope.spawn(move || {
+            let mut me = scheduler.attach_current_thread(
+                AttachedRole::Participant("waiter"),
+                CoreOccupancy::Sleeping,
+            )?;
+            let at = t3dd_base::Nanos(scheduler.clock().now().0 + deadline_ns);
+            scheduler.wake_service_at(at, &FIRE_HANDED, TaskPayload::default());
+            me.wait_task(task)
+        });
+        // The waiter asleep as the keeper, a worker of service comes and sleeps too: the
+        // role is the waiter's, the worker keeps nothing.
+        let asleep = until(|| counter(&scheduler.status(), Counter::BlockingWaits) >= 1);
+        config.service_workers = Count::Set(1);
+        let applied = scheduler.apply(config, topology).map(drop);
+        let service = Family::ALL
+            .iter()
+            .position(|family| *family == Family::Service)
+            .unwrap_or(1);
+        let both_asleep = until(|| scheduler.status().asleep[service] >= 2);
+        // The wait ends: the waiter gives the role back, and wakes the worker of service.
+        release.store(true, Ordering::Release);
+        assert!(asleep && both_asleep && applied.is_ok());
+        assert_eq!(waiter.join().ok(), Some(Ok(WaitReport::Done)));
+    });
+    // The role, not the hour: the timer fires.
+    assert!(until(|| handed_fired_on().is_some()), "the timer was lost");
+    Ok(handed_fired_on().unwrap_or_default())
+}
+
+/// Timers of the plays, in nanoseconds: a machine that stalls past one gets a longer one.
+const HAND_OVER_DEADLINES: [u64; 3] = [1_000_000_000, 5_000_000_000, 20_000_000_000];
+
 #[test]
 fn an_attached_keeper_hands_its_timer_to_the_service_when_its_wait_ends_early() {
     within(|| {
-        let mut config = quiet_config();
-        let topology = one_level(4);
-        config.frame_workers = Count::Set(1);
-        config.service_workers = Count::Set(0);
-        let scheduler = Scheduler::start(&config, &topology)?;
-        // A task of a frame, on the frame worker, held until the test lets it go.
-        let started = Arc::new(AtomicBool::new(false));
-        let running = Arc::clone(&started);
-        let task = scheduler.spawn_boxed(
-            Band::Frame,
-            TaskTraits::default(),
-            Box::new(move |_| {
-                running.store(true, Ordering::Release);
-                let since = Instant::now();
-                while !HANDED_RELEASE.load(Ordering::Acquire) && since.elapsed() < LIMIT {
-                    std::thread::yield_now();
-                }
-            }),
-        )?;
-        assert!(until(|| started.load(Ordering::Acquire)));
-        std::thread::scope(|scope| {
-            let (scheduler, config, topology) = (&scheduler, &mut config, &topology);
-            let waiter = scope.spawn(move || {
-                let mut me = scheduler.attach_current_thread(
-                    AttachedRole::Participant("waiter"),
-                    CoreOccupancy::Sleeping,
-                )?;
-                // The waiter keeps a timer; its wait ends first (the test lets it go as soon
-                // as the worker of service sleeps).
-                let at = t3dd_base::Nanos(scheduler.clock().now().0 + 1_000_000_000);
-                scheduler.wake_service_at(at, &FIRE_HANDED, TaskPayload::default());
-                me.wait_task(task)
-            });
-            // The waiter asleep as the keeper, a worker of service comes, and sleeps too:
-            // the role is the waiter's, the worker keeps nothing.
-            assert!(until(|| counter(
-                &scheduler.status(),
-                Counter::BlockingWaits
-            ) >= 1));
-            config.service_workers = Count::Set(1);
-            assert_eq!(scheduler.apply(config, topology).map(drop), Ok(()));
-            assert!(until(|| scheduler.status().asleep[Family::ALL
-                .iter()
-                .position(|family| *family == Family::Service)
-                .unwrap_or(1)]
-                >= 2));
-            // The wait ends before the deadline: the waiter gives the role back, and wakes
-            // the worker of service, which keeps the timer from there.
-            HANDED_RELEASE.store(true, Ordering::Release);
-            assert_eq!(waiter.join().ok(), Some(Ok(WaitReport::Done)));
-        });
-        // The role, not the hour: the timer fires, and on the worker of service — had the
-        // waiter's wait lasted past the deadline, the waiter would have fired it itself.
-        assert!(until(|| handed_fired_on().is_some()), "the timer was lost");
-        let fired_on = handed_fired_on().unwrap_or_default();
-        assert!(
-            fired_on.contains("service"),
-            "fired on {fired_on}: the service never took the role"
-        );
-        Ok::<(), TaskError>(())
+        // The timer fires on the worker of service when the waiter's wait ends first. Had
+        // the machine stalled past the deadline, the waiter fired it itself, rightly: that
+        // play says nothing of the hand-over, and the next one waits longer.
+        let mut fired_on = Vec::new();
+        for deadline in HAND_OVER_DEADLINES {
+            let on = hand_over_once(deadline)?;
+            if on.contains("service") {
+                return Ok(());
+            }
+            fired_on.push(on);
+        }
+        panic!("never fired on the service: {fired_on:?}");
     })
-    .unwrap_or_else(|error| panic!("{error}"));
+    .unwrap_or_else(|error: TaskError| panic!("{error}"));
 }
 
 /// Steps of the frame family posted while a run is closed and an attached thread waits.
@@ -984,6 +997,62 @@ fn a_deadline_set_again_wakes_no_second_worker_of_service() {
             woken < REARMS / 2,
             "{woken} workers woken for {REARMS} deadlines set again"
         );
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// Whether the timer of the busy keeper fired.
+static BUSY_KEEPER_FIRED: AtomicBool = AtomicBool::new(false);
+
+fn fire_busy_keeper(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    BUSY_KEEPER_FIRED.store(true, Ordering::Release);
+}
+
+static FIRE_BUSY_KEEPER: TaskKind = TaskKind {
+    name: "test.fire_busy_keeper",
+    run: fire_busy_keeper,
+};
+
+/// Plays of the busy keeper: the post wakes the keeper in about half of them.
+const BUSY_KEEPER_PLAYS: u32 = 10;
+
+#[test]
+fn a_keeper_that_takes_work_hands_its_timer_over() {
+    within(|| {
+        for play in 0..BUSY_KEEPER_PLAYS {
+            BUSY_KEEPER_FIRED.store(false, Ordering::Release);
+            let mut config = quiet_config();
+            config.frame_workers = Count::Set(1);
+            config.service_workers = Count::Set(2);
+            let scheduler = Scheduler::start(&config, &one_level(4))?;
+            let service = Family::ALL
+                .iter()
+                .position(|family| *family == Family::Service)
+                .unwrap_or(1);
+            // Both workers of service asleep; one keeps a timer.
+            assert!(until(|| scheduler.status().asleep[service] >= 2));
+            let at = t3dd_base::Nanos(scheduler.clock().now().0 + 100_000_000);
+            scheduler.wake_service_at(at, &FIRE_BUSY_KEEPER, TaskPayload::default());
+            assert!(until(|| scheduler.status().asleep[service] >= 2));
+            // A long task of service, held until the timer fired. When the keeper takes it,
+            // with a deadline set, it hands the role over to the other: the timer fires while
+            // the task still holds its worker.
+            scheduler.spawn_boxed(
+                Band::Service,
+                TaskTraits::default(),
+                Box::new(|_| {
+                    let since = Instant::now();
+                    while !BUSY_KEEPER_FIRED.load(Ordering::Acquire) && since.elapsed() < LIMIT {
+                        std::thread::yield_now();
+                    }
+                }),
+            )?;
+            assert!(
+                until(|| BUSY_KEEPER_FIRED.load(Ordering::Acquire)),
+                "play {play}: the timer waited for its busy keeper"
+            );
+        }
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));

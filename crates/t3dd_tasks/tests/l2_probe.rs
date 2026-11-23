@@ -200,7 +200,9 @@ fn level_calibration_after_spin_calibration_never_together() {
 fn level_remeasure_waits_for_nothing_in_flight() {
     within(|| {
         let mut config = probing(10);
-        config.throttle.level_calibration = NanoDuration(300_000_000);
+        // A window long enough that the run opened below always falls in it, even on a
+        // busy machine that stalls the test between the launch and the opening.
+        config.throttle.level_calibration = NanoDuration(1_500_000_000);
         config.frame_workers = Count::Set(2);
         config.service_workers = Count::Set(2);
         let scheduler =

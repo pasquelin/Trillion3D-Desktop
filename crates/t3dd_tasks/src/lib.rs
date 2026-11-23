@@ -31,6 +31,8 @@ mod sleep;
 mod threads;
 mod timer;
 mod wait;
+#[cfg(test)]
+mod wake_model;
 
 pub use counters::Counter;
 pub use fixed::{TaskKind, TaskPayload, TaskTraits};
