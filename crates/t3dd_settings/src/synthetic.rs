@@ -405,6 +405,35 @@ mod tests {
                 "{fact} absent somewhere"
             );
         }
+        // Machine by machine, the processor and the memory hold together, as the system
+        // has them: x86-64 with lines of 64 bytes and pages of 4 KiB for Windows, Linux, a
+        // console and a browser; ARM for a phone and a laptop of the kind measures run on.
+        for machine in &machines {
+            let FactValue::Text(os) = machine.facts.get("os") else {
+                panic!("{}: a system", machine.name);
+            };
+            let expected = match &**os {
+                "windows" | "linux" | "console" | "web" => X86_64,
+                "android" => ARM,
+                "macos" => ARM_WIDE,
+                _ => continue,
+            };
+            let triplet = (
+                machine.facts.get("arch"),
+                machine.facts.get("cpu.cache_line_bytes"),
+                machine.facts.get("memory.page_bytes"),
+            );
+            assert_eq!(
+                triplet,
+                (
+                    &FactValue::Text(expected.arch.into()),
+                    &FactValue::Unsigned(expected.line_bytes),
+                    &FactValue::Unsigned(expected.page_bytes),
+                ),
+                "{}",
+                machine.name
+            );
+        }
         for isa in [ARM_WIDE, ARM, X86_64] {
             assert!(has("arch", &|value| *value == FactValue::Text(isa.arch.into())));
             assert!(has("cpu.cache_line_bytes", &|value| *value

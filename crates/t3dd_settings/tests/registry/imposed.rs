@@ -160,9 +160,9 @@ fn imposed_values_follow_their_world_when_another_goes() {
         registry.running(per_second, address(worlds[1])),
         Some(&SettingValue::Unsigned(77))
     );
-    assert_ne!(
+    assert_eq!(
         registry.running(per_second, address(worlds[2])),
-        Some(&SettingValue::Unsigned(77))
+        Some(&SettingValue::Unsigned(600))
     );
     assert!(
         version
@@ -186,7 +186,19 @@ fn a_step_given_by_the_authority_dates_one_version_only() {
         if let Err(error) = registry.impose(MIRROR, &values, step) {
             panic!("imposed: {error}");
         }
-        run(&mut registry, vec![], 0);
+        let (_, version, _) = run(&mut registry, vec![], 0);
+        // The first time, the values change and their buffer is dated with their step.
+        if step == TickIndex(42) {
+            let Some(mut version) = version else {
+                panic!("the imposed values go out");
+            };
+            let at = version
+                .take_delta(PublishTarget::Track(MIRROR))
+                .and_then(|delta| delta.at());
+            assert_eq!(at, Some(TickIndex(42)));
+        } else {
+            assert!(version.is_none());
+        }
     }
     // The second time, the values were the same: nothing went out, and the next change of
     // the mirror is not dated with the step 50.

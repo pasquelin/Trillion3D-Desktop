@@ -2,7 +2,7 @@
 //! of the maths; a list moved to a world without conversion. And a cycle between derived
 //! defaults, refused with its own code.
 
-use t3dd_base::{HostKind, HostProfile, ModuleName, TrackId};
+use t3dd_base::{ColorSpace, HostKind, HostProfile, ModuleName, TrackId};
 use t3dd_math::{Vec3, Vec4};
 use t3dd_reflect::{
     FieldDesc, NumericRange, Reflect, ReflectError, Reflected, TypeDesc, Unit, ValueKind,
@@ -33,6 +33,8 @@ pub struct KitSettings {
     pub loudest: u8,
     pub label: String,
     pub note: Option<String>,
+    pub title: String,
+    pub space: Option<ColorSpace>,
 }
 
 /// The loudest of the levels of the kit: a rule that reads a family of settings.
@@ -57,6 +59,8 @@ impl Default for KitSettings {
             loudest: 0,
             label: String::from("kit"),
             note: None,
+            title: String::from("kit"),
+            space: None,
         }
     }
 }
@@ -76,6 +80,8 @@ const KIT_FIELDS: &[FieldDesc] = &[
         .with_unit(Unit::None),
     FieldDesc::of::<String>("label").with_length(1, 32),
     FieldDesc::of::<Option<String>>("note").with_length(1, 32),
+    FieldDesc::of::<String>("title").with_length(1, 32),
+    FieldDesc::of::<Option<ColorSpace>>("space"),
 ];
 
 pub static KIT_SET: SettingSetDecl = SettingSetDecl {
@@ -101,10 +107,12 @@ pub static KIT_SET: SettingSetDecl = SettingSetDecl {
                 rule: loudest_rule,
                 reads: &["kit.level.*"],
             },
-            ..base("kit.loudest", &[4])
+            ..base("kit.level.max", &[4])
         },
         base("kit.label", &[5]),
         base("kit.note", &[6]),
+        base("kit.title", &[7]),
+        base("kit.space", &[8]),
     ],
     new_default: |_| Box::new(KitSettings::default()),
     check: None,
@@ -138,6 +146,8 @@ impl Reflect for KitSettings {
             4 => Some(&self.loudest),
             5 => Some(&self.label),
             6 => Some(&self.note),
+            7 => Some(&self.title),
+            8 => Some(&self.space),
             _ => None,
         }
     }
@@ -151,6 +161,8 @@ impl Reflect for KitSettings {
             4 => Some(&mut self.loudest),
             5 => Some(&mut self.label),
             6 => Some(&mut self.note),
+            7 => Some(&mut self.title),
+            8 => Some(&mut self.space),
             _ => None,
         }
     }
@@ -177,6 +189,8 @@ impl SettingSetValue for KitSettings {
             4 => self.loudest.to_value(),
             5 => self.label.to_value(),
             6 => self.note.to_value(),
+            7 => self.title.to_value(),
+            8 => self.space.to_value(),
             _ => SettingValue::Empty,
         }
     }
@@ -189,6 +203,8 @@ impl SettingSetValue for KitSettings {
             4 => self.loudest.assign(value),
             5 => self.label.assign(value),
             6 => self.note.assign(value),
+            7 => self.title.assign(value),
+            8 => self.space.assign(value),
             _ => Err(KindMismatch),
         }
     }
@@ -201,6 +217,8 @@ impl SettingSetValue for KitSettings {
             4 => self.loudest.swap_value(value),
             5 => self.label.swap_value(value),
             6 => self.note.swap_value(value),
+            7 => self.title.swap_value(value),
+            8 => self.space.swap_value(value),
             _ => Err(KindMismatch),
         }
     }
@@ -461,11 +479,11 @@ fn a_cycle_of_defaults_has_its_own_code() {
 #[test]
 fn a_rule_that_reads_a_family_follows_each_member() {
     let mut registry = freeze(builder(HostProfile::Development));
-    assert_eq!(value(&registry, "kit.loudest"), SettingValue::Unsigned(2));
+    assert_eq!(value(&registry, "kit.level.max"), SettingValue::Unsigned(2));
     assert!(write(&mut registry, "kit.level.render", SettingValue::Unsigned(5)).is_ok());
-    assert_eq!(value(&registry, "kit.loudest"), SettingValue::Unsigned(5));
+    assert_eq!(value(&registry, "kit.level.max"), SettingValue::Unsigned(5));
     assert!(write(&mut registry, "kit.level.render", SettingValue::Unsigned(1)).is_ok());
-    assert_eq!(value(&registry, "kit.loudest"), SettingValue::Unsigned(2));
+    assert_eq!(value(&registry, "kit.level.max"), SettingValue::Unsigned(2));
 }
 
 #[test]
@@ -475,4 +493,44 @@ fn a_setting_near_by_two_names_is_proposed_once() {
     let suggestions = registry.decl_index().suggest("kit.tine", 8, 2);
     let tint = key(&registry, "kit.tint");
     assert_eq!(suggestions.iter().filter(|held| *held == tint).count(), 1);
+}
+
+#[test]
+fn an_optional_color_space_a_project_names_is_written_and_applied() {
+    let mut registry = freeze(builder(HostProfile::Development));
+    let mut world = registry.track_born(TrackId::from_raw(0), None, None);
+    let studio = SettingValue::Text("studio".into());
+    assert!(write(&mut registry, "kit.space", studio.clone()).is_ok());
+    assert_eq!(value(&registry, "kit.space"), studio);
+    let (_, version, _) = run(
+        &mut registry,
+        vec![set("kit.space", SettingValue::Text("stage".into()))],
+        0,
+    );
+    assert_eq!(
+        value(&registry, "kit.space"),
+        SettingValue::Text("stage".into())
+    );
+    let Some(mut version) = version else {
+        panic!("a version");
+    };
+    let Some(mut delta) = version.take_delta(PublishTarget::Track(TrackId::from_raw(0))) else {
+        panic!("a buffer for the world");
+    };
+    // The first buffer (the studio) was never applied: this one carries the stage. Step 1c
+    // frees nothing.
+    let counted = allocation_counter::measure(|| world.apply_delta(&mut delta));
+    let freed = i64::try_from(counted.count_total).unwrap_or(i64::MAX) - counted.count_current;
+    assert_eq!(freed, 0);
+    let Some(copy) = world.get(&KIT_SET) else {
+        panic!("a copy of the kit");
+    };
+    assert_eq!(copy.read(FieldIndex(8)), SettingValue::Text("stage".into()));
+}
+
+#[test]
+fn a_family_read_by_one_of_its_members_is_no_cycle() {
+    // `kit.level.max` reads `kit.level.*`, of which it is a member: the freeze holds.
+    let registry = freeze(builder(HostProfile::Development));
+    assert_eq!(value(&registry, "kit.level.max"), SettingValue::Unsigned(2));
 }

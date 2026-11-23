@@ -510,6 +510,17 @@ fn former_values_leave_to_be_freed_off_the_frame() {
     batch.subscribed = true;
     let mut out = VersionOut::new();
     let mut compiler = registry.profile_compiler();
+    // The player's file holds the same title the session sets every other batch: the
+    // position moves, the value stays.
+    run(
+        &mut registry,
+        vec![write_in(
+            Source::User,
+            "kit.title",
+            EntryValue::Value(text("same")),
+        )],
+        0,
+    );
     let mut held = SourceSnapshot::default();
     let demo = key(&registry, "render.demo");
     let time_scale = key(&registry, "frame.time_scale");
@@ -534,7 +545,7 @@ fn former_values_leave_to_be_freed_off_the_frame() {
             at: crate::position(0),
         }];
         let mut swapped = prepare_source(&held, profiles);
-        compiler.compile(&mut swapped);
+        compiler.compile(&mut swapped, registry.registry_settings());
         assert!(swapped.shape.is_some(), "batch {step}: a shape compiled");
         held = swapped.snapshot.clone();
         batch.push(step, SettingsEntry::SwapSource(Box::new(swapped)));
@@ -578,6 +589,19 @@ fn former_values_leave_to_be_freed_off_the_frame() {
                 target: SettingTarget::Name(Box::from("kit.note")),
             }),
         );
+        batch.push(
+            step,
+            if parity {
+                set("kit.title", text("same"))
+            } else {
+                SettingsEntry::Clear(t3dd_settings::ClearRequest {
+                    what: t3dd_settings::ClearWhat::One(SettingTarget::Name(Box::from(
+                        "kit.title",
+                    ))),
+                    source: Source::Session,
+                })
+            },
+        );
         let mut version = None;
         let counted = allocation_counter::measure(|| {
             version = registry.apply_batch(&mut batch, &mut out);
@@ -592,13 +616,15 @@ fn former_values_leave_to_be_freed_off_the_frame() {
             .map(|reply| {
                 matches!(
                     reply.outcome,
-                    ReplyOutcome::Written(Ok(_)) | ReplyOutcome::Read(Ok(_))
+                    ReplyOutcome::Written(Ok(_))
+                        | ReplyOutcome::Read(Ok(_))
+                        | ReplyOutcome::Cleared(Ok(_))
                 )
             })
             .collect();
         assert_eq!(
             outcomes,
-            [false, true, true, true, true, false, true],
+            [false, true, true, true, true, false, true, true],
             "{:?}",
             out.replies
         );
@@ -622,4 +648,48 @@ fn former_values_leave_to_be_freed_off_the_frame() {
         value(&registry, "frame.time_scale"),
         SettingValue::Float(0.75)
     );
+}
+
+#[test]
+fn a_well_named_setting_with_a_bad_address_names_the_address() {
+    let mut registry = freeze(builder(HostProfile::Development));
+    let outcome = write(
+        &mut registry,
+        "shadow.cascades@not a world",
+        SettingValue::Unsigned(2),
+    );
+    assert!(
+        matches!(outcome, Err(Refusal::AddressInvalid)),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        Refusal::AddressInvalid.code(),
+        Some(t3dd_settings::codes::ADDRESS_INVALID)
+    );
+}
+
+/// A module the project could take, and does not.
+static FOG: [t3dd_base::KnownModule; 1] = [t3dd_base::KnownModule {
+    name: ModuleName("fog"),
+    extra_domains: &[],
+    hosts: t3dd_base::HostSet::EMPTY,
+}];
+
+#[test]
+fn an_argument_of_an_absent_module_says_so() {
+    let mut second = t3dd_settings::SettingsBuilder::new(
+        &FOG,
+        t3dd_base::HostKind::Game,
+        HostProfile::Development,
+    );
+    second.add_command_line(&[CommandLineSetting {
+        target: Box::from("fog.density"),
+        value: EntryValue::Value(SettingValue::Float(0.5)),
+        argument: 1,
+    }]);
+    let Err(error) = second.freeze() else {
+        panic!("an argument of an absent module fails the start");
+    };
+    let said = error.to_string();
+    assert!(said.contains("`fog`"), "{said}");
 }

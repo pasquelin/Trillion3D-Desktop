@@ -391,6 +391,17 @@ mod tests {
             Err(error) => panic!("{text} is a key: {error:?}"),
         };
         swaps_without_allocation(named("studio"), SettingValue::Text("stage".into()));
+        // An optional color space, empty or present, keeps the text it reads.
+        swaps_without_allocation(
+            None::<t3dd_base::ColorSpace>,
+            SettingValue::Text("stage".into()),
+        );
+        swaps_without_allocation(Some(named("studio")), SettingValue::Text("stage".into()));
+        let mut optional = None::<t3dd_base::ColorSpace>;
+        let mut stage = SettingValue::Text("stage".into());
+        assert_eq!(optional.swap_value(&mut stage), Ok(()));
+        assert_eq!(optional, Some(named("stage")));
+        assert_eq!(stage, SettingValue::Text("stage".into()));
         let mut space = named("studio");
         assert_eq!(
             space.swap_value(&mut SettingValue::Text("stage".into())),

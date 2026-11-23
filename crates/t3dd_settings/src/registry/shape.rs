@@ -7,6 +7,7 @@
 
 use t3dd_base::NameKey;
 
+use crate::own::RegistrySettings;
 use crate::registry::profiles::ProfileBook;
 use crate::registry::types::Note;
 use crate::registry::{PlatformState, SettingsRegistry};
@@ -51,12 +52,15 @@ impl ProfileCompiler {
     /// Gives `prepared` its compiled shape when it is a file of the shape (the project, a
     /// platform, profiles) that changed its shape, moved its lines or comes in for the first
     /// time. Off the frame: it allocates and frees as it needs.
-    pub fn compile(&mut self, prepared: &mut PreparedSource) {
+    ///
+    /// `own` is the settings of the registry as they are now (the depth of the profiles, the
+    /// caps of texts and lists): given at each compilation, never kept to grow old.
+    pub fn compile(&mut self, prepared: &mut PreparedSource, own: &RegistrySettings) {
         let shadow = &mut self.shadow;
-        let snapshot = prepared.snapshot.clone();
+        // The file is copied only where it is a file of the shape.
         let new = match prepared.layer {
             FileLayer::Project => {
-                shadow.project = snapshot;
+                shadow.project.clone_from(&prepared.snapshot);
                 false
             }
             FileLayer::Platform(name) => {
@@ -65,7 +69,7 @@ impl ProfileCompiler {
                     .binary_search_by(|held| held.name.as_str().cmp(name.as_str()))
                 {
                     Ok(at) => {
-                        shadow.platforms[at].snapshot = snapshot;
+                        shadow.platforms[at].snapshot.clone_from(&prepared.snapshot);
                         false
                     }
                     Err(at) => {
@@ -73,7 +77,7 @@ impl ProfileCompiler {
                             at,
                             PlatformState {
                                 name,
-                                snapshot,
+                                snapshot: prepared.snapshot.clone(),
                                 rank: None,
                                 applies: false,
                             },
@@ -83,17 +87,19 @@ impl ProfileCompiler {
                 }
             }
             layer @ (FileLayer::EngineProfiles | FileLayer::ProjectProfiles) => {
-                let path = snapshot.origin.as_ref().map(|origin| &origin.path);
+                let path = prepared.snapshot.origin.as_ref().map(|origin| &origin.path);
                 let held = shadow.profile_files.iter().position(|(held, file)| {
                     *held == layer && file.origin.as_ref().map(|origin| &origin.path) == path
                 });
                 match held {
                     Some(at) => {
-                        shadow.profile_files[at].1 = snapshot;
+                        shadow.profile_files[at].1.clone_from(&prepared.snapshot);
                         false
                     }
                     None => {
-                        shadow.profile_files.push((layer, snapshot));
+                        shadow
+                            .profile_files
+                            .push((layer, prepared.snapshot.clone()));
                         true
                     }
                 }
@@ -105,6 +111,7 @@ impl ProfileCompiler {
                 return;
             }
         };
+        shadow.own.clone_from(own);
         if !(new || prepared.shape_changed || prepared.moved) {
             return;
         }
@@ -132,10 +139,15 @@ impl SettingsRegistry {
         shadow.settings = self.settings.clone();
         shadow.sets = self.sets.clone();
         shadow.set_ranks = self.set_ranks.clone();
-        shadow.own = self.own.clone();
         shadow.project = self.project.clone();
         shadow.profile_files = self.profile_files.clone();
         shadow.platforms = self.platforms.clone();
         ProfileCompiler { shadow }
+    }
+
+    /// The settings of the registry itself as they run (`setting.*`): what the façade gives
+    /// the compiler of the shape at each compilation.
+    pub fn registry_settings(&self) -> &RegistrySettings {
+        &self.own
     }
 }

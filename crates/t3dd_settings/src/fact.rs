@@ -146,6 +146,11 @@ impl FactSet {
         self.entries.iter().map(|(name, value)| (&**name, value))
     }
 
+    /// Takes every fact out, by name and value, keeping the capacity of the set.
+    pub(crate) fn drain(&mut self) -> impl Iterator<Item = (Box<str>, FactValue)> + '_ {
+        self.entries.drain(..)
+    }
+
     /// The count of facts.
     pub fn len(&self) -> usize {
         self.entries.len()

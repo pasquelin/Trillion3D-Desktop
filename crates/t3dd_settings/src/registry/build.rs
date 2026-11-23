@@ -154,8 +154,14 @@ impl fmt::Display for SettingsError {
                 suggested,
             } => {
                 write!(f, "argument {argument} refused")?;
-                if let Some(code) = refusal.code() {
-                    write!(f, ": {code}")?;
+                match (refusal.code(), refusal) {
+                    (Some(code), _) => write!(f, ": {code}")?,
+                    (None, Refusal::ModuleAbsent { module }) => write!(
+                        f,
+                        ": the module `{}` that declares this setting is not in the project",
+                        module.0
+                    )?,
+                    (None, other) => write!(f, ": {other:?}")?,
                 }
                 if !suggested.is_empty() {
                     write!(f, " (close names: {})", suggested.join(", "))?;
@@ -622,11 +628,15 @@ impl SettingsRegistry {
                 // A name or a family (`kit.level.*`): every setting it names is linked; a name
                 // that names no setting is a fact.
                 let named = self.settings_named(read);
-                if named.is_empty() {
+                // A family may hold facts too (`platform.*`): it is always read as facts.
+                if named.is_empty() || read.ends_with(".*") {
                     self.fact_readers.push((read, key));
                 }
                 for read_key in named {
-                    if !self.settings[at].reads_settings.contains(&read_key) {
+                    // A family that holds the setting that reads it (`kit.level.max` reads
+                    // `kit.level.*`) does not make it read itself.
+                    let itself = read_key == key && read.ends_with(".*");
+                    if !itself && !self.settings[at].reads_settings.contains(&read_key) {
                         self.settings[at].reads_settings.push(read_key);
                         self.settings[read_key.index()].dependents.push(key);
                     }
@@ -858,8 +868,12 @@ impl SettingsRegistry {
                     suggested,
                 }
             };
-            let (name, address) =
-                split_address(&argument.target).map_err(|_| unknown(&argument.target))?;
+            let (name, address) = split_address(&argument.target).map_err(|_| {
+                match self.address_refusal(&argument.target) {
+                    Some(refusal) => refused(refusal),
+                    None => unknown(&argument.target),
+                }
+            })?;
             let key = match self.index.lookup(name) {
                 Lookup::Found { key, .. } => key,
                 Lookup::ModuleAbsent(module) => {
@@ -941,6 +955,25 @@ impl SettingsRegistry {
                 continue;
             };
             let mut value = value;
+            self.check_value(key, Ctx::Common, &mut value, true)
+                .map_err(|refusal| SettingsError::CommandLine {
+                    argument,
+                    refusal,
+                    suggested: Vec::new(),
+                })?;
+        }
+        // The arguments aimed at a world, an output or a user profile not born yet: checked
+        // the same, against the limits of the device and the check of their set.
+        for at in 0..self.deferred.len() {
+            let (_, key, entry) = &self.deferred[at];
+            let (key, argument) = match entry.origin {
+                ValueOrigin::Argument(argument) => (*key, argument),
+                _ => continue,
+            };
+            let EntryValue::Value(value) = &entry.value else {
+                continue;
+            };
+            let mut value = value.clone();
             self.check_value(key, Ctx::Common, &mut value, true)
                 .map_err(|refusal| SettingsError::CommandLine {
                     argument,

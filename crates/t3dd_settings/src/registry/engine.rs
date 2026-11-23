@@ -157,7 +157,10 @@ impl SettingsRegistry {
                     suggestions: Default::default(),
                 }),
             SettingTarget::Name(text) => {
-                let (name, address) = split_address(text).map_err(|_| self.unknown(text))?;
+                let (name, address) = split_address(text).map_err(|_| {
+                    self.address_refusal(text)
+                        .unwrap_or_else(|| self.unknown(text))
+                })?;
                 match self.index.lookup(name) {
                     Lookup::Found { key, .. } => Ok((key, address)),
                     Lookup::ModuleAbsent(module) => Err(Refusal::ModuleAbsent { module }),
@@ -165,6 +168,13 @@ impl SettingsRegistry {
                 }
             }
         }
+    }
+
+    /// For a target whose address is badly written: when the name before its `@` is that of
+    /// a setting, the refusal names the address, not the name.
+    pub(crate) fn address_refusal(&self, text: &str) -> Option<Refusal> {
+        let (name, _) = text.split_once('@')?;
+        matches!(self.index.lookup(name), Lookup::Found { .. }).then_some(Refusal::AddressInvalid)
     }
 
     /// The refusal of a name no setting has, with the names close to it; an address badly
@@ -270,7 +280,11 @@ impl SettingsRegistry {
                 (Err(error), _, _) => Err(bounds_refusal(error, kind, leaf)),
             }
         };
-        if key_slot.is_none() && kind.scalar != ScalarKind::ColorSpace {
+        // A color space, alone or optional, takes a value without giving its own back: it is
+        // written and read back. A list of them swaps its box, as any list.
+        let written = key_slot.is_some()
+            || (kind.scalar == ScalarKind::ColorSpace && kind.shape != Shape::List);
+        if !written {
             // In, checked, back out: the value comes back as the field holds it, in the
             // canonical form of its kind (`120` for a rate is `120/1`).
             reference.swap(field, value).map_err(|_| wrong.clone())?;
@@ -278,18 +292,12 @@ impl SettingsRegistry {
             reference.swap(field, value).map_err(|_| wrong)?;
             return combined;
         }
-        // A key of a setting per key holds a scalar; a color space takes the value without
-        // giving its own back: the former value is read, then put back in its turn.
-        let mut former = read_at(&*reference, field, key_slot);
-        let put = |reference: &mut dyn crate::decl::SettingSetValue, value: &mut SettingValue| {
-            match key_slot {
-                Some(_) => write_at(reference, field, key_slot, value),
-                None => reference.swap(field, value),
-            }
-        };
-        put(&mut *reference, value).map_err(|_| wrong.clone())?;
+        // A key holds a scalar, a color space no heap: the former value is read, the value
+        // written, checked, and the former written back; the value is left as it came.
+        let former = read_at(&*reference, field, key_slot);
+        write_at(&mut *reference, field, key_slot, value).map_err(|_| wrong.clone())?;
         let combined = checked(&*reference);
-        put(&mut *reference, &mut former).map_err(|_| wrong)?;
+        write_at(&mut *reference, field, key_slot, &former).map_err(|_| wrong)?;
         if !former.is_scalar() {
             self.leaving.push(former);
         }
@@ -703,6 +711,10 @@ impl SettingsRegistry {
                 ctx
             }
         };
+        // A platform file swapped in, compiled or not: its conditions and limits apply.
+        if shape.is_none() && matches!(layer, FileLayer::Platform(_)) {
+            self.apply_platforms(true);
+        }
         match shape {
             // Compiled off the frame: swapped in, the former one handed back.
             Some(mut compiled) => {
@@ -993,8 +1005,14 @@ impl SettingsRegistry {
             }
         }
         if limits != self.limits {
+            // Limits that differ only by their place in the file are taken for their place,
+            // and resolve nothing again.
+            let same_bounds = limits.len() == self.limits.len()
+                && limits.iter().zip(&self.limits).all(|((a, x), (b, y))| {
+                    a == b && x.min == y.min && x.max == y.max && x.platform == y.platform
+                });
             core::mem::swap(&mut self.limits, &mut limits);
-            if mark {
+            if mark && !same_bounds {
                 for (key, _) in &limits {
                     self.mark_everywhere(*key);
                 }
@@ -1015,7 +1033,7 @@ impl SettingsRegistry {
     /// values they replace leave to be freed off the frame.
     fn take_facts(
         &mut self,
-        facts: FactSet,
+        mut facts: FactSet,
         now: t3dd_base::Nanos,
         invocation: u64,
         subscribed: bool,
@@ -1024,40 +1042,45 @@ impl SettingsRegistry {
         let mut outcome = FactsOutcome::default();
         let settle = u64::from(self.own.fact_settle_ms).saturating_mul(NS_PER_MS);
         let mut any = false;
-        for (name, value) in facts.iter() {
-            let known = known_fact(name);
-            let derived = self.derived_facts.iter().any(|(fact, _)| *fact == name);
+        // The names and values move out of the set given: nothing is copied.
+        for (name, value) in facts.drain() {
+            let known = known_fact(&name);
+            let derived = self.derived_facts.iter().any(|(fact, _)| **fact == *name);
             if known.is_none() && !derived {
-                outcome.unknown.push(Box::from(name));
+                outcome.unknown.push(name);
+                out.released_fact_values.push(value);
                 continue;
             }
             // A value of this fact that waited is replaced.
             if let Some(at) = self
                 .waiting_facts
                 .iter()
-                .position(|waiting| &*waiting.name == name)
+                .position(|waiting| waiting.name == name)
             {
                 let gone = self.waiting_facts.swap_remove(at);
                 out.released_values.push(SettingValue::Text(gone.name));
                 out.released_fact_values.push(gone.value);
             }
-            let current = self.facts.get(name);
-            if current == value {
+            let current = self.facts.get(&name);
+            if *current == value {
+                out.released_values.push(SettingValue::Text(name));
+                out.released_fact_values.push(value);
                 continue;
             }
-            let gives_back = known.is_some_and(|fact| fact.means.gives_back(current, value));
+            let gives_back = known.is_some_and(|fact| fact.means.gives_back(current, &value));
             if gives_back && settle > 0 {
                 self.waiting_facts.push(WaitingFact {
-                    name: Box::from(name),
-                    value: value.clone(),
+                    name,
+                    value,
                     due: t3dd_base::Nanos(now.0.saturating_add(settle)),
                 });
                 outcome.waiting += 1;
             } else {
-                if let Some(former) = self.facts.replace(name, value.clone()) {
+                if let Some(former) = self.facts.replace(&name, value) {
                     out.released_fact_values.push(former);
                 }
-                self.mark_fact_readers(name);
+                self.mark_fact_readers(&name);
+                out.released_values.push(SettingValue::Text(name));
                 any = true;
                 outcome.applied += 1;
             }
@@ -1283,6 +1306,8 @@ impl SettingsRegistry {
             }
             if value_changed {
                 self.settle_running(key, ctx, previous, out);
+            } else {
+                release(previous, out);
             }
         }
     }

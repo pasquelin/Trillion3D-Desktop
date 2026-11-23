@@ -450,8 +450,13 @@ impl<T: SettingType> SettingType for Option<T> {
             (None, false) => Ok(()),
             (None, true) => {
                 *self = Some(T::take_value(value)?);
-                // What `take_value` left is empty of its kind: no heap to free.
-                *value = SettingValue::Empty;
+                // A text or a list taken leaves an empty box, which holds no heap: the value
+                // becomes empty, the former state of the field. A type that reads without
+                // taking (a color space a project names) leaves its text, kept to be freed off
+                // the frame with the buffer, never dropped here.
+                if !holds_heap(value) {
+                    *value = SettingValue::Empty;
+                }
                 Ok(())
             }
             (Some(_), false) => {
@@ -461,6 +466,15 @@ impl<T: SettingType> SettingType for Option<T> {
                 Ok(())
             }
         }
+    }
+}
+
+/// Whether `value` holds memory of the heap: a text or a list that is not empty.
+fn holds_heap(value: &SettingValue) -> bool {
+    match value {
+        SettingValue::Text(text) => !text.is_empty(),
+        SettingValue::List(items) => !items.is_empty(),
+        _ => false,
     }
 }
 

@@ -271,6 +271,9 @@ pub enum Refusal {
         /// The world that decides.
         authority: TrackId,
     },
+    /// `setting.address_invalid`: the name is that of a setting, the address after its `@`
+    /// is badly written.
+    AddressInvalid,
 }
 
 impl Refusal {
@@ -298,6 +301,7 @@ impl Refusal {
             Self::NotPerUser => codes::NOT_PER_USER,
             Self::UnknownUser => codes::UNKNOWN_USER,
             Self::ImposedByAuthority { .. } => codes::IMPOSED_BY_AUTHORITY,
+            Self::AddressInvalid => codes::ADDRESS_INVALID,
         })
     }
 }

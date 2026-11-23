@@ -380,3 +380,73 @@ fn a_cycle_through_a_fact_is_followed_through_what_settings_read() {
     // A fact that reads a setting reading nothing makes no cycle.
     assert!(freeze_with(&["thr.free"]).is_ok());
 }
+
+/// The scale of the text the system asks for.
+fn followed_scale(view: &t3dd_settings::FactView<'_>) -> SettingValue {
+    SettingValue::Float(view.float("platform.a11y.text_scale").unwrap_or(1.0))
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+struct PlatformFollow {
+    x: f64,
+    follow: f64,
+}
+
+const PLATFORM_FOLLOW_FIELDS: &[t3dd_reflect::FieldDesc] = &[
+    t3dd_reflect::FieldDesc::of::<f64>("x").with_unit(t3dd_reflect::Unit::Ratio),
+    t3dd_reflect::FieldDesc::of::<f64>("follow").with_unit(t3dd_reflect::Unit::Ratio),
+];
+
+/// `platform.follow` reads the family `platform.*`, which holds the setting `platform.x`
+/// and the facts `platform.a11y.*`.
+static PLATFORM_FOLLOW_SET: t3dd_settings::SettingSetDecl = t3dd_settings::SettingSetDecl {
+    domain: "platform",
+    type_name: "platform.settings",
+    group: t3dd_settings::GroupName::None,
+    settings: &[
+        base("platform.x", &[0]),
+        t3dd_settings::SettingDecl {
+            default: t3dd_settings::DefaultRule::Derived {
+                rule: followed_scale,
+                reads: &["platform.*"],
+            },
+            machine: t3dd_settings::MachineRule::Unstated,
+            ..base("platform.follow", &[1])
+        },
+    ],
+    new_default: |_| Box::new(PlatformFollow::default()),
+    check: None,
+};
+
+crate::sets::settings_set!(
+    PlatformFollow,
+    PLATFORM_FOLLOW_SET,
+    "platform.settings",
+    PLATFORM_FOLLOW_FIELDS,
+    [0 => x, 1 => follow,]
+);
+
+#[test]
+fn a_family_that_holds_a_setting_still_follows_its_facts() {
+    let mut second = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+    assert!(
+        second
+            .add_set(ModuleName("platform"), &PLATFORM_FOLLOW_SET)
+            .is_ok()
+    );
+    second.add_facts(FactSet::new().with("platform.a11y.text_scale", FactValue::Float(1.5)));
+    let mut registry = match second.freeze() {
+        Ok((registry, _)) => registry,
+        Err(error) => panic!("the registry freezes: {error}"),
+    };
+    assert_eq!(
+        value(&registry, "platform.follow"),
+        SettingValue::Float(1.5)
+    );
+    let larger = FactSet::new().with("platform.a11y.text_scale", FactValue::Float(2.0));
+    run(&mut registry, vec![SettingsEntry::Facts(larger)], 0);
+    assert_eq!(
+        value(&registry, "platform.follow"),
+        SettingValue::Float(2.0)
+    );
+}

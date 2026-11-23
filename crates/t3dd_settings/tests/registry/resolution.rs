@@ -88,7 +88,7 @@ fn shadow_profiles(registry: &DeclIndex) -> ParsedSettingsFile {
 fn with_profiles(
     files: impl Fn(&DeclIndex) -> Vec<ParsedSettingsFile>,
 ) -> (SettingsRegistry, Vec<Note>) {
-    // A first registry gives the keys the files name; the second takes the files.
+    // The index of the names gives the keys the files name; the registry takes them.
     let probe = names();
     let mut second = builder(HostProfile::Development);
     second.add_source_file(shadow_profiles(&probe));
@@ -126,22 +126,21 @@ fn starts_without_any_file() {
 #[test]
 fn six_sources_from_the_weakest_to_the_strongest() {
     let probe = names();
-    let index = &probe;
     let mut project = file(
-        index,
+        &probe,
         FileLayer::Project,
         "settings/project.toml",
         &[("shadow.softness", SettingValue::Float(0.25))],
     );
     project.platform_order = Some(vec![name_key("big")]);
     let platform = file(
-        index,
+        &probe,
         FileLayer::Platform(name_key("big")),
         "settings/platforms/big.toml",
         &[("shadow.softness", SettingValue::Float(0.375))],
     );
     let user = file(
-        index,
+        &probe,
         FileLayer::User,
         "settings.json",
         &[("shadow.softness", SettingValue::Float(0.625))],
@@ -254,10 +253,9 @@ fn source_list_shows_what_comes_back() {
 #[test]
 fn same_inputs_same_result() {
     let probe = names();
-    let index = &probe;
     let make = |reverse: bool| {
         let mut project = file(
-            index,
+            &probe,
             FileLayer::Project,
             "settings/project.toml",
             &[("shadow.softness", SettingValue::Float(0.25))],
@@ -266,7 +264,7 @@ fn same_inputs_same_result() {
         let mut files = vec![
             project,
             file(
-                index,
+                &probe,
                 FileLayer::Platform(name_key("a")),
                 "settings/platforms/a.toml",
                 &[
@@ -275,7 +273,7 @@ fn same_inputs_same_result() {
                 ],
             ),
             file(
-                index,
+                &probe,
                 FileLayer::Platform(name_key("b")),
                 "settings/platforms/b.toml",
                 &[("shadow.softness", SettingValue::Float(0.5))],
@@ -317,7 +315,6 @@ fn same_inputs_same_result() {
 #[test]
 fn platform_order_is_written_order() {
     let probe = names();
-    let index = &probe;
     let make = |order: [&str; 2]| {
         let mut project =
             ParsedSettingsFile::new(origin(FileLayer::Project, "settings/project.toml"));
@@ -325,13 +322,13 @@ fn platform_order_is_written_order() {
         let mut second = builder(HostProfile::Development);
         second.add_source_file(project);
         second.add_source_file(file(
-            index,
+            &probe,
             FileLayer::Platform(name_key("a")),
             "a.toml",
             &[("shadow.softness", SettingValue::Float(0.25))],
         ));
         second.add_source_file(file(
-            index,
+            &probe,
             FileLayer::Platform(name_key("b")),
             "b.toml",
             &[("shadow.softness", SettingValue::Float(0.75))],
@@ -907,8 +904,9 @@ fn what_comes_back_is_what_the_resolution_admits() {
     let Some(back) = &provenance.rows[0].would_return else {
         panic!("something comes back");
     };
-    assert!(
-        !matches!(back.position, Position::Profile { .. }),
+    assert_eq!(
+        back.position,
+        Position::Default { derived: false },
         "{back:?}"
     );
 }
@@ -965,6 +963,24 @@ fn lines_moved_only_update_the_places() {
     let mut prepared = t3dd_settings::prepare_source(&held, moved);
     assert!(prepared.moved && !prepared.shape_changed && prepared.changed.is_empty());
     // Without its shape compiled off the frame, the swap says so and keeps the profiles.
+    let origin_of_winner = |registry: &SettingsRegistry| {
+        registry
+            .provenance(key(registry, "shadow.cascades"), Address::Common)
+            .and_then(|provenance| {
+                provenance.rows[0]
+                    .candidates
+                    .iter()
+                    .find(|candidate| !candidate.masked)
+                    .map(|candidate| {
+                        (
+                            candidate.position,
+                            candidate.value.clone(),
+                            candidate.origin,
+                        )
+                    })
+            })
+    };
+    let before = origin_of_winner(&registry);
     let (replies, _, _) = run(
         &mut registry,
         vec![SettingsEntry::SwapSource(Box::new(prepared.clone()))],
@@ -975,8 +991,11 @@ fn lines_moved_only_update_the_places() {
         [ReplyOutcome::Swapped(swap)]
             if swap.errors.iter().any(|error| error.code == codes::SHAPE_NOT_COMPILED)
     ));
+    assert_eq!(origin_of_winner(&registry), before);
     // Compiled by the task that reads the files: the places are read again.
-    registry.profile_compiler().compile(&mut prepared);
+    registry
+        .profile_compiler()
+        .compile(&mut prepared, registry.registry_settings());
     assert!(prepared.shape.is_some());
     let (replies, version, out) = run(
         &mut registry,
@@ -999,5 +1018,183 @@ fn lines_moved_only_update_the_places() {
     assert!(
         matches!(winner.origin, t3dd_settings::ValueOrigin::File(at) if at.line > 10),
         "{winner:?}"
+    );
+}
+
+#[test]
+fn the_depth_of_profiles_given_at_each_compilation_applies() {
+    let (mut registry, _) = with_profiles(|_| Vec::new());
+    let probe = names();
+    let mut compiler = registry.profile_compiler();
+    // A chain of three profiles: within the depth of 8, beyond a depth of 1.
+    let chain = |depth_one: bool| {
+        let mut parsed = ParsedSettingsFile::new(origin(
+            FileLayer::ProjectProfiles,
+            "settings/profiles/chain.toml",
+        ));
+        parsed.profiles = vec![
+            profile(&probe, "render.shadow_budget", "c0", Some("c1"), &[]),
+            profile(&probe, "render.shadow_budget", "c1", Some("c2"), &[]),
+            profile(
+                &probe,
+                "render.shadow_budget",
+                "c2",
+                None,
+                &[(
+                    "shadow.softness",
+                    SettingValue::Float(if depth_one { 0.25 } else { 0.75 }),
+                )],
+            ),
+        ];
+        parsed
+    };
+    let mut held = t3dd_settings::SourceSnapshot::default();
+    let compiled_notes = |registry: &mut SettingsRegistry,
+                          compiler: &mut t3dd_settings::ProfileCompiler,
+                          held: &mut t3dd_settings::SourceSnapshot,
+                          depth_one: bool| {
+        let mut prepared = t3dd_settings::prepare_source(held, chain(depth_one));
+        compiler.compile(&mut prepared, registry.registry_settings());
+        *held = prepared.snapshot.clone();
+        let notes: Vec<_> = prepared
+            .shape
+            .as_ref()
+            .map(|shape| shape.notes().to_vec())
+            .unwrap_or_default();
+        run(
+            registry,
+            vec![SettingsEntry::SwapSource(Box::new(prepared))],
+            0,
+        );
+        notes
+    };
+    let notes = compiled_notes(&mut registry, &mut compiler, &mut held, false);
+    assert!(
+        !notes
+            .iter()
+            .any(|note| note.code == codes::PROFILE_TOO_DEEP),
+        "{notes:?}"
+    );
+    // The file of the project lowers the depth: the next compilation reads it.
+    let project = file(
+        &probe,
+        FileLayer::Project,
+        "settings/project.toml",
+        &[("setting.max_profile_depth", SettingValue::Unsigned(1))],
+    );
+    let mut project =
+        t3dd_settings::prepare_source(&t3dd_settings::SourceSnapshot::default(), project);
+    compiler.compile(&mut project, registry.registry_settings());
+    run(
+        &mut registry,
+        vec![SettingsEntry::SwapSource(Box::new(project))],
+        0,
+    );
+    assert_eq!(
+        value(&registry, "setting.max_profile_depth"),
+        SettingValue::Unsigned(1)
+    );
+    // It takes effect once the files of settings reload.
+    let reload = SettingsEntry::Reloaded(t3dd_settings::Reloaded {
+        target: t3dd_settings::ReloadTarget::Resource("settings_files"),
+        module: None,
+        track: None,
+    });
+    run(&mut registry, vec![reload], 0);
+    assert_eq!(registry.registry_settings().max_profile_depth, 1);
+    let notes = compiled_notes(&mut registry, &mut compiler, &mut held, true);
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.code == codes::PROFILE_TOO_DEEP),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn limits_that_only_moved_resolve_nothing_again() {
+    let (mut registry, _) = limited_with(false, |_, _| {});
+    let probe = names();
+    let platform = |shift: u32| {
+        let mut parsed = ParsedSettingsFile::new(origin(
+            FileLayer::Platform(name_key("handheld")),
+            "settings/platforms/handheld.toml",
+        ));
+        parsed.limits = vec![
+            FileLimit {
+                key: key(&probe, "shadow.cascades"),
+                min: None,
+                max: Some(SettingValue::Unsigned(3)),
+                at: position(6 + usize::try_from(shift).unwrap_or_default()),
+            },
+            FileLimit {
+                key: key(&probe, "shadow.softness"),
+                min: Some(SettingValue::Float(0.25)),
+                max: None,
+                at: position(7 + usize::try_from(shift).unwrap_or_default()),
+            },
+        ];
+        parsed
+    };
+    let held =
+        t3dd_settings::prepare_source(&t3dd_settings::SourceSnapshot::default(), platform(0))
+            .snapshot;
+    // An empty line inserted above the limits: read again, nothing resolves again.
+    let mut prepared = t3dd_settings::prepare_source(&held, platform(1));
+    assert!(prepared.moved && !prepared.shape_changed);
+    registry
+        .profile_compiler()
+        .compile(&mut prepared, registry.registry_settings());
+    let (_, version, out) = run(
+        &mut registry,
+        vec![SettingsEntry::SwapSource(Box::new(prepared))],
+        0,
+    );
+    assert!(
+        version.is_none() && out.events.is_empty(),
+        "{:?}",
+        out.events
+    );
+    let refused = write(&mut registry, "shadow.cascades", SettingValue::Unsigned(5));
+    let Err(t3dd_settings::Refusal::BeyondDeviceLimit { at, .. }) = refused else {
+        panic!("refused beyond the limit: {refused:?}");
+    };
+    assert_eq!(at.line, 8);
+}
+
+#[test]
+fn an_argument_for_an_output_beyond_the_device_fails_the_freeze() {
+    let probe = names();
+    let mut project = ParsedSettingsFile::new(origin(FileLayer::Project, "settings/project.toml"));
+    project.platform_order = Some(vec![name_key("handheld")]);
+    let mut platform = ParsedSettingsFile::new(origin(
+        FileLayer::Platform(name_key("handheld")),
+        "settings/platforms/handheld.toml",
+    ));
+    platform.limits = vec![FileLimit {
+        key: key(&probe, "frame.output.rate_hz"),
+        min: None,
+        max: Some(SettingValue::Rate(t3dd_base::Rate::new_const(60, 1))),
+        at: position(2),
+    }];
+    let mut second = builder(HostProfile::Development);
+    second.add_source_file(project);
+    second.add_source_file(platform);
+    // An argument for an output not born yet: checked at the end of the freeze too.
+    second.add_command_line(&[t3dd_settings::CommandLineSetting {
+        target: Box::from("frame.output.rate_hz@output:wall"),
+        value: EntryValue::Value(SettingValue::Unsigned(120)),
+        argument: 4,
+    }]);
+    let Err(t3dd_settings::SettingsError::CommandLine {
+        argument, refusal, ..
+    }) = second.freeze()
+    else {
+        panic!("an output beyond the device is refused at the start");
+    };
+    assert_eq!(argument, 4);
+    assert!(
+        matches!(refusal, t3dd_settings::Refusal::BeyondDeviceLimit { .. }),
+        "{refusal:?}"
     );
 }

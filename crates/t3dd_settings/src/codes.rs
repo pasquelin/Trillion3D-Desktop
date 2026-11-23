@@ -52,6 +52,11 @@ t3dd_base::error_code!(
     pub NOT_PER_TRACK = "setting.not_per_track"
 );
 t3dd_base::error_code!(
+    /// An address badly written after the `@` of a name of setting that exists
+    /// (`name@world`, `name@output:stage`, `name@user:profile`).
+    pub ADDRESS_INVALID = "setting.address_invalid"
+);
+t3dd_base::error_code!(
     /// A track address that names no live track.
     pub UNKNOWN_TRACK = "setting.unknown_track"
 );
@@ -170,6 +175,7 @@ pub static ALL: &[&ErrorCode] = &[
     &LIST_TOO_LONG,
     &NOT_PER_TRACK,
     &UNKNOWN_TRACK,
+    &ADDRESS_INVALID,
     &NOT_PER_OUTPUT,
     &UNKNOWN_OUTPUT,
     &NOT_PER_USER,

@@ -138,6 +138,26 @@ fn global_setting_refused_from_scene() {
         registry.effective(cascades, world),
         Some(&SettingValue::Unsigned(5))
     );
+    // A setting per world whose sources leave the scene out is refused from it.
+    let scene = file(
+        &index,
+        FileLayer::Scene(track(0)),
+        "scenes/main.scene",
+        &[(
+            "kit.steps",
+            SettingValue::List(Box::new([SettingValue::Unsigned(3)])),
+        )],
+    );
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![t3dd_settings::SettingsEntry::SwapSource(prepared(scene))],
+        0,
+    );
+    assert!(matches!(
+        replies.as_slice(),
+        [ReplyOutcome::Swapped(swap)]
+            if swap.errors.iter().any(|error| error.code == codes::SOURCE_NOT_ALLOWED)
+    ));
 }
 
 #[test]
@@ -464,12 +484,25 @@ fn removed_contexts_go() {
 
 #[test]
 fn a_user_profile_is_created_once() {
-    let mut registry = registry_with(FactSet::new());
+    let mut registry =
+        registry_with(FactSet::new().with("platform.a11y.text_scale", FactValue::Float(1.5)));
     assert!(registry.user_create(profile("player")).is_ok());
+    let scale = key(&registry, "ui_access.text_scale");
+    let person = Address::User(profile("player"));
+    let before = registry.effective(scale, person).cloned();
+    // The fact changes, then the profile is created again: refused, its values kept.
+    let facts = FactSet::new().with("platform.a11y.text_scale", FactValue::Float(1.0));
+    run(
+        &mut registry,
+        vec![t3dd_settings::SettingsEntry::Facts(facts)],
+        0,
+    );
     let Err(error) = registry.user_create(profile("player")) else {
         panic!("a live profile is not created again");
     };
     assert_eq!(error.code(), Some(codes::USER_PROFILE_EXISTS));
+    assert_eq!(registry.effective(scale, person).cloned(), before);
+    assert_eq!(before, Some(SettingValue::Float(1.5)));
 }
 
 #[test]
