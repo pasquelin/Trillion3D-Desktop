@@ -4210,6 +4210,18 @@ le bloc « Validation » ne changent pas.
 | 2 | à sa fin, un registre dont le dossier n'a aucun `.ckpt` efface son `<jeton>.lock` pendant qu'il le tient ; au gel, et dans le ménage hors frame, un registre récolte les `.lock` et `.new` libres des dossiers sans `.ckpt` (prendre le verrou, vérifier, effacer pendant qu'il est tenu, rendre) ; les sous-dossiers vides `<jeton>/<commande>/` partent avec leur dossier | §3.4 |
 | 3 | `job.list {resumable: true}` saute un point introuvable à la lecture | §3.4 |
 | 4 | une attente du stockage pendant le rendu d'un dossier adopté garde le dossier adopté ; une erreur de rendu après un lancement réussi ou un refus est un avertissement, pas l'erreur de l'appel | §3.4 |
+| 5 | `StorageOp::RemoveFolder` (efface un dossier vide) ; le ménage décide une fois par point de reprise et garde sa décision dans le travail jusqu'à ce qu'elle soit faite (un pas rejoué pose les mêmes opérations au stockage) ; ses échecs ne font pas échouer le travail, la récolte suivante réessaie ; une commande à points ne change son résultat qu'une fois le point écrit | §3.4, §3.6 |
+
+**Amendement 17 (2026-11-23, validé par DEC-233)** : ce que le septième passage de conformité de `commandes-L1` a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | « un pas rejoué pose les mêmes opérations » (amendement 16 point 5) vaut pour **toutes** ses opérations, lectures comprises : un pas rejoué repose chaque lecture du ménage, que le journal de rejeu lui rend dans l'ordre ; seul le choix est gardé dans le travail, jamais une lecture sautée | §3.4, §3.6 |
+| 2 | la récolte (amendement 16 point 2) lit d'abord sans verrou, comme `job.list` ; elle ne prend le `.lock` que d'un dossier vu sans `.ckpt` et revérifie sous le verrou ; un registre retient pour sa vie les jetons vus avec des points et ne les revisite pas au ménage (le gel suivant les revoit) ; aucun verrou de récolte n'est tenu pendant une attente du stockage ni pendant la pause d'un travail | §3.4 |
+| 3 | un point de reprise s'écrit **sans copie gardée** : c'est l'état d'un travail en cours, pas un fichier du projet, et le renommage atomique suffit à ne jamais le perdre à moitié ; `PersistOptions` dit si une écriture garde des copies ; « jamais zéro copie gardée » (§3.6, `persist.backups_kept`) vaut pour les fichiers du projet et de l'utilisateur | §3.4, §3.6 |
+| 4 | une récolte efface sous le verrou les temporaires d'une écriture coupée d'un dossier sans `.ckpt` avant son `.lock` ; un dossier qui garde un autre fichier garde son `.lock` (la récolte suivante le revoit) | §3.4 |
+| 5 | après un lancement ou un refus, une reprise dont le rendu du dossier attend ne refait pas sa prise : elle ne la refait que si la reprise est encore à lancer ou réservée | §3.4 |
+| 6 | la fin d'un registre fait des entrées-sorties : l'hôte le détruit hors d'une frame ; la documentation de `Registry` le dit | §3.4, §4 |
 
 ## 16. Validation
 

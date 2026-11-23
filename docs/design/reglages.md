@@ -3199,6 +3199,8 @@ le bloc « Validation » ne changent pas.
 | 6 | la longueur d'un nom (`t3dd_base::NAME_MAX_BYTES`) se vérifie à l'ajout de l'ensemble au registre ; la macro vérifie la grammaire par `t3dd_reflect::derive_support::is_name_segment` | §3.3 |
 | 7 | syntaxe de la macro, chaque attribut à un champ de `SettingDecl` : `selects = group("…")` ou `free("…")`, `rebuilds = [...]`, `renamed_from = [...]`, `deprecated(replaced_by = "…", removed_in = "…")`, `resource("nom")` pour la cible de rechargement, `domain.field.*` pour un réglage par clé ; un ensemble dit son `domain`, un `group` sur l'ensemble ou sur chaque champ ; `writer`, `sources`, `origin` et une description sont exigés pour chaque réglage | §3.3, §4 |
 | 8 | le passage de `own.rs` à la dérivation (amendement 3 point 8) demandera `extern crate self as t3dd_settings;` | §14 |
+| 9 | un ancien nom (`renamed_from`) d'un réglage par clé a la forme `domaine.ancien.*` ; la macro refuse à la compilation un ancien nom par clé sans `.*` final (sans lui, toutes les clés recevraient le même ancien nom et le gel refuserait l'ensemble pour un doublon). Le remplaçant d'un `deprecated` n'a pas cette exigence : un réglage par clé peut être remplacé par un réglage simple | §3.3, §4 |
+| 10 | un nom qui n'a qu'un segment (groupe, jeu de clés, `rebuilds`, `selects`, ressource rechargée) se vérifie en entier par `is_name_segment` : un point y est refusé | §3.3 |
 
 ## 16. Validation
 
