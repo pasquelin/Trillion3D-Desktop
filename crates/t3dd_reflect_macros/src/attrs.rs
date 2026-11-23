@@ -46,11 +46,13 @@ impl Display {
 /// Where the format of a time code comes from: `timecode(format = "…", drop_frame = …)`,
 /// or `timecode(format_field = "…")`.
 pub(crate) enum TimecodeSource {
-    /// A fixed format: the rate `num / den`, and the rule of dropped frame numbers.
+    /// A fixed format: the rate `num / den`, the rule of dropped frame numbers, and where
+    /// the format is written.
     Fixed {
         num: u32,
         den: u32,
         drop_frame: bool,
+        at: Span,
     },
     /// The neighbor field that holds the format, by its stable name.
     Field(LitStr),
@@ -304,6 +306,7 @@ fn timecode_value(meta: &ParseNestedMeta) -> syn::Result<TimecodeSource> {
                 num,
                 den,
                 drop_frame: drop_frame.unwrap_or(false),
+                at: format.span(),
             })
         }
         (None, Some(field)) if drop_frame.is_none() => Ok(TimecodeSource::Field(field)),

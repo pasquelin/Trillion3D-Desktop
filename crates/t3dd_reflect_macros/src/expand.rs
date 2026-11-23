@@ -7,9 +7,12 @@
 //! the unit, the color space or the format of a time code a text names, whether a name
 //! follows the grammar), the expansion asks the compiler through the constants of
 //! `t3dd_reflect::derive_support`; a refusal there is a compile error placed at the field or
-//! the name, whose text names it. The names the expansion makes are hygienic
-//! (`Span::mixed_site`), and the items of the prelude are named by their full paths: an
-//! expression of `default = …` sees only the names of its own crate, and `Self`.
+//! the name, whose text names it (a check that reads an attribute is written at the
+//! attribute, its path spelled there, so that the compiler points at it). The names the
+//! expansion makes are hygienic (`Span::mixed_site`), the trait it needs is brought in
+//! without a name (`as _`), and the items of the prelude and the macros of `core` are named
+//! by their full paths: an expression of `default = …` sees only the names of its own crate,
+//! and `Self`.
 
 use std::collections::HashSet;
 
@@ -139,7 +142,7 @@ fn panic_text(text: &str) -> LitStr {
 /// A check at compile time, placed at `span`: `condition`, or a refusal that says `text`.
 fn check_at(span: Span, condition: &TokenStream, text: &str) -> TokenStream {
     let text = panic_text(text);
-    quote_spanned!(span => assert!(#condition, "{}", #text);)
+    quote_spanned!(span => ::core::assert!(#condition, "{}", #text);)
 }
 
 /// The checks that each former name of `aliases` follows `rule` (a test of `derive_support`),
@@ -151,7 +154,13 @@ fn check_aliases(
 ) -> TokenStream {
     aliases
         .iter()
-        .map(|alias| check_at(alias.span(), &quote!(#rule(#alias)), &refusal(&alias.value())))
+        .map(|alias| {
+            check_at(
+                alias.span(),
+                &quote!(#rule(#alias)),
+                &refusal(&alias.value()),
+            )
+        })
         .collect()
 }
 
@@ -195,14 +204,12 @@ struct FieldCode {
 }
 
 /// Writes the descriptor of a reflected field and the checks of its attributes; `owner`
-/// names the type in the messages, `siblings` are the fields beside it, `named` whether the
-/// field is named (not by its rank).
+/// names the type in the messages, `siblings` are the fields beside it.
 fn field_code(
     r: &TokenStream,
     field: &FieldInfo,
     owner: &str,
     siblings: &[FieldInfo],
-    named: bool,
 ) -> syn::Result<FieldCode> {
     let ty = field.ty;
     let attrs = &field.attrs;
@@ -213,7 +220,8 @@ fn field_code(
     let mut checks = TokenStream::new();
     let label = format!("the field `{name}` of `{owner}`");
 
-    if named {
+    // A field by rank is named by its rank: only a named field has a name to check.
+    if matches!(field.member, Member::Named(_)) {
         checks.extend(check_at(
             field.name_span,
             &quote!(#r::derive_support::is_name_segment(#name)),
@@ -239,7 +247,7 @@ fn field_code(
         desc.extend(quote!(.with_value_kind(#r::ValueKind::TextKey)));
         checks.extend(check_at(
             span,
-            &quote!(matches!(#item_kind, #r::ValueKind::Text)),
+            &quote!(::core::matches!(#item_kind, #r::ValueKind::Text)),
             &format!("{label} is `text_key`: it holds a text, a list of texts or an optional text"),
         ));
     }
@@ -250,15 +258,18 @@ fn field_code(
                     num,
                     den,
                     drop_frame,
+                    at,
                 } => {
                     let refusal = panic_text(&format!(
                         "the format {num}/{den} of the time code of {label} is refused: a rate \
                          above zero, whole or n × 1000 / 1001, its images of a second within 16 \
                          bits, and dropped frame numbers only at 30000/1001 and 60000/1001"
                     ));
-                    quote!(#r::TimecodeFormatSource::Fixed(
-                        #r::derive_support::checked_timecode_format(#num, #den, #drop_frame, #refusal)
-                    ))
+                    // Written at the attribute, so that a refusal points at the format.
+                    let checked = quote_spanned!(*at => ::t3dd_reflect::derive_support::checked_timecode_format(
+                        #num, #den, #drop_frame, #refusal
+                    ));
+                    quote!(#r::TimecodeFormatSource::Fixed(#checked))
                 }
                 TimecodeSource::Field(format_field) => {
                     let wanted = format_field.value();
@@ -275,7 +286,7 @@ fn field_code(
                     let format_ty = sibling.ty;
                     checks.extend(check_at(
                         format_field.span(),
-                        &quote!(matches!(
+                        &quote!(::core::matches!(
                             <#format_ty as #r::Reflected>::VALUE_KIND,
                             #r::ValueKind::TimecodeFormat
                         )),
@@ -290,13 +301,13 @@ fn field_code(
             desc.extend(quote!(.with_value_kind(#r::ValueKind::Timecode { format: #source })));
             checks.extend(check_at(
                 span,
-                &quote!(matches!(#item_kind, #r::ValueKind::Timecode { .. })),
+                &quote!(::core::matches!(#item_kind, #r::ValueKind::Timecode { .. })),
                 &format!("{label} says where the format of its time code comes from, but holds none"),
             ));
         }
         None => checks.extend(check_at(
             span,
-            &quote!(!matches!(#item_kind, #r::ValueKind::Timecode { .. })),
+            &quote!(!::core::matches!(#item_kind, #r::ValueKind::Timecode { .. })),
             &format!("ecs.timecode_without_format: {label}: add `timecode(format = …)` or `timecode(format_field = …)`"),
         )),
     }
@@ -310,7 +321,7 @@ fn field_code(
              integer bounds within what its integer holds, the least first"
         ));
         desc.extend(
-            quote_spanned!(span => .with_range(#r::derive_support::checked_range(
+            quote_spanned!(span => .with_range(::t3dd_reflect::derive_support::checked_range(
                 #r::derive_support::number_kind(#item_kind, <#ty as #r::Reflected>::TYPE_DESC),
                 #min,
                 #max,
@@ -346,7 +357,7 @@ fn field_code(
             unit.value()
         ));
         desc.extend(quote_spanned!(unit.span() => .with_unit(
-            #r::derive_support::checked_unit(#unit, #refusal)
+            ::t3dd_reflect::derive_support::checked_unit(#unit, #refusal)
         )));
     }
     if let Some(space) = &attrs.color_space {
@@ -358,7 +369,7 @@ fn field_code(
             space.value()
         ));
         desc.extend(quote_spanned!(space.span() => .with_color_space(
-            #r::derive_support::checked_color_space(#space, #refusal)
+            ::t3dd_reflect::derive_support::checked_color_space(#space, #refusal)
         )));
     } else if matches!(attrs.editor.display, Some(Display::Color)) {
         return Err(syn::Error::new(
@@ -569,7 +580,7 @@ fn derive_struct(
     let mut descs = Vec::new();
     let mut checks = type_checks(&r, ident, attrs, stable_name);
     for field in &reflected {
-        let code = field_code(&r, field, &owner, &fields, shape == Shape::Named)?;
+        let code = field_code(&r, field, &owner, &fields)?;
         descs.push(code.desc);
         checks.extend(code.checks);
     }
@@ -648,7 +659,7 @@ fn derive_struct(
 
     Ok(quote! {
         const _: () = {
-            use #r::derive_support::WithoutDefault;
+            use #r::derive_support::WithoutDefault as _;
             impl #r::Reflected for #ident {
                 const VALUE_KIND: #r::ValueKind = #value_kind;
                 const TYPE_DESC: &'static #r::TypeDesc = &#type_desc;
@@ -801,7 +812,7 @@ fn derive_enum(
         )?;
         let mut descs = Vec::new();
         for field in &reflected {
-            let code = field_code(&r, field, &label, &fields, shape == Shape::Named)?;
+            let code = field_code(&r, field, &label, &fields)?;
             descs.push(code.desc);
             checks.extend(code.checks);
         }
@@ -945,7 +956,7 @@ fn derive_enum(
     let (other, visitor, make) = (local("other"), local("visitor"), local("make"));
     Ok(quote! {
         const _: () = {
-            use #r::derive_support::WithoutDefault;
+            use #r::derive_support::WithoutDefault as _;
             impl #r::Reflected for #ident {
                 const VALUE_KIND: #r::ValueKind = #value_kind;
                 const TYPE_DESC: &'static #r::TypeDesc = &#type_desc;

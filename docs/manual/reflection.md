@@ -70,7 +70,9 @@ and checks it, and its fields then take no `default`.
 
 A structure without `Default` starts field by field: each field from its `default = expr`
 (`default` alone is the `Default` of the field's type; the expression may name `Self`), or
-else from the starting value of its type. When one field has neither, the structure has no
+else from the starting value of its type. A `skip` field, which the reflection does not
+describe, starts from its `default` or else from the `Default` of its type. When one field
+has neither, the structure has no
 starting value: it can be loaded and edited in place, but not created from nothing. Only a
 structure whose every field has a `default` shows its starting value in its description, the
 one a command reads for its arguments.

@@ -11,10 +11,10 @@ use t3dd_base::{
 use t3dd_collections::intern;
 use t3dd_math::{Vec3, WorldPosition};
 use t3dd_reflect::{
-    CellCoords, FieldDesc, Reflected, TypeDesc, ValueKind, VariantDesc, shape_hash,
+    CellCoords, FieldDesc, Reflected, TypeDesc, TypeKind, ValueKind, VariantDesc, shape_hash,
 };
 
-use t3dd_reflect::derive_support::{edited_together, is_stable_name};
+use t3dd_reflect::derive_support::{edited_together, is_name_segment, is_stable_name};
 
 use crate::Outcome;
 use crate::derived;
@@ -374,12 +374,56 @@ fn values_go_from_one_twin_to_the_other() -> Outcome {
     Ok(())
 }
 
+/// Checks every name of `desc` against the grammar the derivation checks, down to the types
+/// of its fields, each type once: its stable name and former names (`module.name`), the
+/// names and former names of its named fields and of its variants (`[a-z][a-z0-9_]*`), the
+/// settings that quantize a field (`domain.name`).
+fn names_follow_the_grammar(desc: &'static TypeDesc, seen: &mut Vec<&'static str>) -> Outcome {
+    if seen.contains(&desc.stable_name) {
+        return Ok(());
+    }
+    seen.push(desc.stable_name);
+    let owner = desc.stable_name;
+    for name in core::iter::once(&owner).chain(desc.aliases) {
+        if !is_stable_name(name) {
+            return Err(format!("the stable name `{name}` of `{owner}`").into());
+        }
+    }
+    let mut fields: Vec<(TypeKind, &'static [FieldDesc])> = vec![(desc.kind, desc.fields)];
+    for variant in desc.variants {
+        for name in core::iter::once(&variant.name).chain(variant.aliases) {
+            if !is_name_segment(name) {
+                return Err(format!("the variant `{name}` of `{owner}`").into());
+            }
+        }
+        fields.push((variant.kind, variant.fields));
+    }
+    for (kind, fields) in fields {
+        for field in fields {
+            // A field by rank, or the item of a container, is named by the reflection.
+            let named = kind == TypeKind::Struct;
+            if named && !is_name_segment(field.name) {
+                return Err(format!("the field `{}` of `{owner}`", field.name).into());
+            }
+            if let Some(alias) = field.aliases.iter().find(|alias| !is_name_segment(alias)) {
+                return Err(format!("the former name `{alias}` of `{owner}`").into());
+            }
+            if let Some(setting) = field.quantize.filter(|setting| !is_stable_name(setting)) {
+                return Err(format!("the setting `{setting}` of `{owner}`").into());
+            }
+            names_follow_the_grammar(field.type_desc(), seen)?;
+        }
+    }
+    Ok(())
+}
+
 #[test]
-fn every_type_by_hand_is_described() {
-    // The list of the tests of the reflection: each of its types, by hand or provided, has a
-    // stable name that follows the grammar the derivation checks.
+fn every_type_by_hand_is_described() -> Outcome {
+    // The list of the tests of the reflection: each of its types, by hand or provided, has
+    // names that follow the grammar the derivation checks.
+    let mut seen = Vec::new();
     for desc in handwritten::declared() {
-        assert!(is_stable_name(desc.stable_name), "{}", desc.stable_name);
+        names_follow_the_grammar(desc, &mut seen)?;
     }
     // The types of the tests of the reflection without a twin.
     let handwritten::TimecodePair(stamps) = handwritten::TimecodePair::default();
@@ -387,4 +431,5 @@ fn every_type_by_hand_is_described() {
     assert_eq!(handwritten::TRACK_FIELDS.len(), 21);
     assert_eq!(handwritten::SPAWN_FIELDS.len(), 13);
     assert!(handwritten::Track::starting().is_some());
+    Ok(())
 }

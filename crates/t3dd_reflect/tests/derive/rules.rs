@@ -29,15 +29,20 @@ pub struct Wrapped {
     pub offset: Offset,
 }
 
-/// Reads `{ key: number }` into `target`: the error, if any.
-fn read_one(target: &mut dyn Reflect, key: &str, number: E<'_>) -> Option<ReflectError> {
+/// Reads `events` into `target`: the first error, if any.
+fn read_events(target: &mut dyn Reflect, events: &[E<'_>]) -> Option<ReflectError> {
     let mut reader = ReflectReader::new(target, UnknownFields::Refuse, NameRule::Intern);
-    for event in [E::TableStart, E::Key(key), number, E::TableEnd] {
-        if let Err(refusal) = reader.push(event, TextSpan::NONE) {
+    for event in events {
+        if let Err(refusal) = reader.push(*event, TextSpan::NONE) {
             return Some(refusal.error);
         }
     }
     reader.finish().err().map(|refusal| refusal.error)
+}
+
+/// Reads `{ key: number }` into `target`: the error, if any.
+fn read_one(target: &mut dyn Reflect, key: &str, number: E<'_>) -> Option<ReflectError> {
+    read_events(target, &[E::TableStart, E::Key(key), number, E::TableEnd])
 }
 
 #[test]
@@ -152,9 +157,28 @@ fn a_variant_of_several_fields_without_starting_values_is_adopted() -> Outcome {
         RawHandle::new(2, NonZeroU32::MIN),
     );
     let pair = Tie::Pair { a, b };
-    // By the copy of the reflection: each field made from the field of the source. (The
-    // reader enters a variant at the starting values of its fields, and refuses this one,
-    // `NoDefault`: the rule of the reader, docs/design/ecs.md amendment 2, point 11.)
+    // The reader enters a variant at the starting values of its fields, and refuses this one,
+    // `NoDefault` (the rule of the reader, docs/design/ecs.md amendment 2, point 11); the
+    // value read into is left as it was.
+    let (a_text, b_text) = (a.to_string(), b.to_string());
+    let mut tie = Tie::Off;
+    let events = [
+        E::TableStart,
+        E::Key("pair"),
+        E::TableStart,
+        E::Key("a"),
+        E::Text(&a_text),
+        E::Key("b"),
+        E::Text(&b_text),
+        E::TableEnd,
+        E::TableEnd,
+    ];
+    assert_eq!(
+        read_events(&mut tie, &events),
+        Some(ReflectError::NoDefault)
+    );
+    assert_eq!(tie, Tie::Off);
+    // By the copy of the reflection: each field made from the field of the source.
     let mut tie = Tie::Off;
     tie.set_from(&pair)?;
     assert_eq!(tie, pair);
@@ -174,8 +198,18 @@ fn a_variant_of_several_fields_without_starting_values_is_adopted() -> Outcome {
         Err(ReflectError::NoDefault)
     );
     assert_eq!(
+        tie,
+        Tie::Counted(3),
+        "a refused variant leaves the value as it was"
+    );
+    assert_eq!(
         tie.select_variant_with(2, &7u32),
         Err(ReflectError::TypeMismatch)
+    );
+    assert_eq!(
+        tie,
+        Tie::Counted(3),
+        "a refused variant leaves the value as it was"
     );
     Ok(())
 }

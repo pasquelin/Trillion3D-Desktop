@@ -172,11 +172,7 @@ fn exported_catalog_round_trips() -> Outcome {
             .find(|desc| desc.stable_name == name)
             .ok_or("a type of the registry")?;
         assert_eq!((version, shape), (desc.version, desc.shape_hash), "{name}");
-        let aliases: Vec<&str> = list(entry, "aliases")?
-            .iter()
-            .filter_map(Value::as_str)
-            .collect();
-        assert_eq!(aliases, desc.aliases, "{name}");
+        assert_eq!(texts_of(entry, "aliases")?, desc.aliases, "{name}");
         assert_eq!(
             member(entry, "default")?.as_bool(),
             Some(desc.default_value.is_some())
@@ -209,11 +205,10 @@ fn exported_catalog_round_trips() -> Outcome {
     // Flags and the source of the format of a time code.
     let everything = list(named(entries, "demo.everything")?, "fields")?;
     let field = |name: &str| named(everything, name);
-    let flags: Vec<&str> = list(field("target")?, "flags")?
-        .iter()
-        .filter_map(Value::as_str)
-        .collect();
-    assert_eq!(flags, ["saved", "replicated", "entity_ref"]);
+    assert_eq!(
+        texts_of(field("target")?, "flags")?,
+        ["saved", "replicated", "entity_ref"]
+    );
     assert_eq!(text(field("target")?, "quantize")?, "net.position");
     let start = member(field("start")?, "value_format")?;
     assert_eq!(text(start, "rate")?, "30000/1001");
