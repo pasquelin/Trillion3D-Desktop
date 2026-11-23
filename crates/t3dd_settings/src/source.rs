@@ -10,6 +10,7 @@ use crate::address::UserProfileId;
 use crate::codes;
 use crate::fact::FactValue;
 use crate::index::{DeclIndex, Lookup, SettingKey};
+use crate::registry::shape::CompiledShape;
 use crate::value::SettingValue;
 
 /// A place in a text: line and column, from 1.
@@ -329,6 +330,9 @@ pub struct PreparedSource {
     /// Whether, the shape the same, the lines of its profiles, conditions or limits moved:
     /// the registry then reads their places again, and nothing else.
     pub moved: bool,
+    /// The shape of the files once this one is in, compiled off the frame by the
+    /// `ProfileCompiler` of the task that reads the files: what the settings task swaps in.
+    pub shape: Option<Box<CompiledShape>>,
     /// The errors of the file, kept for `setting.file.check`.
     pub errors: Vec<FileError>,
     /// The entries of absent modules, kept.
@@ -344,6 +348,7 @@ impl PreparedSource {
             changed: Vec::new(),
             shape_changed: false,
             moved: false,
+            shape: None,
             errors: Vec::new(),
             kept: Vec::new(),
         }
@@ -403,6 +408,7 @@ pub fn prepare_source(old: &SourceSnapshot, new: ParsedSettingsFile) -> Prepared
         changed,
         shape_changed,
         moved,
+        shape: None,
         errors,
         kept,
     }

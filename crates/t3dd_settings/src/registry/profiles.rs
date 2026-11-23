@@ -21,7 +21,7 @@ pub(crate) struct ProfileEntry {
 }
 
 /// A profile, flattened over its parents.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CompiledProfile {
     pub(crate) selector: SettingKey,
     pub(crate) name: NameKey,
@@ -42,7 +42,7 @@ impl CompiledProfile {
 }
 
 /// Every profile, by selector and name.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ProfileBook {
     profiles: Vec<CompiledProfile>,
     /// The selectors of the free profiles, the strongest first.

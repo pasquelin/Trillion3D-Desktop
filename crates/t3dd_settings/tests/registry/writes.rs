@@ -4,9 +4,9 @@
 use t3dd_base::{HostProfile, ModuleName, TrackId};
 use t3dd_reflect::{Admitted, NumericRange};
 use t3dd_settings::{
-    Address, CommandLineSetting, EntryValue, FileLayer, Refusal, ReloadTarget, Reloaded,
-    ReplyOutcome, SettingTarget, SettingValue, SettingsBatch, SettingsEntry, Source,
-    SourceSnapshot, VersionOut, WriteRequest, WriteStatus, prepare_source,
+    Address, CommandLineSetting, EntryValue, FileEntry, FileLayer, ParsedSettingsFile, ProfileDef,
+    Refusal, ReloadTarget, Reloaded, ReplyOutcome, SettingTarget, SettingValue, SettingsBatch,
+    SettingsEntry, Source, SourceSnapshot, VersionOut, WriteRequest, WriteStatus, prepare_source,
 };
 
 use crate::{builder, file, freeze, key, prepared, run, set, value, write, write_in};
@@ -498,7 +498,8 @@ fn former_values_leave_to_be_freed_off_the_frame() {
 
     // In a steady state, a batch frees nothing in the settings task, on any path: writes of
     // texts and lists, an optional text that fills and empties, a color space a project
-    // names, a write refused, a read of the provenance. The answers, the entries replaced,
+    // names, a write refused, a read of the provenance, a file of profiles that changes its
+    // shape (compiled off the frame, by the compiler of the task that reads the files). The answers, the entries replaced,
     // the values published and the names read all go to `released_*`, which the service
     // batch empties off the frame.
     let tracks = [TrackId::from_raw(0), TrackId::from_raw(1)];
@@ -508,8 +509,35 @@ fn former_values_leave_to_be_freed_off_the_frame() {
     let mut batch = SettingsBatch::new();
     batch.subscribed = true;
     let mut out = VersionOut::new();
+    let mut compiler = registry.profile_compiler();
+    let mut held = SourceSnapshot::default();
+    let demo = key(&registry, "render.demo");
+    let time_scale = key(&registry, "frame.time_scale");
     for step in 0..32_u64 {
         let parity = step % 2 == 0;
+        // Off the frame: the file of profiles read, compared to what is held, its shape
+        // compiled.
+        let mut profiles = ParsedSettingsFile::new(crate::origin(
+            FileLayer::ProjectProfiles,
+            "settings/profiles/demo.toml",
+        ));
+        profiles.profiles = vec![ProfileDef {
+            selector: demo,
+            name: crate::sets::key("demo"),
+            extends: None,
+            after: Vec::new(),
+            values: vec![FileEntry {
+                key: time_scale,
+                value: EntryValue::Value(SettingValue::Float(if parity { 0.5 } else { 0.75 })),
+                at: crate::position(0),
+            }],
+            at: crate::position(0),
+        }];
+        let mut swapped = prepare_source(&held, profiles);
+        compiler.compile(&mut swapped);
+        assert!(swapped.shape.is_some(), "batch {step}: a shape compiled");
+        held = swapped.snapshot.clone();
+        batch.push(step, SettingsEntry::SwapSource(Box::new(swapped)));
         batch.push(
             step,
             set("kit.label", text(if parity { "left" } else { "right" })),
@@ -570,10 +598,14 @@ fn former_values_leave_to_be_freed_off_the_frame() {
             .collect();
         assert_eq!(
             outcomes,
-            [true, true, true, true, false, true],
+            [false, true, true, true, true, false, true],
             "{:?}",
             out.replies
         );
+        assert!(matches!(
+            &out.replies[0].outcome,
+            ReplyOutcome::Swapped(swap) if swap.errors.is_empty()
+        ));
         let Some(version) = version else {
             panic!("batch {step}: a version");
         };
@@ -584,4 +616,10 @@ fn former_values_leave_to_be_freed_off_the_frame() {
     assert_eq!(value(&registry, "kit.label"), text("right"));
     assert_eq!(value(&registry, "kit.note"), SettingValue::Empty);
     assert_eq!(value(&registry, "frame.color_space"), text("stage"));
+    // The last shape swapped in is the one the registry resolves with.
+    assert!(write(&mut registry, "render.demo", SettingValue::Bool(true)).is_ok());
+    assert_eq!(
+        value(&registry, "frame.time_scale"),
+        SettingValue::Float(0.75)
+    );
 }

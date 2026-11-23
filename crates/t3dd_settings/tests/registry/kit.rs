@@ -37,9 +37,10 @@ pub struct KitSettings {
 
 /// The loudest of the levels of the kit: a rule that reads a family of settings.
 fn loudest_rule(view: &FactView<'_>) -> SettingValue {
-    let loudest = KIT_KEYS
+    // Names written out: a rule runs in the settings task, which frees nothing.
+    let loudest = ["kit.level.audio", "kit.level.render"]
         .iter()
-        .filter_map(|channel| view.setting(&format!("kit.level.{channel}")))
+        .filter_map(|name| view.setting(name))
         .filter_map(SettingValue::as_unsigned)
         .max()
         .unwrap_or_default();

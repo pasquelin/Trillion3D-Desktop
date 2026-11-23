@@ -76,6 +76,11 @@ t3dd_base::error_code!(
     pub FACT_CYCLE = "setting.fact_cycle"
 );
 t3dd_base::error_code!(
+    /// A file that changed its shape (profiles, platforms) came without its shape compiled
+    /// off the frame: its values apply, its profiles and its order of platforms do not.
+    pub SHAPE_NOT_COMPILED = "setting.shape_not_compiled"
+);
+t3dd_base::error_code!(
     /// A user profile created when it is live already: its file is not written again.
     pub USER_PROFILE_EXISTS = "setting.user_exists"
 );
@@ -172,6 +177,7 @@ pub static ALL: &[&ErrorCode] = &[
     &FACT_CYCLE,
     &DEFAULT_CYCLE,
     &USER_PROFILE_EXISTS,
+    &SHAPE_NOT_COMPILED,
     &PROFILE_UNKNOWN,
     &PROFILE_CYCLE,
     &PROFILE_TOO_DEEP,

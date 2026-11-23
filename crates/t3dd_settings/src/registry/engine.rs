@@ -69,7 +69,7 @@ impl SettingsRegistry {
                     ReplyOutcome::Cleared(cleared)
                 }
                 SettingsEntry::SwapSource(prepared) => {
-                    ReplyOutcome::Swapped(self.swap_source(*prepared, invocation, subscribed, out))
+                    ReplyOutcome::Swapped(self.swap_source(prepared, invocation, subscribed, out))
                 }
                 SettingsEntry::Facts(facts) => {
                     ReplyOutcome::Facts(self.take_facts(facts, now, invocation, subscribed, out))
@@ -610,33 +610,20 @@ impl SettingsRegistry {
     /// Swaps a prepared source in; the former one leaves to be freed off the frame.
     fn swap_source(
         &mut self,
-        prepared: PreparedSource,
+        mut prepared: Box<PreparedSource>,
         invocation: u64,
         subscribed: bool,
         out: &mut VersionOut,
     ) -> SwapOutcome {
-        let PreparedSource {
-            layer,
-            mut snapshot,
-            changed,
-            shape_changed,
-            moved,
-            mut errors,
-            kept,
-        } = prepared;
-        // What is left of the prepared source once swapped in leaves to be freed off the
-        // frame: the list of its changes, its kept entries.
-        let leftover = |changed, kept| PreparedSource {
-            layer,
-            snapshot: SourceSnapshot::default(),
-            changed,
-            shape_changed,
-            moved,
-            errors: Vec::new(),
-            kept,
-        };
+        // Its content moves out; the box, with what is left (the list of its changes, its
+        // kept entries), leaves to be freed off the frame.
+        let (layer, shape_changed, moved) =
+            (prepared.layer, prepared.shape_changed, prepared.moved);
+        let mut snapshot = core::mem::take(&mut prepared.snapshot);
+        let mut errors = core::mem::take(&mut prepared.errors);
+        let shape = prepared.shape.take();
         self.validate_snapshot(layer, &mut snapshot, &mut errors);
-        let count = u32::try_from(changed.len()).unwrap_or(u32::MAX);
+        let count = u32::try_from(prepared.changed.len()).unwrap_or(u32::MAX);
         // What depends on the shape of the files is rebuilt only when that shape changed, or
         // when a file of platform or of profiles comes in.
         let mut reshape = shape_changed;
@@ -651,10 +638,9 @@ impl SettingsRegistry {
                 Ctx::Common
             }
             FileLayer::EngineProfiles | FileLayer::ProjectProfiles => {
-                let path = snapshot.origin.as_ref().map(|origin| origin.path.clone());
+                let path = snapshot.origin.as_ref().map(|origin| &origin.path);
                 let held = self.profile_files.iter().position(|(held, file)| {
-                    *held == layer
-                        && file.origin.as_ref().map(|origin| &origin.path) == path.as_ref()
+                    *held == layer && file.origin.as_ref().map(|origin| &origin.path) == path
                 });
                 match held {
                     Some(at) => {
@@ -707,7 +693,7 @@ impl SettingsRegistry {
                 };
                 let Some(ctx) = live else {
                     out.released_sources.push(snapshot);
-                    out.released_prepared.push(leftover(changed, kept));
+                    out.released_prepared.push(prepared);
                     return SwapOutcome { changed: 0, errors };
                 };
                 if let Some(context) = self.context_mut(ctx) {
@@ -717,35 +703,49 @@ impl SettingsRegistry {
                 ctx
             }
         };
-        if reshape {
-            let mut notes = self.reshape();
-            out.notes.append(&mut notes);
-            for at in 0..self.settings.len() {
-                if let Some(key) = crate::registry::key_at(at) {
-                    self.mark_everywhere(key);
+        match shape {
+            // Compiled off the frame: swapped in, the former one handed back.
+            Some(mut compiled) => {
+                core::mem::swap(&mut self.book, &mut compiled.book);
+                for platform in &mut self.platforms {
+                    platform.rank = compiled.rank_of(platform.name);
                 }
-            }
-        } else {
-            if moved {
-                // Only lines moved: the places the profiles and the limits give are read
-                // again, their values are the same.
-                if matches!(
-                    layer,
-                    FileLayer::Project | FileLayer::EngineProfiles | FileLayer::ProjectProfiles
-                ) {
-                    self.compile_profiles();
-                }
+                out.notes.append(&mut compiled.notes);
                 self.apply_platforms(true);
+                if reshape {
+                    self.mark_all();
+                }
+                out.released_shapes.push(compiled);
             }
-            for &key in &changed {
-                self.mark_for(key, ctx);
+            // The shape changed and the reader did not compile it: the task never compiles
+            // (it would free what it rebuilds). The values apply; the profiles and the order
+            // of the platforms stay as they were, and the swap says why.
+            None if reshape || moved => {
+                errors.push(FileError {
+                    code: codes::SHAPE_NOT_COMPILED,
+                    at: Default::default(),
+                    message: Box::from(SHAPE_NOT_COMPILED_MESSAGE),
+                });
             }
+            None => {}
         }
-        out.released_prepared.push(leftover(changed, kept));
+        for &key in &prepared.changed {
+            self.mark_for(key, ctx);
+        }
+        out.released_prepared.push(prepared);
         self.drain(Cause::File, invocation, subscribed, out);
         SwapOutcome {
             changed: count,
             errors,
+        }
+    }
+
+    /// Marks every setting, in every context: the shape of the files changed.
+    fn mark_all(&mut self) {
+        for at in 0..self.settings.len() {
+            if let Some(key) = crate::registry::key_at(at) {
+                self.mark_everywhere(key);
+            }
         }
     }
 
@@ -893,7 +893,7 @@ impl SettingsRegistry {
 
     /// Ranks the platforms in the order of the project: an unlisted file never applies, a
     /// listed name without a file is said.
-    fn rank_platforms(&mut self) -> Vec<Note> {
+    pub(crate) fn rank_platforms(&mut self) -> Vec<Note> {
         let mut notes = Vec::new();
         let order = self.project.platform_order.clone().unwrap_or_default();
         for platform in &mut self.platforms {
@@ -1924,6 +1924,10 @@ impl SettingsRegistry {
         self.dirty = true;
     }
 }
+
+/// Why a file that changed its shape left the profiles and the platforms as they were.
+const SHAPE_NOT_COMPILED_MESSAGE: &str =
+    "the shape of the file was not compiled by the task that reads the files";
 
 /// The facts of accessibility of the platform, the starting values of a user profile.
 const PLATFORM_FACTS: &str = "platform.a11y.";

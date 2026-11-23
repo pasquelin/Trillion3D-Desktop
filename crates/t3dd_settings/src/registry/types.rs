@@ -11,6 +11,7 @@ use crate::fact::{FactSet, FactValue};
 use crate::index::{SettingKey, Suggestions};
 use crate::registry::kind::SettingKind;
 use crate::registry::publish::{PublishTarget, SettingsVersion, TrackDelta};
+use crate::registry::shape::CompiledShape;
 use crate::source::{
     EntryValue, FileError, FilePosition, PreparedSource, SourceSnapshot, ValueOrigin,
 };
@@ -515,7 +516,7 @@ pub struct VersionOut {
     pub released_sources: Vec<SourceSnapshot>,
     /// What is left of a prepared source once swapped in (its list of changes, its kept
     /// entries), to free off the frame.
-    pub released_prepared: Vec<PreparedSource>,
+    pub released_prepared: Vec<Box<PreparedSource>>,
     /// The former texts and lists, to free off the frame.
     pub released_values: Vec<SettingValue>,
     /// The answers of the former batches, to free off the frame.
@@ -526,6 +527,8 @@ pub struct VersionOut {
     pub released_facts: Vec<FactSet>,
     /// The values of facts replaced, to free off the frame.
     pub released_fact_values: Vec<FactValue>,
+    /// The former shapes of the files, swapped out, to free off the frame.
+    pub released_shapes: Vec<Box<CompiledShape>>,
 }
 
 impl VersionOut {
@@ -544,6 +547,7 @@ impl VersionOut {
         self.released_notes.clear();
         self.released_facts.clear();
         self.released_fact_values.clear();
+        self.released_shapes.clear();
     }
 
     /// Empties the answers and the notes of the former batch into their `released_*` lists,

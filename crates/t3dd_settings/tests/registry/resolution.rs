@@ -962,14 +962,30 @@ fn lines_moved_only_update_the_places() {
             entry.at.line += 10;
         }
     }
-    let prepared = t3dd_settings::prepare_source(&held, moved);
+    let mut prepared = t3dd_settings::prepare_source(&held, moved);
     assert!(prepared.moved && !prepared.shape_changed && prepared.changed.is_empty());
+    // Without its shape compiled off the frame, the swap says so and keeps the profiles.
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![SettingsEntry::SwapSource(Box::new(prepared.clone()))],
+        0,
+    );
+    assert!(matches!(
+        &replies[..],
+        [ReplyOutcome::Swapped(swap)]
+            if swap.errors.iter().any(|error| error.code == codes::SHAPE_NOT_COMPILED)
+    ));
+    // Compiled by the task that reads the files: the places are read again.
+    registry.profile_compiler().compile(&mut prepared);
+    assert!(prepared.shape.is_some());
     let (replies, version, out) = run(
         &mut registry,
         vec![SettingsEntry::SwapSource(Box::new(prepared))],
         0,
     );
-    assert!(matches!(&replies[..], [ReplyOutcome::Swapped(swap)] if swap.changed == 0));
+    assert!(
+        matches!(&replies[..], [ReplyOutcome::Swapped(swap)] if swap.changed == 0 && swap.errors.is_empty())
+    );
     assert!(version.is_none() && out.notes.is_empty());
     // The provenance gives the new place of the value of the profile.
     let Some(provenance) = registry.provenance(key(&registry, "shadow.cascades"), Address::Common)

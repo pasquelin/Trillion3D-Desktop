@@ -469,7 +469,7 @@ fn leaf_of(desc: &'static TypeDesc, path: &[u32]) -> Option<(&'static FieldDesc,
 }
 
 impl SettingsRegistry {
-    fn empty(profile: HostProfile, index: DeclIndex) -> Self {
+    pub(crate) fn empty(profile: HostProfile, index: DeclIndex) -> Self {
         Self {
             profile,
             index,

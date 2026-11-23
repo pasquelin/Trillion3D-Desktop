@@ -9,8 +9,9 @@
 mod build;
 mod engine;
 pub(crate) mod kind;
-mod profiles;
+pub(crate) mod profiles;
 pub(crate) mod publish;
+pub(crate) mod shape;
 pub(crate) mod types;
 
 use std::collections::BinaryHeap;
@@ -39,6 +40,7 @@ pub use build::{CommandLineSetting, FreezeReport, SettingsBuilder, SettingsError
 use kind::SettingKind;
 use profiles::ProfileBook;
 use publish::{PublishTarget, PublishedCopies, TrackDelta};
+pub use shape::{CompiledShape, ProfileCompiler};
 use types::{Candidate, Position, Provenance, ProvenanceRow};
 
 /// A context of values: the common one, or one live world, output or user profile.
@@ -79,6 +81,7 @@ impl Resolved {
 }
 
 /// What the registry knows of one setting, fixed at the freeze.
+#[derive(Clone)]
 pub(crate) struct SettingInfo {
     pub(crate) decl: &'static SettingDecl,
     pub(crate) set: usize,

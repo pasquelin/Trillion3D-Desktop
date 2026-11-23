@@ -1,0 +1,162 @@
+//! The shape of the files, compiled off the frame (`docs/design/reglages.md` §3.4, §6,
+//! amendment 6): the task that reads the files holds a compiler, a copy of what the registry
+//! knows of its declarations and of the files of its shape (profiles, platforms). A file of
+//! profiles or of platform that changes its shape, or whose lines move, gives a compiled shape
+//! (the profiles flattened and checked, the order of the platforms, their notes) that the
+//! settings task swaps for the former one, handed back to be freed off the frame.
+
+use t3dd_base::NameKey;
+
+use crate::registry::profiles::ProfileBook;
+use crate::registry::types::Note;
+use crate::registry::{PlatformState, SetState, SettingsRegistry};
+use crate::source::{FileLayer, PreparedSource};
+
+/// The shape of the files once compiled: the profiles, the rank of each platform in the order
+/// of the project, the notes of the compilation.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct CompiledShape {
+    pub(crate) book: ProfileBook,
+    /// The rank of each platform, by name, sorted by name.
+    pub(crate) ranks: Vec<(NameKey, Option<u16>)>,
+    pub(crate) notes: Vec<Note>,
+}
+
+impl CompiledShape {
+    /// What the compilation said: profiles refused or replaced, platforms not listed.
+    pub fn notes(&self) -> &[Note] {
+        &self.notes
+    }
+
+    /// The rank of the platform `name`, when the project lists it.
+    pub(crate) fn rank_of(&self, name: NameKey) -> Option<u16> {
+        self.ranks
+            .binary_search_by(|(held, _)| held.as_str().cmp(name.as_str()))
+            .ok()
+            .and_then(|at| self.ranks.get(at))
+            .and_then(|(_, rank)| *rank)
+    }
+}
+
+/// Compiles the shape of the files off the frame, in the task that reads them. Made from the
+/// registry once frozen; every file of its shape goes through it, in the order the registry
+/// receives them, so that its copy of the files is the registry's.
+pub struct ProfileCompiler {
+    /// A registry with the declarations, the references, the settings of the registry and
+    /// the files of the shape, and nothing live: what the compilation reads.
+    shadow: SettingsRegistry,
+}
+
+impl ProfileCompiler {
+    /// Gives `prepared` its compiled shape when it is a file of the shape (the project, a
+    /// platform, profiles) that changed its shape, moved its lines or comes in for the first
+    /// time. Off the frame: it allocates and frees as it needs.
+    pub fn compile(&mut self, prepared: &mut PreparedSource) {
+        let shadow = &mut self.shadow;
+        let snapshot = prepared.snapshot.clone();
+        let new = match prepared.layer {
+            FileLayer::Project => {
+                shadow.project = snapshot;
+                false
+            }
+            FileLayer::Platform(name) => {
+                match shadow
+                    .platforms
+                    .binary_search_by(|held| held.name.as_str().cmp(name.as_str()))
+                {
+                    Ok(at) => {
+                        shadow.platforms[at].snapshot = snapshot;
+                        false
+                    }
+                    Err(at) => {
+                        shadow.platforms.insert(
+                            at,
+                            PlatformState {
+                                name,
+                                snapshot,
+                                rank: None,
+                                applies: false,
+                            },
+                        );
+                        true
+                    }
+                }
+            }
+            layer @ (FileLayer::EngineProfiles | FileLayer::ProjectProfiles) => {
+                let path = snapshot.origin.as_ref().map(|origin| &origin.path);
+                let held = shadow.profile_files.iter().position(|(held, file)| {
+                    *held == layer && file.origin.as_ref().map(|origin| &origin.path) == path
+                });
+                match held {
+                    Some(at) => {
+                        shadow.profile_files[at].1 = snapshot;
+                        false
+                    }
+                    None => {
+                        shadow.profile_files.push((layer, snapshot));
+                        true
+                    }
+                }
+            }
+            FileLayer::User
+            | FileLayer::UserProfile(_)
+            | FileLayer::Scene(_)
+            | FileLayer::Session => {
+                return;
+            }
+        };
+        if !(new || prepared.shape_changed || prepared.moved) {
+            return;
+        }
+        let mut notes = shadow.compile_profiles();
+        notes.extend(shadow.rank_platforms());
+        let ranks = shadow
+            .platforms
+            .iter()
+            .map(|platform| (platform.name, platform.rank))
+            .collect();
+        prepared.shape = Some(Box::new(CompiledShape {
+            book: core::mem::take(&mut shadow.book),
+            ranks,
+            notes,
+        }));
+        shadow.leaving.clear();
+    }
+}
+
+impl SettingsRegistry {
+    /// The compiler of the shape of the files, for the task that reads them: a copy of the
+    /// declarations, of the references and of the files of the shape as they are now.
+    pub fn profile_compiler(&self) -> ProfileCompiler {
+        let mut shadow = SettingsRegistry::empty(self.profile, self.index.clone());
+        shadow.settings = self.settings.clone();
+        shadow.sets = self
+            .sets
+            .iter()
+            .map(|state| SetState {
+                decl: state.decl,
+                module: state.module,
+                keys: state.keys.clone(),
+                members: state.members.clone(),
+                reference: state.reference.clone_set(),
+                changed: state.changed.clone(),
+                scoped: state.scoped,
+            })
+            .collect();
+        shadow.set_ranks = self.set_ranks.clone();
+        shadow.own = self.own.clone();
+        shadow.project = self.project.clone();
+        shadow.profile_files = self.profile_files.clone();
+        shadow.platforms = self
+            .platforms
+            .iter()
+            .map(|platform| PlatformState {
+                name: platform.name,
+                snapshot: platform.snapshot.clone(),
+                rank: platform.rank,
+                applies: platform.applies,
+            })
+            .collect();
+        ProfileCompiler { shadow }
+    }
+}
