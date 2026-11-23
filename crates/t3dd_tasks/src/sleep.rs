@@ -405,9 +405,14 @@ impl Sleep {
         at: Option<(Nanos, &'static TaskKind, TaskPayload)>,
     ) {
         shared.sleep.store_deadline(at);
+        // The deadline written, then the look at the keeper (amendment 11 point 5): facing a
+        // keeper that leaves — the role given back, a barrier, the look at the deadline —
+        // one of the two sees the other, so a deadline armed as the keeper leaves is never
+        // left to nobody. The barrier also orders the write before the look at the sleepers.
+        fence(Ordering::SeqCst);
         match shared.sleep.keeper.load(Ordering::Acquire) {
             0 => {
-                wake_one_after_write(shared, Family::Service, 0);
+                wake_one(shared, Family::Service, 0);
             }
             keeper => unpark_participant(shared, usize::try_from(keeper - 1).unwrap_or(0)),
         }

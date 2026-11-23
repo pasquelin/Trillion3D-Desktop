@@ -295,13 +295,13 @@ impl World {
         }
     }
 
-    /// `Sleep::set_deadline`: the deadline written, then the keeper told, or with none a
-    /// sleeper woken after a barrier (`wake_one_after_write`).
+    /// `Sleep::set_deadline`: the deadline written, a barrier, then the keeper told, or with
+    /// none a sleeper woken.
     fn set_deadline(&self) {
         self.deadline.store(true, Ordering::Release);
+        fence(Ordering::SeqCst);
         match self.keeper.load(Ordering::Acquire) {
             0 => {
-                fence(Ordering::SeqCst);
                 self.wake_one();
             }
             keeper => self.unpark(keeper - 1),
@@ -655,8 +655,13 @@ type Actor = Box<dyn FnOnce(&World) + Send>;
 /// theirs, then `main` on the main thread. Once all have played, a wake is lost when the
 /// sleeper is parked, its bit still set (nobody took it to wake it), and work it takes waits
 /// while nobody searches who would find it — or a deadline is left that nobody keeps. Then
-/// the sleeper is let go.
-fn targeted(world: &Arc<World>, sleeper: u32, others: Vec<Actor>, main: impl FnOnce(&World)) {
+/// the sleeper is let go. Whether it stayed asleep: parked, its bit still set.
+fn targeted(
+    world: &Arc<World>,
+    sleeper: u32,
+    others: Vec<Actor>,
+    main: impl FnOnce(&World),
+) -> bool {
     let stands = Arc::new(AtomicU32::new(LOOKING));
     let release = Arc::new(AtomicBool::new(false));
     let asleep = {
@@ -704,9 +709,12 @@ fn targeted(world: &Arc<World>, sleeper: u32, others: Vec<Actor>, main: impl FnO
         !time_lost,
         "a deadline lost: the worker is parked and nobody keeps time"
     );
+    let stayed_asleep =
+        stands.load(Ordering::SeqCst) == PARKED && world.sleepers.load(Ordering::SeqCst) & bit != 0;
     release.store(true, Ordering::SeqCst);
     asleep.thread().unpark();
     assert!(asleep.join().is_ok());
+    stayed_asleep
 }
 
 /// The depth of the targeted scenarios.
@@ -789,62 +797,81 @@ fn wake_protocol_targeted_shelf_post_races_the_close() {
 enum KeeperAtStart {
     /// None, and no deadline yet: the main thread sets it.
     NoDeadline,
-    /// Another worker, asleep for good, keeps it; the main thread sets it again.
+    /// Another worker, asleep for good, keeps it; the main thread sets it again. The worker
+    /// going to sleep stays asleep: nobody wakes it for a deadline kept.
     InPlace,
     /// The one that leaves kept it and gave the role back when it woke, then found work and
     /// ran it: it leaves by the rule alone, counted.
     LeftThenWorked,
     /// The one that leaves keeps it and leaves uncounted (a reduction).
     LeavesUncounted,
+    /// The one that leaves keeps it, no deadline yet: the main thread arms one as it leaves
+    /// uncounted (amendment 11 point 5).
+    ArmedAsItLeavesUncounted,
+    /// The same, the one that leaves counted: the rule, then the role given back.
+    ArmedAsItLeavesCounted,
 }
 
-/// The scenario of the deadline (amendment 11 point 4), three threads: the worker of place 0
-/// goes to sleep and may become the keeper; the one of place 1 leaves with no work left; the
-/// main thread sets the deadline, or not when it is set already. Place 2, when there, is a
-/// worker asleep for good that keeps time.
+/// The scenario of the deadline (amendment 11 points 4 and 5), three threads: the worker of
+/// place 0 goes to sleep and may become the keeper; another leaves with no work left; the
+/// main thread sets the deadline, or not when it is set already. With a keeper elsewhere,
+/// it is place 1, asleep for good, and the one that leaves is place 2: a wake from there
+/// reaches the worker of place 0 first. Otherwise the one that leaves is place 1.
 fn deadline_scenario(start: KeeperAtStart) {
     checker(TARGETED_BOUND).check(move || {
         let keeper_elsewhere = matches!(start, KeeperAtStart::InPlace);
-        let kinds = if keeper_elsewhere {
-            vec![Kind::Worker, Kind::Worker, Kind::Worker]
+        let (kinds, asleep, leaver): (_, u32, u32) = if keeper_elsewhere {
+            (vec![Kind::Worker, Kind::Worker, Kind::Worker], 1 << 1, 2)
         } else {
-            vec![Kind::Worker, Kind::Worker]
+            (vec![Kind::Worker, Kind::Worker], 0, 1)
         };
-        let asleep = if keeper_elsewhere { 1 << 2 } else { 0 };
         let world = targeted_world(kinds, asleep, 0);
+        // The deadline at first, the keeper (place plus one), the one that leaves counted.
         let (deadline, keeper, counted) = match start {
             KeeperAtStart::NoDeadline => (false, 0, true),
-            KeeperAtStart::InPlace => (false, 3, true),
+            KeeperAtStart::InPlace => (false, 2, true),
             KeeperAtStart::LeftThenWorked => (true, 2, true),
             KeeperAtStart::LeavesUncounted => (true, 2, false),
+            KeeperAtStart::ArmedAsItLeavesUncounted => (false, 2, false),
+            KeeperAtStart::ArmedAsItLeavesCounted => (false, 2, true),
         };
         world.deadline.store(deadline, Ordering::SeqCst);
         world.keeper.store(keeper, Ordering::SeqCst);
         world.searching.store(u32::from(counted), Ordering::SeqCst);
-        let leaver: Actor = match start {
-            KeeperAtStart::NoDeadline | KeeperAtStart::InPlace => {
-                Box::new(|world: &World| world.stop_searching(1, Kind::Worker, Why::Leaving))
-            }
-            KeeperAtStart::LeftThenWorked => Box::new(|world: &World| {
-                world.leave_keeper(1);
-                world.stop_searching(1, Kind::Worker, Why::Leaving);
+        let leaves: Actor = match start {
+            KeeperAtStart::NoDeadline | KeeperAtStart::InPlace => Box::new(move |world: &World| {
+                world.stop_searching(leaver, Kind::Worker, Why::Leaving);
             }),
-            KeeperAtStart::LeavesUncounted => Box::new(|world: &World| {
-                world.leave_keeper(1);
-                world.keeper_leaves(1);
+            KeeperAtStart::LeftThenWorked => Box::new(move |world: &World| {
+                world.leave_keeper(leaver);
+                world.stop_searching(leaver, Kind::Worker, Why::Leaving);
+            }),
+            KeeperAtStart::LeavesUncounted | KeeperAtStart::ArmedAsItLeavesUncounted => {
+                Box::new(move |world: &World| {
+                    world.leave_keeper(leaver);
+                    world.keeper_leaves(leaver);
+                })
+            }
+            KeeperAtStart::ArmedAsItLeavesCounted => Box::new(move |world: &World| {
+                world.leave_keeper(leaver);
+                world.stop_searching(leaver, Kind::Worker, Why::Leaving);
+                world.keeper_leaves(leaver);
             }),
         };
-        targeted(&world, 0, vec![leaver], move |world| {
+        let stayed_asleep = targeted(&world, 0, vec![leaves], move |world| {
             if !deadline {
                 world.set_deadline();
             }
         });
+        if keeper_elsewhere {
+            assert!(stayed_asleep, "a worker woken for a deadline already kept");
+        }
     });
 }
 
 /// A searcher leaves with no work left while a deadline is set; a keeper may be in place,
-/// or it may be the one that leaves: a deadline left always has a keeper, or the worker is
-/// not asleep.
+/// or it may be the one that leaves, as a deadline is armed or after: a deadline left always
+/// has a keeper, or the worker is not asleep; a deadline kept wakes nobody.
 #[test]
 fn wake_protocol_targeted_a_deadline_left_is_kept() {
     for start in [
@@ -852,6 +879,8 @@ fn wake_protocol_targeted_a_deadline_left_is_kept() {
         KeeperAtStart::InPlace,
         KeeperAtStart::LeftThenWorked,
         KeeperAtStart::LeavesUncounted,
+        KeeperAtStart::ArmedAsItLeavesUncounted,
+        KeeperAtStart::ArmedAsItLeavesCounted,
     ] {
         deadline_scenario(start);
     }
