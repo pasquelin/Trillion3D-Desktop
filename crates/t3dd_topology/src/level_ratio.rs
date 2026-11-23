@@ -7,7 +7,6 @@
 //! runs the participants (lot L2); nothing here starts a thread.
 
 use t3dd_base::NanoDuration;
-
 use t3dd_base::noise::{Gap, median_and_range, noise_gap, real};
 use t3dd_math::transcendental::ln;
 

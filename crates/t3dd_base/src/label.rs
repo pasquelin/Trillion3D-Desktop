@@ -8,6 +8,8 @@ use crate::text::{read_keyword, write_ascii};
 
 /// The most bytes of a `NameKey`.
 pub const NAME_KEY_MAX_BYTES: usize = 31;
+// The length of a key is kept in a byte: the most bytes fit one.
+const _: () = assert!(NAME_KEY_MAX_BYTES <= u8::MAX as usize);
 
 /// The prefix of the text of a color space a project declares: `named:<key>`.
 const NAMED_PREFIX: &str = "named:";
@@ -47,8 +49,8 @@ impl NameKey {
             bytes[at] = source[at];
             at += 1;
         }
-        // At most `NAME_KEY_MAX_BYTES`, checked above: the length fits a byte.
-        const _: () = assert!(NAME_KEY_MAX_BYTES <= u8::MAX as usize);
+        // At most `NAME_KEY_MAX_BYTES`, checked above: the length fits a byte (checked when
+        // compiling, by the constant).
         let len = source.len() as u8;
         Ok(Self { len, bytes })
     }

@@ -4,7 +4,8 @@
 //! both ranges are zero and the medians part by under `ONE_STEP_FACTOR` steps, only the
 //! clock tells them apart, and nothing is read. A mean of many reads falls between the steps
 //! of the clock: it has no such case. The median and the interquartile range the rule
-//! compares are read here too, by the interpolation of the benches.
+//! compares are read here too, by the interpolation of the benches. It holds as well the one
+//! conversion of a whole number to a real of the engine (`real`).
 
 /// The factor of the rule: a gap is read only past this many times the larger interquartile
 /// range of the two (DEC-103).
@@ -66,6 +67,7 @@ fn rule(first: (f64, f64), second: (f64, f64), clock_gap: Option<f64>) -> Gap {
 
 /// A whole count as a real: exact up to 2⁵³, rounded to the nearest real beyond (a real
 /// holds 53 bits of a number); no conversion that truncates in silence.
+#[must_use]
 pub fn real(count: u64) -> f64 {
     let high = u32::try_from(count >> 32).unwrap_or(u32::MAX);
     let low = u32::try_from(count & u64::from(u32::MAX)).unwrap_or(u32::MAX);
@@ -93,6 +95,7 @@ fn quantile(sorted: &[u64], numerator: u64, denominator: u64) -> Option<f64> {
 /// each quartile between its two nearest values by linear interpolation, as the benches read
 /// them: what the rule above compares, read at one place for the engine and its benches.
 /// `None` when empty.
+#[must_use]
 pub fn median_and_range(sorted: &[u64]) -> Option<(f64, f64)> {
     let first = quantile(sorted, 1, 4)?;
     let median = quantile(sorted, 1, 2)?;
@@ -113,6 +116,10 @@ mod tests {
         assert_eq!(quantile(&[7], 3, 4), Some(7.0));
         assert_eq!(quantile(&[], 1, 2), None);
         assert_eq!(median_and_range(&[]), None);
+    }
+
+    #[test]
+    fn a_count_reads_as_the_nearest_real() {
         assert_eq!(real(u64::MAX), 18_446_744_073_709_551_615.0);
         assert_eq!(real(3), 3.0);
         assert_eq!(real(1 << 53), 9_007_199_254_740_992.0);
