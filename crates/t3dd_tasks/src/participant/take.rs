@@ -1,0 +1,541 @@
+//! The order of taking (§3.6): the priority before the locality. For each band it serves,
+//! from the highest to the lowest, a participant looks at its own queue, its inbox (an
+//! attached thread), the global shelf, then steals; it stops at the first task found. An
+//! empty band is told by one read per word of its mask, never by walking the queues. The
+//! thief starts from a random place, steals in its domain first when it knows it, and
+//! leaves the last batches of a frame to the fast family when the slow one helps.
+
+use core::sync::atomic::Ordering;
+
+use super::post::frame_shelf_orphaned;
+use super::{Family, Occupant, Shared};
+use crate::counters::Counter;
+use crate::queue::{Band, Shelf, Stolen, TaskRef, Within};
+
+/// A task found, and where it runs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Found {
+    /// The task.
+    pub(crate) task: TaskRef,
+    /// Its band.
+    pub(crate) band: Band,
+    /// Whether it came from a shelf of blocking tasks: a place of blocking task to give
+    /// back once it ran.
+    pub(crate) blocking: bool,
+}
+
+/// The multiplier of the generator of a participant's random starts: one step of a
+/// sequence of Marsaglia (xorshift), whose shifts are its definition, not a setting.
+const XORSHIFT: (u32, u32, u32) = (13, 7, 17);
+
+/// A non-zero seed added to the place of a participant, so that no generator starts at 0
+/// (where xorshift stays): the fractional part of the golden ratio, in 64 bits.
+const SEED_MIX: u64 = 0x9E37_79B9_7F4A_7C15;
+
+/// What a participant needs to search: its place, what it is, its generator.
+pub(crate) struct Seeker {
+    /// Its place.
+    pub(crate) place: usize,
+    /// What it is.
+    pub(crate) occupant: Occupant,
+    /// Its generator of random starts.
+    rng: u64,
+}
+
+impl Seeker {
+    /// The seeker of place `place`.
+    pub(crate) fn new(place: usize, occupant: Occupant) -> Self {
+        Self {
+            place,
+            occupant,
+            rng: (place as u64).wrapping_add(1).wrapping_mul(SEED_MIX) | 1,
+        }
+    }
+
+    /// The next random start.
+    #[inline]
+    fn next_start(&mut self, participants: usize) -> usize {
+        let (a, b, c) = XORSHIFT;
+        self.rng ^= self.rng << a;
+        self.rng ^= self.rng >> b;
+        self.rng ^= self.rng << c;
+        usize::try_from(self.rng % (participants.max(1) as u64)).unwrap_or(0)
+    }
+
+    /// Searches every band it serves, from the highest; the first task found.
+    #[inline]
+    pub(crate) fn find(&mut self, shared: &Shared) -> Option<Found> {
+        let service_helps = shared.tunables.service_helps.load(Ordering::Relaxed);
+        let no_service = || shared.family_size(Family::Service) == 0;
+        let no_frame = || shared.family_size(Family::Frame) == 0;
+        match self.occupant {
+            Occupant::FrameWorker => self
+                .band(shared, Band::Urgent, false)
+                .or_else(|| self.band(shared, Band::Frame, false))
+                .or_else(|| {
+                    if between_runs(shared) {
+                        self.shelf(shared, Shelf::DeferredForFrame)
+                    } else {
+                        None
+                    }
+                }),
+            Occupant::ServiceWorker => {
+                let tail = service_helps && shared.tunables.tail_fast_only.load(Ordering::Relaxed);
+                let frame = if service_helps {
+                    self.band(shared, Band::Urgent, tail)
+                        .or_else(|| self.band(shared, Band::Frame, tail))
+                } else {
+                    None
+                };
+                frame
+                    .or_else(|| self.band(shared, Band::Service, false))
+                    .or_else(|| self.blocking(shared, Band::Service))
+                    .or_else(|| self.band(shared, Band::Deferred, false))
+                    .or_else(|| self.blocking(shared, Band::Deferred))
+                    .or_else(|| self.orphaned(shared))
+            }
+            Occupant::AttachedParticipant => self
+                .band(shared, Band::Urgent, false)
+                .or_else(|| self.band(shared, Band::Frame, false))
+                .or_else(|| {
+                    if no_service() {
+                        self.band(shared, Band::Service, false)
+                            .or_else(|| self.band(shared, Band::Deferred, false))
+                    } else {
+                        self.inbox(shared, Band::Service)
+                            .or_else(|| self.inbox(shared, Band::Deferred))
+                    }
+                })
+                .or_else(|| {
+                    if no_frame() && between_runs(shared) {
+                        self.shelf(shared, Shelf::DeferredForFrame)
+                    } else if no_service() {
+                        self.orphaned(shared)
+                    } else {
+                        None
+                    }
+                }),
+            Occupant::AttachedMain => Band::ALL.iter().find_map(|band| self.inbox(shared, *band)),
+            Occupant::Free => None,
+        }
+    }
+
+    /// One band: its own queue, its inbox, the global shelf, then the thieves' turn.
+    /// `tail`: a slow helper leaves the last task of a queue to the fast family.
+    #[inline]
+    fn band(&mut self, shared: &Shared, band: Band, tail: bool) -> Option<Found> {
+        let found = |task| Found {
+            task,
+            band,
+            blocking: false,
+        };
+        let mine = &shared.slots[self.place].queues[band.index()];
+        if let Some(task) = mine.pop() {
+            return Some(found(task));
+        }
+        // Only the owner removes its bit, and only when it finds its queue empty: a bit can
+        // never be missing for a queue that has work.
+        shared.band_masks[band.index()].remove_owned(self.place);
+        // Only an attached thread has an inbox: a worker never reads one.
+        if self.occupant == Occupant::AttachedParticipant
+            && let Some(task) = self.inbox(shared, band)
+        {
+            return Some(task);
+        }
+        let shelf = Shelf::Band(band);
+        if (!tail || shared.globals.len(shelf) > 1)
+            && let Some(task) = shared.globals.pop(shelf)
+        {
+            return Some(found(task));
+        }
+        self.steal(shared, band, tail).map(found)
+    }
+
+    /// The inbox of an attached thread, for `band`.
+    #[inline]
+    fn inbox(&self, shared: &Shared, band: Band) -> Option<Found> {
+        let slot = shared.slots.get(self.place)?;
+        let inbox = slot.inbox.try_borrow().ok()?;
+        let bits = inbox.as_ref()?.get(band.index())?.pop()?;
+        Some(Found {
+            task: TaskRef::from_bits(bits),
+            band,
+            blocking: false,
+        })
+    }
+
+    /// A global shelf alone.
+    #[inline]
+    fn shelf(&self, shared: &Shared, shelf: Shelf) -> Option<Found> {
+        shared.globals.pop(shelf).map(|task| Found {
+            task,
+            band: shelf.band(),
+            blocking: false,
+        })
+    }
+
+    /// The shelf of the frame workers, when the frame never helps: the service serves it.
+    #[inline]
+    fn orphaned(&self, shared: &Shared) -> Option<Found> {
+        if frame_shelf_orphaned(shared) {
+            self.shelf(shared, Shelf::DeferredForFrame)
+        } else {
+            None
+        }
+    }
+
+    /// A blocking task of `band`, when a place of blocking task is free.
+    #[inline]
+    fn blocking(&self, shared: &Shared, band: Band) -> Option<Found> {
+        let shelf = Shelf::Blocking(band);
+        if shared.globals.len(shelf) == 0 {
+            return None;
+        }
+        let most = shared.tunables.max_blocking.load(Ordering::Relaxed);
+        shared
+            .running_blocking
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |running| {
+                (running < most).then_some(running + 1)
+            })
+            .ok()?;
+        match shared.globals.pop(shelf) {
+            Some(task) => Some(Found {
+                task,
+                band,
+                blocking: true,
+            }),
+            None => {
+                shared.running_blocking.fetch_sub(1, Ordering::AcqRel);
+                None
+            }
+        }
+    }
+
+    /// Steals in `band`: from a random start, in its domain first when it steals by
+    /// domain, then anywhere; a steal lost to a race is tried again `task.steal_retries`
+    /// times.
+    #[inline]
+    fn steal(&mut self, shared: &Shared, band: Band, tail: bool) -> Option<TaskRef> {
+        let mask = &shared.band_masks[band.index()];
+        if mask.is_empty(Ordering::Acquire) {
+            return None;
+        }
+        let retries = shared.tunables.steal_retries.load(Ordering::Relaxed);
+        let start = self.next_start(shared.participant_count());
+        let counting = shared.counting();
+        let me = &shared.slots[self.place];
+        let domain = if shared.tunables.domain_first.load(Ordering::Relaxed) {
+            usize::try_from(me.state.domain.load(Ordering::Relaxed))
+                .ok()
+                .and_then(|domain| shared.domain_masks.get(domain))
+        } else {
+            None
+        };
+        let mut taken = None;
+        if let Some(domain) = domain {
+            mask.each_from(start, self.place, Within::Inside(domain), |victim| {
+                taken = try_victim(shared, me, victim, band, tail, retries, counting);
+                taken.is_none()
+            });
+            if taken.is_some() {
+                return taken;
+            }
+        }
+        // The second pass leaves out the domain the first one walked.
+        let rest = domain.map_or(Within::All, Within::Outside);
+        mask.each_from(start, self.place, rest, |victim| {
+            taken = try_victim(shared, me, victim, band, tail, retries, counting);
+            taken.is_none()
+        });
+        taken
+    }
+}
+
+/// Steals once in the queue of `band` of `victim`, trying again `retries` times a steal
+/// lost to a race. `tail`: a slow helper leaves the last task to the fast family.
+#[inline]
+fn try_victim(
+    shared: &Shared,
+    me: &super::ParticipantSlot,
+    victim: usize,
+    band: Band,
+    tail: bool,
+    retries: u32,
+    counting: bool,
+) -> Option<TaskRef> {
+    let queue = &shared.slots.get(victim)?.queues[band.index()];
+    if tail && queue.len() < 2 {
+        return None;
+    }
+    for _ in 0..=retries {
+        match queue.steal() {
+            Stolen::Taken(task) => {
+                if counting {
+                    me.counters.add(Counter::StealsTaken, 1);
+                }
+                return Some(task);
+            }
+            Stolen::Retry => {
+                if counting {
+                    me.counters.add(Counter::StealsMissed, 1);
+                }
+            }
+            Stolen::Empty => return None,
+        }
+    }
+    None
+}
+
+/// Whether the frame workers take background work now: allowed, and no run of a frame band
+/// open.
+#[inline]
+pub(crate) fn between_runs(shared: &Shared) -> bool {
+    shared
+        .tunables
+        .frame_helps_background
+        .load(Ordering::Relaxed)
+        && shared.runs_open.load(Ordering::Acquire) == 0
+}
+
+/// Whether a task of `band` waits: in a participant's queue or on the global shelf.
+fn band_has(shared: &Shared, band: Band) -> bool {
+    let mask = &shared.band_masks[band.index()];
+    let mut found = false;
+    if !mask.is_empty(Ordering::SeqCst) {
+        mask.each_from(0, usize::MAX, Within::All, |victim| {
+            found = shared
+                .slots
+                .get(victim)
+                .is_some_and(|slot| slot.queues[band.index()].len() > 0);
+            !found
+        });
+    }
+    found || shared.globals.len(Shelf::Band(band)) > 0
+}
+
+/// Whether a task of `band` waits that a helper takes: with `tail`, a slow helper leaves the
+/// last task to the fast family — a queue of two tasks at least, a shelf of more than one —
+/// as `find` does (amendment 10 point 2): it never turns before a task it does not take.
+fn band_has_for(shared: &Shared, band: Band, tail: bool) -> bool {
+    if !tail {
+        return band_has(shared, band);
+    }
+    let mask = &shared.band_masks[band.index()];
+    let mut found = false;
+    if !mask.is_empty(Ordering::SeqCst) {
+        mask.each_from(0, usize::MAX, Within::All, |victim| {
+            found = shared
+                .slots
+                .get(victim)
+                .is_some_and(|slot| slot.queues[band.index()].len() >= 2);
+            !found
+        });
+    }
+    found || shared.globals.len(Shelf::Band(band)) > 1
+}
+
+/// After a post of a frame band, whether a slow helper under the tail rule takes a task now
+/// (amendment 10 point 2, amendment 11 point 3): the queue the task went into, `queue` (the
+/// poster's own), holds two tasks at least, or else the shelf more than one. Never a walk of
+/// the queues, never the queue of another participant: a queue that holds two got them by
+/// two posts of its owner, the second of which looked; a post on the shelf reads the shelf
+/// alone.
+pub(crate) fn helper_takes_after_post(shared: &Shared, band: Band, queue: Option<usize>) -> bool {
+    queue
+        .and_then(|place| shared.slots.get(place))
+        .is_some_and(|slot| slot.queues[band.index()].len() >= 2)
+        || shared.globals.len(Shelf::Band(band)) > 1
+}
+
+/// Whether a task of a frame waits that a worker of service takes: the service helps the
+/// frame, and under the tail rule leaves the last task to the fast family, as `find` does.
+fn service_helps_with_frame(shared: &Shared) -> bool {
+    if !shared.tunables.service_helps.load(Ordering::Relaxed) {
+        return false;
+    }
+    let tail = shared.tunables.tail_fast_only.load(Ordering::Relaxed);
+    band_has_for(shared, Band::Urgent, tail) || band_has_for(shared, Band::Frame, tail)
+}
+
+/// The work a sleeper of a family would take now (amendment 9 point 2): the one predicate read
+/// by `has_work` and by `stop_searching` — never two copies of the rule.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum SleeperWork {
+    /// None.
+    Nothing,
+    /// Work any sleeper of the family takes — a worker as an attached participant serving
+    /// it: the bands, the tasks of a frame the service helps with, the shelf of the frame
+    /// family without frame workers, the shelf left to the service when the frame never
+    /// helps.
+    Anyone,
+    /// Work only the workers of the family take: the shelf of the frame workers, between two
+    /// runs, when the frame family has workers.
+    WorkersOnly,
+}
+
+/// What a sleeper of `family` would take now (see `SleeperWork`).
+pub(crate) fn sleeper_work(shared: &Shared, family: Family) -> SleeperWork {
+    match family {
+        Family::Frame => {
+            if band_has(shared, Band::Urgent) || band_has(shared, Band::Frame) {
+                return SleeperWork::Anyone;
+            }
+            if between_runs(shared) && shared.globals.len(Shelf::DeferredForFrame) > 0 {
+                return if shared.family_size(Family::Frame) > 0 {
+                    SleeperWork::WorkersOnly
+                } else {
+                    SleeperWork::Anyone
+                };
+            }
+            SleeperWork::Nothing
+        }
+        Family::Service => {
+            // The tasks of a frame it helps with first, in the order of `find` (amendment 11
+            // point 2): one function says what a worker of service takes.
+            if service_helps_with_frame(shared)
+                || band_has(shared, Band::Service)
+                || band_has(shared, Band::Deferred)
+                || frame_shelf_orphaned(shared)
+            {
+                return SleeperWork::Anyone;
+            }
+            // Blocking tasks: only the workers of service take them, while a place of
+            // blocking task is free (amendment 10 point 2).
+            let blocking_room = shared.running_blocking.load(Ordering::Acquire)
+                < shared.tunables.max_blocking.load(Ordering::Relaxed);
+            if blocking_room
+                && (shared.globals.len(Shelf::Blocking(Band::Service)) > 0
+                    || shared.globals.len(Shelf::Blocking(Band::Deferred)) > 0)
+            {
+                SleeperWork::WorkersOnly
+            } else {
+                SleeperWork::Nothing
+            }
+        }
+    }
+}
+
+/// Whether there may be work for `seeker`, without taking it: what a participant checks
+/// while it spins, and once more after it announced its sleep. Read through `sleeper_work`,
+/// the same predicate the one that stops searching reads.
+pub(crate) fn has_work(shared: &Shared, occupant: Occupant, place: usize) -> bool {
+    let inbox_has = || {
+        shared
+            .slots
+            .get(place)
+            .and_then(|slot| slot.inbox.try_borrow().ok())
+            .is_some_and(|inbox| {
+                inbox
+                    .as_ref()
+                    .is_some_and(|queues| queues.iter().any(|queue| !queue.is_empty()))
+            })
+    };
+    match occupant {
+        Occupant::FrameWorker => sleeper_work(shared, Family::Frame) != SleeperWork::Nothing,
+        Occupant::ServiceWorker => sleeper_work(shared, Family::Service) != SleeperWork::Nothing,
+        // What `find` serves it: the work of a frame any sleeper takes, and that of service
+        // when there is no worker of service.
+        Occupant::AttachedParticipant => {
+            inbox_has()
+                || sleeper_work(shared, Family::Frame) == SleeperWork::Anyone
+                || (shared.family_size(Family::Service) == 0
+                    && sleeper_work(shared, Family::Service) == SleeperWork::Anyone)
+        }
+        Occupant::AttachedMain | Occupant::Free => inbox_has(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::sync::atomic::Ordering;
+
+    use t3dd_topology::{
+        CpuTopology, DomainDescription, LevelDescription, TopologyDescription, UnitSet,
+    };
+
+    use super::Seeker;
+    use crate::participant::{Choice, Count, Occupant, Scheduler, SchedulerConfig, TaskError};
+    use crate::queue::{Band, TaskRef};
+    use crate::threads::NoThreads;
+
+    /// Two domains of two places each, given; places 0 and 1 in the first, 2 and 3 in the
+    /// second, as the rule of placement would put four placed workers. Work waits in the
+    /// queue of place 1 (the thief's domain) and of place 2 (the other): the thief of place 0
+    /// empties its domain first, then steals in the other.
+    #[test]
+    fn domain_first_steals_local_then_remote() -> Result<(), TaskError> {
+        let mut description = TopologyDescription::of_levels(
+            vec![LevelDescription::cores("Performance", 4)],
+            128,
+            16_384,
+        );
+        description.domains = vec![
+            DomainDescription {
+                units: UnitSet::range(0, 2),
+                last_level_bytes: None,
+                memory_node: 0,
+            },
+            DomainDescription {
+                units: UnitSet::range(2, 2),
+                last_level_bytes: None,
+                memory_node: 0,
+            },
+        ];
+        let topology = CpuTopology::from_description(&description)?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.max_participants = Count::Set(4);
+        config.steal_domain_first = Choice::On;
+        let scheduler = Scheduler::start_with(&config, &topology, Box::new(NoThreads))?;
+        let shared = &scheduler.shared;
+        for place in 0..4_usize {
+            let domain = usize::from(place >= 2);
+            let slot = &shared.slots[place];
+            slot.state
+                .occupant
+                .store(Occupant::FrameWorker as u8, Ordering::Release);
+            slot.state
+                .domain
+                .store(u32::try_from(domain).unwrap_or(0), Ordering::Release);
+            shared.domain_masks[domain].insert(place, Ordering::Release);
+        }
+        let frame = Band::Frame.index();
+        for at in 0..3 {
+            assert!(
+                shared.slots[1].queues[frame]
+                    .push(TaskRef::pooled(100 + at))
+                    .is_ok()
+            );
+            assert!(
+                shared.slots[2].queues[frame]
+                    .push(TaskRef::pooled(200 + at))
+                    .is_ok()
+            );
+        }
+        shared.band_masks[frame].insert(1, Ordering::SeqCst);
+        shared.band_masks[frame].insert(2, Ordering::SeqCst);
+        let mut thief = Seeker::new(0, Occupant::FrameWorker);
+        let taken: Vec<u32> = (0..7)
+            .filter_map(|_| thief.steal(shared, Band::Frame, false))
+            .filter_map(TaskRef::pool_slot)
+            .collect();
+        assert_eq!(taken, [100, 101, 102, 200, 201, 202]);
+        // Off, the thief takes wherever it finds work.
+        shared.tunables.domain_first.store(false, Ordering::Relaxed);
+        assert!(
+            shared.slots[2].queues[frame]
+                .push(TaskRef::pooled(300))
+                .is_ok()
+        );
+        assert_eq!(
+            thief.steal(shared, Band::Frame, false),
+            Some(TaskRef::pooled(300))
+        );
+        for slot in &shared.slots[..4] {
+            slot.state
+                .occupant
+                .store(Occupant::Free as u8, Ordering::Release);
+        }
+        Ok(())
+    }
+}

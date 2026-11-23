@@ -1,0 +1,17 @@
+//! The queues of the scheduler (docs/design/ordonnanceur.md §3.5, §3.6): the four bands of
+//! priority shared by every queue, the reference of a task that fits in one atomic word,
+//! the fixed queue of each participant that others steal from, the masks that tell an
+//! empty band without walking the queues, and the global queues of each band. Nothing here
+//! grows once made, nothing takes a lock, nothing is `unsafe`.
+
+mod band;
+mod global;
+mod mask;
+mod steal;
+mod task_ref;
+
+pub use band::Band;
+pub(crate) use global::{GlobalQueues, Shelf};
+pub(crate) use mask::{ParticipantMask, Within};
+pub(crate) use steal::{Hardware, StealQueue, Stolen};
+pub(crate) use task_ref::TaskRef;

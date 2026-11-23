@@ -1,0 +1,227 @@
+//! What a task receives (§3.16, §4): the arena of its participant lent for the time it runs,
+//! its participant, its band, its rank and version when it is a node of a graph, whether it
+//! was cancelled, whether it should give the hand back; and the way to post more work as a
+//! participant.
+
+use core::sync::atomic::Ordering;
+
+use t3dd_alloc::TaskScratch;
+use t3dd_base::{NanoDuration, Nanos};
+
+use super::post::{Placed, Poster, post};
+use super::worker::run_inline;
+use super::{ParticipantIndex, Shared, TaskError};
+use crate::fixed::{PooledTask, TaskKind, TaskPayload, TaskTraits};
+use crate::queue::Band;
+
+/// The rank of a node in the order of its graph, stable while its spec does not change
+/// (§3.7); 0 for a task that is not a node.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord, Default)]
+pub struct NodeRank(pub u32);
+
+/// What a task receives while it runs.
+pub struct TaskContext<'t> {
+    pub(crate) shared: &'t Shared,
+    pub(crate) participant: usize,
+    pub(crate) band: Band,
+    pub(crate) scratch: &'t TaskScratch<'t>,
+    /// The slot of the reserve, for a task of the reserve.
+    pub(crate) pooled: Option<u32>,
+    /// When it started, for a task of a band of service (its step budget).
+    pub(crate) started: Option<Nanos>,
+    pub(crate) node_rank: NodeRank,
+    pub(crate) version: u64,
+}
+
+impl<'t> TaskContext<'t> {
+    /// The arena of the participant, lent for the time the task runs (`core.md` §6.1,
+    /// level (a)): what is allocated there cannot outlive the task.
+    #[inline]
+    pub fn scratch(&self) -> &TaskScratch<'t> {
+        self.scratch
+    }
+
+    /// The participant that runs the task.
+    #[inline]
+    pub fn participant(&self) -> ParticipantIndex {
+        ParticipantIndex(self.participant)
+    }
+
+    /// The band the task runs in.
+    #[inline]
+    pub fn band(&self) -> Band {
+        self.band
+    }
+
+    /// The rank of the node, for a node of a graph.
+    #[inline]
+    pub fn node_rank(&self) -> NodeRank {
+        self.node_rank
+    }
+
+    /// The version of the step: its base plus the rank of the node (§3.7).
+    #[inline]
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// Whether the task was cancelled by its handle: one relaxed read; a task reads it
+    /// between two steps of its work.
+    #[inline]
+    pub fn is_cancelled(&self) -> bool {
+        self.pooled
+            .is_some_and(|slot| self.shared.pool.is_cancelled(slot))
+    }
+
+    /// Whether the task should give the hand back: the budget of its step spent (a task of
+    /// a band of service; the budget is `task.background_step_budget_fraction` of the
+    /// period of the image), or a higher band has work. One read of the clock and one of
+    /// the masks.
+    #[inline]
+    pub fn should_yield(&self) -> bool {
+        if !self.band.is_frame() && self.shared.frame_queued() {
+            return true;
+        }
+        self.started.is_some_and(|started| {
+            let budget = NanoDuration(self.shared.tunables.step_budget_ns.load(Ordering::Relaxed));
+            self.shared.clock.now().saturating_since(started) > budget
+        })
+    }
+
+    /// Posts a task of fixed payload as this participant (§3.6): a task of a frame band goes
+    /// to its own queue, then to the global one, and runs here at once when both are full;
+    /// a task of a band of service goes to the global shelf of its band.
+    ///
+    /// # Errors
+    ///
+    /// `task.pool_full`; `task.queue_full` for a task of a band of service whose global
+    /// shelf is full.
+    pub fn spawn_fixed(
+        &self,
+        kind: &'static TaskKind,
+        payload: TaskPayload,
+        band: Band,
+    ) -> Result<(), TaskError> {
+        let placed = post(
+            self.shared,
+            PooledTask::Fixed { kind, payload },
+            band,
+            TaskTraits::default(),
+            Poster::Participant(self.participant),
+        )?;
+        if let Placed::RunNow(posted) = placed {
+            // Run here, marked as the task in flight, then the task that posted it again.
+            run_inline(
+                self.shared,
+                self.participant,
+                band,
+                self.scratch,
+                posted.slot,
+            );
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::sync::atomic::{AtomicU64, Ordering};
+
+    use t3dd_base::NanoDuration;
+
+    use super::TaskContext;
+    use crate::fixed::{TaskKind, TaskPayload};
+    use crate::participant::{
+        AttachedRole, Count, Scheduler, SchedulerConfig, TaskError, given_machine,
+    };
+    use crate::queue::Band;
+    use crate::threads::{CoreOccupancy, NoThreads};
+
+    /// Runs that did not see themselves marked as running, and runs.
+    static UNMARKED: AtomicU64 = AtomicU64::new(0);
+    static RUNS: AtomicU64 = AtomicU64::new(0);
+
+    /// Whether the participant running `ctx` is marked as running a task of its band.
+    fn marked(ctx: &TaskContext<'_>) -> bool {
+        let running = ctx.shared.slots[ctx.participant]
+            .state
+            .running
+            .load(Ordering::Acquire);
+        usize::from(running) == ctx.band.index() + 1
+    }
+
+    fn note_running(ctx: &TaskContext<'_>, _: TaskPayload) {
+        if !marked(ctx) || !ctx.shared.frame_in_flight() {
+            UNMARKED.fetch_add(1, Ordering::AcqRel);
+        }
+        RUNS.fetch_add(1, Ordering::AcqRel);
+    }
+
+    static NOTE_RUNNING: TaskKind = TaskKind {
+        name: "test.note_running",
+        run: note_running,
+    };
+
+    /// Posts, from inside a task of a frame, tasks of the band `Urgent` that find every
+    /// queue full: each runs on the spot, then the outer task is marked again.
+    fn post_inline(ctx: &TaskContext<'_>, _: TaskPayload) {
+        for _ in 0..3 {
+            if ctx
+                .spawn_fixed(&NOTE_RUNNING, TaskPayload::default(), Band::Urgent)
+                .is_err()
+            {
+                UNMARKED.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+        if !marked(ctx) {
+            UNMARKED.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    static POST_INLINE: TaskKind = TaskKind {
+        name: "test.post_inline",
+        run: post_inline,
+    };
+
+    /// A task run on the spot because every queue is full is marked as running, as any
+    /// other: the probe sees work in flight, and never runs during it.
+    #[test]
+    fn a_task_run_on_the_spot_is_in_flight() -> Result<(), TaskError> {
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.global_queue_slots = Count::Set(4);
+        config.local_queue_slots = 4;
+        let scheduler = Scheduler::start_with(
+            &config,
+            &given_machine(&[("Performance", 2)])?,
+            Box::new(NoThreads),
+        )?;
+        let mut me = scheduler
+            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
+        let place = me.id().map_or(usize::MAX, |id| id.0);
+        // Four in its own queue and four in the global one, for each band of a frame.
+        for band in [Band::Urgent, Band::Frame] {
+            for _ in 0..8 {
+                me.spawn_fixed(&NOTE_RUNNING, TaskPayload::default(), band)?;
+            }
+        }
+        assert_eq!(RUNS.load(Ordering::Acquire), 0);
+        // Every queue full: run here, at once, marked.
+        me.spawn_fixed(&NOTE_RUNNING, TaskPayload::default(), Band::Frame)?;
+        assert_eq!(RUNS.load(Ordering::Acquire), 1);
+        // From inside a task run on the spot, the same, and the outer task marked again.
+        me.spawn_fixed(&POST_INLINE, TaskPayload::default(), Band::Frame)?;
+        assert_eq!(RUNS.load(Ordering::Acquire), 4);
+        assert_eq!(
+            scheduler.shared.slots[place]
+                .state
+                .running
+                .load(Ordering::Acquire),
+            0
+        );
+        assert!(me.pump(NanoDuration(u64::MAX)).idle);
+        assert_eq!(RUNS.load(Ordering::Acquire), 20);
+        assert_eq!(UNMARKED.load(Ordering::Acquire), 0);
+        Ok(())
+    }
+}
