@@ -478,7 +478,11 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
       après deux tours et la conformité (trois mineurs corrigés) ; à trancher en P8b : avant
       toute source donnée par l'hôte, la date (1970) est marquée `given` comme une vraie date ;
       `tools/check.sh web-target` demande la cible web sur le compilateur épinglé ;
-    - `scene-L0` (squelette de `t3dd_scene`) : tour 1 en relecture ;
+    - `scene-L0` (squelette de `t3dd_scene`) : tour 1 propre, conformité en cours ; clippy
+      passe avec et sans `engine` (lancé à la main) ; à faire par le prochain lot d'outillage
+      (`core-LT`) : une étape de `tools/check.sh` qui construit `t3dd_scene` sans `engine` ;
+      `scene-L1` et `scene-L8` ferment derrière `engine` leurs sous-modules qui ont besoin du
+      moteur ;
     - `reglages-L1` : trois tours corrigés (amendement 8 : espace couleur en clé tassée),
       conformité en cours ;
     - `commandes-L1` : tour 2 relu (34 points, dont un mutex sur le chemin d'une frame ;
