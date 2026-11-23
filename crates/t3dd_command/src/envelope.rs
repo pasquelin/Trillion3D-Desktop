@@ -1,0 +1,511 @@
+//! The envelope of a call (`t3dd.result.v1`, docs/design/commandes.md §3.5.2): the same on
+//! every surface. A call accepted for a boundary travels as one box: it goes through the
+//! queue of its track, is filled by the boundary, and comes back through the outbound
+//! queue; the frame neither allocates nor frees to route it. The JSON is written by the
+//! thread of the endpoint, never in the frame.
+
+use std::io;
+
+use serde::ser::{Serialize, SerializeMap, Serializer};
+use t3dd_base::{ArgValue, BuiltDetail, ErrorCode, NameLookup, TickIndex, TrackId};
+use t3dd_collections::{InlineVec, NameId, name_text};
+use t3dd_reflect::{Reflect, ValueToSerde, write_path_names};
+
+use crate::decl::CommandId;
+use crate::error::CommandError;
+use crate::ids::{Author, CallOrigin, DocumentId, InvocationId, JobId, StepGroup, StepNumber};
+use crate::play::PlayStamp;
+use crate::registry::Registry;
+
+/// The identifier of the format of the envelope.
+pub const RESULT_FORMAT: &str = "t3dd.result.v1";
+
+/// The most warnings an envelope carries: a fixed record, so that a warning at the boundary
+/// allocates nothing. A warning past it is dropped and counted (`warnings_dropped`).
+pub const WARNINGS_MAX: usize = 4;
+
+/// What became of a call.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Status {
+    /// The effect is applied.
+    Done,
+    /// Nothing to do: the state already was the target; no step, no event.
+    Unchanged,
+    /// The command failed.
+    Failed,
+    /// A job is running, or the application is deferred past the wait asked.
+    Pending,
+}
+
+impl Status {
+    /// The text form.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::Unchanged => "unchanged",
+            Self::Failed => "failed",
+            Self::Pending => "pending",
+        }
+    }
+}
+
+/// The step a call pushed.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct UndoRef {
+    /// The document.
+    pub document: DocumentId,
+    /// The step.
+    pub step: StepNumber,
+}
+
+/// The warnings of an envelope: codes, in a fixed record.
+#[derive(Clone, Debug, Default)]
+pub struct Warnings {
+    codes: InlineVec<ErrorCode, WARNINGS_MAX>,
+    dropped: u32,
+}
+
+impl Warnings {
+    /// Adds a warning; past `WARNINGS_MAX`, counts it as dropped.
+    pub fn push(&mut self, code: ErrorCode) {
+        if self.codes.contains(&code) {
+            return;
+        }
+        if self.codes.push(code).is_err() {
+            self.dropped = self.dropped.saturating_add(1);
+        }
+    }
+
+    /// The warnings kept.
+    pub fn codes(&self) -> &[ErrorCode] {
+        self.codes.as_slice()
+    }
+
+    /// The warnings dropped for want of room.
+    pub fn dropped(&self) -> u32 {
+        self.dropped
+    }
+}
+
+/// How a call reached the boundary.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum CallKind {
+    /// A call of a surface or of the interface.
+    Surface,
+    /// The end of a source: its places in the windows of duplicates are freed.
+    SourceEnded,
+}
+
+/// Where the arguments of a call are in the journal of arguments of its source.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub(crate) struct ArgsRef {
+    /// The position of the first byte, counted from the creation of the journal.
+    pub(crate) at: u64,
+    /// The bytes.
+    pub(crate) len: u32,
+}
+
+/// The envelope of one call, filled as the call goes: the box that crosses the queues.
+pub struct Envelope {
+    /// The number of the call.
+    pub invocation: InvocationId,
+    /// The command, when the name was known.
+    pub command: Option<CommandId>,
+    /// What became of it.
+    pub status: Status,
+    /// The result: the effective state after an application, read back; a `Plan` for a dry
+    /// run.
+    pub result: Option<Box<dyn Reflect>>,
+    /// The error, when failed.
+    pub error: Option<CommandError>,
+    /// The track.
+    pub track: TrackId,
+    /// The step before which it was applied.
+    pub applied_at_tick: Option<TickIndex>,
+    /// The stamp of a game action.
+    pub stamp: Option<PlayStamp>,
+    /// How many steps the application followed the step aimed at.
+    pub late_by: u64,
+    /// The step pushed.
+    pub undo: Option<UndoRef>,
+    /// The job started.
+    pub job: Option<JobId>,
+    /// Whether it was a dry run.
+    pub dry_run: bool,
+    /// The warnings.
+    pub warnings: Warnings,
+    /// The number of the last event this call emitted.
+    pub events_after: u64,
+    /// The key of the request, given back.
+    pub request_key: Option<String>,
+    /// The arguments, read and checked, while the call travels.
+    pub(crate) args: Option<Box<dyn Reflect>>,
+    /// Where it comes from.
+    pub(crate) origin: CallOrigin,
+    /// Who made it.
+    pub(crate) author: Author,
+    /// What groups its step.
+    pub(crate) group: StepGroup,
+    /// How it reached the boundary.
+    pub(crate) kind: CallKind,
+    /// Its arguments in the journal of its source.
+    pub(crate) args_ref: ArgsRef,
+}
+
+impl Envelope {
+    /// An envelope for a call of `invocation`, not yet applied.
+    pub(crate) fn new(invocation: InvocationId, track: TrackId, origin: CallOrigin, author: Author) -> Self {
+        Self {
+            invocation,
+            command: None,
+            status: Status::Pending,
+            result: None,
+            error: None,
+            track,
+            applied_at_tick: None,
+            stamp: None,
+            late_by: 0,
+            undo: None,
+            job: None,
+            dry_run: false,
+            warnings: Warnings::default(),
+            events_after: 0,
+            request_key: None,
+            args: None,
+            origin,
+            author,
+            group: StepGroup::Call,
+            kind: CallKind::Surface,
+            args_ref: ArgsRef::default(),
+        }
+    }
+
+    /// Marks the call failed with `error`.
+    pub(crate) fn fail(&mut self, error: CommandError) {
+        self.status = Status::Failed;
+        self.error = Some(error);
+    }
+
+    /// A copy of the envelope, its result copied through the reflection; the arguments are
+    /// not copied. Off the frame.
+    pub fn duplicate(&self) -> Envelope {
+        let result = self.result.as_deref().and_then(|value| {
+            let mut copy = (value.type_desc().default_value?)();
+            t3dd_reflect::copy_value(copy.as_mut(), value).ok()?;
+            Some(copy)
+        });
+        Envelope {
+            invocation: self.invocation,
+            command: self.command,
+            status: self.status,
+            result,
+            error: self.error.clone(),
+            track: self.track,
+            applied_at_tick: self.applied_at_tick,
+            stamp: self.stamp,
+            late_by: self.late_by,
+            undo: self.undo,
+            job: self.job,
+            dry_run: self.dry_run,
+            warnings: self.warnings.clone(),
+            events_after: self.events_after,
+            request_key: self.request_key.clone(),
+            args: None,
+            origin: self.origin,
+            author: self.author,
+            group: self.group,
+            kind: self.kind,
+            args_ref: self.args_ref,
+        }
+    }
+
+    /// The code of the error, when failed.
+    pub fn error_code(&self) -> Option<ErrorCode> {
+        self.error.as_ref().map(CommandError::code)
+    }
+
+    /// The result as `T`, when it is one.
+    pub fn result_as<T: Reflect>(&self) -> Option<&T> {
+        self.result
+            .as_deref()
+            .and_then(t3dd_reflect::value_as::<T>)
+    }
+
+    /// Writes the envelope as JSON, `t3dd.result.v1`. Off the frame.
+    pub fn write_json(&self, registry: &Registry, out: &mut Vec<u8>) -> io::Result<()> {
+        let mut serializer = serde_json::Serializer::new(out);
+        EnvelopeJson {
+            envelope: self,
+            registry,
+        }
+        .serialize(&mut serializer)
+        .map_err(io::Error::other)
+    }
+
+    /// The envelope as a JSON text. Off the frame.
+    pub fn to_json(&self, registry: &Registry) -> String {
+        let mut out = Vec::new();
+        if self.write_json(registry, &mut out).is_err() {
+            out.clear();
+        }
+        String::from_utf8(out).unwrap_or_default()
+    }
+}
+
+impl core::fmt::Debug for Envelope {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Envelope")
+            .field("invocation", &self.invocation)
+            .field("command", &self.command)
+            .field("status", &self.status)
+            .field("error", &self.error)
+            .field("track", &self.track)
+            .field("applied_at_tick", &self.applied_at_tick)
+            .field("stamp", &self.stamp)
+            .field("job", &self.job)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Names written by their text, from the table of names of the engine.
+pub(crate) struct EngineNames;
+
+impl NameLookup for EngineNames {
+    fn name_text(&self, raw: u32) -> Option<&str> {
+        NameId::from_raw(raw).map(name_text)
+    }
+}
+
+/// The envelope and the registry that writes it.
+struct EnvelopeJson<'a> {
+    envelope: &'a Envelope,
+    registry: &'a Registry,
+}
+
+impl Serialize for EnvelopeJson<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let envelope = self.envelope;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("format", RESULT_FORMAT)?;
+        map.serialize_entry("status", envelope.status.as_str())?;
+        match &envelope.result {
+            Some(result) => map.serialize_entry("result", &ValueToSerde(result.as_ref()))?,
+            None => map.serialize_entry("result", &())?,
+        }
+        match &envelope.error {
+            Some(error) => map.serialize_entry(
+                "error",
+                &ErrorJson {
+                    error,
+                    envelope,
+                    registry: self.registry,
+                },
+            )?,
+            None => map.serialize_entry("error", &())?,
+        }
+        map.serialize_entry(
+            "invocation",
+            &InvocationJson {
+                invocation: envelope.invocation,
+                request_key: envelope.request_key.as_deref(),
+            },
+        )?;
+        map.serialize_entry("track", &envelope.track.to_raw())?;
+        map.serialize_entry("applied_at_tick", &envelope.applied_at_tick.map(|tick| tick.0))?;
+        match &envelope.stamp {
+            Some(stamp) => map.serialize_entry(
+                "stamp",
+                &StampJson {
+                    stamp,
+                    late_by: envelope.late_by,
+                },
+            )?,
+            None => map.serialize_entry("stamp", &())?,
+        }
+        match envelope.undo {
+            Some(undo) => map.serialize_entry("undo", &UndoJson(undo))?,
+            None => map.serialize_entry("undo", &())?,
+        }
+        map.serialize_entry("undoable", &envelope.undo.is_some())?;
+        map.serialize_entry("job", &envelope.job.map(|job| job.to_string()))?;
+        map.serialize_entry("dry_run", &envelope.dry_run)?;
+        let warnings: Vec<&str> = envelope
+            .warnings
+            .codes()
+            .iter()
+            .map(|code| code.as_str())
+            .collect();
+        map.serialize_entry("warnings", &warnings)?;
+        map.serialize_entry("events_after", &envelope.events_after)?;
+        map.end()
+    }
+}
+
+/// The step a call pushed, named.
+struct UndoJson(UndoRef);
+
+impl Serialize for UndoJson {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(2))?;
+        map.serialize_entry("document", &self.0.document.to_string())?;
+        map.serialize_entry("step", &self.0.step.0)?;
+        map.end()
+    }
+}
+
+/// The number of a call and its key of request.
+struct InvocationJson<'a> {
+    invocation: InvocationId,
+    request_key: Option<&'a str>,
+}
+
+impl Serialize for InvocationJson<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("id", &self.invocation.to_string())?;
+        if let Some(key) = self.request_key {
+            map.serialize_entry("request_key", key)?;
+        }
+        map.end()
+    }
+}
+
+/// The stamp of a game action, named.
+struct StampJson<'a> {
+    stamp: &'a PlayStamp,
+    late_by: u64,
+}
+
+impl Serialize for StampJson<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let stamp = self.stamp;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("player", &stamp.player.to_raw())?;
+        map.serialize_entry("source", &stamp.source.to_string())?;
+        map.serialize_entry("seq", &stamp.seq)?;
+        match stamp.target.as_tick() {
+            Some(tick) => map.serialize_entry("target_tick", &tick.0)?,
+            None => map.serialize_entry("target_tick", &())?,
+        }
+        map.serialize_entry("origin", stamp.origin.as_str())?;
+        map.serialize_entry("late_by", &self.late_by)?;
+        map.serialize_entry("state", "authoritative")?;
+        map.end()
+    }
+}
+
+/// The error of an envelope, its fields read from the engine's error.
+struct ErrorJson<'a> {
+    error: &'a CommandError,
+    envelope: &'a Envelope,
+    registry: &'a Registry,
+}
+
+impl Serialize for ErrorJson<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let error = &self.error.0;
+        let template = error.message.template();
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("code", error.code.as_str())?;
+        let mut text = String::new();
+        if error.message.write_text(&EngineNames, &mut text).is_err() {
+            text.clear();
+        }
+        map.serialize_entry("message", &text)?;
+        if template.hint.is_some() {
+            let mut hint = String::new();
+            if error.message.write_hint(&EngineNames, &mut hint).is_ok() {
+                map.serialize_entry("hint", &hint)?;
+            }
+        }
+        if !error.field.is_empty() {
+            let mut field = String::new();
+            let named = self
+                .envelope
+                .command
+                .and_then(|command| self.registry.decl(command))
+                .map(|decl| write_path_names(decl.args, &error.field, &mut field));
+            if !matches!(named, Some(Ok(()))) {
+                field.clear();
+                if error.field.write_ranks(&mut field).is_err() {
+                    field.clear();
+                }
+            }
+            map.serialize_entry("field", &field)?;
+        }
+        if let Some(command) = template.hint_command {
+            if self.registry.find(command).is_some() {
+                map.serialize_entry("hint_command", command)?;
+            }
+        }
+        map.serialize_entry("retryable", &error.retryable)?;
+        map.serialize_entry("details", &DetailsJson { error })?;
+        map.end()
+    }
+}
+
+/// The named values of a message: the details of the envelope.
+struct DetailsJson<'a> {
+    error: &'a t3dd_base::EngineError,
+}
+
+impl Serialize for DetailsJson<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        match &self.error.message {
+            t3dd_base::ErrorMessage::Encoded { template, args } => {
+                for (name, value) in template.names.iter().zip(args.view().values()) {
+                    map.serialize_entry(name, &ArgJson(value))?;
+                }
+            }
+            t3dd_base::ErrorMessage::Built(built) => {
+                for (name, detail) in &built.details {
+                    map.serialize_entry(name, &DetailJson(detail))?;
+                }
+            }
+        }
+        map.end()
+    }
+}
+
+/// An encoded value, as JSON: a number, a boolean, or a text.
+struct ArgJson<'a>(ArgValue<'a>);
+
+impl Serialize for ArgJson<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.0 {
+            ArgValue::Unsigned(value) => serializer.serialize_u64(value),
+            ArgValue::Signed(value) => serializer.serialize_i64(value),
+            ArgValue::Float(value) => serializer.serialize_f64(value),
+            ArgValue::Float32(value) => serializer.serialize_f32(value),
+            ArgValue::Bool(value) => serializer.serialize_bool(value),
+            ArgValue::Duration(value) => serializer.serialize_u64(value.0),
+            ArgValue::Instant(value) => serializer.serialize_u64(value.0),
+            ArgValue::Tick(value) => serializer.serialize_u64(value.0),
+            ArgValue::Text { text, .. } => serializer.serialize_str(text),
+            ArgValue::Name(raw) => match EngineNames.name_text(raw) {
+                Some(text) => serializer.serialize_str(text),
+                None => serializer.serialize_u32(raw),
+            },
+            ArgValue::Handle(handle) => serializer.collect_str(&handle),
+            ArgValue::StableId(id) => serializer.collect_str(&id),
+            ArgValue::Wide(bits) => serializer.collect_str(&t3dd_base::AssetId::from_bits(bits)),
+        }
+    }
+}
+
+/// A detail of a built message, as JSON.
+struct DetailJson<'a>(&'a BuiltDetail);
+
+impl Serialize for DetailJson<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.0 {
+            BuiltDetail::Unsigned(value) => serializer.serialize_u64(*value),
+            BuiltDetail::Signed(value) => serializer.serialize_i64(*value),
+            BuiltDetail::Float(value) => serializer.serialize_f64(*value),
+            BuiltDetail::Bool(value) => serializer.serialize_bool(*value),
+            BuiltDetail::Text(text) => serializer.serialize_str(text),
+            BuiltDetail::Texts(texts) => texts.serialize(serializer),
+        }
+    }
+}

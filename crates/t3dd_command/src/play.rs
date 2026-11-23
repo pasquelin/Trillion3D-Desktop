@@ -1,0 +1,706 @@
+//! The game actions (DEC-136, docs/design/commandes.md §3.16): the stamp the gate sets
+//! (player, source, number, date, origin), the dates on another base than the step, the
+//! table of players of a world and its windows of duplicates, the bindings of a source to a
+//! player, and the order of node 1. Everything here is reserved when a track or a world is
+//! born and written without allocation afterwards.
+
+
+use t3dd_base::{NameKey, PlayerId, Rate, RationalTime, StableId, TickIndex, Timecode, TimecodeFormat, TrackId};
+
+use crate::ids::{CallOrigin, SourceId};
+use crate::settings::defaults;
+
+/// The name a time base registered under: an audio clock, a source of time codes, a
+/// sequence.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct TimeBaseName(pub NameKey);
+
+/// An audio clock is a time base: same registry, same listing.
+pub type AudioClockId = TimeBaseName;
+
+/// A date: the step aimed at, or an instant on another base.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum DateTarget {
+    /// The step aimed at.
+    Tick(TickIndex),
+    /// An instant of a sequence, in whole ticks at its rational rate.
+    SequenceTime {
+        /// The sequence.
+        sequence: StableId,
+        /// The instant.
+        at: RationalTime,
+    },
+    /// A sample of the clock of an audio device: its rate is the device's (`48000/1`).
+    AudioSample {
+        /// The clock.
+        clock: AudioClockId,
+        /// The sample.
+        at: RationalTime,
+    },
+    /// A time code of a named source, whose format the source gives; a format given here
+    /// is only checked.
+    Timecode {
+        /// The source of time codes.
+        source: TimeBaseName,
+        /// The time code.
+        at: Timecode,
+        /// The format expected, checked against the source's.
+        format: Option<TimecodeFormat>,
+    },
+}
+
+/// A base of time a module registers: for a step that begins, the interval `[start, end)`
+/// of its base that the step covers.
+pub trait TimeBase: Send + Sync {
+    /// The name it is registered under.
+    fn name(&self) -> TimeBaseName;
+    /// The format of its time codes, for a source of time codes.
+    fn timecode_format(&self) -> Option<TimecodeFormat>;
+    /// The rate of its instants: what a date on it is counted in.
+    fn rate(&self) -> Rate;
+    /// The interval of its base that `step` covers; `None` before the base starts.
+    fn span_of_step(&self, step: TickIndex) -> Option<(RationalTime, RationalTime)>;
+    /// The sequence whose time it is, for a time base of a sequence.
+    fn sequence(&self) -> Option<StableId> {
+        None
+    }
+}
+
+/// The rank of a registered time base.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord, Default)]
+pub struct TimeBaseIndex(pub u16);
+
+/// The kind of a stored date.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord, Default)]
+#[repr(u8)]
+pub enum DateKind {
+    /// A step.
+    #[default]
+    Tick,
+    /// An instant of a sequence.
+    SequenceTime,
+    /// A sample of an audio clock.
+    AudioSample,
+    /// A time code, turned into an index of images by its source's format.
+    Timecode,
+}
+
+/// The stored form of a date: names resolved by the gate, a time code turned into an index
+/// of images; 24 bytes, `Copy`, no name inside the stamp.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct StampTarget {
+    /// The kind of date.
+    pub kind: DateKind,
+    /// The time base; unused for a step.
+    pub base: TimeBaseIndex,
+    /// The step, or the instant counted at `rate`.
+    pub value: i64,
+    /// The rate of `value`; unused for a step.
+    pub rate: Rate,
+}
+
+impl StampTarget {
+    /// The step `tick`.
+    pub fn tick(tick: TickIndex) -> Self {
+        Self {
+            kind: DateKind::Tick,
+            base: TimeBaseIndex(0),
+            value: i64::try_from(tick.0).unwrap_or(i64::MAX),
+            rate: Rate::whole(1),
+        }
+    }
+
+    /// The step, for a date of kind `Tick`.
+    pub fn as_tick(self) -> Option<TickIndex> {
+        (self.kind == DateKind::Tick).then(|| TickIndex(u64::try_from(self.value).unwrap_or(0)))
+    }
+
+    /// The key of the total order among dates of the same base.
+    fn order_key(self) -> (DateKind, u16, i128) {
+        let scaled = RationalTime::new(self.value, self.rate).to_ns_floor();
+        let key = if self.kind == DateKind::Tick {
+            i128::from(self.value)
+        } else {
+            scaled
+        };
+        (self.kind, self.base.0, key)
+    }
+}
+
+/// The stamp of a game action, set by the gate, never by the caller: 48 bytes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PlayStamp {
+    /// For whom the action is made: from the binding of the source.
+    pub player: PlayerId,
+    /// Where its numbers come from; a paired copy keeps it.
+    pub source: SourceId,
+    /// Its number in its source: with `source`, unique.
+    pub seq: u32,
+    /// The date aimed at.
+    pub target: StampTarget,
+    /// Where it comes from.
+    pub origin: CallOrigin,
+    /// A fraction of the step, reserved: 0 in P1.
+    pub sub_step: u16,
+}
+
+impl PlayStamp {
+    /// The key of the total order of node 1: `(date, player, source, seq)`, unique.
+    pub fn order_key(&self) -> ((DateKind, u16, i128), u32, SourceId, u32) {
+        (
+            self.target.order_key(),
+            self.player.to_raw(),
+            self.source,
+            self.seq,
+        )
+    }
+}
+
+/// What a late action does (`command.play.late_policy`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum LatePolicy {
+    /// Applied at the current step, `late_by` in the envelope (the default).
+    #[default]
+    ApplyNow,
+    /// Dropped: reserved to P9, with redundant sending.
+    Drop,
+}
+
+/// The bounds of node 1 for one track: `command.play.*`, read by node 1 in the version of
+/// settings applied to its world, and handed in `BoundaryInput`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct PlayLimits {
+    /// `command.play.max_per_tick`: actions per step and per player.
+    pub max_per_tick: u32,
+    /// `command.play.max_lead_ms`.
+    pub max_lead_ms: u32,
+    /// `command.play.late_policy`.
+    pub late_policy: LatePolicy,
+    /// `command.play.max_players`.
+    pub max_players: u32,
+    /// `command.play.pending_capacity`.
+    pub pending_capacity: u32,
+    /// `command.play.seq_sources_per_player`.
+    pub seq_sources_per_player: u32,
+}
+
+/// The upper bound of the derived table of dated actions (`command.play.pending_capacity`).
+pub const PLAY_PENDING_CAPACITY_MAX: u32 = 1_048_576;
+
+/// Milliseconds in a second.
+const MS_PER_SECOND: u64 = 1000;
+/// Nanoseconds in a millisecond.
+const NS_PER_MS: u64 = 1_000_000;
+
+impl PlayLimits {
+    /// The rules of the settings: `max_per_tick` = ⌈max_per_second ÷ steps per second⌉, at
+    /// least 1; the table of dated actions = that × players × steps in the lead.
+    pub fn with_rules(steps_per_second: u32) -> Self {
+        let rate = u64::from(steps_per_second.max(1));
+        let max_per_tick = u32::try_from(
+            u64::from(defaults::PLAY_MAX_PER_SECOND)
+                .div_ceil(rate)
+                .max(1),
+        )
+        .unwrap_or(u32::MAX);
+        let lead_steps = (u64::from(defaults::PLAY_MAX_LEAD_MS) * rate).div_ceil(MS_PER_SECOND);
+        let pending = u64::from(max_per_tick)
+            * u64::from(defaults::PLAY_MAX_PLAYERS)
+            * lead_steps.max(1);
+        Self {
+            max_per_tick,
+            max_lead_ms: defaults::PLAY_MAX_LEAD_MS,
+            late_policy: LatePolicy::ApplyNow,
+            max_players: defaults::PLAY_MAX_PLAYERS,
+            pending_capacity: u32::try_from(pending.min(u64::from(PLAY_PENDING_CAPACITY_MAX)))
+                .unwrap_or(PLAY_PENDING_CAPACITY_MAX),
+            seq_sources_per_player: defaults::PLAY_SEQ_SOURCES_PER_PLAYER,
+        }
+    }
+
+    /// The most steps ahead an action may aim, for a step of `step_ns`.
+    pub fn max_lead_steps(self, step_ns: u64) -> u64 {
+        if step_ns == 0 {
+            return 0;
+        }
+        u64::from(self.max_lead_ms) * NS_PER_MS / step_ns
+    }
+}
+
+/// The numbers of a fixed window of duplicates: one word per (player, source).
+pub const DUPLICATE_WINDOW: u32 = 64;
+
+/// The window of duplicates of one source of one player.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+struct SeqWindow {
+    /// The source, when the place is taken.
+    source: Option<SourceId>,
+    /// The highest number seen.
+    high: u32,
+    /// The numbers seen under `high`, one bit each (bit 0 is `high`).
+    seen: u64,
+}
+
+/// What the window says of a number.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SeqVerdict {
+    New,
+    Duplicate,
+    Stale,
+}
+
+impl SeqWindow {
+    fn admit(&mut self, seq: u32) -> SeqVerdict {
+        if self.seen == 0 {
+            self.high = seq;
+            self.seen = 1;
+            return SeqVerdict::New;
+        }
+        if seq > self.high {
+            let shift = seq - self.high;
+            self.seen = if shift >= DUPLICATE_WINDOW {
+                1
+            } else {
+                (self.seen << shift) | 1
+            };
+            self.high = seq;
+            return SeqVerdict::New;
+        }
+        let back = self.high - seq;
+        if back >= DUPLICATE_WINDOW {
+            return SeqVerdict::Stale;
+        }
+        let bit = 1_u64 << back;
+        if self.seen & bit != 0 {
+            SeqVerdict::Duplicate
+        } else {
+            self.seen |= bit;
+            SeqVerdict::New
+        }
+    }
+}
+
+/// One player of a world, and its counters.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PlayerRow {
+    /// Its identity, never reused in this world.
+    pub id: PlayerId,
+    /// Whether it plays on this machine.
+    pub local: bool,
+    /// Whether it was removed.
+    pub removed: bool,
+    /// The step its quota counts.
+    pub quota_tick: TickIndex,
+    /// The actions counted at that step.
+    pub quota_used: u32,
+    /// Actions applied.
+    pub accepted: u64,
+    /// Duplicates refused.
+    pub duplicates: u64,
+    /// Numbers older than the window.
+    pub stale: u64,
+    /// Refusals by quota.
+    pub rate_limited: u64,
+    /// Late actions applied.
+    pub late: u64,
+}
+
+/// The players of one world (a resource of the world, `PlayersResource` of the ECS): fixed
+/// capacity, windows of duplicates per (player, source), counters per step. Reserved when the
+/// world is born; copied without allocation.
+#[derive(Clone, Debug)]
+pub struct PlayerTable {
+    rows: Vec<PlayerRow>,
+    windows: Vec<SeqWindow>,
+    sources_per_player: usize,
+    capacity: usize,
+    next_id: u32,
+}
+
+/// What node 1 decides for one action.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Admission {
+    /// Applied.
+    Apply,
+    /// A duplicate of an action already applied: `unchanged`, warning `play.duplicate`.
+    Duplicate,
+    /// The player is unknown or removed.
+    UnknownPlayer,
+    /// The quota of the player for this step is spent.
+    RateLimited,
+    /// More living sources for the player than its windows.
+    TooManySources,
+}
+
+impl PlayerTable {
+    /// A table of `limits.max_players` players, every place reserved now.
+    pub fn new(limits: &PlayLimits) -> Self {
+        let capacity = usize::try_from(limits.max_players).unwrap_or(usize::MAX);
+        let per = usize::try_from(limits.seq_sources_per_player.max(1)).unwrap_or(1);
+        Self {
+            rows: Vec::with_capacity(capacity),
+            windows: Vec::with_capacity(capacity.saturating_mul(per)),
+            sources_per_player: per,
+            capacity,
+            next_id: PlayerId::FIRST_LOCAL.to_raw(),
+        }
+    }
+
+    /// Adds a player: the next number, never reused in this world, so the same on replay.
+    pub fn add(&mut self, local: bool) -> Option<PlayerId> {
+        if self.rows.len() >= self.capacity {
+            return None;
+        }
+        let id = PlayerId::from_raw(self.next_id);
+        self.next_id = self.next_id.checked_add(1)?;
+        self.rows.push(PlayerRow {
+            id,
+            local,
+            removed: false,
+            quota_tick: TickIndex(u64::MAX),
+            quota_used: 0,
+            accepted: 0,
+            duplicates: 0,
+            stale: 0,
+            rate_limited: 0,
+            late: 0,
+        });
+        self.windows
+            .extend(core::iter::repeat_n(SeqWindow::default(), self.sources_per_player));
+        Some(id)
+    }
+
+    /// Removes a player; its later actions are refused.
+    pub fn remove(&mut self, player: PlayerId) -> bool {
+        match self.row_mut(player) {
+            Some(row) if !row.removed => {
+                row.removed = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The players, removed ones included.
+    pub fn rows(&self) -> &[PlayerRow] {
+        &self.rows
+    }
+
+    /// The number the next player takes.
+    pub fn next_id(&self) -> PlayerId {
+        PlayerId::from_raw(self.next_id)
+    }
+
+    /// Whether `player` plays in this world now.
+    pub fn is_live(&self, player: PlayerId) -> bool {
+        self.rank(player).is_some_and(|rank| !self.rows[rank].removed)
+    }
+
+    fn rank(&self, player: PlayerId) -> Option<usize> {
+        self.rows.iter().position(|row| row.id == player)
+    }
+
+    fn row_mut(&mut self, player: PlayerId) -> Option<&mut PlayerRow> {
+        let rank = self.rank(player)?;
+        self.rows.get_mut(rank)
+    }
+
+    /// The decision of node 1 for one action at step `tick`: player known, duplicate for an
+    /// origin that may resend, quota of the player for this step (a quota of 0 means the
+    /// limit of the track). Never allocates.
+    pub fn admit(
+        &mut self,
+        stamp: &PlayStamp,
+        tick: TickIndex,
+        quota: u32,
+        late: bool,
+    ) -> Admission {
+        if stamp.player == PlayerId::WORLD {
+            return Admission::Apply;
+        }
+        let Some(rank) = self.rank(stamp.player) else {
+            return Admission::UnknownPlayer;
+        };
+        if self.rows[rank].removed {
+            return Admission::UnknownPlayer;
+        }
+        if stamp.origin.may_resend() {
+            let start = rank * self.sources_per_player;
+            let windows = &mut self.windows[start..start + self.sources_per_player];
+            let place = windows
+                .iter()
+                .position(|window| window.source == Some(stamp.source))
+                .or_else(|| windows.iter().position(|window| window.source.is_none()));
+            let Some(place) = place else {
+                return Admission::TooManySources;
+            };
+            let window = &mut windows[place];
+            window.source = Some(stamp.source);
+            match window.admit(stamp.seq) {
+                SeqVerdict::New => {}
+                SeqVerdict::Duplicate => {
+                    self.rows[rank].duplicates += 1;
+                    return Admission::Duplicate;
+                }
+                SeqVerdict::Stale => {
+                    self.rows[rank].stale += 1;
+                    return Admission::Duplicate;
+                }
+            }
+        }
+        let row = &mut self.rows[rank];
+        if row.quota_tick != tick {
+            row.quota_tick = tick;
+            row.quota_used = 0;
+        }
+        if row.quota_used >= quota {
+            row.rate_limited += 1;
+            return Admission::RateLimited;
+        }
+        row.quota_used += 1;
+        row.accepted += 1;
+        if late {
+            row.late += 1;
+        }
+        Admission::Apply
+    }
+
+    /// Frees the windows of a source that ended (a closed connection, a finished replay).
+    pub fn source_ended(&mut self, source: SourceId) {
+        for window in &mut self.windows {
+            if window.source == Some(source) {
+                *window = SeqWindow::default();
+            }
+        }
+    }
+
+    /// Copies this table into `dst`, of the same capacity: no allocation.
+    pub fn copy_into(&self, dst: &mut PlayerTable) {
+        dst.rows.clear();
+        dst.rows.extend_from_slice(&self.rows);
+        dst.windows.clear();
+        dst.windows.extend_from_slice(&self.windows);
+        dst.sources_per_player = self.sources_per_player;
+        dst.capacity = self.capacity;
+        dst.next_id = self.next_id;
+    }
+}
+
+/// The bindings of one source to a player per track: written by the thread that owns the
+/// source. By default, a source is bound to the local player 0 of the track it aims.
+#[derive(Clone, Debug, Default)]
+pub struct PlayBindings {
+    bound: Vec<(TrackId, PlayerId)>,
+}
+
+impl PlayBindings {
+    /// The player of `track`.
+    pub fn player(&self, track: TrackId) -> PlayerId {
+        self.bound
+            .iter()
+            .find(|(bound, _)| *bound == track)
+            .map_or(PlayerId::FIRST_LOCAL, |(_, player)| *player)
+    }
+
+    /// Binds the source to `player` on `track`.
+    pub fn set(&mut self, track: TrackId, player: PlayerId) {
+        match self.bound.iter_mut().find(|(bound, _)| *bound == track) {
+            Some(entry) => entry.1 = player,
+            None => self.bound.push((track, player)),
+        }
+    }
+}
+
+/// What `play.player.add` and `play.player.remove` ask of a world.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PlayerChange {
+    /// A player more.
+    Add,
+    /// That player removed.
+    Remove(PlayerId),
+}
+
+/// The players a track publishes for the first sorting of a binding, read without a lock:
+/// the count of numbers issued and a bit per removed player.
+pub(crate) struct PublishedPlayers {
+    issued: core::sync::atomic::AtomicU32,
+    removed: Box<[core::sync::atomic::AtomicU64]>,
+}
+
+/// Bits in a word of the published players.
+const WORD_BITS: u32 = 64;
+
+impl PublishedPlayers {
+    pub(crate) fn new(max_players: u32) -> Self {
+        let words = usize::try_from(max_players.div_ceil(WORD_BITS)).unwrap_or(1);
+        Self {
+            issued: core::sync::atomic::AtomicU32::new(0),
+            removed: (0..words.max(1))
+                .map(|_| core::sync::atomic::AtomicU64::new(0))
+                .collect(),
+        }
+    }
+
+    /// Publishes a table, at node 1.
+    pub(crate) fn publish(&self, table: &PlayerTable) {
+        use core::sync::atomic::Ordering;
+        self.issued.store(table.next_id().to_raw(), Ordering::Release);
+        for row in table.rows() {
+            let raw = row.id.to_raw();
+            let word = usize::try_from(raw / WORD_BITS).unwrap_or(usize::MAX);
+            if let Some(slot) = self.removed.get(word) {
+                let bit = 1_u64 << (raw % WORD_BITS);
+                if row.removed {
+                    slot.fetch_or(bit, Ordering::Relaxed);
+                } else {
+                    slot.fetch_and(!bit, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+
+    /// Whether the published list knows `player` (issued and not removed): a first sorting,
+    /// not the truth.
+    pub(crate) fn knows(&self, player: PlayerId) -> PlayerKnown {
+        use core::sync::atomic::Ordering;
+        let raw = player.to_raw();
+        if raw >= self.issued.load(Ordering::Acquire) {
+            return PlayerKnown::Unknown;
+        }
+        let word = usize::try_from(raw / WORD_BITS).unwrap_or(usize::MAX);
+        let removed = self
+            .removed
+            .get(word)
+            .is_some_and(|slot| slot.load(Ordering::Relaxed) & (1 << (raw % WORD_BITS)) != 0);
+        if removed {
+            PlayerKnown::Removed
+        } else {
+            PlayerKnown::Known
+        }
+    }
+}
+
+/// What the published list says of a player.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum PlayerKnown {
+    Known,
+    Removed,
+    Unknown,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stamp(player: u32, source: u32, seq: u32, origin: CallOrigin) -> PlayStamp {
+        PlayStamp {
+            player: PlayerId::from_raw(player),
+            source: SourceId::live(source),
+            seq,
+            target: StampTarget::tick(TickIndex(1)),
+            origin,
+            sub_step: 0,
+        }
+    }
+
+    #[test]
+    fn stamp_takes_48_bytes() {
+        assert_eq!(size_of::<StampTarget>(), 24);
+        assert_eq!(size_of::<PlayStamp>(), 48);
+    }
+
+    #[test]
+    fn limits_follow_their_rules() {
+        let limits = PlayLimits::with_rules(120);
+        assert_eq!(limits.max_per_tick, 5);
+        assert_eq!(limits.pending_capacity, 5 * 64 * 30);
+        assert_eq!(PlayLimits::with_rules(60).max_per_tick, 10);
+        assert_eq!(limits.max_lead_steps(8_333_333), 30);
+    }
+
+    #[test]
+    fn play_duplicates_apply_once() {
+        let mut table = PlayerTable::new(&PlayLimits::with_rules(120));
+        let player = table.add(true);
+        assert_eq!(player, Some(PlayerId::FIRST_LOCAL));
+        let tick = TickIndex(1);
+        let first = stamp(0, 9, 3, CallOrigin::Script);
+        assert_eq!(table.admit(&first, tick, 100, false), Admission::Apply);
+        assert_eq!(table.admit(&first, tick, 100, false), Admission::Duplicate);
+        let far = stamp(0, 9, 3 + DUPLICATE_WINDOW + 1, CallOrigin::Script);
+        assert_eq!(table.admit(&far, tick, 100, false), Admission::Apply);
+        assert_eq!(table.admit(&first, tick, 100, false), Admission::Duplicate);
+        assert_eq!(table.rows()[0].stale, 1);
+        // A local source never resends: no window is consulted.
+        let local = stamp(0, 1, 3, CallOrigin::Local);
+        assert_eq!(table.admit(&local, tick, 100, false), Admission::Apply);
+        assert_eq!(table.admit(&local, tick, 100, false), Admission::Apply);
+    }
+
+    #[test]
+    fn play_rate_limited_per_player() {
+        let mut table = PlayerTable::new(&PlayLimits::with_rules(120));
+        table.add(true);
+        table.add(true);
+        let tick = TickIndex(4);
+        for seq in 0..5 {
+            assert_eq!(
+                table.admit(&stamp(0, 1, seq, CallOrigin::Local), tick, 5, false),
+                Admission::Apply
+            );
+        }
+        assert_eq!(
+            table.admit(&stamp(0, 1, 5, CallOrigin::Local), tick, 5, false),
+            Admission::RateLimited
+        );
+        assert_eq!(
+            table.admit(&stamp(1, 1, 6, CallOrigin::Local), tick, 5, false),
+            Admission::Apply
+        );
+        assert_eq!(
+            table.admit(&stamp(0, 1, 7, CallOrigin::Local), TickIndex(5), 5, false),
+            Admission::Apply
+        );
+        assert_eq!(table.rows()[0].rate_limited, 1);
+    }
+
+    #[test]
+    fn play_source_places_freed_at_end() {
+        let limits = PlayLimits::with_rules(120);
+        let mut table = PlayerTable::new(&limits);
+        table.add(true);
+        let tick = TickIndex(1);
+        for source in 0..limits.seq_sources_per_player {
+            assert_eq!(
+                table.admit(&stamp(0, source, 1, CallOrigin::Script), tick, 100, false),
+                Admission::Apply
+            );
+        }
+        let extra = stamp(0, 99, 1, CallOrigin::Script);
+        assert_eq!(table.admit(&extra, tick, 100, false), Admission::TooManySources);
+        table.source_ended(SourceId::live(0));
+        assert_eq!(table.admit(&extra, tick, 100, false), Admission::Apply);
+    }
+
+    #[test]
+    fn removed_player_is_unknown_and_copy_allocates_nothing() {
+        let limits = PlayLimits::with_rules(120);
+        let mut table = PlayerTable::new(&limits);
+        let Some(player) = table.add(true) else {
+            panic!("a table of 64 takes a player");
+        };
+        assert!(table.remove(player));
+        assert_eq!(
+            table.admit(&stamp(0, 1, 1, CallOrigin::Local), TickIndex(1), 5, false),
+            Admission::UnknownPlayer
+        );
+        let mut copy = PlayerTable::new(&limits);
+        let allocations = allocation_counter::measure(|| table.copy_into(&mut copy)).count_total;
+        assert_eq!(allocations, 0);
+        assert_eq!(copy.rows(), table.rows());
+        let published = PublishedPlayers::new(limits.max_players);
+        published.publish(&table);
+        assert_eq!(published.knows(player), PlayerKnown::Removed);
+        assert_eq!(published.knows(PlayerId::from_raw(1)), PlayerKnown::Unknown);
+    }
+}

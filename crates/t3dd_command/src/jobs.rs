@@ -1,0 +1,732 @@
+//! The background jobs (docs/design/commandes.md §3.7.1, §3.18.6): one model for every long
+//! action. A job runs on the scheduler of the engine through `BackgroundRunner`, never on a
+//! thread of its own and never in a frame; its state is a word the job moves forward, read
+//! without a lock. A job is cancelled honestly, pauses and resumes in the process
+//! (`resumable = in_process`), or resumes from a checkpoint after a relaunch
+//! (`resumable = checkpoint`). The last `job.finished_kept` ends are kept.
+
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::num::NonZeroU32;
+
+use t3dd_base::RawHandle;
+use t3dd_collections::BoundedQueue;
+
+use crate::codes;
+use crate::context::{JobCtx, PersistCtx, CallSite};
+use crate::decl::{CommandDecl, Entry, JobPriority, JobStep};
+use crate::envelope::{Envelope, Status, Warnings};
+use crate::error::{CommandError, built};
+use crate::ids::{InvocationId, JobId};
+use crate::persist::{self, FileWrite, PersistOptions, StoragePath, StorageRoot};
+use crate::registry::Registry;
+use crate::settings::{LiveSettings, NS_PER_MS};
+
+/// The state of a job, as `job.status` reads it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(u8)]
+pub enum JobState {
+    /// The place is free.
+    Free,
+    /// Running.
+    Running,
+    /// Paused: the scheduler does not take it.
+    Paused,
+    /// Finished, its result written.
+    Finished,
+    /// Failed.
+    Failed,
+    /// Cancelled.
+    Cancelled,
+}
+
+impl JobState {
+    fn from_word(word: u8) -> Self {
+        match word {
+            1 => Self::Running,
+            2 => Self::Paused,
+            3 => Self::Finished,
+            4 => Self::Failed,
+            5 => Self::Cancelled,
+            _ => Self::Free,
+        }
+    }
+
+    /// The text form.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Free => "unknown",
+            Self::Running => "running",
+            Self::Paused => "paused",
+            Self::Finished => "finished",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    /// Whether the job is over.
+    pub const fn is_over(self) -> bool {
+        matches!(self, Self::Finished | Self::Failed | Self::Cancelled)
+    }
+}
+
+/// One place of the table of jobs.
+struct JobSlot {
+    generation: AtomicU32,
+    state: AtomicU8,
+    cancel: AtomicBool,
+    pause: AtomicBool,
+    progress: AtomicU32,
+    stage: AtomicU32,
+    command: AtomicU32,
+    ended: AtomicU64,
+    parked: BoundedQueue<JobTask>,
+    outcome: BoundedQueue<Box<Envelope>>,
+}
+
+/// The table of jobs: fixed places, a state word each.
+pub(crate) struct JobTable {
+    slots: Box<[JobSlot]>,
+    ends: AtomicU64,
+}
+
+impl JobTable {
+    pub(crate) fn new(count: u32) -> Self {
+        Self {
+            slots: (0..count.max(1))
+                .map(|_| JobSlot {
+                    generation: AtomicU32::new(0),
+                    state: AtomicU8::new(JobState::Free as u8),
+                    cancel: AtomicBool::new(false),
+                    pause: AtomicBool::new(false),
+                    progress: AtomicU32::new(0),
+                    stage: AtomicU32::new(0),
+                    command: AtomicU32::new(0),
+                    ended: AtomicU64::new(0),
+                    parked: BoundedQueue::new(core::num::NonZeroUsize::MIN),
+                    outcome: BoundedQueue::new(core::num::NonZeroUsize::MIN),
+                })
+                .collect(),
+            ends: AtomicU64::new(0),
+        }
+    }
+
+    fn slot(&self, id: JobId) -> Option<&JobSlot> {
+        let slot = self.slots.get(usize::try_from(id.raw().index()).ok()?)?;
+        (slot.generation.load(Ordering::Acquire) == id.raw().generation().get()).then_some(slot)
+    }
+
+    /// Takes a free place, or the oldest end beyond the ends kept.
+    fn claim(&self, kept: u32) -> Option<JobId> {
+        let ended: Vec<(usize, u64)> = self
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(_, slot)| JobState::from_word(slot.state.load(Ordering::Acquire)).is_over())
+            .map(|(rank, slot)| (rank, slot.ended.load(Ordering::Acquire)))
+            .collect();
+        let reusable = if ended.len() > usize::try_from(kept).unwrap_or(usize::MAX) {
+            ended.iter().min_by_key(|(_, at)| *at).map(|(rank, _)| *rank)
+        } else {
+            None
+        };
+        let candidates = self
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(rank, slot)| {
+                slot.state.load(Ordering::Acquire) == JobState::Free as u8 || Some(*rank) == reusable
+            })
+            .map(|(rank, _)| rank)
+            .collect::<Vec<_>>();
+        for rank in candidates {
+            let slot = &self.slots[rank];
+            let current = slot.state.load(Ordering::Acquire);
+            if (current == JobState::Free as u8 || Some(rank) == reusable)
+                && slot
+                    .state
+                    .compare_exchange(current, JobState::Running as u8, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+            {
+                drop(slot.outcome.pop());
+                slot.cancel.store(false, Ordering::Release);
+                slot.pause.store(false, Ordering::Release);
+                slot.progress.store(0, Ordering::Release);
+                slot.stage.store(0, Ordering::Release);
+                let generation = slot.generation.fetch_add(1, Ordering::AcqRel).wrapping_add(1).max(1);
+                slot.generation.store(generation, Ordering::Release);
+                let index = u32::try_from(rank).ok()?;
+                return Some(JobId::from_raw(RawHandle::new(index, NonZeroU32::new(generation)?)));
+            }
+        }
+        None
+    }
+}
+
+/// What a job knows of itself between two steps.
+pub struct JobControl {
+    pub(crate) id: JobId,
+    pub(crate) resumed_stage: u32,
+    pub(crate) resumed_state: Vec<u8>,
+    pub(crate) args_json: Vec<u8>,
+}
+
+impl JobControl {
+    pub(crate) fn is_cancelled(&self, registry: &Registry) -> bool {
+        registry
+            .jobs
+            .slot(self.id)
+            .is_some_and(|slot| slot.cancel.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn is_paused(&self, registry: &Registry) -> bool {
+        registry
+            .jobs
+            .slot(self.id)
+            .is_some_and(|slot| slot.pause.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn progress(&self, registry: &Registry, permille: u32, stage: u32) {
+        if let Some(slot) = registry.jobs.slot(self.id) {
+            slot.progress.store(permille, Ordering::Release);
+            slot.stage.store(stage, Ordering::Release);
+        }
+    }
+
+    pub(crate) fn resumed_stage(&self) -> u32 {
+        self.resumed_stage
+    }
+
+    /// The bytes the checkpoint it resumes from kept.
+    pub fn resumed_state(&self) -> &[u8] {
+        &self.resumed_state
+    }
+}
+
+/// A job, as the scheduler runs it: the facade's runner calls `Registry::step_job` with it
+/// until it is over.
+pub struct JobTask {
+    pub(crate) decl: &'static CommandDecl,
+    pub(crate) envelope: Box<Envelope>,
+    pub(crate) control: JobControl,
+    pub(crate) priority: JobPriority,
+}
+
+impl JobTask {
+    /// The job.
+    pub fn id(&self) -> JobId {
+        self.control.id
+    }
+
+    /// Its rank: the band of the scheduler it goes to. A `background` job goes to the
+    /// background band and never takes the time of a frame.
+    pub fn priority(&self) -> JobPriority {
+        self.priority
+    }
+
+    /// The name of its command.
+    pub fn command(&self) -> &'static str {
+        self.decl.name
+    }
+}
+
+/// What one step of a job gives back to the runner.
+pub enum JobPoll {
+    /// More to do: take it again.
+    Continue(JobTask),
+    /// Over: its envelope is delivered.
+    Done,
+    /// Paused: kept by the registry until resumed.
+    Parked,
+}
+
+/// Provided by the facade over the scheduler (`JobRunner` of the scheduler's design).
+pub trait BackgroundRunner: Send + Sync {
+    /// Runs `job` on the band of its priority; the job comes back to
+    /// `Registry::step_job` until it is over.
+    fn spawn(&self, job: JobTask) -> Result<(), CommandError>;
+}
+
+/// A wait of a caller on a job, served by its endpoint without blocking a thread.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Waiting {
+    /// The call that waits.
+    pub invocation: InvocationId,
+    /// The job.
+    pub job: JobId,
+    /// When it answers anyway, on the monotonic clock of the registry.
+    pub deadline_ns: u64,
+}
+
+/// What `job.status` reads of a job.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct JobInfo {
+    /// The state.
+    pub state: JobState,
+    /// The progress, in thousandths.
+    pub progress: u32,
+    /// The stage.
+    pub stage: u32,
+    /// The command, by rank.
+    pub command: u32,
+}
+
+/// The format of a checkpoint.
+const CHECKPOINT_FORMAT: &str = "t3dd.job-checkpoint.v1";
+
+/// The suffix of a checkpoint.
+const CHECKPOINT_SUFFIX: &str = ".ckpt";
+
+/// A checkpoint found on the disk.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Checkpoint {
+    /// Its path.
+    pub path: StoragePath,
+    /// The command of the job.
+    pub command: String,
+    /// The stage it reached.
+    pub stage: u32,
+    /// Whether the catalogue changed since: the resume would be refused.
+    pub stale: bool,
+}
+
+impl Registry {
+    /// Starts the job of a call: `pending` and its id, or, when nothing runs jobs, a failure.
+    pub(crate) fn start_job(&self, envelope: &mut Envelope, decl: &'static CommandDecl, _wait_ms: u32) {
+        let resumed = (0, Vec::new());
+        self.start_job_from(envelope, decl, resumed);
+    }
+
+    fn start_job_from(&self, envelope: &mut Envelope, decl: &'static CommandDecl, resumed: (u32, Vec<u8>)) {
+        let Some(runner) = self.runner.get() else {
+            envelope.fail(Registry::no_runner());
+            return;
+        };
+        let kept = LiveSettings::get(&self.live.job_finished_kept);
+        let Some(id) = self.jobs.claim(kept) else {
+            envelope.fail(self.busy());
+            return;
+        };
+        if let (Some(slot), Some(command)) = (self.jobs.slot(id), envelope.command) {
+            slot.command.store(command.0, Ordering::Release);
+        }
+        let args_json = envelope
+            .args
+            .as_deref()
+            .map(|args| serde_json::to_vec(&t3dd_reflect::ValueToSerde(args)).unwrap_or_default())
+            .unwrap_or_default();
+        let job_envelope = Box::new(Envelope {
+            invocation: envelope.invocation,
+            command: envelope.command,
+            status: Status::Pending,
+            result: envelope.result.take(),
+            error: None,
+            track: envelope.track,
+            applied_at_tick: None,
+            stamp: None,
+            late_by: 0,
+            undo: None,
+            job: Some(id),
+            dry_run: false,
+            warnings: Warnings::default(),
+            events_after: 0,
+            request_key: envelope.request_key.clone(),
+            args: envelope.args.take(),
+            origin: envelope.origin,
+            author: envelope.author,
+            group: envelope.group,
+            kind: envelope.kind,
+            args_ref: envelope.args_ref,
+        });
+        let task = JobTask {
+            decl,
+            envelope: job_envelope,
+            control: JobControl {
+                id,
+                resumed_stage: resumed.0,
+                resumed_state: resumed.1,
+                args_json,
+            },
+            priority: decl.priority,
+        };
+        envelope.status = Status::Pending;
+        envelope.job = Some(id);
+        if let Err(error) = runner.spawn(task) {
+            if let Some(slot) = self.jobs.slot(id) {
+                self.end_job(slot, JobState::Failed);
+            }
+            envelope.status = Status::Failed;
+            envelope.error = Some(error);
+        }
+    }
+
+    fn end_job(&self, slot: &JobSlot, state: JobState) {
+        slot.ended
+            .store(self.jobs.ends.fetch_add(1, Ordering::AcqRel) + 1, Ordering::Release);
+        slot.state.store(state as u8, Ordering::Release);
+    }
+
+    /// Runs one step of a job: what the runner of the facade calls, on the band of the
+    /// job's priority.
+    pub fn step_job(&self, mut task: JobTask) -> JobPoll {
+        let Some(slot) = self.jobs.slot(task.control.id) else {
+            return JobPoll::Done;
+        };
+        if slot.cancel.load(Ordering::Acquire) {
+            task.envelope.fail(cancelled());
+            self.finish_job(slot, task, JobState::Cancelled);
+            return JobPoll::Done;
+        }
+        if slot.pause.load(Ordering::Acquire) {
+            slot.state.store(JobState::Paused as u8, Ordering::Release);
+            if let Err(task) = slot.parked.push(task) {
+                drop(task);
+            }
+            return JobPoll::Parked;
+        }
+        let (Some(args), Some(mut result)) = (task.envelope.args.take(), task.envelope.result.take()) else {
+            task.envelope.fail(crate::gate::internal());
+            self.finish_job(slot, task, JobState::Failed);
+            return JobPoll::Done;
+        };
+        let mut warnings = Warnings::default();
+        let outcome: Result<JobStep, CommandError> = match task.decl.entry {
+            Entry::Background { run, .. } => {
+                let mut ctx = JobCtx {
+                    registry: self,
+                    control: &mut task.control,
+                    warnings: &mut warnings,
+                };
+                run(args.as_ref(), result.as_mut(), &mut ctx)
+            }
+            Entry::Persist(handler) => {
+                let mut ctx = PersistCtx {
+                    site: CallSite {
+                        registry: self,
+                        track: task.envelope.track,
+                        tick: t3dd_base::TickIndex(0),
+                        warnings: &mut warnings,
+                        source: None,
+                        gestures: None,
+                        steps: None,
+                    },
+                    world: None,
+                };
+                handler(args.as_ref(), result.as_mut(), &mut ctx).map(|applied| {
+                    if applied == crate::decl::Applied::Unchanged {
+                        task.envelope.status = Status::Unchanged;
+                    }
+                    JobStep::Done
+                })
+            }
+            _ => Err(crate::gate::internal()),
+        };
+        for code in warnings.codes() {
+            task.envelope.warnings.push(*code);
+        }
+        task.envelope.args = Some(args);
+        task.envelope.result = Some(result);
+        match outcome {
+            Ok(JobStep::Continue) => JobPoll::Continue(task),
+            Ok(JobStep::Done) => {
+                if task.envelope.status == Status::Pending {
+                    task.envelope.status = Status::Done;
+                }
+                self.finish_job(slot, task, JobState::Finished);
+                JobPoll::Done
+            }
+            Err(error) => {
+                task.envelope.fail(error);
+                self.finish_job(slot, task, JobState::Failed);
+                JobPoll::Done
+            }
+        }
+    }
+
+    fn finish_job(&self, slot: &JobSlot, mut task: JobTask, state: JobState) {
+        task.envelope.args = None;
+        slot.progress.store(PERMILLE_DONE, Ordering::Release);
+        let copy = Box::new(task.envelope.duplicate());
+        drop(slot.outcome.pop());
+        if let Err(copy) = slot.outcome.push(copy) {
+            drop(copy);
+        }
+        self.end_job(slot, state);
+        self.deliver(task.envelope);
+    }
+
+    /// What `job.status` reads.
+    pub fn job_info(&self, id: JobId) -> Option<JobInfo> {
+        let slot = self.jobs.slot(id)?;
+        let state = JobState::from_word(slot.state.load(Ordering::Acquire));
+        (state != JobState::Free).then(|| JobInfo {
+            state,
+            progress: slot.progress.load(Ordering::Acquire),
+            stage: slot.stage.load(Ordering::Acquire),
+            command: slot.command.load(Ordering::Acquire),
+        })
+    }
+
+    /// The final envelope of a finished job, for `job.wait`.
+    pub(crate) fn job_outcome(&self, id: JobId) -> Option<Envelope> {
+        let slot = self.jobs.slot(id)?;
+        let envelope = slot.outcome.pop()?;
+        let copy = envelope.duplicate();
+        if let Err(back) = slot.outcome.push(envelope) {
+            drop(back);
+        }
+        Some(copy)
+    }
+
+    /// Asks a job to stop: `true` when it was still running, `false` when it had ended.
+    pub fn cancel_job(&self, id: JobId) -> Result<bool, CommandError> {
+        let slot = self.jobs.slot(id).ok_or_else(unknown_job)?;
+        let state = JobState::from_word(slot.state.load(Ordering::Acquire));
+        if state.is_over() {
+            return Ok(false);
+        }
+        slot.cancel.store(true, Ordering::Release);
+        if let Some(mut task) = slot.parked.pop() {
+            task.envelope.fail(cancelled());
+            self.finish_job(slot, task, JobState::Cancelled);
+        }
+        Ok(true)
+    }
+
+    /// Pauses a job declared resumable: the step answers and the scheduler does not take it
+    /// again.
+    pub fn pause_job(&self, id: JobId) -> Result<JobState, CommandError> {
+        let slot = self.jobs.slot(id).ok_or_else(unknown_job)?;
+        let decl = self.decl(crate::decl::CommandId(slot.command.load(Ordering::Acquire)));
+        if decl.is_none_or(|decl| decl.resumable == crate::decl::Resumable::None) {
+            return Err(built(codes::INVALID_STATE, "this job does not pause".to_owned()));
+        }
+        let state = JobState::from_word(slot.state.load(Ordering::Acquire));
+        if state.is_over() {
+            return Err(built(codes::INVALID_STATE, "this job is over".to_owned()));
+        }
+        slot.pause.store(true, Ordering::Release);
+        Ok(JobState::from_word(slot.state.load(Ordering::Acquire)))
+    }
+
+    /// Resumes a paused job.
+    pub fn resume_job(&self, id: JobId) -> Result<JobState, CommandError> {
+        let slot = self.jobs.slot(id).ok_or_else(unknown_job)?;
+        slot.pause.store(false, Ordering::Release);
+        if let Some(task) = slot.parked.pop() {
+            slot.state.store(JobState::Running as u8, Ordering::Release);
+            let runner = self.runner.get().ok_or_else(Registry::no_runner)?;
+            runner.spawn(task)?;
+        }
+        Ok(JobState::from_word(slot.state.load(Ordering::Acquire)))
+    }
+
+    /// Writes a checkpoint of a job: the stage done and the bytes of what it made.
+    pub(crate) fn write_checkpoint(
+        &self,
+        control: &JobControl,
+        stage: u32,
+        state: &[u8],
+        _warnings: &mut Warnings,
+    ) -> Result<(), CommandError> {
+        let command = self
+            .jobs
+            .slot(control.id)
+            .and_then(|slot| self.decl(crate::decl::CommandId(slot.command.load(Ordering::Acquire))))
+            .ok_or_else(unknown_job)?;
+        let name = format!("{}/{}{CHECKPOINT_SUFFIX}", command.name, control.id.raw().index());
+        let path = StoragePath::new(StorageRoot::Checkpoint, &name)
+            .ok_or_else(|| built(codes::INVALID_ARGUMENTS, name.clone()))?;
+        let mut bytes = format!(
+            "{CHECKPOINT_FORMAT}\ncommand\t{}\ncatalog\t{}\nstage\t{stage}\nargs\t{}\n\n",
+            command.name,
+            self.fingerprint(),
+            String::from_utf8_lossy(&control.args_json),
+        )
+        .into_bytes();
+        bytes.extend_from_slice(state);
+        let options = self.persist_options();
+        persist::replace_files(self.storage(), &[FileWrite { path: &path, bytes: &bytes }], &options)?;
+        Ok(())
+    }
+
+    /// The checkpoints found, with whether each is stale.
+    pub fn checkpoints(&self) -> Result<Vec<Checkpoint>, CommandError> {
+        let mut found = Vec::new();
+        for decl in self.decls() {
+            if decl.resumable != crate::decl::Resumable::Checkpoint {
+                continue;
+            }
+            let Some(folder) = StoragePath::new(StorageRoot::Checkpoint, decl.name) else {
+                continue;
+            };
+            let names = self
+                .storage()
+                .list(&folder)
+                .map_err(|error| built(codes::IO_FAILED, error.cause))?;
+            for name in names.iter().filter(|name| name.ends_with(CHECKPOINT_SUFFIX)) {
+                let Some(path) = folder.join(name) else { continue };
+                if let Some(checkpoint) = self.read_checkpoint(&path)? {
+                    found.push(checkpoint.0);
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    fn read_checkpoint(&self, path: &StoragePath) -> Result<Option<(Checkpoint, String, Vec<u8>)>, CommandError> {
+        let bytes = self
+            .storage()
+            .read(path)
+            .map_err(|error| built(codes::IO_FAILED, error.cause))?;
+        let Some(split) = bytes.windows(2).position(|pair| pair == b"\n\n") else {
+            return Ok(None);
+        };
+        let header = String::from_utf8_lossy(&bytes[..split]).into_owned();
+        let state = bytes[split + 2..].to_vec();
+        let mut lines = header.lines();
+        if lines.next() != Some(CHECKPOINT_FORMAT) {
+            return Ok(None);
+        }
+        let mut field = |key: &str| {
+            lines
+                .next()
+                .and_then(|line| line.strip_prefix(key))
+                .and_then(|rest| rest.strip_prefix('\t'))
+                .map(str::to_owned)
+        };
+        let (Some(command), Some(catalog), Some(stage), Some(args)) =
+            (field("command"), field("catalog"), field("stage"), field("args"))
+        else {
+            return Ok(None);
+        };
+        let stale = catalog != self.fingerprint().to_string();
+        Ok(Some((
+            Checkpoint {
+                path: path.clone(),
+                command,
+                stage: stage.parse().unwrap_or(0),
+                stale,
+            },
+            args,
+            state,
+        )))
+    }
+
+    /// Resumes a job from a checkpoint after a relaunch: refused when the catalogue changed
+    /// since (`job.checkpoint_stale`).
+    pub(crate) fn resume_checkpoint(&self, path: &StoragePath, envelope: &mut Envelope) -> Result<(), CommandError> {
+        let (checkpoint, args, state) = self
+            .read_checkpoint(path)?
+            .ok_or_else(|| built(codes::NOT_FOUND, format!("no checkpoint at {path}")))?;
+        if checkpoint.stale {
+            return Err(CommandError::new(
+                codes::CHECKPOINT_STALE,
+                t3dd_base::message!("the catalogue changed since this checkpoint: it cannot resume"; hint_command = "job.list"),
+            ));
+        }
+        let id = self.find(&checkpoint.command).ok_or_else(|| self.unknown(&checkpoint.command))?;
+        let decl = self.decl(id).ok_or_else(|| self.unknown(&checkpoint.command))?;
+        envelope.command = Some(id);
+        envelope.args = Some(crate::gate::read_args(decl, &args)?);
+        envelope.result = Some((decl.result.default_value.ok_or_else(crate::gate::internal)?)());
+        self.start_job_from(envelope, decl, (checkpoint.stage, state));
+        Ok(())
+    }
+
+    /// The options of a `persist` write, from the settings.
+    pub(crate) fn persist_options(&self) -> PersistOptions {
+        PersistOptions {
+            sync: self.live.persist_sync(),
+            backups_kept: LiveSettings::get(&self.live.persist_backups_kept),
+            cut: None,
+        }
+    }
+
+    /// Writes files the one way a command does.
+    pub(crate) fn replace_files(
+        &self,
+        files: &[FileWrite<'_>],
+        warnings: &mut Warnings,
+    ) -> Result<persist::WrittenFiles, CommandError> {
+        let written = persist::replace_files(self.storage(), files, &self.persist_options())?;
+        if !written.resumed.is_empty() {
+            warnings.push(codes::WRITE_INTERRUPTED);
+        }
+        Ok(written)
+    }
+
+    /// Answers the waits of `source` whose job ended or whose deadline passed: never a
+    /// blocked thread.
+    pub fn service_waits(&self, source: &mut crate::endpoint::CallSource) -> Vec<Box<Envelope>> {
+        let now = self.clock.now().0;
+        let mut answered = Vec::new();
+        source.waits.retain(|waiting| {
+            let over = self.job_info(waiting.job).is_none_or(|info| info.state.is_over());
+            if over || now >= waiting.deadline_ns {
+                let mut envelope = Box::new(Envelope::new(
+                    waiting.invocation,
+                    crate::gate::MAIN_TRACK,
+                    source.origin,
+                    source.author,
+                ));
+                envelope.job = Some(waiting.job);
+                envelope.status = Status::Done;
+                envelope.result = Some(Box::new(self.job_report(waiting.job)));
+                answered.push(envelope);
+                false
+            } else {
+                true
+            }
+        });
+        answered
+    }
+
+    /// The deadline of a wait of `wait_ms`, bounded by `job.wait_max_ms`; `None` when the
+    /// caller may not wait (the main thread of a browser) or asked no wait.
+    pub(crate) fn wait_deadline(&self, wait_ms: u32) -> Option<u64> {
+        if !self.host.caller_may_wait || wait_ms == 0 {
+            return None;
+        }
+        let bounded = wait_ms.min(LiveSettings::get(&self.live.job_wait_max_ms));
+        Some(self.clock.now().0 + u64::from(bounded) * NS_PER_MS)
+    }
+
+    /// The report of a job, as `job.status` gives it.
+    pub(crate) fn job_report(&self, id: JobId) -> crate::commands::JobReport {
+        let info = self.job_info(id);
+        let outcome = info
+            .filter(|info| info.state.is_over())
+            .and_then(|_| self.job_outcome(id));
+        crate::commands::JobReport {
+            id: id.to_string(),
+            command: info
+                .and_then(|info| self.decl(crate::decl::CommandId(info.command)))
+                .map_or_else(String::new, |decl| decl.name.to_owned()),
+            state: info.map_or(JobState::Free, |info| info.state).as_str().to_owned(),
+            progress_permille: info.map_or(0, |info| info.progress),
+            stage: info.map_or(0, |info| info.stage),
+            error: outcome
+                .as_ref()
+                .and_then(Envelope::error_code)
+                .map_or_else(String::new, |code| code.as_str().to_owned()),
+            result: outcome.map_or_else(String::new, |envelope| envelope.to_json(self)),
+        }
+    }
+}
+
+/// Thousandths of a finished job.
+const PERMILLE_DONE: u32 = 1000;
+
+/// The error of a job unknown, or whose place was reused.
+pub(crate) fn unknown_job() -> CommandError {
+    CommandError::new(
+        codes::NOT_FOUND,
+        t3dd_base::message!("no job of that handle: unknown, or its end is no longer kept"; hint_command = "job.list"),
+    )
+}
+
+/// The error of a cancelled job.
+fn cancelled() -> CommandError {
+    CommandError::new(codes::CANCELLED, t3dd_base::message!("the job was cancelled; what it wrote stays"))
+}
+

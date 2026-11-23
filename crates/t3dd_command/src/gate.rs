@@ -1,0 +1,781 @@
+//! The one gate (docs/design/commandes.md §3.5.1): `Registry::call`, for every origin. It
+//! never panics and always gives an envelope. In order: the name, the scopes, the
+//! availability, the arguments (read and bounded in one pass by the reflection, then the
+//! stamp of a game action), the confirmation, the key of request, then the queue of the
+//! phase. The context of a handler carries neither the surface nor the client.
+
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+
+use serde::de::DeserializeSeed;
+use t3dd_base::{BuiltDetail, MessageTemplate, PlayerId, RationalTime, TickIndex, TrackId};
+use t3dd_collections::BoundedQueue;
+use t3dd_reflect::{NameRule, Reflect, ReflectSeed, UnknownFields, ValueToSerde};
+
+use crate::codes;
+use crate::context::{CallSite, ControlCtx, ObserveCtx};
+use crate::decl::{Applied, CommandDecl, CommandId, Entry, Phase, PlayKind, Plan, Scope, WhenModuleOff};
+use crate::endpoint::CallSource;
+use crate::envelope::{CallKind, Envelope, Status, Warnings};
+use crate::error::{BUILT, CommandError, built};
+use crate::ids::{CallOrigin, InvocationId, SourceId, StepGroup};
+use crate::play::{DateKind, DateTarget, PlayStamp, StampTarget, TimeBaseIndex};
+use crate::registry::Registry;
+use crate::settings::{LiveSettings, NS_PER_MS};
+
+/// The arguments of a call: JSON read by the reflection, or a value already typed (the
+/// interface, the code of the game).
+pub enum CallArgs<'a> {
+    /// A JSON text.
+    Json(&'a str),
+    /// A value of the type of the arguments.
+    Value(Box<dyn Reflect>),
+}
+
+/// The stamp a script line or a remote client brings: reimposed by the gate.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct RecordedStamp {
+    /// The player recorded.
+    pub player: PlayerId,
+    /// The source recorded.
+    pub source: SourceId,
+    /// The number recorded.
+    pub seq: u32,
+}
+
+/// One call, as a surface gives it.
+pub struct CallRequest<'a> {
+    /// The name of the command.
+    pub name: &'a str,
+    /// The arguments.
+    pub args: CallArgs<'a>,
+    /// The track; the main track when absent.
+    pub track: Option<TrackId>,
+    /// Whether it is a dry run.
+    pub dry_run: bool,
+    /// How long the caller waits for a job, in milliseconds.
+    pub wait_ms: u32,
+    /// The key of request: calling again with it gives the kept result.
+    pub request_key: Option<&'a str>,
+    /// The date of a game action or of a dated command.
+    pub at: Option<DateTarget>,
+    /// The stamp reimposed by a script or brought by a remote client.
+    pub recorded: Option<RecordedStamp>,
+    /// What groups the step (a batch, a gesture).
+    pub group: StepGroup,
+}
+
+impl<'a> CallRequest<'a> {
+    /// A call of `name` with JSON arguments.
+    pub fn json(name: &'a str, args: &'a str) -> Self {
+        Self {
+            name,
+            args: CallArgs::Json(args),
+            track: None,
+            dry_run: false,
+            wait_ms: 0,
+            request_key: None,
+            at: None,
+            recorded: None,
+            group: StepGroup::Call,
+        }
+    }
+
+    /// A call of `name` with typed arguments.
+    pub fn value(name: &'a str, args: Box<dyn Reflect>) -> Self {
+        Self {
+            args: CallArgs::Value(args),
+            ..Self::json(name, "")
+        }
+    }
+
+    /// On `track`.
+    #[must_use]
+    pub fn on(mut self, track: TrackId) -> Self {
+        self.track = Some(track);
+        self
+    }
+
+    /// As a dry run.
+    #[must_use]
+    pub fn dry_run(mut self) -> Self {
+        self.dry_run = true;
+        self
+    }
+
+    /// With a key of request.
+    #[must_use]
+    pub fn key(mut self, key: &'a str) -> Self {
+        self.request_key = Some(key);
+        self
+    }
+
+    /// Dated.
+    #[must_use]
+    pub fn at(mut self, date: DateTarget) -> Self {
+        self.at = Some(date);
+        self
+    }
+
+    /// Waiting up to `wait_ms` for a job.
+    #[must_use]
+    pub fn wait(mut self, wait_ms: u32) -> Self {
+        self.wait_ms = wait_ms;
+        self
+    }
+}
+
+/// What the gate gives back: the envelope now, or the number of a call whose envelope comes
+/// through the outbound queue.
+pub enum CallTicket {
+    /// The envelope.
+    Ready(Box<Envelope>),
+    /// Queued for the boundary of its track: its envelope comes later.
+    Queued(InvocationId),
+}
+
+impl CallTicket {
+    /// The envelope, when ready.
+    pub fn ready(self) -> Option<Box<Envelope>> {
+        match self {
+            Self::Ready(envelope) => Some(envelope),
+            Self::Queued(_) => None,
+        }
+    }
+}
+
+/// What the checks of the gate decided.
+enum Checked {
+    /// Run the command.
+    Run(&'static CommandDecl),
+    /// Give back the result kept for the key of request.
+    Kept(Box<Envelope>),
+}
+
+/// The main track: the one that accepts the global commands.
+pub const MAIN_TRACK: TrackId = TrackId::from_raw(0);
+
+/// The confirmations that wait for a person: fixed places, each a box of one call.
+pub(crate) struct Confirmations {
+    slots: Box<[ConfirmSlot]>,
+}
+
+struct ConfirmSlot {
+    generation: AtomicU32,
+    call: BoundedQueue<Box<Envelope>>,
+    expires_ns: AtomicU64,
+}
+
+impl Confirmations {
+    pub(crate) fn new(count: u32) -> Self {
+        Self {
+            slots: (0..count.max(1))
+                .map(|_| ConfirmSlot {
+                    generation: AtomicU32::new(0),
+                    call: BoundedQueue::new(core::num::NonZeroUsize::MIN),
+                    expires_ns: AtomicU64::new(0),
+                })
+                .collect(),
+        }
+    }
+
+    /// Parks a call until a person approves; its token, or `None` when every place is
+    /// taken.
+    fn park(&self, call: Box<Envelope>, now_ns: u64, ttl_ns: u64) -> Result<u64, Box<Envelope>> {
+        let mut call = call;
+        for (index, slot) in self.slots.iter().enumerate() {
+            if slot.expires_ns.load(Ordering::Acquire) <= now_ns {
+                drop(slot.call.pop());
+            }
+            match slot.call.push(call) {
+                Ok(()) => {
+                    let generation = slot.generation.fetch_add(1, Ordering::AcqRel) + 1;
+                    slot.expires_ns
+                        .store(now_ns.saturating_add(ttl_ns), Ordering::Release);
+                    let index = u64::try_from(index).unwrap_or(u64::MAX);
+                    return Ok((index << 32) | u64::from(generation));
+                }
+                Err(back) => call = back,
+            }
+        }
+        Err(call)
+    }
+
+    /// Takes the call of `token`, when it still waits.
+    pub(crate) fn take(&self, token: u64, now_ns: u64) -> Option<Box<Envelope>> {
+        let slot = self.slots.get(usize::try_from(token >> 32).ok()?)?;
+        let generation = u32::try_from(token & u64::from(u32::MAX)).ok()?;
+        if slot.generation.load(Ordering::Acquire) != generation
+            || slot.expires_ns.load(Ordering::Acquire) <= now_ns
+        {
+            return None;
+        }
+        slot.call.pop()
+    }
+
+    /// The tokens waiting, with their commands.
+    pub(crate) fn waiting(&self, now_ns: u64) -> Vec<(u64, Option<CommandId>)> {
+        self.slots
+            .iter()
+            .enumerate()
+            .filter(|(_, slot)| !slot.call.is_empty() && slot.expires_ns.load(Ordering::Acquire) > now_ns)
+            .map(|(index, slot)| {
+                let index = u64::try_from(index).unwrap_or(u64::MAX);
+                (
+                    (index << 32) | u64::from(slot.generation.load(Ordering::Acquire)),
+                    None,
+                )
+            })
+            .collect()
+    }
+}
+
+/// The template of a confirmation asked: its token in the details.
+static NEEDS_CONFIRMATION: MessageTemplate = MessageTemplate::checked(
+    "{what}",
+    &["what"],
+    Some("a person approves it at the interface or by `t3dd confirm <token>`"),
+    Some("confirmation.approve"),
+);
+
+/// The template of `busy`, with the delay advised.
+static BUSY: MessageTemplate = MessageTemplate::checked(
+    "the queue of the track is full; retry in {retry_after_ms} ms",
+    &["retry_after_ms"],
+    None,
+    None,
+);
+
+/// The template of a refused argument.
+static INVALID_ARGUMENTS: MessageTemplate = MessageTemplate::checked(
+    "{what}",
+    &["what"],
+    Some("read the schema of the arguments"),
+    Some("command.describe"),
+);
+
+impl Registry {
+    /// The one gate. Never panics; always an envelope, now or through the outbound queue.
+    pub fn call(&self, source: &mut CallSource, request: CallRequest<'_>) -> CallTicket {
+        let invocation = source.next_invocation();
+        let track = request.track.unwrap_or(MAIN_TRACK);
+        let mut envelope = Box::new(Envelope::new(invocation, track, source.origin, source.author));
+        envelope.request_key = request.request_key.map(str::to_owned);
+        envelope.dry_run = request.dry_run;
+        envelope.group = request.group;
+        match self.check(source, &request, &mut envelope) {
+            Ok(Checked::Run(decl)) => self.dispatch(envelope, decl, Some(source), request.wait_ms),
+            Ok(Checked::Kept(kept)) => CallTicket::Ready(kept),
+            Err(error) => {
+                envelope.fail(error);
+                CallTicket::Ready(envelope)
+            }
+        }
+    }
+
+    /// The steps 1 to 6 of the gate.
+    fn check(
+        &self,
+        source: &mut CallSource,
+        request: &CallRequest<'_>,
+        envelope: &mut Envelope,
+    ) -> Result<Checked, CommandError> {
+        // 1. The name.
+        let id = self.find(request.name).ok_or_else(|| self.unknown(request.name))?;
+        envelope.command = Some(id);
+        let decl = self.decl(id).ok_or_else(|| self.unknown(request.name))?;
+        let effect = decl.effect();
+        // 2. The scopes.
+        if source.origin == CallOrigin::Network && decl.play != PlayKind::Input {
+            return Err(CommandError::new(
+                codes::NOT_FROM_REMOTE,
+                t3dd_base::message!("a remote origin sends game actions only"),
+            ));
+        }
+        let granted = source.grants.grants(effect);
+        let confirm = source.grants.confirms(effect);
+        if !granted && !confirm {
+            return Err(permission_denied(decl.name, effect.as_str()));
+        }
+        if decl.admin && !source.grants.admin() {
+            return Err(permission_denied(decl.name, "admin"));
+        }
+        // 3. The availability.
+        if let Some(module) = self.module_of(id) {
+            if self.module_on(module) == Some(false) && decl.when_module_off == WhenModuleOff::Refuse {
+                return Err(CommandError::built(
+                    codes::MODULE_OFF,
+                    &MODULE_OFF,
+                    format!("the module {module} is off; module.enable {{\"name\":\"{module}\"}} switches it on"),
+                    vec![("module", BuiltDetail::Text(module.to_owned()))],
+                ));
+            }
+        }
+        let missing = decl.requires.missing_from(self.host.capabilities);
+        if !missing.is_empty() {
+            let names: Vec<&str> = missing.names().collect();
+            return Err(built(
+                codes::UNSUPPORTED_IN_MODE,
+                format!(
+                    "this host lacks {}; relaunch it with them to call {}",
+                    names.join(", "),
+                    decl.name
+                ),
+            ));
+        }
+        if let Some(available) = decl.available {
+            let mut warnings = Warnings::default();
+            let ctx = ObserveCtx {
+                site: CallSite {
+                    registry: self,
+                    track: envelope.track,
+                    tick: TickIndex(0),
+                    warnings: &mut warnings,
+                    source: None,
+                    gestures: None,
+                    steps: None,
+                },
+                world: None,
+            };
+            available(&ctx)?;
+        }
+        // 4. The arguments, then the stamp of a game action.
+        let args = match &request.args {
+            CallArgs::Json(text) => read_args(decl, text)?,
+            CallArgs::Value(value) => {
+                let mut copy = (decl.args.default_value.ok_or_else(internal)?)();
+                t3dd_reflect::copy_value(copy.as_mut(), value.as_ref()).map_err(|_| {
+                    built(codes::INVALID_ARGUMENTS, format!("the arguments are not of the type of {}", decl.name))
+                })?;
+                copy
+            }
+        };
+        let canonical = serde_json::to_vec(&ValueToSerde(args.as_ref())).unwrap_or_default();
+        let log_bytes = self.live.session_args_log_bytes.load(Ordering::Relaxed);
+        envelope.args_ref = source.args_log.write(&canonical, log_bytes);
+        envelope.args = Some(args);
+        envelope.result = Some((decl.result.default_value.ok_or_else(internal)?)());
+        if decl.play == PlayKind::Input {
+            envelope.stamp = Some(self.stamp(source, request, envelope.track)?);
+        }
+        // The new tool: a connection that saw an older catalogue asks a person first.
+        let seen = *source.seen_generation.get_or_insert(self.generation);
+        let generation = self.commands[id.index()].generation;
+        let new_tool = generation > seen && !source.approved.contains(&decl.name);
+        // 5. The confirmation.
+        if (confirm || new_tool) && !request.dry_run {
+            return Err(self.park_for_confirmation(envelope, decl));
+        }
+        // 6. The key of request.
+        if let Some(key) = request.request_key {
+            if let Some(kept) = source.kept(key) {
+                return Ok(Checked::Kept(kept));
+            }
+        }
+        Ok(Checked::Run(decl))
+    }
+
+    /// Parks the call and answers `needs_confirmation` with its token.
+    fn park_for_confirmation(&self, envelope: &mut Envelope, decl: &'static CommandDecl) -> CommandError {
+        let now = self.clock.now().0;
+        let ttl = u64::from(LiveSettings::get(&self.live.confirmation_ttl_ms)) * NS_PER_MS;
+        let parked = Box::new(Envelope {
+            invocation: envelope.invocation,
+            command: envelope.command,
+            status: Status::Pending,
+            result: envelope.result.take(),
+            error: None,
+            track: envelope.track,
+            applied_at_tick: None,
+            stamp: envelope.stamp,
+            late_by: 0,
+            undo: None,
+            job: None,
+            dry_run: false,
+            warnings: Warnings::default(),
+            events_after: 0,
+            request_key: envelope.request_key.clone(),
+            args: envelope.args.take(),
+            origin: envelope.origin,
+            author: envelope.author,
+            group: envelope.group,
+            kind: CallKind::Surface,
+            args_ref: envelope.args_ref,
+        });
+        match self.confirmations.park(parked, now, ttl) {
+            Ok(token) => CommandError::built(
+                codes::NEEDS_CONFIRMATION,
+                &NEEDS_CONFIRMATION,
+                format!("{} waits for a person to confirm it", decl.name),
+                vec![("token", BuiltDetail::Text(format!("{token:x}")))],
+            ),
+            Err(_) => CommandError::built(
+                codes::BUSY,
+                &BUILT,
+                "too many confirmations wait already".to_owned(),
+                Vec::new(),
+            )
+            .worth_retrying(),
+        }
+    }
+
+    /// Approves a parked call: it is dispatched as its caller sent it; its envelope goes
+    /// to its caller through the outbound queue.
+    pub(crate) fn approve(&self, token: u64) -> Result<InvocationId, CommandError> {
+        let envelope = self
+            .confirmations
+            .take(token, self.clock.now().0)
+            .ok_or_else(|| built(codes::NOT_FOUND, format!("no confirmation {token:x} waits")))?;
+        let invocation = envelope.invocation;
+        let decl = envelope
+            .command
+            .and_then(|id| self.decl(id))
+            .ok_or_else(internal)?;
+        if let CallTicket::Ready(done) = self.dispatch(envelope, decl, None, 0) {
+            self.deliver(done);
+        }
+        Ok(invocation)
+    }
+
+    /// Rejects a parked call: its caller gets `cancelled`.
+    pub(crate) fn reject(&self, token: u64) -> Result<InvocationId, CommandError> {
+        let mut envelope = self
+            .confirmations
+            .take(token, self.clock.now().0)
+            .ok_or_else(|| built(codes::NOT_FOUND, format!("no confirmation {token:x} waits")))?;
+        let invocation = envelope.invocation;
+        envelope.fail(CommandError::new(
+            codes::CANCELLED,
+            t3dd_base::message!("a person refused the command"),
+        ));
+        self.deliver(envelope);
+        Ok(invocation)
+    }
+
+    /// Puts an envelope in the outbound queue for its caller, off the frame.
+    pub(crate) fn deliver(&self, envelope: Box<Envelope>) {
+        if let Err(envelope) = self.outbound.push(envelope) {
+            // Off the frame, the endpoint may wait for a place: it is the one consumer,
+            // so a full queue means it is slow; the envelope is dropped only past it.
+            drop(envelope);
+        }
+        self.wake();
+    }
+
+    /// The stamp of a game action, set by the gate, never by the caller.
+    fn stamp(
+        &self,
+        source: &mut CallSource,
+        request: &CallRequest<'_>,
+        track: TrackId,
+    ) -> Result<PlayStamp, CommandError> {
+        let inbound = self.track(track).ok_or_else(|| unknown_track(track))?;
+        let target = match request.at {
+            None => StampTarget::tick(TickIndex(inbound.next_tick.load(Ordering::Acquire))),
+            Some(date) => self.resolve_date(date)?,
+        };
+        let (player, stamp_source, seq) = match request.recorded {
+            Some(recorded) => (recorded.player, recorded.source, recorded.seq),
+            None => (source.bindings.player(track), source.id, source.next_play_seq()),
+        };
+        Ok(PlayStamp {
+            player,
+            source: stamp_source,
+            seq,
+            target,
+            origin: source.origin,
+            sub_step: 0,
+        })
+    }
+
+    /// Resolves a date into its stored form: a time base by its name, a time code into an
+    /// index of images by its source's format, after checking it.
+    pub(crate) fn resolve_date(&self, date: DateTarget) -> Result<StampTarget, CommandError> {
+        match date {
+            DateTarget::Tick(tick) => Ok(StampTarget::tick(tick)),
+            DateTarget::SequenceTime { sequence, at } => {
+                let (base, _) = self
+                    .time_bases
+                    .iter()
+                    .enumerate()
+                    .find(|(_, base)| base.sequence() == Some(sequence))
+                    .ok_or_else(no_time_base)?;
+                Ok(StampTarget {
+                    kind: DateKind::SequenceTime,
+                    base: TimeBaseIndex(u16::try_from(base).map_err(|_| internal())?),
+                    value: at.value,
+                    rate: at.rate,
+                })
+            }
+            DateTarget::AudioSample { clock, at } => {
+                let (index, base) = self.time_base(clock).ok_or_else(no_time_base)?;
+                if base.rate() != at.rate {
+                    return Err(CommandError::new(
+                        codes::SAMPLE_RATE_MISMATCH,
+                        t3dd_base::message!("the sample is counted at another rate than its clock"; hint_command = "command.time_base.list"),
+                    ));
+                }
+                Ok(StampTarget {
+                    kind: DateKind::AudioSample,
+                    base: index,
+                    value: at.value,
+                    rate: at.rate,
+                })
+            }
+            DateTarget::Timecode { source, at, format } => {
+                let (index, base) = self.time_base(source).ok_or_else(no_time_base)?;
+                let source_format = base.timecode_format().ok_or_else(no_time_base)?;
+                if format.is_some_and(|given| given != source_format) {
+                    return Err(CommandError::new(
+                        codes::TIMECODE_FORMAT_MISMATCH,
+                        t3dd_base::message!("the format given is not the format of the source of time codes"; hint_command = "command.time_base.list"),
+                    ));
+                }
+                let frame = at.to_index(source_format).map_err(|error| {
+                    built(codes::INVALID_ARGUMENTS, format!("the time code is not valid: {error}"))
+                })?;
+                Ok(StampTarget {
+                    kind: DateKind::Timecode,
+                    base: index,
+                    value: i64::try_from(frame).unwrap_or(i64::MAX),
+                    rate: source_format.rate,
+                })
+            }
+        }
+    }
+
+    /// The step 7: the queue of the phase.
+    pub(crate) fn dispatch(
+        &self,
+        mut envelope: Box<Envelope>,
+        decl: &'static CommandDecl,
+        source: Option<&mut CallSource>,
+        wait_ms: u32,
+    ) -> CallTicket {
+        if envelope.dry_run && (decl.phase != Phase::FrameBoundary || decl.scope == Scope::Global) {
+            self.plan_now(&mut envelope, decl, None);
+            return CallTicket::Ready(envelope);
+        }
+        let to_job = decl.phase == Phase::Background || matches!(decl.entry, Entry::Persist(_));
+        if to_job && !envelope.dry_run {
+            self.start_job(&mut envelope, decl, wait_ms);
+            return CallTicket::Ready(envelope);
+        }
+        if decl.phase == Phase::Immediate {
+            self.run_immediate(&mut envelope, decl, source);
+            return CallTicket::Ready(envelope);
+        }
+        let track = if decl.scope == Scope::Global {
+            MAIN_TRACK
+        } else {
+            envelope.track
+        };
+        let Some(inbound) = self.track(track) else {
+            envelope.fail(unknown_track(track));
+            return CallTicket::Ready(envelope);
+        };
+        let invocation = envelope.invocation;
+        match inbound.inbound.push(envelope) {
+            Ok(()) => CallTicket::Queued(invocation),
+            Err(mut envelope) => {
+                self.counters.busy_refusals.fetch_add(1, Ordering::Relaxed);
+                envelope.fail(self.busy());
+                CallTicket::Ready(envelope)
+            }
+        }
+    }
+
+    /// `busy`, with the delay advised from the step of the main track.
+    pub(crate) fn busy(&self) -> CommandError {
+        let budget = crate::settings::BoundaryBudget::with_defaults(
+            crate::settings::NS_PER_MS * 1000 / u64::from(self.host.steps_per_second.max(1)),
+        );
+        CommandError::new(
+            codes::BUSY,
+            t3dd_base::ErrorMessage::Encoded {
+                template: &BUSY,
+                args: {
+                    let mut args = t3dd_base::MessageArgs::EMPTY;
+                    args.writer().write_all(&[&budget.retry_after_ms()]);
+                    args
+                },
+            },
+        )
+        .worth_retrying()
+    }
+
+    /// Runs the plan of a dry run, now.
+    pub(crate) fn plan_now(
+        &self,
+        envelope: &mut Envelope,
+        decl: &'static CommandDecl,
+        world: Option<&dyn crate::context::WorldRead>,
+    ) {
+        let Some(args) = envelope.args.take() else {
+            envelope.fail(internal());
+            return;
+        };
+        let mut warnings = Warnings::default();
+        let outcome = {
+            let mut ctx = ObserveCtx {
+                site: CallSite {
+                    registry: self,
+                    track: envelope.track,
+                    tick: TickIndex(0),
+                    warnings: &mut warnings,
+                    source: None,
+                    gestures: None,
+                    steps: None,
+                },
+                world,
+            };
+            match decl.plan {
+                Some(plan) => plan(args.as_ref(), &mut ctx),
+                None => Ok(Plan {
+                    summary: format!("{} changes nothing", decl.name),
+                    ..Plan::default()
+                }),
+            }
+        };
+        envelope.warnings = warnings;
+        match outcome {
+            Ok(plan) => {
+                envelope.status = Status::Done;
+                envelope.result = Some(Box::new(plan));
+            }
+            Err(error) => envelope.fail(error),
+        }
+    }
+
+    /// Runs an `immediate` command on the caller's thread.
+    fn run_immediate(
+        &self,
+        envelope: &mut Envelope,
+        decl: &'static CommandDecl,
+        source: Option<&mut CallSource>,
+    ) {
+        let (Some(args), Some(mut result)) = (envelope.args.take(), envelope.result.take()) else {
+            envelope.fail(internal());
+            return;
+        };
+        let mut warnings = Warnings::default();
+        let site = CallSite {
+            registry: self,
+            track: envelope.track,
+            tick: TickIndex(0),
+            warnings: &mut warnings,
+            source,
+            gestures: None,
+            steps: None,
+        };
+        let outcome = match decl.entry {
+            Entry::Observe(handler) => handler(
+                args.as_ref(),
+                result.as_mut(),
+                &mut ObserveCtx { site, world: None },
+            ),
+            Entry::Control(handler) => handler(
+                args.as_ref(),
+                result.as_mut(),
+                &mut ControlCtx { site, world: None },
+            ),
+            _ => Err(built(
+                codes::INTERNAL,
+                format!("{} is immediate but of a class that needs a boundary", decl.name),
+            )),
+        };
+        envelope.warnings = warnings;
+        envelope.result = Some(result);
+        finish(envelope, outcome);
+    }
+}
+
+/// Marks an envelope from the outcome of its handler.
+pub(crate) fn finish(envelope: &mut Envelope, outcome: Result<Applied, CommandError>) {
+    match outcome {
+        Ok(Applied::Done) => envelope.status = Status::Done,
+        Ok(Applied::Unchanged) => envelope.status = Status::Unchanged,
+        Err(error) => envelope.fail(error),
+    }
+}
+
+/// Reads the arguments of `decl` from JSON, in one pass, bounds checked as they are read.
+pub(crate) fn read_args(decl: &'static CommandDecl, text: &str) -> Result<Box<dyn Reflect>, CommandError> {
+    let mut target = (decl.args.default_value.ok_or_else(internal)?)();
+    let text = if text.trim().is_empty() { "{}" } else { text };
+    let mut deserializer = serde_json::Deserializer::from_str(text);
+    let outcome = {
+        let mut seed = ReflectSeed::new(target.as_mut(), UnknownFields::Refuse, NameRule::LookupOnly);
+        let read = (&mut seed).deserialize(&mut deserializer);
+        (read, seed.error, seed.key)
+    };
+    match outcome {
+        (Ok(()), _, _) => {
+            deserializer.end().map_err(|error| invalid(format!("{error}"), None))?;
+            Ok(target)
+        }
+        (Err(error), Some(read), key) => {
+            let mut text = String::new();
+            if read.write_with_names(decl.args, &mut text).is_err() {
+                text = error.to_string();
+            }
+            if !key.is_empty() {
+                text.push_str(&format!(" (key `{key}`)"));
+            }
+            Err(invalid(text, Some(read.path)))
+        }
+        (Err(error), None, _) => Err(invalid(error.to_string(), None)),
+    }
+}
+
+fn invalid(text: String, field: Option<t3dd_base::FieldPath>) -> CommandError {
+    let error = CommandError::built(codes::INVALID_ARGUMENTS, &INVALID_ARGUMENTS, text, Vec::new());
+    match field {
+        Some(field) => error.at_field(field),
+        None => error,
+    }
+}
+
+/// `permission_denied`, naming the scope missing.
+fn permission_denied(name: &str, scope: &str) -> CommandError {
+    built(
+        codes::PERMISSION_DENIED,
+        format!("this session is not granted the scope {scope} that {name} needs"),
+    )
+}
+
+/// The template of `module_off`.
+static MODULE_OFF: MessageTemplate = MessageTemplate::checked(
+    "{what}",
+    &["what"],
+    Some("switch the module on"),
+    Some("module.enable"),
+);
+
+/// A defect of the engine.
+pub(crate) fn internal() -> CommandError {
+    CommandError::new(
+        codes::INTERNAL,
+        t3dd_base::message!("a defect of the engine; a report is written to the log"),
+    )
+}
+
+/// A track that does not exist.
+pub(crate) fn unknown_track(track: TrackId) -> CommandError {
+    CommandError::new(
+        codes::NOT_FOUND,
+        t3dd_base::message!("no track {track} is open", track = u32::from(track.to_raw()); hint_command = "frame.track.list"),
+    )
+}
+
+/// A date on a base nobody registered.
+fn no_time_base() -> CommandError {
+    CommandError::new(
+        codes::NO_TIME_BASE,
+        t3dd_base::message!("no time base of that name is registered"; hint_command = "command.time_base.list"),
+    )
+}
+
+/// The instant of a stored date, as a rational time.
+pub(crate) fn instant(target: &StampTarget) -> RationalTime {
+    RationalTime::new(target.value, target.rate)
+}
