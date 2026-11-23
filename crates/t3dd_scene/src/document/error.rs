@@ -1,0 +1,100 @@
+//! The codes of the document, and what a change of the document refuses.
+
+use core::fmt;
+
+use t3dd_base::{ErrorCode, HasErrorCode, StableId};
+use t3dd_ecs::EcsError;
+
+/// The codes of the document: what its reading says (each goes out by its channel,
+/// docs/design/scene.md §9, « Signalements »), and what its changes refuse.
+pub mod codes {
+    use t3dd_base::ErrorCode;
+
+    t3dd_base::error_code!(
+        /// An identity twice in a document: both blocks kept, the first projected, both read
+        /// only.
+        pub OBJECT_ID_DUPLICATE = "scene.object_id_duplicate"
+    );
+    t3dd_base::error_code!(
+        /// A reference to an object absent from the document (a parent, a field `entity_ref`):
+        /// the identity kept as it is, projected as a dangling reference.
+        pub REFERENCE_DANGLING = "scene.reference_dangling"
+    );
+    t3dd_base::error_code!(
+        /// A literal text in a field of a screen that holds a key of text: kept as it is, not
+        /// projected.
+        pub LITERAL_TEXT_REFUSED = "scene.literal_text_refused"
+    );
+    t3dd_base::error_code!(
+        /// A change of an object the document holds read only (an identity twice).
+        pub READ_ONLY = "scene.read_only"
+    );
+    t3dd_base::error_code!(
+        /// A slot of an object removed since.
+        pub OBJECT_STALE = "scene.object_stale"
+    );
+    t3dd_base::error_code!(
+        /// A parent that would make an object its own ancestor.
+        pub HIERARCHY_CYCLE = "scene.hierarchy_cycle"
+    );
+
+    /// Every code of the document.
+    pub static ALL: &[&ErrorCode] = &[
+        &OBJECT_ID_DUPLICATE,
+        &REFERENCE_DANGLING,
+        &LITERAL_TEXT_REFUSED,
+        &READ_ONLY,
+        &OBJECT_STALE,
+        &HIERARCHY_CYCLE,
+    ];
+}
+
+/// What a change of the document refuses. Small and `Copy`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DocumentError {
+    /// `scene.object_stale`: the slot names an object removed since.
+    Stale,
+    /// `scene.object_id_duplicate`: the identity is already an object of the document.
+    IdTaken(StableId),
+    /// `scene.read_only`: the object is read only (its identity is twice in the document).
+    ReadOnly,
+    /// `scene.hierarchy_cycle`: the object would become its own ancestor.
+    Cycle,
+    /// A refusal of the world's types or columns, with its own code.
+    Ecs(EcsError),
+}
+
+impl From<EcsError> for DocumentError {
+    fn from(error: EcsError) -> Self {
+        Self::Ecs(error)
+    }
+}
+
+impl HasErrorCode for DocumentError {
+    fn code(&self) -> ErrorCode {
+        match self {
+            Self::Stale => codes::OBJECT_STALE,
+            Self::IdTaken(_) => codes::OBJECT_ID_DUPLICATE,
+            Self::ReadOnly => codes::READ_ONLY,
+            Self::Cycle => codes::HIERARCHY_CYCLE,
+            Self::Ecs(error) => error.code(),
+        }
+    }
+}
+
+impl fmt::Display for DocumentError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: ", self.code())?;
+        match self {
+            Self::Stale => f.write_str("the object was removed from the document"),
+            Self::IdTaken(id) => write!(f, "the identity {id} is already an object"),
+            Self::ReadOnly => {
+                f.write_str("the object is read only: its identity is twice in the document")
+            }
+            Self::Cycle => f.write_str("the object would become its own ancestor"),
+            Self::Ecs(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for DocumentError {}

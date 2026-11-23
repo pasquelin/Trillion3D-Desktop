@@ -1,0 +1,348 @@
+//! The index of the documents of a project: identity to path, built from the headers of the
+//! scene files, and the resolution of a link by its identity then by its hint.
+
+use core::fmt;
+
+use t3dd_base::{ErrorCode, HasErrorCode, StableId};
+use t3dd_collections::FastMap;
+
+use crate::document::DocumentKey;
+use crate::format::SceneError;
+use crate::format::syntax::{Blocks, DocumentClass, SourceTree, SyntaxReader, cut_blocks};
+
+/// The codes of the index.
+pub mod codes {
+    use t3dd_base::ErrorCode;
+
+    t3dd_base::error_code!(
+        /// Two files of the same identity (a file copied by hand): both paths given.
+        pub DOCUMENT_ID_DUPLICATE = "scene.document_id_duplicate"
+    );
+    t3dd_base::error_code!(
+        /// Two paths that differ only by case: one file on a system that ignores case.
+        pub DOCUMENT_PATH_CASE_CLASH = "scene.document_path_case_clash"
+    );
+    t3dd_base::error_code!(
+        /// No file of the project carries the identity looked for, and its hint does not.
+        pub DOCUMENT_NOT_FOUND = "scene.document_not_found"
+    );
+
+    /// Every code of the index.
+    pub static ALL: &[&ErrorCode] = &[
+        &DOCUMENT_ID_DUPLICATE,
+        &DOCUMENT_PATH_CASE_CLASH,
+        &DOCUMENT_NOT_FOUND,
+    ];
+}
+
+/// The end of the name of a scene file in one piece.
+const SINGLE_FILE_END: &str = ".scene.toml";
+
+/// The end of the name of the folder of a scene in shards.
+const SHARDED_FOLDER_END: &str = ".scene";
+
+/// The name of the header file of a scene in shards, in its folder.
+const SHARDED_HEADER: &str = "scene.toml";
+
+/// The files of the project, as the host gives them: the storage interface in a game or an
+/// editor, a folder in a tool, memory in a test. Called from a service task, never in a frame.
+pub trait DocumentFiles {
+    /// Gives `found` the path of every file under the folder `root` of the project, at any
+    /// depth, paths separated by `/`. A folder that cannot be read gives nothing.
+    fn list(&mut self, root: &str, found: &mut dyn FnMut(&str));
+    /// Reads into `out` (emptied first) the start of the file `path`: at least its header, up
+    /// to its first line `[[object]]`, or the whole file. Whether it could be read.
+    fn read_head(&mut self, path: &str, out: &mut String) -> bool;
+}
+
+/// What finds the file of a document by its identity: the index of the documents, until the
+/// asset registry answers in its place.
+pub trait DocumentResolver {
+    /// The path of the document `key`, when it is known.
+    fn path_of(&self, key: DocumentKey) -> Option<&str>;
+}
+
+/// Whether `path` names the file that holds the header of a scene: `<name>.scene.toml`, or
+/// `<name>.scene/scene.toml` for a scene in shards.
+pub fn is_document_path(path: &str) -> bool {
+    if path.ends_with(SINGLE_FILE_END) {
+        return true;
+    }
+    path.strip_suffix(SHARDED_HEADER)
+        .and_then(|folder| folder.strip_suffix('/'))
+        .is_some_and(|folder| folder.ends_with(SHARDED_FOLDER_END))
+}
+
+/// The identity a scene file writes in its header, read from `text` (its start is enough);
+/// `None` for a file of another class, or without an identity.
+pub fn header_key(text: &str) -> Result<Option<DocumentKey>, SceneError> {
+    let mut reader = HeaderReader::default();
+    reader.key(text)
+}
+
+/// What a building of the index met.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IndexReport {
+    /// The scene files read.
+    pub files: u32,
+    /// The scene files that could not be read, or whose header is not a scene's.
+    pub unreadable: Vec<String>,
+}
+
+/// The reading of the headers, its buffers kept.
+struct HeaderReader {
+    blocks: Blocks,
+    syntax: SyntaxReader,
+    tree: SourceTree,
+}
+
+impl Default for HeaderReader {
+    fn default() -> Self {
+        Self {
+            blocks: Blocks::new(),
+            syntax: SyntaxReader::new(),
+            tree: SourceTree::new(),
+        }
+    }
+}
+
+impl HeaderReader {
+    fn key(&mut self, text: &str) -> Result<Option<DocumentKey>, SceneError> {
+        cut_blocks(text, &mut self.blocks);
+        let end = self
+            .blocks
+            .objects
+            .first()
+            .map_or(text.len(), |first| first.start);
+        let header = text.get(..end).unwrap_or(text);
+        self.tree.clear();
+        self.syntax.read(header, &mut self.tree)?;
+        if self
+            .tree
+            .format()
+            .is_none_or(|format| format.class != DocumentClass::Scene)
+        {
+            return Ok(None);
+        }
+        Ok(self
+            .tree
+            .head_text("id")
+            .and_then(|id| StableId::parse(id).ok())
+            .map(DocumentKey))
+    }
+}
+
+/// No file of the project carries the identity looked for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct DocumentNotFound(pub DocumentKey);
+
+impl HasErrorCode for DocumentNotFound {
+    fn code(&self) -> ErrorCode {
+        codes::DOCUMENT_NOT_FOUND
+    }
+}
+
+impl fmt::Display for DocumentNotFound {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}: no scene file of the project carries the identity {}",
+            self.code(),
+            self.0.0
+        )
+    }
+}
+
+impl std::error::Error for DocumentNotFound {}
+
+/// The index of the documents of a project.
+#[derive(Default)]
+pub struct DocumentIndex {
+    /// The paths, end to end.
+    paths: String,
+    /// Each file: its identity and its path.
+    entries: Vec<(DocumentKey, (u32, u32))>,
+    /// Identity to the first file that carries it.
+    by_key: FastMap<StableId, u32>,
+    /// A path in lower case to the first file of that path.
+    folded: FastMap<String, u32>,
+    /// Two files of one identity.
+    duplicates: Vec<(u32, u32)>,
+    /// Two paths that differ only by case.
+    clashes: Vec<(u32, u32)>,
+    reader: HeaderReader,
+    head: String,
+    listed: Vec<String>,
+}
+
+impl DocumentIndex {
+    /// An empty index.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Forgets every file, keeping the capacity.
+    pub fn clear(&mut self) {
+        self.paths.clear();
+        self.entries.clear();
+        self.by_key.clear();
+        self.folded.clear();
+        self.duplicates.clear();
+        self.clashes.clear();
+    }
+
+    /// Builds the index again from the scene files under `roots`, read through `files`.
+    pub fn build(&mut self, roots: &[&str], files: &mut dyn DocumentFiles) -> IndexReport {
+        self.clear();
+        let mut report = IndexReport::default();
+        let mut listed = core::mem::take(&mut self.listed);
+        listed.clear();
+        for root in roots {
+            files.list(root, &mut |path| {
+                if is_document_path(path) {
+                    listed.push(path.to_owned());
+                }
+            });
+        }
+        listed.sort_unstable();
+        listed.dedup();
+        let mut head = core::mem::take(&mut self.head);
+        for path in &listed {
+            report.files += 1;
+            let key = if files.read_head(path, &mut head) {
+                self.reader.key(&head).ok().flatten()
+            } else {
+                None
+            };
+            match key {
+                Some(key) => self.add(path, key),
+                None => report.unreadable.push(path.clone()),
+            }
+        }
+        self.head = head;
+        self.listed = listed;
+        report
+    }
+
+    /// Records that the file `path` carries the identity `key`.
+    pub fn add(&mut self, path: &str, key: DocumentKey) {
+        let start = u32::try_from(self.paths.len()).unwrap_or(u32::MAX);
+        self.paths.push_str(path);
+        let end = u32::try_from(self.paths.len()).unwrap_or(u32::MAX);
+        let at = u32::try_from(self.entries.len()).unwrap_or(u32::MAX);
+        self.entries.push((key, (start, end)));
+        match self.by_key.get(&key.0).copied() {
+            Some(first) => self.duplicates.push((first, at)),
+            None => {
+                self.by_key.insert(key.0, at);
+            }
+        }
+        let folded = path.to_lowercase();
+        match self.folded.get(&folded).copied() {
+            Some(first) if self.path(first) != Some(path) => self.clashes.push((first, at)),
+            Some(_) => {}
+            None => {
+                self.folded.insert(folded, at);
+            }
+        }
+    }
+
+    /// The count of files indexed.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether no file is indexed.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Each file indexed: its identity and its path, in the order of their paths.
+    pub fn entries(&self) -> impl Iterator<Item = (DocumentKey, &str)> + '_ {
+        self.entries
+            .iter()
+            .map(|&(key, (start, end))| (key, self.slice(start, end)))
+    }
+
+    /// The identities carried by two files: the identity, the first path, the other path.
+    pub fn duplicates(&self) -> impl Iterator<Item = (DocumentKey, &str, &str)> + '_ {
+        self.duplicates.iter().filter_map(|&(first, other)| {
+            let key = self.entries.get(first as usize)?.0;
+            Some((key, self.path(first)?, self.path(other)?))
+        })
+    }
+
+    /// The paths that differ only by case: the first, the other.
+    pub fn case_clashes(&self) -> impl Iterator<Item = (&str, &str)> + '_ {
+        self.clashes
+            .iter()
+            .filter_map(|&(first, other)| Some((self.path(first)?, self.path(other)?)))
+    }
+
+    /// The path of the document `key`: by the index, or else by `hint`, whose header must
+    /// carry `key` (the file is then indexed).
+    pub fn resolve(
+        &mut self,
+        key: DocumentKey,
+        hint: Option<&str>,
+        files: &mut dyn DocumentFiles,
+    ) -> Result<&str, DocumentNotFound> {
+        if !self.by_key.contains_key(&key.0)
+            && let Some(hint) = hint
+            && is_document_path(hint)
+        {
+            let mut head = core::mem::take(&mut self.head);
+            let found = files.read_head(hint, &mut head)
+                && self.reader.key(&head).ok().flatten() == Some(key);
+            self.head = head;
+            if found {
+                self.add(hint, key);
+            }
+        }
+        self.path_of(key).ok_or(DocumentNotFound(key))
+    }
+
+    fn path(&self, at: u32) -> Option<&str> {
+        let &(_, (start, end)) = self.entries.get(at as usize)?;
+        Some(self.slice(start, end))
+    }
+
+    fn slice(&self, start: u32, end: u32) -> &str {
+        self.paths
+            .get(start as usize..end as usize)
+            .unwrap_or_default()
+    }
+}
+
+impl DocumentResolver for DocumentIndex {
+    fn path_of(&self, key: DocumentKey) -> Option<&str> {
+        let at = *self.by_key.get(&key.0)?;
+        self.path(at)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scene_files_are_told_by_their_path() {
+        assert!(is_document_path("scenes/level.scene.toml"));
+        assert!(is_document_path("scenes/city.scene/scene.toml"));
+        assert!(!is_document_path("scenes/city.scene/objects/0a.toml"));
+        assert!(!is_document_path("settings/project.toml"));
+        assert!(!is_document_path("scene.toml"));
+    }
+
+    #[test]
+    fn the_key_is_read_from_the_header_alone() -> Result<(), SceneError> {
+        let text = "format = \"t3dd.scene.v1\"\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\n\n[[object]]\nid = \"not even read\"\n";
+        assert_eq!(
+            header_key(text)?,
+            Some(DocumentKey(StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, 1)))
+        );
+        let save = "format = \"t3dd.save.v1\"\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\n";
+        assert_eq!(header_key(save)?, None, "a save is not a scene");
+        Ok(())
+    }
+}
