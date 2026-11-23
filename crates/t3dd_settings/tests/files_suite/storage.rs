@@ -1,0 +1,357 @@
+//! The files on the storage (DEC-215, `docs/design/reglages.md` §3.11, §3.19): every file
+//! read through `StorageBackend`, written by the one way of `t3dd_command::persist`, which
+//! keeps the former version; the file of the user local, outside the project, one per
+//! project for a host of development; a file changed since it was read never written over.
+
+use t3dd_command::persist::{PersistOptions, replace_files};
+use t3dd_command::{FileWrite, MemoryStorage, PersistSync, StorageCalls, StoragePath, StorageRoot};
+use t3dd_settings::file::{
+    SettingsText, UserFilePlace, origin_of, parse_player_file, read_settings_text,
+    set_aside_unreadable, write_player_file,
+};
+use t3dd_settings::{
+    Address, EntryValue, FileLayer, SettingValue, SourceEntry, SourceSnapshot, UserProfileId,
+    ValueOrigin, codes, prepare_source,
+};
+
+use crate::common::{builder, effective, index, key, own, setting};
+
+/// How the tests write: copies kept, as for every file of the project and of the user.
+fn options() -> PersistOptions {
+    PersistOptions {
+        sync: PersistSync::Full,
+        backups_kept: 2,
+        keeps_copies: true,
+        cut: None,
+    }
+}
+
+/// Writes `text` at `path`, the one way a command writes.
+fn write(storage: &MemoryStorage, path: &StoragePath, text: &str) {
+    let mut calls = StorageCalls::immediate(storage);
+    let written = replace_files(
+        &mut calls,
+        &[FileWrite {
+            path,
+            bytes: text.as_bytes(),
+        }],
+        &options(),
+    );
+    if let Err(error) = written {
+        panic!("{path} is written: {error}");
+    }
+}
+
+/// Reads the text at `path`.
+fn read(storage: &MemoryStorage, path: &StoragePath) -> SettingsText {
+    match read_settings_text(&mut StorageCalls::immediate(storage), path) {
+        Ok(Some(read)) => read,
+        other => panic!("{path} is read: {other:?}"),
+    }
+}
+
+/// A content of the source of the user: `values`, each by name.
+fn snapshot(values: &[(&str, SettingValue)]) -> SourceSnapshot {
+    let index = index();
+    let mut snapshot = SourceSnapshot::default();
+    for (name, value) in values {
+        snapshot.values.push((
+            setting(&index, name),
+            SourceEntry {
+                value: EntryValue::Value(value.clone()),
+                origin: ValueOrigin::Code,
+            },
+        ));
+    }
+    snapshot.values.sort_by_key(|(key, _)| *key);
+    snapshot
+}
+
+/// The text of the file of the player for `values`.
+fn player_text(values: &[(&str, SettingValue)]) -> String {
+    let mut text = String::new();
+    let written = write_player_file(&index(), &snapshot(values), &Default::default(), &mut text);
+    if let Err(error) = written {
+        panic!("the file of the player is written: {error}");
+    }
+    text
+}
+
+#[cfg(feature = "author-files")]
+#[test]
+fn settings_round_trip_on_memory_storage() {
+    use t3dd_collections::ContentHash;
+    use t3dd_command::persist::copies_of;
+    use t3dd_settings::file::{
+        FileEdit, FileSection, check_unchanged, edit_settings_file, new_settings_file,
+        parse_settings_file, schema_directive,
+    };
+
+    let storage = MemoryStorage::new();
+    let index = index();
+    // The file of the project, created by the engine.
+    let Some(project) = StoragePath::new(StorageRoot::Project, "settings/project.toml") else {
+        panic!("a path");
+    };
+    let directive = schema_directive(&project.relative);
+    let created = new_settings_file(
+        Some(&directive),
+        &[
+            FileEdit::Set {
+                section: FileSection::Values,
+                key: setting(&index, "shadow.cascades"),
+                value: EntryValue::Value(SettingValue::Unsigned(5)),
+            },
+            FileEdit::Set {
+                section: FileSection::Values,
+                key: setting(&index, "shadow.distance"),
+                value: EntryValue::Value(SettingValue::Float(300.0)),
+            },
+        ],
+        &index,
+    );
+    let Ok(created) = created else {
+        panic!("the file is created: {created:?}");
+    };
+    write(&storage, &project, &created);
+    // The file of the player, written whole.
+    let Some(place) = UserFilePlace::shipped() else {
+        panic!("a place");
+    };
+    let player = player_text(&[
+        ("shadow.cascades", SettingValue::Unsigned(2)),
+        ("shadow.edge_filter", SettingValue::Choice(0)),
+    ]);
+    write(&storage, place.file(), &player);
+    // Read back through the storage, parsed off the frame, frozen.
+    let project_read = read(&storage, &project);
+    assert_eq!(project_read.text, created);
+    assert_eq!(project_read.content, ContentHash::of(created.as_bytes()));
+    let player_read = read(&storage, place.file());
+    let parsed_project = parse_settings_file(
+        &project_read.text,
+        origin_of(FileLayer::Project, &project, &project_read),
+        &index,
+        &own(),
+    );
+    let (parsed_player, kept) = parse_player_file(
+        &player_read.text,
+        origin_of(FileLayer::User, place.file(), &player_read),
+        &index,
+        &own(),
+    );
+    assert!(parsed_project.errors.is_empty() && parsed_player.errors.is_empty());
+    assert!(kept.entries().is_empty());
+    let mut builder = builder();
+    builder.add_source_file(parsed_project);
+    builder.add_source_file(parsed_player);
+    let registry = match builder.freeze() {
+        Ok((registry, _)) => registry,
+        Err(error) => panic!("the registry freezes: {error}"),
+    };
+    let common = Address::Common;
+    // The choice of the player beats the project; the project beats the default.
+    assert_eq!(
+        effective(&registry, "shadow.cascades", common),
+        SettingValue::Unsigned(2)
+    );
+    assert_eq!(
+        effective(&registry, "shadow.distance", common),
+        SettingValue::Float(300.0)
+    );
+    assert_eq!(
+        effective(&registry, "shadow.edge_filter", common),
+        SettingValue::Choice(0)
+    );
+    // An edit checks the file did not change, then writes it; the former version is kept.
+    let mut calls = StorageCalls::immediate(&storage);
+    assert_eq!(
+        check_unchanged(&mut calls, &project, Some(project_read.content)),
+        Ok(())
+    );
+    let edited = edit_settings_file(
+        &project_read.text,
+        &[FileEdit::Set {
+            section: FileSection::Values,
+            key: setting(&index, "shadow.cascades"),
+            value: EntryValue::Value(SettingValue::Unsigned(6)),
+        }],
+        &index,
+    );
+    let Ok(edited) = edited else {
+        panic!("the file is edited: {edited:?}");
+    };
+    write(&storage, &project, &edited);
+    assert_eq!(read(&storage, &project).text, edited);
+    let copies = copies_of(&mut StorageCalls::immediate(&storage), &project);
+    let Ok(copies) = copies else {
+        panic!("the copies are listed: {copies:?}");
+    };
+    assert_eq!(copies.len(), 1);
+    assert_eq!(storage.read(&copies[0]).ok(), Some(created.into_bytes()));
+    // Changed on the storage since it was read: the write is refused.
+    if let Err(error) = storage.write(&project, b"format = \"t3dd.settings.v1\"\n") {
+        panic!("the file is changed behind: {error:?}");
+    }
+    let refused = check_unchanged(
+        &mut StorageCalls::immediate(&storage),
+        &project,
+        Some(ContentHash::of(edited.as_bytes())),
+    );
+    assert_eq!(
+        refused.map_err(|error| error.code()),
+        Err(t3dd_command::codes::CONFLICT)
+    );
+    // A file that did not exist, and still does not, is no conflict.
+    let Some(absent) = StoragePath::new(StorageRoot::Project, "settings/platforms/none.toml")
+    else {
+        panic!("a path");
+    };
+    assert_eq!(
+        check_unchanged(&mut StorageCalls::immediate(&storage), &absent, None),
+        Ok(())
+    );
+    assert_eq!(
+        read_settings_text(&mut StorageCalls::immediate(&storage), &absent),
+        Ok(None)
+    );
+}
+
+#[test]
+fn user_profile_file_round_trips() {
+    let storage = MemoryStorage::new();
+    let index = index();
+    let Some(place) = UserFilePlace::development("t3dd/projects", "demo") else {
+        panic!("a place");
+    };
+    let profile = UserProfileId(key("ann"));
+    let Some(path) = place.profile_file(profile) else {
+        panic!("the file of the profile has a place");
+    };
+    assert_eq!(path.to_text(), "user:t3dd/projects/demo/users/ann.json");
+    let text = player_text(&[("ui_access.text_scale", SettingValue::Float(1.5))]);
+    write(&storage, &path, &text);
+    let read_back = read(&storage, &path);
+    let (parsed, kept) = parse_player_file(
+        &read_back.text,
+        origin_of(FileLayer::UserProfile(profile), &path, &read_back),
+        &index,
+        &own(),
+    );
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    // The profile comes in with its file: its value is its own.
+    let mut registry = match builder().freeze() {
+        Ok((registry, _)) => registry,
+        Err(error) => panic!("the registry freezes: {error}"),
+    };
+    let prepared = prepare_source(&SourceSnapshot::default(), parsed);
+    let rewritten = {
+        let mut out = String::new();
+        if let Err(error) = write_player_file(&index, &prepared.snapshot, &kept, &mut out) {
+            panic!("the file is written again: {error}");
+        }
+        out
+    };
+    // Written again from what was read: the same text.
+    assert_eq!(rewritten, text);
+    registry.user_born(profile, Some(prepared));
+    assert_eq!(
+        effective(&registry, "ui_access.text_scale", Address::User(profile)),
+        SettingValue::Float(1.5)
+    );
+    assert_eq!(
+        effective(&registry, "ui_access.text_scale", Address::Common),
+        SettingValue::Float(1.0)
+    );
+}
+
+#[test]
+fn dev_user_file_is_per_project_and_outside() {
+    let storage = MemoryStorage::new();
+    let index = index();
+    let places: Vec<UserFilePlace> = ["alpha", "beta"]
+        .iter()
+        .filter_map(|project| UserFilePlace::development("t3dd/projects", project))
+        .collect();
+    assert_eq!(places.len(), 2);
+    assert_ne!(places[0].file(), places[1].file());
+    for (place, cascades) in places.iter().zip([2, 7]) {
+        // Never under the folder of the project.
+        assert_eq!(place.file().root, StorageRoot::User);
+        let text = player_text(&[("shadow.cascades", SettingValue::Unsigned(cascades))]);
+        write(&storage, place.file(), &text);
+    }
+    // A setting tried on one project does not leak onto the other.
+    let values: Vec<Vec<EntryValue>> = places
+        .iter()
+        .map(|place| {
+            let text = read(&storage, place.file());
+            let (parsed, _) = parse_player_file(
+                &text.text,
+                origin_of(FileLayer::User, place.file(), &text),
+                &index,
+                &own(),
+            );
+            parsed.values.into_iter().map(|entry| entry.value).collect()
+        })
+        .collect();
+    assert_eq!(
+        values,
+        [
+            vec![EntryValue::Value(SettingValue::Unsigned(2))],
+            vec![EntryValue::Value(SettingValue::Unsigned(7))]
+        ]
+    );
+    let project_files = storage
+        .snapshot()
+        .keys()
+        .filter(|path| path.root == StorageRoot::Project)
+        .count();
+    assert_eq!(project_files, 0);
+    // A project is one segment of a path, never a way out of the folder.
+    assert!(UserFilePlace::development("t3dd/projects", "a/b").is_none());
+    assert!(UserFilePlace::development("t3dd/projects", "..").is_none());
+}
+
+#[test]
+fn unreadable_user_file_is_set_aside() {
+    let storage = MemoryStorage::new();
+    let Some(place) = UserFilePlace::shipped() else {
+        panic!("a place");
+    };
+    let broken = b"{\"format\": \"t3dd.settings.v1\", \"values\": {\0";
+    if let Err(error) = storage.write(place.file(), broken) {
+        panic!("the file is written: {error:?}");
+    }
+    let read = read(&storage, place.file());
+    let (parsed, _) = parse_player_file(
+        &read.text,
+        origin_of(FileLayer::User, place.file(), &read),
+        &index(),
+        &own(),
+    );
+    assert_eq!(parsed.errors.len(), 1);
+    assert_eq!(parsed.errors[0].code, codes::FILE_INVALID);
+    // Set aside, never removed: the host starts on the other sources.
+    let aside = set_aside_unreadable(
+        &mut StorageCalls::immediate(&storage),
+        place.file(),
+        ".unreadable",
+        "2026-11-23",
+    );
+    let Ok(aside) = aside else {
+        panic!("the file is set aside: {aside:?}");
+    };
+    assert_eq!(aside.relative, "settings.json.unreadable.2026-11-23");
+    assert!(!storage.exists(place.file()));
+    assert_eq!(storage.read(&aside).ok(), Some(broken.to_vec()));
+    // A file that is not UTF-8 text is refused at its first wrong byte.
+    if let Err(error) = storage.write(place.file(), b"{\n \xff}") {
+        panic!("the file is written: {error:?}");
+    }
+    let refused = read_settings_text(&mut StorageCalls::immediate(&storage), place.file());
+    assert!(
+        refused.is_err_and(|error| error.code() == codes::FILE_INVALID
+            && error.to_string().contains("line 2, column 2"))
+    );
+}
