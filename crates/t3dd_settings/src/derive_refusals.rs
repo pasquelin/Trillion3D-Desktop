@@ -155,6 +155,12 @@
 /// }
 ///
 /// mod type_outside_the_list_refused {
+///     #[derive(Clone, Default, t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.pair")]
+///     pub struct Pair {
+///         first: bool,
+///     }
+///
 ///     #[derive(Clone, t3dd_settings::Settings, t3dd_reflect::Reflect)]
 ///     #[reflect(name = "demo.settings", default)]
 ///     #[settings(domain = "demo", group = none)]
@@ -191,6 +197,18 @@
 ///     }
 /// }
 ///
+/// mod group_with_a_dot_refused {
+///     #[derive(Clone, t3dd_settings::Settings, t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.settings", default)]
+///     #[settings(domain = "demo", group = "demo_budget")]
+///     pub struct DemoSettings {
+///         /// Fog.
+///         #[setting(default = false, machine = none, origin = "reasoning: off",
+///                   sources = "project", writer = author)]
+///         fog: bool,
+///     }
+/// }
+///
 /// mod choice_with_fields_refused {
 ///     #[derive(Clone, Copy, t3dd_settings::SettingChoice)]
 ///     pub enum Mode {
@@ -213,6 +231,7 @@
 /// assert_eq!(type_outside_the_list_refused::DemoSettings::DECL.settings.len(), 1);
 /// assert_eq!(domain_outside_the_grammar_refused::DemoSettings::DECL.settings.len(), 1);
 /// assert_eq!(rate_without_unit_refused::DemoSettings::DECL.settings.len(), 1);
+/// assert_eq!(group_with_a_dot_refused::DemoSettings::DECL.settings.len(), 1);
 /// assert!(matches!(
 ///     t3dd_settings::SettingType::to_value(&choice_with_fields_refused::Mode::Level),
 ///     t3dd_settings::SettingValue::Choice(1)

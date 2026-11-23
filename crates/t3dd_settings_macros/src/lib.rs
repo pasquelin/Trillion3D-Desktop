@@ -48,7 +48,7 @@
 //! | Key | Meaning |
 //! |-----|---------|
 //! | `domain = "shadow"` | the domain of its settings, required: a setting is named `domain.field`; a domain of several segments (`shadow.cascade`) names a nested part |
-//! | `group = "name"` or `group = none` | the group of render levels of its settings, unless one says its own; required when a field does not say one |
+//! | `group = "name"` or `group = none` | the group of render levels of its settings, unless one says its own; required when a field does not say one; a name of one segment, no dot |
 //! | `check = function` | a pure check of a combination of fields, `fn(&dyn SettingSetValue) -> Result<(), CombinationError>` |
 //!
 //! On each field, `#[setting(…)]` (every field of the set is a setting):
@@ -64,12 +64,12 @@
 //! | `writer = player` or `writer = author` | who may change it in a shipped game, required |
 //! | `scope = global`, `track`, `output` or `user` | one value for what; `global` when not said |
 //! | `simulation` | the value changes the result of the simulation: `scope = track` (DEC-136) |
-//! | `takes_effect = next_boundary`, `reload(<target>, reason = "…")` or `build(reason = "…")` | when a new value applies; a target is `resource("name")`, `scene`, `module` or `host`; `next_boundary` when not said |
-//! | `group = "name"` or `group = none` | its own group of render levels |
-//! | `selects = group("name")` or `selects = free("name")` | the setting is the selector of a group of profiles, or of a free profile |
-//! | `keys = "set_of_keys"` | the set of keys of a setting per key (a field `KeyedSetting<T>`), named `domain.field.*` |
-//! | `rebuilds = ["pipelines", …]` | what a change makes the consumers redo |
-//! | `since = "…"`, `renamed_from = ["domain.former"]`, `deprecated(replaced_by = "…", removed_in = "…")` | its history |
+//! | `takes_effect = next_boundary`, `reload(<target>, reason = "…")` or `build(reason = "…")` | when a new value applies; a target is `resource("name")` (one segment, no dot), `scene`, `module` or `host`; `next_boundary` when not said |
+//! | `group = "name"` or `group = none` | its own group of render levels; one segment, no dot |
+//! | `selects = group("name")` or `selects = free("name")` | the setting is the selector of a group of profiles, or of a free profile; one segment, no dot |
+//! | `keys = "set_of_keys"` | the set of keys of a setting per key (a field `KeyedSetting<T>`), named `domain.field.*`; one segment, no dot |
+//! | `rebuilds = ["pipelines", …]` | what a change makes the consumers redo; each one segment, no dot |
+//! | `since = "…"`, `renamed_from = ["domain.former"]`, `deprecated(replaced_by = "…", removed_in = "…")` | its history; a former name is `domain.former.*` for a setting per key, and only for one; a replacement may be either |
 //! | `only_in = all`, `development` or `test` | in which outputs it exists; `all` when not said (DEC-144) |
 //!
 //! On the reflection of a field, `#[reflect(range(a..=b))]` bounds a number and
@@ -89,13 +89,15 @@
 //! (`setting.source_not_allowed`); a reload or a build without its reason; a type with
 //! interior mutability (`Cell`, `RefCell`, an atomic, a lock…); `Option<Option<T>>`,
 //! `Option<SettingList<T>>`, a container in a list or per key, a text per key; a setting per
-//! key without its `keys`, or `keys` on another field; `#[reflect(skip)]` or a second default
+//! key without its `keys`, or `keys` on another field; a former name of a setting per key
+//! without `.*`, or with `.*` on another setting; `#[reflect(skip)]` or a second default
 //! in `#[reflect(default …)]`; a set without domain, without group, generic or not a
 //! structure with named fields.
 //!
 //! At compile time, by constants: a type outside the closed list (`SettingType`); a number
 //! without `range` or without `unit` in its reflection; a name outside the grammar of the
-//! names of the engine. The registry checks the rest at its freeze: the length of a name,
+//! names of the engine (a name of one segment checked whole: a dot in it is refused). The
+//! registry checks the rest at its freeze: the length of a name,
 //! its uniqueness, the kind of a field behind an alias of its type.
 //!
 //! The texts of the refusals are proven by the tests of this crate (`src/expand/tests.rs`),

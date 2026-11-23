@@ -3,12 +3,14 @@
 //! written by hand; its default is the one written in its attribute.
 
 use t3dd_base::{ColorSpace, HostKind, HostProfile, ModuleName, NameKey, Rate, TrackId};
+use t3dd_collections::ContentHash;
 use t3dd_math::Vec3;
 use t3dd_reflect::{Reflect, Reflected};
 use t3dd_settings::{
-    Address, DefaultContext, DefaultRule, FactSet, FactValue, FactView, FieldIndex, GroupName,
-    KeyedSetting, Lookup, MachineRule, OnlyIn, Scope, SettingChoice, SettingList, SettingSetValue,
-    SettingType, SettingValue, Settings, SettingsBuilder, SettingsRegistry, Source, Writer,
+    Address, DefaultContext, DefaultRule, EntryValue, FactSet, FactValue, FactView, FieldIndex,
+    FileLayer, FileOrigin, FilePosition, GroupName, KeyedSetting, Lookup, MachineRule, OnlyIn,
+    ParsedSettingsFile, Scope, SettingChoice, SettingList, SettingSetValue, SettingType,
+    SettingValue, Settings, SettingsBuilder, SettingsRegistry, Source, Writer,
 };
 
 /// What a shadow looks like at its edge.
@@ -98,7 +100,7 @@ pub struct ShadowSettings {
     #[reflect(range(0..=16), unit = "none")]
     #[setting(default = by_host(development = 3, shipped = 2), machine = none,
               origin = "reasoning: a test", sources = "project, session", writer = author,
-              keys = "light_kinds")]
+              keys = "light_kinds", renamed_from = ["shadow.former_bias.*"])]
     pub bias: KeyedSetting<u8>,
 
     /// Whether the light's step changes the world.
@@ -123,6 +125,35 @@ fn registry(profile: HostProfile, facts: FactSet) -> SettingsRegistry {
         panic!("the derived set is taken: {error}");
     }
     builder.add_facts(facts);
+    match builder.freeze() {
+        Ok((registry, _)) => registry,
+        Err(error) => panic!("the registry freezes: {error}"),
+    }
+}
+
+/// A registry of a development host with the shadow settings and a project file that sets
+/// `values`, each by the name written.
+fn registry_with_file(values: &[(&str, SettingValue)]) -> SettingsRegistry {
+    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+    builder.declare_keys("light_kinds", &light_kinds());
+    if let Err(error) = builder.add_set(ModuleName("shadow"), ShadowSettings::DECL) {
+        panic!("the derived set is taken: {error}");
+    }
+    let path = "settings/project.toml";
+    let mut parsed = ParsedSettingsFile::new(FileOrigin {
+        layer: FileLayer::Project,
+        path: Box::from(path),
+        content: ContentHash::of(path.as_bytes()),
+    });
+    for (line, (name, value)) in (1..).zip(values) {
+        parsed.push_value(
+            builder.decl_index(),
+            name,
+            EntryValue::Value(value.clone()),
+            FilePosition { line, column: 1 },
+        );
+    }
+    builder.add_source_file(parsed);
     match builder.freeze() {
         Ok((registry, _)) => registry,
         Err(error) => panic!("the registry freezes: {error}"),
@@ -312,4 +343,23 @@ fn derived_set_is_published_per_world() {
     };
     assert_eq!(copy.read(FieldIndex(1)), SettingValue::Unsigned(4));
     assert!(registry.current(ShadowSettings::DECL, None).is_some());
+}
+
+#[test]
+fn keyed_former_name_reaches_its_key() {
+    // A file still written with the former name of a setting per key: each key reads its
+    // own former name (`shadow.former_bias.<key>`), through the freeze.
+    let registry = registry_with_file(&[("shadow.former_bias.spot", SettingValue::Unsigned(9))]);
+    assert_eq!(
+        value(&registry, "shadow.bias.spot"),
+        SettingValue::Unsigned(9)
+    );
+    assert_eq!(
+        value(&registry, "shadow.bias.sun"),
+        SettingValue::Unsigned(3)
+    );
+    assert!(matches!(
+        registry.decl_index().lookup("shadow.former_bias.sun"),
+        Lookup::Found { renamed: true, .. }
+    ));
 }

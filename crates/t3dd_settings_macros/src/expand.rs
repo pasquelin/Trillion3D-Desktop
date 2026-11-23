@@ -164,7 +164,7 @@ fn holder_of(ty: &Type) -> (Holder, Option<&Type>) {
     let Some((ident, item)) = last_segment(ty) else {
         return (Holder::Plain, None);
     };
-    // The name written once, then matched.
+    // One conversion of the name to text, then three comparisons.
     match ident.to_string().as_str() {
         OPTION => (Holder::Optional, item),
         SETTING_LIST => (Holder::List, item),
@@ -520,14 +520,10 @@ fn check_field(
             );
         }
     }
-    if field.holder == Holder::Keyed {
-        for former in attrs
-            .renamed_from
-            .iter()
-            .flatten()
-            .filter(|former| !former.value().ends_with(".*"))
-        {
-            refusals.at(
+    for former in attrs.renamed_from.iter().flatten() {
+        let template = without_key_segment(&former.value()).is_some();
+        match (field.holder == Holder::Keyed, template) {
+            (true, false) => refusals.at(
                 former.span(),
                 format!(
                     "the former name `{}` of the setting per key `{name}` does not end with \
@@ -535,7 +531,16 @@ fn check_field(
                      read the same former name",
                     former.value()
                 ),
-            );
+            ),
+            (false, true) => refusals.at(
+                former.span(),
+                format!(
+                    "the former name `{}` of the setting `{name}` ends with `.*`: only a \
+                     setting per key takes a former name ending with `.*`",
+                    former.value()
+                ),
+            ),
+            _ => {}
         }
     }
     match (field.holder, &attrs.keys) {
@@ -619,13 +624,19 @@ fn group_name(s: &TokenStream, group: &GroupAttr) -> TokenStream {
     }
 }
 
+/// `text` without its last segment `*` (`journal.level.*` gives `journal.level`), when it
+/// ends with one: a name per key, or a family of names.
+fn without_key_segment(text: &str) -> Option<&str> {
+    text.strip_suffix(KEY_SEGMENT)?.strip_suffix('.')
+}
+
 /// The checks that each segment of a dotted `text` follows the grammar of a name; `family`
 /// admits a last segment `*` (`gpu.*`).
 fn name_checks(text: &LitStr, family: bool, refusal: &str) -> TokenStream {
     let r = reflect_crate();
     let value = text.value();
     let base = if family {
-        value.strip_suffix(".*").unwrap_or(&value)
+        without_key_segment(&value).unwrap_or(&value)
     } else {
         &value
     };
