@@ -246,12 +246,15 @@ fn a_measure_of_no_length_ends_at_once_and_leaves_no_worker_idle() {
         assert_eq!(level.launched, 1);
         assert!(level.ended.is_some(), "{level:?}");
         assert_eq!(scheduler.throttle_reading().level_ratio, None);
-        // No worker refuses to sleep for it: past a first rest, none searches in vain.
-        std::thread::sleep(Duration::from_millis(50));
-        let before = counter(&scheduler.status(), Counter::EmptySearches);
-        std::thread::sleep(Duration::from_millis(200));
-        let after = counter(&scheduler.status(), Counter::EmptySearches);
-        assert_eq!(before, after, "a worker turns without work");
+        // No worker refuses to sleep for it: once the workers settle — however long a busy
+        // machine makes it — none searches in vain for a whole window. A worker that turned
+        // without work would never let the count rest.
+        let settled = until(|| {
+            let before = counter(&scheduler.status(), Counter::EmptySearches);
+            std::thread::sleep(Duration::from_millis(200));
+            counter(&scheduler.status(), Counter::EmptySearches) == before
+        });
+        assert!(settled, "a worker turns without work");
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));

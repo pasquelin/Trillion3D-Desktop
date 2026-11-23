@@ -21,14 +21,14 @@ use t3dd_topology::{ReadBack, ThreadClass, current_thread_class};
 use super::perf_hint::{perf_hint_pending, serve_perf_hint};
 use super::post::{Placed, Poster, post};
 use super::scheduler::{TaskHandle, set_current_timer_slack};
-use super::take::{Seeker, has_work};
+use super::take::{Seeker, between_runs, has_work};
 use super::worker::{Stage, hand_over_queues, run_due, run_found, run_inline};
 use super::{Family, Occupant, ParticipantIndex, Shared, TaskError, lock, put_cell, take_class};
 use crate::counters::Counter;
 use crate::fixed::WaitFor;
 use crate::fixed::{PooledTask, TaskKind, TaskPayload, TaskTraits};
-use crate::queue::{Band, TaskRef};
-use crate::sleep::{notify, park, spin, wake_one_after_write};
+use crate::queue::{Band, Shelf, TaskRef};
+use crate::sleep::{notify, park, spin, wake_one_after_write, wake_worker};
 use crate::threads::{CoreOccupancy, PinState, ThreadKind, ThreadRecord, ThreadState};
 
 /// The role of an attached thread: whether it runs tasks.
@@ -333,7 +333,7 @@ impl AttachedThread {
                 continue;
             }
             if let Some(found) = seeker.find(shared) {
-                searching.stop(shared, place);
+                searching.stop(shared, place, Stop::Found);
                 run_found(shared, place, arena, &mut self.stage, found);
                 continue;
             }
@@ -356,7 +356,7 @@ impl AttachedThread {
                 WaitFor::Wait => {}
             }
             // Nothing found: it stops searching before it sleeps again.
-            searching.stop(shared, place);
+            searching.stop(shared, place, Stop::Sleeping);
             // It sleeps among the families it serves, so that work posted for them wakes it
             // too: never a wait on a task while the work that leads to it sits unseen.
             let families = served_families(shared, occupant);
@@ -394,7 +394,7 @@ impl AttachedThread {
             }
         };
         if let Some(place) = self.place {
-            searching.stop(&self.shared, place);
+            searching.stop(&self.shared, place, Stop::Leaving);
         }
         answer
     }
@@ -484,15 +484,63 @@ impl Searching {
         self.0[family.index()] = true;
     }
 
-    /// It stops searching — work found, its task finished, or before it sleeps again: the
-    /// last searcher of a family wakes the next, so that the wake a post gave it is never
-    /// lost with it (it may have been woken for work it does not take).
-    fn stop(&mut self, shared: &Shared, place: usize) {
+    /// It stops searching. As a worker, the last searcher of a family that found work wakes
+    /// the next (§3.9). One that found none passes the wake it was given only for work left
+    /// in its family that it does not take: the shelf of the frame workers goes to a frame
+    /// worker asleep, never to another attached thread — two of them never pass a wake
+    /// back and forth. One that leaves (its task finished, a wait refused) passes it for any
+    /// work left, which it no longer takes.
+    fn stop(&mut self, shared: &Shared, place: usize, how: Stop) {
         for family in Family::ALL {
-            if core::mem::take(&mut self.0[family.index()]) && shared.sleep.end_search(family) {
-                notify(shared, family, place);
+            if !core::mem::take(&mut self.0[family.index()]) || !shared.sleep.end_search(family) {
+                continue;
+            }
+            match how {
+                Stop::Found => notify(shared, family, place),
+                Stop::Sleeping => {
+                    if shelf_waits(shared, family) {
+                        wake_worker(shared, family);
+                    }
+                }
+                Stop::Leaving => {
+                    if shelf_waits(shared, family) {
+                        wake_worker(shared, family);
+                    } else if has_work(shared, family_occupant(shared, family), place) {
+                        notify(shared, family, place);
+                    }
+                }
             }
         }
+    }
+}
+
+/// Why an attached thread stops searching.
+#[derive(Clone, Copy)]
+enum Stop {
+    /// It found work.
+    Found,
+    /// It found none, and sleeps again.
+    Sleeping,
+    /// It leaves the wait.
+    Leaving,
+}
+
+/// Whether the shelf of the frame workers holds work they take now and an attached thread
+/// does not: between two runs, with frame workers.
+fn shelf_waits(shared: &Shared, family: Family) -> bool {
+    family == Family::Frame
+        && shared.family_size(Family::Frame) > 0
+        && between_runs(shared)
+        && shared.globals.len(Shelf::DeferredForFrame) > 0
+}
+
+/// Who serves the bands of `family`, for the look at the work left: its workers, or the
+/// attached participants when it has none.
+fn family_occupant(shared: &Shared, family: Family) -> Occupant {
+    match family {
+        Family::Frame => Occupant::FrameWorker,
+        Family::Service if shared.family_size(Family::Service) > 0 => Occupant::ServiceWorker,
+        Family::Service => Occupant::AttachedParticipant,
     }
 }
 

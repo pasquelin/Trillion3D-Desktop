@@ -23,7 +23,7 @@ use crate::fixed::{TaskKind, TaskPayload};
 use crate::participant::{
     Family, Shared, SpinCalibration, fraction_of, real_of, unpark_participant,
 };
-use crate::queue::ParticipantMask;
+use crate::queue::{ParticipantMask, Within};
 
 /// The longest the calibration of the spinning lasts: an absolute bound of the design
 /// (§3.25 point 5), past which it stops with what it measured.
@@ -146,12 +146,51 @@ pub(crate) fn wake_one(shared: &Shared, family: Family, start: usize) -> bool {
 }
 
 /// Wakes one sleeper of `family` after the caller wrote what the sleeper reads (a deadline,
-/// a message to the owner of the performance hint, a measure): the barrier orders that write
-/// before the read of the sleepers, as a sleeper orders its bit before its last check — one
-/// of the two always sees the other. `notify` has passed its barrier already.
+/// a message to the owner of the performance hint, a measure). Two sides, each a write then
+/// a read of what the other wrote: the waker writes its datum, then reads the bits of the
+/// sleepers; the sleeper writes its bit, then reads the datum in its last check. Without a
+/// barrier between the write and the read on each side, both reads may be served before
+/// both writes are seen — a store buffer does it on x86-64 as on ARM, the release and
+/// acquire orders do not forbid it — and the waker sees no sleeper while the sleeper sees
+/// no datum: a lost wake. With a full barrier (`fence(SeqCst)`) on both sides, the two are
+/// in one total order: whichever comes second sees the first. The sleeper's barrier is in
+/// its sleep; this is the waker's. `notify` has passed its own already.
 pub(crate) fn wake_one_after_write(shared: &Shared, family: Family, start: usize) -> bool {
     fence(Ordering::SeqCst);
     wake_one(shared, family, start)
+}
+
+/// Wakes one worker of `family` asleep — never an attached thread: for work only workers
+/// take (the shelf of the frame workers). Counted as searching before its bit is taken, as
+/// in `wake_one`; whether one was woken.
+pub(crate) fn wake_worker(shared: &Shared, family: Family) -> bool {
+    let sleepers = &shared.sleep.sleepers[family.index()];
+    if sleepers.is_empty(Ordering::SeqCst) {
+        return false;
+    }
+    shared.sleep.begin_search(family);
+    let mut woken = None;
+    sleepers.each_from(0, usize::MAX, Within::All, |place| {
+        if place >= shared.worker_places {
+            // Past the places of the workers: only attached threads are left.
+            return false;
+        }
+        if sleepers.remove(place, Ordering::SeqCst) {
+            woken = Some(place);
+            return false;
+        }
+        true
+    });
+    match woken {
+        Some(place) => {
+            unpark_participant(shared, place);
+            true
+        }
+        None => {
+            shared.sleep.end_search(family);
+            false
+        }
+    }
 }
 
 /// After a post for `family`: wakes sleepers when nobody of the family searches already
@@ -302,7 +341,7 @@ impl Sleep {
                 }
             }
         }
-        self.settle(self.deadline.load(Ordering::Acquire));
+        self.settle();
     }
 
     /// Takes what runs at the deadline, if it is past at `now`: once, with its own deadline.
@@ -314,27 +353,28 @@ impl Sleep {
             return None;
         }
         let Some(due) = self.deadline_task.pop() else {
-            self.settle(at);
+            self.settle();
             return None;
         };
         if now < due.at {
             // Not reached: put back — a newer deposit that took the place wins — and the
             // copy says when.
             if self.deadline_task.push(due).is_ok() {
-                self.settle(at);
+                self.settle();
             }
             return None;
         }
-        self.settle(at);
+        self.settle();
         Some((due.kind, due.payload))
     }
 
-    /// Brings the copy of the deadline, last read as `seen`, in accord with the queue: the
-    /// deadline in the queue, or none. Each change is a swap on the value seen, then the
-    /// queue is looked at again; a swap refused means another wrote the copy after a deposit
-    /// of its own, and brings it in accord itself. A deadline deposited meanwhile — even of
-    /// the same instant — is never lost, and the copy never stays set over an empty queue.
-    fn settle(&self, mut seen: u64) {
+    /// Brings the copy of the deadline in accord with the queue: the deadline in the queue,
+    /// or none. Each look at the queue ends on a fresh read of the copy, never on a value read
+    /// before, so that a copy cleared meanwhile by another — even one of the same instant —
+    /// is seen and written back; whoever writes the copy looks at the queue again after. A
+    /// deadline deposited meanwhile is never lost, and the copy never stays set over an
+    /// empty queue.
+    fn settle(&self) {
         loop {
             let wanted = match self.deadline_task.pop() {
                 None => NO_DEADLINE,
@@ -347,16 +387,15 @@ impl Sleep {
                     at
                 }
             };
-            if wanted == seen {
+            let fresh = self.deadline.load(Ordering::Acquire);
+            if wanted == fresh {
                 return;
             }
-            match self
+            // Written only over the copy just read; refused, another wrote it: look again.
+            let _written = self
                 .deadline
-                .compare_exchange(seen, wanted, Ordering::AcqRel, Ordering::Acquire)
-            {
-                Ok(_) => seen = wanted,
-                Err(now_set) => seen = now_set,
-            }
+                .compare_exchange(fresh, wanted, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok();
         }
     }
 
@@ -466,7 +505,7 @@ mod tests {
 
     use t3dd_base::Nanos;
 
-    use super::Sleep;
+    use super::{Deadline, Sleep};
     use crate::fixed::{TaskKind, TaskPayload};
     use crate::participant::TaskContext;
 
@@ -515,6 +554,38 @@ mod tests {
         };
         assert!(setter.join().is_ok() && taker.join().is_ok());
         assert!(taken <= ROUNDS);
+    }
+
+    /// The race that lost a deadline, played step by step: a deadline due is taken while a
+    /// new one of the same instant is deposited, and the depositor holds it out of the queue
+    /// (between the pop and the push of its look) when the taker clears the copy. The
+    /// depositor then ends its look: it must see the copy gone — not trust the one it read
+    /// before, of the same instant — and write it back, or the deadline would never fire.
+    #[test]
+    fn a_deadline_of_the_same_instant_is_never_lost() {
+        let sleep = Sleep::new(1);
+        let deadline = |round| Deadline {
+            at: Nanos(5),
+            kind: &NOTHING,
+            payload: TaskPayload([round, 0, 0, 0]),
+        };
+        sleep.store_deadline(Some((Nanos(5), &NOTHING, TaskPayload([0, 0, 0, 0]))));
+        // The taker takes the deadline due.
+        assert!(sleep.deadline_task.pop().is_some());
+        // The depositor puts the new one in, reads the copy (the same instant), and holds
+        // it out of the queue for its look.
+        assert!(sleep.deadline_task.push(deadline(1)).is_ok());
+        let held = sleep.deadline_task.pop();
+        // The taker brings the copy in accord: it finds the queue empty and clears it.
+        sleep.settle();
+        // The depositor puts its deadline back and ends its look.
+        assert!(held.is_some_and(|held| sleep.deadline_task.push(held).is_ok()));
+        sleep.settle();
+        assert!(
+            sleep.in_accord(),
+            "a deadline in the queue with its copy cleared: lost"
+        );
+        assert_eq!(sleep.deadline(), Some(Nanos(5)));
     }
 
     /// Deadlines already past, and some to come, armed on one thread while another takes

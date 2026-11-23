@@ -480,6 +480,9 @@ pub(crate) struct Shared {
     /// The thread that waits for the workers (the start, the stop): off the frame, under an
     /// ordinary lock, so that the one who stops is always the one woken.
     pub(crate) waiter: Mutex<Option<Thread>>,
+    /// Whether a thread waits for the workers now (the start, the stop): read before the
+    /// lock of `waiter`, which is taken only then — never on the path of a frame.
+    pub(crate) waiter_waits: AtomicBool,
     /// The attached main thread, plus one; 0 when none.
     pub(crate) main_participant: AtomicU64,
     /// The tag of the arenas.

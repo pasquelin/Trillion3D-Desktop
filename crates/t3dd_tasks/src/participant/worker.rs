@@ -392,9 +392,11 @@ fn sleep(
     if woken && shared.counting() {
         slot.counters.add(Counter::WakesReceived, 1);
     }
-    // It gives the role of keeper back (amendment 8 point 6) — woken for work before the
-    // deadline: a deadline still set goes to another worker of service asleep.
-    if kept_time && due.is_none() && shared.sleep.deadline().is_some() {
+    // It gives the role of keeper back (amendment 8 point 6) — woken by a post, for work,
+    // before the deadline: a deadline still set goes to another worker of service asleep.
+    // A deadline set again (which wakes the keeper only) or a wake from nowhere keeps the
+    // role here: no second worker is woken.
+    if kept_time && woken && due.is_none() && shared.sleep.deadline().is_some() {
         wake_one_after_write(shared, Family::Service, place);
     }
     Rest { woken, due }
@@ -531,11 +533,11 @@ mod tests {
     use core::time::Duration;
     use std::time::Instant;
 
-    use crate::fixed::{TaskKind, TaskPayload};
+    use crate::fixed::{PooledTask, TaskKind, TaskPayload};
     use crate::participant::{
         Count, Family, Occupant, Scheduler, SchedulerConfig, TaskContext, TaskError, given_machine,
     };
-    use crate::queue::Band;
+    use crate::queue::{Band, Shelf, TaskRef};
 
     /// The bound of time of the test.
     const LIMIT: Duration = Duration::from_secs(60);
@@ -636,6 +638,61 @@ mod tests {
             .collect();
         ranks.sort_unstable();
         assert_eq!(ranks, [0, 1, 2, 3]);
+        Ok(())
+    }
+
+    static LEFT_BEHIND: AtomicU64 = AtomicU64::new(0);
+
+    fn left_behind(_: &TaskContext<'_>, _: TaskPayload) {
+        LEFT_BEHIND.fetch_add(1, Ordering::AcqRel);
+    }
+
+    static LEFT_BEHIND_KIND: TaskKind = TaskKind {
+        name: "test.left_behind",
+        run: left_behind,
+    };
+
+    /// A frame worker woken for a task, asked to leave before it found it, passes the wake
+    /// on as it leaves: the other frame worker, asleep, runs the task. The post is played by
+    /// hand, so that the one woken is the one that leaves.
+    #[test]
+    fn a_worker_that_leaves_passes_its_wake_on() -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 4)])?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(2);
+        config.service_workers = Count::Set(0);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let shared = &scheduler.shared;
+        let frame_sleepers = &shared.sleep.sleepers[Family::Frame.index()];
+        assert!(until(|| frame_sleepers.count() == 2));
+        // The task in the global queue, nobody told yet.
+        let posted = shared
+            .pool
+            .put(PooledTask::Fixed {
+                kind: &LEFT_BEHIND_KIND,
+                payload: TaskPayload::default(),
+            })
+            .map_err(|_| TaskError::PoolFull)?;
+        let shelf = Shelf::Band(Band::Frame);
+        assert!(
+            shared
+                .globals
+                .push(shelf, TaskRef::pooled(posted.slot))
+                .is_ok()
+        );
+        // One worker is asked to leave, then woken for the task as a post wakes: counted as
+        // searching, its bit taken. It sees it must leave before it looks for the task.
+        let leaving = frame_sleepers.take_one(0).ok_or(TaskError::Stopping)?;
+        frame_sleepers.insert(leaving, Ordering::SeqCst);
+        assert!(shared.slots[leaving].state.ask_to_leave());
+        shared.sleep.begin_search(Family::Frame);
+        assert!(frame_sleepers.remove(leaving, Ordering::SeqCst));
+        super::unpark_participant(shared, leaving);
+        assert!(
+            until(|| LEFT_BEHIND.load(Ordering::Acquire) == 1),
+            "the wake left with the worker: the task waits forever"
+        );
         Ok(())
     }
 }

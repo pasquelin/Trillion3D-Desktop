@@ -401,11 +401,26 @@ fn refresh_budgets(shared: &Shared) {
 }
 
 /// Wakes the thread that waits for the workers (the start, the stop, a cooperative wait of
-/// the starting thread).
+/// the starting thread). Nobody waits — the frames between the start and the stop — it is
+/// one read and no lock. The barrier orders what the caller just wrote (a worker ready, a
+/// measure read) before that read, as the waiter orders its flag before its look at the
+/// condition: one of the two always sees the other.
 pub(crate) fn wake_waiter(shared: &Shared) {
+    core::sync::atomic::fence(Ordering::SeqCst);
+    if !shared.waiter_waits.load(Ordering::SeqCst) {
+        return;
+    }
     if let Some(thread) = lock(&shared.waiter).as_ref() {
         thread.unpark();
     }
+}
+
+/// The calling thread waits for the workers from here on (the stop): written before it
+/// looks at what it waits for.
+fn begin_waiting(shared: &Shared) {
+    *lock(&shared.waiter) = Some(std::thread::current());
+    shared.waiter_waits.store(true, Ordering::SeqCst);
+    core::sync::atomic::fence(Ordering::SeqCst);
 }
 
 /// A worker took its place and waits at the gate.
@@ -572,7 +587,9 @@ impl Scheduler {
             stopping: AtomicBool::new(false),
             live_workers: AtomicU32::new(0),
             gate_open: AtomicBool::new(false),
+            // The starting thread waits for its workers until the start ends.
             waiter: Mutex::new(Some(std::thread::current())),
+            waiter_waits: AtomicBool::new(true),
             main_participant: AtomicU64::new(0),
             account,
             arena_initial_bytes,
@@ -603,6 +620,8 @@ impl Scheduler {
             set_wanted(&scheduler.shared.tunables, family, size, config);
         }
         scheduler.calibrate_at_start();
+        // The start ended: nobody waits until the stop.
+        scheduler.shared.waiter_waits.store(false, Ordering::SeqCst);
         Ok(scheduler)
     }
 
@@ -1147,7 +1166,7 @@ impl Scheduler {
         let shared = &self.shared;
         if !self.stopped {
             self.stopped = true;
-            *lock(&shared.waiter) = Some(std::thread::current());
+            begin_waiting(shared);
             shared.stopping.store(true, Ordering::Release);
             shared.gate_open.store(true, Ordering::Release);
             wake_all(shared);

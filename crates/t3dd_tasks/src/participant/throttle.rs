@@ -25,10 +25,10 @@ use std::sync::Mutex;
 use atomic_refcell::AtomicRefCell;
 use t3dd_base::{NanoDuration, Nanos};
 use t3dd_topology::{
-    LevelRatioRule, ProbeBlocked, ProbeLength, ProbeLengthRule, ProbeReference, ReadBack,
-    calibrate_probe_length, current_thread_class, level_ratio_room, level_ratio_rule,
-    main_thread_says_throttled, read_level_ratio, release_factor_rule, run_probe_loop,
-    throttle_factor_rule,
+    LevelRatioAbsence, LevelRatioReading, LevelRatioRule, ProbeBlocked, ProbeLength,
+    ProbeLengthRule, ProbeReference, ReadBack, calibrate_probe_length, current_thread_class,
+    level_ratio_room, level_ratio_rule, main_thread_says_throttled, read_level_ratio,
+    release_factor_rule, run_probe_loop, throttle_factor_rule,
 };
 
 use super::post::post_to_inbox;
@@ -184,6 +184,8 @@ pub(crate) struct LevelMeasure {
     /// without a lock, a cut measure being closed while a frame is in flight.
     cuts: AtomicU32,
     cut_ended: AtomicU64,
+    /// Whether the last measure closed was cut: the status says so (§3.25).
+    last_cut: AtomicBool,
     /// A measure is asked (a reread changed a fact).
     pending: AtomicBool,
     /// Not before this instant, in `Nanos`.
@@ -251,6 +253,7 @@ impl Throttle {
                 cut: AtomicBool::new(false),
                 cuts: AtomicU32::new(0),
                 cut_ended: AtomicU64::new(0),
+                last_cut: AtomicBool::new(false),
                 pending: AtomicBool::new(false),
                 next_try: AtomicU64::new(0),
                 measured: AtomicU64::new(0),
@@ -754,6 +757,7 @@ impl Throttle {
             );
             level.cuts.fetch_add(1, Ordering::AcqRel);
             level.cut_ended.store(now.0.max(1), Ordering::Release);
+            level.last_cut.store(true, Ordering::Release);
             return;
         }
         let config = self.settings();
@@ -788,18 +792,30 @@ impl Throttle {
             report.ended = Some(now);
             report.last = Some(reading);
         }
+        level.last_cut.store(false, Ordering::Release);
         self.refresh_factor(shared);
     }
 
-    /// What the measures read, for the status: off the frame. The cut ones are counted, and
-    /// the last end is the later of a reading and a cut.
+    /// What the measures read, for the status: off the frame. The cut ones are counted; when
+    /// the last one closed was cut — after the last start — it ended then and says it was
+    /// cut (`MeasureCut`, §3.25), with no ratio.
     pub(crate) fn level_report(&self) -> LevelMeasureReport {
         let level = &self.level;
         let mut report = lock(&level.report).clone();
         report.cut = level.cuts.load(Ordering::Acquire);
-        let cut_ended = level.cut_ended.load(Ordering::Acquire);
-        if cut_ended != 0 && report.ended.is_none_or(|ended| ended.0 < cut_ended) {
-            report.ended = Some(Nanos(cut_ended));
+        let cut_ended = Nanos(level.cut_ended.load(Ordering::Acquire));
+        let after_start = report.started.is_none_or(|started| started <= cut_ended);
+        if level.last_cut.load(Ordering::Acquire) && cut_ended.0 != 0 && after_start {
+            report.ended = Some(cut_ended);
+            report.last = Some(LevelRatioReading {
+                ratio: None,
+                absent: vec![LevelRatioAbsence::MeasureCut],
+                groups: 0,
+                durations_kept: 0,
+                loops_interrupted: 0,
+                fastest_median_ns: None,
+                slowest_median_ns: None,
+            });
         }
         report
     }
@@ -972,6 +988,43 @@ mod measure_tests {
             closed_early
         });
         assert_eq!(closed_early, 0);
+        Ok(())
+    }
+    /// A measure cut by a lot of a frame is closed on the frame's path: it allocates
+    /// nothing and waits for nobody — not even for the lock of the thread that waits at
+    /// the start or the stop, which nobody waits on now.
+    #[test]
+    fn a_cut_measure_closes_without_allocating_or_waiting() -> Result<(), TaskError> {
+        let scheduler = two_levels(NanoDuration(60_000_000_000))?;
+        let shared = &scheduler.shared;
+        let throttle = &shared.throttle;
+        assert!(throttle.launch_measure(shared, 2));
+        let epoch = throttle.measure_epoch().ok_or(TaskError::Stopping)?;
+        throttle.level.cut.store(true, Ordering::Release);
+        // Another thread holds the lock of the waiter: a close that took it would wait.
+        let held = lock(&shared.waiter);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let closed = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let info = allocation_counter::measure(|| throttle.close(shared, epoch));
+                let _ = sender.send(info.count_total);
+            });
+            let closed = receiver.recv_timeout(Duration::from_secs(5)).ok();
+            drop(held);
+            closed
+        });
+        assert_eq!(closed, Some(0), "the close waited, or allocated");
+        assert_eq!(throttle.measure_epoch(), None);
+        // It says it was cut, with no ratio, and when it ended.
+        let report = throttle.level_report();
+        assert_eq!(report.cut, 1);
+        assert!(report.ended.is_some());
+        assert!(report.last.is_some_and(|reading| {
+            reading.ratio.is_none()
+                && reading
+                    .absent
+                    .contains(&t3dd_topology::LevelRatioAbsence::MeasureCut)
+        }));
         Ok(())
     }
 }
