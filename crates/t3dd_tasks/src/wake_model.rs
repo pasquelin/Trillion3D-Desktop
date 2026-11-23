@@ -1,47 +1,130 @@
-//! A model of the protocol of sleep and wake (§3.9), explored by the model checker (`loom`)
-//! as the queue of a participant is: a worker and an attached participant of one family, and
-//! a poster. Each sleeps in two steps (its bit, a barrier, a last look, then `park`), is woken
-//! by a post that finds nobody searching, searches, and stops searching by the one rule of
-//! `crate::sleep::stop_searching`: the count given back, and the last searcher wakes another
-//! when it found work, or when it leaves with work in the queue; one that declines to sleep
-//! because it sees work counts again as searching, so that leaving after passes the wake on.
-//! The model checks that a task posted is always taken while one participant stays: a lost
-//! wake leaves every thread parked, which the checker reports.
+//! A model of the protocol of search and sleep (§3.9, §3.14, amendment 9), explored by the
+//! model checker (`loom`) as the queue of a participant is. It keeps the memory orders of the
+//! engine: the count of the searchers and the bits of the sleepers in sequential consistency,
+//! the work read with `Acquire` (as `has_work` reads the queues and the state of the runs),
+//! the barriers where the engine has them; a wake is an `unpark`, as in the engine, without a
+//! lock the engine does not take.
+//!
+//! The participants of one family — workers and attached participants — take work, spin
+//! (counted as searching), sleep in two steps (their bit, a barrier, a last look, `park`),
+//! are woken, and stop searching by the one rule of `crate::sleep::stop_searching`, with the
+//! one predicate of `crate::participant::sleeper_work`: work any sleeper takes (the bands, and
+//! the shelf of the frame family when it has no worker) and work only the workers take (that
+//! shelf, between two runs, when it has workers). The scenarios are those of amendment 9
+//! point 5; in each, every task posted is taken while one participant stays — a lost wake
+//! leaves every thread parked, which the checker reports.
+
+use std::sync::OnceLock;
 
 use loom::sync::Arc;
 use loom::sync::atomic::{AtomicBool, AtomicU32, Ordering, fence};
 use loom::thread::{self, Thread};
 
-/// The two participants: the worker, and the attached participant.
-const WORKER: u32 = 0;
-const ATTACHED: u32 = 1;
+/// What a participant is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Worker,
+    Attached,
+}
+
+/// What a sleeper of the family would take (`sleeper_work`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Work {
+    Nothing,
+    Anyone,
+    WorkersOnly,
+}
+
+/// Why a participant stops searching (`StopSearch`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Why {
+    Found,
+    Sleeping,
+    Leaving,
+}
 
 /// What the participants share.
 struct World {
-    /// The tasks posted and not taken.
-    queue: AtomicU32,
-    /// The participants searching (counted).
+    /// The kind of each participant, by place; the workers first.
+    kinds: Vec<Kind>,
+    /// The workers of the family.
+    workers: u32,
+    /// Tasks any sleeper takes (the bands), and tasks on the shelf of the frame family.
+    bands: AtomicU32,
+    shelf: AtomicU32,
+    /// Runs of a frame band open: the shelf waits while one is.
+    runs_open: AtomicU32,
+    /// The participants searching, and those asleep (one bit each).
     searching: AtomicU32,
-    /// The participants asleep, one bit each.
     sleepers: AtomicU32,
-    /// The tasks taken.
+    /// The tasks taken, and how many are posted in all.
     taken: AtomicU32,
-    /// Asked to leave: the worker (a departure), the attached participant (its task ended).
-    leave: [AtomicBool; 2],
-    /// The threads, to wake them.
-    threads: loom::sync::Mutex<[Option<Thread>; 2]>,
-    /// The thread that waits for the task to be taken.
+    /// Asked to leave, by place.
+    leave: Vec<AtomicBool>,
+    /// The participants may start, once their threads are known.
+    go: AtomicBool,
+    /// The threads, to wake them: set once before the participants start.
+    threads: OnceLock<Vec<Thread>>,
+    /// The thread that waits for the tasks to be taken.
     main: Thread,
 }
 
 impl World {
-    /// Wakes participant `who`.
-    fn unpark(&self, who: u32) {
-        if let Ok(threads) = self.threads.lock()
-            && let Some(Some(thread)) = threads.get(who as usize)
+    fn unpark(&self, place: u32) {
+        if let Some(thread) = self
+            .threads
+            .get()
+            .and_then(|threads| threads.get(place as usize))
         {
             thread.unpark();
         }
+    }
+
+    fn between_runs(&self) -> bool {
+        self.runs_open.load(Ordering::Acquire) == 0
+    }
+
+    /// The one predicate (`sleeper_work`).
+    fn sleeper_work(&self) -> Work {
+        if self.bands.load(Ordering::Acquire) > 0 {
+            return Work::Anyone;
+        }
+        if self.between_runs() && self.shelf.load(Ordering::Acquire) > 0 {
+            return if self.workers > 0 {
+                Work::WorkersOnly
+            } else {
+                Work::Anyone
+            };
+        }
+        Work::Nothing
+    }
+
+    /// Whether participant `kind` has work (`has_work`, through the same predicate).
+    fn has_work(&self, kind: Kind) -> bool {
+        !matches!(
+            (kind, self.sleeper_work()),
+            (_, Work::Nothing) | (Kind::Attached, Work::WorkersOnly)
+        )
+    }
+
+    /// Takes a task participant `kind` takes: whether it took one.
+    fn take(&self, kind: Kind) -> bool {
+        let take = |count: &AtomicU32| {
+            count
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+                    left.checked_sub(1)
+                })
+                .is_ok()
+        };
+        if take(&self.bands) {
+            return true;
+        }
+        let shelf_is_mine = kind == Kind::Worker || self.workers == 0;
+        shelf_is_mine && self.between_runs() && take(&self.shelf)
+    }
+
+    fn begin_search(&self) {
+        self.searching.fetch_add(1, Ordering::SeqCst);
     }
 
     /// One searcher stops; whether it was the last.
@@ -53,21 +136,32 @@ impl World {
             .is_ok_and(|before| before == 1)
     }
 
-    /// Wakes one sleeper: counted before its bit is taken; tries again when it gives the
-    /// last count back and a sleeper came meanwhile.
-    fn wake_one(&self) {
+    /// Takes the first sleeper bit from `start` among `allowed`; the place taken.
+    fn take_sleeper(&self, start: u32, allowed: u32) -> Option<u32> {
+        let places = u32::try_from(self.kinds.len()).unwrap_or(0);
+        for step in 0..places {
+            let place = (start + step) % places;
+            let bit = 1 << place;
+            if allowed & bit != 0 && self.sleepers.fetch_and(!bit, Ordering::SeqCst) & bit != 0 {
+                return Some(place);
+            }
+        }
+        None
+    }
+
+    fn worker_bits(&self) -> u32 {
+        (1 << self.workers) - 1
+    }
+
+    /// `wake_one`, with its retry.
+    fn wake_one(&self, start: u32) {
         if self.sleepers.load(Ordering::SeqCst) == 0 {
             return;
         }
         loop {
-            self.searching.fetch_add(1, Ordering::SeqCst);
-            let taken = self
-                .sleepers
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |bits| {
-                    (bits != 0).then(|| bits & (bits - 1))
-                });
-            if let Ok(bits) = taken {
-                self.unpark(bits.trailing_zeros());
+            self.begin_search();
+            if let Some(place) = self.take_sleeper(start, u32::MAX) {
+                self.unpark(place);
                 return;
             }
             if !self.end_search() || self.sleepers.load(Ordering::SeqCst) == 0 {
@@ -76,60 +170,85 @@ impl World {
         }
     }
 
-    /// A post: the task pushed, the barrier, then a wake when nobody searches.
-    fn post(&self) {
-        self.queue.fetch_add(1, Ordering::SeqCst);
-        fence(Ordering::SeqCst);
-        if self.searching.load(Ordering::SeqCst) == 0 {
-            self.wake_one();
+    /// `wake_worker`, with its retry and its barrier.
+    fn wake_worker(&self, start: u32) {
+        if self.sleepers.load(Ordering::SeqCst) & self.worker_bits() == 0 {
+            return;
+        }
+        loop {
+            self.begin_search();
+            if let Some(place) = self.take_sleeper(start, self.worker_bits()) {
+                self.unpark(place);
+                return;
+            }
+            if !self.end_search() {
+                return;
+            }
+            fence(Ordering::SeqCst);
+            // As the engine walks the bits of the sleepers: with `Acquire`.
+            if self.sleepers.load(Ordering::Acquire) & self.worker_bits() == 0 {
+                return;
+            }
         }
     }
 
-    /// Takes a task: whether one was there.
-    fn take(&self) -> bool {
-        self.queue
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
-                count.checked_sub(1)
-            })
-            .is_ok()
+    /// `notify`: the barrier, then a wake when nobody searches.
+    fn notify(&self, start: u32) {
+        fence(Ordering::SeqCst);
+        if self.searching.load(Ordering::SeqCst) == 0 {
+            self.wake_one(start);
+        }
     }
 
-    /// The one rule to stop searching, as `crate::sleep::stop_searching`: the count given
-    /// back; the last searcher wakes another when it found work, or when it leaves with work
-    /// in the queue (one that goes to sleep takes every task here: it wakes nobody).
-    fn stop_searching(&self, why: Why) {
+    /// A post in the bands.
+    fn post_band(&self) {
+        self.bands.fetch_add(1, Ordering::AcqRel);
+        self.notify(0);
+    }
+
+    /// A post on the shelf: the frame told only between two runs (`notify_shelf`).
+    fn post_shelf(&self) {
+        self.shelf.fetch_add(1, Ordering::AcqRel);
+        if self.between_runs() {
+            self.notify(0);
+        }
+    }
+
+    /// The last run closed: the frame told when the shelf waits (`close_frame_run`).
+    fn close_run(&self) {
+        self.runs_open.store(0, Ordering::Release);
+        if self.shelf.load(Ordering::Acquire) > 0 {
+            self.notify(0);
+        }
+    }
+
+    /// The one rule (`stop_searching`).
+    fn stop_searching(&self, me: u32, kind: Kind, why: Why) {
         if !self.end_search() {
             return;
         }
-        match why {
-            Why::Found => {
-                fence(Ordering::SeqCst);
-                if self.searching.load(Ordering::SeqCst) == 0 {
-                    self.wake_one();
-                }
+        if why == Why::Found {
+            self.notify(me);
+            return;
+        }
+        fence(Ordering::SeqCst);
+        match (why, self.sleeper_work()) {
+            (Why::Sleeping, Work::WorkersOnly) if kind == Kind::Attached => self.wake_worker(me),
+            (Why::Leaving, Work::WorkersOnly) => self.wake_worker(me),
+            (Why::Leaving, Work::Anyone) if self.searching.load(Ordering::SeqCst) == 0 => {
+                self.wake_one(me);
             }
-            Why::Sleeping => {}
-            Why::Leaving => {
-                fence(Ordering::SeqCst);
-                if self.queue.load(Ordering::SeqCst) > 0 {
-                    self.wake_one();
-                }
-            }
+            _ => {}
         }
     }
 }
 
-/// Why a participant stops searching.
-#[derive(Clone, Copy)]
-enum Why {
-    Found,
-    Sleeping,
-    Leaving,
-}
-
-/// The loop of participant `me`: take, else stop searching and sleep in two steps; asked to
-/// leave, it leaves at its rest.
+/// The loop of participant `me`.
 fn participant(world: &World, me: u32) {
+    while !world.go.load(Ordering::Acquire) {
+        thread::park();
+    }
+    let kind = world.kinds[me as usize];
     let bit = 1 << me;
     let mut searching = false;
     let mut spun = false;
@@ -137,32 +256,30 @@ fn participant(world: &World, me: u32) {
         if world.leave[me as usize].load(Ordering::SeqCst) {
             break;
         }
-        if world.take() {
+        if world.take(kind) {
             if searching {
                 searching = false;
-                world.stop_searching(Why::Found);
+                world.stop_searching(me, kind, Why::Found);
             }
             world.taken.fetch_add(1, Ordering::SeqCst);
             world.main.unpark();
             continue;
         }
         if !searching && !spun {
-            // It spins before it sleeps: it counts as searching, and posts leave their wake
-            // to it.
+            // It spins before it sleeps: counted as searching, posts leave their wake to it.
             spun = true;
-            world.searching.fetch_add(1, Ordering::SeqCst);
+            world.begin_search();
             searching = true;
             continue;
         }
         spun = false;
         if searching {
             searching = false;
-            world.stop_searching(Why::Sleeping);
+            world.stop_searching(me, kind, Why::Sleeping);
         }
         world.sleepers.fetch_or(bit, Ordering::SeqCst);
         fence(Ordering::SeqCst);
-        let declines = world.queue.load(Ordering::SeqCst) > 0
-            || world.leave[me as usize].load(Ordering::SeqCst);
+        let declines = world.has_work(kind) || world.leave[me as usize].load(Ordering::SeqCst);
         if !declines {
             thread::park();
         }
@@ -170,79 +287,195 @@ fn participant(world: &World, me: u32) {
         if woken {
             searching = true;
         } else if declines {
-            // It saw work, or must leave: it counts again as searching, so that leaving
-            // from here passes the wake on.
-            world.searching.fetch_add(1, Ordering::SeqCst);
+            world.begin_search();
             searching = true;
         }
     }
     if searching {
-        world.stop_searching(Why::Leaving);
+        world.stop_searching(me, kind, Why::Leaving);
     }
 }
 
-/// Runs the model: one task posted while participant `leaving` is asked to leave; the other
-/// must take it.
-fn run(leaving: u32) {
+/// A scenario: the participants, the runs open at first, and what happens.
+struct Scenario {
+    kinds: Vec<Kind>,
+    runs_open: u32,
+    /// The tasks posted in all.
+    tasks: u32,
+}
+
+/// Runs `scenario`: `act` plays the posts and the departures on the main thread and on
+/// threads of its own; then the main thread waits for every task to be taken.
+fn run(scenario: &Scenario, act: impl FnOnce(&Arc<World>) -> Vec<thread::JoinHandle<()>>) {
+    let places = scenario.kinds.len();
     let world = Arc::new(World {
-        queue: AtomicU32::new(0),
+        kinds: scenario.kinds.clone(),
+        workers: u32::try_from(
+            scenario
+                .kinds
+                .iter()
+                .filter(|kind| **kind == Kind::Worker)
+                .count(),
+        )
+        .unwrap_or(0),
+        bands: AtomicU32::new(0),
+        shelf: AtomicU32::new(0),
+        runs_open: AtomicU32::new(scenario.runs_open),
         searching: AtomicU32::new(0),
         sleepers: AtomicU32::new(0),
         taken: AtomicU32::new(0),
-        leave: [AtomicBool::new(false), AtomicBool::new(false)],
-        threads: loom::sync::Mutex::new([None, None]),
+        leave: (0..places).map(|_| AtomicBool::new(false)).collect(),
+        go: AtomicBool::new(false),
+        threads: OnceLock::new(),
         main: thread::current(),
     });
-    let handles: Vec<_> = [WORKER, ATTACHED]
-        .into_iter()
+    let participants: Vec<_> = (0..places)
         .map(|me| {
             let world = Arc::clone(&world);
-            thread::spawn(move || {
-                if let Ok(mut threads) = world.threads.lock()
-                    && let Some(place) = threads.get_mut(me as usize)
-                {
-                    *place = Some(thread::current());
-                }
-                participant(&world, me);
-            })
+            let me = u32::try_from(me).unwrap_or(0);
+            thread::spawn(move || participant(&world, me))
         })
         .collect();
-    world.post();
-    world.leave[leaving as usize].store(true, Ordering::SeqCst);
-    world.unpark(leaving);
-    // The task is taken by the one that stays — or every thread is parked, which the
-    // checker reports.
-    while world.taken.load(Ordering::SeqCst) == 0 {
+    let threads: Vec<Thread> = participants
+        .iter()
+        .map(|handle| handle.thread().clone())
+        .collect();
+    assert!(world.threads.set(threads).is_ok());
+    world.go.store(true, Ordering::Release);
+    for place in 0..places {
+        world.unpark(u32::try_from(place).unwrap_or(0));
+    }
+    let actors = act(&world);
+    // Every task is taken by one that stays — or every thread is parked, which the checker
+    // reports.
+    while world.taken.load(Ordering::SeqCst) < scenario.tasks {
         thread::park();
     }
-    let staying = 1 - leaving;
-    world.leave[staying as usize].store(true, Ordering::SeqCst);
-    world.unpark(staying);
-    for handle in handles {
+    for actor in actors {
+        assert!(actor.join().is_ok());
+    }
+    for place in 0..places {
+        world.leave[place].store(true, Ordering::SeqCst);
+        world.unpark(u32::try_from(place).unwrap_or(0));
+    }
+    for handle in participants {
         assert!(handle.join().is_ok());
     }
 }
 
-/// How deep the checker explores; deeper: `LOOM_MAX_PREEMPTIONS=3 cargo test --release -p
-/// t3dd_tasks wake_protocol`.
-const PREEMPTION_BOUND: usize = 2;
+/// A poster of its own, posting `count` tasks in the bands.
+fn poster(world: &Arc<World>, count: u32) -> thread::JoinHandle<()> {
+    let world = Arc::clone(world);
+    thread::spawn(move || {
+        for _ in 0..count {
+            world.post_band();
+        }
+    })
+}
 
-fn checker() -> loom::model::Builder {
+/// Asks participant `place` to leave.
+fn depart(world: &World, place: u32) {
+    world.leave[place as usize].store(true, Ordering::SeqCst);
+    world.unpark(place);
+}
+
+/// How deep the checker explores, by scenario: the switches where a thread could have gone
+/// on. One task: two by default, `LOOM_MAX_PREEMPTIONS` up to three. Two tasks: one, whatever
+/// is asked — two already take a quarter of an hour in an optimized build.
+const ONE_TASK_BOUND: (usize, usize) = (2, 3);
+const TWO_TASKS_BOUND: (usize, usize) = (1, 1);
+
+/// The checker of a scenario of `bound` (by default, at most).
+fn checker((default, most): (usize, usize)) -> loom::model::Builder {
     let mut model = loom::model::Builder::new();
-    if model.preemption_bound.is_none() {
-        model.preemption_bound = Some(PREEMPTION_BOUND);
-    }
+    model.preemption_bound = Some(
+        model
+            .preemption_bound
+            .map_or(default, |asked| asked.min(most)),
+    );
     model
 }
 
-/// The attached participant's task ends as a task is posted: the worker takes it.
+/// (a) A poster of its own in a race with a departure: the attached participant leaves as
+/// a task is posted; the worker takes it.
 #[test]
-fn wake_protocol_loses_no_task_when_the_attached_leaves() {
-    checker().check(|| run(ATTACHED));
+fn wake_protocol_a_poster_races_a_departure() {
+    checker(ONE_TASK_BOUND).check(|| {
+        let scenario = Scenario {
+            kinds: vec![Kind::Worker, Kind::Attached],
+            runs_open: 0,
+            tasks: 1,
+        };
+        run(&scenario, |world| {
+            let actor = poster(world, 1);
+            depart(world, 1);
+            vec![actor]
+        });
+    });
 }
 
-/// The worker is asked to leave as a task is posted: the attached participant takes it.
+/// (b) The shelf only the worker takes, posted during a run; the run closes. The attached
+/// participant woken for it does not take it: going to sleep, it wakes the worker.
 #[test]
-fn wake_protocol_loses_no_task_when_the_worker_leaves() {
-    checker().check(|| run(WORKER));
+fn wake_protocol_the_shelf_goes_to_the_worker() {
+    checker(ONE_TASK_BOUND).check(|| {
+        let scenario = Scenario {
+            kinds: vec![Kind::Worker, Kind::Attached],
+            runs_open: 1,
+            tasks: 1,
+        };
+        run(&scenario, |world| {
+            world.post_shelf();
+            world.close_run();
+            Vec::new()
+        });
+    });
+}
+
+/// (c) Two tasks in a row: the chain of wakes brings a second participant.
+#[test]
+fn wake_protocol_two_tasks_chain() {
+    checker(TWO_TASKS_BOUND).check(|| {
+        let scenario = Scenario {
+            kinds: vec![Kind::Worker, Kind::Attached],
+            runs_open: 0,
+            tasks: 2,
+        };
+        run(&scenario, |world| vec![poster(world, 2)]);
+    });
+}
+
+/// (d) Two posters at once: the retry of `wake_one` when a sleeper falls asleep while the
+/// count is held.
+#[test]
+fn wake_protocol_two_posters() {
+    checker(TWO_TASKS_BOUND).check(|| {
+        let scenario = Scenario {
+            kinds: vec![Kind::Worker, Kind::Attached],
+            runs_open: 0,
+            tasks: 2,
+        };
+        run(&scenario, |world| vec![poster(world, 1), poster(world, 1)]);
+    });
+}
+
+/// (e) No worker, two attached participants, the shelf: they take it; one leaves as it is
+/// posted, the other takes it.
+#[test]
+fn wake_protocol_the_shelf_without_workers() {
+    checker(ONE_TASK_BOUND).check(|| {
+        let scenario = Scenario {
+            kinds: vec![Kind::Attached, Kind::Attached],
+            runs_open: 0,
+            tasks: 1,
+        };
+        run(&scenario, |world| {
+            let shelf = {
+                let world = Arc::clone(world);
+                thread::spawn(move || world.post_shelf())
+            };
+            depart(world, 0);
+            vec![shelf]
+        });
+    });
 }

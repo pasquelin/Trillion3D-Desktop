@@ -357,7 +357,9 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
             shared.sleep.begin_search(family);
             searching = true;
         }
-        left_keeper = rest.kept_time && rest.due.is_none();
+        // Counted as searching (woken by a post), the chain of wakes sees to the deadline:
+        // the role is handed over only by a keeper that was not (amendment 9 point 4).
+        left_keeper = rest.kept_time && rest.due.is_none() && !rest.woken;
         if let Some((kind, payload)) = rest.due {
             run_due(shared, place, &arena, kind, payload);
         }
@@ -731,6 +733,70 @@ mod tests {
         assert!(
             until(|| LEFT_BEHIND.load(Ordering::Acquire) == 1),
             "the wake left with the worker: the task waits forever"
+        );
+        Ok(())
+    }
+
+    /// Whether the timer of the busy keeper fired, and whether it fired while the long task
+    /// still ran.
+    static KEEPER_FIRED: AtomicBool = AtomicBool::new(false);
+    static KEEPER_TASK_DONE: AtomicBool = AtomicBool::new(false);
+    static KEEPER_FIRED_DURING: AtomicBool = AtomicBool::new(false);
+
+    fn fire_keeper(_: &TaskContext<'_>, _: TaskPayload) {
+        KEEPER_FIRED_DURING.store(!KEEPER_TASK_DONE.load(Ordering::Acquire), Ordering::Release);
+        KEEPER_FIRED.store(true, Ordering::Release);
+    }
+
+    static FIRE_KEEPER: TaskKind = TaskKind {
+        name: "test.fire_keeper",
+        run: fire_keeper,
+    };
+
+    /// The longest the long task holds its worker.
+    const LONG_TASK: Duration = Duration::from_secs(5);
+
+    /// The keeper of time, not counted as searching, takes a long task while a deadline is
+    /// set: it hands the role over, and the timer fires while the task still runs. The play
+    /// is made by hand: a phantom searcher keeps the chain of wakes from waking anyone, and
+    /// the keeper is woken directly, as a deadline set again wakes it.
+    #[test]
+    fn a_keeper_that_takes_work_hands_its_timer_over() -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 4)])?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(2);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let shared = &scheduler.shared;
+        let service = &shared.sleep.sleepers[Family::Service.index()];
+        assert!(until(|| service.count() == 2));
+        let at = t3dd_base::Nanos(shared.clock.now().0 + 200_000_000);
+        crate::sleep::Sleep::set_deadline(shared, Some((at, &FIRE_KEEPER, TaskPayload::default())));
+        assert!(until(
+            || shared.sleep.keeper_place().is_some() && service.count() == 2
+        ));
+        let keeper = shared.sleep.keeper_place().ok_or(TaskError::Stopping)?;
+        // A phantom searcher: the post wakes nobody, no chain follows.
+        shared.sleep.begin_search(Family::Service);
+        scheduler.spawn_boxed(
+            Band::Service,
+            crate::fixed::TaskTraits::default(),
+            Box::new(|_| {
+                let since = Instant::now();
+                while !KEEPER_FIRED.load(Ordering::Acquire) && since.elapsed() < LONG_TASK {
+                    std::thread::yield_now();
+                }
+                KEEPER_TASK_DONE.store(true, Ordering::Release);
+            }),
+        )?;
+        // The keeper woken directly: it takes the task, the other sleeps on.
+        super::unpark_participant(shared, keeper);
+        assert!(until(|| KEEPER_FIRED.load(Ordering::Acquire)));
+        shared.sleep.end_search(Family::Service);
+        assert!(
+            KEEPER_FIRED_DURING.load(Ordering::Acquire),
+            "the timer waited for its busy keeper: the role was not handed over"
         );
         Ok(())
     }

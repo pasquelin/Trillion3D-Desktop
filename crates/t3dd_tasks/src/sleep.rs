@@ -21,7 +21,7 @@ use t3dd_collections::BoundedQueue;
 
 use crate::fixed::{TaskKind, TaskPayload};
 use crate::participant::{
-    Family, Shared, SpinCalibration, bands_wait, fraction_of, real_of, shelf_waits,
+    Family, Shared, SleeperWork, SpinCalibration, fraction_of, real_of, sleeper_work,
     unpark_participant,
 };
 use crate::queue::{ParticipantMask, Within};
@@ -193,7 +193,13 @@ pub(crate) fn wake_worker(shared: &Shared, family: Family, start: usize) -> bool
         }
         // As in `wake_one`: giving back the last count while a worker fell asleep meanwhile,
         // it tries again, so that no wake is lost.
-        if !shared.sleep.end_search(family) || !worker_asleep() {
+        if !shared.sleep.end_search(family) {
+            return false;
+        }
+        // The barrier before the look at the sleepers that decides to try again (amendment 9
+        // point 3).
+        fence(Ordering::SeqCst);
+        if !worker_asleep() {
             return false;
         }
     }
@@ -222,24 +228,29 @@ pub(crate) fn stop_searching(shared: &Shared, family: Family, place: usize, why:
     if !shared.sleep.end_search(family) {
         return;
     }
-    match why {
-        StopSearch::Found => notify(shared, family, place),
-        StopSearch::Sleeping { attached } => {
-            if attached && shelf_waits(shared, family) {
-                wake_worker(shared, family, place);
-            }
+    if why == StopSearch::Found {
+        notify(shared, family, place);
+        return;
+    }
+    // The barrier orders the count given back before the looks at the work and at the
+    // sleepers, as a sleeper orders its bit before its last look (amendment 9 point 3).
+    fence(Ordering::SeqCst);
+    match (why, sleeper_work(shared, family)) {
+        // Work only the workers take: to a worker asleep — from an attached participant
+        // going to sleep (it does not take it), or from one that leaves.
+        (
+            StopSearch::Sleeping { attached: true } | StopSearch::Leaving,
+            SleeperWork::WorkersOnly,
+        ) => {
+            wake_worker(shared, family, place);
         }
-        StopSearch::Leaving => {
-            // The barrier orders the count given back before the looks at the queues and at
-            // the sleepers, as a sleeper orders its bit before its last look.
-            fence(Ordering::SeqCst);
-            if shelf_waits(shared, family) {
-                wake_worker(shared, family, place);
-            }
-            if bands_wait(shared, family) && shared.sleep.searching(family) == 0 {
-                wake_one(shared, family, place);
-            }
+        // Work any sleeper takes, left by one that leaves: to a sleeper, unless another
+        // searches already and will find it.
+        (StopSearch::Leaving, SleeperWork::Anyone) if shared.sleep.searching(family) == 0 => {
+            wake_one(shared, family, place);
         }
+        // Going to sleep, a participant takes every other kind of work itself.
+        _ => {}
     }
 }
 
@@ -366,6 +377,13 @@ impl Sleep {
             .compare_exchange(0, mark, Ordering::AcqRel, Ordering::Acquire)
             .ok()
             .map(|_| deadline)
+    }
+
+    /// The place of the keeper of time, if one keeps it. For the tests.
+    #[cfg(test)]
+    pub(crate) fn keeper_place(&self) -> Option<usize> {
+        let mark = self.keeper.load(Ordering::Acquire);
+        usize::try_from(mark).ok()?.checked_sub(1)
     }
 
     /// Leaves the role of keeper.
@@ -831,9 +849,10 @@ mod rule_tests {
         // The bands alone: one sleeper that takes them.
         let (worker, attached) = leaving_wakes(false, true)?;
         assert!(worker ^ attached, "one sleeper woken for the bands");
-        // Both: the frame worker, which takes the bands too — and, finding work as the last
-        // searcher, wakes the next: one wake starts the chain.
-        assert_eq!(leaving_wakes(true, true)?, (true, false));
+        // Both: one sleeper for the bands, which any sleeper takes; the one woken, finding
+        // work as the last searcher, wakes the next, and the shelf follows the chain.
+        let (worker, attached) = leaving_wakes(true, true)?;
+        assert!(worker ^ attached, "one sleeper woken");
         // Nothing left: nobody.
         assert_eq!(leaving_wakes(false, false)?, (false, false));
         Ok(())
@@ -857,7 +876,8 @@ mod rule_tests {
             StopSearch::Sleeping { attached: true },
         );
         assert!(sleepers.remove(5, Ordering::SeqCst), "nobody woken");
-        // The shelf: a frame worker, not the attached participant.
+        // The shelf alone (the band task taken): a frame worker, not the attached participant.
+        assert!(shared.globals.pop(Shelf::Band(Band::Frame)).is_some());
         waiting_on(shared, Shelf::DeferredForFrame)?;
         sleepers.insert(2, Ordering::SeqCst);
         sleepers.insert(5, Ordering::SeqCst);
@@ -900,6 +920,46 @@ mod rule_tests {
         assert!(!wake_worker(shared, Family::Frame, 0));
         assert!(sleepers.remove(5, Ordering::SeqCst));
         assert_eq!(shared.sleep.searching(Family::Frame), 1);
+        Ok(())
+    }
+    /// Without frame workers the attached participants take the shelf of the frame family
+    /// between two runs: one that leaves, the last searcher, wakes another asleep.
+    #[test]
+    fn leaving_wakes_an_attached_for_the_shelf_without_frame_workers() -> Result<(), TaskError> {
+        let scheduler = by_hand()?;
+        let shared = &scheduler.shared;
+        shared.tunables.wanted[Family::Frame.index()].store(0, Ordering::Relaxed);
+        waiting_on(shared, Shelf::DeferredForFrame)?;
+        let sleepers = &shared.sleep.sleepers[Family::Frame.index()];
+        sleepers.insert(5, Ordering::SeqCst);
+        shared.sleep.begin_search(Family::Frame);
+        stop_searching(shared, Family::Frame, 4, StopSearch::Leaving);
+        assert!(
+            !sleepers.remove(5, Ordering::SeqCst),
+            "the attached participant woken"
+        );
+        Ok(())
+    }
+
+    /// The frame never helping, the service serves the shelf left to it: a worker of service
+    /// that leaves, the last searcher, wakes another asleep.
+    #[test]
+    fn leaving_wakes_the_service_for_the_orphaned_shelf() -> Result<(), TaskError> {
+        let scheduler = by_hand()?;
+        let shared = &scheduler.shared;
+        shared
+            .tunables
+            .frame_helps_background
+            .store(false, Ordering::Relaxed);
+        waiting_on(shared, Shelf::DeferredForFrame)?;
+        let sleepers = &shared.sleep.sleepers[Family::Service.index()];
+        sleepers.insert(1, Ordering::SeqCst);
+        shared.sleep.begin_search(Family::Service);
+        stop_searching(shared, Family::Service, 0, StopSearch::Leaving);
+        assert!(
+            !sleepers.remove(1, Ordering::SeqCst),
+            "the worker of service woken"
+        );
         Ok(())
     }
 }

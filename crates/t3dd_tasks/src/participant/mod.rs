@@ -44,7 +44,7 @@ pub use throttle::{Hysteresis, ThrottleReading};
 
 pub(crate) use perf_hint::{PerfHintMessage, PerfHintSession};
 pub(crate) use take::Seeker;
-pub(crate) use take::{bands_wait, shelf_waits};
+pub(crate) use take::{SleeperWork, sleeper_work};
 pub(crate) use throttle::Throttle;
 pub(crate) use worker::unpark_participant;
 

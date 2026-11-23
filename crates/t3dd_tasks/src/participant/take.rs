@@ -313,33 +313,60 @@ fn band_has(shared: &Shared, band: Band) -> bool {
     found || shared.globals.len(Shelf::Band(band)) > 0
 }
 
-/// Whether a task waits in the bands of `family` — those its workers serve, or the attached
-/// participants when it has none; the shelf of the frame workers is `shelf_waits`.
-pub(crate) fn bands_wait(shared: &Shared, family: Family) -> bool {
+/// The work a sleeper of a family would take now (amendment 9 point 2): the one predicate read
+/// by `has_work` and by `stop_searching` — never two copies of the rule.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum SleeperWork {
+    /// None.
+    Nothing,
+    /// Work any sleeper of the family takes — a worker as an attached participant serving
+    /// it: the bands, the shelf of the frame family without frame workers, the shelf left to
+    /// the service when the frame never helps.
+    Anyone,
+    /// Work only the workers of the family take: the shelf of the frame workers, between two
+    /// runs, when the frame family has workers.
+    WorkersOnly,
+}
+
+/// What a sleeper of `family` would take now (see `SleeperWork`).
+pub(crate) fn sleeper_work(shared: &Shared, family: Family) -> SleeperWork {
     match family {
-        Family::Frame => band_has(shared, Band::Urgent) || band_has(shared, Band::Frame),
+        Family::Frame => {
+            if band_has(shared, Band::Urgent) || band_has(shared, Band::Frame) {
+                return SleeperWork::Anyone;
+            }
+            if between_runs(shared) && shared.globals.len(Shelf::DeferredForFrame) > 0 {
+                return if shared.family_size(Family::Frame) > 0 {
+                    SleeperWork::WorkersOnly
+                } else {
+                    SleeperWork::Anyone
+                };
+            }
+            SleeperWork::Nothing
+        }
         Family::Service => {
-            band_has(shared, Band::Service)
+            let blocking_room = shared.running_blocking.load(Ordering::Acquire)
+                < shared.tunables.max_blocking.load(Ordering::Relaxed);
+            let blocking = blocking_room
+                && (shared.globals.len(Shelf::Blocking(Band::Service)) > 0
+                    || shared.globals.len(Shelf::Blocking(Band::Deferred)) > 0);
+            if band_has(shared, Band::Service)
                 || band_has(shared, Band::Deferred)
-                || shared.globals.len(Shelf::Blocking(Band::Service)) > 0
-                || shared.globals.len(Shelf::Blocking(Band::Deferred)) > 0
+                || frame_shelf_orphaned(shared)
+                || blocking
+            {
+                SleeperWork::Anyone
+            } else {
+                SleeperWork::Nothing
+            }
         }
     }
 }
 
-/// Whether the shelf of the frame workers holds work they take now and an attached thread
-/// does not: between two runs, with frame workers.
-pub(crate) fn shelf_waits(shared: &Shared, family: Family) -> bool {
-    family == Family::Frame
-        && shared.family_size(Family::Frame) > 0
-        && between_runs(shared)
-        && shared.globals.len(Shelf::DeferredForFrame) > 0
-}
-
 /// Whether there may be work for `seeker`, without taking it: what a participant checks
-/// while it spins, and once more after it announced its sleep.
+/// while it spins, and once more after it announced its sleep. Read through `sleeper_work`,
+/// the same predicate the one that stops searching reads.
 pub(crate) fn has_work(shared: &Shared, occupant: Occupant, place: usize) -> bool {
-    let band_has = |band: Band| band_has(shared, band);
     let inbox_has = || {
         shared
             .slots
@@ -352,36 +379,19 @@ pub(crate) fn has_work(shared: &Shared, occupant: Occupant, place: usize) -> boo
             })
     };
     match occupant {
-        Occupant::FrameWorker => {
-            band_has(Band::Urgent)
-                || band_has(Band::Frame)
-                || (between_runs(shared) && shared.globals.len(Shelf::DeferredForFrame) > 0)
-        }
+        Occupant::FrameWorker => sleeper_work(shared, Family::Frame) != SleeperWork::Nothing,
         Occupant::ServiceWorker => {
             let helps = shared.tunables.service_helps.load(Ordering::Relaxed);
-            let blocking_room = shared.running_blocking.load(Ordering::Acquire)
-                < shared.tunables.max_blocking.load(Ordering::Relaxed);
-            (helps && (band_has(Band::Urgent) || band_has(Band::Frame)))
-                || band_has(Band::Service)
-                || band_has(Band::Deferred)
-                || frame_shelf_orphaned(shared)
-                || (blocking_room
-                    && (shared.globals.len(Shelf::Blocking(Band::Service)) > 0
-                        || shared.globals.len(Shelf::Blocking(Band::Deferred)) > 0))
+            (helps && (band_has(shared, Band::Urgent) || band_has(shared, Band::Frame)))
+                || sleeper_work(shared, Family::Service) != SleeperWork::Nothing
         }
-        // The bands `find` serves it: those of a frame, those of service without workers of
-        // service, the background of the frame family without frame workers.
+        // What `find` serves it: the work of a frame any sleeper takes, and that of service
+        // when there is no worker of service.
         Occupant::AttachedParticipant => {
             inbox_has()
-                || band_has(Band::Urgent)
-                || band_has(Band::Frame)
+                || sleeper_work(shared, Family::Frame) == SleeperWork::Anyone
                 || (shared.family_size(Family::Service) == 0
-                    && (band_has(Band::Service)
-                        || band_has(Band::Deferred)
-                        || frame_shelf_orphaned(shared)))
-                || (shared.family_size(Family::Frame) == 0
-                    && between_runs(shared)
-                    && shared.globals.len(Shelf::DeferredForFrame) > 0)
+                    && sleeper_work(shared, Family::Service) == SleeperWork::Anyone)
         }
         Occupant::AttachedMain | Occupant::Free => inbox_has(),
     }
