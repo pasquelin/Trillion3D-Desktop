@@ -1,0 +1,80 @@
+# Describing your types: `#[derive(Reflect)]`
+
+Every type the engine reads or writes for you — a component, a resource, the arguments of a
+command, a group of settings — carries one static description: its stable name, its version,
+its fields, their bounds and units. The commands, the settings, the scene files, the network
+and the editor all read that one description. You write it once, with `#[derive(Reflect)]`.
+
+Your crate depends on `t3dd_reflect` and `t3dd_reflect_macros`.
+
+```rust
+use t3dd_reflect_macros::Reflect;
+
+/// A body that falls.
+#[derive(Default, Reflect)]
+#[reflect(name = "physics.rigid_body", version = 2, alias("physics.body"))]
+pub struct RigidBody {
+    /// The mass of the body.
+    #[reflect(range(0.0..=1.0e6), unit = "kg")]
+    pub mass: f32,
+    #[reflect(color_space = "linear_srgb", editor(display = "color", group = "debug"))]
+    pub debug_tint: [f32; 3],
+    #[reflect(skip)]
+    pub cache: Vec<u8>,
+}
+```
+
+## Names and versions
+
+- `name = "module.name"` is required: lowercase words joined by dots. It is what a scene file
+  writes; renaming the Rust type changes nothing.
+- `version = N` (1 when omitted). Raise it when you change the kind or the unit of an
+  existing field.
+- `alias("module.former_name")` keeps old documents readable after a rename. Fields and
+  variants take `alias(…)` and `rename = "…"` too. Variants are named in `snake_case`.
+
+## Fields
+
+| Attribute | Effect |
+|-----------|--------|
+| `range(a..=b)` | bounds of a number, both included, checked against the width of the field |
+| `length(a..=b)` | bounds of the length of a text or a list |
+| `pattern = "…"` | a pattern a text must match (a documented subset of JSON Schema patterns) |
+| `unit = "…"` | a unit of the closed list (`m`, `m/s`, `kg`, `lm`, `dB`, `samples`…); a count is `count(<noun>)`, for example `count(workers)` |
+| `color_space = "…"` | the space a color is written in (`srgb`, `linear_srgb`, `acescg`…); required on a field shown as a color |
+| `text_key` | the text is a key that localisation resolves, never shown as is |
+| `timecode(format = "24000/1001", drop_frame = false)` or `timecode(format_field = "…")` | where the format of a time code comes from; a time code without it does not compile |
+| `read_only` | never written by a command or by the inspector |
+| `replicate = true`, `quantize = "net.position"` | sent over the network, with the setting that sets its precision |
+| `saved = false` | not written to scenes and saves |
+| `skip` | not described at all |
+| `default = expr`, `default` | the starting value of the field (see below) |
+| `editor(title, category, group, order, display, hidden, multi_edit)` | how the editor shows it |
+
+`display` is one of `color`, `angle`, `length`, `slider`, `hidden`. References to entities,
+links and stable identities are never edited across several selected objects.
+
+## Starting values
+
+A type that implements `Default` starts from it; `#[reflect(default)]` on the type says so
+and checks it. A structure without `Default` may give a `default` on every one of its fields
+instead. Otherwise the type has no starting value: it can be loaded and edited in place, but
+not created from nothing (a command refuses it as an argument).
+
+## Documentation
+
+`///` comments on the type, its fields and its variants become their documentation in the
+editor and in the command schemas. A shipped game keeps them only if its project turns on the
+`descriptions` option of `t3dd_reflect`.
+
+## Mistakes caught when you build
+
+A missing name, a name outside the grammar, a unit outside the list, a range that does not
+fit the field, an unsupported pattern, a color without its space, a time code without its
+format: each stops the build with a message that names the field.
+
+## Exporting the catalog
+
+`t3dd_reflect::export_catalog(&types, &mut out)` writes the descriptions of a list of types
+as JSON, sorted by stable name, with a fingerprint of the whole. Two processes compare their
+fingerprints before they share a scene.

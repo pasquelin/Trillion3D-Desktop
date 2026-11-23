@@ -171,13 +171,23 @@ impl Unit {
 
     /// Reads a unit from its text: a unit of the list, a unit of light, or a count,
     /// `count(<noun>)`. `None` for any other text: a word alone is not a count. Takes a
-    /// `'static` text, since a count keeps it.
-    pub fn from_text(text: &'static str) -> Option<Unit> {
-        if let Some(unit) = Self::FIXED.iter().find(|unit| unit.as_str() == text) {
-            return Some(*unit);
+    /// `'static` text, since a count keeps it. Constant: the derivation reads the unit of a
+    /// field at compile time, and refuses there a text outside the list.
+    pub const fn from_text(text: &'static str) -> Option<Unit> {
+        let wanted = text.as_bytes();
+        let mut at = 0;
+        while at < Self::FIXED.len() {
+            if same_bytes(Self::FIXED[at].as_str().as_bytes(), wanted) {
+                return Some(Self::FIXED[at]);
+            }
+            at += 1;
         }
-        if let Ok(light) = PhotometricUnit::parse(text) {
-            return Some(Self::Light(light));
+        let mut at = 0;
+        while at < PhotometricUnit::ALL.len() {
+            if same_bytes(PhotometricUnit::ALL[at].as_str().as_bytes(), wanted) {
+                return Some(Self::Light(PhotometricUnit::ALL[at]));
+            }
+            at += 1;
         }
         Self::count(text)
     }
@@ -227,7 +237,7 @@ const COUNT_OPEN: &[u8] = b"count(";
 const COUNT_CLOSE: u8 = b')';
 
 /// Whether two texts are the same, at compile time.
-const fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+pub(crate) const fn same_bytes(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }

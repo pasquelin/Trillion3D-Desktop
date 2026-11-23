@@ -24,6 +24,11 @@
 //!   down to the fields of a composite inside, without allocation.
 //! - **The level "texts"** (documentation, titles, categories, hints of the editor) only
 //!   with the option `descriptions`.
+//! - **The catalog** of descriptors written out of the process (`export_catalog`), for an
+//!   isolated extension or a child process of a game, with its fingerprint.
+//! - **`#[derive(Reflect)]`** lives in `t3dd_reflect_macros` and writes what a person would
+//!   write by hand with the constructors of the descriptors; `derive_support` is what its
+//!   expansion names, hidden.
 //!
 //! The provided types: booleans, integers, floats, `String`, `Option<T>`, `Vec<T>`,
 //! arrays; `NameId`, `StableId`, `Nanos`, `NanoDuration`, `TickIndex`, `RawHandle`,
@@ -32,7 +37,10 @@
 //! `WorldPosition` of the maths; `CellCoords`, the carrier of the kind `cell_key`.
 
 mod bounds;
+mod catalog;
 mod cell;
+#[doc(hidden)]
+pub mod derive_support;
 mod desc;
 mod error;
 mod path;
@@ -51,6 +59,7 @@ mod visit;
 pub use t3dd_base::FieldPath;
 
 pub use bounds::{Admitted, check_bounds};
+pub use catalog::{CATALOG_FORMAT, CatalogFingerprint, catalog_fingerprint, export_catalog};
 pub use cell::{CELL_COORDS_TEXT_BYTES, CellCoords};
 pub use desc::{
     EXACT_JSON_INTEGER, FieldDesc, FieldFlags, LengthRange, NumericRange, TimecodeFormatSource,
