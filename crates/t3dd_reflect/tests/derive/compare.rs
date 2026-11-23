@@ -389,16 +389,15 @@ fn names_follow_the_grammar(desc: &'static TypeDesc, seen: &mut Vec<&'static str
             return Err(format!("the stable name `{name}` of `{owner}`").into());
         }
     }
-    let mut fields: Vec<(TypeKind, &'static [FieldDesc])> = vec![(desc.kind, desc.fields)];
     for variant in desc.variants {
         for name in core::iter::once(&variant.name).chain(variant.aliases) {
             if !is_name_segment(name) {
                 return Err(format!("the variant `{name}` of `{owner}`").into());
             }
         }
-        fields.push((variant.kind, variant.fields));
     }
-    for (kind, fields) in fields {
+    let variants = desc.variants.iter().map(|variant| (variant.kind, variant.fields));
+    for (kind, fields) in core::iter::once((desc.kind, desc.fields)).chain(variants) {
         for field in fields {
             // A field by rank, or the item of a container, is named by the reflection.
             let named = kind == TypeKind::Struct;

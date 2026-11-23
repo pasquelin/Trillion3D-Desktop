@@ -31,7 +31,13 @@ const FIRST_VERSION: u32 = 1;
 
 /// The path of the reflection, as the expansion names it.
 fn reflect_crate() -> TokenStream {
-    quote!(::t3dd_reflect)
+    reflect_crate_at(Span::call_site())
+}
+
+/// The path of the reflection, written at `span`: a call through it is placed there whole,
+/// so that a refusal at compile time points at the attribute it checks.
+fn reflect_crate_at(span: Span) -> TokenStream {
+    quote_spanned!(span => ::t3dd_reflect)
 }
 
 /// A name the expansion makes, invisible to the code of the crate that derives.
@@ -266,7 +272,8 @@ fn field_code(
                          bits, and dropped frame numbers only at 30000/1001 and 60000/1001"
                     ));
                     // Written at the attribute, so that a refusal points at the format.
-                    let checked = quote_spanned!(*at => ::t3dd_reflect::derive_support::checked_timecode_format(
+                    let r_at = reflect_crate_at(*at);
+                    let checked = quote_spanned!(*at => #r_at::derive_support::checked_timecode_format(
                         #num, #den, #drop_frame, #refusal
                     ));
                     quote!(#r::TimecodeFormatSource::Fixed(#checked))
@@ -320,8 +327,9 @@ fn field_code(
             "the range of {label} is refused: a field of numbers or a wrapper of one number, \
              integer bounds within what its integer holds, the least first"
         ));
+        let r_at = reflect_crate_at(span);
         desc.extend(
-            quote_spanned!(span => .with_range(::t3dd_reflect::derive_support::checked_range(
+            quote_spanned!(span => .with_range(#r_at::derive_support::checked_range(
                 #r::derive_support::number_kind(#item_kind, <#ty as #r::Reflected>::TYPE_DESC),
                 #min,
                 #max,
@@ -356,8 +364,9 @@ fn field_code(
              `count(<noun>)`",
             unit.value()
         ));
+        let r_at = reflect_crate_at(unit.span());
         desc.extend(quote_spanned!(unit.span() => .with_unit(
-            ::t3dd_reflect::derive_support::checked_unit(#unit, #refusal)
+            #r_at::derive_support::checked_unit(#unit, #refusal)
         )));
     }
     if let Some(space) = &attrs.color_space {
@@ -368,8 +377,9 @@ fn field_code(
              `named:<key>` with a key in `[a-z][a-z0-9_]*` of 31 bytes at most",
             space.value()
         ));
+        let r_at = reflect_crate_at(space.span());
         desc.extend(quote_spanned!(space.span() => .with_color_space(
-            ::t3dd_reflect::derive_support::checked_color_space(#space, #refusal)
+            #r_at::derive_support::checked_color_space(#space, #refusal)
         )));
     } else if matches!(attrs.editor.display, Some(Display::Color)) {
         return Err(syn::Error::new(
