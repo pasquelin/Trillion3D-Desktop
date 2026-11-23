@@ -376,9 +376,9 @@ fn values_go_from_one_twin_to_the_other() -> Outcome {
 
 /// Checks every name of `desc` against the grammar the derivation checks, down to the types
 /// of its fields, each type once (by `TypeDesc::same_type`: name, version, shape, so that a
-/// list of texts seen does not hide a list of items): its stable name and former names (`module.name`), the
-/// names and former names of its named fields and of its variants (`[a-z][a-z0-9_]*`), the
-/// settings that quantize a field (`domain.name`).
+/// list of texts seen does not hide a list of items): its stable name and former names
+/// (`module.name`), the names and former names of its named fields and of its variants
+/// (`[a-z][a-z0-9_]*`), the settings that quantize a field (`domain.name`).
 fn names_follow_the_grammar(desc: &'static TypeDesc, seen: &mut Vec<&'static TypeDesc>) -> Outcome {
     if seen.iter().any(|known| known.same_type(desc)) {
         return Ok(());

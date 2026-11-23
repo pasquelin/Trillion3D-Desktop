@@ -7,14 +7,17 @@
 //! the unit, the color space or the format of a time code a text names, whether a name
 //! follows the grammar), the expansion asks the compiler through the constants of
 //! `t3dd_reflect::derive_support`; a refusal there is a compile error whose text names the
-//! field. The checks of a fixed format of a time code, of a unit and of a color space are
-//! written at the text of their attribute, their path spelled there, so that the compiler
-//! points at it; the checks of `range`, `length`, `pattern` and `text_key` at the field; those
-//! of a name at the name. The names the
-//! expansion makes are hygienic (`Span::mixed_site`), the trait it needs is brought in
-//! without a name (`as _`), and the items of the prelude and the macros of `core` are named
-//! by their full paths: an expression of `default = …` sees only the names of its own crate,
-//! and `Self`.
+//! field.
+//!
+//! Where each check is placed: those of a fixed format of a time code, of a unit and of a
+//! color space at the text of their attribute, their path spelled there, so that the compiler
+//! points at it; those of `range`, `length`, `pattern` and `text_key` at the field; those of
+//! a name at the name.
+//!
+//! The names the expansion makes are hygienic (`Span::mixed_site`), the trait it needs is
+//! brought in without a name (`as _`), and the items of the prelude and the macros of `core`
+//! are named by their full paths: an expression of `default = …` sees only the names of its
+//! own crate, and `Self`.
 
 use std::collections::HashSet;
 
@@ -275,9 +278,11 @@ fn field_code(
                     ));
                     // Written at the attribute, so that a refusal points at the format.
                     let r_at = reflect_crate_at(*at);
-                    let checked = quote_spanned!(*at => #r_at::derive_support::checked_timecode_format(
-                        #num, #den, #drop_frame, #refusal
-                    ));
+                    let checked = quote_spanned!(*at =>
+                        #r_at::derive_support::checked_timecode_format(
+                            #num, #den, #drop_frame, #refusal
+                        )
+                    );
                     quote!(#r::TimecodeFormatSource::Fixed(#checked))
                 }
                 TimecodeSource::Field(format_field) => {
@@ -288,7 +293,8 @@ fn field_code(
                         return Err(syn::Error::new(
                             format_field.span(),
                             format!(
-                                "no field `{wanted}` beside this one holds the format of the time code"
+                                "no field `{wanted}` beside this one holds the format of the \
+                                 time code"
                             ),
                         ));
                     };
@@ -311,13 +317,18 @@ fn field_code(
             checks.extend(check_at(
                 span,
                 &quote!(::core::matches!(#item_kind, #r::ValueKind::Timecode { .. })),
-                &format!("{label} says where the format of its time code comes from, but holds none"),
+                &format!(
+                    "{label} says where the format of its time code comes from, but holds none"
+                ),
             ));
         }
         None => checks.extend(check_at(
             span,
             &quote!(!::core::matches!(#item_kind, #r::ValueKind::Timecode { .. })),
-            &format!("ecs.timecode_without_format: {label}: add `timecode(format = …)` or `timecode(format_field = …)`"),
+            &format!(
+                "ecs.timecode_without_format: {label}: add `timecode(format = …)` or \
+                 `timecode(format_field = …)`"
+            ),
         )),
     }
     if let Some((min, max)) = attrs.range {
@@ -356,7 +367,10 @@ fn field_code(
         checks.extend(check_at(
             span,
             &quote!(#r::derive_support::takes_pattern(#item_kind)),
-            &format!("{label} takes no `pattern`: a text, or texts of a list or an optional value, do, not a wrapper"),
+            &format!(
+                "{label} takes no `pattern`: a text, or texts of a list or an optional value, \
+                 do, not a wrapper"
+            ),
         ));
         desc.extend(quote!(.with_pattern(#pattern)));
     }
@@ -373,10 +387,8 @@ fn field_code(
     }
     if let Some(space) = &attrs.color_space {
         let refusal = panic_text(&format!(
-            "the color space `{}` of {label} is neither a known one (`srgb`, `linear_srgb`, \
-             `display_p3`, `linear_display_p3`, `rec2020_linear`, `rec2100_pq`, `rec2100_hlg`, \
-             `acescg`, `aces2065_1`, `cie_xyz_d65`) nor a space a project names, \
-             `named:<key>` with a key in `[a-z][a-z0-9_]*` of 31 bytes at most",
+            "the color space `{}` of {label} is not in the text form of a color space: a \
+             known space, or `named:<key>`, as `ColorSpace::parse` reads it",
             space.value()
         ));
         let r_at = reflect_crate_at(space.span());
@@ -689,13 +701,19 @@ fn derive_struct(
                         _ => #none,
                     }
                 }
-                fn field_mut(&mut self, #index: usize) -> ::core::option::Option<&mut dyn #r::Reflect> {
+                fn field_mut(
+                    &mut self,
+                    #index: usize,
+                ) -> ::core::option::Option<&mut dyn #r::Reflect> {
                     match #index {
                         #(#ranks => #some(&mut self.#members),)*
                         _ => #none,
                     }
                 }
-                fn set_from(&mut self, #other: &dyn #r::Reflect) -> ::core::result::Result<(), #r::ReflectError> {
+                fn set_from(
+                    &mut self,
+                    #other: &dyn #r::Reflect,
+                ) -> ::core::result::Result<(), #r::ReflectError> {
                     #r::copy_value(self, #other)
                 }
                 fn visit(&self, #visitor: &mut dyn #r::ValueVisitor) {
@@ -983,10 +1001,16 @@ fn derive_enum(
                 fn field(&self, #index: usize) -> ::core::option::Option<&dyn #r::Reflect> {
                     #field_body
                 }
-                fn field_mut(&mut self, #index: usize) -> ::core::option::Option<&mut dyn #r::Reflect> {
+                fn field_mut(
+                    &mut self,
+                    #index: usize,
+                ) -> ::core::option::Option<&mut dyn #r::Reflect> {
                     #field_body
                 }
-                fn set_from(&mut self, #other: &dyn #r::Reflect) -> ::core::result::Result<(), #r::ReflectError> {
+                fn set_from(
+                    &mut self,
+                    #other: &dyn #r::Reflect,
+                ) -> ::core::result::Result<(), #r::ReflectError> {
                     #r::copy_value(self, #other)
                 }
                 fn visit(&self, #visitor: &mut dyn #r::ValueVisitor) {
@@ -997,7 +1021,10 @@ fn derive_enum(
                         #(#rank_arms)*
                     })
                 }
-                fn select_variant(&mut self, #rank: usize) -> ::core::result::Result<(), #r::ReflectError> {
+                fn select_variant(
+                    &mut self,
+                    #rank: usize,
+                ) -> ::core::result::Result<(), #r::ReflectError> {
                     if #r::Reflect::variant_rank(self) == #some(#rank) {
                         return #ok(());
                     }
@@ -1018,22 +1045,4 @@ fn derive_enum(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::snake_case;
-
-    #[test]
-    fn variant_names_in_snake_case() {
-        for (name, expected) in [
-            ("Off", "off"),
-            ("BlinkFast", "blink_fast"),
-            ("RGB", "rgb"),
-            ("HDRPq", "hdr_pq"),
-            ("Foo_Bar", "foo_bar"),
-            ("Rec2100Pq", "rec2100_pq"),
-            ("LinearSRGB", "linear_srgb"),
-            ("A", "a"),
-        ] {
-            assert_eq!(snake_case(name), expected, "{name}");
-        }
-    }
-}
+mod tests;

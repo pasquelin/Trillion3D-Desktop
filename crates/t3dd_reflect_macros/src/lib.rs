@@ -1,7 +1,7 @@
 //! `#[derive(Reflect)]`: the one static description of a type, for the commands, the
 //! settings, the scene, the network and the inspector of the editor.
 //!
-//! Work package P1, lot L2. Design: `docs/design/ecs.md` (§3.14, §4, §14; amendments 2 to 6,
+//! Work package P1, lot L2. Design: `docs/design/ecs.md` (§3.14, §4, §14; amendments 2 to 14,
 //! §15).
 //!
 //! The derivation writes what a person would write by hand with the constructors of
@@ -11,8 +11,10 @@
 //! derives depends on `t3dd_reflect` alone, which the expansion names. A type without
 //! parameter only: its descriptor is one static description.
 //!
-//! A worked example, tested, is in the documentation of `t3dd_reflect`, which re-exports
-//! the derivation: `use t3dd_reflect::Reflect`.
+//! The worked example, tested, and the examples that must not compile are in
+//! `crates/t3dd_reflect/src/derive_refusals.rs`, read by the tests of the documentation of
+//! `t3dd_reflect` (they need the reflection, which this crate may not depend on); the texts of
+//! the refusals are proven by the tests of this crate (`src/expand/tests.rs`).
 //!
 //! # The attributes
 //!

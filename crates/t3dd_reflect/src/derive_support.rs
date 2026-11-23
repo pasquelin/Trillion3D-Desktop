@@ -15,6 +15,7 @@ use t3dd_base::{ColorSpace, Rate, TimecodeFormat};
 use crate::desc::{NumericRange, TypeDesc, TypeKind, ValueKind};
 use crate::error::ReflectError;
 use crate::reflect::{Reflect, Reflected, boxed_default};
+use crate::text_form::dotted_segments;
 use crate::unit::Unit;
 
 /// Tells at compile time whether `T` implements `Default`: its associated constants, given
@@ -96,7 +97,7 @@ const fn is_number(kind: ValueKind) -> bool {
 /// position. `None` when the field holds no number, when the bounds do not fit its kind, or
 /// when `min` is above `max`. On a wrapper, the reader crosses them with the bounds of the
 /// field inside.
-pub const fn number_range(kind: ValueKind, min: Bound, max: Bound) -> Option<NumericRange> {
+const fn number_range(kind: ValueKind, min: Bound, max: Bound) -> Option<NumericRange> {
     let range = match kind {
         ValueKind::Int { bits, signed } => match (min, max) {
             (Bound::Int(min), Bound::Int(max)) => integer_range(bits, signed, min, max),
@@ -258,28 +259,11 @@ pub const fn edited_together(kind: ValueKind) -> bool {
 /// Whether `text` is a stable name: segments `[a-z][a-z0-9_]*` joined by dots, two at
 /// least (`module.name`, `domain.setting`).
 pub const fn is_stable_name(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let mut start = 0;
-    let mut at = 0;
-    let mut segments = 0;
-    while at <= bytes.len() {
-        if at == bytes.len() || bytes[at] == b'.' {
-            let (_, rest) = bytes.split_at(start);
-            let (segment, _) = rest.split_at(at - start);
-            let valid = match core::str::from_utf8(segment) {
-                Ok(segment) => is_name_segment(segment),
-                Err(_) => false,
-            };
-            if !valid {
-                return false;
-            }
-            segments += 1;
-            start = at + 1;
-        }
-        at += 1;
-    }
-    segments >= 2
+    dotted_segments(text) >= MODULE_AND_NAME
 }
+
+/// The segments a stable name has at least: its module, then its name.
+const MODULE_AND_NAME: usize = 2;
 
 #[cfg(test)]
 mod tests {

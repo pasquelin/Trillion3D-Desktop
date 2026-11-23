@@ -73,8 +73,9 @@ pub const fn is_name_segment(text: &str) -> bool {
     is_name_segment_bytes(text.as_bytes())
 }
 
-/// Whether two texts are the same, at compile time.
-const fn same_text(a: &[u8], b: &[u8]) -> bool {
+/// Whether two texts are the same, byte for byte, in a constant: the one constant comparison
+/// of texts of the engine (the labels here, the units of the reflection).
+pub const fn same_text(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }

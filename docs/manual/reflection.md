@@ -38,6 +38,16 @@ pub struct RigidBody {
   `HDRPq` is `hdr_pq`, `Foo_Bar` is `foo_bar`. The name is written in your files: renaming a
   variant needs an `alias` of its former name.
 
+## The type
+
+Beside `name`, `version` and `alias(…)`, the type takes:
+
+| Attribute | Effect |
+|-----------|--------|
+| `relation` | the type is the payload of a link between two entities |
+| `default` | its starting value is its `Default`, checked (see below) |
+| `editor(title = "…", category = "…", display = "…", hidden)` | how the editor lists and shows it: its title, the category of the menu that adds a component, its form of display |
+
 ## Fields
 
 | Attribute | Effect |
@@ -87,11 +97,12 @@ editor and in the command schemas. A shipped game keeps them only if its project
 
 ## Mistakes caught when you build
 
-A missing name, a name outside the grammar or given twice, a unit outside the list, a range
-that does not fit the field, a length or a pattern on a field that cannot take it, an
-unsupported pattern, a color without its space, a time code without its format or with an
-invalid one, a skipped field that is described: each stops the build with a message that
-names the field.
+A name outside the grammar or given twice, a unit outside the list, a range that does not
+fit the field, a length or a pattern on a field that cannot take it, an unsupported pattern,
+a color without its space, a time code without its format or with an invalid one, a skipped
+field that is described: each stops the build with a message that names the field or the
+name. A type without a stable name, a type with a parameter and a union stop it too, with a
+message on the type.
 
 ## Exporting the catalog
 

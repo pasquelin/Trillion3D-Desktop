@@ -311,7 +311,8 @@ fn timecode_value(meta: &ParseNestedMeta) -> syn::Result<TimecodeSource> {
         }
         (None, Some(field)) if drop_frame.is_none() => Ok(TimecodeSource::Field(field)),
         (None, Some(_)) => Err(meta.error(
-            "`drop_frame` belongs to a fixed format; the field named by `format_field` holds its own",
+            "`drop_frame` belongs to a fixed format; the field named by `format_field` holds \
+             its own",
         )),
         _ => Err(meta.error(
             "say where the format of the time code comes from: `format = \"…\"` or \

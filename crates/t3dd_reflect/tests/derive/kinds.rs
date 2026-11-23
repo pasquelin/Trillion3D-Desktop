@@ -92,6 +92,8 @@ pub struct Everything {
     pub tint: [f32; 3],
     #[reflect(read_only, saved = false)]
     pub seen: u64,
+    #[reflect(replicate = false)]
+    pub local: u8,
     #[reflect(skip)]
     pub cache: Vec<u8>,
     #[reflect(rename = "renamed", alias("former"))]
@@ -139,6 +141,7 @@ fn everything() -> Result<Everything, Box<dyn std::error::Error>> {
         turn: Quat::default(),
         tint: [1.0; 3],
         seen: 0,
+        local: 0,
         cache: Vec::new(),
         r#type: 0,
     })
@@ -153,7 +156,7 @@ fn a_type_of_each_kind() -> Outcome {
     );
     // The skipped field is not described; the others are, in order, by their stable names.
     let names: Vec<&str> = desc.fields.iter().map(|field| field.name).collect();
-    assert_eq!(names.len(), 31);
+    assert_eq!(names.len(), 32);
     assert!(!names.contains(&"cache"));
     assert_eq!(names.last(), Some(&"renamed"));
     let field = |name: &str| {
@@ -253,6 +256,9 @@ fn a_type_of_each_kind() -> Outcome {
             .contains(FieldFlags::WORLD_POSITION)
     );
     assert_eq!(field("seen")?.flags, FieldFlags::READ_ONLY);
+    // `replicate = false` says the field is not sent, whatever its component: no flag.
+    assert_eq!(field("local")?.flags, FieldFlags::SAVED);
+    assert!(!field("local")?.flags.contains(FieldFlags::REPLICATED));
     assert_eq!(field("target")?.quantize, Some("net.position"));
     assert_eq!(field("renamed")?.aliases, ["former"]);
 
