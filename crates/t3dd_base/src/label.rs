@@ -67,6 +67,10 @@ impl NameKey {
     }
 }
 
+/// The longest name of the engine made of segments joined by dots (a setting, a command,
+/// `domain.path`), in bytes: the grammar of the commands.
+pub const NAME_MAX_BYTES: usize = 64;
+
 /// Whether `text` is one segment of a name of the engine, `[a-z][a-z0-9_]*`: the one place
 /// of that rule, for the keys of names, the error codes and the names of the reflection.
 pub const fn is_name_segment(text: &str) -> bool {

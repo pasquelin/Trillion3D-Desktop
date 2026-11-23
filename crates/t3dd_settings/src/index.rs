@@ -2,17 +2,14 @@
 //! the files; never on the path of a read (`docs/design/reglages.md` §6). A copy of it goes to
 //! the background tasks that read files, so that a parsed file names its settings by key.
 
-use t3dd_base::{KnownModule, ModuleName, NameKey};
+use t3dd_base::{KnownModule, ModuleName, NAME_MAX_BYTES, NameKey};
 use t3dd_collections::{FastMap, FastSet};
 
 use crate::decl::{FieldIndex, SettingDecl, SettingSetDecl};
 
-/// The longest name of a setting, in bytes (the grammar of the commands).
-pub const SETTING_NAME_MAX_BYTES: usize = 64;
-
 /// The most names an unknown name is answered with (the upper bound of
 /// `setting.suggestions`).
-pub const SUGGESTIONS_MAX: usize = 16;
+pub(crate) const SUGGESTIONS_MAX: usize = 16;
 
 /// A setting of one registry, by number: dense, from zero, in the order the sets were added.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -333,8 +330,8 @@ fn declared_name(set: &'static SettingSetDecl, field: FieldIndex) -> &'static st
 
 /// Whether `name` follows the grammar of the names of settings: lower `snake_case` segments
 /// joined by dots, at least two, 64 bytes at most.
-pub fn is_setting_name(name: &str) -> bool {
-    name.len() <= SETTING_NAME_MAX_BYTES
+pub(crate) fn is_setting_name(name: &str) -> bool {
+    name.len() <= NAME_MAX_BYTES
         && name.contains('.')
         && name.split('.').all(t3dd_base::is_name_segment)
 }
@@ -343,7 +340,7 @@ pub fn is_setting_name(name: &str) -> bool {
 /// neighbours), when at most `limit`; `None` past it. Three rows on the stack: names are 64
 /// bytes at most, and a longer one is never near.
 fn edit_distance(a: &[u8], b: &[u8], limit: usize) -> Option<usize> {
-    const ROW: usize = SETTING_NAME_MAX_BYTES + 1;
+    const ROW: usize = NAME_MAX_BYTES + 1;
     if a.len() >= ROW || b.len() >= ROW || a.len().abs_diff(b.len()) > limit {
         return None;
     }
@@ -400,7 +397,7 @@ mod tests {
         assert!(!is_setting_name("shadow..size"));
         assert!(!is_setting_name(&format!(
             "a.{}",
-            "b".repeat(SETTING_NAME_MAX_BYTES)
+            "b".repeat(NAME_MAX_BYTES)
         )));
     }
 }

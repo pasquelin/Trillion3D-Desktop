@@ -139,6 +139,8 @@ impl SettingsRegistry {
         shadow.settings = self.settings.clone();
         shadow.sets = self.sets.clone();
         shadow.set_ranks = self.set_ranks.clone();
+        shadow.set_addresses = self.set_addresses.clone();
+        shadow.own_rank = self.own_rank;
         shadow.project = self.project.clone();
         shadow.profile_files = self.profile_files.clone();
         shadow.platforms = self.platforms.clone();

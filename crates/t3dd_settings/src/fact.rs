@@ -87,7 +87,7 @@ impl fmt::Display for FactValue {
 }
 
 /// The units available on all `levels`.
-pub fn available_units(levels: &[CpuLevel]) -> u32 {
+pub(crate) fn available_units(levels: &[CpuLevel]) -> u32 {
     levels
         .iter()
         .fold(0_u32, |sum, level| sum.saturating_add(level.available))
@@ -113,7 +113,6 @@ impl FactSet {
         self.replace(name, value);
     }
 
-    /// Sets the fact `name`, and gives the value it replaced.
     /// Sets the fact `name`, taking the name it is given: a new fact keeps it, without a
     /// copy. Gives the value replaced, and the name when the set held one already.
     pub(crate) fn replace_owned(
@@ -135,6 +134,7 @@ impl FactSet {
         }
     }
 
+    /// Sets the fact `name`, and gives the value it replaced.
     pub(crate) fn replace(&mut self, name: &str, value: FactValue) -> Option<FactValue> {
         match self.position(name) {
             Ok(at) => self
@@ -354,14 +354,14 @@ const fn naming(name: &'static str, provider: &'static str) -> KnownFact {
 }
 
 /// What the engine knows of the fact `name`.
-pub fn known_fact(name: &str) -> Option<&'static KnownFact> {
+pub(crate) fn known_fact(name: &str) -> Option<&'static KnownFact> {
     KNOWN_FACTS
         .iter()
         .find(|fact| name_matches(fact.name, name))
 }
 
 /// Whether `name` is `pattern`, or falls under the family `pattern` (`gpu.*`).
-pub fn name_matches(pattern: &str, name: &str) -> bool {
+pub(crate) fn name_matches(pattern: &str, name: &str) -> bool {
     match pattern.strip_suffix(".*") {
         Some(prefix) => name
             .strip_prefix(prefix)

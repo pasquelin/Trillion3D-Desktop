@@ -484,6 +484,8 @@ impl SettingsRegistry {
             common: Vec::new(),
             sets: Vec::new(),
             set_ranks: FastMap::default(),
+            set_addresses: Vec::new(),
+            own_rank: None,
             modules: Vec::new(),
             scoped: [Vec::new(), Vec::new(), Vec::new()],
             scoped_order: [Vec::new(), Vec::new(), Vec::new()],
@@ -583,6 +585,14 @@ impl SettingsRegistry {
             });
         }
         self.set_ranks.insert(decl.type_name, set);
+        let address = core::ptr::from_ref(decl).addr();
+        let at = self
+            .set_addresses
+            .partition_point(|(held, _)| *held < address);
+        self.set_addresses.insert(at, (address, set));
+        if core::ptr::eq(decl, own_set()) {
+            self.own_rank = Some(set);
+        }
         self.sets.push(SetState {
             decl,
             module: module_rank,
@@ -1000,7 +1010,7 @@ impl SettingsRegistry {
     /// Resolves the settings of the registry alone, writes their reference and reads them
     /// back: the command line and the shaping of the files read them.
     fn settle_own(&mut self, order: &[SettingKey]) {
-        let Some(&own) = self.set_ranks.get(own_set().type_name) else {
+        let Some(own) = self.own_rank else {
             return;
         };
         for &key in order {
@@ -1055,7 +1065,7 @@ impl SettingsRegistry {
 
     /// Reads the settings of the registry from its own resolution.
     pub(crate) fn refresh_own(&mut self) {
-        let Some(&rank) = self.set_ranks.get(own_set().type_name) else {
+        let Some(rank) = self.own_rank else {
             return;
         };
         let Some(state) = self.sets.get(rank) else {
@@ -1082,12 +1092,13 @@ fn fill_reference(state: &mut SetState, settings: &[SettingInfo], common: &[Reso
             continue;
         };
         // A resolved value is of the kind of its setting: the write cannot miss.
-        let _ = write_at(
+        let written = write_at(
             &mut *state.reference,
             info.field,
             info.key_slot,
             &held.value,
         );
+        debug_assert!(written.is_ok(), "a resolved value fits its field");
     }
 }
 

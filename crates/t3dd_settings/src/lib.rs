@@ -36,7 +36,7 @@ mod source;
 mod synthetic;
 mod value;
 
-pub use address::{Address, AddressInvalid, TrackName, UserProfileId, split_address};
+pub use address::{Address, AddressInvalid, TrackName, UserProfileId};
 pub use containers::{KeyedSetting, SettingList};
 pub use decl::{
     CombinationError, DefaultContext, DefaultOrigin, DefaultRule, Deprecation, FieldBits,
@@ -46,12 +46,9 @@ pub use decl::{
 };
 pub use fact::{
     CpuLevel, DEVICE_CLASSES, FactSet, FactValue, FactView, KNOWN_FACTS, KnownFact, Means,
-    PRESSURE_LEVELS, THERMAL_STATES, available_units, known_fact, name_matches,
+    PRESSURE_LEVELS, THERMAL_STATES,
 };
-pub use index::{
-    DeclIndex, Lookup, SETTING_NAME_MAX_BYTES, SUGGESTIONS_MAX, SettingKey, Suggestions,
-    is_setting_name,
-};
+pub use index::{DeclIndex, Lookup, SettingKey, Suggestions};
 pub use own::{ProfileLimitPolicy, REGISTRY_SET, RegistrySettings};
 pub use registry::kind::{ScalarKind, SettingKind, Shape};
 pub use registry::publish::{
@@ -73,7 +70,4 @@ pub use source::{
     SourceEntry, SourceSnapshot, ValueOrigin, prepare_source,
 };
 pub use synthetic::{SyntheticMachine, synthetic_machines};
-pub use value::{
-    KindMismatch, PackedKey, SETTING_VALUE_BYTES, SettingType, SettingValue, choice_rank,
-    choice_value,
-};
+pub use value::{KindMismatch, PackedKey, SettingType, SettingValue, choice_value};

@@ -65,6 +65,9 @@ pub(crate) struct Resolved {
     queued: bool,
     /// Listed among the values to publish.
     touched: bool,
+    /// How many times its value changed, wrapping: a write tells whether it changed the
+    /// value without keeping a copy of it.
+    pub(crate) changes: u32,
 }
 
 impl Resolved {
@@ -76,6 +79,7 @@ impl Resolved {
             derived_clamped: false,
             queued: false,
             touched: false,
+            changes: 0,
         }
     }
 }
@@ -216,6 +220,12 @@ pub(crate) struct WaitingFact {
 /// One entry of the work list: the rank of the setting, the setting, its context.
 type Work = Reverse<(u32, u32, Ctx)>;
 
+/// The registry moves into the settings task, on another thread: checked when compiling.
+const _: fn() = || {
+    fn moves<T: Send>() {}
+    moves::<SettingsRegistry>();
+};
+
 /// The registry of settings.
 pub struct SettingsRegistry {
     pub(crate) profile: HostProfile,
@@ -224,6 +234,11 @@ pub struct SettingsRegistry {
     pub(crate) common: Vec<Resolved>,
     pub(crate) sets: Vec<SetState>,
     pub(crate) set_ranks: FastMap<&'static str, usize>,
+    /// The rank of each set by the address of its static declaration, sorted: how a
+    /// reference by constant finds its set, without hashing a name.
+    pub(crate) set_addresses: Vec<(usize, usize)>,
+    /// The rank of the set of the registry's own settings.
+    pub(crate) own_rank: Option<usize>,
     pub(crate) modules: Vec<ModuleState>,
     /// The settings of each scope, by slot: track, output, user.
     pub(crate) scoped: [Vec<SettingKey>; 3],
@@ -276,13 +291,26 @@ impl SettingsRegistry {
 
     /// The setting `reference` designates.
     pub fn key_of(&self, reference: SettingRef) -> Option<SettingKey> {
-        let set = *self.set_ranks.get(reference.set.type_name)?;
+        let set = self.set_rank(reference.set)?;
         self.sets
             .get(set)?
             .keys
             .get(reference.field.index())
             .copied()
             .flatten()
+    }
+
+    /// The rank of the set `decl`: by the address of its declaration, a search in a short
+    /// sorted list; by its name only for a declaration that is a copy.
+    pub(crate) fn set_rank(&self, decl: &'static SettingSetDecl) -> Option<usize> {
+        let address = core::ptr::from_ref(decl).addr();
+        match self
+            .set_addresses
+            .binary_search_by_key(&address, |(held, _)| *held)
+        {
+            Ok(at) => self.set_addresses.get(at).map(|(_, rank)| *rank),
+            Err(_) => self.set_ranks.get(decl.type_name).copied(),
+        }
     }
 
     /// The count of settings.
@@ -314,7 +342,7 @@ impl SettingsRegistry {
         set: &'static SettingSetDecl,
         track: Option<TrackId>,
     ) -> Option<&dyn SettingSetValue> {
-        let rank = *self.set_ranks.get(set.type_name)?;
+        let rank = self.set_rank(set)?;
         if let Some(track) = track
             && let Some(context) = self
                 .tracks
@@ -1069,8 +1097,8 @@ pub(crate) fn copies_for(registry: &SettingsRegistry, ctx: Ctx) -> PublishedCopi
         Ctx::User(_) => Some(2),
         Ctx::Common | Ctx::Track(_) => None,
     };
-    for state in &registry.sets {
-        if only.is_some_and(|rank| !state.scoped[rank]) {
+    for (rank, state) in registry.sets.iter().enumerate() {
+        if only.is_some_and(|scope| !state.scoped[scope]) {
             continue;
         }
         let mut copy = state.reference.clone_set();
@@ -1083,10 +1111,11 @@ pub(crate) fn copies_for(registry: &SettingsRegistry, ctx: Ctx) -> PublishedCopi
                 && let Some(value) = registry.running_at(*key, inner)
             {
                 // A resolved value is of the kind of its setting: the write cannot miss.
-                let _ = write_at(&mut *copy, info.field, info.key_slot, value);
+                let written = write_at(&mut *copy, info.field, info.key_slot, value);
+                debug_assert!(written.is_ok(), "a running value fits its field");
             }
         }
-        copies.push(copy);
+        copies.push(rank, copy);
     }
     copies
 }

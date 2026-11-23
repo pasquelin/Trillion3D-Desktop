@@ -147,6 +147,15 @@ impl TrackDelta {
         self.entries.get(start).map(|entry| entry.set)
     }
 
+    /// The rank in the registry of the `run`-th set with changed fields: where an owner that
+    /// keeps its copies by that rank finds the copy to apply it to, without a search.
+    pub fn set_rank(&self, run: usize) -> Option<usize> {
+        let (start, _) = *self.runs.get(run)?;
+        self.entries
+            .get(start)
+            .and_then(|entry| usize::try_from(entry.set_rank).ok())
+    }
+
     /// The value of `field` of the set `set` in this buffer: what a world applies.
     pub fn value_of(
         &self,
@@ -248,41 +257,52 @@ impl SettingsVersion {
 /// world takes its resources from before its step 0.
 #[derive(Default)]
 pub struct PublishedCopies {
-    sets: Vec<Box<dyn SettingSetValue>>,
+    /// The copies by the rank of their set in the registry: a buffer reaches its copy by
+    /// that rank, without a search. A set the context does not receive has no copy.
+    sets: Vec<Option<Box<dyn SettingSetValue>>>,
     changed: Vec<FieldBits>,
 }
 
 impl PublishedCopies {
-    pub(crate) fn push(&mut self, copy: Box<dyn SettingSetValue>) {
-        self.changed
-            .push(FieldBits::for_fields(copy.decl().settings.len()));
-        self.sets.push(copy);
+    /// Places the copy of the set of rank `rank`.
+    pub(crate) fn push(&mut self, rank: usize, copy: Box<dyn SettingSetValue>) {
+        while self.sets.len() <= rank {
+            self.sets.push(None);
+            self.changed.push(FieldBits::for_fields(0));
+        }
+        if let (Some(slot), Some(changed)) = (self.sets.get_mut(rank), self.changed.get_mut(rank)) {
+            *changed = FieldBits::for_fields(copy.decl().settings.len());
+            *slot = Some(copy);
+        }
     }
 
-    /// The copies, one per set.
+    /// The copies, one per set received.
     pub fn sets(&self) -> impl Iterator<Item = &dyn SettingSetValue> {
-        self.sets.iter().map(|copy| &**copy)
+        self.sets.iter().flatten().map(|copy| &**copy)
     }
 
     /// Takes the copies, to insert them as the resources of a world.
     pub fn into_sets(self) -> Vec<Box<dyn SettingSetValue>> {
-        self.sets
+        self.sets.into_iter().flatten().collect()
+    }
+
+    /// The rank of the copy of `set`.
+    fn rank_of(&self, set: &'static SettingSetDecl) -> Option<usize> {
+        self.sets.iter().position(|copy| {
+            copy.as_ref()
+                .is_some_and(|copy| core::ptr::eq(copy.decl(), set))
+        })
     }
 
     /// The copy of `set`.
     pub fn get(&self, set: &'static SettingSetDecl) -> Option<&dyn SettingSetValue> {
-        self.sets
-            .iter()
-            .find(|copy| core::ptr::eq(copy.decl(), set))
-            .map(|copy| &**copy)
+        let at = self.rank_of(set)?;
+        self.sets.get(at)?.as_deref()
     }
 
     /// The fields of `set` the buffers applied since the last `clear_changed` changed.
     pub fn changed(&self, set: &'static SettingSetDecl) -> Option<&FieldBits> {
-        let at = self
-            .sets
-            .iter()
-            .position(|copy| core::ptr::eq(copy.decl(), set))?;
+        let at = self.rank_of(set)?;
         self.changed.get(at)
     }
 
@@ -297,23 +317,19 @@ impl SettingsPublisher for PublishedCopies {
     /// resources at step 1c.
     fn apply_delta(&mut self, delta: &mut TrackDelta) {
         for run in 0..delta.set_count() {
-            let Some(set) = delta.set_at(run) else {
+            // The rank of the set: its copy, directly.
+            let Some(at) = delta.set_rank(run) else {
                 continue;
             };
-            let Some(at) = self
-                .sets
-                .iter()
-                .position(|copy| core::ptr::eq(copy.decl(), set))
-            else {
-                continue;
-            };
-            let (Some(copy), Some(changed)) = (self.sets.get_mut(at), self.changed.get_mut(at))
+            let (Some(Some(copy)), Some(changed)) =
+                (self.sets.get_mut(at), self.changed.get_mut(at))
             else {
                 continue;
             };
             // A kind that does not fit cannot come from the registry, which wrote the value
             // from this very set; the entry then stays in the buffer, unapplied.
-            let _ = delta.apply_set(run, &mut **copy, changed);
+            let applied = delta.apply_set(run, &mut **copy, changed);
+            debug_assert!(applied.is_ok(), "a published value fits its copy");
         }
     }
 }

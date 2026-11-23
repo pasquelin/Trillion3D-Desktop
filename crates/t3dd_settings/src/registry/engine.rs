@@ -103,11 +103,10 @@ impl SettingsRegistry {
             context.apply_at = None;
         }
         // The registry reads its own settings: a change applies to it from the next batch.
-        let own = self
-            .set_ranks
-            .get(crate::registry::own_set().type_name)
-            .copied();
-        if own.is_some_and(|own| out.changed_sets.contains(&own)) {
+        if self
+            .own_rank
+            .is_some_and(|own| out.changed_sets.contains(&own))
+        {
             self.refresh_own();
         }
         if let Some(number) = version.as_ref().map(SettingsVersion::number) {
@@ -427,30 +426,34 @@ impl SettingsRegistry {
             EntryValue::Auto => {}
             EntryValue::Value(value) => self.check_value(key, ctx, value, true)?,
         }
-        let before = self
-            .resolved_at(key, ctx)
-            .map(|resolved| resolved.value.clone())
-            .unwrap_or_default();
         let entry = SourceEntry {
             value: core::mem::replace(value, EntryValue::Auto),
             origin: ValueOrigin::Invocation(invocation),
         };
         let written = Position::direct(source, ctx != Ctx::Common);
         let mut outcome = if dry_run {
+            // Tried, never written: resolved once, against the value in place.
             let former = self.pose(key, ctx, source, Some(entry));
             let after = self.resolve(key, ctx, &mut out.released_values);
             let tried = self.pose(key, ctx, source, former);
             release_entry(tried, out);
-            self.outcome((key, ctx, set), written, &before, after, source)
+            let changed = self
+                .resolved_at(key, ctx)
+                .is_none_or(|held| held.value != after.value);
+            self.outcome((key, ctx, set), written, changed, after, source)
         } else {
+            // Resolved once, by `drain`: the answer reads what it put in place.
+            let before = self.resolved_at(key, ctx).map(|held| held.changes);
             let former = self.pose(key, ctx, source, Some(entry));
             release_entry(former, out);
             self.mark_for(key, ctx);
             self.drain(Cause::Write, invocation, subscribed, out);
-            let after = self.resolve(key, ctx, &mut out.released_values);
-            self.outcome((key, ctx, set), written, &before, after, source)
+            let after = self.resolved_at(key, ctx).cloned().unwrap_or_else(|| {
+                Resolved::new(SettingValue::Empty, Position::Default { derived: false })
+            });
+            let changed = before != Some(after.changes);
+            self.outcome((key, ctx, set), written, changed, after, source)
         };
-        release(before, out);
         outcome.dry_run = dry_run;
         Ok(outcome)
     }
@@ -461,7 +464,7 @@ impl SettingsRegistry {
         &self,
         (key, ctx, set): (SettingKey, Ctx, usize),
         written: Position,
-        before: &SettingValue,
+        changed: bool,
         after: Resolved,
         source: Source,
     ) -> WriteOutcome {
@@ -479,7 +482,6 @@ impl SettingsRegistry {
             ) => source == wanted && addressed == aimed,
             _ => false,
         };
-        let changed = after.value != *before;
         let pending = self
             .pending
             .iter()
@@ -666,14 +668,16 @@ impl SettingsRegistry {
             FileLayer::User => {
                 // The entries the user wrote and did not save go with the former file: they
                 // are resolved again too.
-                let mut former = SourceSnapshot::default();
-                for (at, slot) in self.user.iter_mut().enumerate() {
-                    if let (Some(entry), Some(key)) = (slot.take(), crate::registry::key_at(at)) {
-                        former.values.push((key, entry));
-                    }
-                }
-                for (key, _) in &former.values {
-                    self.mark_for(*key, Ctx::Common);
+                // Each entry taken out leaves on its own to be freed off the frame: no list
+                // is made for them.
+                for at in 0..self.user.len() {
+                    let (Some(entry), Some(key)) =
+                        (self.user[at].take(), crate::registry::key_at(at))
+                    else {
+                        continue;
+                    };
+                    release_entry(Some(entry), out);
+                    self.mark_for(key, Ctx::Common);
                 }
                 for (key, entry) in snapshot.values.drain(..) {
                     if let Some(slot) = self.user.get_mut(key.index()) {
@@ -681,7 +685,6 @@ impl SettingsRegistry {
                     }
                 }
                 out.released_sources.push(snapshot);
-                out.released_sources.push(former);
                 Ctx::Common
             }
             FileLayer::Session => {
@@ -1253,6 +1256,9 @@ impl SettingsRegistry {
                 continue;
             }
             let previous = core::mem::replace(&mut held.value, fresh.value);
+            if value_changed {
+                held.changes = held.changes.wrapping_add(1);
+            }
             let previous_position = held.position;
             held.position = fresh.position;
             held.clamped = fresh.clamped;
@@ -1546,13 +1552,14 @@ impl SettingsRegistry {
                         context.references.iter_mut().find(|(held, _)| *held == set)
                     {
                         // A running value is of the kind of its setting: the write cannot miss.
-                        let _ = put_at(
+                        let written = put_at(
                             &mut **reference,
                             field,
                             key_slot,
                             &value,
                             &mut out.released_values,
                         );
+                        debug_assert!(written.is_ok(), "a running value fits its field");
                     }
                 }
                 let reach = [
@@ -1853,7 +1860,8 @@ impl SettingsRegistry {
                     context.references.iter_mut().find(|(held, _)| *held == set)
             {
                 // A resolved value is of the kind of its setting: the write cannot miss.
-                let _ = write_at(&mut **reference, field, key_slot, &fresh.value);
+                let written = write_at(&mut **reference, field, key_slot, &fresh.value);
+                debug_assert!(written.is_ok(), "a resolved value fits its field");
             }
             if let Some(held) = self.resolved_at_mut(key, ctx) {
                 *held = fresh;

@@ -45,7 +45,7 @@ pub enum SettingValue {
 
 /// The most bytes of a value: the dense stores hold one per setting. Exactly this on a target
 /// of 64-bit pointers; less where pointers are narrower (the browser).
-pub const SETTING_VALUE_BYTES: usize = 24;
+pub(crate) const SETTING_VALUE_BYTES: usize = 24;
 
 const _: () = assert!(core::mem::size_of::<SettingValue>() <= SETTING_VALUE_BYTES);
 
@@ -399,6 +399,33 @@ const KEY_LETTERS: &[u8; 37] = b"abcdefghijklmnopqrstuvwxyz0123456789_";
 /// The base of the number: the count of letters.
 const KEY_BASE: u128 = 37;
 
+/// Whether the greatest number of a key, 37^`NAME_KEY_MAX_BYTES` − 1, fits the bytes of a
+/// packed key (more than 16 of them, the third limb holding the rest).
+const fn packed_key_fits() -> bool {
+    let mut limbs = [1_u64, 0, 0];
+    let mut letters = 0;
+    while letters < t3dd_base::NAME_KEY_MAX_BYTES {
+        let mut carry: u128 = 0;
+        let mut at = 0;
+        while at < limbs.len() {
+            let wide = limbs[at] as u128 * KEY_BASE + carry;
+            limbs[at] = wide as u64;
+            carry = wide >> 64;
+            at += 1;
+        }
+        if carry != 0 {
+            return false;
+        }
+        letters += 1;
+    }
+    let high_bits = PACKED_KEY_BYTES * 8 - 128;
+    high_bits < 64 && limbs[2] < (1_u64 << high_bits)
+}
+
+// The alphabet has one letter per digit, and the longest key fits the packed bytes.
+const _: () = assert!(KEY_LETTERS.len() as u128 == KEY_BASE);
+const _: () = assert!(PACKED_KEY_BYTES > 16 && packed_key_fits());
+
 impl PackedKey {
     /// The key `key`, packed.
     pub fn pack(key: NameKey) -> Self {
@@ -602,7 +629,7 @@ pub fn choice_value(rank: usize) -> SettingValue {
 }
 
 /// The rank of the closed choice `value`, below `count`.
-pub fn choice_rank(value: &SettingValue, count: usize) -> Result<usize, KindMismatch> {
+pub(crate) fn choice_rank(value: &SettingValue, count: usize) -> Result<usize, KindMismatch> {
     match *value {
         SettingValue::Choice(rank) if usize::from(rank) < count => Ok(usize::from(rank)),
         _ => Err(KindMismatch),

@@ -148,7 +148,12 @@ const REGISTRY_FIELDS: &[FieldDesc] = &[
     bounded_u32("max_list_items", 1, 1_048_576, Unit::Count("count(items)")),
     bounded_u32("max_profile_depth", 1, 64, Unit::Count("count(profiles)")),
     FieldDesc::of::<ProfileLimitPolicy>("profile_limit_policy"),
-    bounded_u32("suggestions", 0, 16, Unit::Count("count(names)")),
+    bounded_u32(
+        "suggestions",
+        0,
+        crate::index::SUGGESTIONS_MAX as u64,
+        Unit::Count("count(names)"),
+    ),
     bounded_u32("suggestion_max_distance", 0, 8, Unit::Count("count(edits)")),
     bounded_u32("fact_settle_ms", 0, 60_000, Unit::Millisecond),
     bounded_u32(

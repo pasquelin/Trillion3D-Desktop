@@ -56,7 +56,7 @@ impl fmt::Display for AddressInvalid {
 impl std::error::Error for AddressInvalid {}
 
 /// Splits `text` into the name of a setting and its address.
-pub fn split_address(text: &str) -> Result<(&str, Address), AddressInvalid> {
+pub(crate) fn split_address(text: &str) -> Result<(&str, Address), AddressInvalid> {
     let Some((name, address)) = text.split_once('@') else {
         return Ok((text, Address::Common));
     };

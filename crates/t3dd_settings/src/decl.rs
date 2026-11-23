@@ -419,19 +419,17 @@ pub trait SettingSetValue: Reflect {
     fn clone_set(&self) -> Box<dyn SettingSetValue>;
     /// The value of the key of rank `key` of the setting per key at `field`. A set without
     /// such a setting reads nothing.
-    fn read_keyed(&self, field: FieldIndex, key: usize) -> SettingValue {
-        let _ = (field, key);
+    fn read_keyed(&self, _field: FieldIndex, _key: usize) -> SettingValue {
         SettingValue::Empty
     }
     /// Writes the key of rank `key` of the setting per key at `field`; never converts. A set
     /// without such a setting refuses.
     fn write_keyed(
         &mut self,
-        field: FieldIndex,
-        key: usize,
-        value: &SettingValue,
+        _field: FieldIndex,
+        _key: usize,
+        _value: &SettingValue,
     ) -> Result<(), KindMismatch> {
-        let _ = (field, key, value);
         Err(KindMismatch)
     }
 }
