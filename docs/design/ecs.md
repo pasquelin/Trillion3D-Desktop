@@ -5245,6 +5245,39 @@ statut et le bloc « Validation » ne changent pas.
 | 10 | API publique de L3 en plus : `create_reserved_now`, `cancel_reserved`, `remove_now`, `place` et `EntityPlace`, `has`, `contains`, `is_enabled` et `set_enabled_now`, `for_each_target` et `for_each_source`, `reserve_rows`, `StorageShare::{blocks, groups, rows, entity_at}`, `StoreRead::{block, block_mut}`, `ReflectedValues`, `BundleValue` et `BundleVisitor` | §4 |
 | 11 | les blocs du monde sont comptés dans leurs comptes mémoire (`ecs.storage`…) dès L3 : par le chemin compté de `t3dd_alloc` s'il en a un pour des blocs, sinon par les fonctions de comptage que `t3dd_alloc` rend publiques (`core.md` amendement 19) | §3.22.8, §9 |
 
+**Amendement 8 (2026-11-23, validé par DEC-233)** : ce que `commandes-L1` demande à la réflexion.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | trois drapeaux de champ : `FieldFlags::UNTRUSTED` (texte venu d'un client, jamais recopié dans une description), `TRUSTED` (texte du moteur, sûr) et `PATH` (un chemin de fichier : la porte le refuse dans une commande de jeu) ; attributs de dérivation `untrusted`, `trusted`, `path`. `commandes-L1` écrit les drapeaux dans `crates/t3dd_reflect/src/desc.rs` ; `ecs-L2` écrit les attributs | §3.14, §4 |
+
+**Amendement 9 (2026-11-23, validé par DEC-233)** : ce que la relecture d'`ecs-L2` a trouvé.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | nom d'une variante en `snake_case` : une suite de capitales forme un seul mot (`RGB` → `rgb`, `HDRPq` → `hdr_pq`, `Foo_Bar` → `foo_bar`) ; un nom ainsi produit est stable, il s'écrit dans les fichiers | §3.14 |
+| 2 | la dérivation refuse à la compilation, à l'endroit du nom ou de l'attribut : deux champs, deux variantes ou un alias de même nom ; `range` sur un champ qui n'est pas un nombre, `length` ou `pattern` sur un champ qui n'est ni un texte ni une liste, ou sur une enveloppe ; une clé autre que `default` à côté de `skip` ; un format de code temporel invalide (cadence nulle, images sautées hors de 30000/1001 et 60000/1001) | §3.14 |
+| 3 | la plage posée sur un champ enveloppe s'écrit dans le genre du champ enveloppé (lu à la compilation dans le descripteur de l'enveloppe), puis se croise avec la plage intérieure (amendement 3, point 8) | §3.14 |
+| 4 | la valeur de départ d'une structure suit la règle du §3.14 : chaque champ a un `default` ou un type qui a une valeur de départ (`starting()`, lu à l'exécution) ; le descripteur ne montre un défaut que pour un champ qui porte `default` | §3.14 |
+
+**Amendement 10 (2026-11-23, validé par DEC-233)** : ce que les tests de `commandes-L1` ont trouvé.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | le lecteur de la réflexion applique en entrée la règle des entiers de 64 bits (`commandes.md` §3.3.1), sous une seule forme, celle du schéma : un entier dont la plage dépasse 2⁵³ se lit seulement en texte décimal, un entier dont la plage tient dans 2⁵³ seulement en nombre JSON ; l'autre forme est refusée avec le code de genre faux. Le lecteur et le schéma disent ainsi la même chose. La règle vaut pour l'entrée JSON des commandes (`ReflectSeed` pose `with_one_integer_form()`), pas pour le format texte des fichiers, qui lit un entier en nombre ; un compteur passé en argument reçoit une plage sous 2⁵³ et reste un nombre. Écrit par `commandes-L1` (le lecteur de `t3dd_reflect`, permis à ce lot pour cela), avec les deux entrées rendues à `validator_agrees_with_schema` | §3.14, `commandes.md` §3.3.1 |
+
+**Amendement 11 (2026-11-23, validé par DEC-233)** : ce que la relecture d'`ecs-L3` a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | `EcsRules::chunk_target_bytes` est un `Option<u32>` : `None` (le défaut) la dérive de `chunk_l1_fraction` × le cache L1 lu, dans `bounded()` ; `bounded()` borne chaque champ par ses constantes MIN et MAX, fractions comprises | §3.3, §9 |
+| 2 | empreinte d'identité : une référence vers une entité détruite s'écrit avec une étiquette à elle, distincte de celle d'une entité vivante sans identité ; les cibles d'un lien non ordonné s'écrivent dans l'ordre de leur identité (un ensemble, le même quel que soit l'ordre de pose) ; un lien ordonné (L5) garde son ordre | §3.20 |
+| 3 | `fingerprint_components` rend aussi le nombre total de types couverts, pour qu'un appelant sache que sa place était trop courte | §4 |
+| 4 | au gel, une table nom ou alias → clé refuse deux types de même nom, de même alias, ou un alias égal au nom d'un autre ; `type_by_name` la lit, sans parcours | §3.13 |
+| 5 | `StoreRead::block_mut` refuse un type tenu par un index (`StableIdentity`) : une identité ne change que par le monde, qui tient l'index | §3.19 |
+| 6 | option `cell-key-128` : le repli sur 64 bits mélange les 128 bits par un vrai hachage (un tour de `draw::block`), au lieu d'un XOR qui fait se croiser les champs ; les valeurs publiées du test changent | §3.22 |
+| 7 | des variantes d'`EcsError` justes pour un numéro d'archétype inconnu, l'échec d'ouverture d'un compte mémoire et le débordement d'une colonne, au lieu de `UnknownType` et `Full` | §4 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
