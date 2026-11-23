@@ -36,6 +36,10 @@ pub(crate) struct ScriptInboxes {
 struct ScriptInbox {
     run: u32,
     job: JobId,
+    #[expect(
+        clippy::vec_box,
+        reason = "the box of a call moves from the outbound queue to its script, never copied"
+    )]
     answers: Vec<Box<Envelope>>,
 }
 
@@ -61,6 +65,10 @@ impl ScriptInboxes {
         }
     }
 
+    #[expect(
+        clippy::vec_box,
+        reason = "the box of a call moves from the outbound queue to its script, never copied"
+    )]
     fn take(&self, run: u32) -> Vec<Box<Envelope>> {
         self.inboxes
             .lock()

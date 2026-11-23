@@ -12,6 +12,7 @@ mod catalog;
 mod gate;
 mod history;
 mod jobs;
+mod lot;
 mod play;
 
 use core::any::{Any, TypeId};
@@ -337,15 +338,22 @@ fn demo_edit(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut EditCtx<'_>) ->
         documents.get_mut(document).and_then(|access| {
             let test = access.as_any_mut().downcast_mut::<TestDocument>()?;
             let before = test.value;
-            test.value = args.value;
-            test.revision += 1;
+            if before != args.value {
+                test.value = args.value;
+                test.revision += 1;
+            }
             Some(before)
         })
     })?;
     let before = before.ok_or_else(crate::history::unknown_document)?;
-    let scope = *ctx.scope();
-    let recorded = ctx.steps().record(
-        &scope,
+    if before == args.value {
+        // Nothing changes: no step, no event.
+        value_as_mut::<ValueResult>(out)
+            .ok_or_else(crate::gate::internal)?
+            .value = before;
+        return Ok(Applied::Unchanged);
+    }
+    let recorded = ctx.record_step(
         document,
         Box::new(SetValue {
             before,

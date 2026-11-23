@@ -81,6 +81,8 @@ reflected_struct! {
         pub module: String [.with_flags(FieldFlags::TRUSTED)],
         /// Whether it is available now.
         pub available: bool,
+        /// Why it is not: the code and the message its call would answer.
+        pub reason: String [.with_flags(FieldFlags::TRUSTED)],
     }
 }
 
@@ -106,7 +108,7 @@ fn command_list(
         0 => LiveSettings::get(&registry.live.list_limit),
         limit => limit.min(limit_max),
     };
-    let page = result::<ListResult>(out)?;
+    let mut page = ListResult::default();
     let mut rank = 0_u32;
     for (id, command) in registry.commands.iter().enumerate() {
         let decl = command.decl;
@@ -115,7 +117,19 @@ fn command_list(
                 u32::try_from(id).unwrap_or(u32::MAX),
             ))
             .unwrap_or_default();
-        let available = module.is_empty() || registry.module_on(module) != Some(false);
+        // The greying reads the availability the gate reads: the same function, the same
+        // code, the same reason.
+        let unavailable = if !module.is_empty() && registry.module_on(module) == Some(false) {
+            Some(format!(
+                "{}: the module {module} is off",
+                codes::MODULE_OFF.as_str()
+            ))
+        } else {
+            decl.available
+                .and_then(|available| available(ctx).err())
+                .map(|error| format!("{}: {}", error.code().as_str(), error.0))
+        };
+        let available = unavailable.is_none();
         let keep = args
             .domain
             .as_deref()
@@ -148,8 +162,10 @@ fn command_list(
             phase: decl.phase.as_str().to_owned(),
             module: module.to_owned(),
             available,
+            reason: unavailable.unwrap_or_default(),
         });
     }
+    *result::<ListResult>(out)? = page;
     Ok(Applied::Done)
 }
 

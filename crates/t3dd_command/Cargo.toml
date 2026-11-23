@@ -47,6 +47,7 @@ serde_json = { workspace = true }
 # for the tests that prove the boundary and node 1 allocate nothing.
 [dev-dependencies]
 allocation-counter = { workspace = true }
+jsonschema = { workspace = true }
 
 [lints]
 workspace = true

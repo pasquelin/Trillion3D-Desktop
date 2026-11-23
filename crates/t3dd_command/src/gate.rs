@@ -642,7 +642,8 @@ impl Registry {
             self.plan_now(&mut envelope, decl, None);
             return CallTicket::Ready(envelope);
         }
-        let to_job = decl.phase == Phase::Background || matches!(decl.entry, Entry::Persist(_));
+        let to_job = decl.phase == Phase::Background
+            || matches!(decl.entry, Entry::Persist(_) | Entry::Background { .. });
         if to_job && !envelope.dry_run {
             self.start_job(&mut envelope, decl, wait_ms);
             return CallTicket::Ready(envelope);

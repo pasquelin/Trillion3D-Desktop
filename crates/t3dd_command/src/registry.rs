@@ -758,9 +758,6 @@ impl Registry {
         self.storage.as_ref()
     }
 
-    /// Takes the next envelope that waits for its caller: the one consumer of the outbound
-    /// queue (the endpoint or the interface).
-
     /// The time base registered under `name`.
     pub fn time_base(
         &self,

@@ -12,8 +12,11 @@ use t3dd_reflect::{FieldDesc, FieldFlags, NumericRange, TypeDesc, TypeKind, Valu
 /// The dialect of the schemas.
 pub const SCHEMA_DIALECT: &str = "https://json-schema.org/draft/2020-12/schema";
 
-/// The pattern of a 64-bit integer written as a decimal text.
-pub const WIDE_INTEGER_PATTERN: &str = "^-?[0-9]{1,20}$";
+/// The pattern of a signed 64-bit integer written as a decimal text.
+pub const WIDE_INTEGER_PATTERN: &str = "^-?[0-9]{1,19}$";
+
+/// The pattern of an unsigned 64-bit integer written as a decimal text: no sign.
+pub const WIDE_UNSIGNED_PATTERN: &str = "^[0-9]{1,20}$";
 
 /// The deepest a schema goes into nested types: a recursive type stops there, its deeper
 /// values described as any JSON value. A bound of structure, not of behaviour.
@@ -276,7 +279,12 @@ impl Writer {
                     && !range.is_some_and(NumericRange::within_exact_json_integers);
                 if wide {
                     map.insert("type".to_owned(), Value::from("string"));
-                    map.insert("pattern".to_owned(), Value::from(WIDE_INTEGER_PATTERN));
+                    let pattern = if signed {
+                        WIDE_INTEGER_PATTERN
+                    } else {
+                        WIDE_UNSIGNED_PATTERN
+                    };
+                    map.insert("pattern".to_owned(), Value::from(pattern));
                     map.insert(
                         "x-t3dd-int".to_owned(),
                         Value::from(if signed { "i64" } else { "u64" }),

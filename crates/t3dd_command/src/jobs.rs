@@ -310,6 +310,10 @@ impl JobTask {
 }
 
 /// What one step of a job gives back to the runner.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the task moves back to the runner once per step; a box would allocate at each step"
+)]
 pub enum JobPoll {
     /// More to do: take it again.
     Continue(JobTask),
