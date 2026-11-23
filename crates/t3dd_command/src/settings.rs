@@ -55,6 +55,9 @@ pub mod defaults {
     pub const JOB_MAX_RUNNING: u32 = INBOUND_CAPACITY;
     /// `job.checkpoint_kept`: the last cut renders, without filling the disk.
     pub const JOB_CHECKPOINT_KEPT: u32 = 4;
+    /// `job.checkpoint_lock_grace_ms`: a lock of a checkpoint left alone is erased only once
+    /// this old, well past the moment between its creation and its taking.
+    pub const JOB_CHECKPOINT_LOCK_GRACE_MS: u32 = 60_000;
     /// `event.ring_capacity`: a few seconds of a frequent topic.
     pub const EVENT_RING_CAPACITY: u32 = 1024;
     /// `event.max_subscriptions`.
@@ -155,6 +158,8 @@ pub mod bounds {
     pub const SESSION_ARGS_LOG_BYTES: (u64, u64) = (0, 1 << 30);
     /// `job.checkpoint_kept`: per job.
     pub const JOB_CHECKPOINT_KEPT: (u32, u32) = (1, 1024);
+    /// `job.checkpoint_lock_grace_ms`: from one second to a day.
+    pub const JOB_CHECKPOINT_LOCK_GRACE_MS: (u32, u32) = (1_000, 86_400_000);
     /// `job.wait_max_ms`, `event.read_wait_max_ms`.
     pub const WAIT_MAX_MS: (u32, u32) = (0, 3_599_000);
     /// `job.finished_kept`.
@@ -257,6 +262,8 @@ pub struct CommandSettingsValues {
     pub job_max_running: u32,
     /// `job.checkpoint_kept`.
     pub job_checkpoint_kept: u32,
+    /// `job.checkpoint_lock_grace_ms`.
+    pub job_checkpoint_lock_grace_ms: u32,
     /// `event.ring_capacity`.
     pub event_ring_capacity: u32,
     /// `event.max_subscriptions`.
@@ -319,6 +326,7 @@ impl CommandSettingsValues {
             job_finished_kept: defaults::JOB_FINISHED_KEPT,
             job_max_running: defaults::JOB_MAX_RUNNING,
             job_checkpoint_kept: defaults::JOB_CHECKPOINT_KEPT,
+            job_checkpoint_lock_grace_ms: defaults::JOB_CHECKPOINT_LOCK_GRACE_MS,
             event_ring_capacity: defaults::EVENT_RING_CAPACITY,
             event_max_subscriptions: defaults::EVENT_MAX_SUBSCRIPTIONS,
             event_read_limit: defaults::EVENT_READ_LIMIT,
@@ -443,6 +451,8 @@ pub enum SettingField {
     JobMaxRunning,
     /// `link.max_waiting_calls`.
     MaxWaitingCalls,
+    /// `job.checkpoint_lock_grace_ms`.
+    JobCheckpointLockGraceMs,
 }
 
 /// The bytes a path setting may hold: the long paths of Windows (32 767 units), the
@@ -574,6 +584,7 @@ pub(crate) struct LiveSettings {
     pub(crate) job_finished_kept: AtomicU32,
     pub(crate) job_max_running: AtomicU32,
     pub(crate) job_checkpoint_kept: AtomicU32,
+    pub(crate) job_checkpoint_lock_grace_ms: AtomicU32,
     pub(crate) event_ring_capacity: AtomicU32,
     pub(crate) event_max_subscriptions: AtomicU32,
     pub(crate) event_read_limit: AtomicU32,
@@ -611,6 +622,7 @@ impl LiveSettings {
             job_finished_kept: AtomicU32::new(0),
             job_max_running: AtomicU32::new(0),
             job_checkpoint_kept: AtomicU32::new(0),
+            job_checkpoint_lock_grace_ms: AtomicU32::new(0),
             event_ring_capacity: AtomicU32::new(0),
             event_max_subscriptions: AtomicU32::new(0),
             event_read_limit: AtomicU32::new(0),
@@ -648,7 +660,7 @@ impl LiveSettings {
         changed: CommandSettingsChanged,
     ) -> CommandSettingsChanged {
         use SettingField as F;
-        let words: [(F, &AtomicU32, u32); 23] = [
+        let words: [(F, &AtomicU32, u32); 24] = [
             (
                 F::MaxWaitingCalls,
                 &self.max_waiting_calls,
@@ -676,6 +688,11 @@ impl LiveSettings {
                 F::JobCheckpointKept,
                 &self.job_checkpoint_kept,
                 values.job_checkpoint_kept,
+            ),
+            (
+                F::JobCheckpointLockGraceMs,
+                &self.job_checkpoint_lock_grace_ms,
+                values.job_checkpoint_lock_grace_ms,
             ),
             (
                 F::EventRingCapacity,

@@ -683,7 +683,7 @@ fn job_resume(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>
     // The job resumed is the caller's (its origin, its author, its scopes) under an
     // invocation of its own, drawn on the caller's thread before the files are reached and
     // kept when this call goes on as a job: its end answers the caller.
-    let caller = match ctx.site.spawned {
+    let mut caller = match ctx.site.spawned.take() {
         Some(caller) => caller,
         None => {
             let source = ctx.site.source.as_deref_mut().ok_or_else(no_source)?;
@@ -693,20 +693,21 @@ fn job_resume(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>
                 origin,
                 author,
                 grants,
-                reserved: None,
-                refused: None,
+                resume: crate::envelope::ResumeStep::Start,
+                taken: None,
             }
         }
     };
-    ctx.site.spawned = Some(caller);
     let mut envelope =
         crate::envelope::Envelope::new(caller.invocation, MAIN_TRACK, caller.origin, caller.author);
     envelope.grants = caller.grants;
-    let mut spawned = caller;
-    let resumed =
-        registry.resume_checkpoint(&mut ctx.site().files()?, &path, &mut envelope, &mut spawned);
-    // The place taken and the refusal, kept for the next run of this call.
-    ctx.site.spawned = Some(spawned);
+    let resumed = match ctx.site.files() {
+        Ok(mut files) => registry.resume_checkpoint(&mut files, &path, &mut envelope, &mut caller),
+        Err(error) => Err(error),
+    };
+    // Where the resume stands, kept for the next run of this call (and for the job this
+    // call goes on as, when it reaches its files there).
+    ctx.site.spawned = Some(caller);
     resumed?;
     if let Some(error) = envelope.error {
         return Err(error);

@@ -162,19 +162,33 @@ pub struct Envelope {
 }
 
 /// The caller of a job a call starts: its own invocation, drawn from the caller's source,
-/// and who the caller is.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// and who the caller is; and, for the resume of a checkpoint, where it stands from one run
+/// of the call to the next. Never copied: a place it holds is given back once.
+#[derive(PartialEq, Eq, Debug)]
 pub(crate) struct SpawnedCall {
     pub(crate) invocation: InvocationId,
     pub(crate) origin: CallOrigin,
     pub(crate) author: Author,
     pub(crate) grants: crate::endpoint::Grants,
-    /// The place of the job, taken before anything it needs is erased and kept from one run
-    /// of the call to the next; given back when the call ends without starting it.
-    pub(crate) reserved: Option<crate::ids::JobId>,
-    /// The runner refused the job: the run that follows puts back what it erased and says
-    /// why, never starting it again.
-    pub(crate) refused: Option<t3dd_base::ErrorCode>,
+    /// Where the resume of a checkpoint stands.
+    pub(crate) resume: ResumeStep,
+    /// The checkpoint this call took and has neither started nor given back: given back
+    /// when the call ends otherwise (cancelled, failed).
+    pub(crate) taken: Option<crate::persist::StoragePath>,
+}
+
+/// Where the resume of a checkpoint stands, from one run of its call to the next: the job
+/// is started once, whatever the runs.
+#[derive(PartialEq, Eq, Debug)]
+pub(crate) enum ResumeStep {
+    /// Nothing done yet.
+    Start,
+    /// Its place taken.
+    Reserved(crate::jobs::ReservedPlace),
+    /// The job started.
+    Started(crate::ids::JobId),
+    /// The runner refused the job: the checkpoint goes back.
+    Refused(t3dd_base::ErrorCode),
 }
 
 impl Envelope {
@@ -245,7 +259,7 @@ impl Envelope {
             kind: self.kind,
             counted: false,
             grants: self.grants,
-            spawned: self.spawned,
+            spawned: self.spawned.take(),
             args_ref: self.args_ref,
         })
     }
@@ -281,7 +295,8 @@ impl Envelope {
             kind: self.kind,
             counted: self.counted,
             grants: self.grants,
-            spawned: self.spawned,
+            // A copy never holds what the call took.
+            spawned: None,
             args_ref: self.args_ref,
         }
     }

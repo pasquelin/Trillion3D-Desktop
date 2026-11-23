@@ -1072,13 +1072,13 @@ impl Registry {
             Entry::Observe(handler) => {
                 let mut ctx = ObserveCtx { site, world: None };
                 let outcome = handler(args.as_ref(), result.as_mut(), &mut ctx);
-                spawned = ctx.site.spawned;
+                spawned = ctx.site.spawned.take();
                 outcome
             }
             Entry::Control(handler) => {
                 let mut ctx = ControlCtx { site, world: None };
                 let outcome = handler(args.as_ref(), result.as_mut(), &mut ctx);
-                spawned = ctx.site.spawned;
+                spawned = ctx.site.spawned.take();
                 outcome
             }
             _ => Err(built(
