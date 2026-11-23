@@ -563,6 +563,14 @@ fn check_decl(decl: &'static CommandDecl) -> Result<(), RegistrationError> {
     if !decl.details.is_empty() && decl.details == decl.summary {
         return Err(invalid("its details say more than its summary"));
     }
+    if decl.apply.is_some()
+        && (decl.scope != Scope::Track
+            || !matches!(decl.entry, crate::decl::Entry::Background { .. }))
+    {
+        return Err(invalid(
+            "the end of a job applied at a boundary is the end of a background job of scope track",
+        ));
+    }
     if decl.args.default_value.is_none() {
         return Err(invalid("its arguments have no starting value"));
     }
