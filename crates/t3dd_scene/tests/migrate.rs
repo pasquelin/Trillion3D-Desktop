@@ -672,6 +672,43 @@ fn a_renamed_b(block: &mut BlockValue<'_>) -> Result<(), MigrationError> {
     Ok(())
 }
 
+/// Sets aside `a` inside the table `b` of a lamp.
+fn a_of_b_aside(block: &mut BlockValue<'_>) -> Result<(), MigrationError> {
+    if let Some(mut b) = block.table("b") {
+        b.set_aside("a");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_field_leaving_under_another_name_frees_its_name() -> Outcome {
+    // `a` is renamed onto `b`, whose field `a` set aside comes up: `a` is leaving.
+    static LEAVING: &[MigrationStep] = t3dd_scene::scene_migrations! {
+        "test.lamp": 1 => 2, "a of b set aside",
+            run: a_of_b_aside,
+            fixture: ("b = { a = 1 }", "b = {}");
+        "test.lamp": 2 => 3, "a renamed b",
+            run: a_renamed_b,
+            fixture: ("a = 1", "b = 1");
+    };
+    let mut registry = MigrationRegistry::new();
+    registry.declare(LEAVING)?;
+    let (records, _) = read_with(
+        &one_object(
+            "\n[object.\"test.lamp@1\"]\npower = 5.0\nmode = \"steady\"\na = 1\nb = { a = 2 }\n",
+        ),
+        &registry,
+    )?;
+    assert!(records.kept.is_empty(), "{:?}", records.kept);
+    let a: Vec<&(String, String, String)> = records
+        .unknown
+        .iter()
+        .filter(|(_, name, _)| name == "a")
+        .collect();
+    assert_eq!(a, vec![&("#".to_owned(), "a".to_owned(), "2".to_owned())]);
+    Ok(())
+}
+
 #[test]
 fn a_field_set_aside_brought_up_does_not_count_the_table_removed() -> Outcome {
     // The table removed does not count: its field set aside, of the same name, comes up.

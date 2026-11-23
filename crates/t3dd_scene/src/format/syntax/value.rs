@@ -359,8 +359,10 @@ impl ValueTree {
 
     /// Moves every field set aside under `id`, at any depth, to the end of the table `root`:
     /// a table replaced, removed or renamed never takes with it, nor moves, a field set aside.
+    /// `leaving`, a field that leaves under another name (`NONE` for none), frees its name,
+    /// as `id` does.
     #[cfg(feature = "engine")]
-    pub(crate) fn rescue_aside(&mut self, id: u32, root: u32) {
+    pub(crate) fn rescue_aside(&mut self, id: u32, root: u32, leaving: u32) {
         let mut pairs = core::mem::take(&mut self.copies);
         pairs.clear();
         let mut child = self.node(id).map_or(NONE, |node| node.first);
@@ -375,7 +377,7 @@ impl ValueTree {
                 let key = self.key(node);
                 let taken = self
                     .children(root)
-                    .any(|child| child != id && self.key(child) == key);
+                    .any(|child| child != id && child != leaving && self.key(child) == key);
                 if taken {
                     self.refuse_aside_name();
                 }

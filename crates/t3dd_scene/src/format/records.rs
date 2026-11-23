@@ -1777,8 +1777,8 @@ impl RecordReader {
         } = object;
         let desc = component.desc;
         let node = component.node;
-        // The tree is the file as read when no step ran on this block (nor, read through the
-        // tree, on any block of the object: a step of an object reaches every block).
+        // The tree is the file as read when no step ran on this block, nor any step of an
+        // object, which reaches every block.
         let mut from_file = !component.migrated && !*stepped;
         if migrate && component.version < desc.version {
             from_file = false;

@@ -5,7 +5,7 @@
 use crate::format::syntax::events::DriveMode;
 use crate::format::syntax::read::component_key;
 use crate::format::syntax::scalars::write_key;
-use crate::format::syntax::value::{NodeKind, ValueTree};
+use crate::format::syntax::value::{NONE, NodeKind, ValueTree};
 use crate::migrate::step::{MigrationError, ValueOp};
 
 /// The value of one block (one component of one object), to change in place.
@@ -86,7 +86,7 @@ impl<'t> BlockValue<'t> {
             if self.tree.children(child).next().is_none() {
                 return Some(child);
             }
-            self.drop_child(child);
+            self.drop_child(child, NONE);
         }
         if self.takes_aside_name(field) {
             return None;
@@ -105,9 +105,10 @@ impl<'t> BlockValue<'t> {
         taken
     }
 
-    /// Takes `child` out of the block, the fields set aside inside it kept with the block.
-    fn drop_child(&mut self, child: u32) {
-        self.tree.rescue_aside(child, self.root);
+    /// Takes `child` out of the block, the fields set aside inside it kept with the block;
+    /// `leaving`, a field that leaves under another name (`NONE` for none), frees its name.
+    fn drop_child(&mut self, child: u32, leaving: u32) {
+        self.tree.rescue_aside(child, self.root, leaving);
         self.tree.unlink(self.node, child);
     }
 
@@ -142,7 +143,7 @@ impl<'t> BlockValue<'t> {
     /// Sets `field` to the TOML value `value` (`2.5`, `"text"`, `[1, 2]`, `{ a = 1 }`).
     pub fn set_value(&mut self, field: &str, value: &str) -> Result<(), MigrationError> {
         if let Some(child) = self.child(field) {
-            self.drop_child(child);
+            self.drop_child(child, NONE);
         }
         if self.takes_aside_name(field) {
             return Err(MigrationError::NameSetAside);
@@ -184,7 +185,7 @@ impl<'t> BlockValue<'t> {
             return false;
         };
         if let Some(old) = self.child(to) {
-            self.drop_child(old);
+            self.drop_child(old, NONE);
         }
         if self.takes_aside_name(to) {
             return true;
@@ -203,10 +204,11 @@ impl<'t> BlockValue<'t> {
         let Some(child) = self.child(from) else {
             return false;
         };
+        // The field renamed leaves its name: a field set aside of that name may come up.
         if let Some(old) = self.child(to) {
-            self.drop_child(old);
+            self.drop_child(old, child);
         }
-        self.tree.rescue_aside(child, self.root);
+        self.tree.rescue_aside(child, self.root, NONE);
         if self.takes_aside_name(to) {
             return true;
         }
@@ -219,7 +221,7 @@ impl<'t> BlockValue<'t> {
     pub fn remove(&mut self, field: &str) -> bool {
         match self.child(field) {
             Some(child) => {
-                self.drop_child(child);
+                self.drop_child(child, NONE);
                 true
             }
             None => false,
