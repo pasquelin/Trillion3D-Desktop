@@ -116,7 +116,6 @@ fn names_and_aliases(
     entries: &[TypeEntry],
 ) -> Result<FastMap<&'static str, ComponentKey>, EcsError> {
     let mut names: FastMap<&'static str, ComponentKey> = FastMap::default();
-    let mut owners: FastMap<&'static str, &'static str> = FastMap::default();
     let keyed = || {
         entries
             .iter()
@@ -137,16 +136,15 @@ fn names_and_aliases(
     for (key, entry, name) in named.chain(aliased) {
         match names.get(name) {
             Some(&existing) if existing == key => {}
-            Some(_) => {
+            Some(&first) => {
                 return Err(EcsError::DuplicateType {
                     name,
-                    first: owners.get(name).copied().unwrap_or(""),
+                    first: entries.get(first.index()).map_or("", |owner| owner.module),
                     second: entry.module,
                 });
             }
             None => {
                 names.insert(name, key);
-                owners.insert(name, entry.module);
             }
         }
     }

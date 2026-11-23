@@ -465,18 +465,15 @@ impl World {
                 graph: &mut archetypes,
                 seen,
                 staged,
-                archetype: EMPTY_ARCHETYPE,
-                group: 0,
-                identity: None,
-                error: None,
+                walked: Walked {
+                    archetype: EMPTY_ARCHETYPE,
+                    group: 0,
+                    identity: None,
+                    error: None,
+                },
             };
             values.visit(&mut stage);
-            let walked = Walked {
-                archetype: stage.archetype,
-                group: stage.group,
-                identity: stage.identity,
-                error: stage.error,
-            };
+            let walked = stage.walked;
             let placed = place_staged(cells, &archetypes, reserved, walked, staged);
             if placed.is_err() {
                 unstage_all(cells, staged);
@@ -702,6 +699,7 @@ impl World {
     pub fn destroy_now(&mut self, entity: EntityHandle) -> Result<(), EcsError> {
         self.cells.entities()?.locate(entity)?;
         let mut cascade = mem::take(&mut self.cascade);
+        let mut records = mem::take(&mut self.records);
         cascade.clear();
         cascade.push(entity);
         let mut next = 0;
@@ -711,19 +709,17 @@ impl World {
             if !self.contains(doomed) {
                 continue;
             }
-            let mut records = mem::take(&mut self.records);
             records.clear();
             if let Err(error) = self.destroy_one(doomed, &mut cascade, &mut records) {
-                self.records = records;
                 outcome = Err(error);
                 break;
             }
             self.notify(&records, AppliedFrom::Immediate);
-            records.clear();
-            self.records = records;
         }
         cascade.clear();
+        records.clear();
         self.cascade = cascade;
+        self.records = records;
         outcome
     }
 
@@ -1413,10 +1409,7 @@ struct StageValues<'a> {
     graph: &'a mut ArchetypeGraph,
     seen: &'a mut BitSet,
     staged: &'a mut Vec<ComponentKey>,
-    archetype: ArchetypeId,
-    group: u128,
-    identity: Option<StableId>,
-    error: Option<EcsError>,
+    walked: Walked,
 }
 
 impl StageValues<'_> {
@@ -1439,7 +1432,7 @@ impl StageValues<'_> {
             return Err(EcsError::WrongType);
         }
         if Some(key) == cells.stable_key {
-            self.identity = Some(identity_of(&value)?);
+            self.walked.identity = Some(identity_of(&value)?);
         }
         match decl.storage {
             Storage::Dense => {
@@ -1447,10 +1440,12 @@ impl StageValues<'_> {
                     cells.stores.stage(key, value)?;
                     self.staged.push(key);
                     if decl.group_key {
-                        self.group = cells.stores.staged_group(key, group_of_key(cells, key)?)?;
+                        self.walked.group =
+                            cells.stores.staged_group(key, group_of_key(cells, key)?)?;
                     }
                 }
-                self.archetype = step_archetype(cells, self.graph, self.archetype, key, true)?;
+                self.walked.archetype =
+                    step_archetype(cells, self.graph, self.walked.archetype, key, true)?;
             }
             Storage::Keyed => {
                 cells.keyed(key)?.exclusive()?.stage(value)?;
@@ -1463,11 +1458,11 @@ impl StageValues<'_> {
 
 impl BundleVisitor for StageValues<'_> {
     fn component(&mut self, decl: &'static ComponentDecl, value: BundleValue<'_>) {
-        if self.error.is_some() {
+        if self.walked.error.is_some() {
             return;
         }
         if let Err(error) = self.stage(decl, value) {
-            self.error = Some(error);
+            self.walked.error = Some(error);
         }
     }
 }
@@ -1512,10 +1507,11 @@ fn place_staged(
     };
     // Every value is accepted and the row is taken: nothing refuses past this point.
     for &key in staged {
-        if cells.keyed.get(key.index()).is_some_and(Option::is_some) {
-            cells.keyed(key)?.exclusive()?.insert_staged(handle)?;
-        } else {
-            cells.stores.push_staged(key, archetype, row)?;
+        match cells.keyed(key) {
+            Ok(keyed) => {
+                keyed.exclusive()?.insert_staged(handle)?;
+            }
+            Err(_) => cells.stores.push_staged(key, archetype, row)?,
         }
     }
     entities.place_reserved(handle, Location { archetype, row })?;

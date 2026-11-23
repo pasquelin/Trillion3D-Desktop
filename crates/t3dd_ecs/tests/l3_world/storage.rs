@@ -9,7 +9,7 @@ use crate::support::{
     Zone, at, facts, position_of, rules_with_chunk, test_types, test_world,
 };
 
-/// The size of a row of `Position`, and of an entity in the list of a chunk.
+/// The size of a row of `Position`.
 const POSITION_BYTES: u64 = 12;
 /// The size of an entity in the list of the entities of a chunk.
 const HANDLE_BYTES: u64 = 8;

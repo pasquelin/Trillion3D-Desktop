@@ -123,12 +123,14 @@ impl ArchetypeLayout {
     ) -> Result<(Row, SlotTaken), EcsError> {
         let chunk_rows = self.chunk_rows();
         let found = self.group_rank(key);
-        let (in_group, chunk_count) = match found {
+        // The rows of the group, its count of chunks, and the chunk its next row falls in.
+        let (in_group, chunk_count, next_chunk) = match found {
             Ok(rank) => {
                 let group = self.groups.get(rank).ok_or(EcsError::NoSuchRow)?;
-                (group.len, group.chunks.len())
+                let next = group.chunks.get(as_index(group.len / chunk_rows)).copied();
+                (group.len, group.chunks.len(), next)
             }
-            Err(_) => (0, 0),
+            Err(_) => (0, 0, None),
         };
         let needs_chunk = in_group % chunk_rows == 0;
         let position = u32::try_from(chunk_count).map_err(|_| EcsError::ColumnFull)?;
@@ -139,13 +141,7 @@ impl ArchetypeLayout {
         let slot = if needs_chunk {
             *self.free_slots.last().ok_or(EcsError::NoSuchRow)?
         } else {
-            let chunks = found
-                .ok()
-                .and_then(|rank| self.groups.get(rank))
-                .map_or(&[][..], |group| &group.chunks[..]);
-            *chunks
-                .get(as_index(in_group / chunk_rows))
-                .ok_or(EcsError::NoSuchRow)?
+            next_chunk.ok_or(EcsError::NoSuchRow)?
         };
         let offset = in_group % chunk_rows;
         let row =

@@ -159,6 +159,19 @@ impl HashVisitor<'_, '_> {
     fn stable(&mut self, value: StableId) {
         self.hasher.update(&value.to_bits().to_le_bytes());
     }
+
+    /// Writes what a reference names, for a fingerprint of identity.
+    fn named(&mut self, target: &Target) {
+        match *target {
+            Target::Identity(id) => {
+                self.byte(tag::STABLE_ID);
+                self.stable(id);
+            }
+            Target::WithoutIdentity => self.byte(tag::ENTITY_WITHOUT_IDENTITY),
+            Target::Destroyed => self.byte(tag::ENTITY_DESTROYED),
+            Target::Dangling => self.byte(tag::ENTITY_DANGLING),
+        }
+    }
 }
 
 impl ValueVisitor for HashVisitor<'_, '_> {
@@ -242,14 +255,7 @@ impl ValueVisitor for HashVisitor<'_, '_> {
                 self.byte(tag::ENTITY);
                 self.word(u64::from(value.index()) | (u64::from(value.generation().get()) << 32));
             }
-            References::ByIdentity(cells) => match identity_of(cells, handle) {
-                Target::Identity(id) => {
-                    self.byte(tag::STABLE_ID);
-                    self.stable(id);
-                }
-                Target::WithoutIdentity => self.byte(tag::ENTITY_WITHOUT_IDENTITY),
-                Target::Destroyed => self.byte(tag::ENTITY_DESTROYED),
-            },
+            References::ByIdentity(cells) => self.named(&identity_of(cells, handle)),
         }
     }
 
@@ -307,10 +313,15 @@ enum Target {
     WithoutIdentity,
     /// An entity no longer live.
     Destroyed,
+    /// The dangling handle: the target of a link whose target was destroyed.
+    Dangling,
 }
 
 /// What `entity` is for a fingerprint of identity: its stable identity, read in its column.
 fn identity_of(cells: &WorldCells, entity: EntityHandle) -> Target {
+    if entity == EntityHandle::DANGLING {
+        return Target::Dangling;
+    }
     let Some(location) = cells
         .entities()
         .ok()
@@ -326,11 +337,11 @@ fn identity_of(cells: &WorldCells, entity: EntityHandle) -> Target {
 
 /// The key a target of a link is sorted by in a fingerprint of identity: its identity, then
 /// the classes without one.
-fn target_order(cells: &WorldCells, target: EntityHandle) -> u128 {
-    match identity_of(cells, target) {
+fn target_order(target: &Target) -> u128 {
+    match *target {
         Target::Identity(id) => id.to_bits(),
         Target::WithoutIdentity => 0,
-        Target::Destroyed => 1,
+        Target::Destroyed | Target::Dangling => 1,
     }
 }
 
@@ -359,9 +370,11 @@ fn walk_value(
                         hasher: &mut hasher,
                         references,
                     };
-                    pair.entity(target.raw());
+                    // Read once: what the target names gives both its bytes and its order.
+                    let named = identity_of(cells, target);
+                    pair.named(&named);
                     payload.visit(&mut pair);
-                    sorted.push((target_order(cells, target), hasher.finish()));
+                    sorted.push((target_order(&named), hasher.finish()));
                 });
                 sorted.sort_unstable();
                 visitor.byte(tag::LINK_SET);
