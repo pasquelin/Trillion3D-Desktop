@@ -15,11 +15,42 @@ design = "docs/design/ordonnanceur.md"
 # Part of the foundation (docs/design/ordonnanceur.md §3.2): no project runs without
 # running its systems.
 kind = "socle"
+# Compiled for the browser too (docs/design/workspace.md §15.18): threads come from a
+# `ThreadProvider`, the clock from t3dd_base, and the code that starts a thread of the system
+# or sets its timer slack is under `cfg(not(target_family = "wasm"))`.
+web-target = true
+# The interface shows t3dd_base (the clock's instants and durations, the error codes),
+# t3dd_alloc (the arena lent to each task), and t3dd_topology (the topology the scheduler
+# starts from, the classes of threads).
+public-deps = ["t3dd_base", "t3dd_alloc", "t3dd_topology"]
 
 # Each lot of docs/design/ordonnanceur.md adds the lines of the dependencies its code
 # starts to use, with their targets from §10 (DEC-234, amendment 2), and names in
 # `public-deps` those its interface shows. The `allocation-probe` option (§3.17) comes with
-# its lot, with the dependency it turns on.
+# its lot, with the dependency it turns on. Lot L2: the core of the scheduler. The global
+# queues and the inboxes are the `BoundedQueue` of t3dd_collections (amendment 2); the
+# borrows checked at run time, without waiting, of `atomic_refcell` hold the cells a thread
+# owns and others read rarely; the journal says what the scheduler refuses.
+[dependencies]
+t3dd_base = { path = "../t3dd_base" }
+t3dd_alloc = { path = "../t3dd_alloc" }
+t3dd_collections = { path = "../t3dd_collections" }
+t3dd_journal = { path = "../t3dd_journal" }
+t3dd_topology = { path = "../t3dd_topology" }
+atomic_refcell = { workspace = true }
+
+# Linux (§3.23 point 5, frame.md §3.16): the timer slack of an attached thread, by the safe
+# `thread::set_current_timer_slack`.
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { workspace = true }
+
+# For the tests only, never in what the crate ships: the allocator that counts every
+# allocation of the process (the hot paths allocate nothing), the allocations of one thread,
+# and the interleavings of the queue of a participant explored by the model checker.
+[dev-dependencies]
+t3dd_alloc = { path = "../t3dd_alloc", features = ["counting"] }
+allocation-counter = { workspace = true }
+loom = { workspace = true }
 
 [lints]
 workspace = true

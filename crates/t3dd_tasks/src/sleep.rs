@@ -1,0 +1,328 @@
+//! Sleep, wake, spin (§3.9): a worker with nothing to do costs nothing. The primitive is
+//! `park` and `unpark` of the standard library, without a lock or an allocation, known only
+//! here and by the loop that calls it (TM-5). Falling asleep in two steps loses no wake: the
+//! sleeper sets its bit, checks the queues again, then parks; the poster pushes, then reads
+//! the bits — a fence that orders everything between the two, so that one of them always
+//! sees the other. A post wakes one sleeper, and only when nobody of the family searches
+//! already; the one that finds work, if it was the last searching, wakes the next.
+//!
+//! The spinning before sleep is bounded in time: a multiple of the cost of a wake
+//! calibrated at start on the machine where it runs, capped by a fraction of the period of
+//! the image. The keeper of time: the service worker that sleeps last, when a deadline is
+//! set, parks until it.
+
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
+
+use atomic_refcell::AtomicRefCell;
+use t3dd_alloc::CacheAligned;
+use t3dd_base::{NanoDuration, Nanos};
+
+use crate::fixed::{TaskKind, TaskPayload};
+use crate::participant::{
+    Family, Shared, SpinCalibration, fraction_of, real_of, unpark_participant,
+};
+use crate::queue::ParticipantMask;
+
+/// The longest the calibration of the spinning lasts: an absolute bound of the design
+/// (§3.25 point 5), past which it stops with what it measured.
+pub const SPIN_CALIBRATION_MAX: NanoDuration = NanoDuration(20_000_000);
+
+/// The iterations of spinning between two reads of the clock: an invariant of the
+/// implementation (§9, constants); the duration of the spinning is a setting.
+pub(crate) const SPINS_PER_CLOCK_READ: u32 = 64;
+
+/// No deadline.
+const NO_DEADLINE: u64 = u64::MAX;
+
+/// What the ball of the calibration says.
+const BALL_IDLE: u32 = 0;
+const BALL_PING: u32 = 1;
+const BALL_PONG: u32 = 2;
+const BALL_DONE: u32 = 3;
+
+/// Sleep and wake of the participants.
+pub(crate) struct Sleep {
+    /// Per family, the workers asleep.
+    pub(crate) sleepers: [ParticipantMask; 2],
+    /// Per family, the workers searching for work.
+    searching: [CacheAligned<AtomicU32>; 2],
+    /// The keeper of time, plus one; 0 when none.
+    keeper: CacheAligned<AtomicU64>,
+    /// The deadline the keeper sleeps until, in `Nanos`.
+    deadline: CacheAligned<AtomicU64>,
+    /// What runs at the deadline.
+    deadline_task: AtomicRefCell<Option<(&'static TaskKind, TaskPayload)>>,
+    /// The cost of a wake calibrated at start, in nanoseconds; 0 before.
+    wake_cost_ns: AtomicU64,
+    /// What the calibration read.
+    pub(crate) calibration: AtomicRefCell<Option<SpinCalibration>>,
+    /// The ball the two workers of the calibration throw.
+    ball: CacheAligned<AtomicU32>,
+}
+
+impl Sleep {
+    /// The state of `participants` participants.
+    pub(crate) fn new(participants: usize) -> Self {
+        Self {
+            sleepers: core::array::from_fn(|_| ParticipantMask::new(participants)),
+            searching: core::array::from_fn(|_| CacheAligned(AtomicU32::new(0))),
+            keeper: CacheAligned(AtomicU64::new(0)),
+            deadline: CacheAligned(AtomicU64::new(NO_DEADLINE)),
+            deadline_task: AtomicRefCell::new(None),
+            wake_cost_ns: AtomicU64::new(0),
+            calibration: AtomicRefCell::new(None),
+            ball: CacheAligned(AtomicU32::new(BALL_IDLE)),
+        }
+    }
+
+    /// The workers of `family` searching now.
+    #[inline]
+    pub(crate) fn searching(&self, family: Family) -> u32 {
+        self.searching[family.index()].load(Ordering::SeqCst)
+    }
+
+    /// One more searches.
+    #[inline]
+    pub(crate) fn begin_search(&self, family: Family) {
+        self.searching[family.index()].fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// One searcher stops; whether it was the last.
+    #[inline]
+    pub(crate) fn end_search(&self, family: Family) -> bool {
+        self.searching[family.index()]
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+                Some(count.saturating_sub(1))
+            })
+            .is_ok_and(|before| before == 1)
+    }
+
+    /// The cost of a wake calibrated at start.
+    pub(crate) fn wake_cost(&self) -> NanoDuration {
+        NanoDuration(self.wake_cost_ns.load(Ordering::Relaxed))
+    }
+
+    /// The deadline set, if any.
+    #[inline]
+    pub(crate) fn deadline(&self) -> Option<Nanos> {
+        let at = self.deadline.load(Ordering::Acquire);
+        (at != NO_DEADLINE).then_some(Nanos(at))
+    }
+}
+
+/// Wakes one sleeper of `family`; whether one was woken. The one woken counts as searching.
+pub(crate) fn wake_one(shared: &Shared, family: Family, start: usize) -> bool {
+    let Some(sleeper) = shared.sleep.sleepers[family.index()].take_one(start) else {
+        return false;
+    };
+    shared.sleep.begin_search(family);
+    unpark_participant(shared, sleeper);
+    true
+}
+
+/// After a post for `family`: wakes sleepers when nobody of the family searches already
+/// (one for `chain`, more for `burst`).
+#[inline]
+pub(crate) fn notify(shared: &Shared, family: Family, start: usize) {
+    fence(Ordering::SeqCst);
+    if shared.sleep.searching(family) > 0 {
+        return;
+    }
+    let count = shared.tunables.wake_count.load(Ordering::Relaxed).max(1);
+    for _ in 0..count {
+        if !wake_one(shared, family, start) {
+            break;
+        }
+    }
+}
+
+/// Wakes up to `count` sleepers of `family` ahead of a frame (`prewake`): they spin, ready
+/// when the roots arrive.
+pub(crate) fn prewake(shared: &Shared, family: Family, count: u32) {
+    for at in 0..count {
+        if !wake_one(shared, family, at as usize) {
+            break;
+        }
+    }
+}
+
+/// Wakes every sleeper of both families (a stop, a measure of every core).
+pub(crate) fn wake_all(shared: &Shared) {
+    for family in Family::ALL {
+        while wake_one(shared, family, 0) {}
+    }
+}
+
+/// Spins until `has_work` says so or `spin` is spent, reading the clock every
+/// `SPINS_PER_CLOCK_READ` iterations; whether work came, and the time spun.
+#[inline]
+pub(crate) fn spin(
+    shared: &Shared,
+    spin: NanoDuration,
+    mut has_work: impl FnMut() -> bool,
+) -> (bool, NanoDuration) {
+    if spin.0 == 0 {
+        return (false, NanoDuration(0));
+    }
+    let started = shared.clock.now();
+    let mut iterations: u32 = 0;
+    loop {
+        if has_work() {
+            return (true, shared.clock.now().saturating_since(started));
+        }
+        core::hint::spin_loop();
+        iterations = iterations.wrapping_add(1);
+        if iterations.is_multiple_of(SPINS_PER_CLOCK_READ) {
+            let spent = shared.clock.now().saturating_since(started);
+            if spent >= spin {
+                return (false, spent);
+            }
+        }
+    }
+}
+
+/// Recomputes the spinning of each family from the cost of a wake and the period:
+/// `ratio × cost`, capped by `max_fraction × period`.
+pub(crate) fn refresh_spin(shared: &Shared) {
+    let cost = shared.sleep.wake_cost();
+    let period = NanoDuration(shared.tunables.frame_period_ns.load(Ordering::Relaxed));
+    let cap = fraction_of(period, real_of(&shared.tunables.spin_max_fraction));
+    for family in Family::ALL {
+        let ratio = real_of(&shared.tunables.spin_ratio[family.index()]);
+        let wanted = fraction_of(cost, ratio);
+        shared.tunables.spin_ns[family.index()].store(wanted.min(cap), Ordering::Relaxed);
+    }
+}
+
+impl Sleep {
+    /// Sets the deadline the keeper sleeps until, and what runs then; wakes the keeper so
+    /// that it counts again, or a sleeper of service that becomes one.
+    pub(crate) fn set_deadline(
+        shared: &Shared,
+        at: Option<(Nanos, &'static TaskKind, TaskPayload)>,
+    ) {
+        if let Ok(mut task) = shared.sleep.deadline_task.try_borrow_mut() {
+            *task = at.map(|(_, kind, payload)| (kind, payload));
+        }
+        shared.sleep.deadline.store(
+            at.map_or(NO_DEADLINE, |(when, _, _)| when.0),
+            Ordering::Release,
+        );
+        match shared.sleep.keeper.load(Ordering::Acquire) {
+            0 => {
+                wake_one(shared, Family::Service, 0);
+            }
+            keeper => unpark_participant(shared, usize::try_from(keeper - 1).unwrap_or(0)),
+        }
+    }
+
+    /// Becomes the keeper of time if a deadline is set and there is none: the deadline to
+    /// park until.
+    pub(crate) fn become_keeper(&self, me: usize) -> Option<Nanos> {
+        let deadline = self.deadline()?;
+        let mark = u64::try_from(me).ok()? + 1;
+        self.keeper
+            .compare_exchange(0, mark, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| deadline)
+    }
+
+    /// Leaves the role of keeper.
+    pub(crate) fn leave_keeper(&self, me: usize) {
+        if let Ok(mark) = u64::try_from(me) {
+            let _ = self
+                .keeper
+                .compare_exchange(mark + 1, 0, Ordering::AcqRel, Ordering::Acquire);
+        }
+    }
+
+    /// Takes what runs at the deadline, if it is past at `now`: once.
+    pub(crate) fn take_due(&self, now: Nanos) -> Option<(&'static TaskKind, TaskPayload)> {
+        let at = self.deadline.load(Ordering::Acquire);
+        if at == NO_DEADLINE || now.0 < at {
+            return None;
+        }
+        self.deadline
+            .compare_exchange(at, NO_DEADLINE, Ordering::AcqRel, Ordering::Acquire)
+            .ok()?;
+        self.deadline_task.try_borrow_mut().ok()?.take()
+    }
+}
+
+/// The pinger of the calibration (§3.9): `round_trips` wakes thrown to `ponger` and back,
+/// each timed; the median (or, too dispersed, the percentile of the setting) is the cost of
+/// a wake on this machine. Off the frame, at start; bounded by `SPIN_CALIBRATION_MAX`.
+pub(crate) fn calibrate_as_pinger(
+    shared: &Shared,
+    ponger: usize,
+    round_trips: u32,
+    max_dispersion: f64,
+    fallback_percentile: u32,
+) {
+    let ball = &shared.sleep.ball;
+    let started = shared.clock.now();
+    let mut samples: Vec<u64> = Vec::with_capacity(round_trips as usize);
+    'trips: for _ in 0..round_trips {
+        let thrown = shared.clock.now();
+        if thrown.saturating_since(started) > SPIN_CALIBRATION_MAX {
+            break;
+        }
+        ball.store(BALL_PING, Ordering::Release);
+        unpark_participant(shared, ponger);
+        while ball.load(Ordering::Acquire) != BALL_PONG {
+            let spent = shared.clock.now().saturating_since(started);
+            let Some(left) = SPIN_CALIBRATION_MAX.0.checked_sub(spent.0) else {
+                break 'trips;
+            };
+            std::thread::park_timeout(core::time::Duration::from_nanos(left));
+        }
+        samples.push(shared.clock.now().saturating_since(thrown).0);
+        ball.store(BALL_IDLE, Ordering::Release);
+    }
+    ball.store(BALL_DONE, Ordering::Release);
+    unpark_participant(shared, ponger);
+    let ended = shared.clock.now();
+    samples.sort_unstable();
+    let at = |percent: u64| -> u64 {
+        let last = samples.len().saturating_sub(1);
+        let index = usize::try_from(u64::try_from(last).unwrap_or(0) * percent / 100).unwrap_or(0);
+        samples.get(index).copied().unwrap_or(0)
+    };
+    let median = at(50);
+    let p90 = at(90);
+    let dispersed = t3dd_base::noise::real(p90) > max_dispersion * t3dd_base::noise::real(median);
+    let chosen = if dispersed {
+        at(u64::from(fallback_percentile))
+    } else {
+        median
+    };
+    shared.sleep.wake_cost_ns.store(chosen, Ordering::Relaxed);
+    if let Ok(mut report) = shared.sleep.calibration.try_borrow_mut() {
+        *report = Some(SpinCalibration {
+            round_trips: u32::try_from(samples.len()).unwrap_or(u32::MAX),
+            median: NanoDuration(median),
+            p90: NanoDuration(p90),
+            chosen: NanoDuration(chosen),
+            fallback_used: dispersed,
+            started,
+            ended,
+        });
+    }
+    refresh_spin(shared);
+}
+
+/// The ponger of the calibration: sends the ball back until the pinger says it is done.
+pub(crate) fn calibrate_as_ponger(shared: &Shared, pinger: usize) {
+    let ball = &shared.sleep.ball;
+    loop {
+        match ball.load(Ordering::Acquire) {
+            BALL_PING => {
+                ball.store(BALL_PONG, Ordering::Release);
+                unpark_participant(shared, pinger);
+            }
+            BALL_DONE => return,
+            _ if shared.stopping.load(Ordering::Acquire) => return,
+            _ => std::thread::park(),
+        }
+    }
+}

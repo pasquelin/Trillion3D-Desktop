@@ -1,0 +1,377 @@
+//! The attached threads (§3.10, §3.11): a thread the scheduler did not make, that owns a
+//! datum or a loop — the main thread, the conductor of the frame, a test, a tool. It gets its
+//! class posed and read back and its place in the list of threads; a `Main` or a
+//! `Participant` gets a place of participant, an arena and an inbox ranged by the same bands
+//! as every queue. A `Main` runs only what is bound to it, at its service point (`pump`); a
+//! `Participant` takes work like a worker while it waits — and, with zero worker threads, it
+//! is the only one that runs anything. Where the calling thread may not block (the main
+//! thread of the browser), no wait ever parks: it answers « not yet ».
+
+use core::marker::PhantomData;
+use core::num::{NonZeroU64, NonZeroUsize};
+use core::sync::atomic::Ordering;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use t3dd_alloc::WorkerArena;
+use t3dd_base::NanoDuration;
+use t3dd_collections::BoundedQueue;
+use t3dd_topology::{ReadBack, current_thread_class};
+
+use super::post::{Placed, Poster, post};
+use super::scheduler::{TaskHandle, set_current_timer_slack};
+use super::take::{Seeker, has_work};
+use super::worker::{Stage, run_found, run_pooled};
+use super::{Family, Occupant, ParticipantIndex, Shared, TaskContext, TaskError, take_class};
+use crate::counters::Counter;
+use crate::fixed::{PooledTask, TaskKind, TaskPayload, TaskTraits};
+use crate::queue::{Band, TaskRef};
+use crate::sleep::spin;
+use crate::threads::{CoreOccupancy, ThreadKind, ThreadRecord, ThreadState};
+
+/// The role of an attached thread: whether it runs tasks.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum AttachedRole {
+    /// It submits runs, receives their end by its port, sleeps the rest of the time: no
+    /// place of participant, no arena, no queue.
+    Conductor,
+    /// It runs only the tasks bound to it, at each turn of its loop; it never steals.
+    Main,
+    /// It takes work of the bands of a frame while it waits; named for the diagnostics.
+    Participant(&'static str),
+}
+
+/// The place of an attached thread that runs tasks: the affinity of a node or of a task of
+/// fixed payload bound to it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct AttachedId(pub(crate) usize);
+
+impl AttachedId {
+    /// Its place among the participants.
+    pub fn participant(self) -> ParticipantIndex {
+        ParticipantIndex(self.0)
+    }
+}
+
+/// What a turn of `pump` did.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct PumpReport {
+    /// The tasks run.
+    pub ran: u32,
+    /// Whether it stopped because nothing was left (otherwise its budget was spent).
+    pub idle: bool,
+}
+
+/// What a wait gave.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum WaitReport {
+    /// The task finished.
+    Done,
+    /// Not yet, and the calling thread may not block: the host asks again later.
+    NotYet,
+}
+
+/// An attached thread. It belongs to the thread that attached: neither `Send` nor `Sync`.
+pub struct AttachedThread {
+    shared: Arc<Shared>,
+    role: AttachedRole,
+    /// Its place of participant (`Main`, `Participant`).
+    place: Option<usize>,
+    /// Its place in the list of threads.
+    thread_place: usize,
+    /// Its arena, lent to each task it runs.
+    arena: Option<WorkerArena>,
+    /// The stage its arena was last reset at.
+    stage: Stage,
+    /// How it searches.
+    seeker: Option<Seeker>,
+    /// Not `Send`: an attached thread stays on its thread. A marker only, no data.
+    _thread_bound: PhantomData<Rc<()>>,
+}
+
+/// Attaches the calling thread (`Scheduler::attach_current_thread`).
+pub(crate) fn attach(
+    shared: &Arc<Shared>,
+    role: AttachedRole,
+    occupancy: CoreOccupancy,
+) -> Result<AttachedThread, TaskError> {
+    let name = match role {
+        AttachedRole::Conductor => "conductor",
+        AttachedRole::Main => "main",
+        AttachedRole::Participant(name) => name,
+    };
+    let class = match role {
+        AttachedRole::Conductor => Some(shared.rules.conductor_class),
+        AttachedRole::Participant(_) => Some(shared.tunables.class_of(Family::Frame)),
+        // The main thread keeps the class the system gives it: it is only read.
+        AttachedRole::Main => None,
+    };
+    let enlisted = shared.threads.enlist(ThreadRecord {
+        name: name.to_owned(),
+        kind: ThreadKind::Attached(role),
+        requested: class.unwrap_or(t3dd_topology::ThreadClass::Critical),
+        read_back: ReadBack::NotReadable,
+        state: ThreadState::Ok,
+        stack_bytes: None,
+        occupancy,
+        participant: None,
+    })?;
+    let read_back = match class {
+        Some(class) => take_class(shared, enlisted.at, class),
+        None => {
+            let read_back = current_thread_class();
+            shared
+                .threads
+                .update(enlisted.at, |record| record.read_back = read_back);
+            read_back
+        }
+    };
+    let occupant = match role {
+        AttachedRole::Conductor => None,
+        AttachedRole::Main => Some(Occupant::AttachedMain),
+        AttachedRole::Participant(_) => Some(Occupant::AttachedParticipant),
+    };
+    let mut attached = AttachedThread {
+        shared: Arc::clone(shared),
+        role,
+        place: None,
+        thread_place: enlisted.at,
+        arena: None,
+        stage: Stage::now(shared),
+        seeker: None,
+        _thread_bound: PhantomData,
+    };
+    let Some(occupant) = occupant else {
+        return Ok(attached);
+    };
+    let place = (shared.worker_places..shared.slots.len()).find(|place| {
+        let slot = &shared.slots[*place];
+        slot.queues_empty()
+            && slot
+                .state
+                .occupant
+                .compare_exchange(
+                    Occupant::Free as u8,
+                    occupant as u8,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_ok()
+    });
+    let Some(place) = place else {
+        // `attached` frees its place in the list of threads when dropped.
+        return Err(TaskError::TooManyThreads {
+            places: "the attached threads (`task.attached_participants_max`)",
+        });
+    };
+    let slot = &shared.slots[place];
+    let inbox_slots = NonZeroUsize::new(shared.inbox_slots as usize).unwrap_or(NonZeroUsize::MIN);
+    if let Ok(mut inbox) = slot.inbox.try_borrow_mut() {
+        *inbox = Some(
+            Band::ALL
+                .iter()
+                .map(|_| BoundedQueue::new(inbox_slots))
+                .collect(),
+        );
+    }
+    if let Ok(mut thread) = slot.thread.try_borrow_mut() {
+        *thread = Some(std::thread::current());
+    }
+    slot.state
+        .os_id
+        .store(u64::try_from(place).unwrap_or(u64::MAX), Ordering::Release);
+    shared.threads.update(enlisted.at, |record| {
+        record.participant = Some(ParticipantIndex(place))
+    });
+    if role == AttachedRole::Main {
+        shared.throttle.take_main_sign(read_back);
+        shared
+            .main_participant
+            .store(u64::try_from(place).unwrap_or(0) + 1, Ordering::Release);
+    }
+    let _ = t3dd_journal::register_current_thread();
+    attached.place = Some(place);
+    attached.arena = Some(WorkerArena::new(shared.account, shared.arena_initial_bytes));
+    attached.seeker = Some(Seeker::new(place, occupant));
+    Ok(attached)
+}
+
+impl AttachedThread {
+    /// Its role.
+    pub fn role(&self) -> AttachedRole {
+        self.role
+    }
+
+    /// Its place of participant, when it runs tasks.
+    pub fn id(&self) -> Option<AttachedId> {
+        self.place.map(AttachedId)
+    }
+
+    /// Runs the tasks it may take — bound to it for a `Main`; for a `Participant`, the
+    /// bands of a frame, and every band when no worker of service exists — until none is
+    /// left or `budget` is spent. Without workers of service, the deadline of the keeper of
+    /// time is checked here too.
+    pub fn pump(&mut self, budget: NanoDuration) -> PumpReport {
+        let shared = &self.shared;
+        let (Some(place), Some(arena), Some(seeker)) =
+            (self.place, self.arena.as_mut(), self.seeker.as_mut())
+        else {
+            return PumpReport { ran: 0, idle: true };
+        };
+        let started = shared.clock.now();
+        let mut ran = 0_u32;
+        loop {
+            if shared.family_size(Family::Service) == 0
+                && seeker.occupant == Occupant::AttachedParticipant
+                && let Some((kind, payload)) = shared.sleep.take_due(shared.clock.now())
+            {
+                let scratch = arena.lend();
+                let ctx = TaskContext {
+                    shared,
+                    participant: place,
+                    band: Band::Service,
+                    scratch: &scratch,
+                    pooled: None,
+                    started: Some(shared.clock.now()),
+                    node_rank: super::NodeRank::default(),
+                    version: 0,
+                };
+                (kind.run)(&ctx, payload);
+                ran += 1;
+            }
+            let Some(found) = seeker.find(shared) else {
+                return PumpReport { ran, idle: true };
+            };
+            run_found(shared, place, arena, &mut self.stage, found);
+            ran += 1;
+            if shared.clock.now().saturating_since(started) >= budget {
+                return PumpReport { ran, idle: false };
+            }
+        }
+    }
+
+    /// Posts a task of fixed payload: as a participant for a `Participant` (its own queue
+    /// first, and run here at once when every queue of a frame band is full), from outside
+    /// otherwise.
+    ///
+    /// # Errors
+    ///
+    /// `task.pool_full`, `task.queue_full`.
+    pub fn spawn_fixed(
+        &mut self,
+        kind: &'static TaskKind,
+        payload: TaskPayload,
+        band: Band,
+    ) -> Result<(), TaskError> {
+        let poster = match (self.role, self.place) {
+            (AttachedRole::Participant(_), Some(place)) => Poster::Participant(place),
+            _ => Poster::Outside,
+        };
+        let placed = post(
+            &self.shared,
+            PooledTask::Fixed { kind, payload },
+            band,
+            TaskTraits::default(),
+            poster,
+        )?;
+        if let (Placed::RunNow(posted), Some(place), Some(arena)) =
+            (placed, self.place, self.arena.as_ref())
+        {
+            let scratch = arena.lend();
+            run_pooled(&self.shared, place, band, &scratch, posted.slot);
+        }
+        Ok(())
+    }
+
+    /// Waits for the task of `handle` (§3.10): a `Participant` runs work while it waits,
+    /// spins, then parks until the task wakes it; a `Main` runs its inbox, then parks; the
+    /// conductor never waits (it answers « not yet »). Where the calling thread may not
+    /// block, no wait ever parks: « not yet ».
+    ///
+    /// # Errors
+    ///
+    /// None today; the result keeps the place of the errors of a wait.
+    pub fn wait_task(&mut self, handle: TaskHandle) -> Result<WaitReport, TaskError> {
+        let may_block = self.shared.provider.caller_may_block();
+        loop {
+            let shared = &self.shared;
+            if shared.pool.is_finished(handle.posted) {
+                return Ok(WaitReport::Done);
+            }
+            let (Some(place), Some(arena), Some(seeker)) =
+                (self.place, self.arena.as_mut(), self.seeker.as_mut())
+            else {
+                return Ok(WaitReport::NotYet);
+            };
+            if let Some(found) = seeker.find(shared) {
+                run_found(shared, place, arena, &mut self.stage, found);
+                continue;
+            }
+            if !may_block {
+                return Ok(WaitReport::NotYet);
+            }
+            let occupant = seeker.occupant;
+            let spin_for = NanoDuration(
+                shared.tunables.spin_ns[Family::Frame.index()].load(Ordering::Relaxed),
+            );
+            let (found, _) = spin(shared, spin_for, || {
+                shared.pool.is_finished(handle.posted) || has_work(shared, occupant, place)
+            });
+            if found {
+                continue;
+            }
+            if shared.pool.wait_for(handle.posted, place) && !has_work(shared, occupant, place) {
+                if shared.counting() {
+                    shared.slots[place].counters.add(Counter::BlockingWaits, 1);
+                }
+                std::thread::park();
+            }
+        }
+    }
+
+    /// Wakes up to `count` sleepers of `family` ahead of a frame (§3.9).
+    pub fn prewake(&self, family: Family, count: u32) {
+        crate::sleep::prewake(&self.shared, family, count);
+    }
+
+    /// The timer slack of this thread (frame.md §3.16): under Linux, posed by `rustix`;
+    /// `None` gives the thread back the slack of its process.
+    ///
+    /// # Errors
+    ///
+    /// `task.unsupported_on_platform` elsewhere, or when the system refuses it.
+    pub fn set_timer_slack(&self, ns: Option<NonZeroU64>) -> Result<(), TaskError> {
+        set_current_timer_slack(ns)
+    }
+}
+
+impl Drop for AttachedThread {
+    fn drop(&mut self) {
+        let shared = &self.shared;
+        if let Some(place) = self.place {
+            let slot = &shared.slots[place];
+            if let Ok(mut inbox) = slot.inbox.try_borrow_mut() {
+                // The tasks left in the inbox are bound to this thread: they leave with it.
+                for queue in inbox.iter().flatten() {
+                    while let Some(bits) = queue.pop() {
+                        if let Some(pooled) = TaskRef::from_bits(bits).pool_slot() {
+                            drop(shared.pool.take(pooled));
+                            shared.pool.finish(pooled);
+                        }
+                    }
+                }
+                *inbox = None;
+            }
+            if let Ok(mut thread) = slot.thread.try_borrow_mut() {
+                *thread = None;
+            }
+            if self.role == AttachedRole::Main {
+                shared.main_participant.store(0, Ordering::Release);
+            }
+            slot.state
+                .occupant
+                .store(Occupant::Free as u8, Ordering::Release);
+        }
+        shared.threads.release(self.thread_place);
+    }
+}

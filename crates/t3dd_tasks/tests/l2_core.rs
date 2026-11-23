@@ -1,0 +1,292 @@
+//! The core of the scheduler, through its interface (docs/design/ordonnanceur.md §3.3 to
+//! §3.15, §12): tasks of every band run, a blocking task never runs on a frame worker nor in
+//! a frame band, a full global queue refuses an outside poster and runs a frame task on the
+//! spot for a participant, no wake is lost when a task is posted as the worker falls asleep,
+//! workers come and leave without restarting, each thread is listed with its class asked
+//! and read back, and a machine of one core runs a frame worker and a service worker. Every
+//! test ends within a bound of time, or fails.
+
+use core::sync::atomic::{AtomicU64, Ordering};
+use core::time::Duration;
+use std::sync::Arc;
+use std::sync::mpsc;
+use std::time::Instant;
+
+use t3dd_base::NanoDuration;
+use t3dd_tasks::{
+    AttachedRole, Band, CoreOccupancy, Count, Family, Scheduler, SchedulerConfig, TaskContext,
+    TaskError, TaskKind, TaskPayload, TaskTraits, ThreadKind, WaitReport,
+};
+use t3dd_topology::{CpuTopology, LevelDescription, ReadBack, TopologyDescription};
+
+/// The bound of time of a test: past it, the test fails instead of hanging.
+const LIMIT: Duration = Duration::from_secs(60);
+
+/// Runs `body` on a thread of its own, and fails if it does not end within `LIMIT`.
+fn within<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(body());
+    });
+    match receiver.recv_timeout(LIMIT) {
+        Ok(value) => value,
+        Err(_) => panic!("the test did not end within {LIMIT:?}"),
+    }
+}
+
+/// A machine of `cores` cores of one level, given rather than read.
+fn one_level(cores: u16) -> CpuTopology {
+    let description = TopologyDescription::of_levels(
+        vec![LevelDescription::cores("Performance", cores)],
+        128,
+        16_384,
+    );
+    match CpuTopology::from_description(&description) {
+        Ok(topology) => topology,
+        Err(error) => panic!("a test topology: {error}"),
+    }
+}
+
+/// The settings of a test: the probe off (its own tests turn it on).
+fn quiet_config() -> SchedulerConfig {
+    let mut config = SchedulerConfig::default();
+    config.throttle.probe = false;
+    config
+}
+
+/// The counters a test's tasks move, by their payload's first word.
+static COUNTS: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
+
+fn count(_ctx: &TaskContext<'_>, payload: TaskPayload) {
+    if let Some(counter) = usize::try_from(payload.0[0])
+        .ok()
+        .and_then(|at| COUNTS.get(at))
+    {
+        counter.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+static COUNT: TaskKind = TaskKind {
+    name: "test.count",
+    run: count,
+};
+
+/// Waits until `done`, spinning and yielding, at most `LIMIT`.
+fn until(done: impl Fn() -> bool) -> bool {
+    let started = Instant::now();
+    while !done() {
+        if started.elapsed() > LIMIT {
+            return false;
+        }
+        std::thread::yield_now();
+    }
+    true
+}
+
+#[test]
+fn tasks_of_every_band_run_on_the_workers() {
+    within(|| {
+        let scheduler = Scheduler::start(&quiet_config(), &one_level(4))?;
+        let counts = scheduler.worker_counts();
+        assert_eq!((counts.frame, counts.service), (3, 1));
+        for (at, band) in Band::ALL.iter().enumerate() {
+            for _ in 0..100 {
+                let at = u64::try_from(at).unwrap_or(u64::MAX);
+                scheduler.spawn_fixed(&COUNT, TaskPayload([at, 0, 0, 0]), *band)?;
+            }
+        }
+        for (at, counter) in COUNTS.iter().take(Band::ALL.len()).enumerate() {
+            assert!(
+                until(|| counter.load(Ordering::Acquire) >= 100),
+                "band {at}"
+            );
+        }
+        let status = scheduler.status();
+        assert_eq!(status.live_workers, 4);
+        assert!(status.counters.iter().sum::<u64>() > 0);
+        assert_eq!(scheduler.stop().workers_left, 0);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+#[test]
+fn blocking_tasks_stay_off_the_frame() {
+    within(|| {
+        let scheduler = Scheduler::start(&quiet_config(), &one_level(4))?;
+        let blocking = TaskTraits {
+            blocking: true,
+            family: None,
+        };
+        assert_eq!(
+            scheduler
+                .spawn_boxed(Band::Frame, blocking, Box::new(|_| {}))
+                .err(),
+            Some(TaskError::BlockingInFrameBand)
+        );
+        let seen = Arc::new(AtomicU64::new(0));
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let seen = Arc::clone(&seen);
+            handles.push(scheduler.spawn_boxed(
+                Band::Deferred,
+                blocking,
+                Box::new(move |ctx: &TaskContext<'_>| {
+                    // A blocking task runs on a worker of service, never of a frame.
+                    let name = std::thread::current()
+                        .name()
+                        .map(str::to_owned)
+                        .unwrap_or_default();
+                    assert!(name.contains("service"), "{name}");
+                    assert_eq!(ctx.band(), Band::Deferred);
+                    seen.fetch_add(1, Ordering::AcqRel);
+                }),
+            )?);
+        }
+        assert!(until(|| handles
+            .iter()
+            .all(|handle| scheduler.is_finished(*handle))));
+        assert_eq!(seen.load(Ordering::Acquire), 8);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+#[test]
+fn a_full_global_queue_refuses_outside_and_runs_inline_for_a_participant() {
+    within(|| {
+        let mut config = quiet_config();
+        config.global_queue_slots = Count::Set(4);
+        config.local_queue_slots = 4;
+        config.frame_workers = Count::Set(0);
+        config.service_workers = Count::Set(0);
+        let scheduler = Scheduler::start(&config, &one_level(2))?;
+        // No worker takes anything: the queues fill.
+        for _ in 0..4 {
+            scheduler.spawn_fixed(&COUNT, TaskPayload([5, 0, 0, 0]), Band::Service)?;
+        }
+        assert_eq!(
+            scheduler.spawn_fixed(&COUNT, TaskPayload([5, 0, 0, 0]), Band::Service),
+            Err(TaskError::QueueFull)
+        );
+        let mut me = scheduler
+            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
+        // A participant's frame tasks: its own queue (4), the global queue (4), then here.
+        for _ in 0..9 {
+            me.spawn_fixed(&COUNT, TaskPayload([6, 0, 0, 0]), Band::Frame)?;
+        }
+        assert_eq!(COUNTS[6].load(Ordering::Acquire), 1);
+        let inline = scheduler.status().counters[t3dd_tasks::Counter::ALL
+            .iter()
+            .position(|counter| *counter == t3dd_tasks::Counter::OverflowInline)
+            .unwrap_or(0)];
+        assert_eq!(inline, 1);
+        // The caller is the only participant: it runs everything left.
+        let report = me.pump(NanoDuration(u64::MAX));
+        assert!(report.idle);
+        assert_eq!(COUNTS[6].load(Ordering::Acquire), 9);
+        assert_eq!(COUNTS[5].load(Ordering::Acquire), 4);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// The cycles posted as the worker falls asleep.
+const WAKE_CYCLES: u64 = 1_000_000;
+
+#[test]
+fn no_wake_is_lost_when_a_task_is_posted_as_the_worker_sleeps() {
+    within(|| {
+        let mut config = quiet_config();
+        // No spinning: each worker falls asleep at once, the race at its worst.
+        config.spin_ratio_frame = 0.0;
+        config.spin_ratio_service = Some(0.0);
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(1);
+        let scheduler = Scheduler::start(&config, &one_level(2))?;
+        for cycle in 1..=WAKE_CYCLES {
+            scheduler.spawn_fixed(&COUNT, TaskPayload([7, 0, 0, 0]), Band::Frame)?;
+            // A lost wake leaves the task in the queue forever: the bound fails the test.
+            assert!(
+                until(|| COUNTS[7].load(Ordering::Acquire) >= cycle),
+                "cycle {cycle}"
+            );
+        }
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+#[test]
+fn workers_come_and_leave_without_restarting() {
+    within(|| {
+        let mut config = quiet_config();
+        let topology = one_level(8);
+        config.frame_workers = Count::Set(2);
+        config.service_workers = Count::Set(1);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        assert_eq!(scheduler.status().live_workers, 3);
+        config.frame_workers = Count::Set(5);
+        let report = scheduler.apply(&config, &topology)?;
+        assert_eq!((report.before.frame, report.after.frame), (2, 5));
+        assert!(until(|| scheduler.status().live_workers == 6));
+        config.frame_workers = Count::Set(1);
+        scheduler.apply(&config, &topology)?;
+        assert!(until(|| scheduler.status().live_workers == 2));
+        // Tasks still run on the workers left.
+        for _ in 0..50 {
+            scheduler.spawn_fixed(&COUNT, TaskPayload([4, 0, 0, 0]), Band::Frame)?;
+        }
+        assert!(until(|| COUNTS[4].load(Ordering::Acquire) >= 50));
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+#[test]
+fn every_thread_is_listed_with_its_class_asked_and_read_back() {
+    within(|| {
+        let scheduler = Scheduler::start(&quiet_config(), &one_level(4))?;
+        let list = scheduler.thread_list();
+        let workers: Vec<_> = list
+            .iter()
+            .filter(|record| matches!(record.kind, ThreadKind::Worker(_)))
+            .collect();
+        assert_eq!(workers.len(), 4);
+        for record in &workers {
+            assert!(record.participant.is_some());
+            assert!(record.stack_bytes.is_some());
+            if cfg!(target_vendor = "apple") {
+                // Under the Apple systems the class is read back from the system.
+                assert_ne!(record.read_back, ReadBack::NotReadable, "{record:?}");
+            }
+        }
+        let frame = workers
+            .iter()
+            .filter(|record| record.kind == ThreadKind::Worker(Family::Frame))
+            .count();
+        assert_eq!(frame, 3);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+#[test]
+fn one_core_runs_a_frame_worker_and_a_service_worker() {
+    within(|| {
+        let scheduler = Scheduler::start(&quiet_config(), &one_level(1))?;
+        let counts = scheduler.worker_counts();
+        assert_eq!((counts.frame, counts.service), (1, 1));
+        let mut me = scheduler
+            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
+        let handle =
+            scheduler.spawn_boxed(Band::Deferred, TaskTraits::default(), Box::new(|_| {}))?;
+        for _ in 0..4 {
+            scheduler.spawn_fixed(&COUNT, TaskPayload([8, 0, 0, 0]), Band::Frame)?;
+        }
+        assert_eq!(me.wait_task(handle)?, WaitReport::Done);
+        assert!(until(|| COUNTS[8].load(Ordering::Acquire) >= 4));
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}

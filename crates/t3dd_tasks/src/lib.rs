@@ -1,3 +1,52 @@
 //! Work-stealing task scheduler and per-frame dependency graph.
 //!
-//! Work package P1. Design: `docs/design/ordonnanceur.md`.
+//! Work package P1. Design: `docs/design/ordonnanceur.md` (lots L2 to L5).
+//!
+//! One scheduler for all the work of the processor, which never supposes the machine it runs
+//! on: two families of workers whose numbers are a rule of what the process may use
+//! (`t3dd_topology`), four bands of priority shared by every queue, a fixed queue per
+//! participant that others steal from, global queues of a capacity fixed at start, a sleep
+//! that costs nothing and loses no wake, a spinning calibrated on the cost of a wake of this
+//! machine, tasks of fixed payload taken from a reserve and boxed tasks, attached and
+//! dedicated threads, an arena lent to each task, values per participant, counters, the
+//! families that follow the topology without restarting, the speed probe against a bridled
+//! process, and threads that come from a provider — the system's, or none at all.
+//!
+//! No allocation per task in steady state, no lock on the path of a frame, nothing
+//! `unsafe`.
+
+mod commands;
+mod counters;
+mod diagnostics;
+mod fixed;
+mod graph;
+mod job;
+mod lane;
+mod local;
+mod output;
+mod participant;
+mod probe;
+mod queue;
+mod sleep;
+mod threads;
+mod timer;
+mod wait;
+
+pub use counters::Counter;
+pub use fixed::{TaskKind, TaskPayload, TaskTraits};
+pub use local::WorkerLocal;
+pub use participant::{
+    ApplyReport, AttachedId, AttachedRole, AttachedThread, CalibrationReport, Choice, Count,
+    DEFAULT_FRAME_PERIOD, DEFAULT_LEVEL_CALIBRATION, DEFAULT_REREAD_INTERVAL, FIXED_TASKS_MIN,
+    FIXED_TASKS_PER_PARTICIPANT, Family, FrameHelpsBackground, GLOBAL_SLOTS_MIN,
+    GLOBAL_SLOTS_PER_PARTICIPANT, Hysteresis, LevelMeasureReport, NoPerfHint, NodeRank, OsThreadId,
+    PROBE_AGE_INTERVALS, ParticipantIndex, PerfHintSink, PerfHintState, PumpReport, Scheduler,
+    SchedulerConfig, SchedulerStatus, SpinCalibration, StopReport, TaskContext, TaskError,
+    TaskHandle, ThrottleConfig, ThrottleReading, WaitReport, WakePolicy, WorkerCounts, codes,
+};
+pub use queue::Band;
+pub use sleep::SPIN_CALIBRATION_MAX;
+pub use threads::{
+    CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread, NativeThreads,
+    NoThreads, ThreadKind, ThreadProvider, ThreadRecord, ThreadState,
+};

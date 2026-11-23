@@ -1,0 +1,470 @@
+//! The participants (§3.3, §3.6, §3.9 to §3.11, §3.15 to §3.17): the workers of the two
+//! families and the attached threads that run tasks, the state they share, the order in
+//! which they take work, how they run a task, and the scheduler that owns them.
+
+mod attached;
+mod config;
+mod context;
+mod error;
+mod perf_hint;
+mod post;
+mod scheduler;
+mod take;
+mod throttle;
+mod worker;
+
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::thread::Thread;
+
+use atomic_refcell::AtomicRefCell;
+use t3dd_alloc::{CacheAligned, MemoryAccount};
+use t3dd_base::{MonotonicClock, NanoDuration};
+use t3dd_collections::BoundedQueue;
+use t3dd_topology::{
+    ClassReport, CpuTopology, ReadBack, ThreadClass, apply_class_to_current_thread,
+    current_thread_class,
+};
+
+pub use attached::{AttachedId, AttachedRole, AttachedThread, PumpReport, WaitReport};
+pub use config::{
+    Choice, Count, DEFAULT_FRAME_PERIOD, DEFAULT_LEVEL_CALIBRATION, DEFAULT_REREAD_INTERVAL,
+    FIXED_TASKS_MIN, FIXED_TASKS_PER_PARTICIPANT, FrameHelpsBackground, GLOBAL_SLOTS_MIN,
+    GLOBAL_SLOTS_PER_PARTICIPANT, PROBE_AGE_INTERVALS, SchedulerConfig, ThrottleConfig, WakePolicy,
+};
+pub use context::{NodeRank, TaskContext};
+pub use error::{TaskError, codes};
+pub use perf_hint::{NoPerfHint, OsThreadId, PerfHintSink, PerfHintState};
+pub use scheduler::{
+    ApplyReport, CalibrationReport, LevelMeasureReport, Scheduler, SchedulerStatus,
+    SpinCalibration, StopReport, TaskHandle, WorkerCounts,
+};
+pub use throttle::{Hysteresis, ThrottleReading};
+
+pub(crate) use perf_hint::PerfHintSession;
+pub(crate) use take::Seeker;
+pub(crate) use throttle::Throttle;
+pub(crate) use worker::unpark_participant;
+
+use crate::counters::Counters;
+use crate::fixed::TaskPool;
+use crate::queue::{Band, GlobalQueues, Hardware, ParticipantMask, StealQueue};
+use crate::sleep::Sleep;
+use crate::threads::{ThreadProvider, ThreadRegistry, ThreadState};
+
+/// A family of workers (§3.3).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Family {
+    /// The bands of a frame, and background steps between two runs.
+    Frame,
+    /// The service bands, the timers, the blocking tasks; it helps the frame where its
+    /// cores are fast.
+    Service,
+}
+
+impl Family {
+    /// Both families.
+    pub const ALL: [Family; 2] = [Self::Frame, Self::Service];
+
+    /// Its place.
+    #[inline]
+    pub(crate) const fn index(self) -> usize {
+        match self {
+            Self::Frame => 0,
+            Self::Service => 1,
+        }
+    }
+
+    /// Its name.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Frame => "frame",
+            Self::Service => "service",
+        }
+    }
+}
+
+/// The place of a participant: workers first, then the attached threads that run tasks.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub struct ParticipantIndex(pub usize);
+
+/// What occupies a place of participant.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(u8)]
+pub(crate) enum Occupant {
+    /// Nobody.
+    Free = 0,
+    /// A worker of the frame family.
+    FrameWorker = 1,
+    /// A worker of the service family.
+    ServiceWorker = 2,
+    /// An attached thread that participates.
+    AttachedParticipant = 3,
+    /// The attached main thread: its inbox only.
+    AttachedMain = 4,
+}
+
+impl Occupant {
+    /// From its stored value.
+    #[inline]
+    pub(crate) fn from_u8(value: u8) -> Self {
+        match value {
+            1 => Self::FrameWorker,
+            2 => Self::ServiceWorker,
+            3 => Self::AttachedParticipant,
+            4 => Self::AttachedMain,
+            _ => Self::Free,
+        }
+    }
+
+    /// The family of a worker.
+    #[inline]
+    pub(crate) fn family(self) -> Option<Family> {
+        match self {
+            Self::FrameWorker => Some(Family::Frame),
+            Self::ServiceWorker => Some(Family::Service),
+            _ => None,
+        }
+    }
+}
+
+/// The state of a participant others read: on its own line.
+pub(crate) struct SlotState {
+    /// What occupies the place (`Occupant`).
+    pub(crate) occupant: AtomicU8,
+    /// Asked to leave: it finishes its task and leaves at its next rest (§3.15).
+    pub(crate) departing: AtomicBool,
+    /// The band of the task it runs, plus one; 0 when it runs none.
+    pub(crate) running: AtomicU8,
+    /// Its domain of cache, when it knows it.
+    pub(crate) domain: AtomicU32,
+    /// The id given to the conseil de performance (`OsThreadId`).
+    pub(crate) os_id: AtomicU64,
+    /// Its place in the list of threads, plus one; 0 when none.
+    pub(crate) thread_place: AtomicU64,
+}
+
+/// A domain that is not known.
+pub(crate) const NO_DOMAIN: u32 = u32::MAX;
+
+/// The place of one participant.
+pub(crate) struct ParticipantSlot {
+    /// Its queues, one per band.
+    pub(crate) queues: [StealQueue<Hardware>; Band::COUNT],
+    /// The inbox of an attached thread, one queue per band.
+    pub(crate) inbox: AtomicRefCell<Option<Box<[BoundedQueue<u64>]>>>,
+    /// What others read of it.
+    pub(crate) state: CacheAligned<SlotState>,
+    /// Its thread, to wake it.
+    pub(crate) thread: AtomicRefCell<Option<Thread>>,
+    /// Its counters.
+    pub(crate) counters: Counters,
+}
+
+impl ParticipantSlot {
+    fn new(local_slots: u32) -> Self {
+        Self {
+            queues: core::array::from_fn(|_| StealQueue::new(local_slots)),
+            inbox: AtomicRefCell::new(None),
+            state: CacheAligned(SlotState {
+                occupant: AtomicU8::new(Occupant::Free as u8),
+                departing: AtomicBool::new(false),
+                running: AtomicU8::new(0),
+                domain: AtomicU32::new(NO_DOMAIN),
+                os_id: AtomicU64::new(0),
+                thread_place: AtomicU64::new(0),
+            }),
+            thread: AtomicRefCell::new(None),
+            counters: Counters::new(),
+        }
+    }
+
+    /// What occupies it.
+    #[inline]
+    pub(crate) fn occupant(&self) -> Occupant {
+        Occupant::from_u8(self.state.occupant.load(Ordering::Acquire))
+    }
+
+    /// Whether its queues are empty: a place is reused only then.
+    pub(crate) fn queues_empty(&self) -> bool {
+        self.queues.iter().all(|queue| queue.len() == 0)
+    }
+}
+
+/// The classes of the roles of dedicated threads, when their spec names none.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct DedicatedClasses {
+    /// `task.dedicated_class.<role>`.
+    pub(crate) dedicated: ThreadClass,
+    /// `task.dedicated_class.peripheral`.
+    pub(crate) peripheral: ThreadClass,
+    /// `task.dedicated_class.peripheral_clock`.
+    pub(crate) peripheral_clock: ThreadClass,
+}
+
+/// The rules the start reads.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct StartRules {
+    /// `task.spin_calibration.round_trips`.
+    pub(crate) round_trips: u32,
+    /// `task.spin_calibration.max_dispersion`.
+    pub(crate) max_dispersion: f64,
+    /// `task.spin_calibration.fallback_percentile`.
+    pub(crate) fallback_percentile: u32,
+    /// `task.conductor_class`.
+    pub(crate) conductor_class: ThreadClass,
+}
+
+/// The values a change of setting moves while the scheduler runs (§3.15, REG-7): atomics,
+/// read by the participants without a lock.
+pub(crate) struct Tunables {
+    /// The spinning before sleep, per family, in nanoseconds.
+    pub(crate) spin_ns: [AtomicU64; 2],
+    /// `task.spin_before_sleep_ratio.*`, per family, as the bits of an `f64`.
+    pub(crate) spin_ratio: [AtomicU64; 2],
+    /// `task.spin_before_sleep_max_fraction`, as bits.
+    pub(crate) spin_max_fraction: AtomicU64,
+    /// `task.steal_retries`.
+    pub(crate) steal_retries: AtomicU32,
+    /// The most searchers of each family (`task.max_searching_ratio`).
+    pub(crate) max_searching: [AtomicU32; 2],
+    /// Whether the service family steals in the bands of a frame.
+    pub(crate) service_helps: AtomicBool,
+    /// Whether the last batches of a band of a frame are left to the frame family.
+    pub(crate) tail_fast_only: AtomicBool,
+    /// Whether a thief steals in its domain first.
+    pub(crate) domain_first: AtomicBool,
+    /// Whether the frame workers take background work between two runs.
+    pub(crate) frame_helps_background: AtomicBool,
+    /// The sleepers a post wakes: 1 for `chain`, more for `burst`.
+    pub(crate) wake_count: AtomicU32,
+    /// `task.batch_budget_fraction`, as bits.
+    pub(crate) batch_fraction: AtomicU64,
+    /// `task.background_step_budget_fraction`, as bits.
+    pub(crate) step_fraction: AtomicU64,
+    /// The budget of a batch, in nanoseconds.
+    pub(crate) batch_budget_ns: AtomicU64,
+    /// The budget of a background step, in nanoseconds.
+    pub(crate) step_budget_ns: AtomicU64,
+    /// The period of the image aimed at, in nanoseconds.
+    pub(crate) frame_period_ns: AtomicU64,
+    /// `task.counters`.
+    pub(crate) counters: AtomicBool,
+    /// `task.perf_hint`.
+    pub(crate) perf_hint: AtomicBool,
+    /// The blocking tasks allowed at once.
+    pub(crate) max_blocking: AtomicU32,
+    /// `task.max_dedicated_threads`.
+    pub(crate) max_dedicated: AtomicU32,
+    /// The class of each family, by its place in `ThreadClass::ALL`.
+    pub(crate) class: [AtomicU8; 2],
+    /// Moved by each change of class: a worker poses its class again at its next rest.
+    pub(crate) class_epoch: AtomicU64,
+    /// The workers wanted in each family.
+    pub(crate) wanted: [AtomicU32; 2],
+}
+
+impl Tunables {
+    /// The blocking tasks allowed at once.
+    pub(crate) fn max_dedicated(&self) -> u32 {
+        self.max_dedicated.load(Ordering::Relaxed)
+    }
+
+    /// The class of `family`.
+    pub(crate) fn class_of(&self, family: Family) -> ThreadClass {
+        let at = usize::from(self.class[family.index()].load(Ordering::Relaxed));
+        ThreadClass::ALL
+            .get(at)
+            .copied()
+            .unwrap_or(ThreadClass::Standard)
+    }
+
+    /// Whether the counters count.
+    #[inline]
+    pub(crate) fn counting(&self) -> bool {
+        self.counters.load(Ordering::Relaxed)
+    }
+}
+
+/// The place of `class` in `ThreadClass::ALL`.
+pub(crate) fn class_index(class: ThreadClass) -> u8 {
+    let at = ThreadClass::ALL
+        .iter()
+        .position(|known| *known == class)
+        .unwrap_or(0);
+    u8::try_from(at).unwrap_or(0)
+}
+
+/// An `f64` kept as the bits of an atomic word.
+#[inline]
+pub(crate) fn real_of(word: &AtomicU64) -> f64 {
+    f64::from_bits(word.load(Ordering::Relaxed))
+}
+
+/// `fraction` of `period`, in nanoseconds, rounded down.
+pub(crate) fn fraction_of(period: NanoDuration, fraction: f64) -> u64 {
+    let nanos = t3dd_base::noise::real(period.0) * fraction.max(0.0);
+    core::time::Duration::try_from_secs_f64(nanos / NS_PER_SECOND).map_or(0, |duration| {
+        u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
+    })
+}
+
+/// Nanoseconds in a second.
+pub(crate) const NS_PER_SECOND: f64 = 1_000_000_000.0;
+
+/// What the participants share: owned by the scheduler and by each worker, through one
+/// shared ownership of infrastructure, made at start (§3.8, D1).
+pub(crate) struct Shared {
+    /// The monotonic clock.
+    pub(crate) clock: MonotonicClock,
+    /// Where threads come from.
+    pub(crate) provider: Box<dyn ThreadProvider>,
+    /// The places of participants: `worker_places` workers, then the attached threads.
+    pub(crate) slots: Box<[ParticipantSlot]>,
+    /// The places of workers (`task.max_participants`).
+    pub(crate) worker_places: usize,
+    /// Per band, the participants whose queue may hold work.
+    pub(crate) band_masks: [ParticipantMask; Band::COUNT],
+    /// Per domain of cache, its participants (vol « domaine d'abord »).
+    pub(crate) domain_masks: Box<[ParticipantMask]>,
+    /// The global shelves.
+    pub(crate) globals: GlobalQueues,
+    /// The reserve of tasks.
+    pub(crate) pool: TaskPool,
+    /// Sleep, wake, spin, the keeper of time.
+    pub(crate) sleep: Sleep,
+    /// The values that move while it runs.
+    pub(crate) tunables: Tunables,
+    /// The threads of the scheduler.
+    pub(crate) threads: ThreadRegistry,
+    /// The speed probe and the measure of the ratio of the levels.
+    pub(crate) throttle: Throttle,
+    /// The session of the conseil de performance.
+    pub(crate) perf_hint: BoundedQueue<PerfHintSession>,
+    /// What the session said (`PerfHintState`, by its place): a sink other than the empty
+    /// one is called only while it is active, one test per report.
+    pub(crate) perf_hint_state: AtomicU8,
+    /// The number of the stage: each participant reads it once per task (§3.16).
+    pub(crate) stage_epoch: CacheAligned<AtomicU64>,
+    /// The runs of a frame band open now (lot L3 opens and closes them).
+    pub(crate) runs_open: CacheAligned<AtomicU32>,
+    /// The blocking tasks running now.
+    pub(crate) running_blocking: CacheAligned<AtomicU32>,
+    /// The scheduler stops: workers leave.
+    pub(crate) stopping: AtomicBool,
+    /// The workers started and not yet left.
+    pub(crate) live_workers: AtomicU32,
+    /// The gate the workers wait at before their loop, opened by the start.
+    pub(crate) gate_open: AtomicBool,
+    /// The thread that waits for the workers (the start, the stop).
+    pub(crate) waiter: AtomicRefCell<Option<Thread>>,
+    /// The attached main thread, plus one; 0 when none.
+    pub(crate) main_participant: AtomicU64,
+    /// The tag of the arenas.
+    pub(crate) account: MemoryAccount,
+    /// `memory.arena.initial_bytes`.
+    pub(crate) arena_initial_bytes: usize,
+    /// The classes of dedicated threads by role.
+    pub(crate) config_classes: DedicatedClasses,
+    /// `task.stack_bytes.dedicated.<role>`.
+    pub(crate) stack_bytes_dedicated: usize,
+    /// `task.stack_bytes.frame` and `.service`.
+    pub(crate) stack_bytes: [usize; 2],
+    /// `task.attached_inbox_slots`.
+    pub(crate) inbox_slots: u32,
+    /// The topology the families follow.
+    pub(crate) topology: AtomicRefCell<CpuTopology>,
+    /// The workers that took their place and wait at the gate.
+    pub(crate) ready: AtomicU32,
+    /// The two workers of the calibration of the spinning: pinger plus one in the high
+    /// half, ponger plus one in the low half; 0 when none.
+    pub(crate) calibration_roles: AtomicU64,
+    /// The rules of the start: the calibration, the classes of the attached threads.
+    pub(crate) rules: StartRules,
+    /// The fact `clock.resolution_ns`.
+    pub(crate) clock_resolution: NanoDuration,
+}
+
+impl Shared {
+    /// Whether the counters count.
+    #[inline]
+    pub(crate) fn counting(&self) -> bool {
+        self.tunables.counting()
+    }
+
+    /// The participants that may run tasks: workers and attached threads.
+    #[inline]
+    pub(crate) fn participant_count(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// Whether work of a frame is in flight (§3.25 point 3): a run of a frame band open, a
+    /// task of a frame queued, or a participant that holds one.
+    pub(crate) fn frame_in_flight(&self) -> bool {
+        if self.runs_open.load(Ordering::Acquire) > 0 || self.frame_queued() {
+            return true;
+        }
+        self.slots.iter().any(|slot| {
+            let running = slot.state.running.load(Ordering::Acquire);
+            running != 0
+                && Band::ALL
+                    .get(usize::from(running - 1))
+                    .is_some_and(|band| band.is_frame())
+        })
+    }
+
+    /// Whether a task of a frame waits in a queue: the masks and the global queues of the
+    /// two bands of a frame.
+    #[inline]
+    pub(crate) fn frame_queued(&self) -> bool {
+        [Band::Urgent, Band::Frame].iter().any(|band| {
+            !self.band_masks[band.index()].is_empty(Ordering::Acquire)
+                || self.globals.len(crate::queue::Shelf::Band(*band)) > 0
+        })
+    }
+
+    /// The workers wanted in `family`: one relaxed read.
+    #[inline]
+    pub(crate) fn family_size(&self, family: Family) -> u32 {
+        self.tunables.wanted[family.index()].load(Ordering::Relaxed)
+    }
+
+    /// The workers of `family` started now.
+    pub(crate) fn workers_of(&self, family: Family) -> u32 {
+        let count = self.slots[..self.worker_places]
+            .iter()
+            .filter(|slot| {
+                slot.occupant().family() == Some(family)
+                    && !slot.state.departing.load(Ordering::Relaxed)
+            })
+            .count();
+        u32::try_from(count).unwrap_or(u32::MAX)
+    }
+}
+
+/// Poses `class` on the calling thread, first, then reads it back (§3.4), and records what
+/// the system took in place `place` of the list of threads; a class refused or taken lower
+/// marks the thread `refused` and is written to the journal, never silently. The read back.
+pub(crate) fn take_class(shared: &Shared, place: usize, class: ThreadClass) -> ReadBack {
+    let (read_back, refused) = match apply_class_to_current_thread(class) {
+        Ok(ClassReport { read_back, .. }) => (read_back, matches!(read_back, ReadBack::Differs(_))),
+        Err(_) => (current_thread_class(), true),
+    };
+    shared.threads.update(place, |record| {
+        record.requested = class;
+        record.read_back = read_back;
+        record.state = if refused {
+            ThreadState::Refused
+        } else {
+            ThreadState::Ok
+        };
+    });
+    if refused {
+        t3dd_journal::journal!(
+            warn,
+            "task",
+            "the class {} asked for a thread of the scheduler was not taken: it goes on with what the system took",
+            class.name()
+        );
+    }
+    read_back
+}

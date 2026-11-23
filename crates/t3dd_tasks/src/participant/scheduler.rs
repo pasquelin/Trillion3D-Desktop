@@ -1,0 +1,1079 @@
+//! The scheduler (§3.3, §3.9, §3.11 to §3.15, §3.23, §3.25 point 3; §4): it reads the rule
+//! of the numbers of workers on the topology, reserves its places for the most participants
+//! the process may ever have, starts its workers through the provider of threads, calibrates
+//! the spinning on the cost of a wake of this machine and then — never together — measures
+//! the ratio of the levels of cores; it follows the changes of settings and of topology
+//! without restarting, and stops its workers in order.
+
+use core::num::{NonZeroU64, NonZeroUsize};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::Arc;
+
+use atomic_refcell::AtomicRefCell;
+use t3dd_alloc::{CacheAligned, declare_account};
+use t3dd_base::{MonotonicClock, NanoDuration, Nanos};
+use t3dd_collections::BoundedQueue;
+use t3dd_topology::{
+    CpuTopology, FAST_LEVEL_MIN_CAPACITY, LevelRatioReading, Placement, SystemKind, ThreadClass,
+    WorkerPlan, WorkerRules, level_ratio_participants, placement_rule, plan_workers,
+};
+
+use super::attached::{AttachedRole, AttachedThread, attach};
+use super::perf_hint::{OsThreadId, PerfHintSession, PerfHintSink, PerfHintState};
+use super::post::{Placed, Poster, post, post_to_inbox};
+use super::throttle::{Throttle, ThrottleReading};
+use super::worker::spawn_worker;
+use super::{
+    AttachedId, Choice, Count, DedicatedClasses, FIXED_TASKS_MIN, FIXED_TASKS_PER_PARTICIPANT,
+    Family, FrameHelpsBackground, GLOBAL_SLOTS_MIN, GLOBAL_SLOTS_PER_PARTICIPANT, Occupant,
+    ParticipantSlot, SchedulerConfig, Shared, StartRules, TaskError, Tunables, WakePolicy,
+    class_index, fraction_of, real_of,
+};
+use crate::counters::Counter;
+use crate::fixed::{BoxedBody, PooledTask, Posted, TaskKind, TaskPayload, TaskPool, TaskTraits};
+use crate::queue::{Band, GlobalQueues, ParticipantMask};
+use crate::sleep::{Sleep, calibrate_as_pinger, prewake, refresh_spin, wake_all};
+use crate::threads::{
+    CoreOccupancy, DedicatedContext, DedicatedSpec, DedicatedThread, NativeThreads, ThreadProvider,
+    ThreadRecord, ThreadRegistry,
+};
+
+/// The numbers of workers applied.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct WorkerCounts {
+    /// The frame family.
+    pub frame: u32,
+    /// The service family.
+    pub service: u32,
+    /// The blocking tasks allowed at once.
+    pub blocking_allowed: u32,
+}
+
+/// What the calibration of the spinning read (§3.9).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct SpinCalibration {
+    /// The round trips timed.
+    pub round_trips: u32,
+    /// Their median.
+    pub median: NanoDuration,
+    /// Their ninetieth percentile.
+    pub p90: NanoDuration,
+    /// The cost of a wake kept: the median, or the percentile of the fallback.
+    pub chosen: NanoDuration,
+    /// Whether the dispersion was too high and the fallback taken.
+    pub fallback_used: bool,
+    /// When it started.
+    pub started: Nanos,
+    /// When it ended.
+    pub ended: Nanos,
+}
+
+/// What the measures of the ratio of the levels read.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct LevelMeasureReport {
+    /// The measures launched.
+    pub launched: u32,
+    /// The measures cut by a lot posted.
+    pub cut: u32,
+    /// When the last one started.
+    pub started: Option<Nanos>,
+    /// When the last one ended.
+    pub ended: Option<Nanos>,
+    /// What the last one read.
+    pub last: Option<LevelRatioReading>,
+}
+
+/// The two calibrations of the start: the spinning, then the ratio of the levels.
+#[derive(Clone, PartialEq, Debug)]
+pub struct CalibrationReport {
+    /// The spinning; `None` with fewer than two workers.
+    pub spin: Option<SpinCalibration>,
+    /// The ratio of the levels.
+    pub level: LevelMeasureReport,
+}
+
+/// The state of the scheduler, for `task.status` (lot L5); read off the frame.
+#[derive(Clone, PartialEq, Debug)]
+pub struct SchedulerStatus {
+    /// The numbers applied.
+    pub counts: WorkerCounts,
+    /// The workers alive.
+    pub live_workers: u32,
+    /// The workers asleep, per family.
+    pub asleep: [u32; 2],
+    /// The workers searching, per family.
+    pub searching: [u32; 2],
+    /// Each counter, summed over the participants, in the order of `Counter::ALL`.
+    pub counters: [u64; Counter::ALL.len()],
+    /// The slots of the reserve in use, and its size.
+    pub pool_in_use: usize,
+    /// The slots of the reserve.
+    pub pool_capacity: usize,
+    /// The slots of each global queue.
+    pub global_queue_slots: usize,
+    /// The places of participants: workers and attached threads.
+    pub participant_places: usize,
+    /// The conseil de performance.
+    pub perf_hint: PerfHintState,
+    /// The calibrations.
+    pub calibration: CalibrationReport,
+    /// The speed probe.
+    pub throttle: ThrottleReading,
+    /// The threads listed that occupy a core during the frame (`cpu.occupied_units`).
+    pub occupied_units: u32,
+    /// Whether the counters count.
+    pub counters_on: bool,
+}
+
+/// What `Scheduler::apply` changed.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct ApplyReport {
+    /// The numbers before.
+    pub before: WorkerCounts,
+    /// The numbers after.
+    pub after: WorkerCounts,
+    /// Whether the topology changed (a measure of the ratio is asked again).
+    pub topology_changed: bool,
+}
+
+/// What `Scheduler::stop` left.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct StopReport {
+    /// The workers still alive when it returned: 0 when it could wait for them.
+    pub workers_left: u32,
+}
+
+/// A boxed task posted: whether it finished, cancel it, wait for it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct TaskHandle {
+    pub(crate) posted: Posted,
+}
+
+/// The scheduler.
+pub struct Scheduler {
+    pub(crate) shared: Arc<Shared>,
+    stopped: bool,
+}
+
+/// `count`, or the rule's `auto`.
+fn resolve(count: Count, auto: u32) -> u32 {
+    match count {
+        Count::Auto => auto,
+        Count::Set(value) => value,
+    }
+}
+
+/// `count` of per participant over `places` places, at least `least`.
+fn per_place(count: Count, places: usize, per: u32, least: u32) -> NonZeroUsize {
+    let places = u32::try_from(places).unwrap_or(u32::MAX);
+    let wanted = resolve(count, places.saturating_mul(per).max(least));
+    NonZeroUsize::new(wanted as usize).unwrap_or(NonZeroUsize::MIN)
+}
+
+/// Whether the service family steals in the bands of a frame (`service_helps_rule`): its
+/// cores are fast — one level, or levels of known capacity all near the fastest.
+fn service_helps_rule(topology: &CpuTopology) -> bool {
+    if topology.levels_in_use() <= 1 {
+        return true;
+    }
+    topology.capacities_given()
+        && topology
+            .levels()
+            .iter()
+            .filter(|level| level.cores_permitted > 0)
+            .all(|level| {
+                level
+                    .capacity
+                    .is_some_and(|capacity| capacity >= FAST_LEVEL_MIN_CAPACITY)
+            })
+}
+
+/// The class of the service family (`service_class_rule`, TM-1): with slower levels, `idle`
+/// under macOS, where the measure read it, `economy` elsewhere; `standard` on one level.
+fn service_class_rule(topology: &CpuTopology) -> ThreadClass {
+    if topology.levels_in_use() <= 1 {
+        ThreadClass::Standard
+    } else if SystemKind::current() == SystemKind::MacOs {
+        ThreadClass::Idle
+    } else {
+        ThreadClass::Economy
+    }
+}
+
+/// A choice: `Auto` gives `rule`.
+fn choose(choice: Choice, rule: bool) -> bool {
+    match choice {
+        Choice::Auto => rule,
+        Choice::On => true,
+        Choice::Off => false,
+    }
+}
+
+/// The most searchers of a family of `size` workers.
+fn searchers_of(size: u32, ratio: f64) -> u32 {
+    fraction_of(NanoDuration(u64::from(size)), ratio)
+        .max(1)
+        .try_into()
+        .unwrap_or(u32::MAX)
+}
+
+/// What the rule and the settings give on `topology`.
+struct Resolved {
+    counts: WorkerCounts,
+    plan: WorkerPlan,
+    service_class: ThreadClass,
+    spin_ratio_service: f64,
+    service_helps: bool,
+    tail_fast_only: bool,
+    domain_first: bool,
+}
+
+/// Resolves `config` on `topology`, with `occupying` threads that occupy a core and a
+/// provider that gives `threads` threads.
+fn resolve_all(
+    config: &SchedulerConfig,
+    topology: &CpuTopology,
+    occupying: u32,
+    threads: u32,
+) -> Resolved {
+    let plan = plan_workers(topology, occupying, &WorkerRules::default());
+    let (frame, service) = if threads == 0 {
+        (0, 0)
+    } else {
+        (
+            resolve(config.frame_workers, plan.frame),
+            resolve(config.service_workers, plan.service),
+        )
+    };
+    let blocking = resolve(config.max_blocking, plan.blocking).max(1);
+    let service_helps = choose(config.service_helps_frame, service_helps_rule(topology));
+    let placement = placement_rule(SystemKind::current(), topology);
+    Resolved {
+        counts: WorkerCounts {
+            frame,
+            service,
+            blocking_allowed: blocking,
+        },
+        service_class: config
+            .service_class
+            .unwrap_or_else(|| service_class_rule(topology)),
+        spin_ratio_service: config
+            .spin_ratio_service
+            .unwrap_or(if topology.levels_in_use() >= 2 {
+                0.0
+            } else {
+                1.0
+            }),
+        service_helps,
+        tail_fast_only: choose(
+            config.tail_fast_only,
+            service_helps && topology.levels_in_use() >= 2,
+        ),
+        domain_first: choose(
+            config.steal_domain_first,
+            topology.domains().len() >= 2 && placement != Placement::Off,
+        ),
+        plan,
+    }
+}
+
+/// Writes the values of `config` and `resolved` into the tunables.
+fn tune(tunables: &Tunables, config: &SchedulerConfig, resolved: &Resolved) {
+    let counts = resolved.counts;
+    tunables.spin_ratio[Family::Frame.index()]
+        .store(config.spin_ratio_frame.to_bits(), Ordering::Relaxed);
+    tunables.spin_ratio[Family::Service.index()]
+        .store(resolved.spin_ratio_service.to_bits(), Ordering::Relaxed);
+    tunables
+        .spin_max_fraction
+        .store(config.spin_max_fraction.to_bits(), Ordering::Relaxed);
+    tunables
+        .steal_retries
+        .store(config.steal_retries, Ordering::Relaxed);
+    for (family, size) in [
+        (Family::Frame, counts.frame),
+        (Family::Service, counts.service),
+    ] {
+        tunables.max_searching[family.index()].store(
+            searchers_of(size, config.max_searching_ratio),
+            Ordering::Relaxed,
+        );
+        tunables.wanted[family.index()].store(size, Ordering::Relaxed);
+    }
+    tunables
+        .service_helps
+        .store(resolved.service_helps, Ordering::Relaxed);
+    tunables
+        .tail_fast_only
+        .store(resolved.tail_fast_only, Ordering::Relaxed);
+    tunables
+        .domain_first
+        .store(resolved.domain_first, Ordering::Relaxed);
+    tunables.frame_helps_background.store(
+        config.frame_helps_background != FrameHelpsBackground::Never,
+        Ordering::Relaxed,
+    );
+    let wake_count = match config.wake_policy {
+        WakePolicy::Chain => 1,
+        WakePolicy::Burst => {
+            searchers_of(counts.frame.max(counts.service), config.wake_burst_ratio)
+        }
+    };
+    tunables.wake_count.store(wake_count, Ordering::Relaxed);
+    tunables
+        .batch_fraction
+        .store(config.batch_budget_fraction.to_bits(), Ordering::Relaxed);
+    tunables.step_fraction.store(
+        config.background_step_budget_fraction.to_bits(),
+        Ordering::Relaxed,
+    );
+    tunables.counters.store(config.counters, Ordering::Relaxed);
+    tunables
+        .perf_hint
+        .store(config.perf_hint, Ordering::Relaxed);
+    tunables
+        .max_blocking
+        .store(counts.blocking_allowed, Ordering::Relaxed);
+    tunables
+        .max_dedicated
+        .store(config.max_dedicated_threads, Ordering::Relaxed);
+    let classes = [config.frame_class, resolved.service_class];
+    let mut changed = false;
+    for family in Family::ALL {
+        let class = class_index(classes[family.index()]);
+        changed |= tunables.class[family.index()].swap(class, Ordering::Relaxed) != class;
+    }
+    if changed {
+        tunables.class_epoch.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+/// The budgets that are fractions of the period of the image.
+fn refresh_budgets(shared: &Shared) {
+    let tunables = &shared.tunables;
+    let period = NanoDuration(tunables.frame_period_ns.load(Ordering::Relaxed));
+    tunables.batch_budget_ns.store(
+        fraction_of(period, real_of(&tunables.batch_fraction)),
+        Ordering::Relaxed,
+    );
+    tunables.step_budget_ns.store(
+        fraction_of(period, real_of(&tunables.step_fraction)),
+        Ordering::Relaxed,
+    );
+    refresh_spin(shared);
+}
+
+/// Wakes the thread that waits for the workers (the start, the stop, a cooperative wait of
+/// the starting thread).
+pub(crate) fn wake_waiter(shared: &Shared) {
+    if let Ok(waiter) = shared.waiter.try_borrow()
+        && let Some(thread) = waiter.as_ref()
+    {
+        thread.unpark();
+    }
+}
+
+/// A worker took its place and waits at the gate.
+pub(crate) fn worker_ready(shared: &Shared, _place: usize) {
+    shared.ready.fetch_add(1, Ordering::AcqRel);
+    wake_waiter(shared);
+}
+
+/// The two halves of the roles of the calibration.
+const ROLE_SHIFT: u32 = 32;
+
+/// The ponger the worker of `place` throws to, when it is the pinger.
+pub(crate) fn pinger_role(shared: &Shared, place: usize) -> Option<usize> {
+    let roles = shared.calibration_roles.load(Ordering::Acquire);
+    let pinger = usize::try_from((roles >> ROLE_SHIFT).checked_sub(1)?).ok()?;
+    let ponger = usize::try_from((roles & u64::from(u32::MAX)).checked_sub(1)?).ok()?;
+    (pinger == place).then_some(ponger)
+}
+
+/// The pinger the worker of `place` answers, when it is the ponger.
+pub(crate) fn ponger_role(shared: &Shared, place: usize) -> Option<usize> {
+    let roles = shared.calibration_roles.load(Ordering::Acquire);
+    let pinger = usize::try_from((roles >> ROLE_SHIFT).checked_sub(1)?).ok()?;
+    let ponger = usize::try_from((roles & u64::from(u32::MAX)).checked_sub(1)?).ok()?;
+    (ponger == place).then_some(pinger)
+}
+
+/// The pinger calibrates, then tells the start.
+pub(crate) fn calibrate(shared: &Shared, ponger: usize) {
+    calibrate_as_pinger(
+        shared,
+        ponger,
+        shared.rules.round_trips,
+        shared.rules.max_dispersion,
+        shared.rules.fallback_percentile,
+    );
+    shared.calibration_roles.store(0, Ordering::Release);
+    wake_waiter(shared);
+}
+
+/// Whether a session of the conseil de performance is active: one read.
+#[inline]
+fn perf_hint_live(shared: &Shared) -> bool {
+    shared.perf_hint_state.load(Ordering::Acquire) == PerfHintState::Active.to_u8()
+}
+
+/// Parks the calling thread until `done` says so, woken by `wake_waiter`.
+fn park_until(done: impl Fn() -> bool) {
+    while !done() {
+        std::thread::park();
+    }
+}
+
+impl Scheduler {
+    /// Starts the scheduler with the threads of the system (`NativeThreads`).
+    ///
+    /// # Errors
+    ///
+    /// `task.thread_spawn_failed` when a worker cannot be started; `task.too_many_threads`.
+    pub fn start(config: &SchedulerConfig, topology: &CpuTopology) -> Result<Scheduler, TaskError> {
+        Self::start_with(config, topology, Box::new(NativeThreads))
+    }
+
+    /// Starts the scheduler with the threads `provider` gives (§3.24 point 6): off the
+    /// frame, it allocates every place now, starts the workers, calibrates the spinning,
+    /// then measures the ratio of the levels where the system does not give it.
+    ///
+    /// # Errors
+    ///
+    /// `task.thread_spawn_failed` when a worker cannot be started; `task.too_many_threads`.
+    pub fn start_with(
+        config: &SchedulerConfig,
+        topology: &CpuTopology,
+        provider: Box<dyn ThreadProvider>,
+    ) -> Result<Scheduler, TaskError> {
+        let resolved = resolve_all(config, topology, 0, provider.max_threads());
+        let counts = resolved.counts;
+        let workers = resolve(config.max_participants, topology.units_max())
+            .max(counts.frame + counts.service)
+            .max(1) as usize;
+        let places = workers + config.attached_participants_max as usize;
+        let account = declare_account("task.arena").map_err(|_| TaskError::TooManyThreads {
+            places: "the tags of memory",
+        })?;
+        let domains = topology.domains().len().max(1);
+        let shared = Arc::new(Shared {
+            clock: MonotonicClock::start(),
+            provider,
+            slots: (0..places)
+                .map(|_| ParticipantSlot::new(config.local_queue_slots))
+                .collect(),
+            worker_places: workers,
+            band_masks: core::array::from_fn(|_| ParticipantMask::new(places)),
+            domain_masks: (0..domains).map(|_| ParticipantMask::new(places)).collect(),
+            globals: GlobalQueues::new(per_place(
+                config.global_queue_slots,
+                places,
+                GLOBAL_SLOTS_PER_PARTICIPANT,
+                GLOBAL_SLOTS_MIN,
+            )),
+            pool: TaskPool::new(
+                per_place(
+                    config.fixed_task_slots,
+                    places,
+                    FIXED_TASKS_PER_PARTICIPANT,
+                    FIXED_TASKS_MIN,
+                ),
+                per_place(
+                    config.global_queue_slots,
+                    places,
+                    GLOBAL_SLOTS_PER_PARTICIPANT,
+                    GLOBAL_SLOTS_MIN,
+                ),
+            ),
+            sleep: Sleep::new(places),
+            tunables: Tunables {
+                spin_ns: core::array::from_fn(|_| AtomicU64::new(0)),
+                spin_ratio: core::array::from_fn(|_| AtomicU64::new(0)),
+                spin_max_fraction: AtomicU64::new(0),
+                steal_retries: AtomicU32::new(0),
+                max_searching: core::array::from_fn(|_| AtomicU32::new(1)),
+                service_helps: AtomicBool::new(false),
+                tail_fast_only: AtomicBool::new(false),
+                domain_first: AtomicBool::new(false),
+                frame_helps_background: AtomicBool::new(true),
+                wake_count: AtomicU32::new(1),
+                batch_fraction: AtomicU64::new(0),
+                step_fraction: AtomicU64::new(0),
+                batch_budget_ns: AtomicU64::new(0),
+                step_budget_ns: AtomicU64::new(0),
+                frame_period_ns: AtomicU64::new(config.initial_frame_period.0),
+                counters: AtomicBool::new(true),
+                perf_hint: AtomicBool::new(false),
+                max_blocking: AtomicU32::new(1),
+                max_dedicated: AtomicU32::new(0),
+                class: core::array::from_fn(|_| AtomicU8::new(0)),
+                class_epoch: AtomicU64::new(0),
+                wanted: core::array::from_fn(|_| AtomicU32::new(0)),
+            },
+            threads: ThreadRegistry::new(places + config.max_dedicated_threads as usize + places),
+            throttle: Throttle::new(config.throttle, places),
+            perf_hint: {
+                let session = BoundedQueue::new(NonZeroUsize::MIN);
+                let _ = session.push(PerfHintSession::empty());
+                session
+            },
+            perf_hint_state: AtomicU8::new(PerfHintState::Absent.to_u8()),
+            stage_epoch: CacheAligned(AtomicU64::new(0)),
+            runs_open: CacheAligned(AtomicU32::new(0)),
+            running_blocking: CacheAligned(AtomicU32::new(0)),
+            stopping: AtomicBool::new(false),
+            live_workers: AtomicU32::new(0),
+            gate_open: AtomicBool::new(false),
+            waiter: AtomicRefCell::new(Some(std::thread::current())),
+            main_participant: AtomicU64::new(0),
+            account,
+            arena_initial_bytes: config.arena_initial_bytes,
+            config_classes: DedicatedClasses {
+                dedicated: config.dedicated_class,
+                peripheral: config.peripheral_class,
+                peripheral_clock: config.peripheral_clock_class,
+            },
+            stack_bytes_dedicated: config.stack_bytes_dedicated,
+            stack_bytes: [config.stack_bytes_frame, config.stack_bytes_service],
+            inbox_slots: config.attached_inbox_slots,
+            topology: AtomicRefCell::new(topology.clone()),
+            clock_resolution: config.clock_resolution,
+            ready: AtomicU32::new(0),
+            calibration_roles: AtomicU64::new(0),
+            rules: StartRules {
+                round_trips: config.spin_round_trips,
+                max_dispersion: config.spin_max_dispersion,
+                fallback_percentile: config.spin_fallback_percentile,
+                conductor_class: config.conductor_class,
+            },
+        });
+        tune(&shared.tunables, config, &resolved);
+        refresh_budgets(&shared);
+        shared.throttle.refresh_factor(&shared);
+        let scheduler = Scheduler {
+            shared,
+            stopped: false,
+        };
+        scheduler.grow(Family::Frame, counts.frame, &resolved.plan)?;
+        scheduler.grow(Family::Service, counts.service, &resolved.plan)?;
+        scheduler.calibrate_at_start();
+        Ok(scheduler)
+    }
+
+    /// Opens the gate of the workers, calibrates the spinning on two of them, then — after
+    /// it, never with it — calibrates the loop of the probe and measures the ratio of the
+    /// levels with every worker and this thread.
+    fn calibrate_at_start(&self) {
+        let shared = &self.shared;
+        let started = shared.live_workers.load(Ordering::Acquire);
+        if shared.provider.caller_may_block() {
+            park_until(|| shared.ready.load(Ordering::Acquire) >= started);
+        }
+        let workers: Vec<usize> = (0..shared.worker_places)
+            .filter(|place| shared.slots[*place].occupant() != Occupant::Free)
+            .collect();
+        let calibrating = workers.len() >= 2 && shared.rules.round_trips > 0;
+        if let [pinger, ponger, ..] = workers[..]
+            && calibrating
+        {
+            let roles = ((pinger as u64 + 1) << ROLE_SHIFT) | (ponger as u64 + 1);
+            shared.calibration_roles.store(roles, Ordering::Release);
+        }
+        shared.gate_open.store(true, Ordering::Release);
+        for place in &workers {
+            super::unpark_participant(shared, *place);
+        }
+        if calibrating && shared.provider.caller_may_block() {
+            park_until(|| shared.calibration_roles.load(Ordering::Acquire) == 0);
+        }
+        shared.throttle.calibrate_length(shared);
+        shared.throttle.refresh_factor(shared);
+        shared.throttle.reserve_places();
+        if !workers.is_empty()
+            && shared.provider.caller_may_block()
+            && shared.throttle.measure_needed(shared)
+        {
+            let wanted = shared
+                .topology
+                .try_borrow()
+                .map_or(0, |topology| level_ratio_participants(&topology).count);
+            let joining = u32::try_from(workers.len() + 1).unwrap_or(u32::MAX);
+            if shared.throttle.launch_measure(shared, wanted.min(joining))
+                && let Some(epoch) = shared.throttle.measure_epoch()
+            {
+                shared.throttle.join_measure(shared, epoch);
+                park_until(|| shared.throttle.measure_epoch().is_none());
+            }
+        }
+    }
+
+    /// Starts `count` more workers of `family`, in free places.
+    fn grow(&self, family: Family, count: u32, plan: &WorkerPlan) -> Result<(), TaskError> {
+        let shared = &self.shared;
+        let domains = match family {
+            Family::Frame => &plan.frame_domains,
+            Family::Service => &plan.service_domains,
+        };
+        let mut started = 0;
+        let mut rank = 0_usize;
+        for place in 0..shared.worker_places {
+            if started == count {
+                break;
+            }
+            let slot = &shared.slots[place];
+            if slot.occupant() != Occupant::Free || !slot.queues_empty() {
+                continue;
+            }
+            let domain = domains.get(rank).copied().unwrap_or(0);
+            rank += 1;
+            for mask in shared.domain_masks.iter() {
+                mask.remove(place, Ordering::Relaxed);
+            }
+            if let Some(mask) = shared.domain_masks.get(usize::from(domain)) {
+                mask.insert(place, Ordering::Relaxed);
+            }
+            slot.state
+                .domain
+                .store(u32::from(domain), Ordering::Relaxed);
+            spawn_worker(shared, place, family)?;
+            started += 1;
+        }
+        if started < count {
+            return Err(TaskError::TooManyThreads {
+                places: "the workers (`task.max_participants`)",
+            });
+        }
+        Ok(())
+    }
+
+    /// Asks `count` workers of `family` to leave: each finishes its task, leaves its queues
+    /// to the thieves, and leaves at its next rest.
+    fn shrink(&self, family: Family, count: u32) {
+        let shared = &self.shared;
+        let mut asked = 0;
+        for place in (0..shared.worker_places).rev() {
+            if asked == count {
+                break;
+            }
+            let slot = &shared.slots[place];
+            if slot.occupant().family() == Some(family)
+                && !slot.state.departing.swap(true, Ordering::AcqRel)
+            {
+                super::unpark_participant(shared, place);
+                asked += 1;
+            }
+        }
+    }
+
+    /// Takes new settings or a new topology (§3.15, from `settings_changed`): the rule is
+    /// played again, workers come or leave, classes are posed again at the next rest of
+    /// each thread; a topology that changed asks a new measure of the ratio of the levels.
+    /// Off the frame.
+    ///
+    /// # Errors
+    ///
+    /// `task.thread_spawn_failed`, `task.too_many_threads` when workers cannot come.
+    pub fn apply(
+        &self,
+        config: &SchedulerConfig,
+        topology: &CpuTopology,
+    ) -> Result<ApplyReport, TaskError> {
+        let shared = &self.shared;
+        let before = self.worker_counts();
+        let topology_changed = shared
+            .topology
+            .try_borrow()
+            .is_ok_and(|current| *current != *topology);
+        if topology_changed && let Ok(mut current) = shared.topology.try_borrow_mut() {
+            *current = topology.clone();
+        }
+        let resolved = resolve_all(
+            config,
+            topology,
+            shared.threads.occupying(),
+            shared.provider.max_threads(),
+        );
+        tune(&shared.tunables, config, &resolved);
+        refresh_budgets(shared);
+        shared.throttle.configure(shared, config.throttle);
+        let after = resolved.counts;
+        for (family, wanted) in [
+            (Family::Frame, after.frame),
+            (Family::Service, after.service),
+        ] {
+            let have = shared.workers_of(family);
+            if wanted > have {
+                self.grow(family, wanted - have, &resolved.plan)?;
+            } else if wanted < have {
+                self.shrink(family, have - wanted);
+            }
+        }
+        if topology_changed {
+            shared.throttle.ask_measure(shared);
+            for family in Family::ALL {
+                prewake(shared, family, 1);
+            }
+        }
+        Ok(ApplyReport {
+            before,
+            after,
+            topology_changed,
+        })
+    }
+
+    /// The period of the image aimed at (from the conductor, frame.md §3.5): the budgets of
+    /// a batch and of a background step, and the cap of the spinning, are fractions of it.
+    pub fn set_target_frame_period(&self, period: NanoDuration) {
+        let shared = &self.shared;
+        shared
+            .tunables
+            .frame_period_ns
+            .store(period.0, Ordering::Relaxed);
+        refresh_budgets(shared);
+        if perf_hint_live(shared)
+            && let Some(mut session) = shared.perf_hint.pop()
+        {
+            session.sink.set_target(period.0);
+            let _ = shared.perf_hint.push(session);
+        }
+    }
+
+    /// The budget of a batch and of a background step now.
+    pub fn budgets(&self) -> (NanoDuration, NanoDuration) {
+        let tunables = &self.shared.tunables;
+        (
+            NanoDuration(tunables.batch_budget_ns.load(Ordering::Relaxed)),
+            NanoDuration(tunables.step_budget_ns.load(Ordering::Relaxed)),
+        )
+    }
+
+    /// The spinning of each family before sleep now.
+    pub fn spin_before_sleep(&self, family: Family) -> NanoDuration {
+        NanoDuration(self.shared.tunables.spin_ns[family.index()].load(Ordering::Relaxed))
+    }
+
+    /// The numbers of workers applied.
+    pub fn worker_counts(&self) -> WorkerCounts {
+        let tunables = &self.shared.tunables;
+        WorkerCounts {
+            frame: tunables.wanted[Family::Frame.index()].load(Ordering::Relaxed),
+            service: tunables.wanted[Family::Service.index()].load(Ordering::Relaxed),
+            blocking_allowed: tunables.max_blocking.load(Ordering::Relaxed),
+        }
+    }
+
+    /// The places of participants: what a `WorkerLocal` holds one cell for.
+    pub fn participant_slots(&self) -> usize {
+        self.shared.participant_count()
+    }
+
+    /// Attaches the calling thread (§3.11), with its role and whether it occupies a core
+    /// during the frame: its class is posed and read back; a `Main` or a `Participant` gets
+    /// a place, an arena and an inbox.
+    ///
+    /// # Errors
+    ///
+    /// `task.too_many_threads` when every place of attached thread is taken.
+    pub fn attach_current_thread(
+        &self,
+        role: AttachedRole,
+        occupancy: CoreOccupancy,
+    ) -> Result<AttachedThread, TaskError> {
+        attach(&self.shared, role, occupancy)
+    }
+
+    /// Starts a dedicated thread (§3.11, §3.23 point 6), through the provider.
+    ///
+    /// # Errors
+    ///
+    /// `task.too_many_threads` past `task.max_dedicated_threads`; `task.thread_spawn_failed`.
+    pub fn spawn_dedicated(
+        &self,
+        spec: DedicatedSpec,
+        body: Box<dyn FnOnce(&DedicatedContext) + Send>,
+    ) -> Result<DedicatedThread, TaskError> {
+        crate::threads::spawn_dedicated(&self.shared, spec, body)
+    }
+
+    /// Posts a task of fixed payload from a thread that does not participate: on the global
+    /// shelf of its band, refused when full.
+    ///
+    /// # Errors
+    ///
+    /// `task.pool_full`, `task.queue_full`.
+    pub fn spawn_fixed(
+        &self,
+        kind: &'static TaskKind,
+        payload: TaskPayload,
+        band: Band,
+    ) -> Result<(), TaskError> {
+        post(
+            &self.shared,
+            PooledTask::Fixed { kind, payload },
+            band,
+            TaskTraits::default(),
+            Poster::Outside,
+        )
+        .map(drop)
+    }
+
+    /// Posts a task of fixed payload in the inbox of the attached thread `to`: it runs it
+    /// at its service point. No place is kept for it: a full inbox refuses.
+    ///
+    /// # Errors
+    ///
+    /// `task.pool_full`, `task.inbox_full`.
+    pub fn spawn_fixed_to(
+        &self,
+        to: AttachedId,
+        kind: &'static TaskKind,
+        payload: TaskPayload,
+        band: Band,
+    ) -> Result<(), TaskError> {
+        post_to_inbox(
+            &self.shared,
+            to.0,
+            PooledTask::Fixed { kind, payload },
+            band,
+        )
+        .map(drop)
+    }
+
+    /// Posts a boxed task (§3.5): off the frame only, it was allocated by its caller.
+    ///
+    /// # Errors
+    ///
+    /// `task.blocking_in_frame_band`, `task.blocking_without_worker`, `task.pool_full`,
+    /// `task.queue_full`.
+    pub fn spawn_boxed(
+        &self,
+        band: Band,
+        traits: TaskTraits,
+        body: BoxedBody,
+    ) -> Result<TaskHandle, TaskError> {
+        let placed = post(
+            &self.shared,
+            PooledTask::Boxed(body),
+            band,
+            traits,
+            Poster::Outside,
+        )?;
+        match placed {
+            Placed::Queued(posted) | Placed::RunNow(posted) => Ok(TaskHandle { posted }),
+        }
+    }
+
+    /// Whether the task of `handle` finished.
+    pub fn is_finished(&self, handle: TaskHandle) -> bool {
+        self.shared.pool.is_finished(handle.posted)
+    }
+
+    /// Cancels the task of `handle`: it reads it by `TaskContext::is_cancelled` between two
+    /// steps; never interrupted.
+    pub fn cancel(&self, handle: TaskHandle) {
+        self.shared.pool.cancel(handle.posted);
+    }
+
+    /// Wakes up to `count` sleepers of `family` ahead of a frame (§3.9).
+    pub fn prewake(&self, family: Family, count: u32) {
+        prewake(&self.shared, family, count);
+    }
+
+    /// The keeper of time (§3.9): at `at`, the service worker that sleeps last wakes and
+    /// posts `kind` in the band `Service`; without workers of service, the attached
+    /// participant runs it at its pump. A nearer deadline wakes the keeper.
+    pub fn wake_service_at(&self, at: Nanos, kind: &'static TaskKind, payload: TaskPayload) {
+        Sleep::set_deadline(&self.shared, Some((at, kind, payload)));
+    }
+
+    /// Clears the deadline of the keeper of time.
+    pub fn clear_service_deadline(&self) {
+        Sleep::set_deadline(&self.shared, None);
+    }
+
+    /// The clock of the scheduler.
+    pub fn clock(&self) -> MonotonicClock {
+        self.shared.clock
+    }
+
+    /// Plugs the sink of the conseil de performance (§3.23 point 3) and opens its session
+    /// for the frame workers, with the period aimed at; `task.perf_hint` off keeps it shut.
+    pub fn set_perf_hint(&self, mut sink: Box<dyn PerfHintSink>) {
+        let enabled = self.shared.tunables.perf_hint.load(Ordering::Relaxed);
+        let shared = &self.shared;
+        let threads: Vec<OsThreadId> = shared.slots[..shared.worker_places]
+            .iter()
+            .filter(|slot| slot.occupant() == Occupant::FrameWorker)
+            .map(|slot| OsThreadId(slot.state.os_id.load(Ordering::Acquire)))
+            .collect();
+        let state = if enabled {
+            sink.open(
+                &threads,
+                shared.tunables.frame_period_ns.load(Ordering::Relaxed),
+            )
+        } else {
+            PerfHintState::Absent
+        };
+        if let Some(mut old) = shared.perf_hint.pop()
+            && perf_hint_live(shared)
+        {
+            old.sink.close();
+        }
+        shared
+            .perf_hint_state
+            .store(state.to_u8(), Ordering::Release);
+        let _ = shared.perf_hint.push(PerfHintSession { sink });
+    }
+
+    /// The real duration of a lot (reported by the port of end): given to the session of
+    /// the conseil de performance; the empty sink costs one test.
+    #[inline]
+    pub fn report_lot_duration(&self, work: NanoDuration) {
+        let shared = &self.shared;
+        if perf_hint_live(shared)
+            && let Some(mut session) = shared.perf_hint.pop()
+        {
+            session.sink.report_actual(work.0);
+            let _ = shared.perf_hint.push(session);
+        }
+    }
+
+    /// Opens a run of a frame band: the probe waits while one is open (lot L3 opens and
+    /// closes the runs of its graphs; a conductor may open one around its own work).
+    pub fn open_frame_run(&self) {
+        self.shared.runs_open.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Closes a run opened by `open_frame_run`.
+    pub fn close_frame_run(&self) {
+        let _ = self
+            .shared
+            .runs_open
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |open| {
+                Some(open.saturating_sub(1))
+            });
+    }
+
+    /// Ends the stage: each participant resets its arena before its next task (§3.16).
+    pub fn advance_stage(&self) {
+        self.shared.stage_epoch.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// What the speed probe says now (`cpu.throttled`, its ratio, its age).
+    pub fn throttle_reading(&self) -> ThrottleReading {
+        self.shared.throttle.reading(&self.shared)
+    }
+
+    /// The threads of the scheduler (`task.thread.list`). Off the frame: it allocates.
+    pub fn thread_list(&self) -> Vec<ThreadRecord> {
+        self.shared.threads.list()
+    }
+
+    /// Back to zero, every counter (`task.counter.clear`).
+    pub fn clear_counters(&self) {
+        for slot in self.shared.slots.iter() {
+            slot.counters.clear();
+        }
+    }
+
+    /// The state of the scheduler (`task.status`). Off the frame: it allocates.
+    pub fn status(&self) -> SchedulerStatus {
+        let shared = &self.shared;
+        let mut counters = [0_u64; Counter::ALL.len()];
+        for slot in shared.slots.iter() {
+            for (at, counter) in Counter::ALL.iter().enumerate() {
+                counters[at] += slot.counters.get(*counter);
+            }
+        }
+        let level = shared
+            .throttle
+            .level
+            .report
+            .try_borrow()
+            .map(|report| report.clone())
+            .unwrap_or_default();
+        SchedulerStatus {
+            counts: self.worker_counts(),
+            live_workers: shared.live_workers.load(Ordering::Acquire),
+            asleep: Family::ALL.map(|family| shared.sleep.sleepers[family.index()].count()),
+            searching: Family::ALL.map(|family| shared.sleep.searching(family)),
+            counters,
+            pool_in_use: shared.pool.in_use(),
+            pool_capacity: shared.pool.capacity(),
+            global_queue_slots: shared.globals.capacity(),
+            participant_places: shared.participant_count(),
+            perf_hint: PerfHintState::from_u8(shared.perf_hint_state.load(Ordering::Acquire)),
+            calibration: CalibrationReport {
+                spin: shared
+                    .sleep
+                    .calibration
+                    .try_borrow()
+                    .ok()
+                    .and_then(|report| *report),
+                level,
+            },
+            throttle: shared.throttle.reading(shared),
+            occupied_units: shared.threads.occupying(),
+            counters_on: shared.counting(),
+        }
+    }
+
+    /// The local queue of a participant, in slots.
+    pub fn local_queue_slots(&self) -> usize {
+        self.shared
+            .slots
+            .first()
+            .map_or(0, |slot| slot.queues[0].capacity())
+    }
+
+    /// Stops the workers: each finishes its task and leaves; the call waits for them when
+    /// the calling thread may block. The tasks still queued are dropped with the scheduler.
+    pub fn stop(mut self) -> StopReport {
+        self.stop_workers()
+    }
+
+    /// Signals the stop, wakes everyone, waits when it may.
+    fn stop_workers(&mut self) -> StopReport {
+        let shared = &self.shared;
+        if !self.stopped {
+            self.stopped = true;
+            if let Ok(mut waiter) = shared.waiter.try_borrow_mut() {
+                *waiter = Some(std::thread::current());
+            }
+            shared.stopping.store(true, Ordering::Release);
+            shared.gate_open.store(true, Ordering::Release);
+            wake_all(shared);
+            for place in 0..shared.worker_places {
+                super::unpark_participant(shared, place);
+            }
+            if shared.provider.caller_may_block() {
+                park_until(|| shared.live_workers.load(Ordering::Acquire) == 0);
+            }
+        }
+        StopReport {
+            workers_left: shared.live_workers.load(Ordering::Acquire),
+        }
+    }
+}
+
+impl Drop for Scheduler {
+    fn drop(&mut self) {
+        self.stop_workers();
+    }
+}
+
+/// The timer slack of the calling thread (frame.md §3.16): under Linux, by `rustix`.
+#[cfg(target_os = "linux")]
+pub(crate) fn set_current_timer_slack(ns: Option<NonZeroU64>) -> Result<(), TaskError> {
+    rustix::thread::set_current_timer_slack(ns).map_err(|_| TaskError::UnsupportedOnPlatform {
+        what: "a timer slack refused by the system",
+    })
+}
+
+/// The timer slack of the calling thread: only Linux has one a thread sets for itself.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn set_current_timer_slack(_ns: Option<NonZeroU64>) -> Result<(), TaskError> {
+    Err(TaskError::UnsupportedOnPlatform {
+        what: "the timer slack of a thread",
+    })
+}

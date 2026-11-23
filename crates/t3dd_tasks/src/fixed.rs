@@ -1,0 +1,295 @@
+//! The tasks of the reserve (§3.5): a task of fixed payload (a static `TaskKind` and four
+//! words) and a boxed task (a closure, allocated by its poster, off the frame), each in a
+//! slot of a reserve allocated at start. A task carries no reference: what it reads, it
+//! reaches by a handle or an index, which makes it `'static` and runnable by any worker
+//! without `unsafe`. Full, the reserve refuses (`task.pool_full`); nothing grows.
+
+use core::num::NonZeroUsize;
+use core::sync::atomic::{AtomicU64, Ordering};
+
+use atomic_refcell::AtomicRefCell;
+use t3dd_collections::BoundedQueue;
+
+use crate::participant::{Family, TaskContext};
+
+/// What a task of fixed payload runs: a name, for the profiler and the diagnostics, and a
+/// compiled function.
+pub struct TaskKind {
+    /// The name of the task.
+    pub name: &'static str,
+    /// The function run, with the payload posted.
+    pub run: fn(&TaskContext<'_>, TaskPayload),
+}
+
+/// The payload of a task of fixed payload: four words (handles, indices, small numbers),
+/// never a reference. Four words: an invariant of the structure of the reserve (§9).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct TaskPayload(pub [u64; 4]);
+
+/// What a boxed task declares of itself (§3.10, §3.13).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct TaskTraits {
+    /// It blocks in the system (reads or writes a file): taken by the service family only,
+    /// at most `task.service.max_blocking` at once, refused in the bands of a frame.
+    pub blocking: bool,
+    /// `Some(Family::Frame)`: background work taken only by the frame workers, between two
+    /// runs; otherwise, the service family takes it.
+    pub family: Option<Family>,
+}
+
+/// The body of a boxed task.
+pub(crate) type BoxedBody = Box<dyn FnOnce(&TaskContext<'_>) + Send>;
+
+/// A task, on its way into or out of the reserve.
+pub(crate) enum PooledTask {
+    /// A static kind and its payload.
+    Fixed {
+        /// What it runs.
+        kind: &'static TaskKind,
+        /// With what.
+        payload: TaskPayload,
+    },
+    /// A closure.
+    Boxed(BoxedBody),
+}
+
+/// A generation that no task has: the mark of a slot nobody cancelled.
+const NOT_CANCELLED: u64 = u64::MAX;
+
+/// What a slot of fixed payload holds.
+type FixedTask = (&'static TaskKind, TaskPayload);
+
+/// One slot of the reserve.
+struct PoolSlot {
+    /// The task of fixed payload, from its post to its run.
+    fixed: AtomicRefCell<Option<FixedTask>>,
+    /// Moved by each task that finishes: a handle of an older generation reads finished.
+    generation: AtomicU64,
+    /// The generation of the task cancelled, `NOT_CANCELLED` otherwise.
+    cancelled: AtomicU64,
+    /// The participant that waits for the task, plus one; 0 when none.
+    waiter: AtomicU64,
+}
+
+/// A task of the reserve, posted.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct Posted {
+    /// Its slot.
+    pub(crate) slot: u32,
+    /// Its generation.
+    pub(crate) generation: u64,
+}
+
+/// The reserve of tasks: a fixed table of slots and the lists of the free ones. The first
+/// slots carry a boxed task, each in a queue of one place: a closure is `Send`, not `Sync`;
+/// it moves between threads and is never shared, which a queue gives without a lock. The
+/// other slots carry a task of fixed payload.
+pub(crate) struct TaskPool {
+    slots: Box<[PoolSlot]>,
+    free_fixed: BoundedQueue<u32>,
+    boxes: Box<[BoundedQueue<BoxedBody>]>,
+    free_boxed: BoundedQueue<u32>,
+}
+
+/// A list of the free slots of `range`, all in it.
+fn free_list(range: core::ops::Range<u32>) -> BoundedQueue<u32> {
+    let count = usize::try_from(range.end.saturating_sub(range.start)).unwrap_or(1);
+    let free = BoundedQueue::new(NonZeroUsize::new(count).unwrap_or(NonZeroUsize::MIN));
+    for slot in range {
+        // The queue holds one place per slot: none is refused.
+        let _ = free.push(slot);
+    }
+    free
+}
+
+impl TaskPool {
+    /// A reserve of `fixed` slots of fixed payload and `boxed` slots of boxed tasks, all
+    /// reserved now.
+    pub(crate) fn new(fixed: NonZeroUsize, boxed: NonZeroUsize) -> Self {
+        let boxed_count = u32::try_from(boxed.get()).unwrap_or(u32::MAX / 2);
+        let fixed_count = u32::try_from(fixed.get()).unwrap_or(u32::MAX / 2);
+        let total = boxed_count.saturating_add(fixed_count);
+        Self {
+            slots: (0..total)
+                .map(|_| PoolSlot {
+                    fixed: AtomicRefCell::new(None),
+                    generation: AtomicU64::new(0),
+                    cancelled: AtomicU64::new(NOT_CANCELLED),
+                    waiter: AtomicU64::new(0),
+                })
+                .collect(),
+            free_fixed: free_list(boxed_count..total),
+            boxes: (0..boxed_count)
+                .map(|_| BoundedQueue::new(NonZeroUsize::MIN))
+                .collect(),
+            free_boxed: free_list(0..boxed_count),
+        }
+    }
+
+    /// The place of `slot`.
+    #[inline]
+    fn place(&self, slot: u32) -> Option<&PoolSlot> {
+        self.slots.get(usize::try_from(slot).ok()?)
+    }
+
+    /// The queue of one place of a boxed slot.
+    #[inline]
+    fn boxed(&self, slot: u32) -> Option<&BoundedQueue<BoxedBody>> {
+        self.boxes.get(usize::try_from(slot).ok()?)
+    }
+
+    /// Puts `task` in a free slot; the reserve full, the task comes back.
+    #[inline]
+    pub(crate) fn put(&self, task: PooledTask) -> Result<Posted, PooledTask> {
+        let slot = match task {
+            PooledTask::Fixed { kind, payload } => {
+                let Some(slot) = self.free_fixed.pop() else {
+                    return Err(PooledTask::Fixed { kind, payload });
+                };
+                // A free slot is held by nobody: its cell is never borrowed.
+                if let Some(place) = self.place(slot)
+                    && let Ok(mut cell) = place.fixed.try_borrow_mut()
+                {
+                    *cell = Some((kind, payload));
+                }
+                slot
+            }
+            PooledTask::Boxed(body) => {
+                let Some(slot) = self.free_boxed.pop() else {
+                    return Err(PooledTask::Boxed(body));
+                };
+                // A free slot's queue is empty: its one place is free.
+                if let Some(cell) = self.boxed(slot)
+                    && let Err(body) = cell.push(body)
+                {
+                    let _ = self.free_boxed.push(slot);
+                    return Err(PooledTask::Boxed(body));
+                }
+                slot
+            }
+        };
+        let generation = self
+            .place(slot)
+            .map_or(0, |place| place.generation.load(Ordering::Acquire));
+        Ok(Posted { slot, generation })
+    }
+
+    /// Takes the task of `slot` out, for the participant that runs it.
+    #[inline]
+    pub(crate) fn take(&self, slot: u32) -> Option<PooledTask> {
+        if let Some(cell) = self.boxed(slot) {
+            return cell.pop().map(PooledTask::Boxed);
+        }
+        let (kind, payload) = self.place(slot)?.fixed.try_borrow_mut().ok()?.take()?;
+        Some(PooledTask::Fixed { kind, payload })
+    }
+
+    /// Ends the task of `slot`: its generation moves, the slot is free again; the
+    /// participant that waits for it, if any.
+    #[inline]
+    pub(crate) fn finish(&self, slot: u32) -> Option<usize> {
+        let place = self.place(slot)?;
+        place.generation.fetch_add(1, Ordering::SeqCst);
+        let waiter = place.waiter.swap(0, Ordering::SeqCst);
+        // The slot came out of its free list: there is room for it.
+        let _ = if self.boxed(slot).is_some() {
+            self.free_boxed.push(slot)
+        } else {
+            self.free_fixed.push(slot)
+        };
+        usize::try_from(waiter.checked_sub(1)?).ok()
+    }
+
+    /// Whether the task posted as `posted` finished.
+    #[inline]
+    pub(crate) fn is_finished(&self, posted: Posted) -> bool {
+        self.place(posted.slot)
+            .is_none_or(|place| place.generation.load(Ordering::SeqCst) != posted.generation)
+    }
+
+    /// Marks `posted` cancelled: it reads so, if it has not finished.
+    pub(crate) fn cancel(&self, posted: Posted) {
+        if let Some(place) = self.place(posted.slot) {
+            place.cancelled.store(posted.generation, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether the task in `slot`, of the generation running now, was cancelled.
+    #[inline]
+    pub(crate) fn is_cancelled(&self, slot: u32) -> bool {
+        self.place(slot).is_some_and(|place| {
+            place.cancelled.load(Ordering::Relaxed) == place.generation.load(Ordering::Relaxed)
+        })
+    }
+
+    /// Registers `participant` as waiting for `posted`; whether it must still wait (the
+    /// task had not finished once the waiter was seen).
+    pub(crate) fn wait_for(&self, posted: Posted, participant: usize) -> bool {
+        let Some(place) = self.place(posted.slot) else {
+            return false;
+        };
+        let mark = u64::try_from(participant).unwrap_or(u64::MAX - 1) + 1;
+        place.waiter.store(mark, Ordering::SeqCst);
+        place.generation.load(Ordering::SeqCst) == posted.generation
+    }
+
+    /// The slots in use now: a reading for the status.
+    pub(crate) fn in_use(&self) -> usize {
+        self.slots
+            .len()
+            .saturating_sub(self.free_fixed.len() + self.free_boxed.len())
+    }
+
+    /// The slots of the reserve.
+    pub(crate) fn capacity(&self) -> usize {
+        self.slots.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::num::NonZeroUsize;
+
+    use super::{PooledTask, TaskKind, TaskPayload, TaskPool};
+    use crate::participant::TaskContext;
+
+    fn nothing(_: &TaskContext<'_>, _: TaskPayload) {}
+
+    static NOTHING: TaskKind = TaskKind {
+        name: "test.nothing",
+        run: nothing,
+    };
+
+    #[test]
+    fn the_reserve_refuses_when_full_and_generations_move() {
+        let pool = TaskPool::new(NonZeroUsize::MIN, NonZeroUsize::MIN);
+        let fixed = || PooledTask::Fixed {
+            kind: &NOTHING,
+            payload: TaskPayload([1, 2, 3, 4]),
+        };
+        let posted = pool.put(fixed()).ok();
+        assert!(posted.is_some());
+        assert!(pool.put(fixed()).is_err());
+        assert_eq!(pool.in_use(), 1);
+        let boxed = pool.put(PooledTask::Boxed(Box::new(|_| {}))).ok();
+        assert!(boxed.is_some_and(|boxed| boxed.slot == 0));
+        assert!(pool.put(PooledTask::Boxed(Box::new(|_| {}))).is_err());
+        assert!(matches!(pool.take(0), Some(PooledTask::Boxed(_))));
+        assert_eq!(pool.finish(0), None);
+        let Some(posted) = posted else { return };
+        assert!(!pool.is_finished(posted));
+        pool.cancel(posted);
+        assert!(pool.is_cancelled(posted.slot));
+        assert!(pool.wait_for(posted, 3));
+        assert!(matches!(
+            pool.take(posted.slot),
+            Some(PooledTask::Fixed { payload, .. }) if payload == TaskPayload([1, 2, 3, 4])
+        ));
+        assert_eq!(pool.finish(posted.slot), Some(3));
+        assert!(pool.is_finished(posted));
+        assert!(!pool.is_cancelled(posted.slot));
+        assert!(!pool.wait_for(posted, 3));
+        assert_eq!(pool.capacity(), 2);
+        assert_eq!(pool.in_use(), 0);
+    }
+}

@@ -1,0 +1,725 @@
+//! The speed probe against a bridled process, and the measure of the ratio of the levels of
+//! cores (§3.25 point 3). The loop, its length, its reference and the reading of the ratio
+//! are t3dd_topology's; here, where they run and what is kept:
+//!
+//! - the probe runs on a frame worker about to sleep, outside any lot, only when nothing is
+//!   in flight, at most once per `task.topology.reread_interval_ms`; never at the conductor,
+//!   never in a frame; off, it runs nothing and reads no clock;
+//! - its verdicts go through a hysteresis: `confirmations` probes in a row past the factor to
+//!   turn the fact `cpu.throttled` on, as many under the lower threshold of return to turn it
+//!   off; the third sign (`confined_probes`, off by default) turns it on when the last probes
+//!   all stay above the threshold of return; the class of the main thread, reread at its
+//!   service point at the rhythm of the probe, is the second sign;
+//! - the fact is absent when the probe is off or blocked, or when the last probe is older
+//!   than `task.throttle.max_probe_age_ms`;
+//! - the ratio of the levels is measured at start, after the calibration of the spinning
+//!   and never with it, by every worker and the starting thread; measured again after a
+//!   reread that changed a fact, only when nothing is in flight, cut by a lot posted and
+//!   tried again at the next interval.
+//!
+//! The value is held in atomics; the facade carries it to the register of settings.
+
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+
+use atomic_refcell::AtomicRefCell;
+use t3dd_base::{NanoDuration, Nanos};
+use t3dd_topology::{
+    LevelRatioAbsence, LevelRatioRule, ProbeBlocked, ProbeLength, ProbeLengthRule, ProbeReference,
+    ReadBack, calibrate_probe_length, current_thread_class, level_ratio_room, level_ratio_rule,
+    main_thread_says_throttled, read_level_ratio, release_factor_rule, run_probe_loop,
+    throttle_factor_rule,
+};
+
+use super::post::post_to_inbox;
+use super::scheduler::LevelMeasureReport;
+use super::{Shared, TaskContext, ThrottleConfig};
+use crate::counters::Counter;
+use crate::fixed::{PooledTask, TaskKind, TaskPayload};
+use crate::queue::Band;
+use crate::sleep::wake_all;
+
+/// The hysteresis of the probe: pure, so that its rule is tested on verdicts of a test.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Hysteresis {
+    /// Probes in a row slower than the factor.
+    slow_in_a_row: u32,
+    /// Probes in a row faster than the threshold of return.
+    fast_in_a_row: u32,
+    /// Probes in a row above the threshold of return (the third sign).
+    above_return_in_a_row: u32,
+    /// What the speed says.
+    by_speed: bool,
+}
+
+impl Hysteresis {
+    /// Takes one verdict: `ratio` of the probe to its reference, `slower_than_factor` as the
+    /// reference judged it, against `release_factor`; `confirmations` and `confined_probes`
+    /// the settings. Whether the speed says the process is bridled.
+    pub fn observe(
+        &mut self,
+        ratio: f64,
+        slower_than_factor: bool,
+        release_factor: f64,
+        confirmations: u32,
+        confined_probes: u32,
+    ) -> bool {
+        let confirmations = confirmations.max(1);
+        let above_return = ratio > release_factor;
+        if slower_than_factor {
+            self.slow_in_a_row = self.slow_in_a_row.saturating_add(1);
+        } else {
+            self.slow_in_a_row = 0;
+        }
+        if above_return {
+            self.fast_in_a_row = 0;
+            self.above_return_in_a_row = self.above_return_in_a_row.saturating_add(1);
+        } else {
+            self.fast_in_a_row = self.fast_in_a_row.saturating_add(1);
+            self.above_return_in_a_row = 0;
+        }
+        if !self.by_speed && self.slow_in_a_row >= confirmations {
+            self.by_speed = true;
+        } else if self.by_speed && self.fast_in_a_row >= confirmations {
+            self.by_speed = false;
+        }
+        let confined = confined_probes > 0 && self.above_return_in_a_row >= confined_probes;
+        self.by_speed || confined
+    }
+}
+
+/// What the probe says now (`cpu.throttled`, for the facade; the rest for
+/// `task.topology.get`, lot L5).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ThrottleReading {
+    /// The fact `cpu.throttled`: absent when the probe is off, blocked or too old.
+    pub throttled: Option<bool>,
+    /// The ratio of the last probe to its reference.
+    pub last_ratio: Option<f64>,
+    /// The age of the last probe.
+    pub age: Option<NanoDuration>,
+    /// Why the probe does not run.
+    pub blocked: Option<ProbeBlocked>,
+    /// The second sign: the class of the main thread, read at its service point.
+    pub main_thread_says: Option<bool>,
+    /// The factor the probe judges with.
+    pub slowdown_factor: Option<f64>,
+    /// The ratio of the levels in force: measured, posed by the project, or by the rule.
+    pub level_ratio: Option<f64>,
+    /// The rereads of the class of the main thread done.
+    pub main_thread_rereads: u64,
+}
+
+/// What the probe keeps between two runs.
+struct ProbeState {
+    reference: Option<ProbeReference>,
+    blocked: Option<ProbeBlocked>,
+    factor: Option<f64>,
+    release: Option<f64>,
+    hysteresis: Hysteresis,
+    by_speed: bool,
+    last_ratio: Option<f64>,
+}
+
+/// The sign of the main thread: unknown, says no, says yes.
+const SIGN_UNKNOWN: u8 = 0;
+const SIGN_NO: u8 = 1;
+const SIGN_YES: u8 = 2;
+
+/// The measure of the ratio of the levels.
+pub(crate) struct LevelMeasure {
+    /// The place of each participant of a measure, reserved off the frame.
+    places: Box<[AtomicRefCell<Vec<NanoDuration>>]>,
+    /// Moved at each launch: a participant joins a measure once.
+    epoch: AtomicU64,
+    /// Whether a measure runs.
+    active: AtomicBool,
+    /// When it ends, in `Nanos`.
+    deadline: AtomicU64,
+    /// The participants it wants.
+    wanted: AtomicU32,
+    /// The participants that took a place.
+    joined: AtomicU32,
+    /// The participants that finished.
+    finished: AtomicU32,
+    /// A lot was posted while it ran.
+    cut: AtomicBool,
+    /// It was read: once.
+    read: AtomicBool,
+    /// A measure is asked (a reread changed a fact).
+    pending: AtomicBool,
+    /// Not before this instant, in `Nanos`.
+    next_try: AtomicU64,
+    /// The ratio measured, as bits; with `measured_present`.
+    measured: AtomicU64,
+    measured_present: AtomicBool,
+    /// What the measures read.
+    pub(crate) report: AtomicRefCell<LevelMeasureReport>,
+}
+
+/// The scheduler's probe.
+pub(crate) struct Throttle {
+    settings: AtomicRefCell<ThrottleConfig>,
+    on: AtomicBool,
+    interval_ns: AtomicU64,
+    max_age_ns: AtomicU64,
+    next_at: AtomicU64,
+    state: AtomicRefCell<ProbeState>,
+    /// The time of the last probe plus one, in `Nanos`; 0 when none.
+    last_probe: AtomicU64,
+    /// What the speed says (with the third sign).
+    by_speed: AtomicBool,
+    main_sign: AtomicU8,
+    main_rereads: AtomicU64,
+    pub(crate) level: LevelMeasure,
+}
+
+impl Throttle {
+    /// The probe of a scheduler of `participants` places.
+    pub(crate) fn new(config: ThrottleConfig, participants: usize) -> Self {
+        let throttle = Self {
+            settings: AtomicRefCell::new(config),
+            on: AtomicBool::new(false),
+            interval_ns: AtomicU64::new(0),
+            max_age_ns: AtomicU64::new(0),
+            next_at: AtomicU64::new(0),
+            state: AtomicRefCell::new(ProbeState {
+                reference: None,
+                blocked: None,
+                factor: None,
+                release: None,
+                hysteresis: Hysteresis::default(),
+                by_speed: false,
+                last_ratio: None,
+            }),
+            last_probe: AtomicU64::new(0),
+            by_speed: AtomicBool::new(false),
+            main_sign: AtomicU8::new(SIGN_UNKNOWN),
+            main_rereads: AtomicU64::new(0),
+            level: LevelMeasure {
+                places: (0..participants.max(1))
+                    .map(|_| AtomicRefCell::new(Vec::new()))
+                    .collect(),
+                epoch: AtomicU64::new(0),
+                active: AtomicBool::new(false),
+                deadline: AtomicU64::new(0),
+                wanted: AtomicU32::new(0),
+                joined: AtomicU32::new(0),
+                finished: AtomicU32::new(0),
+                cut: AtomicBool::new(false),
+                read: AtomicBool::new(true),
+                pending: AtomicBool::new(false),
+                next_try: AtomicU64::new(0),
+                measured: AtomicU64::new(0),
+                measured_present: AtomicBool::new(false),
+                report: AtomicRefCell::new(LevelMeasureReport::default()),
+            },
+        };
+        throttle.set_rhythm(&config);
+        throttle
+    }
+
+    /// Takes the rhythm of `config`.
+    fn set_rhythm(&self, config: &ThrottleConfig) {
+        let on = config.probe && config.interval.0 > 0;
+        self.on.store(on, Ordering::Relaxed);
+        self.interval_ns.store(config.interval.0, Ordering::Relaxed);
+        self.max_age_ns
+            .store(config.probe_age_limit().0, Ordering::Relaxed);
+    }
+
+    /// Takes new settings (`Scheduler::apply`), and the factor they give.
+    pub(crate) fn configure(&self, shared: &Shared, config: ThrottleConfig) {
+        if let Ok(mut settings) = self.settings.try_borrow_mut() {
+            *settings = config;
+        }
+        self.set_rhythm(&config);
+        self.refresh_factor(shared);
+    }
+
+    /// The settings in force.
+    fn settings(&self) -> Option<ThrottleConfig> {
+        self.settings.try_borrow().ok().map(|settings| *settings)
+    }
+
+    /// The ratio measured at start, when it was.
+    fn measured(&self) -> Option<f64> {
+        self.level
+            .measured_present
+            .load(Ordering::Acquire)
+            .then(|| f64::from_bits(self.level.measured.load(Ordering::Acquire)))
+    }
+
+    /// Recomputes the factor from the ratio of the levels: posed by the project, or the
+    /// rule (the capacities, or the ratio measured); the factor and the threshold of return
+    /// set by the author win.
+    pub(crate) fn refresh_factor(&self, shared: &Shared) {
+        let Some(config) = self.settings() else {
+            return;
+        };
+        let ratio = config.level_ratio.or_else(|| {
+            shared
+                .topology
+                .try_borrow()
+                .ok()
+                .and_then(|topology| level_ratio_rule(&topology, self.measured()))
+        });
+        let factor = config
+            .slowdown_factor
+            .or_else(|| throttle_factor_rule(ratio, config.factor_margin));
+        let release = config
+            .release_factor
+            .or_else(|| release_factor_rule(factor));
+        if let Ok(mut state) = self.state.try_borrow_mut() {
+            state.factor = factor;
+            state.release = release;
+            if factor.is_none() {
+                state.blocked = Some(ProbeBlocked::LevelRatioUnmeasured);
+            } else if state.blocked == Some(ProbeBlocked::LevelRatioUnmeasured) {
+                state.blocked = None;
+            }
+        }
+    }
+
+    /// Calibrates the length of the loop at start, on the starting thread (off the frame).
+    pub(crate) fn calibrate_length(&self, shared: &Shared) {
+        let Some(config) = self.settings() else {
+            return;
+        };
+        if !self.on.load(Ordering::Relaxed) {
+            return;
+        }
+        let rule = ProbeLengthRule {
+            min_resolution_multiple: config.min_resolution_multiple,
+            least_iterations: config.least_iterations,
+            most_iterations: config.most_iterations,
+        };
+        let length = calibrate_probe_length(&shared.clock, shared.clock_resolution, &rule);
+        if let Ok(mut state) = self.state.try_borrow_mut() {
+            match length {
+                Ok(length) => state.reference = Some(ProbeReference::new(length)),
+                Err(blocked) => state.blocked = Some(blocked),
+            }
+        }
+    }
+
+    /// The best duration of the loop seen: the reference.
+    fn reference(&self) -> Option<ProbeLength> {
+        let state = self.state.try_borrow().ok()?;
+        let reference = state.reference?;
+        Some(ProbeLength {
+            iterations: reference.iterations(),
+            reference: reference.best(),
+        })
+    }
+
+    /// Runs the probe on the frame worker of place `place`, about to sleep: when it is on,
+    /// its time came, and nothing is in flight. Off, it reads no clock.
+    pub(crate) fn maybe_probe(&self, shared: &Shared, place: usize) {
+        if !self.on.load(Ordering::Relaxed) {
+            return;
+        }
+        let now = shared.clock.now();
+        let next = self.next_at.load(Ordering::Relaxed);
+        if now.0 < next || shared.frame_in_flight() {
+            return;
+        }
+        let interval = self.interval_ns.load(Ordering::Relaxed);
+        if self
+            .next_at
+            .compare_exchange(
+                next,
+                now.0.saturating_add(interval),
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            )
+            .is_err()
+        {
+            return;
+        }
+        let Some(config) = self.settings() else {
+            return;
+        };
+        let Ok(mut state) = self.state.try_borrow_mut() else {
+            return;
+        };
+        if state.blocked.is_some() {
+            return;
+        }
+        let (Some(mut reference), Some(factor), Some(release)) =
+            (state.reference, state.factor, state.release)
+        else {
+            return;
+        };
+        let run = run_probe_loop(
+            reference.iterations(),
+            &shared.clock,
+            Some(reference.cut(factor)),
+        );
+        let verdict = reference.judge(&run, factor);
+        state.reference = Some(reference);
+        state.last_ratio = Some(verdict.ratio);
+        state.by_speed = state.hysteresis.observe(
+            verdict.ratio,
+            verdict.slower_than_factor,
+            release,
+            config.confirmations,
+            config.confined_probes,
+        );
+        self.by_speed.store(state.by_speed, Ordering::Release);
+        drop(state);
+        self.last_probe
+            .store(now.0.saturating_add(1), Ordering::Release);
+        if shared.counting()
+            && let Some(slot) = shared.slots.get(place)
+        {
+            slot.counters.add(Counter::ProbesRun, 1);
+        }
+        self.post_main_reread(shared);
+    }
+
+    /// Posts the reread of the class of the main thread into its inbox: it does it at its
+    /// service point, never during a run. Without an attached main thread, nothing.
+    fn post_main_reread(&self, shared: &Shared) {
+        let main = shared.main_participant.load(Ordering::Acquire);
+        let Some(place) = main
+            .checked_sub(1)
+            .and_then(|place| usize::try_from(place).ok())
+        else {
+            return;
+        };
+        let task = PooledTask::Fixed {
+            kind: &MAIN_CLASS_REREAD,
+            payload: TaskPayload::default(),
+        };
+        // A full inbox drops this reread: the next probe posts another.
+        let _ = post_to_inbox(shared, place, task, Band::Service);
+    }
+
+    /// Takes what the class of the main thread says (at its attach, then at each reread).
+    pub(crate) fn take_main_sign(&self, read_back: ReadBack) {
+        let sign = match main_thread_says_throttled(read_back) {
+            Some(true) => SIGN_YES,
+            Some(false) => SIGN_NO,
+            None => SIGN_UNKNOWN,
+        };
+        self.main_sign.store(sign, Ordering::Release);
+    }
+
+    /// What the probe says now.
+    pub(crate) fn reading(&self, shared: &Shared) -> ThrottleReading {
+        let main_thread_says = match self.main_sign.load(Ordering::Acquire) {
+            SIGN_YES => Some(true),
+            SIGN_NO => Some(false),
+            _ => None,
+        };
+        let (blocked, last_ratio, factor) =
+            self.state.try_borrow().map_or((None, None, None), |state| {
+                (state.blocked, state.last_ratio, state.factor)
+            });
+        let level_ratio = self.settings().and_then(|config| {
+            config.level_ratio.or_else(|| {
+                shared
+                    .topology
+                    .try_borrow()
+                    .ok()
+                    .and_then(|topology| level_ratio_rule(&topology, self.measured()))
+            })
+        });
+        let last = self.last_probe.load(Ordering::Acquire);
+        let age = last
+            .checked_sub(1)
+            .map(|at| shared.clock.now().saturating_since(Nanos(at)));
+        let on = self.on.load(Ordering::Relaxed);
+        let fresh = age.is_some_and(|age| age.0 <= self.max_age_ns.load(Ordering::Relaxed));
+        let throttled = (on && blocked.is_none() && fresh)
+            .then(|| self.by_speed.load(Ordering::Acquire) || main_thread_says == Some(true));
+        ThrottleReading {
+            throttled,
+            last_ratio,
+            age,
+            blocked: if on { blocked } else { None },
+            main_thread_says,
+            slowdown_factor: factor,
+            level_ratio,
+            main_thread_rereads: self.main_rereads.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Whether the topology asks for a measure of the ratio: levels in use without their
+    /// capacity, and the probe on.
+    pub(crate) fn measure_needed(&self, shared: &Shared) -> bool {
+        self.on.load(Ordering::Relaxed)
+            && shared
+                .topology
+                .try_borrow()
+                .is_ok_and(|topology| !topology.capacities_given() && topology.levels_in_use() >= 2)
+    }
+
+    /// Asks a measure again (a reread changed a fact): it runs when nothing is in flight.
+    pub(crate) fn ask_measure(&self, shared: &Shared) {
+        if self.measure_needed(shared) {
+            self.level.pending.store(true, Ordering::Release);
+            self.level.next_try.store(0, Ordering::Release);
+        }
+    }
+
+    /// Reserves the place of each participant of a measure, off the frame: room for every
+    /// loop the window lets the fastest play (`level_ratio_room`).
+    pub(crate) fn reserve_places(&self) {
+        let (Some(config), Some(length)) = (self.settings(), self.reference()) else {
+            return;
+        };
+        let room = level_ratio_room(
+            config.level_least_durations,
+            config.level_calibration,
+            length.reference,
+        );
+        let room = usize::try_from(room).unwrap_or(usize::MAX);
+        for place in &self.level.places {
+            if let Ok(mut place) = place.try_borrow_mut() {
+                place.clear();
+                place.reserve(room);
+            }
+        }
+    }
+
+    /// Launches a measure of `wanted` participants, now: the workers asleep are woken to
+    /// join it. Whether it was launched.
+    pub(crate) fn launch_measure(&self, shared: &Shared, wanted: u32) -> bool {
+        let Some(config) = self.settings() else {
+            return false;
+        };
+        let level = &self.level;
+        if level.active.swap(true, Ordering::AcqRel) {
+            return false;
+        }
+        let now = shared.clock.now();
+        for place in &level.places {
+            if let Ok(mut place) = place.try_borrow_mut() {
+                place.clear();
+            }
+        }
+        let wanted = wanted.min(u32::try_from(level.places.len()).unwrap_or(u32::MAX));
+        level.wanted.store(wanted, Ordering::Release);
+        level.joined.store(0, Ordering::Release);
+        level.finished.store(0, Ordering::Release);
+        level.cut.store(false, Ordering::Release);
+        level.read.store(false, Ordering::Release);
+        level.deadline.store(
+            now.0.saturating_add(config.level_calibration.0),
+            Ordering::Release,
+        );
+        if let Ok(mut report) = level.report.try_borrow_mut() {
+            report.started = Some(now);
+            report.ended = None;
+            report.launched += 1;
+        }
+        level.epoch.fetch_add(1, Ordering::AcqRel);
+        wake_all(shared);
+        true
+    }
+
+    /// The epoch of the measure running, if one runs.
+    #[inline]
+    pub(crate) fn measure_epoch(&self) -> Option<u64> {
+        self.level
+            .active
+            .load(Ordering::Acquire)
+            .then(|| self.level.epoch.load(Ordering::Acquire))
+    }
+
+    /// A worker about to sleep: launches the measure asked, when nothing is in flight and
+    /// its time came.
+    pub(crate) fn maybe_launch(&self, shared: &Shared) {
+        let level = &self.level;
+        if !level.pending.load(Ordering::Acquire) {
+            return;
+        }
+        let now = shared.clock.now();
+        if now.0 < level.next_try.load(Ordering::Acquire) || shared.frame_in_flight() {
+            return;
+        }
+        if level
+            .pending
+            .compare_exchange(true, false, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        let wanted = shared.topology.try_borrow().map_or(0, |topology| {
+            t3dd_topology::level_ratio_participants(&topology).count
+        });
+        let workers =
+            shared.family_size(super::Family::Frame) + shared.family_size(super::Family::Service);
+        self.launch_measure(shared, wanted.min(workers));
+    }
+
+    /// Joins the measure of `epoch`, as one participant: plays the loop until the deadline,
+    /// or until a lot of a frame is posted (the measure is cut, the fact unchanged). The last
+    /// one to finish reads the ratio.
+    pub(crate) fn join_measure(&self, shared: &Shared, epoch: u64) {
+        let level = &self.level;
+        if level.epoch.load(Ordering::Acquire) != epoch || !level.active.load(Ordering::Acquire) {
+            return;
+        }
+        let deadline = Nanos(level.deadline.load(Ordering::Acquire));
+        if shared.clock.now() >= deadline {
+            return;
+        }
+        let place = level.joined.fetch_add(1, Ordering::AcqRel);
+        if place >= level.wanted.load(Ordering::Acquire) {
+            return;
+        }
+        let iterations = self.reference().map_or(0, |length| length.iterations);
+        if let Some(cell) = level.places.get(place as usize)
+            && let Ok(mut durations) = cell.try_borrow_mut()
+        {
+            while shared.clock.now() < deadline {
+                if shared.frame_queued() || shared.runs_open.load(Ordering::Acquire) > 0 {
+                    level.cut.store(true, Ordering::Release);
+                    break;
+                }
+                if level.cut.load(Ordering::Acquire) {
+                    break;
+                }
+                let run = run_probe_loop(iterations, &shared.clock, None);
+                // The room was reserved for every loop of the window: never past it.
+                if durations.len() < durations.capacity() {
+                    durations.push(run.duration);
+                }
+            }
+        }
+        let finished = level.finished.fetch_add(1, Ordering::AcqRel) + 1;
+        let joined = level
+            .joined
+            .load(Ordering::Acquire)
+            .min(level.wanted.load(Ordering::Acquire));
+        if finished >= joined {
+            self.read_measure(shared);
+        }
+    }
+
+    /// Reads the measure that ended: once. Off the frame (nothing in flight): it allocates
+    /// the lists it reads.
+    fn read_measure(&self, shared: &Shared) {
+        let level = &self.level;
+        if level.read.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let Some(config) = self.settings() else {
+            return;
+        };
+        let now = shared.clock.now();
+        let cut = level.cut.load(Ordering::Acquire);
+        let wanted = level.wanted.load(Ordering::Acquire) as usize;
+        let mut lists: Vec<Vec<NanoDuration>> = level
+            .places
+            .iter()
+            .take(wanted)
+            .map(|place| {
+                place
+                    .try_borrow()
+                    .map(|durations| durations.clone())
+                    .unwrap_or_default()
+            })
+            .collect();
+        let levels = shared
+            .topology
+            .try_borrow()
+            .map_or(2, |topology| topology.levels_in_use());
+        let mut reading = read_level_ratio(
+            &mut lists,
+            levels,
+            shared.clock_resolution,
+            &LevelRatioRule {
+                interrupt_factor: config.level_interrupt_factor,
+                least_durations: config.level_least_durations,
+            },
+        );
+        if cut {
+            reading.ratio = None;
+            reading.absent.push(LevelRatioAbsence::MeasureCut);
+            level.pending.store(true, Ordering::Release);
+            level.next_try.store(
+                now.0
+                    .saturating_add(self.interval_ns.load(Ordering::Relaxed)),
+                Ordering::Release,
+            );
+        } else if let Some(ratio) = reading.ratio {
+            level.measured.store(ratio.to_bits(), Ordering::Release);
+            level.measured_present.store(true, Ordering::Release);
+        }
+        if let Ok(mut report) = level.report.try_borrow_mut() {
+            report.ended = Some(now);
+            report.cut += u32::from(cut);
+            report.last = Some(reading);
+        }
+        level.active.store(false, Ordering::Release);
+        self.refresh_factor(shared);
+        super::scheduler::wake_waiter(shared);
+    }
+}
+
+/// The reread of the class of the main thread, run by it at its service point.
+fn reread_main_class(ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    let throttle = &ctx.shared.throttle;
+    throttle.take_main_sign(current_thread_class());
+    throttle.main_rereads.fetch_add(1, Ordering::Relaxed);
+}
+
+/// The kind of the reread of the class of the main thread.
+static MAIN_CLASS_REREAD: TaskKind = TaskKind {
+    name: "task.main_class_reread",
+    run: reread_main_class,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::Hysteresis;
+
+    /// The factor and the threshold of return of a test.
+    const FACTOR: f64 = 2.0;
+    const RELEASE: f64 = 1.5;
+
+    fn observe(hysteresis: &mut Hysteresis, ratio: f64, confined: u32) -> bool {
+        hysteresis.observe(ratio, ratio > FACTOR, RELEASE, 3, confined)
+    }
+
+    #[test]
+    fn throttle_hysteresis_needs_consecutive_probes() {
+        let mut hysteresis = Hysteresis::default();
+        // Two slow probes, then a fast one: not enough in a row.
+        assert!(!observe(&mut hysteresis, 3.0, 0));
+        assert!(!observe(&mut hysteresis, 3.0, 0));
+        assert!(!observe(&mut hysteresis, 1.0, 0));
+        assert!(!observe(&mut hysteresis, 3.0, 0));
+        assert!(!observe(&mut hysteresis, 3.0, 0));
+        assert!(observe(&mut hysteresis, 3.0, 0));
+        // Between the two thresholds, it stays; three under the threshold of return free it.
+        assert!(observe(&mut hysteresis, 1.8, 0));
+        assert!(observe(&mut hysteresis, 1.0, 0));
+        assert!(observe(&mut hysteresis, 1.0, 0));
+        assert!(!observe(&mut hysteresis, 1.0, 0));
+    }
+
+    #[test]
+    fn confined_probes_off_by_default() {
+        let mut hysteresis = Hysteresis::default();
+        // A process confined to the slow cores: every probe between the two thresholds.
+        for _ in 0..100 {
+            assert!(!observe(&mut hysteresis, 1.8, 0));
+        }
+    }
+
+    #[test]
+    fn confined_probes_flag_when_no_probe_comes_back_fast() {
+        let mut hysteresis = Hysteresis::default();
+        for _ in 0..4 {
+            assert!(!observe(&mut hysteresis, 1.8, 5));
+        }
+        assert!(observe(&mut hysteresis, 1.8, 5));
+        assert!(observe(&mut hysteresis, 1.9, 5));
+        // One probe back to the speed of the fast level: false again.
+        assert!(!observe(&mut hysteresis, 1.0, 5));
+    }
+}
