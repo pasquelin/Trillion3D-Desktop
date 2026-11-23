@@ -5324,6 +5324,16 @@ statut et le bloc « Validation » ne changent pas.
 | 2 | le lecteur de valeurs est réutilisable : ses piles se gardent d'une valeur à l'autre (`clear` sans rendre la mémoire) ; un chargement n'alloue plus par composant (DEC-080) | §3.7, §4 |
 | 3 | les deux points sont écrits par `ecs-L2b`, qui part dès la fusion de `commandes-L1` | §14 |
 
+**Amendement 18 (2026-11-23, validé par DEC-233)** : ce que l'écriture d'`ecs-L2b` a précisé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | entrent dans les fichiers d'`ecs-L2b` : `crates/t3dd_reflect/src/desc.rs` (la table `FieldFlags::WORDS`), une ligne de `lib.rs` (l'export de `ReaderStacks`), `crates/t3dd_reflect/tests/derive/catalog.rs` (les huit mots attendus) et `docs/manual/reflection.md` (les clés `untrusted`, `trusted`, `path` et la lecture des infinis) | §14 |
+| 2 | `ReaderStacks` et `ReflectReader::reusing(cible, inconnus, noms, &mut piles)` entrent au §4 ; `ReflectReader::new` reste | §4 |
+| 3 | `untrusted`, `trusted` et `path` ne contrôlent pas le genre du champ (la marque passe à l'élément d'une liste, d'une option, d'une enveloppe) ; seuls `untrusted` avec `trusted`, une marque donnée deux fois et une marque à côté de `skip` sont refusés | §3.14 |
+| 4 | une plage posée sur un champ flottant refuse un infini qu'elle ne contient pas ; une position dans le monde reste finie ; l'écriture par chemin et la sortie JSON refusent un infini (amendement 3) | §3.7 |
+| 5 | une valeur venue d'une scène garde ses infinis jusque dans le monde : `insert_reflected` vérifie les bornes en mode « infini gardé » (la plage s'applique, un infini hors plage est refusé) ; l'écriture par chemin et la sortie JSON gardent leur refus. La règle d'un infini face à une plage vit à un seul endroit, `Ranges::check_infinity` de `bounds.rs`, que le lecteur appelle ; `bounds.rs` et `crates/t3dd_ecs/src/registry/frozen.rs` (l'appel de l'insertion) entrent dans les fichiers d'`ecs-L2b` | §3.7, §14 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
