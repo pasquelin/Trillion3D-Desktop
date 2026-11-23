@@ -122,6 +122,20 @@ pub(crate) struct SetState {
     pub(crate) scoped: [bool; 3],
 }
 
+impl Clone for SetState {
+    fn clone(&self) -> Self {
+        Self {
+            decl: self.decl,
+            module: self.module,
+            keys: self.keys.clone(),
+            members: self.members.clone(),
+            reference: self.reference.clone_set(),
+            changed: self.changed.clone(),
+            scoped: self.scoped,
+        }
+    }
+}
+
 /// One module that declared sets.
 pub(crate) struct ModuleState {
     pub(crate) name: ModuleName,
@@ -184,6 +198,7 @@ pub(crate) struct Limit {
 }
 
 /// A platform file.
+#[derive(Clone)]
 pub(crate) struct PlatformState {
     pub(crate) name: NameKey,
     pub(crate) snapshot: SourceSnapshot,

@@ -9,7 +9,7 @@ use t3dd_base::NameKey;
 
 use crate::registry::profiles::ProfileBook;
 use crate::registry::types::Note;
-use crate::registry::{PlatformState, SetState, SettingsRegistry};
+use crate::registry::{PlatformState, SettingsRegistry};
 use crate::source::{FileLayer, PreparedSource};
 
 /// The shape of the files once compiled: the profiles, the rank of each platform in the order
@@ -130,33 +130,12 @@ impl SettingsRegistry {
     pub fn profile_compiler(&self) -> ProfileCompiler {
         let mut shadow = SettingsRegistry::empty(self.profile, self.index.clone());
         shadow.settings = self.settings.clone();
-        shadow.sets = self
-            .sets
-            .iter()
-            .map(|state| SetState {
-                decl: state.decl,
-                module: state.module,
-                keys: state.keys.clone(),
-                members: state.members.clone(),
-                reference: state.reference.clone_set(),
-                changed: state.changed.clone(),
-                scoped: state.scoped,
-            })
-            .collect();
+        shadow.sets = self.sets.clone();
         shadow.set_ranks = self.set_ranks.clone();
         shadow.own = self.own.clone();
         shadow.project = self.project.clone();
         shadow.profile_files = self.profile_files.clone();
-        shadow.platforms = self
-            .platforms
-            .iter()
-            .map(|platform| PlatformState {
-                name: platform.name,
-                snapshot: platform.snapshot.clone(),
-                rank: platform.rank,
-                applies: platform.applies,
-            })
-            .collect();
+        shadow.platforms = self.platforms.clone();
         ProfileCompiler { shadow }
     }
 }

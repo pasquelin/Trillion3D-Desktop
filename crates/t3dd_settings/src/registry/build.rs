@@ -983,19 +983,7 @@ impl SettingsRegistry {
             }
         }
         if let Some(state) = self.sets.get_mut(own) {
-            for key in &state.members {
-                if let (Some(info), Some(held)) =
-                    (self.settings.get(key.index()), self.common.get(key.index()))
-                {
-                    // A resolved value is of the kind of its setting: the write cannot miss.
-                    let _ = write_at(
-                        &mut *state.reference,
-                        info.field,
-                        info.key_slot,
-                        &held.value,
-                    );
-                }
-            }
+            fill_reference(state, &self.settings, &self.common);
         }
         self.refresh_own();
     }
@@ -1052,21 +1040,24 @@ impl SettingsRegistry {
     /// Writes the resolved values into the references of the sets.
     fn fill_references(&mut self) {
         for state in &mut self.sets {
-            for key in &state.members {
-                let (Some(info), Some(held)) =
-                    (self.settings.get(key.index()), self.common.get(key.index()))
-                else {
-                    continue;
-                };
-                // A resolved value is of the kind of its setting: the write cannot miss.
-                let _ = write_at(
-                    &mut *state.reference,
-                    info.field,
-                    info.key_slot,
-                    &held.value,
-                );
-            }
+            fill_reference(state, &self.settings, &self.common);
         }
+    }
+}
+
+/// Writes the resolved common values of its members into the reference of `state`.
+fn fill_reference(state: &mut SetState, settings: &[SettingInfo], common: &[Resolved]) {
+    for key in &state.members {
+        let (Some(info), Some(held)) = (settings.get(key.index()), common.get(key.index())) else {
+            continue;
+        };
+        // A resolved value is of the kind of its setting: the write cannot miss.
+        let _ = write_at(
+            &mut *state.reference,
+            info.field,
+            info.key_slot,
+            &held.value,
+        );
     }
 }
 

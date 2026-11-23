@@ -499,9 +499,9 @@ fn former_values_leave_to_be_freed_off_the_frame() {
     // In a steady state, a batch frees nothing in the settings task, on any path: writes of
     // texts and lists, an optional text that fills and empties, a color space a project
     // names, a write refused, a read of the provenance, a file of profiles that changes its
-    // shape (compiled off the frame, by the compiler of the task that reads the files). The answers, the entries replaced,
-    // the values published and the names read all go to `released_*`, which the service
-    // batch empties off the frame.
+    // shape (compiled off the frame, by the compiler of the task that reads the files). The
+    // answers, the entries replaced, the values published and the names read all go to
+    // `released_*`, which the service batch empties off the frame.
     let tracks = [TrackId::from_raw(0), TrackId::from_raw(1)];
     for track in tracks {
         registry.track_born(track, None, None);

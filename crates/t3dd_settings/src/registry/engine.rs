@@ -1297,19 +1297,13 @@ impl SettingsRegistry {
             Some(SettingValue::Name(name)) => Some(*name),
             _ => None,
         };
-        let names = match selects {
-            Selects::Free(_) => [None, None],
-            Selects::Group(_) => [
-                name_of(Some(previous)),
-                name_of(self.resolved_at(key, ctx).map(|held| &held.value)),
-            ],
-        };
         let free = matches!(selects, Selects::Free(_));
         // The free profile once, or the former and the new profile of the group.
         let chosen: [Option<Option<t3dd_collections::NameId>>; 2] = if free {
             [Some(None), None]
         } else {
-            names.map(|name| name.map(Some))
+            let new = self.resolved_at(key, ctx).map(|held| &held.value);
+            [name_of(Some(previous)).map(Some), name_of(new).map(Some)]
         };
         for name in chosen.into_iter().flatten() {
             let count = self

@@ -110,10 +110,7 @@ impl FactSet {
 
     /// Sets the fact `name`; an absent value is kept, and says that the fact went away.
     pub fn set(&mut self, name: &str, value: FactValue) {
-        match self.position(name) {
-            Ok(at) => self.entries[at].1 = value,
-            Err(at) => self.entries.insert(at, (Box::from(name), value)),
-        }
+        self.replace(name, value);
     }
 
     /// Sets the fact `name`, and gives the value it replaced.
