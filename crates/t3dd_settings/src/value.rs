@@ -37,10 +37,11 @@ pub enum SettingValue {
     List(Box<[SettingValue]>),
 }
 
-/// The size of a value: the dense stores hold one per setting.
+/// The most bytes of a value: the dense stores hold one per setting. Exactly this on a target
+/// of 64-bit pointers; less where pointers are narrower (the browser).
 pub const SETTING_VALUE_BYTES: usize = 24;
 
-const _: () = assert!(core::mem::size_of::<SettingValue>() == SETTING_VALUE_BYTES);
+const _: () = assert!(core::mem::size_of::<SettingValue>() <= SETTING_VALUE_BYTES);
 
 impl PartialEq for SettingValue {
     /// Exact: two floats are equal when their bits are, so that `0.0` and `-0.0`, whose

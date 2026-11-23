@@ -548,9 +548,10 @@ impl SettingsRegistry {
         }
     }
 
+    /// The resolved value of `key` in `ctx`; a context of another scope reads the common one.
     pub(crate) fn resolved_at(&self, key: SettingKey, ctx: Ctx) -> Option<&Resolved> {
         let info = self.info(key)?;
-        match ctx {
+        match self.ctx_for(key, ctx) {
             Ctx::Common => self.common.get(key.index()),
             _ => self.context(ctx)?.values.get(info.slot),
         }
@@ -558,7 +559,7 @@ impl SettingsRegistry {
 
     pub(crate) fn resolved_at_mut(&mut self, key: SettingKey, ctx: Ctx) -> Option<&mut Resolved> {
         let slot = self.info(key)?.slot;
-        match ctx {
+        match self.ctx_for(key, ctx) {
             Ctx::Common => self.common.get_mut(key.index()),
             _ => self.context_mut(ctx)?.values.get_mut(slot),
         }

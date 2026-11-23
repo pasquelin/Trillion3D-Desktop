@@ -53,15 +53,17 @@ impl ProfileBook {
     /// The profile `name` of the group selector `selector`.
     pub(crate) fn find(&self, selector: SettingKey, name: NameId) -> Option<&CompiledProfile> {
         self.profiles
-            .iter()
-            .find(|profile| profile.selector == selector && profile.id == Some(name))
+            .binary_search_by(|profile| (profile.selector, profile.id).cmp(&(selector, Some(name))))
+            .ok()
+            .and_then(|at| self.profiles.get(at))
     }
 
     /// The profile of the free selector `selector`.
     pub(crate) fn free(&self, selector: SettingKey) -> Option<&CompiledProfile> {
         self.profiles
-            .iter()
-            .find(|profile| profile.selector == selector && profile.id.is_none())
+            .binary_search_by(|profile| (profile.selector, profile.id).cmp(&(selector, None)))
+            .ok()
+            .and_then(|at| self.profiles.get(at))
     }
 }
 
@@ -134,6 +136,8 @@ impl SettingsRegistry {
             }
         }
         let free_order = free_order(&chosen, &mut compiled, &mut notes, self);
+        // Sorted by selector and name: a lookup by the choice of a selector is a search.
+        compiled.sort_by_key(|profile| (profile.selector, profile.id));
         self.book = ProfileBook {
             profiles: compiled,
             free_order,
