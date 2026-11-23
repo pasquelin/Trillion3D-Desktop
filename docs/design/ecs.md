@@ -5260,6 +5260,12 @@ statut et le bloc « Validation » ne changent pas.
 | 3 | la plage posée sur un champ enveloppe s'écrit dans le genre du champ enveloppé (lu à la compilation dans le descripteur de l'enveloppe), puis se croise avec la plage intérieure (amendement 3, point 8) | §3.14 |
 | 4 | la valeur de départ d'une structure suit la règle du §3.14 : chaque champ a un `default` ou un type qui a une valeur de départ (`starting()`, lu à l'exécution) ; le descripteur ne montre un défaut que pour un champ qui porte `default` | §3.14 |
 
+**Amendement 10 (2026-11-23, validé par DEC-233)** : ce que les tests de `commandes-L1` ont trouvé.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | le lecteur de la réflexion applique en entrée la règle des entiers de 64 bits (`commandes.md` §3.3.1), sous une seule forme, celle du schéma : un entier dont la plage dépasse 2⁵³ se lit seulement en texte décimal, un entier dont la plage tient dans 2⁵³ seulement en nombre JSON ; l'autre forme est refusée avec le code de genre faux. Le lecteur et le schéma disent ainsi la même chose. Écrit par `commandes-L1` (le lecteur de `t3dd_reflect`, permis à ce lot pour cela), avec les deux entrées rendues à `validator_agrees_with_schema` | §3.14, `commandes.md` §3.3.1 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
