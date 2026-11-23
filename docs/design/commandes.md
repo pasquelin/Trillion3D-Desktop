@@ -4146,6 +4146,14 @@ le bloc « Validation » ne changent pas.
 | 7 | un point de reprise est verrouillé tant que son travail tourne ; le ménage n'efface jamais un point dont le verrou n'est pas libre (travail vivant d'un autre processus) | §3.4 |
 | 8 | la fin d'une connexion retire de la table des confirmations les appels de cette source, approuvés compris | §3.13 |
 
+**Amendement 11 (2026-11-23, validé par DEC-233)** : ce que les corrections du tour 3 de `commandes-L1` ont précisé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | le nombre de pertes est exact pour un abonnement ; pour une lecture par numéro (`event.read` sans abonnement), c'est une borne haute (au plus ce que l'anneau a écrasé, au plus l'écart de numéros), exacte quand le sujet est seul à émettre | §3.10 |
+| 2 | formes candidates de la recherche : un mot de trois lettres ou moins n'a que lui-même ; `-ies` donne aussi `-y` (complète l'amendement 10 point 3) | §3.12.2 |
+| 3 | une écriture relit `pending/` au plus une fois, quand elle trouve une fiche qu'aucune lecture n'a nommée ; le verrou de chaque fichier est rendu juste après son renommage, et le journal de rejeu garde la prise du verrou (un rejeu ne recrée jamais le temporaire) | §3.6 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
