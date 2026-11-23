@@ -22,7 +22,7 @@ use t3dd_base::{
     HostKind, HostProfile, HostSet, KnownModule, ModuleName, Nanos, PlayerId, Rate, RationalTime,
     Rounding, SessionSeed, TickIndex, TrackId,
 };
-use t3dd_reflect::{NumericRange, Reflect, Reflected, value_as, value_as_mut};
+use t3dd_reflect::{FieldFlags, NumericRange, Reflect, Reflected, value_as, value_as_mut};
 
 use crate::boundary::{BoundaryInput, BoundaryReads, BoundaryReport, TrackCommands};
 use crate::context::{
@@ -30,7 +30,7 @@ use crate::context::{
 };
 use crate::decl::{
     Applied, Capabilities, CommandDecl, CommandSet, Entry, Example, HandlerResult, JobPriority,
-    JobStep, Phase, Plan, Resumable, TextTrust, Trust,
+    JobStep, Phase, Plan, Resumable,
 };
 use crate::endpoint::CallSource;
 use crate::envelope::{Envelope, UndoRef};
@@ -156,9 +156,9 @@ reflected_struct! {
     /// A text read from data.
     pub struct NameResult = "demo.name_result" {
         /// A name of an object of a document.
-        pub name: String,
+        pub name: String [.with_flags(FieldFlags::UNTRUSTED)],
         /// The command that answers.
-        pub command: String,
+        pub command: String [.with_flags(FieldFlags::TRUSTED)],
     }
 }
 
@@ -460,17 +460,7 @@ pub(crate) static DEMO_NAME: CommandDecl = CommandDecl::new(
     Entry::Observe(demo_name),
 )
 .phase(Phase::Immediate)
-.examples(ONE)
-.text_trust(&[
-    TextTrust {
-        path: "name",
-        trust: Trust::Untrusted,
-    },
-    TextTrust {
-        path: "command",
-        trust: Trust::Trusted,
-    },
-]);
+.examples(ONE);
 pub(crate) static DEMO_EDIT: CommandDecl = CommandDecl::new(
     "demo.set_value",
     "Set the value of a document of test.",

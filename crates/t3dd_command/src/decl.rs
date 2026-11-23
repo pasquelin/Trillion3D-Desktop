@@ -273,27 +273,6 @@ pub struct Deprecation {
     pub until: &'static str,
 }
 
-/// Where the value of a text field of a result comes from.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum Trust {
-    /// From the code: a name of command, a code of error.
-    Trusted,
-    /// From data (a document, a file of settings, the world, a player, a remote client):
-    /// marked `x-t3dd-untrusted` in the schema, never in a description.
-    Untrusted,
-}
-
-/// The classification of one text field of a result, by its path of field names from the
-/// root of the result, dot-separated; the items of a list and the value of an optional
-/// value take no step (`entries.name`).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct TextTrust {
-    /// The path of the field.
-    pub path: &'static str,
-    /// Where its value comes from.
-    pub trust: Trust,
-}
-
 /// What a handler did.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Applied {
@@ -446,8 +425,6 @@ pub struct CommandDecl {
     pub since: u32,
     /// Its replacement, when it is a former name.
     pub deprecated: Option<Deprecation>,
-    /// The classification of the text fields of its result.
-    pub text_trust: &'static [TextTrust],
     /// The handler.
     pub entry: Entry,
     /// The plan of a dry run; required for every class but `observe`.
@@ -490,7 +467,6 @@ impl CommandDecl {
             resumable: Resumable::None,
             since: 1,
             deprecated: None,
-            text_trust: &[],
             entry,
             plan: None,
             available: None,
@@ -597,11 +573,6 @@ impl CommandDecl {
             resumable,
             ..self
         }
-    }
-
-    /// With the classification of the text fields of its result.
-    pub const fn text_trust(self, text_trust: &'static [TextTrust]) -> Self {
-        Self { text_trust, ..self }
     }
 
     /// With its plan.

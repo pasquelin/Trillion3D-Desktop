@@ -411,7 +411,7 @@ impl RegistryBuilder {
         let outbound_capacity = capacity(self.settings.outbound_capacity);
         let job_slots = self
             .settings
-            .inbound_capacity
+            .job_max_running
             .saturating_add(self.settings.job_finished_kept);
         let registry = Registry {
             commands,
@@ -582,7 +582,7 @@ fn check_decl(decl: &'static CommandDecl) -> Result<(), RegistrationError> {
                 "a game action is of scope track, applied at the boundary, allocation-free and never undone",
             ));
         }
-        if has_path_argument(decl.args) {
+        if has_path_argument(decl.args, 0) {
             return Err(refused(
                 codes::PATH_IN_PLAY_INPUT,
                 format!(
@@ -595,18 +595,25 @@ fn check_decl(decl: &'static CommandDecl) -> Result<(), RegistrationError> {
     Ok(())
 }
 
-/// The names of the types that carry a path of a file.
-const PATH_TYPE_NAMES: &[&str] = &["command.storage_path"];
+/// The deepest the search for a path goes into nested types: a recursive type stops there.
+const PATH_SEARCH_DEPTH_MAX: usize = 32;
 
-/// Whether the arguments take a path: a field of a type that carries one, or a text field
-/// named as one (`path`, `…_path`, `file`).
-fn has_path_argument(desc: &'static t3dd_reflect::TypeDesc) -> bool {
-    desc.fields.iter().any(|field| {
-        let type_name = field.type_desc().stable_name;
-        PATH_TYPE_NAMES.contains(&type_name)
-            || (matches!(field.item_kind, t3dd_reflect::ValueKind::Text)
-                && (field.name == "path" || field.name.ends_with("_path") || field.name == "file"))
-    })
+/// Whether the arguments take a path: a field flagged `FieldFlags::PATH`, at any depth
+/// (in a nested structure, a variant, an item of a list or an optional value).
+fn has_path_argument(desc: &'static t3dd_reflect::TypeDesc, depth: usize) -> bool {
+    if depth > PATH_SEARCH_DEPTH_MAX {
+        return false;
+    }
+    let nested = |field: &'static t3dd_reflect::FieldDesc| {
+        field.flags.contains(t3dd_reflect::FieldFlags::PATH)
+            || has_path_argument(field.type_desc(), depth + 1)
+    };
+    desc.fields.iter().any(nested)
+        || desc
+            .variants
+            .iter()
+            .any(|variant| variant.fields.iter().any(nested))
+        || desc.item().is_some_and(nested)
 }
 
 impl Registry {

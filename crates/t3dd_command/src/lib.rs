@@ -79,8 +79,8 @@ pub use decl::{
     Applied, AvailableFn, Capabilities, CommandDecl, CommandId, CommandRef, CommandSet, ControlFn,
     Deprecation, DestroyFn, EditFn, Effect, Entry, Example, ExternalFn, HandlerResult, JobFn,
     JobPriority, JobStep, ObserveFn, PLAY_ARGS_MAX_BYTES, PersistFn, Phase, Plan, PlanFn, PlayArgs,
-    PlayFn, PlayInput, PlayKind, Resumable, Scope, SystemSendable, TextTrust, TopicDecl, Trust,
-    TypedCommand, UndoKind, WhenModuleOff,
+    PlayFn, PlayInput, PlayKind, Resumable, Scope, SystemSendable, TopicDecl, TypedCommand,
+    UndoKind, WhenModuleOff,
 };
 pub use endpoint::{CallSource, Grants};
 pub use envelope::{Envelope, RESULT_FORMAT, Status, UndoRef, WARNINGS_MAX, Warnings};
@@ -121,6 +121,8 @@ pub use record::{
     ScriptLine, ScriptRun,
 };
 pub use registry::{HostFacts, OutboundWaker, Registry, RegistryBuilder, ShippedOutput};
-pub use schema::{SCHEMA_DIALECT, SchemaStyle, envelope_schema, schema_of, text_field_paths};
+pub use schema::{
+    SCHEMA_DIALECT, SchemaStyle, envelope_schema, schema_of, unclassified_text_fields,
+};
 pub use search::{SHIPPED_SYNONYMS, SynonymError, parse_synonyms};
 pub use settings::{BoundaryBudget, CommandSettingsChanged, CommandSettingsValues, PersistSync};

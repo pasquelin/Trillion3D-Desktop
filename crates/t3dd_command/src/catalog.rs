@@ -119,17 +119,11 @@ pub(crate) fn describe(entry: &CatalogEntry<'_>, texts: bool) -> Value {
     }
     map.insert(
         "input_schema".to_owned(),
-        schema_of(decl.args, SchemaStyle { texts, trust: None }),
+        schema_of(decl.args, SchemaStyle { texts }),
     );
     map.insert(
         "result_schema".to_owned(),
-        schema_of(
-            decl.result,
-            SchemaStyle {
-                texts,
-                trust: Some(decl.text_trust),
-            },
-        ),
+        schema_of(decl.result, SchemaStyle { texts }),
     );
     map.insert("hints".to_owned(), mcp_hints(decl));
     Value::Object(map)

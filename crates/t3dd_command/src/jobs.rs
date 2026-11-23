@@ -87,6 +87,8 @@ struct JobSlot {
 pub(crate) struct JobTable {
     slots: Box<[JobSlot]>,
     ends: AtomicU64,
+    /// The jobs running or paused: at most `job.max_running`.
+    running: AtomicU32,
 }
 
 impl JobTable {
@@ -107,6 +109,7 @@ impl JobTable {
                 })
                 .collect(),
             ends: AtomicU64::new(0),
+            running: AtomicU32::new(0),
         }
     }
 
@@ -115,64 +118,85 @@ impl JobTable {
         (slot.generation.load(Ordering::Acquire) == id.raw().generation().get()).then_some(slot)
     }
 
-    /// Takes a free place, or the oldest end beyond the ends kept.
-    fn claim(&self, kept: u32) -> Option<JobId> {
-        let ended: Vec<(usize, u64)> = self
-            .slots
-            .iter()
-            .enumerate()
-            .filter(|(_, slot)| JobState::from_word(slot.state.load(Ordering::Acquire)).is_over())
-            .map(|(rank, slot)| (rank, slot.ended.load(Ordering::Acquire)))
-            .collect();
-        let reusable = if ended.len() > usize::try_from(kept).unwrap_or(usize::MAX) {
-            ended
-                .iter()
-                .min_by_key(|(_, at)| *at)
-                .map(|(rank, _)| *rank)
-        } else {
-            None
-        };
-        let candidates = self
-            .slots
-            .iter()
-            .enumerate()
-            .filter(|(rank, slot)| {
-                slot.state.load(Ordering::Acquire) == JobState::Free as u8
-                    || Some(*rank) == reusable
+    /// Takes a place for a new job, when fewer than `max_running` run: a free place, or
+    /// the oldest end beyond the `kept` ends. Allocates nothing.
+    fn claim(&self, kept: u32, max_running: u32) -> Option<JobId> {
+        self.running
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |running| {
+                (running < max_running).then_some(running + 1)
             })
-            .map(|(rank, _)| rank)
-            .collect::<Vec<_>>();
-        for rank in candidates {
-            let slot = &self.slots[rank];
-            let current = slot.state.load(Ordering::Acquire);
-            if (current == JobState::Free as u8 || Some(rank) == reusable)
-                && slot
-                    .state
-                    .compare_exchange(
-                        current,
-                        JobState::Running as u8,
-                        Ordering::AcqRel,
-                        Ordering::Acquire,
-                    )
-                    .is_ok()
-            {
-                drop(slot.outcome.pop());
-                slot.cancel.store(false, Ordering::Release);
-                slot.pause.store(false, Ordering::Release);
-                slot.progress.store(0, Ordering::Release);
-                slot.stage.store(0, Ordering::Release);
-                let generation = slot
-                    .generation
-                    .fetch_add(1, Ordering::AcqRel)
-                    .wrapping_add(1)
-                    .max(1);
-                slot.generation.store(generation, Ordering::Release);
-                let index = u32::try_from(rank).ok()?;
-                return Some(JobId::from_raw(RawHandle::new(
-                    index,
-                    NonZeroU32::new(generation)?,
-                )));
+            .ok()?;
+        let claimed = self.take_place(kept);
+        if claimed.is_none() {
+            self.running.fetch_sub(1, Ordering::AcqRel);
+        }
+        claimed
+    }
+
+    /// One job less runs; never below zero.
+    fn release(&self) {
+        let previous = self
+            .running
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |running| {
+                running.checked_sub(1)
+            });
+        debug_assert!(previous.is_ok(), "a job ended that never started");
+    }
+
+    fn take_place(&self, kept: u32) -> Option<JobId> {
+        let kept = usize::try_from(kept).unwrap_or(usize::MAX);
+        // A lost race on a place scans again; each scan sees the table move forward.
+        for _ in 0..self.slots.len() {
+            let mut free = None;
+            let mut ended = 0_usize;
+            let mut oldest: Option<(usize, u64, u8)> = None;
+            for (rank, slot) in self.slots.iter().enumerate() {
+                let word = slot.state.load(Ordering::Acquire);
+                let state = JobState::from_word(word);
+                if state == JobState::Free {
+                    free.get_or_insert(rank);
+                } else if state.is_over() {
+                    ended += 1;
+                    let at = slot.ended.load(Ordering::Acquire);
+                    if oldest.is_none_or(|(_, first, _)| at < first) {
+                        oldest = Some((rank, at, word));
+                    }
+                }
             }
+            let (rank, current) = match (free, oldest) {
+                (Some(rank), _) => (rank, JobState::Free as u8),
+                (None, Some((rank, _, word))) if ended > kept => (rank, word),
+                _ => return None,
+            };
+            let slot = &self.slots[rank];
+            if slot
+                .state
+                .compare_exchange(
+                    current,
+                    JobState::Running as u8,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_err()
+            {
+                continue;
+            }
+            drop(slot.outcome.pop());
+            slot.cancel.store(false, Ordering::Release);
+            slot.pause.store(false, Ordering::Release);
+            slot.progress.store(0, Ordering::Release);
+            slot.stage.store(0, Ordering::Release);
+            let generation = slot
+                .generation
+                .fetch_add(1, Ordering::AcqRel)
+                .wrapping_add(1)
+                .max(1);
+            slot.generation.store(generation, Ordering::Release);
+            let index = u32::try_from(rank).ok()?;
+            return Some(JobId::from_raw(RawHandle::new(
+                index,
+                NonZeroU32::new(generation)?,
+            )));
         }
         None
     }
@@ -328,7 +352,8 @@ impl Registry {
             return;
         };
         let kept = LiveSettings::get(&self.live.job_finished_kept);
-        let Some(id) = self.jobs.claim(kept) else {
+        let max_running = LiveSettings::get(&self.live.job_max_running);
+        let Some(id) = self.jobs.claim(kept, max_running) else {
             envelope.fail(self.busy());
             return;
         };
@@ -386,6 +411,7 @@ impl Registry {
     }
 
     fn end_job(&self, slot: &JobSlot, state: JobState) {
+        self.jobs.release();
         slot.ended.store(
             self.jobs.ends.fetch_add(1, Ordering::AcqRel) + 1,
             Ordering::Release,

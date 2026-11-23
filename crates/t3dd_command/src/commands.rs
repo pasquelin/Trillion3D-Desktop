@@ -4,13 +4,12 @@
 //! them; the facade adds `CORE_SET` to the registry at its step `declare`.
 
 use t3dd_base::{PlayerId, TrackId};
-use t3dd_reflect::{NumericRange, Reflect, Reflected, value_as, value_as_mut};
+use t3dd_reflect::{FieldFlags, NumericRange, Reflect, Reflected, value_as, value_as_mut};
 
 use crate::codes;
 use crate::context::{ControlCtx, EditCtx, ObserveCtx, PersistCtx};
 use crate::decl::{
-    Applied, CommandDecl, CommandSet, Entry, Example, HandlerResult, Phase, Plan, TextTrust,
-    TopicDecl, Trust,
+    Applied, CommandDecl, CommandSet, Entry, Example, HandlerResult, Phase, Plan, TopicDecl,
 };
 use crate::error::{CommandError, built};
 use crate::gate::MAIN_TRACK;
@@ -71,15 +70,15 @@ reflected_struct! {
     /// One entry of the index.
     pub struct IndexEntry = "command.index_entry" {
         /// The name.
-        pub name: String,
+        pub name: String [.with_flags(FieldFlags::TRUSTED)],
         /// One line.
-        pub summary: String,
+        pub summary: String [.with_flags(FieldFlags::TRUSTED)],
         /// The class of effect.
-        pub effect: String,
+        pub effect: String [.with_flags(FieldFlags::TRUSTED)],
         /// When it is applied.
-        pub phase: String,
+        pub phase: String [.with_flags(FieldFlags::TRUSTED)],
         /// Its module; empty for the foundation.
-        pub module: String,
+        pub module: String [.with_flags(FieldFlags::TRUSTED)],
         /// Whether it is available now.
         pub available: bool,
     }
@@ -94,29 +93,6 @@ reflected_struct! {
         pub next_cursor: u32,
     }
 }
-
-static INDEX_TRUST: &[TextTrust] = &[
-    TextTrust {
-        path: "commands.name",
-        trust: Trust::Trusted,
-    },
-    TextTrust {
-        path: "commands.summary",
-        trust: Trust::Trusted,
-    },
-    TextTrust {
-        path: "commands.effect",
-        trust: Trust::Trusted,
-    },
-    TextTrust {
-        path: "commands.phase",
-        trust: Trust::Trusted,
-    },
-    TextTrust {
-        path: "commands.module",
-        trust: Trust::Trusted,
-    },
-];
 
 fn command_list(
     raw: &dyn Reflect,
@@ -191,9 +167,9 @@ reflected_struct! {
     /// One hit.
     pub struct SearchHit = "command.search_hit" {
         /// The name.
-        pub name: String,
+        pub name: String [.with_flags(FieldFlags::TRUSTED)],
         /// One line.
-        pub summary: String,
+        pub summary: String [.with_flags(FieldFlags::TRUSTED)],
         /// Its score.
         pub score: f64,
     }
@@ -206,17 +182,6 @@ reflected_struct! {
         pub hits: Vec<SearchHit>,
     }
 }
-
-static SEARCH_TRUST: &[TextTrust] = &[
-    TextTrust {
-        path: "hits.name",
-        trust: Trust::Trusted,
-    },
-    TextTrust {
-        path: "hits.summary",
-        trust: Trust::Trusted,
-    },
-];
 
 fn command_search(
     raw: &dyn Reflect,
@@ -257,14 +222,9 @@ reflected_struct! {
     /// A text in JSON made by the registry: a description, a catalogue, a script.
     pub struct JsonText = "command.json_text" {
         /// The JSON.
-        pub json: String,
+        pub json: String [.with_flags(FieldFlags::TRUSTED)],
     }
 }
-
-static JSON_TRUST: &[TextTrust] = &[TextTrust {
-    path: "json",
-    trust: Trust::Trusted,
-}];
 
 fn command_describe(
     raw: &dyn Reflect,
@@ -301,36 +261,17 @@ reflected_struct! {
     /// The catalogue and what it is.
     pub struct CatalogResult = "command.catalog_result" {
         /// The fingerprint.
-        pub fingerprint: String,
+        pub fingerprint: String [.with_flags(FieldFlags::TRUSTED)],
         /// The level of API.
         pub api_level: u32,
         /// `present` or `absent`.
-        pub texts: String,
+        pub texts: String [.with_flags(FieldFlags::TRUSTED)],
         /// The modules present.
-        pub modules: Vec<String>,
+        pub modules: Vec<String> [.with_flags(FieldFlags::TRUSTED)],
         /// The catalogue, JSON; empty when only the fingerprint was asked.
-        pub catalog: String,
+        pub catalog: String [.with_flags(FieldFlags::TRUSTED)],
     }
 }
-
-static CATALOG_TRUST: &[TextTrust] = &[
-    TextTrust {
-        path: "fingerprint",
-        trust: Trust::Trusted,
-    },
-    TextTrust {
-        path: "texts",
-        trust: Trust::Trusted,
-    },
-    TextTrust {
-        path: "modules",
-        trust: Trust::Trusted,
-    },
-    TextTrust {
-        path: "catalog",
-        trust: Trust::Trusted,
-    },
-];
 
 fn command_get_catalog(
     raw: &dyn Reflect,
@@ -396,9 +337,9 @@ reflected_struct! {
     /// One time base.
     pub struct TimeBaseEntry = "command.time_base_entry" {
         /// Its name.
-        pub name: String,
+        pub name: String [.with_flags(FieldFlags::TRUSTED)],
         /// The rate of its instants.
-        pub rate: String,
+        pub rate: String [.with_flags(FieldFlags::TRUSTED)],
         /// Whether it is a source of time codes.
         pub timecode: bool,
     }
@@ -411,17 +352,6 @@ reflected_struct! {
         pub bases: Vec<TimeBaseEntry>,
     }
 }
-
-static TIME_BASE_TRUST: &[TextTrust] = &[
-    TextTrust {
-        path: "bases.name",
-        trust: Trust::Trusted,
-    },
-    TextTrust {
-        path: "bases.rate",
-        trust: Trust::Trusted,
-    },
-];
 
 fn command_time_base_list(
     _raw: &dyn Reflect,
@@ -444,50 +374,23 @@ reflected_struct! {
     /// What the host says of itself.
     pub struct SessionInfo = "session.info_result" {
         /// The kind of host.
-        pub host: String,
+        pub host: String [.with_flags(FieldFlags::TRUSTED)],
         /// Its profile.
-        pub profile: String,
+        pub profile: String [.with_flags(FieldFlags::TRUSTED)],
         /// The output of its preparation: `development`, `test` or `production`.
-        pub output: String,
+        pub output: String [.with_flags(FieldFlags::TRUSTED)],
         /// Its capabilities.
-        pub capabilities: Vec<String>,
+        pub capabilities: Vec<String> [.with_flags(FieldFlags::TRUSTED)],
         /// The level of API.
         pub api_level: u32,
         /// The fingerprint of the catalogue.
-        pub catalog: String,
+        pub catalog: String [.with_flags(FieldFlags::TRUSTED)],
         /// The generation of the catalogue.
         pub generation: u64,
         /// The conventions of the arguments.
-        pub conventions: Vec<String>,
+        pub conventions: Vec<String> [.with_flags(FieldFlags::TRUSTED)],
     }
 }
-
-static SESSION_TRUST: &[TextTrust] = &[
-    TextTrust {
-        path: "host",
-        trust: Trust::Trusted,
-    },
-    TextTrust {
-        path: "profile",
-        trust: Trust::Trusted,
-    },
-    TextTrust {
-        path: "output",
-        trust: Trust::Trusted,
-    },
-    TextTrust {
-        path: "capabilities",
-        trust: Trust::Trusted,
-    },
-    TextTrust {
-        path: "catalog",
-        trust: Trust::Trusted,
-    },
-    TextTrust {
-        path: "conventions",
-        trust: Trust::Trusted,
-    },
-];
 
 /// The conventions of the data of the arguments, as `session.info` gives them.
 const CONVENTIONS: &[&str] = &[
@@ -528,15 +431,15 @@ reflected_struct! {
     /// One applied call.
     pub struct CallEntry = "session.call_entry" {
         /// Its number.
-        pub invocation: String,
+        pub invocation: String [.with_flags(FieldFlags::TRUSTED)],
         /// The command.
-        pub name: String,
+        pub name: String [.with_flags(FieldFlags::TRUSTED)],
         /// The step.
         pub tick: u64,
         /// Its rank at that step.
         pub rank: u32,
         /// Its status.
-        pub status: String,
+        pub status: String [.with_flags(FieldFlags::TRUSTED)],
     }
 }
 
@@ -547,21 +450,6 @@ reflected_struct! {
         pub calls: Vec<CallEntry>,
     }
 }
-
-static CALLS_TRUST: &[TextTrust] = &[
-    TextTrust {
-        path: "calls.invocation",
-        trust: Trust::Trusted,
-    },
-    TextTrust {
-        path: "calls.name",
-        trust: Trust::Trusted,
-    },
-    TextTrust {
-        path: "calls.status",
-        trust: Trust::Trusted,
-    },
-];
 
 fn session_list_calls(
     raw: &dyn Reflect,
@@ -620,14 +508,9 @@ reflected_struct! {
     /// The errors of a script, by line.
     pub struct ScriptErrors = "script.errors" {
         /// One line per error: its number, its code, its message.
-        pub errors: Vec<String>,
+        pub errors: Vec<String> [.with_flags(FieldFlags::UNTRUSTED)],
     }
 }
-
-static SCRIPT_TRUST: &[TextTrust] = &[TextTrust {
-    path: "errors",
-    trust: Trust::Untrusted,
-}];
 
 fn script_validate(
     raw: &dyn Reflect,
@@ -657,67 +540,21 @@ reflected_struct! {
     /// What a job is.
     pub struct JobReport = "job.report" {
         /// The job.
-        pub id: String,
+        pub id: String [.with_flags(FieldFlags::TRUSTED)],
         /// Its command.
-        pub command: String,
+        pub command: String [.with_flags(FieldFlags::TRUSTED)],
         /// `running`, `paused`, `finished`, `failed`, `cancelled`.
-        pub state: String,
+        pub state: String [.with_flags(FieldFlags::TRUSTED)],
         /// Its progress, in thousandths.
         pub progress_permille: u32,
         /// Its stage.
         pub stage: u32,
         /// The code of its error, when failed.
-        pub error: String,
+        pub error: String [.with_flags(FieldFlags::TRUSTED)],
         /// Its final envelope, JSON, when over.
-        pub result: String,
+        pub result: String [.with_flags(FieldFlags::UNTRUSTED)],
     }
 }
-
-static JOB_TRUST: &[TextTrust] = &[
-    TextTrust {
-        path: "id",
-        trust: Trust::Trusted,
-    },
-    TextTrust {
-        path: "command",
-        trust: Trust::Trusted,
-    },
-    TextTrust {
-        path: "state",
-        trust: Trust::Trusted,
-    },
-    TextTrust {
-        path: "error",
-        trust: Trust::Trusted,
-    },
-    TextTrust {
-        path: "result",
-        trust: Trust::Untrusted,
-    },
-];
-
-static JOB_LIST_TRUST: &[TextTrust] = &[
-    TextTrust {
-        path: "jobs.id",
-        trust: Trust::Trusted,
-    },
-    TextTrust {
-        path: "jobs.command",
-        trust: Trust::Trusted,
-    },
-    TextTrust {
-        path: "jobs.state",
-        trust: Trust::Trusted,
-    },
-    TextTrust {
-        path: "jobs.error",
-        trust: Trust::Trusted,
-    },
-    TextTrust {
-        path: "jobs.result",
-        trust: Trust::Untrusted,
-    },
-];
 
 fn job_id(text: &str) -> Result<JobId, CommandError> {
     JobId::parse(text).map_err(|_| crate::jobs::unknown_job())
@@ -849,9 +686,9 @@ reflected_struct! {
     /// One topic.
     pub struct TopicEntry = "event.topic_entry" {
         /// Its name.
-        pub name: String,
+        pub name: String [.with_flags(FieldFlags::TRUSTED)],
         /// One line.
-        pub summary: String,
+        pub summary: String [.with_flags(FieldFlags::TRUSTED)],
         /// Its subscribers.
         pub subscribers: u32,
     }
@@ -864,17 +701,6 @@ reflected_struct! {
         pub topics: Vec<TopicEntry>,
     }
 }
-
-static TOPIC_TRUST: &[TextTrust] = &[
-    TextTrust {
-        path: "topics.name",
-        trust: Trust::Trusted,
-    },
-    TextTrust {
-        path: "topics.summary",
-        trust: Trust::Trusted,
-    },
-];
 
 fn event_list_topics(
     _raw: &dyn Reflect,
@@ -910,7 +736,7 @@ reflected_struct! {
         /// Its global number.
         pub seq: u64,
         /// Its topic.
-        pub topic: String,
+        pub topic: String [.with_flags(FieldFlags::TRUSTED)],
         /// Its track.
         pub track: u32,
         /// Its step.
@@ -928,20 +754,9 @@ reflected_struct! {
         /// The number to read after next time.
         pub last: u64,
         /// One line per gap: the topic and the events lost.
-        pub gaps: Vec<String>,
+        pub gaps: Vec<String> [.with_flags(FieldFlags::TRUSTED)],
     }
 }
-
-static EVENT_TRUST: &[TextTrust] = &[
-    TextTrust {
-        path: "events.topic",
-        trust: Trust::Trusted,
-    },
-    TextTrust {
-        path: "gaps",
-        trust: Trust::Trusted,
-    },
-];
 
 fn topics_of(
     registry: &Registry,
@@ -1035,14 +850,9 @@ reflected_struct! {
     /// The confirmations waiting.
     pub struct ConfirmationList = "confirmation.list" {
         /// The tokens.
-        pub tokens: Vec<String>,
+        pub tokens: Vec<String> [.with_flags(FieldFlags::TRUSTED)],
     }
 }
-
-static TOKEN_TRUST: &[TextTrust] = &[TextTrust {
-    path: "tokens",
-    trust: Trust::Trusted,
-}];
 
 fn confirmation_list(
     _raw: &dyn Reflect,
@@ -1118,7 +928,7 @@ reflected_struct! {
         /// Its number.
         pub step: u64,
         /// The outermost command.
-        pub command: String,
+        pub command: String [.with_flags(FieldFlags::TRUSTED)],
         /// Its revision.
         pub revision: u64,
         /// Its bytes.
@@ -1139,11 +949,6 @@ reflected_struct! {
         pub bytes: u64,
     }
 }
-
-static HISTORY_TRUST: &[TextTrust] = &[TextTrust {
-    path: "steps.command",
-    trust: Trust::Trusted,
-}];
 
 fn document_of(text: &str) -> Result<DocumentId, CommandError> {
     DocumentId::parse(text).map_err(|_| unknown_document())
@@ -1286,16 +1091,11 @@ reflected_struct! {
     /// The gestures open.
     pub struct GestureList = "gesture.list" {
         /// One line per gesture: its number, its document, its label.
-        pub gestures: Vec<String>,
+        pub gestures: Vec<String> [.with_flags(FieldFlags::UNTRUSTED)],
         /// The gesture opened.
         pub opened: u64,
     }
 }
-
-static GESTURE_TRUST: &[TextTrust] = &[TextTrust {
-    path: "gestures",
-    trust: Trust::Untrusted,
-}];
 
 fn gesture_open(
     raw: &dyn Reflect,
@@ -1379,7 +1179,7 @@ reflected_struct! {
     /// A logical path and a kept copy.
     pub struct BackupArgs = "backup.args" {
         /// The path, `root:relative`.
-        pub path: String [.with_length(1, 4096)],
+        pub path: String [.with_length(1, 4096).with_flags(FieldFlags::PATH)],
         /// The copy, 1 for the most recent; 0 for the most recent too.
         pub copy: u32,
     }
@@ -1389,14 +1189,9 @@ reflected_struct! {
     /// The kept copies of a path, newest first.
     pub struct BackupList = "backup.list" {
         /// The copies.
-        pub copies: Vec<String>,
+        pub copies: Vec<String> [.with_flags(FieldFlags::UNTRUSTED)],
     }
 }
-
-static BACKUP_TRUST: &[TextTrust] = &[TextTrust {
-    path: "copies",
-    trust: Trust::Untrusted,
-}];
 
 fn path_of(text: &str) -> Result<StoragePath, CommandError> {
     StoragePath::parse(text).ok_or_else(|| {
@@ -1458,14 +1253,9 @@ reflected_struct! {
     /// The interrupted writes, or what their resume did.
     pub struct PendingList = "persist.pending_list" {
         /// One line per batch: its name, its files, and what was done.
-        pub writes: Vec<String>,
+        pub writes: Vec<String> [.with_flags(FieldFlags::UNTRUSTED)],
     }
 }
-
-static PENDING_TRUST: &[TextTrust] = &[TextTrust {
-    path: "writes",
-    trust: Trust::Untrusted,
-}];
 
 fn pending_list(
     _raw: &dyn Reflect,
@@ -1718,7 +1508,6 @@ static COMMAND_LIST: CommandDecl = CommandDecl::new(
     args: "{\"domain\":\"job\"}",
     result: None,
 }])
-.text_trust(INDEX_TRUST)
 .idempotent();
 static COMMAND_SEARCH: CommandDecl = CommandDecl::new(
     "command.search",
@@ -1731,8 +1520,7 @@ static COMMAND_SEARCH: CommandDecl = CommandDecl::new(
 .examples(&[Example {
     args: "{\"query\":\"undo the last edit\"}",
     result: None,
-}])
-.text_trust(SEARCH_TRUST);
+}]);
 static COMMAND_DESCRIBE: CommandDecl = CommandDecl::new(
     "command.describe",
     "Describe a command: schemas, details, examples, errors, class, phase, undo.",
@@ -1744,8 +1532,7 @@ static COMMAND_DESCRIBE: CommandDecl = CommandDecl::new(
 .examples(&[Example {
     args: "{\"name\":\"command.list\"}",
     result: None,
-}])
-.text_trust(JSON_TRUST);
+}]);
 static COMMAND_GET_CATALOG: CommandDecl = CommandDecl::new(
     "command.get_catalog",
     "Give the catalogue, index or full, with its fingerprint and its level of texts.",
@@ -1757,8 +1544,7 @@ static COMMAND_GET_CATALOG: CommandDecl = CommandDecl::new(
 .examples(&[Example {
     args: "{\"format\":\"index\",\"fingerprint_only\":true}",
     result: None,
-}])
-.text_trust(CATALOG_TRUST);
+}]);
 static COMMAND_STATUS: CommandDecl = CommandDecl::new(
     "command.status",
     "Count the queues, the deferred and slow commands, the builds of the catalogue.",
@@ -1776,8 +1562,7 @@ static COMMAND_TIME_BASE_LIST: CommandDecl = CommandDecl::new(
     Entry::Observe(command_time_base_list),
 )
 .phase(Phase::Immediate)
-.examples(EMPTY)
-.text_trust(TIME_BASE_TRUST);
+.examples(EMPTY);
 static SESSION_INFO: CommandDecl = CommandDecl::new(
     "session.info",
     "Say what the host is: kind, output, capabilities, level of API, catalogue.",
@@ -1786,8 +1571,7 @@ static SESSION_INFO: CommandDecl = CommandDecl::new(
     Entry::Observe(session_info),
 )
 .phase(Phase::Immediate)
-.examples(EMPTY)
-.text_trust(SESSION_TRUST);
+.examples(EMPTY);
 static SESSION_LIST_CALLS: CommandDecl = CommandDecl::new(
     "session.list_calls",
     "List the calls applied on a track, in their total order.",
@@ -1796,8 +1580,7 @@ static SESSION_LIST_CALLS: CommandDecl = CommandDecl::new(
     Entry::Observe(session_list_calls),
 )
 .phase(Phase::Immediate)
-.examples(EMPTY)
-.text_trust(CALLS_TRUST);
+.examples(EMPTY);
 static SESSION_EXPORT_SCRIPT: CommandDecl = CommandDecl::new(
     "session.export_script",
     "Export the calls of this source as a script that replays them.",
@@ -1806,8 +1589,7 @@ static SESSION_EXPORT_SCRIPT: CommandDecl = CommandDecl::new(
     Entry::Observe(session_export_script),
 )
 .phase(Phase::Immediate)
-.examples(EMPTY)
-.text_trust(JSON_TRUST);
+.examples(EMPTY);
 static SCRIPT_VALIDATE: CommandDecl = CommandDecl::new(
     "script.validate",
     "Check a script before running it: names, modules, arguments, by line.",
@@ -1819,8 +1601,7 @@ static SCRIPT_VALIDATE: CommandDecl = CommandDecl::new(
 .examples(&[Example {
     args: "{\"script\":\"\"}",
     result: None,
-}])
-.text_trust(SCRIPT_TRUST);
+}]);
 static JOB_STATUS: CommandDecl = CommandDecl::new(
     "job.status",
     "Read the state, the progress and, once over, the result of a job.",
@@ -1832,8 +1613,7 @@ static JOB_STATUS: CommandDecl = CommandDecl::new(
 .examples(&[Example {
     args: "{\"id\":\"0v1\"}",
     result: None,
-}])
-.text_trust(JOB_TRUST);
+}]);
 static JOB_WAIT: CommandDecl = CommandDecl::new(
     "job.wait",
     "Wait a bounded time for a job; answers running with its progress, never blocks.",
@@ -1845,8 +1625,7 @@ static JOB_WAIT: CommandDecl = CommandDecl::new(
 .examples(&[Example {
     args: "{\"id\":\"0v1\",\"wait_ms\":500}",
     result: None,
-}])
-.text_trust(JOB_TRUST);
+}]);
 static JOB_CANCEL: CommandDecl = CommandDecl::new(
     "job.cancel",
     "Stop a job; says whether it stopped or had already ended.",
@@ -1859,7 +1638,6 @@ static JOB_CANCEL: CommandDecl = CommandDecl::new(
     args: "{\"id\":\"0v1\"}",
     result: None,
 }])
-.text_trust(JOB_TRUST)
 .plan(plan_by_name);
 static JOB_PAUSE: CommandDecl = CommandDecl::new(
     "job.pause",
@@ -1873,7 +1651,6 @@ static JOB_PAUSE: CommandDecl = CommandDecl::new(
     args: "{\"id\":\"0v1\"}",
     result: None,
 }])
-.text_trust(JOB_TRUST)
 .plan(plan_by_name);
 static JOB_RESUME: CommandDecl = CommandDecl::new(
     "job.resume",
@@ -1887,7 +1664,6 @@ static JOB_RESUME: CommandDecl = CommandDecl::new(
     args: "{\"id\":\"0v1\"}",
     result: None,
 }])
-.text_trust(JOB_TRUST)
 .plan(plan_by_name);
 static JOB_LIST: CommandDecl = CommandDecl::new(
     "job.list",
@@ -1900,8 +1676,7 @@ static JOB_LIST: CommandDecl = CommandDecl::new(
 .examples(&[Example {
     args: "{\"resumable\":true}",
     result: None,
-}])
-.text_trust(JOB_LIST_TRUST);
+}]);
 static EVENT_LIST_TOPICS: CommandDecl = CommandDecl::new(
     "event.list_topics",
     "List the topics of events, their payloads and their subscribers.",
@@ -1910,8 +1685,7 @@ static EVENT_LIST_TOPICS: CommandDecl = CommandDecl::new(
     Entry::Observe(event_list_topics),
 )
 .phase(Phase::Immediate)
-.examples(EMPTY)
-.text_trust(TOPIC_TRUST);
+.examples(EMPTY);
 static EVENT_READ: CommandDecl = CommandDecl::new(
     "event.read",
     "Read the events of topics after a number; gaps are said, never silent.",
@@ -1923,8 +1697,7 @@ static EVENT_READ: CommandDecl = CommandDecl::new(
 .examples(&[Example {
     args: "{\"topics\":[\"job.finished\"]}",
     result: None,
-}])
-.text_trust(EVENT_TRUST);
+}]);
 static EVENT_SUBSCRIBE: CommandDecl = CommandDecl::new(
     "event.subscribe",
     "Subscribe to topics: their events are kept for the readers.",
@@ -1959,8 +1732,7 @@ static CONFIRMATION_LIST: CommandDecl = CommandDecl::new(
     Entry::Observe(confirmation_list),
 )
 .phase(Phase::Immediate)
-.examples(EMPTY)
-.text_trust(TOKEN_TRUST);
+.examples(EMPTY);
 static CONFIRMATION_APPROVE: CommandDecl = CommandDecl::new(
     "confirmation.approve",
     "Approve a command that waits for a person; needs the scope approve.",
@@ -1997,8 +1769,7 @@ static HISTORY_LIST: CommandDecl = CommandDecl::new(
 .examples(&[Example {
     args: "{\"document\":\"0v1\"}",
     result: None,
-}])
-.text_trust(HISTORY_TRUST);
+}]);
 static HISTORY_GET: CommandDecl = CommandDecl::new(
     "history.get",
     "Give one step of the history of a document.",
@@ -2009,8 +1780,7 @@ static HISTORY_GET: CommandDecl = CommandDecl::new(
 .examples(&[Example {
     args: "{\"document\":\"0v1\",\"step\":1}",
     result: None,
-}])
-.text_trust(HISTORY_TRUST);
+}]);
 static HISTORY_UNDO: CommandDecl = CommandDecl::new(
     "history.undo",
     "Undo the last step of a document, or down to a step with cascade.",
@@ -2022,7 +1792,6 @@ static HISTORY_UNDO: CommandDecl = CommandDecl::new(
     args: "{\"document\":\"0v1\"}",
     result: None,
 }])
-.text_trust(HISTORY_TRUST)
 .plan(plan_by_name)
 .errors(&[
     &codes::SELECTIVE_UNDO_BLOCKED,
@@ -2041,7 +1810,6 @@ static HISTORY_REDO: CommandDecl = CommandDecl::new(
     args: "{\"document\":\"0v1\"}",
     result: None,
 }])
-.text_trust(HISTORY_TRUST)
 .plan(plan_by_name);
 static HISTORY_CLEAR: CommandDecl = CommandDecl::new(
     "history.clear",
@@ -2054,7 +1822,6 @@ static HISTORY_CLEAR: CommandDecl = CommandDecl::new(
     args: "{\"document\":\"0v1\"}",
     result: None,
 }])
-.text_trust(HISTORY_TRUST)
 .plan(plan_by_name)
 .undo(crate::decl::UndoKind::Recoverable);
 static HISTORY_RESTORE: CommandDecl = CommandDecl::new(
@@ -2068,7 +1835,6 @@ static HISTORY_RESTORE: CommandDecl = CommandDecl::new(
     args: "{\"document\":\"0v1\"}",
     result: None,
 }])
-.text_trust(HISTORY_TRUST)
 .plan(plan_by_name)
 .errors(&[&codes::NOTHING_TO_RESTORE]);
 static GESTURE_LIST: CommandDecl = CommandDecl::new(
@@ -2079,7 +1845,6 @@ static GESTURE_LIST: CommandDecl = CommandDecl::new(
     Entry::Control(gesture_list),
 )
 .examples(EMPTY)
-.text_trust(GESTURE_TRUST)
 .plan(plan_by_name);
 static GESTURE_OPEN: CommandDecl = CommandDecl::new(
     "gesture.open",
@@ -2092,7 +1857,6 @@ static GESTURE_OPEN: CommandDecl = CommandDecl::new(
     args: "{\"label\":\"drag\"}",
     result: None,
 }])
-.text_trust(GESTURE_TRUST)
 .plan(plan_by_name);
 static GESTURE_CLOSE: CommandDecl = CommandDecl::new(
     "gesture.close",
@@ -2105,7 +1869,6 @@ static GESTURE_CLOSE: CommandDecl = CommandDecl::new(
     args: "{\"id\":1}",
     result: None,
 }])
-.text_trust(GESTURE_TRUST)
 .plan(plan_by_name);
 static BACKUP_LIST: CommandDecl = CommandDecl::new(
     "backup.list",
@@ -2118,8 +1881,7 @@ static BACKUP_LIST: CommandDecl = CommandDecl::new(
 .examples(&[Example {
     args: "{\"path\":\"project:scenes/a.toml\"}",
     result: None,
-}])
-.text_trust(BACKUP_TRUST);
+}]);
 static BACKUP_RESTORE: CommandDecl = CommandDecl::new(
     "backup.restore",
     "Put a kept copy back; the version it replaces is kept in turn.",
@@ -2131,7 +1893,6 @@ static BACKUP_RESTORE: CommandDecl = CommandDecl::new(
     args: "{\"path\":\"project:scenes/a.toml\",\"copy\":1}",
     result: None,
 }])
-.text_trust(BACKUP_TRUST)
 .plan(plan_persist)
 .undo(crate::decl::UndoKind::Recoverable)
 .errors(&[&codes::UNKNOWN_COPY]);
@@ -2143,8 +1904,7 @@ static PERSIST_PENDING_LIST: CommandDecl = CommandDecl::new(
     Entry::Observe(pending_list),
 )
 .phase(Phase::Immediate)
-.examples(EMPTY)
-.text_trust(PENDING_TRUST);
+.examples(EMPTY);
 static PERSIST_PENDING_RESUME: CommandDecl = CommandDecl::new(
     "persist.pending.resume",
     "Complete or roll back the interrupted writes, or keep the disk with accept.",
@@ -2153,7 +1913,6 @@ static PERSIST_PENDING_RESUME: CommandDecl = CommandDecl::new(
     Entry::Persist(pending_resume),
 )
 .examples(EMPTY)
-.text_trust(PENDING_TRUST)
 .plan(plan_persist)
 .undo(crate::decl::UndoKind::Recoverable)
 .errors(&[&codes::WRITE_TORN]);

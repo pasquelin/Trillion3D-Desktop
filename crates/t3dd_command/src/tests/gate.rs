@@ -155,13 +155,12 @@ fn u64_roundtrip_on_all_surfaces() -> Outcome {
 fn every_text_result_field_classified() -> Outcome {
     let registry = registry()?;
     for decl in registry.decls() {
-        for path in crate::schema::text_field_paths(decl.result) {
-            assert!(
-                decl.text_trust.iter().any(|entry| entry.path == path),
-                "{}: the text field {path} of its result is neither trusted nor untrusted",
-                decl.name
-            );
-        }
+        let unclassified = crate::schema::unclassified_text_fields(decl.result);
+        assert!(
+            unclassified.is_empty(),
+            "{}: the text fields {unclassified:?} of its result are neither trusted nor untrusted",
+            decl.name
+        );
     }
     Ok(())
 }

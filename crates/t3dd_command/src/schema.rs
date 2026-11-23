@@ -7,9 +7,7 @@
 //! settings. The terminal, MCP, UTCP and OpenAPI all read what it writes.
 
 use serde_json::{Map, Value, json};
-use t3dd_reflect::{FieldDesc, NumericRange, TypeDesc, TypeKind, ValueKind};
-
-use crate::decl::{TextTrust, Trust};
+use t3dd_reflect::{FieldDesc, FieldFlags, NumericRange, TypeDesc, TypeKind, ValueKind};
 
 /// The dialect of the schemas.
 pub const SCHEMA_DIALECT: &str = "https://json-schema.org/draft/2020-12/schema";
@@ -26,30 +24,35 @@ const WIDE_BITS: u8 = 64;
 
 /// How a schema is written.
 #[derive(Clone, Copy, Debug)]
-pub struct SchemaStyle<'a> {
+pub struct SchemaStyle {
     /// Whether the documentation of the fields is written (the level "texts").
     pub texts: bool,
-    /// For a result: the classification of its text fields; `None` for arguments.
-    pub trust: Option<&'a [TextTrust]>,
 }
 
 /// The schema of `desc`.
-pub fn schema_of(desc: &'static TypeDesc, style: SchemaStyle<'_>) -> Value {
-    let mut schema = Writer { style }.type_schema(desc, None, "", 0);
+pub fn schema_of(desc: &'static TypeDesc, style: SchemaStyle) -> Value {
+    let mut schema = Writer { style }.type_schema(desc, None, FieldFlags::NONE, 0);
     if let Value::Object(map) = &mut schema {
         map.insert("$schema".to_owned(), Value::from(SCHEMA_DIALECT));
     }
     schema
 }
 
-/// The text fields of a result type, by their dotted paths, with whether each is a text.
-pub fn text_field_paths(desc: &'static TypeDesc) -> Vec<String> {
+/// The text fields of a result type that carry neither `FieldFlags::UNTRUSTED` nor
+/// `FieldFlags::TRUSTED`, by their dotted paths: every one is a defect of declaration.
+pub fn unclassified_text_fields(desc: &'static TypeDesc) -> Vec<String> {
     let mut paths = Vec::new();
-    collect_text_paths(desc, "", &mut paths, 0);
+    collect_unclassified(desc, "", FieldFlags::NONE, &mut paths, 0);
     paths
 }
 
-fn collect_text_paths(desc: &'static TypeDesc, prefix: &str, out: &mut Vec<String>, depth: usize) {
+fn collect_unclassified(
+    desc: &'static TypeDesc,
+    prefix: &str,
+    carried: FieldFlags,
+    out: &mut Vec<String>,
+    depth: usize,
+) {
     if depth > SCHEMA_DEPTH_MAX {
         return;
     }
@@ -62,11 +65,11 @@ fn collect_text_paths(desc: &'static TypeDesc, prefix: &str, out: &mut Vec<Strin
             .collect(),
         TypeKind::Tuple | TypeKind::Opaque => {
             if let Some(item) = desc.item() {
-                collect_text_paths(item.type_desc(), prefix, out, depth + 1);
+                visit_unclassified(item, prefix.to_owned(), carried, out, depth);
             } else if desc.is_wrapper()
                 && let Some(field) = desc.fields.first()
             {
-                collect_text_paths(field.type_desc(), prefix, out, depth + 1);
+                visit_unclassified(field, prefix.to_owned(), carried, out, depth);
             }
             return;
         }
@@ -77,12 +80,37 @@ fn collect_text_paths(desc: &'static TypeDesc, prefix: &str, out: &mut Vec<Strin
         } else {
             format!("{prefix}.{}", field.name)
         };
-        if is_text_kind(field.item_kind) {
+        visit_unclassified(field, path, FieldFlags::NONE, out, depth);
+    }
+}
+
+fn visit_unclassified(
+    field: &'static FieldDesc,
+    path: String,
+    carried: FieldFlags,
+    out: &mut Vec<String>,
+    depth: usize,
+) {
+    let trust = trust_of(field.flags.union(carried));
+    if is_text_kind(field.item_kind) {
+        if trust == FieldFlags::NONE {
             out.push(path);
-        } else {
-            collect_text_paths(field.type_desc(), &path, out, depth + 1);
+        }
+    } else {
+        collect_unclassified(field.type_desc(), &path, trust, out, depth + 1);
+    }
+}
+
+/// The trust flags among `flags`: those an item of a list or of an optional value takes
+/// from its field.
+fn trust_of(flags: FieldFlags) -> FieldFlags {
+    let mut trust = FieldFlags::NONE;
+    for flag in [FieldFlags::UNTRUSTED, FieldFlags::TRUSTED] {
+        if flags.contains(flag) {
+            trust = trust.union(flag);
         }
     }
+    trust
 }
 
 /// Whether a value of `kind` is a free text an agent could read as an instruction.
@@ -90,30 +118,31 @@ fn is_text_kind(kind: ValueKind) -> bool {
     matches!(kind, ValueKind::Text | ValueKind::Name)
 }
 
-struct Writer<'a> {
-    style: SchemaStyle<'a>,
+struct Writer {
+    style: SchemaStyle,
 }
 
-impl Writer<'_> {
+impl Writer {
     fn type_schema(
         &self,
         desc: &'static TypeDesc,
         field: Option<&'static FieldDesc>,
-        path: &str,
+        carried: FieldFlags,
         depth: usize,
     ) -> Value {
         if depth > SCHEMA_DEPTH_MAX {
             return json!({});
         }
         let kind = field.map_or(desc.value_kind, |field| field.value_kind);
+        let trust = trust_of(field.map_or(carried, |field| field.flags.union(carried)));
         let mut schema = match kind {
             ValueKind::Composite | ValueKind::Relation | ValueKind::TimecodeFormat => {
-                self.composite(desc, path, depth)
+                self.composite(desc, trust, depth)
             }
             ValueKind::List { fixed } => {
                 let item = desc.item().map_or_else(
                     || json!({}),
-                    |item| self.field_schema(item, path, depth + 1, true),
+                    |item| self.field_schema(item, trust, depth + 1, true),
                 );
                 let mut list = Map::new();
                 list.insert("type".to_owned(), Value::from("array"));
@@ -127,11 +156,11 @@ impl Writer<'_> {
             ValueKind::Optional => {
                 let inner = desc.item().map_or_else(
                     || json!({}),
-                    |item| self.field_schema(item, path, depth + 1, true),
+                    |item| self.field_schema(item, trust, depth + 1, true),
                 );
                 json!({"anyOf": [inner, {"type": "null"}]})
             }
-            scalar => self.scalar(scalar, field, path),
+            scalar => Self::scalar(scalar, field, trust),
         };
         if let (Value::Object(map), Some(field)) = (&mut schema, field) {
             self.annotate(map, field);
@@ -144,11 +173,11 @@ impl Writer<'_> {
     fn field_schema(
         &self,
         field: &'static FieldDesc,
-        path: &str,
+        carried: FieldFlags,
         depth: usize,
         item: bool,
     ) -> Value {
-        let mut schema = self.type_schema(field.type_desc(), Some(field), path, depth);
+        let mut schema = self.type_schema(field.type_desc(), Some(field), carried, depth);
         if let Value::Object(map) = &mut schema
             && !item
             && let Some(length) = field.length
@@ -164,18 +193,18 @@ impl Writer<'_> {
         schema
     }
 
-    fn composite(&self, desc: &'static TypeDesc, path: &str, depth: usize) -> Value {
+    fn composite(&self, desc: &'static TypeDesc, trust: FieldFlags, depth: usize) -> Value {
         match desc.kind {
-            TypeKind::Struct => self.object(desc.fields, path, depth),
+            TypeKind::Struct => self.object(desc.fields, depth),
             TypeKind::Tuple if desc.is_wrapper() => desc.fields.first().map_or_else(
                 || json!({}),
-                |field| self.field_schema(field, path, depth + 1, false),
+                |field| self.field_schema(field, trust, depth + 1, false),
             ),
             TypeKind::Tuple => {
                 let items: Vec<Value> = desc
                     .fields
                     .iter()
-                    .map(|field| self.field_schema(field, path, depth + 1, false))
+                    .map(|field| self.field_schema(field, FieldFlags::NONE, depth + 1, false))
                     .collect();
                 json!({"type": "array", "prefixItems": items, "items": false})
             }
@@ -190,17 +219,19 @@ impl Writer<'_> {
                     let body = if variant.is_wrapper() {
                         variant.fields.first().map_or_else(
                             || json!({}),
-                            |field| self.field_schema(field, path, depth + 1, false),
+                            |field| self.field_schema(field, FieldFlags::NONE, depth + 1, false),
                         )
                     } else if variant.kind == TypeKind::Tuple {
                         let items: Vec<Value> = variant
                             .fields
                             .iter()
-                            .map(|field| self.field_schema(field, path, depth + 1, false))
+                            .map(|field| {
+                                self.field_schema(field, FieldFlags::NONE, depth + 1, false)
+                            })
                             .collect();
                         json!({"type": "array", "prefixItems": items, "items": false})
                     } else {
-                        self.object(variant.fields, path, depth)
+                        self.object(variant.fields, depth)
                     };
                     choices.push(json!({
                         "type": "object",
@@ -222,23 +253,18 @@ impl Writer<'_> {
         }
     }
 
-    fn object(&self, fields: &'static [FieldDesc], path: &str, depth: usize) -> Value {
+    fn object(&self, fields: &'static [FieldDesc], depth: usize) -> Value {
         let mut properties = Map::new();
         for field in fields {
-            let child = if path.is_empty() {
-                field.name.to_owned()
-            } else {
-                format!("{path}.{}", field.name)
-            };
             properties.insert(
                 field.name.to_owned(),
-                self.field_schema(field, &child, depth + 1, false),
+                self.field_schema(field, FieldFlags::NONE, depth + 1, false),
             );
         }
         json!({"type": "object", "properties": properties, "additionalProperties": false})
     }
 
-    fn scalar(&self, kind: ValueKind, field: Option<&'static FieldDesc>, path: &str) -> Value {
+    fn scalar(kind: ValueKind, field: Option<&'static FieldDesc>, trust: FieldFlags) -> Value {
         let range = field.and_then(|field| field.range);
         let mut map = Map::new();
         match kind {
@@ -283,15 +309,8 @@ impl Writer<'_> {
                 if let Some(pattern) = field.and_then(|field| field.pattern) {
                     map.insert("pattern".to_owned(), Value::from(pattern));
                 }
-                if is_text_kind(other)
-                    && let Some(trust) = self.style.trust
-                {
-                    let untrusted = trust
-                        .iter()
-                        .any(|entry| entry.path == path && entry.trust == Trust::Untrusted);
-                    if untrusted {
-                        map.insert("x-t3dd-untrusted".to_owned(), Value::from(true));
-                    }
+                if is_text_kind(other) && trust.contains(FieldFlags::UNTRUSTED) {
+                    map.insert("x-t3dd-untrusted".to_owned(), Value::from(true));
                 }
             }
         }
@@ -376,7 +395,13 @@ mod tests {
             /// A small one.
             small: u32,
             /// A name of data.
-            label: String,
+            label: String [.with_flags(FieldFlags::UNTRUSTED)],
+            /// A name of the engine.
+            kind: String [.with_flags(FieldFlags::TRUSTED)],
+            /// Names of data, in a list.
+            tags: Vec<String> [.with_flags(FieldFlags::UNTRUSTED)],
+            /// A text no one classified.
+            note: String,
         }
     }
 
@@ -384,10 +409,7 @@ mod tests {
     fn wide_integers_are_texts_unless_bounded() {
         let schema = schema_of(
             <Wide as t3dd_reflect::Reflected>::TYPE_DESC,
-            SchemaStyle {
-                texts: false,
-                trust: None,
-            },
+            SchemaStyle { texts: false },
         );
         assert_eq!(schema["properties"]["seed"]["type"], "string");
         assert_eq!(schema["properties"]["seed"]["x-t3dd-int"], "u64");
@@ -398,27 +420,20 @@ mod tests {
     }
 
     #[test]
-    fn untrusted_marks_only_declared_fields() {
-        static TRUST: &[TextTrust] = &[TextTrust {
-            path: "label",
-            trust: Trust::Untrusted,
-        }];
+    fn untrusted_marks_only_flagged_fields() {
         let schema = schema_of(
             <Wide as t3dd_reflect::Reflected>::TYPE_DESC,
-            SchemaStyle {
-                texts: true,
-                trust: Some(TRUST),
-            },
+            SchemaStyle { texts: true },
         );
-        assert_eq!(schema["properties"]["label"]["x-t3dd-untrusted"], true);
-        assert!(
-            schema["properties"]["seed"]
-                .get("x-t3dd-untrusted")
-                .is_none()
-        );
+        let properties = &schema["properties"];
+        assert_eq!(properties["label"]["x-t3dd-untrusted"], true);
+        assert_eq!(properties["tags"]["items"]["x-t3dd-untrusted"], true);
+        for name in ["seed", "kind", "note"] {
+            assert!(properties[name].get("x-t3dd-untrusted").is_none(), "{name}");
+        }
         assert_eq!(
-            text_field_paths(<Wide as t3dd_reflect::Reflected>::TYPE_DESC),
-            ["label"]
+            unclassified_text_fields(<Wide as t3dd_reflect::Reflected>::TYPE_DESC),
+            ["note"]
         );
     }
 }

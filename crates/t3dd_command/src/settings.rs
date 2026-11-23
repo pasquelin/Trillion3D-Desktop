@@ -48,6 +48,9 @@ pub mod defaults {
     pub const JOB_WAIT_MAX_MS: u32 = 50_000;
     /// `job.finished_kept`: an agent coming back late reads the end.
     pub const JOB_FINISHED_KEPT: u32 = 20;
+    /// `job.max_running`: as many jobs as calls a track holds, so that a burst of jobs
+    /// finds its places.
+    pub const JOB_MAX_RUNNING: u32 = INBOUND_CAPACITY;
     /// `job.checkpoint_kept`: the last cut renders, without filling the disk.
     pub const JOB_CHECKPOINT_KEPT: u32 = 4;
     /// `event.ring_capacity`: a few seconds of a frequent topic.
@@ -121,6 +124,8 @@ pub mod bounds {
     pub const WAIT_MAX_MS: (u32, u32) = (0, 3_599_000);
     /// `job.finished_kept`.
     pub const JOB_FINISHED_KEPT: (u32, u32) = (0, 4096);
+    /// `job.max_running`: its places are taken at the freeze.
+    pub const JOB_MAX_RUNNING: (u32, u32) = (1, 65_536);
     /// `event.ring_capacity`.
     pub const EVENT_RING_CAPACITY: (u32, u32) = (64, 1_048_576);
     /// `persist.backups_kept`: never zero kept copy.
@@ -210,6 +215,9 @@ pub struct CommandSettingsValues {
     pub job_wait_max_ms: u32,
     /// `job.finished_kept`.
     pub job_finished_kept: u32,
+    /// `job.max_running`: the jobs running or paused at once; the table of jobs takes its
+    /// places at the freeze, a lower value applies at once.
+    pub job_max_running: u32,
     /// `job.checkpoint_kept`.
     pub job_checkpoint_kept: u32,
     /// `event.ring_capacity`.
@@ -271,6 +279,7 @@ impl CommandSettingsValues {
             list_limit_max: defaults::LIST_LIMIT_MAX,
             job_wait_max_ms: defaults::JOB_WAIT_MAX_MS,
             job_finished_kept: defaults::JOB_FINISHED_KEPT,
+            job_max_running: defaults::JOB_MAX_RUNNING,
             job_checkpoint_kept: defaults::JOB_CHECKPOINT_KEPT,
             event_ring_capacity: defaults::EVENT_RING_CAPACITY,
             event_max_subscriptions: defaults::EVENT_MAX_SUBSCRIPTIONS,
@@ -390,6 +399,8 @@ pub enum SettingField {
     ScriptStopOnError,
     /// The settings of the search (applied at the next freeze).
     Search,
+    /// `job.max_running`.
+    JobMaxRunning,
 }
 
 /// The bytes a path setting may hold: `PATH_MAX` of Linux, the largest of the systems
@@ -476,6 +487,7 @@ pub(crate) struct LiveSettings {
     pub(crate) list_limit_max: AtomicU32,
     pub(crate) job_wait_max_ms: AtomicU32,
     pub(crate) job_finished_kept: AtomicU32,
+    pub(crate) job_max_running: AtomicU32,
     pub(crate) job_checkpoint_kept: AtomicU32,
     pub(crate) event_ring_capacity: AtomicU32,
     pub(crate) event_max_subscriptions: AtomicU32,
@@ -511,6 +523,7 @@ impl LiveSettings {
             list_limit_max: AtomicU32::new(0),
             job_wait_max_ms: AtomicU32::new(0),
             job_finished_kept: AtomicU32::new(0),
+            job_max_running: AtomicU32::new(0),
             job_checkpoint_kept: AtomicU32::new(0),
             event_ring_capacity: AtomicU32::new(0),
             event_max_subscriptions: AtomicU32::new(0),
@@ -637,9 +650,9 @@ impl LiveSettings {
                 values.outbound_capacity,
             ),
             (
-                F::JobFinishedKept,
-                &self.job_finished_kept,
-                values.job_finished_kept,
+                F::JobMaxRunning,
+                &self.job_max_running,
+                values.job_max_running,
             ),
         ];
         for (field, word, value) in words {
