@@ -3153,6 +3153,14 @@ le bloc « Validation » ne changent pas.
 | 3 | entrent au §4 : `ProfileCompiler` (créé par `SettingsRegistry::profile_compiler()` une fois le registre gelé ; il garde sa copie de ce que la compilation lit), `CompiledShape` (seul `notes()` public), `PreparedSource::shape`, `released_shapes` ; la façade passe chaque fichier de forme par le compilateur, dans l'ordre où le registre les reçoit. La tâche de réglages ne compile jamais : une forme reçue sans compilation applique ses valeurs, garde profils et rangs, et la réponse porte `setting.shape_not_compiled` (§9) | §4, §9 |
 | 4 | `ProfileCompiler::compile(&mut self, prepared, own: &RegistrySettings)` : la façade lui donne à chaque compilation les réglages `setting.*` courants (profondeur, plafonds), qui ne sont que des nombres ; le compilateur ne garde pas de copie qui vieillit | §4 |
 
+**Amendement 7 (2026-11-23, validé par DEC-233)** : ce que les corrections du tour 2 de `reglages-L1` ont précisé.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | entrent au §4 : `SettingsRegistry::registry_settings()`, `Refusal::AddressInvalid` ; au §9 : le code `setting.address_invalid` (un bon nom avec une adresse mal écrite) | §4, §9 |
+| 2 | une règle qui lit une famille (`x.*`) dont son réglage fait partie n'est pas reliée à elle-même (une lecture exacte de soi reste un cycle) ; une famille se lit toujours aussi comme des faits | §3.6 |
+| 3 | un espace couleur seul ou facultatif se vérifie par écrire-relire ; une liste d'espaces couleur échange sa boîte, comme toute liste | §6 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
