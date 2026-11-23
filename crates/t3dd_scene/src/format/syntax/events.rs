@@ -132,6 +132,9 @@ pub(crate) struct Driver {
     parts: Vec<(u32, u32)>,
     decoded: String,
     frames: Vec<Frame>,
+    /// The blocks read whole (`DriveMode::Full`), for the tests of their cost.
+    #[cfg(test)]
+    pub(crate) full_runs: usize,
 }
 
 impl Driver {
@@ -150,6 +153,10 @@ impl Driver {
         mode: DriveMode,
         sink: &mut dyn PieceSink,
     ) -> Option<usize> {
+        #[cfg(test)]
+        {
+            self.full_runs += usize::from(mode == DriveMode::Full);
+        }
         let source = Source::new(text);
         self.tokens.clear();
         self.tokens.extend(source.lex());

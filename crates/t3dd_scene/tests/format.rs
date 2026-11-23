@@ -1514,11 +1514,49 @@ mod meaning {
             .map(|found| found.label)
             .collect();
         assert_eq!(labels, vec!["inline".to_owned(), "in a block".to_owned()]);
+        // Kept as a block of its own, in canonical text: written back after the objects of
+        // the file, it stays TOML the file reads.
+        let kept =
+            "[[object]]\nid = \"not an identity\"\n\n[object.\"test.crate@2\"]\nlabel = \"kept\"";
         assert_eq!(
             records.kept,
-            vec![(KeptReason::ParseFailed, String::new(), invalid.to_owned())]
+            vec![(KeptReason::ParseFailed, String::new(), kept.to_owned())]
         );
         assert_eq!(report.objects, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn comments_of_a_sub_table_go_to_its_field() -> Outcome {
+        let text = one_object(
+            "\n[object.\"test.crate@2\"]\nlabel = \"x\"\n\n# the kind\n[object.\"test.crate@2\".kind]\ncapsule = { radius = 0.4, height = 1.8 } # a capsule\n",
+        );
+        let (records, _) = read(&text)?;
+        assert_eq!(records.all::<Crate>().len(), 1);
+        assert_eq!(
+            records.comments,
+            vec![
+                (Some("kind".to_owned()), false, "# the kind".to_owned()),
+                (Some("kind".to_owned()), true, "# a capsule".to_owned()),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_unknown_key_keeps_its_name_whatever_it_starts_with() -> Outcome {
+        // Read directly, then through the tree.
+        for extra in ["", SECOND_OBJECT] {
+            let text = one_object(&format!(
+                "\n[object.\"test.crate@2\"]\nlabel = \"x\"\n\"\\u0000x\" = 1\n{extra}"
+            ));
+            let (records, _) = read(&text)?;
+            assert_eq!(
+                records.unknown,
+                vec![("#".to_owned(), "\u{0}x".to_owned(), "1".to_owned())],
+                "{extra}"
+            );
+        }
         Ok(())
     }
 

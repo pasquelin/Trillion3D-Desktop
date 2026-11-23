@@ -104,7 +104,7 @@ impl MigrationRegistry {
             .ok_or(MigrationError::ChainMissing)?;
         for step in chain {
             match step.action {
-                StepAction::Object(run) => run(object)?,
+                StepAction::Object(run) => run_on_object(run, object)?,
                 StepAction::Ops(_) | StepAction::Run(_) => {
                     let mut block = object
                         .block(type_name)
@@ -154,11 +154,35 @@ impl MigrationRegistry {
 
 /// Runs a step of a block.
 fn run_on_block(step: &MigrationStep, block: &mut BlockValue<'_>) -> Result<(), MigrationError> {
-    match step.action {
+    let ran = match step.action {
         StepAction::Ops(ops) => ops.iter().try_for_each(|op| block.apply(op)),
         StepAction::Run(run) => run(block),
         StepAction::Object(_) => Err(MigrationError::BlockMissing),
+    };
+    no_aside_name_taken(block.tree, ran)
+}
+
+/// Runs a step of an object.
+fn run_on_object(
+    run: fn(&mut ObjectValue<'_>) -> Result<(), MigrationError>,
+    object: &mut ObjectValue<'_>,
+) -> Result<(), MigrationError> {
+    let ran = run(object);
+    no_aside_name_taken(object.tree, ran)
+}
+
+/// What a step gave, refused when it made or renamed a field to the name of a field set
+/// aside.
+fn no_aside_name_taken(
+    tree: &mut ValueTree,
+    ran: Result<(), MigrationError>,
+) -> Result<(), MigrationError> {
+    let taken = tree.take_aside_name_taken();
+    ran?;
+    if taken {
+        return Err(MigrationError::NameSetAside);
     }
+    Ok(())
 }
 
 /// A step whose example does not hold.
@@ -230,7 +254,9 @@ impl FixtureCheck {
         let block = Self::read(&mut self.driver, &mut self.before, before, step, step.from)?;
         let expected = Self::read(&mut self.driver, &mut self.after, after, step, step.to)?;
         match step.action {
-            StepAction::Object(run) => run(&mut ObjectValue::new(&mut self.before, ROOT)),
+            StepAction::Object(run) => {
+                run_on_object(run, &mut ObjectValue::new(&mut self.before, ROOT))
+            }
             StepAction::Ops(_) | StepAction::Run(_) => {
                 run_on_block(step, &mut BlockValue::new(&mut self.before, block))
             }

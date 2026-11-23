@@ -5,6 +5,8 @@
 //! (docs/design/core.md §3.10). It takes the bytes, never a path: the file is read by who
 //! asks.
 
+use core::ops::Range;
+
 use t3dd_collections::SeededMap;
 
 use crate::format::error::{ParseProblem, SceneError};
@@ -61,6 +63,8 @@ struct Headers<'t> {
     at_root: bool,
     /// Inside the value of a key `object` of the root (objects written inline): how deep.
     inline: Option<u32>,
+    /// Whether the root of the block has a key `object`.
+    inline_seen: bool,
 }
 
 impl PieceSink for Headers<'_> {
@@ -74,6 +78,7 @@ impl PieceSink for Headers<'_> {
             Piece::Entry { path, .. } if self.in_object => Some(path.get(0)),
             Piece::Entry { path, .. } => {
                 let objects = self.at_root && path.len() == 1 && path.get(0) == "object";
+                self.inline_seen |= objects;
                 self.inline = objects.then_some(0);
                 None
             }
@@ -133,6 +138,11 @@ impl Headers<'_> {
 
 /// The types the scene file `file` names, from the headers of its blocks.
 pub fn scan_types(file: &[u8]) -> Result<TypesUsed, SceneError> {
+    scan_with(file, &mut Driver::new())
+}
+
+/// The same, with `driver`.
+fn scan_with(file: &[u8], driver: &mut Driver) -> Result<TypesUsed, SceneError> {
     let text = match core::str::from_utf8(file) {
         Ok(text) => text,
         Err(error) => {
@@ -146,18 +156,9 @@ pub fn scan_types(file: &[u8]) -> Result<TypesUsed, SceneError> {
     };
     let mut blocks = Blocks::new();
     cut_blocks(text, &mut blocks);
-    let mut driver = Driver::new();
     let mut found = TypesUsed::default();
     let mut seen = SeededMap::default();
-    // The header may write objects inline: its values are followed. A block of an object
-    // starts with its header line, so only its headers and keys are read.
-    let ranges = core::iter::once((blocks.header.clone(), DriveMode::Full)).chain(
-        blocks
-            .objects
-            .iter()
-            .map(|block| (block.clone(), DriveMode::HeadersOnly)),
-    );
-    for (block, mode) in ranges {
+    let mut scan = |block: &Range<usize>, mode: DriveMode| {
         let piece = text.get(block.clone()).unwrap_or_default();
         let mut headers = Headers {
             found: &mut found,
@@ -165,10 +166,20 @@ pub fn scan_types(file: &[u8]) -> Result<TypesUsed, SceneError> {
             in_object: false,
             at_root: true,
             inline: None,
+            inline_seen: false,
         };
-        if let Some(at) = driver.run(piece, block.start, mode, &mut headers) {
-            return Err(parse_failure(text, &block, at, &mut LineCursor::new()));
+        match driver.run(piece, block.start, mode, &mut headers) {
+            Some(at) => Err(parse_failure(text, block, at, &mut LineCursor::new())),
+            None => Ok(headers.inline_seen),
         }
+    };
+    // The headers and keys only; the values of the header followed only when its root has a
+    // key `object` (objects written inline), which is rare: the header is decoded once.
+    if scan(&blocks.header, DriveMode::HeadersOnly)? {
+        scan(&blocks.header, DriveMode::Full)?;
+    }
+    for block in &blocks.objects {
+        scan(block, DriveMode::HeadersOnly)?;
     }
     sort_types(&mut found);
     Ok(found)
@@ -188,4 +199,28 @@ fn name_in(names: &str, span: Span32) -> &str {
     names
         .get(span.start as usize..span.end as usize)
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_header_is_decoded_only_when_it_writes_objects() -> Result<(), SceneError> {
+        let block = "\n[[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000002a\"\n\n[object.\"test.a@1\"]\nx = 1\n";
+        let plain =
+            format!("format = \"t3dd.scene.v1\"\nsettings = {{ values = {{ a = 1 }} }}\n{block}");
+        let mut driver = Driver::new();
+        let found = scan_with(plain.as_bytes(), &mut driver)?;
+        assert_eq!(found.len(), 1);
+        assert_eq!(driver.full_runs, 0, "headers and keys only");
+        let inline = format!(
+            "format = \"t3dd.scene.v1\"\nobject = [{{ id = \"1f2c4a1b7e3d5f60-000000000000002b\", \"test.b@2\" = {{ y = 1 }} }}]\n{block}"
+        );
+        let mut driver = Driver::new();
+        let found = scan_with(inline.as_bytes(), &mut driver)?;
+        assert_eq!(found.len(), 2);
+        assert_eq!(driver.full_runs, 1, "the header once more, whole");
+        Ok(())
+    }
 }

@@ -127,6 +127,8 @@ pub enum MigrationError {
     NotAnInteger,
     /// No chain of declared steps brings the block to the version of the code.
     ChainMissing,
+    /// A step made, or renamed, a field to the name of a field set aside.
+    NameSetAside,
     /// A value written in a step that is not TOML.
     ValueUnreadable,
     /// A block the step expected and did not find.
@@ -146,6 +148,7 @@ impl MigrationError {
             Self::NotANumber => "the field to scale holds no number",
             Self::NotAnInteger => "the integer field scaled is no longer an integer",
             Self::ChainMissing => "no chain of declared steps brings the block to its version",
+            Self::NameSetAside => "a step gives a field the name of a field set aside",
             Self::ValueUnreadable => "the value written in the step is not TOML",
             Self::BlockMissing => "the block the step expects is absent",
             Self::Refused(expected) => expected,
@@ -162,6 +165,7 @@ impl HasErrorCode for MigrationError {
             Self::NotANumber
             | Self::NotAnInteger
             | Self::ChainMissing
+            | Self::NameSetAside
             | Self::ValueUnreadable
             | Self::BlockMissing
             | Self::Refused(_) => codes::MIGRATION_FAILED,

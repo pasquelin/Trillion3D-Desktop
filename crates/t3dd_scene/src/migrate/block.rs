@@ -78,48 +78,76 @@ impl<'t> BlockValue<'t> {
         }
     }
 
-    /// The node of `field`, made empty when absent.
-    fn slot(&mut self, field: &str) -> u32 {
+    /// The node of `field`, made empty when absent; `None` when the field would take the
+    /// name of a field set aside (the step then fails). A table replaced leaves the fields
+    /// set aside inside it with the block.
+    fn slot(&mut self, field: &str) -> Option<u32> {
         match self.child(field) {
             Some(child) => {
                 let has_children = self.tree.children(child).next().is_some();
                 if has_children {
-                    self.tree.unlink(self.node, child);
-                    self.tree.add_keyed(self.node, field, NodeKind::Unset)
+                    self.drop_child(child);
+                    Some(self.tree.add_keyed(self.node, field, NodeKind::Unset))
                 } else {
-                    child
+                    Some(child)
                 }
             }
-            None => self.tree.add_keyed(self.node, field, NodeKind::Unset),
+            None if self.takes_aside_name(field) => None,
+            None => Some(self.tree.add_keyed(self.node, field, NodeKind::Unset)),
         }
+    }
+
+    /// Whether a new field named `field` would take the name of a field set aside: if so, it
+    /// is refused, and the step fails (`MigrationError::NameSetAside`).
+    fn takes_aside_name(&mut self, field: &str) -> bool {
+        let taken = self.tree.aside_named(self.node, field);
+        if taken {
+            self.tree.refuse_aside_name();
+        }
+        taken
+    }
+
+    /// Takes `child` out of the block, the fields set aside inside it kept with the block.
+    fn drop_child(&mut self, child: u32) {
+        self.tree.rescue_aside(child, self.root);
+        self.tree.unlink(self.node, child);
     }
 
     /// Sets `field` to a float.
     pub fn set_number(&mut self, field: &str, value: f64) {
-        let slot = self.slot(field);
-        self.tree.set_kind(slot, NodeKind::Float(value));
+        if let Some(slot) = self.slot(field) {
+            self.tree.set_kind(slot, NodeKind::Float(value));
+        }
     }
 
     /// Sets `field` to an integer.
     pub fn set_integer(&mut self, field: &str, value: i64) {
-        let slot = self.slot(field);
-        self.tree.set_kind(slot, NodeKind::Int(value));
+        if let Some(slot) = self.slot(field) {
+            self.tree.set_kind(slot, NodeKind::Int(value));
+        }
     }
 
     /// Sets `field` to a text.
     pub fn set_text(&mut self, field: &str, value: &str) {
-        let slot = self.slot(field);
-        self.tree.set_text(slot, value);
+        if let Some(slot) = self.slot(field) {
+            self.tree.set_text(slot, value);
+        }
     }
 
     /// Sets `field` to a boolean.
     pub fn set_boolean(&mut self, field: &str, value: bool) {
-        let slot = self.slot(field);
-        self.tree.set_kind(slot, NodeKind::Bool(value));
+        if let Some(slot) = self.slot(field) {
+            self.tree.set_kind(slot, NodeKind::Bool(value));
+        }
     }
 
     /// Sets `field` to the TOML value `value` (`2.5`, `"text"`, `[1, 2]`, `{ a = 1 }`).
     pub fn set_value(&mut self, field: &str, value: &str) -> Result<(), MigrationError> {
+        match self.child(field) {
+            Some(child) => self.drop_child(child),
+            None if self.takes_aside_name(field) => return Err(MigrationError::NameSetAside),
+            None => {}
+        }
         // The reader and its line are kept by the tree, from one block to the next.
         let mut parser = core::mem::take(&mut self.tree.parser);
         let mut line = core::mem::take(&mut self.tree.line);
@@ -127,9 +155,6 @@ impl<'t> BlockValue<'t> {
         write_key(field, &mut line);
         line.push_str(" = ");
         line.push_str(value);
-        if let Some(child) = self.child(field) {
-            self.tree.unlink(self.node, child);
-        }
         self.tree.build_into(self.node);
         let first_new = self.tree.nodes.len();
         let unreadable = parser
@@ -153,41 +178,47 @@ impl<'t> BlockValue<'t> {
         Ok(())
     }
 
-    /// Copies the value of `from` into `to`; whether `from` exists.
+    /// Copies the value of `from` into `to`; whether `from` exists. The fields set aside
+    /// inside `from` are not copied: they stay with the block.
     pub fn copy(&mut self, from: &str, to: &str) -> bool {
         let Some(source) = self.child(from) else {
             return false;
         };
-        if let Some(old) = self.child(to) {
-            self.tree.unlink(self.node, old);
+        match self.child(to) {
+            Some(old) => self.drop_child(old),
+            None if self.takes_aside_name(to) => return true,
+            None => {}
         }
         let copy = self.tree.add_keyed(self.node, to, NodeKind::Unset);
         self.tree.copy_into(source, copy);
         true
     }
 
-    /// Renames `from` to `to`; whether `from` exists. A field renamed to its own name stays.
+    /// Renames `from` to `to`; whether `from` exists. A field renamed to its own name stays;
+    /// the fields set aside inside a table renamed stay with the block.
     pub fn rename(&mut self, from: &str, to: &str) -> bool {
         if from == to {
             return self.has(from);
         }
-        match self.child(from) {
-            Some(child) => {
-                if let Some(old) = self.child(to) {
-                    self.tree.unlink(self.node, old);
-                }
-                self.tree.rename(child, to);
-                true
-            }
-            None => false,
+        let Some(child) = self.child(from) else {
+            return false;
+        };
+        match self.child(to) {
+            Some(old) => self.drop_child(old),
+            None if self.takes_aside_name(to) => return true,
+            None => {}
         }
+        self.tree.rescue_aside(child, self.root);
+        self.tree.rename(child, to);
+        true
     }
 
-    /// Removes `field`; whether it existed.
+    /// Removes `field`; whether it existed. The fields set aside inside it stay with the
+    /// block.
     pub fn remove(&mut self, field: &str) -> bool {
         match self.child(field) {
             Some(child) => {
-                self.tree.unlink(self.node, child);
+                self.drop_child(child);
                 true
             }
             None => false,

@@ -573,3 +573,164 @@ fn save_newer_than_game_refused() {
     // The same block in a scene is kept, not refused.
     assert!(refused(&save_of("t3dd.scene.v1", "test.crate@3")).is_none());
 }
+
+/// A block of a crate whose last field is a list, a comment inside it, then `next`.
+fn crate_then(next: &str) -> String {
+    format!(
+        "\n[object.\"test.crate@2\"]\nlabel = \"x\"\ntags = [\n  \"a\",\n  # inside the tags\n]\n\n{next}\n"
+    )
+}
+
+#[test]
+fn a_comment_inside_the_last_value_before_a_block_read_through_the_tree() -> Outcome {
+    // The lamp fails its migration: kept, its text from its header on.
+    let lamp = "[object.\"test.lamp@2\"]\npower = \"bright\"\nmode = \"steady\"";
+    let (records, _) = read(&one_object(&crate_then(lamp)))?;
+    assert_eq!(
+        records.kept,
+        vec![(
+            KeptReason::MigrationFailed,
+            "test.lamp".to_owned(),
+            lamp.to_owned()
+        )]
+    );
+    assert_eq!(
+        records.comments,
+        vec![(
+            Some("tags".to_owned()),
+            false,
+            "# inside the tags".to_owned()
+        )]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_comment_inside_the_last_value_before_a_kept_block_goes_to_the_last_field() -> Outcome {
+    let newer = "[object.\"test.lamp@4\"]\npower = 5.0";
+    let block = crate_then(newer);
+    // Read directly, then through the tree.
+    for extra in ["", SECOND_OBJECT] {
+        let (records, _) = read(&one_object(&format!("{block}{extra}")))?;
+        assert_eq!(
+            records.kept,
+            vec![(KeptReason::TooNew, "test.lamp".to_owned(), newer.to_owned())],
+            "{extra}"
+        );
+        assert_eq!(
+            records.comments,
+            vec![(
+                Some("tags".to_owned()),
+                false,
+                "# inside the tags".to_owned()
+            )],
+            "{extra}"
+        );
+    }
+    Ok(())
+}
+
+/// Sets aside `legacy` inside the table `shape`, then copies `shape` to `collider`.
+fn aside_then_copy(block: &mut BlockValue<'_>) -> Result<(), MigrationError> {
+    if let Some(mut shape) = block.table("shape") {
+        shape.set_aside("legacy");
+    }
+    block.copy("shape", "collider");
+    Ok(())
+}
+
+#[test]
+fn a_copy_takes_no_field_set_aside() -> Outcome {
+    static COPY: &[MigrationStep] = t3dd_scene::scene_migrations! {
+        "test.shape": 1 => 2, "a collider like the shape, without its legacy field",
+            run: aside_then_copy,
+            fixture: (
+                "shape = { a = 1, legacy = 2 }",
+                "shape = { a = 1 }\ncollider = { a = 1 }",
+            );
+    };
+    assert_eq!(fixture_problems(COPY)?, Vec::new());
+    Ok(())
+}
+
+/// Sets aside `legacy` inside the table `info` of a lamp.
+fn legacy_of_info_aside(block: &mut BlockValue<'_>) -> Result<(), MigrationError> {
+    if let Some(mut info) = block.table("info") {
+        info.set_aside("legacy");
+    }
+    Ok(())
+}
+
+/// Replaces the table `info` of a lamp.
+fn info_replaced(block: &mut BlockValue<'_>) -> Result<(), MigrationError> {
+    block.set_value("info", "{ note = 3 }")
+}
+
+#[test]
+fn a_field_set_aside_in_a_table_replaced_stays_with_the_block() -> Outcome {
+    static REPLACED: &[MigrationStep] = t3dd_scene::scene_migrations! {
+        "test.lamp": 1 => 2, "the legacy field of the information set aside",
+            run: legacy_of_info_aside,
+            fixture: ("info = { legacy = 1 }", "info = {}");
+        "test.lamp": 2 => 3, "the information written anew",
+            run: info_replaced,
+            fixture: ("info = {}", "info = { note = 3 }");
+    };
+    let mut registry = MigrationRegistry::new();
+    registry.declare(REPLACED)?;
+    let (records, _) = read_with(
+        &one_object(
+            "\n[object.\"test.lamp@1\"]\npower = 5.0\nmode = \"steady\"\ninfo = { legacy = 7, note = 1 }\n",
+        ),
+        &registry,
+    )?;
+    assert_eq!(records.all::<Lamp>().len(), 1);
+    let mut unknown = records.unknown.clone();
+    unknown.sort();
+    assert_eq!(
+        unknown,
+        vec![
+            ("#".to_owned(), "info".to_owned(), "{ note = 3 }".to_owned()),
+            ("#".to_owned(), "legacy".to_owned(), "7".to_owned()),
+        ],
+        "the field set aside kept, with the block"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_field_named_as_a_field_set_aside_fails_the_migration() -> Outcome {
+    static ADDS: &[MigrationStep] = t3dd_scene::scene_migrations! {
+        "test.lamp": 1 => 2, "legacy set aside",
+            ops: [RemoveField { name: "legacy", keep: true }],
+            fixture: ("legacy = 1", "");
+        "test.lamp": 2 => 3, "a field made under the name set aside",
+            ops: [AddField { name: "legacy", value: "1" }],
+            fixture: ("power = 1.0", "power = 1.0\nlegacy = 1");
+    };
+    static RENAMES: &[MigrationStep] = t3dd_scene::scene_migrations! {
+        "test.lamp": 1 => 2, "legacy set aside",
+            ops: [RemoveField { name: "legacy", keep: true }],
+            fixture: ("legacy = 1", "");
+        "test.lamp": 2 => 3, "a field renamed to the name set aside",
+            ops: [RenameField { from: "mode", to: "legacy" }],
+            fixture: ("mode = \"off\"", "legacy = \"off\"");
+    };
+    for steps in [ADDS, RENAMES] {
+        let mut registry = MigrationRegistry::new();
+        registry.declare(steps)?;
+        let (records, report) = read_with(
+            &one_object("\n[object.\"test.lamp@1\"]\npower = 5.0\nmode = \"steady\"\nlegacy = 7\n"),
+            &registry,
+        )?;
+        let reasons: Vec<KeptReason> = records.kept.iter().map(|kept| kept.0).collect();
+        assert_eq!(reasons, vec![KeptReason::MigrationFailed]);
+        let said: Vec<&str> = report
+            .remarks
+            .of(t3dd_scene::migrate::codes::MIGRATION_FAILED)
+            .map(|remark| report.remarks.subject(remark))
+            .collect();
+        assert_eq!(said, vec![MigrationError::NameSetAside.reason()]);
+    }
+    Ok(())
+}

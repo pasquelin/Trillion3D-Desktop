@@ -127,6 +127,12 @@ pub(crate) struct ValueTree {
     pub(crate) text: String,
     /// The ranges of the comments, in the buffer.
     pub(crate) comments: Vec<(u32, u32)>,
+    /// Whether each comment came inside a value: it lies before the end of that value.
+    comment_inner: Vec<bool>,
+    /// Whether a step made, or renamed, a field to the name of a field set aside: refused,
+    /// the step fails.
+    #[cfg(feature = "engine")]
+    aside_name_taken: bool,
     /// The reader of a value a migration step writes as TOML, and its line, kept.
     #[cfg(feature = "engine")]
     pub(crate) parser: crate::format::syntax::events::Driver,
@@ -177,6 +183,11 @@ impl ValueTree {
         self.nodes.clear();
         self.text.clear();
         self.comments.clear();
+        self.comment_inner.clear();
+        #[cfg(feature = "engine")]
+        {
+            self.aside_name_taken = false;
+        }
         self.nodes.push(Node::new(NodeKind::Table, (0, 0)));
         if let Some(root) = self.nodes.first_mut() {
             root.flags = flag::DEFINED;
@@ -242,6 +253,15 @@ impl ValueTree {
     /// The comments that came after the last node, by their index in the list of comments.
     pub(crate) fn tail_comments(&self) -> &[u32] {
         &self.build.pending
+    }
+
+    /// Whether the comment at `index` came inside a value.
+    #[cfg(feature = "engine")]
+    pub(crate) fn comment_is_inner(&self, index: u32) -> bool {
+        self.comment_inner
+            .get(index as usize)
+            .copied()
+            .unwrap_or(false)
     }
 
     /// The text of the comment at `index` of the list.
@@ -311,6 +331,70 @@ impl ValueTree {
             }
             Some(node) => self.range(node.key),
             None => "",
+        }
+    }
+
+    /// Whether the table `parent` holds a field set aside named `key`.
+    #[cfg(feature = "engine")]
+    pub(crate) fn aside_named(&self, parent: u32, key: &str) -> bool {
+        self.children(parent).any(|child| {
+            self.node(child).is_some_and(|node| {
+                node.flags & flag::SET_ASIDE != 0 && self.range(node.key) == key
+            })
+        })
+    }
+
+    /// Says that a step made or renamed a field to the name of a field set aside.
+    #[cfg(feature = "engine")]
+    pub(crate) fn refuse_aside_name(&mut self) {
+        self.aside_name_taken = true;
+    }
+
+    /// Whether a step made or renamed a field to the name of a field set aside, since the
+    /// last call; the mark taken.
+    #[cfg(feature = "engine")]
+    pub(crate) fn take_aside_name_taken(&mut self) -> bool {
+        core::mem::take(&mut self.aside_name_taken)
+    }
+
+    /// Moves every field set aside under `id`, at any depth, to the end of the table `root`:
+    /// a table replaced, removed or renamed never takes with it, nor moves, a field set aside.
+    #[cfg(feature = "engine")]
+    pub(crate) fn rescue_aside(&mut self, id: u32, root: u32) {
+        let mut pairs = core::mem::take(&mut self.copies);
+        pairs.clear();
+        let mut child = self.node(id).map_or(NONE, |node| node.first);
+        while child != NONE {
+            pairs.push((id, child));
+            child = self.node(child).map_or(NONE, |node| node.next);
+        }
+        while let Some((parent, node)) = pairs.pop() {
+            if self.is_set_aside(node) {
+                self.unlink(parent, node);
+                self.append(root, node);
+                continue;
+            }
+            let mut child = self.node(node).map_or(NONE, |found| found.first);
+            while child != NONE {
+                pairs.push((node, child));
+                child = self.node(child).map_or(NONE, |found| found.next);
+            }
+        }
+        self.copies = pairs;
+    }
+
+    /// Links the node `id`, out of any table, at the end of `parent`.
+    #[cfg(feature = "engine")]
+    fn append(&mut self, parent: u32, id: u32) {
+        let last = self.node(parent).map_or(NONE, |node| node.last);
+        if let Some(previous) = self.node_mut(last) {
+            previous.next = id;
+        }
+        if let Some(parent) = self.node_mut(parent) {
+            if parent.first == NONE {
+                parent.first = id;
+            }
+            parent.last = id;
         }
     }
 
@@ -397,9 +481,12 @@ impl ValueTree {
             }
             let mut child = self.node(from).map_or(NONE, |node| node.first);
             while child != NONE {
-                let key = self.node(child).map_or((0, 0), |node| node.key);
-                let copy = self.add(to, key, NodeKind::Unset);
-                pairs.push((child, copy));
+                // A field set aside stays with its block: never copied as a field.
+                if !self.is_set_aside(child) {
+                    let key = self.node(child).map_or((0, 0), |node| node.key);
+                    let copy = self.add(to, key, NodeKind::Unset);
+                    pairs.push((child, copy));
+                }
                 child = self.node(child).map_or(NONE, |node| node.next);
             }
         }
@@ -502,7 +589,15 @@ impl ValueTree {
                         .and_then(|&comment| self.comments.get(comment as usize))
                         .copied()
                         .unwrap_or_default();
+                    let inner = self
+                        .build
+                        .pending
+                        .get(index)
+                        .and_then(|&comment| self.comment_inner.get(comment as usize))
+                        .copied()
+                        .unwrap_or(false);
                     self.comments.push(range);
+                    self.comment_inner.push(inner);
                 }
                 leading = (at, at + count);
             }
@@ -729,6 +824,7 @@ impl ValueTree {
         let index = to_u32(self.comments.len());
         self.comments.push(range);
         let in_value = !self.build.stack.is_empty();
+        self.comment_inner.push(in_value);
         let owner = if in_value {
             self.build.entry
         } else {
