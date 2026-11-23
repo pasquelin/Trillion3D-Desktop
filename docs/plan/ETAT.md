@@ -472,7 +472,10 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
   - `ordonnanceur-L2` (noyau d'exécution), en écriture ;
   - à faire par un petit lot : `web-target = true` sur les crates centrales déjà fusionnées
     (`t3dd_base`, `t3dd_math`, `t3dd_collections`, `t3dd_alloc`, `t3dd_journal`, `t3dd_reflect`,
-    `t3dd_frame`), `workspace.md` §15.18, et `tools/check.sh web-target` sur elles ;
+    `t3dd_frame`), `workspace.md` §15.18, et `tools/check.sh web-target` sur elles ; l'analyse
+    relève déjà `SystemTime::now` (`t3dd_base/src/wall.rs`, `UtcClock::now`) et `std::fs`
+    (`t3dd_journal/src/service.rs`), à mettre derrière `cfg(not(target_family = "wasm"))` ou un
+    trait ; la cible web n'est installée que pour `stable`, pas pour le compilateur épinglé ;
   Puis `ordonnanceur-L1` (`dc047a1`, `t3dd_topology` : lecture du processeur), après trois tours,
   la conformité (amendement 4, `core.md` 18) et `tools/check.sh` ; le code Linux, Android et
   Windows n'est pas compilé sur la machine de mesure. Le 2026-11-23, la limite hebdomadaire
