@@ -3161,6 +3161,12 @@ le bloc « Validation » ne changent pas.
 | 2 | une règle qui lit une famille (`x.*`) dont son réglage fait partie n'est pas reliée à elle-même (une lecture exacte de soi reste un cycle) ; une famille se lit toujours aussi comme des faits | §3.6 |
 | 3 | un espace couleur seul ou facultatif se vérifie par écrire-relire ; une liste d'espaces couleur échange sa boîte, comme toute liste | §6 |
 
+**Amendement 8 (2026-11-23, validé par DEC-233)** : ce que la relecture de `reglages-L1` (tour 3) a trouvé.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | un espace couleur nommé (`named:<clé>`) se garde dans `SettingValue` comme une clé de nom (`NameKey` de `t3dd_base`, sans tas), pas comme un texte : écrire, vider ou échanger un espace couleur, seul, facultatif ou en liste, n'alloue ni ne libère jamais ; le texte n'est fabriqué qu'à la lecture par une commande, hors de l'image | §3.9, §6 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
