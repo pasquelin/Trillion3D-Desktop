@@ -4186,6 +4186,7 @@ le bloc « Validation » ne changent pas.
 | 6 | `job.cancel` d'un travail parqué pose le drapeau et rend la tâche au lanceur : aucune opération de stockage sur le fil de l'appelant | §3.4, §5 |
 | 7 | une place réservée se consomme (`start` ou `give_back`, `#[must_use]`, champ privé) ; `RESERVED` → `Free` par un échange atomique qui vérifie l'état | §3.4 |
 | 8 | §9.4 reçoit la ligne de `job.max_running` (type, bornes, unité, portée, prise d'effet, provenance du défaut), et `core-L7` l'ajoute à `CommandCoreSettings` | §9.4 |
+| 9 | le jeton est tiré une fois par **registre** (deux registres d'un même processus ne partagent jamais un dossier) ; le verrou du dossier propre est pris au premier point (un registre sans point ne crée aucun fichier) ; un point repris qu'on ne peut pas effacer reste marqué pour la vie du registre, avec un avertissement ; un dossier adopté vidé perd son `.lock`, le dossier vide peut rester | §3.4 |
 
 ## 16. Validation
 
