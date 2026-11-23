@@ -18,7 +18,7 @@ use t3dd_base::NanoDuration;
 use t3dd_collections::BoundedQueue;
 use t3dd_topology::{ReadBack, ThreadClass, current_thread_class};
 
-use super::perf_hint::serve_perf_hint;
+use super::perf_hint::{perf_hint_pending, serve_perf_hint};
 use super::post::{Placed, Poster, post};
 use super::scheduler::{TaskHandle, set_current_timer_slack};
 use super::take::{Seeker, has_work};
@@ -28,7 +28,7 @@ use crate::counters::Counter;
 use crate::fixed::WaitFor;
 use crate::fixed::{PooledTask, TaskKind, TaskPayload, TaskTraits};
 use crate::queue::{Band, TaskRef};
-use crate::sleep::{park, spin};
+use crate::sleep::{notify, park, spin, wake_one};
 use crate::threads::{CoreOccupancy, PinState, ThreadKind, ThreadRecord, ThreadState};
 
 /// The role of an attached thread: whether it runs tasks.
@@ -313,15 +313,18 @@ impl AttachedThread {
     pub fn wait_task(&mut self, handle: TaskHandle) -> Result<WaitReport, TaskError> {
         self.refresh_class();
         let may_block = self.shared.provider.caller_may_block();
-        loop {
+        // The families it was woken in, counted as searching by who woke it: the count is
+        // given back once it found work (and the next is woken), or before it sleeps again.
+        let mut searching = Searching::default();
+        let answer = loop {
             let shared = &self.shared;
             if shared.pool.is_finished(handle.posted) {
-                return Ok(WaitReport::Done);
+                break Ok(WaitReport::Done);
             }
             let (Some(place), Some(arena), Some(seeker)) =
                 (self.place, self.arena.as_mut(), self.seeker.as_mut())
             else {
-                return Ok(WaitReport::NotYet);
+                break Ok(WaitReport::NotYet);
             };
             // Without workers of service it keeps time while it waits, as at its pump
             // (amendment 7 point 2): a task that waits for a timer is never stuck.
@@ -330,11 +333,12 @@ impl AttachedThread {
                 continue;
             }
             if let Some(found) = seeker.find(shared) {
+                searching.found(shared, place);
                 run_found(shared, place, arena, &mut self.stage, found);
                 continue;
             }
             if !may_block {
-                return Ok(WaitReport::NotYet);
+                break Ok(WaitReport::NotYet);
             }
             let occupant = seeker.occupant;
             let spin_for = NanoDuration(
@@ -347,10 +351,12 @@ impl AttachedThread {
                 continue;
             }
             match shared.pool.wait_for(handle.posted, place) {
-                WaitFor::Finished => return Ok(WaitReport::Done),
-                WaitFor::Taken => return Err(TaskError::WaitTaken),
+                WaitFor::Finished => break Ok(WaitReport::Done),
+                WaitFor::Taken => break Err(TaskError::WaitTaken),
                 WaitFor::Wait => {}
             }
+            // Nothing found: it stops searching before it sleeps again.
+            searching.give_back(shared);
             // It sleeps among the families it serves, so that work posted for them wakes it
             // too: never a wait on a task while the work that leads to it sits unseen.
             let families = served_families(shared, occupant);
@@ -358,25 +364,37 @@ impl AttachedThread {
                 shared.sleep.sleepers[family.index()].insert(place, Ordering::SeqCst);
             }
             core::sync::atomic::fence(Ordering::SeqCst);
-            if !shared.pool.is_finished(handle.posted) && !has_work(shared, occupant, place) {
+            let mut kept_time = false;
+            if !shared.pool.is_finished(handle.posted)
+                && !has_work(shared, occupant, place)
+                && !(keeper && perf_hint_pending(shared))
+            {
                 if shared.counting() {
                     shared.slots[place].counters.add(Counter::BlockingWaits, 1);
                 }
-                // The keeper of time sleeps until its deadline at most; what is due runs at
-                // the top of the loop.
-                park(shared, place, keeper);
+                // The keeper of time sleeps until its deadline at most.
+                kept_time = park(shared, place, keeper);
             }
             for family in families.iter().flatten() {
-                if !shared.sleep.sleepers[family.index()].remove(place, Ordering::SeqCst)
-                    && shared.sleep.end_search(*family)
-                {
-                    // A poster took its bit and counted it as searching; the last searcher
-                    // wakes the next, as a worker does, so that a burst is never left to
-                    // one thread.
-                    crate::sleep::notify(shared, *family, place);
+                if !shared.sleep.sleepers[family.index()].remove(place, Ordering::SeqCst) {
+                    // A poster took its bit and counted it as searching.
+                    searching.woken(*family);
                 }
             }
-        }
+            if kept_time {
+                // It kept time: what is due runs now, whoever keeps time from here on.
+                if let Some((kind, payload)) = shared.sleep.take_due(shared.clock.now()) {
+                    run_due(shared, place, arena, kind, payload);
+                }
+                // The role is handed over (amendment 8 point 6): a worker of service came
+                // meanwhile and a deadline is still set, the service keeps it.
+                if !keeps_time(shared, occupant) && shared.sleep.deadline().is_some() {
+                    wake_one(shared, Family::Service, 0);
+                }
+            }
+        };
+        searching.give_back(&self.shared);
+        answer
     }
 
     /// Wakes up to `count` sleepers of `family` ahead of a frame (§3.9).
@@ -400,9 +418,14 @@ impl Drop for AttachedThread {
         let shared = &self.shared;
         if let Some(place) = self.place {
             let slot = &shared.slots[place];
-            // No poster finds this thread as the main thread any more.
+            // No poster finds this thread as the main thread any more; a main thread attached
+            // since keeps its mark.
             if self.role == AttachedRole::Main {
-                shared.main_participant.store(0, Ordering::Release);
+                let mark = u64::try_from(place).unwrap_or(0) + 1;
+                let _replaced = shared
+                    .main_participant
+                    .compare_exchange(mark, 0, Ordering::AcqRel, Ordering::Acquire)
+                    .is_err();
             }
             // The inbox leaves its place in one step, once the posts under way are in it:
             // a later post finds no inbox and is refused, none is lost between the two. The
@@ -445,6 +468,37 @@ fn keep_time(shared: &Shared, place: usize, arena: &WorkerArena) -> bool {
             true
         }
         None => false,
+    }
+}
+
+/// The families an attached participant was woken in while it waited, counted as searching
+/// by who woke it.
+#[derive(Default)]
+struct Searching([bool; Family::ALL.len()]);
+
+impl Searching {
+    /// Woken in `family`.
+    fn woken(&mut self, family: Family) {
+        self.0[family.index()] = true;
+    }
+
+    /// It found work: it stops searching, and the last searcher of a family wakes the next,
+    /// as a worker does, so that a burst is never left to one thread.
+    fn found(&mut self, shared: &Shared, place: usize) {
+        for family in Family::ALL {
+            if core::mem::take(&mut self.0[family.index()]) && shared.sleep.end_search(family) {
+                notify(shared, family, place);
+            }
+        }
+    }
+
+    /// It stops searching without work: before it sleeps again, or as it returns.
+    fn give_back(&mut self, shared: &Shared) {
+        for family in Family::ALL {
+            if core::mem::take(&mut self.0[family.index()]) {
+                shared.sleep.end_search(family);
+            }
+        }
     }
 }
 

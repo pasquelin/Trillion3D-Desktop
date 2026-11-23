@@ -11,16 +11,17 @@
 //! the image. The keeper of time: the service worker that sleeps last, when a deadline is
 //! set, parks until it.
 
+use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
-use std::sync::Mutex;
 
 use atomic_refcell::AtomicRefCell;
 use t3dd_alloc::CacheAligned;
 use t3dd_base::{NanoDuration, Nanos};
+use t3dd_collections::BoundedQueue;
 
 use crate::fixed::{TaskKind, TaskPayload};
 use crate::participant::{
-    Family, Shared, SpinCalibration, fraction_of, lock, real_of, unpark_participant,
+    Family, Shared, SpinCalibration, fraction_of, real_of, unpark_participant,
 };
 use crate::queue::ParticipantMask;
 
@@ -57,11 +58,12 @@ pub(crate) struct Sleep {
     searching: [CacheAligned<AtomicU32>; 2],
     /// The keeper of time, plus one; 0 when none.
     keeper: CacheAligned<AtomicU64>,
-    /// The deadline the keeper sleeps until, in `Nanos`: a copy for a read without the lock.
+    /// The deadline the keeper sleeps until, in `Nanos`: a copy read in one load.
     deadline: CacheAligned<AtomicU64>,
-    /// The deadline and what runs then, together: off the frame (the keeper at its rest),
-    /// under an ordinary lock, so that a task is never taken with another's deadline.
-    deadline_task: Mutex<Option<Deadline>>,
+    /// The deadline and what runs then, together, in a queue of one place, without a lock
+    /// (amendment 8 point 6): taken out whole, put back when not reached; a newer deposit
+    /// wins. A task is never taken with another's deadline.
+    deadline_task: BoundedQueue<Deadline>,
     /// The cost of a wake calibrated at start, in nanoseconds; 0 before.
     wake_cost_ns: AtomicU64,
     /// What the calibration read.
@@ -78,7 +80,7 @@ impl Sleep {
             searching: core::array::from_fn(|_| CacheAligned(AtomicU32::new(0))),
             keeper: CacheAligned(AtomicU64::new(0)),
             deadline: CacheAligned(AtomicU64::new(NO_DEADLINE)),
-            deadline_task: Mutex::new(None),
+            deadline_task: BoundedQueue::new(NonZeroUsize::MIN),
             wake_cost_ns: AtomicU64::new(0),
             calibration: AtomicRefCell::new(None),
             ball: CacheAligned(AtomicU32::new(BALL_IDLE)),
@@ -120,12 +122,17 @@ impl Sleep {
     }
 }
 
-/// Wakes one sleeper of `family`; whether one was woken. The one woken counts as searching:
-/// counted before its bit is taken, so that it never ends a search not yet begun; given back
-/// when no bit was taken. While counted, a post may have left its wake to it: when it gives
-/// back the last count and a sleeper came meanwhile, it tries again, so that no wake is lost.
+/// Wakes one sleeper of `family`; whether one was woken. Nobody asleep, it leaves at once:
+/// no shared write when every worker works (amendment 8 point 6). The one woken counts as
+/// searching: counted before its bit is taken, so that it never ends a search not yet
+/// begun; given back when no bit was taken. While counted, a post may have left its wake to
+/// it: when it gives back the last count and a sleeper came meanwhile, it tries again, so
+/// that no wake is lost.
 pub(crate) fn wake_one(shared: &Shared, family: Family, start: usize) -> bool {
     let sleepers = &shared.sleep.sleepers[family.index()];
+    if sleepers.is_empty(Ordering::SeqCst) {
+        return false;
+    }
     loop {
         shared.sleep.begin_search(family);
         if let Some(sleeper) = sleepers.take_one(start) {
@@ -270,14 +277,21 @@ impl Sleep {
         }
     }
 
-    /// Stores the deadline and what runs then, together.
+    /// Stores the deadline and what runs then, together: a newer deposit replaces the one
+    /// in place; `None` clears it.
     fn store_deadline(&self, at: Option<(Nanos, &'static TaskKind, TaskPayload)>) {
-        let mut stored = lock(&self.deadline_task);
-        *stored = at.map(|(at, kind, payload)| Deadline { at, kind, payload });
-        self.deadline.store(
-            stored.map_or(NO_DEADLINE, |deadline| deadline.at.0),
-            Ordering::Release,
-        );
+        let Some((at, kind, payload)) = at else {
+            while self.deadline_task.pop().is_some() {}
+            self.deadline.store(NO_DEADLINE, Ordering::Release);
+            return;
+        };
+        let mut deadline = Deadline { at, kind, payload };
+        while let Err(back) = self.deadline_task.push(deadline) {
+            deadline = back;
+            // The older one gives way.
+            while self.deadline_task.pop().is_some() {}
+        }
+        self.deadline.store(at.0, Ordering::Release);
     }
 
     /// Takes what runs at the deadline, if it is past at `now`: once, with its own deadline.
@@ -286,10 +300,17 @@ impl Sleep {
         if at == NO_DEADLINE || now.0 < at {
             return None;
         }
-        let mut stored = lock(&self.deadline_task);
-        let due = (*stored).filter(|deadline| deadline.at <= now)?;
-        *stored = None;
-        self.deadline.store(NO_DEADLINE, Ordering::Release);
+        let due = self.deadline_task.pop()?;
+        if now < due.at {
+            // Not reached: put back, unless a newer deposit took the place — it wins.
+            let _newer_won = self.deadline_task.push(due).is_err();
+            return None;
+        }
+        // Cleared only if no newer deadline was written meanwhile.
+        let _newer_set = self
+            .deadline
+            .compare_exchange(due.at.0, NO_DEADLINE, Ordering::AcqRel, Ordering::Acquire)
+            .is_err();
         Some((due.kind, due.payload))
     }
 }

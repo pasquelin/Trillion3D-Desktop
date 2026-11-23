@@ -669,8 +669,17 @@ impl Scheduler {
                 started += 1;
             }
         }
-        // The rank of the next worker in its family: after those that run already.
-        let mut rank = shared.workers_of(family) as usize;
+        // The ranks the workers that stay hold: a new worker takes the lowest free one, never
+        // a rank a kept worker still has. Off the frame: it allocates.
+        let mut taken: Vec<bool> = vec![false; shared.worker_places];
+        for slot in &shared.slots[..shared.worker_places] {
+            if slot.occupant().family() == Some(family) && !slot.state.departure_asked() {
+                let held = usize::try_from(slot.state.rank.load(Ordering::Relaxed));
+                if let Some(seat) = held.ok().and_then(|held| taken.get_mut(held)) {
+                    *seat = true;
+                }
+            }
+        }
         for place in 0..shared.worker_places {
             if started == count {
                 break;
@@ -678,6 +687,10 @@ impl Scheduler {
             let slot = &shared.slots[place];
             if slot.occupant() != Occupant::Free || !slot.queues_empty() {
                 continue;
+            }
+            let rank = taken.iter().position(|held| !held).unwrap_or(taken.len());
+            if let Some(seat) = taken.get_mut(rank) {
+                *seat = true;
             }
             let domain = domains.get(rank).copied().unwrap_or(0);
             let placed_on = worker_placement(
@@ -690,7 +703,6 @@ impl Scheduler {
             slot.state
                 .rank
                 .store(u32::try_from(rank).unwrap_or(u32::MAX), Ordering::Relaxed);
-            rank += 1;
             for mask in shared.domain_masks.iter() {
                 mask.remove(place, Ordering::Relaxed);
             }

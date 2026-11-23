@@ -69,6 +69,9 @@ pub(crate) fn notify_shelf(shared: &Shared, shelf: Shelf, start: usize) {
         Shelf::DeferredForFrame => {
             if super::take::between_runs(shared) {
                 notify(shared, Family::Frame, start);
+            } else if frame_shelf_orphaned(shared) {
+                // The frame never helps: the service serves the shelf.
+                notify(shared, Family::Service, start);
             }
         }
         Shelf::Band(Band::Service | Band::Deferred) | Shelf::Blocking(_) => {
@@ -82,10 +85,20 @@ pub(crate) fn notify_shelf(shared: &Shared, shelf: Shelf, start: usize) {
 /// What the background of service cannot hold stays on the shelf, which the service then
 /// serves after its own background.
 pub(crate) fn pour_frame_shelf(shared: &Shared) {
-    while let Some(task) = shared.globals.pop(Shelf::DeferredForFrame) {
-        if let Err(task) = shared.globals.push(Shelf::Band(Band::Deferred), task) {
-            let _ = shared.globals.push(Shelf::DeferredForFrame, task);
-            break;
+    'pour: while let Some(mut task) = shared.globals.pop(Shelf::DeferredForFrame) {
+        // Off the frame: the task in hand goes to one of the two queues, whichever accepts
+        // it first; never dropped.
+        loop {
+            match shared.globals.push(Shelf::Band(Band::Deferred), task) {
+                Ok(()) => continue 'pour,
+                Err(back) => task = back,
+            }
+            match shared.globals.push(Shelf::DeferredForFrame, task) {
+                // The background of service is full: the rest stays on the shelf.
+                Ok(()) => break 'pour,
+                Err(back) => task = back,
+            }
+            std::thread::yield_now();
         }
     }
     notify_shelf(shared, Shelf::Band(Band::Deferred), 0);

@@ -135,7 +135,7 @@ impl Counters {
         let at = counter.index();
         let baseline = self.baseline[at].load(Ordering::Acquire);
         self.values[at]
-            .load(Ordering::Acquire)
+            .load(Ordering::Relaxed)
             .saturating_sub(baseline)
     }
 

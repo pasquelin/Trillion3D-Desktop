@@ -567,6 +567,10 @@ fn the_main_thread_leaves_without_losing_a_task() {
                     gone.store(true, Ordering::Release);
                 });
                 let id = id_receiver.recv_timeout(LIMIT / 2).ok().flatten();
+                assert!(
+                    id.is_some(),
+                    "round {round}: the main thread did not attach"
+                );
                 // Posts until the thread is gone, and a few after: each is run, refused, or
                 // left with the thread, finished.
                 let mut after = 0;
@@ -703,6 +707,64 @@ fn an_attached_waiter_keeps_time_without_service_workers() {
         // deadline, runs what is due, and the task it waits for ends.
         assert_eq!(me.wait_task(task)?, WaitReport::Done);
         assert!(TIMER_FIRED.load(Ordering::Acquire));
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+static HANDED_STARTED: AtomicBool = AtomicBool::new(false);
+static HANDED_FIRED: AtomicBool = AtomicBool::new(false);
+
+fn fire_handed(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    HANDED_FIRED.store(true, Ordering::Release);
+}
+
+static FIRE_HANDED: TaskKind = TaskKind {
+    name: "test.fire_handed",
+    run: fire_handed,
+};
+
+#[test]
+fn a_timer_kept_by_an_attached_waiter_fires_when_service_workers_come() {
+    within(|| {
+        let mut config = quiet_config();
+        let topology = one_level(4);
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(0);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        // A task of a frame, on the frame worker, that waits for the timer.
+        let task = scheduler.spawn_boxed(
+            Band::Frame,
+            TaskTraits::default(),
+            Box::new(|_| {
+                HANDED_STARTED.store(true, Ordering::Release);
+                let started = Instant::now();
+                while !HANDED_FIRED.load(Ordering::Acquire) && started.elapsed() < LIMIT {
+                    std::thread::yield_now();
+                }
+            }),
+        )?;
+        assert!(until(|| HANDED_STARTED.load(Ordering::Acquire)));
+        std::thread::scope(|scope| {
+            let (scheduler, config, topology) = (&scheduler, &mut config, &topology);
+            let waiter = scope.spawn(move || {
+                let mut me = scheduler.attach_current_thread(
+                    AttachedRole::Participant("waiter"),
+                    CoreOccupancy::Sleeping,
+                )?;
+                let at = t3dd_base::Nanos(scheduler.clock().now().0 + 100_000_000);
+                scheduler.wake_service_at(at, &FIRE_HANDED, TaskPayload::default());
+                me.wait_task(task)
+            });
+            // While the waiter keeps the timer, a worker of service comes: the timer still
+            // fires, and the wait ends.
+            std::thread::sleep(Duration::from_millis(30));
+            config.service_workers = Count::Set(1);
+            let applied = scheduler.apply(config, topology).map(drop);
+            assert_eq!(applied, Ok(()));
+            assert_eq!(waiter.join().ok(), Some(Ok(WaitReport::Done)));
+        });
+        assert!(HANDED_FIRED.load(Ordering::Acquire));
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));

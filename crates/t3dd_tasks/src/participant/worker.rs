@@ -468,7 +468,8 @@ fn replace_at_rest(
         )
     };
     match units {
-        Some(units) => place_and_record(shared, thread_place, &units),
+        // Refused, a worker placed before stays on the units it had: still placed.
+        Some(units) => place_and_record(shared, thread_place, &units) || pinned,
         None if pinned => {
             let everywhere = WorkerPlacement {
                 units: lock(&shared.topology).permitted_units().clone(),
@@ -518,7 +519,7 @@ mod tests {
 
     use crate::fixed::{TaskKind, TaskPayload};
     use crate::participant::{
-        Count, Scheduler, SchedulerConfig, TaskContext, TaskError, given_machine,
+        Count, Family, Occupant, Scheduler, SchedulerConfig, TaskContext, TaskError, given_machine,
     };
     use crate::queue::Band;
 
@@ -587,6 +588,40 @@ mod tests {
         assert!(until(|| AFTER.load(Ordering::Acquire) == 8));
         assert!(until(|| scheduler.status().live_workers == 1));
         assert!(until(|| !scheduler.shared.frame_queued()));
+        Ok(())
+    }
+
+    /// A family shrunk then grown again: one worker asked to leave is gone, another is kept;
+    /// the new worker takes the rank the one gone left, never one a kept worker holds.
+    #[test]
+    fn a_new_worker_never_takes_a_rank_held() -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 8)])?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(4);
+        config.service_workers = Count::Set(1);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let shared = &scheduler.shared;
+        let frame_places: Vec<usize> = (0..shared.worker_places)
+            .filter(|place| shared.slots[*place].occupant().family() == Some(Family::Frame))
+            .collect();
+        let [.., gone, kept] = frame_places[..] else {
+            panic!("four frame workers: {frame_places:?}");
+        };
+        // Asked to leave, both; only one is woken to go, the other sleeps on, still asked.
+        assert!(shared.slots[kept].state.ask_to_leave());
+        assert!(shared.slots[gone].state.ask_to_leave());
+        super::unpark_participant(shared, gone);
+        assert!(until(|| shared.slots[gone].occupant() == Occupant::Free));
+        config.frame_workers = Count::Set(4);
+        scheduler.apply(&config, &topology)?;
+        assert!(until(|| scheduler.status().live_workers == 5));
+        let mut ranks: Vec<u32> = (0..shared.worker_places)
+            .filter(|place| shared.slots[*place].occupant().family() == Some(Family::Frame))
+            .map(|place| shared.slots[place].state.rank.load(Ordering::Acquire))
+            .collect();
+        ranks.sort_unstable();
+        assert_eq!(ranks, [0, 1, 2, 3]);
         Ok(())
     }
 }

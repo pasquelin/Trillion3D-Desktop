@@ -126,14 +126,21 @@ const SIGN_UNKNOWN: u8 = 0;
 const SIGN_NO: u8 = 1;
 const SIGN_YES: u8 = 2;
 
+/// No measure runs.
+const NO_MEASURE: u64 = 0;
+/// The measure that ran is being read by the one that closed it.
+const CLOSING: u64 = u64::MAX;
+
 /// The measure of the ratio of the levels.
 pub(crate) struct LevelMeasure {
     /// The place of each participant of a measure, reserved off the frame.
     places: Box<[AtomicRefCell<Vec<NanoDuration>>]>,
-    /// Moved at each launch: a participant joins a measure once.
+    /// The number of the last measure launched: a participant joins a measure once.
     epoch: AtomicU64,
-    /// Whether a measure runs: published last, once its fields are written.
-    active: AtomicBool,
+    /// The measure running: its number, published last, once its fields are written; `0`
+    /// when none runs, `CLOSING` while the one that closed it reads it. It is closed by a
+    /// compare-and-swap on the number read, so that nobody ever closes a newer one.
+    running_epoch: AtomicU64,
     /// A launch is under way: one at a time.
     launching: AtomicBool,
     /// When it ends, in `Nanos`.
@@ -146,8 +153,6 @@ pub(crate) struct LevelMeasure {
     finished: AtomicU32,
     /// A lot was posted while it ran.
     cut: AtomicBool,
-    /// It was read: once.
-    read: AtomicBool,
     /// A measure is asked (a reread changed a fact).
     pending: AtomicBool,
     /// Not before this instant, in `Nanos`.
@@ -206,14 +211,13 @@ impl Throttle {
                     .map(|_| AtomicRefCell::new(Vec::new()))
                     .collect(),
                 epoch: AtomicU64::new(0),
-                active: AtomicBool::new(false),
+                running_epoch: AtomicU64::new(NO_MEASURE),
                 launching: AtomicBool::new(false),
                 deadline: AtomicU64::new(0),
                 wanted: AtomicU32::new(0),
                 joined: AtomicU32::new(0),
                 finished: AtomicU32::new(0),
                 cut: AtomicBool::new(false),
-                read: AtomicBool::new(true),
                 pending: AtomicBool::new(false),
                 next_try: AtomicU64::new(0),
                 measured: AtomicU64::new(0),
@@ -501,7 +505,8 @@ impl Throttle {
         if level.launching.swap(true, Ordering::AcqRel) {
             return false;
         }
-        if level.active.load(Ordering::Acquire) {
+        // One runs, or is still being read: not now.
+        if level.running_epoch.load(Ordering::Acquire) != NO_MEASURE {
             level.launching.store(false, Ordering::Release);
             return false;
         }
@@ -516,7 +521,6 @@ impl Throttle {
         level.joined.store(0, Ordering::Release);
         level.finished.store(0, Ordering::Release);
         level.cut.store(false, Ordering::Release);
-        level.read.store(false, Ordering::Release);
         level.deadline.store(
             now.0.saturating_add(config.level_calibration.0),
             Ordering::Release,
@@ -527,7 +531,7 @@ impl Throttle {
             report.ended = None;
             report.launched += 1;
         }
-        level.epoch.fetch_add(1, Ordering::AcqRel);
+        let epoch = level.epoch.fetch_add(1, Ordering::AcqRel) + 1;
         if wanted == 0 || config.level_calibration.0 == 0 {
             // Nobody can join it: read at once, never published as running.
             self.read_measure(shared);
@@ -536,7 +540,7 @@ impl Throttle {
         }
         // Published last: whoever sees it running sees its new deadline and its counts, and
         // never closes it as the old one.
-        level.active.store(true, Ordering::Release);
+        level.running_epoch.store(epoch, Ordering::Release);
         level.launching.store(false, Ordering::Release);
         wake_all(shared);
         true
@@ -545,10 +549,8 @@ impl Throttle {
     /// The epoch of the measure running, if one runs.
     #[inline]
     pub(crate) fn measure_epoch(&self) -> Option<u64> {
-        self.level
-            .active
-            .load(Ordering::Acquire)
-            .then(|| self.level.epoch.load(Ordering::Acquire))
+        let epoch = self.level.running_epoch.load(Ordering::Acquire);
+        (epoch != NO_MEASURE && epoch != CLOSING).then_some(epoch)
     }
 
     /// The measure running, when a participant that last joined `joined_epoch` has a place
@@ -567,11 +569,26 @@ impl Throttle {
     /// a place finished: whoever sees it closes it, so that a measure is always closed.
     pub(crate) fn close_if_due(&self, shared: &Shared) {
         let level = &self.level;
-        if level.active.load(Ordering::Acquire)
+        if let Some(epoch) = self.measure_epoch()
             && shared.clock.now().0 >= level.deadline.load(Ordering::Acquire)
             && self.all_finished()
         {
+            self.close(shared, epoch);
+        }
+    }
+
+    /// Closes the measure `epoch`, if it still runs: once, by whoever wins the swap; a newer
+    /// measure is never closed for an older one. The winner reads it, then frees the place.
+    fn close(&self, shared: &Shared, epoch: u64) {
+        let level = &self.level;
+        if level
+            .running_epoch
+            .compare_exchange(epoch, CLOSING, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
             self.read_measure(shared);
+            level.running_epoch.store(NO_MEASURE, Ordering::Release);
+            super::scheduler::wake_waiter(shared);
         }
     }
 
@@ -587,19 +604,24 @@ impl Throttle {
 
     /// The starting thread waits for the measure to close, closing it itself when it can.
     pub(crate) fn wait_measure(&self, shared: &Shared) {
-        while self.measure_epoch().is_some() {
+        let level = &self.level;
+        // Until the measure is read, not only closed: its reading is the fact the start
+        // gives back.
+        while level.running_epoch.load(Ordering::Acquire) != NO_MEASURE {
             self.close_if_due(shared);
-            let deadline = Nanos(self.level.deadline.load(Ordering::Acquire));
+            let deadline = Nanos(level.deadline.load(Ordering::Acquire));
             let now = shared.clock.now();
-            if self.measure_epoch().is_none() {
+            let running = level.running_epoch.load(Ordering::Acquire);
+            if running == NO_MEASURE {
                 return;
             }
-            if now < deadline {
+            if running != CLOSING && now < deadline {
                 std::thread::park_timeout(core::time::Duration::from_nanos(
                     deadline.saturating_since(now).0,
                 ));
             } else {
-                // Past the deadline, the last participant closes it and wakes this thread.
+                // Past the deadline, or being read: the one that closes it wakes this thread
+                // once it is read.
                 std::thread::park();
             }
         }
@@ -626,7 +648,10 @@ impl Throttle {
         let wanted = t3dd_topology::level_ratio_participants(&lock(&shared.topology)).count;
         let workers =
             shared.family_size(super::Family::Frame) + shared.family_size(super::Family::Service);
-        self.launch_measure(shared, wanted.min(workers));
+        if !self.launch_measure(shared, wanted.min(workers)) {
+            // Another launch or a reading under way: the measure stays asked.
+            level.pending.store(true, Ordering::Release);
+        }
     }
 
     /// Joins the measure of `epoch`, as one participant: plays the loop until the deadline,
@@ -634,7 +659,7 @@ impl Throttle {
     /// one to finish reads the ratio; one that finds no place closes it if it is due.
     pub(crate) fn join_measure(&self, shared: &Shared, epoch: u64) {
         let level = &self.level;
-        if level.epoch.load(Ordering::Acquire) != epoch || !level.active.load(Ordering::Acquire) {
+        if level.running_epoch.load(Ordering::Acquire) != epoch {
             return;
         }
         let deadline = Nanos(level.deadline.load(Ordering::Acquire));
@@ -670,19 +695,16 @@ impl Throttle {
         }
         level.finished.fetch_add(1, Ordering::AcqRel);
         if level.cut.load(Ordering::Acquire) && self.all_finished() {
-            self.read_measure(shared);
+            self.close(shared, epoch);
         } else {
             self.close_if_due(shared);
         }
     }
 
-    /// Reads the measure that ended: once. Off the frame (nothing in flight): it allocates
-    /// the lists it reads.
+    /// Reads the measure that ended, by the one that closed it (or launched it, when nobody
+    /// could join it). Off the frame (nothing in flight): it allocates the lists it reads.
     fn read_measure(&self, shared: &Shared) {
         let level = &self.level;
-        if level.read.swap(true, Ordering::AcqRel) {
-            return;
-        }
         let config = self.settings();
         let now = shared.clock.now();
         let cut = level.cut.load(Ordering::Acquire);
@@ -727,9 +749,7 @@ impl Throttle {
             report.cut += u32::from(cut);
             report.last = Some(reading);
         }
-        level.active.store(false, Ordering::Release);
         self.refresh_factor(shared);
-        super::scheduler::wake_waiter(shared);
     }
 }
 
@@ -877,15 +897,24 @@ mod measure_tests {
             });
             let mut closed_early = 0_u32;
             for _ in 0..LAUNCHES {
-                if !throttle.launch_measure(shared, 2) {
-                    continue;
+                // The closer may still be reading the last one: the launch waits for it.
+                let started = std::time::Instant::now();
+                while !throttle.launch_measure(shared, 2) {
+                    assert!(
+                        started.elapsed() < Duration::from_secs(30),
+                        "never launched"
+                    );
+                    std::thread::yield_now();
                 }
-                if throttle.measure_epoch().is_none() {
+                // Every launch is checked: closed already would be a new measure closed as
+                // the old one.
+                let Some(epoch) = throttle.measure_epoch() else {
                     closed_early += 1;
-                }
+                    continue;
+                };
                 // The measure ends past its deadline, which stays behind for the closer.
                 throttle.level.deadline.store(0, Ordering::Release);
-                throttle.read_measure(shared);
+                throttle.close(shared, epoch);
             }
             stop.store(true, Ordering::Release);
             closed_early
