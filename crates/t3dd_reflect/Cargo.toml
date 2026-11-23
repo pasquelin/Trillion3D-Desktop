@@ -12,6 +12,9 @@ publish.workspace = true
 chantier = "P1"
 couche = 1
 design = "docs/design/ecs.md"
+# Compiled and analysed for the web target by the `web-target` step (docs/design/workspace.md
+# §15.18): a central crate, which the game module compiled to WebAssembly calls.
+web-target = true
 kind = "socle"
 # t3dd_base is public: the path of a field, the identities, the rates and time codes, the
 # color spaces and units of light are its types, named by the descriptors and the visitor.

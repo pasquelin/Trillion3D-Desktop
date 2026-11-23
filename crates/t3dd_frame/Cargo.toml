@@ -12,6 +12,9 @@ publish.workspace = true
 chantier = "P1"
 couche = 1
 design = "docs/design/frame.md"
+# Compiled and analysed for the web target by the `web-target` step (docs/design/workspace.md
+# §15.18): a central crate, which the game module compiled to WebAssembly calls.
+web-target = true
 # Always present: without the frame loop no host advances (docs/design/frame.md §3.2).
 kind = "socle"
 

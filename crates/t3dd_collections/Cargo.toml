@@ -12,6 +12,9 @@ publish.workspace = true
 chantier = "P1"
 couche = 0
 design = "docs/design/core.md"
+# Compiled and analysed for the web target by the `web-target` step (docs/design/workspace.md
+# §15.18): a central crate, which the game module compiled to WebAssembly calls.
+web-target = true
 kind = "socle"
 # t3dd_base is public: a name is an encoded argument and the names answer a name lookup;
 # errors give its codes and a content hash reads its text errors. hashbrown and rustc-hash

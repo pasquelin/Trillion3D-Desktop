@@ -3,6 +3,9 @@
 //! engine, and neither is read in a frame.
 
 use core::fmt;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+use std::sync::OnceLock;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::BaseError;
@@ -97,15 +100,37 @@ pub struct UtcTime(pub i64);
 #[derive(Clone, Copy, Debug)]
 pub struct UtcClock;
 
+/// The source of the date in the browser, given once by the host of the page.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+static HOST_SOURCE: OnceLock<fn() -> UtcTime> = OnceLock::new();
+
 impl UtcClock {
     /// The date now, from the clock of the system. Beyond the years 1677 to 2262, which 64
     /// bits of nanoseconds hold, it is held at the nearest bound.
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     pub fn now() -> UtcTime {
         let ns = match SystemTime::now().duration_since(UNIX_EPOCH) {
             Ok(after) => i64::try_from(after.as_nanos()).unwrap_or(i64::MAX),
             Err(before) => i64::try_from(before.duration().as_nanos()).map_or(i64::MIN, |ns| -ns),
         };
         UtcTime(ns)
+    }
+
+    /// The date now, in the browser (`wasm32-unknown-unknown`), where the standard library
+    /// has no clock of the system and reading it panics: from the source the host of the
+    /// page gave (`set_host_source`), or the epoch, `UtcTime(0)`, until it gives one.
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    pub fn now() -> UtcTime {
+        HOST_SOURCE.get().map_or(UtcTime(0), |read| read())
+    }
+
+    /// Gives the clock its source of the date in the browser: once, by the host of the
+    /// page, before the first date is read. Says whether it was taken: a second source is
+    /// refused, the first stays.
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    #[must_use]
+    pub fn set_host_source(read: fn() -> UtcTime) -> bool {
+        HOST_SOURCE.set(read).is_ok()
     }
 }
 
@@ -380,6 +405,13 @@ impl WallTime {
     }
 }
 
+/// Where `UtcClock::now` takes the date: the clock of the system; in the browser, the
+/// source the host of the page gives.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+const DATE_SOURCE: WallSource = WallSource::System;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+const DATE_SOURCE: WallSource = WallSource::Given;
+
 /// Reads the wall clock of the system against the monotonic clock.
 #[derive(Clone, Copy, Debug)]
 pub struct WallClock;
@@ -387,7 +419,8 @@ pub struct WallClock;
 impl WallClock {
     /// Reads the clock of the system between two readings of `clock`; the gap between
     /// them is the uncertainty. Never in a frame: by a service, a device thread or a
-    /// command.
+    /// command. In the browser, the date is the one the host of the page gives
+    /// (`UtcClock::set_host_source`), and the reading says so: `WallSource::Given`.
     pub fn sample(clock: &MonotonicClock) -> WallTime {
         let before = clock.now();
         let since_unix_ns = UtcClock::now().0;
@@ -395,7 +428,7 @@ impl WallClock {
         WallTime {
             since_unix_ns,
             scale: TimeScale::Utc,
-            source: WallSource::System,
+            source: DATE_SOURCE,
             // A reading of the clock of the system takes far less than four seconds.
             uncertainty_ns: u32::try_from(after.saturating_since(before).0).unwrap_or(u32::MAX),
             at: before,

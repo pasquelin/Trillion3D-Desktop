@@ -12,6 +12,9 @@ publish.workspace = true
 chantier = "P1"
 couche = 0
 design = "docs/design/core.md"
+# Compiled and analysed for the web target by the `web-target` step (docs/design/workspace.md
+# §15.18): a central crate, which the game module compiled to WebAssembly calls.
+web-target = true
 kind = "socle"
 # t3dd_base is public: a record's values are encoded arguments (`EncodeArg`), its instant
 # a `Nanos` of the `MonotonicClock` the facade gives, its subject a handle and a step.
