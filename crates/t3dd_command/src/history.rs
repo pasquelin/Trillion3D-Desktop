@@ -113,7 +113,10 @@ impl OpenDocuments {
 
     /// Closes `document`.
     pub fn close(&mut self, document: DocumentId) -> Option<Box<dyn DocumentAccess>> {
-        let rank = self.documents.iter().position(|(open, _)| *open == document)?;
+        let rank = self
+            .documents
+            .iter()
+            .position(|(open, _)| *open == document)?;
         Some(self.documents.swap_remove(rank).1)
     }
 
@@ -472,13 +475,15 @@ impl HistoryStore {
     pub fn clear(&mut self, document: DocumentId) -> Result<HistoryOutcome, CommandError> {
         let history = self.history(document).ok_or_else(unknown_document)?;
         history.steps.truncate(history.applied);
-        let mut outcome = HistoryOutcome::default();
-        outcome.steps = history
-            .steps
-            .iter()
-            .map(|step| (document, step.number))
-            .collect();
-        outcome.bytes = DocumentHistory::bytes_of(&history.steps);
+        let outcome = HistoryOutcome {
+            steps: history
+                .steps
+                .iter()
+                .map(|step| (document, step.number))
+                .collect(),
+            bytes: DocumentHistory::bytes_of(&history.steps),
+            ..HistoryOutcome::default()
+        };
         history.reserve = core::mem::take(&mut history.steps);
         history.applied = 0;
         history.recount();
@@ -494,13 +499,15 @@ impl HistoryStore {
                 t3dd_base::message!("this document has no cleared steps to restore"),
             ));
         }
-        let mut outcome = HistoryOutcome::default();
-        outcome.steps = history
-            .reserve
-            .iter()
-            .map(|step| (document, step.number))
-            .collect();
-        outcome.bytes = DocumentHistory::bytes_of(&history.reserve);
+        let outcome = HistoryOutcome {
+            steps: history
+                .reserve
+                .iter()
+                .map(|step| (document, step.number))
+                .collect(),
+            bytes: DocumentHistory::bytes_of(&history.reserve),
+            ..HistoryOutcome::default()
+        };
         let since = core::mem::take(&mut history.steps);
         history.steps = core::mem::take(&mut history.reserve);
         let restored = history.steps.len();
@@ -537,19 +544,19 @@ impl StepSink for HistoryStore {
         let history = self.history_or_new(document);
         // A new edit drops what could be redone.
         history.steps.truncate(history.applied);
-        if let StepGroup::Gesture(_) | StepGroup::Batch(_) = scope.group {
-            if let Some(last) = history.steps.last_mut() {
-                if last.group == scope.group && last.entry.absorb(entry.as_ref()) {
-                    let number = last.number;
-                    history.recount();
-                    let trimmed = history.trim(bounds);
-                    return Ok(RecordedStep {
-                        document,
-                        step: number,
-                        trimmed,
-                    });
-                }
-            }
+        if let StepGroup::Gesture(_) | StepGroup::Batch(_) = scope.group
+            && let Some(last) = history.steps.last_mut()
+            && last.group == scope.group
+            && last.entry.absorb(entry.as_ref())
+        {
+            let number = last.number;
+            history.recount();
+            let trimmed = history.trim(bounds);
+            return Ok(RecordedStep {
+                document,
+                step: number,
+                trimmed,
+            });
         }
         let number = StepNumber(history.next);
         history.next += 1;
@@ -681,7 +688,10 @@ pub fn write_tiles_all_or_none(
             }
             return Err(CommandError::new(
                 codes::STEP_FAILED,
-                t3dd_base::message!("tile {tile} could not be put back; every tile of the step stays as it was", tile = diff.tile),
+                t3dd_base::message!(
+                    "tile {tile} could not be put back; every tile of the step stays as it was",
+                    tile = diff.tile
+                ),
             ));
         }
     }

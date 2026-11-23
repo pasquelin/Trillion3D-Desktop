@@ -161,11 +161,11 @@ impl NameFault {
     pub const fn reason(self) -> &'static str {
         match self {
             Self::TooLong => "a name holds at most 64 bytes",
-            Self::Segments => {
-                "a name is `domain.verb`, with at most two subdomains between them"
-            }
+            Self::Segments => "a name is `domain.verb`, with at most two subdomains between them",
             Self::Segment => "each segment of a name is lower snake_case: `[a-z][a-z0-9_]*`",
-            Self::Verb => "the last segment is a verb of the closed list, alone or as `verb_object`",
+            Self::Verb => {
+                "the last segment is a verb of the closed list, alone or as `verb_object`"
+            }
         }
     }
 }
@@ -289,7 +289,10 @@ mod tests {
             assert!(reserved_owner(domain).is_none(), "{domain}");
         }
         assert_eq!(reserved_owner("trace"), Some("debug"));
-        assert_eq!(ceded_owner("world.cell.load"), Some(("world.cell", "world")));
+        assert_eq!(
+            ceded_owner("world.cell.load"),
+            Some(("world.cell", "world"))
+        );
         assert_eq!(ceded_owner("world.cellar.load"), None);
         assert_eq!(ceded_owner("world.status"), None);
     }

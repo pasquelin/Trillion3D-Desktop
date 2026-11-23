@@ -4,8 +4,9 @@
 //! player, and the order of node 1. Everything here is reserved when a track or a world is
 //! born and written without allocation afterwards.
 
-
-use t3dd_base::{NameKey, PlayerId, Rate, RationalTime, StableId, TickIndex, Timecode, TimecodeFormat, TrackId};
+use t3dd_base::{
+    NameKey, PlayerId, Rate, RationalTime, StableId, TickIndex, Timecode, TimecodeFormat, TrackId,
+};
 
 use crate::ids::{CallOrigin, SourceId};
 use crate::settings::defaults;
@@ -204,9 +205,8 @@ impl PlayLimits {
         )
         .unwrap_or(u32::MAX);
         let lead_steps = (u64::from(defaults::PLAY_MAX_LEAD_MS) * rate).div_ceil(MS_PER_SECOND);
-        let pending = u64::from(max_per_tick)
-            * u64::from(defaults::PLAY_MAX_PLAYERS)
-            * lead_steps.max(1);
+        let pending =
+            u64::from(max_per_tick) * u64::from(defaults::PLAY_MAX_PLAYERS) * lead_steps.max(1);
         Self {
             max_per_tick,
             max_lead_ms: defaults::PLAY_MAX_LEAD_MS,
@@ -365,8 +365,10 @@ impl PlayerTable {
             rate_limited: 0,
             late: 0,
         });
-        self.windows
-            .extend(core::iter::repeat_n(SeqWindow::default(), self.sources_per_player));
+        self.windows.extend(core::iter::repeat_n(
+            SeqWindow::default(),
+            self.sources_per_player,
+        ));
         Some(id)
     }
 
@@ -393,7 +395,8 @@ impl PlayerTable {
 
     /// Whether `player` plays in this world now.
     pub fn is_live(&self, player: PlayerId) -> bool {
-        self.rank(player).is_some_and(|rank| !self.rows[rank].removed)
+        self.rank(player)
+            .is_some_and(|rank| !self.rows[rank].removed)
     }
 
     fn rank(&self, player: PlayerId) -> Option<usize> {
@@ -544,7 +547,8 @@ impl PublishedPlayers {
     /// Publishes a table, at node 1.
     pub(crate) fn publish(&self, table: &PlayerTable) {
         use core::sync::atomic::Ordering;
-        self.issued.store(table.next_id().to_raw(), Ordering::Release);
+        self.issued
+            .store(table.next_id().to_raw(), Ordering::Release);
         for row in table.rows() {
             let raw = row.id.to_raw();
             let word = usize::try_from(raw / WORD_BITS).unwrap_or(usize::MAX);
@@ -677,7 +681,10 @@ mod tests {
             );
         }
         let extra = stamp(0, 99, 1, CallOrigin::Script);
-        assert_eq!(table.admit(&extra, tick, 100, false), Admission::TooManySources);
+        assert_eq!(
+            table.admit(&extra, tick, 100, false),
+            Admission::TooManySources
+        );
         table.source_ended(SourceId::live(0));
         assert_eq!(table.admit(&extra, tick, 100, false), Admission::Apply);
     }

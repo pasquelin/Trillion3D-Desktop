@@ -1,0 +1,307 @@
+//! The catalogue, the events, the record and the replay of a script, the options.
+
+use super::*;
+use crate::envelope::Status;
+use crate::gate::CallRequest;
+use crate::record::{Script, ScriptRun};
+
+#[test]
+fn every_declaration_follows_the_rules() -> Outcome {
+    let registry = registry()?;
+    for decl in registry.decls() {
+        crate::grammar::check_command_name(decl.name)
+            .map_err(|fault| format!("{}: {}", decl.name, fault.reason()))?;
+        assert!(!decl.examples.is_empty(), "{} has an example", decl.name);
+        if decl.effect() != crate::decl::Effect::Observe {
+            assert!(decl.plan.is_some(), "{} has a plan", decl.name);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn schemas_validate_examples() -> Outcome {
+    let registry = registry()?;
+    for decl in registry.decls() {
+        for example in decl.examples {
+            crate::gate::read_args(decl, example.args)
+                .map_err(|error| format!("{}: {error}", decl.name))?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn catalog_says_its_texts_and_fingerprint() -> Outcome {
+    let registry = registry()?;
+    let full: serde_json::Value = serde_json::from_slice(&registry.catalog().full)?;
+    assert_eq!(full["fingerprint"], registry.fingerprint().to_string());
+    let texts = if crate::catalog::texts_present() {
+        "present"
+    } else {
+        "absent"
+    };
+    assert_eq!(full["texts"], texts);
+    let again = super::registry()?;
+    assert_eq!(again.fingerprint(), registry.fingerprint());
+    let index_bytes = registry.catalog().index.len() / registry.len();
+    assert!(
+        index_bytes < 512,
+        "{index_bytes} bytes per command in the index"
+    );
+    Ok(())
+}
+
+#[test]
+fn events_ordered_per_topic_and_gap_reported() -> Outcome {
+    let mut values = settings();
+    values.event_ring_capacity = 64;
+    let registry = registry_with(&values, host(true), |_| Ok(()))?;
+    let topic = registry.topic("job.finished").ok_or("a topic")?;
+    let invocation = crate::ids::InvocationId::NONE;
+    assert!(
+        !registry.emit(topic, MAIN, TickIndex(0), invocation, [0; 6]),
+        "nobody listens: nothing built"
+    );
+    registry.subscribe(&[topic]).ok_or("subscribed")?;
+    let mut sorter = registry.event_sorter().ok_or("one sorter")?;
+    assert!(registry.event_sorter().is_none());
+    for word in 0..10 {
+        assert!(registry.emit(topic, MAIN, TickIndex(word), invocation, [word; 6]));
+    }
+    registry.sort_events(&mut sorter);
+    let read = registry.read_events(&[topic], 0, 100);
+    let ticks: Vec<u64> = read.events.iter().map(|event| event.tick).collect();
+    assert_eq!(ticks, (0..10).collect::<Vec<_>>());
+    // A full queue loses events: the gap is said.
+    for word in 0..100 {
+        registry.emit(topic, MAIN, TickIndex(word), invocation, [word; 6]);
+    }
+    registry.sort_events(&mut sorter);
+    let read = registry.read_events(&[topic], read.last, 1000);
+    assert!(!read.gaps.is_empty(), "{read:?}");
+    Ok(())
+}
+
+#[test]
+fn replay_twice_same_results_and_ids() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    for value in [3, 4, 5] {
+        let _ = registry.call(
+            &mut source,
+            CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")),
+        );
+        track.step(&registry);
+    }
+    let _ = drain(&registry);
+    let exported = registry
+        .call(
+            &mut source,
+            CallRequest::json("session.export_script", "{}"),
+        )
+        .ready()
+        .ok_or("now")?;
+    let text = exported
+        .result_as::<crate::commands::JsonText>()
+        .map(|text| text.json.clone())
+        .ok_or("a script")?;
+    let script = Script::parse(&text)?;
+    assert_eq!(script.lines.len(), 3);
+    assert!(registry.validate_script(&script).is_empty());
+    let mut outcomes = Vec::new();
+    for run in [1, 2] {
+        let registry = super::registry()?;
+        let mut replay = Track::open(&registry, MAIN)?;
+        let mut ids_before = replay.commands.install_ids(
+            ScriptRun::new(
+                script.clone(),
+                run,
+                crate::endpoint::Grants::interface(),
+                true,
+            )
+            .ids()?,
+        );
+        let mut runner = ScriptRun::new(
+            script.clone(),
+            run,
+            crate::endpoint::Grants::interface(),
+            true,
+        );
+        let mut values = Vec::new();
+        for _ in 0..6 {
+            let _ = runner.submit_due(&registry, TickIndex(replay.tick));
+            replay.step(&registry);
+            for envelope in drain(&registry) {
+                runner.collect(&registry, &envelope);
+            }
+            values.push(replay.world.value);
+        }
+        assert!(runner.is_done());
+        assert!(
+            runner
+                .results()
+                .iter()
+                .all(|line| line.status == Status::Done)
+        );
+        let first_id = replay.commands.ids.next();
+        ids_before = replay.commands.install_ids(ids_before);
+        let _ = ids_before;
+        outcomes.push((values, first_id));
+    }
+    assert_eq!(outcomes[0], outcomes[1]);
+    assert_eq!(outcomes[0].0.last(), Some(&5));
+    Ok(())
+}
+
+#[test]
+fn script_validate_names_absent_modules() -> Outcome {
+    let registry = registry()?;
+    let text = "{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}\n{\"call\":\"gi.run\",\"args\":{}}\n{\"call\":\"demo.set\",\"args\":{\"value\":\"x\"}}\n";
+    let errors = registry.validate_script(&Script::parse(text)?);
+    let codes: Vec<_> = errors
+        .iter()
+        .map(|(line, error)| (*line, error.code()))
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            (2, crate::codes::MODULE_ABSENT),
+            (3, crate::codes::INVALID_ARGUMENTS)
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn commands_from_systems_run_on_the_world() -> Outcome {
+    struct Sink<'a> {
+        registry: &'a Registry,
+        history: HistoryStore,
+        ids: t3dd_base::IdSource,
+        recorded: Vec<Status>,
+    }
+    impl crate::boundary::SentCommandSink for Sink<'_> {
+        fn registry(&self) -> &Registry {
+            self.registry
+        }
+        fn tick(&self) -> TickIndex {
+            TickIndex(4)
+        }
+        fn track(&self) -> TrackId {
+            MAIN
+        }
+        fn steps(&mut self) -> &mut dyn crate::history::StepSink {
+            &mut self.history
+        }
+        fn ids(&mut self) -> &mut t3dd_base::IdSource {
+            &mut self.ids
+        }
+        fn next_rank(&mut self) -> u32 {
+            0
+        }
+        fn record(&mut self, _command: crate::decl::CommandId, status: Status) {
+            self.recorded.push(status);
+        }
+    }
+    struct Move;
+    impl crate::decl::TypedCommand for Move {
+        type Args = MoveArgs;
+        type Result = crate::commands::NoResult;
+        const DECL: &'static CommandDecl = &DEMO_MOVE;
+    }
+    const _: () = assert!(<Move as crate::decl::TypedCommand>::SENDABLE_BY_SYSTEMS);
+    let registry = registry()?;
+    let limits = PlayLimits::with_rules(STEPS_PER_SECOND);
+    let mut world = TestWorld::new(&limits, 16);
+    let mut sink = Sink {
+        registry: &registry,
+        history: HistoryStore::new(HistoryBounds {
+            max_steps: 1,
+            max_bytes: 1,
+        }),
+        ids: t3dd_base::IdSource::new(t3dd_base::SessionSeed(1), 0)?,
+        recorded: Vec::new(),
+    };
+    let args = MoveArgs { dx: 4 };
+    crate::boundary::run_sent::<Move>(&args, &mut world, &mut sink);
+    let counted = allocation_counter::measure(|| {
+        crate::boundary::run_sent::<Move>(&args, &mut world, &mut sink)
+    })
+    .count_total;
+    assert_eq!(counted, 0);
+    assert_eq!(world.value, 8);
+    assert_eq!(world.moves[0].0, PlayerId::WORLD.to_raw());
+    assert_eq!(sink.recorded, [Status::Done, Status::Done]);
+    Ok(())
+}
+
+#[cfg(feature = "rollback")]
+#[test]
+fn play_log_replays_the_actions_of_a_step() -> Outcome {
+    let registry = registry()?;
+    let mut log = crate::play_log::PlayLog::new(&registry, 8);
+    let id = registry.find("demo.move").ok_or("the input")?;
+    let stamp = crate::play::PlayStamp {
+        player: PLAYER_0,
+        source: crate::ids::SourceId::live(1),
+        seq: 0,
+        target: crate::play::StampTarget::tick(TickIndex(3)),
+        origin: crate::ids::CallOrigin::Local,
+        sub_step: 0,
+    };
+    assert!(log.record(TickIndex(3), id, &stamp, &MoveArgs { dx: 2 }));
+    assert!(!log.record(
+        TickIndex(3),
+        registry.find("demo.set").ok_or("a tool")?,
+        &stamp,
+        &ValueArgs { value: 1 }
+    ));
+    let limits = PlayLimits::with_rules(STEPS_PER_SECOND);
+    let mut world = TestWorld::new(&limits, 16);
+    let report = crate::play_log::replay_logged_inputs(&registry, &log, TickIndex(3), &mut world);
+    assert_eq!((report.replayed, world.value), (1, 2));
+    assert_eq!(log.floor(), Some(TickIndex(3)));
+    Ok(())
+}
+
+#[cfg(feature = "paired-tracks")]
+#[test]
+fn pair_queue_refuses_non_input_and_full_applies_nowhere() -> Outcome {
+    let registry = registry()?;
+    let (mut queue, mut consumer) = crate::pair_queue::PairQueue::new(&registry, 1);
+    let tool = registry.find("demo.set").ok_or("a tool")?;
+    assert_eq!(
+        queue.reserve(tool).err().map(|error| error.code()),
+        Some(crate::codes::NOT_AN_INPUT)
+    );
+    let input = registry.find("demo.move").ok_or("the input")?;
+    let stamp = crate::play::PlayStamp {
+        player: PLAYER_0,
+        source: crate::ids::SourceId::live(2),
+        seq: 9,
+        target: crate::play::StampTarget::tick(TickIndex(1)),
+        origin: crate::ids::CallOrigin::Local,
+        sub_step: 0,
+    };
+    let slot = queue.reserve(input)?;
+    assert_eq!(
+        queue.reserve(input).err().map(|error| error.code()),
+        Some(crate::codes::PAIR_QUEUE_FULL)
+    );
+    // A place given back after a failure is free again.
+    queue.cancel(slot);
+    assert_eq!(queue.free(input), 1);
+    let slot = queue.reserve(input)?;
+    queue.commit_erased(slot, &stamp, &MoveArgs { dx: 3 });
+    let (command, copied, args) = consumer.take_next().ok_or("the copy")?;
+    assert_eq!((command, copied), (input, stamp));
+    assert_eq!(
+        t3dd_reflect::value_as::<MoveArgs>(args).map(|args| args.dx),
+        Some(3)
+    );
+    assert!(consumer.take_next().is_none());
+    assert!(queue.reserve(input).is_ok(), "the place came back");
+    Ok(())
+}

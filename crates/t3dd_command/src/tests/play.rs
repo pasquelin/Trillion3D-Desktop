@@ -1,0 +1,492 @@
+//! The game actions: the stamp of the gate, the order and the checks of node 1, the dates
+//! on other bases.
+
+use t3dd_base::{Rate, RationalTime, Timecode, TimecodeFormat};
+
+use super::*;
+use crate::codes;
+use crate::endpoint::Grants;
+use crate::envelope::Status;
+use crate::gate::{CallRequest, CallTicket, RecordedStamp};
+use crate::ids::{AuthorKind, CallOrigin, SourceId};
+use crate::play::DateTarget;
+
+fn moved(
+    registry: &Registry,
+    source: &mut CallSource,
+    dx: i32,
+) -> Result<(), Box<dyn std::error::Error>> {
+    match registry.call(
+        source,
+        CallRequest::json("demo.move", &format!("{{\"dx\":{dx}}}")),
+    ) {
+        CallTicket::Queued(_) => Ok(()),
+        CallTicket::Ready(envelope) => Err(format!("{envelope:?}").into()),
+    }
+}
+
+#[test]
+fn play_stamp_set_by_gate() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    track
+        .world
+        .resource::<PlayerTable>()
+        .ok_or("players")?
+        .add(true);
+    let mut ui = interface();
+    let mut agent = CallSource::new(
+        7,
+        CallOrigin::Link,
+        Grants::NONE.grant_all(),
+        (AuthorKind::Agent, 1),
+        false,
+    );
+    moved(&registry, &mut ui, 0)?;
+    track.step(&registry);
+    let _ = drain(&registry);
+    // The agent binds itself to the player 1, then moves; the interface moves as player 0.
+    let bound = registry
+        .call(
+            &mut agent,
+            CallRequest::json("play.binding.set", "{\"player\":1}"),
+        )
+        .ready()
+        .ok_or("now")?;
+    assert_eq!(bound.status, Status::Done, "{bound:?}");
+    moved(&registry, &mut ui, 2)?;
+    moved(&registry, &mut agent, 3)?;
+    track.step(&registry);
+    let delivered = drain(&registry);
+    let stamps: Vec<(u32, CallOrigin)> = delivered
+        .iter()
+        .filter_map(|envelope| {
+            envelope
+                .stamp
+                .map(|stamp| (stamp.player.to_raw(), stamp.origin))
+        })
+        .collect();
+    assert!(
+        stamps.contains(&(0, CallOrigin::Local)) && stamps.contains(&(1, CallOrigin::Link)),
+        "{stamps:?}"
+    );
+    assert!(delivered.iter().all(|envelope| {
+        envelope
+            .to_json(&registry)
+            .contains("\"state\":\"authoritative\"")
+    }));
+    // A binding to a player the world does not know is refused at once.
+    let refused = registry
+        .call(
+            &mut agent,
+            CallRequest::json("play.binding.set", "{\"player\":40}"),
+        )
+        .ready()
+        .ok_or("now")?;
+    assert_eq!(refused.error_code(), Some(codes::UNKNOWN_PLAYER));
+    Ok(())
+}
+
+#[test]
+fn two_sources_one_player_keep_all_actions() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    track.limits.max_per_tick = 1000;
+    let mut ui = interface();
+    let mut agent = CallSource::new(
+        8,
+        CallOrigin::Link,
+        Grants::NONE.grant_all(),
+        (AuthorKind::Agent, 1),
+        false,
+    );
+    for _ in 0..100 {
+        moved(&registry, &mut ui, 1)?;
+        moved(&registry, &mut agent, 1)?;
+    }
+    track.step(&registry);
+    assert_eq!(track.world.value, 200);
+    // A script replayed twice: two derived sources, never duplicates of each other.
+    for run in [1, 2] {
+        let mut replay = CallSource::replay(run, SourceId::live(3), Grants::interface());
+        for seq in 0..10 {
+            let mut request = CallRequest::json("demo.move", "{\"dx\":1}");
+            request.recorded = Some(RecordedStamp {
+                player: PLAYER_0,
+                source: SourceId::replay(run, SourceId::live(3)),
+                seq,
+            });
+            let _ = registry.call(&mut replay, request);
+        }
+    }
+    track.step(&registry);
+    assert_eq!(track.world.value, 220);
+    Ok(())
+}
+
+#[test]
+fn play_duplicates_of_a_script_apply_once() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let mut replay = CallSource::replay(1, SourceId::live(3), Grants::interface());
+    for _ in 0..2 {
+        let mut request = CallRequest::json("demo.move", "{\"dx\":1}");
+        request.recorded = Some(RecordedStamp {
+            player: PLAYER_0,
+            source: SourceId::replay(1, SourceId::live(3)),
+            seq: 5,
+        });
+        let _ = registry.call(&mut replay, request);
+    }
+    track.step(&registry);
+    assert_eq!(track.world.value, 1);
+    let delivered = drain(&registry);
+    assert!(
+        delivered
+            .iter()
+            .any(|envelope| envelope.status == Status::Unchanged
+                && envelope.warnings.codes().contains(&codes::DUPLICATE))
+    );
+    Ok(())
+}
+
+#[test]
+fn play_rate_limited_and_too_early() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let mut ui = interface();
+    for _ in 0..8 {
+        moved(&registry, &mut ui, 1)?;
+    }
+    track.step(&registry);
+    assert_eq!(track.world.value, i64::from(track.limits.max_per_tick));
+    let refused = drain(&registry)
+        .iter()
+        .filter(|envelope| envelope.error_code() == Some(codes::RATE_LIMITED))
+        .count();
+    assert_eq!(refused, 8 - usize::try_from(track.limits.max_per_tick)?);
+    let far = TickIndex(track.tick + 1000);
+    let _ = registry.call(
+        &mut ui,
+        CallRequest::json("demo.move", "{\"dx\":1}").at(DateTarget::Tick(far)),
+    );
+    track.step(&registry);
+    assert_eq!(drain(&registry)[0].error_code(), Some(codes::TOO_EARLY));
+    Ok(())
+}
+
+#[test]
+fn play_late_applied_now() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    for _ in 0..5 {
+        track.step(&registry);
+    }
+    let mut ui = interface();
+    let _ = registry.call(
+        &mut ui,
+        CallRequest::json("demo.move", "{\"dx\":1}").at(DateTarget::Tick(TickIndex(2))),
+    );
+    track.step(&registry);
+    let delivered = drain(&registry);
+    assert_eq!(delivered[0].status, Status::Done);
+    assert_eq!(delivered[0].late_by, 3);
+    Ok(())
+}
+
+#[test]
+fn play_pending_full_refused() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    track.limits.pending_capacity = 2;
+    track.commands = registry.open_track(MAIN, &track.limits).ok_or("reopen")?;
+    let mut ui = interface();
+    for _ in 0..3 {
+        let _ = registry.call(
+            &mut ui,
+            CallRequest::json("demo.move", "{\"dx\":1}").at(DateTarget::Tick(TickIndex(10))),
+        );
+    }
+    track.step(&registry);
+    assert_eq!(
+        drain(&registry)[0].error_code(),
+        Some(codes::TOO_MANY_PENDING)
+    );
+    assert_eq!(track.commands.dated(), 2);
+    Ok(())
+}
+
+#[test]
+fn play_unknown_player_refused() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let mut ui = interface();
+    let _ = registry.call(
+        &mut ui,
+        CallRequest::json("play.player.remove", "{\"player\":0}"),
+    );
+    track.step(&registry);
+    let removed = drain(&registry);
+    assert_eq!(removed[0].status, Status::Done, "{:?}", removed[0]);
+    moved(&registry, &mut ui, 1)?;
+    track.step(&registry);
+    assert_eq!(
+        drain(&registry)[0].error_code(),
+        Some(codes::UNKNOWN_PLAYER)
+    );
+    let said = registry
+        .call(&mut ui, CallRequest::json("play.binding.get", "{}"))
+        .ready()
+        .ok_or("now")?;
+    assert!(said.to_json(&registry).contains("\"removed\":true"));
+    Ok(())
+}
+
+#[test]
+fn play_order_allocates_nothing() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    {
+        let players = track.world.resource::<PlayerTable>().ok_or("players")?;
+        while players.add(true).is_some() {}
+    }
+    let mut warm = interface();
+    moved(&registry, &mut warm, 0)?;
+    track.step(&registry);
+    let _ = drain(&registry);
+    let mut sources: Vec<CallSource> = (0..5)
+        .map(|number| {
+            CallSource::new(
+                20 + number,
+                CallOrigin::Link,
+                Grants::NONE.grant_all(),
+                (AuthorKind::Agent, number),
+                false,
+            )
+        })
+        .collect();
+    let mut expected = Vec::new();
+    for round in 0..track.limits.max_per_tick {
+        for player in (0..64_u32).rev() {
+            let source = &mut sources[usize::try_from(player % 5)?];
+            source.bindings.set(MAIN, PlayerId::from_raw(player));
+            let dx = i32::try_from(player % 7)? - 3;
+            moved(&registry, source, dx)?;
+            expected.push((player, dx, round));
+        }
+    }
+    track.world.moves.clear();
+    let counted = allocation_counter::measure(|| {
+        track.step(&registry);
+    })
+    .count_total;
+    assert_eq!(counted, 0);
+    let players: Vec<u32> = track
+        .world
+        .moves
+        .iter()
+        .map(|(player, _)| *player)
+        .collect();
+    let mut sorted = players.clone();
+    sorted.sort_unstable();
+    assert_eq!(players, sorted, "applied in the order of the players");
+    assert_eq!(players.len(), expected.len());
+    Ok(())
+}
+
+#[test]
+fn undeclared_time_base_refused() -> Outcome {
+    let registry = registry()?;
+    let _track = Track::open(&registry, MAIN)?;
+    let mut ui = interface();
+    let date = DateTarget::AudioSample {
+        clock: base_name("mixer")?,
+        at: RationalTime::new(10, AUDIO_RATE),
+    };
+    let refused = registry
+        .call(
+            &mut ui,
+            CallRequest::json("demo.move", "{\"dx\":1}").at(date),
+        )
+        .ready()
+        .ok_or("now")?;
+    assert_eq!(refused.error_code(), Some(codes::NO_TIME_BASE));
+    Ok(())
+}
+
+fn registry_with_bases() -> Result<Registry, Box<dyn std::error::Error>> {
+    let mixer = base_name("mixer")?;
+    let desk = base_name("desk")?;
+    Ok(registry_with(&settings(), host(true), |builder| {
+        builder.add_time_base(Box::new(TestAudioClock(mixer)))?;
+        builder.add_time_base(Box::new(TestTimecodes(desk)))
+    })?)
+}
+
+#[test]
+fn sample_rate_mismatch_refused() -> Outcome {
+    let registry = registry_with_bases()?;
+    let _track = Track::open(&registry, MAIN)?;
+    let mut ui = interface();
+    let date = DateTarget::AudioSample {
+        clock: base_name("mixer")?,
+        at: RationalTime::new(10, Rate::whole(44_100)),
+    };
+    let refused = registry
+        .call(
+            &mut ui,
+            CallRequest::json("demo.move", "{\"dx\":1}").at(date),
+        )
+        .ready()
+        .ok_or("now")?;
+    assert_eq!(refused.error_code(), Some(codes::SAMPLE_RATE_MISMATCH));
+    Ok(())
+}
+
+#[test]
+fn timecode_format_mismatch_refused() -> Outcome {
+    let registry = registry_with_bases()?;
+    let _track = Track::open(&registry, MAIN)?;
+    let mut ui = interface();
+    let at = Timecode {
+        hours: 0,
+        minutes: 0,
+        seconds: 1,
+        frames: 0,
+    };
+    let wrong = TimecodeFormat {
+        rate: Rate::whole(30),
+        drop_frame: false,
+    };
+    let date = DateTarget::Timecode {
+        source: base_name("desk")?,
+        at,
+        format: Some(wrong),
+    };
+    let refused = registry
+        .call(
+            &mut ui,
+            CallRequest::json("demo.move", "{\"dx\":1}").at(date),
+        )
+        .ready()
+        .ok_or("now")?;
+    assert_eq!(refused.error_code(), Some(codes::TIMECODE_FORMAT_MISMATCH));
+    let date = DateTarget::Timecode {
+        source: base_name("desk")?,
+        at,
+        format: None,
+    };
+    assert!(matches!(
+        registry.call(
+            &mut ui,
+            CallRequest::json("demo.move", "{\"dx\":1}").at(date)
+        ),
+        CallTicket::Queued(_)
+    ));
+    Ok(())
+}
+
+#[test]
+fn sample_dated_command_applied_at_its_step() -> Outcome {
+    let registry = registry_with_bases()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let mut ui = interface();
+    // Step 2 covers the samples [3203, 4805) at 30000/1001 steps per second.
+    let date = DateTarget::AudioSample {
+        clock: base_name("mixer")?,
+        at: RationalTime::new(3300, AUDIO_RATE),
+    };
+    let _ = registry.call(
+        &mut ui,
+        CallRequest::json("demo.move", "{\"dx\":1}").at(date),
+    );
+    for _ in 0..4 {
+        track.step(&registry);
+    }
+    let delivered = drain(&registry);
+    assert_eq!(
+        delivered[0].applied_at_tick,
+        Some(TickIndex(2)),
+        "{:?}",
+        delivered[0]
+    );
+    // A time code of the desk: 00:00:01:00 at 25 images is the image 25, applied at the
+    // first step whose interval holds it.
+    let at = Timecode {
+        hours: 0,
+        minutes: 0,
+        seconds: 1,
+        frames: 0,
+    };
+    let date = DateTarget::Timecode {
+        source: base_name("desk")?,
+        at,
+        format: None,
+    };
+    let _ = registry.call(
+        &mut ui,
+        CallRequest::json("demo.move", "{\"dx\":1}").at(date),
+    );
+    let desk = TestTimecodes(base_name("desk")?);
+    let image = RationalTime::new(25, Rate::whole(25));
+    let expected = (0..1000)
+        .find(|step| {
+            desk.span_of_step(TickIndex(*step))
+                .is_some_and(|(start, end)| start <= image && image < end)
+        })
+        .ok_or("a step holds the image")?;
+    while track.tick <= expected + 1 {
+        track.step(&registry);
+    }
+    let delivered = drain(&registry);
+    assert_eq!(
+        delivered[0].applied_at_tick,
+        Some(TickIndex(expected)),
+        "{:?}",
+        delivered[0]
+    );
+    Ok(())
+}
+
+#[test]
+fn audio_span_sequence_at_30000_1001() -> Outcome {
+    let clock = TestAudioClock(base_name("mixer")?);
+    let lengths: Vec<i64> = (0..5)
+        .filter_map(|step| clock.span_of_step(TickIndex(step)))
+        .map(|(start, end)| end.value - start.value)
+        .collect();
+    assert_eq!(lengths, [1602, 1601, 1602, 1601, 1602]);
+    let mut total = 0;
+    for step in 0..100_000 {
+        if let Some((start, end)) = clock.span_of_step(TickIndex(step)) {
+            total += end.value - start.value;
+        }
+    }
+    assert_eq!(total, 160_160_000);
+    // The duration of a block of 128 samples at the rate of the device, rational.
+    assert_eq!(
+        RationalTime::new(128, AUDIO_RATE),
+        RationalTime::new(8, Rate::whole(3000))
+    );
+    Ok(())
+}
+
+#[test]
+fn sequence_dated_command_needs_its_base() -> Outcome {
+    let registry = registry()?;
+    let _track = Track::open(&registry, MAIN)?;
+    let mut ui = interface();
+    let date = DateTarget::SequenceTime {
+        sequence: t3dd_base::StableId::from_parts(1, 2),
+        at: RationalTime::new(3, Rate::whole(24)),
+    };
+    let refused = registry
+        .call(
+            &mut ui,
+            CallRequest::json("demo.move", "{\"dx\":1}").at(date),
+        )
+        .ready()
+        .ok_or("now")?;
+    assert_eq!(refused.error_code(), Some(codes::NO_TIME_BASE));
+    Ok(())
+}

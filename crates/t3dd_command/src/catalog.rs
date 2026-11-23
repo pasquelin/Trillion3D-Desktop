@@ -41,7 +41,9 @@ pub struct Catalog {
 /// Whether the explanations of the reflection are compiled in: the level "texts" of the
 /// shipped output (option `descriptions` of `t3dd_reflect`).
 pub fn texts_present() -> bool {
-    t3dd_reflect::FieldTexts::documented("present").doc().is_some()
+    t3dd_reflect::FieldTexts::documented("present")
+        .doc()
+        .is_some()
 }
 
 /// The description of one command, as JSON.
@@ -117,13 +119,7 @@ pub(crate) fn describe(entry: &CatalogEntry<'_>, texts: bool) -> Value {
     }
     map.insert(
         "input_schema".to_owned(),
-        schema_of(
-            decl.args,
-            SchemaStyle {
-                texts,
-                trust: None,
-            },
-        ),
+        schema_of(decl.args, SchemaStyle { texts, trust: None }),
     );
     map.insert(
         "result_schema".to_owned(),
@@ -177,8 +173,7 @@ pub(crate) fn build(entries: &[CatalogEntry<'_>], modules: &[&str]) -> Catalog {
         "modules": modules,
         "commands": textless,
     });
-    let fingerprint =
-        ContentHash::of(&serde_json::to_vec(&fingerprint_source).unwrap_or_default());
+    let fingerprint = ContentHash::of(&serde_json::to_vec(&fingerprint_source).unwrap_or_default());
     let full = json!({
         "format": CATALOG_FORMAT,
         "api_level": API_LEVEL,
@@ -221,7 +216,10 @@ pub fn catalog_to_openapi(catalog_full: &[u8]) -> Result<Vec<u8>, serde_json::Er
             }
             operation.insert(
                 "tags".to_owned(),
-                json!([command["module"].as_str().unwrap_or("core"), command["effect"]]),
+                json!([
+                    command["module"].as_str().unwrap_or("core"),
+                    command["effect"]
+                ]),
             );
             operation.insert(
                 "parameters".to_owned(),

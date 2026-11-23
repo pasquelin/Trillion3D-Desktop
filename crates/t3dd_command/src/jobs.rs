@@ -5,14 +5,14 @@
 //! (`resumable = in_process`), or resumes from a checkpoint after a relaunch
 //! (`resumable = checkpoint`). The last `job.finished_kept` ends are kept.
 
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::num::NonZeroU32;
 
 use t3dd_base::RawHandle;
 use t3dd_collections::BoundedQueue;
 
 use crate::codes;
-use crate::context::{JobCtx, PersistCtx, CallSite};
+use crate::context::{CallSite, JobCtx, PersistCtx};
 use crate::decl::{CommandDecl, Entry, JobPriority, JobStep};
 use crate::envelope::{Envelope, Status, Warnings};
 use crate::error::{CommandError, built};
@@ -125,7 +125,10 @@ impl JobTable {
             .map(|(rank, slot)| (rank, slot.ended.load(Ordering::Acquire)))
             .collect();
         let reusable = if ended.len() > usize::try_from(kept).unwrap_or(usize::MAX) {
-            ended.iter().min_by_key(|(_, at)| *at).map(|(rank, _)| *rank)
+            ended
+                .iter()
+                .min_by_key(|(_, at)| *at)
+                .map(|(rank, _)| *rank)
         } else {
             None
         };
@@ -134,7 +137,8 @@ impl JobTable {
             .iter()
             .enumerate()
             .filter(|(rank, slot)| {
-                slot.state.load(Ordering::Acquire) == JobState::Free as u8 || Some(*rank) == reusable
+                slot.state.load(Ordering::Acquire) == JobState::Free as u8
+                    || Some(*rank) == reusable
             })
             .map(|(rank, _)| rank)
             .collect::<Vec<_>>();
@@ -144,7 +148,12 @@ impl JobTable {
             if (current == JobState::Free as u8 || Some(rank) == reusable)
                 && slot
                     .state
-                    .compare_exchange(current, JobState::Running as u8, Ordering::AcqRel, Ordering::Acquire)
+                    .compare_exchange(
+                        current,
+                        JobState::Running as u8,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
                     .is_ok()
             {
                 drop(slot.outcome.pop());
@@ -152,10 +161,17 @@ impl JobTable {
                 slot.pause.store(false, Ordering::Release);
                 slot.progress.store(0, Ordering::Release);
                 slot.stage.store(0, Ordering::Release);
-                let generation = slot.generation.fetch_add(1, Ordering::AcqRel).wrapping_add(1).max(1);
+                let generation = slot
+                    .generation
+                    .fetch_add(1, Ordering::AcqRel)
+                    .wrapping_add(1)
+                    .max(1);
                 slot.generation.store(generation, Ordering::Release);
                 let index = u32::try_from(rank).ok()?;
-                return Some(JobId::from_raw(RawHandle::new(index, NonZeroU32::new(generation)?)));
+                return Some(JobId::from_raw(RawHandle::new(
+                    index,
+                    NonZeroU32::new(generation)?,
+                )));
             }
         }
         None
@@ -291,12 +307,22 @@ pub struct Checkpoint {
 
 impl Registry {
     /// Starts the job of a call: `pending` and its id, or, when nothing runs jobs, a failure.
-    pub(crate) fn start_job(&self, envelope: &mut Envelope, decl: &'static CommandDecl, _wait_ms: u32) {
+    pub(crate) fn start_job(
+        &self,
+        envelope: &mut Envelope,
+        decl: &'static CommandDecl,
+        _wait_ms: u32,
+    ) {
         let resumed = (0, Vec::new());
         self.start_job_from(envelope, decl, resumed);
     }
 
-    fn start_job_from(&self, envelope: &mut Envelope, decl: &'static CommandDecl, resumed: (u32, Vec<u8>)) {
+    fn start_job_from(
+        &self,
+        envelope: &mut Envelope,
+        decl: &'static CommandDecl,
+        resumed: (u32, Vec<u8>),
+    ) {
         let Some(runner) = self.runner.get() else {
             envelope.fail(Registry::no_runner());
             return;
@@ -360,8 +386,10 @@ impl Registry {
     }
 
     fn end_job(&self, slot: &JobSlot, state: JobState) {
-        slot.ended
-            .store(self.jobs.ends.fetch_add(1, Ordering::AcqRel) + 1, Ordering::Release);
+        slot.ended.store(
+            self.jobs.ends.fetch_add(1, Ordering::AcqRel) + 1,
+            Ordering::Release,
+        );
         slot.state.store(state as u8, Ordering::Release);
     }
 
@@ -383,7 +411,9 @@ impl Registry {
             }
             return JobPoll::Parked;
         }
-        let (Some(args), Some(mut result)) = (task.envelope.args.take(), task.envelope.result.take()) else {
+        let (Some(args), Some(mut result)) =
+            (task.envelope.args.take(), task.envelope.result.take())
+        else {
             task.envelope.fail(crate::gate::internal());
             self.finish_job(slot, task, JobState::Failed);
             return JobPoll::Done;
@@ -498,7 +528,10 @@ impl Registry {
         let slot = self.jobs.slot(id).ok_or_else(unknown_job)?;
         let decl = self.decl(crate::decl::CommandId(slot.command.load(Ordering::Acquire)));
         if decl.is_none_or(|decl| decl.resumable == crate::decl::Resumable::None) {
-            return Err(built(codes::INVALID_STATE, "this job does not pause".to_owned()));
+            return Err(built(
+                codes::INVALID_STATE,
+                "this job does not pause".to_owned(),
+            ));
         }
         let state = JobState::from_word(slot.state.load(Ordering::Acquire));
         if state.is_over() {
@@ -531,9 +564,15 @@ impl Registry {
         let command = self
             .jobs
             .slot(control.id)
-            .and_then(|slot| self.decl(crate::decl::CommandId(slot.command.load(Ordering::Acquire))))
+            .and_then(|slot| {
+                self.decl(crate::decl::CommandId(slot.command.load(Ordering::Acquire)))
+            })
             .ok_or_else(unknown_job)?;
-        let name = format!("{}/{}{CHECKPOINT_SUFFIX}", command.name, control.id.raw().index());
+        let name = format!(
+            "{}/{}{CHECKPOINT_SUFFIX}",
+            command.name,
+            control.id.raw().index()
+        );
         let path = StoragePath::new(StorageRoot::Checkpoint, &name)
             .ok_or_else(|| built(codes::INVALID_ARGUMENTS, name.clone()))?;
         let mut bytes = format!(
@@ -545,7 +584,14 @@ impl Registry {
         .into_bytes();
         bytes.extend_from_slice(state);
         let options = self.persist_options();
-        persist::replace_files(self.storage(), &[FileWrite { path: &path, bytes: &bytes }], &options)?;
+        persist::replace_files(
+            self.storage(),
+            &[FileWrite {
+                path: &path,
+                bytes: &bytes,
+            }],
+            &options,
+        )?;
         Ok(())
     }
 
@@ -563,8 +609,13 @@ impl Registry {
                 .storage()
                 .list(&folder)
                 .map_err(|error| built(codes::IO_FAILED, error.cause))?;
-            for name in names.iter().filter(|name| name.ends_with(CHECKPOINT_SUFFIX)) {
-                let Some(path) = folder.join(name) else { continue };
+            for name in names
+                .iter()
+                .filter(|name| name.ends_with(CHECKPOINT_SUFFIX))
+            {
+                let Some(path) = folder.join(name) else {
+                    continue;
+                };
                 if let Some(checkpoint) = self.read_checkpoint(&path)? {
                     found.push(checkpoint.0);
                 }
@@ -573,7 +624,10 @@ impl Registry {
         Ok(found)
     }
 
-    fn read_checkpoint(&self, path: &StoragePath) -> Result<Option<(Checkpoint, String, Vec<u8>)>, CommandError> {
+    fn read_checkpoint(
+        &self,
+        path: &StoragePath,
+    ) -> Result<Option<(Checkpoint, String, Vec<u8>)>, CommandError> {
         let bytes = self
             .storage()
             .read(path)
@@ -594,9 +648,12 @@ impl Registry {
                 .and_then(|rest| rest.strip_prefix('\t'))
                 .map(str::to_owned)
         };
-        let (Some(command), Some(catalog), Some(stage), Some(args)) =
-            (field("command"), field("catalog"), field("stage"), field("args"))
-        else {
+        let (Some(command), Some(catalog), Some(stage), Some(args)) = (
+            field("command"),
+            field("catalog"),
+            field("stage"),
+            field("args"),
+        ) else {
             return Ok(None);
         };
         let stale = catalog != self.fingerprint().to_string();
@@ -614,7 +671,11 @@ impl Registry {
 
     /// Resumes a job from a checkpoint after a relaunch: refused when the catalogue changed
     /// since (`job.checkpoint_stale`).
-    pub(crate) fn resume_checkpoint(&self, path: &StoragePath, envelope: &mut Envelope) -> Result<(), CommandError> {
+    pub(crate) fn resume_checkpoint(
+        &self,
+        path: &StoragePath,
+        envelope: &mut Envelope,
+    ) -> Result<(), CommandError> {
         let (checkpoint, args, state) = self
             .read_checkpoint(path)?
             .ok_or_else(|| built(codes::NOT_FOUND, format!("no checkpoint at {path}")))?;
@@ -624,11 +685,18 @@ impl Registry {
                 t3dd_base::message!("the catalogue changed since this checkpoint: it cannot resume"; hint_command = "job.list"),
             ));
         }
-        let id = self.find(&checkpoint.command).ok_or_else(|| self.unknown(&checkpoint.command))?;
-        let decl = self.decl(id).ok_or_else(|| self.unknown(&checkpoint.command))?;
+        let id = self
+            .find(&checkpoint.command)
+            .ok_or_else(|| self.unknown(&checkpoint.command))?;
+        let decl = self
+            .decl(id)
+            .ok_or_else(|| self.unknown(&checkpoint.command))?;
         envelope.command = Some(id);
         envelope.args = Some(crate::gate::read_args(decl, &args)?);
-        envelope.result = Some((decl.result.default_value.ok_or_else(crate::gate::internal)?)());
+        envelope.result = Some((decl
+            .result
+            .default_value
+            .ok_or_else(crate::gate::internal)?)());
         self.start_job_from(envelope, decl, (checkpoint.stage, state));
         Ok(())
     }
@@ -661,7 +729,9 @@ impl Registry {
         let now = self.clock.now().0;
         let mut answered = Vec::new();
         source.waits.retain(|waiting| {
-            let over = self.job_info(waiting.job).is_none_or(|info| info.state.is_over());
+            let over = self
+                .job_info(waiting.job)
+                .is_none_or(|info| info.state.is_over());
             if over || now >= waiting.deadline_ns {
                 let mut envelope = Box::new(Envelope::new(
                     waiting.invocation,
@@ -702,7 +772,10 @@ impl Registry {
             command: info
                 .and_then(|info| self.decl(crate::decl::CommandId(info.command)))
                 .map_or_else(String::new, |decl| decl.name.to_owned()),
-            state: info.map_or(JobState::Free, |info| info.state).as_str().to_owned(),
+            state: info
+                .map_or(JobState::Free, |info| info.state)
+                .as_str()
+                .to_owned(),
             progress_permille: info.map_or(0, |info| info.progress),
             stage: info.map_or(0, |info| info.stage),
             error: outcome
@@ -727,6 +800,8 @@ pub(crate) fn unknown_job() -> CommandError {
 
 /// The error of a cancelled job.
 fn cancelled() -> CommandError {
-    CommandError::new(codes::CANCELLED, t3dd_base::message!("the job was cancelled; what it wrote stays"))
+    CommandError::new(
+        codes::CANCELLED,
+        t3dd_base::message!("the job was cancelled; what it wrote stays"),
+    )
 }
-

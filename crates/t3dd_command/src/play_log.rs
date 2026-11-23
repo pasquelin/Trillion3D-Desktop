@@ -78,7 +78,13 @@ impl PlayLog {
     }
 
     /// Keeps an applied action; full, the oldest goes. Never allocates.
-    pub fn record(&mut self, tick: TickIndex, command: CommandId, stamp: &PlayStamp, args: &dyn Reflect) -> bool {
+    pub fn record(
+        &mut self,
+        tick: TickIndex,
+        command: CommandId,
+        stamp: &PlayStamp,
+        args: &dyn Reflect,
+    ) -> bool {
         if self.capacity == 0 {
             return false;
         }

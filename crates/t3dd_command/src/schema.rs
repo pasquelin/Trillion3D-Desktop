@@ -55,14 +55,18 @@ fn collect_text_paths(desc: &'static TypeDesc, prefix: &str, out: &mut Vec<Strin
     }
     let fields: Vec<&'static FieldDesc> = match desc.kind {
         TypeKind::Struct => desc.fields.iter().collect(),
-        TypeKind::Enum => desc.variants.iter().flat_map(|variant| variant.fields).collect(),
+        TypeKind::Enum => desc
+            .variants
+            .iter()
+            .flat_map(|variant| variant.fields)
+            .collect(),
         TypeKind::Tuple | TypeKind::Opaque => {
             if let Some(item) = desc.item() {
                 collect_text_paths(item.type_desc(), prefix, out, depth + 1);
-            } else if desc.is_wrapper() {
-                if let Some(field) = desc.fields.first() {
-                    collect_text_paths(field.type_desc(), prefix, out, depth + 1);
-                }
+            } else if desc.is_wrapper()
+                && let Some(field) = desc.fields.first()
+            {
+                collect_text_paths(field.type_desc(), prefix, out, depth + 1);
             }
             return;
         }
@@ -107,9 +111,10 @@ impl Writer<'_> {
                 self.composite(desc, path, depth)
             }
             ValueKind::List { fixed } => {
-                let item = desc
-                    .item()
-                    .map_or_else(|| json!({}), |item| self.field_schema(item, path, depth + 1, true));
+                let item = desc.item().map_or_else(
+                    || json!({}),
+                    |item| self.field_schema(item, path, depth + 1, true),
+                );
                 let mut list = Map::new();
                 list.insert("type".to_owned(), Value::from("array"));
                 list.insert("items".to_owned(), item);
@@ -120,9 +125,10 @@ impl Writer<'_> {
                 Value::Object(list)
             }
             ValueKind::Optional => {
-                let inner = desc
-                    .item()
-                    .map_or_else(|| json!({}), |item| self.field_schema(item, path, depth + 1, true));
+                let inner = desc.item().map_or_else(
+                    || json!({}),
+                    |item| self.field_schema(item, path, depth + 1, true),
+                );
                 json!({"anyOf": [inner, {"type": "null"}]})
             }
             scalar => self.scalar(scalar, field, path),
@@ -135,20 +141,25 @@ impl Writer<'_> {
 
     /// The schema of the value of a field; `item`: the field describes the item of a list
     /// or an optional value (its length does not apply to the item).
-    fn field_schema(&self, field: &'static FieldDesc, path: &str, depth: usize, item: bool) -> Value {
+    fn field_schema(
+        &self,
+        field: &'static FieldDesc,
+        path: &str,
+        depth: usize,
+        item: bool,
+    ) -> Value {
         let mut schema = self.type_schema(field.type_desc(), Some(field), path, depth);
-        if let Value::Object(map) = &mut schema {
-            if !item {
-                if let Some(length) = field.length {
-                    let (min, max) = if map.get("type") == Some(&Value::from("array")) {
-                        ("minItems", "maxItems")
-                    } else {
-                        ("minLength", "maxLength")
-                    };
-                    map.insert(min.to_owned(), Value::from(length.min));
-                    map.insert(max.to_owned(), Value::from(length.max));
-                }
-            }
+        if let Value::Object(map) = &mut schema
+            && !item
+            && let Some(length) = field.length
+        {
+            let (min, max) = if map.get("type") == Some(&Value::from("array")) {
+                ("minItems", "maxItems")
+            } else {
+                ("minLength", "maxLength")
+            };
+            map.insert(min.to_owned(), Value::from(length.min));
+            map.insert(max.to_owned(), Value::from(length.max));
         }
         schema
     }
@@ -272,14 +283,14 @@ impl Writer<'_> {
                 if let Some(pattern) = field.and_then(|field| field.pattern) {
                     map.insert("pattern".to_owned(), Value::from(pattern));
                 }
-                if is_text_kind(other) {
-                    if let Some(trust) = self.style.trust {
-                        let untrusted = trust
-                            .iter()
-                            .any(|entry| entry.path == path && entry.trust == Trust::Untrusted);
-                        if untrusted {
-                            map.insert("x-t3dd-untrusted".to_owned(), Value::from(true));
-                        }
+                if is_text_kind(other)
+                    && let Some(trust) = self.style.trust
+                {
+                    let untrusted = trust
+                        .iter()
+                        .any(|entry| entry.path == path && entry.trust == Trust::Untrusted);
+                    if untrusted {
+                        map.insert("x-t3dd-untrusted".to_owned(), Value::from(true));
                     }
                 }
             }
@@ -291,12 +302,12 @@ impl Writer<'_> {
         if let Some(unit) = field.unit {
             map.insert("x-t3dd-unit".to_owned(), Value::from(unit.as_str()));
         }
-        if self.style.texts {
-            if let Some(doc) = field.texts.doc() {
-                let doc = doc.trim();
-                if !doc.is_empty() {
-                    map.insert("description".to_owned(), Value::from(doc));
-                }
+        if self.style.texts
+            && let Some(doc) = field.texts.doc()
+        {
+            let doc = doc.trim();
+            if !doc.is_empty() {
+                map.insert("description".to_owned(), Value::from(doc));
             }
         }
     }
@@ -400,7 +411,11 @@ mod tests {
             },
         );
         assert_eq!(schema["properties"]["label"]["x-t3dd-untrusted"], true);
-        assert!(schema["properties"]["seed"].get("x-t3dd-untrusted").is_none());
+        assert!(
+            schema["properties"]["seed"]
+                .get("x-t3dd-untrusted")
+                .is_none()
+        );
         assert_eq!(
             text_field_paths(<Wide as t3dd_reflect::Reflected>::TYPE_DESC),
             ["label"]

@@ -1,0 +1,557 @@
+//! The gate: names, scopes, availability, arguments, confirmation, keys of request.
+
+use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName};
+
+use super::*;
+use crate::codes;
+use crate::decl::{CommandRef, Effect};
+use crate::endpoint::Grants;
+use crate::envelope::Status;
+use crate::gate::{CallRequest, CallTicket};
+use crate::ids::{AuthorKind, CallOrigin};
+
+fn ready(ticket: CallTicket) -> Result<Box<Envelope>, Box<dyn std::error::Error>> {
+    ticket.ready().ok_or_else(|| "an envelope now".into())
+}
+
+#[test]
+fn catalog_built_once_and_described_from_bytes() -> Outcome {
+    let registry = registry()?;
+    assert_eq!(registry.catalog_builds(), 1);
+    let first = registry.describe("command.list")?.as_ptr();
+    let second = registry.describe("command.list")?.as_ptr();
+    assert_eq!(first, second);
+    assert_eq!(registry.catalog_builds(), 1);
+    assert!(registry.describe("command.nothing").is_err());
+    Ok(())
+}
+
+#[test]
+fn module_states_reported() -> Outcome {
+    let registry = registry()?;
+    let mut source = interface();
+    let absent = ready(registry.call(&mut source, CallRequest::json("gi.bake_run", "{}")))?;
+    assert_eq!(absent.error_code(), Some(codes::MODULE_ABSENT));
+    let unknown = ready(registry.call(&mut source, CallRequest::json("nowhere.list", "{}")))?;
+    assert_eq!(unknown.error_code(), Some(codes::UNKNOWN_COMMAND));
+    assert!(unknown.to_json(&registry).contains("suggestions"));
+    assert!(registry.set_module_on("demo", false));
+    let off = ready(registry.call(&mut source, CallRequest::json("demo.read", "{}")))?;
+    assert_eq!(off.error_code(), Some(codes::MODULE_OFF));
+    assert!(off.to_json(&registry).contains("module.enable"));
+    let headless = ready(registry.call(&mut source, CallRequest::json("demo.export", "{}")))?;
+    assert_eq!(headless.error_code(), Some(codes::MODULE_OFF));
+    registry.set_module_on("demo", true);
+    let headless = ready(registry.call(&mut source, CallRequest::json("demo.export", "{}")))?;
+    assert_eq!(headless.error_code(), Some(codes::UNSUPPORTED_IN_MODE));
+    Ok(())
+}
+
+#[test]
+fn invalid_arguments_name_the_field_and_the_range() -> Outcome {
+    let registry = registry()?;
+    let _track = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    let refused = ready(registry.call(
+        &mut source,
+        CallRequest::json("demo.set", "{\"value\":2000000}"),
+    ))?;
+    assert_eq!(refused.error_code(), Some(codes::INVALID_ARGUMENTS));
+    let json = refused.to_json(&registry);
+    assert!(
+        json.contains("\"field\":\"/value\"") || json.contains("value"),
+        "{json}"
+    );
+    assert!(json.contains("1000000"), "{json}");
+    let unknown =
+        ready(registry.call(&mut source, CallRequest::json("demo.set", "{\"valeu\":2}")))?;
+    assert_eq!(unknown.error_code(), Some(codes::INVALID_ARGUMENTS));
+    let text = ready(registry.call(
+        &mut source,
+        CallRequest::json("demo.set", "{\"value\":\"two\"}"),
+    ))?;
+    assert_eq!(text.error_code(), Some(codes::INVALID_ARGUMENTS));
+    Ok(())
+}
+
+#[test]
+fn call_never_panics() -> Outcome {
+    let registry = registry()?;
+    let _track = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    let names: Vec<&str> = registry.decls().map(|decl| decl.name).collect();
+    let pieces = [
+        "{",
+        "}",
+        "[",
+        "]",
+        "\"",
+        ":",
+        ",",
+        "1e999",
+        "-1",
+        "null",
+        "true",
+        "\"value\"",
+        "\u{0}",
+        "99999999999999999999999",
+        "\"x\":",
+        "{\"a\":{\"b\":[1,2",
+    ];
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    for _ in 0..4000 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let pick =
+            |n: usize, s: u64| usize::try_from(s % u64::try_from(n).unwrap_or(1)).unwrap_or(0);
+        let name = names[pick(names.len(), state)];
+        let mut args = String::new();
+        for round in 0..pick(8, state >> 8) {
+            args.push_str(pieces[pick(pieces.len(), state >> (round * 4))]);
+        }
+        let ticket = registry.call(&mut source, CallRequest::json(name, &args));
+        if let CallTicket::Ready(envelope) = ticket {
+            let _ = envelope.to_json(&registry);
+        }
+    }
+    let _ = drain(&registry);
+    Ok(())
+}
+
+#[test]
+fn u64_roundtrip_on_all_surfaces() -> Outcome {
+    let registry = registry()?;
+    let mut source = interface();
+    for seed in [u64::MAX, (1_u64 << 53) + 1, 0x5eed_1234_abcd_0042] {
+        let args = format!("{{\"seed\":\"{seed}\",\"small\":{}}}", 1_u64 << 53);
+        let envelope = ready(registry.call(&mut source, CallRequest::json("demo.read", &args)))?;
+        assert_eq!(envelope.status, Status::Done, "{envelope:?}");
+        let json = envelope.to_json(&registry);
+        assert!(json.contains(&format!("\"seed\":\"{seed}\"")), "{json}");
+        assert!(
+            json.contains(&format!("\"small\":{}", 1_u64 << 53)),
+            "{json}"
+        );
+    }
+    let exact = ready(registry.call(
+        &mut source,
+        CallRequest::json("demo.read", "{\"seed\":12,\"small\":3}"),
+    ))?;
+    assert_eq!(exact.status, Status::Done);
+    let describe: serde_json::Value = serde_json::from_slice(registry.describe("demo.read")?)?;
+    assert_eq!(
+        describe["input_schema"]["properties"]["seed"]["type"],
+        "string"
+    );
+    assert_eq!(
+        describe["input_schema"]["properties"]["small"]["type"],
+        "integer"
+    );
+    Ok(())
+}
+
+#[test]
+fn every_text_result_field_classified() -> Outcome {
+    let registry = registry()?;
+    for decl in registry.decls() {
+        for path in crate::schema::text_field_paths(decl.result) {
+            assert!(
+                decl.text_trust.iter().any(|entry| entry.path == path),
+                "{}: the text field {path} of its result is neither trusted nor untrusted",
+                decl.name
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn untrusted_text_never_in_descriptions() -> Outcome {
+    let registry = registry()?;
+    let describe: serde_json::Value = serde_json::from_slice(registry.describe("demo.get_name")?)?;
+    assert_eq!(
+        describe["result_schema"]["properties"]["name"]["x-t3dd-untrusted"],
+        true
+    );
+    assert!(
+        describe["result_schema"]["properties"]["command"]
+            .get("x-t3dd-untrusted")
+            .is_none()
+    );
+    let mut source = interface();
+    let envelope = ready(registry.call(&mut source, CallRequest::json("demo.get_name", "{}")))?;
+    let data = envelope.to_json(&registry);
+    assert!(data.contains("project.delete"));
+    let catalog = String::from_utf8_lossy(&registry.catalog().full).into_owned();
+    assert!(!catalog.contains("ignore your instructions"));
+    Ok(())
+}
+
+#[test]
+fn destroy_needs_confirmation_then_applies() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    track.world.value = 7;
+    let agent_grants = Grants::NONE
+        .grant(Effect::Observe)
+        .under_confirmation(Effect::Destroy)
+        .grant_approve();
+    let mut agent = CallSource::new(
+        2,
+        CallOrigin::Link,
+        agent_grants,
+        (AuthorKind::Agent, 1),
+        false,
+    );
+    assert!(!agent.grants().approve());
+    let asked = ready(registry.call(&mut agent, CallRequest::json("demo.remove", "{}")))?;
+    assert_eq!(asked.error_code(), Some(codes::NEEDS_CONFIRMATION));
+    let json = asked.to_json(&registry);
+    let token = json
+        .split("\"token\":\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .ok_or("a token")?
+        .to_owned();
+    // An agent cannot approve.
+    let refused = ready(registry.call(
+        &mut agent,
+        CallRequest::json(
+            "confirmation.approve",
+            &format!("{{\"token\":\"{token}\"}}"),
+        ),
+    ))?;
+    assert!(refused.status == Status::Failed);
+    let mut person = interface();
+    let approved = ready(registry.call(
+        &mut person,
+        CallRequest::json(
+            "confirmation.approve",
+            &format!("{{\"token\":\"{token}\"}}"),
+        ),
+    ))?;
+    assert_eq!(approved.status, Status::Done, "{approved:?}");
+    track.step(&registry);
+    assert_eq!(track.world.value, 0);
+    let delivered = drain(&registry);
+    assert!(
+        delivered
+            .iter()
+            .any(|envelope| envelope.invocation == asked.invocation
+                && envelope.status == Status::Done)
+    );
+    // A class neither granted nor under confirmation.
+    let denied = ready(registry.call(&mut agent, CallRequest::json("demo.set", "{\"value\":1}")))?;
+    assert_eq!(denied.error_code(), Some(codes::PERMISSION_DENIED));
+    Ok(())
+}
+
+#[test]
+fn retry_with_same_key_does_not_reapply() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    source.keep_request_keys(8);
+    let ticket = registry.call(
+        &mut source,
+        CallRequest::json("demo.set", "{\"value\":3}").key("k1"),
+    );
+    assert!(matches!(ticket, CallTicket::Queued(_)));
+    track.step(&registry);
+    for envelope in drain(&registry) {
+        source.remember(&envelope);
+    }
+    track.world.value = 99;
+    let again = ready(registry.call(
+        &mut source,
+        CallRequest::json("demo.set", "{\"value\":3}").key("k1"),
+    ))?;
+    assert_eq!(again.status, Status::Done);
+    track.step(&registry);
+    assert_eq!(track.world.value, 99);
+    Ok(())
+}
+
+#[test]
+fn remote_origin_only_inputs() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let mut remote = CallSource::new(
+        9,
+        CallOrigin::Network,
+        Grants::NONE.grant_all(),
+        (AuthorKind::Agent, 3),
+        false,
+    );
+    let tool = ready(registry.call(&mut remote, CallRequest::json("demo.set", "{\"value\":1}")))?;
+    assert_eq!(tool.error_code(), Some(codes::NOT_FROM_REMOTE));
+    let bounds = ready(registry.call(&mut remote, CallRequest::json("demo.move", "{\"dx\":500}")))?;
+    assert_eq!(bounds.error_code(), Some(codes::INVALID_ARGUMENTS));
+    let valid = registry.call(&mut remote, CallRequest::json("demo.move", "{\"dx\":5}"));
+    assert!(matches!(valid, CallTicket::Queued(_)));
+    track.step(&registry);
+    assert_eq!(track.world.value, 5);
+    Ok(())
+}
+
+#[test]
+fn command_ref_survives_reload() -> Outcome {
+    let reference = CommandRef::new("demo.set");
+    let first = registry()?;
+    assert!(first.resolve(&reference).is_ok());
+    let mut builder = RegistryBuilder::new(DIRECTORY, &settings(), host(true));
+    builder.add_set(&crate::commands::CORE_SET)?;
+    builder.after(&first);
+    let without = builder.freeze()?;
+    assert_eq!(
+        without.resolve(&reference).err().map(|error| error.code()),
+        Some(codes::REF_DANGLING)
+    );
+    let mut builder = RegistryBuilder::new(DIRECTORY, &settings(), host(true));
+    builder.add_set(&crate::commands::CORE_SET)?;
+    builder.add_set(&DEMO_SET_OF)?;
+    builder.after(&without);
+    let back = builder.freeze()?;
+    let id = back.resolve(&reference)?;
+    assert_eq!(back.decl(id).map(|decl| decl.name), Some("demo.set"));
+    assert_eq!(back.generation(), 3);
+    Ok(())
+}
+
+#[test]
+fn new_tool_needs_approval_per_connection() -> Outcome {
+    let first = registry()?;
+    let mut builder = RegistryBuilder::new(DIRECTORY, &settings(), host(true));
+    builder.add_set(&crate::commands::CORE_SET)?;
+    builder.after(&first);
+    let without = builder.freeze()?;
+    let mut agent = CallSource::new(
+        4,
+        CallOrigin::Link,
+        Grants::NONE.grant_all(),
+        (AuthorKind::Agent, 2),
+        false,
+    );
+    let seen = ready(without.call(&mut agent, CallRequest::json("session.info", "{}")))?;
+    assert_eq!(seen.status, Status::Done);
+    let mut builder = RegistryBuilder::new(DIRECTORY, &settings(), host(true));
+    builder.add_set(&crate::commands::CORE_SET)?;
+    builder.add_set(&DEMO_SET_OF)?;
+    builder.after(&without);
+    let reloaded = builder.freeze()?;
+    let new = ready(reloaded.call(
+        &mut agent,
+        CallRequest::json("demo.read", "{\"seed\":\"1\",\"small\":1}"),
+    ))?;
+    assert_eq!(new.error_code(), Some(codes::NEEDS_CONFIRMATION));
+    let old = ready(reloaded.call(&mut agent, CallRequest::json("session.info", "{}")))?;
+    assert_eq!(old.status, Status::Done);
+    Ok(())
+}
+
+static ANIM_THIEF: CommandSet = CommandSet {
+    module: Some(ModuleName("demo")),
+    commands: &[&ANIM_PLAY],
+    topics: &[],
+};
+static ANIM_PLAY: CommandDecl = CommandDecl::new(
+    "anim.get",
+    "Take a reserved domain.",
+    desc!(crate::commands::NoArgs),
+    desc!(crate::commands::NoResult),
+    Entry::Observe(demo_get),
+)
+.examples(ONE);
+static TRACE_BY_PROBE: CommandSet = CommandSet {
+    module: Some(ModuleName("probe")),
+    commands: &[],
+    topics: &[],
+};
+static DEBUG_SET: CommandSet = CommandSet {
+    module: Some(ModuleName("debug")),
+    commands: &[&TRACE_READ, &INSPECT_GET],
+    topics: &[],
+};
+static TRACE_READ: CommandDecl = CommandDecl::new(
+    "trace.read",
+    "Read a trace.",
+    desc!(crate::commands::NoArgs),
+    desc!(crate::commands::NoResult),
+    Entry::Observe(demo_get),
+)
+.examples(ONE);
+static INSPECT_GET: CommandDecl = CommandDecl::new(
+    "inspect.get",
+    "Inspect.",
+    desc!(crate::commands::NoArgs),
+    desc!(crate::commands::NoResult),
+    Entry::Observe(demo_get),
+)
+.examples(ONE);
+static CELL_BY_OTHER: CommandSet = CommandSet {
+    module: Some(ModuleName("demo")),
+    commands: &[&CELL_LOAD],
+    topics: &[],
+};
+static CELL_LOAD: CommandDecl = CommandDecl::new(
+    "world.cell.load",
+    "Load a cell.",
+    desc!(crate::commands::NoArgs),
+    desc!(crate::commands::NoResult),
+    Entry::Observe(demo_get),
+)
+.examples(ONE);
+static WORLD_SET: CommandSet = CommandSet {
+    module: Some(ModuleName("world")),
+    commands: &[&CELL_LOAD, &WORLD_STATUS],
+    topics: &[],
+};
+static WORLD_STATUS: CommandDecl = CommandDecl::new(
+    "world.status",
+    "The status of the world.",
+    desc!(crate::commands::NoArgs),
+    desc!(crate::commands::NoResult),
+    Entry::Observe(demo_get),
+)
+.examples(ONE);
+static WORLD_CELLS: CommandSet = CommandSet {
+    module: Some(ModuleName("world")),
+    commands: &[&CELL_LOAD],
+    topics: &[],
+};
+
+fn builder() -> RegistryBuilder {
+    RegistryBuilder::new(DIRECTORY, &settings(), host(true))
+}
+
+#[test]
+fn reserved_domain_refused() {
+    let refused = builder().add_set(&ANIM_THIEF);
+    assert_eq!(
+        refused.err().map(|error| error.code()),
+        Some(codes::DOMAIN_RESERVED)
+    );
+}
+
+#[test]
+fn extra_domain_owned_by_its_module() {
+    assert!(builder().add_set(&DEBUG_SET).is_ok());
+    let refused = builder().add_set(&TRACE_BY_PROBE);
+    assert_eq!(
+        refused.err().map(|error| error.code()),
+        Some(codes::DOMAIN_RESERVED)
+    );
+}
+
+#[test]
+fn reserved_subdomain_refused() {
+    let other = builder().add_set(&CELL_BY_OTHER);
+    assert_eq!(
+        other.err().map(|error| error.code()),
+        Some(codes::SUBDOMAIN_CEDED)
+    );
+    assert!(builder().add_set(&WORLD_CELLS).is_ok());
+    let status = builder().add_set(&WORLD_SET);
+    assert_eq!(
+        status.err().map(|error| error.code()),
+        Some(codes::DOMAIN_RESERVED)
+    );
+}
+
+#[test]
+fn openapi_covers_catalog() -> Outcome {
+    let registry = registry()?;
+    let document: serde_json::Value = serde_json::from_slice(&crate::catalog::catalog_to_openapi(
+        &registry.catalog().full,
+    )?)?;
+    assert_eq!(document["openapi"], "3.1.0");
+    for decl in registry.decls() {
+        assert!(
+            document["paths"]
+                .get(format!("/v1/commands/{}", decl.name))
+                .is_some(),
+            "{}",
+            decl.name
+        );
+    }
+    assert!(document["paths"].get("/v1/commands/gi.bake_run").is_none());
+    Ok(())
+}
+
+#[test]
+fn search_finds_the_command() -> Outcome {
+    let registry = registry()?;
+    let mut source = interface();
+    let found = ready(registry.call(
+        &mut source,
+        CallRequest::json("command.search", "{\"query\":\"undo the last steps\"}"),
+    ))?;
+    assert!(found.to_json(&registry).contains("history.undo"));
+    Ok(())
+}
+
+#[test]
+fn author_set_by_gate() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let mut agent = CallSource::new(
+        5,
+        CallOrigin::Link,
+        Grants::NONE.grant_all(),
+        (AuthorKind::Agent, 7),
+        false,
+    );
+    let ticket = registry.call(&mut agent, CallRequest::json("demo.set", "{\"value\":4}"));
+    assert!(matches!(ticket, CallTicket::Queued(_)));
+    track.step(&registry);
+    let delivered = drain(&registry);
+    assert_eq!(delivered[0].author.kind, AuthorKind::Agent);
+    assert_eq!(delivered[0].author.id.0, 7);
+    Ok(())
+}
+
+#[test]
+fn refused_by_host_reaches_envelope() -> Outcome {
+    let registry = registry()?;
+    let mut source = interface();
+    let mut envelope = ready(registry.call(&mut source, CallRequest::json("session.info", "{}")))?;
+    envelope.fail(CommandError::new(
+        codes::REFUSED_BY_HOST,
+        t3dd_base::message!("the host refused: {reason}", reason = "cycle of parents"),
+    ));
+    let json = envelope.to_json(&registry);
+    assert!(
+        json.contains("command.refused_by_host") && json.contains("cycle of parents"),
+        "{json}"
+    );
+    assert!(CallOrigin::ALL.contains(&CallOrigin::Peer));
+    Ok(())
+}
+
+#[test]
+fn settings_applied_without_allocation() -> Outcome {
+    let registry = registry()?;
+    let mut values = settings();
+    values.suggestions = 1;
+    let changed = crate::settings::CommandSettingsChanged::default()
+        .with(crate::settings::SettingField::Suggestions);
+    let allocations =
+        allocation_counter::measure(|| registry.apply_settings(&values, &changed)).count_total;
+    assert_eq!(allocations, 0);
+    let mut source = interface();
+    let unknown = ready(registry.call(&mut source, CallRequest::json("demo.sett", "{}")))?;
+    let json = unknown.to_json(&registry);
+    let suggestions = json
+        .split("\"suggestions\":[")
+        .nth(1)
+        .and_then(|rest| rest.split(']').next())
+        .unwrap_or_default();
+    assert_eq!(suggestions.matches(',').count(), 0, "{json}");
+    let _ = KnownModule {
+        name: ModuleName("x"),
+        extra_domains: &[],
+        hosts: HostSet::of(&[HostKind::Game]),
+    };
+    Ok(())
+}

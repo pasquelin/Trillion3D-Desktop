@@ -8,9 +8,7 @@ use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 
-use t3dd_base::{
-    HostKind, HostProfile, KnownModule, MonotonicClock, SessionSeed, TrackId,
-};
+use t3dd_base::{HostKind, HostProfile, KnownModule, MonotonicClock, SessionSeed, TrackId};
 use t3dd_collections::{BoundedQueue, ContentHash, FastMap};
 
 use crate::catalog::{self, Catalog, CatalogEntry};
@@ -231,7 +229,11 @@ impl RegistryBuilder {
     pub fn after(&mut self, previous: &Registry) -> &mut Self {
         self.previous = Some((
             previous.generation,
-            previous.commands.iter().map(|command| command.decl.name).collect(),
+            previous
+                .commands
+                .iter()
+                .map(|command| command.decl.name)
+                .collect(),
         ));
         self
     }
@@ -336,14 +338,20 @@ impl RegistryBuilder {
                         }
                     }
                 }
-                entries.push((decl, match owner {
-                    DomainOwner::Module(rank) => Some(rank),
-                    DomainOwner::Core => None,
-                }));
+                entries.push((
+                    decl,
+                    match owner {
+                        DomainOwner::Module(rank) => Some(rank),
+                        DomainOwner::Core => None,
+                    },
+                ));
             }
         }
         entries.sort_by_key(|(decl, _)| decl.name);
-        let generation = self.previous.as_ref().map_or(1, |(generation, _)| generation + 1);
+        let generation = self
+            .previous
+            .as_ref()
+            .map_or(1, |(generation, _)| generation + 1);
         let commands: Box<[Command]> = entries
             .iter()
             .map(|(decl, module)| Command {
@@ -359,7 +367,10 @@ impl RegistryBuilder {
         let mut by_name: FastMap<&'static str, CommandId> = FastMap::default();
         for (rank, command) in commands.iter().enumerate() {
             let id = CommandId(u32::try_from(rank).map_err(|_| {
-                refused(codes::LIMIT_EXCEEDED, "more commands than a rank holds".to_owned())
+                refused(
+                    codes::LIMIT_EXCEEDED,
+                    "more commands than a rank holds".to_owned(),
+                )
             })?);
             by_name.insert(command.decl.name, id);
         }
@@ -428,7 +439,10 @@ impl RegistryBuilder {
             clock: MonotonicClock::start(),
             error_codes: error_codes.into_boxed_slice(),
         };
-        registry.counters.catalog_builds.fetch_add(1, Ordering::Relaxed);
+        registry
+            .counters
+            .catalog_builds
+            .fetch_add(1, Ordering::Relaxed);
         Ok(registry)
     }
 }
@@ -484,7 +498,8 @@ fn check_owner(
     }
     match module {
         None => {
-            let allowed = is_core_domain(domain) || (host == HostKind::Tool && is_tool_domain(domain));
+            let allowed =
+                is_core_domain(domain) || (host == HostKind::Tool && is_tool_domain(domain));
             if allowed {
                 Ok(())
             } else {
@@ -503,7 +518,9 @@ fn check_owner(
                 };
                 return Err(refused(
                     code,
-                    format!("the domain {domain} belongs to the foundation; the module {module} may not take it"),
+                    format!(
+                        "the domain {domain} belongs to the foundation; the module {module} may not take it"
+                    ),
                 ));
             }
             if let Some(owner) = reserved_owner(domain) {
@@ -545,11 +562,15 @@ fn check_decl(decl: &'static CommandDecl) -> Result<(), RegistrationError> {
         return Err(invalid("its result has no starting value"));
     }
     if decl.effect() != Effect::Observe && decl.plan.is_none() {
-        return Err(invalid("a command that changes something has a plan for its dry run"));
+        return Err(invalid(
+            "a command that changes something has a plan for its dry run",
+        ));
     }
     let is_play = matches!(decl.entry, Entry::Play(_));
     if is_play != (decl.play == PlayKind::Input) {
-        return Err(invalid("a game action has the entry of a game action, and only it"));
+        return Err(invalid(
+            "a game action has the entry of a game action, and only it",
+        ));
     }
     if decl.play == PlayKind::Input {
         if decl.scope != Scope::Track
@@ -606,8 +627,14 @@ impl Registry {
             CommandError::built(
                 codes::REF_DANGLING,
                 &crate::error::BUILT,
-                format!("the reference to {} names no command of this catalogue", reference.name),
-                vec![("name", t3dd_base::BuiltDetail::Text(reference.name.to_owned()))],
+                format!(
+                    "the reference to {} names no command of this catalogue",
+                    reference.name
+                ),
+                vec![(
+                    "name",
+                    t3dd_base::BuiltDetail::Text(reference.name.to_owned()),
+                )],
             )
         })
     }
@@ -723,7 +750,10 @@ impl Registry {
     }
 
     /// The time base registered under `name`.
-    pub fn time_base(&self, name: TimeBaseName) -> Option<(crate::play::TimeBaseIndex, &dyn TimeBase)> {
+    pub fn time_base(
+        &self,
+        name: TimeBaseName,
+    ) -> Option<(crate::play::TimeBaseIndex, &dyn TimeBase)> {
         self.time_bases
             .iter()
             .enumerate()
@@ -748,15 +778,21 @@ impl Registry {
     }
 
     /// Opens the inbound side of a track, when it is born.
-    pub(crate) fn open_inbound(&self, track: TrackId, limits: &PlayLimits) -> Option<&TrackInbound> {
+    pub(crate) fn open_inbound(
+        &self,
+        track: TrackId,
+        limits: &PlayLimits,
+    ) -> Option<&TrackInbound> {
         let inbound_capacity = LiveSettings::get(&self.live.inbound_capacity);
-        let inbound = self.tracks.get_or_init(usize::from(track.to_raw()), || TrackInbound {
-            inbound: BoundedQueue::new(capacity(inbound_capacity)),
-            open: AtomicBool::new(false),
-            players: PublishedPlayers::new(limits.max_players),
-            next_tick: AtomicU64::new(0),
-            record: OnceLock::new(),
-        })?;
+        let inbound = self
+            .tracks
+            .get_or_init(usize::from(track.to_raw()), || TrackInbound {
+                inbound: BoundedQueue::new(capacity(inbound_capacity)),
+                open: AtomicBool::new(false),
+                players: PublishedPlayers::new(limits.max_players),
+                next_tick: AtomicU64::new(0),
+                record: OnceLock::new(),
+            })?;
         inbound.open.store(true, Ordering::Release);
         Some(inbound)
     }
@@ -765,21 +801,25 @@ impl Registry {
     /// its domain, `unknown_command` with the near names otherwise.
     pub(crate) fn unknown(&self, name: &str) -> CommandError {
         let domain = domain_of(name);
-        let absent = self.directory.iter().find(|known| {
-            known.name.0 == domain || known.extra_domains.contains(&domain)
-        });
-        if let Some(known) = absent {
-            if self.module_on(known.name.0).is_none() {
-                return CommandError::built(
-                    codes::MODULE_ABSENT,
-                    &MODULE_ABSENT,
-                    format!(
-                        "the commands {domain}.* come from the module {module}, which this project does not take; add it to the modules of the project, then rebuild",
-                        module = known.name.0
-                    ),
-                    vec![("module", t3dd_base::BuiltDetail::Text(known.name.0.to_owned()))],
-                );
-            }
+        let absent = self
+            .directory
+            .iter()
+            .find(|known| known.name.0 == domain || known.extra_domains.contains(&domain));
+        if let Some(known) = absent
+            && self.module_on(known.name.0).is_none()
+        {
+            return CommandError::built(
+                codes::MODULE_ABSENT,
+                &MODULE_ABSENT,
+                format!(
+                    "the commands {domain}.* come from the module {module}, which this project does not take; add it to the modules of the project, then rebuild",
+                    module = known.name.0
+                ),
+                vec![(
+                    "module",
+                    t3dd_base::BuiltDetail::Text(known.name.0.to_owned()),
+                )],
+            );
         }
         let near = self.near_names(name);
         CommandError::built(

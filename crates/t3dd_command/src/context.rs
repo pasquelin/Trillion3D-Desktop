@@ -252,7 +252,9 @@ impl<'a> PersistCtx<'a> {
     /// folders synced before the first rename, renames, record removed. A blocking task
     /// only.
     pub fn replace_files(&mut self, files: &[FileWrite<'_>]) -> Result<WrittenFiles, CommandError> {
-        self.site.registry.replace_files(files, &mut *self.site.warnings)
+        self.site
+            .registry
+            .replace_files(files, &mut *self.site.warnings)
     }
 
     /// The case of one file.

@@ -178,7 +178,12 @@ pub trait StorageBackend: Send + Sync {
     fn list(&self, folder: &StoragePath) -> Result<Vec<String>, StorageError>;
     /// Makes `to` hold the bytes of `from`: a hard link when it can (no byte copied), a
     /// copy otherwise, synced when `sync`.
-    fn link_or_copy(&self, from: &StoragePath, to: &StoragePath, sync: bool) -> Result<(), StorageError>;
+    fn link_or_copy(
+        &self,
+        from: &StoragePath,
+        to: &StoragePath,
+        sync: bool,
+    ) -> Result<(), StorageError>;
     /// Syncs the entries of a folder (macOS, Linux); nothing where the system has none.
     fn sync_folder(&self, folder: &StoragePath) -> Result<(), StorageError>;
     /// Takes the exclusive lock of a file; `None` when another holder has it.
@@ -277,7 +282,10 @@ struct Record {
 
 impl Record {
     fn to_text(&self) -> String {
-        let mut text = format!("{RECORD_FORMAT}\nbatch\t{}\nsynced\t{}\n", self.batch, self.synced);
+        let mut text = format!(
+            "{RECORD_FORMAT}\nbatch\t{}\nsynced\t{}\n",
+            self.batch, self.synced
+        );
         for line in &self.lines {
             let copy = line
                 .copy
@@ -410,7 +418,10 @@ fn io(error: StorageError) -> CommandError {
 }
 
 fn bad_path(text: &str) -> CommandError {
-    built(codes::INVALID_ARGUMENTS, format!("not a logical path: {text}"))
+    built(
+        codes::INVALID_ARGUMENTS,
+        format!("not a logical path: {text}"),
+    )
 }
 
 /// The resume records waiting, by batch.
@@ -517,10 +528,10 @@ fn resume_record(
     if can_complete {
         for (line, state) in record.lines.iter().zip(&states) {
             if *state == FileState::NotRenamed {
-                if let (Some(copy), true) = (&line.copy, storage.exists(&line.path)) {
-                    if !storage.exists(copy) {
-                        storage.link_or_copy(&line.path, copy, sync).map_err(io)?;
-                    }
+                if let (Some(copy), true) = (&line.copy, storage.exists(&line.path))
+                    && !storage.exists(copy)
+                {
+                    storage.link_or_copy(&line.path, copy, sync).map_err(io)?;
                 }
                 storage.rename(&line.temp, &line.path).map_err(io)?;
             }
@@ -567,10 +578,10 @@ fn sync_parents<'a>(
     }
     let mut folders: Vec<StoragePath> = Vec::new();
     for path in paths {
-        if let Some(folder) = path.parent() {
-            if !folders.contains(&folder) {
-                folders.push(folder);
-            }
+        if let Some(folder) = path.parent()
+            && !folders.contains(&folder)
+        {
+            folders.push(folder);
         }
     }
     for folder in folders {
@@ -617,10 +628,7 @@ pub fn copies_of(
     let folder = copies_folder(path).ok_or_else(|| bad_path(&path.to_text()))?;
     let mut names = storage.list(&folder).map_err(io)?;
     names.sort();
-    Ok(names
-        .iter()
-        .filter_map(|name| folder.join(name))
-        .collect())
+    Ok(names.iter().filter_map(|name| folder.join(name)).collect())
 }
 
 /// The path of the next kept copy of `path`, and the copies to drop to keep `kept` in all.
@@ -721,10 +729,8 @@ pub fn replace_files(
     }
     // 4. Folders, before the first rename.
     sync_parents(storage, record.lines.iter().map(|line| &line.temp), sync)?;
-    if sync {
-        if let Some(folder) = pending_folder() {
-            storage.sync_folder(&folder).map_err(io)?;
-        }
+    if sync && let Some(folder) = pending_folder() {
+        storage.sync_folder(&folder).map_err(io)?;
     }
     // 5. Renames, then the folders of arrival.
     for (rank, line) in record.lines.iter().enumerate() {
@@ -756,7 +762,9 @@ fn torn(batch: &str) -> CommandError {
     CommandError::built(
         codes::WRITE_TORN,
         &TORN,
-        format!("the interrupted write {batch} can neither complete nor roll back; nothing was touched"),
+        format!(
+            "the interrupted write {batch} can neither complete nor roll back; nothing was touched"
+        ),
         vec![("batch", t3dd_base::BuiltDetail::Text(batch.to_owned()))],
     )
 }
@@ -793,7 +801,10 @@ impl MemoryStorage {
 
     /// Every file and its bytes.
     pub fn snapshot(&self) -> BTreeMap<StoragePath, Vec<u8>> {
-        self.files.lock().map(|files| files.clone()).unwrap_or_default()
+        self.files
+            .lock()
+            .map(|files| files.clone())
+            .unwrap_or_default()
     }
 
     fn count_write(&self, path: &StoragePath) -> Result<(), StorageError> {
@@ -874,7 +885,12 @@ impl StorageBackend for MemoryStorage {
             .collect())
     }
 
-    fn link_or_copy(&self, from: &StoragePath, to: &StoragePath, sync: bool) -> Result<(), StorageError> {
+    fn link_or_copy(
+        &self,
+        from: &StoragePath,
+        to: &StoragePath,
+        sync: bool,
+    ) -> Result<(), StorageError> {
         let bytes = self.read(from)?;
         self.write(to, &bytes, sync)
     }
@@ -934,7 +950,10 @@ mod native {
                     cause: format!("no folder for the root {}", path.root.as_str()),
                     not_found: false,
                 })?;
-            Ok(path.relative.split('/').fold(root.clone(), |acc, part| acc.join(part)))
+            Ok(path
+                .relative
+                .split('/')
+                .fold(root.clone(), |acc, part| acc.join(part)))
         }
     }
 
@@ -1014,7 +1033,12 @@ mod native {
             Ok(names)
         }
 
-        fn link_or_copy(&self, from: &StoragePath, to: &StoragePath, sync: bool) -> Result<(), StorageError> {
+        fn link_or_copy(
+            &self,
+            from: &StoragePath,
+            to: &StoragePath,
+            sync: bool,
+        ) -> Result<(), StorageError> {
             let (from, to) = (self.path(from)?, self.path(to)?);
             make_parent(&to)?;
             if fs::hard_link(&from, &to).is_ok() {
@@ -1088,12 +1112,30 @@ mod tests {
         let (a, b) = (path("scenes/a.toml")?, path("scenes/b.toml")?);
         replace_files(
             storage,
-            &[FileWrite { path: &a, bytes: b"a1" }, FileWrite { path: &b, bytes: b"b1" }],
+            &[
+                FileWrite {
+                    path: &a,
+                    bytes: b"a1",
+                },
+                FileWrite {
+                    path: &b,
+                    bytes: b"b1",
+                },
+            ],
             &options(sync, None),
         )?;
         replace_files(
             storage,
-            &[FileWrite { path: &a, bytes: b"a2" }, FileWrite { path: &b, bytes: b"b2" }],
+            &[
+                FileWrite {
+                    path: &a,
+                    bytes: b"a2",
+                },
+                FileWrite {
+                    path: &b,
+                    bytes: b"b2",
+                },
+            ],
             &options(sync, Some(cut)),
         )?;
         Ok((a, b))
@@ -1126,7 +1168,14 @@ mod tests {
         for (storage, folder) in backends() {
             let a = path("a.toml")?;
             for version in [&b"one"[..], b"two", b"three"] {
-                replace_files(storage.as_ref(), &[FileWrite { path: &a, bytes: version }], &options(PersistSync::Full, None))?;
+                replace_files(
+                    storage.as_ref(),
+                    &[FileWrite {
+                        path: &a,
+                        bytes: version,
+                    }],
+                    &options(PersistSync::Full, None),
+                )?;
             }
             assert_eq!(storage.read(&a).map_err(io)?, b"three");
             let copies = copies_of(storage.as_ref(), &a)?;
@@ -1140,12 +1189,29 @@ mod tests {
     #[test]
     fn persist_cut_before_first_rename_keeps_old() -> Outcome {
         for (storage, folder) in backends() {
-            let (a, b) = cut_second_write(storage.as_ref(), PersistSync::Full, CutPoint::AfterTemporaries)?;
+            let (a, b) = cut_second_write(
+                storage.as_ref(),
+                PersistSync::Full,
+                CutPoint::AfterTemporaries,
+            )?;
             assert_eq!(storage.read(&a).map_err(io)?, b"a1");
             assert_eq!(storage.read(&b).map_err(io)?, b"b1");
             // No record yet: the temporaries are orphans, removed by the next write.
             assert!(pending_list(storage.as_ref())?.is_empty());
-            replace_files(storage.as_ref(), &[FileWrite { path: &a, bytes: b"a3" }, FileWrite { path: &b, bytes: b"b3" }], &options(PersistSync::Full, None))?;
+            replace_files(
+                storage.as_ref(),
+                &[
+                    FileWrite {
+                        path: &a,
+                        bytes: b"a3",
+                    },
+                    FileWrite {
+                        path: &b,
+                        bytes: b"b3",
+                    },
+                ],
+                &options(PersistSync::Full, None),
+            )?;
             let mut names = storage.list(&path("scenes")?).map_err(io)?;
             names.sort();
             assert_eq!(names, ["a.toml", "b.toml"]);
@@ -1157,9 +1223,15 @@ mod tests {
     #[test]
     fn persist_cut_after_record_completes_when_synced() -> Outcome {
         for (storage, folder) in backends() {
-            let (a, _) = cut_second_write(storage.as_ref(), PersistSync::Full, CutPoint::AfterRecord)?;
+            let (a, _) =
+                cut_second_write(storage.as_ref(), PersistSync::Full, CutPoint::AfterRecord)?;
             assert_eq!(storage.read(&a).map_err(io)?, b"a1");
-            let outcomes = resume(storage.as_ref(), None, false, &options(PersistSync::Full, None))?;
+            let outcomes = resume(
+                storage.as_ref(),
+                None,
+                false,
+                &options(PersistSync::Full, None),
+            )?;
             assert_eq!(outcomes[0].kind, ResumeKind::Completed);
             assert_eq!(storage.read(&a).map_err(io)?, b"a2");
             assert!(pending_list(storage.as_ref())?.is_empty());
@@ -1171,11 +1243,22 @@ mod tests {
     #[test]
     fn persist_cut_between_renames_completes() -> Outcome {
         for (storage, folder) in backends() {
-            let (a, b) = cut_second_write(storage.as_ref(), PersistSync::Full, CutPoint::AfterFirstRename)?;
+            let (a, b) = cut_second_write(
+                storage.as_ref(),
+                PersistSync::Full,
+                CutPoint::AfterFirstRename,
+            )?;
             assert_eq!(storage.read(&a).map_err(io)?, b"a2");
             assert_eq!(storage.read(&b).map_err(io)?, b"b1");
             // The next write of one of its files resumes it first.
-            let written = replace_files(storage.as_ref(), &[FileWrite { path: &b, bytes: b"b3" }], &options(PersistSync::Full, None))?;
+            let written = replace_files(
+                storage.as_ref(),
+                &[FileWrite {
+                    path: &b,
+                    bytes: b"b3",
+                }],
+                &options(PersistSync::Full, None),
+            )?;
             assert_eq!(written.resumed[0].kind, ResumeKind::Completed);
             assert_eq!(storage.read(&b).map_err(io)?, b"b3");
             assert_eq!(storage.read(&a).map_err(io)?, b"a2");
@@ -1187,8 +1270,17 @@ mod tests {
     #[test]
     fn persist_cut_between_renames_unsynced_rolls_back() -> Outcome {
         for (storage, folder) in backends() {
-            let (a, b) = cut_second_write(storage.as_ref(), PersistSync::None, CutPoint::AfterFirstRename)?;
-            let outcomes = resume(storage.as_ref(), None, false, &options(PersistSync::None, None))?;
+            let (a, b) = cut_second_write(
+                storage.as_ref(),
+                PersistSync::None,
+                CutPoint::AfterFirstRename,
+            )?;
+            let outcomes = resume(
+                storage.as_ref(),
+                None,
+                false,
+                &options(PersistSync::None, None),
+            )?;
             assert_eq!(outcomes[0].kind, ResumeKind::RolledBack);
             assert_eq!(storage.read(&a).map_err(io)?, b"a1");
             assert_eq!(storage.read(&b).map_err(io)?, b"b1");
@@ -1200,8 +1292,17 @@ mod tests {
     #[test]
     fn persist_cut_after_last_rename_closes_record() -> Outcome {
         for (storage, folder) in backends() {
-            let (a, b) = cut_second_write(storage.as_ref(), PersistSync::Full, CutPoint::AfterLastRename)?;
-            let outcomes = resume(storage.as_ref(), None, false, &options(PersistSync::Full, None))?;
+            let (a, b) = cut_second_write(
+                storage.as_ref(),
+                PersistSync::Full,
+                CutPoint::AfterLastRename,
+            )?;
+            let outcomes = resume(
+                storage.as_ref(),
+                None,
+                false,
+                &options(PersistSync::Full, None),
+            )?;
             assert_eq!(outcomes[0].kind, ResumeKind::Completed);
             assert_eq!(storage.read(&a).map_err(io)?, b"a2");
             assert_eq!(storage.read(&b).map_err(io)?, b"b2");
@@ -1214,7 +1315,8 @@ mod tests {
     #[test]
     fn persist_cut_between_record_and_folders_rolls_back() -> Outcome {
         for (storage, folder) in backends() {
-            let (a, _) = cut_second_write(storage.as_ref(), PersistSync::Full, CutPoint::AfterRecord)?;
+            let (a, _) =
+                cut_second_write(storage.as_ref(), PersistSync::Full, CutPoint::AfterRecord)?;
             // A temporary and a kept copy lost by the crash: nothing renamed.
             let Some(record) = records(storage.as_ref())?.into_values().next() else {
                 return Err("a record".into());
@@ -1223,7 +1325,12 @@ mod tests {
             if let Some(copy) = &record.lines[1].copy {
                 storage.remove(copy).map_err(io)?;
             }
-            let outcomes = resume(storage.as_ref(), None, false, &options(PersistSync::Full, None))?;
+            let outcomes = resume(
+                storage.as_ref(),
+                None,
+                false,
+                &options(PersistSync::Full, None),
+            )?;
             assert_eq!(outcomes[0].kind, ResumeKind::RolledBack);
             assert_eq!(storage.read(&a).map_err(io)?, b"a1");
             assert!(pending_list(storage.as_ref())?.is_empty());
@@ -1236,7 +1343,11 @@ mod tests {
     #[test]
     fn persist_renamed_without_copy_is_torn() -> Outcome {
         for (storage, folder) in backends() {
-            let (a, _) = cut_second_write(storage.as_ref(), PersistSync::Full, CutPoint::AfterFirstRename)?;
+            let (a, _) = cut_second_write(
+                storage.as_ref(),
+                PersistSync::Full,
+                CutPoint::AfterFirstRename,
+            )?;
             let Some(record) = records(storage.as_ref())?.into_values().next() else {
                 return Err("a record".into());
             };
@@ -1244,13 +1355,33 @@ mod tests {
             if let Some(copy) = &record.lines[0].copy {
                 storage.remove(copy).map_err(io)?;
             }
-            let outcomes = resume(storage.as_ref(), None, false, &options(PersistSync::Full, None))?;
+            let outcomes = resume(
+                storage.as_ref(),
+                None,
+                false,
+                &options(PersistSync::Full, None),
+            )?;
             assert_eq!(outcomes[0].kind, ResumeKind::Torn);
             assert_eq!(storage.read(&a).map_err(io)?, b"a2");
             assert_eq!(pending_list(storage.as_ref())?.len(), 1);
-            let refused = replace_files(storage.as_ref(), &[FileWrite { path: &a, bytes: b"x" }], &options(PersistSync::Full, None));
-            assert_eq!(refused.err().map(|error| error.code()), Some(codes::WRITE_TORN));
-            let accepted = resume(storage.as_ref(), None, true, &options(PersistSync::Full, None))?;
+            let refused = replace_files(
+                storage.as_ref(),
+                &[FileWrite {
+                    path: &a,
+                    bytes: b"x",
+                }],
+                &options(PersistSync::Full, None),
+            );
+            assert_eq!(
+                refused.err().map(|error| error.code()),
+                Some(codes::WRITE_TORN)
+            );
+            let accepted = resume(
+                storage.as_ref(),
+                None,
+                true,
+                &options(PersistSync::Full, None),
+            )?;
             assert_eq!(accepted[0].kind, ResumeKind::Accepted);
             clean(folder);
         }
@@ -1278,7 +1409,14 @@ mod tests {
         storage.write(&free, b"orphan", false).map_err(io)?;
         storage.write(&held, b"writing", false).map_err(io)?;
         storage.hold_lock(&held);
-        replace_files(&storage, &[FileWrite { path: &a, bytes: b"a" }], &options(PersistSync::Full, None))?;
+        replace_files(
+            &storage,
+            &[FileWrite {
+                path: &a,
+                bytes: b"a",
+            }],
+            &options(PersistSync::Full, None),
+        )?;
         assert!(!storage.exists(&free));
         assert!(storage.exists(&held));
         Ok(())
@@ -1300,8 +1438,28 @@ mod tests {
         let mut contents = Vec::new();
         for (storage, folder) in backends() {
             let (a, b) = (path("x/a.toml")?, path("x/b.toml")?);
-            replace_files(storage.as_ref(), &[FileWrite { path: &a, bytes: b"1" }, FileWrite { path: &b, bytes: b"2" }], &options(PersistSync::Full, None))?;
-            replace_files(storage.as_ref(), &[FileWrite { path: &a, bytes: b"3" }], &options(PersistSync::Full, None))?;
+            replace_files(
+                storage.as_ref(),
+                &[
+                    FileWrite {
+                        path: &a,
+                        bytes: b"1",
+                    },
+                    FileWrite {
+                        path: &b,
+                        bytes: b"2",
+                    },
+                ],
+                &options(PersistSync::Full, None),
+            )?;
+            replace_files(
+                storage.as_ref(),
+                &[FileWrite {
+                    path: &a,
+                    bytes: b"3",
+                }],
+                &options(PersistSync::Full, None),
+            )?;
             let mut files = storage.list(&path("x")?).map_err(io)?;
             files.sort();
             contents.push((
@@ -1323,9 +1481,35 @@ mod tests {
         for fail_at in 1..12 {
             let storage = MemoryStorage::new();
             let (a, b) = (path("a")?, path("b")?);
-            replace_files(&storage, &[FileWrite { path: &a, bytes: b"a1" }, FileWrite { path: &b, bytes: b"b1" }], &options(PersistSync::Full, None))?;
+            replace_files(
+                &storage,
+                &[
+                    FileWrite {
+                        path: &a,
+                        bytes: b"a1",
+                    },
+                    FileWrite {
+                        path: &b,
+                        bytes: b"b1",
+                    },
+                ],
+                &options(PersistSync::Full, None),
+            )?;
             storage.fail_writes_after(fail_at);
-            let _ = replace_files(&storage, &[FileWrite { path: &a, bytes: b"a2" }, FileWrite { path: &b, bytes: b"b2" }], &options(PersistSync::Full, None));
+            let _ = replace_files(
+                &storage,
+                &[
+                    FileWrite {
+                        path: &a,
+                        bytes: b"a2",
+                    },
+                    FileWrite {
+                        path: &b,
+                        bytes: b"b2",
+                    },
+                ],
+                &options(PersistSync::Full, None),
+            );
             storage.fail_writes_after(0);
             resume(&storage, None, false, &options(PersistSync::Full, None))?;
             for (file, old, new) in [(&a, b"a1", b"a2"), (&b, b"b1", b"b2")] {

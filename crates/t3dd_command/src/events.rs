@@ -51,7 +51,9 @@ impl FixedRecord for EventRecord {
 
     fn to_words(&self, out: &mut [u64]) {
         out[0] = self.seq;
-        out[1] = (u64::from(self.topic) << 48) | (u64::from(self.track) << 32) | u64::from(self.invocation.1);
+        out[1] = (u64::from(self.topic) << 48)
+            | (u64::from(self.track) << 32)
+            | u64::from(self.invocation.1);
         out[2] = self.tick;
         out[3] = self.invocation.0;
         out[4..4 + EVENT_PAYLOAD_WORDS].copy_from_slice(&self.payload);
@@ -65,7 +67,10 @@ impl FixedRecord for EventRecord {
             topic: u16::try_from(words[1] >> 48).unwrap_or(0),
             track: u16::try_from((words[1] >> 32) & u64::from(u16::MAX)).unwrap_or(0),
             tick: words[2],
-            invocation: (words[3], u32::try_from(words[1] & u64::from(u32::MAX)).unwrap_or(0)),
+            invocation: (
+                words[3],
+                u32::try_from(words[1] & u64::from(u32::MAX)).unwrap_or(0),
+            ),
             payload,
         }
     }
@@ -189,12 +194,16 @@ impl Registry {
         }
         for topic in topics {
             if let Some(state) = self.events.topics.get(usize::from(topic.0)) {
-                state.queue.get_or_init(|| BoundedQueue::new(capacity(ring)));
+                state
+                    .queue
+                    .get_or_init(|| BoundedQueue::new(capacity(ring)));
                 state.subscribers.fetch_add(1, Ordering::AcqRel);
             }
         }
         Some(SubscriptionId(
-            self.events.next_subscription.fetch_add(1, Ordering::Relaxed),
+            self.events
+                .next_subscription
+                .fetch_add(1, Ordering::Relaxed),
         ))
     }
 
@@ -202,9 +211,12 @@ impl Registry {
     pub fn unsubscribe(&self, topics: &[TopicId]) {
         for topic in topics {
             if let Some(state) = self.events.topics.get(usize::from(topic.0)) {
-                let _ = state
-                    .subscribers
-                    .try_update(Ordering::AcqRel, Ordering::Acquire, |count| count.checked_sub(1));
+                let _ =
+                    state
+                        .subscribers
+                        .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                            count.checked_sub(1)
+                        });
             }
         }
     }

@@ -146,7 +146,9 @@ mod tests {
         for (rank, code) in ALL.iter().enumerate() {
             assert!(t3dd_base::is_valid_error_code(code.as_str()));
             assert!(
-                ALL[rank + 1..].iter().all(|other| other.as_str() != code.as_str()),
+                ALL[rank + 1..]
+                    .iter()
+                    .all(|other| other.as_str() != code.as_str()),
                 "{code} twice"
             );
         }

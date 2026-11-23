@@ -144,10 +144,10 @@ impl PairQueue {
             stamp: *stamp,
             args: slot.value,
         };
-        if let Err(entry) = self.ring.push(entry) {
-            if let Some(lane) = self.lanes.get_mut(entry.lane) {
-                lane.free.push(entry.args);
-            }
+        if let Err(entry) = self.ring.push(entry)
+            && let Some(lane) = self.lanes.get_mut(entry.lane)
+        {
+            lane.free.push(entry.args);
         }
     }
 
@@ -170,11 +170,11 @@ impl PairQueue {
 impl PairConsumer {
     /// The next action, in order: its command, its stamp, its arguments. The place goes back
     /// to the mirror at the next call.
-    pub fn next(&mut self) -> Option<(CommandId, PlayStamp, &dyn Reflect)> {
-        if let Some(done) = self.current.take() {
-            if let Err((lane, value)) = self.returns.push((done.lane, done.args)) {
-                drop((lane, value));
-            }
+    pub fn take_next(&mut self) -> Option<(CommandId, PlayStamp, &dyn Reflect)> {
+        if let Some(done) = self.current.take()
+            && let Err((lane, value)) = self.returns.push((done.lane, done.args))
+        {
+            drop((lane, value));
         }
         let entry = self.entries.pop()?;
         let entry = self.current.insert(entry);

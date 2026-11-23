@@ -13,7 +13,9 @@ use t3dd_reflect::{NameRule, Reflect, ReflectSeed, UnknownFields, ValueToSerde};
 
 use crate::codes;
 use crate::context::{CallSite, ControlCtx, ObserveCtx};
-use crate::decl::{Applied, CommandDecl, CommandId, Entry, Phase, PlayKind, Plan, Scope, WhenModuleOff};
+use crate::decl::{
+    Applied, CommandDecl, CommandId, Entry, Phase, Plan, PlayKind, Scope, WhenModuleOff,
+};
 use crate::endpoint::CallSource;
 use crate::envelope::{CallKind, Envelope, Status, Warnings};
 use crate::error::{BUILT, CommandError, built};
@@ -217,7 +219,9 @@ impl Confirmations {
         self.slots
             .iter()
             .enumerate()
-            .filter(|(_, slot)| !slot.call.is_empty() && slot.expires_ns.load(Ordering::Acquire) > now_ns)
+            .filter(|(_, slot)| {
+                !slot.call.is_empty() && slot.expires_ns.load(Ordering::Acquire) > now_ns
+            })
             .map(|(index, slot)| {
                 let index = u64::try_from(index).unwrap_or(u64::MAX);
                 (
@@ -258,7 +262,12 @@ impl Registry {
     pub fn call(&self, source: &mut CallSource, request: CallRequest<'_>) -> CallTicket {
         let invocation = source.next_invocation();
         let track = request.track.unwrap_or(MAIN_TRACK);
-        let mut envelope = Box::new(Envelope::new(invocation, track, source.origin, source.author));
+        let mut envelope = Box::new(Envelope::new(
+            invocation,
+            track,
+            source.origin,
+            source.author,
+        ));
         envelope.request_key = request.request_key.map(str::to_owned);
         envelope.dry_run = request.dry_run;
         envelope.group = request.group;
@@ -280,7 +289,9 @@ impl Registry {
         envelope: &mut Envelope,
     ) -> Result<Checked, CommandError> {
         // 1. The name.
-        let id = self.find(request.name).ok_or_else(|| self.unknown(request.name))?;
+        let id = self
+            .find(request.name)
+            .ok_or_else(|| self.unknown(request.name))?;
         envelope.command = Some(id);
         let decl = self.decl(id).ok_or_else(|| self.unknown(request.name))?;
         let effect = decl.effect();
@@ -300,15 +311,18 @@ impl Registry {
             return Err(permission_denied(decl.name, "admin"));
         }
         // 3. The availability.
-        if let Some(module) = self.module_of(id) {
-            if self.module_on(module) == Some(false) && decl.when_module_off == WhenModuleOff::Refuse {
-                return Err(CommandError::built(
-                    codes::MODULE_OFF,
-                    &MODULE_OFF,
-                    format!("the module {module} is off; module.enable {{\"name\":\"{module}\"}} switches it on"),
-                    vec![("module", BuiltDetail::Text(module.to_owned()))],
-                ));
-            }
+        if let Some(module) = self.module_of(id)
+            && self.module_on(module) == Some(false)
+            && decl.when_module_off == WhenModuleOff::Refuse
+        {
+            return Err(CommandError::built(
+                codes::MODULE_OFF,
+                &MODULE_OFF,
+                format!(
+                    "the module {module} is off; module.enable {{\"name\":\"{module}\"}} switches it on"
+                ),
+                vec![("module", BuiltDetail::Text(module.to_owned()))],
+            ));
         }
         let missing = decl.requires.missing_from(self.host.capabilities);
         if !missing.is_empty() {
@@ -344,7 +358,10 @@ impl Registry {
             CallArgs::Value(value) => {
                 let mut copy = (decl.args.default_value.ok_or_else(internal)?)();
                 t3dd_reflect::copy_value(copy.as_mut(), value.as_ref()).map_err(|_| {
-                    built(codes::INVALID_ARGUMENTS, format!("the arguments are not of the type of {}", decl.name))
+                    built(
+                        codes::INVALID_ARGUMENTS,
+                        format!("the arguments are not of the type of {}", decl.name),
+                    )
                 })?;
                 copy
             }
@@ -366,16 +383,20 @@ impl Registry {
             return Err(self.park_for_confirmation(envelope, decl));
         }
         // 6. The key of request.
-        if let Some(key) = request.request_key {
-            if let Some(kept) = source.kept(key) {
-                return Ok(Checked::Kept(kept));
-            }
+        if let Some(key) = request.request_key
+            && let Some(kept) = source.kept(key)
+        {
+            return Ok(Checked::Kept(kept));
         }
         Ok(Checked::Run(decl))
     }
 
     /// Parks the call and answers `needs_confirmation` with its token.
-    fn park_for_confirmation(&self, envelope: &mut Envelope, decl: &'static CommandDecl) -> CommandError {
+    fn park_for_confirmation(
+        &self,
+        envelope: &mut Envelope,
+        decl: &'static CommandDecl,
+    ) -> CommandError {
         let now = self.clock.now().0;
         let ttl = u64::from(LiveSettings::get(&self.live.confirmation_ttl_ms)) * NS_PER_MS;
         let parked = Box::new(Envelope {
@@ -475,7 +496,11 @@ impl Registry {
         };
         let (player, stamp_source, seq) = match request.recorded {
             Some(recorded) => (recorded.player, recorded.source, recorded.seq),
-            None => (source.bindings.player(track), source.id, source.next_play_seq()),
+            None => (
+                source.bindings.player(track),
+                source.id,
+                source.next_play_seq(),
+            ),
         };
         Ok(PlayStamp {
             player,
@@ -531,7 +556,10 @@ impl Registry {
                     ));
                 }
                 let frame = at.to_index(source_format).map_err(|error| {
-                    built(codes::INVALID_ARGUMENTS, format!("the time code is not valid: {error}"))
+                    built(
+                        codes::INVALID_ARGUMENTS,
+                        format!("the time code is not valid: {error}"),
+                    )
                 })?;
                 Ok(StampTarget {
                     kind: DateKind::Timecode,
@@ -680,7 +708,10 @@ impl Registry {
             ),
             _ => Err(built(
                 codes::INTERNAL,
-                format!("{} is immediate but of a class that needs a boundary", decl.name),
+                format!(
+                    "{} is immediate but of a class that needs a boundary",
+                    decl.name
+                ),
             )),
         };
         envelope.warnings = warnings;
@@ -699,18 +730,24 @@ pub(crate) fn finish(envelope: &mut Envelope, outcome: Result<Applied, CommandEr
 }
 
 /// Reads the arguments of `decl` from JSON, in one pass, bounds checked as they are read.
-pub(crate) fn read_args(decl: &'static CommandDecl, text: &str) -> Result<Box<dyn Reflect>, CommandError> {
+pub(crate) fn read_args(
+    decl: &'static CommandDecl,
+    text: &str,
+) -> Result<Box<dyn Reflect>, CommandError> {
     let mut target = (decl.args.default_value.ok_or_else(internal)?)();
     let text = if text.trim().is_empty() { "{}" } else { text };
     let mut deserializer = serde_json::Deserializer::from_str(text);
     let outcome = {
-        let mut seed = ReflectSeed::new(target.as_mut(), UnknownFields::Refuse, NameRule::LookupOnly);
+        let mut seed =
+            ReflectSeed::new(target.as_mut(), UnknownFields::Refuse, NameRule::LookupOnly);
         let read = (&mut seed).deserialize(&mut deserializer);
         (read, seed.error, seed.key)
     };
     match outcome {
         (Ok(()), _, _) => {
-            deserializer.end().map_err(|error| invalid(format!("{error}"), None))?;
+            deserializer
+                .end()
+                .map_err(|error| invalid(format!("{error}"), None))?;
             Ok(target)
         }
         (Err(error), Some(read), key) => {
@@ -728,7 +765,12 @@ pub(crate) fn read_args(decl: &'static CommandDecl, text: &str) -> Result<Box<dy
 }
 
 fn invalid(text: String, field: Option<t3dd_base::FieldPath>) -> CommandError {
-    let error = CommandError::built(codes::INVALID_ARGUMENTS, &INVALID_ARGUMENTS, text, Vec::new());
+    let error = CommandError::built(
+        codes::INVALID_ARGUMENTS,
+        &INVALID_ARGUMENTS,
+        text,
+        Vec::new(),
+    );
     match field {
         Some(field) => error.at_field(field),
         None => error,

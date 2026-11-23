@@ -236,7 +236,12 @@ mod tests {
             ["entity.list", "List the entities of a world.", "", ""],
             ["setting.set", "Set the value of one setting.", "", ""],
             ["scene.save", "Write the open scene to its file.", "", ""],
-            ["frame.step", "Advance the simulation by fixed steps.", "", "{\"steps\":1}"],
+            [
+                "frame.step",
+                "Advance the simulation by fixed steps.",
+                "",
+                "{\"steps\":1}",
+            ],
         ]
     }
 
@@ -296,12 +301,18 @@ mod tests {
     fn shipped_synonyms_read_and_bounded() -> Result<(), SynonymError> {
         let pairs = parse_synonyms(SHIPPED_SYNONYMS)?;
         assert!(pairs.len() <= bounds::SEARCH_SYNONYMS_MAX);
-        assert_eq!(parse_synonyms("move\tset\n# note\n\n")?, [("move".to_owned(), "set".to_owned())]);
+        assert_eq!(
+            parse_synonyms("move\tset\n# note\n\n")?,
+            [("move".to_owned(), "set".to_owned())]
+        );
         assert_eq!(parse_synonyms("one word"), Err(SynonymError::Line(1)));
         let many: String = (0..=bounds::SEARCH_SYNONYMS_MAX)
             .map(|rank| format!("a{rank}\tb\n"))
             .collect();
-        assert!(matches!(parse_synonyms(&many), Err(SynonymError::TooMany(_))));
+        assert!(matches!(
+            parse_synonyms(&many),
+            Err(SynonymError::TooMany(_))
+        ));
         Ok(())
     }
 }

@@ -80,7 +80,8 @@ impl fmt::Display for RegistrationError {
 impl std::error::Error for RegistrationError {}
 
 /// The template of the errors whose text the registry builds itself.
-pub(crate) static BUILT: MessageTemplate = MessageTemplate::checked("{what}", &["what"], None, None);
+pub(crate) static BUILT: MessageTemplate =
+    MessageTemplate::checked("{what}", &["what"], None, None);
 
 /// An error with a built text and no detail, off the frame.
 pub(crate) fn built(code: ErrorCode, text: String) -> CommandError {
@@ -106,7 +107,10 @@ mod tests {
         assert!(size_of::<CommandError>() <= 120);
         let error = CommandError::new(
             codes::BUSY,
-            t3dd_base::message!("input queue full; retry in {retry_after_ms} ms", retry_after_ms = 8_u32),
+            t3dd_base::message!(
+                "input queue full; retry in {retry_after_ms} ms",
+                retry_after_ms = 8_u32
+            ),
         );
         assert_eq!(error.code(), codes::BUSY);
         assert!(error.to_string().starts_with("command.busy"));

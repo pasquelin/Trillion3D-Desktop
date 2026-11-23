@@ -9,8 +9,8 @@ use t3dd_reflect::{NumericRange, Reflect, Reflected, value_as, value_as_mut};
 use crate::codes;
 use crate::context::{ControlCtx, EditCtx, ObserveCtx, PersistCtx};
 use crate::decl::{
-    Applied, CommandDecl, CommandSet, Entry, Example, HandlerResult, Phase, Plan,
-    TextTrust, TopicDecl, Trust,
+    Applied, CommandDecl, CommandSet, Entry, Example, HandlerResult, Phase, Plan, TextTrust,
+    TopicDecl, Trust,
 };
 use crate::error::{CommandError, built};
 use crate::gate::MAIN_TRACK;
@@ -96,14 +96,33 @@ reflected_struct! {
 }
 
 static INDEX_TRUST: &[TextTrust] = &[
-    TextTrust { path: "commands.name", trust: Trust::Trusted },
-    TextTrust { path: "commands.summary", trust: Trust::Trusted },
-    TextTrust { path: "commands.effect", trust: Trust::Trusted },
-    TextTrust { path: "commands.phase", trust: Trust::Trusted },
-    TextTrust { path: "commands.module", trust: Trust::Trusted },
+    TextTrust {
+        path: "commands.name",
+        trust: Trust::Trusted,
+    },
+    TextTrust {
+        path: "commands.summary",
+        trust: Trust::Trusted,
+    },
+    TextTrust {
+        path: "commands.effect",
+        trust: Trust::Trusted,
+    },
+    TextTrust {
+        path: "commands.phase",
+        trust: Trust::Trusted,
+    },
+    TextTrust {
+        path: "commands.module",
+        trust: Trust::Trusted,
+    },
 ];
 
-fn command_list(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'_>) -> HandlerResult {
+fn command_list(
+    raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut ObserveCtx<'_>,
+) -> HandlerResult {
     let args = args::<ListArgs>(raw)?;
     let registry = ctx.registry();
     let limit_max = LiveSettings::get(&registry.live.list_limit_max);
@@ -116,12 +135,20 @@ fn command_list(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'
     for (id, command) in registry.commands.iter().enumerate() {
         let decl = command.decl;
         let module = registry
-            .module_of(crate::decl::CommandId(u32::try_from(id).unwrap_or(u32::MAX)))
+            .module_of(crate::decl::CommandId(
+                u32::try_from(id).unwrap_or(u32::MAX),
+            ))
             .unwrap_or_default();
         let available = module.is_empty() || registry.module_on(module) != Some(false);
-        let keep = args.domain.as_deref().is_none_or(|domain| crate::grammar::domain_of(decl.name) == domain)
+        let keep = args
+            .domain
+            .as_deref()
+            .is_none_or(|domain| crate::grammar::domain_of(decl.name) == domain)
             && args.module.as_deref().is_none_or(|wanted| wanted == module)
-            && args.effect.as_deref().is_none_or(|effect| effect == decl.effect().as_str())
+            && args
+                .effect
+                .as_deref()
+                .is_none_or(|effect| effect == decl.effect().as_str())
             && (!args.available_only || available);
         if !keep {
             continue;
@@ -136,7 +163,11 @@ fn command_list(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'
         }
         page.commands.push(IndexEntry {
             name: decl.name.to_owned(),
-            summary: if registry.catalog.texts { decl.summary.to_owned() } else { String::new() },
+            summary: if registry.catalog.texts {
+                decl.summary.to_owned()
+            } else {
+                String::new()
+            },
             effect: decl.effect().as_str().to_owned(),
             phase: decl.phase.as_str().to_owned(),
             module: module.to_owned(),
@@ -177,11 +208,21 @@ reflected_struct! {
 }
 
 static SEARCH_TRUST: &[TextTrust] = &[
-    TextTrust { path: "hits.name", trust: Trust::Trusted },
-    TextTrust { path: "hits.summary", trust: Trust::Trusted },
+    TextTrust {
+        path: "hits.name",
+        trust: Trust::Trusted,
+    },
+    TextTrust {
+        path: "hits.summary",
+        trust: Trust::Trusted,
+    },
 ];
 
-fn command_search(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'_>) -> HandlerResult {
+fn command_search(
+    raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut ObserveCtx<'_>,
+) -> HandlerResult {
     let args = args::<SearchArgs>(raw)?;
     let registry = ctx.registry();
     let limit = match args.limit {
@@ -220,9 +261,16 @@ reflected_struct! {
     }
 }
 
-static JSON_TRUST: &[TextTrust] = &[TextTrust { path: "json", trust: Trust::Trusted }];
+static JSON_TRUST: &[TextTrust] = &[TextTrust {
+    path: "json",
+    trust: Trust::Trusted,
+}];
 
-fn command_describe(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'_>) -> HandlerResult {
+fn command_describe(
+    raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut ObserveCtx<'_>,
+) -> HandlerResult {
     let args = args::<NameArgs>(raw)?;
     let bytes = ctx.registry().describe(&args.name)?;
     result::<JsonText>(out)?.json = String::from_utf8_lossy(bytes).into_owned();
@@ -266,13 +314,29 @@ reflected_struct! {
 }
 
 static CATALOG_TRUST: &[TextTrust] = &[
-    TextTrust { path: "fingerprint", trust: Trust::Trusted },
-    TextTrust { path: "texts", trust: Trust::Trusted },
-    TextTrust { path: "modules", trust: Trust::Trusted },
-    TextTrust { path: "catalog", trust: Trust::Trusted },
+    TextTrust {
+        path: "fingerprint",
+        trust: Trust::Trusted,
+    },
+    TextTrust {
+        path: "texts",
+        trust: Trust::Trusted,
+    },
+    TextTrust {
+        path: "modules",
+        trust: Trust::Trusted,
+    },
+    TextTrust {
+        path: "catalog",
+        trust: Trust::Trusted,
+    },
 ];
 
-fn command_get_catalog(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'_>) -> HandlerResult {
+fn command_get_catalog(
+    raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut ObserveCtx<'_>,
+) -> HandlerResult {
     let args = args::<CatalogArgs>(raw)?;
     let registry = ctx.registry();
     let catalog = registry.catalog();
@@ -309,7 +373,11 @@ reflected_struct! {
     }
 }
 
-fn command_status(_raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'_>) -> HandlerResult {
+fn command_status(
+    _raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut ObserveCtx<'_>,
+) -> HandlerResult {
     use core::sync::atomic::Ordering;
     let registry = ctx.registry();
     let now = registry.clock.now().0;
@@ -319,7 +387,8 @@ fn command_status(_raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCt
     page.slow_commands = registry.counters.slow_commands.load(Ordering::Relaxed);
     page.busy_refusals = registry.counters.busy_refusals.load(Ordering::Relaxed);
     page.outbound = u64::try_from(registry.outbound.len()).unwrap_or(u64::MAX);
-    page.confirmations = u64::try_from(registry.confirmations.waiting(now).len()).unwrap_or(u64::MAX);
+    page.confirmations =
+        u64::try_from(registry.confirmations.waiting(now).len()).unwrap_or(u64::MAX);
     Ok(Applied::Done)
 }
 
@@ -344,11 +413,21 @@ reflected_struct! {
 }
 
 static TIME_BASE_TRUST: &[TextTrust] = &[
-    TextTrust { path: "bases.name", trust: Trust::Trusted },
-    TextTrust { path: "bases.rate", trust: Trust::Trusted },
+    TextTrust {
+        path: "bases.name",
+        trust: Trust::Trusted,
+    },
+    TextTrust {
+        path: "bases.rate",
+        trust: Trust::Trusted,
+    },
 ];
 
-fn command_time_base_list(_raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'_>) -> HandlerResult {
+fn command_time_base_list(
+    _raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut ObserveCtx<'_>,
+) -> HandlerResult {
     let registry = ctx.registry();
     let page = result::<TimeBaseList>(out)?;
     for base in registry.time_bases() {
@@ -384,12 +463,30 @@ reflected_struct! {
 }
 
 static SESSION_TRUST: &[TextTrust] = &[
-    TextTrust { path: "host", trust: Trust::Trusted },
-    TextTrust { path: "profile", trust: Trust::Trusted },
-    TextTrust { path: "output", trust: Trust::Trusted },
-    TextTrust { path: "capabilities", trust: Trust::Trusted },
-    TextTrust { path: "catalog", trust: Trust::Trusted },
-    TextTrust { path: "conventions", trust: Trust::Trusted },
+    TextTrust {
+        path: "host",
+        trust: Trust::Trusted,
+    },
+    TextTrust {
+        path: "profile",
+        trust: Trust::Trusted,
+    },
+    TextTrust {
+        path: "output",
+        trust: Trust::Trusted,
+    },
+    TextTrust {
+        path: "capabilities",
+        trust: Trust::Trusted,
+    },
+    TextTrust {
+        path: "catalog",
+        trust: Trust::Trusted,
+    },
+    TextTrust {
+        path: "conventions",
+        trust: Trust::Trusted,
+    },
 ];
 
 /// The conventions of the data of the arguments, as `session.info` gives them.
@@ -400,7 +497,11 @@ const CONVENTIONS: &[&str] = &[
     "64-bit integers past 2^53 as decimal texts",
 ];
 
-fn session_info(_raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'_>) -> HandlerResult {
+fn session_info(
+    _raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut ObserveCtx<'_>,
+) -> HandlerResult {
     let registry = ctx.registry();
     let host = registry.host();
     let page = result::<SessionInfo>(out)?;
@@ -448,12 +549,25 @@ reflected_struct! {
 }
 
 static CALLS_TRUST: &[TextTrust] = &[
-    TextTrust { path: "calls.invocation", trust: Trust::Trusted },
-    TextTrust { path: "calls.name", trust: Trust::Trusted },
-    TextTrust { path: "calls.status", trust: Trust::Trusted },
+    TextTrust {
+        path: "calls.invocation",
+        trust: Trust::Trusted,
+    },
+    TextTrust {
+        path: "calls.name",
+        trust: Trust::Trusted,
+    },
+    TextTrust {
+        path: "calls.status",
+        trust: Trust::Trusted,
+    },
 ];
 
-fn session_list_calls(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'_>) -> HandlerResult {
+fn session_list_calls(
+    raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut ObserveCtx<'_>,
+) -> HandlerResult {
     let track = track_of(args::<TrackArgs>(raw)?.track);
     let registry = ctx.registry();
     let page = result::<CallList>(out)?;
@@ -475,14 +589,19 @@ fn session_list_calls(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut Observ
     Ok(Applied::Done)
 }
 
-fn session_export_script(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'_>) -> HandlerResult {
+fn session_export_script(
+    raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut ObserveCtx<'_>,
+) -> HandlerResult {
     let track = track_of(args::<TrackArgs>(raw)?.track);
     let registry = ctx.site.registry;
-    let source = ctx
-        .site
-        .source
-        .as_deref()
-        .ok_or_else(|| built(codes::UNAVAILABLE, "an export reads the calls of its own source".to_owned()))?;
+    let source = ctx.site.source.as_deref().ok_or_else(|| {
+        built(
+            codes::UNAVAILABLE,
+            "an export reads the calls of its own source".to_owned(),
+        )
+    })?;
     let seed = (registry.host.session_seed, 0);
     let script = registry.export_script(source, track, seed)?;
     result::<JsonText>(out)?.json = script.to_text();
@@ -505,9 +624,16 @@ reflected_struct! {
     }
 }
 
-static SCRIPT_TRUST: &[TextTrust] = &[TextTrust { path: "errors", trust: Trust::Untrusted }];
+static SCRIPT_TRUST: &[TextTrust] = &[TextTrust {
+    path: "errors",
+    trust: Trust::Untrusted,
+}];
 
-fn script_validate(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'_>) -> HandlerResult {
+fn script_validate(
+    raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut ObserveCtx<'_>,
+) -> HandlerResult {
     let script = crate::record::Script::parse(&args::<ScriptArgs>(raw)?.script)?;
     let errors = ctx.registry().validate_script(&script);
     result::<ScriptErrors>(out)?.errors = errors
@@ -548,11 +674,49 @@ reflected_struct! {
 }
 
 static JOB_TRUST: &[TextTrust] = &[
-    TextTrust { path: "id", trust: Trust::Trusted },
-    TextTrust { path: "command", trust: Trust::Trusted },
-    TextTrust { path: "state", trust: Trust::Trusted },
-    TextTrust { path: "error", trust: Trust::Trusted },
-    TextTrust { path: "result", trust: Trust::Untrusted },
+    TextTrust {
+        path: "id",
+        trust: Trust::Trusted,
+    },
+    TextTrust {
+        path: "command",
+        trust: Trust::Trusted,
+    },
+    TextTrust {
+        path: "state",
+        trust: Trust::Trusted,
+    },
+    TextTrust {
+        path: "error",
+        trust: Trust::Trusted,
+    },
+    TextTrust {
+        path: "result",
+        trust: Trust::Untrusted,
+    },
+];
+
+static JOB_LIST_TRUST: &[TextTrust] = &[
+    TextTrust {
+        path: "jobs.id",
+        trust: Trust::Trusted,
+    },
+    TextTrust {
+        path: "jobs.command",
+        trust: Trust::Trusted,
+    },
+    TextTrust {
+        path: "jobs.state",
+        trust: Trust::Trusted,
+    },
+    TextTrust {
+        path: "jobs.error",
+        trust: Trust::Trusted,
+    },
+    TextTrust {
+        path: "jobs.result",
+        trust: Trust::Untrusted,
+    },
 ];
 
 fn job_id(text: &str) -> Result<JobId, CommandError> {
@@ -573,14 +737,17 @@ fn job_wait(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'_>) 
     let registry = ctx.site.registry;
     let info = registry.job_info(id).ok_or_else(crate::jobs::unknown_job)?;
     *result::<JobReport>(out)? = registry.job_report(id);
-    if !info.state.is_over() {
-        if let (Some(deadline), Some(source)) = (registry.wait_deadline(args.wait_ms), ctx.site.source.as_deref_mut()) {
-            source.waits.push(crate::jobs::Waiting {
-                invocation: crate::ids::InvocationId::NONE,
-                job: id,
-                deadline_ns: deadline,
-            });
-        }
+    if !info.state.is_over()
+        && let (Some(deadline), Some(source)) = (
+            registry.wait_deadline(args.wait_ms),
+            ctx.site.source.as_deref_mut(),
+        )
+    {
+        source.waits.push(crate::jobs::Waiting {
+            invocation: crate::ids::InvocationId::NONE,
+            job: id,
+            deadline_ns: deadline,
+        });
     }
     Ok(Applied::Done)
 }
@@ -590,7 +757,11 @@ fn job_cancel(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>
     let registry = ctx.registry();
     let stopped = registry.cancel_job(id)?;
     *result::<JobReport>(out)? = registry.job_report(id);
-    Ok(if stopped { Applied::Done } else { Applied::Unchanged })
+    Ok(if stopped {
+        Applied::Done
+    } else {
+        Applied::Unchanged
+    })
 }
 
 fn job_pause(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>) -> HandlerResult {
@@ -609,8 +780,13 @@ fn job_resume(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>
         *result::<JobReport>(out)? = registry.job_report(id);
         return Ok(Applied::Done);
     }
-    let path = StoragePath::new(crate::persist::StorageRoot::Checkpoint, text)
-        .ok_or_else(|| built(codes::INVALID_ARGUMENTS, format!("not a checkpoint: {text}")))?;
+    let path =
+        StoragePath::new(crate::persist::StorageRoot::Checkpoint, text).ok_or_else(|| {
+            built(
+                codes::INVALID_ARGUMENTS,
+                format!("not a checkpoint: {text}"),
+            )
+        })?;
     let mut envelope = crate::envelope::Envelope::new(
         crate::ids::InvocationId::NONE,
         MAIN_TRACK,
@@ -655,7 +831,12 @@ fn job_list(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'_>) 
             page.jobs.push(JobReport {
                 id: checkpoint.path.relative.clone(),
                 command: checkpoint.command,
-                state: if checkpoint.stale { "stale" } else { "resumable" }.to_owned(),
+                state: if checkpoint.stale {
+                    "stale"
+                } else {
+                    "resumable"
+                }
+                .to_owned(),
                 stage: checkpoint.stage,
                 ..JobReport::default()
             });
@@ -685,11 +866,21 @@ reflected_struct! {
 }
 
 static TOPIC_TRUST: &[TextTrust] = &[
-    TextTrust { path: "topics.name", trust: Trust::Trusted },
-    TextTrust { path: "topics.summary", trust: Trust::Trusted },
+    TextTrust {
+        path: "topics.name",
+        trust: Trust::Trusted,
+    },
+    TextTrust {
+        path: "topics.summary",
+        trust: Trust::Trusted,
+    },
 ];
 
-fn event_list_topics(_raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'_>) -> HandlerResult {
+fn event_list_topics(
+    _raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut ObserveCtx<'_>,
+) -> HandlerResult {
     let page = result::<TopicList>(out)?;
     for (decl, subscribers) in ctx.registry().topic_decls() {
         page.topics.push(TopicEntry {
@@ -742,11 +933,20 @@ reflected_struct! {
 }
 
 static EVENT_TRUST: &[TextTrust] = &[
-    TextTrust { path: "events.topic", trust: Trust::Trusted },
-    TextTrust { path: "gaps", trust: Trust::Trusted },
+    TextTrust {
+        path: "events.topic",
+        trust: Trust::Trusted,
+    },
+    TextTrust {
+        path: "gaps",
+        trust: Trust::Trusted,
+    },
 ];
 
-fn topics_of(registry: &Registry, names: &[String]) -> Result<Vec<crate::events::TopicId>, CommandError> {
+fn topics_of(
+    registry: &Registry,
+    names: &[String],
+) -> Result<Vec<crate::events::TopicId>, CommandError> {
     names
         .iter()
         .map(|name| {
@@ -765,7 +965,11 @@ fn event_read(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'_>
         0 => LiveSettings::get(&registry.live.event_read_limit),
         limit => limit.min(LiveSettings::get(&registry.live.event_read_limit_max)),
     };
-    let read = registry.read_events(&topics, args.after, usize::try_from(limit).unwrap_or(usize::MAX));
+    let read = registry.read_events(
+        &topics,
+        args.after,
+        usize::try_from(limit).unwrap_or(usize::MAX),
+    );
     let page = result::<EventPage>(out)?;
     page.last = read.last;
     for record in read.events {
@@ -789,11 +993,18 @@ fn event_read(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'_>
     Ok(Applied::Done)
 }
 
-fn event_subscribe(raw: &dyn Reflect, _out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>) -> HandlerResult {
+fn event_subscribe(
+    raw: &dyn Reflect,
+    _out: &mut dyn Reflect,
+    ctx: &mut ControlCtx<'_>,
+) -> HandlerResult {
     let registry = ctx.site.registry;
     let topics = topics_of(registry, &args::<EventArgs>(raw)?.topics)?;
     let subscription = registry.subscribe(&topics).ok_or_else(|| {
-        CommandError::new(codes::LIMIT_EXCEEDED, t3dd_base::message!("too many subscriptions on this topic"))
+        CommandError::new(
+            codes::LIMIT_EXCEEDED,
+            t3dd_base::message!("too many subscriptions on this topic"),
+        )
     })?;
     if let Some(source) = ctx.site.source.as_deref_mut() {
         source.subscriptions.push(subscription);
@@ -801,7 +1012,11 @@ fn event_subscribe(raw: &dyn Reflect, _out: &mut dyn Reflect, ctx: &mut ControlC
     Ok(Applied::Done)
 }
 
-fn event_unsubscribe(raw: &dyn Reflect, _out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>) -> HandlerResult {
+fn event_unsubscribe(
+    raw: &dyn Reflect,
+    _out: &mut dyn Reflect,
+    ctx: &mut ControlCtx<'_>,
+) -> HandlerResult {
     let registry = ctx.site.registry;
     let topics = topics_of(registry, &args::<EventArgs>(raw)?.topics)?;
     registry.unsubscribe(&topics);
@@ -824,9 +1039,16 @@ reflected_struct! {
     }
 }
 
-static TOKEN_TRUST: &[TextTrust] = &[TextTrust { path: "tokens", trust: Trust::Trusted }];
+static TOKEN_TRUST: &[TextTrust] = &[TextTrust {
+    path: "tokens",
+    trust: Trust::Trusted,
+}];
 
-fn confirmation_list(_raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'_>) -> HandlerResult {
+fn confirmation_list(
+    _raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut ObserveCtx<'_>,
+) -> HandlerResult {
     let registry = ctx.registry();
     result::<ConfirmationList>(out)?.tokens = registry
         .confirmations
@@ -838,7 +1060,11 @@ fn confirmation_list(_raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut Observ
 }
 
 fn token_of(ctx: &ControlCtx<'_>, raw: &dyn Reflect) -> Result<u64, CommandError> {
-    let approve = ctx.site.source.as_deref().is_none_or(|source| source.grants().approve());
+    let approve = ctx
+        .site
+        .source
+        .as_deref()
+        .is_none_or(|source| source.grants().approve());
     if !approve {
         return Err(built(
             codes::PERMISSION_DENIED,
@@ -846,16 +1072,25 @@ fn token_of(ctx: &ControlCtx<'_>, raw: &dyn Reflect) -> Result<u64, CommandError
         ));
     }
     let text = &args::<TokenArgs>(raw)?.token;
-    u64::from_str_radix(text, 16).map_err(|_| built(codes::INVALID_ARGUMENTS, format!("not a token: {text}")))
+    u64::from_str_radix(text, 16)
+        .map_err(|_| built(codes::INVALID_ARGUMENTS, format!("not a token: {text}")))
 }
 
-fn confirmation_approve(raw: &dyn Reflect, _out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>) -> HandlerResult {
+fn confirmation_approve(
+    raw: &dyn Reflect,
+    _out: &mut dyn Reflect,
+    ctx: &mut ControlCtx<'_>,
+) -> HandlerResult {
     let token = token_of(ctx, raw)?;
     ctx.registry().approve(token)?;
     Ok(Applied::Done)
 }
 
-fn confirmation_reject(raw: &dyn Reflect, _out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>) -> HandlerResult {
+fn confirmation_reject(
+    raw: &dyn Reflect,
+    _out: &mut dyn Reflect,
+    ctx: &mut ControlCtx<'_>,
+) -> HandlerResult {
     let token = token_of(ctx, raw)?;
     ctx.registry().reject(token)?;
     Ok(Applied::Done)
@@ -905,13 +1140,20 @@ reflected_struct! {
     }
 }
 
-static HISTORY_TRUST: &[TextTrust] = &[TextTrust { path: "steps.command", trust: Trust::Trusted }];
+static HISTORY_TRUST: &[TextTrust] = &[TextTrust {
+    path: "steps.command",
+    trust: Trust::Trusted,
+}];
 
 fn document_of(text: &str) -> Result<DocumentId, CommandError> {
     DocumentId::parse(text).map_err(|_| unknown_document())
 }
 
-fn history_list(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'_>) -> HandlerResult {
+fn history_list(
+    raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut ObserveCtx<'_>,
+) -> HandlerResult {
     let document = document_of(&args::<HistoryArgs>(raw)?.document)?;
     let steps = ctx
         .site
@@ -933,7 +1175,11 @@ fn history_list(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'
     Ok(Applied::Done)
 }
 
-fn history_get(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'_>) -> HandlerResult {
+fn history_get(
+    raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut ObserveCtx<'_>,
+) -> HandlerResult {
     let args = args::<HistoryArgs>(raw)?;
     let wanted = args.step.ok_or_else(crate::history::unknown_step)?;
     history_list(raw, out, ctx)?;
@@ -949,16 +1195,23 @@ fn history_edit(
     raw: &dyn Reflect,
     out: &mut dyn Reflect,
     ctx: &mut EditCtx<'_>,
-    act: fn(&mut crate::history::HistoryStore, DocumentId, &HistoryArgs, &mut OpenDocuments, t3dd_base::TickIndex) -> Result<crate::history::HistoryOutcome, CommandError>,
+    act: fn(
+        &mut crate::history::HistoryStore,
+        DocumentId,
+        &HistoryArgs,
+        &mut OpenDocuments,
+        t3dd_base::TickIndex,
+    ) -> Result<crate::history::HistoryOutcome, CommandError>,
 ) -> HandlerResult {
     let args = args::<HistoryArgs>(raw)?;
     let document = document_of(&args.document)?;
     let tick = ctx.site.tick;
     let EditCtx { world, steps, .. } = ctx;
     let store = steps.store().ok_or_else(unknown_document)?;
-    let outcome = crate::context::with_resource_mut::<OpenDocuments, _>(&mut **world, |documents| {
-        act(store, document, args, documents, tick)
-    })??;
+    let outcome =
+        crate::context::with_resource_mut::<OpenDocuments, _>(&mut **world, |documents| {
+            act(store, document, args, documents, tick)
+        })??;
     let page = result::<HistoryPage>(out)?;
     page.revision = outcome.revision.0;
     page.bytes = outcome.bytes;
@@ -996,15 +1249,25 @@ fn history_undo(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut EditCtx<'_>)
 }
 
 fn history_redo(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut EditCtx<'_>) -> HandlerResult {
-    history_edit(raw, out, ctx, |store, document, _, documents, tick| store.redo(document, documents, tick))
+    history_edit(raw, out, ctx, |store, document, _, documents, tick| {
+        store.redo(document, documents, tick)
+    })
 }
 
 fn history_clear(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut EditCtx<'_>) -> HandlerResult {
-    history_edit(raw, out, ctx, |store, document, _, _, _| store.clear(document))
+    history_edit(raw, out, ctx, |store, document, _, _, _| {
+        store.clear(document)
+    })
 }
 
-fn history_restore(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut EditCtx<'_>) -> HandlerResult {
-    history_edit(raw, out, ctx, |store, document, _, _, _| store.restore(document))
+fn history_restore(
+    raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut EditCtx<'_>,
+) -> HandlerResult {
+    history_edit(raw, out, ctx, |store, document, _, _, _| {
+        store.restore(document)
+    })
 }
 
 reflected_struct! {
@@ -1029,30 +1292,72 @@ reflected_struct! {
     }
 }
 
-static GESTURE_TRUST: &[TextTrust] = &[TextTrust { path: "gestures", trust: Trust::Untrusted }];
+static GESTURE_TRUST: &[TextTrust] = &[TextTrust {
+    path: "gestures",
+    trust: Trust::Untrusted,
+}];
 
-fn gesture_open(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>) -> HandlerResult {
+fn gesture_open(
+    raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut ControlCtx<'_>,
+) -> HandlerResult {
     let args = args::<GestureArgs>(raw)?;
     let document = args.document.as_deref().map(document_of).transpose()?;
     let registry = ctx.site.registry;
     let now = registry.clock.now().0;
     let max_open = LiveSettings::get(&registry.live.gesture_max_open);
-    let gestures = ctx.site.gestures.as_deref_mut().ok_or_else(crate::context::no_world)?;
+    let gestures = ctx
+        .site
+        .gestures
+        .as_deref_mut()
+        .ok_or_else(crate::context::no_world)?;
     let id = gestures
-        .open(document, crate::ids::SourceId::ENGINE, "gesture.open", now, max_open)
-        .ok_or_else(|| CommandError::new(codes::LIMIT_EXCEEDED, t3dd_base::message!("too many gestures are open on this track")))?;
+        .open(
+            document,
+            crate::ids::SourceId::ENGINE,
+            "gesture.open",
+            now,
+            max_open,
+        )
+        .ok_or_else(|| {
+            CommandError::new(
+                codes::LIMIT_EXCEEDED,
+                t3dd_base::message!("too many gestures are open on this track"),
+            )
+        })?;
     result::<GestureList>(out)?.opened = id.0;
     Ok(Applied::Done)
 }
 
-fn gesture_close(raw: &dyn Reflect, _out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>) -> HandlerResult {
+fn gesture_close(
+    raw: &dyn Reflect,
+    _out: &mut dyn Reflect,
+    ctx: &mut ControlCtx<'_>,
+) -> HandlerResult {
     let id = crate::ids::GestureId(args::<GestureArgs>(raw)?.id);
-    let gestures = ctx.site.gestures.as_deref_mut().ok_or_else(crate::context::no_world)?;
-    Ok(if gestures.close(id) { Applied::Done } else { Applied::Unchanged })
+    let gestures = ctx
+        .site
+        .gestures
+        .as_deref_mut()
+        .ok_or_else(crate::context::no_world)?;
+    Ok(if gestures.close(id) {
+        Applied::Done
+    } else {
+        Applied::Unchanged
+    })
 }
 
-fn gesture_list(_raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>) -> HandlerResult {
-    let gestures = ctx.site.gestures.as_deref_mut().ok_or_else(crate::context::no_world)?;
+fn gesture_list(
+    _raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut ControlCtx<'_>,
+) -> HandlerResult {
+    let gestures = ctx
+        .site
+        .gestures
+        .as_deref_mut()
+        .ok_or_else(crate::context::no_world)?;
     result::<GestureList>(out)?.gestures = gestures
         .open
         .iter()
@@ -1060,7 +1365,9 @@ fn gesture_list(_raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ControlCtx<
             format!(
                 "{} {} {}",
                 gesture.id.0,
-                gesture.document.map_or_else(|| "-".to_owned(), |document| document.to_string()),
+                gesture
+                    .document
+                    .map_or_else(|| "-".to_owned(), |document| document.to_string()),
                 gesture.label
             )
         })
@@ -1086,13 +1393,25 @@ reflected_struct! {
     }
 }
 
-static BACKUP_TRUST: &[TextTrust] = &[TextTrust { path: "copies", trust: Trust::Untrusted }];
+static BACKUP_TRUST: &[TextTrust] = &[TextTrust {
+    path: "copies",
+    trust: Trust::Untrusted,
+}];
 
 fn path_of(text: &str) -> Result<StoragePath, CommandError> {
-    StoragePath::parse(text).ok_or_else(|| built(codes::INVALID_ARGUMENTS, format!("not a logical path `root:relative`: {text}")))
+    StoragePath::parse(text).ok_or_else(|| {
+        built(
+            codes::INVALID_ARGUMENTS,
+            format!("not a logical path `root:relative`: {text}"),
+        )
+    })
 }
 
-fn backup_list(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'_>) -> HandlerResult {
+fn backup_list(
+    raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut ObserveCtx<'_>,
+) -> HandlerResult {
     let path = path_of(&args::<BackupArgs>(raw)?.path)?;
     let mut copies = persist::copies_of(ctx.registry().storage(), &path)?;
     copies.reverse();
@@ -1100,14 +1419,21 @@ fn backup_list(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'_
     Ok(Applied::Done)
 }
 
-fn backup_restore(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut PersistCtx<'_>) -> HandlerResult {
+fn backup_restore(
+    raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut PersistCtx<'_>,
+) -> HandlerResult {
     let args = args::<BackupArgs>(raw)?;
     let path = path_of(&args.path)?;
     let mut copies = persist::copies_of(ctx.storage(), &path)?;
     copies.reverse();
     let rank = usize::try_from(args.copy.max(1) - 1).unwrap_or(usize::MAX);
     let copy = copies.get(rank).ok_or_else(|| {
-        CommandError::new(codes::UNKNOWN_COPY, t3dd_base::message!("no kept copy of that number"; hint_command = "backup.list"))
+        CommandError::new(
+            codes::UNKNOWN_COPY,
+            t3dd_base::message!("no kept copy of that number"; hint_command = "backup.list"),
+        )
     })?;
     let bytes = ctx
         .storage()
@@ -1136,9 +1462,16 @@ reflected_struct! {
     }
 }
 
-static PENDING_TRUST: &[TextTrust] = &[TextTrust { path: "writes", trust: Trust::Untrusted }];
+static PENDING_TRUST: &[TextTrust] = &[TextTrust {
+    path: "writes",
+    trust: Trust::Untrusted,
+}];
 
-fn pending_list(_raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'_>) -> HandlerResult {
+fn pending_list(
+    _raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut ObserveCtx<'_>,
+) -> HandlerResult {
     result::<PendingList>(out)?.writes = persist::pending_list(ctx.registry().storage())?
         .into_iter()
         .map(|write| {
@@ -1149,11 +1482,23 @@ fn pending_list(_raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<
     Ok(Applied::Done)
 }
 
-fn pending_resume(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut PersistCtx<'_>) -> HandlerResult {
+fn pending_resume(
+    raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut PersistCtx<'_>,
+) -> HandlerResult {
     let args = args::<PendingArgs>(raw)?;
     let registry = ctx.site.registry;
-    let outcomes = persist::resume(ctx.storage(), args.batch.as_deref(), args.accept, &registry.persist_options())?;
-    if outcomes.iter().any(|outcome| outcome.kind == persist::ResumeKind::Torn) {
+    let outcomes = persist::resume(
+        ctx.storage(),
+        args.batch.as_deref(),
+        args.accept,
+        &registry.persist_options(),
+    )?;
+    if outcomes
+        .iter()
+        .any(|outcome| outcome.kind == persist::ResumeKind::Torn)
+    {
         return Err(CommandError::new(
             codes::WRITE_TORN,
             t3dd_base::message!("an interrupted write can neither complete nor roll back"; hint_command = "backup.restore"),
@@ -1163,7 +1508,11 @@ fn pending_resume(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut PersistCtx
         .iter()
         .map(|outcome| format!("{} {}", outcome.batch, outcome.kind.as_str()))
         .collect();
-    Ok(if outcomes.is_empty() { Applied::Unchanged } else { Applied::Done })
+    Ok(if outcomes.is_empty() {
+        Applied::Unchanged
+    } else {
+        Applied::Done
+    })
 }
 
 reflected_struct! {
@@ -1210,7 +1559,11 @@ reflected_struct! {
     }
 }
 
-fn play_player_list(_raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'_>) -> HandlerResult {
+fn play_player_list(
+    _raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut ObserveCtx<'_>,
+) -> HandlerResult {
     let players = ctx.with_module_state::<PlayerTable, _>(|table| {
         table
             .rows()
@@ -1231,41 +1584,63 @@ fn play_player_list(_raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut Observe
     Ok(Applied::Done)
 }
 
-fn play_player_add(_raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>) -> HandlerResult {
+fn play_player_add(
+    _raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut ControlCtx<'_>,
+) -> HandlerResult {
     let added = ctx.with_module_state::<PlayerTable, _>(|table| table.add(true))?;
     let player = added.ok_or_else(|| {
-        CommandError::new(codes::TOO_MANY_PLAYERS, t3dd_base::message!("the table of players of this world is full"))
+        CommandError::new(
+            codes::TOO_MANY_PLAYERS,
+            t3dd_base::message!("the table of players of this world is full"),
+        )
     })?;
     result::<PlayerList>(out)?.player = player.to_raw();
     Ok(Applied::Done)
 }
 
-fn play_player_remove(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>) -> HandlerResult {
+fn play_player_remove(
+    raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut ControlCtx<'_>,
+) -> HandlerResult {
     let player = PlayerId::from_raw(args::<PlayArgs>(raw)?.player);
     let removed = ctx.with_module_state::<PlayerTable, _>(|table| table.remove(player))?;
     result::<PlayerList>(out)?.player = player.to_raw();
-    Ok(if removed { Applied::Done } else { Applied::Unchanged })
+    Ok(if removed {
+        Applied::Done
+    } else {
+        Applied::Unchanged
+    })
 }
 
-fn play_binding_set(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>) -> HandlerResult {
+fn play_binding_set(
+    raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut ControlCtx<'_>,
+) -> HandlerResult {
     let args = args::<PlayArgs>(raw)?;
     let track = track_of(args.track);
     let player = PlayerId::from_raw(args.player);
     let registry = ctx.site.registry;
     let known = registry
         .track(track)
-        .map_or(PlayerKnown::Unknown, |inbound| inbound.players.knows(player));
+        .map_or(PlayerKnown::Unknown, |inbound| {
+            inbound.players.knows(player)
+        });
     if known != PlayerKnown::Known {
         return Err(CommandError::new(
             codes::UNKNOWN_PLAYER,
             t3dd_base::message!("the published list of players does not know that player"; hint_command = "play.player.list"),
         ));
     }
-    let source = ctx
-        .site
-        .source
-        .as_deref_mut()
-        .ok_or_else(|| built(codes::UNAVAILABLE, "a binding belongs to the source that calls".to_owned()))?;
+    let source = ctx.site.source.as_deref_mut().ok_or_else(|| {
+        built(
+            codes::UNAVAILABLE,
+            "a binding belongs to the source that calls".to_owned(),
+        )
+    })?;
     if source.bindings.player(track) == player {
         return Ok(Applied::Unchanged);
     }
@@ -1274,14 +1649,20 @@ fn play_binding_set(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ControlC
     Ok(Applied::Done)
 }
 
-fn play_binding_get(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'_>) -> HandlerResult {
+fn play_binding_get(
+    raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut ObserveCtx<'_>,
+) -> HandlerResult {
     let track = track_of(args::<PlayArgs>(raw)?.track);
     let registry = ctx.site.registry;
     let player = ctx
         .site
         .source
         .as_deref()
-        .map_or(PlayerId::FIRST_LOCAL, |source| source.bindings.player(track));
+        .map_or(PlayerId::FIRST_LOCAL, |source| {
+            source.bindings.player(track)
+        });
     let removed = registry
         .track(track)
         .is_some_and(|inbound| inbound.players.knows(player) == PlayerKnown::Removed);
@@ -1314,7 +1695,10 @@ fn plan_persist(raw: &dyn Reflect, ctx: &mut ObserveCtx<'_>) -> Result<Plan, Com
     Ok(plan)
 }
 
-const EMPTY: &[Example] = &[Example { args: "{}", result: None }];
+const EMPTY: &[Example] = &[Example {
+    args: "{}",
+    result: None,
+}];
 
 macro_rules! desc {
     ($ty:ty) => {
@@ -1322,90 +1706,510 @@ macro_rules! desc {
     };
 }
 
-static COMMAND_LIST: CommandDecl = CommandDecl::new("command.list", "List the commands, a page of the index: name, summary, class, phase, module, availability.", desc!(ListArgs), desc!(ListResult), Entry::Observe(command_list))
-    .phase(Phase::Immediate).examples(&[Example { args: "{\"domain\":\"job\"}", result: None }]).text_trust(INDEX_TRUST).idempotent();
-static COMMAND_SEARCH: CommandDecl = CommandDecl::new("command.search", "Find commands by what they do, in common English words; best first.", desc!(SearchArgs), desc!(SearchResult), Entry::Observe(command_search))
-    .phase(Phase::Immediate).examples(&[Example { args: "{\"query\":\"undo the last edit\"}", result: None }]).text_trust(SEARCH_TRUST);
-static COMMAND_DESCRIBE: CommandDecl = CommandDecl::new("command.describe", "Describe a command: schemas, details, examples, errors, class, phase, undo.", desc!(NameArgs), desc!(JsonText), Entry::Observe(command_describe))
-    .phase(Phase::Immediate).examples(&[Example { args: "{\"name\":\"command.list\"}", result: None }]).text_trust(JSON_TRUST);
-static COMMAND_GET_CATALOG: CommandDecl = CommandDecl::new("command.get_catalog", "Give the catalogue, index or full, with its fingerprint and its level of texts.", desc!(CatalogArgs), desc!(CatalogResult), Entry::Observe(command_get_catalog))
-    .phase(Phase::Immediate).examples(&[Example { args: "{\"format\":\"index\",\"fingerprint_only\":true}", result: None }]).text_trust(CATALOG_TRUST);
-static COMMAND_STATUS: CommandDecl = CommandDecl::new("command.status", "Count the queues, the deferred and slow commands, the builds of the catalogue.", desc!(NoArgs), desc!(StatusResult), Entry::Observe(command_status))
-    .phase(Phase::Immediate).examples(EMPTY);
-static COMMAND_TIME_BASE_LIST: CommandDecl = CommandDecl::new("command.time_base.list", "List the time bases registered: sequences, audio clocks, sources of time codes.", desc!(NoArgs), desc!(TimeBaseList), Entry::Observe(command_time_base_list))
-    .phase(Phase::Immediate).examples(EMPTY).text_trust(TIME_BASE_TRUST);
-static SESSION_INFO: CommandDecl = CommandDecl::new("session.info", "Say what the host is: kind, output, capabilities, level of API, catalogue.", desc!(NoArgs), desc!(SessionInfo), Entry::Observe(session_info))
-    .phase(Phase::Immediate).examples(EMPTY).text_trust(SESSION_TRUST);
-static SESSION_LIST_CALLS: CommandDecl = CommandDecl::new("session.list_calls", "List the calls applied on a track, in their total order.", desc!(TrackArgs), desc!(CallList), Entry::Observe(session_list_calls))
-    .phase(Phase::Immediate).examples(EMPTY).text_trust(CALLS_TRUST);
-static SESSION_EXPORT_SCRIPT: CommandDecl = CommandDecl::new("session.export_script", "Export the calls of this source as a script that replays them.", desc!(TrackArgs), desc!(JsonText), Entry::Observe(session_export_script))
-    .phase(Phase::Immediate).examples(EMPTY).text_trust(JSON_TRUST);
-static SCRIPT_VALIDATE: CommandDecl = CommandDecl::new("script.validate", "Check a script before running it: names, modules, arguments, by line.", desc!(ScriptArgs), desc!(ScriptErrors), Entry::Observe(script_validate))
-    .phase(Phase::Immediate).examples(&[Example { args: "{\"script\":\"\"}", result: None }]).text_trust(SCRIPT_TRUST);
-static JOB_STATUS: CommandDecl = CommandDecl::new("job.status", "Read the state, the progress and, once over, the result of a job.", desc!(JobArgs), desc!(JobReport), Entry::Observe(job_status))
-    .phase(Phase::Immediate).examples(&[Example { args: "{\"id\":\"0v1\"}", result: None }]).text_trust(JOB_TRUST).alloc_free();
-static JOB_WAIT: CommandDecl = CommandDecl::new("job.wait", "Wait a bounded time for a job; answers running with its progress, never blocks.", desc!(JobArgs), desc!(JobReport), Entry::Observe(job_wait))
-    .phase(Phase::Immediate).examples(&[Example { args: "{\"id\":\"0v1\",\"wait_ms\":500}", result: None }]).text_trust(JOB_TRUST);
-static JOB_CANCEL: CommandDecl = CommandDecl::new("job.cancel", "Stop a job; says whether it stopped or had already ended.", desc!(JobArgs), desc!(JobReport), Entry::Control(job_cancel))
-    .phase(Phase::Immediate).examples(&[Example { args: "{\"id\":\"0v1\"}", result: None }]).text_trust(JOB_TRUST).plan(plan_by_name);
-static JOB_PAUSE: CommandDecl = CommandDecl::new("job.pause", "Pause a resumable job: it keeps its progress.", desc!(JobArgs), desc!(JobReport), Entry::Control(job_pause))
-    .phase(Phase::Immediate).examples(&[Example { args: "{\"id\":\"0v1\"}", result: None }]).text_trust(JOB_TRUST).plan(plan_by_name);
-static JOB_RESUME: CommandDecl = CommandDecl::new("job.resume", "Resume a paused job, or a job from its checkpoint after a relaunch.", desc!(JobArgs), desc!(JobReport), Entry::Control(job_resume))
-    .phase(Phase::Immediate).examples(&[Example { args: "{\"id\":\"0v1\"}", result: None }]).text_trust(JOB_TRUST).plan(plan_by_name);
-static JOB_LIST: CommandDecl = CommandDecl::new("job.list", "List the checkpoints of resumable jobs found on the disk.", desc!(JobListArgs), desc!(JobList), Entry::Observe(job_list))
-    .phase(Phase::Immediate).examples(&[Example { args: "{\"resumable\":true}", result: None }]).text_trust(JOB_TRUST);
-static EVENT_LIST_TOPICS: CommandDecl = CommandDecl::new("event.list_topics", "List the topics of events, their payloads and their subscribers.", desc!(NoArgs), desc!(TopicList), Entry::Observe(event_list_topics))
-    .phase(Phase::Immediate).examples(EMPTY).text_trust(TOPIC_TRUST);
-static EVENT_READ: CommandDecl = CommandDecl::new("event.read", "Read the events of topics after a number; gaps are said, never silent.", desc!(EventArgs), desc!(EventPage), Entry::Observe(event_read))
-    .phase(Phase::Immediate).examples(&[Example { args: "{\"topics\":[\"job.finished\"]}", result: None }]).text_trust(EVENT_TRUST);
-static EVENT_SUBSCRIBE: CommandDecl = CommandDecl::new("event.subscribe", "Subscribe to topics: their events are kept for the readers.", desc!(EventArgs), desc!(NoResult), Entry::Control(event_subscribe))
-    .phase(Phase::Immediate).examples(&[Example { args: "{\"topics\":[\"job.finished\"]}", result: None }]).plan(plan_by_name);
-static EVENT_UNSUBSCRIBE: CommandDecl = CommandDecl::new("event.unsubscribe", "End a subscription to topics.", desc!(EventArgs), desc!(NoResult), Entry::Control(event_unsubscribe))
-    .phase(Phase::Immediate).examples(&[Example { args: "{\"topics\":[\"job.finished\"]}", result: None }]).plan(plan_by_name);
-static CONFIRMATION_LIST: CommandDecl = CommandDecl::new("confirmation.list", "List the confirmations that wait for a person.", desc!(NoArgs), desc!(ConfirmationList), Entry::Observe(confirmation_list))
-    .phase(Phase::Immediate).examples(EMPTY).text_trust(TOKEN_TRUST);
-static CONFIRMATION_APPROVE: CommandDecl = CommandDecl::new("confirmation.approve", "Approve a command that waits for a person; needs the scope approve.", desc!(TokenArgs), desc!(NoResult), Entry::Control(confirmation_approve))
-    .phase(Phase::Immediate).examples(&[Example { args: "{\"token\":\"100000001\"}", result: None }]).plan(plan_by_name);
-static CONFIRMATION_REJECT: CommandDecl = CommandDecl::new("confirmation.reject", "Refuse a command that waits for a person; its caller gets cancelled.", desc!(TokenArgs), desc!(NoResult), Entry::Control(confirmation_reject))
-    .phase(Phase::Immediate).examples(&[Example { args: "{\"token\":\"100000001\"}", result: None }]).plan(plan_by_name);
-static HISTORY_LIST: CommandDecl = CommandDecl::new("history.list", "List the steps of the history of a document, applied or undone.", desc!(HistoryArgs), desc!(HistoryPage), Entry::Observe(history_list))
-    .examples(&[Example { args: "{\"document\":\"0v1\"}", result: None }]).text_trust(HISTORY_TRUST);
-static HISTORY_GET: CommandDecl = CommandDecl::new("history.get", "Give one step of the history of a document.", desc!(HistoryArgs), desc!(HistoryPage), Entry::Observe(history_get))
-    .examples(&[Example { args: "{\"document\":\"0v1\",\"step\":1}", result: None }]).text_trust(HISTORY_TRUST);
-static HISTORY_UNDO: CommandDecl = CommandDecl::new("history.undo", "Undo the last step of a document, or down to a step with cascade.", desc!(HistoryArgs), desc!(HistoryPage), Entry::Edit(history_undo))
-    .examples(&[Example { args: "{\"document\":\"0v1\"}", result: None }]).text_trust(HISTORY_TRUST).plan(plan_by_name)
-    .errors(&[&codes::SELECTIVE_UNDO_BLOCKED, &codes::NOTHING_TO_UNDO, &codes::UNKNOWN_STEP, &codes::STEP_FAILED]);
-static HISTORY_REDO: CommandDecl = CommandDecl::new("history.redo", "Redo the last undone step of a document.", desc!(HistoryArgs), desc!(HistoryPage), Entry::Edit(history_redo))
-    .examples(&[Example { args: "{\"document\":\"0v1\"}", result: None }]).text_trust(HISTORY_TRUST).plan(plan_by_name);
-static HISTORY_CLEAR: CommandDecl = CommandDecl::new("history.clear", "Set the steps of a document aside; history.restore puts them back.", desc!(HistoryArgs), desc!(HistoryPage), Entry::Edit(history_clear))
-    .examples(&[Example { args: "{\"document\":\"0v1\"}", result: None }]).text_trust(HISTORY_TRUST).plan(plan_by_name).undo(crate::decl::UndoKind::Recoverable);
-static HISTORY_RESTORE: CommandDecl = CommandDecl::new("history.restore", "Put the steps set aside back under the steps done since.", desc!(HistoryArgs), desc!(HistoryPage), Entry::Edit(history_restore))
-    .examples(&[Example { args: "{\"document\":\"0v1\"}", result: None }]).text_trust(HISTORY_TRUST).plan(plan_by_name).errors(&[&codes::NOTHING_TO_RESTORE]);
-static GESTURE_LIST: CommandDecl = CommandDecl::new("gesture.list", "List the gestures open on a track.", desc!(GestureArgs), desc!(GestureList), Entry::Control(gesture_list))
-    .examples(EMPTY).text_trust(GESTURE_TRUST).plan(plan_by_name);
-static GESTURE_OPEN: CommandDecl = CommandDecl::new("gesture.open", "Open a gesture: the edits of its source until it closes make one step.", desc!(GestureArgs), desc!(GestureList), Entry::Control(gesture_open))
-    .examples(&[Example { args: "{\"label\":\"drag\"}", result: None }]).text_trust(GESTURE_TRUST).plan(plan_by_name);
-static GESTURE_CLOSE: CommandDecl = CommandDecl::new("gesture.close", "Close a gesture.", desc!(GestureArgs), desc!(GestureList), Entry::Control(gesture_close))
-    .examples(&[Example { args: "{\"id\":1}", result: None }]).text_trust(GESTURE_TRUST).plan(plan_by_name);
-static BACKUP_LIST: CommandDecl = CommandDecl::new("backup.list", "List the kept copies of a file, newest first.", desc!(BackupArgs), desc!(BackupList), Entry::Observe(backup_list))
-    .phase(Phase::Immediate).examples(&[Example { args: "{\"path\":\"project:scenes/a.toml\"}", result: None }]).text_trust(BACKUP_TRUST);
-static BACKUP_RESTORE: CommandDecl = CommandDecl::new("backup.restore", "Put a kept copy back; the version it replaces is kept in turn.", desc!(BackupArgs), desc!(BackupList), Entry::Persist(backup_restore))
-    .examples(&[Example { args: "{\"path\":\"project:scenes/a.toml\",\"copy\":1}", result: None }]).text_trust(BACKUP_TRUST).plan(plan_persist)
-    .undo(crate::decl::UndoKind::Recoverable).errors(&[&codes::UNKNOWN_COPY]);
-static PERSIST_PENDING_LIST: CommandDecl = CommandDecl::new("persist.pending.list", "List the interrupted writes and what their resume would do.", desc!(NoArgs), desc!(PendingList), Entry::Observe(pending_list))
-    .phase(Phase::Immediate).examples(EMPTY).text_trust(PENDING_TRUST);
-static PERSIST_PENDING_RESUME: CommandDecl = CommandDecl::new("persist.pending.resume", "Complete or roll back the interrupted writes, or keep the disk with accept.", desc!(PendingArgs), desc!(PendingList), Entry::Persist(pending_resume))
-    .examples(EMPTY).text_trust(PENDING_TRUST).plan(plan_persist).undo(crate::decl::UndoKind::Recoverable).errors(&[&codes::WRITE_TORN]);
-static PLAY_PLAYER_LIST: CommandDecl = CommandDecl::new("play.player.list", "List the players of the world of a track and their counters.", desc!(PlayArgs), desc!(PlayerList), Entry::Observe(play_player_list))
-    .examples(EMPTY);
-static PLAY_PLAYER_ADD: CommandDecl = CommandDecl::new("play.player.add", "Add a local player to the world of a track: the next number, never reused.", desc!(PlayArgs), desc!(PlayerList), Entry::Control(play_player_add))
-    .examples(EMPTY).plan(plan_by_name).errors(&[&codes::TOO_MANY_PLAYERS]);
-static PLAY_PLAYER_REMOVE: CommandDecl = CommandDecl::new("play.player.remove", "Remove a player; its actions still dated are refused.", desc!(PlayArgs), desc!(PlayerList), Entry::Control(play_player_remove))
-    .examples(&[Example { args: "{\"player\":1}", result: None }]).plan(plan_by_name);
-static PLAY_BINDING_SET: CommandDecl = CommandDecl::new("play.binding.set", "Bind the calling source to a player for its game actions on a track.", desc!(PlayArgs), desc!(PlayerList), Entry::Control(play_binding_set))
-    .phase(Phase::Immediate).examples(&[Example { args: "{\"player\":0}", result: None }]).plan(plan_by_name).errors(&[&codes::UNKNOWN_PLAYER]);
-static PLAY_BINDING_GET: CommandDecl = CommandDecl::new("play.binding.get", "Say the player the calling source is bound to, and whether it was removed.", desc!(PlayArgs), desc!(PlayerList), Entry::Observe(play_binding_get))
-    .phase(Phase::Immediate).examples(EMPTY);
+static COMMAND_LIST: CommandDecl = CommandDecl::new(
+    "command.list",
+    "List the commands, a page of the index: name, summary, class, phase, module, availability.",
+    desc!(ListArgs),
+    desc!(ListResult),
+    Entry::Observe(command_list),
+)
+.phase(Phase::Immediate)
+.examples(&[Example {
+    args: "{\"domain\":\"job\"}",
+    result: None,
+}])
+.text_trust(INDEX_TRUST)
+.idempotent();
+static COMMAND_SEARCH: CommandDecl = CommandDecl::new(
+    "command.search",
+    "Find commands by what they do, in common English words; best first.",
+    desc!(SearchArgs),
+    desc!(SearchResult),
+    Entry::Observe(command_search),
+)
+.phase(Phase::Immediate)
+.examples(&[Example {
+    args: "{\"query\":\"undo the last edit\"}",
+    result: None,
+}])
+.text_trust(SEARCH_TRUST);
+static COMMAND_DESCRIBE: CommandDecl = CommandDecl::new(
+    "command.describe",
+    "Describe a command: schemas, details, examples, errors, class, phase, undo.",
+    desc!(NameArgs),
+    desc!(JsonText),
+    Entry::Observe(command_describe),
+)
+.phase(Phase::Immediate)
+.examples(&[Example {
+    args: "{\"name\":\"command.list\"}",
+    result: None,
+}])
+.text_trust(JSON_TRUST);
+static COMMAND_GET_CATALOG: CommandDecl = CommandDecl::new(
+    "command.get_catalog",
+    "Give the catalogue, index or full, with its fingerprint and its level of texts.",
+    desc!(CatalogArgs),
+    desc!(CatalogResult),
+    Entry::Observe(command_get_catalog),
+)
+.phase(Phase::Immediate)
+.examples(&[Example {
+    args: "{\"format\":\"index\",\"fingerprint_only\":true}",
+    result: None,
+}])
+.text_trust(CATALOG_TRUST);
+static COMMAND_STATUS: CommandDecl = CommandDecl::new(
+    "command.status",
+    "Count the queues, the deferred and slow commands, the builds of the catalogue.",
+    desc!(NoArgs),
+    desc!(StatusResult),
+    Entry::Observe(command_status),
+)
+.phase(Phase::Immediate)
+.examples(EMPTY);
+static COMMAND_TIME_BASE_LIST: CommandDecl = CommandDecl::new(
+    "command.time_base.list",
+    "List the time bases registered: sequences, audio clocks, sources of time codes.",
+    desc!(NoArgs),
+    desc!(TimeBaseList),
+    Entry::Observe(command_time_base_list),
+)
+.phase(Phase::Immediate)
+.examples(EMPTY)
+.text_trust(TIME_BASE_TRUST);
+static SESSION_INFO: CommandDecl = CommandDecl::new(
+    "session.info",
+    "Say what the host is: kind, output, capabilities, level of API, catalogue.",
+    desc!(NoArgs),
+    desc!(SessionInfo),
+    Entry::Observe(session_info),
+)
+.phase(Phase::Immediate)
+.examples(EMPTY)
+.text_trust(SESSION_TRUST);
+static SESSION_LIST_CALLS: CommandDecl = CommandDecl::new(
+    "session.list_calls",
+    "List the calls applied on a track, in their total order.",
+    desc!(TrackArgs),
+    desc!(CallList),
+    Entry::Observe(session_list_calls),
+)
+.phase(Phase::Immediate)
+.examples(EMPTY)
+.text_trust(CALLS_TRUST);
+static SESSION_EXPORT_SCRIPT: CommandDecl = CommandDecl::new(
+    "session.export_script",
+    "Export the calls of this source as a script that replays them.",
+    desc!(TrackArgs),
+    desc!(JsonText),
+    Entry::Observe(session_export_script),
+)
+.phase(Phase::Immediate)
+.examples(EMPTY)
+.text_trust(JSON_TRUST);
+static SCRIPT_VALIDATE: CommandDecl = CommandDecl::new(
+    "script.validate",
+    "Check a script before running it: names, modules, arguments, by line.",
+    desc!(ScriptArgs),
+    desc!(ScriptErrors),
+    Entry::Observe(script_validate),
+)
+.phase(Phase::Immediate)
+.examples(&[Example {
+    args: "{\"script\":\"\"}",
+    result: None,
+}])
+.text_trust(SCRIPT_TRUST);
+static JOB_STATUS: CommandDecl = CommandDecl::new(
+    "job.status",
+    "Read the state, the progress and, once over, the result of a job.",
+    desc!(JobArgs),
+    desc!(JobReport),
+    Entry::Observe(job_status),
+)
+.phase(Phase::Immediate)
+.examples(&[Example {
+    args: "{\"id\":\"0v1\"}",
+    result: None,
+}])
+.text_trust(JOB_TRUST);
+static JOB_WAIT: CommandDecl = CommandDecl::new(
+    "job.wait",
+    "Wait a bounded time for a job; answers running with its progress, never blocks.",
+    desc!(JobArgs),
+    desc!(JobReport),
+    Entry::Observe(job_wait),
+)
+.phase(Phase::Immediate)
+.examples(&[Example {
+    args: "{\"id\":\"0v1\",\"wait_ms\":500}",
+    result: None,
+}])
+.text_trust(JOB_TRUST);
+static JOB_CANCEL: CommandDecl = CommandDecl::new(
+    "job.cancel",
+    "Stop a job; says whether it stopped or had already ended.",
+    desc!(JobArgs),
+    desc!(JobReport),
+    Entry::Control(job_cancel),
+)
+.phase(Phase::Immediate)
+.examples(&[Example {
+    args: "{\"id\":\"0v1\"}",
+    result: None,
+}])
+.text_trust(JOB_TRUST)
+.plan(plan_by_name);
+static JOB_PAUSE: CommandDecl = CommandDecl::new(
+    "job.pause",
+    "Pause a resumable job: it keeps its progress.",
+    desc!(JobArgs),
+    desc!(JobReport),
+    Entry::Control(job_pause),
+)
+.phase(Phase::Immediate)
+.examples(&[Example {
+    args: "{\"id\":\"0v1\"}",
+    result: None,
+}])
+.text_trust(JOB_TRUST)
+.plan(plan_by_name);
+static JOB_RESUME: CommandDecl = CommandDecl::new(
+    "job.resume",
+    "Resume a paused job, or a job from its checkpoint after a relaunch.",
+    desc!(JobArgs),
+    desc!(JobReport),
+    Entry::Control(job_resume),
+)
+.phase(Phase::Immediate)
+.examples(&[Example {
+    args: "{\"id\":\"0v1\"}",
+    result: None,
+}])
+.text_trust(JOB_TRUST)
+.plan(plan_by_name);
+static JOB_LIST: CommandDecl = CommandDecl::new(
+    "job.list",
+    "List the checkpoints of resumable jobs found on the disk.",
+    desc!(JobListArgs),
+    desc!(JobList),
+    Entry::Observe(job_list),
+)
+.phase(Phase::Immediate)
+.examples(&[Example {
+    args: "{\"resumable\":true}",
+    result: None,
+}])
+.text_trust(JOB_LIST_TRUST);
+static EVENT_LIST_TOPICS: CommandDecl = CommandDecl::new(
+    "event.list_topics",
+    "List the topics of events, their payloads and their subscribers.",
+    desc!(NoArgs),
+    desc!(TopicList),
+    Entry::Observe(event_list_topics),
+)
+.phase(Phase::Immediate)
+.examples(EMPTY)
+.text_trust(TOPIC_TRUST);
+static EVENT_READ: CommandDecl = CommandDecl::new(
+    "event.read",
+    "Read the events of topics after a number; gaps are said, never silent.",
+    desc!(EventArgs),
+    desc!(EventPage),
+    Entry::Observe(event_read),
+)
+.phase(Phase::Immediate)
+.examples(&[Example {
+    args: "{\"topics\":[\"job.finished\"]}",
+    result: None,
+}])
+.text_trust(EVENT_TRUST);
+static EVENT_SUBSCRIBE: CommandDecl = CommandDecl::new(
+    "event.subscribe",
+    "Subscribe to topics: their events are kept for the readers.",
+    desc!(EventArgs),
+    desc!(NoResult),
+    Entry::Control(event_subscribe),
+)
+.phase(Phase::Immediate)
+.examples(&[Example {
+    args: "{\"topics\":[\"job.finished\"]}",
+    result: None,
+}])
+.plan(plan_by_name);
+static EVENT_UNSUBSCRIBE: CommandDecl = CommandDecl::new(
+    "event.unsubscribe",
+    "End a subscription to topics.",
+    desc!(EventArgs),
+    desc!(NoResult),
+    Entry::Control(event_unsubscribe),
+)
+.phase(Phase::Immediate)
+.examples(&[Example {
+    args: "{\"topics\":[\"job.finished\"]}",
+    result: None,
+}])
+.plan(plan_by_name);
+static CONFIRMATION_LIST: CommandDecl = CommandDecl::new(
+    "confirmation.list",
+    "List the confirmations that wait for a person.",
+    desc!(NoArgs),
+    desc!(ConfirmationList),
+    Entry::Observe(confirmation_list),
+)
+.phase(Phase::Immediate)
+.examples(EMPTY)
+.text_trust(TOKEN_TRUST);
+static CONFIRMATION_APPROVE: CommandDecl = CommandDecl::new(
+    "confirmation.approve",
+    "Approve a command that waits for a person; needs the scope approve.",
+    desc!(TokenArgs),
+    desc!(NoResult),
+    Entry::Control(confirmation_approve),
+)
+.phase(Phase::Immediate)
+.examples(&[Example {
+    args: "{\"token\":\"100000001\"}",
+    result: None,
+}])
+.plan(plan_by_name);
+static CONFIRMATION_REJECT: CommandDecl = CommandDecl::new(
+    "confirmation.reject",
+    "Refuse a command that waits for a person; its caller gets cancelled.",
+    desc!(TokenArgs),
+    desc!(NoResult),
+    Entry::Control(confirmation_reject),
+)
+.phase(Phase::Immediate)
+.examples(&[Example {
+    args: "{\"token\":\"100000001\"}",
+    result: None,
+}])
+.plan(plan_by_name);
+static HISTORY_LIST: CommandDecl = CommandDecl::new(
+    "history.list",
+    "List the steps of the history of a document, applied or undone.",
+    desc!(HistoryArgs),
+    desc!(HistoryPage),
+    Entry::Observe(history_list),
+)
+.examples(&[Example {
+    args: "{\"document\":\"0v1\"}",
+    result: None,
+}])
+.text_trust(HISTORY_TRUST);
+static HISTORY_GET: CommandDecl = CommandDecl::new(
+    "history.get",
+    "Give one step of the history of a document.",
+    desc!(HistoryArgs),
+    desc!(HistoryPage),
+    Entry::Observe(history_get),
+)
+.examples(&[Example {
+    args: "{\"document\":\"0v1\",\"step\":1}",
+    result: None,
+}])
+.text_trust(HISTORY_TRUST);
+static HISTORY_UNDO: CommandDecl = CommandDecl::new(
+    "history.undo",
+    "Undo the last step of a document, or down to a step with cascade.",
+    desc!(HistoryArgs),
+    desc!(HistoryPage),
+    Entry::Edit(history_undo),
+)
+.examples(&[Example {
+    args: "{\"document\":\"0v1\"}",
+    result: None,
+}])
+.text_trust(HISTORY_TRUST)
+.plan(plan_by_name)
+.errors(&[
+    &codes::SELECTIVE_UNDO_BLOCKED,
+    &codes::NOTHING_TO_UNDO,
+    &codes::UNKNOWN_STEP,
+    &codes::STEP_FAILED,
+]);
+static HISTORY_REDO: CommandDecl = CommandDecl::new(
+    "history.redo",
+    "Redo the last undone step of a document.",
+    desc!(HistoryArgs),
+    desc!(HistoryPage),
+    Entry::Edit(history_redo),
+)
+.examples(&[Example {
+    args: "{\"document\":\"0v1\"}",
+    result: None,
+}])
+.text_trust(HISTORY_TRUST)
+.plan(plan_by_name);
+static HISTORY_CLEAR: CommandDecl = CommandDecl::new(
+    "history.clear",
+    "Set the steps of a document aside; history.restore puts them back.",
+    desc!(HistoryArgs),
+    desc!(HistoryPage),
+    Entry::Edit(history_clear),
+)
+.examples(&[Example {
+    args: "{\"document\":\"0v1\"}",
+    result: None,
+}])
+.text_trust(HISTORY_TRUST)
+.plan(plan_by_name)
+.undo(crate::decl::UndoKind::Recoverable);
+static HISTORY_RESTORE: CommandDecl = CommandDecl::new(
+    "history.restore",
+    "Put the steps set aside back under the steps done since.",
+    desc!(HistoryArgs),
+    desc!(HistoryPage),
+    Entry::Edit(history_restore),
+)
+.examples(&[Example {
+    args: "{\"document\":\"0v1\"}",
+    result: None,
+}])
+.text_trust(HISTORY_TRUST)
+.plan(plan_by_name)
+.errors(&[&codes::NOTHING_TO_RESTORE]);
+static GESTURE_LIST: CommandDecl = CommandDecl::new(
+    "gesture.list",
+    "List the gestures open on a track.",
+    desc!(GestureArgs),
+    desc!(GestureList),
+    Entry::Control(gesture_list),
+)
+.examples(EMPTY)
+.text_trust(GESTURE_TRUST)
+.plan(plan_by_name);
+static GESTURE_OPEN: CommandDecl = CommandDecl::new(
+    "gesture.open",
+    "Open a gesture: the edits of its source until it closes make one step.",
+    desc!(GestureArgs),
+    desc!(GestureList),
+    Entry::Control(gesture_open),
+)
+.examples(&[Example {
+    args: "{\"label\":\"drag\"}",
+    result: None,
+}])
+.text_trust(GESTURE_TRUST)
+.plan(plan_by_name);
+static GESTURE_CLOSE: CommandDecl = CommandDecl::new(
+    "gesture.close",
+    "Close a gesture.",
+    desc!(GestureArgs),
+    desc!(GestureList),
+    Entry::Control(gesture_close),
+)
+.examples(&[Example {
+    args: "{\"id\":1}",
+    result: None,
+}])
+.text_trust(GESTURE_TRUST)
+.plan(plan_by_name);
+static BACKUP_LIST: CommandDecl = CommandDecl::new(
+    "backup.list",
+    "List the kept copies of a file, newest first.",
+    desc!(BackupArgs),
+    desc!(BackupList),
+    Entry::Observe(backup_list),
+)
+.phase(Phase::Immediate)
+.examples(&[Example {
+    args: "{\"path\":\"project:scenes/a.toml\"}",
+    result: None,
+}])
+.text_trust(BACKUP_TRUST);
+static BACKUP_RESTORE: CommandDecl = CommandDecl::new(
+    "backup.restore",
+    "Put a kept copy back; the version it replaces is kept in turn.",
+    desc!(BackupArgs),
+    desc!(BackupList),
+    Entry::Persist(backup_restore),
+)
+.examples(&[Example {
+    args: "{\"path\":\"project:scenes/a.toml\",\"copy\":1}",
+    result: None,
+}])
+.text_trust(BACKUP_TRUST)
+.plan(plan_persist)
+.undo(crate::decl::UndoKind::Recoverable)
+.errors(&[&codes::UNKNOWN_COPY]);
+static PERSIST_PENDING_LIST: CommandDecl = CommandDecl::new(
+    "persist.pending.list",
+    "List the interrupted writes and what their resume would do.",
+    desc!(NoArgs),
+    desc!(PendingList),
+    Entry::Observe(pending_list),
+)
+.phase(Phase::Immediate)
+.examples(EMPTY)
+.text_trust(PENDING_TRUST);
+static PERSIST_PENDING_RESUME: CommandDecl = CommandDecl::new(
+    "persist.pending.resume",
+    "Complete or roll back the interrupted writes, or keep the disk with accept.",
+    desc!(PendingArgs),
+    desc!(PendingList),
+    Entry::Persist(pending_resume),
+)
+.examples(EMPTY)
+.text_trust(PENDING_TRUST)
+.plan(plan_persist)
+.undo(crate::decl::UndoKind::Recoverable)
+.errors(&[&codes::WRITE_TORN]);
+static PLAY_PLAYER_LIST: CommandDecl = CommandDecl::new(
+    "play.player.list",
+    "List the players of the world of a track and their counters.",
+    desc!(PlayArgs),
+    desc!(PlayerList),
+    Entry::Observe(play_player_list),
+)
+.examples(EMPTY);
+static PLAY_PLAYER_ADD: CommandDecl = CommandDecl::new(
+    "play.player.add",
+    "Add a local player to the world of a track: the next number, never reused.",
+    desc!(PlayArgs),
+    desc!(PlayerList),
+    Entry::Control(play_player_add),
+)
+.examples(EMPTY)
+.plan(plan_by_name)
+.errors(&[&codes::TOO_MANY_PLAYERS]);
+static PLAY_PLAYER_REMOVE: CommandDecl = CommandDecl::new(
+    "play.player.remove",
+    "Remove a player; its actions still dated are refused.",
+    desc!(PlayArgs),
+    desc!(PlayerList),
+    Entry::Control(play_player_remove),
+)
+.examples(&[Example {
+    args: "{\"player\":1}",
+    result: None,
+}])
+.plan(plan_by_name);
+static PLAY_BINDING_SET: CommandDecl = CommandDecl::new(
+    "play.binding.set",
+    "Bind the calling source to a player for its game actions on a track.",
+    desc!(PlayArgs),
+    desc!(PlayerList),
+    Entry::Control(play_binding_set),
+)
+.phase(Phase::Immediate)
+.examples(&[Example {
+    args: "{\"player\":0}",
+    result: None,
+}])
+.plan(plan_by_name)
+.errors(&[&codes::UNKNOWN_PLAYER]);
+static PLAY_BINDING_GET: CommandDecl = CommandDecl::new(
+    "play.binding.get",
+    "Say the player the calling source is bound to, and whether it was removed.",
+    desc!(PlayArgs),
+    desc!(PlayerList),
+    Entry::Observe(play_binding_get),
+)
+.phase(Phase::Immediate)
+.examples(EMPTY);
 
 reflected_struct! {
     /// The payload of an event of the foundation: words, read by the command its topic
@@ -1426,19 +2230,63 @@ macro_rules! topic {
     };
 }
 
-topic!(JOB_PROGRESS, "job.progress", "A job moved forward: its ratio and its stage.");
+topic!(
+    JOB_PROGRESS,
+    "job.progress",
+    "A job moved forward: its ratio and its stage."
+);
 topic!(JOB_FINISHED, "job.finished", "A job ended.");
-topic!(HISTORY_CHANGED, "history.changed", "The history of a document changed.");
-topic!(HISTORY_TRIMMED, "history.trimmed", "Old steps left under the bound.");
-topic!(CATALOG_CHANGED, "command.catalog_changed", "The catalogue changed: a reload.");
+topic!(
+    HISTORY_CHANGED,
+    "history.changed",
+    "The history of a document changed."
+);
+topic!(
+    HISTORY_TRIMMED,
+    "history.trimmed",
+    "Old steps left under the bound."
+);
+topic!(
+    CATALOG_CHANGED,
+    "command.catalog_changed",
+    "The catalogue changed: a reload."
+);
 topic!(COMMAND_APPLIED, "command.applied", "A command was applied.");
-topic!(CONFIRMATION_REQUESTED, "confirmation.requested", "A command waits for a person.");
-topic!(CONFIRMATION_RESOLVED, "confirmation.resolved", "A confirmation was approved or refused.");
-topic!(GESTURE_CLOSED, "gesture.closed", "A gesture closed, and why.");
-topic!(WRITE_RESUMED, "persist.write_resumed", "An interrupted write was completed or rolled back.");
-topic!(PLAYER_ADDED, "play.player.added", "A player entered a world.");
-topic!(PLAYER_REMOVED, "play.player.removed", "A player left a world.");
-topic!(EVENT_GAP, "event.gap", "Events were lost before they could be read.");
+topic!(
+    CONFIRMATION_REQUESTED,
+    "confirmation.requested",
+    "A command waits for a person."
+);
+topic!(
+    CONFIRMATION_RESOLVED,
+    "confirmation.resolved",
+    "A confirmation was approved or refused."
+);
+topic!(
+    GESTURE_CLOSED,
+    "gesture.closed",
+    "A gesture closed, and why."
+);
+topic!(
+    WRITE_RESUMED,
+    "persist.write_resumed",
+    "An interrupted write was completed or rolled back."
+);
+topic!(
+    PLAYER_ADDED,
+    "play.player.added",
+    "A player entered a world."
+);
+topic!(
+    PLAYER_REMOVED,
+    "play.player.removed",
+    "A player left a world."
+);
+topic!(
+    EVENT_GAP,
+    "event.gap",
+    "Events were lost before they could be read."
+);
 
 /// The commands and topics of the foundation this crate owns.
 pub static CORE_SET: CommandSet = CommandSet {

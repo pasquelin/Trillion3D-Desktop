@@ -94,8 +94,8 @@ pub mod defaults {
     /// `command.search.stop_words`: a short English list of articles, prepositions and
     /// pronouns, present in almost every summary.
     pub const SEARCH_STOP_WORDS: &[&str] = &[
-        "the", "a", "an", "of", "to", "in", "on", "for", "my", "this", "that", "with", "and",
-        "or", "all", "it", "its", "is", "be", "by", "at", "from", "as", "into",
+        "the", "a", "an", "of", "to", "in", "on", "for", "my", "this", "that", "with", "and", "or",
+        "all", "it", "its", "is", "be", "by", "at", "from", "as", "into",
     ];
     /// The folder under the folder of data of the user that holds the kept copies.
     pub const BACKUP_SUBDIR: &str = "t3dd/backup";
@@ -544,27 +544,103 @@ impl LiveSettings {
         use SettingField as F;
         let words: [(F, &AtomicU32, u32); 22] = [
             (F::Suggestions, &self.suggestions, values.suggestions),
-            (F::BatchMaxSteps, &self.batch_max_steps, values.batch_max_steps),
+            (
+                F::BatchMaxSteps,
+                &self.batch_max_steps,
+                values.batch_max_steps,
+            ),
             (F::ListLimit, &self.list_limit, values.list_limit),
             (F::ListLimitMax, &self.list_limit_max, values.list_limit_max),
-            (F::JobWaitMaxMs, &self.job_wait_max_ms, values.job_wait_max_ms),
-            (F::JobFinishedKept, &self.job_finished_kept, values.job_finished_kept),
-            (F::JobCheckpointKept, &self.job_checkpoint_kept, values.job_checkpoint_kept),
-            (F::EventRingCapacity, &self.event_ring_capacity, values.event_ring_capacity),
-            (F::EventMaxSubscriptions, &self.event_max_subscriptions, values.event_max_subscriptions),
-            (F::EventReadLimit, &self.event_read_limit, values.event_read_limit),
-            (F::EventReadLimitMax, &self.event_read_limit_max, values.event_read_limit_max),
-            (F::EventReadWaitMaxMs, &self.event_read_wait_max_ms, values.event_read_wait_max_ms),
-            (F::ConfirmationTtlMs, &self.confirmation_ttl_ms, values.confirmation_ttl_ms),
-            (F::ConfirmationMaxPending, &self.confirmation_max_pending, values.confirmation_max_pending),
-            (F::GestureMaxDurationMs, &self.gesture_max_duration_ms, values.gesture_max_duration_ms),
-            (F::GestureMaxOpen, &self.gesture_max_open, values.gesture_max_open),
-            (F::HistoryMaxSteps, &self.history_max_steps, values.history_max_steps),
-            (F::SessionCallsCapacity, &self.session_calls_capacity, values.session_calls_capacity),
-            (F::PersistBackupsKept, &self.persist_backups_kept, values.persist_backups_kept),
-            (F::InboundCapacity, &self.inbound_capacity, values.inbound_capacity),
-            (F::OutboundCapacity, &self.outbound_capacity, values.outbound_capacity),
-            (F::JobFinishedKept, &self.job_finished_kept, values.job_finished_kept),
+            (
+                F::JobWaitMaxMs,
+                &self.job_wait_max_ms,
+                values.job_wait_max_ms,
+            ),
+            (
+                F::JobFinishedKept,
+                &self.job_finished_kept,
+                values.job_finished_kept,
+            ),
+            (
+                F::JobCheckpointKept,
+                &self.job_checkpoint_kept,
+                values.job_checkpoint_kept,
+            ),
+            (
+                F::EventRingCapacity,
+                &self.event_ring_capacity,
+                values.event_ring_capacity,
+            ),
+            (
+                F::EventMaxSubscriptions,
+                &self.event_max_subscriptions,
+                values.event_max_subscriptions,
+            ),
+            (
+                F::EventReadLimit,
+                &self.event_read_limit,
+                values.event_read_limit,
+            ),
+            (
+                F::EventReadLimitMax,
+                &self.event_read_limit_max,
+                values.event_read_limit_max,
+            ),
+            (
+                F::EventReadWaitMaxMs,
+                &self.event_read_wait_max_ms,
+                values.event_read_wait_max_ms,
+            ),
+            (
+                F::ConfirmationTtlMs,
+                &self.confirmation_ttl_ms,
+                values.confirmation_ttl_ms,
+            ),
+            (
+                F::ConfirmationMaxPending,
+                &self.confirmation_max_pending,
+                values.confirmation_max_pending,
+            ),
+            (
+                F::GestureMaxDurationMs,
+                &self.gesture_max_duration_ms,
+                values.gesture_max_duration_ms,
+            ),
+            (
+                F::GestureMaxOpen,
+                &self.gesture_max_open,
+                values.gesture_max_open,
+            ),
+            (
+                F::HistoryMaxSteps,
+                &self.history_max_steps,
+                values.history_max_steps,
+            ),
+            (
+                F::SessionCallsCapacity,
+                &self.session_calls_capacity,
+                values.session_calls_capacity,
+            ),
+            (
+                F::PersistBackupsKept,
+                &self.persist_backups_kept,
+                values.persist_backups_kept,
+            ),
+            (
+                F::InboundCapacity,
+                &self.inbound_capacity,
+                values.inbound_capacity,
+            ),
+            (
+                F::OutboundCapacity,
+                &self.outbound_capacity,
+                values.outbound_capacity,
+            ),
+            (
+                F::JobFinishedKept,
+                &self.job_finished_kept,
+                values.job_finished_kept,
+            ),
         ];
         for (field, word, value) in words {
             if changed.has(field) {
@@ -572,9 +648,21 @@ impl LiveSettings {
             }
         }
         let wide: [(F, &AtomicU64, u64); 3] = [
-            (F::HistoryMaxBytes, &self.history_max_bytes, values.history_max_bytes),
-            (F::HistoryMaxTotalBytes, &self.history_max_total_bytes, values.history_max_total_bytes),
-            (F::SessionArgsLogBytes, &self.session_args_log_bytes, values.session_args_log_bytes),
+            (
+                F::HistoryMaxBytes,
+                &self.history_max_bytes,
+                values.history_max_bytes,
+            ),
+            (
+                F::HistoryMaxTotalBytes,
+                &self.history_max_total_bytes,
+                values.history_max_total_bytes,
+            ),
+            (
+                F::SessionArgsLogBytes,
+                &self.session_args_log_bytes,
+                values.session_args_log_bytes,
+            ),
         ];
         for (field, word, value) in wide {
             if changed.has(field) {
@@ -700,6 +788,9 @@ mod tests {
     #[test]
     fn history_bound_is_an_eighth_of_the_memory() {
         assert_eq!(history_total_bytes_rule(8 << 30), 1 << 30);
-        assert_eq!(history_total_bytes_rule(0), defaults::HISTORY_TOTAL_MIN_BYTES);
+        assert_eq!(
+            history_total_bytes_rule(0),
+            defaults::HISTORY_TOTAL_MIN_BYTES
+        );
     }
 }

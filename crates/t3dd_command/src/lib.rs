@@ -20,6 +20,17 @@
 //! The settings of this crate are declared by the facade (`CommandCoreSettings`); this
 //! crate receives their plain values (`CommandSettingsValues`) and never names
 //! `t3dd_settings`.
+//!
+//! The options `rollback` and `paired-tracks` are off by default: without them, their types
+//! do not exist.
+#![cfg_attr(
+    not(feature = "rollback"),
+    doc = "```compile_fail\nuse t3dd_command::PlayLog;\n```"
+)]
+#![cfg_attr(
+    not(feature = "paired-tracks"),
+    doc = "```compile_fail\nuse t3dd_command::PairQueue;\n```"
+)]
 
 mod boundary;
 mod catalog;
@@ -45,10 +56,13 @@ mod schema;
 mod search;
 pub mod settings;
 
-#[cfg(feature = "rollback")]
-mod play_log;
 #[cfg(feature = "paired-tracks")]
 mod pair_queue;
+#[cfg(feature = "rollback")]
+mod play_log;
+
+#[cfg(test)]
+mod tests;
 
 pub use boundary::{
     BoundaryInput, BoundaryReads, BoundaryReport, GlobalInput, ReadReport, SentCommandSink,
@@ -62,11 +76,11 @@ pub use context::{
     PlayCtx, WorldAccess, WorldRead, with_resource, with_resource_mut,
 };
 pub use decl::{
-    Applied, AvailableFn, Capabilities, CommandDecl, CommandId, CommandRef, CommandSet,
-    ControlFn, Deprecation, DestroyFn, EditFn, Effect, Entry, Example, ExternalFn,
-    HandlerResult, JobFn, JobPriority, JobStep, ObserveFn, PLAY_ARGS_MAX_BYTES, PersistFn,
-    Phase, Plan, PlanFn, PlayArgs, PlayFn, PlayInput, PlayKind, Resumable, Scope,
-    SystemSendable, TextTrust, TopicDecl, Trust, TypedCommand, UndoKind, WhenModuleOff,
+    Applied, AvailableFn, Capabilities, CommandDecl, CommandId, CommandRef, CommandSet, ControlFn,
+    Deprecation, DestroyFn, EditFn, Effect, Entry, Example, ExternalFn, HandlerResult, JobFn,
+    JobPriority, JobStep, ObserveFn, PLAY_ARGS_MAX_BYTES, PersistFn, Phase, Plan, PlanFn, PlayArgs,
+    PlayFn, PlayInput, PlayKind, Resumable, Scope, SystemSendable, TextTrust, TopicDecl, Trust,
+    TypedCommand, UndoKind, WhenModuleOff,
 };
 pub use endpoint::{CallSource, Grants};
 pub use envelope::{Envelope, RESULT_FORMAT, Status, UndoRef, WARNINGS_MAX, Warnings};
@@ -84,13 +98,17 @@ pub use ids::{
     AppliedAt, Author, AuthorId, AuthorKind, BatchId, CallOrigin, DocumentId, GestureId,
     InvocationId, JobId, Revision, SourceId, StepGroup, StepNumber, StepScope,
 };
-pub use jobs::{BackgroundRunner, Checkpoint, JobControl, JobInfo, JobPoll, JobState, JobTask, Waiting};
-pub use persist::{
-    FileWrite, MemoryStorage, StorageBackend, StorageError, StoragePath, StorageRoot,
-    WrittenFile, WrittenFiles,
+pub use jobs::{
+    BackgroundRunner, Checkpoint, JobControl, JobInfo, JobPoll, JobState, JobTask, Waiting,
 };
+#[cfg(feature = "paired-tracks")]
+pub use pair_queue::{PairConsumer, PairQueue, PairSlot};
 #[cfg(not(target_family = "wasm"))]
 pub use persist::NativeFiles;
+pub use persist::{
+    FileWrite, MemoryStorage, StorageBackend, StorageError, StoragePath, StorageRoot, WrittenFile,
+    WrittenFiles,
+};
 pub use play::{
     Admission, AudioClockId, DUPLICATE_WINDOW, DateKind, DateTarget, LatePolicy, PlayBindings,
     PlayLimits, PlayStamp, PlayerChange, PlayerRow, PlayerTable, StampTarget, TimeBase,
@@ -98,11 +116,9 @@ pub use play::{
 };
 #[cfg(feature = "rollback")]
 pub use play_log::{PlayLog, ReplayReport, replay_logged_inputs};
-#[cfg(feature = "paired-tracks")]
-pub use pair_queue::{PairConsumer, PairQueue, PairSlot};
 pub use record::{
-    CallRecordEntry, LineResult, SCRIPT_FORMAT, Script, ScriptCall, ScriptCheckpoint,
-    ScriptHeader, ScriptLine, ScriptRun,
+    CallRecordEntry, LineResult, SCRIPT_FORMAT, Script, ScriptCall, ScriptCheckpoint, ScriptHeader,
+    ScriptLine, ScriptRun,
 };
 pub use registry::{HostFacts, OutboundWaker, Registry, RegistryBuilder, ShippedOutput};
 pub use schema::{SCHEMA_DIALECT, SchemaStyle, envelope_schema, schema_of, text_field_paths};

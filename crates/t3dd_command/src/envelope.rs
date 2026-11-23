@@ -154,7 +154,12 @@ pub struct Envelope {
 
 impl Envelope {
     /// An envelope for a call of `invocation`, not yet applied.
-    pub(crate) fn new(invocation: InvocationId, track: TrackId, origin: CallOrigin, author: Author) -> Self {
+    pub(crate) fn new(
+        invocation: InvocationId,
+        track: TrackId,
+        origin: CallOrigin,
+        author: Author,
+    ) -> Self {
         Self {
             invocation,
             command: None,
@@ -226,9 +231,7 @@ impl Envelope {
 
     /// The result as `T`, when it is one.
     pub fn result_as<T: Reflect>(&self) -> Option<&T> {
-        self.result
-            .as_deref()
-            .and_then(t3dd_reflect::value_as::<T>)
+        self.result.as_deref().and_then(t3dd_reflect::value_as::<T>)
     }
 
     /// Writes the envelope as JSON, `t3dd.result.v1`. Off the frame.
@@ -311,7 +314,10 @@ impl Serialize for EnvelopeJson<'_> {
             },
         )?;
         map.serialize_entry("track", &envelope.track.to_raw())?;
-        map.serialize_entry("applied_at_tick", &envelope.applied_at_tick.map(|tick| tick.0))?;
+        map.serialize_entry(
+            "applied_at_tick",
+            &envelope.applied_at_tick.map(|tick| tick.0),
+        )?;
         match &envelope.stamp {
             Some(stamp) => map.serialize_entry(
                 "stamp",
@@ -433,10 +439,10 @@ impl Serialize for ErrorJson<'_> {
             }
             map.serialize_entry("field", &field)?;
         }
-        if let Some(command) = template.hint_command {
-            if self.registry.find(command).is_some() {
-                map.serialize_entry("hint_command", command)?;
-            }
+        if let Some(command) = template.hint_command
+            && self.registry.find(command).is_some()
+        {
+            map.serialize_entry("hint_command", command)?;
         }
         map.serialize_entry("retryable", &error.retryable)?;
         map.serialize_entry("details", &DetailsJson { error })?;

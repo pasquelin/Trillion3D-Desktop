@@ -125,7 +125,15 @@ impl GestureTable {
 pub struct TrackCommands {
     waiting: VecDeque<Box<Envelope>>,
     deferred: VecDeque<Box<Envelope>>,
+    #[expect(
+        clippy::vec_box,
+        reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
+    )]
     dated: Vec<Box<Envelope>>,
+    #[expect(
+        clippy::vec_box,
+        reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
+    )]
     order: Vec<Box<Envelope>>,
     capacity: usize,
     pub(crate) record: Option<SequencedRing<CallRecordEntry>>,
@@ -215,7 +223,8 @@ impl Registry {
         inbound.next_tick.store(0, Ordering::Release);
         let capacity = usize::try_from(LiveSettings::get(&self.live.inbound_capacity)).ok()?;
         let pending = usize::try_from(limits.pending_capacity).ok()?;
-        let per_step = usize::try_from(limits.max_per_tick.saturating_mul(limits.max_players)).ok()?;
+        let per_step =
+            usize::try_from(limits.max_per_tick.saturating_mul(limits.max_players)).ok()?;
         Some(TrackCommands {
             waiting: VecDeque::with_capacity(capacity + pending),
             deferred: VecDeque::with_capacity(capacity),
@@ -239,7 +248,12 @@ impl Registry {
 
 /// Puts an envelope out: the outbound queue, or the waiting table of the track when it is
 /// full. Nothing is lost, nothing waits.
-fn put_out(registry: &Registry, waiting: &mut VecDeque<Box<Envelope>>, envelope: Box<Envelope>, woke: &mut bool) {
+fn put_out(
+    registry: &Registry,
+    waiting: &mut VecDeque<Box<Envelope>>,
+    envelope: Box<Envelope>,
+    woke: &mut bool,
+) {
     match registry.outbound.push(envelope) {
         Ok(()) => *woke = true,
         Err(envelope) => waiting.push_back(envelope),
@@ -266,7 +280,8 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         return report;
     };
     inbound.next_tick.store(tick.0 + 1, Ordering::Release);
-    let gesture_max_ns = u64::from(LiveSettings::get(&registry.live.gesture_max_duration_ms)) * NS_PER_MS;
+    let gesture_max_ns =
+        u64::from(LiveSettings::get(&registry.live.gesture_max_duration_ms)) * NS_PER_MS;
     commands.gestures.expire(start, gesture_max_ns);
     // 1. The envelopes left waiting, then the reads finished by node 2.
     while let Some(envelope) = commands.waiting.pop_front() {
@@ -313,21 +328,32 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         }
     }
     // 3. (a′) The game actions of this step, in the order of their stamps, out of the budget.
-    play_actions(registry, world, tick, track, budget, play_limits, commands, &mut report, &mut woke);
+    play_actions(
+        registry,
+        world,
+        tick,
+        track,
+        budget,
+        play_limits,
+        commands,
+        &mut report,
+        &mut woke,
+    );
     // 4. The other calls, in their order of arrival, under the budget.
     let budget_ns = budget.budget_ns();
     while let Some(mut envelope) = commands.deferred.pop_front() {
         let now = registry.clock.now().0;
-        if let Some(budget_ns) = budget_ns {
-            if report.applied > 0 && now.saturating_sub(start) >= budget_ns {
-                commands.deferred.push_front(envelope);
-                report.deferred_by_budget = u32::try_from(commands.deferred.len()).unwrap_or(u32::MAX);
-                registry
-                    .counters
-                    .deferred_by_budget
-                    .fetch_add(u64::from(report.deferred_by_budget), Ordering::Relaxed);
-                break;
-            }
+        if let Some(budget_ns) = budget_ns
+            && report.applied > 0
+            && now.saturating_sub(start) >= budget_ns
+        {
+            commands.deferred.push_front(envelope);
+            report.deferred_by_budget = u32::try_from(commands.deferred.len()).unwrap_or(u32::MAX);
+            registry
+                .counters
+                .deferred_by_budget
+                .fetch_add(u64::from(report.deferred_by_budget), Ordering::Relaxed);
+            break;
         }
         let Some(decl) = envelope.command.and_then(|id| registry.decl(id)) else {
             envelope.fail(crate::gate::internal());
@@ -368,16 +394,35 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             continue;
         }
         let began = registry.clock.now().0;
-        apply_one(registry, &mut envelope, decl, world, steps, tick, track, commands);
+        apply_one(
+            registry,
+            &mut envelope,
+            decl,
+            world,
+            steps,
+            tick,
+            track,
+            commands,
+        );
         let took = registry.clock.now().0.saturating_sub(began);
         if budget_ns.is_some_and(|budget_ns| took > budget_ns) {
             report.slow += 1;
-            registry.counters.slow_commands.fetch_add(1, Ordering::Relaxed);
+            registry
+                .counters
+                .slow_commands
+                .fetch_add(1, Ordering::Relaxed);
             envelope.warnings.push(codes::SLOW_AT_BOUNDARY);
         }
         report.applied += 1;
         record_call(registry, commands, inbound, &envelope, tick);
         put_out(registry, &mut commands.waiting, envelope, &mut woke);
+    }
+    // The players changed only by an applied call: published then, for the bindings.
+    if report.applied > 0 || report.play_applied > 0 || report.play_refused > 0 {
+        crate::context::with_resource::<PlayerTable, _>(&*world, |table| {
+            inbound.players.publish(table)
+        })
+        .ok();
     }
     if woke {
         registry.wake();
@@ -389,7 +434,10 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
 /// Applies the game actions due at `tick`: joined from the table of dated actions, sorted
 /// in place by `(date, player, source, seq)`, admitted by the table of players (known,
 /// duplicate, quota), then run.
-#[expect(clippy::too_many_arguments, reason = "the parts of node 1, each borrowed apart")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the parts of node 1, each borrowed apart"
+)]
 fn play_actions(
     registry: &Registry,
     world: &mut dyn WorldAccess,
@@ -435,7 +483,9 @@ fn play_actions(
     let order = &mut commands.order;
     let admitted = crate::context::with_resource_mut::<PlayerTable, _>(&mut *world, |table| {
         for envelope in order.iter_mut() {
-            let Some(stamp) = envelope.stamp else { continue };
+            let Some(stamp) = envelope.stamp else {
+                continue;
+            };
             let rate = envelope
                 .command
                 .and_then(|id| registry.decl(id))
@@ -458,7 +508,10 @@ fn play_actions(
     });
     if admitted.is_err() {
         for envelope in order.iter_mut() {
-            if envelope.stamp.is_some_and(|stamp| stamp.player != PlayerId::WORLD) {
+            if envelope
+                .stamp
+                .is_some_and(|stamp| stamp.player != PlayerId::WORLD)
+            {
                 envelope.fail(play_error(Admission::UnknownPlayer, false));
             }
         }
@@ -483,12 +536,6 @@ fn play_actions(
         put_out(registry, &mut commands.waiting, envelope, woke);
     }
     commands.order = order;
-    crate::context::with_resource::<PlayerTable, _>(&*world, |table| {
-        if let Some(inbound) = registry.track(track) {
-            inbound.players.publish(table);
-        }
-    })
-    .ok();
 }
 
 /// Whether a stored date is due at `tick`.
@@ -563,7 +610,10 @@ fn run_play(registry: &Registry, envelope: &mut Envelope, world: &mut dyn WorldA
 }
 
 /// Applies one call of a surface on the world of its track.
-#[expect(clippy::too_many_arguments, reason = "the parts of node 1, each borrowed apart")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the parts of node 1, each borrowed apart"
+)]
 fn apply_one(
     registry: &Registry,
     envelope: &mut Envelope,
@@ -581,7 +631,13 @@ fn apply_one(
     let mut warnings = core::mem::take(&mut envelope.warnings);
     let mut undo = None;
     let edit_group = match decl.entry {
-        Entry::Edit(_) => Some(gesture_group(registry, envelope, decl, args.as_ref(), commands)),
+        Entry::Edit(_) => Some(gesture_group(
+            registry,
+            envelope,
+            decl,
+            args.as_ref(),
+            commands,
+        )),
         _ => None,
     };
     let outcome = {
@@ -594,7 +650,11 @@ fn apply_one(
             tick,
             warnings: &mut warnings,
             source: None,
-            gestures: if is_edit { None } else { Some(&mut commands.gestures) },
+            gestures: if is_edit {
+                None
+            } else {
+                Some(&mut commands.gestures)
+            },
             steps: if is_read { steps.take() } else { None },
         };
         match decl.entry {
@@ -606,31 +666,29 @@ fn apply_one(
                     world: Some(world),
                 },
             ),
-            Entry::Edit(handler) => {
-                match (edit_group, steps.take()) {
-                    (Some(Ok((group, gesture))), Some(steps)) => {
-                        let mut ctx = EditCtx {
-                            site,
-                            world,
-                            steps,
-                            ids: &mut commands.ids,
-                            scope: StepScope {
-                                invocation: envelope.invocation,
-                                group,
-                                label: decl.name,
-                                author: envelope.author,
-                            },
-                            gesture,
-                            undo: None,
-                        };
-                        let outcome = handler(args.as_ref(), result.as_mut(), &mut ctx);
-                        undo = ctx.undo;
-                        outcome
-                    }
-                    (Some(Err(error)), _) => Err(error),
-                    _ => Err(crate::gate::internal()),
+            Entry::Edit(handler) => match (edit_group, steps.take()) {
+                (Some(Ok((group, gesture))), Some(steps)) => {
+                    let mut ctx = EditCtx {
+                        site,
+                        world,
+                        steps,
+                        ids: &mut commands.ids,
+                        scope: StepScope {
+                            invocation: envelope.invocation,
+                            group,
+                            label: decl.name,
+                            author: envelope.author,
+                        },
+                        gesture,
+                        undo: None,
+                    };
+                    let outcome = handler(args.as_ref(), result.as_mut(), &mut ctx);
+                    undo = ctx.undo;
+                    outcome
                 }
-            }
+                (Some(Err(error)), _) => Err(error),
+                _ => Err(crate::gate::internal()),
+            },
             Entry::Destroy(handler) => handler(
                 args.as_ref(),
                 result.as_mut(),
@@ -681,7 +739,10 @@ fn gesture_group(
             .gestures
             .open
             .iter()
-            .find(|gesture| gesture.source == envelope.invocation.source && Some(gesture.id) == group_gesture(envelope.group))
+            .find(|gesture| {
+                gesture.source == envelope.invocation.source
+                    && Some(gesture.id) == group_gesture(envelope.group)
+            })
             .and_then(|gesture| gesture.document.map(|document| (document, gesture.id)));
         return Ok((envelope.group, open));
     };
@@ -727,11 +788,19 @@ const GESTURE_UPDATE: usize = 1;
 const GESTURE_END: usize = 2;
 
 /// Writes the fixed record of an applied call in the ring of its track.
-fn record_call(registry: &Registry, commands: &mut TrackCommands, inbound: &TrackInbound, envelope: &Envelope, tick: TickIndex) {
+fn record_call(
+    registry: &Registry,
+    commands: &mut TrackCommands,
+    inbound: &TrackInbound,
+    envelope: &Envelope,
+    tick: TickIndex,
+) {
     let rank = commands.rank;
     commands.rank += 1;
     let ring = commands.record.get_or_insert_with(|| {
-        let ring = SequencedRing::new(capacity(LiveSettings::get(&registry.live.session_calls_capacity)));
+        let ring = SequencedRing::new(capacity(LiveSettings::get(
+            &registry.live.session_calls_capacity,
+        )));
         let _ = inbound.record.set(ring.reader());
         ring
     });
@@ -748,7 +817,12 @@ pub fn boundary_read_count(world: &dyn WorldRead) -> u32 {
 
 /// The work of node 2: plays up to `range.len()` reads, each seeing the state after the
 /// writes of node 1; a read not begun at `deadline` waits for the next step.
-pub fn play_boundary_reads(registry: &Registry, world: &dyn WorldRead, range: Range<u32>, deadline: Nanos) -> ReadReport {
+pub fn play_boundary_reads(
+    registry: &Registry,
+    world: &dyn WorldRead,
+    range: Range<u32>,
+    deadline: Nanos,
+) -> ReadReport {
     let mut report = ReadReport::default();
     let wanted = range.end.saturating_sub(range.start);
     crate::context::with_resource::<BoundaryReads, _>(world, |reads| {
@@ -765,10 +839,10 @@ pub fn play_boundary_reads(registry: &Registry, world: &dyn WorldRead, range: Ra
             }
             play_read(registry, &mut envelope, world);
             report.played += 1;
-            if let Err(envelope) = registry.outbound.push(envelope) {
-                if let Err(envelope) = reads.finished.push(envelope) {
-                    drop(envelope);
-                }
+            if let Err(envelope) = registry.outbound.push(envelope)
+                && let Err(envelope) = reads.finished.push(envelope)
+            {
+                drop(envelope);
             }
         }
     })
@@ -936,7 +1010,11 @@ pub trait SentCommandSink {
 /// the key. Its result lives on the stack: nothing allocates for a type whose starting value
 /// is its `Default`.
 #[inline]
-pub fn run_sent<C: TypedCommand>(args: &C::Args, world: &mut dyn WorldAccess, sink: &mut dyn SentCommandSink) {
+pub fn run_sent<C: TypedCommand>(
+    args: &C::Args,
+    world: &mut dyn WorldAccess,
+    sink: &mut dyn SentCommandSink,
+) {
     match <C::Result as Reflected>::starting() {
         Some(mut result) => run_sent_erased(C::DECL, args, &mut result, world, sink),
         None => record_refusal(C::DECL, sink),
@@ -971,7 +1049,14 @@ pub fn run_sent_erased(
                 origin: CallOrigin::System,
                 sub_step: 0,
             };
-            handler(args, result, &mut PlayCtx { world, stamp: &stamp })
+            handler(
+                args,
+                result,
+                &mut PlayCtx {
+                    world,
+                    stamp: &stamp,
+                },
+            )
         }
         Entry::Control(handler) => handler(
             args,
@@ -1013,7 +1098,9 @@ pub fn not_sendable(decl: &'static CommandDecl) -> CommandError {
     let _ = decl;
     CommandError::new(
         codes::NOT_SENDABLE_FROM_SYSTEM,
-        t3dd_base::message!("the settings are global and apply in the service lot; a system cannot write one; go through a data of the world"),
+        t3dd_base::message!(
+            "the settings are global and apply in the service lot; a system cannot write one; go through a data of the world"
+        ),
     )
 }
 

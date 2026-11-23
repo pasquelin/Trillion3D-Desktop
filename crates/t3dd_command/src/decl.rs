@@ -222,7 +222,8 @@ impl Capabilities {
     pub const AUDIO_DEVICE: Self = Self(1 << 4);
 
     /// The names of the capabilities, in the order of their bits.
-    pub const NAMES: [&'static str; 5] = ["gpu", "window", "editor", "document_open", "audio_device"];
+    pub const NAMES: [&'static str; 5] =
+        ["gpu", "window", "editor", "document_open", "audio_device"];
 
     /// Both sets.
     pub const fn union(self, other: Self) -> Self {

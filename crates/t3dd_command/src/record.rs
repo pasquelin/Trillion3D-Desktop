@@ -202,9 +202,15 @@ fn line_error(line: usize, what: &str) -> CommandError {
 impl Script {
     /// Reads a script.
     pub fn parse(text: &str) -> Result<Self, CommandError> {
-        let mut lines = text.lines().enumerate().filter(|(_, line)| !line.trim().is_empty());
-        let (_, first) = lines.next().ok_or_else(|| line_error(1, "a script begins with its header"))?;
-        let header: Value = serde_json::from_str(first).map_err(|error| line_error(1, &error.to_string()))?;
+        let mut lines = text
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| !line.trim().is_empty());
+        let (_, first) = lines
+            .next()
+            .ok_or_else(|| line_error(1, "a script begins with its header"))?;
+        let header: Value =
+            serde_json::from_str(first).map_err(|error| line_error(1, &error.to_string()))?;
         if header["format"] != SCRIPT_FORMAT {
             return Err(line_error(1, "the header names the format t3dd.script.v1"));
         }
@@ -217,7 +223,13 @@ impl Script {
             catalog: header["catalog"].as_str().unwrap_or_default().to_owned(),
             modules: header["modules"]
                 .as_array()
-                .map(|modules| modules.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                .map(|modules| {
+                    modules
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
                 .unwrap_or_default(),
             seed,
             next: header["next"].as_u64().unwrap_or(0),
@@ -228,14 +240,22 @@ impl Script {
         };
         for (number, text) in lines {
             let line = number + 1;
-            let value: Value = serde_json::from_str(text).map_err(|error| line_error(line, &error.to_string()))?;
+            let value: Value =
+                serde_json::from_str(text).map_err(|error| line_error(line, &error.to_string()))?;
             if let Some(checkpoint) = value.get("checkpoint") {
                 let fingerprint = &checkpoint["fingerprint"];
                 script.lines.push(ScriptLine::Checkpoint(ScriptCheckpoint {
-                    at: checkpoint["at"].as_u64().ok_or_else(|| line_error(line, "a checkpoint gives its step"))?,
+                    at: checkpoint["at"]
+                        .as_u64()
+                        .ok_or_else(|| line_error(line, "a checkpoint gives its step"))?,
                     components: fingerprint["components"]
                         .as_array()
-                        .map(|list| list.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                        .map(|list| {
+                            list.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect()
+                        })
                         .unwrap_or_default(),
                     value: fingerprint["value"].as_str().unwrap_or_default().to_owned(),
                     line,
@@ -245,7 +265,11 @@ impl Script {
             let name = value["call"]
                 .as_str()
                 .ok_or_else(|| line_error(line, "a line names its command in `call`"))?;
-            let stamp = match (value["player"].as_u64(), value["source"].as_str(), value["seq"].as_u64()) {
+            let stamp = match (
+                value["player"].as_u64(),
+                value["source"].as_str(),
+                value["seq"].as_u64(),
+            ) {
                 (Some(player), Some(source), Some(seq)) => Some(RecordedStamp {
                     player: PlayerId::from_raw(u32::try_from(player).unwrap_or(u32::MAX)),
                     source: SourceId::live(source.parse().unwrap_or(0)),
@@ -255,7 +279,9 @@ impl Script {
             };
             script.lines.push(ScriptLine::Call(ScriptCall {
                 name: name.to_owned(),
-                args: value.get("args").map_or_else(|| "{}".to_owned(), Value::to_string),
+                args: value
+                    .get("args")
+                    .map_or_else(|| "{}".to_owned(), Value::to_string),
                 track: u16::try_from(value["track"].as_u64().unwrap_or(0)).unwrap_or(0),
                 tick: value["tick"].as_u64(),
                 expect: value.get("expect").cloned(),
@@ -293,7 +319,10 @@ impl Script {
                     }
                     if let Some(stamp) = call.stamp {
                         map.insert("player".to_owned(), Value::from(stamp.player.to_raw()));
-                        map.insert("source".to_owned(), Value::from(stamp.source.number.to_string()));
+                        map.insert(
+                            "source".to_owned(),
+                            Value::from(stamp.source.number.to_string()),
+                        );
                         map.insert("seq".to_owned(), Value::from(stamp.seq));
                     }
                     if let Some(expect) = &call.expect {
@@ -329,7 +358,12 @@ impl Registry {
 
     /// Exports the calls of `source` on `track` as a script, with their arguments from the
     /// journal of the source; arguments lost to the turning of the journal are said.
-    pub fn export_script(&self, source: &CallSource, track: TrackId, seed: (SessionSeed, u64)) -> Result<Script, CommandError> {
+    pub fn export_script(
+        &self,
+        source: &CallSource,
+        track: TrackId,
+        seed: (SessionSeed, u64),
+    ) -> Result<Script, CommandError> {
         let mut script = Script {
             header: ScriptHeader {
                 api_level: crate::catalog::API_LEVEL,
@@ -383,7 +417,9 @@ impl Registry {
     pub fn validate_script(&self, script: &Script) -> Vec<(usize, CommandError)> {
         let mut errors = Vec::new();
         for line in &script.lines {
-            let ScriptLine::Call(call) = line else { continue };
+            let ScriptLine::Call(call) = line else {
+                continue;
+            };
             match self.find(&call.name).and_then(|id| self.decl(id)) {
                 None => errors.push((call.line, self.unknown(&call.name))),
                 Some(decl) => {
@@ -446,7 +482,11 @@ impl ScriptRun {
 
     /// Gives the calls due at `tick` to the queues of their tracks; stops at a checkpoint
     /// due, which the host checks with `check`.
-    pub fn submit_due(&mut self, registry: &Registry, tick: TickIndex) -> Option<&ScriptCheckpoint> {
+    pub fn submit_due(
+        &mut self,
+        registry: &Registry,
+        tick: TickIndex,
+    ) -> Option<&ScriptCheckpoint> {
         if self.stopped.is_some() {
             return None;
         }
@@ -457,7 +497,8 @@ impl ScriptRun {
                 ScriptLine::Checkpoint(checkpoint) => {
                     if checkpoint.at <= elapsed {
                         self.next += 1;
-                        let ScriptLine::Checkpoint(checkpoint) = &self.script.lines[self.next - 1] else {
+                        let ScriptLine::Checkpoint(checkpoint) = &self.script.lines[self.next - 1]
+                        else {
                             return None;
                         };
                         return Some(checkpoint);
@@ -470,14 +511,19 @@ impl ScriptRun {
                     }
                     let call = call.clone();
                     self.next += 1;
-                    let mut request = CallRequest::json(&call.name, &call.args).on(TrackId::from_raw(call.track));
+                    let mut request =
+                        CallRequest::json(&call.name, &call.args).on(TrackId::from_raw(call.track));
                     request.recorded = call.stamp.map(|stamp| RecordedStamp {
                         source: SourceId::replay(self.source.id().run, stamp.source),
                         ..stamp
                     });
                     match registry.call(&mut self.source, request) {
-                        CallTicket::Queued(invocation) => self.waiting.push((invocation, call.line)),
-                        CallTicket::Ready(envelope) => self.collect_line(registry, &envelope, call.line),
+                        CallTicket::Queued(invocation) => {
+                            self.waiting.push((invocation, call.line))
+                        }
+                        CallTicket::Ready(envelope) => {
+                            self.collect_line(registry, &envelope, call.line)
+                        }
                     }
                 }
             }
@@ -487,7 +533,11 @@ impl ScriptRun {
 
     /// Checks a checkpoint against the fingerprint the world gives: a mismatch stops the
     /// script and says the step, the components and both fingerprints.
-    pub fn check(&mut self, checkpoint: &ScriptCheckpoint, actual: &str) -> Result<(), CommandError> {
+    pub fn check(
+        &mut self,
+        checkpoint: &ScriptCheckpoint,
+        actual: &str,
+    ) -> Result<(), CommandError> {
         if checkpoint.value == actual {
             return Ok(());
         }
@@ -502,8 +552,14 @@ impl ScriptRun {
             ),
             vec![
                 ("at", t3dd_base::BuiltDetail::Unsigned(checkpoint.at)),
-                ("components", t3dd_base::BuiltDetail::Texts(checkpoint.components.clone())),
-                ("expected", t3dd_base::BuiltDetail::Text(checkpoint.value.clone())),
+                (
+                    "components",
+                    t3dd_base::BuiltDetail::Texts(checkpoint.components.clone()),
+                ),
+                (
+                    "expected",
+                    t3dd_base::BuiltDetail::Text(checkpoint.value.clone()),
+                ),
                 ("actual", t3dd_base::BuiltDetail::Text(actual.to_owned())),
             ],
         );
@@ -527,10 +583,14 @@ impl ScriptRun {
 
     fn collect_line(&mut self, registry: &Registry, envelope: &Envelope, line: usize) {
         let json = envelope.to_json(registry);
-        let expected = self.script.lines.iter().find_map(|candidate| match candidate {
-            ScriptLine::Call(call) if call.line == line => call.expect.clone(),
-            _ => None,
-        });
+        let expected = self
+            .script
+            .lines
+            .iter()
+            .find_map(|candidate| match candidate {
+                ScriptLine::Call(call) if call.line == line => call.expect.clone(),
+                _ => None,
+            });
         let differs = expected.is_some_and(|expected| {
             serde_json::from_str::<Value>(&json)
                 .map(|value| value["result"] != expected)
@@ -618,7 +678,10 @@ mod tests {
         };
         assert!(run.check(&checkpoint, "ab").is_ok());
         let refused = run.check(&checkpoint, "cd");
-        assert_eq!(refused.err().map(|error| error.code()), Some(codes::CHECKPOINT_MISMATCH));
+        assert_eq!(
+            refused.err().map(|error| error.code()),
+            Some(codes::CHECKPOINT_MISMATCH)
+        );
         assert!(run.is_done());
         let details = format!("{:?}", run.stopped());
         assert!(details.contains("pose") && details.contains("cd") && details.contains("30"));

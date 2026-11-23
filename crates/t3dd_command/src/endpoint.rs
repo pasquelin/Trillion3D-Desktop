@@ -131,7 +131,8 @@ impl ArgsLog {
     pub(crate) fn write(&mut self, args: &[u8], capacity: u64) -> ArgsRef {
         if self.capacity == 0 {
             self.capacity = usize::try_from(capacity).unwrap_or(usize::MAX);
-            self.bytes.reserve(self.capacity.min(args.len().max(1) * 64));
+            self.bytes
+                .reserve(self.capacity.min(args.len().max(1) * 64));
         }
         if args.len() > self.capacity {
             return ArgsRef::default();
@@ -298,7 +299,8 @@ impl CallSource {
         if self.request_keys.len() >= self.request_keys_kept {
             self.request_keys.remove(0);
         }
-        self.request_keys.push((key, Box::new(envelope.duplicate())));
+        self.request_keys
+            .push((key, Box::new(envelope.duplicate())));
     }
 
     /// The envelope kept for `key`.
@@ -326,7 +328,13 @@ mod tests {
         assert!(!agent.grants().approve() && agent.grants().admin());
         let terminal = CallSource::new(2, CallOrigin::Link, all, (AuthorKind::Person, 0), true);
         assert!(terminal.grants().approve());
-        let mut set = CallSource::new(3, CallOrigin::Link, Grants::NONE, (AuthorKind::Agent, 2), false);
+        let mut set = CallSource::new(
+            3,
+            CallOrigin::Link,
+            Grants::NONE,
+            (AuthorKind::Agent, 2),
+            false,
+        );
         set.set_grants(all);
         assert!(!set.grants().approve());
         let interface = Grants::interface();
