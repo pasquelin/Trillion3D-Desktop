@@ -78,20 +78,23 @@ fn color_space_setting_lists_its_values() {
         ),
         Err(Refusal::NotInChoices)
     ));
-    // A space a project names.
-    assert!(
-        write(
-            &mut registry,
-            "frame.color_space",
-            SettingValue::Text("studio_log".into())
-        )
-        .is_ok()
-    );
+    // A space a project names, a key kept in place.
+    let studio_log = ColorSpace::Named(crate::sets::key("studio_log")).to_value();
+    assert!(write(&mut registry, "frame.color_space", studio_log.clone()).is_ok());
     let Some(set) = registry.current(&FRAME_SET, None) else {
         panic!("the frame is present");
     };
     let read = set.read(t3dd_settings::FieldIndex(5));
-    assert_eq!(read, SettingValue::Text("studio_log".into()));
+    assert_eq!(read, studio_log);
+    // Never a text: the text is made when a command reads it.
+    assert!(matches!(
+        write(
+            &mut registry,
+            "frame.color_space",
+            SettingValue::Text("studio_log".into())
+        ),
+        Err(Refusal::WrongType { .. })
+    ));
 }
 
 #[test]

@@ -34,7 +34,10 @@ pub enum SettingValue {
     Name(NameId),
     /// A small vector of the maths (`Vec3`, `Vec4`), its unused lanes at zero.
     Vector([f32; 4]),
-    /// A text; a color space that a project names (`named:<key>`) is one too.
+    /// A name key kept in place, without heap: a color space a project names
+    /// (`named:<key>`). Its text is made only when a command reads it.
+    Key(PackedKey),
+    /// A text.
     Text(Box<str>),
     /// A list of values of one kind.
     List(Box<[SettingValue]>),
@@ -59,6 +62,7 @@ impl PartialEq for SettingValue {
             (Self::Choice(a), Self::Choice(b)) => a == b,
             (Self::Rate(a), Self::Rate(b)) => a == b,
             (Self::Name(a), Self::Name(b)) => a == b,
+            (Self::Key(a), Self::Key(b)) => a == b,
             (Self::Vector(a), Self::Vector(b)) => {
                 a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits())
             }
@@ -179,6 +183,10 @@ impl fmt::Display for SettingValue {
             Self::Choice(rank) => write!(f, "#{rank}"),
             Self::Rate(rate) => write!(f, "{rate}"),
             Self::Name(name) => f.write_str(name_text(*name)),
+            Self::Key(key) => match key.unpack() {
+                Some(key) => write!(f, "named:{key}"),
+                None => f.write_str("named:?"),
+            },
             Self::Vector([x, y, z, w]) => write!(f, "[{x:?}, {y:?}, {z:?}, {w:?}]"),
             Self::Text(text) => write!(f, "{text:?}"),
             Self::List(items) => {
@@ -352,10 +360,10 @@ impl SettingType for NameId {
 
 impl SettingType for ColorSpace {
     /// A known space is a choice, by its rank in `ColorSpace::KNOWN`; a space a project
-    /// names is the text of its key.
+    /// names is its key, kept in place: never a text, never a heap.
     fn to_value(&self) -> SettingValue {
         match self {
-            Self::Named(key) => SettingValue::Text(Box::from(key.as_str())),
+            Self::Named(key) => SettingValue::Key(PackedKey::pack(*key)),
             known => ColorSpace::KNOWN
                 .iter()
                 .position(|space| space == known)
@@ -369,18 +377,111 @@ impl SettingType for ColorSpace {
                 .get(usize::from(*rank))
                 .copied()
                 .ok_or(KindMismatch),
-            SettingValue::Text(key) => NameKey::new(key)
-                .map(ColorSpace::Named)
-                .map_err(|_| KindMismatch),
+            SettingValue::Key(key) => key.unpack().map(ColorSpace::Named).ok_or(KindMismatch),
             _ => Err(KindMismatch),
         }
     }
-    /// A color space holds no heap: the field takes the new space, and the value is left as
-    /// it came, its text freed off the frame with the buffer. No allocation, no free.
-    fn swap_value(&mut self, value: &mut SettingValue) -> Result<(), KindMismatch> {
-        *self = Self::from_value(value)?;
-        Ok(())
+}
+
+/// A `NameKey` packed in 22 bytes, so that a value stays within `SETTING_VALUE_BYTES`: its
+/// length, then its letters as one number in base 37 (`a`–`z`, `0`–`9`, `_`), 31 of them at
+/// most, which fits 21 bytes. Packed and unpacked without allocation.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PackedKey {
+    len: u8,
+    digits: [u8; PACKED_KEY_BYTES],
+}
+
+/// The bytes of the number of a packed key: 37^31 < 2^168.
+const PACKED_KEY_BYTES: usize = 21;
+/// The letters of a key, in the order of their digits.
+const KEY_LETTERS: &[u8; 37] = b"abcdefghijklmnopqrstuvwxyz0123456789_";
+/// The base of the number: the count of letters.
+const KEY_BASE: u128 = 37;
+
+impl PackedKey {
+    /// The key `key`, packed.
+    pub fn pack(key: NameKey) -> Self {
+        let text = key.as_str().as_bytes();
+        let mut limbs = [0_u64; 3];
+        // The last letter first: the first letter is the lowest digit.
+        for byte in text.iter().rev() {
+            let digit = KEY_LETTERS
+                .iter()
+                .position(|letter| letter == byte)
+                .and_then(|digit| u128::try_from(digit).ok())
+                .unwrap_or_default();
+            let mut carry = digit;
+            for limb in &mut limbs {
+                let wide = u128::from(*limb) * KEY_BASE + carry;
+                let [low, high] = split(wide);
+                *limb = low;
+                carry = u128::from(high);
+            }
+        }
+        let mut digits = [0_u8; PACKED_KEY_BYTES];
+        for (at, byte) in limbs
+            .iter()
+            .flat_map(|limb| limb.to_le_bytes())
+            .take(PACKED_KEY_BYTES)
+            .enumerate()
+        {
+            digits[at] = byte;
+        }
+        Self {
+            len: u8::try_from(text.len()).unwrap_or(u8::MAX),
+            digits,
+        }
     }
+
+    /// The key, unpacked; always one for a key packed by `pack`.
+    pub fn unpack(self) -> Option<NameKey> {
+        let mut limbs = [0_u64; 3];
+        for (at, chunk) in self.digits.chunks(8).enumerate() {
+            let mut bytes = [0_u8; 8];
+            bytes[..chunk.len()].copy_from_slice(chunk);
+            limbs[at] = u64::from_le_bytes(bytes);
+        }
+        let mut text = [0_u8; t3dd_base::NAME_KEY_MAX_BYTES];
+        let len = usize::from(self.len).min(text.len());
+        for letter in text.iter_mut().take(len) {
+            let mut remainder = 0_u128;
+            for limb in limbs.iter_mut().rev() {
+                let wide = (remainder << 64) | u128::from(*limb);
+                let [low, _] = split(wide / KEY_BASE);
+                *limb = low;
+                remainder = wide % KEY_BASE;
+            }
+            *letter = usize::try_from(remainder)
+                .ok()
+                .and_then(|digit| KEY_LETTERS.get(digit))
+                .copied()
+                .unwrap_or(b'_');
+        }
+        // Packed from a key: its letters make one again.
+        core::str::from_utf8(&text[..len])
+            .ok()
+            .and_then(|text| NameKey::new(text).ok())
+    }
+}
+
+impl core::fmt::Debug for PackedKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self.unpack() {
+            Some(key) => write!(f, "PackedKey({key})"),
+            None => f.write_str("PackedKey(?)"),
+        }
+    }
+}
+
+/// The low and the high 64 bits of `wide`.
+fn split(wide: u128) -> [u64; 2] {
+    let bytes = wide.to_le_bytes();
+    let mut low = [0_u8; 8];
+    let mut high = [0_u8; 8];
+    low.copy_from_slice(&bytes[..8]);
+    high.copy_from_slice(&bytes[8..]);
+    [u64::from_le_bytes(low), u64::from_le_bytes(high)]
 }
 
 impl SettingType for String {
@@ -450,13 +551,9 @@ impl<T: SettingType> SettingType for Option<T> {
             (None, false) => Ok(()),
             (None, true) => {
                 *self = Some(T::take_value(value)?);
-                // A text or a list taken leaves an empty box, which holds no heap: the value
-                // becomes empty, the former state of the field. A type that reads without
-                // taking (a color space a project names) leaves its text, kept to be freed off
-                // the frame with the buffer, never dropped here.
-                if !holds_heap(value) {
-                    *value = SettingValue::Empty;
-                }
+                // A text or a list taken leaves an empty box, a scalar holds no heap: the
+                // value becomes empty, the former state of the field.
+                *value = SettingValue::Empty;
                 Ok(())
             }
             (Some(_), false) => {
@@ -466,15 +563,6 @@ impl<T: SettingType> SettingType for Option<T> {
                 Ok(())
             }
         }
-    }
-}
-
-/// Whether `value` holds memory of the heap: a text or a list that is not empty.
-fn holds_heap(value: &SettingValue) -> bool {
-    match value {
-        SettingValue::Text(text) => !text.is_empty(),
-        SettingValue::List(items) => !items.is_empty(),
-        _ => false,
     }
 }
 
@@ -644,6 +732,24 @@ mod tests {
         };
         let named = ColorSpace::Named(key);
         assert_eq!(ColorSpace::from_value(&named.to_value()), Ok(named));
+        assert!(named.to_value().is_scalar());
+        assert_eq!(named.to_value().to_string(), "named:studio_log");
+        assert_eq!(
+            ColorSpace::from_value(&SettingValue::Text("studio_log".into())),
+            Err(KindMismatch)
+        );
+        // Every letter, the longest key: packed and unpacked unchanged.
+        for text in [
+            "a",
+            "z9_",
+            "abcdefghijklmnopqrstuvwxyz01234",
+            "a_________________________9999z",
+        ] {
+            let Ok(key) = NameKey::new(text) else {
+                panic!("{text} is a key");
+            };
+            assert_eq!(PackedKey::pack(key).unpack(), Some(key), "{text}");
+        }
         assert_eq!(
             ColorSpace::from_value(&choice_value(ColorSpace::KNOWN.len())),
             Err(KindMismatch)

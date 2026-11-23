@@ -148,7 +148,7 @@ fn check_scalar(kind: ScalarKind, value: &SettingValue) -> Result<(), KindRefusa
         | (ScalarKind::Rate, SettingValue::Rate(_))
         | (ScalarKind::Name, SettingValue::Name(_))
         | (ScalarKind::Text, SettingValue::Text(_))
-        | (ScalarKind::ColorSpace, SettingValue::Text(_)) => true,
+        | (ScalarKind::ColorSpace, SettingValue::Key(_)) => true,
         (ScalarKind::Int { bits, signed }, SettingValue::Signed(_) | SettingValue::Unsigned(_)) => {
             let width = NumericRange::of_int(bits, signed);
             let inside = match *value {

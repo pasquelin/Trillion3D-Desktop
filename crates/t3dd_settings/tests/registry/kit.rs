@@ -499,18 +499,12 @@ fn a_setting_near_by_two_names_is_proposed_once() {
 fn an_optional_color_space_a_project_names_is_written_and_applied() {
     let mut registry = freeze(builder(HostProfile::Development));
     let mut world = registry.track_born(TrackId::from_raw(0), None, None);
-    let studio = SettingValue::Text("studio".into());
+    let named = |text: &str| ColorSpace::Named(name_key(text)).to_value();
+    let studio = named("studio");
     assert!(write(&mut registry, "kit.space", studio.clone()).is_ok());
     assert_eq!(value(&registry, "kit.space"), studio);
-    let (_, version, _) = run(
-        &mut registry,
-        vec![set("kit.space", SettingValue::Text("stage".into()))],
-        0,
-    );
-    assert_eq!(
-        value(&registry, "kit.space"),
-        SettingValue::Text("stage".into())
-    );
+    let (_, version, _) = run(&mut registry, vec![set("kit.space", named("stage"))], 0);
+    assert_eq!(value(&registry, "kit.space"), named("stage"));
     let Some(mut version) = version else {
         panic!("a version");
     };
@@ -525,7 +519,21 @@ fn an_optional_color_space_a_project_names_is_written_and_applied() {
     let Some(copy) = world.get(&KIT_SET) else {
         panic!("a copy of the kit");
     };
-    assert_eq!(copy.read(FieldIndex(8)), SettingValue::Text("stage".into()));
+    assert_eq!(copy.read(FieldIndex(8)), named("stage"));
+    // Present to empty: nothing is freed either.
+    let (_, version, _) = run(
+        &mut registry,
+        vec![set("kit.space", SettingValue::Empty)],
+        0,
+    );
+    let Some(mut version) = version else {
+        panic!("a version");
+    };
+    let Some(mut delta) = version.take_delta(PublishTarget::Track(TrackId::from_raw(0))) else {
+        panic!("a buffer for the world");
+    };
+    let counted = allocation_counter::measure(|| world.apply_delta(&mut delta));
+    assert_eq!((counted.count_total, counted.count_current), (0, 0));
 }
 
 #[test]

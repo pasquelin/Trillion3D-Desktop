@@ -114,6 +114,27 @@ impl FactSet {
     }
 
     /// Sets the fact `name`, and gives the value it replaced.
+    /// Sets the fact `name`, taking the name it is given: a new fact keeps it, without a
+    /// copy. Gives the value replaced, and the name when the set held one already.
+    pub(crate) fn replace_owned(
+        &mut self,
+        name: Box<str>,
+        value: FactValue,
+    ) -> (Option<FactValue>, Option<Box<str>>) {
+        match self.position(&name) {
+            Ok(at) => (
+                self.entries
+                    .get_mut(at)
+                    .map(|(_, held)| core::mem::replace(held, value)),
+                Some(name),
+            ),
+            Err(at) => {
+                self.entries.insert(at, (name, value));
+                (None, None)
+            }
+        }
+    }
+
     pub(crate) fn replace(&mut self, name: &str, value: FactValue) -> Option<FactValue> {
         match self.position(name) {
             Ok(at) => self

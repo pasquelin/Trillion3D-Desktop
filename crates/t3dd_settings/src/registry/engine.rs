@@ -16,7 +16,7 @@ use crate::decl::{
 use crate::fact::{FactSet, FactValue, known_fact, name_matches};
 use crate::index::{Lookup, SettingKey};
 use crate::registry::build::NS_PER_MS;
-use crate::registry::kind::{KindRefusal, ScalarKind, Shape};
+use crate::registry::kind::{KindRefusal, Shape};
 use crate::registry::publish::{PublishedCopies, SettingsVersion, TrackDelta};
 use crate::registry::types::{
     Cause, ClearOutcome, ClearRequest, ClearWhat, FactsOutcome, Note, Position, ReadRequest,
@@ -174,7 +174,12 @@ impl SettingsRegistry {
     /// a setting, the refusal names the address, not the name.
     pub(crate) fn address_refusal(&self, text: &str) -> Option<Refusal> {
         let (name, _) = text.split_once('@')?;
-        matches!(self.index.lookup(name), Lookup::Found { .. }).then_some(Refusal::AddressInvalid)
+        match self.index.lookup(name) {
+            Lookup::Found { .. } => Some(Refusal::AddressInvalid),
+            // The name is that of a module the project does not take: say so first.
+            Lookup::ModuleAbsent(module) => Some(Refusal::ModuleAbsent { module }),
+            Lookup::Unknown => None,
+        }
     }
 
     /// The refusal of a name no setting has, with the names close to it; an address badly
@@ -280,11 +285,7 @@ impl SettingsRegistry {
                 (Err(error), _, _) => Err(bounds_refusal(error, kind, leaf)),
             }
         };
-        // A color space, alone or optional, takes a value without giving its own back: it is
-        // written and read back. A list of them swaps its box, as any list.
-        let written = key_slot.is_some()
-            || (kind.scalar == ScalarKind::ColorSpace && kind.shape != Shape::List);
-        if !written {
+        if key_slot.is_none() {
             // In, checked, back out: the value comes back as the field holds it, in the
             // canonical form of its kind (`120` for a rate is `120/1`).
             reference.swap(field, value).map_err(|_| wrong.clone())?;
@@ -292,7 +293,7 @@ impl SettingsRegistry {
             reference.swap(field, value).map_err(|_| wrong)?;
             return combined;
         }
-        // A key holds a scalar, a color space no heap: the former value is read, the value
+        // A key of a setting per key holds a scalar: the former value is read, the value
         // written, checked, and the former written back; the value is left as it came.
         let former = read_at(&*reference, field, key_slot);
         write_at(&mut *reference, field, key_slot, value).map_err(|_| wrong.clone())?;
@@ -1076,11 +1077,14 @@ impl SettingsRegistry {
                 });
                 outcome.waiting += 1;
             } else {
-                if let Some(former) = self.facts.replace(&name, value) {
+                self.mark_fact_readers(&name);
+                let (former, name) = self.facts.replace_owned(name, value);
+                if let Some(former) = former {
                     out.released_fact_values.push(former);
                 }
-                self.mark_fact_readers(&name);
-                out.released_values.push(SettingValue::Text(name));
+                if let Some(name) = name {
+                    out.released_values.push(SettingValue::Text(name));
+                }
                 any = true;
                 outcome.applied += 1;
             }
@@ -1102,11 +1106,14 @@ impl SettingsRegistry {
                 continue;
             }
             let fact = self.waiting_facts.swap_remove(at);
-            if let Some(former) = self.facts.replace(&fact.name, fact.value) {
+            self.mark_fact_readers(&fact.name);
+            let (former, name) = self.facts.replace_owned(fact.name, fact.value);
+            if let Some(former) = former {
                 out.released_fact_values.push(former);
             }
-            self.mark_fact_readers(&fact.name);
-            out.released_values.push(SettingValue::Text(fact.name));
+            if let Some(name) = name {
+                out.released_values.push(SettingValue::Text(name));
+            }
             any = true;
         }
         if any {

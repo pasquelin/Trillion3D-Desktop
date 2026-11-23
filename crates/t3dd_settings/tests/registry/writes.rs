@@ -1,12 +1,13 @@
 //! Writes: one function for every path, its refusals named, its answer read back
 //! (`docs/design/reglages.md` §3.8).
 
-use t3dd_base::{HostProfile, ModuleName, TrackId};
+use t3dd_base::{ColorSpace, HostProfile, ModuleName, TrackId};
 use t3dd_reflect::{Admitted, NumericRange};
 use t3dd_settings::{
     Address, CommandLineSetting, EntryValue, FileEntry, FileLayer, ParsedSettingsFile, ProfileDef,
-    Refusal, ReloadTarget, Reloaded, ReplyOutcome, SettingTarget, SettingValue, SettingsBatch,
-    SettingsEntry, Source, SourceSnapshot, VersionOut, WriteRequest, WriteStatus, prepare_source,
+    Refusal, ReloadTarget, Reloaded, ReplyOutcome, SettingTarget, SettingType, SettingValue,
+    SettingsBatch, SettingsEntry, Source, SourceSnapshot, VersionOut, WriteRequest, WriteStatus,
+    prepare_source,
 };
 
 use crate::{builder, file, freeze, key, prepared, run, set, value, write, write_in};
@@ -578,7 +579,8 @@ fn former_values_leave_to_be_freed_off_the_frame() {
             step,
             set(
                 "frame.color_space",
-                text(if parity { "studio" } else { "stage" }),
+                ColorSpace::Named(crate::sets::key(if parity { "studio" } else { "stage" }))
+                    .to_value(),
             ),
         );
         // Refused: past the length of the label.
@@ -641,7 +643,10 @@ fn former_values_leave_to_be_freed_off_the_frame() {
     }
     assert_eq!(value(&registry, "kit.label"), text("right"));
     assert_eq!(value(&registry, "kit.note"), SettingValue::Empty);
-    assert_eq!(value(&registry, "frame.color_space"), text("stage"));
+    assert_eq!(
+        value(&registry, "frame.color_space"),
+        ColorSpace::Named(crate::sets::key("stage")).to_value()
+    );
     // The last shape swapped in is the one the registry resolves with.
     assert!(write(&mut registry, "render.demo", SettingValue::Bool(true)).is_ok());
     assert_eq!(
@@ -692,4 +697,19 @@ fn an_argument_of_an_absent_module_says_so() {
     };
     let said = error.to_string();
     assert!(said.contains("`fog`"), "{said}");
+}
+
+#[test]
+fn a_bad_address_on_an_absent_module_says_the_module() {
+    let second = t3dd_settings::SettingsBuilder::new(
+        &FOG,
+        t3dd_base::HostKind::Game,
+        HostProfile::Development,
+    );
+    let mut registry = freeze(second);
+    let outcome = write(&mut registry, "fog.density@Bad", SettingValue::Float(0.5));
+    assert!(
+        matches!(outcome, Err(Refusal::ModuleAbsent { module }) if module == ModuleName("fog")),
+        "{outcome:?}"
+    );
 }

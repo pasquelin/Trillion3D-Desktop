@@ -390,24 +390,31 @@ mod tests {
             Ok(key) => t3dd_base::ColorSpace::Named(key),
             Err(error) => panic!("{text} is a key: {error:?}"),
         };
-        swaps_without_allocation(named("studio"), SettingValue::Text("stage".into()));
-        // An optional color space, empty or present, keeps the text it reads.
-        swaps_without_allocation(
-            None::<t3dd_base::ColorSpace>,
-            SettingValue::Text("stage".into()),
-        );
-        swaps_without_allocation(Some(named("studio")), SettingValue::Text("stage".into()));
+        // A color space a project names is a key kept in place: alone, optional (present to
+        // empty, empty to present, present to present) or in a list, it swaps without heap.
+        let stage = || named("stage").to_value();
+        swaps_without_allocation(named("studio"), stage());
+        swaps_without_allocation(None::<t3dd_base::ColorSpace>, stage());
+        swaps_without_allocation(Some(named("studio")), stage());
+        swaps_without_allocation(Some(named("studio")), SettingValue::Empty);
+        let spaces = SettingList::of(&[named("studio"), t3dd_base::ColorSpace::KNOWN[0]]);
+        swaps_without_allocation(spaces, SettingValue::List(Box::new([stage()])));
+        // Swapped twice, a field comes back: what a check of a value relies on.
         let mut optional = None::<t3dd_base::ColorSpace>;
-        let mut stage = SettingValue::Text("stage".into());
-        assert_eq!(optional.swap_value(&mut stage), Ok(()));
-        assert_eq!(optional, Some(named("stage")));
-        assert_eq!(stage, SettingValue::Text("stage".into()));
+        let mut value = stage();
+        assert_eq!(optional.swap_value(&mut value), Ok(()));
+        assert_eq!(
+            (optional, &value),
+            (Some(named("stage")), &SettingValue::Empty)
+        );
+        assert_eq!(optional.swap_value(&mut value), Ok(()));
+        assert_eq!((optional, &value), (None, &stage()));
+        // A text is no color space.
         let mut space = named("studio");
         assert_eq!(
             space.swap_value(&mut SettingValue::Text("stage".into())),
-            Ok(())
+            Err(KindMismatch)
         );
-        assert_eq!(space, named("stage"));
     }
 
     #[test]

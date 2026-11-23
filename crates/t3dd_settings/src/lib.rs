@@ -74,5 +74,6 @@ pub use source::{
 };
 pub use synthetic::{SyntheticMachine, synthetic_machines};
 pub use value::{
-    KindMismatch, SETTING_VALUE_BYTES, SettingType, SettingValue, choice_rank, choice_value,
+    KindMismatch, PackedKey, SETTING_VALUE_BYTES, SettingType, SettingValue, choice_rank,
+    choice_value,
 };
