@@ -289,10 +289,7 @@ impl AttachedThread {
         band: Band,
     ) -> Result<(), TaskError> {
         self.refresh_class();
-        let poster = match (self.role, self.place) {
-            (AttachedRole::Participant(_), Some(place)) => Poster::Participant(place),
-            _ => Poster::Outside,
-        };
+        let poster = self.poster();
         let placed = post(
             &self.shared,
             PooledTask::Fixed { kind, payload },
@@ -365,29 +362,11 @@ impl AttachedThread {
         input: Box<dyn RunInput>,
         port: PortId,
     ) -> Result<RunTicket, RunRefused> {
-        self.refresh_class();
-        let poster = self.poster();
-        let what = crate::graph::RunStart {
-            slot,
-            band,
-            base: version_base,
-            input: Some(input),
-            port: Some(port),
-            poster,
-            armed: false,
-        };
-        match crate::graph::start(&self.shared, what) {
-            Ok(started) => {
-                if let Some(task) = started.run_now {
-                    self.run_here(task, band);
-                }
-                Ok(started.ticket)
-            }
-            Err((error, input)) => Err(RunRefused {
+        self.launch(slot, band, version_base, Some(input), Some(port))
+            .map_err(|(error, input)| RunRefused {
                 error,
                 input: input.unwrap_or_else(|| Box::new(NoInput)),
-            }),
-        }
+            })
     }
 
     /// Starts a run of the graph of `slot` without input nor port: its end is read by
@@ -402,21 +381,30 @@ impl AttachedThread {
         band: Band,
         version_base: VersionBase,
     ) -> Result<RunTicket, GraphError> {
+        self.launch(slot, band, version_base, None, None)
+            .map_err(|(error, _)| error)
+    }
+
+    /// Starts a run (§3.8), running its task of start here when every queue refused it.
+    fn launch(
+        &mut self,
+        slot: GraphSlot,
+        band: Band,
+        base: VersionBase,
+        input: Option<Box<dyn RunInput>>,
+        port: Option<PortId>,
+    ) -> Result<RunTicket, (GraphError, Option<Box<dyn RunInput>>)> {
         self.refresh_class();
-        let poster = self.poster();
-        let started = crate::graph::start(
-            &self.shared,
-            crate::graph::RunStart {
-                slot,
-                band,
-                base: version_base,
-                input: None,
-                port: None,
-                poster,
-                armed: false,
-            },
-        )
-        .map_err(|(error, _)| error)?;
+        let what = crate::graph::RunStart {
+            slot,
+            band,
+            base,
+            input,
+            port,
+            poster: self.poster(),
+            armed: false,
+        };
+        let started = crate::graph::start(&self.shared, what)?;
         if let Some(task) = started.run_now {
             self.run_here(task, band);
         }
@@ -447,10 +435,10 @@ impl AttachedThread {
     }
 
     /// Who posts from this thread: a `Participant` as itself, any other from outside.
-    fn poster(&self) -> super::Poster {
+    fn poster(&self) -> Poster {
         match (self.role, self.place) {
-            (AttachedRole::Participant(_), Some(place)) => super::Poster::Participant(place),
-            _ => super::Poster::Outside,
+            (AttachedRole::Participant(_), Some(place)) => Poster::Participant(place),
+            _ => Poster::Outside,
         }
     }
 

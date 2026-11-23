@@ -21,6 +21,16 @@ struct Case<T> {
     written: AtomicBool,
 }
 
+impl<T> Case<T> {
+    /// A case of `value`, not written, alone on its line.
+    fn aligned(value: T) -> CacheAligned<Self> {
+        CacheAligned(Self {
+            value: AtomicRefCell::new(value),
+            written: AtomicBool::new(false),
+        })
+    }
+}
+
 /// An output ranged by block (§3.18).
 pub struct BlockOutput<T> {
     /// Each case alone on its line: two batches never share one.
@@ -101,14 +111,7 @@ impl<T: Send> BlockOutput<T> {
     /// allocates.
     pub fn with_capacity(cases: u32, mut make: impl FnMut() -> T) -> Self {
         Self {
-            cases: (0..cases)
-                .map(|_| {
-                    CacheAligned(Case {
-                        value: AtomicRefCell::new(make()),
-                        written: AtomicBool::new(false),
-                    })
-                })
-                .collect(),
+            cases: (0..cases).map(|_| Case::aligned(make())).collect(),
             round: AtomicU32::new(0),
         }
     }
@@ -155,14 +158,10 @@ impl<T: Send> BlockOutput<T> {
         if wanted <= have {
             return;
         }
-        let mut grown = Vec::with_capacity(wanted);
-        grown.extend(core::mem::take(&mut self.cases).into_vec());
-        grown.extend((have..wanted).map(|_| {
-            CacheAligned(Case {
-                value: AtomicRefCell::new(make()),
-                written: AtomicBool::new(false),
-            })
-        }));
+        // The cases kept move with their allocation, grown in place when it can.
+        let mut grown = core::mem::take(&mut self.cases).into_vec();
+        grown.reserve_exact(wanted - have);
+        grown.extend((have..wanted).map(|_| Case::aligned(make())));
         self.cases = grown.into_boxed_slice();
     }
 
