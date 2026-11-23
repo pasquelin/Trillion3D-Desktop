@@ -4,6 +4,7 @@
 
 use core::fmt;
 
+use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
 use t3dd_base::{ErrorCode, HasErrorCode, NameKey};
 use t3dd_reflect::ReflectError;
 
@@ -229,6 +230,25 @@ pub enum EcsError {
 impl From<ReflectError> for EcsError {
     fn from(error: ReflectError) -> Self {
         Self::Reflect(error)
+    }
+}
+
+/// The borrows of a cell of the world, without waiting: `Busy` when the cell is held
+/// elsewhere, a defect of ordering, never a wait.
+pub(crate) trait BorrowNow<T: ?Sized> {
+    /// The cell, shared.
+    fn shared(&self) -> Result<AtomicRef<'_, T>, EcsError>;
+    /// The cell, exclusive.
+    fn exclusive(&self) -> Result<AtomicRefMut<'_, T>, EcsError>;
+}
+
+impl<T: ?Sized> BorrowNow<T> for AtomicRefCell<T> {
+    fn shared(&self) -> Result<AtomicRef<'_, T>, EcsError> {
+        self.try_borrow().map_err(|_| EcsError::Busy)
+    }
+
+    fn exclusive(&self) -> Result<AtomicRefMut<'_, T>, EcsError> {
+        self.try_borrow_mut().map_err(|_| EcsError::Busy)
     }
 }
 

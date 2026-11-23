@@ -18,16 +18,16 @@
 use t3dd_base::{AssetId, Rate, RawHandle, StableId, Timecode, TimecodeFormat};
 use t3dd_collections::{ContentHash, ContentHasher};
 use t3dd_reflect::{
-    CELL_COORDS_TEXT_BYTES, CellCoords, FieldDesc, TypeDesc, ValueVisitor, VariantDesc, value_as,
+    CELL_COORDS_TEXT_BYTES, CellCoords, FieldDesc, TypeDesc, ValueVisitor, VariantDesc,
 };
 
 use crate::entity::EntityHandle;
 use crate::entity::table::Location;
-use crate::entity::world::{World, WorldCells};
-use crate::identity::StableIdentity;
+use crate::entity::world::{World, WorldCells, has_type, identity_at};
 use crate::registry::ComponentKey;
+use crate::registry::archetype::Archetype;
 use crate::registry::decl::{Role, Storage};
-use crate::registry::error::EcsError;
+use crate::registry::error::{BorrowNow, EcsError};
 
 /// What a fingerprint of the whole world covers.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -284,49 +284,12 @@ impl ValueVisitor for HashVisitor<'_, '_> {
 
 /// The stable identity of the live entity `entity`, read in its column.
 fn identity_of(cells: &WorldCells, entity: EntityHandle) -> Option<StableId> {
-    let key = cells.stable_key?;
     let location = cells.entities().ok()?.locate(entity).ok()?;
-    let mut found = None;
-    cells
-        .stores
-        .read(key, location.archetype, location.row, &mut |value| {
-            found = value_as::<StableIdentity>(value).map(|identity| identity.0);
-        })
-        .ok()?;
-    found
-}
-
-/// Whether the live entity at `location` has the type `key` (for a link, whether it is the
-/// source of one).
-fn presence(
-    cells: &WorldCells,
-    entity: EntityHandle,
-    location: Location,
-    key: ComponentKey,
-) -> Result<bool, EcsError> {
-    let decl = cells.types.decl(key)?;
-    if decl.relation.is_some() {
-        let mut any = false;
-        cells
-            .pairs(key)?
-            .try_borrow()
-            .map_err(|_| EcsError::Busy)?
-            .targets_of(entity, &mut |_, _| any = true);
-        return Ok(any);
-    }
-    Ok(match decl.storage {
-        Storage::Keyed => cells
-            .keyed(key)?
-            .try_borrow()
-            .map_err(|_| EcsError::Busy)?
-            .value(entity)
-            .is_some(),
-        Storage::Dense => cells.archetypes()?.get(location.archetype)?.has(key),
-    })
+    identity_at(cells, location).ok().flatten()
 }
 
 /// Walks the value of the type `key` of `entity` into `visitor` (and, for a switch, its bit;
-/// for a link, its targets and payloads): the entity has it (`presence`).
+/// for a link, its targets and payloads): the entity has it (`has_type`).
 fn walk_value(
     cells: &WorldCells,
     entity: EntityHandle,
@@ -339,8 +302,7 @@ fn walk_value(
         visitor.byte(tag::LINK);
         cells
             .pairs(key)?
-            .try_borrow()
-            .map_err(|_| EcsError::Busy)?
+            .shared()?
             .targets_of(entity, &mut |target, payload| {
                 visitor.entity(target.raw());
                 payload.visit(visitor);
@@ -349,7 +311,7 @@ fn walk_value(
     }
     match decl.storage {
         Storage::Keyed => {
-            let store = cells.keyed(key)?.try_borrow().map_err(|_| EcsError::Busy)?;
+            let store = cells.keyed(key)?.shared()?;
             if let Some(value) = store.value(entity) {
                 value.visit(visitor);
             }
@@ -389,11 +351,12 @@ fn walk_components(
     cells: &WorldCells,
     entity: EntityHandle,
     location: Location,
+    archetype: &Archetype,
     visitor: &mut HashVisitor<'_, '_>,
     covered: &dyn Fn(ComponentKey) -> bool,
 ) -> Result<(), EcsError> {
     for &key in cells.types.keys_by_name() {
-        if !covered(key) || !presence(cells, entity, location, key)? {
+        if !covered(key) || !has_type(cells, entity, archetype, key)? {
             continue;
         }
         visitor.byte(tag::COMPONENT);
@@ -434,16 +397,13 @@ impl World {
                     visitor.word(u64::from(
                         cells.stores.rank_of(location.archetype, location.row)?,
                     ));
-                    walk_components(cells, entity, location, &mut visitor, &|_| true)?;
+                    walk_components(cells, entity, location, archetype, &mut visitor, &|_| true)?;
                 }
             }
             FingerprintForm::Content => {
                 visitor.bytes(b"content");
                 visitor.references = References::ByIdentity(cells);
-                let mut order = cells
-                    .identity_order
-                    .try_borrow_mut()
-                    .map_err(|_| EcsError::Busy)?;
+                let mut order = cells.identity_order.exclusive()?;
                 identity_order(cells, &mut order)?;
                 let authored = |key: ComponentKey| {
                     cells
@@ -451,11 +411,14 @@ impl World {
                         .decl(key)
                         .is_ok_and(|decl| matches!(decl.role, Role::Authored))
                 };
+                let entities = cells.entities()?;
+                let archetypes = cells.archetypes()?;
                 for &(id, entity) in order.iter() {
-                    let location = cells.entities()?.locate(entity)?;
+                    let location = entities.locate(entity)?;
+                    let archetype = archetypes.get(location.archetype)?;
                     visitor.byte(tag::ENTITY_RECORD);
                     visitor.stable(id);
-                    walk_components(cells, entity, location, &mut visitor, &authored)?;
+                    walk_components(cells, entity, location, archetype, &mut visitor, &authored)?;
                 }
             }
         }
@@ -472,14 +435,12 @@ impl World {
         out: &mut [(&'static str, ContentHash)],
     ) -> Result<usize, EcsError> {
         let cells: &WorldCells = &self.cells;
-        let mut order = cells
-            .identity_order
-            .try_borrow_mut()
-            .map_err(|_| EcsError::Busy)?;
+        let mut order = cells.identity_order.exclusive()?;
         if keys == IdentityKeys::Identity {
             identity_order(cells, &mut order)?;
         }
         let entities = cells.entities()?;
+        let archetypes = cells.archetypes()?;
         let mut written = 0;
         for &key in cells.types.keys_by_name() {
             let name = cells.types.name_of(key);
@@ -501,7 +462,7 @@ impl World {
                         let Some((entity, location)) = entities.live_at(index) else {
                             continue;
                         };
-                        if !presence(cells, entity, location, key)? {
+                        if !has_type(cells, entity, archetypes.get(location.archetype)?, key)? {
                             continue;
                         }
                         visitor.byte(tag::COMPONENT);
@@ -513,7 +474,7 @@ impl World {
                     visitor.references = References::ByIdentity(cells);
                     for &(id, entity) in order.iter() {
                         let location = entities.locate(entity)?;
-                        if !presence(cells, entity, location, key)? {
+                        if !has_type(cells, entity, archetypes.get(location.archetype)?, key)? {
                             continue;
                         }
                         visitor.byte(tag::COMPONENT);

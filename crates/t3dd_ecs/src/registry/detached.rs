@@ -8,6 +8,7 @@ use core::any::Any;
 
 use t3dd_reflect::{Reflect, Reflected, TypeDesc};
 
+use crate::registry::decl::BundleValue;
 use crate::registry::error::EcsError;
 use crate::registry::frozen::check_value_bounds;
 
@@ -129,4 +130,28 @@ pub(crate) fn made_from_reflected<T: Reflected>(value: &dyn Reflect) -> Result<T
         .ok_or(EcsError::Reflect(t3dd_reflect::ReflectError::TypeMismatch))?;
     check_value_bounds(&made)?;
     Ok(made)
+}
+
+/// The value of `source` as a `T`: taken out of its `Option<T>`, or made through the
+/// reflection, its bounds checked.
+pub(crate) fn value_from_source<T: Reflected>(source: BundleValue<'_>) -> Result<T, EcsError> {
+    match source {
+        BundleValue::Moved(any) => any
+            .downcast_mut::<Option<T>>()
+            .and_then(Option::take)
+            .ok_or(EcsError::WrongType),
+        BundleValue::Reflected(value) => made_from_reflected::<T>(value),
+    }
+}
+
+/// Whether `source` holds a value a store of `T` accepts: a moved `T` not taken yet, or a
+/// value through the reflection that makes a `T` within its bounds.
+pub(crate) fn source_accepted<T: Reflected>(source: &BundleValue<'_>) -> Result<(), EcsError> {
+    match source {
+        BundleValue::Moved(any) => match any.downcast_ref::<Option<T>>() {
+            Some(Some(_)) => Ok(()),
+            _ => Err(EcsError::WrongType),
+        },
+        BundleValue::Reflected(value) => made_from_reflected::<T>(*value).map(drop),
+    }
 }

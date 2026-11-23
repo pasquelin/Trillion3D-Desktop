@@ -2,7 +2,7 @@
 //! trim, and what a frame never allocates.
 
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_ecs::{EcsError, EntityHandle, World};
+use t3dd_ecs::{ArchetypeId, EcsError, EntityHandle, World};
 
 use crate::support::{
     Follows, Holds, Leash, Mood, Nothing, One, Outcome, Position, Rank, Two, Velocity, Visible,
@@ -14,6 +14,15 @@ fn populate(world: &mut World, count: u16) -> Result<Vec<EntityHandle>, EcsError
     (0..count)
         .map(|rank| world.create_now(&mut One(Some(at(f32::from(rank))))))
         .collect()
+}
+
+/// The groups of `archetype`, by key, with their count of rows, read through a share.
+fn groups_of(world: &World, archetype: ArchetypeId) -> Result<Vec<(u128, u32)>, EcsError> {
+    let mut binding = world.storage_binding()?;
+    let share = binding.share();
+    let mut groups = Vec::new();
+    share.groups(archetype, &mut |key, rows| groups.push((key, rows)))?;
+    Ok(groups)
 }
 
 /// A rank or a key small enough to be a float exactly.
@@ -114,13 +123,7 @@ fn groups_order_the_rows_by_their_key() -> Outcome {
         .collect::<Result<_, _>>()?;
     assert_eq!(ranks, vec![4, 0, 3, 1, 5, 2]);
     let archetype = world.place(*entities.first().ok_or("six")?)?.archetype;
-    let mut binding = world.storage_binding()?;
-    let share = binding.share();
-    let mut groups = Vec::new();
-    share.groups(archetype, &mut |key, rows| groups.push((key, rows)))?;
-    assert_eq!(groups, vec![(1, 3), (2, 1), (3, 2)]);
-    drop(share);
-    drop(binding);
+    assert_eq!(groups_of(&world, archetype)?, vec![(1, 3), (2, 1), (3, 2)]);
     // A new value of the key moves the row to its group: a change of structure.
     world.insert_now(*entities.get(1).ok_or("six")?, Zone(9))?;
     assert_eq!(rank_of(&world, entities.get(1).ok_or("six")?)?, 5);
@@ -135,14 +138,8 @@ fn groups_cost_nothing_when_unused() -> Outcome {
     let mut world = test_world()?;
     let entities = populate(&mut world, 300)?;
     let archetype = world.place(*entities.first().ok_or("entities")?)?.archetype;
-    let mut binding = world.storage_binding()?;
-    let share = binding.share();
-    let mut groups = Vec::new();
-    share.groups(archetype, &mut |key, rows| groups.push((key, rows)))?;
     // One group, of key zero: no table of groups to search, no partial chunk per group.
-    assert_eq!(groups, vec![(0, 300)]);
-    drop(share);
-    drop(binding);
+    assert_eq!(groups_of(&world, archetype)?, vec![(0, 300)]);
     for (rank, entity) in (0_u32..).zip(&entities) {
         assert_eq!(world.place(*entity)?.rank, rank);
     }
@@ -330,8 +327,8 @@ fn trim_keeps_reserve_when_memory_never_shrinks() -> Outcome {
     let mut report = TrimReport::new();
     world.trim(TrimScope::All, &mut report)?;
     let floor = world.status()?.resident_bytes;
-    assert!(report.total_bytes() >= before - floor);
     assert!(floor < before);
+    assert!(report.total_bytes() >= before - floor);
     assert_eq!(world.status()?.trim_kept_bytes, floor);
     // Between the two: only what passes the budget goes back, the rest of the reserve stays.
     let budget = floor + (before - floor) / 2;

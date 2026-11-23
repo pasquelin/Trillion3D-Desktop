@@ -65,23 +65,20 @@ fn tasks_write_their_chunks_and_read_another_store_at_once() -> Outcome {
     assert_eq!(blocks.len(), 4);
     // Four persistent workers that only receive `'static` tasks: each owns its share.
     let workers: Vec<_> = blocks
-        .chunks(1)
-        .map(|mine| {
+        .iter()
+        .map(|&(block, _)| {
             let share = binding.share();
-            let mine = mine.to_vec();
             thread::spawn(move || -> Result<usize, EcsError> {
                 let positions = share.read_store(position)?;
                 let velocities = share.read_store(velocity)?;
+                let mut written = positions.block_mut::<Position>(archetype, block)?;
+                let read = velocities.block::<Velocity>(archetype, block)?;
                 let mut rows = 0;
-                for (block, _) in &mine {
-                    let mut written = positions.block_mut::<Position>(archetype, *block)?;
-                    let read = velocities.block::<Velocity>(archetype, *block)?;
-                    for (place, speed) in written.iter_mut().zip(read.iter()) {
-                        place.x += speed.x;
-                        place.y += speed.y;
-                        place.z += speed.z;
-                        rows += 1;
-                    }
+                for (place, speed) in written.iter_mut().zip(read.iter()) {
+                    place.x += speed.x;
+                    place.y += speed.y;
+                    place.z += speed.z;
+                    rows += 1;
                 }
                 Ok(rows)
             })

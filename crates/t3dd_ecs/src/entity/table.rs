@@ -162,13 +162,14 @@ impl EntityTable {
     /// Takes an index (the free list first, then the end of the table) and marks it
     /// reserved; returns its handle.
     pub(crate) fn reserve(&mut self) -> Result<EntityHandle, EcsError> {
-        let index = if self.free_head != NO_INDEX {
+        let (index, generation) = if self.free_head != NO_INDEX {
             let index = self.free_head;
             let entry = self.entry_mut(index).ok_or(EcsError::Full)?;
             let next = entry.row;
             entry.archetype = RESERVED;
+            let generation = entry.generation;
             self.free_head = next;
-            index
+            (index, generation)
         } else {
             if self.end >= self.max {
                 return Err(EcsError::Full);
@@ -193,13 +194,11 @@ impl EntityTable {
             }
             let entry = self.entry_mut(index).ok_or(EcsError::Full)?;
             entry.archetype = RESERVED;
+            let generation = entry.generation;
             self.end += 1;
-            index
+            (index, generation)
         };
-        let generation = self
-            .entry(index)
-            .and_then(|entry| NonZeroU32::new(entry.generation))
-            .ok_or(EcsError::Full)?;
+        let generation = NonZeroU32::new(generation).ok_or(EcsError::Full)?;
         self.reserved += 1;
         Ok(EntityHandle::from_raw(RawHandle::new(index, generation)))
     }
@@ -212,10 +211,7 @@ impl EntityTable {
     ) -> Result<(), EcsError> {
         let raw = handle.raw();
         let entry = self.entry_mut(raw.index()).ok_or(EcsError::Stale)?;
-        if entry.generation != raw.generation().get() {
-            return Err(EcsError::Stale);
-        }
-        if entry.archetype != RESERVED {
+        if entry.generation != raw.generation().get() || entry.archetype != RESERVED {
             return Err(EcsError::Stale);
         }
         entry.archetype = location.archetype.0;
@@ -253,19 +249,17 @@ impl EntityTable {
         let was_reserved = entry.archetype == RESERVED;
         entry.archetype = FREE;
         let retired = entry.generation == u32::MAX;
-        if !retired {
+        if retired {
+            entry.row = NO_INDEX;
+        } else {
             entry.generation += 1;
             entry.row = free_head;
-        } else {
-            entry.row = NO_INDEX;
+            self.free_head = raw.index();
         }
         if was_reserved {
             self.reserved -= 1;
         } else {
             self.live -= 1;
-        }
-        if !retired {
-            self.free_head = raw.index();
         }
         Ok(())
     }

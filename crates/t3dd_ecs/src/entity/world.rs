@@ -32,9 +32,9 @@ use crate::entity::pairs::{Linked, PairColumn};
 use crate::entity::table::{EntityTable, Location};
 use crate::identity::StableIdentity;
 use crate::identity::stable_index::StableIndex;
-use crate::registry::archetype::{ArchetypeGraph, EMPTY_ARCHETYPE};
+use crate::registry::archetype::{Archetype, ArchetypeGraph, EMPTY_ARCHETYPE};
 use crate::registry::decl::{BundleValue, Component, ComponentDecl, OnTargetDestroyed, Storage};
-use crate::registry::error::EcsError;
+use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::FrozenTypes;
 use crate::registry::rules::EcsRules;
 use crate::registry::{ArchetypeId, ComponentKey};
@@ -47,9 +47,6 @@ pub const STORAGE_ACCOUNT: &str = "ecs.storage";
 
 /// The memory account of the blocks of the table of the entities.
 pub const ENTITIES_ACCOUNT: &str = "ecs.entities";
-
-/// The owner of the memory the world gives back at `trim`, in the report.
-const TRIM_OWNER: &str = STORAGE_ACCOUNT;
 
 /// The counter of the identities of the worlds of the process: the only counter of the
 /// process in this crate, an identifier, not a state of the game. It starts at 1, without code
@@ -117,41 +114,36 @@ pub(crate) struct WorldCells {
 impl WorldCells {
     /// The table of the entities, exclusive.
     pub(crate) fn entities_mut(&self) -> Result<AtomicRefMut<'_, EntityTable>, EcsError> {
-        self.entities.try_borrow_mut().map_err(|_| EcsError::Busy)
+        self.entities.exclusive()
     }
 
     /// The table of the entities, shared.
     pub(crate) fn entities(&self) -> Result<AtomicRef<'_, EntityTable>, EcsError> {
-        self.entities.try_borrow().map_err(|_| EcsError::Busy)
+        self.entities.shared()
     }
 
     /// The graph of the archetypes, exclusive.
     pub(crate) fn archetypes_mut(&self) -> Result<AtomicRefMut<'_, ArchetypeGraph>, EcsError> {
-        self.archetypes.try_borrow_mut().map_err(|_| EcsError::Busy)
+        self.archetypes.exclusive()
     }
 
     /// The graph of the archetypes, shared.
     pub(crate) fn archetypes(&self) -> Result<AtomicRef<'_, ArchetypeGraph>, EcsError> {
-        self.archetypes.try_borrow().map_err(|_| EcsError::Busy)
+        self.archetypes.shared()
     }
 
     /// The index of the stable identities, exclusive.
     pub(crate) fn index_mut(&self) -> Result<AtomicRefMut<'_, StableIndex>, EcsError> {
-        self.stable_index
-            .try_borrow_mut()
-            .map_err(|_| EcsError::Busy)
+        self.stable_index.exclusive()
     }
 
     /// The index of the stable identities, shared.
     pub(crate) fn index(&self) -> Result<AtomicRef<'_, StableIndex>, EcsError> {
-        self.stable_index.try_borrow().map_err(|_| EcsError::Busy)
+        self.stable_index.shared()
     }
 
     /// The keyed store of `key`.
-    pub(crate) fn keyed(
-        &self,
-        key: ComponentKey,
-    ) -> Result<&AtomicRefCell<Box<dyn KeyedColumn>>, EcsError> {
+    pub(crate) fn keyed(&self, key: ComponentKey) -> Result<&KeyedCell, EcsError> {
         self.keyed
             .get(key.index())
             .and_then(Option::as_ref)
@@ -159,24 +151,11 @@ impl WorldCells {
     }
 
     /// The store of pairs of `key`.
-    pub(crate) fn pairs(
-        &self,
-        key: ComponentKey,
-    ) -> Result<&AtomicRefCell<Box<dyn PairColumn>>, EcsError> {
+    pub(crate) fn pairs(&self, key: ComponentKey) -> Result<&PairCell, EcsError> {
         self.pairs
             .get(key.index())
             .and_then(Option::as_ref)
             .ok_or(EcsError::NotRelation)
-    }
-
-    /// Every keyed store.
-    pub(crate) fn keyed_stores(
-        &self,
-    ) -> impl Iterator<Item = (ComponentKey, &AtomicRefCell<Box<dyn KeyedColumn>>)> {
-        self.keyed.iter().enumerate().filter_map(|(at, cell)| {
-            let key = ComponentKey(u16::try_from(at).ok()?);
-            cell.as_ref().map(|cell| (key, cell))
-        })
     }
 }
 
@@ -192,9 +171,9 @@ pub struct World {
     trim_kept_bytes: u64,
     /// The types met in the bundle being walked, to refuse one given twice.
     seen: BitSet,
-    /// The entities a destruction destroys in cascade, and those already destroyed.
+    /// The entities a destruction destroys in cascade. One destroyed is no longer live, so
+    /// that a second mention of it is skipped.
     cascade: Vec<EntityHandle>,
-    cascade_seen: BitSet,
     /// The sources of a target being destroyed, for the cleaning of its links.
     sources: Vec<EntityHandle>,
 }
@@ -359,7 +338,6 @@ impl World {
             trim_kept_bytes: 0,
             seen: BitSet::with_capacity(types.len()),
             cascade: Vec::new(),
-            cascade_seen: BitSet::default(),
             sources: Vec::new(),
         })
     }
@@ -576,26 +554,13 @@ impl World {
     /// a link, whether it is the source of one).
     pub fn has(&self, entity: EntityHandle, key: ComponentKey) -> Result<bool, EcsError> {
         let location = self.cells.entities()?.locate(entity)?;
-        let decl = self.cells.types.decl(key)?;
-        if let Some(_relation) = decl.relation {
-            let mut any = false;
-            self.cells
-                .pairs(key)?
-                .try_borrow()
-                .map_err(|_| EcsError::Busy)?
-                .targets_of(entity, &mut |_, _| any = true);
-            return Ok(any);
-        }
-        match decl.storage {
-            Storage::Dense => Ok(self.cells.archetypes()?.get(location.archetype)?.has(key)),
-            Storage::Keyed => Ok(self
-                .cells
-                .keyed(key)?
-                .try_borrow()
-                .map_err(|_| EcsError::Busy)?
-                .value(entity)
-                .is_some()),
-        }
+        let archetypes = self.cells.archetypes()?;
+        has_type(
+            &self.cells,
+            entity,
+            archetypes.get(location.archetype)?,
+            key,
+        )
     }
 
     /// Gives `entity` the component `value` of type `T`, at once; a component it already has
@@ -650,17 +615,12 @@ impl World {
                 index.check_free(id, entity)?;
             }
             let previous_identity = match identity {
-                Some(_) => self.identity_of_entity(entity)?,
+                Some(_) => identity_at(cells, location)?,
                 None => None,
             };
-            let cells: &WorldCells = &self.cells;
             let added = match decl.storage {
                 Storage::Keyed => {
-                    let replaced = cells
-                        .keyed(key)?
-                        .try_borrow_mut()
-                        .map_err(|_| EcsError::Busy)?
-                        .insert(entity, source)?;
+                    let replaced = cells.keyed(key)?.exclusive()?.insert(entity, source)?;
                     !replaced
                 }
                 Storage::Dense => insert_dense(cells, entity, location, key, decl, source)?,
@@ -687,24 +647,6 @@ impl World {
         Ok(())
     }
 
-    /// The stable identity `entity` holds, read in its column.
-    fn identity_of_entity(&self, entity: EntityHandle) -> Result<Option<StableId>, EcsError> {
-        let Some(key) = self.cells.stable_key else {
-            return Ok(None);
-        };
-        let location = self.cells.entities()?.locate(entity)?;
-        if !self.cells.archetypes()?.get(location.archetype)?.has(key) {
-            return Ok(None);
-        }
-        let mut found = None;
-        self.cells
-            .stores
-            .read(key, location.archetype, location.row, &mut |value| {
-                found = value_as::<StableIdentity>(value).map(|identity| identity.0);
-            })?;
-        Ok(found)
-    }
-
     /// Removes the component of type `key` from `entity`, at once. `NoComponent` when it has
     /// none; a link is undone by `unrelate_now`.
     pub fn remove_now(&mut self, entity: EntityHandle, key: ComponentKey) -> Result<(), EcsError> {
@@ -713,20 +655,16 @@ impl World {
             if decl.relation.is_some() {
                 return Err(EcsError::WrongType);
             }
-            let previous_identity = if Some(key) == self.cells.stable_key {
-                self.identity_of_entity(entity)?
+            let cells: &WorldCells = &self.cells;
+            let location = cells.entities()?.locate(entity)?;
+            let previous_identity = if Some(key) == cells.stable_key {
+                identity_at(cells, location)?
             } else {
                 None
             };
-            let cells: &WorldCells = &self.cells;
-            let location = cells.entities()?.locate(entity)?;
             match decl.storage {
                 Storage::Keyed => {
-                    let removed = cells
-                        .keyed(key)?
-                        .try_borrow_mut()
-                        .map_err(|_| EcsError::Busy)?
-                        .remove(entity);
+                    let removed = cells.keyed(key)?.exclusive()?.remove(entity);
                     if !removed {
                         return Err(EcsError::NoComponent);
                     }
@@ -762,11 +700,9 @@ impl World {
         let mut outcome = Ok(());
         while let Some(&doomed) = self.cascade.get(next) {
             next += 1;
-            let index = usize::try_from(doomed.raw().index()).unwrap_or(usize::MAX);
-            if self.cascade_seen.contains(index) || !self.contains(doomed) {
+            if !self.contains(doomed) {
                 continue;
             }
-            self.cascade_seen.insert(index);
             if let Err(error) = self.destroy_one(doomed) {
                 outcome = Err(error);
                 break;
@@ -780,12 +716,6 @@ impl World {
                 )],
                 AppliedFrom::Immediate,
             );
-        }
-        // Only the bits set are cleared: the set keeps its room, and clearing it costs the
-        // cascade, never the size of the table.
-        for doomed in &self.cascade {
-            self.cascade_seen
-                .remove(usize::try_from(doomed.raw().index()).unwrap_or(usize::MAX));
         }
         self.cascade.clear();
         outcome
@@ -805,20 +735,17 @@ impl World {
         let columns = archetypes.get(location.archetype)?.columns();
         // Everything this destruction touches is free before anything changes.
         cells.stores.check_free(columns)?;
-        for (_, keyed) in cells.keyed_stores() {
-            drop(keyed.try_borrow_mut().map_err(|_| EcsError::Busy)?);
+        for keyed in cells.keyed.iter().flatten() {
+            drop(keyed.exclusive()?);
         }
         for pairs in cells.pairs.iter().flatten() {
-            drop(pairs.try_borrow_mut().map_err(|_| EcsError::Busy)?);
+            drop(pairs.exclusive()?);
         }
         drop(cells.index_mut()?);
         drop(cells.entities_mut()?);
         for &relation in cells.relations_by_name.iter() {
             let decl = cells.types.decl(relation)?;
-            let mut pairs = cells
-                .pairs(relation)?
-                .try_borrow_mut()
-                .map_err(|_| EcsError::Busy)?;
+            let mut pairs = cells.pairs(relation)?.exclusive()?;
             pairs.unlink_source(entity);
             sources.clear();
             pairs.sources_of(entity, &mut |source, _| sources.push(source));
@@ -840,24 +767,11 @@ impl World {
                 }
             }
         }
-        for (_, keyed) in cells.keyed_stores() {
-            keyed
-                .try_borrow_mut()
-                .map_err(|_| EcsError::Busy)?
-                .remove(entity);
+        for keyed in cells.keyed.iter().flatten() {
+            keyed.exclusive()?.remove(entity);
         }
-        if let Some(stable_key) = cells.stable_key {
-            let mut identity = None;
-            if columns.contains(&stable_key) {
-                cells
-                    .stores
-                    .read(stable_key, location.archetype, location.row, &mut |value| {
-                        identity = value_as::<StableIdentity>(value).map(|identity| identity.0);
-                    })?;
-            }
-            if let Some(id) = identity {
-                cells.index_mut()?.remove(id, entity);
-            }
+        if let Some(id) = identity_at(cells, location)? {
+            cells.index_mut()?.remove(id, entity);
         }
         let mut entities = cells.entities_mut()?;
         let moved = cells
@@ -890,10 +804,7 @@ impl World {
         }
         let value = match decl.storage {
             Storage::Keyed => {
-                let store = cells
-                    .keyed(key)?
-                    .try_borrow_mut()
-                    .map_err(|_| EcsError::Busy)?;
+                let store = cells.keyed(key)?.exclusive()?;
                 BorrowedForm::Stored(
                     AtomicRefMut::filter_map(store, |store| store.value_mut(entity))
                         .ok_or(EcsError::NoComponent)?,
@@ -970,10 +881,7 @@ impl World {
                 entities.locate(source)?;
                 entities.locate(target)?;
             }
-            let mut pairs = cells
-                .pairs(relation)?
-                .try_borrow_mut()
-                .map_err(|_| EcsError::Busy)?;
+            let mut pairs = cells.pairs(relation)?.exclusive()?;
             pairs.link(
                 source,
                 target,
@@ -1008,8 +916,7 @@ impl World {
         let unlinked = self
             .cells
             .pairs(relation)?
-            .try_borrow_mut()
-            .map_err(|_| EcsError::Busy)?
+            .exclusive()?
             .unlink(source, target);
         if unlinked {
             self.notify(
@@ -1028,11 +935,7 @@ impl World {
         source: EntityHandle,
         f: &mut dyn FnMut(EntityHandle, &dyn Reflect),
     ) -> Result<(), EcsError> {
-        self.cells
-            .pairs(relation)?
-            .try_borrow()
-            .map_err(|_| EcsError::Busy)?
-            .targets_of(source, f);
+        self.cells.pairs(relation)?.shared()?.targets_of(source, f);
         Ok(())
     }
 
@@ -1045,11 +948,7 @@ impl World {
         target: EntityHandle,
         f: &mut dyn FnMut(EntityHandle, &dyn Reflect),
     ) -> Result<(), EcsError> {
-        self.cells
-            .pairs(relation)?
-            .try_borrow()
-            .map_err(|_| EcsError::Busy)?
-            .sources_of(target, f);
+        self.cells.pairs(relation)?.shared()?.sources_of(target, f);
         Ok(())
     }
 
@@ -1098,7 +997,7 @@ impl World {
         } else {
             self.resident_bytes()
         };
-        report.record(TRIM_OWNER, given_back);
+        report.record(STORAGE_ACCOUNT, given_back);
         Ok(())
     }
 
@@ -1115,11 +1014,11 @@ impl World {
             cells
                 .stores
                 .trim(&mut walk, cells.rules.chunk_spare_per_column, limit)?;
-        for (_, keyed) in cells.keyed_stores() {
+        for keyed in cells.keyed.iter().flatten() {
             if *limit == 0 {
                 return Ok(given_back);
             }
-            let released = keyed.try_borrow_mut().map_err(|_| EcsError::Busy)?.trim();
+            let released = keyed.exclusive()?.trim();
             *limit = limit.saturating_sub(released);
             given_back = given_back.saturating_add(released);
         }
@@ -1127,7 +1026,7 @@ impl World {
             if *limit == 0 {
                 return Ok(given_back);
             }
-            let released = pairs.try_borrow_mut().map_err(|_| EcsError::Busy)?.trim();
+            let released = pairs.exclusive()?.trim();
             *limit = limit.saturating_sub(released);
             given_back = given_back.saturating_add(released);
         }
@@ -1145,11 +1044,7 @@ impl World {
             .saturating_add(bytes(self.sources.capacity(), handle));
         self.cascade = Vec::new();
         self.sources = Vec::new();
-        let mut order = self
-            .cells
-            .identity_order
-            .try_borrow_mut()
-            .map_err(|_| EcsError::Busy)?;
+        let mut order = self.cells.identity_order.exclusive()?;
         given_back = given_back.saturating_add(bytes(
             order.capacity(),
             size_of::<(StableId, EntityHandle)>(),
@@ -1164,7 +1059,7 @@ impl World {
         let mut bytes = cells.stores.resident_bytes();
         bytes = bytes.saturating_add(cells.entities().map_or(0, |entities| entities.bytes()));
         bytes = bytes.saturating_add(cells.index().map_or(0, |index| index.bytes()));
-        for (_, keyed) in cells.keyed_stores() {
+        for keyed in cells.keyed.iter().flatten() {
             bytes = bytes.saturating_add(keyed.try_borrow().map_or(0, |keyed| keyed.bytes()));
         }
         for pairs in cells.pairs.iter().flatten() {
@@ -1184,13 +1079,13 @@ impl World {
             chunks = chunks.saturating_add(count);
         }
         let mut keyed_values = 0_u64;
-        for (_, keyed) in cells.keyed_stores() {
-            let count = keyed.try_borrow().map_err(|_| EcsError::Busy)?.len();
+        for keyed in cells.keyed.iter().flatten() {
+            let count = keyed.shared()?.len();
             keyed_values = keyed_values.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
         }
         let mut links = 0_u64;
         for pairs in cells.pairs.iter().flatten() {
-            let count = pairs.try_borrow().map_err(|_| EcsError::Busy)?.len();
+            let count = pairs.shared()?.len();
             links = links.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
         }
         Ok(WorldStatus {
@@ -1239,6 +1134,49 @@ fn identity_of(source: &BundleValue<'_>) -> Result<StableId, EcsError> {
     identity.ok_or(EcsError::WrongType)
 }
 
+/// Whether the live entity `entity`, of the archetype `archetype`, has the type `key` (a
+/// dense, keyed or marker type; for a link, whether it is the source of one).
+pub(crate) fn has_type(
+    cells: &WorldCells,
+    entity: EntityHandle,
+    archetype: &Archetype,
+    key: ComponentKey,
+) -> Result<bool, EcsError> {
+    let decl = cells.types.decl(key)?;
+    if decl.relation.is_some() {
+        let mut any = false;
+        cells
+            .pairs(key)?
+            .shared()?
+            .targets_of(entity, &mut |_, _| any = true);
+        return Ok(any);
+    }
+    Ok(match decl.storage {
+        Storage::Dense => archetype.has(key),
+        Storage::Keyed => cells.keyed(key)?.shared()?.value(entity).is_some(),
+    })
+}
+
+/// The stable identity the entity at `location` holds, read in its column.
+pub(crate) fn identity_at(
+    cells: &WorldCells,
+    location: Location,
+) -> Result<Option<StableId>, EcsError> {
+    let Some(key) = cells.stable_key else {
+        return Ok(None);
+    };
+    if !cells.archetypes()?.get(location.archetype)?.has(key) {
+        return Ok(None);
+    }
+    let mut found = None;
+    cells
+        .stores
+        .read(key, location.archetype, location.row, &mut |value| {
+            found = value_as::<StableIdentity>(value).map(|identity| identity.0);
+        })?;
+    Ok(found)
+}
+
 /// The archetype reached from `from` by adding or removing `key`, its columns made by the
 /// storage when it is new.
 fn step_archetype(
@@ -1270,12 +1208,7 @@ fn group_for(
     let Some(group_key) = graph.get(to)?.group_key() else {
         return Ok(0);
     };
-    let group_of = cells
-        .types
-        .decl(group_key)?
-        .ops()
-        .group_of
-        .ok_or(EcsError::WrongType)?;
+    let group_of = group_of_key(cells, group_key)?;
     match (new_value, from) {
         (Some((key, value)), _) if key == group_key => {
             cells.stores.group_of_source(key, value, group_of)
@@ -1480,11 +1413,7 @@ impl CheckValues<'_> {
                 self.archetype = step_archetype(cells, self.graph, self.archetype, key, true)?;
             }
             Storage::Keyed => {
-                cells
-                    .keyed(key)?
-                    .try_borrow_mut()
-                    .map_err(|_| EcsError::Busy)?
-                    .accepts(value)?;
+                cells.keyed(key)?.exclusive()?.accepts(value)?;
             }
         }
         if Some(key) == cells.stable_key {
@@ -1530,11 +1459,7 @@ impl PushValues<'_> {
                 }
             }
             Storage::Keyed => {
-                cells
-                    .keyed(key)?
-                    .try_borrow_mut()
-                    .map_err(|_| EcsError::Busy)?
-                    .insert(self.entity, value)?;
+                cells.keyed(key)?.exclusive()?.insert(self.entity, value)?;
             }
         }
         Ok(())

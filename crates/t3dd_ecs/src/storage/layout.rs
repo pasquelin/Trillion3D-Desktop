@@ -8,7 +8,7 @@
 
 use crate::entity::EntityHandle;
 use crate::registry::error::EcsError;
-use crate::storage::{Row, RowMove, RowPlace};
+use crate::storage::{Row, RowMove, RowPlace, as_index};
 
 /// The rows of one group: its chunks, in order, and its count of rows. The rows of a group
 /// are dense: only its last chunk is partial.
@@ -130,7 +130,7 @@ impl ArchetypeLayout {
             let group = self.groups.get_mut(rank).ok_or(EcsError::NoSuchRow)?;
             let position = u32::try_from(group.chunks.len()).map_err(|_| EcsError::Full)?;
             group.chunks.push(slot);
-            if let Some(state) = self.slots.get_mut(slot_index(slot)) {
+            if let Some(state) = self.slots.get_mut(as_index(slot)) {
                 *state = SlotState::Used {
                     group: key,
                     position,
@@ -149,7 +149,7 @@ impl ArchetypeLayout {
         group.len += 1;
         self.len += 1;
         self.entities
-            .get_mut(slot_index(slot))
+            .get_mut(as_index(slot))
             .ok_or(EcsError::NoSuchRow)?
             .push(entity);
         Ok((row, taken))
@@ -195,16 +195,16 @@ impl ArchetypeLayout {
         .ok_or(EcsError::NoSuchRow)
     }
 
-    /// Frees `row`, the last row of its group taking its place: returns that move, if a row
-    /// moved. The columns do the same with `last_of_group`, read before.
-    pub(super) fn free(&mut self, row: Row) -> Result<Option<RowMove>, EcsError> {
-        let last = self.last_of_group(row)?;
+    /// Frees `row`, `last` (its `last_of_group`, read before the columns did the same) taking
+    /// its place: returns that move, if a row moved.
+    pub(super) fn free(&mut self, row: Row, last: Row) -> Result<Option<RowMove>, EcsError> {
+        let rank = self.group_rank_of(row)?;
         let shift = self.shift;
         let hole = row.place(shift);
         let last_place = last.place(shift);
         let moved_entity = self
             .entities
-            .get_mut(slot_index(last_place.slot))
+            .get_mut(as_index(last_place.slot))
             .and_then(Vec::pop)
             .ok_or(EcsError::NoSuchRow)?;
         let moved = if row == last {
@@ -212,8 +212,8 @@ impl ArchetypeLayout {
         } else {
             let place = self
                 .entities
-                .get_mut(slot_index(hole.slot))
-                .and_then(|entities| entities.get_mut(offset_index(hole.offset)))
+                .get_mut(as_index(hole.slot))
+                .and_then(|entities| entities.get_mut(as_index(hole.offset)))
                 .ok_or(EcsError::NoSuchRow)?;
             *place = moved_entity;
             Some(RowMove {
@@ -222,8 +222,6 @@ impl ArchetypeLayout {
                 to: row,
             })
         };
-        let key = self.group_key_of(row)?;
-        let rank = self.group_rank(key).map_err(|_| EcsError::NoSuchRow)?;
         let chunk_rows = self.chunk_rows();
         let group = self.groups.get_mut(rank).ok_or(EcsError::NoSuchRow)?;
         group.len -= 1;
@@ -231,7 +229,7 @@ impl ArchetypeLayout {
         if group.len % chunk_rows == 0
             && let Some(slot) = group.chunks.pop()
         {
-            if let Some(state) = self.slots.get_mut(slot_index(slot)) {
+            if let Some(state) = self.slots.get_mut(as_index(slot)) {
                 *state = SlotState::Free;
             }
             self.free_slots.push(slot);
@@ -245,25 +243,31 @@ impl ArchetypeLayout {
 
     /// The key of the group of `row`.
     fn group_key_of(&self, row: Row) -> Result<u128, EcsError> {
-        match self.slots.get(slot_index(row.place(self.shift).slot)) {
+        match self.slots.get(as_index(row.place(self.shift).slot)) {
             Some(SlotState::Used { group, .. }) => Ok(*group),
             _ => Err(EcsError::NoSuchRow),
         }
     }
 
+    /// The rank of the group of `row` among the groups.
+    fn group_rank_of(&self, row: Row) -> Result<usize, EcsError> {
+        let key = self.group_key_of(row)?;
+        self.group_rank(key).map_err(|_| EcsError::NoSuchRow)
+    }
+
     /// The group of `row`.
     fn group_of(&self, row: Row) -> Result<&GroupRows, EcsError> {
-        let key = self.group_key_of(row)?;
-        let rank = self.group_rank(key).map_err(|_| EcsError::NoSuchRow)?;
-        self.groups.get(rank).ok_or(EcsError::NoSuchRow)
+        self.groups
+            .get(self.group_rank_of(row)?)
+            .ok_or(EcsError::NoSuchRow)
     }
 
     /// The entity at `row`.
     pub(super) fn entity_at(&self, row: Row) -> Result<EntityHandle, EcsError> {
         let place = row.place(self.shift);
         self.entities
-            .get(slot_index(place.slot))
-            .and_then(|entities| entities.get(offset_index(place.offset)))
+            .get(as_index(place.slot))
+            .and_then(|entities| entities.get(as_index(place.offset)))
             .copied()
             .ok_or(EcsError::NoSuchRow)
     }
@@ -272,7 +276,7 @@ impl ArchetypeLayout {
     /// rank in its group. The same for any size of chunk.
     pub(super) fn rank_of(&self, row: Row) -> Result<u32, EcsError> {
         let place = row.place(self.shift);
-        let (key, position) = match self.slots.get(slot_index(place.slot)) {
+        let (key, position) = match self.slots.get(as_index(place.slot)) {
             Some(SlotState::Used { group, position }) => (*group, *position),
             _ => return Err(EcsError::NoSuchRow),
         };
@@ -339,14 +343,4 @@ impl ArchetypeLayout {
             .sum();
         u64::try_from(entities).unwrap_or(u64::MAX)
     }
-}
-
-/// A slot as an index.
-fn slot_index(slot: u32) -> usize {
-    usize::try_from(slot).unwrap_or(usize::MAX)
-}
-
-/// An offset as an index.
-fn offset_index(offset: u32) -> usize {
-    usize::try_from(offset).unwrap_or(usize::MAX)
 }

@@ -136,12 +136,7 @@ fn component_fingerprints_stable() -> Outcome {
             .collect();
         assert_eq!(ours, theirs);
         let mut names: Vec<&str> = ours.iter().map(|(name, _)| *name).collect();
-        let sorted = {
-            let mut sorted = names.clone();
-            sorted.sort_unstable();
-            sorted
-        };
-        assert_eq!(names, sorted);
+        assert!(names.is_sorted());
         names.dedup();
         assert_eq!(names.len(), ours.len());
     }

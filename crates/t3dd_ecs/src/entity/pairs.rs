@@ -16,7 +16,7 @@ use t3dd_reflect::{Reflect, Reflected};
 use crate::entity::EntityHandle;
 use crate::entity::pages::{PageTable, entry_of_rank, rank_of_entry};
 use crate::registry::decl::{BundleValue, RelationTargets};
-use crate::registry::detached::made_from_reflected;
+use crate::registry::detached::value_from_source;
 use crate::registry::error::EcsError;
 
 /// One pair, and its places in the two rings.
@@ -28,9 +28,14 @@ struct Pair {
     previous_of_source: u32,
     next_of_target: u32,
     previous_of_target: u32,
-    /// Whether the pair is in the ring of its target (a pair kept with a dangling target is
-    /// not).
-    in_target_ring: bool,
+}
+
+impl Pair {
+    /// Whether the pair is in the ring of its target: a pair kept with a dangling target is
+    /// not, and no pair is ever linked to `EntityHandle::DANGLING`.
+    fn in_target_ring(&self) -> bool {
+        self.target != EntityHandle::DANGLING
+    }
 }
 
 /// What linking did.
@@ -113,13 +118,17 @@ enum Ring {
 }
 
 impl<T: Reflected> PairStore<T> {
-    /// The head of the ring of `entity` on `ring`.
-    fn head(&self, ring: Ring, entity: EntityHandle) -> Option<usize> {
-        let table = match ring {
+    /// The index of the heads of the rings on `ring`.
+    fn heads(&self, ring: Ring) -> &PageTable {
+        match ring {
             Ring::Source => &self.sources,
             Ring::Target => &self.targets,
-        };
-        let head = rank_of_entry(table.get(entity.raw().index()))?;
+        }
+    }
+
+    /// The head of the ring of `entity` on `ring`.
+    fn head(&self, ring: Ring, entity: EntityHandle) -> Option<usize> {
+        let head = rank_of_entry(self.heads(ring).get(entity.raw().index()))?;
         let pair = self.pairs.get(head)?;
         let owner = match ring {
             Ring::Source => pair.source,
@@ -252,7 +261,7 @@ impl<T: Reflected> PairStore<T> {
             return;
         };
         self.remove_from(Ring::Source, pair.source, rank);
-        if pair.in_target_ring {
+        if pair.in_target_ring() {
             self.remove_from(Ring::Target, pair.target, rank);
         }
         let last = self.pairs.len().saturating_sub(1);
@@ -265,7 +274,7 @@ impl<T: Reflected> PairStore<T> {
         let Some(&moved) = self.pairs.get(rank) else {
             return;
         };
-        let rings: &[Ring] = if moved.in_target_ring {
+        let rings: &[Ring] = if moved.in_target_ring() {
             &[Ring::Source, Ring::Target]
         } else {
             &[Ring::Source]
@@ -283,24 +292,9 @@ impl<T: Reflected> PairStore<T> {
                 self.set_next(ring, rank_of(previous), link_of(rank));
                 self.set_previous(ring, rank_of(next), link_of(rank));
             }
-            let table = match ring {
-                Ring::Source => &self.sources,
-                Ring::Target => &self.targets,
-            };
-            if rank_of_entry(table.get(owner.raw().index())) == Some(last) {
+            if rank_of_entry(self.heads(ring).get(owner.raw().index())) == Some(last) {
                 self.set_head(ring, owner, Some(rank));
             }
-        }
-    }
-
-    /// The value of `source` as a `T`.
-    fn value_of(source: BundleValue<'_>) -> Result<T, EcsError> {
-        match source {
-            BundleValue::Moved(any) => any
-                .downcast_mut::<Option<T>>()
-                .and_then(Option::take)
-                .ok_or(EcsError::WrongType),
-            BundleValue::Reflected(value) => made_from_reflected::<T>(value),
         }
     }
 
@@ -339,7 +333,7 @@ impl<T: Reflected> PairColumn for PairStore<T> {
         targets: RelationTargets,
         order_of: Option<fn(&dyn Any) -> Option<u32>>,
     ) -> Result<Linked, EcsError> {
-        let payload = Self::value_of(payload)?;
+        let payload = value_from_source::<T>(payload)?;
         if let Some(rank) = self.find(source, target) {
             if let Some(slot) = self.payloads.get_mut(rank) {
                 *slot = payload;
@@ -374,7 +368,6 @@ impl<T: Reflected> PairColumn for PairStore<T> {
             previous_of_source: link_of(rank),
             next_of_target: link_of(rank),
             previous_of_target: link_of(rank),
-            in_target_ring: true,
         });
         self.payloads.push(payload);
         self.insert(Ring::Source, source, rank, None);
@@ -416,7 +409,6 @@ impl<T: Reflected> PairColumn for PairStore<T> {
         self.remove_from(Ring::Target, target, rank);
         if let Some(pair) = self.pairs.get_mut(rank) {
             pair.target = EntityHandle::DANGLING;
-            pair.in_target_ring = false;
         }
         true
     }

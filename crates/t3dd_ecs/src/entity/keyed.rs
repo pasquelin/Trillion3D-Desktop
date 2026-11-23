@@ -12,7 +12,7 @@ use t3dd_reflect::{Reflect, Reflected};
 use crate::entity::EntityHandle;
 use crate::entity::pages::{PageTable, entry_of_rank, rank_of_entry};
 use crate::registry::decl::BundleValue;
-use crate::registry::detached::made_from_reflected;
+use crate::registry::detached::{source_accepted, value_from_source};
 use crate::registry::error::EcsError;
 
 /// What the world calls on a keyed store, without knowing its type.
@@ -60,32 +60,15 @@ impl<T: Reflected> KeyedStore<T> {
         let rank = rank_of_entry(self.index.get(entity.raw().index()))?;
         (self.dense.get(rank)?.0 == entity).then_some(rank)
     }
-
-    /// The value of `source` as a `T`.
-    fn value_of(source: BundleValue<'_>) -> Result<T, EcsError> {
-        match source {
-            BundleValue::Moved(any) => any
-                .downcast_mut::<Option<T>>()
-                .and_then(Option::take)
-                .ok_or(EcsError::WrongType),
-            BundleValue::Reflected(value) => made_from_reflected::<T>(value),
-        }
-    }
 }
 
 impl<T: Reflected> KeyedColumn for KeyedStore<T> {
     fn accepts(&self, source: &BundleValue<'_>) -> Result<(), EcsError> {
-        match source {
-            BundleValue::Moved(any) => match any.downcast_ref::<Option<T>>() {
-                Some(Some(_)) => Ok(()),
-                _ => Err(EcsError::WrongType),
-            },
-            BundleValue::Reflected(value) => made_from_reflected::<T>(*value).map(drop),
-        }
+        source_accepted::<T>(source)
     }
 
     fn insert(&mut self, entity: EntityHandle, source: BundleValue<'_>) -> Result<bool, EcsError> {
-        let value = Self::value_of(source)?;
+        let value = value_from_source::<T>(source)?;
         if let Some(rank) = self.rank(entity) {
             if let Some(slot) = self.dense.get_mut(rank) {
                 slot.1 = value;

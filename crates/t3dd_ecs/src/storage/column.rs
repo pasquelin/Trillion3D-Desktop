@@ -14,9 +14,9 @@ use t3dd_reflect::{Reflect, Reflected};
 
 use crate::registry::ArchetypeId;
 use crate::registry::decl::BundleValue;
-use crate::registry::detached::made_from_reflected;
-use crate::registry::error::EcsError;
-use crate::storage::{Row, RowPlace};
+use crate::registry::detached::{made_from_reflected, source_accepted, value_from_source};
+use crate::registry::error::{BorrowNow, EcsError};
+use crate::storage::{Row, as_index};
 
 /// Bits of a word of switches.
 const SWITCH_WORD_BITS: u32 = u64::BITS;
@@ -154,22 +154,10 @@ impl<T: Reflected> DenseStore<T> {
         let place = row.place(column.shift);
         let chunk = column
             .chunks
-            .get_mut(place.slot_index())
+            .get_mut(as_index(place.slot))
             .ok_or(EcsError::NoSuchRow)?
             .get_mut();
         Ok((chunk, place.offset))
-    }
-
-    /// The value of `source` as a `T`: taken out of its `Option<T>`, or made through the
-    /// reflection, its bounds checked.
-    fn value_of(source: BundleValue<'_>) -> Result<T, EcsError> {
-        match source {
-            BundleValue::Moved(any) => any
-                .downcast_mut::<Option<T>>()
-                .and_then(Option::take)
-                .ok_or(EcsError::WrongType),
-            BundleValue::Reflected(value) => made_from_reflected::<T>(value),
-        }
     }
 }
 
@@ -303,13 +291,7 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
     }
 
     fn accepts(&self, source: &BundleValue<'_>) -> Result<(), EcsError> {
-        match source {
-            BundleValue::Moved(any) => match any.downcast_ref::<Option<T>>() {
-                Some(Some(_)) => Ok(()),
-                _ => Err(EcsError::WrongType),
-            },
-            BundleValue::Reflected(value) => made_from_reflected::<T>(*value).map(drop),
-        }
+        source_accepted::<T>(source)
     }
 
     fn group_of_source(
@@ -339,7 +321,7 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         let (chunk, offset) = self.chunk_mut(archetype, row)?;
         chunk
             .rows
-            .get(offset_index(offset))
+            .get(as_index(offset))
             .and_then(|value| group_of(value))
             .ok_or(EcsError::NoSuchRow)
     }
@@ -350,10 +332,10 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         row: Row,
         source: BundleValue<'_>,
     ) -> Result<(), EcsError> {
-        let value = Self::value_of(source)?;
+        let value = value_from_source::<T>(source)?;
         let switched = self.switched;
         let (chunk, offset) = self.chunk_mut(archetype, row)?;
-        if offset_index(offset) != chunk.rows.len() {
+        if as_index(offset) != chunk.rows.len() {
             return Err(EcsError::NoSuchRow);
         }
         chunk.rows.push(value);
@@ -385,10 +367,10 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
             let place = row.place(column.shift);
             let chunk = column
                 .chunks
-                .get_mut(place.slot_index())
+                .get_mut(as_index(place.slot))
                 .ok_or(EcsError::NoSuchRow)?
                 .get_mut();
-            if offset_index(place.offset) != chunk.rows.len() {
+            if as_index(place.offset) != chunk.rows.len() {
                 return Err(EcsError::NoSuchRow);
             }
             chunk.rows.push(taken);
@@ -405,11 +387,11 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         row: Row,
         source: BundleValue<'_>,
     ) -> Result<(), EcsError> {
-        let value = Self::value_of(source)?;
+        let value = value_from_source::<T>(source)?;
         let (chunk, offset) = self.chunk_mut(archetype, row)?;
         let slot = chunk
             .rows
-            .get_mut(offset_index(offset))
+            .get_mut(as_index(offset))
             .ok_or(EcsError::NoSuchRow)?;
         *slot = value;
         Ok(())
@@ -419,7 +401,7 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         let (chunk, offset) = self.chunk_mut(archetype, row).ok()?;
         chunk
             .rows
-            .get_mut(offset_index(offset))
+            .get_mut(as_index(offset))
             .map(|value| value as &mut dyn Reflect)
     }
 
@@ -436,13 +418,12 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         let place = row.place(column.shift);
         let chunk = column
             .chunks
-            .get(place.slot_index())
+            .get(as_index(place.slot))
             .ok_or(EcsError::NoSuchRow)?
-            .try_borrow()
-            .map_err(|_| EcsError::Busy)?;
+            .shared()?;
         let value = chunk
             .rows
-            .get(offset_index(place.offset))
+            .get(as_index(place.offset))
             .ok_or(EcsError::NoSuchRow)?;
         f(value);
         Ok(())
@@ -459,10 +440,9 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         let place = row.place(column.shift);
         let chunk = column
             .chunks
-            .get(place.slot_index())
+            .get(as_index(place.slot))
             .ok_or(EcsError::NoSuchRow)?
-            .try_borrow()
-            .map_err(|_| EcsError::Busy)?;
+            .shared()?;
         Ok(chunk.switch(place.offset))
     }
 
@@ -561,10 +541,10 @@ fn take_row<T>(
     let last_place = last.place(column.shift);
     let last_chunk = column
         .chunks
-        .get_mut(last_place.slot_index())
+        .get_mut(as_index(last_place.slot))
         .ok_or(EcsError::NoSuchRow)?
         .get_mut();
-    if offset_index(last_place.offset).saturating_add(1) != last_chunk.rows.len() {
+    if as_index(last_place.offset).saturating_add(1) != last_chunk.rows.len() {
         return Err(EcsError::NoSuchRow);
     }
     let last_switch = switched && last_chunk.switch(last_place.offset);
@@ -577,7 +557,7 @@ fn take_row<T>(
     }
     let hole_chunk = column
         .chunks
-        .get_mut(hole_place.slot_index())
+        .get_mut(as_index(hole_place.slot))
         .ok_or(EcsError::NoSuchRow)?
         .get_mut();
     let hole_switch = switched && hole_chunk.switch(hole_place.offset);
@@ -586,21 +566,9 @@ fn take_row<T>(
     }
     let slot = hole_chunk
         .rows
-        .get_mut(offset_index(hole_place.offset))
+        .get_mut(as_index(hole_place.offset))
         .ok_or(EcsError::NoSuchRow)?;
     Ok((mem::replace(slot, moved), hole_switch))
-}
-
-/// An offset in a chunk as an index.
-fn offset_index(offset: u32) -> usize {
-    usize::try_from(offset).unwrap_or(usize::MAX)
-}
-
-impl RowPlace {
-    /// The slot of the chunk as an index.
-    pub(super) fn slot_index(self) -> usize {
-        usize::try_from(self.slot).unwrap_or(usize::MAX)
-    }
 }
 
 #[cfg(test)]

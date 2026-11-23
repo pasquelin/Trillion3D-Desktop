@@ -120,12 +120,6 @@ impl Reflected for Authority {
     fn starting() -> Option<Self> {
         Some(Self::default())
     }
-
-    fn from_reflected(value: &dyn Reflect) -> Option<Self> {
-        let mut made = Self::default();
-        made.set_from(value).ok()?;
-        Some(made)
-    }
 }
 
 impl Reflect for Authority {

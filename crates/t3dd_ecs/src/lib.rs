@@ -74,6 +74,4 @@ pub use storage::BlockIndex;
 
 /// The rules of the settings of the world: defaults, bounds, and the rules that read the
 /// machine.
-pub mod rules {
-    pub use crate::registry::rules::*;
-}
+pub use registry::rules;

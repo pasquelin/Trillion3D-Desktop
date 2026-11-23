@@ -2,23 +2,10 @@
 //! storage in chunks and its gate, the keyed stores, the switches, the groups, the links, the
 //! shares of the storage, the identities, the keys of cells and the fingerprints.
 
-#[path = "l3_world/support.rs"]
-mod support;
-
-#[path = "l3_world/entities.rs"]
 mod entities;
-
-#[path = "l3_world/storage.rs"]
-mod storage;
-
-#[path = "l3_world/shares.rs"]
-mod shares;
-
-#[path = "l3_world/identity.rs"]
-mod identity;
-
-#[path = "l3_world/fingerprints.rs"]
 mod fingerprints;
-
-#[path = "l3_world/gate.rs"]
 mod gate;
+mod identity;
+mod shares;
+mod storage;
+mod support;

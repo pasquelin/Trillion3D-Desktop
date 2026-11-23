@@ -25,7 +25,7 @@ use t3dd_reflect::{Reflect, Reflected};
 
 use crate::entity::EntityHandle;
 use crate::registry::decl::BundleValue;
-use crate::registry::error::EcsError;
+use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::FrozenTypes;
 use crate::registry::{ArchetypeId, ComponentKey};
 use column::{DenseStore, ErasedColumns};
@@ -121,6 +121,11 @@ pub(crate) struct Stores {
     layouts: AtomicRefCell<Vec<ArchetypeLayout>>,
 }
 
+/// A slot or an offset of a row as an index.
+fn as_index(value: u32) -> usize {
+    usize::try_from(value).unwrap_or(usize::MAX)
+}
+
 /// The shift of chunks of `rows_per_chunk` rows (a power of two).
 fn shift_of(rows_per_chunk: u32) -> u32 {
     rows_per_chunk.max(1).trailing_zeros()
@@ -161,17 +166,17 @@ impl Stores {
         &self,
         key: ComponentKey,
     ) -> Result<AtomicRefMut<'_, Box<dyn ErasedColumns>>, EcsError> {
-        self.cell(key)?.try_borrow_mut().map_err(|_| EcsError::Busy)
+        self.cell(key)?.exclusive()
     }
 
     /// The layouts, exclusive, without waiting.
     fn layouts_mut(&self) -> Result<AtomicRefMut<'_, Vec<ArchetypeLayout>>, EcsError> {
-        self.layouts.try_borrow_mut().map_err(|_| EcsError::Busy)
+        self.layouts.exclusive()
     }
 
     /// The layouts, shared, without waiting.
     fn layouts(&self) -> Result<AtomicRef<'_, Vec<ArchetypeLayout>>, EcsError> {
-        self.layouts.try_borrow().map_err(|_| EcsError::Busy)
+        self.layouts.shared()
     }
 
     /// Whether the store of `key` is a store of columns.
@@ -247,10 +252,7 @@ impl Stores {
         key: ComponentKey,
         source: &BundleValue<'_>,
     ) -> Result<(), EcsError> {
-        self.cell(key)?
-            .try_borrow()
-            .map_err(|_| EcsError::Busy)?
-            .accepts(source)
+        self.cell(key)?.shared()?.accepts(source)
     }
 
     /// The group value of the value in `source`, of the group key `key`.
@@ -260,10 +262,7 @@ impl Stores {
         source: &BundleValue<'_>,
         group_of: fn(&dyn Any) -> Option<u128>,
     ) -> Result<u128, EcsError> {
-        self.cell(key)?
-            .try_borrow()
-            .map_err(|_| EcsError::Busy)?
-            .group_of_source(source, group_of)
+        self.cell(key)?.shared()?.group_of_source(source, group_of)
     }
 
     /// The group value of the row `row` of `archetype`, of the group key `key`.
@@ -333,7 +332,7 @@ impl Stores {
             self.store_mut(key)?
                 .take_into(from.archetype, from.row, last, target)?;
         }
-        layout.free(from.row)
+        layout.free(from.row, last)
     }
 
     /// Removes the row `row` of `archetype`, dropping its values; the last row of its group
@@ -352,7 +351,7 @@ impl Stores {
         for &key in columns {
             self.store_mut(key)?.take_into(archetype, row, last, None)?;
         }
-        layout.free(row)
+        layout.free(row, last)
     }
 
     /// The entity at the row `offset` of the chunk `block` of `archetype`.
@@ -420,10 +419,7 @@ impl Stores {
         row: Row,
         f: &mut dyn FnMut(&dyn Reflect),
     ) -> Result<(), EcsError> {
-        self.cell(key)?
-            .try_borrow()
-            .map_err(|_| EcsError::Busy)?
-            .read(archetype, row, f)
+        self.cell(key)?.shared()?.read(archetype, row, f)
     }
 
     /// The value at `row` of the column of `key`, the store held in exclusive mode while it
@@ -459,10 +455,7 @@ impl Stores {
         archetype: ArchetypeId,
         row: Row,
     ) -> Result<bool, EcsError> {
-        self.cell(key)?
-            .try_borrow()
-            .map_err(|_| EcsError::Busy)?
-            .switch(archetype, row)
+        self.cell(key)?.shared()?.switch(archetype, row)
     }
 
     /// Sets the switch of `row` of the column of `key`; returns whether it changed.
@@ -550,7 +543,7 @@ impl Stores {
     /// The store of `key` borrowed in shared mode, without waiting: what a task takes before
     /// borrowing its chunks.
     pub(crate) fn borrow_store(&self, key: ComponentKey) -> Result<StoreGuard<'_>, EcsError> {
-        let guard = self.cell(key)?.try_borrow().map_err(|_| EcsError::Busy)?;
+        let guard = self.cell(key)?.shared()?;
         Ok(StoreGuard(guard))
     }
 }
@@ -567,10 +560,7 @@ impl<'s> StoreGuard<'s> {
         block: BlockIndex,
     ) -> Result<AtomicRef<'_, [T]>, EcsError> {
         let store = typed::<T>(&**self.0)?;
-        let chunk = store
-            .chunk_cell(archetype, block.0)?
-            .try_borrow()
-            .map_err(|_| EcsError::Busy)?;
+        let chunk = store.chunk_cell(archetype, block.0)?.shared()?;
         Ok(AtomicRef::map(chunk, |chunk| chunk.rows()))
     }
 
@@ -581,10 +571,7 @@ impl<'s> StoreGuard<'s> {
         block: BlockIndex,
     ) -> Result<AtomicRefMut<'_, [T]>, EcsError> {
         let store = typed::<T>(&**self.0)?;
-        let chunk = store
-            .chunk_cell(archetype, block.0)?
-            .try_borrow_mut()
-            .map_err(|_| EcsError::Busy)?;
+        let chunk = store.chunk_cell(archetype, block.0)?.exclusive()?;
         Ok(AtomicRefMut::map(chunk, |chunk| chunk.rows_mut()))
     }
 }
