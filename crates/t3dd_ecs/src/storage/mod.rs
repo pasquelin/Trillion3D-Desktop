@@ -123,7 +123,9 @@ type StoreCell = CacheAligned<AtomicRefCell<Box<dyn ErasedColumns>>>;
 /// Every store of columns of a world, and where the rows of each archetype sit.
 pub(crate) struct Stores {
     stores: Box<[Option<StoreCell>]>,
-    layouts: AtomicRefCell<Vec<ArchetypeLayout>>,
+    /// Alone on its cache line: the borrow counter a share writes at `blocks` or `rows`
+    /// never shares a line with the table of the stores every borrow reads.
+    layouts: CacheAligned<AtomicRefCell<Vec<ArchetypeLayout>>>,
     /// « A change of structure is being made », alone on its cache line, by mutual exclusion
     /// in both directions: a change sets it, then (a full barrier) finds its stores free; a
     /// share borrows its own cell, then (a full barrier) reads the flag, and gives its borrow
@@ -161,7 +163,7 @@ impl Stores {
         }
         Ok(Self {
             stores: stores.into_boxed_slice(),
-            layouts: AtomicRefCell::new(Vec::new()),
+            layouts: CacheAligned(AtomicRefCell::new(Vec::new())),
             changing: CacheAligned(AtomicBool::new(false)),
             account,
         })
