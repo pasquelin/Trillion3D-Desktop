@@ -70,7 +70,8 @@ fn subscriptions_given_back_at_the_end_of_their_connection() -> Outcome {
     // A subscription is its connection's: another cannot end it.
     assert!(registry.unsubscribe(SourceId::live(998), again).is_err());
     registry.unsubscribe(SourceId::live(999), again)?;
-    // In a batch, no connection to bind a subscription to: refused.
+    // In a batch, played at once on the caller's thread and with no connection to bind a
+    // subscription to: refused before any step.
     let mut track = Track::open(&registry, MAIN)?;
     let mut source = interface();
     let batch = call_on_track(
@@ -82,10 +83,11 @@ fn subscriptions_given_back_at_the_end_of_their_connection() -> Outcome {
             r#"{"steps":[{"name":"event.subscribe","args":{"topics":["job.finished"]}}]}"#,
         ),
     )?;
-    let result = batch
-        .result_as::<crate::batch::BatchResult>()
-        .ok_or("a result")?;
-    assert_eq!(result.applied, 0, "{batch:?}");
+    assert_eq!(
+        batch.error_code(),
+        Some(crate::codes::INVALID_ARGUMENTS),
+        "{batch:?}"
+    );
     assert!(source.subscriptions.is_empty());
     assert!(
         !registry.emit(finished, MAIN, TickIndex(1), InvocationId::NONE, [0; 6]),
@@ -628,5 +630,38 @@ fn end_of_a_connection_takes_its_confirmations_away_approved_ones_too() -> Outco
     park(&mut other)?;
     park(&mut other)?;
     assert_eq!(registry.confirmations.count(0), 2);
+    Ok(())
+}
+
+#[test]
+fn a_mark_of_losses_pushed_out_of_the_ring_is_never_an_event_lost() -> Outcome {
+    let mut values = settings();
+    values.event_ring_capacity = 16;
+    let registry = registry_with(&values, host(true), |_| Ok(()))?;
+    let finished = topic(&registry, "job.finished")?;
+    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    let source = SourceId::live(1);
+    let id = registry
+        .subscribe(source, &[finished])
+        .ok_or("subscribed")?;
+    let burst = |count: u64, sorter: &mut crate::events::EventSorter| {
+        for word in 0..count {
+            registry.emit(
+                finished,
+                MAIN,
+                TickIndex(word),
+                InvocationId::NONE,
+                [word; 6],
+            );
+        }
+        registry.sort_events(sorter);
+    };
+    // A burst loses 4 (a mark of them); 16 more push that mark out of the ring; a second
+    // burst loses 4 more (a second mark).
+    burst(20, &mut sorter);
+    emit_sorted(&registry, &mut sorter, finished, 16, 16);
+    burst(20, &mut sorter);
+    let (events, gaps) = drain_subscription(&registry, source, id)?;
+    assert_eq!(events + gaps, 56, "{events} read, {gaps} said lost");
     Ok(())
 }

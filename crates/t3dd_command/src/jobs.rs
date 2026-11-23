@@ -281,7 +281,8 @@ pub struct JobControl {
     pub(crate) answers_pending: bool,
     /// The birth of its checkpoint, the first part of its name: drawn once.
     pub(crate) checkpoint_born: Option<i64>,
-    /// The lock of its checkpoint while the job runs: no other process erases it.
+    /// The lock of its checkpoint while the job runs, taken on the file next to it
+    /// (`<name>.lock`) before the first write: no other process erases it.
     pub(crate) checkpoint_lock: Option<persist::StorageLock>,
 }
 
@@ -429,6 +430,29 @@ const CHECKPOINT_FORMAT: &str = "t3dd.job-checkpoint.v1";
 
 /// The suffix of a checkpoint.
 const CHECKPOINT_SUFFIX: &str = ".ckpt";
+
+/// The suffix of the file a checkpoint is locked by, next to it: never read, so the
+/// checkpoint itself is always read, whatever a system's locks forbid.
+const CHECKPOINT_LOCK_SUFFIX: &str = ".lock";
+
+/// The file the checkpoint at `path` is locked by.
+fn checkpoint_lock_path(path: &StoragePath) -> Option<StoragePath> {
+    path.sibling(&format!("{}{CHECKPOINT_LOCK_SUFFIX}", path.file_name()))
+}
+
+/// Removes the file of a lock of a checkpoint: absent already is not a failure.
+fn remove_checkpoint_lock(
+    files: &mut StorageCalls<'_>,
+    checkpoint: &StoragePath,
+) -> Result<(), persist::StorageError> {
+    let Some(lock) = checkpoint_lock_path(checkpoint) else {
+        return Ok(());
+    };
+    match files.remove(&lock) {
+        Err(error) if error.not_found => Ok(()),
+        other => other,
+    }
+}
 
 /// A checkpoint found on the disk.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -787,13 +811,16 @@ impl Registry {
     }
 
     fn finish_job(&self, slot: &JobSlot, mut task: JobTask, state: JobState) {
-        // Its checkpoint is free again: erased below, or kept for a resume.
+        // Its checkpoint is free again: erased below with its lock, or kept for a resume.
         task.control.checkpoint_lock = None;
         // Over, its checkpoint goes: a cancelled job keeps it, to resume after.
         if state != JobState::Cancelled
             && let Some(checkpoint) = task.control.checkpoint.take()
         {
-            let removed = StorageCalls::immediate(self.storage()).remove(&checkpoint);
+            let mut files = StorageCalls::immediate(self.storage());
+            let removed = files
+                .remove(&checkpoint)
+                .and_then(|()| remove_checkpoint_lock(&mut files, &checkpoint));
             if removed.is_err() {
                 task.envelope.warnings.push(codes::IO_FAILED);
             }
@@ -890,7 +917,9 @@ impl Registry {
             .is_some_and(|slot| slot.has_outcome(job))
     }
 
-    /// The final envelope of a finished job, for `job.wait`.
+    /// The final envelope of a finished job, for `job.wait` and `job.status`: read under its
+    /// lock, on the caller's thread only, never in a frame (a batch never holds a command
+    /// played at once).
     pub(crate) fn job_outcome(&self, id: JobId) -> Option<Envelope> {
         let slot = self.jobs.slot(id)?;
         let outcome = slot.outcome.lock().ok()?;
@@ -973,6 +1002,23 @@ impl Registry {
         );
         let path = StoragePath::new(StorageRoot::Checkpoint, &name)
             .ok_or_else(|| built(codes::INVALID_ARGUMENTS, name.clone()))?;
+        // Locked before its first write, as long as its job runs: never a moment when it
+        // stands unprotected. The lock is on the file next to it, never read.
+        if control.checkpoint_lock.is_none() {
+            let lock = checkpoint_lock_path(&path)
+                .ok_or_else(|| built(codes::INVALID_ARGUMENTS, name.clone()))?;
+            control.checkpoint_lock = Some(
+                self.storage()
+                    .write_locked(&lock, &[], false)
+                    .map_err(persist::io)?
+                    .ok_or_else(|| {
+                        built(
+                            codes::IO_FAILED,
+                            format!("another holder has the lock of the checkpoint {name}"),
+                        )
+                    })?,
+            );
+        }
         let mut bytes = format!(
             "{CHECKPOINT_FORMAT}\ncommand\t{}\ncatalog\t{}\nproject\t{:016x}\nstage\t{stage}\nargs\t{}\n\n",
             command.name,
@@ -1024,22 +1070,24 @@ impl Registry {
                 if extra == 0 {
                     break;
                 }
-                let Some(old) = folder.join(name) else {
+                let (Some(old), Some(lock)) = (
+                    folder.join(name),
+                    folder.join(&format!("{name}{CHECKPOINT_LOCK_SUFFIX}")),
+                ) else {
                     continue;
                 };
-                // Locked: the job of another process still runs on it; never erased.
-                if !files.lock_is_free(&old).map_err(persist::io)? {
+                // Its lock held: the job of another process still runs on it; never erased.
+                // No file of a lock: nobody holds it.
+                if files.exists(&lock).map_err(persist::io)?
+                    && !files.lock_is_free(&lock).map_err(persist::io)?
+                {
                     continue;
                 }
                 files.remove(&old).map_err(persist::io)?;
+                remove_checkpoint_lock(&mut files, &old).map_err(persist::io)?;
                 extra -= 1;
             }
         }
-        // Locked as long as its job runs: the lock of the file written now. The old one is
-        // given back first: it held the file this write replaced, and the same path locked
-        // twice by this process would be refused to itself.
-        control.checkpoint_lock = None;
-        control.checkpoint_lock = self.storage().try_lock(&path).map_err(persist::io)?;
         control.checkpoint = Some(path);
         Ok(())
     }
@@ -1150,11 +1198,12 @@ impl Registry {
             .result
             .default_value
             .ok_or_else(crate::gate::internal)?)());
+        // Removed first, its lock with it, then started: no operation of storage follows the
+        // start, so a call that runs again after an answer never starts the job twice. Its
+        // new job writes its own.
+        files.remove(path).map_err(persist::io)?;
+        remove_checkpoint_lock(files, path).map_err(persist::io)?;
         self.start_job_from(envelope, decl, (checkpoint.stage, state));
-        if envelope.error.is_none() {
-            // Resumed: its new job writes its own.
-            files.remove(path).map_err(persist::io)?;
-        }
         Ok(())
     }
 

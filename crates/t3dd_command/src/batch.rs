@@ -313,7 +313,7 @@ fn check_step(
     if !allowed
         || CONFIRMATIONS.contains(&decl.name)
         || decl.scope != Scope::Track
-        || decl.phase == Phase::Background
+        || decl.phase != Phase::FrameBoundary
         || decl.play == PlayKind::Input
         || decl.name == RUN_BATCH
         || decl.name == CALL_BY_NAME
@@ -321,7 +321,7 @@ fn check_step(
         return Err(built(
             codes::INVALID_ARGUMENTS,
             format!(
-                "{} cannot be a step of a batch: a batch applies at one boundary, undoes what it applied when atomic, and holds no job, write of files, external call, game action, confirmation or global command",
+                "{} cannot be a step of a batch: a batch applies at one boundary, undoes what it applied when atomic, and holds no job, write of files, external call, game action, confirmation, global command or command played at once on the caller's thread",
                 decl.name
             ),
         ));

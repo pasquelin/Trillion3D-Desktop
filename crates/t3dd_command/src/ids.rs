@@ -64,7 +64,7 @@ impl SourceId {
     pub const fn from_word(word: u64) -> Self {
         Self {
             run: (word >> 32) as u32,
-            number: word as u32,
+            number: (word & 0xFFFF_FFFF) as u32,
         }
     }
 }

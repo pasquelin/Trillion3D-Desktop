@@ -58,6 +58,10 @@ fn words<'a>(text: &'a str, settings: &'a Rules) -> impl Iterator<Item = String>
         .filter(|word| !settings.stop_words.iter().any(|stop| stop == word))
 }
 
+/// The longest word that is its only form: shorter, a plural would fold to too little to
+/// tell words apart (`commandes.md`, amendment 11 point 2).
+const SHORT_WORD_LETTERS: usize = 3;
+
 /// The candidate forms of a word, each once: the word itself; without its final `s`,
 /// unless it ends in `ss` (`cameras` → `camera`, `pauses` → `pause`); without its final
 /// `es` after `s`, `x`, `ch` or `sh` (`statuses` → `status`, `boxes` → `box`); `-ies` as
@@ -66,7 +70,7 @@ fn words<'a>(text: &'a str, settings: &'a Rules) -> impl Iterator<Item = String>
 /// three letters or fewer, or with the plural not folded, is its only form.
 fn forms(word: &str, stemming: Stemming) -> Vec<String> {
     let mut forms = vec![word.to_owned()];
-    if stemming == Stemming::None || word.len() <= 3 {
+    if stemming == Stemming::None || word.len() <= SHORT_WORD_LETTERS {
         return forms;
     }
     let mut add = |form: String| {

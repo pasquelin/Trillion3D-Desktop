@@ -812,3 +812,39 @@ pub(crate) fn interface() -> CallSource {
 
 /// The player 0.
 pub(crate) const PLAYER_0: PlayerId = PlayerId::FIRST_LOCAL;
+
+/// A storage shared between the registry and the test.
+pub(crate) struct SharedStorage(pub(crate) std::sync::Arc<crate::persist::MemoryStorage>);
+
+impl crate::persist::StorageBackend for SharedStorage {
+    fn begin(
+        &self,
+        op: crate::persist::StorageOp<'_>,
+        wake: crate::persist::StorageWake,
+    ) -> crate::persist::StorageStart {
+        self.0.begin(op, wake)
+    }
+    fn take(&self, ticket: crate::persist::StorageTicket) -> Option<crate::persist::StorageResult> {
+        self.0.take(ticket)
+    }
+    fn woken(&self, out: &mut dyn FnMut(crate::persist::StorageWake)) {
+        self.0.woken(out);
+    }
+    fn answers_at_once(&self) -> bool {
+        self.0.answers_at_once()
+    }
+    fn try_lock(
+        &self,
+        path: &crate::persist::StoragePath,
+    ) -> Result<Option<crate::persist::StorageLock>, crate::persist::StorageError> {
+        self.0.try_lock(path)
+    }
+    fn write_locked(
+        &self,
+        path: &crate::persist::StoragePath,
+        bytes: &[u8],
+        sync: bool,
+    ) -> Result<Option<crate::persist::StorageLock>, crate::persist::StorageError> {
+        self.0.write_locked(path, bytes, sync)
+    }
+}

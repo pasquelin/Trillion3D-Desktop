@@ -16,10 +16,7 @@ use crate::ids::{
     Author, AuthorId, AuthorKind, CallOrigin, InvocationId, SourceId, StepGroup, StepScope,
 };
 use crate::jobs::JobState;
-use crate::persist::{
-    MemoryStorage, StorageBackend, StorageError, StorageLock, StorageOp, StoragePath,
-    StorageResult, StorageStart, StorageTicket, StorageWake,
-};
+use crate::persist::{MemoryStorage, StoragePath};
 
 fn runner_of(registry: &Registry) -> Arc<RecordingRunner> {
     let runner = Arc::new(RecordingRunner::default());
@@ -206,35 +203,6 @@ fn command_call_runs_the_named_command() -> Outcome {
 }
 
 // --- Storage ---------------------------------------------------------------------------
-
-/// A storage shared between the registry and the test.
-struct SharedStorage(Arc<MemoryStorage>);
-
-impl StorageBackend for SharedStorage {
-    fn begin(&self, op: StorageOp<'_>, wake: StorageWake) -> StorageStart {
-        self.0.begin(op, wake)
-    }
-    fn take(&self, ticket: StorageTicket) -> Option<StorageResult> {
-        self.0.take(ticket)
-    }
-    fn woken(&self, out: &mut dyn FnMut(StorageWake)) {
-        self.0.woken(out);
-    }
-    fn answers_at_once(&self) -> bool {
-        self.0.answers_at_once()
-    }
-    fn try_lock(&self, path: &StoragePath) -> Result<Option<StorageLock>, StorageError> {
-        self.0.try_lock(path)
-    }
-    fn write_locked(
-        &self,
-        path: &StoragePath,
-        bytes: &[u8],
-        sync: bool,
-    ) -> Result<Option<StorageLock>, StorageError> {
-        self.0.write_locked(path, bytes, sync)
-    }
-}
 
 fn registry_on(storage: &Arc<MemoryStorage>) -> Result<Registry, Box<dyn std::error::Error>> {
     let mut builder = RegistryBuilder::new(DIRECTORY, &settings(), host(true));
@@ -2402,6 +2370,97 @@ fn one_group_number_names_one_group_batch_or_gesture() -> Outcome {
     assert_eq!(
         track.history.steps(doc()).map(|(_, applied)| applied),
         Some(1)
+    );
+    Ok(())
+}
+
+#[test]
+fn checkpoint_resume_on_a_slow_storage_starts_one_job_and_answers_once() -> Outcome {
+    let storage = Arc::new(MemoryStorage::new());
+    let registry = registry_on(&storage)?;
+    let runner = runner_of(&registry);
+    let mut source = interface();
+    let started = registry
+        .call(&mut source, CallRequest::json("demo.run", "{}"))
+        .ready()
+        .ok_or("pending now")?;
+    let job = started.job.ok_or("a job")?;
+    runner.run_once(&registry);
+    registry.cancel_job(job)?;
+    while runner.run_once(&registry) > 0 {}
+    let _ = drain(&registry);
+    let checkpoints = registry.checkpoints(&mut crate::persist::StorageCalls::immediate(
+        registry.storage(),
+    ))?;
+    let path = checkpoints
+        .first()
+        .ok_or("a checkpoint")?
+        .path
+        .relative
+        .clone();
+    let render = registry.find("demo.run").ok_or("demo.run")?.0;
+    let renders = |registry: &Registry| {
+        registry
+            .jobs
+            .listed()
+            .filter_map(|id| registry.job_info(id))
+            .filter(|info| info.command == render)
+            .count()
+    };
+    let before = renders(&registry);
+    // Every operation of storage answers later: the call runs again after each answer.
+    storage.answer_later(true);
+    let asked = registry
+        .call(
+            &mut source,
+            CallRequest::json("job.resume", &format!("{{\"id\":\"{path}\"}}")),
+        )
+        .ready()
+        .ok_or("now")?;
+    assert_eq!(asked.status, Status::Pending, "{asked:?}");
+    let mut answers = Vec::new();
+    for _ in 0..64 {
+        let ran = runner.run_once(&registry);
+        let released = storage.release();
+        let woken = registry.service_storage();
+        answers.extend(drain(&registry));
+        if ran == 0 && released == 0 && woken == 0 {
+            break;
+        }
+    }
+    storage.answer_later(false);
+    while runner.run_once(&registry) > 0 {
+        registry.service_storage();
+    }
+    answers.extend(drain(&registry));
+    // One job started from the checkpoint, one final answer to its caller.
+    assert_eq!(renders(&registry), before + 1);
+    let finals = answers
+        .iter()
+        .filter(|answer| answer.status != Status::Pending)
+        .count();
+    assert_eq!(finals, 1, "{answers:?}");
+    Ok(())
+}
+
+#[test]
+fn batch_refuses_a_command_played_at_once() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    let refused = call_on_track(
+        &registry,
+        &mut track,
+        &mut source,
+        CallRequest::json(
+            "command.run_batch",
+            r#"{"steps":[{"name":"job.status","args":{"id":"0v1"}}]}"#,
+        ),
+    )?;
+    assert_eq!(
+        refused.error_code(),
+        Some(codes::INVALID_ARGUMENTS),
+        "{refused:?}"
     );
     Ok(())
 }

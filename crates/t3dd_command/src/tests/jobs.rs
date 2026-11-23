@@ -460,52 +460,84 @@ fn checkpoint_resume_answers_its_caller_once() -> Outcome {
     Ok(())
 }
 
-/// A registry on the files of `folder`: two of them are two processes on one disk.
-fn registry_on_disk(
-    folder: &std::path::Path,
+/// A registry over `storage`, keeping `kept` checkpoints: two over one storage are two
+/// processes on one disk.
+fn registry_over(
+    storage: Box<dyn crate::persist::StorageBackend>,
     kept: u32,
 ) -> Result<Registry, Box<dyn std::error::Error>> {
-    use crate::persist::StorageRoot;
     let mut values = settings();
     values.job_checkpoint_kept = kept;
     let mut builder = RegistryBuilder::new(DIRECTORY, &values, host(true));
-    builder.with_storage(Box::new(crate::persist::NativeFiles::new(vec![
-        (StorageRoot::Project, folder.join("project")),
-        (StorageRoot::Backup, folder.join("backup")),
-        (StorageRoot::Checkpoint, folder.join("jobs")),
-    ])));
+    builder.with_storage(storage);
     builder.add_set(&crate::commands::CORE_SET)?;
     builder.add_set(&DEMO_SET_OF)?;
     Ok(builder.freeze()?)
 }
 
-#[test]
-fn checkpoint_of_a_running_job_is_never_erased_by_another_process() -> Outcome {
-    let folder = std::env::temp_dir().join(format!(
-        "t3dd-checkpoints-{}-{}",
-        std::process::id(),
-        crate::persist::process_token() % 1_000_000
-    ));
-    let first = registry_on_disk(&folder, 1)?;
-    let second = registry_on_disk(&folder, 1)?;
-    let (first_runner, second_runner) = (shared_runner(&first), shared_runner(&second));
-    let running = start(&first)?;
-    // Two of its three steps: its checkpoint written twice, its lock taken again each time.
-    first_runner.run_once(&first);
-    first_runner.run_once(&first);
+/// A folder of the tests, erased when the test ends, failed or not.
+struct TestFolder(std::path::PathBuf);
+
+impl Drop for TestFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Two processes on one storage: the job of the first writes its checkpoint twice and still
+/// runs; the second runs a job to its end, then writes past the bound of one.
+fn running_checkpoint_survives(first: &Registry, second: &Registry) -> Outcome {
+    let (first_runner, second_runner) = (shared_runner(first), shared_runner(second));
+    let running = start(first)?;
+    // Two of its three steps: its checkpoint written twice, and read again by the second
+    // write, its lock held all along.
+    first_runner.run_once(first);
+    first_runner.run_once(first);
+    assert_eq!(
+        first.job_info(running).map(|info| info.state),
+        Some(JobState::Running)
+    );
     let before = first.checkpoints(&mut StorageCalls::immediate(first.storage()))?;
     assert_eq!(before.len(), 1);
     // The other process runs a job to its end (its place keeps the number of the first
     // process's job, ended there), then writes past the bound of one: the checkpoint of the
     // job still running elsewhere is locked, and stays.
-    let _ = start(&second)?;
-    while second_runner.run_once(&second) > 0 {}
-    let _ = start(&second)?;
-    second_runner.run_once(&second);
+    let _ = start(second)?;
+    while second_runner.run_once(second) > 0 {}
+    let _ = start(second)?;
+    second_runner.run_once(second);
     let after = second.checkpoints(&mut StorageCalls::immediate(second.storage()))?;
     assert_eq!(after.len(), 2, "{after:?}");
     assert!(after.iter().any(|found| found.path == before[0].path));
     assert!(first.cancel_job(running)?);
-    let _ = std::fs::remove_dir_all(&folder);
     Ok(())
+}
+
+#[test]
+fn checkpoint_of_a_running_job_is_never_erased_by_another_process() -> Outcome {
+    use crate::persist::StorageRoot;
+    // On the disk of this machine.
+    let folder = TestFolder(std::env::temp_dir().join(format!(
+        "t3dd-checkpoints-{}-{}",
+        std::process::id(),
+        crate::persist::process_token() % 1_000_000
+    )));
+    let roots = || {
+        vec![
+            (StorageRoot::Project, folder.0.join("project")),
+            (StorageRoot::Backup, folder.0.join("backup")),
+            (StorageRoot::Checkpoint, folder.0.join("jobs")),
+        ]
+    };
+    running_checkpoint_survives(
+        &registry_over(Box::new(crate::persist::NativeFiles::new(roots())), 1)?,
+        &registry_over(Box::new(crate::persist::NativeFiles::new(roots())), 1)?,
+    )?;
+    // Under locks that forbid reading the file they hold, as some systems take them.
+    let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
+    storage.exclusive_locks(true);
+    running_checkpoint_survives(
+        &registry_over(Box::new(SharedStorage(std::sync::Arc::clone(&storage))), 1)?,
+        &registry_over(Box::new(SharedStorage(std::sync::Arc::clone(&storage))), 1)?,
+    )
 }

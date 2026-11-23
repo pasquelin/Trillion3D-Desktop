@@ -89,6 +89,8 @@ pub(crate) struct TopicState {
     /// The global number of the newest record its ring let go, 0 before any: a reader
     /// asking for events after an older number is told a gap.
     dropped: AtomicU64,
+    /// The marks of losses pushed in its ring so far: the number of the next one.
+    marks: AtomicU64,
 }
 
 /// The topics of a registry.
@@ -116,16 +118,21 @@ struct Subscription {
     /// Per topic: the total of losses its marks carried, as last told to it; born with the
     /// total of the topic then, so losses from before it are never its.
     losses: Vec<u64>,
+    /// Per topic: the number of the last mark of losses accounted for; born with the marks
+    /// pushed then.
+    marks: Vec<u64>,
 }
 
 /// The step a mark of losses carries in place of a step: no event is dated so far.
 const LOSS_MARK: u64 = u64::MAX;
 
 /// Whether `record` is a mark of losses: the sorter numbers it like an event, in the ring of
-/// its topic, with the total its queue lost so far (`payload[0]`) and the count lost since
-/// the mark before (`payload[1]`). A reader meets it once, at its place in the order, and
-/// says the gap then: never twice, never a silence. A subscription says what the total grew
-/// by since it last told one, so a mark its ring let go is told by the next one.
+/// its topic, with the total its queue lost so far (`payload[0]`), the count lost since the
+/// mark before (`payload[1]`) and its own number in the topic (`payload[2]`). A reader meets
+/// it once, at its place in the order, and says the gap then: never twice, never a silence.
+/// A subscription says what the total grew by since it last told one, so a mark its ring
+/// let go is told by the next one; the place of that mark, told as a record overwritten,
+/// is taken back then: a mark is never an event lost.
 fn is_loss_mark(record: &EventRecord) -> bool {
     record.tick == LOSS_MARK
 }
@@ -160,6 +167,7 @@ impl EventHub {
                 lost: AtomicU64::new(0),
                 reader: OnceLock::new(),
                 dropped: AtomicU64::new(0),
+                marks: AtomicU64::new(0),
             })
             .collect();
         let find = |name: &str| topic_named(&topics, name);
@@ -500,6 +508,7 @@ impl Registry {
         }
         let mut cursors = Vec::with_capacity(topics.len());
         let mut losses = Vec::with_capacity(topics.len());
+        let mut marks = Vec::with_capacity(topics.len());
         for topic in topics {
             if let Some(state) = self.events.topics.get(usize::from(topic.0)) {
                 state
@@ -510,6 +519,7 @@ impl Registry {
                 // neither.
                 cursors.push(state.reader.get().map_or(0, RingReader::newest));
                 losses.push(state.lost.load(Ordering::Acquire));
+                marks.push(state.marks.load(Ordering::Acquire));
             }
         }
         let id = SubscriptionId(
@@ -523,6 +533,7 @@ impl Registry {
             topics: topics.to_vec(),
             cursors,
             losses,
+            marks,
         });
         Some(id)
     }
@@ -658,12 +669,21 @@ impl Registry {
             read.last = record.seq;
             if is_loss_mark(&record) {
                 // What the total grew by since this subscription last told one: a mark its
-                // ring let go is told here, and nothing from before its birth.
+                // ring let go is told here, and nothing from before its birth. The marks
+                // between, let go, were told as records overwritten: taken back.
+                let skipped = subscription.marks.get_mut(rank).map_or(0, |seen| {
+                    let skipped = record.payload[2].saturating_sub(*seen + 1);
+                    *seen = (*seen).max(record.payload[2]);
+                    skipped
+                });
                 if let Some(told) = subscription.losses.get_mut(rank)
                     && record.payload[0] > *told
                 {
-                    read.gaps.push((record.topic, record.payload[0] - *told));
+                    let lost = (record.payload[0] - *told).saturating_sub(skipped);
                     *told = record.payload[0];
+                    if lost > 0 {
+                        read.gaps.push((record.topic, lost));
+                    }
                 }
             } else {
                 read.events.push(record);
@@ -738,6 +758,7 @@ impl Registry {
             {
                 let newly = lost - *told;
                 *told = lost;
+                let mark = state.marks.fetch_add(1, Ordering::AcqRel) + 1;
                 push(
                     EventRecord {
                         seq: 0,
@@ -745,7 +766,7 @@ impl Registry {
                         track: 0,
                         tick: LOSS_MARK,
                         invocation: (0, 0),
-                        payload: [lost, newly, 0, 0, 0, 0],
+                        payload: [lost, newly, mark, 0, 0, 0],
                     },
                     &mut sorter.next,
                 );

@@ -249,6 +249,9 @@ struct DocumentHistory {
     next: u64,
     saved: Saved,
     bytes: u64,
+    /// The newest step any of its steps ever absorbed past: an undo below it cannot meet a
+    /// cover, and looks no further. Never lowered, so always a bound.
+    absorbed_most: Option<StepNumber>,
 }
 
 /// Where a document was saved.
@@ -287,11 +290,22 @@ impl DocumentHistory {
     fn covers(&self, count: usize) -> bool {
         let first = self.applied.saturating_sub(count);
         let undone = &self.steps[first..self.applied];
-        let staying = &self.steps[..first];
-        undone.iter().any(|step| {
-            staying.iter().any(|older| {
-                older.absorbed_past.is_some_and(|past| past >= step.number)
-                    && keys_overlap(older.entry.keys(), step.entry.keys())
+        let Some(lowest) = undone.first().map(|step| step.number) else {
+            return false;
+        };
+        // No step ever absorbed past the lowest undone: nothing covers, nothing to read.
+        if self.absorbed_most.is_none_or(|most| most < lowest) {
+            return false;
+        }
+        // Only the staying steps that went on past the lowest undone; for each, only the
+        // undone steps it went past (the steps are numbered in their order).
+        self.steps[..first].iter().any(|older| {
+            older.absorbed_past.is_some_and(|past| {
+                past >= lowest
+                    && undone
+                        .iter()
+                        .take_while(|step| step.number <= past)
+                        .any(|step| keys_overlap(older.entry.keys(), step.entry.keys()))
             })
         })
     }
@@ -858,6 +872,7 @@ impl HistoryStore {
                 // Newer steps stand after it: an undo of one of them must not erase this.
                 if newest.is_some_and(|newest| newest > number) {
                     last.absorbed_past = newest.max(last.absorbed_past);
+                    history.absorbed_most = history.absorbed_most.max(last.absorbed_past);
                 }
                 // Saved at this step or after: the document is no longer what was saved.
                 if let Saved::At(Some(at)) = saved

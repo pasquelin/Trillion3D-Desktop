@@ -650,7 +650,6 @@ impl<'a> StorageCalls<'a> {
         }
     }
 
-    /// Frees the locks held: the write is over.
     /// The number of the batch of this handler: drawn once, the same on a replay.
     pub(crate) fn batch_number(&mut self) -> u64 {
         *self
@@ -1279,6 +1278,18 @@ pub fn replace_files(
                 .iter()
                 .any(|line| files.iter().any(|file| file.path == &line.path))
             {
+                // A temporary still locked: the write of another process goes on; never
+                // resumed under it, the write is asked again later.
+                for line in &record.lines {
+                    if storage.exists(&line.temp).map_err(io)?
+                        && !storage.lock_is_free(&line.temp).map_err(io)?
+                    {
+                        return Err(CommandError::new(
+                            codes::BUSY,
+                            t3dd_base::message!("another process is writing these files"; hint = "ask again once its write ends"),
+                        ));
+                    }
+                }
                 let outcome = resume_record(storage, record, false, options)?;
                 if outcome.kind == ResumeKind::Torn {
                     return Err(torn(&outcome.batch));
@@ -1431,6 +1442,11 @@ static TORN: t3dd_base::MessageTemplate = t3dd_base::MessageTemplate::checked(
 pub struct MemoryStorage {
     files: Mutex<BTreeMap<StoragePath, Vec<u8>>>,
     locked: Mutex<Vec<StoragePath>>,
+    /// Locks as some systems take them: held until dropped, refusing another lock and any
+    /// reading of their file (`exclusive_locks`).
+    exclusive: AtomicBool,
+    /// The files whose lock is held, in that mode.
+    taken: std::sync::Arc<Mutex<Vec<StoragePath>>>,
     fail_writes_after: AtomicU64,
     writes: AtomicU64,
     later: AtomicBool,
@@ -1454,6 +1470,12 @@ impl MemoryStorage {
     pub fn fail_writes_after(&self, count: u64) {
         self.fail_writes_after.store(count, Ordering::Relaxed);
         self.writes.store(0, Ordering::Relaxed);
+    }
+
+    /// Makes the locks exclusive, as some systems take them: a lock is held until dropped,
+    /// and a file locked refuses another lock and any reading.
+    pub fn exclusive_locks(&self, exclusive: bool) {
+        self.exclusive.store(exclusive, Ordering::Relaxed);
     }
 
     /// Makes every operation answer later (`true`) or at once (`false`).
@@ -1493,6 +1515,18 @@ impl MemoryStorage {
 
     /// The bytes of a file, now.
     pub fn read(&self, path: &StoragePath) -> Result<Vec<u8>, StorageError> {
+        if self.exclusive.load(Ordering::Relaxed)
+            && self
+                .taken
+                .lock()
+                .map_err(|_| Self::poisoned(path))?
+                .contains(path)
+        {
+            return Err(StorageError::failed(
+                path,
+                "the file is locked by another handle".to_owned(),
+            ));
+        }
         let files = self.files.lock().map_err(|_| Self::poisoned(path))?;
         files.get(path).cloned().ok_or_else(|| not_found(path))
     }
@@ -1590,8 +1624,22 @@ fn not_found(path: &StoragePath) -> StorageError {
     }
 }
 
-/// The lock of a file of a `MemoryStorage`: freed when dropped.
-struct MemoryLock;
+/// The lock of a file of a `MemoryStorage`: freed when dropped. With exclusive locks, the
+/// table it is held in, and its file.
+struct MemoryLock {
+    held: Option<(std::sync::Arc<Mutex<Vec<StoragePath>>>, StoragePath)>,
+}
+
+impl Drop for MemoryLock {
+    fn drop(&mut self) {
+        if let Some((taken, path)) = self.held.take()
+            && let Ok(mut taken) = taken.lock()
+            && let Some(rank) = taken.iter().position(|held| *held == path)
+        {
+            taken.swap_remove(rank);
+        }
+    }
+}
 
 impl StorageBackend for MemoryStorage {
     fn begin(&self, op: StorageOp<'_>, wake: StorageWake) -> StorageStart {
@@ -1639,7 +1687,17 @@ impl StorageBackend for MemoryStorage {
         if locked.contains(path) {
             return Ok(None);
         }
-        Ok(Some(StorageLock::new(Box::new(MemoryLock))))
+        if !self.exclusive.load(Ordering::Relaxed) {
+            return Ok(Some(StorageLock::new(Box::new(MemoryLock { held: None }))));
+        }
+        let mut taken = self.taken.lock().map_err(|_| Self::poisoned(path))?;
+        if taken.contains(path) {
+            return Ok(None);
+        }
+        taken.push(path.clone());
+        Ok(Some(StorageLock::new(Box::new(MemoryLock {
+            held: Some((std::sync::Arc::clone(&self.taken), path.clone())),
+        }))))
     }
 
     fn write_locked(
@@ -2618,6 +2676,62 @@ mod tests {
         assert_eq!(temporaries(&this)?, 0);
         assert_eq!(read_now(&this, &a)?, b"a3");
         assert_eq!(read_now(&this, &path("scenes/b.toml")?)?, b"b2");
+        clean(Some(folder));
+        Ok(())
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn write_of_another_process_still_going_is_never_resumed() -> Outcome {
+        let folder = std::env::temp_dir().join(format!(
+            "t3dd-persist-live-{}-{}",
+            std::process::id(),
+            NEXT_BATCH.fetch_add(1, Ordering::Relaxed)
+        ));
+        let roots = || {
+            vec![
+                (StorageRoot::Project, folder.join("project")),
+                (StorageRoot::Backup, folder.join("backup")),
+            ]
+        };
+        // Another process has written its record and its temporaries, and still holds the
+        // lock of one: its write goes on.
+        let other = NativeFiles::new(roots());
+        let (a, _) = cut_second_write(&other, PersistSync::Full, CutPoint::AfterRecord)?;
+        let scenes = path("scenes")?;
+        let temporary = StorageCalls::immediate(&other)
+            .list(&scenes)
+            .map_err(io)?
+            .into_iter()
+            .find(|name| name.ends_with(TEMP_SUFFIX))
+            .and_then(|name| scenes.join(&name))
+            .ok_or("a temporary")?;
+        let held = other.try_lock(&temporary).map_err(io)?;
+        assert!(held.is_some());
+        // This process writes the same file: busy, nothing of the other's touched.
+        let this = NativeFiles::new(roots());
+        let busy = replace_files(
+            &mut StorageCalls::immediate(&this),
+            &[FileWrite {
+                path: &a,
+                bytes: b"a3",
+            }],
+            &options(PersistSync::Full, None),
+        );
+        assert_eq!(busy.err().map(|error| error.code()), Some(codes::BUSY));
+        assert_eq!(read_now(&this, &a)?, b"a1");
+        // Its write over (the lock given back), the record is resumed, then the file written.
+        drop(held);
+        let written = replace_files(
+            &mut StorageCalls::immediate(&this),
+            &[FileWrite {
+                path: &a,
+                bytes: b"a3",
+            }],
+            &options(PersistSync::Full, None),
+        )?;
+        assert_eq!(written.resumed.len(), 1);
+        assert_eq!(read_now(&this, &a)?, b"a3");
         clean(Some(folder));
         Ok(())
     }
