@@ -373,7 +373,9 @@ impl ValueTree {
                 // A name the block already holds, as a field or set aside: two fields would
                 // share it; the step fails, the field still kept.
                 let key = self.key(node);
-                let taken = self.children(root).any(|child| self.key(child) == key);
+                let taken = self
+                    .children(root)
+                    .any(|child| child != id && self.key(child) == key);
                 if taken {
                     self.refuse_aside_name();
                 }

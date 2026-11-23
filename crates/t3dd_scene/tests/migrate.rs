@@ -631,6 +631,103 @@ fn a_comment_inside_the_last_value_before_a_kept_block_goes_to_the_last_field() 
 }
 
 #[test]
+fn a_step_of_a_block_leaves_the_other_blocks_as_the_file_has_them() -> Outcome {
+    let blocks = "\n[object.\"test.crate@2\"]\nlabel = \"x\"\ncolor = [1, # c\n  2]\n\n[object.\"test.lamp@1\"]\npower = 0.5\nmode = \"on\"\n";
+    // Read in one pass, then through the tree.
+    for extra in ["", SECOND_OBJECT] {
+        let (records, _) = read(&one_object(&format!("{blocks}{extra}")))?;
+        assert_eq!(records.all::<Lamp>().len(), 1, "{extra}");
+        assert_eq!(
+            records.unknown,
+            vec![(
+                "#".to_owned(),
+                "color".to_owned(),
+                "[1, # c\n  2]".to_owned()
+            )],
+            "{extra}"
+        );
+    }
+    Ok(())
+}
+
+/// Sets aside `info` inside the table `info` of a lamp.
+fn info_of_info_aside(block: &mut BlockValue<'_>) -> Result<(), MigrationError> {
+    if let Some(mut info) = block.table("info") {
+        info.set_aside("info");
+    }
+    Ok(())
+}
+
+/// Sets aside `b` inside the table `a` of a lamp.
+fn b_of_a_aside(block: &mut BlockValue<'_>) -> Result<(), MigrationError> {
+    if let Some(mut a) = block.table("a") {
+        a.set_aside("b");
+    }
+    Ok(())
+}
+
+/// Renames the table `a` of a lamp to `b`.
+fn a_renamed_b(block: &mut BlockValue<'_>) -> Result<(), MigrationError> {
+    block.rename("a", "b");
+    Ok(())
+}
+
+#[test]
+fn a_field_set_aside_brought_up_does_not_count_the_table_removed() -> Outcome {
+    // The table removed does not count: its field set aside, of the same name, comes up.
+    static REMOVED: &[MigrationStep] = t3dd_scene::scene_migrations! {
+        "test.lamp": 1 => 2, "the info of the information set aside",
+            run: info_of_info_aside,
+            fixture: ("info = { info = 1 }", "info = {}");
+        "test.lamp": 2 => 3, "the information removed",
+            run: info_removed,
+            fixture: ("power = 1.0\ninfo = {}", "power = 1.0");
+    };
+    let mut registry = MigrationRegistry::new();
+    registry.declare(REMOVED)?;
+    let (records, _) = read_with(
+        &one_object(
+            "\n[object.\"test.lamp@1\"]\npower = 5.0\nmode = \"steady\"\ninfo = { info = 9 }\n",
+        ),
+        &registry,
+    )?;
+    assert!(records.kept.is_empty(), "{:?}", records.kept);
+    assert_eq!(
+        records.unknown,
+        vec![("#".to_owned(), "info".to_owned(), "9".to_owned())]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_table_renamed_onto_its_own_field_set_aside_fails_the_migration() -> Outcome {
+    // A table renamed onto the name of its own field set aside, which comes up: refused.
+    static RENAMED: &[MigrationStep] = t3dd_scene::scene_migrations! {
+        "test.lamp": 1 => 2, "b of a set aside",
+            run: b_of_a_aside,
+            fixture: ("a = { b = 1 }", "a = {}");
+        "test.lamp": 2 => 3, "a renamed b",
+            run: a_renamed_b,
+            fixture: ("a = {}", "b = {}");
+    };
+    let mut registry = MigrationRegistry::new();
+    registry.declare(RENAMED)?;
+    let (records, report) = read_with(
+        &one_object("\n[object.\"test.lamp@1\"]\npower = 5.0\nmode = \"steady\"\na = { b = 9 }\n"),
+        &registry,
+    )?;
+    let reasons: Vec<KeptReason> = records.kept.iter().map(|kept| kept.0).collect();
+    assert_eq!(reasons, vec![KeptReason::MigrationFailed]);
+    let said: Vec<&str> = report
+        .remarks
+        .of(t3dd_scene::migrate::codes::MIGRATION_FAILED)
+        .map(|remark| report.remarks.subject(remark))
+        .collect();
+    assert_eq!(said, vec![MigrationError::NameSetAside.reason()]);
+    Ok(())
+}
+
+#[test]
 fn a_comment_inside_a_migrated_block_before_a_kept_block_goes_to_its_last_field() -> Outcome {
     let newer = "[object.\"test.lamp@4\"]\npower = 5.0";
     let block = crate_then(newer).replace(

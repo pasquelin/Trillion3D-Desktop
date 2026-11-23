@@ -565,6 +565,9 @@ struct Component {
     /// The last field of a block read directly, which a comment left inside its value takes
     /// when a kept block follows.
     last_field: Option<Place>,
+    /// Whether a step ran on the block, read through the tree: its text is no longer that of
+    /// the file.
+    migrated: bool,
 }
 
 impl Component {
@@ -588,6 +591,7 @@ impl Component {
             filled: (0, 0),
             comments: (0, 0),
             last_field: None,
+            migrated: false,
         }
     }
 }
@@ -644,7 +648,8 @@ struct ObjectState {
     waiting: Vec<u32>,
     /// The nodes a walk of the comments of a block visits, kept from one block to the next.
     nodes: Vec<u32>,
-    /// Whether a step of the object ran on the tree, read through the tree.
+    /// Whether a step of an object ran on the tree, read through the tree: it may change any
+    /// block of the object.
     stepped: bool,
     /// The blocks read under a former name of their type.
     renamed: u32,
@@ -771,10 +776,14 @@ impl UnknownSink for Unknowns<'_> {
             _ => own(self.texts, name),
         };
         let text = match &mut self.tree {
+            // Written in place only: a table opened by its own header, or made of dotted
+            // keys, has no value text of its own in the file.
             Some((values, _))
                 if self.from_file
                     && values.node(node).is_some_and(|found| {
-                        found.value_start != NONE && found.value_end > found.value_start
+                        found.value_start != NONE
+                            && found.value_end > found.value_start
+                            && found.flags & (flag::HEADER | flag::DOTTED) == 0
                     }) =>
             {
                 let found = values.node(node).copied();
@@ -1037,6 +1046,8 @@ struct TreeBlock {
     offset: u32,
     route: Route,
     kept: bool,
+    /// Whether a step ran on the block: its text is no longer that of the file.
+    migrated: bool,
     /// A second block of a type the object already has: kept, never migrated.
     duplicate: bool,
 }
@@ -1178,22 +1189,31 @@ impl RecordReader {
         };
         // Only a header of an unusual shape holds objects: this may allocate.
         let items: Vec<u32> = self.syntax.values.children(list).collect();
-        let list_end = self
+        let (list_start, list_end) = self
             .syntax
             .values
             .node(list)
-            .map_or(header.end, |found| found.value_end as usize);
+            .map_or((header.start, header.end), |found| {
+                (found.value_start as usize, found.value_end as usize)
+            });
         for (rank, &item) in items.iter().enumerate() {
-            // An object written inline runs to the next one, or to the end of the list: the
-            // comments on its lines are its own.
+            // The comments of an object written inline lie from the end of the one before
+            // (or the opening of the list) to the start of the one after (or the end of the
+            // list).
+            let values = &self.syntax.values;
+            let from = rank
+                .checked_sub(1)
+                .and_then(|before| items.get(before))
+                .and_then(|&before| values.node(before))
+                .map_or(list_start, |before| before.value_end as usize);
             let end = items
                 .get(rank + 1)
-                .and_then(|&next| self.syntax.values.node(next))
+                .and_then(|&next| values.node(next))
                 .map_or(list_end, |next| next.start as usize);
             self.object.clear();
             self.tree_object(text, item, format, context)?;
             // The comments after the header are its own (`head().tail`).
-            self.give(text, item, (end, false), sink, report)?;
+            self.give(text, item, (from, end, false), sink, report)?;
         }
         Ok(())
     }
@@ -1247,7 +1267,7 @@ impl RecordReader {
             return Ok(());
         }
         match self.one_pass(text, &block, format, context)? {
-            Pass::Done(item) => self.give(text, item, (block.end, true), sink, report),
+            Pass::Done(item) => self.give(text, item, (block.start, block.end, true), sink, report),
             Pass::Again => self.through_tree(text, &block, format, context, sink, report),
             Pass::Unreadable(error) => {
                 keep_unreadable(text, &block, error, sink, report);
@@ -1759,7 +1779,7 @@ impl RecordReader {
         let node = component.node;
         // The tree is the file as read when no step ran on this block (nor, read through the
         // tree, on any block of the object: a step of an object reaches every block).
-        let mut from_file = migrate || !*stepped;
+        let mut from_file = !component.migrated && !*stepped;
         if migrate && component.version < desc.version {
             from_file = false;
             let mut block = BlockValue::new(values, node);
@@ -1906,7 +1926,12 @@ impl RecordReader {
             self.object.clear();
             self.tree_object(text, item, format, context)?;
             let last = rank + 1 == items.len();
-            self.give(text, item, (end, last), sink, report)?;
+            let from = self
+                .syntax
+                .values
+                .node(item)
+                .map_or(end, |found| found.start as usize);
+            self.give(text, item, (from, end, last), sink, report)?;
         }
         Ok(())
     }
@@ -1972,7 +1997,15 @@ impl RecordReader {
             if block.version == desc.version {
                 continue;
             }
-            self.object.stepped = true;
+            // A step of an object may change any block of the object; a step of a block,
+            // only its own block.
+            if context
+                .migrations
+                .chain_needs_object(desc.stable_name, block.version, desc.version)
+            {
+                self.object.stepped = true;
+            }
+            block.migrated = true;
             let mut object = ObjectValue::new(&mut self.syntax.values, item);
             let migrated =
                 context
@@ -2053,13 +2086,10 @@ impl RecordReader {
                 // A second block of a type the object has (a former name and the current one).
                 _ if duplicate => KeptReason::ParseFailed,
                 Route::Direct(key, desc) => {
-                    self.object.components.push(Component::new(
-                        key,
-                        desc,
-                        child,
-                        block.version,
-                        block.offset,
-                    ));
+                    let mut component =
+                        Component::new(key, desc, child, block.version, block.offset);
+                    component.migrated = block.migrated;
+                    self.object.components.push(component);
                     let rank = self.object.components.len() - 1;
                     self.read_node(text, rank, false, context);
                     previous = Some(rank);
@@ -2165,6 +2195,7 @@ impl RecordReader {
             offset: node.start,
             route,
             kept: false,
+            migrated: false,
             duplicate: false,
         }))
     }
@@ -2172,12 +2203,12 @@ impl RecordReader {
     /// Gives the object `item` of the tree, which ends at `end` in the file, and its records
     /// to `sink`; with `last`, the comments after the last node of the block end it. An object
     /// whose keys break the grammar (`id`, `parent`, `instance_of`) is kept whole, its blocks
-    /// included, and said.
+    /// included, and said; written inline, its comments are those from `from` to `end`.
     fn give(
         &mut self,
         text: &str,
         item: u32,
-        (end, last): (usize, bool),
+        (from, end, last): (usize, usize, bool),
         sink: &mut dyn RecordSink,
         report: &mut ReadReport,
     ) -> Result<(), SceneError> {
@@ -2204,7 +2235,6 @@ impl RecordReader {
                     let kept = texts.get(start..).unwrap_or_default();
                     keep_text(kept, error, sink, report);
                     // Its comments, inline, cannot follow it into a block of its own.
-                    let from = found.map_or(end, |node| node.start as usize);
                     if holds_comment(text.get(from.min(end)..end).unwrap_or_default()) {
                         let spot = error.spot().unwrap_or_default();
                         report
@@ -2386,8 +2416,14 @@ fn object_text(values: &ValueTree, item: u32, walk: &mut Vec<WalkFrame>, out: &m
 }
 
 /// What an object written inline and kept says when its comments cannot follow it.
-const INLINE_COMMENTS_LOST: &str =
-    "the comments of an object written inline in the header are not kept with it";
+const INLINE_COMMENTS_LOST: &str = "the comments of an object written inline in the header are \
+    not kept with it: write it as an `[[object]]` block to keep them";
+
+/// The length of the delimiter of a long string, `"""` or `'''`.
+const LONG_DELIMITER_BYTES: usize = 3;
+
+/// The quotes a long string may end with before its delimiter (TOML).
+const LONG_STRING_EXTRA_QUOTES: usize = 2;
 
 /// Whether the TOML text `text` holds a comment: a `#` outside any string.
 fn holds_comment(text: &str) -> bool {
@@ -2414,6 +2450,13 @@ fn holds_comment(text: &str) -> bool {
                 inside = from.get(2..).unwrap_or_default();
             } else if from.starts_with(delimiter) {
                 inside = from.get(delimiter.len()..).unwrap_or_default();
+                if delimiter.len() == LONG_DELIMITER_BYTES {
+                    // A long string may end with one or two quotes of its own: `"""x""""`.
+                    let quote = delimiter.chars().next().unwrap_or('"');
+                    for _ in 0..LONG_STRING_EXTRA_QUOTES {
+                        inside = inside.strip_prefix(quote).unwrap_or(inside);
+                    }
+                }
                 break;
             } else {
                 inside = from.get(1..).unwrap_or_default();
@@ -2455,5 +2498,9 @@ mod tests {
         assert!(!holds_comment("{ a = \"an \\\" escape # still inside\" }"));
         assert!(!holds_comment("{ a = \"\"\"long # inside\"\"\" }"));
         assert!(!holds_comment("{ a = 1 }"));
+        // A long string may end with one or two quotes of its own before its delimiter.
+        assert!(holds_comment("{ a = \"\"\"x\"\"\"\" }, # c"));
+        assert!(holds_comment("{ a = '''x'''' }, # c"));
+        assert!(holds_comment("{ a = \"\"\"x\"\"\"\"\" }, # c"));
     }
 }

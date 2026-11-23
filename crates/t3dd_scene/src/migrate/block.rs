@@ -80,25 +80,23 @@ impl<'t> BlockValue<'t> {
 
     /// The node of `field`, made empty when absent; `None` when the field would take the
     /// name of a field set aside (the step then fails). A table replaced leaves the fields
-    /// set aside inside it with the block.
+    /// set aside inside it with the block; the name is checked once they are brought up.
     fn slot(&mut self, field: &str) -> Option<u32> {
-        match self.child(field) {
-            Some(child) => {
-                let has_children = self.tree.children(child).next().is_some();
-                if has_children {
-                    self.drop_child(child);
-                    Some(self.tree.add_keyed(self.node, field, NodeKind::Unset))
-                } else {
-                    Some(child)
-                }
+        if let Some(child) = self.child(field) {
+            if self.tree.children(child).next().is_none() {
+                return Some(child);
             }
-            None if self.takes_aside_name(field) => None,
-            None => Some(self.tree.add_keyed(self.node, field, NodeKind::Unset)),
+            self.drop_child(child);
         }
+        if self.takes_aside_name(field) {
+            return None;
+        }
+        Some(self.tree.add_keyed(self.node, field, NodeKind::Unset))
     }
 
-    /// Whether a new field named `field` would take the name of a field set aside: if so, it
-    /// is refused, and the step fails (`MigrationError::NameSetAside`).
+    /// Whether a field named `field`, made or renamed now, would take the name of a field
+    /// set aside (one already there, or one just brought up): if so, it is refused, and the
+    /// step fails (`MigrationError::NameSetAside`).
     fn takes_aside_name(&mut self, field: &str) -> bool {
         let taken = self.tree.aside_named(self.node, field);
         if taken {
@@ -143,10 +141,11 @@ impl<'t> BlockValue<'t> {
 
     /// Sets `field` to the TOML value `value` (`2.5`, `"text"`, `[1, 2]`, `{ a = 1 }`).
     pub fn set_value(&mut self, field: &str, value: &str) -> Result<(), MigrationError> {
-        match self.child(field) {
-            Some(child) => self.drop_child(child),
-            None if self.takes_aside_name(field) => return Err(MigrationError::NameSetAside),
-            None => {}
+        if let Some(child) = self.child(field) {
+            self.drop_child(child);
+        }
+        if self.takes_aside_name(field) {
+            return Err(MigrationError::NameSetAside);
         }
         // The reader and its line are kept by the tree, from one block to the next.
         let mut parser = core::mem::take(&mut self.tree.parser);
@@ -184,10 +183,11 @@ impl<'t> BlockValue<'t> {
         let Some(source) = self.child(from) else {
             return false;
         };
-        match self.child(to) {
-            Some(old) => self.drop_child(old),
-            None if self.takes_aside_name(to) => return true,
-            None => {}
+        if let Some(old) = self.child(to) {
+            self.drop_child(old);
+        }
+        if self.takes_aside_name(to) {
+            return true;
         }
         let copy = self.tree.add_keyed(self.node, to, NodeKind::Unset);
         self.tree.copy_into(source, copy);
@@ -203,12 +203,13 @@ impl<'t> BlockValue<'t> {
         let Some(child) = self.child(from) else {
             return false;
         };
-        match self.child(to) {
-            Some(old) => self.drop_child(old),
-            None if self.takes_aside_name(to) => return true,
-            None => {}
+        if let Some(old) = self.child(to) {
+            self.drop_child(old);
         }
         self.tree.rescue_aside(child, self.root);
+        if self.takes_aside_name(to) {
+            return true;
+        }
         self.tree.rename(child, to);
         true
     }

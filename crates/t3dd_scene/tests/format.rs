@@ -1583,6 +1583,50 @@ mod meaning {
     }
 
     #[test]
+    fn an_unknown_table_written_apart_is_given_in_canonical_text() -> Outcome {
+        // A table opened by its own header, read through the tree.
+        let text = one_object(
+            "\n[object.\"test.crate@2\"]\nlabel = \"x\"\n\n[object.\"test.crate@2\".color]\nr = 1\n",
+        );
+        let (records, _) = read(&text)?;
+        assert_eq!(
+            records.unknown,
+            vec![("#".to_owned(), "color".to_owned(), "{ r = 1 }".to_owned())]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_unknown_table_of_dotted_keys_is_given_in_canonical_text() -> Outcome {
+        // A table made of dotted keys inside an inline table.
+        let text = one_object(
+            "\n[object.\"test.crate@2\"]\nlabel = \"x\"\nkind = { capsule = { radius = 0.4, height = 1.8, extra.a = 1 } }\n",
+        );
+        let (records, _) = read(&text)?;
+        assert_eq!(
+            records.unknown,
+            vec![(
+                "#2/2".to_owned(),
+                "extra".to_owned(),
+                "{ a = 1 }".to_owned()
+            )]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_comment_before_the_first_object_kept_inline_is_said() -> Outcome {
+        let text = format!(
+            "{}object = [\n  # about the object\n  {{ id = \"not an identity\" }},\n]\n",
+            super::HEAD
+        );
+        let (records, report) = read(&text)?;
+        assert_eq!(records.kept.len(), 1);
+        assert_eq!(report.remarks.of(codes::PARSE_FAILED).count(), 2);
+        Ok(())
+    }
+
+    #[test]
     fn an_object_kept_inline_whose_comments_cannot_follow_says_so() -> Outcome {
         let text = format!(
             "{}object = [\n  {{ id = \"not an identity\", \"test.crate@2\" = {{ label = \"kept\" }} }}, # kept, not this\n]\n",
