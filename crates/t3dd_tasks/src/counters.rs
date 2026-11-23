@@ -129,19 +129,21 @@ impl Counters {
         );
     }
 
-    /// The value of `counter` since the last clear.
+    /// The value of `counter` since the last clear: the baseline read first, then the value,
+    /// which never reads under it; never a wrap if it did.
     pub(crate) fn get(&self, counter: Counter) -> u64 {
         let at = counter.index();
+        let baseline = self.baseline[at].load(Ordering::Acquire);
         self.values[at]
-            .load(Ordering::Relaxed)
-            .wrapping_sub(self.baseline[at].load(Ordering::Relaxed))
+            .load(Ordering::Acquire)
+            .saturating_sub(baseline)
     }
 
     /// Back to zero (`task.counter.clear`), off the frame: the readings start again from
     /// the values now; the owner's line is not written.
     pub(crate) fn clear(&self) {
         for (value, baseline) in self.values.iter().zip(self.baseline.iter()) {
-            baseline.store(value.load(Ordering::Relaxed), Ordering::Relaxed);
+            baseline.store(value.load(Ordering::Relaxed), Ordering::Release);
         }
     }
 }

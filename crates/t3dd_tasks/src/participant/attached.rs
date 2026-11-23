@@ -87,8 +87,8 @@ pub struct AttachedThread {
     stage: Stage,
     /// How it searches.
     seeker: Option<Seeker>,
-    /// The epoch of the classes it last posed its class at.
-    class_epoch: u64,
+    /// The class it posed on itself: compared with `task.conductor_class`, one read.
+    class: Option<ThreadClass>,
     /// Not `Send`: an attached thread stays on its thread. A marker only, no data.
     _thread_bound: PhantomData<Rc<()>>,
 }
@@ -139,7 +139,7 @@ pub(crate) fn attach(
         arena: None,
         stage: Stage::now(shared),
         seeker: None,
-        class_epoch: shared.tunables.class_epoch.load(Ordering::Acquire),
+        class,
         _thread_bound: PhantomData,
     };
     let Some(occupant) = occupant else {
@@ -225,14 +225,15 @@ impl AttachedThread {
     }
 
     /// Poses its class again when `task.conductor_class` changed (§9: at once, here at its
-    /// next call), and reads it back.
+    /// next call), and reads it back. Only its own class counts: a change of the classes of
+    /// the workers costs it one read, never a call to the system nor the lock of the list.
     fn refresh_class(&mut self) {
-        let epoch = self.shared.tunables.class_epoch.load(Ordering::Acquire);
-        if epoch == self.class_epoch {
+        let wanted = attached_class(&self.shared, self.role);
+        if wanted == self.class {
             return;
         }
-        self.class_epoch = epoch;
-        if let Some(class) = attached_class(&self.shared, self.role) {
+        self.class = wanted;
+        if let Some(class) = wanted {
             take_class(&self.shared, self.thread_place, class);
         }
     }
@@ -252,16 +253,8 @@ impl AttachedThread {
         let started = shared.clock.now();
         let mut ran = 0_u32;
         loop {
-            if shared.family_size(Family::Service) == 0
-                && seeker.occupant == Occupant::AttachedParticipant
-            {
-                // Without workers of service, this thread is the keeper of time and the
-                // owner of the performance hint.
-                serve_perf_hint(shared);
-                if let Some((kind, payload)) = shared.sleep.take_due(shared.clock.now()) {
-                    run_due(shared, place, arena, kind, payload);
-                    ran += 1;
-                }
+            if keeps_time(shared, seeker.occupant) && keep_time(shared, place, arena) {
+                ran += 1;
             }
             let Some(found) = seeker.find(shared) else {
                 return PumpReport { ran, idle: true };
@@ -330,6 +323,12 @@ impl AttachedThread {
             else {
                 return Ok(WaitReport::NotYet);
             };
+            // Without workers of service it keeps time while it waits, as at its pump
+            // (amendment 7 point 2): a task that waits for a timer is never stuck.
+            let keeper = keeps_time(shared, seeker.occupant);
+            if keeper && keep_time(shared, place, arena) {
+                continue;
+            }
             if let Some(found) = seeker.find(shared) {
                 run_found(shared, place, arena, &mut self.stage, found);
                 continue;
@@ -363,12 +362,28 @@ impl AttachedThread {
                 if shared.counting() {
                     shared.slots[place].counters.add(Counter::BlockingWaits, 1);
                 }
-                std::thread::park();
+                // The keeper of time sleeps until its deadline at most.
+                match keeper.then(|| shared.sleep.become_keeper(place)).flatten() {
+                    Some(deadline) => {
+                        let now = shared.clock.now();
+                        if deadline > now {
+                            std::thread::park_timeout(core::time::Duration::from_nanos(
+                                deadline.saturating_since(now).0,
+                            ));
+                        }
+                        shared.sleep.leave_keeper(place);
+                    }
+                    None => std::thread::park(),
+                }
             }
             for family in families.iter().flatten() {
-                if !shared.sleep.sleepers[family.index()].remove(place, Ordering::SeqCst) {
-                    // A poster took its bit and counted it as searching: it is no more.
-                    shared.sleep.end_search(*family);
+                if !shared.sleep.sleepers[family.index()].remove(place, Ordering::SeqCst)
+                    && shared.sleep.end_search(*family)
+                {
+                    // A poster took its bit and counted it as searching; the last searcher
+                    // wakes the next, as a worker does, so that a burst is never left to
+                    // one thread.
+                    crate::sleep::notify(shared, *family, place);
                 }
             }
         }
@@ -395,29 +410,51 @@ impl Drop for AttachedThread {
         let shared = &self.shared;
         if let Some(place) = self.place {
             let slot = &shared.slots[place];
-            // The tasks left in the inbox are bound to this thread: they leave with it.
-            if let Ok(inbox) = slot.inbox.try_borrow() {
-                for queue in inbox.iter().flatten() {
-                    while let Some(bits) = queue.pop() {
-                        if let Some(pooled) = TaskRef::from_bits(bits).pool_slot() {
-                            drop(shared.pool.take(pooled));
-                            shared.pool.finish(pooled);
+            // No poster finds this thread as the main thread any more.
+            if self.role == AttachedRole::Main {
+                shared.main_participant.store(0, Ordering::Release);
+            }
+            // The inbox leaves its place in one step, once the posts under way are in it:
+            // a later post finds no inbox and is refused, none is lost between the two. The
+            // tasks it holds are bound to this thread: they leave with it, finished, so that
+            // whoever waits for them is woken.
+            for queue in put_cell(&slot.inbox, None).iter().flatten() {
+                while let Some(bits) = queue.pop() {
+                    if let Some(pooled) = TaskRef::from_bits(bits).pool_slot() {
+                        drop(shared.pool.take(pooled));
+                        if let Some(waiter) = shared.pool.finish(pooled) {
+                            super::unpark_participant(shared, waiter);
                         }
                     }
                 }
             }
-            put_cell(&slot.inbox, None);
             // Its own queues go to the global ones, so that the place is free again.
             hand_over_queues(shared, place);
             put_cell(&slot.thread, None);
-            if self.role == AttachedRole::Main {
-                shared.main_participant.store(0, Ordering::Release);
-            }
             slot.state
                 .occupant
                 .store(Occupant::Free as u8, Ordering::Release);
         }
         shared.threads.release(self.thread_place);
+    }
+}
+
+/// Whether an attached thread of `occupant` keeps time: a participant, when there is no
+/// worker of service.
+fn keeps_time(shared: &Shared, occupant: Occupant) -> bool {
+    occupant == Occupant::AttachedParticipant && shared.family_size(Family::Service) == 0
+}
+
+/// The work of the keeper of time, on an attached participant: the performance hint served,
+/// and what is due run. Whether something due ran.
+fn keep_time(shared: &Shared, place: usize, arena: &WorkerArena) -> bool {
+    serve_perf_hint(shared);
+    match shared.sleep.take_due(shared.clock.now()) {
+        Some((kind, payload)) => {
+            run_due(shared, place, arena, kind, payload);
+            true
+        }
+        None => false,
     }
 }
 

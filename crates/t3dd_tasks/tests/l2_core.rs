@@ -23,7 +23,7 @@ use t3dd_tasks::{
 use t3dd_topology::{PinRefusal, Placement, ReadBack};
 
 /// The counters a test's tasks move, by their payload's first word.
-static COUNTS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
+static COUNTS: [AtomicU64; 12] = [const { AtomicU64::new(0) }; 12];
 
 fn count(_ctx: &TaskContext<'_>, payload: TaskPayload) {
     if let Some(counter) = usize::try_from(payload.0[0])
@@ -165,13 +165,15 @@ fn no_wake_is_lost_when_a_task_is_posted_as_the_worker_sleeps() {
         config.frame_workers = Count::Set(1);
         config.service_workers = Count::Set(1);
         let scheduler = Scheduler::start(&config, &one_level(2))?;
+        let started = std::time::Instant::now();
         for cycle in 1..=WAKE_CYCLES {
             scheduler.spawn_fixed(&COUNT, TaskPayload([7, 0, 0, 0]), Band::Frame)?;
             // A lost wake leaves the task in the queue forever: the bound fails the test.
-            assert!(
-                until(|| COUNTS[7].load(Ordering::Acquire) >= cycle),
-                "cycle {cycle}"
-            );
+            // Yielding, not pausing: a million cycles.
+            while COUNTS[7].load(Ordering::Acquire) < cycle {
+                assert!(started.elapsed() < LIMIT, "cycle {cycle}");
+                std::thread::yield_now();
+            }
         }
         Ok::<(), TaskError>(())
     })
@@ -284,7 +286,8 @@ fn pinning_refused_is_kept_and_the_start_goes_on() {
     within(|| {
         let mut config = quiet_config();
         config.pin_workers = Some(Placement::Core);
-        let scheduler = Scheduler::start(&config, &one_level(2))?;
+        let topology = one_level(2);
+        let scheduler = Scheduler::start(&config, &topology)?;
         // Each frame worker records the answer of the system as it starts. On one level,
         // every unit is a unit of the frame: the rule gives the service worker none.
         let frame = || pin_states(&scheduler, Some(Family::Frame));
@@ -306,6 +309,14 @@ fn pinning_refused_is_kept_and_the_start_goes_on() {
             scheduler.spawn_fixed(&COUNT, TaskPayload([9, 0, 0, 0]), Band::Service)?;
         }
         assert!(until(|| COUNTS[9].load(Ordering::Acquire) >= 20));
+        // Turned off: at its next rest each worker runs on every unit the process may use,
+        // and its record says so.
+        config.pin_workers = None;
+        scheduler.apply(&config, &topology)?;
+        assert!(until(|| {
+            let _ = scheduler.spawn_fixed(&COUNT, TaskPayload([9, 0, 0, 0]), Band::Frame);
+            frame().iter().all(|state| *state == PinState::NotAsked)
+        }));
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));
@@ -390,19 +401,89 @@ fn a_scheduler_stops_from_another_thread_than_its_start() {
     within(|| {
         let scheduler = Scheduler::start(&quiet_config(), &one_level(4))?;
         for _ in 0..20 {
-            scheduler.spawn_fixed(&COUNT, TaskPayload([3, 0, 0, 0]), Band::Frame)?;
+            scheduler.spawn_fixed(&COUNT, TaskPayload([10, 0, 0, 0]), Band::Frame)?;
         }
-        // Dropped on another thread: the stop is never blocked, every worker leaves.
+        // Dropped on another thread: the stop is never blocked, every worker leaves. The
+        // bound inside is shorter than the test's, so that this one says what failed.
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             drop(scheduler);
-            let _ = sender.send(());
+            let _ = sender.send(0);
         });
-        assert!(receiver.recv_timeout(LIMIT).is_ok(), "the stop did not end");
+        assert_eq!(
+            receiver.recv_timeout(LIMIT / 2).ok(),
+            Some(0),
+            "the drop did not end"
+        );
         // And stopped by `stop`, on yet another thread.
         let scheduler = Scheduler::start(&quiet_config(), &one_level(4))?;
-        let stopped = std::thread::spawn(move || scheduler.stop().workers_left);
-        assert_eq!(stopped.join().ok(), Some(0));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(scheduler.stop().workers_left);
+        });
+        assert_eq!(
+            receiver.recv_timeout(LIMIT / 2).ok(),
+            Some(0),
+            "the stop did not end"
+        );
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+#[test]
+fn a_family_shrunk_then_grown_at_once_keeps_its_workers() {
+    within(|| {
+        let mut config = quiet_config();
+        let topology = one_level(8);
+        config.frame_workers = Count::Set(4);
+        config.service_workers = Count::Set(1);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        config.frame_workers = Count::Set(2);
+        scheduler.apply(&config, &topology)?;
+        // At once, before the two asked to leave have left: they are kept, or replaced.
+        config.frame_workers = Count::Set(4);
+        let report = scheduler.apply(&config, &topology)?;
+        assert_eq!(report.after.frame, 4);
+        assert!(until(|| scheduler.status().live_workers == 5));
+        assert_eq!(scheduler.worker_counts().frame, 4);
+        for _ in 0..40 {
+            scheduler.spawn_fixed(&COUNT, TaskPayload([11, 0, 0, 0]), Band::Frame)?;
+        }
+        assert!(until(|| COUNTS[11].load(Ordering::Acquire) >= 40));
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+#[test]
+fn the_frame_shelf_goes_to_service_when_the_frame_stops_helping() {
+    within(|| {
+        let mut config = quiet_config();
+        let topology = one_level(4);
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(1);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let frame_family = TaskTraits {
+            blocking: false,
+            family: Some(Family::Frame),
+        };
+        // A run is open: the background of the frame family waits on the frame's shelf.
+        scheduler.open_frame_run();
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            handles.push(scheduler.spawn_boxed(Band::Deferred, frame_family, Box::new(|_| {}))?);
+        }
+        std::thread::sleep(core::time::Duration::from_millis(30));
+        assert!(handles.iter().all(|handle| !scheduler.is_finished(*handle)));
+        // The frame stops helping: the shelf is poured into the background of service,
+        // which runs it while the run is still open.
+        config.frame_helps_background = FrameHelpsBackground::Never;
+        scheduler.apply(&config, &topology)?;
+        assert!(until(|| handles
+            .iter()
+            .all(|handle| scheduler.is_finished(*handle))));
+        scheduler.close_frame_run();
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));

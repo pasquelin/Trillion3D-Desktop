@@ -30,7 +30,8 @@ pub use attached::{AttachedId, AttachedRole, AttachedThread, PumpReport, WaitRep
 pub use config::{
     Choice, Count, DEFAULT_FRAME_PERIOD, DEFAULT_LEVEL_CALIBRATION, DEFAULT_REREAD_INTERVAL,
     FIXED_TASKS_MIN, FIXED_TASKS_PER_PARTICIPANT, FrameHelpsBackground, GLOBAL_SLOTS_MIN,
-    GLOBAL_SLOTS_PER_PARTICIPANT, PROBE_AGE_INTERVALS, SchedulerConfig, ThrottleConfig, WakePolicy,
+    GLOBAL_SLOTS_PER_PARTICIPANT, PERF_HINT_QUEUE_SLOTS_MAX, PERF_HINT_QUEUE_SLOTS_MIN,
+    PROBE_AGE_INTERVALS, SchedulerConfig, ThrottleConfig, WakePolicy,
 };
 pub use context::{NodeRank, TaskContext};
 pub use error::{TaskError, codes};
@@ -132,8 +133,9 @@ impl Occupant {
 pub(crate) struct SlotState {
     /// What occupies the place (`Occupant`).
     pub(crate) occupant: AtomicU8,
-    /// Asked to leave: it finishes its task and leaves at its next rest (§3.15).
-    pub(crate) departing: AtomicBool,
+    /// Whether it leaves (§3.15): `STAYING`, `ASKED_TO_LEAVE` — it finishes its task and
+    /// leaves at its next rest, unless a growth keeps it first — or `LEAVING`, decided.
+    pub(crate) departure: AtomicU8,
     /// The band of the task it runs, plus one; 0 when it runs none.
     pub(crate) running: AtomicU8,
     /// Its domain of cache, when it knows it.
@@ -144,6 +146,43 @@ pub(crate) struct SlotState {
     pub(crate) thread_place: AtomicU64,
     /// Its rank in its family: which units `task.pin_workers` gives it.
     pub(crate) rank: AtomicU32,
+}
+
+/// A worker that stays.
+pub(crate) const STAYING: u8 = 0;
+/// A worker asked to leave, which has not decided yet: a growth may keep it.
+pub(crate) const ASKED_TO_LEAVE: u8 = 1;
+/// A worker that decided to leave: its place is freed when it has.
+pub(crate) const LEAVING: u8 = 2;
+
+impl SlotState {
+    /// Asks the worker to leave: whether it was staying.
+    pub(crate) fn ask_to_leave(&self) -> bool {
+        self.departure
+            .compare_exchange(STAYING, ASKED_TO_LEAVE, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    /// Keeps a worker asked to leave that has not decided yet: whether it stays.
+    pub(crate) fn keep(&self) -> bool {
+        self.departure
+            .compare_exchange(ASKED_TO_LEAVE, STAYING, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    /// Whether it was asked to leave, or leaves.
+    #[inline]
+    pub(crate) fn departure_asked(&self) -> bool {
+        self.departure.load(Ordering::Acquire) != STAYING
+    }
+
+    /// The worker decides to leave, if it is still asked to: whether it leaves.
+    pub(crate) fn decide_to_leave(&self) -> bool {
+        self.departure
+            .compare_exchange(ASKED_TO_LEAVE, LEAVING, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+            || self.departure.load(Ordering::Acquire) == LEAVING
+    }
 }
 
 /// A domain that is not known.
@@ -170,7 +209,7 @@ impl ParticipantSlot {
             inbox: AtomicRefCell::new(None),
             state: CacheAligned(SlotState {
                 occupant: AtomicU8::new(Occupant::Free as u8),
-                departing: AtomicBool::new(false),
+                departure: AtomicU8::new(STAYING),
                 running: AtomicU8::new(0),
                 domain: AtomicU32::new(NO_DOMAIN),
                 os_id: AtomicU64::new(0),
@@ -348,14 +387,13 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Writes `value` into `cell`, waiting out the borrow of a reader: readers hold it for one
-/// call (an `unpark`, a push), so the write never fails and is never skipped. Off the
-/// frame: when a thread is attached, starts or leaves.
-pub(crate) fn put_cell<T>(cell: &AtomicRefCell<Option<T>>, value: Option<T>) {
+/// Writes `value` into `cell` and gives back what it held, waiting out the borrow of a
+/// reader: readers hold it for one call (an `unpark`, a push), so the write never fails and
+/// is never skipped. Off the frame: when a thread is attached, starts or leaves.
+pub(crate) fn put_cell<T>(cell: &AtomicRefCell<Option<T>>, value: Option<T>) -> Option<T> {
     loop {
         if let Ok(mut place) = cell.try_borrow_mut() {
-            *place = value;
-            return;
+            return core::mem::replace(&mut *place, value);
         }
         core::hint::spin_loop();
     }
@@ -417,8 +455,13 @@ pub(crate) struct Shared {
     /// The session of the performance hint, held by its one owner, the keeper of time
     /// (§3.23 point 3, amendment 6 point 4), between two of its rests.
     pub(crate) perf_hint: BoundedQueue<PerfHintSession>,
-    /// What reaches the owner of the session: a new sink, a target, a duration.
+    /// What reaches the owner of the session: a target, a duration
+    /// (`task.perf_hint.queue_slots`).
     pub(crate) perf_hint_inbox: BoundedQueue<PerfHintMessage>,
+    /// A new sink, until the owner takes it: one place; a newer one replaces it.
+    pub(crate) perf_hint_sink: BoundedQueue<Box<dyn PerfHintSink>>,
+    /// `task.perf_hint` changed: the owner closes or reopens the session.
+    pub(crate) perf_hint_switch: AtomicBool,
     /// What the session said (`PerfHintState`, by its place): a report is posted only while
     /// it is active, one test per report.
     pub(crate) perf_hint_state: AtomicU8,
@@ -510,7 +553,7 @@ impl Shared {
             .iter()
             .filter(|slot| {
                 slot.occupant().family() == Some(family)
-                    && !slot.state.departing.load(Ordering::Relaxed)
+                    && slot.state.departure.load(Ordering::Acquire) == STAYING
             })
             .count();
         u32::try_from(count).unwrap_or(u32::MAX)

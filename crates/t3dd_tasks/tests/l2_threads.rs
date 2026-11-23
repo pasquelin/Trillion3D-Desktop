@@ -17,10 +17,10 @@ use std::time::Instant;
 use l2_common::{LIMIT, one_level, quiet_config, until, within};
 use t3dd_base::NanoDuration;
 use t3dd_tasks::{
-    AttachedRole, Band, CoreOccupancy, Count, Counter, DedicatedRole, DedicatedSpec, NativeThreads,
-    NoPerfHint, NoThreads, OsThreadId, PerfHintSink, PerfHintState, Scheduler, TaskContext,
-    TaskError, TaskHandle, TaskKind, TaskPayload, TaskTraits, ThreadKind, ThreadProvider,
-    WaitReport, WorkerLocal,
+    AttachedRole, AttachedThread, Band, CoreOccupancy, Count, Counter, DedicatedRole,
+    DedicatedSpec, NativeThreads, NoPerfHint, NoThreads, OsThreadId, PerfHintSink, PerfHintState,
+    Scheduler, TaskContext, TaskError, TaskHandle, TaskKind, TaskPayload, TaskTraits, ThreadKind,
+    ThreadProvider, WaitReport, WorkerLocal,
 };
 use t3dd_topology::ThreadClass;
 
@@ -219,6 +219,7 @@ struct Received {
     target: AtomicU64,
     actuals: AtomicU64,
     actual_sum: AtomicU64,
+    opens: AtomicU64,
     closes: AtomicU64,
 }
 
@@ -227,6 +228,7 @@ struct RecordingSink(Arc<Received>);
 
 impl PerfHintSink for RecordingSink {
     fn open(&mut self, threads: &[OsThreadId], target_ns: u64) -> PerfHintState {
+        self.0.opens.fetch_add(1, Ordering::AcqRel);
         let count = u64::try_from(threads.len()).unwrap_or(u64::MAX);
         self.0.threads.store(count, Ordering::Release);
         self.0.target.store(target_ns, Ordering::Release);
@@ -257,13 +259,18 @@ static NOTE_NOTHING: TaskKind = TaskKind {
 /// Lots reported by the tests of the performance hint.
 const LOTS: u64 = 10_000;
 
-/// Lots reported between two waits for the owner of the session: fewer than its queue holds.
-const LOTS_PER_BURST: u64 = 100;
+/// The places of the queue of the reports in the tests.
+const QUEUE_SLOTS: u32 = 64;
+/// Lots reported between two waits for the owner of the session: fewer than half its queue,
+/// so that none is dropped.
+const LOTS_PER_BURST: u64 = 16;
 
 #[test]
 fn perf_hint_receives_targets_and_actuals() {
     within(|| {
-        let scheduler = Scheduler::start(&quiet_config(), &one_level(4))?;
+        let mut config = quiet_config();
+        config.perf_hint_queue_slots = QUEUE_SLOTS;
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
         let received = Arc::new(Received::default());
         let second = Arc::new(Received::default());
         scheduler.set_perf_hint(Box::new(RecordingSink(Arc::clone(&received))));
@@ -301,17 +308,30 @@ fn perf_hint_receives_targets_and_actuals() {
         scheduler.set_perf_hint(Box::new(RecordingSink(Arc::clone(&second))));
         assert!(until(|| received.closes.load(Ordering::Acquire) == 1));
         assert_eq!(second.closes.load(Ordering::Acquire), 0);
-        // Off by the setting: no session, and the sink in force is closed.
-        let mut config = quiet_config();
+        assert!(until(
+            || scheduler.status().perf_hint == PerfHintState::Active
+        ));
+        // Turned off by the setting: the session in force is closed at once, without a new
+        // sink; turned on again, it reopens.
+        config.perf_hint = false;
+        scheduler.apply(&config, &one_level(4))?;
+        assert!(until(|| second.closes.load(Ordering::Acquire) == 1
+            && scheduler.status().perf_hint == PerfHintState::Absent));
+        config.perf_hint = true;
+        scheduler.apply(&config, &one_level(4))?;
+        assert!(until(
+            || scheduler.status().perf_hint == PerfHintState::Active
+        ));
+        assert_eq!(second.opens.load(Ordering::Acquire), 2);
+        // Off, a new sink is not opened, and the one in force is closed.
         config.perf_hint = false;
         scheduler.apply(&config, &one_level(4))?;
         scheduler.set_perf_hint(Box::new(RecordingSink(Arc::clone(&received))));
-        assert!(until(
-            || scheduler.status().perf_hint == PerfHintState::Absent
-        ));
-        assert_eq!(second.closes.load(Ordering::Acquire), 1);
+        assert!(until(|| second.closes.load(Ordering::Acquire) == 2
+            && scheduler.status().perf_hint == PerfHintState::Absent));
         scheduler.report_lot_duration(NanoDuration(1));
         assert_eq!(received.actuals.load(Ordering::Acquire), LOTS);
+        assert_eq!(received.opens.load(Ordering::Acquire), 1);
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));
@@ -321,13 +341,15 @@ fn perf_hint_receives_targets_and_actuals() {
 fn perf_hint_empty_costs_nothing() {
     within(|| {
         let scheduler = Scheduler::start(&quiet_config(), &one_level(4))?;
+        let before = Arc::new(Received::default());
+        scheduler.set_perf_hint(Box::new(RecordingSink(Arc::clone(&before))));
+        assert!(until(
+            || scheduler.status().perf_hint == PerfHintState::Active
+        ));
+        // Posted once: the owner takes the empty sink, which closes the one before.
         scheduler.set_perf_hint(Box::new(NoPerfHint));
-        // The owner of the session takes the empty sink at its rest.
-        assert!(until(|| {
-            let _ = scheduler.spawn_fixed(&NOTE_NOTHING, TaskPayload::default(), Band::Service);
-            scheduler.status().pool_in_use == 0
-        }));
-        assert_eq!(scheduler.status().perf_hint, PerfHintState::Absent);
+        assert!(until(|| before.closes.load(Ordering::Acquire) == 1
+            && scheduler.status().perf_hint == PerfHintState::Absent));
         let info = allocation_counter::measure(|| {
             for lot in 0..LOTS {
                 scheduler.report_lot_duration(NanoDuration(lot));
@@ -503,21 +525,184 @@ fn two_threads_that_wait_for_one_task_never_hang() {
                     })
                 })
                 .collect();
-            std::thread::sleep(Duration::from_millis(50));
+            // One waits, asleep; the other was told at once that the task has its waiter.
+            let waited = until(|| {
+                counter(&scheduler.status(), Counter::BlockingWaits) >= 1
+                    && waiters.iter().any(|waiter| waiter.is_finished())
+            });
             release.store(true, Ordering::Release);
+            assert!(waited, "nobody waits, or nobody was told");
             waiters
                 .into_iter()
                 .map(|waiter| waiter.join().unwrap_or(Err(TaskError::Stopping)))
                 .collect::<Vec<_>>()
         });
-        // Each is served, or told at once that another waits: one waiter per task.
-        assert!(
-            answers
-                .iter()
-                .all(|answer| matches!(answer, Ok(WaitReport::Done) | Err(TaskError::WaitTaken))),
-            "{answers:?}"
-        );
+        // One is served, the other told at once that another waits: one waiter per task.
         assert!(answers.contains(&Ok(WaitReport::Done)), "{answers:?}");
+        assert!(answers.contains(&Err(TaskError::WaitTaken)), "{answers:?}");
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// Rounds of the test of the main thread that leaves.
+const LEAVE_ROUNDS: u32 = 200;
+
+#[test]
+fn the_main_thread_leaves_without_losing_a_task() {
+    within(|| {
+        let scheduler = Scheduler::start(&quiet_config(), &one_level(4))?;
+        for round in 0..LEAVE_ROUNDS {
+            let (id_sender, id_receiver) = std::sync::mpsc::channel();
+            let gone = AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                let (scheduler, gone) = (&scheduler, &gone);
+                let main = scope.spawn(move || {
+                    let main = scheduler
+                        .attach_current_thread(AttachedRole::Main, CoreOccupancy::Sleeping);
+                    let _ = id_sender.send(main.as_ref().ok().and_then(AttachedThread::id));
+                    // It leaves while the poster posts to it.
+                    std::thread::yield_now();
+                    drop(main);
+                    gone.store(true, Ordering::Release);
+                });
+                let id = id_receiver.recv_timeout(LIMIT / 2).ok().flatten();
+                // Posts until the thread is gone, and a few after: each is run, refused, or
+                // left with the thread, finished.
+                let mut after = 0;
+                while let Some(id) = id
+                    && after < 8
+                {
+                    let _ = scheduler.spawn_fixed_to(
+                        id,
+                        &NOTE_NOTHING,
+                        TaskPayload::default(),
+                        Band::Frame,
+                    );
+                    if gone.load(Ordering::Acquire) {
+                        after += 1;
+                    }
+                }
+                assert!(main.join().is_ok());
+            });
+            // Not one task of the reserve is left behind.
+            assert_eq!(scheduler.status().pool_in_use, 0, "round {round}");
+        }
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// Tasks of a burst run on a frame worker.
+static ON_FRAME_WORKER: AtomicU64 = AtomicU64::new(0);
+static BURST_RAN: AtomicU64 = AtomicU64::new(0);
+
+fn note_frame_worker(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    let on_worker = std::thread::current()
+        .name()
+        .is_some_and(|name| name.contains("frame"));
+    if on_worker {
+        ON_FRAME_WORKER.fetch_add(1, Ordering::AcqRel);
+    }
+    BURST_RAN.fetch_add(1, Ordering::AcqRel);
+}
+
+static NOTE_FRAME_WORKER: TaskKind = TaskKind {
+    name: "test.note_frame_worker",
+    run: note_frame_worker,
+};
+
+/// Tasks of the burst.
+const BURST: u64 = 256;
+
+#[test]
+fn a_burst_posted_while_an_attached_thread_waits_wakes_the_workers() {
+    within(|| {
+        let mut config = quiet_config();
+        config.frame_workers = Count::Set(2);
+        config.service_workers = Count::Set(1);
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        let release = Arc::new(AtomicBool::new(false));
+        let held = Arc::clone(&release);
+        let task = scheduler.spawn_boxed(
+            Band::Service,
+            TaskTraits::default(),
+            Box::new(move |_| {
+                while !held.load(Ordering::Acquire) {
+                    std::thread::yield_now();
+                }
+            }),
+        )?;
+        std::thread::scope(|scope| {
+            let waiter = scope.spawn(|| {
+                let mut me = scheduler.attach_current_thread(
+                    AttachedRole::Participant("waiter"),
+                    CoreOccupancy::Sleeping,
+                )?;
+                me.wait_task(task)
+            });
+            // The waiter asleep among the sleepers of the frame, a burst of frame tasks.
+            let asleep = until(|| counter(&scheduler.status(), Counter::BlockingWaits) >= 1);
+            for _ in 0..BURST {
+                if scheduler
+                    .spawn_fixed(&NOTE_FRAME_WORKER, TaskPayload::default(), Band::Frame)
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            let ran = until(|| BURST_RAN.load(Ordering::Acquire) == BURST);
+            release.store(true, Ordering::Release);
+            assert!(asleep && ran, "asleep {asleep}, ran {ran}");
+            assert_eq!(waiter.join().ok(), Some(Ok(WaitReport::Done)));
+        });
+        // The workers of the frame were woken: the burst is not left to the waiter alone.
+        assert!(ON_FRAME_WORKER.load(Ordering::Acquire) > 0);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+static TIMER_STARTED: AtomicBool = AtomicBool::new(false);
+static TIMER_FIRED: AtomicBool = AtomicBool::new(false);
+
+fn fire(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    TIMER_FIRED.store(true, Ordering::Release);
+}
+
+static FIRE: TaskKind = TaskKind {
+    name: "test.fire",
+    run: fire,
+};
+
+#[test]
+fn an_attached_waiter_keeps_time_without_service_workers() {
+    within(|| {
+        let mut config = quiet_config();
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(0);
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        // A task of a frame, on the frame worker, that waits for a timer.
+        let task = scheduler.spawn_boxed(
+            Band::Frame,
+            TaskTraits::default(),
+            Box::new(|_| {
+                TIMER_STARTED.store(true, Ordering::Release);
+                let started = Instant::now();
+                while !TIMER_FIRED.load(Ordering::Acquire) && started.elapsed() < LIMIT {
+                    std::thread::yield_now();
+                }
+            }),
+        )?;
+        assert!(until(|| TIMER_STARTED.load(Ordering::Acquire)));
+        let mut me = scheduler
+            .attach_current_thread(AttachedRole::Participant("waiter"), CoreOccupancy::Sleeping)?;
+        let at = t3dd_base::Nanos(scheduler.clock().now().0 + 20_000_000);
+        scheduler.wake_service_at(at, &FIRE, TaskPayload::default());
+        // Without a worker of service, the waiter is the keeper of time: it wakes at the
+        // deadline, runs what is due, and the task it waits for ends.
+        assert_eq!(me.wait_task(task)?, WaitReport::Done);
+        assert!(TIMER_FIRED.load(Ordering::Acquire));
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));

@@ -255,6 +255,11 @@ impl TaskPool {
         {
             Ok(_) => {}
             Err(other) if other == mark => {}
+            // Refused: the task finished meanwhile and its slot has another waiter, or
+            // another thread waits for this very task.
+            Err(_) if place.generation.load(Ordering::SeqCst) != posted.generation => {
+                return WaitFor::Finished;
+            }
             Err(_) => return WaitFor::Taken,
         }
         // Finished while it registered: its mark is taken back, unless the finisher took it.

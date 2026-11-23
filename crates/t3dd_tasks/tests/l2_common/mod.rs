@@ -24,14 +24,17 @@ pub fn within<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T
     }
 }
 
-/// Waits until `done`, yielding between two tries, at most `LIMIT`: whether it came.
+/// The pause between two tries of `until`: the test leaves the cores to what it waits for.
+const POLL: Duration = Duration::from_millis(1);
+
+/// Waits until `done`, a millisecond between two tries, at most `LIMIT`: whether it came.
 pub fn until(mut done: impl FnMut() -> bool) -> bool {
     let started = Instant::now();
     while !done() {
         if started.elapsed() > LIMIT {
             return false;
         }
-        std::thread::yield_now();
+        std::thread::sleep(POLL);
     }
     true
 }

@@ -77,6 +77,31 @@ pub(crate) fn notify_shelf(shared: &Shared, shelf: Shelf, start: usize) {
     }
 }
 
+/// `task.frame_helps_background` turned to `never` (amendment 7 point 5): the shelf kept
+/// for the frame workers is poured into the background of service, and the service woken.
+/// What the background of service cannot hold stays on the shelf, which the service then
+/// serves after its own background.
+pub(crate) fn pour_frame_shelf(shared: &Shared) {
+    while let Some(task) = shared.globals.pop(Shelf::DeferredForFrame) {
+        if let Err(task) = shared.globals.push(Shelf::Band(Band::Deferred), task) {
+            let _ = shared.globals.push(Shelf::DeferredForFrame, task);
+            break;
+        }
+    }
+    notify_shelf(shared, Shelf::Band(Band::Deferred), 0);
+}
+
+/// Whether the shelf of the frame workers is left to the service: the frame never helps,
+/// and work waits on it.
+#[inline]
+pub(crate) fn frame_shelf_orphaned(shared: &Shared) -> bool {
+    !shared
+        .tunables
+        .frame_helps_background
+        .load(Ordering::Relaxed)
+        && shared.globals.len(Shelf::DeferredForFrame) > 0
+}
+
 /// Posts `task` in `band` (§3.6).
 ///
 /// # Errors

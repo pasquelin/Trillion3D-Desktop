@@ -132,8 +132,10 @@ pub(crate) struct LevelMeasure {
     places: Box<[AtomicRefCell<Vec<NanoDuration>>]>,
     /// Moved at each launch: a participant joins a measure once.
     epoch: AtomicU64,
-    /// Whether a measure runs.
+    /// Whether a measure runs: published last, once its fields are written.
     active: AtomicBool,
+    /// A launch is under way: one at a time.
+    launching: AtomicBool,
     /// When it ends, in `Nanos`.
     deadline: AtomicU64,
     /// The participants it wants.
@@ -205,6 +207,7 @@ impl Throttle {
                     .collect(),
                 epoch: AtomicU64::new(0),
                 active: AtomicBool::new(false),
+                launching: AtomicBool::new(false),
                 deadline: AtomicU64::new(0),
                 wanted: AtomicU32::new(0),
                 joined: AtomicU32::new(0),
@@ -495,7 +498,11 @@ impl Throttle {
     pub(crate) fn launch_measure(&self, shared: &Shared, wanted: u32) -> bool {
         let config = self.settings();
         let level = &self.level;
-        if level.active.swap(true, Ordering::AcqRel) {
+        if level.launching.swap(true, Ordering::AcqRel) {
+            return false;
+        }
+        if level.active.load(Ordering::Acquire) {
+            level.launching.store(false, Ordering::Release);
             return false;
         }
         let now = shared.clock.now();
@@ -522,9 +529,15 @@ impl Throttle {
         }
         level.epoch.fetch_add(1, Ordering::AcqRel);
         if wanted == 0 || config.level_calibration.0 == 0 {
+            // Nobody can join it: read at once, never published as running.
             self.read_measure(shared);
+            level.launching.store(false, Ordering::Release);
             return true;
         }
+        // Published last: whoever sees it running sees its new deadline and its counts, and
+        // never closes it as the old one.
+        level.active.store(true, Ordering::Release);
+        level.launching.store(false, Ordering::Release);
         wake_all(shared);
         true
     }
@@ -786,6 +799,7 @@ mod tests {
 
 #[cfg(test)]
 mod measure_tests {
+    use core::sync::atomic::{AtomicBool, Ordering};
     use core::time::Duration;
 
     use t3dd_base::NanoDuration;
@@ -840,6 +854,43 @@ mod measure_tests {
         assert!(throttle.launch_measure(shared, 2));
         throttle.wait_measure(shared);
         assert_eq!(throttle.measure_epoch(), None);
+        Ok(())
+    }
+
+    /// Launches.
+    const LAUNCHES: u32 = 2_000;
+
+    /// A closer that sees a measure past its deadline, on another thread, never closes the
+    /// measure launched after it: a launch publishes the measure once its new deadline and
+    /// counts are written.
+    #[test]
+    fn a_new_measure_is_never_closed_as_the_old_one() -> Result<(), TaskError> {
+        let scheduler = two_levels(NanoDuration(60_000_000_000))?;
+        let shared = &scheduler.shared;
+        let throttle = &shared.throttle;
+        let stop = AtomicBool::new(false);
+        let closed_early = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !stop.load(Ordering::Acquire) {
+                    throttle.close_if_due(shared);
+                }
+            });
+            let mut closed_early = 0_u32;
+            for _ in 0..LAUNCHES {
+                if !throttle.launch_measure(shared, 2) {
+                    continue;
+                }
+                if throttle.measure_epoch().is_none() {
+                    closed_early += 1;
+                }
+                // The measure ends past its deadline, which stays behind for the closer.
+                throttle.level.deadline.store(0, Ordering::Release);
+                throttle.read_measure(shared);
+            }
+            stop.store(true, Ordering::Release);
+            closed_early
+        });
+        assert_eq!(closed_early, 0);
         Ok(())
     }
 }

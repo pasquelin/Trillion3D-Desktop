@@ -40,9 +40,10 @@ pub use participant::{
     DEFAULT_FRAME_PERIOD, DEFAULT_LEVEL_CALIBRATION, DEFAULT_REREAD_INTERVAL, FIXED_TASKS_MIN,
     FIXED_TASKS_PER_PARTICIPANT, Family, FrameHelpsBackground, GLOBAL_SLOTS_MIN,
     GLOBAL_SLOTS_PER_PARTICIPANT, Hysteresis, LevelMeasureReport, NoPerfHint, NodeRank, OsThreadId,
-    PROBE_AGE_INTERVALS, ParticipantIndex, PerfHintSink, PerfHintState, PumpReport, Scheduler,
-    SchedulerConfig, SchedulerStatus, SpinCalibration, StopReport, TaskContext, TaskError,
-    TaskHandle, ThrottleConfig, ThrottleReading, WaitReport, WakePolicy, WorkerCounts, codes,
+    PERF_HINT_QUEUE_SLOTS_MAX, PERF_HINT_QUEUE_SLOTS_MIN, PROBE_AGE_INTERVALS, ParticipantIndex,
+    PerfHintSink, PerfHintState, PumpReport, Scheduler, SchedulerConfig, SchedulerStatus,
+    SpinCalibration, StopReport, TaskContext, TaskError, TaskHandle, ThrottleConfig,
+    ThrottleReading, WaitReport, WakePolicy, WorkerCounts, codes,
 };
 pub use queue::Band;
 pub use sleep::SPIN_CALIBRATION_MAX;

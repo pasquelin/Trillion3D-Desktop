@@ -120,14 +120,22 @@ impl Sleep {
     }
 }
 
-/// Wakes one sleeper of `family`; whether one was woken. The one woken counts as searching.
+/// Wakes one sleeper of `family`; whether one was woken. The one woken counts as searching:
+/// counted before its bit is taken, so that it never ends a search not yet begun; given back
+/// when no bit was taken. While counted, a post may have left its wake to it: when it gives
+/// back the last count and a sleeper came meanwhile, it tries again, so that no wake is lost.
 pub(crate) fn wake_one(shared: &Shared, family: Family, start: usize) -> bool {
-    let Some(sleeper) = shared.sleep.sleepers[family.index()].take_one(start) else {
-        return false;
-    };
-    shared.sleep.begin_search(family);
-    unpark_participant(shared, sleeper);
-    true
+    let sleepers = &shared.sleep.sleepers[family.index()];
+    loop {
+        shared.sleep.begin_search(family);
+        if let Some(sleeper) = sleepers.take_one(start) {
+            unpark_participant(shared, sleeper);
+            return true;
+        }
+        if !shared.sleep.end_search(family) || sleepers.is_empty(Ordering::SeqCst) {
+            return false;
+        }
+    }
 }
 
 /// After a post for `family`: wakes sleepers when nobody of the family searches already
@@ -448,15 +456,17 @@ mod calibration_tests {
                         AttachedRole::Participant("ponger"),
                         CoreOccupancy::Sleeping,
                     );
-                    let _ = place_sender.send(
-                        ponger
-                            .as_ref()
-                            .ok()
-                            .and_then(|ponger| ponger.id())
-                            .map(|id| id.0),
-                    );
-                    calibrate_as_ponger(shared, pinger_place);
-                    let _ = end_sender.send(());
+                    let place = ponger
+                        .as_ref()
+                        .ok()
+                        .and_then(|ponger| ponger.id())
+                        .map(|id| id.0);
+                    let _ = place_sender.send(place);
+                    // Not attached, it does not play: the test fails, it does not hang.
+                    if place.is_some() {
+                        calibrate_as_ponger(shared, pinger_place);
+                        let _ = end_sender.send(());
+                    }
                     drop(ponger);
                 });
                 let Ok(Some(ponger_place)) = place_receiver.recv_timeout(Duration::from_secs(60))

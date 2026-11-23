@@ -217,6 +217,10 @@ pub struct SchedulerConfig {
     pub max_dedicated_threads: u32,
     /// `task.perf_hint`: `false` is `off`.
     pub perf_hint: bool,
+    /// `task.perf_hint.queue_slots`: the places of the queue of the reports to the owner of
+    /// the session, from `PERF_HINT_QUEUE_SLOTS_MIN` to `PERF_HINT_QUEUE_SLOTS_MAX`; applied
+    /// at start.
+    pub perf_hint_queue_slots: u32,
     /// `memory.arena.initial_bytes` (core.md §9): the arena of each participant; `None`:
     /// its rule, four pages read (amendment 6, point 2).
     pub arena_initial_bytes: Option<usize>,
@@ -275,6 +279,7 @@ impl Default for SchedulerConfig {
             stack_bytes_dedicated: 256 * KIB,
             max_dedicated_threads: 16,
             perf_hint: true,
+            perf_hint_queue_slots: 64,
             arena_initial_bytes: None,
             clock_resolution: NanoDuration(1),
             initial_frame_period: DEFAULT_FRAME_PERIOD,
@@ -282,6 +287,11 @@ impl Default for SchedulerConfig {
         }
     }
 }
+
+/// The least places of the queue of the performance hint (`task.perf_hint.queue_slots`).
+pub const PERF_HINT_QUEUE_SLOTS_MIN: u32 = 8;
+/// The most places of the queue of the performance hint.
+pub const PERF_HINT_QUEUE_SLOTS_MAX: u32 = 4_096;
 
 /// `GLOBAL_SLOTS_PER_PARTICIPANT` (§9, constants): a global queue holds 16 slots per
 /// possible participant...

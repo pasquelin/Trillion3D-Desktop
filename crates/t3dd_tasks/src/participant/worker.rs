@@ -11,7 +11,7 @@ use t3dd_alloc::{TaskScratch, WorkerArena, trim_requested_epoch};
 use t3dd_base::NanoDuration;
 use t3dd_topology::{WorkerPlacement, place_current_thread, worker_placement};
 
-use super::perf_hint::serve_perf_hint;
+use super::perf_hint::{perf_hint_pending, serve_perf_hint};
 use super::post::notify_shelf;
 use super::take::{Found, has_work};
 use super::{Family, Occupant, Shared, TaskContext, lock, put_cell, take_class};
@@ -192,7 +192,9 @@ pub(crate) fn spawn_worker(
         Family::Frame => Occupant::FrameWorker,
         Family::Service => Occupant::ServiceWorker,
     };
-    slot.state.departing.store(false, Ordering::Release);
+    slot.state
+        .departure
+        .store(super::STAYING, Ordering::Release);
     slot.state.occupant.store(occupant as u8, Ordering::Release);
     slot.state.thread_place.store(
         u64::try_from(enlisted.at).unwrap_or(0) + 1,
@@ -235,9 +237,10 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     take_class(shared, start.thread_place, shared.tunables.class_of(family));
     // `task.pin_workers`: off, no call is made; refused, the thread runs on where the
     // system puts it, and the refusal is kept for `task.worker.list`.
-    if let Some(placement) = &start.placed_on {
-        place_and_record(shared, start.thread_place, placement);
-    }
+    let mut pinned = start
+        .placed_on
+        .as_ref()
+        .is_some_and(|placement| place_and_record(shared, start.thread_place, placement));
     let mut placement_epoch = shared.tunables.placement_epoch.load(Ordering::Acquire);
     let mut class_epoch = shared.tunables.class_epoch.load(Ordering::Acquire);
     let mut arena = WorkerArena::new(shared.account, shared.arena_initial_bytes);
@@ -255,7 +258,10 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     let mut joined_epoch = 0_u64;
     let mut searching = false;
     loop {
-        if shared.stopping.load(Ordering::Acquire) || slot.state.departing.load(Ordering::Acquire) {
+        // Asked to leave, it decides here, at its rest; kept by a growth meanwhile, it stays.
+        if shared.stopping.load(Ordering::Acquire)
+            || (slot.state.departure_asked() && slot.state.decide_to_leave())
+        {
             break;
         }
         if let Some(found) = seeker.find(shared) {
@@ -287,7 +293,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         let now_placement = shared.tunables.placement_epoch.load(Ordering::Acquire);
         if now_placement != placement_epoch {
             placement_epoch = now_placement;
-            replace_at_rest(shared, place, family, start.thread_place);
+            pinned = replace_at_rest(shared, place, family, start.thread_place, pinned);
         }
         // The measure of the ratio of the levels, when one runs and this worker has a place
         // in it it has not taken yet; a measure past its deadline is closed by who sees it.
@@ -363,9 +369,9 @@ fn sleep(
     core::sync::atomic::fence(Ordering::SeqCst);
     if has_work(shared, seeker.occupant, place)
         || shared.stopping.load(Ordering::Acquire)
-        || slot.state.departing.load(Ordering::Acquire)
+        || slot.state.departure_asked()
         || shared.throttle.place_for(shared, joined_epoch).is_some()
-        || (family == Family::Service && !shared.perf_hint_inbox.is_empty())
+        || (family == Family::Service && perf_hint_pending(shared))
     {
         return Rest {
             woken: !sleepers.remove(place, Ordering::SeqCst),
@@ -438,20 +444,30 @@ fn leave(shared: &Shared, place: usize, thread_place: usize) {
 }
 
 /// Places the calling worker on `placement` and records the answer: refused, the thread runs
-/// on where the system puts it, and the refusal is kept for `task.worker.list`.
-fn place_and_record(shared: &Shared, thread_place: usize, placement: &WorkerPlacement) {
-    let pinned = match place_current_thread(placement) {
-        Ok(()) => PinState::Placed,
-        Err(refusal) => PinState::Refused(refusal),
+/// on where the system puts it, and the refusal is kept for `task.worker.list`. Whether it
+/// is placed.
+fn place_and_record(shared: &Shared, thread_place: usize, placement: &WorkerPlacement) -> bool {
+    let (state, placed) = match place_current_thread(placement) {
+        Ok(()) => (PinState::Placed, true),
+        Err(refusal) => (PinState::Refused(refusal), false),
     };
     shared
         .threads
-        .update(thread_place, |record| record.pinned = pinned);
+        .update(thread_place, |record| record.pinned = state);
+    placed
 }
 
 /// The worker of place `place` places itself again at its rest, by the rule on the plan and
-/// the topology in force; off, nothing is called and the record says so.
-fn replace_at_rest(shared: &Shared, place: usize, family: Family, thread_place: usize) {
+/// the topology in force. Placed before and given no unit now (`off`, or the rule gives
+/// none), it is given back every unit the process may use (amendment 7 point 4); never
+/// placed, nothing is called. The record says what holds. Whether it is placed now.
+fn replace_at_rest(
+    shared: &Shared,
+    place: usize,
+    family: Family,
+    thread_place: usize,
+    pinned: bool,
+) -> bool {
     let rank = usize::try_from(shared.slots[place].state.rank.load(Ordering::Relaxed))
         .unwrap_or(usize::MAX);
     let placement = shared.tunables.placement();
@@ -467,9 +483,26 @@ fn replace_at_rest(shared: &Shared, place: usize, family: Family, thread_place: 
     };
     match units {
         Some(units) => place_and_record(shared, thread_place, &units),
-        None => shared
-            .threads
-            .update(thread_place, |record| record.pinned = PinState::NotAsked),
+        None if pinned => {
+            let everywhere = WorkerPlacement {
+                units: lock(&shared.topology).permitted_units().clone(),
+                soft: false,
+            };
+            let (state, still) = match place_current_thread(&everywhere) {
+                Ok(()) => (PinState::NotAsked, false),
+                Err(refusal) => (PinState::ReleaseRefused(refusal), true),
+            };
+            shared
+                .threads
+                .update(thread_place, |record| record.pinned = state);
+            still
+        }
+        None => {
+            shared
+                .threads
+                .update(thread_place, |record| record.pinned = PinState::NotAsked);
+            false
+        }
     }
 }
 

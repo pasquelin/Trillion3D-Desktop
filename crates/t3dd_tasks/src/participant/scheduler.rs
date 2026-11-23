@@ -20,17 +20,16 @@ use t3dd_topology::{
 };
 
 use super::attached::{AttachedRole, AttachedThread, attach};
-use super::perf_hint::{
-    PerfHintMessage, PerfHintSession, PerfHintSink, PerfHintState, serve_perf_hint,
-};
-use super::post::{Placed, Poster, post, post_to_inbox};
+use super::perf_hint::{PerfHintMessage, PerfHintSession, PerfHintSink, PerfHintState};
+use super::post::{Placed, Poster, post, post_to_inbox, pour_frame_shelf};
 use super::throttle::{Throttle, ThrottleReading};
 use super::worker::spawn_worker;
 use super::{
     AttachedId, Choice, Count, CreationRules, FIXED_TASKS_MIN, FIXED_TASKS_PER_PARTICIPANT, Family,
     FrameHelpsBackground, GLOBAL_SLOTS_MIN, GLOBAL_SLOTS_PER_PARTICIPANT, Occupant,
-    ParticipantSlot, SchedulerConfig, Shared, StartRules, TaskError, Tunables, WakePolicy,
-    class_index, fraction_of, lock, placement_code, real_of,
+    PERF_HINT_QUEUE_SLOTS_MAX, PERF_HINT_QUEUE_SLOTS_MIN, ParticipantSlot, SchedulerConfig, Shared,
+    StartRules, TaskError, Tunables, WakePolicy, class_index, fraction_of, lock, placement_code,
+    real_of,
 };
 use crate::counters::Counter;
 use crate::fixed::{BoxedBody, PooledTask, Posted, TaskKind, TaskPayload, TaskPool, TaskTraits};
@@ -296,15 +295,6 @@ fn tune(tunables: &Tunables, config: &SchedulerConfig, resolved: &Resolved) {
     tunables
         .steal_retries
         .store(config.steal_retries, Ordering::Relaxed);
-    for (family, size) in [
-        (Family::Frame, counts.frame),
-        (Family::Service, counts.service),
-    ] {
-        tunables.max_searching[family.index()].store(
-            searchers_of(size, config.max_searching_ratio),
-            Ordering::Relaxed,
-        );
-    }
     tunables
         .service_helps
         .store(resolved.service_helps, Ordering::Relaxed);
@@ -348,8 +338,11 @@ fn tune(tunables: &Tunables, config: &SchedulerConfig, resolved: &Resolved) {
         let class = class_index(classes[family.index()]);
         changed |= tunables.class[family.index()].swap(class, Ordering::Relaxed) != class;
     }
-    let attached = class_index(config.conductor_class);
-    changed |= tunables.attached_class.swap(attached, Ordering::Relaxed) != attached;
+    // The class of the attached threads: each compares it with its own at its next call;
+    // the workers are not asked to pose theirs again.
+    tunables
+        .attached_class
+        .store(class_index(config.conductor_class), Ordering::Relaxed);
     if changed {
         tunables.class_epoch.fetch_add(1, Ordering::AcqRel);
     }
@@ -359,9 +352,26 @@ fn tune(tunables: &Tunables, config: &SchedulerConfig, resolved: &Resolved) {
     }
 }
 
-/// The workers of `family` applied: written only once they run (amendment 6, point 6).
-fn set_wanted(tunables: &Tunables, family: Family, size: u32) {
+/// The workers of `family` applied, and the searchers they allow: written only once they
+/// run (amendment 6, point 6).
+fn set_wanted(tunables: &Tunables, family: Family, size: u32, config: &SchedulerConfig) {
     tunables.wanted[family.index()].store(size, Ordering::Relaxed);
+    tunables.max_searching[family.index()].store(
+        searchers_of(size, config.max_searching_ratio),
+        Ordering::Relaxed,
+    );
+}
+
+/// The places of the queue of the performance hint (`task.perf_hint.queue_slots`), within
+/// the bounds of its setting.
+fn perf_hint_queue_slots(config: &SchedulerConfig) -> NonZeroUsize {
+    let slots = config
+        .perf_hint_queue_slots
+        .clamp(PERF_HINT_QUEUE_SLOTS_MIN, PERF_HINT_QUEUE_SLOTS_MAX);
+    usize::try_from(slots)
+        .ok()
+        .and_then(NonZeroUsize::new)
+        .unwrap_or(NonZeroUsize::MIN)
 }
 
 /// What threads are made with, from `config`.
@@ -553,12 +563,9 @@ impl Scheduler {
                 let _ = session.push(PerfHintSession::empty());
                 session
             },
-            perf_hint_inbox: BoundedQueue::new(per_place(
-                config.global_queue_slots,
-                places,
-                GLOBAL_SLOTS_PER_PARTICIPANT,
-                GLOBAL_SLOTS_MIN,
-            )),
+            perf_hint_inbox: BoundedQueue::new(perf_hint_queue_slots(config)),
+            perf_hint_sink: BoundedQueue::new(NonZeroUsize::MIN),
+            perf_hint_switch: AtomicBool::new(false),
             perf_hint_state: AtomicU8::new(PerfHintState::Absent.to_u8()),
             stage_epoch: CacheAligned(AtomicU64::new(0)),
             runs_open: CacheAligned(AtomicU32::new(0)),
@@ -594,7 +601,7 @@ impl Scheduler {
             (Family::Service, counts.service),
         ] {
             scheduler.grow(family, size, &resolved)?;
-            set_wanted(&scheduler.shared.tunables, family, size);
+            set_wanted(&scheduler.shared.tunables, family, size, config);
         }
         scheduler.calibrate_at_start();
         Ok(scheduler)
@@ -654,6 +661,17 @@ impl Scheduler {
             Family::Service => &plan.service_domains,
         };
         let mut started = 0;
+        // Workers of the family asked to leave and not gone yet stay first: no thread is
+        // ended and made again, and their places are not missing.
+        for place in 0..shared.worker_places {
+            if started == count {
+                return Ok(());
+            }
+            let slot = &shared.slots[place];
+            if slot.occupant().family() == Some(family) && slot.state.keep() {
+                started += 1;
+            }
+        }
         // The rank of the next worker in its family: after those that run already.
         let mut rank = shared.workers_of(family) as usize;
         for place in 0..shared.worker_places {
@@ -706,9 +724,7 @@ impl Scheduler {
                 break;
             }
             let slot = &shared.slots[place];
-            if slot.occupant().family() == Some(family)
-                && !slot.state.departing.swap(true, Ordering::AcqRel)
-            {
+            if slot.occupant().family() == Some(family) && slot.state.ask_to_leave() {
                 super::unpark_participant(shared, place);
                 asked += 1;
             }
@@ -751,7 +767,21 @@ impl Scheduler {
         // at its creation; the classes and the placement at the next rest of each thread;
         // `max_dedicated` and the rest at once.
         *lock(&shared.creation) = creation_rules(config);
+        let perf_hint_before = shared.tunables.perf_hint.load(Ordering::Acquire);
+        let frame_helped = shared
+            .tunables
+            .frame_helps_background
+            .load(Ordering::Acquire);
         tune(&shared.tunables, config, &resolved);
+        if perf_hint_before != config.perf_hint {
+            // `task.perf_hint` at once (amendment 7 point 3): off closes the session, on
+            // reopens it, by its owner, woken for it.
+            shared.perf_hint_switch.store(true, Ordering::Release);
+            wake_one(shared, Family::Service, 0);
+        }
+        if frame_helped && config.frame_helps_background == FrameHelpsBackground::Never {
+            pour_frame_shelf(shared);
+        }
         if topology_changed {
             shared
                 .tunables
@@ -761,23 +791,38 @@ impl Scheduler {
         refresh_budgets(shared);
         shared.throttle.configure(shared, config.throttle);
         let after = resolved.counts;
+        // Each family is applied, even when the other fails; a growth that fails part way
+        // leaves the number of workers that run; the first error is given back.
+        let mut failed = None;
         for (family, wanted) in [
             (Family::Frame, after.frame),
             (Family::Service, after.service),
         ] {
             let have = shared.workers_of(family);
-            if wanted > have {
-                self.grow(family, wanted - have, &resolved)?;
-            } else if wanted < have {
-                self.shrink(family, have - wanted);
-            }
-            set_wanted(&shared.tunables, family, wanted);
+            let applied = if wanted > have {
+                match self.grow(family, wanted - have, &resolved) {
+                    Ok(()) => wanted,
+                    Err(error) => {
+                        failed.get_or_insert(error);
+                        shared.workers_of(family)
+                    }
+                }
+            } else {
+                if wanted < have {
+                    self.shrink(family, have - wanted);
+                }
+                wanted
+            };
+            set_wanted(&shared.tunables, family, applied, config);
         }
         if topology_changed {
             shared.throttle.ask_measure(shared);
             for family in Family::ALL {
                 prewake(shared, family, 1);
             }
+        }
+        if let Some(error) = failed {
+            return Err(error);
         }
         Ok(ApplyReport {
             before,
@@ -970,12 +1015,12 @@ impl Scheduler {
     /// participant serves it at its pump.
     pub fn set_perf_hint(&self, sink: Box<dyn PerfHintSink>) {
         let shared = &self.shared;
-        // Full, the sink waits for a place: a new sink is rare, off the frame.
-        let mut message = PerfHintMessage::Sink(sink);
-        while let Err(back) = shared.perf_hint_inbox.push(message) {
-            message = back;
-            serve_perf_hint(shared);
-            core::hint::spin_loop();
+        // Its place holds one sink: a newer one replaces the one the owner has not taken
+        // yet, which was never opened. The caller never serves the session itself.
+        let mut sink = sink;
+        while let Err(back) = shared.perf_hint_sink.push(sink) {
+            sink = back;
+            drop(shared.perf_hint_sink.pop());
         }
         wake_one(shared, Family::Service, 0);
     }

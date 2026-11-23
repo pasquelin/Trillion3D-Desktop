@@ -169,12 +169,16 @@ pub enum ThreadState {
 /// Whether a worker was fixed to its units (`task.pin_workers`, §3.4).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum PinState {
-    /// Not asked: `task.pin_workers` is off, or the thread is not a worker.
+    /// Not asked: `task.pin_workers` is off, or the thread is not a worker; a worker placed
+    /// before runs again on every unit the process may use.
     NotAsked,
     /// Placed on the units the rule gives it.
     Placed,
     /// Refused, and why: the thread runs where the system puts it.
     Refused(PinRefusal),
+    /// Placed before, and the system refused to give it back every unit: it stays on the
+    /// units it had.
+    ReleaseRefused(PinRefusal),
 }
 
 /// A thread of the scheduler, as `task.thread.list` gives it.
@@ -302,7 +306,11 @@ impl ThreadRegistry {
 
     /// The threads listed whose record passes `test`.
     fn count_where(&self, test: impl Fn(&ThreadRecord) -> bool) -> u32 {
-        let count = lock(&self.records).iter().flatten().filter(|record| test(record)).count();
+        let count = lock(&self.records)
+            .iter()
+            .flatten()
+            .filter(|record| test(record))
+            .count();
         u32::try_from(count).unwrap_or(u32::MAX)
     }
 

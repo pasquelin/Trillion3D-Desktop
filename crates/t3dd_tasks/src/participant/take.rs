@@ -7,6 +7,7 @@
 
 use core::sync::atomic::Ordering;
 
+use super::post::frame_shelf_orphaned;
 use super::{Family, Occupant, Shared};
 use crate::counters::Counter;
 use crate::queue::{Band, Shelf, Stolen, TaskRef, Within};
@@ -91,6 +92,7 @@ impl Seeker {
                     .or_else(|| self.blocking(shared, Band::Service))
                     .or_else(|| self.band(shared, Band::Deferred, false))
                     .or_else(|| self.blocking(shared, Band::Deferred))
+                    .or_else(|| self.orphaned(shared))
             }
             Occupant::AttachedParticipant => self
                 .band(shared, Band::Urgent, false)
@@ -107,6 +109,8 @@ impl Seeker {
                 .or_else(|| {
                     if no_frame() && between_runs(shared) {
                         self.shelf(shared, Shelf::DeferredForFrame)
+                    } else if no_service() {
+                        self.orphaned(shared)
                     } else {
                         None
                     }
@@ -168,6 +172,16 @@ impl Seeker {
             band: shelf.band(),
             blocking: false,
         })
+    }
+
+    /// The shelf of the frame workers, when the frame never helps: the service serves it.
+    #[inline]
+    fn orphaned(&self, shared: &Shared) -> Option<Found> {
+        if frame_shelf_orphaned(shared) {
+            self.shelf(shared, Shelf::DeferredForFrame)
+        } else {
+            None
+        }
     }
 
     /// A blocking task of `band`, when a place of blocking task is free.
@@ -324,6 +338,7 @@ pub(crate) fn has_work(shared: &Shared, occupant: Occupant, place: usize) -> boo
             (helps && (band_has(Band::Urgent) || band_has(Band::Frame)))
                 || band_has(Band::Service)
                 || band_has(Band::Deferred)
+                || frame_shelf_orphaned(shared)
                 || (blocking_room
                     && (shared.globals.len(Shelf::Blocking(Band::Service)) > 0
                         || shared.globals.len(Shelf::Blocking(Band::Deferred)) > 0))
@@ -335,7 +350,9 @@ pub(crate) fn has_work(shared: &Shared, occupant: Occupant, place: usize) -> boo
                 || band_has(Band::Urgent)
                 || band_has(Band::Frame)
                 || (shared.family_size(Family::Service) == 0
-                    && (band_has(Band::Service) || band_has(Band::Deferred)))
+                    && (band_has(Band::Service)
+                        || band_has(Band::Deferred)
+                        || frame_shelf_orphaned(shared)))
                 || (shared.family_size(Family::Frame) == 0
                     && between_runs(shared)
                     && shared.globals.len(Shelf::DeferredForFrame) > 0)
