@@ -3995,6 +3995,7 @@ change pas : elle n'a pas de cible, chaque crate choisit la sienne ; seul son co
 | 3 | `PinState::ReleaseRefused(refus)` : le système refuse de replacer un worker sur toutes les unités ; il garde ses anciennes unités et l'enregistrement le dit | §4, §9 |
 | 4 | ce que l'étagère des workers de frame garde au passage à `never` (file de fond pleine) est servi par le service après son propre fond, ou par l'attaché sans worker de service | §3.13 |
 | 5 | entrent au §4 : `SchedulerConfig::perf_hint_queue_slots`, `PERF_HINT_QUEUE_SLOTS_MIN`, `PERF_HINT_QUEUE_SLOTS_MAX` ; un nouveau récepteur du conseil de performance attend dans une place à lui, un plus récent remplace celui que le propriétaire n'a pas encore pris | §3.23, §4 |
+| 6 | le rôle de gardien du temps se passe : un participant qui le rend alors qu'une échéance reste posée réveille un worker de service ; `wake_one` rend la main tout de suite quand personne ne dort (aucune écriture partagée par dépôt quand tous les workers travaillent) ; l'échéance du gardien est une file d'une place, sans verrou (un dépôt plus récent l'emporte) | §3.9, §3.14 |
 
 ## 16. Validation
 
