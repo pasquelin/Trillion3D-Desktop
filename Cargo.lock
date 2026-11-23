@@ -1200,6 +1200,15 @@ dependencies = [
 [[package]]
 name = "t3dd_command_macros"
 version = "0.0.0"
+dependencies = [
+ "allocation-counter",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+ "t3dd_base",
+ "t3dd_command",
+ "t3dd_reflect",
+]
 
 [[package]]
 name = "t3dd_cook"

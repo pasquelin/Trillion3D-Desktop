@@ -16,5 +16,25 @@ chantier = "P1"
 couche = 1
 design = "docs/design/commandes.md"
 
+# The analysis of the syntax, and nothing of the engine (docs/design/commandes.md §10, §14 lot
+# L2): the expansion names `t3dd_command`, `t3dd_reflect` and `t3dd_base`, which a crate that
+# declares commands depends on.
+[dependencies]
+syn = { workspace = true }
+quote = { workspace = true }
+proc-macro2 = { workspace = true }
+
+# For the tests only: the expansion compiled against the registry it writes for (the sets of
+# the tests, the examples of the documentation that must and must not compile, the reload of a
+# module), and the counter of the allocations of one thread, which proves that a call through
+# the code the expansion writes allocates nothing. `t3dd_command` does not depend on this crate
+# yet; the day it re-exports the macros (amendment 4 of the design), these tests move to it,
+# since the graph of the workspace refuses any cycle, development edges included.
+[dev-dependencies]
+t3dd_base = { path = "../t3dd_base" }
+t3dd_command = { path = "../t3dd_command" }
+t3dd_reflect = { path = "../t3dd_reflect" }
+allocation-counter = { workspace = true }
+
 [lints]
 workspace = true
