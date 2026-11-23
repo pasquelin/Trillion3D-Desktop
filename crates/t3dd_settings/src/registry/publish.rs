@@ -317,9 +317,7 @@ impl SettingsPublisher for PublishedCopies {
             };
             // A kind that does not fit cannot come from the registry, which wrote the value
             // from this very set; the entry then stays in the buffer, unapplied.
-            if delta.apply_set(run, &mut **copy, changed).is_err() {
-                continue;
-            }
+            let _ = delta.apply_set(run, &mut **copy, changed);
         }
     }
 }

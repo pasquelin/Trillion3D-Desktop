@@ -36,8 +36,8 @@ author-files = []
 # The registry (docs/design/reglages.md §10, §14 lot L1): the foundation types, the one
 # reader and the descriptors of the reflection, the engine's tables, interned names and
 # content hashes, the small vectors of the maths a setting holds, and the journal, for the
-# derived defaults brought within their bounds and the slow freezes. The lots that read the files and declare the commands add what they use
-# (DEC-234).
+# derived defaults brought within their bounds and the slow freezes. The lots that read the
+# files and declare the commands add what they use (DEC-234).
 [dependencies]
 t3dd_base = { path = "../t3dd_base" }
 t3dd_collections = { path = "../t3dd_collections" }

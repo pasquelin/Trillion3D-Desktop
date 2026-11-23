@@ -5,6 +5,7 @@
 use core::fmt;
 
 use t3dd_base::{HostKind, HostProfile};
+use t3dd_collections::BitSet;
 use t3dd_reflect::Reflect;
 
 use crate::fact::FactView;
@@ -452,21 +453,18 @@ impl SettingRef {
     }
 }
 
-/// The fields of one set that changed: one bit per field, a word of 64 bits per 64 fields,
-/// made once at the size of the set and cleared at the next step 1c.
+/// The fields of one set that changed: one bit per field, made once at the size of the set
+/// and cleared at the next step 1c.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct FieldBits {
-    words: Box<[u64]>,
+    bits: BitSet,
 }
-
-/// The bits of a word.
-const WORD_BITS: usize = u64::BITS as usize;
 
 impl FieldBits {
     /// The bits of a set of `count` fields, all clear.
     pub fn for_fields(count: usize) -> Self {
         Self {
-            words: vec![0; count.div_ceil(WORD_BITS)].into_boxed_slice(),
+            bits: BitSet::with_capacity(count),
         }
     }
 
@@ -474,48 +472,40 @@ impl FieldBits {
     pub fn all(count: usize) -> Self {
         let mut bits = Self::for_fields(count);
         for field in 0..count {
-            bits.mark_index(field);
+            bits.bits.insert(field);
         }
         bits
     }
 
-    /// Marks `field` changed.
+    /// Marks `field` changed; a field past the size of the set is not marked, so the bits
+    /// never grow after they are made.
     pub fn mark(&mut self, field: FieldIndex) {
-        self.mark_index(field.index());
-    }
-
-    fn mark_index(&mut self, field: usize) {
-        if let Some(word) = self.words.get_mut(field / WORD_BITS) {
-            *word |= 1 << (field % WORD_BITS);
+        if field.index() < self.bits.capacity() {
+            self.bits.insert(field.index());
         }
     }
 
     /// Whether `field` changed.
     pub fn contains(&self, field: FieldIndex) -> bool {
-        let field = field.index();
-        self.words
-            .get(field / WORD_BITS)
-            .is_some_and(|word| word & (1 << (field % WORD_BITS)) != 0)
+        self.bits.contains(field.index())
     }
 
     /// Whether no field changed.
     pub fn is_clear(&self) -> bool {
-        self.words.iter().all(|word| *word == 0)
+        self.bits.is_empty()
     }
 
     /// Clears every bit.
     pub fn clear(&mut self) {
-        self.words.iter_mut().for_each(|word| *word = 0);
+        self.bits.clear();
     }
 
     /// The fields that changed, in order.
     pub fn iter(&self) -> impl Iterator<Item = FieldIndex> + '_ {
-        self.words.iter().enumerate().flat_map(|(at, word)| {
-            (0..WORD_BITS)
-                .filter(move |bit| word & (1 << bit) != 0)
-                .filter_map(move |bit| u16::try_from(at * WORD_BITS + bit).ok())
-                .map(FieldIndex)
-        })
+        self.bits
+            .iter()
+            .filter_map(|at| u16::try_from(at).ok())
+            .map(FieldIndex)
     }
 }
 

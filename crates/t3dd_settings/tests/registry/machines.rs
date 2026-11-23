@@ -255,59 +255,9 @@ static CYCLE_SET: t3dd_settings::SettingSetDecl = t3dd_settings::SettingSetDecl 
     check: None,
 };
 
-impl t3dd_reflect::Reflected for CycleSettings {
-    const VALUE_KIND: t3dd_reflect::ValueKind = t3dd_reflect::ValueKind::Composite;
-    const TYPE_DESC: &'static t3dd_reflect::TypeDesc = &t3dd_reflect::TypeDesc::structure(
-        "cyc.settings",
-        1,
-        CYCLE_FIELDS,
-        Some(t3dd_reflect::boxed_default::<CycleSettings>),
-    );
-}
-
-impl Reflect for CycleSettings {
-    fn type_desc(&self) -> &'static t3dd_reflect::TypeDesc {
-        <Self as t3dd_reflect::Reflected>::TYPE_DESC
-    }
-    fn field(&self, index: usize) -> Option<&dyn Reflect> {
-        (index == 0).then_some(&self.factor as &dyn Reflect)
-    }
-    fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
-        (index == 0).then_some(&mut self.factor as &mut dyn Reflect)
-    }
-    fn set_from(&mut self, other: &dyn Reflect) -> Result<(), t3dd_reflect::ReflectError> {
-        t3dd_reflect::copy_value(self, other)
-    }
-    fn visit(&self, visitor: &mut dyn t3dd_reflect::ValueVisitor) {
-        t3dd_reflect::visit_composite(self, visitor);
-    }
-}
-
-impl t3dd_settings::SettingSetValue for CycleSettings {
-    fn decl(&self) -> &'static t3dd_settings::SettingSetDecl {
-        &CYCLE_SET
-    }
-    fn read(&self, _field: t3dd_settings::FieldIndex) -> SettingValue {
-        SettingValue::Float(self.factor)
-    }
-    fn write(
-        &mut self,
-        _field: t3dd_settings::FieldIndex,
-        value: &SettingValue,
-    ) -> Result<(), t3dd_settings::KindMismatch> {
-        t3dd_settings::SettingType::assign(&mut self.factor, value)
-    }
-    fn swap(
-        &mut self,
-        _field: t3dd_settings::FieldIndex,
-        value: &mut SettingValue,
-    ) -> Result<(), t3dd_settings::KindMismatch> {
-        t3dd_settings::SettingType::swap_value(&mut self.factor, value)
-    }
-    fn clone_set(&self) -> Box<dyn t3dd_settings::SettingSetValue> {
-        Box::new(self.clone())
-    }
-}
+crate::sets::settings_set!(CycleSettings, CYCLE_SET, "cyc.settings", CYCLE_FIELDS, [
+    0 => factor,
+]);
 
 #[test]
 fn derived_fact_cycle_refused() {

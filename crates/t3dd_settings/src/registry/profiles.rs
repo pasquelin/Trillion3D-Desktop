@@ -10,7 +10,7 @@ use crate::codes;
 use crate::decl::{GroupName, Selects};
 use crate::index::SettingKey;
 use crate::registry::types::Note;
-use crate::registry::{Ctx, SettingsRegistry, sorted_get};
+use crate::registry::{SettingsRegistry, sorted_get};
 use crate::source::{EntryValue, FileLayer, ProfileDef, ValueOrigin};
 
 /// A value of a profile.
@@ -240,17 +240,7 @@ impl SettingsRegistry {
             None if info.decl.selects.is_some() => return Some(codes::PROFILE_OUTSIDE_GROUP),
             _ => {}
         }
-        match value {
-            EntryValue::Auto if info.decl.default.is_derived() => None,
-            EntryValue::Auto => Some(codes::WRONG_TYPE),
-            EntryValue::Value(value) => match self.check_value(key, Ctx::Common, value, false) {
-                Ok(canonical) => {
-                    *value = canonical;
-                    None
-                }
-                Err(refusal) => refusal.code(),
-            },
-        }
+        self.check_entry_value(key, value)
     }
 }
 

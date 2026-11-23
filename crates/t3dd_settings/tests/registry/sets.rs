@@ -4,90 +4,105 @@
 
 use t3dd_base::{ColorSpace, NameKey, Rate};
 use t3dd_collections::{NameId, intern};
-use t3dd_reflect::{
-    FieldDesc, NumericRange, Reflect, ReflectError, Reflected, TypeDesc, Unit, ValueKind,
-    ValueVisitor, boxed_default, copy_value, visit_composite,
-};
+use t3dd_reflect::{FieldDesc, NumericRange, Unit};
 use t3dd_settings::{
-    CombinationError, DefaultOrigin, DefaultRule, FactView, FieldIndex, GroupName, KindMismatch,
-    MachineRule, OnlyIn, ReloadTarget, Scope, Selects, SettingDecl, SettingSetDecl,
-    SettingSetValue, SettingType, SettingValue, Source, SourceSet, TakesEffect, Writer,
+    CombinationError, DefaultOrigin, DefaultRule, FactView, FieldIndex, GroupName, MachineRule,
+    OnlyIn, ReloadTarget, Scope, Selects, SettingDecl, SettingSetDecl, SettingSetValue,
+    SettingValue, Source, SourceSet, TakesEffect, Writer,
 };
 
 /// Implements the reflection and the set of a structure of settings: each rank reaches its
-/// field by a `match`, as the derivation writes it.
+/// field by a `match`, as the derivation writes it. Its paths are whole, so any module of the
+/// tests may call it.
 macro_rules! settings_set {
     ($ty:ident, $decl:ident, $name:literal, $fields:ident, [$($rank:literal => $field:ident),* $(,)?]) => {
-        impl Reflected for $ty {
-            const VALUE_KIND: ValueKind = ValueKind::Composite;
-            const TYPE_DESC: &'static TypeDesc =
-                &TypeDesc::structure($name, 1, $fields, Some(boxed_default::<$ty>));
+        impl ::t3dd_reflect::Reflected for $ty {
+            const VALUE_KIND: ::t3dd_reflect::ValueKind = ::t3dd_reflect::ValueKind::Composite;
+            const TYPE_DESC: &'static ::t3dd_reflect::TypeDesc = &::t3dd_reflect::TypeDesc::structure(
+                $name,
+                1,
+                $fields,
+                Some(::t3dd_reflect::boxed_default::<$ty>),
+            );
 
             fn starting() -> Option<Self> {
                 Some(Self::default())
             }
         }
 
-        impl Reflect for $ty {
-            fn type_desc(&self) -> &'static TypeDesc {
-                Self::TYPE_DESC
+        impl ::t3dd_reflect::Reflect for $ty {
+            fn type_desc(&self) -> &'static ::t3dd_reflect::TypeDesc {
+                <Self as ::t3dd_reflect::Reflected>::TYPE_DESC
             }
 
-            fn field(&self, index: usize) -> Option<&dyn Reflect> {
+            fn field(&self, index: usize) -> Option<&dyn ::t3dd_reflect::Reflect> {
                 match index {
                     $($rank => Some(&self.$field),)*
                     _ => None,
                 }
             }
 
-            fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
+            fn field_mut(&mut self, index: usize) -> Option<&mut dyn ::t3dd_reflect::Reflect> {
                 match index {
                     $($rank => Some(&mut self.$field),)*
                     _ => None,
                 }
             }
 
-            fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
-                copy_value(self, other)
+            fn set_from(
+                &mut self,
+                other: &dyn ::t3dd_reflect::Reflect,
+            ) -> Result<(), ::t3dd_reflect::ReflectError> {
+                ::t3dd_reflect::copy_value(self, other)
             }
 
-            fn visit(&self, visitor: &mut dyn ValueVisitor) {
-                visit_composite(self, visitor);
+            fn visit(&self, visitor: &mut dyn ::t3dd_reflect::ValueVisitor) {
+                ::t3dd_reflect::visit_composite(self, visitor);
             }
         }
 
-        impl SettingSetValue for $ty {
-            fn decl(&self) -> &'static SettingSetDecl {
+        impl ::t3dd_settings::SettingSetValue for $ty {
+            fn decl(&self) -> &'static ::t3dd_settings::SettingSetDecl {
                 &$decl
             }
 
-            fn read(&self, field: FieldIndex) -> SettingValue {
+            fn read(&self, field: ::t3dd_settings::FieldIndex) -> ::t3dd_settings::SettingValue {
                 match field.0 {
-                    $($rank => SettingType::to_value(&self.$field),)*
-                    _ => SettingValue::Empty,
+                    $($rank => ::t3dd_settings::SettingType::to_value(&self.$field),)*
+                    _ => ::t3dd_settings::SettingValue::Empty,
                 }
             }
 
-            fn write(&mut self, field: FieldIndex, value: &SettingValue) -> Result<(), KindMismatch> {
+            fn write(
+                &mut self,
+                field: ::t3dd_settings::FieldIndex,
+                value: &::t3dd_settings::SettingValue,
+            ) -> Result<(), ::t3dd_settings::KindMismatch> {
                 match field.0 {
-                    $($rank => SettingType::assign(&mut self.$field, value),)*
-                    _ => Err(KindMismatch),
+                    $($rank => ::t3dd_settings::SettingType::assign(&mut self.$field, value),)*
+                    _ => Err(::t3dd_settings::KindMismatch),
                 }
             }
 
-            fn swap(&mut self, field: FieldIndex, value: &mut SettingValue) -> Result<(), KindMismatch> {
+            fn swap(
+                &mut self,
+                field: ::t3dd_settings::FieldIndex,
+                value: &mut ::t3dd_settings::SettingValue,
+            ) -> Result<(), ::t3dd_settings::KindMismatch> {
                 match field.0 {
-                    $($rank => SettingType::swap_value(&mut self.$field, value),)*
-                    _ => Err(KindMismatch),
+                    $($rank => ::t3dd_settings::SettingType::swap_value(&mut self.$field, value),)*
+                    _ => Err(::t3dd_settings::KindMismatch),
                 }
             }
 
-            fn clone_set(&self) -> Box<dyn SettingSetValue> {
+            fn clone_set(&self) -> Box<dyn ::t3dd_settings::SettingSetValue> {
                 Box::new(self.clone())
             }
         }
     };
 }
+
+pub(crate) use settings_set;
 
 /// A setting with every default of the tests: fixed, `machine = none`, global, written by
 /// the player in every source but the scene.

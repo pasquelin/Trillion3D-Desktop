@@ -181,37 +181,13 @@ impl Reflect for RegistrySettings {
     }
 
     fn field(&self, index: usize) -> Option<&dyn Reflect> {
-        Some(match index {
-            0 => &self.author_files,
-            1 => &self.max_text_bytes,
-            2 => &self.max_list_items,
-            3 => &self.max_profile_depth,
-            4 => &self.profile_limit_policy,
-            5 => &self.suggestions,
-            6 => &self.suggestion_max_distance,
-            7 => &self.fact_settle_ms,
-            8 => &self.delta_capacity,
-            9 => &self.freeze_warn_ms,
-            10 => &self.event_values,
-            _ => return None,
-        })
+        let field = FieldIndex(u16::try_from(index).ok()?);
+        self.setting(field).map(|setting| setting as &dyn Reflect)
     }
 
     fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
-        Some(match index {
-            0 => &mut self.author_files,
-            1 => &mut self.max_text_bytes,
-            2 => &mut self.max_list_items,
-            3 => &mut self.max_profile_depth,
-            4 => &mut self.profile_limit_policy,
-            5 => &mut self.suggestions,
-            6 => &mut self.suggestion_max_distance,
-            7 => &mut self.fact_settle_ms,
-            8 => &mut self.delta_capacity,
-            9 => &mut self.freeze_warn_ms,
-            10 => &mut self.event_values,
-            _ => return None,
-        })
+        let field = FieldIndex(u16::try_from(index).ok()?);
+        self.setting_mut(field).map(|setting| setting as &mut dyn Reflect)
     }
 
     fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
@@ -261,15 +237,15 @@ impl RegistrySettings {
     }
 }
 
-/// A field of a set, as an object: what lets one `match` serve the three ways of reaching a
-/// field by rank.
-trait SettingField {
+/// A field of a set, as an object: what lets one `match` serve every way of reaching a field
+/// by rank, the reflection included.
+trait SettingField: Reflect {
     fn value(&self) -> SettingValue;
     fn write(&mut self, value: &SettingValue) -> Result<(), KindMismatch>;
     fn swap(&mut self, value: &mut SettingValue) -> Result<(), KindMismatch>;
 }
 
-impl<T: SettingType> SettingField for T {
+impl<T: SettingType + Reflect> SettingField for T {
     fn value(&self) -> SettingValue {
         self.to_value()
     }

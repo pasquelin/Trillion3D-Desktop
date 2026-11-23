@@ -133,14 +133,19 @@ pub fn run(
     (replies, version, out)
 }
 
-/// A write of the session, by name.
-pub fn set(name: &str, value: SettingValue) -> SettingsEntry {
+/// A write of `source`, by name.
+pub fn write_in(source: Source, name: &str, value: EntryValue) -> SettingsEntry {
     SettingsEntry::Write(WriteRequest {
         target: SettingTarget::Name(Box::from(name)),
-        value: EntryValue::Value(value),
-        source: Source::Session,
+        value,
+        source,
         dry_run: false,
     })
+}
+
+/// A write of the session, by name.
+pub fn set(name: &str, value: SettingValue) -> SettingsEntry {
+    write_in(Source::Session, name, EntryValue::Value(value))
 }
 
 /// Writes `name` in the session; the answer.

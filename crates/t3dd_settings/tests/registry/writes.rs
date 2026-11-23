@@ -8,16 +8,7 @@ use t3dd_settings::{
     SettingValue, SettingsEntry, Source, WriteRequest, WriteStatus,
 };
 
-use crate::{builder, freeze, key, run, set, value, write};
-
-fn user_write(name: &str, value: SettingValue) -> SettingsEntry {
-    SettingsEntry::Write(WriteRequest {
-        target: SettingTarget::Name(Box::from(name)),
-        value: EntryValue::Value(value),
-        source: Source::User,
-        dry_run: false,
-    })
-}
+use crate::{builder, freeze, key, run, set, value, write, write_in};
 
 #[test]
 fn identical_write_notifies_nobody() {
@@ -49,7 +40,11 @@ fn masked_write_warns_and_names_source() {
     assert!(write(&mut registry, "shadow.softness", SettingValue::Float(0.75)).is_ok());
     let (replies, version, _) = run(
         &mut registry,
-        vec![user_write("shadow.softness", SettingValue::Float(0.25))],
+        vec![write_in(
+            Source::User,
+            "shadow.softness",
+            EntryValue::Value(SettingValue::Float(0.25)),
+        )],
         0,
     );
     let [ReplyOutcome::Written(Ok(outcome))] = replies.as_slice() else {
@@ -194,12 +189,11 @@ fn source_not_allowed_and_build_time() {
     ));
     let (replies, _, _) = run(
         &mut registry,
-        vec![SettingsEntry::Write(WriteRequest {
-            target: SettingTarget::Name(Box::from("frame.sim.rate_hz")),
-            value: EntryValue::Value(SettingValue::Unsigned(60)),
-            source: Source::User,
-            dry_run: false,
-        })],
+        vec![write_in(
+            Source::User,
+            "frame.sim.rate_hz",
+            EntryValue::Value(SettingValue::Unsigned(60)),
+        )],
         0,
     );
     assert!(matches!(
@@ -275,12 +269,7 @@ fn auto_value_returns_to_rule() {
     );
     let (replies, _, _) = run(
         &mut registry,
-        vec![SettingsEntry::Write(WriteRequest {
-            target: SettingTarget::Name(Box::from("shadow.atlas_size")),
-            value: EntryValue::Auto,
-            source: Source::Session,
-            dry_run: false,
-        })],
+        vec![write_in(Source::Session, "shadow.atlas_size", EntryValue::Auto)],
         0,
     );
     assert!(
@@ -294,12 +283,7 @@ fn auto_value_returns_to_rule() {
     // `auto` on a setting without a rule is refused.
     let (replies, _, _) = run(
         &mut registry,
-        vec![SettingsEntry::Write(WriteRequest {
-            target: SettingTarget::Name(Box::from("shadow.softness")),
-            value: EntryValue::Auto,
-            source: Source::Session,
-            dry_run: false,
-        })],
+        vec![write_in(Source::Session, "shadow.softness", EntryValue::Auto)],
         0,
     );
     assert!(matches!(

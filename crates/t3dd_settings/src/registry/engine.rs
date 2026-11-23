@@ -22,6 +22,7 @@ use crate::registry::types::{
     Refusal, ReplyOutcome, SettingChanged, SettingTarget, SettingsBatch, SettingsEntry,
     SettingsReply, SwapOutcome, VersionOut, WriteOutcome, WriteRequest, WriteStatus,
 };
+use crate::registry::build::NS_PER_MS;
 use crate::registry::{
     Context, ContextName, Ctx, ImposedValues, Limit, Pending, Resolved, SettingsError,
     SettingsRegistry, WaitingFact, beyond, copies_for, read_at, sorted_get, write_at,
@@ -580,32 +581,23 @@ impl SettingsRegistry {
                 out.released_sources.push(snapshot);
                 Ctx::Common
             }
-            FileLayer::UserProfile(id) => match self.context_of(Address::User(id)) {
-                Some(ctx) => {
-                    if let Some(context) = self.context_mut(ctx) {
-                        let former = core::mem::replace(&mut context.own, snapshot);
-                        out.released_sources.push(former);
-                    }
-                    ctx
-                }
-                None => {
+            FileLayer::UserProfile(_) | FileLayer::Scene(_) => {
+                // The own source of a live user profile or world; none waits for one not born.
+                let live = match layer {
+                    FileLayer::UserProfile(id) => self.context_of(Address::User(id)),
+                    FileLayer::Scene(track) => self.track_ctx(track),
+                    _ => None,
+                };
+                let Some(ctx) = live else {
                     out.released_sources.push(snapshot);
                     return SwapOutcome { changed: 0, errors };
+                };
+                if let Some(context) = self.context_mut(ctx) {
+                    let former = core::mem::replace(&mut context.own, snapshot);
+                    out.released_sources.push(former);
                 }
-            },
-            FileLayer::Scene(track) => match self.track_ctx(track) {
-                Some(ctx) => {
-                    if let Some(context) = self.context_mut(ctx) {
-                        let former = core::mem::replace(&mut context.own, snapshot);
-                        out.released_sources.push(former);
-                    }
-                    ctx
-                }
-                None => {
-                    out.released_sources.push(snapshot);
-                    return SwapOutcome { changed: 0, errors };
-                }
-            },
+                ctx
+            }
         };
         if reshape {
             let notes = self.reshape();
@@ -684,8 +676,20 @@ impl SettingsRegistry {
         {
             return Some(codes::NOT_WRITABLE_BY_PLAYER);
         }
+        self.check_entry_value(key, value)
+    }
+
+    /// Why the value of an entry of a file or a profile is refused, if it is: `auto` for a
+    /// default that is not derived, or a value its setting does not admit. A value kept takes
+    /// the canonical form of its kind.
+    pub(crate) fn check_entry_value(
+        &mut self,
+        key: SettingKey,
+        value: &mut EntryValue,
+    ) -> Option<t3dd_base::ErrorCode> {
+        let derived = self.info(key)?.decl.default.is_derived();
         match value {
-            EntryValue::Auto if info.decl.default.is_derived() => None,
+            EntryValue::Auto if derived => None,
             EntryValue::Auto => Some(codes::WRONG_TYPE),
             EntryValue::Value(value) => match self.check_value(key, Ctx::Common, value, false) {
                 Ok(canonical) => {
@@ -853,13 +857,12 @@ impl SettingsRegistry {
                 outcome.unknown.push(Box::from(name));
                 continue;
             }
+            self.waiting_facts.retain(|waiting| &*waiting.name != name);
             let current = self.facts.get(name);
             if current == value {
-                self.waiting_facts.retain(|waiting| &*waiting.name != name);
                 continue;
             }
             let gives_back = known.is_some_and(|fact| fact.means.gives_back(current, value));
-            self.waiting_facts.retain(|waiting| &*waiting.name != name);
             if gives_back && settle > 0 {
                 self.waiting_facts.push(WaitingFact {
                     name: Box::from(name),
@@ -1048,8 +1051,10 @@ impl SettingsRegistry {
             }
             if value_changed {
                 if subscribed {
-                    let new = self.resolved_at(key, ctx).map(|held| held.value.clone());
                     let scalars = event_values && previous.is_scalar();
+                    let new = scalars
+                        .then(|| self.resolved_at(key, ctx).map(|held| held.value.clone()))
+                        .flatten();
                     out.events.push(SettingChanged {
                         key,
                         target: self.target_of(ctx),
@@ -1060,7 +1065,7 @@ impl SettingsRegistry {
                         version: 0,
                         invocation,
                         old: scalars.then(|| previous.clone()),
-                        new: new.filter(|_| scalars),
+                        new,
                     });
                 }
                 let count = self.info(key).map_or(0, |info| info.dependents.len());
@@ -1536,10 +1541,11 @@ impl SettingsRegistry {
         };
         // The command line aimed at this context, waiting for it.
         for at in 0..self.deferred.len() {
-            let (address, key, entry) = self.deferred[at].clone();
-            if self.context_of(address) == Some(ctx)
-                && let Some(context) = self.context_mut(ctx)
-            {
+            if self.context_of(self.deferred[at].0) != Some(ctx) {
+                continue;
+            }
+            let (_, key, entry) = self.deferred[at].clone();
+            if let Some(context) = self.context_mut(ctx) {
                 sorted_pose(&mut context.session, key, Some(entry));
             }
         }
@@ -1550,17 +1556,16 @@ impl SettingsRegistry {
             let field = self
                 .info(key)
                 .map(|info| (info.set, info.field, info.key_slot));
-            if let Some(held) = self.resolved_at_mut(key, ctx) {
-                *held = fresh;
-            }
             if let Some((set, field, key_slot)) = field
-                && let Some(value) = self.resolved_at(key, ctx).map(|held| held.value.clone())
                 && let Some(context) = self.context_mut(ctx)
                 && let Some((_, reference)) =
                     context.references.iter_mut().find(|(held, _)| *held == set)
-                && write_at(&mut **reference, field, key_slot, &value).is_err()
             {
-                continue;
+                // A resolved value is of the kind of its setting: the write cannot miss.
+                let _ = write_at(&mut **reference, field, key_slot, &fresh.value);
+            }
+            if let Some(held) = self.resolved_at_mut(key, ctx) {
+                *held = fresh;
             }
         }
         copies_for(self, ctx)
@@ -1638,9 +1643,6 @@ impl SettingsRegistry {
         self.dirty = true;
     }
 }
-
-/// Nanoseconds in a millisecond.
-const NS_PER_MS: u64 = 1_000_000;
 
 /// The facts of accessibility of the platform, the starting values of a user profile.
 const PLATFORM_FACTS: &str = "platform.a11y.";

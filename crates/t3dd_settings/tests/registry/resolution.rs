@@ -9,7 +9,9 @@ use t3dd_settings::{
 };
 
 use crate::sets::{key as name_key, name};
-use crate::{builder, entry, file, freeze, key, origin, position, prepared, run, value, write};
+use crate::{
+    builder, entry, file, freeze, key, origin, position, prepared, run, value, write, write_in,
+};
 
 /// A profile of `selector`.
 fn profile(
@@ -466,12 +468,11 @@ fn selecting_level_keeps_direct_values() {
         SettingValue::Float(0.25)
     );
     // A level chosen by the player, in a stronger source, beats it.
-    let user = SettingsEntry::Write(t3dd_settings::WriteRequest {
-        target: SettingTarget::Name(Box::from("render.shadow_budget")),
-        value: EntryValue::Value(SettingValue::Name(name("low"))),
-        source: Source::User,
-        dry_run: false,
-    });
+    let user = write_in(
+        Source::User,
+        "render.shadow_budget",
+        EntryValue::Value(SettingValue::Name(name("low"))),
+    );
     run(&mut registry, vec![user], 0);
     assert_eq!(
         value(&registry, "shadow.softness"),
@@ -486,12 +487,11 @@ fn selecting_level_keeps_direct_values() {
         })
     );
     // A value by hand in the same source beats the level chosen there.
-    let user = SettingsEntry::Write(t3dd_settings::WriteRequest {
-        target: SettingTarget::Name(Box::from("shadow.softness")),
-        value: EntryValue::Value(SettingValue::Float(0.875)),
-        source: Source::User,
-        dry_run: false,
-    });
+    let user = write_in(
+        Source::User,
+        "shadow.softness",
+        EntryValue::Value(SettingValue::Float(0.875)),
+    );
     run(&mut registry, vec![user], 0);
     assert_eq!(
         value(&registry, "shadow.softness"),

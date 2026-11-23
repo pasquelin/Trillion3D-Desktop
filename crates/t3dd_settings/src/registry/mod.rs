@@ -364,7 +364,7 @@ impl SettingsRegistry {
     pub fn simulation_fingerprint(&self, track: TrackId) -> Option<ContentHash> {
         let ctx = self.track_ctx(track)?;
         let mut keys: Vec<SettingKey> = (0..self.settings.len())
-            .filter_map(|at| u32::try_from(at).ok().map(SettingKey))
+            .filter_map(key_at)
             .filter(|key| self.info(*key).is_some_and(|info| info.decl.simulation))
             .collect();
         keys.sort_by_key(|key| self.name(*key));
@@ -387,11 +387,8 @@ impl SettingsRegistry {
             return values;
         };
         for (at, info) in self.settings.iter().enumerate() {
-            let Ok(number) = u32::try_from(at) else {
-                continue;
-            };
-            let key = SettingKey(number);
             if info.decl.simulation
+                && let Some(key) = key_at(at)
                 && let Some(value) = self.running_at(key, self.ctx_for(key, ctx))
             {
                 values.entries.push((key, value.clone()));
@@ -425,7 +422,7 @@ impl SettingsRegistry {
             let (value, origin) = match candidate {
                 CandidateRef::Value(value, origin) => (value.clone(), origin),
                 CandidateRef::Auto(origin) => (self.derive(key, ctx).0, origin),
-                CandidateRef::Default => (self.default_value(key, ctx).0, ValueOrigin::Code),
+                CandidateRef::Default => (self.derive(key, ctx).0, ValueOrigin::Code),
             };
             candidates.push(Candidate {
                 position,
@@ -586,11 +583,7 @@ impl SettingsRegistry {
     }
 
     pub(crate) fn limit_of(&self, key: SettingKey) -> Option<&Limit> {
-        self.limits
-            .binary_search_by_key(&key, |(held, _)| *held)
-            .ok()
-            .and_then(|at| self.limits.get(at))
-            .map(|(_, limit)| limit)
+        sorted_get(&self.limits, key)
     }
 
     // ----- resolution ------------------------------------------------------------------
@@ -622,8 +615,13 @@ impl SettingsRegistry {
                         platform: 0,
                         auto: matches!(entry.value, EntryValue::Auto),
                     };
-                    visit_entry(position, entry, visit)
+                    visit_entry(position, &entry.value, entry.origin, visit)
                 })
+            };
+        let group = self.group_profile(key, ctx);
+        let profile =
+            |source: Source, visit: &mut dyn FnMut(Position, CandidateRef<'_>) -> bool| {
+                self.visit_profile(key, source, group, visit)
             };
         if let (Some(context), true) = (context, info.decl.simulation)
             && let Some(authority) = context.authority
@@ -640,7 +638,7 @@ impl SettingsRegistry {
         let common = self.session.get(key.index()).and_then(Option::as_ref);
         if direct(Source::Session, true, aimed, visit)
             || direct(Source::Session, false, common, visit)
-            || self.visit_profile(key, ctx, Source::Session, visit)
+            || profile(Source::Session, visit)
         {
             return;
         }
@@ -651,7 +649,7 @@ impl SettingsRegistry {
         let common = self.user.get(key.index()).and_then(Option::as_ref);
         if direct(Source::User, true, own_user, visit)
             || direct(Source::User, false, common, visit)
-            || self.visit_profile(key, ctx, Source::User, visit)
+            || profile(Source::User, visit)
         {
             return;
         }
@@ -659,9 +657,7 @@ impl SettingsRegistry {
         let scene = matches!(ctx, Ctx::Track(_))
             .then(|| context.and_then(|c| c.own.get(key)))
             .flatten();
-        if direct(Source::Scene, false, scene, visit)
-            || self.visit_profile(key, ctx, Source::Scene, visit)
-        {
+        if direct(Source::Scene, false, scene, visit) || profile(Source::Scene, visit) {
             return;
         }
         // The platforms that apply, the last of the order first.
@@ -677,16 +673,16 @@ impl SettingsRegistry {
                         platform: state.rank.unwrap_or_default(),
                         auto: matches!(entry.value, EntryValue::Auto),
                     };
-                    if visit_entry(position, entry, visit) {
+                    if visit_entry(position, &entry.value, entry.origin, visit) {
                         return;
                     }
                 }
             }
         }
-        if self.visit_profile(key, ctx, Source::Platform, visit)
+        if profile(Source::Platform, visit)
             || direct(Source::Project, false, self.project.get(key), visit)
-            || self.visit_profile(key, ctx, Source::Project, visit)
-            || self.visit_profile(key, ctx, Source::Declared, visit)
+            || profile(Source::Project, visit)
+            || profile(Source::Declared, visit)
         {
             return;
         }
@@ -698,13 +694,29 @@ impl SettingsRegistry {
         );
     }
 
-    /// The value the profiles chosen in `source` give `key` in `ctx`, if any: the free
-    /// profiles first, the strongest first, then the profile of its group.
-    fn visit_profile(
+    /// The profile of the group of `key` chosen in `ctx`, when it gives `key` a value: the
+    /// source its selector takes its value from, the selector, the entry.
+    fn group_profile(
         &self,
         key: SettingKey,
         ctx: Ctx,
+    ) -> Option<(Source, SettingKey, &profiles::ProfileEntry)> {
+        let selector = self.info(key)?.group_selector?;
+        let state = self.resolved_at(selector, self.ctx_for(selector, ctx))?;
+        let SettingValue::Name(name) = state.value else {
+            return None;
+        };
+        let entry = self.book.find(selector, name)?.get(key)?;
+        Some((state.position.source(), selector, entry))
+    }
+
+    /// The value the profiles chosen in `source` give `key`, if any: the free profiles first,
+    /// the strongest first, then `group`, the profile of its group.
+    fn visit_profile(
+        &self,
+        key: SettingKey,
         source: Source,
+        group: Option<(Source, SettingKey, &profiles::ProfileEntry)>,
         visit: &mut dyn FnMut(Position, CandidateRef<'_>) -> bool,
     ) -> bool {
         for &selector in &self.book.free_order {
@@ -718,49 +730,21 @@ impl SettingsRegistry {
                     .free(selector)
                     .and_then(|profile| profile.get(key))
             {
-                return visit_profile_entry(Position::Profile { source, selector }, entry, visit);
+                let position = Position::Profile { source, selector };
+                return visit_entry(position, &entry.value, entry.origin, visit);
             }
         }
-        let Some(selector) = self.info(key).and_then(|info| info.group_selector) else {
-            return false;
-        };
-        let Some(state) = self.resolved_at(selector, self.ctx_for(selector, ctx)) else {
-            return false;
-        };
-        if state.position.source() != source {
-            return false;
-        }
-        let SettingValue::Name(name) = state.value else {
-            return false;
-        };
-        match self
-            .book
-            .find(selector, name)
-            .and_then(|profile| profile.get(key))
-        {
-            Some(entry) => {
-                visit_profile_entry(Position::Profile { source, selector }, entry, visit)
+        match group {
+            Some((chosen, selector, entry)) if chosen == source => {
+                let position = Position::Profile { source, selector };
+                visit_entry(position, &entry.value, entry.origin, visit)
             }
-            None => false,
+            _ => false,
         }
     }
 
-    /// The default of `key` in `ctx`: the value of the declaration, or that of its rule;
-    /// whether the rule gave a value out of its bounds.
-    pub(crate) fn default_value(&self, key: SettingKey, ctx: Ctx) -> (SettingValue, bool) {
-        match self.info(key).map(|info| info.decl.default) {
-            Some(DefaultRule::Derived { .. }) => self.derive(key, ctx),
-            Some(_) => (
-                self.info(key)
-                    .map_or(SettingValue::Empty, |info| info.declared.clone()),
-                false,
-            ),
-            None => (SettingValue::Empty, false),
-        }
-    }
-
-    /// The value of the rule of `key` in `ctx`, brought within its bounds; whether it had to
-    /// be.
+    /// The default of `key` in `ctx`: the value of the declaration, or that of its rule brought
+    /// within its bounds; whether the rule gave a value out of its bounds.
     pub(crate) fn derive(&self, key: SettingKey, ctx: Ctx) -> (SettingValue, bool) {
         let Some(info) = self.info(key) else {
             return (SettingValue::Empty, false);
@@ -807,7 +791,7 @@ impl SettingsRegistry {
                     }
                     self.derive(key, ctx)
                 }
-                CandidateRef::Default => self.default_value(key, ctx),
+                CandidateRef::Default => self.derive(key, ctx),
             };
             found = Some((position, value, derived_clamped));
             true
@@ -836,25 +820,16 @@ pub(crate) enum CandidateRef<'a> {
     Default,
 }
 
+/// Visits the value of an entry of a source or of a profile.
 fn visit_entry(
     position: Position,
-    entry: &SourceEntry,
+    value: &EntryValue,
+    origin: ValueOrigin,
     visit: &mut dyn FnMut(Position, CandidateRef<'_>) -> bool,
 ) -> bool {
-    match &entry.value {
-        EntryValue::Value(value) => visit(position, CandidateRef::Value(value, entry.origin)),
-        EntryValue::Auto => visit(position, CandidateRef::Auto(entry.origin)),
-    }
-}
-
-fn visit_profile_entry(
-    position: Position,
-    entry: &profiles::ProfileEntry,
-    visit: &mut dyn FnMut(Position, CandidateRef<'_>) -> bool,
-) -> bool {
-    match &entry.value {
-        EntryValue::Value(value) => visit(position, CandidateRef::Value(value, entry.origin)),
-        EntryValue::Auto => visit(position, CandidateRef::Auto(entry.origin)),
+    match value {
+        EntryValue::Value(value) => visit(position, CandidateRef::Value(value, origin)),
+        EntryValue::Auto => visit(position, CandidateRef::Auto(origin)),
     }
 }
 
@@ -1038,9 +1013,9 @@ pub(crate) fn copies_for(registry: &SettingsRegistry, ctx: Ctx) -> PublishedCopi
             let inner = registry.ctx_for(*key, ctx);
             if inner != Ctx::Common
                 && let Some(value) = registry.running_at(*key, inner)
-                && write_at(&mut *copy, info.field, info.key_slot, value).is_err()
             {
-                continue;
+                // A resolved value is of the kind of its setting: the write cannot miss.
+                let _ = write_at(&mut *copy, info.field, info.key_slot, value);
             }
         }
         copies.push(copy);

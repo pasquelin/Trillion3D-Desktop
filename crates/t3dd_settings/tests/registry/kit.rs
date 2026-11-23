@@ -373,79 +373,10 @@ static LOOP_SET: SettingSetDecl = SettingSetDecl {
     check: None,
 };
 
-impl Reflected for LoopSettings {
-    const VALUE_KIND: ValueKind = ValueKind::Composite;
-    const TYPE_DESC: &'static TypeDesc = &TypeDesc::structure(
-        "loop.settings",
-        1,
-        LOOP_FIELDS,
-        Some(boxed_default::<LoopSettings>),
-    );
-}
-
-impl Reflect for LoopSettings {
-    fn type_desc(&self) -> &'static TypeDesc {
-        Self::TYPE_DESC
-    }
-
-    fn field(&self, index: usize) -> Option<&dyn Reflect> {
-        match index {
-            0 => Some(&self.a),
-            1 => Some(&self.b),
-            _ => None,
-        }
-    }
-
-    fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
-        match index {
-            0 => Some(&mut self.a),
-            1 => Some(&mut self.b),
-            _ => None,
-        }
-    }
-
-    fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
-        copy_value(self, other)
-    }
-
-    fn visit(&self, visitor: &mut dyn ValueVisitor) {
-        visit_composite(self, visitor);
-    }
-}
-
-impl SettingSetValue for LoopSettings {
-    fn decl(&self) -> &'static SettingSetDecl {
-        &LOOP_SET
-    }
-
-    fn read(&self, field: FieldIndex) -> SettingValue {
-        match field.0 {
-            0 => self.a.to_value(),
-            1 => self.b.to_value(),
-            _ => SettingValue::Empty,
-        }
-    }
-
-    fn write(&mut self, field: FieldIndex, value: &SettingValue) -> Result<(), KindMismatch> {
-        match field.0 {
-            0 => self.a.assign(value),
-            1 => self.b.assign(value),
-            _ => Err(KindMismatch),
-        }
-    }
-
-    fn swap(&mut self, field: FieldIndex, value: &mut SettingValue) -> Result<(), KindMismatch> {
-        match field.0 {
-            0 => self.a.swap_value(value),
-            1 => self.b.swap_value(value),
-            _ => Err(KindMismatch),
-        }
-    }
-
-    fn clone_set(&self) -> Box<dyn SettingSetValue> {
-        Box::new(self.clone())
-    }
-}
+crate::sets::settings_set!(LoopSettings, LOOP_SET, "loop.settings", LOOP_FIELDS, [
+    0 => a,
+    1 => b,
+]);
 
 #[test]
 fn a_cycle_of_defaults_has_its_own_code() {
