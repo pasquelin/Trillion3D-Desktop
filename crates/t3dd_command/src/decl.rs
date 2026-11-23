@@ -307,6 +307,14 @@ pub type JobFn =
 /// documents; `JobStep::Continue` goes on at the next boundary, still one step.
 pub type ApplyFn =
     fn(&dyn Reflect, &mut dyn Reflect, &mut EditCtx<'_>) -> Result<JobStep, CommandError>;
+/// The scopes of a command whose class follows from its arguments (a batch, a script):
+/// checked by the gate once the arguments are read, against the grants of the caller;
+/// `true` when a person must confirm.
+pub type GateCheckFn = fn(
+    &crate::registry::Registry,
+    &dyn Reflect,
+    crate::endpoint::Grants,
+) -> Result<bool, CommandError>;
 /// The plan of a dry run: what the call would change, without applying anything.
 pub type PlanFn = fn(&dyn Reflect, &mut ObserveCtx<'_>) -> Result<Plan, CommandError>;
 /// A dynamic condition: `Err(unavailable)` with its reason and the command that unblocks.
@@ -439,6 +447,8 @@ pub struct CommandDecl {
     /// For a background job whose end touches the world: its application at the boundary
     /// of its track, as an internal continuation.
     pub apply: Option<ApplyFn>,
+    /// For a command whose class follows from its arguments: the check of its scopes.
+    pub gate_check: Option<GateCheckFn>,
 }
 
 impl CommandDecl {
@@ -479,6 +489,7 @@ impl CommandDecl {
             plan: None,
             available: None,
             apply: None,
+            gate_check: None,
         }
     }
 
@@ -589,6 +600,15 @@ impl CommandDecl {
     pub const fn applied_at_boundary(self, apply: ApplyFn) -> Self {
         Self {
             apply: Some(apply),
+            ..self
+        }
+    }
+
+    /// With the check of its scopes once its arguments are read: its class follows from
+    /// them.
+    pub const fn checked_by(self, check: GateCheckFn) -> Self {
+        Self {
+            gate_check: Some(check),
             ..self
         }
     }

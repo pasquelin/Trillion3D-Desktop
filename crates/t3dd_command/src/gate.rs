@@ -16,7 +16,7 @@ use crate::context::{CallSite, ControlCtx, ObserveCtx};
 use crate::decl::{
     Applied, CommandDecl, CommandId, Entry, Phase, Plan, PlayKind, Scope, WhenModuleOff,
 };
-use crate::endpoint::CallSource;
+use crate::endpoint::{CallSource, Grants};
 use crate::envelope::{CallKind, Envelope, Status, Warnings};
 use crate::error::{BUILT, CommandError, built};
 use crate::ids::{CallOrigin, InvocationId, SourceId, StepGroup};
@@ -260,6 +260,9 @@ static INVALID_ARGUMENTS: MessageTemplate = MessageTemplate::checked(
 impl Registry {
     /// The one gate. Never panics; always an envelope, now or through the outbound queue.
     pub fn call(&self, source: &mut CallSource, request: CallRequest<'_>) -> CallTicket {
+        if request.name == crate::batch::CALL_BY_NAME {
+            return self.call_by_name(source, &request);
+        }
         let invocation = source.next_invocation();
         let track = request.track.unwrap_or(MAIN_TRACK);
         let mut envelope = Box::new(Envelope::new(
@@ -294,23 +297,91 @@ impl Registry {
             .ok_or_else(|| self.unknown(request.name))?;
         envelope.command = Some(id);
         let decl = self.decl(id).ok_or_else(|| self.unknown(request.name))?;
-        let effect = decl.effect();
-        // 2. The scopes.
+        // 2. The scopes, 3. the availability; a command whose class follows from its
+        // arguments (a batch, a script) checks its scopes once they are read.
         if source.origin == CallOrigin::Network && decl.play != PlayKind::Input {
             return Err(CommandError::new(
                 codes::NOT_FROM_REMOTE,
                 t3dd_base::message!("a remote origin sends game actions only"),
             ));
         }
-        let granted = source.grants.grants(effect);
-        let confirm = source.grants.confirms(effect);
-        if !granted && !confirm {
+        let mut confirm = self.admit(id, decl, source.grants, decl.gate_check.is_none())?;
+        if let Some(available) = decl.available {
+            let mut warnings = Warnings::default();
+            let ctx = ObserveCtx {
+                site: CallSite {
+                    registry: self,
+                    track: envelope.track,
+                    tick: TickIndex(0),
+                    warnings: &mut warnings,
+                    source: None,
+                    gestures: None,
+                    steps: None,
+                    files: None,
+                },
+                world: None,
+            };
+            available(&ctx)?;
+        }
+        // 4. The arguments, then the stamp of a game action.
+        let args = match &request.args {
+            CallArgs::Json(text) => match crate::batch::nested_args_as_text(decl, text) {
+                Some(text) => read_args(decl, &text)?,
+                None => read_args(decl, text)?,
+            },
+            CallArgs::Value(value) => {
+                let mut copy = (decl.args.default_value.ok_or_else(internal)?)();
+                t3dd_reflect::copy_value(copy.as_mut(), value.as_ref()).map_err(|_| {
+                    built(
+                        codes::INVALID_ARGUMENTS,
+                        format!("the arguments are not of the type of {}", decl.name),
+                    )
+                })?;
+                copy
+            }
+        };
+        if let Some(check) = decl.gate_check {
+            confirm = check(self, args.as_ref(), source.grants)?;
+        }
+        self.finish_check(source, request, envelope, decl, id, args, confirm)
+    }
+
+    /// Whether `grants` hold the class `effect`: `true` when it waits for a person.
+    pub(crate) fn admit_class(
+        &self,
+        effect: crate::decl::Effect,
+        grants: Grants,
+    ) -> Result<bool, CommandError> {
+        if grants.grants(effect) {
+            return Ok(false);
+        }
+        if grants.confirms(effect) {
+            return Ok(true);
+        }
+        Err(CommandError::new(
+            codes::PERMISSION_DENIED,
+            t3dd_base::message!("this session is not granted a class of effect that this call needs"; hint_command = "session.info"),
+        ))
+    }
+
+    /// The scopes and the availability of `decl` for `grants`: whether it waits for a
+    /// person. `scopes`: whether its class is checked here (not for a command whose class
+    /// follows from its arguments).
+    pub(crate) fn admit(
+        &self,
+        id: crate::decl::CommandId,
+        decl: &'static CommandDecl,
+        grants: Grants,
+        scopes: bool,
+    ) -> Result<bool, CommandError> {
+        let effect = decl.effect();
+        let confirm = scopes && grants.confirms(effect);
+        if scopes && !grants.grants(effect) && !confirm {
             return Err(permission_denied(decl.name, effect.as_str()));
         }
-        if decl.admin && !source.grants.admin() {
+        if decl.admin && !grants.admin() {
             return Err(permission_denied(decl.name, "admin"));
         }
-        // 3. The availability.
         if let Some(module) = self.module_of(id)
             && self.module_on(module) == Some(false)
             && decl.when_module_off == WhenModuleOff::Refuse
@@ -336,37 +407,24 @@ impl Registry {
                 ),
             ));
         }
-        if let Some(available) = decl.available {
-            let mut warnings = Warnings::default();
-            let ctx = ObserveCtx {
-                site: CallSite {
-                    registry: self,
-                    track: envelope.track,
-                    tick: TickIndex(0),
-                    warnings: &mut warnings,
-                    source: None,
-                    gestures: None,
-                    steps: None,
-                    files: None,
-                },
-                world: None,
-            };
-            available(&ctx)?;
-        }
-        // 4. The arguments, then the stamp of a game action.
-        let args = match &request.args {
-            CallArgs::Json(text) => read_args(decl, text)?,
-            CallArgs::Value(value) => {
-                let mut copy = (decl.args.default_value.ok_or_else(internal)?)();
-                t3dd_reflect::copy_value(copy.as_mut(), value.as_ref()).map_err(|_| {
-                    built(
-                        codes::INVALID_ARGUMENTS,
-                        format!("the arguments are not of the type of {}", decl.name),
-                    )
-                })?;
-                copy
-            }
-        };
+        Ok(confirm)
+    }
+
+    /// The end of the gate: the journal of arguments, the stamp, the confirmation, the key.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the parts of a call checked so far, each borrowed apart"
+    )]
+    fn finish_check(
+        &self,
+        source: &mut CallSource,
+        request: &CallRequest<'_>,
+        envelope: &mut Envelope,
+        decl: &'static CommandDecl,
+        id: crate::decl::CommandId,
+        args: Box<dyn Reflect>,
+        confirm: bool,
+    ) -> Result<Checked, CommandError> {
         let canonical = serde_json::to_vec(&ValueToSerde(args.as_ref())).unwrap_or_default();
         let log_bytes = self.live.session_args_log_bytes.load(Ordering::Relaxed);
         envelope.args_ref = source.args_log.write(&canonical, log_bytes);

@@ -1,0 +1,455 @@
+//! The call by name and the batch (docs/design/commandes.md §3.7.2, §9.1). `command.call`
+//! is the meta-tool of the mode `search`: the gate unwraps it and runs the command it
+//! names, every step of the gate included, and answers that command's envelope.
+//! `command.run_batch` applies up to `command.batch_max_steps` calls at one boundary, the
+//! one of the track of its envelope, in order; a step cites the result of an earlier one by
+//! `{"$step": n, "pointer": "/p"}`. Atomic, it is all or nothing: one undo step per
+//! document touched, tied by the identity of the batch, and a failure undoes the steps
+//! already applied. Not a language: no loop, no condition, no variable.
+
+use core::sync::atomic::Ordering;
+
+use serde_json::Value;
+use t3dd_reflect::{FieldFlags, Reflect, ValueToSerde, value_as, value_as_mut};
+
+use crate::codes;
+use crate::context::{CallSite, ControlCtx, DestroyCtx, EditCtx, ObserveCtx, with_resource_mut};
+use crate::decl::{Applied, CommandDecl, Entry, HandlerResult, Phase, PlayKind, Scope};
+use crate::endpoint::{CallSource, Grants};
+use crate::envelope::{Envelope, Warnings};
+use crate::error::{CommandError, built};
+use crate::gate::{CallRequest, CallTicket};
+use crate::history::OpenDocuments;
+use crate::ids::{BatchId, StepGroup, StepScope};
+use crate::reflected::reflected_struct;
+use crate::registry::Registry;
+use crate::settings::LiveSettings;
+
+/// The name of the call by name, unwrapped by the gate.
+pub const CALL_BY_NAME: &str = "command.call";
+
+/// The name of the batch.
+pub const RUN_BATCH: &str = "command.run_batch";
+
+/// The key of a reference to the result of an earlier step.
+const STEP_KEY: &str = "$step";
+
+/// The key of the JSON pointer of a reference.
+const POINTER_KEY: &str = "pointer";
+
+reflected_struct! {
+    /// The arguments of `command.call`.
+    pub struct CallByNameArgs = "command.call_args" {
+        /// The command to call.
+        pub name: String [.with_length(1, 64)],
+        /// Its arguments: a JSON object, or its text.
+        pub args: String,
+        /// A dry run: the plan, nothing applied.
+        pub dry_run: bool,
+        /// How long to wait for a job, in milliseconds.
+        pub wait_ms: u32,
+        /// The key of request: a call sent again with the same key answers the first result.
+        pub request_key: Option<String> [.with_length(1, 128)],
+    }
+}
+
+reflected_struct! {
+    /// One step of a batch.
+    pub struct BatchStep = "command.batch_step" {
+        /// The command.
+        pub name: String [.with_length(1, 64)],
+        /// Its arguments: a JSON object, or its text; `{"$step": n, "pointer": "/p"}` cites
+        /// the result of the step `n`, before this one.
+        pub args: String,
+    }
+}
+
+reflected_struct! {
+    /// The arguments of `command.run_batch`.
+    pub struct BatchArgs = "command.batch_args" {
+        /// The steps, in order; at most `command.batch_max_steps`.
+        pub steps: Vec<BatchStep>,
+        /// All or nothing: a failure undoes the steps already applied.
+        pub atomic: bool,
+        /// Stop at the first failure (always so when atomic).
+        pub stop_on_error: bool,
+        /// The steps whose results are given back, by number; every step when empty.
+        pub returned as "return": Vec<u32>,
+    }
+}
+
+reflected_struct! {
+    /// What one step of a batch did.
+    pub struct BatchStepResult = "command.batch_step_result" {
+        /// The number of the step.
+        pub step: u32,
+        /// Its command.
+        pub name: String [.with_flags(FieldFlags::TRUSTED)],
+        /// `done`, `unchanged`, `failed`, or `rolled_back`.
+        pub status: String [.with_flags(FieldFlags::TRUSTED)],
+        /// The code of its error, when failed.
+        pub error: String [.with_flags(FieldFlags::TRUSTED)],
+        /// Its result, JSON.
+        pub result: String [.with_flags(FieldFlags::UNTRUSTED)],
+    }
+}
+
+reflected_struct! {
+    /// What a batch did.
+    pub struct BatchResult = "command.batch_result" {
+        /// `done`, `partial` (a step failed, the others kept), or `rolled_back`.
+        pub status: String [.with_flags(FieldFlags::TRUSTED)],
+        /// The group of its steps: `history.undo {group}` undoes them together.
+        pub group: u64,
+        /// The steps applied.
+        pub applied: u32,
+        /// The steps asked by `return`.
+        pub steps: Vec<BatchStepResult>,
+    }
+}
+
+/// The arguments of a command that carries arguments of other commands, with every nested
+/// `args` given as an object turned into its text; `None` for any other command.
+pub(crate) fn nested_args_as_text(decl: &'static CommandDecl, text: &str) -> Option<String> {
+    if decl.name != RUN_BATCH {
+        return None;
+    }
+    let mut value: Value = serde_json::from_str(text).ok()?;
+    let steps = value.get_mut("steps")?.as_array_mut()?;
+    for step in steps {
+        if let Some(args) = step.get_mut("args")
+            && (args.is_object() || args.is_array())
+        {
+            *args = Value::from(args.to_string());
+        }
+    }
+    Some(value.to_string())
+}
+
+impl Registry {
+    /// `command.call`: the command it names, through every step of the gate.
+    pub(crate) fn call_by_name(
+        &self,
+        source: &mut CallSource,
+        request: &CallRequest<'_>,
+    ) -> CallTicket {
+        let inner = match &request.args {
+            crate::gate::CallArgs::Json(text) => serde_json::from_str::<Value>(text)
+                .ok()
+                .filter(Value::is_object)
+                .map(|value| CallByNameArgs {
+                    name: value["name"].as_str().unwrap_or_default().to_owned(),
+                    args: match &value["args"] {
+                        Value::String(text) => text.clone(),
+                        Value::Null => String::new(),
+                        other => other.to_string(),
+                    },
+                    dry_run: value["dry_run"].as_bool().unwrap_or(false),
+                    wait_ms: value["wait_ms"]
+                        .as_u64()
+                        .and_then(|wait| u32::try_from(wait).ok())
+                        .unwrap_or(0),
+                    request_key: value["request_key"].as_str().map(str::to_owned),
+                }),
+            crate::gate::CallArgs::Value(value) => {
+                value_as::<CallByNameArgs>(value.as_ref()).cloned()
+            }
+        };
+        let mut refused = |error: CommandError| {
+            let mut envelope = Box::new(Envelope::new(
+                source.next_invocation(),
+                request.track.unwrap_or(crate::gate::MAIN_TRACK),
+                source.origin,
+                source.author,
+            ));
+            envelope.fail(error);
+            CallTicket::Ready(envelope)
+        };
+        let Some(inner) = inner else {
+            return refused(built(
+                codes::INVALID_ARGUMENTS,
+                "command.call takes {\"name\", \"args\"}".to_owned(),
+            ));
+        };
+        if inner.name == CALL_BY_NAME {
+            return refused(built(
+                codes::INVALID_ARGUMENTS,
+                "command.call does not call itself".to_owned(),
+            ));
+        }
+        let mut call = CallRequest::json(&inner.name, &inner.args).wait(inner.wait_ms);
+        if inner.dry_run || request.dry_run {
+            call = call.dry_run();
+        }
+        if let Some(track) = request.track {
+            call = call.on(track);
+        }
+        let key = inner.request_key.as_deref().or(request.request_key);
+        if let Some(key) = key {
+            call = call.key(key);
+        }
+        self.call(source, call)
+    }
+}
+
+/// The check of the scopes of a batch: every step, against the grants of the caller.
+pub(crate) fn check_batch(
+    registry: &Registry,
+    raw: &dyn Reflect,
+    grants: Grants,
+) -> Result<bool, CommandError> {
+    let args = value_as::<BatchArgs>(raw).ok_or_else(crate::gate::internal)?;
+    let max = LiveSettings::get(&registry.live.batch_max_steps);
+    if args.steps.len() > usize::try_from(max).unwrap_or(usize::MAX) {
+        return Err(CommandError::new(
+            codes::LIMIT_EXCEEDED,
+            t3dd_base::message!("a batch holds at most command.batch_max_steps steps"; hint_command = "setting.get"),
+        ));
+    }
+    let mut confirm = false;
+    for (number, step) in args.steps.iter().enumerate() {
+        confirm |= check_step(registry, step, grants, args.atomic)
+            .map_err(|error| at_step(number, &error))?;
+    }
+    Ok(confirm)
+}
+
+/// The check of one step: a command a batch may hold, granted to the caller, its arguments
+/// read when they cite no earlier step.
+fn check_step(
+    registry: &Registry,
+    step: &BatchStep,
+    grants: Grants,
+    atomic: bool,
+) -> Result<bool, CommandError> {
+    let id = registry
+        .find(&step.name)
+        .ok_or_else(|| registry.unknown(&step.name))?;
+    let decl = registry
+        .decl(id)
+        .ok_or_else(|| registry.unknown(&step.name))?;
+    let allowed = match decl.entry {
+        Entry::Observe(_) | Entry::Control(_) | Entry::Edit(_) => true,
+        Entry::Destroy(_) | Entry::External(_) => !atomic,
+        Entry::Persist(_) | Entry::Background { .. } | Entry::Play(_) => false,
+    };
+    if !allowed
+        || decl.scope != Scope::Track
+        || decl.phase == Phase::Background
+        || decl.play == PlayKind::Input
+        || decl.name == RUN_BATCH
+        || decl.name == CALL_BY_NAME
+    {
+        return Err(built(
+            codes::INVALID_ARGUMENTS,
+            format!(
+                "{} cannot be a step of a batch: a batch applies at one boundary, undoes what it applied, and holds no job, write of files, game action or global command",
+                decl.name
+            ),
+        ));
+    }
+    let confirm = registry.admit(id, decl, grants, true)?;
+    if !step.args.contains(STEP_KEY) {
+        crate::gate::read_args(decl, &step.args)?;
+    }
+    Ok(confirm)
+}
+
+/// An error of a step, said with its number.
+fn at_step(number: usize, error: &CommandError) -> CommandError {
+    built(error.code(), format!("step {number}: {}", error.0))
+}
+
+/// `command.run_batch`, at the boundary of its track.
+pub(crate) fn run_batch(
+    raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut EditCtx<'_>,
+) -> HandlerResult {
+    let args = value_as::<BatchArgs>(raw).ok_or_else(crate::gate::internal)?;
+    let registry = ctx.site.registry;
+    let batch = BatchId(registry.counters.batches.fetch_add(1, Ordering::Relaxed) + 1);
+    let scope = StepScope {
+        group: StepGroup::Batch(batch),
+        ..ctx.scope
+    };
+    let mut results: Vec<Option<Value>> = Vec::with_capacity(args.steps.len());
+    let mut report = BatchResult {
+        status: "done".to_owned(),
+        group: batch.0,
+        ..BatchResult::default()
+    };
+    for (number, step) in args.steps.iter().enumerate() {
+        let number = u32::try_from(number).unwrap_or(u32::MAX);
+        let wanted = args.returned.is_empty() || args.returned.contains(&number);
+        match run_step(ctx, &scope, step, &results) {
+            Ok((applied, value)) => {
+                report.applied += 1;
+                if wanted {
+                    report.steps.push(BatchStepResult {
+                        step: number,
+                        name: step.name.clone(),
+                        status: match applied {
+                            Applied::Done => "done",
+                            Applied::Unchanged => "unchanged",
+                        }
+                        .to_owned(),
+                        result: value.to_string(),
+                        ..BatchStepResult::default()
+                    });
+                }
+                results.push(Some(value));
+            }
+            Err(error) => {
+                if args.atomic {
+                    let EditCtx { world, steps, .. } = ctx;
+                    with_resource_mut::<OpenDocuments, _>(&mut **world, |documents| {
+                        steps.rollback_scope(&scope, documents)
+                    })??;
+                    return Err(at_step(usize::try_from(number).unwrap_or(0), &error));
+                }
+                report.status = "partial".to_owned();
+                report.steps.push(BatchStepResult {
+                    step: number,
+                    name: step.name.clone(),
+                    status: "failed".to_owned(),
+                    error: error.code().as_str().to_owned(),
+                    ..BatchStepResult::default()
+                });
+                results.push(None);
+                if args.stop_on_error {
+                    break;
+                }
+            }
+        }
+    }
+    *value_as_mut::<BatchResult>(out).ok_or_else(crate::gate::internal)? = report;
+    Ok(Applied::Done)
+}
+
+/// Runs one step of a batch on the world of the batch, under the scope of the batch.
+fn run_step(
+    ctx: &mut EditCtx<'_>,
+    scope: &StepScope,
+    step: &BatchStep,
+    results: &[Option<Value>],
+) -> Result<(Applied, Value), CommandError> {
+    let registry = ctx.site.registry;
+    let decl = registry
+        .find(&step.name)
+        .and_then(|id| registry.decl(id))
+        .ok_or_else(|| registry.unknown(&step.name))?;
+    let text = if step.args.contains(STEP_KEY) {
+        let mut value: Value = serde_json::from_str(&step.args)
+            .map_err(|error| built(codes::INVALID_ARGUMENTS, error.to_string()))?;
+        cite(&mut value, results)?;
+        value.to_string()
+    } else {
+        step.args.clone()
+    };
+    let args = crate::gate::read_args(decl, &text)?;
+    let mut result = (decl
+        .result
+        .default_value
+        .ok_or_else(crate::gate::internal)?)();
+    let mut warnings = Warnings::default();
+    let site = CallSite {
+        registry,
+        track: ctx.site.track,
+        tick: ctx.site.tick,
+        warnings: &mut warnings,
+        source: None,
+        gestures: None,
+        steps: None,
+        files: None,
+    };
+    let applied = match decl.entry {
+        Entry::Observe(handler) => handler(
+            args.as_ref(),
+            result.as_mut(),
+            &mut ObserveCtx {
+                site,
+                world: Some(&*ctx.world),
+            },
+        ),
+        Entry::Control(handler) => handler(
+            args.as_ref(),
+            result.as_mut(),
+            &mut ControlCtx {
+                site,
+                world: Some(&mut *ctx.world),
+            },
+        ),
+        Entry::Destroy(handler) => handler(
+            args.as_ref(),
+            result.as_mut(),
+            &mut DestroyCtx {
+                site,
+                world: Some(&mut *ctx.world),
+            },
+        ),
+        Entry::Edit(handler) => {
+            let mut inner = EditCtx {
+                site,
+                world: &mut *ctx.world,
+                steps: &mut *ctx.steps,
+                ids: &mut *ctx.ids,
+                scope: StepScope {
+                    label: decl.name,
+                    ..*scope
+                },
+                gesture: None,
+                undo: None,
+                again: false,
+            };
+            let applied = handler(args.as_ref(), result.as_mut(), &mut inner);
+            if inner.again {
+                return Err(built(
+                    codes::INVALID_ARGUMENTS,
+                    format!(
+                        "{} goes on over several boundaries: it is not a step of a batch",
+                        decl.name
+                    ),
+                ));
+            }
+            applied
+        }
+        _ => Err(crate::gate::internal()),
+    }?;
+    for code in warnings.codes() {
+        ctx.site.warn(*code);
+    }
+    let value = serde_json::to_value(ValueToSerde(result.as_ref())).unwrap_or(Value::Null);
+    Ok((applied, value))
+}
+
+/// Replaces every reference `{"$step": n, "pointer": "/p"}` of `value` by the value it cites.
+fn cite(value: &mut Value, results: &[Option<Value>]) -> Result<(), CommandError> {
+    match value {
+        Value::Object(map) if map.contains_key(STEP_KEY) => {
+            let step = map
+                .get(STEP_KEY)
+                .and_then(Value::as_u64)
+                .and_then(|step| usize::try_from(step).ok())
+                .ok_or_else(|| dangling("the number of the step is not a number"))?;
+            let pointer = map.get(POINTER_KEY).and_then(Value::as_str).unwrap_or("");
+            let cited = results
+                .get(step)
+                .and_then(Option::as_ref)
+                .ok_or_else(|| dangling("the step cited did not run before, or failed"))?
+                .pointer(pointer)
+                .ok_or_else(|| dangling("the pointer names nothing in the result cited"))?
+                .clone();
+            *value = cited;
+            Ok(())
+        }
+        Value::Object(map) => map.values_mut().try_for_each(|inner| cite(inner, results)),
+        Value::Array(items) => items.iter_mut().try_for_each(|inner| cite(inner, results)),
+        _ => Ok(()),
+    }
+}
+
+/// A reference that names nothing.
+fn dangling(what: &str) -> CommandError {
+    built(codes::REF_DANGLING, what.to_owned())
+}

@@ -32,6 +32,7 @@
     doc = "```compile_fail\nuse t3dd_command::PairQueue;\n```"
 )]
 
+mod batch;
 mod boundary;
 mod catalog;
 pub mod codes;
@@ -53,6 +54,7 @@ mod record;
 mod reflected;
 mod registry;
 mod schema;
+mod scripts;
 mod search;
 pub mod settings;
 
@@ -64,6 +66,9 @@ mod play_log;
 #[cfg(test)]
 mod tests;
 
+pub use batch::{
+    BatchArgs, BatchResult, BatchStep, BatchStepResult, CALL_BY_NAME, CallByNameArgs, RUN_BATCH,
+};
 pub use boundary::{
     BoundaryInput, BoundaryReads, BoundaryReport, GlobalInput, ReadReport, SentCommandSink,
     TrackCommands, apply_global_writes, apply_surface_writes, boundary_read_count, not_sendable,
@@ -76,11 +81,11 @@ pub use context::{
     PlayCtx, WorldAccess, WorldRead, with_resource, with_resource_mut,
 };
 pub use decl::{
-    Applied, AvailableFn, Capabilities, CommandDecl, CommandId, CommandRef, CommandSet, ControlFn,
-    Deprecation, DestroyFn, EditFn, Effect, Entry, Example, ExternalFn, HandlerResult, JobFn,
-    JobPriority, JobStep, ObserveFn, PLAY_ARGS_MAX_BYTES, PersistFn, Phase, Plan, PlanFn, PlayArgs,
-    PlayFn, PlayInput, PlayKind, Resumable, Scope, SystemSendable, TopicDecl, TypedCommand,
-    UndoKind, WhenModuleOff,
+    Applied, ApplyFn, AvailableFn, Capabilities, CommandDecl, CommandId, CommandRef, CommandSet,
+    ControlFn, Deprecation, DestroyFn, EditFn, Effect, Entry, Example, ExternalFn, GateCheckFn,
+    HandlerResult, JobFn, JobPriority, JobStep, ObserveFn, PLAY_ARGS_MAX_BYTES, PersistFn, Phase,
+    Plan, PlanFn, PlayArgs, PlayFn, PlayInput, PlayKind, Resumable, Scope, SystemSendable,
+    TopicDecl, TypedCommand, UndoKind, WhenModuleOff,
 };
 pub use endpoint::{CallSource, Grants};
 pub use envelope::{Envelope, RESULT_FORMAT, Status, UndoRef, WARNINGS_MAX, Warnings};
@@ -106,8 +111,9 @@ pub use pair_queue::{PairConsumer, PairQueue, PairSlot};
 #[cfg(not(target_family = "wasm"))]
 pub use persist::NativeFiles;
 pub use persist::{
-    FileWrite, MemoryStorage, StorageBackend, StorageError, StoragePath, StorageRoot, WrittenFile,
-    WrittenFiles,
+    FileWrite, MemoryStorage, StorageAnswer, StorageBackend, StorageCalls, StorageError,
+    StorageLog, StorageOp, StoragePath, StorageResult, StorageRoot, StorageStart, StorageTicket,
+    StorageWake, WrittenFile, WrittenFiles,
 };
 pub use play::{
     Admission, AudioClockId, DUPLICATE_WINDOW, DateKind, DateTarget, LatePolicy, PlayBindings,
@@ -124,5 +130,6 @@ pub use registry::{HostFacts, OutboundWaker, Registry, RegistryBuilder, ShippedO
 pub use schema::{
     SCHEMA_DIALECT, SchemaStyle, envelope_schema, schema_of, unclassified_text_fields,
 };
+pub use scripts::{ExportArgs, ExportResult, ScriptReport, ScriptRunArgs, ScriptTiming};
 pub use search::{SHIPPED_SYNONYMS, SynonymError, parse_synonyms};
 pub use settings::{BoundaryBudget, CommandSettingsChanged, CommandSettingsValues, PersistSync};

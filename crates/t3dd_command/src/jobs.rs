@@ -237,6 +237,10 @@ pub struct JobControl {
     pub(crate) track: TrackId,
     /// The job is done and its end waits for a place in the queue of its track.
     pub(crate) ending: bool,
+    /// What the job keeps between its steps, in the process.
+    pub(crate) state: Option<Box<dyn core::any::Any + Send>>,
+    /// The step asked not to be taken again before a wake (`JobCtx::sleep`).
+    pub(crate) sleeping: bool,
 }
 
 impl JobControl {
@@ -436,6 +440,8 @@ impl Registry {
                 invocation: envelope.invocation,
                 track: envelope.track,
                 ending: false,
+                state: None,
+                sleeping: false,
             },
             priority: decl.priority,
         };
@@ -500,6 +506,10 @@ impl Registry {
             task.envelope.warnings.push(*code);
         }
         match outcome {
+            Ok(JobStep::Continue) if task.control.sleeping => {
+                task.control.sleeping = false;
+                self.park(slot, task)
+            }
             Ok(JobStep::Continue) => JobPoll::Continue(task),
             Ok(JobStep::Done) if task.decl.apply.is_some() => {
                 task.control.ending = true;
@@ -925,21 +935,31 @@ impl Registry {
     pub fn service_storage(&self) -> usize {
         let mut taken = 0;
         self.storage().woken(&mut |wake| {
-            let Some(slot) = job_of(wake).and_then(|id| self.jobs.slot(id)) else {
-                return;
-            };
-            slot.storage_woken.store(true, Ordering::Release);
-            let Some(runner) = self.runner.get() else {
-                return;
-            };
-            if let Some(task) = slot.parked.pop() {
+            if let Some(id) = job_of(wake)
+                && self.wake_job(id)
+            {
                 taken += 1;
-                if runner.spawn(task).is_err() {
-                    self.counters.lost_jobs.fetch_add(1, Ordering::Relaxed);
-                }
             }
         });
         taken
+    }
+
+    /// Takes a parked job again: what it waited on came. `true` when it was parked.
+    pub(crate) fn wake_job(&self, id: JobId) -> bool {
+        let Some(slot) = self.jobs.slot(id) else {
+            return false;
+        };
+        slot.storage_woken.store(true, Ordering::Release);
+        let Some(runner) = self.runner.get() else {
+            return false;
+        };
+        let Some(task) = slot.parked.pop() else {
+            return false;
+        };
+        if runner.spawn(task).is_err() {
+            self.counters.lost_jobs.fetch_add(1, Ordering::Relaxed);
+        }
+        true
     }
 
     /// Answers the waits of `source` whose job ended or whose deadline passed: never a

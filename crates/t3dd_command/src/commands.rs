@@ -477,25 +477,6 @@ fn session_list_calls(
     Ok(Applied::Done)
 }
 
-fn session_export_script(
-    raw: &dyn Reflect,
-    out: &mut dyn Reflect,
-    ctx: &mut ObserveCtx<'_>,
-) -> HandlerResult {
-    let track = track_of(args::<TrackArgs>(raw)?.track);
-    let registry = ctx.site.registry;
-    let source = ctx.site.source.as_deref().ok_or_else(|| {
-        built(
-            codes::UNAVAILABLE,
-            "an export reads the calls of its own source".to_owned(),
-        )
-    })?;
-    let seed = (registry.host.session_seed, 0);
-    let script = registry.export_script(source, track, seed)?;
-    result::<JsonText>(out)?.json = script.to_text();
-    Ok(Applied::Done)
-}
-
 reflected_struct! {
     /// A script, given whole.
     pub struct ScriptArgs = "script.args" {
@@ -1606,13 +1587,62 @@ static SESSION_LIST_CALLS: CommandDecl = CommandDecl::new(
 .examples(EMPTY);
 static SESSION_EXPORT_SCRIPT: CommandDecl = CommandDecl::new(
     "session.export_script",
-    "Export the calls of this source as a script that replays them.",
-    desc!(TrackArgs),
-    desc!(JsonText),
-    Entry::Observe(session_export_script),
+    "Export the calls of this source as a script that replays them, or write it to a path.",
+    desc!(crate::scripts::ExportArgs),
+    desc!(crate::scripts::ExportResult),
+    Entry::Observe(crate::scripts::export_script),
 )
 .phase(Phase::Immediate)
-.examples(EMPTY);
+.examples(EMPTY)
+.checked_by(crate::scripts::check_export);
+static SCRIPT_RUN: CommandDecl = CommandDecl::new(
+    "script.run",
+    "Replay a script in a job: its calls at their recorded step or as soon as possible; a report.",
+    desc!(crate::scripts::ScriptRunArgs),
+    desc!(crate::scripts::ScriptReport),
+    Entry::Background {
+        effect: crate::decl::Effect::Edit,
+        run: crate::scripts::script_run,
+    },
+)
+.job(
+    crate::decl::JobPriority::Background,
+    crate::decl::Resumable::None,
+)
+.examples(&[Example {
+    args: "{\"script\":\"t3dd.script.v1\\n\",\"timing\":\"asap\"}",
+    result: None,
+}])
+.plan(plan_by_name)
+.errors(&[&codes::CHECKPOINT_MISMATCH])
+.checked_by(crate::scripts::check_script);
+static COMMAND_CALL: CommandDecl = CommandDecl::new(
+    crate::batch::CALL_BY_NAME,
+    "Call a command by its name, with its arguments: the envelope of that command.",
+    desc!(crate::batch::CallByNameArgs),
+    desc!(NoResult),
+    Entry::Observe(call_by_name_unwrapped),
+)
+.phase(Phase::Immediate)
+.examples(&[Example {
+    args: "{\"name\":\"command.list\",\"args\":\"{}\"}",
+    result: None,
+}])
+.checked_by(check_call_by_name);
+static COMMAND_RUN_BATCH: CommandDecl = CommandDecl::new(
+    crate::batch::RUN_BATCH,
+    "Apply several calls at one boundary, in order, all or nothing when atomic; one result.",
+    desc!(crate::batch::BatchArgs),
+    desc!(crate::batch::BatchResult),
+    Entry::Edit(crate::batch::run_batch),
+)
+.examples(&[Example {
+    args: "{\"steps\":[{\"name\":\"command.list\",\"args\":\"{}\"}],\"atomic\":true}",
+    result: None,
+}])
+.plan(plan_by_name)
+.errors(&[&codes::REF_DANGLING, &codes::LIMIT_EXCEEDED])
+.checked_by(crate::batch::check_batch);
 static SCRIPT_VALIDATE: CommandDecl = CommandDecl::new(
     "script.validate",
     "Check a script before running it: names, modules, arguments, by line.",
@@ -2084,6 +2114,9 @@ pub static CORE_SET: CommandSet = CommandSet {
         &SESSION_LIST_CALLS,
         &SESSION_EXPORT_SCRIPT,
         &SCRIPT_VALIDATE,
+        &SCRIPT_RUN,
+        &COMMAND_CALL,
+        &COMMAND_RUN_BATCH,
         &JOB_STATUS,
         &JOB_WAIT,
         &JOB_CANCEL,
@@ -2132,6 +2165,24 @@ pub static CORE_SET: CommandSet = CommandSet {
         &EVENT_GAP,
     ],
 };
+
+/// `command.call` never reaches a handler: the gate unwraps it.
+fn call_by_name_unwrapped(
+    _raw: &dyn Reflect,
+    _out: &mut dyn Reflect,
+    _ctx: &mut ObserveCtx<'_>,
+) -> HandlerResult {
+    Err(crate::gate::internal())
+}
+
+/// `command.call` takes the scopes of the command it names, checked when the gate runs it.
+fn check_call_by_name(
+    _registry: &Registry,
+    _raw: &dyn Reflect,
+    _grants: crate::endpoint::Grants,
+) -> Result<bool, CommandError> {
+    Ok(false)
+}
 
 /// The names of the reads that node 1 plays, not node 2: they read the history, which node 1
 /// holds.

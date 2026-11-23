@@ -5,7 +5,7 @@
 //! gate reads, never the catalogue.
 
 use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 use t3dd_base::{HostKind, HostProfile, KnownModule, MonotonicClock, SessionSeed, TrackId};
@@ -154,6 +154,10 @@ pub(crate) struct Counters {
     pub(crate) busy_refusals: AtomicU64,
     /// Jobs the runner refused to take again: they stay running, never ended.
     pub(crate) lost_jobs: AtomicU64,
+    /// The batches drawn: the identity of the next one.
+    pub(crate) batches: AtomicU64,
+    /// The replays of scripts drawn: the number of the next run.
+    pub(crate) script_runs: AtomicU32,
 }
 
 /// The registry, frozen; its catalogue built once.
@@ -178,6 +182,7 @@ pub struct Registry {
     pub(crate) events: EventHub,
     pub(crate) confirmations: Confirmations,
     pub(crate) counters: Counters,
+    pub(crate) scripts: crate::scripts::ScriptInboxes,
     pub(crate) clock: MonotonicClock,
     pub(crate) error_codes: Box<[t3dd_base::ErrorCode]>,
 }
@@ -438,6 +443,7 @@ impl RegistryBuilder {
             events: EventHub::new(self.sets.iter().flat_map(|set| set.topics.iter().copied())),
             confirmations: Confirmations::new(self.settings.confirmation_max_pending),
             counters: Counters::default(),
+            scripts: crate::scripts::ScriptInboxes::default(),
             clock: MonotonicClock::start(),
             error_codes: error_codes.into_boxed_slice(),
         };
@@ -754,9 +760,6 @@ impl Registry {
 
     /// Takes the next envelope that waits for its caller: the one consumer of the outbound
     /// queue (the endpoint or the interface).
-    pub fn take_outbound(&self) -> Option<Box<Envelope>> {
-        self.outbound.pop()
-    }
 
     /// The time base registered under `name`.
     pub fn time_base(

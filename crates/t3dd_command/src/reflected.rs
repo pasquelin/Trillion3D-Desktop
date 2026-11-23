@@ -3,6 +3,17 @@
 //! derivation of `t3dd_reflect` would write them (a descriptor written by hand is worth a
 //! derived one). The documentation of each field is its texts, at the level "texts".
 
+/// The stable name of a field: its own, or the one given after `as` (a name that is a
+/// keyword of Rust, `return`).
+macro_rules! field_name {
+    ($field:ident) => {
+        stringify!($field)
+    };
+    ($field:ident $rename:literal) => {
+        $rename
+    };
+}
+
 /// Counts the fields given, as a constant.
 macro_rules! count_fields {
     () => { 0_usize };
@@ -11,14 +22,15 @@ macro_rules! count_fields {
 
 /// A structure of named fields with its descriptor and its `Reflect`. Each field gives its
 /// type, and may refine its descriptor with a chain of builder calls in brackets
-/// (`[.with_range(…)]`). The structure derives `Clone`, `Debug`, `Default` and `PartialEq`.
+/// (`[.with_range(…)]`), and take a stable name of its own (`as "return"`). The structure
+/// derives `Clone`, `Debug`, `Default` and `PartialEq`.
 macro_rules! reflected_struct {
     (
         $(#[doc = $doc:literal])*
         $vis:vis struct $name:ident = $stable:literal {
             $(
                 $(#[doc = $fdoc:literal])*
-                $fvis:vis $field:ident : $ty:ty $([ $($chain:tt)* ])?
+                $fvis:vis $field:ident $(as $rename:literal)? : $ty:ty $([ $($chain:tt)* ])?
             ),* $(,)?
         }
     ) => {
@@ -35,7 +47,7 @@ macro_rules! reflected_struct {
             /// The descriptors of the fields, in order.
             const FIELDS: &'static [t3dd_reflect::FieldDesc] = &[
                 $(
-                    t3dd_reflect::FieldDesc::of::<$ty>(stringify!($field))
+                    t3dd_reflect::FieldDesc::of::<$ty>($crate::reflected::field_name!($field $($rename)?))
                         $($($chain)*)?
                         .with_texts(&t3dd_reflect::FieldTexts::documented(concat!($($fdoc),*))),
                 )*
@@ -199,4 +211,4 @@ macro_rules! reflected_choice {
     };
 }
 
-pub(crate) use {count_fields, reflected_choice, reflected_struct};
+pub(crate) use {count_fields, field_name, reflected_choice, reflected_struct};

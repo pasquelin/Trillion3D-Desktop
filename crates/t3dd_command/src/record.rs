@@ -363,6 +363,7 @@ impl Registry {
         source: &CallSource,
         track: TrackId,
         seed: (SessionSeed, u64),
+        steps: (Option<u64>, Option<u64>),
     ) -> Result<Script, CommandError> {
         let mut script = Script {
             header: ScriptHeader {
@@ -377,7 +378,10 @@ impl Registry {
         let calls = self.calls(track);
         let first = calls.first().map_or(0, |call| call.tick);
         for (number, call) in calls.iter().enumerate() {
-            if SourceId::from_word(call.source) != source.id() {
+            if SourceId::from_word(call.source) != source.id()
+                || steps.0.is_some_and(|from| call.tick < from)
+                || steps.1.is_some_and(|to| call.tick > to)
+            {
                 continue;
             }
             let Some(decl) = self.decl(crate::decl::CommandId(call.command)) else {
@@ -457,6 +461,7 @@ pub struct ScriptRun {
     results: Vec<LineResult>,
     stopped: Option<CommandError>,
     stop_on_error: bool,
+    asap: bool,
 }
 
 impl ScriptRun {
@@ -471,7 +476,19 @@ impl ScriptRun {
             results: Vec::new(),
             stopped: None,
             stop_on_error,
+            asap: false,
         }
+    }
+
+    /// Each call given as soon as the one before answered, not at its recorded step.
+    pub fn asap(mut self) -> Self {
+        self.asap = true;
+        self
+    }
+
+    /// Whether calls given are waiting for their answer.
+    pub fn answers_awaited(&self) -> bool {
+        !self.waiting.is_empty()
     }
 
     /// The source of identities the replay installs for its duration.
@@ -495,7 +512,7 @@ impl ScriptRun {
         while let Some(line) = self.script.lines.get(self.next) {
             match line {
                 ScriptLine::Checkpoint(checkpoint) => {
-                    if checkpoint.at <= elapsed {
+                    if self.asap || checkpoint.at <= elapsed {
                         self.next += 1;
                         let ScriptLine::Checkpoint(checkpoint) = &self.script.lines[self.next - 1]
                         else {
@@ -506,7 +523,12 @@ impl ScriptRun {
                     return None;
                 }
                 ScriptLine::Call(call) => {
-                    if call.tick.is_some_and(|at| at > elapsed) {
+                    let early = if self.asap {
+                        !self.waiting.is_empty()
+                    } else {
+                        call.tick.is_some_and(|at| at > elapsed)
+                    };
+                    if early {
                         return None;
                     }
                     let call = call.clone();

@@ -1,0 +1,419 @@
+//! Scripts as commands (docs/design/commandes.md §3.8.3, §9.1): `script.run` replays a
+//! script in a job, its calls through the one gate under a derived source; their envelopes
+//! come back to the job, not to the endpoint, and wake it. `session.export_script` gives the
+//! calls of its source as a script, or writes it to a logical path through a job.
+
+use core::sync::atomic::Ordering;
+use std::sync::Mutex;
+
+use t3dd_base::TickIndex;
+use t3dd_reflect::{FieldFlags, NumericRange, Reflect, value_as, value_as_mut};
+
+use crate::codes;
+use crate::context::{JobCtx, ObserveCtx, PersistCtx};
+use crate::decl::{Applied, CommandDecl, Entry, HandlerResult, JobStep};
+use crate::endpoint::Grants;
+use crate::envelope::Envelope;
+use crate::error::{CommandError, built};
+use crate::gate::MAIN_TRACK;
+use crate::ids::JobId;
+use crate::persist::{self, StoragePath};
+use crate::record::{Script, ScriptLine, ScriptRun};
+use crate::reflected::{reflected_choice, reflected_struct};
+use crate::registry::Registry;
+
+/// The first number of the replays `script.run` draws: above those a host draws itself.
+const SCRIPT_RUN_BASE: u32 = 1 << 31;
+
+/// The replays of `script.run` running, and the answers of their calls not yet read.
+#[derive(Default)]
+pub(crate) struct ScriptInboxes {
+    /// How many run: zero, and an envelope goes out without a lock.
+    active: core::sync::atomic::AtomicU32,
+    inboxes: Mutex<Vec<ScriptInbox>>,
+}
+
+struct ScriptInbox {
+    run: u32,
+    job: JobId,
+    answers: Vec<Box<Envelope>>,
+}
+
+impl ScriptInboxes {
+    fn open(&self, run: u32, job: JobId) {
+        if let Ok(mut inboxes) = self.inboxes.lock() {
+            inboxes.push(ScriptInbox {
+                run,
+                job,
+                answers: Vec::new(),
+            });
+            self.active.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    fn close(&self, run: u32) {
+        if let Ok(mut inboxes) = self.inboxes.lock() {
+            let before = inboxes.len();
+            inboxes.retain(|inbox| inbox.run != run);
+            if inboxes.len() != before {
+                self.active.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+    }
+
+    fn take(&self, run: u32) -> Vec<Box<Envelope>> {
+        self.inboxes
+            .lock()
+            .ok()
+            .and_then(|mut inboxes| {
+                inboxes
+                    .iter_mut()
+                    .find(|inbox| inbox.run == run)
+                    .map(|inbox| core::mem::take(&mut inbox.answers))
+            })
+            .unwrap_or_default()
+    }
+}
+
+impl Registry {
+    /// The next envelope for the endpoint: the answers to the calls of a replay of
+    /// `script.run` go to its job instead, and wake it.
+    pub fn take_outbound(&self) -> Option<Box<Envelope>> {
+        loop {
+            let envelope = self.outbound.pop()?;
+            let run = envelope.invocation.source.run;
+            if run < SCRIPT_RUN_BASE || self.scripts.active.load(Ordering::Acquire) == 0 {
+                return Some(envelope);
+            }
+            let job = {
+                let Ok(mut inboxes) = self.scripts.inboxes.lock() else {
+                    return Some(envelope);
+                };
+                let Some(inbox) = inboxes.iter_mut().find(|inbox| inbox.run == run) else {
+                    return Some(envelope);
+                };
+                inbox.answers.push(envelope);
+                inbox.job
+            };
+            self.wake_job(job);
+        }
+    }
+}
+
+reflected_choice! {
+    /// When the calls of a replayed script are given.
+    pub enum ScriptTiming = "script.timing" {
+        /// At their recorded step, counted from the start of the replay.
+        Recorded = "recorded",
+        /// Each as soon as the one before answered.
+        Asap = "asap",
+    }
+}
+
+reflected_struct! {
+    /// The arguments of `script.run`.
+    pub struct ScriptRunArgs = "script.run_args" {
+        /// The script, `t3dd.script.v1`; or empty, and `path` names it.
+        pub script: String,
+        /// A logical path `root:relative` of the script, when `script` is empty.
+        pub path: String [.with_length(0, 4096).with_flags(FieldFlags::PATH)],
+        /// Stop at the first failed call.
+        pub stop_on_error: bool,
+        /// When the calls are given.
+        pub timing: ScriptTiming,
+    }
+}
+
+reflected_struct! {
+    /// What a replay did.
+    pub struct ScriptReport = "script.report" {
+        /// `done`, or `stopped` at a failure.
+        pub status: String [.with_flags(FieldFlags::TRUSTED)],
+        /// The code that stopped it.
+        pub stopped: String [.with_flags(FieldFlags::TRUSTED)],
+        /// The envelope of each call, JSON, in the order they answered.
+        pub lines: Vec<String> [.with_flags(FieldFlags::UNTRUSTED)],
+        /// The calls whose result differs from the one expected.
+        pub differs: u32,
+        /// The checkpoints met: the fingerprint of the world is checked by the host that
+        /// drives a replay, not by a job.
+        pub unchecked_checkpoints: u32,
+    }
+}
+
+/// What the job of `script.run` keeps between its steps.
+struct ScriptJob {
+    run: ScriptRun,
+    number: u32,
+    unchecked: u32,
+}
+
+/// The classes of the calls of a script, granted to its replay: each checked against the
+/// caller at the gate.
+fn grants_of(registry: &Registry, script: &Script) -> Grants {
+    let mut grants = Grants::NONE;
+    for line in &script.lines {
+        if let ScriptLine::Call(call) = line
+            && let Some(decl) = registry.find(&call.name).and_then(|id| registry.decl(id))
+        {
+            grants = grants.grant(decl.effect());
+            if decl.admin {
+                grants = grants.grant_admin();
+            }
+        }
+    }
+    grants
+}
+
+/// The check of the scopes of `script.run`: every call of a script given whole, against
+/// the grants of the caller; a script named by a path is checked line by line when it runs.
+pub(crate) fn check_script(
+    registry: &Registry,
+    raw: &dyn Reflect,
+    grants: Grants,
+) -> Result<bool, CommandError> {
+    let args = value_as::<ScriptRunArgs>(raw).ok_or_else(crate::gate::internal)?;
+    if args.script.is_empty() {
+        if args.path.is_empty() {
+            return Err(built(
+                codes::INVALID_ARGUMENTS,
+                "script.run takes a script or a path".to_owned(),
+            ));
+        }
+        return registry.admit_class(crate::decl::Effect::Persist, grants);
+    }
+    let script = Script::parse(&args.script)?;
+    let mut confirm = false;
+    for line in &script.lines {
+        if let ScriptLine::Call(call) = line {
+            let id = registry
+                .find(&call.name)
+                .ok_or_else(|| registry.unknown(&call.name))?;
+            let decl = registry
+                .decl(id)
+                .ok_or_else(|| registry.unknown(&call.name))?;
+            confirm |= registry.admit(id, decl, grants, true)?;
+        }
+    }
+    Ok(confirm)
+}
+
+/// `script.run`: one step of the replay.
+pub(crate) fn script_run(
+    raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut JobCtx<'_>,
+) -> Result<JobStep, CommandError> {
+    let args = value_as::<ScriptRunArgs>(raw).ok_or_else(crate::gate::internal)?;
+    let registry = ctx.registry;
+    let job = ctx.job();
+    let text = if args.script.is_empty() {
+        let path = StoragePath::parse(&args.path)
+            .ok_or_else(|| built(codes::INVALID_ARGUMENTS, args.path.clone()))?;
+        let bytes = ctx.files().read(&path).map_err(persist::io)?;
+        String::from_utf8(bytes)
+            .map_err(|_| built(codes::INVALID_ARGUMENTS, "a script is text".to_owned()))?
+    } else {
+        String::new()
+    };
+    let state = ctx.state(|registry| {
+        let script = Script::parse(if args.script.is_empty() {
+            &text
+        } else {
+            &args.script
+        })?;
+        if let Some((line, error)) = registry.validate_script(&script).into_iter().next() {
+            return Err(built(error.code(), format!("line {line}: {}", error.0)));
+        }
+        let grants = grants_of(registry, &script);
+        let number = SCRIPT_RUN_BASE
+            + registry
+                .counters
+                .script_runs
+                .fetch_add(1, Ordering::Relaxed)
+                % SCRIPT_RUN_BASE;
+        let mut run = ScriptRun::new(script, number, grants, args.stop_on_error);
+        if args.timing == ScriptTiming::Asap {
+            run = run.asap();
+        }
+        registry.scripts.open(number, job);
+        Ok(ScriptJob {
+            run,
+            number,
+            unchecked: 0,
+        })
+    })?;
+    for envelope in registry.scripts.take(state.number) {
+        state.run.collect(registry, &envelope);
+    }
+    let tick = registry
+        .track(MAIN_TRACK)
+        .map_or(0, |track| track.next_tick.load(Ordering::Acquire));
+    while state.run.submit_due(registry, TickIndex(tick)).is_some() {
+        state.unchecked += 1;
+    }
+    for envelope in registry.scripts.take(state.number) {
+        state.run.collect(registry, &envelope);
+    }
+    if !state.run.is_done() {
+        if state.run.answers_awaited() {
+            ctx.sleep();
+        }
+        return Ok(JobStep::Continue);
+    }
+    registry.scripts.close(state.number);
+    let report = ScriptReport {
+        status: if state.run.stopped().is_some() {
+            "stopped"
+        } else {
+            "done"
+        }
+        .to_owned(),
+        stopped: state
+            .run
+            .stopped()
+            .map(|error| error.code().as_str().to_owned())
+            .unwrap_or_default(),
+        lines: state
+            .run
+            .results()
+            .iter()
+            .map(|line| line.envelope.clone())
+            .collect(),
+        differs: u32::try_from(
+            state
+                .run
+                .results()
+                .iter()
+                .filter(|line| line.differs)
+                .count(),
+        )
+        .unwrap_or(u32::MAX),
+        unchecked_checkpoints: state.unchecked,
+    };
+    *value_as_mut::<ScriptReport>(out).ok_or_else(crate::gate::internal)? = report;
+    Ok(JobStep::Done)
+}
+
+reflected_struct! {
+    /// The arguments of `session.export_script`.
+    pub struct ExportArgs = "session.export_args" {
+        /// The track; the main one when absent.
+        pub track: Option<u32> [.with_range(NumericRange::Unsigned { min: 0, max: 65_535 })],
+        /// The first step exported, included.
+        pub from: Option<u64>,
+        /// The last step exported, included.
+        pub to: Option<u64>,
+        /// A logical path `root:relative` to write the script to; given back when absent.
+        pub path: Option<String> [.with_length(1, 4096).with_flags(FieldFlags::PATH)],
+    }
+}
+
+reflected_struct! {
+    /// A script exported.
+    pub struct ExportResult = "session.export_result" {
+        /// The script, `t3dd.script.v1`, when no path was given.
+        pub script: String [.with_flags(FieldFlags::UNTRUSTED)],
+        /// The path written.
+        pub path: String [.with_flags(FieldFlags::UNTRUSTED)],
+        /// The job that writes it.
+        pub job: String [.with_flags(FieldFlags::TRUSTED)],
+    }
+}
+
+/// The check of the scopes of `session.export_script`: `observe`, and `persist` with a
+/// path.
+pub(crate) fn check_export(
+    registry: &Registry,
+    raw: &dyn Reflect,
+    grants: Grants,
+) -> Result<bool, CommandError> {
+    let args = value_as::<ExportArgs>(raw).ok_or_else(crate::gate::internal)?;
+    let confirm = registry.admit_class(crate::decl::Effect::Observe, grants)?;
+    if args.path.is_some() {
+        return Ok(confirm | registry.admit_class(crate::decl::Effect::Persist, grants)?);
+    }
+    Ok(confirm)
+}
+
+/// `session.export_script`: on the caller's thread, which holds the journal of its
+/// arguments; a path is written by a job.
+pub(crate) fn export_script(
+    raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut ObserveCtx<'_>,
+) -> HandlerResult {
+    let args = value_as::<ExportArgs>(raw).ok_or_else(crate::gate::internal)?;
+    let track = args
+        .track
+        .and_then(|track| u16::try_from(track).ok())
+        .map_or(MAIN_TRACK, t3dd_base::TrackId::from_raw);
+    let registry = ctx.site.registry;
+    let source = ctx.site.source.as_deref().ok_or_else(|| {
+        built(
+            codes::UNAVAILABLE,
+            "an export reads the calls of its own source".to_owned(),
+        )
+    })?;
+    let seed = (registry.host.session_seed, 0);
+    let script = registry.export_script(source, track, seed, (args.from, args.to))?;
+    let result = value_as_mut::<ExportResult>(out).ok_or_else(crate::gate::internal)?;
+    let Some(path) = &args.path else {
+        result.script = script.to_text();
+        return Ok(Applied::Done);
+    };
+    StoragePath::parse(path).ok_or_else(|| built(codes::INVALID_ARGUMENTS, path.clone()))?;
+    let mut envelope = Envelope::new(
+        crate::ids::InvocationId::NONE,
+        track,
+        crate::ids::CallOrigin::Local,
+        crate::ids::Author {
+            kind: crate::ids::AuthorKind::Person,
+            id: crate::ids::AuthorId(0),
+        },
+    );
+    envelope.command = registry.find("session.export_script");
+    envelope.args = Some(Box::new(WriteTextArgs {
+        path: path.clone(),
+        text: script.to_text(),
+    }));
+    envelope.result = Some(Box::new(crate::commands::NoResult::default()));
+    registry.start_job(&mut envelope, &WRITE_TEXT, 0);
+    if let Some(error) = envelope.error {
+        return Err(error);
+    }
+    result.path = path.clone();
+    result.job = envelope.job.map(|job| job.to_string()).unwrap_or_default();
+    Ok(Applied::Done)
+}
+
+reflected_struct! {
+    /// A text to write.
+    pub struct WriteTextArgs = "session.write_text_args" {
+        /// The logical path.
+        pub path: String [.with_flags(FieldFlags::PATH)],
+        /// The text.
+        pub text: String,
+    }
+}
+
+/// The write of an exported script: a `persist` job, not in the catalogue.
+static WRITE_TEXT: CommandDecl = CommandDecl::new(
+    "session.export_script",
+    "Write an exported script.",
+    <WriteTextArgs as t3dd_reflect::Reflected>::TYPE_DESC,
+    <crate::commands::NoResult as t3dd_reflect::Reflected>::TYPE_DESC,
+    Entry::Persist(write_text),
+);
+
+fn write_text(
+    raw: &dyn Reflect,
+    _out: &mut dyn Reflect,
+    ctx: &mut PersistCtx<'_>,
+) -> HandlerResult {
+    let args = value_as::<WriteTextArgs>(raw).ok_or_else(crate::gate::internal)?;
+    let path = StoragePath::parse(&args.path)
+        .ok_or_else(|| built(codes::INVALID_ARGUMENTS, args.path.clone()))?;
+    ctx.replace_file(&path, args.text.as_bytes())?;
+    Ok(Applied::Done)
+}

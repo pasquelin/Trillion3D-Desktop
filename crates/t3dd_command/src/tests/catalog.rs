@@ -104,8 +104,8 @@ fn replay_twice_same_results_and_ids() -> Outcome {
         .ready()
         .ok_or("now")?;
     let text = exported
-        .result_as::<crate::commands::JsonText>()
-        .map(|text| text.json.clone())
+        .result_as::<crate::scripts::ExportResult>()
+        .map(|text| text.script.clone())
         .ok_or("a script")?;
     let script = Script::parse(&text)?;
     assert_eq!(script.lines.len(), 3);

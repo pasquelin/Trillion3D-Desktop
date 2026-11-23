@@ -441,6 +441,32 @@ impl JobCtx<'_> {
         self.registry.write_checkpoint(self.control, stage, state)
     }
 
+    /// What the job keeps between its steps, made by `make` at its first step.
+    pub fn state<T: core::any::Any + Send>(
+        &mut self,
+        make: impl FnOnce(&Registry) -> Result<T, CommandError>,
+    ) -> Result<&mut T, CommandError> {
+        if self.control.state.is_none() {
+            self.control.state = Some(Box::new(make(self.registry)?));
+        }
+        self.control
+            .state
+            .as_mut()
+            .and_then(|state| state.downcast_mut::<T>())
+            .ok_or_else(crate::gate::internal)
+    }
+
+    /// The job waits for something to come (an answer, a file): its step answers
+    /// `Continue`, and it is not taken again before a wake.
+    pub fn sleep(&mut self) {
+        self.control.sleeping = true;
+    }
+
+    /// The job.
+    pub fn job(&self) -> crate::ids::JobId {
+        self.control.id
+    }
+
     /// The files of the job, through the log of this step: an operation that answers later
     /// stops the step, which runs again from its start once the answer is there.
     pub fn files(&mut self) -> StorageCalls<'_> {
