@@ -37,18 +37,14 @@ impl AccessSet {
     /// Adds `key` to the keys read.
     #[must_use]
     pub fn read(mut self, key: AccessKey) -> Self {
-        if let Err(at) = self.reads.binary_search(&key) {
-            self.reads.insert(at, key);
-        }
+        insert_sorted(&mut self.reads, key);
         self
     }
 
     /// Adds `key` to the keys written.
     #[must_use]
     pub fn write(mut self, key: AccessKey) -> Self {
-        if let Err(at) = self.writes.binary_search(&key) {
-            self.writes.insert(at, key);
-        }
+        insert_sorted(&mut self.writes, key);
         self
     }
 
@@ -67,6 +63,13 @@ impl AccessSet {
         meet(&self.writes, &other.writes)
             || meet(&self.writes, &other.reads)
             || meet(&self.reads, &other.writes)
+    }
+}
+
+/// Adds `key` to the sorted list `keys`, once.
+fn insert_sorted(keys: &mut Vec<AccessKey>, key: AccessKey) {
+    if let Err(at) = keys.binary_search(&key) {
+        keys.insert(at, key);
     }
 }
 

@@ -508,27 +508,22 @@ impl GraphRuntime {
         let at = match found {
             Some(at) => at,
             None => {
-                let body = Arc::clone(state.body.try_borrow().ok()?.as_ref()?);
+                let entry = CacheEntry {
+                    slot: index,
+                    version,
+                    body: Arc::clone(state.body.try_borrow().ok()?.as_ref()?),
+                };
                 // A full cache gives its oldest entry up: still installed elsewhere or
                 // retired, it is never the last reference.
-                if cache.len() >= self.cache_entries
-                    && let Some(oldest) = cache.first_mut()
-                {
-                    *oldest = CacheEntry {
-                        slot: index,
-                        version,
-                        body,
-                    };
+                if cache.len() >= self.cache_entries && !cache.is_empty() {
                     cache.rotate_left(1);
-                    cache.len() - 1
+                    if let Some(newest) = cache.last_mut() {
+                        *newest = entry;
+                    }
                 } else {
-                    cache.push(CacheEntry {
-                        slot: index,
-                        version,
-                        body,
-                    });
-                    cache.len() - 1
+                    cache.push(entry);
                 }
+                cache.len() - 1
             }
         };
         cache.get(at).map(|entry| &entry.body)

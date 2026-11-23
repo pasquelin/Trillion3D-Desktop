@@ -21,7 +21,7 @@ use super::body::{GraphBody, NodeTask};
 use super::config::GraphTunables;
 use super::error::{GraphError, codes};
 use super::spec::{ExclusiveOutcome, NoInput, NodeOrigin, PlanInput, RunInput};
-use super::table::{GraphCache, GraphSlot, NO_PORT, PortId, SlotState};
+use super::table::{GraphCache, GraphSlot, NO_PORT, PortId, RunState, SlotState};
 use crate::fixed::WaitFor;
 use crate::participant::{
     Family, NodeRank, Occupant, Poster, Route, Shared, TaskContext, close_frame_run, post_ref,
@@ -399,9 +399,8 @@ pub(crate) fn run_task(
     let Some(body) = shared.graphs.body(entries, index) else {
         return;
     };
-    if stack.capacity() < body.nodes.len() {
-        stack.reserve(body.nodes.len().saturating_sub(stack.len()));
-    }
+    // Nothing to do once it holds the graph: only a graph newly met reserves.
+    stack.reserve(body.nodes.len().saturating_sub(stack.len()));
     let occupant = shared
         .slots
         .get(place)
@@ -465,14 +464,31 @@ pub(crate) fn orphaned(shared: &Shared, word: TaskRef) {
     } = task
     {
         exec.fail(node, codes::BOUND_THREAD_GONE);
-        let units = if end > start { end - start } else { 1 };
-        if let Some(next) = exec.units_done(node, units) {
+        if let Some(next) = exec.units_done(node, task_units(start, end)) {
             exec.post(next, true);
         }
     }
 }
 
+/// The units of a task of node `start..end`: its blocks, or 1 for the whole node.
+#[inline]
+fn task_units(start: u32, end: u32) -> u32 {
+    if end > start { end - start } else { 1 }
+}
+
+/// Wakes the participant that waits for `run`, if any.
+fn wake_run_waiter(shared: &Shared, run: &RunState) {
+    let waiter = run.waiter.swap(0, Ordering::SeqCst);
+    if let Some(waiter) = waiter
+        .checked_sub(1)
+        .and_then(|at| usize::try_from(at).ok())
+    {
+        unpark_participant(shared, waiter);
+    }
+}
+
 /// What a release has posted without waking anyone, and whether it woke one (§3.20).
+#[derive(Clone, Copy)]
 struct Gather {
     spent: f64,
     woken: bool,
@@ -531,7 +547,37 @@ struct Exec<'a> {
     sampler: &'a mut u32,
 }
 
-impl Exec<'_> {
+impl<'a> Exec<'a> {
+    /// The context of a task of node `node`, in `band`, run by participant `place` with the
+    /// arena lent as `scratch`: its children are counted in the node.
+    fn node_context(
+        &self,
+        node: u32,
+        band: Band,
+        place: usize,
+        scratch: &'a TaskScratch<'a>,
+    ) -> TaskContext<'a> {
+        let (shared, body) = (self.shared, self.body);
+        TaskContext {
+            shared,
+            participant: place,
+            band,
+            scratch,
+            pooled: None,
+            started: (!band.is_frame()).then(|| shared.clock.now()),
+            node_rank: NodeRank(node),
+            version: self.version(node),
+            node: body
+                .state
+                .get(node as usize)
+                .map(|state| super::NodeOfTask {
+                    slot: self.index,
+                    node,
+                    units: &state.units_left,
+                }),
+        }
+    }
+
     /// Runs `first`, then the continuation each task leaves, while no higher band waits.
     fn run_chain(&mut self, first: GraphTask) {
         let mut next = Some(first);
@@ -611,30 +657,27 @@ impl Exec<'_> {
     /// A task no queue took: the run fails, and the task's work is counted out so that the
     /// run drains.
     fn refused(&mut self, task: GraphTask) {
-        match task {
+        let full = crate::participant::codes::QUEUE_FULL;
+        let next = match task {
             GraphTask::Node {
                 node, start, end, ..
             } => {
-                self.fail(node, crate::participant::codes::QUEUE_FULL);
-                let units = if end > start { end - start } else { 1 };
-                if let Some(next) = self.units_done(node, units) {
-                    self.run_chain(next);
-                }
+                self.fail(node, full);
+                self.units_done(node, task_units(start, end))
             }
             GraphTask::Release {
                 node, start, end, ..
             } => {
-                self.fail(node, crate::participant::codes::QUEUE_FULL);
-                if let Some(next) = self.release_range(node, start, end) {
-                    self.run_chain(next);
-                }
+                self.fail(node, full);
+                self.release_range(node, start, end)
             }
             GraphTask::Child { node, .. } => {
-                self.fail(node, crate::participant::codes::QUEUE_FULL);
-                if let Some(next) = self.units_done(node, 1) {
-                    self.run_chain(next);
-                }
+                self.fail(node, full);
+                self.units_done(node, 1)
             }
+        };
+        if let Some(next) = next {
+            self.run_chain(next);
         }
     }
 
@@ -859,8 +902,9 @@ impl Exec<'_> {
                 end: 0,
             },
             NodeTask::Parallel(task) => {
+                let participants = self.participants();
                 let plan = task.plan(&PlanInput {
-                    participants: self.participants(),
+                    participants,
                     version: self.version(node),
                 });
                 if plan.blocks == 0 {
@@ -876,9 +920,10 @@ impl Exec<'_> {
                 state
                     .rows
                     .store(plan.rows.unwrap_or(u32::MAX), Ordering::Relaxed);
-                state
-                    .batch
-                    .store(self.batch_size(node, plan.blocks), Ordering::Relaxed);
+                state.batch.store(
+                    self.batch_size(node, plan.blocks, participants),
+                    Ordering::Relaxed,
+                );
                 state.units_left.store(plan.blocks, Ordering::Release);
                 GraphTask::Node {
                     slot: self.index,
@@ -908,13 +953,13 @@ impl Exec<'_> {
     /// `max(1, min(k, participants × task.batches_per_participant))` batches of at least
     /// `task.min_blocks_per_batch` blocks, fewer blocks when the learnt cost would pass the
     /// budget of a batch.
-    fn batch_size(&self, node: u32, blocks: u32) -> u32 {
+    fn batch_size(&self, node: u32, blocks: u32, participants: u32) -> u32 {
         let per = self
             .tunables
             .batches_per_participant
             .load(Ordering::Relaxed);
         let least = self.tunables.min_blocks_per_batch.load(Ordering::Relaxed);
-        let batches = blocks.min(self.participants().saturating_mul(per)).max(1);
+        let batches = blocks.min(participants.saturating_mul(per)).max(1);
         let mut size = blocks.div_ceil(batches).max(least);
         let budget = self.shared.tunables.batch_budget_ns.load(Ordering::Relaxed);
         if let Some(cost) = self.estimate(node, 1)
@@ -938,7 +983,7 @@ impl Exec<'_> {
         }
         self.fail(node, crate::participant::codes::INBOX_FULL);
         let units = match task {
-            GraphTask::Node { start, end, .. } if end > start => end - start,
+            GraphTask::Node { start, end, .. } => task_units(start, end),
             _ => 1,
         };
         if let Some(next) = self.units_done(node, units) {
@@ -961,6 +1006,9 @@ impl Exec<'_> {
         if spec.affinity.is_none() {
             let batch = state.batch.load(Ordering::Relaxed).max(1);
             let seed = self.tunables.shuffle();
+            // Each half given away decides its wake alone: a fresh gather per half, its
+            // threshold read once, and only when the range is cut.
+            let mut fresh: Option<Gather> = None;
             while end - start > batch {
                 let mid = start + (end - start).div_ceil(2);
                 let upper_kept = seed.is_some_and(|seed| mix(seed ^ u64::from(start)) & 1 == 1);
@@ -969,7 +1017,8 @@ impl Exec<'_> {
                 } else {
                     ((start, mid), (mid, end))
                 };
-                let mut gather = Gather::new(self.shared, self.tunables);
+                let mut gather =
+                    *fresh.get_or_insert_with(|| Gather::new(self.shared, self.tunables));
                 let wake = gather.wake_for(self.estimate(node, given.1 - given.0));
                 self.post_or_run(
                     GraphTask::Node {
@@ -999,25 +1048,7 @@ impl Exec<'_> {
             return;
         };
         let shared = self.shared;
-        let ctx = TaskContext {
-            shared,
-            participant: place,
-            band: spec.band,
-            scratch,
-            pooled: None,
-            started: (!spec.band.is_frame()).then(|| shared.clock.now()),
-            node_rank: NodeRank(node),
-            version: self.version(node),
-            node: self
-                .body
-                .state
-                .get(node as usize)
-                .map(|state| super::NodeOfTask {
-                    slot: self.index,
-                    node,
-                    units: &state.units_left,
-                }),
-        };
+        let ctx = self.node_context(node, spec.band, place, scratch);
         let timed = self.tunables.node_timing.load(Ordering::Relaxed) || {
             *self.sampler = self.sampler.wrapping_add(1);
             self.sampler.is_multiple_of(
@@ -1142,26 +1173,7 @@ impl Exec<'_> {
         let (Some(place), Some(scratch)) = (self.place, self.scratch) else {
             return None;
         };
-        let shared = self.shared;
-        let ctx = TaskContext {
-            shared,
-            participant: place,
-            band: spec.band,
-            scratch,
-            pooled: None,
-            started: (!spec.band.is_frame()).then(|| shared.clock.now()),
-            node_rank: NodeRank(node),
-            version: self.version(node),
-            node: self
-                .body
-                .state
-                .get(node as usize)
-                .map(|state| super::NodeOfTask {
-                    slot: self.index,
-                    node,
-                    units: &state.units_left,
-                }),
-        };
+        let ctx = self.node_context(node, spec.band, place, scratch);
         let has_input = self.state.run.port.load(Ordering::Relaxed) != NO_PORT;
         let result = if has_input {
             // One take and one return: the input comes back whatever the node did.
@@ -1290,13 +1302,7 @@ impl Exec<'_> {
         run.generation.fetch_add(1, Ordering::SeqCst);
         let after = run.after.swap(0, Ordering::SeqCst);
         run.busy.store(false, Ordering::Release);
-        let waiter = run.waiter.swap(0, Ordering::SeqCst);
-        if let Some(waiter) = waiter
-            .checked_sub(1)
-            .and_then(|at| usize::try_from(at).ok())
-        {
-            unpark_participant(shared, waiter);
-        }
+        wake_run_waiter(shared, run);
         if band.is_frame() {
             close_frame_run(shared);
         }
@@ -1343,13 +1349,7 @@ fn start_armed(shared: &Shared, mark: u64) {
         run.failure.store(1 << 32, Ordering::Release);
         run.generation.fetch_add(1, Ordering::SeqCst);
         run.busy.store(false, Ordering::Release);
-        let waiter = run.waiter.swap(0, Ordering::SeqCst);
-        if let Some(waiter) = waiter
-            .checked_sub(1)
-            .and_then(|at| usize::try_from(at).ok())
-        {
-            unpark_participant(shared, waiter);
-        }
+        wake_run_waiter(shared, run);
     }
 }
 

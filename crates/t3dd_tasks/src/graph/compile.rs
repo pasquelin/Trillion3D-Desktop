@@ -218,12 +218,15 @@ pub(crate) fn compile(spec: GraphSpec) -> Result<CompiledGraph, GraphError> {
     // gives (the transitive reduction).
     let mut reach = BitRows::new(count);
     let mut kept: Vec<Vec<usize>> = vec![Vec::new(); count];
+    let mut direct: Vec<usize> = Vec::new();
+    let mut through = vec![0_u64; reach.words];
     for &node in order.iter().rev() {
-        let direct: Vec<usize> = edges.each(node).collect();
+        direct.clear();
+        direct.extend(edges.each(node));
         for &next in &direct {
             reach.absorb(node, next);
         }
-        let mut through = vec![0_u64; reach.words];
+        through.fill(0);
         for &next in &direct {
             for (word, value) in reach.row(next).iter().enumerate() {
                 if let Some(slot) = through.get_mut(word) {
@@ -232,7 +235,8 @@ pub(crate) fn compile(spec: GraphSpec) -> Result<CompiledGraph, GraphError> {
             }
         }
         kept[node] = direct
-            .into_iter()
+            .iter()
+            .copied()
             .filter(|next| {
                 through
                     .get(next / 64)
