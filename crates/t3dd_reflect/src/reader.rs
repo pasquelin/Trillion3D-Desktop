@@ -601,9 +601,20 @@ pub struct ReflectReader<'a> {
     further_errors: VecDeque<ReadError>,
     unknown_name: String,
     progress: Progress,
+    /// The 64-bit integers in the one form of the schema of the commands (JSON): a decimal
+    /// text past ±2⁵³, a number within. Off: both forms are read (the text form of a file).
+    one_integer_form: bool,
 }
 
 impl<'a> ReflectReader<'a> {
+    /// Reads every 64-bit integer in the one form of the schema of the commands, and refuses
+    /// the other with `TypeMismatch` (docs/design/commandes.md §3.3.1): a decimal text when
+    /// the ranges of its field pass ±2⁵³, a number when they keep within.
+    pub fn with_one_integer_form(mut self) -> Self {
+        self.one_integer_form = true;
+        self
+    }
+
     /// A reader that fills `target`, a part of its value of departure, does with unknown
     /// fields what `unknown` says, and with names what `names` says.
     pub fn new(target: &'a mut dyn Reflect, unknown: UnknownFields<'a>, names: NameRule) -> Self {
@@ -626,6 +637,7 @@ impl<'a> ReflectReader<'a> {
             further_errors: VecDeque::new(),
             unknown_name: String::new(),
             progress: Progress::Waiting,
+            one_integer_form: false,
         }
     }
 
@@ -2067,7 +2079,9 @@ impl<'a> ReflectReader<'a> {
         let mismatch = Refusal::new(ReflectError::TypeMismatch, Admitted::Kind(slot.kind));
         match (slot.kind, event) {
             (ValueKind::Bool, ValueEvent::Bool(value)) => Ok(Carrier::Bool(value)),
-            (ValueKind::Int { bits, signed }, _) => read_int(slot, bits, signed, event),
+            (ValueKind::Int { bits, signed }, _) => {
+                read_int(slot, bits, signed, event, self.one_integer_form)
+            }
             (ValueKind::Float { bits }, _) => read_float(slot, bits, event),
             (ValueKind::Text | ValueKind::TextKey, ValueEvent::Text(text)) => {
                 check_text(
@@ -2228,13 +2242,24 @@ fn read_int<'t>(
     bits: u8,
     signed: bool,
     event: ValueEvent<'_>,
+    one_form: bool,
 ) -> Result<Carrier<'t>, Refusal> {
     let of_type = NumericRange::of_int(bits, signed);
     let out_of_type = Refusal::new(ReflectError::OutOfRange, Admitted::Range(of_type));
+    // With one form, that of the schema: a 64-bit integer whose ranges pass ±2⁵³ is a
+    // decimal text, one whose ranges keep within is a number.
+    let ranges = slot.ranges();
+    let wide = bits == BITS_64
+        && ![ranges.outer, ranges.field]
+            .into_iter()
+            .flatten()
+            .any(NumericRange::within_exact_json_integers);
+    let number_form = !one_form || !wide;
+    let text_form = bits == BITS_64 && (!one_form || wide);
     let value: i128 = match event {
-        ValueEvent::Int(value) => i128::from(value),
-        ValueEvent::Unsigned(value) => i128::from(value),
-        ValueEvent::Text(text) if bits == BITS_64 => {
+        ValueEvent::Int(value) if number_form => i128::from(value),
+        ValueEvent::Unsigned(value) if number_form => i128::from(value),
+        ValueEvent::Text(text) if text_form => {
             let read = if signed {
                 read_signed_decimal(text).map(i128::from)
             } else {
@@ -2257,14 +2282,14 @@ fn read_int<'t>(
             .ok()
             .filter(|&value| of_type.contains_signed(value))
             .ok_or(out_of_type)?;
-        slot.ranges().check_signed(value)?;
+        ranges.check_signed(value)?;
         Ok(Carrier::Signed(value))
     } else {
         let value = u64::try_from(value)
             .ok()
             .filter(|&value| of_type.contains_unsigned(value))
             .ok_or(out_of_type)?;
-        slot.ranges().check_unsigned(value)?;
+        ranges.check_unsigned(value)?;
         Ok(Carrier::Unsigned(value))
     }
 }

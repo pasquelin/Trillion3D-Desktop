@@ -362,6 +362,12 @@ impl FieldFlags {
     pub const ENTITY_REF: Self = Self(1 << 3);
     /// A position in the world.
     pub const WORLD_POSITION: Self = Self(1 << 4);
+    /// A text that comes from a client: never copied into a description shown to an agent.
+    pub const UNTRUSTED: Self = Self(1 << 5);
+    /// A text written by the engine itself, safe to show.
+    pub const TRUSTED: Self = Self(1 << 6);
+    /// A file path: refused in an argument of a game action.
+    pub const PATH: Self = Self(1 << 7);
 
     /// The flags of both.
     pub const fn union(self, other: Self) -> Self {
@@ -961,5 +967,24 @@ mod tests {
         assert!(!flags.contains(FieldFlags::REPLICATED));
         assert_eq!(flags.without(FieldFlags::SAVED), FieldFlags::READ_ONLY);
         assert_eq!(FieldFlags::default(), FieldFlags::NONE);
+    }
+
+    #[test]
+    fn every_flag_is_its_own_bit() {
+        let all = [
+            FieldFlags::SAVED,
+            FieldFlags::REPLICATED,
+            FieldFlags::READ_ONLY,
+            FieldFlags::ENTITY_REF,
+            FieldFlags::WORLD_POSITION,
+            FieldFlags::UNTRUSTED,
+            FieldFlags::TRUSTED,
+            FieldFlags::PATH,
+        ];
+        for (rank, flag) in all.iter().enumerate() {
+            for (other_rank, other) in all.iter().enumerate() {
+                assert_eq!(flag.contains(*other), rank == other_rank);
+            }
+        }
     }
 }
