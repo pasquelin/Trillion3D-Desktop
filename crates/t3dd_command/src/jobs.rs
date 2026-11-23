@@ -549,7 +549,7 @@ pub struct JobInfo {
     pub command: u32,
 }
 
-// The life of a checkpoint (docs/design/commandes.md §3.4, amendments 13 to 17). The
+// The life of a checkpoint (docs/design/commandes.md §3.4, amendments 13 to 18). The
 // checkpoints of a registry belong to it: written in its own folder,
 // `<token>/<command>/<birth>-<job>.ckpt` under the root of checkpoints, under the lock of
 // `<token>.lock`, created already held at its freeze (made aside, locked, renamed) and held
@@ -603,6 +603,11 @@ pub struct JobInfo {
 // folders it saw holding checkpoints, and its housekeeping never visits them again (the next
 // freeze does). No harvest lock is held across a wait on the storage or a pause of a job: a
 // lock taken once proves its registry gone, and nothing writes in its folder after.
+//
+// The giving back of an adopted folder that waits on the storage belongs to the call that
+// gives it back (amendment 18): no other call takes its lock meanwhile; a call that ends
+// otherwise during the wait gives the folder back as it ends. A point is written without a
+// kept copy: cut, its write completes once renamed, goes back before.
 
 /// The format of a checkpoint.
 const CHECKPOINT_FORMAT: &str = "t3dd.job-checkpoint.v1";

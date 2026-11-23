@@ -832,14 +832,17 @@ struct RecordLine {
 struct Record {
     batch: String,
     synced: bool,
+    /// Whether the write keeps copies of the files it replaces: without, a file renamed
+    /// cannot go back, and the write completes (docs/design/commandes.md, amendment 18).
+    keeps_copies: bool,
     lines: Vec<RecordLine>,
 }
 
 impl Record {
     fn to_text(&self) -> String {
         let mut text = format!(
-            "{RECORD_FORMAT}\nbatch\t{}\nsynced\t{}\n",
-            self.batch, self.synced
+            "{RECORD_FORMAT}\nbatch\t{}\nsynced\t{}\ncopies\t{}\n",
+            self.batch, self.synced, self.keeps_copies
         );
         // Writing into a `String` cannot fail.
         for line in &self.lines {
@@ -858,15 +861,25 @@ impl Record {
     }
 
     fn parse(text: &str) -> Option<Self> {
-        let mut lines = text.lines();
+        let mut lines = text.lines().peekable();
         if lines.next()? != RECORD_FORMAT {
             return None;
         }
         let batch = lines.next()?.strip_prefix("batch\t")?.to_owned();
         let synced = lines.next()?.strip_prefix("synced\t")? == "true";
+        // A record written before the line existed kept its copies.
+        let keeps_copies = match lines.peek().and_then(|line| line.strip_prefix("copies\t")) {
+            Some(keeps) => {
+                let keeps = keeps == "true";
+                lines.next();
+                keeps
+            }
+            None => true,
+        };
         let mut record = Record {
             batch,
             synced,
+            keeps_copies,
             lines: Vec::new(),
         };
         for line in lines {
@@ -1141,6 +1154,10 @@ fn resume_record(
     if states.contains(&FileState::Foreign) {
         return Ok(outcome(ResumeKind::Torn));
     }
+    if !record.keeps_copies {
+        let kind = resume_without_copies(storage, record, &states, &record_file, options)?;
+        return Ok(outcome(kind));
+    }
     let mut can_complete = record.synced;
     for (line, state) in record.lines.iter().zip(&states) {
         if can_complete && *state != FileState::Renamed {
@@ -1191,6 +1208,39 @@ fn resume_record(
     }
     remove_record(storage, &record_file)?;
     Ok(outcome(ResumeKind::RolledBack))
+}
+
+/// Resumes a record of a write that kept no copy, whatever `persist.sync` (amendment 18):
+/// none renamed, it goes back (its temporaries and its record removed); otherwise it
+/// completes, each file not yet renamed by its temporary when it carries the new hash, and
+/// the record goes. No file renamed can go back: no copy of it was kept, and its rename
+/// alone never left it half written.
+fn resume_without_copies(
+    storage: &mut StorageCalls<'_>,
+    record: &Record,
+    states: &[FileState],
+    record_file: &StoragePath,
+    options: &PersistOptions,
+) -> Result<ResumeKind, CommandError> {
+    let renamed = states.contains(&FileState::Renamed);
+    for (line, state) in record.lines.iter().zip(states) {
+        if *state != FileState::NotRenamed {
+            continue;
+        }
+        if renamed && hash_of(storage, &line.temp)? == Some(line.new) {
+            storage.rename(&line.temp, &line.path).map_err(io)?;
+        } else {
+            storage.remove(&line.temp).map_err(io)?;
+        }
+    }
+    if !renamed {
+        remove_record(storage, record_file)?;
+        return Ok(ResumeKind::RolledBack);
+    }
+    let sync = options.sync == PersistSync::Full;
+    sync_parents(storage, record.lines.iter().map(|line| &line.path), sync)?;
+    remove_record(storage, record_file)?;
+    Ok(ResumeKind::Completed)
 }
 
 /// Syncs the folders of `paths`, once each.
@@ -1410,6 +1460,7 @@ pub fn replace_files(
     let record = Record {
         batch: batch.clone(),
         synced: sync,
+        keeps_copies: options.keeps_copies,
         lines,
     };
     let record_file = record_path(&batch).ok_or_else(|| bad_path(&batch))?;
@@ -2496,6 +2547,109 @@ mod tests {
             assert_eq!(read_now(storage.as_ref(), &b)?, b"b3");
             assert_eq!(read_now(storage.as_ref(), &a)?, b"a2");
             clean(folder);
+        }
+        Ok(())
+    }
+
+    /// Runs `op` through a log until it ends: at once, or run again after each release of a
+    /// storage that answers later.
+    fn through_log<T>(
+        storage: &MemoryStorage,
+        mut op: impl FnMut(&mut StorageCalls<'_>) -> Result<T, CommandError>,
+    ) -> Result<T, CommandError> {
+        let mut log = StorageLog::new(StorageWake::NOBODY);
+        for _ in 0..4096 {
+            log.rewind();
+            let done = op(&mut StorageCalls::new(storage, &mut log));
+            if !log.is_waiting() {
+                return done;
+            }
+            storage.release();
+        }
+        Err(storage_waiting())
+    }
+
+    /// The options of the write of a checkpoint: no copy kept.
+    fn point_options(sync: PersistSync, cut: Option<CutPoint>) -> PersistOptions {
+        PersistOptions {
+            sync,
+            backups_kept: 5,
+            keeps_copies: false,
+            cut,
+        }
+    }
+
+    /// A storage answering at once (`false`) or later, each operation applied when its
+    /// answer is released (`true`), and a checkpoint written once there, then written
+    /// again and cut at `cut`, under `sync`.
+    fn cut_second_point(
+        later: bool,
+        sync: PersistSync,
+        cut: CutPoint,
+    ) -> Result<(MemoryStorage, StoragePath), Box<dyn std::error::Error>> {
+        let storage = MemoryStorage::new();
+        storage.answer_later(later);
+        storage.apply_at_release(later);
+        let point = StoragePath::new(
+            StorageRoot::Checkpoint,
+            "0123456789abcdef0123456789abcdef/demo.run/1-1.ckpt",
+        )
+        .ok_or("a path")?;
+        for (bytes, cut) in [(&b"stage 1"[..], None), (&b"stage 2"[..], Some(cut))] {
+            through_log(&storage, |calls| {
+                replace_files(
+                    calls,
+                    &[FileWrite {
+                        path: &point,
+                        bytes,
+                    }],
+                    &point_options(sync, cut),
+                )
+            })?;
+        }
+        Ok((storage, point))
+    }
+
+    #[test]
+    fn persist_point_cut_after_its_rename_completes_without_copy() -> Outcome {
+        for later in [false, true] {
+            let (storage, point) =
+                cut_second_point(later, PersistSync::None, CutPoint::AfterLastRename)?;
+            let outcomes = through_log(&storage, |calls| {
+                resume(calls, None, false, &point_options(PersistSync::None, None))
+            })?;
+            // Read at once from here.
+            storage.answer_later(false);
+            assert_eq!(outcomes.len(), 1, "later {later}");
+            assert_eq!(outcomes[0].kind, ResumeKind::Completed, "later {later}");
+            assert_eq!(read_now(&storage, &point)?, b"stage 2");
+            assert!(pending_list(&mut StorageCalls::immediate(&storage))?.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn persist_point_cut_before_its_rename_goes_back_without_copy() -> Outcome {
+        for later in [false, true] {
+            for sync in [PersistSync::None, PersistSync::Full] {
+                let (storage, point) = cut_second_point(later, sync, CutPoint::AfterRecord)?;
+                let outcomes = through_log(&storage, |calls| {
+                    resume(calls, None, false, &point_options(sync, None))
+                })?;
+                storage.answer_later(false);
+                let case = format!("later {later}, {sync:?}");
+                assert_eq!(outcomes.len(), 1, "{case}");
+                assert_eq!(outcomes[0].kind, ResumeKind::RolledBack, "{case}");
+                assert_eq!(read_now(&storage, &point)?, b"stage 1", "{case}");
+                assert!(
+                    !storage
+                        .snapshot()
+                        .keys()
+                        .any(|file| is_temporary(file.file_name())),
+                    "{case}"
+                );
+                assert!(pending_list(&mut StorageCalls::immediate(&storage))?.is_empty());
+            }
         }
         Ok(())
     }
