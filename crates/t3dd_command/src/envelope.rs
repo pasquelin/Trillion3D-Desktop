@@ -172,9 +172,9 @@ pub(crate) struct SpawnedCall {
     pub(crate) grants: crate::endpoint::Grants,
     /// Where the resume of a checkpoint stands.
     pub(crate) resume: ResumeStep,
-    /// The checkpoint this call took and has neither started nor given back: given back
-    /// when the call ends otherwise (cancelled, failed).
-    pub(crate) taken: Option<crate::persist::StoragePath>,
+    /// The checkpoint this call marked as resumed and has not erased: the mark goes when
+    /// the call ends otherwise (refused, cancelled, failed).
+    pub(crate) marked: Option<crate::persist::StoragePath>,
 }
 
 /// Where the resume of a checkpoint stands, from one run of its call to the next: the job

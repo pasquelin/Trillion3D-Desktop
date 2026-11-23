@@ -193,6 +193,55 @@ impl JobTable {
         })
     }
 
+    /// Starts a place reserved: its job runs. `None` when the place is not reserved.
+    fn start_reserved(&self, place: ReservedPlace) -> Option<JobId> {
+        let id = place.id();
+        self.slot(id)?
+            .state
+            .compare_exchange(
+                RESERVED,
+                JobState::Running as u8,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .ok()?;
+        Some(id)
+    }
+
+    /// Gives a place reserved back, free: from its reserved word only.
+    fn give_back(&self, place: ReservedPlace) {
+        if let Some(slot) = self.slot(place.id())
+            && slot
+                .state
+                .compare_exchange(
+                    RESERVED,
+                    JobState::Free as u8,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_ok()
+        {
+            self.release();
+        }
+    }
+
+    /// Frees the place of a job the runner refused before it ever ran.
+    fn free_unrun(&self, id: JobId) {
+        if let Some(slot) = self.slot(id)
+            && slot
+                .state
+                .compare_exchange(
+                    JobState::Running as u8,
+                    JobState::Free as u8,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_ok()
+        {
+            self.release();
+        }
+    }
+
     /// One job less runs; never below zero.
     fn release(&self) {
         let previous = self
@@ -277,19 +326,18 @@ pub struct JobControl {
     pub(crate) state: Option<Box<dyn core::any::Any + Send>>,
     /// The step asked not to be taken again before a wake (`JobCtx::sleep`).
     pub(crate) sleeping: bool,
-    /// The checkpoint the job wrote last: erased when it ends.
+    /// The checkpoint the job writes: its own from its first write, erased at its last
+    /// step.
     pub(crate) checkpoint: Option<StoragePath>,
+    /// Its last step has begun, toward this state; and whether an answer an earlier step
+    /// waited on is taken already.
+    pub(crate) closing: Option<(JobState, bool)>,
     /// The scopes of the caller: what the job may do in its name, never more.
     pub(crate) grants: crate::endpoint::Grants,
     /// The handler it reruns started a job of its own: its answer stays `pending`.
     pub(crate) answers_pending: bool,
     /// The birth of its checkpoint, the first part of its name: drawn once.
     pub(crate) checkpoint_born: Option<i64>,
-    /// The lock of its checkpoint while the job runs, taken on the file next to it
-    /// (`<name>.lock`) before the first write: no other process erases it. Its file is
-    /// named again from `checkpoint_born` at the end of the job, and erased then, a
-    /// checkpoint written or not.
-    pub(crate) checkpoint_lock: Option<persist::StorageLock>,
 }
 
 impl JobControl {
@@ -431,25 +479,28 @@ pub struct JobInfo {
     pub command: u32,
 }
 
-// The life of a checkpoint (docs/design/commandes.md §3.4, amendment 13). The files of a
-// job sit in the folder of its command, named `<birth>-<process token>-<job>`:
+// The life of a checkpoint (docs/design/commandes.md §3.4, amendments 13 and 14). The
+// checkpoints of a registry belong to it: written in its own folder,
+// `<token>/<command>/<birth>-<job>.ckpt` under the root of checkpoints, under the lock of
+// `<token>.lock`, taken at its first checkpoint and held for its life. Within it, the table
+// of jobs is the one authority; between registries, only that lock, taken and kept, never
+// tested then acted on.
 //
-// | state      | files                                        | who moves it on, and how                                  |
-// |------------|----------------------------------------------|-----------------------------------------------------------|
-// | locked     | `.ckpt.lock`, held                           | the job, at its first step, before any checkpoint         |
-// | written    | `.ckpt` and `.ckpt.lock`, held               | the job, at each checkpoint (`replace_files`)             |
-// | left       | `.ckpt` and `.ckpt.lock`, free               | the job cancelled: it gives its lock back, keeps both     |
-// | taken      | `.ckpt.taken-<token>` and `.ckpt.lock`, held | a resume: lock taken, then a rename (one winner; the      |
-// |            |                                              | other finds nothing, or the lock held: `busy`)            |
-// | given back | `.ckpt` and `.ckpt.lock`, free               | the resume refused, failed or cancelled before the start: |
-// |            |                                              | renamed back, its lock given back                         |
-// | erased     | none                                         | the job at its end: `.ckpt`, then its lock, then the      |
-// |            |                                              | `.lock`; the resume once its job started: `.taken`, then  |
-// |            |                                              | its lock, then the `.lock`                                |
-// | abandoned  | `.ckpt.lock` alone, or `.taken-<other>`,     | the housekeeping of a checkpoint written: a lock alone,   |
-// |            | lock free                                    | free, of no job of this process that lives, older than    |
-// |            |                                              | `job.checkpoint_lock_grace_ms`, erased; a point taken by  |
-// |            |                                              | another process, its lock free, renamed back              |
+// | state           | on the disk                     | who moves it on                                | a death leaves               |
+// |-----------------|---------------------------------|------------------------------------------------|------------------------------|
+// | written         | `.ckpt`, the folder locked      | its job, at each checkpoint (`replace_files`)  | the point, resumable         |
+// | left            | the same, its job over          | its job, cancelled: keeps it to resume         | the point, resumable         |
+// | resuming        | the same, marked in the table   | a resume: marks it (one at a time), reads it,  | the point, resumable         |
+// |                 |                                 | starts the job; refused or cancelled before    |                              |
+// |                 |                                 | the start, the mark goes, the file never moved |                              |
+// | erased          | nothing                         | its job at its last step, by its log, before   | the point, resumable again   |
+// |                 |                                 | its end is posted; the resume once its job     | (its job's or the resume's   |
+// |                 |                                 | started                                        | erasing is not done)         |
+// | left by a death | `.ckpt`, the folder's lock free | nobody, until a registry adopts the folder     | —                            |
+// | adopted         | the same, its lock held by the  | the registry that took the lock (its list and  | the folder, free again       |
+// |                 | registry that adopts it         | its resumes); empty, its lock file erased      |                              |
+//
+// A folder whose lock another registry holds is never read nor touched.
 
 /// The format of a checkpoint.
 const CHECKPOINT_FORMAT: &str = "t3dd.job-checkpoint.v1";
@@ -457,53 +508,57 @@ const CHECKPOINT_FORMAT: &str = "t3dd.job-checkpoint.v1";
 /// The suffix of a checkpoint.
 const CHECKPOINT_SUFFIX: &str = ".ckpt";
 
-/// The suffix of the file a checkpoint is locked by, next to it: never read, so the
-/// checkpoint itself is always read, whatever a system's locks forbid.
-const CHECKPOINT_LOCK_SUFFIX: &str = ".lock";
+/// The suffix of the file the folder of a registry is locked by, next to the folder.
+const FOLDER_LOCK_SUFFIX: &str = ".lock";
 
-/// The part of the name of a checkpoint taken by a resume, before the token of its process.
-const CHECKPOINT_TAKEN: &str = ".taken-";
-
-/// The file the checkpoint at `path` is locked by.
-fn checkpoint_lock_path(path: &StoragePath) -> Option<StoragePath> {
-    path.sibling(&format!("{}{CHECKPOINT_LOCK_SUFFIX}", path.file_name()))
+/// The file the folder of checkpoints `token` is locked by.
+fn folder_lock_path(token: &str) -> Result<StoragePath, CommandError> {
+    let name = format!("{token}{FOLDER_LOCK_SUFFIX}");
+    StoragePath::new(StorageRoot::Checkpoint, &name)
+        .ok_or_else(|| built(codes::INVALID_ARGUMENTS, name))
 }
 
-/// The name the checkpoint at `path` takes while this process resumes it.
-fn checkpoint_taken_path(path: &StoragePath) -> Option<StoragePath> {
-    path.sibling(&format!(
-        "{}{CHECKPOINT_TAKEN}{:032x}",
-        path.file_name(),
-        persist::process_token()
-    ))
+/// The job a name of checkpoint (`<birth>-<job>.ckpt`) belongs to.
+fn checkpoint_job(name: &str) -> Option<JobId> {
+    let (_, job) = name.split_once('-')?;
+    JobId::parse(job.strip_suffix(CHECKPOINT_SUFFIX)?).ok()
 }
 
-/// The birth (UTC nanoseconds) and the process token a name of checkpoint begins with.
-fn checkpoint_owner(name: &str) -> Option<(i64, u128)> {
-    let mut parts = name.splitn(3, '-');
-    let born = i64::from_str_radix(parts.next()?, 16).ok()?;
-    let token = u128::from_str_radix(parts.next()?, 16).ok()?;
-    Some((born, token))
-}
+mod place {
+    use crate::ids::JobId;
 
-/// An answer of storage that ended, or will (begun, answering later): nothing to report.
-fn storage_done(result: Result<(), persist::StorageError>) -> bool {
-    match result {
-        Ok(()) => true,
-        Err(error) => error.waiting || error.not_found,
+    /// The place of a job taken before it starts, hidden until then: started once or given
+    /// back once, never copied, never made again from its handle.
+    #[must_use = "a place reserved is started or given back"]
+    #[derive(PartialEq, Eq, Debug)]
+    pub(crate) struct ReservedPlace {
+        id: JobId,
+    }
+
+    impl ReservedPlace {
+        /// The place `id`, reserved by the table.
+        pub(super) fn reserved(id: JobId) -> Self {
+            Self { id }
+        }
+
+        /// The handle the job will have.
+        pub(crate) fn id(&self) -> JobId {
+            self.id
+        }
     }
 }
+pub(crate) use place::ReservedPlace;
 
-/// The place of a job taken before it starts: given back once, or started once. Never
-/// copied, so neither can happen twice.
-#[derive(PartialEq, Eq, Debug)]
-pub(crate) struct ReservedPlace(JobId);
-
-impl ReservedPlace {
-    /// The handle the job will have.
-    pub(crate) fn id(&self) -> JobId {
-        self.0
-    }
+/// The folders of checkpoints of a registry: its own, and those of registries gone that it
+/// adopted. Touched by jobs and callers, never by a frame.
+#[derive(Default)]
+pub(crate) struct CheckpointFolders {
+    /// The lock of its own folder, from its first checkpoint to its end.
+    own: Option<persist::StorageLock>,
+    /// The folders it adopted, by token, each with its lock, kept until it is empty.
+    adopted: Vec<(String, persist::StorageLock)>,
+    /// The checkpoints a resume of this registry reads: one resume at a time.
+    resuming: Vec<StoragePath>,
 }
 
 /// A checkpoint found on the disk.
@@ -556,7 +611,7 @@ impl Registry {
         let max_running = LiveSettings::get(&self.live.job_max_running);
         self.jobs
             .claim(kept, max_running)
-            .map(ReservedPlace)
+            .map(ReservedPlace::reserved)
             .ok_or_else(|| self.busy())
     }
 
@@ -567,6 +622,11 @@ impl Registry {
         {
             self.free_reserved_place(place);
         }
+    }
+
+    /// Gives a place taken and never started back.
+    pub(crate) fn free_reserved_place(&self, place: ReservedPlace) {
+        self.jobs.give_back(place);
     }
 
     /// Starts the job of `envelope` in the place taken before. With nothing to run it, or
@@ -584,13 +644,14 @@ impl Registry {
             envelope.fail(Registry::no_runner());
             return Err(resumed.1);
         };
-        let id = place.id();
-        if let Some(slot) = self.jobs.slot(id) {
-            slot.state.store(JobState::Running as u8, Ordering::Release);
-        }
-        if let (Some(slot), Some(command)) = (self.jobs.slot(id), envelope.command) {
+        // Its command written before its state shows it running.
+        if let (Some(slot), Some(command)) = (self.jobs.slot(place.id()), envelope.command) {
             slot.command.store(command.0, Ordering::Release);
         }
+        let Some(id) = self.jobs.start_reserved(place) else {
+            envelope.fail(crate::gate::internal());
+            return Err(resumed.1);
+        };
         // Its arguments in JSON, for its checkpoints only.
         let args_json = if decl.resumable == crate::decl::Resumable::Checkpoint {
             envelope
@@ -622,10 +683,10 @@ impl Registry {
                 state: None,
                 sleeping: false,
                 checkpoint: None,
+                closing: None,
                 grants: envelope.grants,
                 answers_pending: false,
                 checkpoint_born: None,
-                checkpoint_lock: None,
             },
             priority: decl.priority,
         };
@@ -633,7 +694,7 @@ impl Registry {
         envelope.job = Some(id);
         if let Err(refused) = runner.spawn(task) {
             // The place goes back free, its count of running jobs with it.
-            self.free_reserved_place(ReservedPlace(id));
+            self.jobs.free_unrun(id);
             let SpawnRefused { task, error } = *refused;
             envelope.status = Status::Failed;
             envelope.job = None;
@@ -641,14 +702,6 @@ impl Registry {
             return Err(task.control.resumed_state);
         }
         Ok(())
-    }
-
-    /// Frees a place taken and never started.
-    pub(crate) fn free_reserved_place(&self, place: ReservedPlace) {
-        if let Some(slot) = self.jobs.slot(place.id()) {
-            self.jobs.release();
-            slot.state.store(JobState::Free as u8, Ordering::Release);
-        }
     }
 
     fn end_job(&self, slot: &JobSlot, state: JobState) {
@@ -669,10 +722,12 @@ impl Registry {
         if task.control.ending {
             return self.post_job_end(slot, task);
         }
+        if let Some((state, _)) = task.control.closing {
+            return self.close_job(slot, task, state);
+        }
         if slot.cancel.load(Ordering::Acquire) {
             task.envelope.fail(cancelled());
-            self.finish_job(slot, task, JobState::Cancelled);
-            return JobPoll::Done;
+            return self.close_job(slot, task, JobState::Cancelled);
         }
         if slot.pause.load(Ordering::Acquire) {
             slot.state.store(JobState::Paused as u8, Ordering::Release);
@@ -682,8 +737,7 @@ impl Registry {
             (task.envelope.args.take(), task.envelope.result.take())
         else {
             task.envelope.fail(crate::gate::internal());
-            self.finish_job(slot, task, JobState::Failed);
-            return JobPoll::Done;
+            return self.close_job(slot, task, JobState::Failed);
         };
         slot.storage_woken.store(false, Ordering::Release);
         task.control.storage.rewind();
@@ -706,25 +760,62 @@ impl Registry {
                 self.park(slot, task, false)
             }
             Ok(JobStep::Continue) => JobPoll::Continue(task),
-            Ok(JobStep::Done) if task.decl.apply.is_some() => {
-                task.control.ending = true;
-                slot.state
-                    .store(JobState::Finishing as u8, Ordering::Release);
-                self.post_job_end(slot, task)
-            }
             Ok(JobStep::Done) => {
-                if task.envelope.status == Status::Pending && !task.control.answers_pending {
+                if task.decl.apply.is_none()
+                    && task.envelope.status == Status::Pending
+                    && !task.control.answers_pending
+                {
                     task.envelope.status = Status::Done;
                 }
-                self.finish_job(slot, task, JobState::Finished);
-                JobPoll::Done
+                self.close_job(slot, task, JobState::Finished)
             }
             Err(error) => {
                 task.envelope.fail(error);
-                self.finish_job(slot, task, JobState::Failed);
-                JobPoll::Done
+                self.close_job(slot, task, JobState::Failed)
             }
         }
+    }
+
+    /// The last step of a job, toward `state`: an answer an earlier step waits on is taken
+    /// first (none is ever left with the storage); then its checkpoint is erased through
+    /// its log, each operation awaited (kept when cancelled, to resume); then its end goes:
+    /// posted to the boundary of its track, or delivered. A death meanwhile leaves the
+    /// checkpoint, resumable.
+    fn close_job(&self, slot: &JobSlot, mut task: JobTask, state: JobState) -> JobPoll {
+        slot.storage_woken.store(false, Ordering::Release);
+        let settled = task.control.closing.is_some_and(|(_, settled)| settled);
+        task.control.closing = Some((state, settled));
+        if !settled {
+            if !task.control.storage.settle(self.storage()) {
+                return self.park(slot, task, false);
+            }
+            task.control.storage.clear();
+            task.control.closing = Some((state, true));
+        }
+        if state != JobState::Cancelled
+            && let Some(checkpoint) = task.control.checkpoint.clone()
+        {
+            task.control.storage.rewind();
+            let removed =
+                StorageCalls::new(self.storage(), &mut task.control.storage).remove(&checkpoint);
+            if task.control.storage.is_waiting() {
+                return self.park(slot, task, false);
+            }
+            if removed.is_err_and(|error| !error.not_found) {
+                task.envelope.warnings.push(codes::IO_FAILED);
+            }
+            task.control.checkpoint = None;
+        }
+        task.control.storage.clear();
+        task.control.closing = None;
+        if state == JobState::Finished && task.decl.apply.is_some() {
+            task.control.ending = true;
+            slot.state
+                .store(JobState::Finishing as u8, Ordering::Release);
+            return self.post_job_end(slot, task);
+        }
+        self.finish_job(slot, task, state);
+        JobPoll::Done
     }
 
     /// Runs the handler of a job once, with the files of its log.
@@ -740,13 +831,6 @@ impl Registry {
         let (mut unchanged, mut pending) = (false, false);
         let outcome = match task.decl.entry {
             Entry::Background { run, .. } => {
-                // A job that writes checkpoints takes its lock at its first step, before any
-                // checkpoint.
-                if task.decl.resumable == crate::decl::Resumable::Checkpoint
-                    && task.control.checkpoint_lock.is_none()
-                {
-                    self.lock_checkpoint(&mut task.control)?;
-                }
                 let mut ctx = JobCtx {
                     registry: self,
                     control: &mut task.control,
@@ -935,44 +1019,13 @@ impl Registry {
     }
 
     fn finish_job(&self, slot: &JobSlot, mut task: JobTask, state: JobState) {
-        // Each operation by a call of its own: off any log, one that answers later never
-        // keeps the next from being begun.
-        let now = || StorageCalls::immediate(self.storage());
-        let mut done = true;
-        // What a resume took and did not start goes back: its checkpoint renamed back, its
-        // place freed. Its lock goes with the log of this task.
+        // What a resume marked or reserved and did not start goes back, in memory: the
+        // storage was left at its last step, through its log.
         if let Some(spawned) = task.envelope.spawned.take() {
-            if let Some(checkpoint) = &spawned.taken
-                && let Some(taken) = checkpoint_taken_path(checkpoint)
-            {
-                done &= storage_done(now().rename(&taken, checkpoint));
+            if let Some(path) = &spawned.marked {
+                self.unmark_resuming(path);
             }
             self.free_reserved(Some(spawned));
-        }
-        // Over, its checkpoint goes, then its lock, then the file of its lock; cancelled,
-        // a job keeps its checkpoint and its lock file to resume after, and gives its lock
-        // back. Without a checkpoint on the disk, the file of its lock goes all the same.
-        let keep = state == JobState::Cancelled
-            && task.control.checkpoint.as_ref().is_some_and(|checkpoint| {
-                // Not known yet (answering later): kept, the housekeeping decides later.
-                now().exists(checkpoint).unwrap_or(true)
-            });
-        if !keep && let Some(checkpoint) = task.control.checkpoint.take() {
-            done &= storage_done(now().remove(&checkpoint));
-        }
-        task.control.checkpoint_lock = None;
-        if !keep
-            && let Some(lock) = task
-                .control
-                .checkpoint_born
-                .and_then(|born| self.checkpoint_path(task.control.id, born).ok())
-                .as_ref()
-                .and_then(checkpoint_lock_path)
-        {
-            done &= storage_done(now().remove(&lock));
-        }
-        if !done {
-            task.envelope.warnings.push(codes::IO_FAILED);
         }
         self.scripts.close_job(task.control.id);
         self.job_event(
@@ -1086,9 +1139,11 @@ impl Registry {
             return Ok(false);
         }
         slot.cancel.store(true, Ordering::Release);
-        if let Some(mut task) = slot.parked.pop() {
-            task.envelope.fail(cancelled());
-            self.finish_job(slot, task, JobState::Cancelled);
+        // A job parked goes back to the runner: its own last step ends it, its storage
+        // through its log; nothing touches the storage on this thread.
+        if let Some(task) = slot.parked.pop() {
+            slot.state.store(JobState::Running as u8, Ordering::Release);
+            self.spawn_or_fail(slot, task);
         }
         Ok(true)
     }
@@ -1123,9 +1178,8 @@ impl Registry {
         Ok(JobState::from_word(slot.state.load(Ordering::Acquire)))
     }
 
-    /// The path of the checkpoint of the job `id` born at `born`: in the folder of its
-    /// command, named by its birth, then by the job (the token of the process and the
-    /// handle).
+    /// The path of the checkpoint of the job `id` born at `born`: in the folder of this
+    /// registry, in that of its command, named by its birth, then by the job.
     fn checkpoint_path(&self, id: JobId, born: i64) -> Result<StoragePath, CommandError> {
         let command = self
             .jobs
@@ -1135,39 +1189,117 @@ impl Registry {
             })
             .ok_or_else(unknown_job)?;
         let name = format!(
-            "{}/{born:016x}-{:032x}-{id}{CHECKPOINT_SUFFIX}",
-            command.name,
-            persist::process_token(),
+            "{}/{}/{born:016x}-{id}{CHECKPOINT_SUFFIX}",
+            self.checkpoint_token, command.name,
         );
         StoragePath::new(StorageRoot::Checkpoint, &name)
             .ok_or_else(|| built(codes::INVALID_ARGUMENTS, name))
     }
 
-    /// Takes the lock of the checkpoints of a job, on the file next to them, its name
-    /// drawn once (the birth of the job): born with the job, held as long as it runs.
-    fn lock_checkpoint(&self, control: &mut JobControl) -> Result<(), CommandError> {
-        let born = *control
-            .checkpoint_born
-            .get_or_insert_with(|| t3dd_base::UtcClock::now().0.max(0));
-        let path = self.checkpoint_path(control.id, born)?;
-        let lock = checkpoint_lock_path(&path)
-            .ok_or_else(|| built(codes::INVALID_ARGUMENTS, path.to_text()))?;
-        control.checkpoint_lock = Some(
-            self.storage()
-                .write_locked(&lock, &[], false)
-                .map_err(persist::io)?
-                .ok_or_else(|| {
-                    built(
-                        codes::IO_FAILED,
-                        format!("another holder has the lock of the checkpoint {path}"),
-                    )
-                })?,
-        );
+    /// Takes the lock of the folder of this registry, at its first need, and holds it for
+    /// its life.
+    fn lock_own_folder(&self) -> Result<(), CommandError> {
+        let taken = self
+            .checkpoint_folders
+            .lock()
+            .map_err(|_| crate::gate::internal())?
+            .own
+            .is_some();
+        if taken {
+            return Ok(());
+        }
+        let path = folder_lock_path(&self.checkpoint_token)?;
+        let lock = self
+            .storage()
+            .write_locked(&path, &[], false)
+            .map_err(persist::io)?
+            .ok_or_else(|| {
+                built(
+                    codes::IO_FAILED,
+                    format!("another holder has the lock of the checkpoints {path}"),
+                )
+            })?;
+        let mut folders = self
+            .checkpoint_folders
+            .lock()
+            .map_err(|_| crate::gate::internal())?;
+        if folders.own.is_none() {
+            folders.own = Some(lock);
+        }
         Ok(())
     }
 
-    /// Writes a checkpoint of a job: the stage done and the bytes of what it made, under
-    /// the lock the job holds; then the housekeeping of the folder of its command.
+    /// Whether this registry may read and touch the folder `token`: its own, one it
+    /// adopted, or one it adopts now by taking its lock, free (its registry is gone), and
+    /// keeping it. A folder whose lock is held is another's that lives.
+    fn holds_folder(&self, token: &str) -> Result<bool, CommandError> {
+        if token == self.checkpoint_token {
+            self.lock_own_folder()?;
+            return Ok(true);
+        }
+        let adopted = self
+            .checkpoint_folders
+            .lock()
+            .map_err(|_| crate::gate::internal())?
+            .adopted
+            .iter()
+            .any(|(held, _)| held == token);
+        if adopted {
+            return Ok(true);
+        }
+        let Some(lock) = self
+            .storage()
+            .write_locked(&folder_lock_path(token)?, &[], false)
+            .map_err(persist::io)?
+        else {
+            return Ok(false);
+        };
+        let mut folders = self
+            .checkpoint_folders
+            .lock()
+            .map_err(|_| crate::gate::internal())?;
+        if !folders.adopted.iter().any(|(held, _)| held == token) {
+            folders.adopted.push((token.to_owned(), lock));
+        }
+        Ok(true)
+    }
+
+    /// Marks `path` as resumed by a call of this registry: `false` when another call does.
+    fn mark_resuming(&self, path: &StoragePath) -> Result<bool, CommandError> {
+        let mut folders = self
+            .checkpoint_folders
+            .lock()
+            .map_err(|_| crate::gate::internal())?;
+        if folders.resuming.contains(path) {
+            return Ok(false);
+        }
+        folders.resuming.push(path.clone());
+        Ok(true)
+    }
+
+    /// Gives the mark of a resume back.
+    fn unmark_resuming(&self, path: &StoragePath) {
+        if let Ok(mut folders) = self.checkpoint_folders.lock() {
+            folders.resuming.retain(|marked| marked != path);
+        }
+    }
+
+    /// Whether the checkpoint `name` of the folder `token` is out of reach of a resume or a
+    /// housekeeping: marked by a resume, or the point of a job of this registry that lives.
+    fn checkpoint_in_use(&self, token: &str, path: &StoragePath) -> bool {
+        let marked = self
+            .checkpoint_folders
+            .lock()
+            .is_ok_and(|folders| folders.resuming.contains(path));
+        let living = token == self.checkpoint_token
+            && checkpoint_job(path.file_name())
+                .and_then(|job| self.job_info(job))
+                .is_some_and(|info| !info.state.is_over());
+        marked || living
+    }
+
+    /// Writes a checkpoint of a job: the stage done and the bytes of what it made, in the
+    /// folder of this registry; then the housekeeping of the folder of its command.
     pub(crate) fn write_checkpoint(
         &self,
         control: &mut JobControl,
@@ -1181,10 +1313,11 @@ impl Registry {
                 self.decl(crate::decl::CommandId(slot.command.load(Ordering::Acquire)))
             })
             .ok_or_else(unknown_job)?;
-        if control.checkpoint_lock.is_none() {
-            self.lock_checkpoint(control)?;
-        }
-        let born = control.checkpoint_born.ok_or_else(crate::gate::internal)?;
+        self.lock_own_folder()?;
+        // The birth is drawn once: a step replayed writes the same name.
+        let born = *control
+            .checkpoint_born
+            .get_or_insert_with(|| t3dd_base::UtcClock::now().0.max(0));
         let path = self.checkpoint_path(control.id, born)?;
         let mut bytes = format!(
             "{CHECKPOINT_FORMAT}\ncommand\t{}\ncatalog\t{}\nproject\t{:016x}\nstage\t{stage}\nargs\t{}\n\n",
@@ -1196,7 +1329,7 @@ impl Registry {
         .into_bytes();
         bytes.extend_from_slice(state);
         let options = self.persist_options();
-        // Its own from the moment it is written: a job cancelled halfway keeps it.
+        // Its own from the moment it is written: its last step erases it.
         control.checkpoint = Some(path.clone());
         let mut files = StorageCalls::new(self.storage(), &mut control.storage);
         persist::replace_files(
@@ -1213,166 +1346,146 @@ impl Registry {
         Ok(())
     }
 
-    /// The housekeeping of the folder of a command, after `path` is written: the points
-    /// abandoned (a lock alone, a point taken by a process gone) go or come back, then at
-    /// most `job.checkpoint_kept` points stay, the oldest going first, those of this
-    /// process first; never the point of a job that lives.
+    /// The housekeeping of the folder of a command, in the folder of this registry, after
+    /// `path` is written: at most `job.checkpoint_kept` points, the oldest going first;
+    /// never one a resume reads nor one of a job that lives.
     fn keep_checkpoints(
         &self,
         files: &mut StorageCalls<'_>,
         folder: &StoragePath,
         path: &StoragePath,
     ) -> Result<(), CommandError> {
-        let own_token = persist::process_token();
-        let own = format!("-{own_token:032x}-");
-        // A job of this process that has not ended.
-        let living = |name: &str| {
-            name.split_once(own.as_str())
-                .and_then(|(_, job)| job.split('.').next())
-                .and_then(|job| JobId::parse(job).ok())
-                .and_then(|job| self.job_info(job))
-                .is_some_and(|info| !info.state.is_over())
-        };
-        let grace_ns = i64::from(LiveSettings::get(&self.live.job_checkpoint_lock_grace_ms))
-            .saturating_mul(1_000_000);
-        let now = t3dd_base::UtcClock::now().0;
-        let listed = files.list(folder).map_err(persist::io)?;
-        let lock_free = |files: &mut StorageCalls<'_>, lock: &StoragePath| {
-            Ok::<bool, CommandError>(
-                !files.exists(lock).map_err(persist::io)?
-                    || files.lock_is_free(lock).map_err(persist::io)?,
-            )
-        };
-        for name in &listed {
-            // A point taken by another process whose lock is free: that process is gone.
-            if let Some((checkpoint, token)) = name.split_once(CHECKPOINT_TAKEN) {
-                let foreign = u128::from_str_radix(token, 16).is_ok_and(|token| token != own_token);
-                if let (true, Some(taken), Some(back), Some(lock)) = (
-                    foreign,
-                    folder.join(name),
-                    folder.join(checkpoint),
-                    folder.join(&format!("{checkpoint}{CHECKPOINT_LOCK_SUFFIX}")),
-                ) && !listed.iter().any(|other| other == checkpoint)
-                    && lock_free(files, &lock)?
-                {
-                    files.rename(&taken, &back).map_err(persist::io)?;
-                }
-                continue;
-            }
-            // A lock alone: erased once free, older than the grace, and of no job of this
-            // process that lives.
-            let Some(checkpoint) = name.strip_suffix(CHECKPOINT_LOCK_SUFFIX) else {
-                continue;
-            };
-            let alone = checkpoint.ends_with(CHECKPOINT_SUFFIX)
-                && checkpoint != path.file_name()
-                && !listed.iter().any(|other| {
-                    other == checkpoint
-                        || other
-                            .strip_prefix(checkpoint)
-                            .is_some_and(|rest| rest.starts_with(CHECKPOINT_TAKEN))
-                });
-            let old =
-                checkpoint_owner(name).is_some_and(|(born, _)| now.saturating_sub(born) > grace_ns);
-            if alone
-                && old
-                && !living(name)
-                && let Some(lock) = folder.join(name)
-                && files.lock_is_free(&lock).map_err(persist::io)?
-            {
-                files.remove(&lock).map_err(persist::io)?;
-            }
-        }
-        // Those of this process first, each group oldest first (the names begin with their
-        // birth): split once, each group sorted.
         let kept = usize::try_from(LiveSettings::get(&self.live.job_checkpoint_kept))
             .unwrap_or(usize::MAX)
             .max(1);
-        let (mut names, mut others): (Vec<String>, Vec<String>) = listed
-            .into_iter()
-            .filter(|name| {
-                name.ends_with(CHECKPOINT_SUFFIX) && *name != path.file_name() && !living(name)
-            })
-            .partition(|name| name.contains(own.as_str()));
-        names.sort_unstable();
-        others.sort_unstable();
-        names.append(&mut others);
-        let mut extra = (names.len() + 1).saturating_sub(kept);
-        for name in &names {
-            if extra == 0 {
-                break;
+        let mut names: Vec<StoragePath> = files
+            .list(folder)
+            .map_err(persist::io)?
+            .iter()
+            .filter(|name| name.ends_with(CHECKPOINT_SUFFIX) && *name != path.file_name())
+            .filter_map(|name| folder.join(name))
+            .filter(|old| !self.checkpoint_in_use(&self.checkpoint_token, old))
+            .collect();
+        // Oldest first: the names begin with their birth.
+        names.sort_unstable_by(|first, second| first.file_name().cmp(second.file_name()));
+        let extra = (names.len() + 1).saturating_sub(kept);
+        for old in names.iter().take(extra) {
+            match files.remove(old) {
+                Err(error) if !error.not_found => return Err(persist::io(error)),
+                _ => {}
             }
-            let (Some(old), Some(lock)) = (
-                folder.join(name),
-                folder.join(&format!("{name}{CHECKPOINT_LOCK_SUFFIX}")),
-            ) else {
-                continue;
-            };
-            // Its lock held: the job of another process still runs on it; never erased.
-            if !lock_free(files, &lock)? {
-                continue;
-            }
-            files.remove(&old).map_err(persist::io)?;
-            if !storage_done(files.remove(&lock)) {
-                return Err(persist::io(persist::StorageError {
-                    path: lock.to_text(),
-                    cause: "the lock of an old checkpoint could not be erased".to_owned(),
-                    not_found: false,
-                    waiting: false,
-                }));
-            }
-            extra -= 1;
         }
         Ok(())
     }
 
-    /// The checkpoints found, with whether each is stale.
-    pub fn checkpoints(
+    /// The folders this registry reads: its own and those it adopted, the folders of
+    /// registries gone adopted now (their lock taken and kept).
+    fn readable_folders(&self, files: &mut StorageCalls<'_>) -> Result<Vec<String>, CommandError> {
+        let root = folder_lock_path(&self.checkpoint_token)?.folder();
+        for name in files.list(&root).map_err(persist::io)? {
+            if let Some(token) = name.strip_suffix(FOLDER_LOCK_SUFFIX) {
+                // Held: a registry that lives; never read.
+                let _adopted = self.holds_folder(token)?;
+            }
+        }
+        let folders = self
+            .checkpoint_folders
+            .lock()
+            .map_err(|_| crate::gate::internal())?;
+        let mut tokens = vec![self.checkpoint_token.clone()];
+        tokens.extend(folders.adopted.iter().map(|(token, _)| token.clone()));
+        Ok(tokens)
+    }
+
+    /// The checkpoints of the folder `token`, by command, with their paths.
+    fn checkpoints_of(
         &self,
         files: &mut StorageCalls<'_>,
-    ) -> Result<Vec<Checkpoint>, CommandError> {
+        token: &str,
+    ) -> Result<Vec<StoragePath>, CommandError> {
         let mut found = Vec::new();
         for decl in self.decls() {
             if decl.resumable != crate::decl::Resumable::Checkpoint {
                 continue;
             }
-            let Some(folder) = StoragePath::new(StorageRoot::Checkpoint, decl.name) else {
+            let Some(folder) =
+                StoragePath::new(StorageRoot::Checkpoint, &format!("{token}/{}", decl.name))
+            else {
                 continue;
             };
             let names = files.list(&folder).map_err(persist::io)?;
-            for name in names
-                .iter()
-                .filter(|name| name.ends_with(CHECKPOINT_SUFFIX))
-            {
-                let Some(path) = folder.join(name) else {
+            found.extend(
+                names
+                    .iter()
+                    .filter(|name| name.ends_with(CHECKPOINT_SUFFIX))
+                    .filter_map(|name| folder.join(name)),
+            );
+        }
+        Ok(found)
+    }
+
+    /// Erases the lock file of the adopted folder `token` once it holds no checkpoint, and
+    /// gives its lock back.
+    fn release_adopted_if_empty(
+        &self,
+        files: &mut StorageCalls<'_>,
+        token: &str,
+    ) -> Result<(), CommandError> {
+        if !self.checkpoints_of(files, token)?.is_empty() {
+            return Ok(());
+        }
+        let lock = {
+            let mut folders = self
+                .checkpoint_folders
+                .lock()
+                .map_err(|_| crate::gate::internal())?;
+            let Some(rank) = folders.adopted.iter().position(|(held, _)| held == token) else {
+                return Ok(());
+            };
+            folders.adopted.swap_remove(rank).1
+        };
+        // Given back before its file goes: a system that refuses to erase an open file
+        // erases it then.
+        drop(lock);
+        match files.remove(&folder_lock_path(token)?) {
+            Err(error) if !error.not_found => Err(persist::io(error)),
+            _ => Ok(()),
+        }
+    }
+
+    /// The checkpoints this registry may resume, with whether each is stale: those of its
+    /// folder and of the folders it adopted, none a resume reads nor of a job that lives.
+    /// An adopted folder found empty is given back.
+    pub fn checkpoints(
+        &self,
+        files: &mut StorageCalls<'_>,
+    ) -> Result<Vec<Checkpoint>, CommandError> {
+        let mut found = Vec::new();
+        for token in self.readable_folders(files)? {
+            let paths = self.checkpoints_of(files, &token)?;
+            if paths.is_empty() && token != self.checkpoint_token {
+                self.release_adopted_if_empty(files, &token)?;
+                continue;
+            }
+            for path in paths {
+                if self.checkpoint_in_use(&token, &path) {
                     continue;
-                };
-                if let Some(checkpoint) = self.read_checkpoint(files, &path)? {
-                    found.push(checkpoint.0);
+                }
+                let bytes = files.read(&path).map_err(persist::io)?;
+                if let Some((checkpoint, _, _)) = self.parse_checkpoint(&path, bytes) {
+                    found.push(checkpoint);
                 }
             }
         }
         Ok(found)
     }
 
-    fn read_checkpoint(
-        &self,
-        files: &mut StorageCalls<'_>,
-        path: &StoragePath,
-    ) -> Result<Option<(Checkpoint, String, Vec<u8>)>, CommandError> {
-        let bytes = files.read(path).map_err(persist::io)?;
-        Ok(self
-            .parse_checkpoint(path, bytes)
-            .map(|(checkpoint, args, state, _)| (checkpoint, args, state)))
-    }
-
-    /// A checkpoint read: what it says, its arguments, its state, and its header (to write
-    /// it back whole).
+    /// A checkpoint read: what it says, its arguments and its state.
     fn parse_checkpoint(
         &self,
         path: &StoragePath,
         mut bytes: Vec<u8>,
-    ) -> Option<(Checkpoint, String, Vec<u8>, Vec<u8>)> {
+    ) -> Option<(Checkpoint, String, Vec<u8>)> {
         let split = bytes.windows(2).position(|pair| pair == b"\n\n")?;
         let header = String::from_utf8_lossy(&bytes[..split]);
         let mut lines = header.lines();
@@ -1398,10 +1511,8 @@ impl Registry {
         // Another catalogue, or another project: the state is not this one's.
         let stale = catalog != self.fingerprint().to_string()
             || project != format!("{:016x}", self.host.project_fingerprint);
-        // What follows the header is the state: kept in place, never copied; the header
-        // taken out.
-        let header: Vec<u8> = bytes.drain(..split + 2).collect();
-        let state = bytes;
+        // What follows the header is the state: kept in place, never copied.
+        bytes.drain(..split + 2);
         Some((
             Checkpoint {
                 path: path.clone(),
@@ -1410,18 +1521,17 @@ impl Registry {
                 stale,
             },
             args,
-            state,
-            header,
+            bytes,
         ))
     }
 
     /// Resumes a job from a checkpoint after a relaunch (the life of a checkpoint, above):
-    /// the place of the job taken first (a table full touches nothing); then the lock of
-    /// the checkpoint (held: its job lives, here or elsewhere, or another resume has it:
-    /// `busy`); then the checkpoint taken by a rename (one winner: the other finds nothing);
-    /// read; the job started; the point taken erased. Refused, failed or stale before the
-    /// start, the point is renamed back. `spawned` keeps where the resume stands from one
-    /// run of the call to the next: the job starts once, whatever the runs.
+    /// the folder must be this registry's or one it adopts (held by a registry that lives:
+    /// `busy`); the point is marked in the table (one resume at a time: `busy`) and the
+    /// place of the job taken (a table full touches nothing); then the point is read, the
+    /// job started, the point erased. Refused, stale or unreadable before the start, the
+    /// mark goes and the file never moved; a death leaves the point. `spawned` keeps where
+    /// the resume stands from one run of the call to the next: the job starts once.
     pub(crate) fn resume_checkpoint(
         &self,
         files: &mut StorageCalls<'_>,
@@ -1430,55 +1540,35 @@ impl Registry {
         spawned: &mut crate::envelope::SpawnedCall,
     ) -> Result<(), CommandError> {
         use crate::envelope::ResumeStep;
-        let not_a_checkpoint = || {
-            built(
-                codes::INVALID_ARGUMENTS,
-                format!("not a checkpoint: {path}"),
-            )
-        };
-        let lock = checkpoint_lock_path(path).ok_or_else(not_a_checkpoint)?;
-        let taken = checkpoint_taken_path(path).ok_or_else(not_a_checkpoint)?;
+        let busy = |why: &str| built(codes::BUSY, why.to_owned());
+        let token = path
+            .relative
+            .split('/')
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        if !self.holds_folder(&token)? {
+            return Err(busy(
+                "the registry that wrote this checkpoint still runs; it resumes its own",
+            ));
+        }
+        if spawned.marked.as_ref() != Some(path) {
+            let living = token == self.checkpoint_token
+                && checkpoint_job(path.file_name())
+                    .and_then(|job| self.job_info(job))
+                    .is_some_and(|info| !info.state.is_over());
+            if living {
+                return Err(busy("the job of this checkpoint still runs"));
+            }
+            if !self.mark_resuming(path)? {
+                return Err(busy("another call resumes this checkpoint"));
+            }
+            spawned.marked = Some(path.clone());
+        }
         if spawned.resume == ResumeStep::Start {
             spawned.resume = ResumeStep::Reserved(self.reserve_job()?);
         }
-        if !files
-            .write_holding_lock(&lock, &[], false)
-            .map_err(persist::io)?
-        {
-            return Err(CommandError::new(
-                codes::BUSY,
-                t3dd_base::message!("the job of this checkpoint still runs, or another call resumes it"; hint_command = "job.list"),
-            ));
-        }
-        // Taken from the moment the rename is asked: a call cancelled meanwhile renames it
-        // back (nothing to rename when it never happened).
-        spawned.taken = Some(path.clone());
-        match files.rename(path, &taken) {
-            Err(error) if error.not_found => {
-                spawned.taken = None;
-                files.release_lock(&lock);
-                // Nothing left to lock (resumed by another call, and erased): the file of
-                // the lock, which this call may have made, goes too.
-                if !files.exists(&taken).map_err(persist::io)? {
-                    let _gone = storage_done(files.remove(&lock));
-                }
-                return Err(built(
-                    codes::NOT_FOUND,
-                    format!("no checkpoint at {path}: gone, or taken by another resume"),
-                ));
-            }
-            other => other.map_err(persist::io)?,
-        }
-        let ready = self.ready_to_resume(files, &taken, envelope);
-        let (decl, stage, state) = match ready {
-            Ok(ready) => ready,
-            Err(error) if error.code() == codes::STORAGE_WAITING => return Err(error),
-            Err(error) => {
-                // Not to resume (stale, unreadable): back as it was.
-                self.give_checkpoint_back(files, path, &taken, &lock, spawned)?;
-                return Err(error);
-            }
-        };
+        let (decl, stage, state) = self.ready_to_resume(files, path, envelope)?;
         if let ResumeStep::Reserved(_) = spawned.resume {
             let ResumeStep::Reserved(place) =
                 core::mem::replace(&mut spawned.resume, ResumeStep::Start)
@@ -1499,38 +1589,51 @@ impl Registry {
             ResumeStep::Started(job) => {
                 envelope.status = Status::Pending;
                 envelope.job = Some(job);
-                // Started: never given back again. The point taken goes, then the lock,
-                // then the file of the lock.
-                spawned.taken = None;
-                files.remove(&taken).map_err(persist::io)?;
-                files.release_lock(&lock);
-                if !storage_done(files.remove(&lock)) {
-                    envelope.warnings.push(codes::IO_FAILED);
+                // Started: the point goes, then the mark (kept if it could not go, so that
+                // this registry never resumes it twice).
+                match files.remove(path) {
+                    Err(error) if error.waiting => return Err(persist::io(error)),
+                    Err(error) if !error.not_found => {
+                        envelope.warnings.push(codes::IO_FAILED);
+                        return Ok(());
+                    }
+                    _ => {}
+                }
+                self.unmark_resuming(path);
+                spawned.marked = None;
+                if token != self.checkpoint_token {
+                    self.release_adopted_if_empty(files, &token)?;
                 }
                 Ok(())
             }
-            ResumeStep::Refused(code) => {
-                self.give_checkpoint_back(files, path, &taken, &lock, spawned)?;
-                Err(CommandError::new(
-                    code,
-                    t3dd_base::message!("the runner refused the job of this checkpoint; the checkpoint is kept"; hint_command = "job.resume"),
-                ))
-            }
+            ResumeStep::Refused(code) => Err(CommandError::new(
+                code,
+                t3dd_base::message!("the runner refused the job of this checkpoint; the checkpoint is kept"; hint_command = "job.resume"),
+            )),
             ResumeStep::Start | ResumeStep::Reserved(_) => Err(crate::gate::internal()),
         }
     }
 
-    /// A checkpoint taken, read: its command, its stage and its state, its envelope filled.
+    /// A checkpoint read: its command, its stage and its state, its envelope filled; its
+    /// own reason when it cannot resume (stale, unreadable).
     fn ready_to_resume(
         &self,
         files: &mut StorageCalls<'_>,
-        taken: &StoragePath,
+        path: &StoragePath,
         envelope: &mut Envelope,
     ) -> Result<(&'static CommandDecl, u32, Vec<u8>), CommandError> {
-        let whole = files.read(taken).map_err(persist::io)?;
-        let (checkpoint, args, state, _) = self
-            .parse_checkpoint(taken, whole)
-            .ok_or_else(|| built(codes::NOT_FOUND, format!("no checkpoint at {taken}")))?;
+        let whole = match files.read(path) {
+            Err(error) if error.not_found => {
+                return Err(built(codes::NOT_FOUND, format!("no checkpoint at {path}")));
+            }
+            other => other.map_err(persist::io)?,
+        };
+        let (checkpoint, args, state) = self.parse_checkpoint(path, whole).ok_or_else(|| {
+            built(
+                codes::INVALID_ARGUMENTS,
+                format!("the checkpoint at {path} cannot be read"),
+            )
+        })?;
         if checkpoint.stale {
             return Err(CommandError::new(
                 codes::CHECKPOINT_STALE,
@@ -1550,21 +1653,6 @@ impl Registry {
             .default_value
             .ok_or_else(crate::gate::internal)?)());
         Ok((decl, checkpoint.stage, state))
-    }
-
-    /// Renames a checkpoint taken back, and gives its lock back: never lost.
-    fn give_checkpoint_back(
-        &self,
-        files: &mut StorageCalls<'_>,
-        path: &StoragePath,
-        taken: &StoragePath,
-        lock: &StoragePath,
-        spawned: &mut crate::envelope::SpawnedCall,
-    ) -> Result<(), CommandError> {
-        files.rename(taken, path).map_err(persist::io)?;
-        spawned.taken = None;
-        files.release_lock(lock);
-        Ok(())
     }
 
     /// The options of a `persist` write, from the settings.

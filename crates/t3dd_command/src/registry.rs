@@ -209,6 +209,11 @@ pub struct Registry {
     pub(crate) storage: Box<dyn StorageBackend>,
     pub(crate) time_bases: Box<[Box<dyn TimeBase>]>,
     pub(crate) jobs: JobTable,
+    /// The token of the folder of its checkpoints, drawn at the freeze: its own.
+    pub(crate) checkpoint_token: String,
+    /// Its folders of checkpoints, their locks, the checkpoints its resumes read: touched
+    /// by jobs and callers, never by a frame.
+    pub(crate) checkpoint_folders: std::sync::Mutex<crate::jobs::CheckpointFolders>,
     pub(crate) events: EventHub,
     pub(crate) confirmations: Confirmations,
     pub(crate) counters: Counters,
@@ -500,6 +505,8 @@ impl RegistryBuilder {
                 .unwrap_or_else(|| Box::new(MemoryStorage::new())),
             time_bases: self.time_bases.into_boxed_slice(),
             jobs: JobTable::new(job_slots),
+            checkpoint_token: format!("{:032x}", crate::persist::fresh_token()),
+            checkpoint_folders: std::sync::Mutex::default(),
             events: EventHub::new(self.sets.iter().flat_map(|set| set.topics.iter().copied())),
             confirmations: Confirmations::new(self.settings.confirmation_max_pending),
             counters: Counters::default(),

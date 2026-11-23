@@ -694,7 +694,7 @@ fn job_resume(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>
                 author,
                 grants,
                 resume: crate::envelope::ResumeStep::Start,
-                taken: None,
+                marked: None,
             }
         }
     };

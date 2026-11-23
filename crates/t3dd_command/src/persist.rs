@@ -416,6 +416,19 @@ impl StorageLog {
         self.cursor += 1;
     }
 
+    /// Takes the answer an earlier run waits on, if any, and forgets it: `false` while it
+    /// has not come. No answer is ever left with the backend.
+    pub(crate) fn settle(&mut self, backend: &dyn StorageBackend) -> bool {
+        let Some(ticket) = self.waiting else {
+            return true;
+        };
+        if backend.take(ticket).is_none() {
+            return false;
+        }
+        self.waiting = None;
+        true
+    }
+
     /// Forgets every answer and frees the locks: the handler is over.
     pub(crate) fn clear(&mut self) {
         self.answers.clear();
@@ -748,6 +761,13 @@ const COPY_DIGITS: usize = 8;
 
 /// The number drawn for the next batch of this process.
 static NEXT_BATCH: AtomicU64 = AtomicU64::new(1);
+
+/// A token drawn anew at each call, different from every other of this process and, by the
+/// token of the process, of every other process: the folder of checkpoints of a registry.
+pub(crate) fn fresh_token() -> u128 {
+    static DRAWN: AtomicU64 = AtomicU64::new(0);
+    process_token().wrapping_add(u128::from(DRAWN.fetch_add(1, Ordering::Relaxed)))
+}
 
 /// The token of this process: 128 bits drawn at its start (the random keys the standard
 /// library gives each process, over the clock and the number of the process).
@@ -1450,9 +1470,14 @@ pub struct MemoryStorage {
     fail_writes_after: AtomicU64,
     writes: AtomicU64,
     later: AtomicBool,
+    /// An operation that answers later is applied when its answer is released, not when it
+    /// is begun: the order the tests see is the order of the answers.
+    at_release: AtomicBool,
+    /// The operations begun, all modes.
+    begun: AtomicU64,
     next_ticket: AtomicU64,
-    /// Operations begun later: their ticket, wake and answer, until released.
-    held: Mutex<Vec<(StorageTicket, StorageWake, StorageResult)>>,
+    /// Operations begun later: their ticket, wake, and answer or operation, until released.
+    held: Mutex<Vec<(StorageTicket, StorageWake, HeldOp)>>,
     /// Operations released, until taken.
     finished: Mutex<Vec<(StorageTicket, StorageResult)>>,
     /// Wakes of the operations released, until collected.
@@ -1478,6 +1503,27 @@ impl MemoryStorage {
         self.exclusive.store(exclusive, Ordering::Relaxed);
     }
 
+    /// Applies an operation that answers later when its answer is released (`true`), or
+    /// when it is begun (`false`, the default).
+    pub fn apply_at_release(&self, at_release: bool) {
+        self.at_release.store(at_release, Ordering::Relaxed);
+    }
+
+    /// The operations begun so far.
+    pub fn begun(&self) -> u64 {
+        self.begun.load(Ordering::Relaxed)
+    }
+
+    /// The answers not yet taken: held, or released and never taken.
+    pub fn unanswered(&self) -> usize {
+        self.held()
+            + self
+                .finished
+                .lock()
+                .map(|finished| finished.len())
+                .unwrap_or_default()
+    }
+
     /// Makes every operation answer later (`true`) or at once (`false`).
     pub fn answer_later(&self, later: bool) {
         self.later.store(later, Ordering::Relaxed);
@@ -1491,8 +1537,19 @@ impl MemoryStorage {
             .map(|mut held| core::mem::take(&mut *held))
             .unwrap_or_default();
         let count = held.len();
+        // Applied now, in the order begun, the operations held whole.
+        let answered: Vec<_> = held
+            .into_iter()
+            .map(|(ticket, wake, op)| {
+                let answer = match op {
+                    HeldOp::Answered(answer) => answer,
+                    HeldOp::Whole(op) => self.apply(op.as_op()),
+                };
+                (ticket, wake, answer)
+            })
+            .collect();
         if let (Ok(mut finished), Ok(mut wakes)) = (self.finished.lock(), self.wakes.lock()) {
-            for (ticket, wake, answer) in held {
+            for (ticket, wake, answer) in answered {
                 finished.push((ticket, answer));
                 wakes.push(wake);
             }
@@ -1641,19 +1698,104 @@ impl Drop for MemoryLock {
     }
 }
 
+/// An operation a `MemoryStorage` holds until it releases its answer: answered already, or
+/// whole, to apply then.
+enum HeldOp {
+    Answered(StorageResult),
+    Whole(OwnedOp),
+}
+
+/// An operation of storage with what it names copied.
+enum OwnedOp {
+    Read(StoragePath),
+    Write {
+        path: StoragePath,
+        bytes: Vec<u8>,
+        sync: bool,
+    },
+    Rename {
+        from: StoragePath,
+        to: StoragePath,
+    },
+    Remove(StoragePath),
+    Exists(StoragePath),
+    List(StoragePath),
+    LinkOrCopy {
+        from: StoragePath,
+        to: StoragePath,
+        sync: bool,
+    },
+    SyncFolder(StoragePath),
+}
+
+impl OwnedOp {
+    fn of(op: StorageOp<'_>) -> Self {
+        match op {
+            StorageOp::Read(path) => Self::Read(path.clone()),
+            StorageOp::Write { path, bytes, sync } => Self::Write {
+                path: path.clone(),
+                bytes: bytes.to_vec(),
+                sync,
+            },
+            StorageOp::Rename { from, to } => Self::Rename {
+                from: from.clone(),
+                to: to.clone(),
+            },
+            StorageOp::Remove(path) => Self::Remove(path.clone()),
+            StorageOp::Exists(path) => Self::Exists(path.clone()),
+            StorageOp::List(folder) => Self::List(folder.clone()),
+            StorageOp::LinkOrCopy { from, to, sync } => Self::LinkOrCopy {
+                from: from.clone(),
+                to: to.clone(),
+                sync,
+            },
+            StorageOp::SyncFolder(folder) => Self::SyncFolder(folder.clone()),
+        }
+    }
+
+    fn as_op(&self) -> StorageOp<'_> {
+        match self {
+            Self::Read(path) => StorageOp::Read(path),
+            Self::Write { path, bytes, sync } => StorageOp::Write {
+                path,
+                bytes,
+                sync: *sync,
+            },
+            Self::Rename { from, to } => StorageOp::Rename { from, to },
+            Self::Remove(path) => StorageOp::Remove(path),
+            Self::Exists(path) => StorageOp::Exists(path),
+            Self::List(folder) => StorageOp::List(folder),
+            Self::LinkOrCopy { from, to, sync } => StorageOp::LinkOrCopy {
+                from,
+                to,
+                sync: *sync,
+            },
+            Self::SyncFolder(folder) => StorageOp::SyncFolder(folder),
+        }
+    }
+}
+
 impl StorageBackend for MemoryStorage {
     fn begin(&self, op: StorageOp<'_>, wake: StorageWake) -> StorageStart {
-        let answer = self.apply(op);
+        self.begun.fetch_add(1, Ordering::Relaxed);
         if !self.later.load(Ordering::Relaxed) {
-            return StorageStart::Ready(answer);
+            return StorageStart::Ready(self.apply(op));
         }
+        let held_op = if self.at_release.load(Ordering::Relaxed) {
+            HeldOp::Whole(OwnedOp::of(op))
+        } else {
+            HeldOp::Answered(self.apply(op))
+        };
         let ticket = StorageTicket(self.next_ticket.fetch_add(1, Ordering::Relaxed) + 1);
         match self.held.lock() {
             Ok(mut held) => {
-                held.push((ticket, wake, answer));
+                held.push((ticket, wake, held_op));
                 StorageStart::Later(ticket)
             }
-            Err(_) => StorageStart::Ready(answer),
+            Err(_) => StorageStart::Ready(match held_op {
+                HeldOp::Answered(answer) => answer,
+                HeldOp::Whole(op) => self.apply(op.as_op()),
+            }),
         }
     }
 
