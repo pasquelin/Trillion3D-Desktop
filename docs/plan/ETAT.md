@@ -467,9 +467,17 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
   (amendement 5) et `tools/check.sh` ; amendements `ecs.md` 2 à 5, `core.md` 15. En cours :
   - état au 2026-11-23, en relecture complète (amendements `ecs.md` 9 à 12, `commandes.md` 5
     et 6, `reglages.md` 4 et 5, `ordonnanceur.md` 5, `core.md` 20) :
-    - `ecs-L2` (dérivation) : tour 3 en correction, puis conformité ; ses attributs
-      `untrusted`, `trusted`, `path` (amendement 8) attendent la fusion de `commandes-L1` ;
-    - `ecs-L3` (le monde) : tour 2 en correction ;
+    - `ecs-L2` (dérivation `#[derive(Reflect)]`) : **fusionné** après trois tours et la
+      conformité (amendements `ecs.md` 9, 13, 14 ; `core.md` 20) ; la seconde passe `ecs-L2b`
+      (attributs `untrusted`, `trusted`, `path`, mots des drapeaux du catalogue) part dès la
+      fusion de `commandes-L1` ;
+    - `ecs-L3` (le monde) : **fusionné** après trois tours et la conformité (amendements
+      `ecs.md` 11, 12, 15, 16) ; à `ecs-L6` : prendre le compteur d'emprunt des dispositions une
+      fois par nœud (T-ECS-1), non une fois par tâche (amendement 15) ;
+    - `scene-L0` (squelette de `t3dd_scene`) : en écriture ;
+    - `web-target` (crates centrales pour le navigateur ; `core.md` amendement 21) : deux tours,
+      conformité fusionnable, trois mineurs en correction ; à trancher en P8b : avant toute
+      source donnée par l'hôte, la date (1970) est marquée `given` comme une vraie date ;
     - `reglages-L1` : tour 1 corrigé (la tâche de réglages ne libère plus rien en régime
       établi), tour 2 à lancer ; restent à couvrir les libérations hors régime établi
       (`Option<String>` vide ↔ rempli, espace couleur nommé, chemins d'erreur, réponses de
