@@ -4154,6 +4154,26 @@ le bloc « Validation » ne changent pas.
 | 2 | formes candidates de la recherche : un mot de trois lettres ou moins n'a que lui-même ; `-ies` donne aussi `-y` (complète l'amendement 10 point 3) | §3.12.2 |
 | 3 | une écriture relit `pending/` au plus une fois, quand elle trouve une fiche qu'aucune lecture n'a nommée ; le verrou de chaque fichier est rendu juste après son renommage, et le journal de rejeu garde la prise du verrou (un rejeu ne recrée jamais le temporaire) | §3.6 |
 
+**Amendement 12 (2026-11-23, validé par DEC-233)** : ce que la conformité de `commandes-L1` a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | le verrou d'un point de reprise est pris sur un fichier voisin qui ne se lit jamais (`<nom>.lock`), tenu tant que le travail tourne ; le ménage teste ce fichier ; le point de reprise lui-même se lit toujours, Windows compris ; précise l'amendement 10 point 7 | §3.4 |
+| 2 | `job.resume` d'un point de reprise refuse (`busy`) un point dont le `.lock` est tenu (travail vivant, ici ou ailleurs) ; sinon il réserve la place du travail, lit et retire le point, puis lance le travail : aucune opération de stockage après le lancement (un rejeu ne relance jamais), et un point n'est jamais perdu quand le travail ne part pas ; un `.lock` est effacé à la fin de son travail même sans point écrit, et le ménage retire un `.lock` libre sans `.ckpt` | §3.4 |
+| 3 | un pas de `command.run_batch` refuse une commande `Phase::Immediate` (elle se joue sur le fil de l'appelant, jamais à une frontière) ; le résultat gardé d'un travail se lit sous un verrou, sur le fil de l'appelant seulement, jamais dans une frame ; remplace « `job.status` lit sans verrou » du §3.15 | §3.11, §3.15 |
+| 4 | une marque de pertes écrasée ne compte pas comme un événement perdu : le compte d'un abonnement reste exact | §3.10 |
+| 5 | une fiche de `pending/` dont un temporaire est encore verrouillé (écriture d'un autre processus en cours) n'est pas reprise : l'écriture répond `busy`, à réessayer | §3.6 |
+
+**Amendement 13 (2026-11-23, validé par DEC-233)** : la vie d'un point de reprise, écrite une fois (les passages de conformité de `commandes-L1` ont trouvé des courses à chaque correction locale). Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | une reprise **prend** le point par un renommage atomique (`<nom>.ckpt` → `<nom>.taken-<jeton du processus>`) : un seul gagnant, le perdant reçoit « introuvable » ; le gagnant lit le point pris, lance le travail, puis efface le point pris ; si le lancement est refusé ou si la reprise est annulée avant le lancement, le point pris est renommé en arrière (jamais perdu) ; un point pris dont le processus n'existe plus (jeton inconnu, verrou libre) redevient un point au ménage | §3.4 |
+| 2 | le `.lock` d'un travail porte le jeton du processus dans son nom et naît avec le travail, avant tout point ; le ménage n'efface un `.lock` sans `.ckpt` que s'il est d'un processus dont le jeton n'est plus vivant (verrou libre) **et** plus vieux que `job.checkpoint_lock_grace_ms` (réglage, défaut 60 000) ; jamais un `.lock` d'un travail de ce processus qui vit | §3.4, §9 |
+| 3 | la fin d'un travail efface le `.ckpt`, puis rend le verrou, puis efface le `.lock` ; la réécriture d'un point (refus) passe par `replace_files`, comme toute écriture de point | §3.4 |
+| 4 | une place réservée a un état à elle, caché de `job.list` et de `job.status` jusqu'au lancement | §3.4 |
+| 5 | la vie d'un point (écrit, pris, rendu, effacé, abandonné) est décrite par une table d'états dans le code, et chaque transition a son test, deux reprises simultanées comprises | §3.4 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
