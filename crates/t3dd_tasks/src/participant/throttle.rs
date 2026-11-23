@@ -25,8 +25,8 @@ use std::sync::Mutex;
 use atomic_refcell::AtomicRefCell;
 use t3dd_base::{NanoDuration, Nanos};
 use t3dd_topology::{
-    LevelRatioAbsence, LevelRatioRule, ProbeBlocked, ProbeLength, ProbeLengthRule, ProbeReference,
-    ReadBack, calibrate_probe_length, current_thread_class, level_ratio_room, level_ratio_rule,
+    LevelRatioRule, ProbeBlocked, ProbeLength, ProbeLengthRule, ProbeReference, ReadBack,
+    calibrate_probe_length, current_thread_class, level_ratio_room, level_ratio_rule,
     main_thread_says_throttled, read_level_ratio, release_factor_rule, run_probe_loop,
     throttle_factor_rule,
 };
@@ -131,6 +131,32 @@ const NO_MEASURE: u64 = 0;
 /// The measure that ran is being read by the one that closed it.
 const CLOSING: u64 = u64::MAX;
 
+/// The count of a measure, with its number in the high half.
+#[inline]
+fn tagged(epoch: u64, count: u32) -> u64 {
+    (epoch << 32) | u64::from(count)
+}
+
+/// The count of `word` for the measure `epoch`: 0 when the word belongs to another.
+#[inline]
+fn count_of(word: u64, epoch: u64) -> u32 {
+    if (word ^ (epoch << 32)) >> 32 == 0 {
+        u32::try_from(word & u64::from(u32::MAX)).unwrap_or(u32::MAX)
+    } else {
+        0
+    }
+}
+
+/// Adds one to the count of `word` for the measure `epoch`, if the word is still that
+/// measure's: the count before, or `None` for a measure gone.
+fn add_to(word: &AtomicU64, epoch: u64) -> Option<u32> {
+    word.try_update(Ordering::AcqRel, Ordering::Acquire, |now| {
+        ((now ^ (epoch << 32)) >> 32 == 0).then_some(now + 1)
+    })
+    .ok()
+    .map(|before| count_of(before, epoch))
+}
+
 /// The measure of the ratio of the levels.
 pub(crate) struct LevelMeasure {
     /// The place of each participant of a measure, reserved off the frame.
@@ -147,12 +173,17 @@ pub(crate) struct LevelMeasure {
     deadline: AtomicU64,
     /// The participants it wants.
     wanted: AtomicU32,
-    /// The participants that took a place.
-    joined: AtomicU32,
-    /// The participants that finished.
-    finished: AtomicU32,
+    /// The participants that took a place, and those that finished: each word carries the
+    /// number of its measure in its high half (`tagged`), so that a participant of a measure
+    /// gone never counts in the next one.
+    joined: AtomicU64,
+    finished: AtomicU64,
     /// A lot was posted while it ran.
     cut: AtomicBool,
+    /// The measures cut, and when the last one cut ended (`Nanos`, 0 for none): written
+    /// without a lock, a cut measure being closed while a frame is in flight.
+    cuts: AtomicU32,
+    cut_ended: AtomicU64,
     /// A measure is asked (a reread changed a fact).
     pending: AtomicBool,
     /// Not before this instant, in `Nanos`.
@@ -215,9 +246,11 @@ impl Throttle {
                 launching: AtomicBool::new(false),
                 deadline: AtomicU64::new(0),
                 wanted: AtomicU32::new(0),
-                joined: AtomicU32::new(0),
-                finished: AtomicU32::new(0),
+                joined: AtomicU64::new(0),
+                finished: AtomicU64::new(0),
                 cut: AtomicBool::new(false),
+                cuts: AtomicU32::new(0),
+                cut_ended: AtomicU64::new(0),
                 pending: AtomicBool::new(false),
                 next_try: AtomicU64::new(0),
                 measured: AtomicU64::new(0),
@@ -517,9 +550,10 @@ impl Throttle {
             }
         }
         let wanted = wanted.min(u32::try_from(level.places.len()).unwrap_or(u32::MAX));
+        let epoch = level.epoch.fetch_add(1, Ordering::AcqRel) + 1;
         level.wanted.store(wanted, Ordering::Release);
-        level.joined.store(0, Ordering::Release);
-        level.finished.store(0, Ordering::Release);
+        level.joined.store(tagged(epoch, 0), Ordering::Release);
+        level.finished.store(tagged(epoch, 0), Ordering::Release);
         level.cut.store(false, Ordering::Release);
         level.deadline.store(
             now.0.saturating_add(config.level_calibration.0),
@@ -531,7 +565,6 @@ impl Throttle {
             report.ended = None;
             report.launched += 1;
         }
-        let epoch = level.epoch.fetch_add(1, Ordering::AcqRel) + 1;
         if wanted == 0 || config.level_calibration.0 == 0 {
             // Nobody can join it: read at once, never published as running.
             self.read_measure(shared);
@@ -560,7 +593,8 @@ impl Throttle {
         let level = &self.level;
         self.measure_epoch().filter(|&epoch| {
             epoch != joined_epoch
-                && level.joined.load(Ordering::Acquire) < level.wanted.load(Ordering::Acquire)
+                && count_of(level.joined.load(Ordering::Acquire), epoch)
+                    < level.wanted.load(Ordering::Acquire)
                 && shared.clock.now().0 < level.deadline.load(Ordering::Acquire)
         })
     }
@@ -571,7 +605,7 @@ impl Throttle {
         let level = &self.level;
         if let Some(epoch) = self.measure_epoch()
             && shared.clock.now().0 >= level.deadline.load(Ordering::Acquire)
-            && self.all_finished()
+            && self.all_finished(epoch)
         {
             self.close(shared, epoch);
         }
@@ -592,14 +626,12 @@ impl Throttle {
         }
     }
 
-    /// Whether every participant that took a place in the measure running finished.
-    fn all_finished(&self) -> bool {
+    /// Whether every participant that took a place in the measure `epoch` finished.
+    fn all_finished(&self, epoch: u64) -> bool {
         let level = &self.level;
-        let joined = level
-            .joined
-            .load(Ordering::Acquire)
+        let joined = count_of(level.joined.load(Ordering::Acquire), epoch)
             .min(level.wanted.load(Ordering::Acquire));
-        level.finished.load(Ordering::Acquire) >= joined
+        count_of(level.finished.load(Ordering::Acquire), epoch) >= joined
     }
 
     /// The starting thread waits for the measure to close, closing it itself when it can.
@@ -667,8 +699,12 @@ impl Throttle {
             self.close_if_due(shared);
             return;
         }
-        let place = level.joined.fetch_add(1, Ordering::AcqRel);
+        // A place in this measure only: a measure gone, it withdraws without counting.
+        let Some(place) = add_to(&level.joined, epoch) else {
+            return;
+        };
         if place >= level.wanted.load(Ordering::Acquire) {
+            // No place left: it is not waited for (the count is bounded by `wanted`).
             self.close_if_due(shared);
             return;
         }
@@ -693,8 +729,8 @@ impl Throttle {
                 }
             }
         }
-        level.finished.fetch_add(1, Ordering::AcqRel);
-        if level.cut.load(Ordering::Acquire) && self.all_finished() {
+        let _counted = add_to(&level.finished, epoch);
+        if level.cut.load(Ordering::Acquire) && self.all_finished(epoch) {
             self.close(shared, epoch);
         } else {
             self.close_if_due(shared);
@@ -705,9 +741,22 @@ impl Throttle {
     /// could join it). Off the frame (nothing in flight): it allocates the lists it reads.
     fn read_measure(&self, shared: &Shared) {
         let level = &self.level;
-        let config = self.settings();
         let now = shared.clock.now();
-        let cut = level.cut.load(Ordering::Acquire);
+        if level.cut.load(Ordering::Acquire) {
+            // Cut by a lot of a frame, posted or in flight: nothing is read, nothing is
+            // allocated, no lock is taken — the fact stays as it was, and the measure is
+            // asked again at the next interval, when nothing is in flight (DEC-080).
+            level.pending.store(true, Ordering::Release);
+            level.next_try.store(
+                now.0
+                    .saturating_add(self.interval_ns.load(Ordering::Relaxed)),
+                Ordering::Release,
+            );
+            level.cuts.fetch_add(1, Ordering::AcqRel);
+            level.cut_ended.store(now.0.max(1), Ordering::Release);
+            return;
+        }
+        let config = self.settings();
         let wanted = usize::try_from(level.wanted.load(Ordering::Acquire)).unwrap_or(0);
         let mut lists: Vec<Vec<NanoDuration>> = level
             .places
@@ -721,7 +770,7 @@ impl Throttle {
             })
             .collect();
         let levels = lock(&shared.topology).levels_in_use();
-        let mut reading = read_level_ratio(
+        let reading = read_level_ratio(
             &mut lists,
             levels,
             shared.clock_resolution,
@@ -730,26 +779,29 @@ impl Throttle {
                 least_durations: config.level_least_durations,
             },
         );
-        if cut {
-            reading.ratio = None;
-            reading.absent.push(LevelRatioAbsence::MeasureCut);
-            level.pending.store(true, Ordering::Release);
-            level.next_try.store(
-                now.0
-                    .saturating_add(self.interval_ns.load(Ordering::Relaxed)),
-                Ordering::Release,
-            );
-        } else if let Some(ratio) = reading.ratio {
+        if let Some(ratio) = reading.ratio {
             level.measured.store(ratio.to_bits(), Ordering::Release);
             level.measured_present.store(true, Ordering::Release);
         }
         {
             let mut report = lock(&level.report);
             report.ended = Some(now);
-            report.cut += u32::from(cut);
             report.last = Some(reading);
         }
         self.refresh_factor(shared);
+    }
+
+    /// What the measures read, for the status: off the frame. The cut ones are counted, and
+    /// the last end is the later of a reading and a cut.
+    pub(crate) fn level_report(&self) -> LevelMeasureReport {
+        let level = &self.level;
+        let mut report = lock(&level.report).clone();
+        report.cut = level.cuts.load(Ordering::Acquire);
+        let cut_ended = level.cut_ended.load(Ordering::Acquire);
+        if cut_ended != 0 && report.ended.is_none_or(|ended| ended.0 < cut_ended) {
+            report.ended = Some(Nanos(cut_ended));
+        }
+        report
     }
 }
 

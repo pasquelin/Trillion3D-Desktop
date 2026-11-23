@@ -28,7 +28,7 @@ use crate::counters::Counter;
 use crate::fixed::WaitFor;
 use crate::fixed::{PooledTask, TaskKind, TaskPayload, TaskTraits};
 use crate::queue::{Band, TaskRef};
-use crate::sleep::{notify, park, spin, wake_one};
+use crate::sleep::{notify, park, spin, wake_one_after_write};
 use crate::threads::{CoreOccupancy, PinState, ThreadKind, ThreadRecord, ThreadState};
 
 /// The role of an attached thread: whether it runs tasks.
@@ -333,7 +333,7 @@ impl AttachedThread {
                 continue;
             }
             if let Some(found) = seeker.find(shared) {
-                searching.found(shared, place);
+                searching.stop(shared, place);
                 run_found(shared, place, arena, &mut self.stage, found);
                 continue;
             }
@@ -356,7 +356,7 @@ impl AttachedThread {
                 WaitFor::Wait => {}
             }
             // Nothing found: it stops searching before it sleeps again.
-            searching.give_back(shared);
+            searching.stop(shared, place);
             // It sleeps among the families it serves, so that work posted for them wakes it
             // too: never a wait on a task while the work that leads to it sits unseen.
             let families = served_families(shared, occupant);
@@ -389,11 +389,13 @@ impl AttachedThread {
                 // The role is handed over (amendment 8 point 6): a worker of service came
                 // meanwhile and a deadline is still set, the service keeps it.
                 if !keeps_time(shared, occupant) && shared.sleep.deadline().is_some() {
-                    wake_one(shared, Family::Service, 0);
+                    wake_one_after_write(shared, Family::Service, 0);
                 }
             }
         };
-        searching.give_back(&self.shared);
+        if let Some(place) = self.place {
+            searching.stop(&self.shared, place);
+        }
         answer
     }
 
@@ -482,21 +484,13 @@ impl Searching {
         self.0[family.index()] = true;
     }
 
-    /// It found work: it stops searching, and the last searcher of a family wakes the next,
-    /// as a worker does, so that a burst is never left to one thread.
-    fn found(&mut self, shared: &Shared, place: usize) {
+    /// It stops searching — work found, its task finished, or before it sleeps again: the
+    /// last searcher of a family wakes the next, so that the wake a post gave it is never
+    /// lost with it (it may have been woken for work it does not take).
+    fn stop(&mut self, shared: &Shared, place: usize) {
         for family in Family::ALL {
             if core::mem::take(&mut self.0[family.index()]) && shared.sleep.end_search(family) {
                 notify(shared, family, place);
-            }
-        }
-    }
-
-    /// It stops searching without work: before it sleeps again, or as it returns.
-    fn give_back(&mut self, shared: &Shared) {
-        for family in Family::ALL {
-            if core::mem::take(&mut self.0[family.index()]) {
-                shared.sleep.end_search(family);
             }
         }
     }

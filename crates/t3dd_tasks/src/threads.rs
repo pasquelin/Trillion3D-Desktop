@@ -176,8 +176,8 @@ pub enum PinState {
     Placed,
     /// Refused, and why: the thread runs where the system puts it.
     Refused(PinRefusal),
-    /// Placed before, and the system refused to give it back every unit: it stays on the
-    /// units it had.
+    /// Placed before, and the system refused to move it — to the units of a new rule, or
+    /// back to every unit: it stays on the units it had.
     ReleaseRefused(PinRefusal),
 }
 

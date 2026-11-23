@@ -18,7 +18,7 @@ use super::{Family, Occupant, Shared, TaskContext, lock, put_cell, take_class};
 use crate::counters::Counter;
 use crate::fixed::PooledTask;
 use crate::queue::{Band, Shelf};
-use crate::sleep::{calibrate_as_ponger, park, spin};
+use crate::sleep::{calibrate_as_ponger, park, spin, wake_one_after_write};
 use crate::threads::{CoreOccupancy, PinState, ThreadKind, ThreadRecord, ThreadState};
 
 /// Wakes the participant of place `place`, if it has a thread.
@@ -240,7 +240,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     let mut pinned = start
         .placed_on
         .as_ref()
-        .is_some_and(|placement| place_and_record(shared, start.thread_place, placement));
+        .is_some_and(|placement| place_and_record(shared, start.thread_place, placement, false));
     let mut placement_epoch = shared.tunables.placement_epoch.load(Ordering::Acquire);
     let mut class_epoch = shared.tunables.class_epoch.load(Ordering::Acquire);
     let mut arena = WorkerArena::new(shared.account, shared.arena_initial_bytes);
@@ -340,8 +340,9 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
             run_due(shared, place, &arena, kind, payload);
         }
     }
-    if searching {
-        shared.sleep.end_search(family);
+    // Leaving while counted as searching, the last searcher passes the wake it was given on.
+    if searching && shared.sleep.end_search(family) {
+        crate::sleep::notify(shared, family, place);
     }
     leave(shared, place, start.thread_place);
 }
@@ -381,7 +382,8 @@ fn sleep(
     if shared.counting() {
         slot.counters.add(Counter::Sleeps, 1);
     }
-    let due = if park(shared, place, family == Family::Service) {
+    let kept_time = park(shared, place, family == Family::Service);
+    let due = if kept_time {
         shared.sleep.take_due(shared.clock.now())
     } else {
         None
@@ -389,6 +391,11 @@ fn sleep(
     let woken = !sleepers.remove(place, Ordering::SeqCst);
     if woken && shared.counting() {
         slot.counters.add(Counter::WakesReceived, 1);
+    }
+    // It gives the role of keeper back (amendment 8 point 6) — woken for work before the
+    // deadline: a deadline still set goes to another worker of service asleep.
+    if kept_time && due.is_none() && shared.sleep.deadline().is_some() {
+        wake_one_after_write(shared, Family::Service, place);
     }
     Rest { woken, due }
 }
@@ -432,9 +439,16 @@ fn leave(shared: &Shared, place: usize, thread_place: usize) {
 /// Places the calling worker on `placement` and records the answer: refused, the thread runs
 /// on where the system puts it, and the refusal is kept for `task.worker.list`. Whether it
 /// is placed.
-fn place_and_record(shared: &Shared, thread_place: usize, placement: &WorkerPlacement) -> bool {
+fn place_and_record(
+    shared: &Shared,
+    thread_place: usize,
+    placement: &WorkerPlacement,
+    placed_before: bool,
+) -> bool {
     let (state, placed) = match place_current_thread(placement) {
         Ok(()) => (PinState::Placed, true),
+        // Placed before, it stays on the units it had, and the record says so.
+        Err(refusal) if placed_before => (PinState::ReleaseRefused(refusal), true),
         Err(refusal) => (PinState::Refused(refusal), false),
     };
     shared
@@ -469,7 +483,7 @@ fn replace_at_rest(
     };
     match units {
         // Refused, a worker placed before stays on the units it had: still placed.
-        Some(units) => place_and_record(shared, thread_place, &units) || pinned,
+        Some(units) => place_and_record(shared, thread_place, &units, pinned),
         None if pinned => {
             let everywhere = WorkerPlacement {
                 units: lock(&shared.topology).permitted_units().clone(),

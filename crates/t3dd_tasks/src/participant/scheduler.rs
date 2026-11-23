@@ -34,7 +34,9 @@ use super::{
 use crate::counters::Counter;
 use crate::fixed::{BoxedBody, PooledTask, Posted, TaskKind, TaskPayload, TaskPool, TaskTraits};
 use crate::queue::{Band, GlobalQueues, ParticipantMask, Shelf};
-use crate::sleep::{Sleep, calibrate_as_pinger, notify, prewake, refresh_spin, wake_all, wake_one};
+use crate::sleep::{
+    Sleep, calibrate_as_pinger, notify, prewake, refresh_spin, wake_all, wake_one_after_write,
+};
 use crate::threads::{
     CoreOccupancy, DedicatedContext, DedicatedSpec, DedicatedThread, MOST_DEDICATED_THREADS,
     NativeThreads, ThreadProvider, ThreadRecord, ThreadRegistry,
@@ -786,7 +788,7 @@ impl Scheduler {
             // `task.perf_hint` at once (amendment 7 point 3): off closes the session, on
             // reopens it, by its owner, woken for it.
             shared.perf_hint_switch.store(true, Ordering::Release);
-            wake_one(shared, Family::Service, 0);
+            wake_one_after_write(shared, Family::Service, 0);
         }
         if frame_helped && config.frame_helps_background == FrameHelpsBackground::Never {
             pour_frame_shelf(shared);
@@ -855,7 +857,7 @@ impl Scheduler {
             let _ = shared
                 .perf_hint_inbox
                 .push(PerfHintMessage::Target(period.0));
-            wake_one(shared, Family::Service, 0);
+            wake_one_after_write(shared, Family::Service, 0);
         }
     }
 
@@ -1030,7 +1032,7 @@ impl Scheduler {
             sink = back;
             drop(shared.perf_hint_sink.pop());
         }
-        wake_one(shared, Family::Service, 0);
+        wake_one_after_write(shared, Family::Service, 0);
     }
 
     /// The real duration of a lot (reported by the port of end): posted to the owner of the
@@ -1043,7 +1045,7 @@ impl Scheduler {
         if perf_hint_live(shared) {
             let _ = shared.perf_hint_inbox.push(PerfHintMessage::Actual(work.0));
             if shared.perf_hint_inbox.len() * 2 >= shared.perf_hint_inbox.capacity() {
-                wake_one(shared, Family::Service, 0);
+                wake_one_after_write(shared, Family::Service, 0);
             }
         }
     }
@@ -1099,7 +1101,7 @@ impl Scheduler {
                 counters[at] += slot.counters.get(*counter);
             }
         }
-        let level = lock(&shared.throttle.level.report).clone();
+        let level = shared.throttle.level_report();
         SchedulerStatus {
             counts: self.worker_counts(),
             live_workers: shared.live_workers.load(Ordering::Acquire),

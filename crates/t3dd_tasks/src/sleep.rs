@@ -145,6 +145,15 @@ pub(crate) fn wake_one(shared: &Shared, family: Family, start: usize) -> bool {
     }
 }
 
+/// Wakes one sleeper of `family` after the caller wrote what the sleeper reads (a deadline,
+/// a message to the owner of the performance hint, a measure): the barrier orders that write
+/// before the read of the sleepers, as a sleeper orders its bit before its last check — one
+/// of the two always sees the other. `notify` has passed its barrier already.
+pub(crate) fn wake_one_after_write(shared: &Shared, family: Family, start: usize) -> bool {
+    fence(Ordering::SeqCst);
+    wake_one(shared, family, start)
+}
+
 /// After a post for `family`: wakes sleepers when nobody of the family searches already
 /// (one for `chain`, more for `burst`).
 #[inline]
@@ -173,6 +182,8 @@ pub(crate) fn prewake(shared: &Shared, family: Family, count: u32) {
 
 /// Wakes every sleeper of both families (a stop, a measure of every core).
 pub(crate) fn wake_all(shared: &Shared) {
+    // After a write the sleepers read (a measure launched): ordered before the masks.
+    fence(Ordering::SeqCst);
     for family in Family::ALL {
         while wake_one(shared, family, 0) {}
     }
@@ -251,7 +262,7 @@ impl Sleep {
         shared.sleep.store_deadline(at);
         match shared.sleep.keeper.load(Ordering::Acquire) {
             0 => {
-                wake_one(shared, Family::Service, 0);
+                wake_one_after_write(shared, Family::Service, 0);
             }
             keeper => unpark_participant(shared, usize::try_from(keeper - 1).unwrap_or(0)),
         }
@@ -278,40 +289,88 @@ impl Sleep {
     }
 
     /// Stores the deadline and what runs then, together: a newer deposit replaces the one
-    /// in place; `None` clears it.
+    /// in place; `None` clears it. Then the copy of the deadline is brought in accord.
     fn store_deadline(&self, at: Option<(Nanos, &'static TaskKind, TaskPayload)>) {
-        let Some((at, kind, payload)) = at else {
-            while self.deadline_task.pop().is_some() {}
-            self.deadline.store(NO_DEADLINE, Ordering::Release);
-            return;
-        };
-        let mut deadline = Deadline { at, kind, payload };
-        while let Err(back) = self.deadline_task.push(deadline) {
-            deadline = back;
-            // The older one gives way.
-            while self.deadline_task.pop().is_some() {}
+        match at {
+            None => while self.deadline_task.pop().is_some() {},
+            Some((at, kind, payload)) => {
+                let mut deadline = Deadline { at, kind, payload };
+                while let Err(back) = self.deadline_task.push(deadline) {
+                    deadline = back;
+                    // The older one gives way.
+                    while self.deadline_task.pop().is_some() {}
+                }
+            }
         }
-        self.deadline.store(at.0, Ordering::Release);
+        self.settle(self.deadline.load(Ordering::Acquire));
     }
 
     /// Takes what runs at the deadline, if it is past at `now`: once, with its own deadline.
+    /// One load when nothing is due; otherwise the copy is brought in accord with the queue,
+    /// so that the keeper never turns on a stale copy.
     pub(crate) fn take_due(&self, now: Nanos) -> Option<(&'static TaskKind, TaskPayload)> {
         let at = self.deadline.load(Ordering::Acquire);
         if at == NO_DEADLINE || now.0 < at {
             return None;
         }
-        let due = self.deadline_task.pop()?;
+        let Some(due) = self.deadline_task.pop() else {
+            self.settle(at);
+            return None;
+        };
         if now < due.at {
-            // Not reached: put back, unless a newer deposit took the place — it wins.
-            let _newer_won = self.deadline_task.push(due).is_err();
+            // Not reached: put back — a newer deposit that took the place wins — and the
+            // copy says when.
+            if self.deadline_task.push(due).is_ok() {
+                self.settle(at);
+            }
             return None;
         }
-        // Cleared only if no newer deadline was written meanwhile.
-        let _newer_set = self
-            .deadline
-            .compare_exchange(due.at.0, NO_DEADLINE, Ordering::AcqRel, Ordering::Acquire)
-            .is_err();
+        self.settle(at);
         Some((due.kind, due.payload))
+    }
+
+    /// Brings the copy of the deadline, last read as `seen`, in accord with the queue: the
+    /// deadline in the queue, or none. Each change is a swap on the value seen, then the
+    /// queue is looked at again; a swap refused means another wrote the copy after a deposit
+    /// of its own, and brings it in accord itself. A deadline deposited meanwhile — even of
+    /// the same instant — is never lost, and the copy never stays set over an empty queue.
+    fn settle(&self, mut seen: u64) {
+        loop {
+            let wanted = match self.deadline_task.pop() {
+                None => NO_DEADLINE,
+                Some(found) => {
+                    let at = found.at.0;
+                    if self.deadline_task.push(found).is_err() {
+                        // A newer deposit took the place: its depositor settles.
+                        return;
+                    }
+                    at
+                }
+            };
+            if wanted == seen {
+                return;
+            }
+            match self
+                .deadline
+                .compare_exchange(seen, wanted, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => seen = wanted,
+                Err(now_set) => seen = now_set,
+            }
+        }
+    }
+
+    /// Whether the copy of the deadline and the queue agree: a deadline in the queue and its
+    /// copy set, or neither. For the tests, at rest.
+    #[cfg(test)]
+    fn in_accord(&self) -> bool {
+        match self.deadline_task.pop() {
+            Some(found) => {
+                let set = self.deadline.load(Ordering::Acquire) == found.at.0;
+                self.deadline_task.push(found).is_ok() && set
+            }
+            None => self.deadline.load(Ordering::Acquire) == NO_DEADLINE,
+        }
     }
 }
 
@@ -401,6 +460,7 @@ pub(crate) fn calibrate_as_ponger(shared: &Shared, pinger: usize) {
 
 #[cfg(test)]
 mod tests {
+    use core::sync::atomic::{AtomicBool, Ordering};
     use core::time::Duration;
     use std::sync::Arc;
 
@@ -455,6 +515,46 @@ mod tests {
         };
         assert!(setter.join().is_ok() && taker.join().is_ok());
         assert!(taken <= ROUNDS);
+    }
+
+    /// Deadlines already past, and some to come, armed on one thread while another takes
+    /// them: at rest the copy and the queue agree, and once all is taken the copy is clear —
+    /// no keeper ever turns on a deadline that is not there.
+    #[test]
+    fn the_copy_of_the_deadline_follows_its_queue() {
+        const ROUNDS: u64 = 200_000;
+        let sleep = Arc::new(Sleep::new(1));
+        let stop = Arc::new(AtomicBool::new(false));
+        let armer = {
+            let sleep = Arc::clone(&sleep);
+            std::thread::spawn(move || {
+                for round in 0..ROUNDS {
+                    // Past ones, of the same instant often; a far one from time to time.
+                    let at = if round % 7 == 0 {
+                        Nanos(u64::MAX - 1)
+                    } else {
+                        Nanos(round % 3)
+                    };
+                    sleep.store_deadline(Some((at, &NOTHING, TaskPayload([round, 0, 0, 0]))));
+                }
+            })
+        };
+        let taker = {
+            let (sleep, stop) = (Arc::clone(&sleep), Arc::clone(&stop));
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Acquire) {
+                    let _ = sleep.take_due(Nanos(10));
+                }
+            })
+        };
+        let armed = armer.join().is_ok();
+        stop.store(true, Ordering::Release);
+        assert!(armed && taker.join().is_ok());
+        assert!(sleep.in_accord(), "copy {:?}", sleep.deadline());
+        // What is due is taken, then nothing is left set.
+        while sleep.take_due(Nanos(u64::MAX - 1)).is_some() {}
+        assert!(sleep.in_accord());
+        assert_eq!(sleep.deadline(), None);
     }
 }
 

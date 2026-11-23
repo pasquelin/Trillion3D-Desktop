@@ -18,9 +18,9 @@ use l2_common::{LIMIT, one_level, quiet_config, until, within};
 use t3dd_base::NanoDuration;
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, CoreOccupancy, Count, Counter, DedicatedRole,
-    DedicatedSpec, NativeThreads, NoPerfHint, NoThreads, OsThreadId, PerfHintSink, PerfHintState,
-    Scheduler, TaskContext, TaskError, TaskHandle, TaskKind, TaskPayload, TaskTraits, ThreadKind,
-    ThreadProvider, WaitReport, WorkerLocal,
+    DedicatedSpec, Family, NativeThreads, NoPerfHint, NoThreads, OsThreadId, PerfHintSink,
+    PerfHintState, Scheduler, TaskContext, TaskError, TaskHandle, TaskKind, TaskPayload,
+    TaskTraits, ThreadKind, ThreadProvider, WaitReport, WorkerLocal,
 };
 use t3dd_topology::ThreadClass;
 
@@ -712,7 +712,7 @@ fn an_attached_waiter_keeps_time_without_service_workers() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
-static HANDED_STARTED: AtomicBool = AtomicBool::new(false);
+static HANDED_RELEASE: AtomicBool = AtomicBool::new(false);
 static HANDED_FIRED: AtomicBool = AtomicBool::new(false);
 
 fn fire_handed(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
@@ -725,26 +725,28 @@ static FIRE_HANDED: TaskKind = TaskKind {
 };
 
 #[test]
-fn a_timer_kept_by_an_attached_waiter_fires_when_service_workers_come() {
+fn an_attached_keeper_hands_its_timer_to_the_service_when_its_wait_ends_early() {
     within(|| {
         let mut config = quiet_config();
         let topology = one_level(4);
         config.frame_workers = Count::Set(1);
         config.service_workers = Count::Set(0);
         let scheduler = Scheduler::start(&config, &topology)?;
-        // A task of a frame, on the frame worker, that waits for the timer.
+        // A task of a frame, on the frame worker, held until the test lets it go.
+        let started = Arc::new(AtomicBool::new(false));
+        let running = Arc::clone(&started);
         let task = scheduler.spawn_boxed(
             Band::Frame,
             TaskTraits::default(),
-            Box::new(|_| {
-                HANDED_STARTED.store(true, Ordering::Release);
-                let started = Instant::now();
-                while !HANDED_FIRED.load(Ordering::Acquire) && started.elapsed() < LIMIT {
+            Box::new(move |_| {
+                running.store(true, Ordering::Release);
+                let since = Instant::now();
+                while !HANDED_RELEASE.load(Ordering::Acquire) && since.elapsed() < LIMIT {
                     std::thread::yield_now();
                 }
             }),
         )?;
-        assert!(until(|| HANDED_STARTED.load(Ordering::Acquire)));
+        assert!(until(|| started.load(Ordering::Acquire)));
         std::thread::scope(|scope| {
             let (scheduler, config, topology) = (&scheduler, &mut config, &topology);
             let waiter = scope.spawn(move || {
@@ -752,19 +754,175 @@ fn a_timer_kept_by_an_attached_waiter_fires_when_service_workers_come() {
                     AttachedRole::Participant("waiter"),
                     CoreOccupancy::Sleeping,
                 )?;
-                let at = t3dd_base::Nanos(scheduler.clock().now().0 + 100_000_000);
+                // The waiter keeps a timer far enough for its wait to end first.
+                let at = t3dd_base::Nanos(scheduler.clock().now().0 + 300_000_000);
                 scheduler.wake_service_at(at, &FIRE_HANDED, TaskPayload::default());
                 me.wait_task(task)
             });
-            // While the waiter keeps the timer, a worker of service comes: the timer still
-            // fires, and the wait ends.
-            std::thread::sleep(Duration::from_millis(30));
+            // The waiter asleep as the keeper, a worker of service comes, and sleeps too:
+            // the role is the waiter's, the worker keeps nothing.
+            assert!(until(|| counter(
+                &scheduler.status(),
+                Counter::BlockingWaits
+            ) >= 1));
             config.service_workers = Count::Set(1);
-            let applied = scheduler.apply(config, topology).map(drop);
-            assert_eq!(applied, Ok(()));
+            assert_eq!(scheduler.apply(config, topology).map(drop), Ok(()));
+            assert!(until(|| scheduler.status().asleep[Family::ALL
+                .iter()
+                .position(|family| *family == Family::Service)
+                .unwrap_or(1)]
+                >= 2));
+            // The wait ends before the deadline: the waiter gives the role back, and wakes
+            // the worker of service, which keeps the timer from there.
+            HANDED_RELEASE.store(true, Ordering::Release);
+            assert_eq!(waiter.join().ok(), Some(Ok(WaitReport::Done)));
+            assert!(
+                !HANDED_FIRED.load(Ordering::Acquire),
+                "fired before its deadline"
+            );
+        });
+        assert!(
+            until(|| HANDED_FIRED.load(Ordering::Acquire)),
+            "the timer was lost"
+        );
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// The round a step posted for the frame worker reached.
+static PASSED_ON: AtomicU64 = AtomicU64::new(0);
+/// The round the test lets the posting task go at.
+static POST_GO: AtomicU64 = AtomicU64::new(0);
+
+fn mark_passed_on(_ctx: &TaskContext<'_>, payload: TaskPayload) {
+    PASSED_ON.store(payload.0[0], Ordering::Release);
+}
+
+static MARK_PASSED_ON: TaskKind = TaskKind {
+    name: "test.mark_passed_on",
+    run: mark_passed_on,
+};
+
+/// Rounds of the test of the wake passed on.
+const PASS_ROUNDS: u64 = 300;
+
+#[test]
+fn an_attached_waiter_woken_by_a_post_passes_the_wake_on_when_its_task_ends() {
+    within(|| {
+        let mut config = quiet_config();
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(1);
+        // The service never takes a task of a frame: only the frame worker runs the step.
+        config.service_helps_frame = t3dd_tasks::Choice::Off;
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        let (handles, received) = std::sync::mpsc::channel::<TaskHandle>();
+        std::thread::scope(|scope| {
+            let scheduler = &scheduler;
+            let waiter = scope.spawn(move || {
+                let mut me = scheduler.attach_current_thread(
+                    AttachedRole::Participant("waiter"),
+                    CoreOccupancy::Sleeping,
+                )?;
+                while let Ok(handle) = received.recv() {
+                    me.wait_task(handle)?;
+                }
+                Ok::<(), TaskError>(())
+            });
+            for round in 1..=PASS_ROUNDS {
+                let waits = counter(&scheduler.status(), Counter::BlockingWaits);
+                // A task of service that posts a step of a frame, then ends: the post may
+                // wake the waiter, which leaves because its task ended.
+                let task = scheduler.spawn_boxed(
+                    Band::Service,
+                    TaskTraits::default(),
+                    Box::new(move |ctx: &TaskContext<'_>| {
+                        let since = Instant::now();
+                        while POST_GO.load(Ordering::Acquire) < round && since.elapsed() < LIMIT {
+                            std::thread::yield_now();
+                        }
+                        let _ = ctx.spawn_fixed(
+                            &MARK_PASSED_ON,
+                            TaskPayload([round, 0, 0, 0]),
+                            Band::Frame,
+                        );
+                    }),
+                )?;
+                if handles.send(task).is_err() {
+                    break;
+                }
+                // The waiter asleep, the task goes.
+                let asleep = until(|| counter(&scheduler.status(), Counter::BlockingWaits) > waits);
+                POST_GO.store(round, Ordering::Release);
+                assert!(asleep, "round {round}: the waiter never slept");
+                // The step runs, whoever was woken for it.
+                assert!(
+                    until(|| PASSED_ON.load(Ordering::Acquire) >= round),
+                    "round {round}: the step was left in its queue"
+                );
+            }
+            drop(handles);
+            assert_eq!(waiter.join().ok(), Some(Ok(())));
+            Ok::<(), TaskError>(())
+        })
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// Steps of the frame family posted while a run is closed and an attached thread waits.
+const SHELF_STEPS: usize = 200;
+
+#[test]
+fn a_frame_shelf_post_while_an_attached_thread_waits_reaches_the_frame_worker() {
+    within(|| {
+        let mut config = quiet_config();
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(1);
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        let release = Arc::new(AtomicBool::new(false));
+        let held = Arc::clone(&release);
+        let task = scheduler.spawn_boxed(
+            Band::Service,
+            TaskTraits::default(),
+            Box::new(move |_| {
+                while !held.load(Ordering::Acquire) {
+                    std::thread::yield_now();
+                }
+            }),
+        )?;
+        let frame_family = TaskTraits {
+            blocking: false,
+            family: Some(Family::Frame),
+        };
+        std::thread::scope(|scope| {
+            let scheduler = &scheduler;
+            let waiter = scope.spawn(move || {
+                let mut me = scheduler.attach_current_thread(
+                    AttachedRole::Participant("waiter"),
+                    CoreOccupancy::Sleeping,
+                )?;
+                me.wait_task(task)
+            });
+            let asleep = until(|| counter(&scheduler.status(), Counter::BlockingWaits) >= 1);
+            // Between two runs, each step goes to the frame workers' shelf: the post may
+            // wake the waiter, which does not take it and passes the wake on.
+            let mut all_ran = asleep;
+            for _ in 0..SHELF_STEPS {
+                let Ok(step) =
+                    scheduler.spawn_boxed(Band::Deferred, frame_family, Box::new(|_| {}))
+                else {
+                    all_ran = false;
+                    break;
+                };
+                if !until(|| scheduler.is_finished(step)) {
+                    all_ran = false;
+                    break;
+                }
+            }
+            release.store(true, Ordering::Release);
+            assert!(asleep && all_ran, "asleep {asleep}, all ran {all_ran}");
             assert_eq!(waiter.join().ok(), Some(Ok(WaitReport::Done)));
         });
-        assert!(HANDED_FIRED.load(Ordering::Acquire));
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));
