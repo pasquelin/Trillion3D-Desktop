@@ -629,32 +629,46 @@ impl ReaderStacks {
         self.further_errors.clear();
         self.unknown_name.clear();
     }
+
+    /// A box of the type of `desc`: a spare copy of that type, or else one `make` makes.
+    fn spare_or_make(
+        &mut self,
+        desc: &'static TypeDesc,
+        make: fn() -> Box<dyn Reflect>,
+    ) -> Box<dyn Reflect> {
+        match self
+            .spare_copies
+            .iter()
+            .position(|spare| spare.type_desc().same_type(desc))
+        {
+            Some(at) => self.spare_copies.swap_remove(at),
+            None => make(),
+        }
+    }
 }
 
-/// The stacks a reader works in: those the caller lends for many values, or else its own,
-/// which stay empty while stacks are lent.
-#[derive(Default)]
-struct Stacks<'a> {
-    own: ReaderStacks,
-    lent: Option<&'a mut ReaderStacks>,
+/// The stacks a reader works in: its own, or those the caller lends for many values.
+enum Stacks<'a> {
+    Own(ReaderStacks),
+    Lent(&'a mut ReaderStacks),
 }
 
 impl core::ops::Deref for Stacks<'_> {
     type Target = ReaderStacks;
 
     fn deref(&self) -> &ReaderStacks {
-        match &self.lent {
-            Some(lent) => lent,
-            None => &self.own,
+        match self {
+            Self::Own(own) => own,
+            Self::Lent(lent) => lent,
         }
     }
 }
 
 impl core::ops::DerefMut for Stacks<'_> {
     fn deref_mut(&mut self) -> &mut ReaderStacks {
-        match &mut self.lent {
-            Some(lent) => lent,
-            None => &mut self.own,
+        match self {
+            Self::Own(own) => own,
+            Self::Lent(lent) => lent,
         }
     }
 }
@@ -699,7 +713,7 @@ impl<'a> ReflectReader<'a> {
     /// A reader that fills `target`, a part of its value of departure, does with unknown
     /// fields what `unknown` says, and with names what `names` says; in stacks of its own.
     pub fn new(target: &'a mut dyn Reflect, unknown: UnknownFields<'a>, names: NameRule) -> Self {
-        Self::with_stacks(target, unknown, names, Stacks::default())
+        Self::with_stacks(target, unknown, names, Stacks::Own(ReaderStacks::default()))
     }
 
     /// The same reader, in the stacks `stacks`, lent for this value and kept by the caller
@@ -712,11 +726,7 @@ impl<'a> ReflectReader<'a> {
         stacks: &'a mut ReaderStacks,
     ) -> Self {
         stacks.clear();
-        let stacks = Stacks {
-            own: ReaderStacks::default(),
-            lent: Some(stacks),
-        };
-        Self::with_stacks(target, unknown, names, stacks)
+        Self::with_stacks(target, unknown, names, Stacks::Lent(stacks))
     }
 
     fn with_stacks(
@@ -989,15 +999,7 @@ impl<'a> ReflectReader<'a> {
     /// none.
     fn copy_at_path(&mut self, desc: &'static TypeDesc, peel: u32) -> Option<Box<dyn Reflect>> {
         let make = desc.default_value?;
-        let mut copy = match self
-            .stacks
-            .spare_copies
-            .iter()
-            .position(|spare| spare.type_desc().same_type(desc))
-        {
-            Some(at) => self.stacks.spare_copies.swap_remove(at),
-            None => make(),
-        };
+        let mut copy = self.stacks.spare_or_make(desc, make);
         let copied = match self.target(peel) {
             Ok(target) => copy_value(&mut *copy, &*target).is_ok(),
             Err(_) => false,
@@ -1869,15 +1871,7 @@ impl<'a> ReflectReader<'a> {
         let Some(make) = desc.default_value else {
             return VariantUndo::Nothing;
         };
-        let mut copy = match self
-            .stacks
-            .spare_copies
-            .iter()
-            .position(|spare| spare.type_desc().same_type(desc))
-        {
-            Some(at) => self.stacks.spare_copies.swap_remove(at),
-            None => make(),
-        };
+        let mut copy = self.stacks.spare_or_make(desc, make);
         let copied = match self.target_at(owner, peel) {
             Ok(target) => copy_value(&mut *copy, &*target).is_ok(),
             Err(_) => false,
