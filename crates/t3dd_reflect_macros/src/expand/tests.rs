@@ -34,7 +34,7 @@ fn holds(text: &str, part: &str) -> Result<(), String> {
 
 #[test]
 fn refusals_of_the_syntax_name_what_is_refused() -> Result<(), String> {
-    let cases: [(DeriveInput, &str); 11] = [
+    let cases: [(DeriveInput, &str); 15] = [
         (
             parse_quote! {
                 #[reflect(name = "demo.light")]
@@ -142,10 +142,77 @@ fn refusals_of_the_syntax_name_what_is_refused() -> Result<(), String> {
             },
             "a decimal is never guessed into a fraction",
         ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.report")]
+                struct Report {
+                    #[reflect(untrusted, trusted)]
+                    name: String,
+                }
+            },
+            "(`untrusted`), or from the engine itself (`trusted`), not both",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.report")]
+                struct Report {
+                    #[reflect(trusted)]
+                    #[reflect(untrusted)]
+                    name: String,
+                }
+            },
+            "keep `untrusted` when any part of it can come from outside the engine",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.report")]
+                struct Report {
+                    #[reflect(path, path)]
+                    file: String,
+                }
+            },
+            "this key is given twice",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.report")]
+                struct Report {
+                    #[reflect(skip, untrusted)]
+                    cache: String,
+                }
+            },
+            "beside `skip`, only `default`",
+        ),
     ];
     for (input, expected) in &cases {
         holds(&refused(input)?, expected)?;
     }
+    Ok(())
+}
+
+#[test]
+fn marks_of_trust_and_paths_are_written_as_their_flags() -> Result<(), String> {
+    let input: DeriveInput = parse_quote! {
+        #[reflect(name = "demo.report")]
+        struct Report {
+            #[reflect(untrusted)]
+            object_name: String,
+            #[reflect(trusted, read_only)]
+            code: String,
+            #[reflect(path)]
+            file: String,
+            plain: String,
+        }
+    };
+    let code = written(&input)?;
+    for flag in ["UNTRUSTED", "TRUSTED", "PATH", "READ_ONLY"] {
+        holds(
+            &code,
+            &format!("with_flags (:: t3dd_reflect :: FieldFlags :: {flag})"),
+        )?;
+    }
+    // One flag each, for the three fields marked and the field read only; none for the last.
+    assert_eq!(code.matches("with_flags").count(), 4, "{code}");
     Ok(())
 }
 

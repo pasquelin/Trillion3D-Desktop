@@ -28,7 +28,8 @@ use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, Fields, Ident, Index, LitStr, Member, Type};
 
 use crate::attrs::{
-    Bound, Display, Editor, FieldAttrs, FieldDefault, TimecodeSource, TypeAttrs, VariantAttrs,
+    Bound, Display, Editor, FieldAttrs, FieldDefault, TimecodeSource, Trust, TypeAttrs,
+    VariantAttrs,
 };
 
 /// The version of a type that does not say its own: its first.
@@ -406,6 +407,14 @@ fn field_code(
     }
     if attrs.read_only {
         desc.extend(quote!(.with_flags(#r::FieldFlags::READ_ONLY)));
+    }
+    match attrs.trust {
+        Some(Trust::Untrusted) => desc.extend(quote!(.with_flags(#r::FieldFlags::UNTRUSTED))),
+        Some(Trust::Trusted) => desc.extend(quote!(.with_flags(#r::FieldFlags::TRUSTED))),
+        None => {}
+    }
+    if attrs.path {
+        desc.extend(quote!(.with_flags(#r::FieldFlags::PATH)));
     }
     match attrs.replicate {
         Some(true) => desc.extend(quote!(.with_flags(#r::FieldFlags::REPLICATED))),

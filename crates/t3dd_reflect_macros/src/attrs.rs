@@ -87,6 +87,14 @@ pub(crate) enum FieldDefault {
     OfType,
 }
 
+/// Where the text of a field comes from: `untrusted` (a document, a client, a player) or
+/// `trusted` (the engine itself). One or the other, never both.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Trust {
+    Untrusted,
+    Trusted,
+}
+
 /// What the attributes of a field say.
 #[derive(Default)]
 pub(crate) struct FieldAttrs {
@@ -105,6 +113,8 @@ pub(crate) struct FieldAttrs {
     pub(crate) quantize: Option<LitStr>,
     pub(crate) text_key: bool,
     pub(crate) timecode: Option<TimecodeSource>,
+    pub(crate) trust: Option<Trust>,
+    pub(crate) path: bool,
     pub(crate) editor: Editor,
     pub(crate) doc: String,
     /// Where the first key that describes the field is written: none may stand beside
@@ -470,14 +480,37 @@ impl FieldAttrs {
             set_flag(&mut self.text_key, meta)
         } else if path.is_ident("timecode") {
             set_once(&mut self.timecode, timecode_value(meta)?, meta)
+        } else if path.is_ident("untrusted") {
+            self.set_trust(Trust::Untrusted, meta)
+        } else if path.is_ident("trusted") {
+            self.set_trust(Trust::Trusted, meta)
+        } else if path.is_ident("path") {
+            set_flag(&mut self.path, meta)
         } else if path.is_ident("editor") {
             editor_value(meta, &mut self.editor, EditorPlace::Field)
         } else {
             Err(meta.error(
                 "a field takes `rename`, `alias`, `skip`, `default`, `range`, `length`, `pattern`, \
                  `unit`, `color_space`, `replicate`, `saved`, `read_only`, `quantize`, \
-                 `text_key`, `timecode` and `editor`",
+                 `text_key`, `timecode`, `untrusted`, `trusted`, `path` and `editor`",
             ))
+        }
+    }
+
+    /// Sets where the text of the field comes from, once: the same key twice, or both, is
+    /// refused.
+    fn set_trust(&mut self, trust: Trust, meta: &ParseNestedMeta) -> syn::Result<()> {
+        match self.trust {
+            None => {
+                self.trust = Some(trust);
+                Ok(())
+            }
+            Some(given) if given == trust => Err(meta.error("this key is given twice")),
+            Some(_) => Err(meta.error(
+                "a text comes from a document, a client or a player (`untrusted`), or from the \
+                 engine itself (`trusted`), not both: keep `untrusted` when any part of it can \
+                 come from outside the engine",
+            )),
         }
     }
 }

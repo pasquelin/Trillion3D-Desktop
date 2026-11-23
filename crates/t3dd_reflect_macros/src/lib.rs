@@ -1,8 +1,8 @@
 //! `#[derive(Reflect)]`: the one static description of a type, for the commands, the
 //! settings, the scene, the network and the inspector of the editor.
 //!
-//! Work package P1, lot L2. Design: `docs/design/ecs.md` (§3.14, §4, §14; amendments 2 to 14,
-//! §15).
+//! Work package P1, lots L2 and L2b. Design: `docs/design/ecs.md` (§3.14, §4, §14; amendments 2
+//! to 14, §15; the marks of trust and of paths, amendments 8 and 13).
 //!
 //! The derivation writes what a person would write by hand with the constructors of
 //! `t3dd_reflect` (`TypeDesc::structure`, `FieldDesc::of`, `with_*`), so that a derived
@@ -39,9 +39,16 @@
 //! `unit = "…"` (the closed list; a count is `count(<noun>)`), `color_space = "…"`,
 //! `replicate = bool`, `saved = bool`, `read_only`, `quantize = "domain.setting"`,
 //! `text_key`, `timecode(format = "24000/1001", drop_frame = false)` or
-//! `timecode(format_field = "…")`, and `editor(title, category, group, order, display,
-//! hidden, multi_edit)`. A reference to an entity, a link and a stable identity are never
-//! edited across several objects.
+//! `timecode(format_field = "…")`, `untrusted` or `trusted`, `path`, and `editor(title,
+//! category, group, order, display, hidden, multi_edit)`. A reference to an entity, a link
+//! and a stable identity are never edited across several objects.
+//!
+//! `untrusted`, `trusted` and `path` set the flags `FieldFlags::UNTRUSTED`, `TRUSTED` and
+//! `PATH`, the very ones a descriptor written by hand sets: a text that comes from a
+//! document, a client or a player, never copied into a description shown to an agent; a
+//! text the engine writes itself; a file path, refused in an argument of a game action. A
+//! text is `untrusted` or `trusted`, never both. On a list or an optional value, the mark
+//! holds for its items.
 //!
 //! On a variant: `rename = "…"`, `alias("…", …)`, `editor(title = "…")`. A variant is named
 //! by its name in `snake_case`, a run of capitals making one word (`HDRPq` is `hdr_pq`). Two
