@@ -12,8 +12,8 @@ use crate::migrate::step::{MigrationError, ValueOp};
 pub struct BlockValue<'t> {
     pub(crate) tree: &'t mut ValueTree,
     pub(crate) node: u32,
-    /// The table of the block itself, when this value is a table inside it: what a field set
-    /// aside is kept with.
+    /// The table of the block itself, when this value is a table inside it: where a value a
+    /// step writes is said to lie.
     root: u32,
 }
 

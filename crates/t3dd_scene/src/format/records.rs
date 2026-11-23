@@ -827,17 +827,19 @@ fn node_comments(
         let (key_start, key_end) = own(texts, values.key(id));
         Place::Own(key_start, key_end)
     });
-    let trailing = (node.trailing != NONE).then_some(node.trailing);
-    for (index, is_trailing) in (start..end)
-        .map(|index| (index, false))
-        .chain(trailing.into_iter().map(|index| (index, true)))
-    {
+    let mut push = |index: u32, trailing: bool| {
         let (text_start, text_end) = own(texts, values.comment(index));
         comments.push(CommentRecord {
             field: place,
-            trailing: is_trailing,
+            trailing,
             text: Place::Own(text_start, text_end),
         });
+    };
+    for index in start..end {
+        push(index, false);
+    }
+    if node.trailing != NONE {
+        push(node.trailing, true);
     }
 }
 
@@ -956,21 +958,19 @@ struct TreeBlock {
     duplicate: bool,
 }
 
-/// Whether two blocks of an object hold the same type: the same key read, the same name, or
-/// the current name of one written as the other (a former name and the current one).
+/// Whether two blocks of an object hold the same type: a block answers to the name it is
+/// written under and to the current name of its type (a former name and the current one).
 fn same_type(a: &TreeBlock, b: &TreeBlock, texts: &str) -> bool {
-    let read = |block: &TreeBlock| match block.route {
-        Route::Direct(key, desc) | Route::Migrate(key, desc) => Some((key, desc.stable_name)),
-        Route::Keep(_) => None,
+    let names = |block: &TreeBlock| {
+        let written = own_text(texts, block.name);
+        let current = match block.route {
+            Route::Direct(_, desc) | Route::Migrate(_, desc) => desc.stable_name,
+            Route::Keep(_) => written,
+        };
+        [written, current]
     };
-    let (name_a, name_b) = (own_text(texts, a.name), own_text(texts, b.name));
-    match (read(a), read(b)) {
-        (Some((key_a, _)), Some((key_b, _))) if key_a == key_b => true,
-        _ if name_a == name_b => true,
-        (Some((_, current)), _) if current == name_b => true,
-        (_, Some((_, current))) => current == name_a,
-        _ => false,
-    }
+    let theirs = names(b);
+    names(a).iter().any(|name| theirs.contains(name))
 }
 
 /// A component block read directly: where it lies among the pieces.

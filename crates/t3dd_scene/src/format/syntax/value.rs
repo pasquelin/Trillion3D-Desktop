@@ -127,9 +127,6 @@ pub(crate) struct ValueTree {
     pub(crate) text: String,
     /// The ranges of the comments, in the buffer.
     pub(crate) comments: Vec<(u32, u32)>,
-    /// The fields a migration set aside, each with its key marked (`SET_ASIDE_MARK`): left
-    /// where they lie, read as fields the type does not know.
-    pub(crate) set_aside: Vec<(u32, (u32, u32))>,
     /// The reader of a value a migration step writes as TOML, and its line, kept.
     #[cfg(feature = "engine")]
     pub(crate) parser: crate::format::syntax::events::Driver,
@@ -180,7 +177,6 @@ impl ValueTree {
         self.nodes.clear();
         self.text.clear();
         self.comments.clear();
-        self.set_aside.clear();
         self.nodes.push(Node::new(NodeKind::Table, (0, 0)));
         if let Some(root) = self.nodes.first_mut() {
             root.flags = flag::DEFINED;
@@ -272,8 +268,12 @@ impl ValueTree {
 
     /// The child of the table `parent` whose key is `key`; a field set aside is none.
     pub(crate) fn find(&self, parent: u32, key: &str) -> Option<u32> {
-        self.children(parent)
-            .find(|&child| !self.is_set_aside(child) && self.key(child) == key)
+        // One look at each node: this runs for every key read.
+        self.children(parent).find(|&child| {
+            self.node(child).is_some_and(|node| {
+                node.flags & flag::SET_ASIDE == 0 && self.range(node.key) == key
+            })
+        })
     }
 
     /// Whether `id` is a field a migration set aside.
@@ -282,31 +282,36 @@ impl ValueTree {
             .is_some_and(|node| node.flags & flag::SET_ASIDE != 0)
     }
 
-    /// Sets aside the field `id`: it stays where it is, its key marked for the reader of
-    /// values.
+    /// Sets aside the field `id`: it stays where it is, its key copied right after the mark,
+    /// so that the reader of values sees the mark and every other reader the name.
     #[cfg(feature = "engine")]
     pub(crate) fn set_field_aside(&mut self, id: u32) {
-        let start = to_u32(self.text.len());
+        let Some((key_start, key_end)) = self.node(id).map(|node| node.key) else {
+            return;
+        };
         self.text.push(SET_ASIDE_MARK);
-        let key = self.node(id).map_or((0, 0), |node| node.key);
-        let (key_start, key_end) = (key.0 as usize, key.1 as usize);
-        self.text.extend_from_within(key_start..key_end);
-        let marked = (start, to_u32(self.text.len()));
+        let start = to_u32(self.text.len());
+        self.text
+            .extend_from_within(key_start as usize..key_end as usize);
+        let end = to_u32(self.text.len());
         if let Some(node) = self.node_mut(id) {
+            node.key = (start, end);
             node.flags |= flag::SET_ASIDE;
         }
-        self.set_aside.push((id, marked));
     }
 
-    /// The key the reader of values sees for `id`: marked for a field set aside.
+    /// The key the reader of values sees for `id`: for a field set aside, with the mark that
+    /// lies just before it.
     #[cfg(feature = "engine")]
     fn read_key(&self, id: u32) -> &str {
-        if self.is_set_aside(id)
-            && let Some(&(_, marked)) = self.set_aside.iter().find(|(node, _)| *node == id)
-        {
-            return self.range(marked);
+        match self.node(id) {
+            Some(node) if node.flags & flag::SET_ASIDE != 0 => {
+                let mark = to_u32(SET_ASIDE_MARK.len_utf8());
+                self.range((node.key.0.saturating_sub(mark), node.key.1))
+            }
+            Some(node) => self.range(node.key),
+            None => "",
         }
-        self.key(id)
     }
 
     /// Adds a child of `kind` to `parent`, at the end, under `key`.

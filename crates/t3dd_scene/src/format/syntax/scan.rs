@@ -149,8 +149,15 @@ pub fn scan_types(file: &[u8]) -> Result<TypesUsed, SceneError> {
     let mut driver = Driver::new();
     let mut found = TypesUsed::default();
     let mut seen = SeededMap::default();
-    let ranges = core::iter::once(blocks.header.clone()).chain(blocks.objects.iter().cloned());
-    for block in ranges {
+    // The header may write objects inline: its values are followed. A block of an object
+    // starts with its header line, so only its headers and keys are read.
+    let ranges = core::iter::once((blocks.header.clone(), DriveMode::Full)).chain(
+        blocks
+            .objects
+            .iter()
+            .map(|block| (block.clone(), DriveMode::HeadersOnly)),
+    );
+    for (block, mode) in ranges {
         let piece = text.get(block.clone()).unwrap_or_default();
         let mut headers = Headers {
             found: &mut found,
@@ -158,13 +165,6 @@ pub fn scan_types(file: &[u8]) -> Result<TypesUsed, SceneError> {
             in_object: false,
             at_root: true,
             inline: None,
-        };
-        // The header may write objects inline: its values are followed. A block of an object
-        // starts with its header line, so only its headers and keys are read.
-        let mode = if block == blocks.header {
-            DriveMode::Full
-        } else {
-            DriveMode::HeadersOnly
         };
         if let Some(at) = driver.run(piece, block.start, mode, &mut headers) {
             return Err(parse_failure(text, &block, at, &mut LineCursor::new()));
