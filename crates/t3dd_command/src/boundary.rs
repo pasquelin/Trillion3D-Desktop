@@ -1050,6 +1050,8 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
     } = input;
     let mut report = BoundaryReport::default();
     let mut woke = false;
+    // The jobs whose operation of storage ended go on: a service of the lot, never a frame.
+    registry.service_storage();
     while let Some(envelope) = waiting.pop_front() {
         if let Err(envelope) = registry.outbound.push(envelope) {
             waiting.push_front(envelope);

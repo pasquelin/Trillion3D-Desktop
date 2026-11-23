@@ -230,8 +230,9 @@ pub struct JobControl {
     pub(crate) resumed_stage: u32,
     pub(crate) resumed_state: Vec<u8>,
     pub(crate) args_json: Vec<u8>,
-    /// The operations of storage of the running step, kept for its replay.
-    pub(crate) storage: StorageLog,
+    /// The operations of storage of the running step, kept for its replay: boxed, so that
+    /// the task the runner moves at each step stays small.
+    pub(crate) storage: Box<StorageLog>,
     /// The call that started the job, and its track: what its events carry.
     pub(crate) invocation: InvocationId,
     pub(crate) track: TrackId,
@@ -310,10 +311,6 @@ impl JobTask {
 }
 
 /// What one step of a job gives back to the runner.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "the task moves back to the runner once per step; a box would allocate at each step"
-)]
 pub enum JobPoll {
     /// More to do: take it again.
     Continue(JobTask),
@@ -440,7 +437,7 @@ impl Registry {
                 resumed_stage: resumed.0,
                 resumed_state: resumed.1,
                 args_json,
-                storage: StorageLog::new(wake_of(id)),
+                storage: Box::new(StorageLog::new(wake_of(id))),
                 invocation: envelope.invocation,
                 track: envelope.track,
                 ending: false,
@@ -562,7 +559,7 @@ impl Registry {
                     source: None,
                     gestures: None,
                     steps: None,
-                    files: Some(&mut task.control.storage),
+                    files: Some(&mut *task.control.storage),
                 };
                 let applied = match entry {
                     Entry::Persist(handler) => {
