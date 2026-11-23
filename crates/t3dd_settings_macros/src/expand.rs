@@ -105,7 +105,7 @@ impl Refusals {
         self.push(syn::Error::new(span, text));
     }
 
-    /// Adds `error`, an attribute that does not read.
+    /// Adds `error`: a rule broken (by `at`), or an attribute that does not read.
     fn push(&mut self, error: syn::Error) {
         match &mut self.0 {
             Some(all) => all.combine(error),
@@ -173,7 +173,9 @@ fn holder_of(ty: &Type) -> (Holder, Option<&Type>) {
 fn interior_mutability(ty: &Type) -> Option<&Ident> {
     match bare(ty) {
         Type::Path(path) => path.path.segments.iter().find_map(|segment| {
-            if INTERIOR_MUTABILITY.iter().any(|name| segment.ident == name) {
+            // One text per segment: comparing the name to each word would write it each time.
+            let name = segment.ident.to_string();
+            if INTERIOR_MUTABILITY.contains(&name.as_str()) {
                 return Some(&segment.ident);
             }
             match &segment.arguments {
