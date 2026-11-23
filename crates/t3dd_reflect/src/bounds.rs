@@ -413,7 +413,10 @@ impl ScalarCheck<'_> {
     }
 
     fn check_float_value(&mut self, value: f64, bits: u8) {
-        let checked = self.bounds.ranges.check_width(bits, value, self.bounds.infinities);
+        let checked = self
+            .bounds
+            .ranges
+            .check_width(bits, value, self.bounds.infinities);
         self.record(checked.map(|_| ()));
     }
 }

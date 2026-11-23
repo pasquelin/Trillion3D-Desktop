@@ -27,6 +27,7 @@
 //! | `alias("module.former", …)` | former stable names, read only when a name is unknown |
 //! | `relation` | a link type: a composite of kind `relation` |
 //! | `default` | the starting value is the `Default` of the type, checked |
+//! | `crate = "::path"` | the path the code written names the reflection by, `::t3dd_reflect` when not said: a crate that re-exports the reflection passes it, so that its users depend on it alone |
 //! | `editor(title = "…", category = "…", display = "…", hidden)` | the level "texts" |
 //!
 //! The starting value of the type is its `Default` when it implements one, found at compile

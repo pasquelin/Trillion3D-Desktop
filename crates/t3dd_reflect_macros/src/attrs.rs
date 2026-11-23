@@ -77,8 +77,33 @@ pub(crate) struct TypeAttrs {
     pub(crate) aliases: Vec<LitStr>,
     pub(crate) relation: bool,
     pub(crate) default: bool,
+    /// The path of the reflection the expansion names (`crate = "…"`), when not
+    /// `::t3dd_reflect`.
+    pub(crate) crate_path: Option<syn::Path>,
     pub(crate) editor: Editor,
     pub(crate) doc: String,
+}
+
+/// Reads `= "…"`, a path to the reflection: a crate that re-exports it, `::my_crate::reflect`.
+fn crate_path_value(meta: &ParseNestedMeta) -> syn::Result<syn::Path> {
+    let text = text_value(meta)?;
+    let refused = || {
+        syn::Error::new(
+            text.span(),
+            "`crate` names the path the reflection is reached by, as `::t3dd_reflect` or \
+             `::my_crate::reflect`: segments of identifiers joined by `::`, without generic \
+             arguments",
+        )
+    };
+    let path: syn::Path = text.parse().map_err(|_| refused())?;
+    let plain = path
+        .segments
+        .iter()
+        .all(|segment| segment.arguments.is_none());
+    if path.segments.is_empty() || !plain {
+        return Err(refused());
+    }
+    Ok(path)
 }
 
 /// The default of a field: an expression, or the `Default` of its type (`default` alone).
@@ -407,11 +432,14 @@ impl TypeAttrs {
                 set_flag(&mut read.relation, &meta)
             } else if meta.path.is_ident("default") {
                 set_flag(&mut read.default, &meta)
+            } else if meta.path.is_ident("crate") {
+                set_once(&mut read.crate_path, crate_path_value(&meta)?, &meta)
             } else if meta.path.is_ident("editor") {
                 editor_value(&meta, &mut read.editor, EditorPlace::Type)
             } else {
                 Err(meta.error(
-                    "a type takes `name`, `version`, `alias`, `relation`, `default` and `editor`",
+                    "a type takes `name`, `version`, `alias`, `relation`, `default`, `crate` and \
+                     `editor`",
                 ))
             }
         })?;

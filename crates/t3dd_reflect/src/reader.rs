@@ -604,7 +604,7 @@ pub struct ReaderStacks {
     patterns: Option<Box<PatternTable>>,
     /// Copies of variants and lists no longer needed, reused for the next of their type: one
     /// allocation per type for all the values read with these stacks, not one per value.
-    spare_copies: Vec<Box<dyn Reflect>>,
+    spare_copies: Vec<(&'static TypeDesc, Box<dyn Reflect>)>,
     /// The errors an event brought after the one `push` returned.
     further_errors: VecDeque<ReadError>,
     unknown_name: String,
@@ -638,8 +638,10 @@ impl ReaderStacks {
         desc: &'static TypeDesc,
         make: fn() -> Box<dyn Reflect>,
     ) -> Box<dyn Reflect> {
+        // The last kept first: a copy goes back to the depth it served at, and a list
+        // copied again finds the capacity it grew to.
         match self.spare_at(desc) {
-            Some(at) => self.spare_copies.swap_remove(at),
+            Some(at) => self.spare_copies.remove(at).1,
             None => make(),
         }
     }
@@ -660,22 +662,21 @@ impl ReaderStacks {
         }
     }
 
-    /// Keeps `copy` for the next value of its type: one spare copy per type, never two, so
-    /// that the spares stay as many as the types met.
+    /// Keeps `copy` for the next value of its type. A copy is made only when none of its
+    /// type is kept, so the copies of a type are never more than were open at once (two for
+    /// a recursive type whose list holds a list of itself): bounded, and none made again
+    /// from one value to the next.
     fn keep_spare(&mut self, copy: Box<dyn Reflect>) {
-        if self.spare_at(copy.type_desc()).is_none() {
-            self.spare_copies.push(copy);
-        }
+        let desc = copy.type_desc();
+        self.spare_copies.push((desc, copy));
     }
 
-    /// Where the spare copy of the type of `desc` is: the same descriptor, found by its
-    /// address; or a descriptor of the same type, its shape compared before its name.
+    /// Where the last spare copy of the type of `desc` is, by the descriptor kept beside it:
+    /// its address first, without a call through the copy.
     fn spare_at(&self, desc: &'static TypeDesc) -> Option<usize> {
-        self.spare_copies.iter().position(|spare| {
-            let spare = spare.type_desc();
-            core::ptr::eq(spare, desc)
-                || (spare.shape_hash == desc.shape_hash && spare.same_type(desc))
-        })
+        self.spare_copies
+            .iter()
+            .rposition(|(kept, _)| kept.same_type(desc))
     }
 }
 
@@ -1841,8 +1842,11 @@ impl<'a> ReflectReader<'a> {
         } else if matches!(undo, VariantUndo::Nothing) {
             // Nothing to put back: an optional value the frame filled stays its undo.
         } else if let Some(frame) = self.stacks.frames.get_mut(depth) {
-            // The frame opened for the value puts the variant back if it ends refused.
-            frame.undo = Undo::Variant { owner, peel, undo };
+            // The frame opened for the value puts the variant back if it ends refused: the
+            // whole enumeration, which covers what the frame would have put back itself, and
+            // whose copy (an array of the variant) goes back to the spares.
+            let replaced = core::mem::replace(&mut frame.undo, Undo::Variant { owner, peel, undo });
+            self.stacks.discard(replaced);
         } else {
             self.stacks.recycle(undo);
         }
@@ -2597,20 +2601,38 @@ mod tests {
     use super::*;
     use crate::reflect::Reflected;
 
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    /// The copies `made` makes.
+    static MADE: AtomicUsize = AtomicUsize::new(0);
+
+    fn made() -> Box<dyn Reflect> {
+        MADE.fetch_add(1, Ordering::Relaxed);
+        Box::new([0u8; 2])
+    }
+
     #[test]
-    fn the_stacks_keep_one_spare_copy_per_type() {
-        let mut stacks = ReaderStacks::new();
-        for _ in 0..3 {
-            stacks.keep_spare(Box::new([0u8; 2]));
-            stacks.keep_spare(Box::new(Vec::<u16>::new()));
-        }
-        assert_eq!(stacks.spare_copies.len(), 2);
-        // Found by the address of its descriptor, and taken out: none of its type is left.
+    fn the_stacks_keep_as_many_copies_as_were_open_at_once() {
         let desc = <[u8; 2] as Reflected>::TYPE_DESC;
-        assert!(stacks.spare_at(desc).is_some());
-        let taken = stacks.spare_or_make(desc, || Box::new([9u8; 2]));
-        assert!(taken.type_desc().same_type(desc));
-        assert!(stacks.spare_at(desc).is_none());
-        assert_eq!(stacks.spare_copies.len(), 1);
+        let mut stacks = ReaderStacks::new();
+        // Two copies of one type open at once, as a recursive type opens them, then given
+        // back, value after value: two made, never more, and none dropped.
+        for _ in 0..3 {
+            let outer = stacks.spare_or_make(desc, made);
+            let inner = stacks.spare_or_make(desc, made);
+            stacks.keep_spare(inner);
+            stacks.keep_spare(outer);
+        }
+        assert_eq!(MADE.load(Ordering::Relaxed), 2);
+        assert_eq!(stacks.spare_copies.len(), 2);
+        // Another type is kept beside them, found by its own descriptor.
+        stacks.keep_spare(Box::new(Vec::<u16>::new()));
+        let list = <Vec<u16> as Reflected>::TYPE_DESC;
+        assert!(stacks.spare_at(list).is_some());
+        let taken = stacks.spare_or_make(list, made);
+        // A constant descriptor may lie at more than one address: same type, not same address.
+        assert!(taken.type_desc().same_type(list));
+        assert!(stacks.spare_at(list).is_none());
+        assert_eq!(MADE.load(Ordering::Relaxed), 2);
     }
 }

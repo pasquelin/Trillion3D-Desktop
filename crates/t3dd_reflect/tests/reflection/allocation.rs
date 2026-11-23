@@ -9,8 +9,9 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use t3dd_base::FieldPath;
 use t3dd_reflect::{
     FieldDesc, NameRule, ReaderStacks, Reflect, ReflectError, ReflectReader, Reflected, TextSpan,
-    TypeDesc, UnknownFields, UnknownSink, ValueEvent as E, ValueKind, ValueVisitor, check_bounds,
-    resolve, resolve_mut, visit_composite, write_path_names,
+    TypeDesc, UnknownFields, UnknownSink, ValueEvent as E, ValueKind, ValueVisitor, VariantDesc,
+    boxed_default, check_bounds, copy_value, resolve, resolve_mut, value_as, visit_composite,
+    write_path_names,
 };
 
 use crate::Outcome;
@@ -339,17 +340,173 @@ const LABELLED: [E<'static>; 6] = [
     E::TableEnd,
 ];
 
+/// A variant without data and a variant of one array: changing into the array copies the
+/// enumeration, and the array would copy itself too.
+#[derive(Clone, Debug, PartialEq, Default)]
+enum Outline {
+    #[default]
+    Dot,
+    Points([f32; 3]),
+}
+
+const POINTS_FIELDS: &[FieldDesc] = &[FieldDesc::of::<[f32; 3]>("0")];
+const OUTLINE_VARIANTS: &[VariantDesc] = &[
+    VariantDesc::unit("dot"),
+    VariantDesc::with_ranked("points", POINTS_FIELDS),
+];
+
+impl Reflected for Outline {
+    const VALUE_KIND: ValueKind = ValueKind::Composite;
+    const TYPE_DESC: &'static TypeDesc = &TypeDesc::enumeration(
+        "test.outline",
+        1,
+        OUTLINE_VARIANTS,
+        Some(boxed_default::<Outline>),
+    );
+
+    fn starting() -> Option<Self> {
+        Some(Self::default())
+    }
+}
+
+impl Reflect for Outline {
+    fn type_desc(&self) -> &'static TypeDesc {
+        Self::TYPE_DESC
+    }
+
+    fn field(&self, index: usize) -> Option<&dyn Reflect> {
+        match (self, index) {
+            (Self::Points(points), 0) => Some(points),
+            _ => None,
+        }
+    }
+
+    fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
+        match (self, index) {
+            (Self::Points(points), 0) => Some(points),
+            _ => None,
+        }
+    }
+
+    fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
+        let other = value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
+        self.clone_from(other);
+        Ok(())
+    }
+
+    fn visit(&self, visitor: &mut dyn ValueVisitor) {
+        visit_composite(self, visitor);
+    }
+
+    fn variant_rank(&self) -> Option<usize> {
+        Some(match self {
+            Self::Dot => 0,
+            Self::Points(_) => 1,
+        })
+    }
+
+    fn select_variant(&mut self, rank: usize) -> Result<(), ReflectError> {
+        if self.variant_rank() == Some(rank) {
+            return Ok(());
+        }
+        *self = match rank {
+            0 => Self::Dot,
+            1 => Self::Points([0.0; 3]),
+            _ => return Err(ReflectError::NoSuchField),
+        };
+        Ok(())
+    }
+}
+
+/// A recursive type whose list of children is bounded: a branch inside a branch opens two
+/// copies of that list at once.
+#[derive(Clone, Debug, PartialEq, Default)]
+struct Branch {
+    children: Vec<Branch>,
+}
+
+const BRANCH_FIELDS: &[FieldDesc] = &[FieldDesc::of::<Vec<Branch>>("children").with_length(0, 4)];
+
+impl Reflected for Branch {
+    const VALUE_KIND: ValueKind = ValueKind::Composite;
+    const TYPE_DESC: &'static TypeDesc = &TypeDesc::structure(
+        "test.branch",
+        1,
+        BRANCH_FIELDS,
+        Some(boxed_default::<Branch>),
+    );
+
+    fn starting() -> Option<Self> {
+        Some(Self::default())
+    }
+}
+
+impl Reflect for Branch {
+    fn type_desc(&self) -> &'static TypeDesc {
+        Self::TYPE_DESC
+    }
+
+    fn field(&self, index: usize) -> Option<&dyn Reflect> {
+        (index == 0).then_some(&self.children as &dyn Reflect)
+    }
+
+    fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
+        (index == 0).then_some(&mut self.children as &mut dyn Reflect)
+    }
+
+    fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
+        copy_value(self, other)
+    }
+
+    fn visit(&self, visitor: &mut dyn ValueVisitor) {
+        visit_composite(self, visitor);
+    }
+}
+
+/// A branch inside a branch, as events: the list of the inner branch opens while the list
+/// of the outer one is open. The inner one has no children: a child of it would be a list
+/// the value read makes again each time, its own cost and not the reader's.
+const BRANCHES: [E<'static>; 10] = [
+    E::TableStart,
+    E::Key("children"),
+    E::ListStart,
+    E::TableStart,
+    E::Key("children"),
+    E::ListStart,
+    E::ListEnd,
+    E::TableEnd,
+    E::ListEnd,
+    E::TableEnd,
+];
+
+/// The points of an outline, as events.
+const POINTS: [E<'static>; 8] = [
+    E::TableStart,
+    E::Key("points"),
+    E::ListStart,
+    E::Float(1.0),
+    E::Float(2.0),
+    E::Float(3.0),
+    E::ListEnd,
+    E::TableEnd,
+];
+
 #[test]
 fn a_reader_reused_from_value_to_value_allocates_nothing_of_its_own() {
     // docs/design/ecs.md, amendment 17: the stacks are kept from one value to the next, and
     // a loading allocates nothing per component once they have grown. The values alternate
-    // a sphere and a segment, so that a variant is copied before it changes each time, and
-    // each is followed by a value with a name, held until its end.
+    // a sphere and a segment, so that a variant is copied before it changes each time; each
+    // is followed by a value with a name, held until its end, by an outline that changes
+    // into its variant of one array and back, and by a recursive branch, which opens two
+    // copies of one type at once.
     const VALUES: usize = 100;
     let sphere = component_events();
     let segment = with_shape(&sphere, &SEGMENT);
     let mut spawn = Spawn::default();
     let mut labelled = Labelled::default();
+    let mut outline = Outline::default();
+    let mut branch = Branch::default();
+    let dot = [E::Text("dot")];
     let mut stacks = ReaderStacks::new();
     // The first values grow the stacks, compile the pattern, make the copies of the array
     // and of the shape, intern the name, and give the values read their texts.
@@ -357,12 +514,18 @@ fn a_reader_reused_from_value_to_value_allocates_nothing_of_its_own() {
     for events in [&sphere, &segment] {
         failures += read_reusing(&mut spawn, events, &mut stacks, 1);
         failures += read_reusing(&mut labelled, &LABELLED, &mut stacks, 0);
+        failures += read_reusing(&mut outline, &POINTS, &mut stacks, 0);
+        failures += read_reusing(&mut outline, &dot, &mut stacks, 0);
+        failures += read_reusing(&mut branch, &BRANCHES, &mut stacks, 0);
     }
     let counted = allocations(|| {
         for value in 0..VALUES {
             let events = if value % 2 == 0 { &sphere } else { &segment };
             failures += read_reusing(&mut spawn, events, &mut stacks, 1);
             failures += read_reusing(&mut labelled, &LABELLED, &mut stacks, 0);
+            failures += read_reusing(&mut outline, &POINTS, &mut stacks, 0);
+            failures += read_reusing(&mut outline, &dot, &mut stacks, 0);
+            failures += read_reusing(&mut branch, &BRANCHES, &mut stacks, 0);
         }
     });
     assert_eq!((counted, failures), (0, 0));
@@ -375,6 +538,13 @@ fn a_reader_reused_from_value_to_value_allocates_nothing_of_its_own() {
     assert_eq!(spawn, expected);
     assert_eq!(labelled.count, 1);
     assert_eq!(labelled.name.map(|name| name.text()), Some("glow"));
+    assert_eq!(outline, Outline::Dot);
+    assert_eq!(
+        branch,
+        Branch {
+            children: vec![Branch::default()]
+        }
+    );
     // A reader with stacks of its own grows them for each value: what the reuse saves.
     let alone = allocations(|| {
         let mut forget = Forget(0);

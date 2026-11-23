@@ -236,7 +236,8 @@ fn floats_keep_their_infinities_and_are_checked_at_their_width() -> Outcome {
             )
         );
         assert_eq!(track.gain.to_bits(), before.to_bits());
-        // A position in the world stays finite.
+        // A position in the world stays finite, even in a field without a range (the origin
+        // of a spawner has none).
         let origin = [
             E::ListStart,
             E::Float(0.0),
@@ -244,8 +245,13 @@ fn floats_keep_their_infinities_and_are_checked_at_their_width() -> Outcome {
             E::Float(0.0),
             E::ListEnd,
         ];
-        let errors = read_into(&mut track, &one_field("origin", &origin));
-        assert_eq!(errors[0].error, ReflectError::OutOfRange);
+        let mut spawn = Spawn::default();
+        let errors = read_into(&mut spawn, &one_field("origin", &origin));
+        assert_eq!(
+            errors.first().map(|error| error.error),
+            Some(ReflectError::OutOfRange)
+        );
+        assert_eq!(spawn.origin, Spawn::default().origin);
         // Written by path, it has no text in JSON: refused (amendment 3).
         assert_eq!(
             check_bounds(&TRACK_FIELDS[7], &infinity),
@@ -262,7 +268,7 @@ fn floats_keep_their_infinities_and_are_checked_at_their_width() -> Outcome {
         );
         let origin = WorldPosition::from_array([0.0, infinity, 0.0]);
         assert_eq!(
-            check_bounds_keeping_infinities(&TRACK_FIELDS[8], &origin),
+            check_bounds_keeping_infinities(&FieldDesc::of::<WorldPosition>("place"), &origin),
             Err(ReflectError::OutOfRange)
         );
     }

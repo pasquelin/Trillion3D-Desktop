@@ -817,10 +817,13 @@ impl TypeDesc {
     }
 
     /// Whether `other` describes the same type: same stable name, version and shape.
+    /// The same descriptor is found by its address, and another by its shape, an integer,
+    /// before its name is compared.
     pub fn same_type(&self, other: &TypeDesc) -> bool {
-        self.stable_name == other.stable_name
-            && self.version == other.version
-            && self.shape_hash == other.shape_hash
+        core::ptr::eq(self, other)
+            || (self.shape_hash == other.shape_hash
+                && self.version == other.version
+                && self.stable_name == other.stable_name)
     }
 }
 

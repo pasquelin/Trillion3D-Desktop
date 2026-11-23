@@ -212,6 +212,60 @@ fn refusals_of_the_syntax_name_what_is_refused() -> Result<(), String> {
 }
 
 #[test]
+fn the_reflection_is_named_by_the_path_the_type_gives() -> Result<(), String> {
+    // docs/design/ecs.md, amendment 18, point 6: a crate that re-exports the reflection
+    // derives through it, and the code written never names `t3dd_reflect`.
+    let inputs: [DeriveInput; 2] = [
+        parse_quote! {
+            #[reflect(name = "demo.report", crate = "::commands::__support::reflect")]
+            struct Report {
+                #[reflect(untrusted, range(0..=9), unit = "m")]
+                count: u32,
+                #[reflect(timecode(format = "25"))]
+                at: Timecode,
+                #[reflect(color_space = "linear_srgb")]
+                tint: [f32; 3],
+            }
+        },
+        parse_quote! {
+            #[reflect(name = "demo.mode", crate = "::commands::__support::reflect")]
+            enum Mode {
+                Off,
+                On(#[reflect(trusted)] String),
+            }
+        },
+    ];
+    for input in &inputs {
+        let code = written(input)?;
+        holds(&code, ":: commands :: __support :: reflect :: Reflected")?;
+        if code.contains("t3dd_reflect") {
+            return Err(format!("`t3dd_reflect` is named in: {code}"));
+        }
+    }
+    let refused_paths: [DeriveInput; 3] = [
+        parse_quote! {
+            #[reflect(name = "demo.report", crate = "")]
+            struct Report { count: u32 }
+        },
+        parse_quote! {
+            #[reflect(name = "demo.report", crate = "::commands::reflect<u8>")]
+            struct Report { count: u32 }
+        },
+        parse_quote! {
+            #[reflect(name = "demo.report", crate = "commands reflect")]
+            struct Report { count: u32 }
+        },
+    ];
+    for input in &refused_paths {
+        holds(
+            &refused(input)?,
+            "`crate` names the path the reflection is reached by",
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
 fn marks_of_trust_and_paths_are_written_as_their_flags() -> Result<(), String> {
     let input: DeriveInput = parse_quote! {
         #[reflect(name = "demo.report")]

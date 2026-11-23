@@ -188,8 +188,42 @@ mod derived_flags_equal_handwritten {}
 ///         cache: String,
 ///     }
 /// }
+///
+/// mod empty_path_of_the_reflection_refused {
+///     #[derive(t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.report", crate = "::t3dd_reflect")]
+///     struct Report {
+///         count: u32,
+///     }
+/// }
 /// ```
 mod refused_examples_have_twins {}
+
+/// A type derived through a crate that re-exports the reflection, which names it by
+/// `crate = "…"` (docs/design/ecs.md, amendment 18, point 6): the code written names that
+/// path, never `t3dd_reflect`.
+///
+/// ```
+/// mod support {
+///     pub mod reflect {
+///         pub use t3dd_reflect::*;
+///     }
+/// }
+///
+/// #[derive(Default, t3dd_reflect::Reflect)]
+/// #[reflect(name = "demo.report", crate = "crate::support::reflect")]
+/// struct Report {
+///     #[reflect(untrusted, length(0..=64))]
+///     name: String,
+/// }
+///
+/// fn main() {
+///     use t3dd_reflect::{FieldFlags, Reflected};
+///     assert_eq!(Report::TYPE_DESC.stable_name, "demo.report");
+///     assert!(Report::TYPE_DESC.fields[0].flags.contains(FieldFlags::UNTRUSTED));
+/// }
+/// ```
+mod derived_through_a_reexport {}
 
 mod timecode_field_without_format_refused {
     //! A field of a time code that does not say where its format comes from
@@ -551,6 +585,18 @@ mod skip_with_a_mark_of_trust_refused {
     //! struct Report {
     //!     #[reflect(skip, untrusted)]
     //!     cache: String,
+    //! }
+    //! ```
+}
+
+mod empty_path_of_the_reflection_refused {
+    //! An empty path to the reflection:
+    //!
+    //! ```compile_fail
+    //! #[derive(t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.report", crate = "")]
+    //! struct Report {
+    //!     count: u32,
     //! }
     //! ```
 }
