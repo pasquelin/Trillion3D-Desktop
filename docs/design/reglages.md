@@ -3122,6 +3122,7 @@ le bloc « Validation » ne changent pas.
 | 7 | `only_in` : un réglage `development` ou `test` est retiré quand l'hôte est `ShippedGame` | §3.2 |
 | 8 | les réglages `setting.*` du registre sont déclarés à la main dans `own.rs` (L1), avec leurs défauts ; ils passent à la dérivation quand `ecs-L2` est fusionné. Les réglages `setting.user.follow_platform`, `queue_capacity`, `strict_files`, `user_file`, `dev_user_dir`, `user_save_delay_ms`, `unreadable_user_file_suffix`, `list_page_size`, `schema_directive` et `facts_override` sont déclarés par les lots qui les lisent | §9, §14 |
 | 9 | `t3dd_settings` porte `web-target = true` (`workspace.md` §15.18) | §10 |
+| 10 | précisions de L1 : le nom déclaré d'un réglage à clé porte un segment `*` que chaque clé remplace (`journal.level.*` → `journal.level.render`) ; `SettingsBuilder::declare_keys(nom, &[NameKey])` déclare une liste de clés, et une liste inconnue est refusée au gel (`SettingsError::UnknownKeySet`) ; `SettingsError::Cycle` devient `FactCycle` et `DefaultCycle` ; `SettingList<T>` garde ses éléments sous la forme d'une version (`Box<[SettingValue]>`), échangée sans conversion ; `TrackDelta::value_of_key` | §4, §9 |
 
 ## 16. Validation
 
