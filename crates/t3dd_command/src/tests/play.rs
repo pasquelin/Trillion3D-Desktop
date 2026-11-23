@@ -25,6 +25,17 @@ fn moved(
     }
 }
 
+/// An agent's source linked through the tool, every class granted.
+fn linked_agent(number: u32) -> CallSource {
+    CallSource::new(
+        number,
+        CallOrigin::Link,
+        Grants::NONE.grant_all(),
+        (AuthorKind::Agent, 1),
+        false,
+    )
+}
+
 #[test]
 fn play_stamp_set_by_gate() -> Outcome {
     let registry = registry()?;
@@ -35,13 +46,7 @@ fn play_stamp_set_by_gate() -> Outcome {
         .ok_or("players")?
         .add(true);
     let mut ui = interface();
-    let mut agent = CallSource::new(
-        7,
-        CallOrigin::Link,
-        Grants::NONE.grant_all(),
-        (AuthorKind::Agent, 1),
-        false,
-    );
+    let mut agent = linked_agent(7);
     moved(&registry, &mut ui, 0)?;
     track.step(&registry);
     let _ = drain(&registry);
@@ -93,13 +98,7 @@ fn two_sources_one_player_keep_all_actions() -> Outcome {
     let mut track = Track::open(&registry, MAIN)?;
     track.limits.max_per_tick = 1000;
     let mut ui = interface();
-    let mut agent = CallSource::new(
-        8,
-        CallOrigin::Link,
-        Grants::NONE.grant_all(),
-        (AuthorKind::Agent, 1),
-        false,
-    );
+    let mut agent = linked_agent(8);
     for _ in 0..100 {
         moved(&registry, &mut ui, 1)?;
         moved(&registry, &mut agent, 1)?;

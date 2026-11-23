@@ -205,6 +205,16 @@ impl DocumentAccess for TestDocument {
     }
 }
 
+/// The document of test behind `target`.
+pub(crate) fn test_document(
+    target: &mut dyn DocumentAccess,
+) -> Result<&mut TestDocument, CommandError> {
+    target
+        .as_any_mut()
+        .downcast_mut::<TestDocument>()
+        .ok_or_else(crate::gate::internal)
+}
+
 /// One step of the document of test: its value before and after.
 pub(crate) struct SetValue {
     pub(crate) before: i64,
@@ -226,10 +236,7 @@ impl UndoEntry for SetValue {
         target: &mut dyn DocumentAccess,
         _ctx: &mut UndoCtx,
     ) -> Result<UndoProgress, CommandError> {
-        let document = target
-            .as_any_mut()
-            .downcast_mut::<TestDocument>()
-            .ok_or_else(crate::gate::internal)?;
+        let document = test_document(target)?;
         document.value = self.before;
         document.revision += 1;
         Ok(UndoProgress::Done)
@@ -239,10 +246,7 @@ impl UndoEntry for SetValue {
         target: &mut dyn DocumentAccess,
         _ctx: &mut UndoCtx,
     ) -> Result<UndoProgress, CommandError> {
-        let document = target
-            .as_any_mut()
-            .downcast_mut::<TestDocument>()
-            .ok_or_else(crate::gate::internal)?;
+        let document = test_document(target)?;
         document.value = self.after;
         document.revision += 1;
         Ok(UndoProgress::Done)
@@ -679,7 +683,7 @@ impl BackgroundRunner for SharedRunner {
 }
 
 impl RecordingRunner {
-    /// Runs one step of every job waiting; gives back how many are still running.
+    /// Runs one step of every job waiting; gives back how many it ran.
     pub(crate) fn run_once(&self, registry: &Registry) -> usize {
         let taken: Vec<JobTask> = self
             .jobs

@@ -1,7 +1,5 @@
 //! The gate: names, scopes, availability, arguments, confirmation, keys of request.
 
-use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName};
-
 use super::*;
 use crate::codes;
 use crate::decl::{CommandRef, Effect};
@@ -548,10 +546,5 @@ fn settings_applied_without_allocation() -> Outcome {
         .and_then(|rest| rest.split(']').next())
         .unwrap_or_default();
     assert_eq!(suggestions.matches(',').count(), 0, "{json}");
-    let _ = KnownModule {
-        name: ModuleName("x"),
-        extra_domains: &[],
-        hosts: HostSet::of(&[HostKind::Game]),
-    };
     Ok(())
 }

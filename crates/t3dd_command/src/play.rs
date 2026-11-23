@@ -118,11 +118,10 @@ impl StampTarget {
 
     /// The key of the total order among dates of the same base.
     fn order_key(self) -> (DateKind, u16, i128) {
-        let scaled = RationalTime::new(self.value, self.rate).to_ns_floor();
         let key = if self.kind == DateKind::Tick {
             i128::from(self.value)
         } else {
-            scaled
+            RationalTime::new(self.value, self.rate).to_ns_floor()
         };
         (self.kind, self.base.0, key)
     }
@@ -399,8 +398,14 @@ impl PlayerTable {
             .is_some_and(|rank| !self.rows[rank].removed)
     }
 
+    /// The row of `player`: numbers are issued in order from `FIRST_LOCAL` and a row is never
+    /// taken out, so the row is the number less the first.
     fn rank(&self, player: PlayerId) -> Option<usize> {
-        self.rows.iter().position(|row| row.id == player)
+        let rank = player
+            .to_raw()
+            .checked_sub(PlayerId::FIRST_LOCAL.to_raw())?;
+        let rank = usize::try_from(rank).ok()?;
+        (rank < self.rows.len()).then_some(rank)
     }
 
     fn row_mut(&mut self, player: PlayerId) -> Option<&mut PlayerRow> {

@@ -2254,13 +2254,12 @@ fn read_int<'t>(
             .into_iter()
             .flatten()
             .any(NumericRange::within_exact_json_integers);
-    let number = !one_form || !wide;
-    let text = bits == BITS_64 && (!one_form || wide);
+    let number_form = !one_form || !wide;
+    let text_form = bits == BITS_64 && (!one_form || wide);
     let value: i128 = match event {
-        ValueEvent::Int(value) if number => i128::from(value),
-        ValueEvent::Unsigned(value) if number => i128::from(value),
-        ValueEvent::Text(text_value) if text => {
-            let text = text_value;
+        ValueEvent::Int(value) if number_form => i128::from(value),
+        ValueEvent::Unsigned(value) if number_form => i128::from(value),
+        ValueEvent::Text(text) if text_form => {
             let read = if signed {
                 read_signed_decimal(text).map(i128::from)
             } else {
@@ -2283,14 +2282,14 @@ fn read_int<'t>(
             .ok()
             .filter(|&value| of_type.contains_signed(value))
             .ok_or(out_of_type)?;
-        slot.ranges().check_signed(value)?;
+        ranges.check_signed(value)?;
         Ok(Carrier::Signed(value))
     } else {
         let value = u64::try_from(value)
             .ok()
             .filter(|&value| of_type.contains_unsigned(value))
             .ok_or(out_of_type)?;
-        slot.ranges().check_unsigned(value)?;
+        ranges.check_unsigned(value)?;
         Ok(Carrier::Unsigned(value))
     }
 }

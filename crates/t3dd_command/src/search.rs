@@ -173,11 +173,12 @@ impl SearchIndex {
             }
         }
         let lowered = query.to_lowercase();
+        let query_words: Vec<&str> = lowered
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect();
         for (from, to) in &self.synonyms {
-            let present = lowered
-                .split(|c: char| !c.is_alphanumeric())
-                .any(|word| word == from)
-                || terms.contains(from);
+            let present = query_words.contains(&from.as_str()) || terms.contains(from);
             if present {
                 for word in words(to, &self.rules) {
                     if !terms.contains(&word) {
@@ -187,6 +188,13 @@ impl SearchIndex {
             }
         }
         let total = self.documents.len() as f64;
+        let terms: Vec<(String, f64)> = terms
+            .into_iter()
+            .filter_map(|term| {
+                let idf = self.idf(&term, total)?;
+                Some((term, idf))
+            })
+            .collect();
         let mut hits: Vec<Hit> = self
             .documents
             .iter()
@@ -194,7 +202,7 @@ impl SearchIndex {
             .filter_map(|(rank, document)| {
                 let score: f64 = terms
                     .iter()
-                    .map(|term| self.term_score(document, term, total))
+                    .map(|(term, idf)| self.term_score(document, term, *idf))
                     .sum();
                 (score > 0.0).then_some(Hit { rank, score })
             })
@@ -204,12 +212,14 @@ impl SearchIndex {
         hits
     }
 
-    /// The BM25F score of one term in one document.
-    fn term_score(&self, document: &Document, term: &str, total: f64) -> f64 {
-        let frequency = f64::from(self.frequencies.get(term).copied().unwrap_or(0));
-        if frequency == 0.0 {
-            return 0.0;
-        }
+    /// The inverse frequency of `term` among the `total` documents; `None` when none holds it.
+    fn idf(&self, term: &str, total: f64) -> Option<f64> {
+        let frequency = f64::from(*self.frequencies.get(term)?);
+        Some((1.0 + (total - frequency + 0.5) / (frequency + 0.5)).ln())
+    }
+
+    /// The BM25F score of one term, of inverse frequency `idf`, in one document.
+    fn term_score(&self, document: &Document, term: &str, idf: f64) -> f64 {
         let mut weighted = 0.0;
         for field in 0..FIELDS {
             let count = f64::from(document.counts[field].get(term).copied().unwrap_or(0));
@@ -222,7 +232,6 @@ impl SearchIndex {
         if weighted == 0.0 {
             return 0.0;
         }
-        let idf = (1.0 + (total - frequency + 0.5) / (frequency + 0.5)).ln();
         idf * weighted * (self.k1 + 1.0) / (weighted + self.k1)
     }
 }

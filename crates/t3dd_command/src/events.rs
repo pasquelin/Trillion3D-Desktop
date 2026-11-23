@@ -105,13 +105,7 @@ impl EventHub {
                 reader: OnceLock::new(),
             })
             .collect();
-        let find = |name: &str| {
-            topics
-                .iter()
-                .position(|topic| topic.decl.name == name)
-                .and_then(|rank| u16::try_from(rank).ok())
-                .map(TopicId)
-        };
+        let find = |name: &str| topic_named(&topics, name);
         let core = CoreTopics {
             job_progress: find("job.progress"),
             job_finished: find("job.finished"),
@@ -125,6 +119,15 @@ impl EventHub {
             sorter_taken: AtomicBool::new(false),
         }
     }
+}
+
+/// The topic of `name` among `topics`.
+fn topic_named(topics: &[TopicState], name: &str) -> Option<TopicId> {
+    topics
+        .iter()
+        .position(|topic| topic.decl.name == name)
+        .and_then(|rank| u16::try_from(rank).ok())
+        .map(TopicId)
 }
 
 /// The topics this crate emits itself, by rank.
@@ -242,12 +245,7 @@ pub struct EventsRead {
 impl Registry {
     /// The topic of `name`.
     pub fn topic(&self, name: &str) -> Option<TopicId> {
-        self.events
-            .topics
-            .iter()
-            .position(|topic| topic.decl.name == name)
-            .and_then(|rank| u16::try_from(rank).ok())
-            .map(TopicId)
+        topic_named(&self.events.topics, name)
     }
 
     /// The topics declared.

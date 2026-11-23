@@ -203,14 +203,7 @@ impl Writer {
                 || json!({}),
                 |field| self.field_schema(field, trust, depth + 1, false),
             ),
-            TypeKind::Tuple => {
-                let items: Vec<Value> = desc
-                    .fields
-                    .iter()
-                    .map(|field| self.field_schema(field, FieldFlags::NONE, depth + 1, false))
-                    .collect();
-                json!({"type": "array", "prefixItems": items, "items": false})
-            }
+            TypeKind::Tuple => self.tuple(desc.fields, depth),
             TypeKind::Enum => {
                 let mut choices = Vec::new();
                 let mut units = Vec::new();
@@ -225,14 +218,7 @@ impl Writer {
                             |field| self.field_schema(field, FieldFlags::NONE, depth + 1, false),
                         )
                     } else if variant.kind == TypeKind::Tuple {
-                        let items: Vec<Value> = variant
-                            .fields
-                            .iter()
-                            .map(|field| {
-                                self.field_schema(field, FieldFlags::NONE, depth + 1, false)
-                            })
-                            .collect();
-                        json!({"type": "array", "prefixItems": items, "items": false})
+                        self.tuple(variant.fields, depth)
                     } else {
                         self.object(variant.fields, depth)
                     };
@@ -254,6 +240,14 @@ impl Writer {
             }
             TypeKind::Opaque => json!({}),
         }
+    }
+
+    fn tuple(&self, fields: &'static [FieldDesc], depth: usize) -> Value {
+        let items: Vec<Value> = fields
+            .iter()
+            .map(|field| self.field_schema(field, FieldFlags::NONE, depth + 1, false))
+            .collect();
+        json!({"type": "array", "prefixItems": items, "items": false})
     }
 
     fn object(&self, fields: &'static [FieldDesc], depth: usize) -> Value {

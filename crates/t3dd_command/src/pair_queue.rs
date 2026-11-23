@@ -107,18 +107,17 @@ impl PairQueue {
                     t3dd_base::message!("only a game action has a lane in the paired queue"),
                 )
             })?;
-        let value = match (self.ring.is_full(), self.lanes[lane].free.pop()) {
-            (false, Some(value)) => value,
-            (_, value) => {
-                if let Some(value) = value {
-                    self.lanes[lane].free.push(value);
-                }
-                return Err(CommandError::new(
-                    codes::PAIR_QUEUE_FULL,
-                    t3dd_base::message!("the paired queue is full; the action is applied nowhere"),
-                )
-                .worth_retrying());
-            }
+        let value = if self.ring.is_full() {
+            None
+        } else {
+            self.lanes[lane].free.pop()
+        };
+        let Some(value) = value else {
+            return Err(CommandError::new(
+                codes::PAIR_QUEUE_FULL,
+                t3dd_base::message!("the paired queue is full; the action is applied nowhere"),
+            )
+            .worth_retrying());
         };
         Ok(PairSlot { lane, value })
     }

@@ -44,16 +44,12 @@ fn value(documents: &mut OpenDocuments, id: DocumentId) -> Option<i64> {
         .map(|test| test.value)
 }
 
+/// Sets the value of a document of test; gives back the one before.
 fn set(documents: &mut OpenDocuments, id: DocumentId, to: i64) -> i64 {
-    let mut before = 0;
-    if let Some(test) = documents
+    documents
         .get_mut(id)
         .and_then(|access| access.as_any_mut().downcast_mut::<TestDocument>())
-    {
-        before = test.value;
-        test.value = to;
-    }
-    before
+        .map_or(0, |test| core::mem::replace(&mut test.value, to))
 }
 
 fn bounds() -> HistoryBounds {

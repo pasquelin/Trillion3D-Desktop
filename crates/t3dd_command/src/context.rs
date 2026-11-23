@@ -92,6 +92,16 @@ pub(crate) fn no_world() -> CommandError {
     )
 }
 
+/// The world of a context that may have none, or the error that says so.
+fn world_or_refuse<'s>(
+    world: &'s mut Option<&mut dyn WorldAccess>,
+) -> Result<&'s mut dyn WorldAccess, CommandError> {
+    match world.as_deref_mut() {
+        Some(world) => Ok(world),
+        None => Err(no_world()),
+    }
+}
+
 /// What every context shares: the registry, the track, the step, the warnings.
 pub struct CallSite<'a> {
     pub(crate) registry: &'a Registry,
@@ -179,10 +189,7 @@ pub struct ControlCtx<'a> {
 impl<'a> ControlCtx<'a> {
     /// The world of the track (or, for a global command, what the service lot lends).
     pub fn world(&mut self) -> Result<&mut dyn WorldAccess, CommandError> {
-        match self.world.as_deref_mut() {
-            Some(world) => Ok(world),
-            None => Err(no_world()),
-        }
+        world_or_refuse(&mut self.world)
     }
 
     /// What every context shares.
@@ -326,10 +333,7 @@ impl<'a> PersistCtx<'a> {
 
     /// The world of the track, when the command touches one.
     pub fn world(&mut self) -> Result<&mut dyn WorldAccess, CommandError> {
-        match self.world.as_deref_mut() {
-            Some(world) => Ok(world),
-            None => Err(no_world()),
-        }
+        world_or_refuse(&mut self.world)
     }
 
     /// What every context shares.
@@ -347,10 +351,7 @@ pub struct DestroyCtx<'a> {
 impl<'a> DestroyCtx<'a> {
     /// The world of the track.
     pub fn world(&mut self) -> Result<&mut dyn WorldAccess, CommandError> {
-        match self.world.as_deref_mut() {
-            Some(world) => Ok(world),
-            None => Err(no_world()),
-        }
+        world_or_refuse(&mut self.world)
     }
 
     /// The files, to erase through.
@@ -373,10 +374,7 @@ pub struct ExternalCtx<'a> {
 impl<'a> ExternalCtx<'a> {
     /// The world of the track.
     pub fn world(&mut self) -> Result<&mut dyn WorldAccess, CommandError> {
-        match self.world.as_deref_mut() {
-            Some(world) => Ok(world),
-            None => Err(no_world()),
-        }
+        world_or_refuse(&mut self.world)
     }
 
     /// What every context shares.

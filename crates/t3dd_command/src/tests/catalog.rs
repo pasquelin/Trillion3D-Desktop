@@ -114,21 +114,14 @@ fn replay_twice_same_results_and_ids() -> Outcome {
     for run in [1, 2] {
         let registry = super::registry()?;
         let mut replay = Track::open(&registry, MAIN)?;
-        let mut ids_before = replay.commands.install_ids(
-            ScriptRun::new(
-                script.clone(),
-                run,
-                crate::endpoint::Grants::interface(),
-                true,
-            )
-            .ids()?,
-        );
         let mut runner = ScriptRun::new(
             script.clone(),
             run,
             crate::endpoint::Grants::interface(),
             true,
         );
+        // The track draws its identities from the script's seed, as a replay does.
+        let _ = replay.commands.install_ids(runner.ids()?);
         let mut values = Vec::new();
         for _ in 0..6 {
             let _ = runner.submit_due(&registry, TickIndex(replay.tick));
@@ -146,8 +139,6 @@ fn replay_twice_same_results_and_ids() -> Outcome {
                 .all(|line| line.status == Status::Done)
         );
         let first_id = replay.commands.ids.next();
-        ids_before = replay.commands.install_ids(ids_before);
-        let _ = ids_before;
         outcomes.push((values, first_id));
     }
     assert_eq!(outcomes[0], outcomes[1]);

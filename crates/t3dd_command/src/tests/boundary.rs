@@ -246,10 +246,8 @@ fn boundary_allocates_nothing() -> Outcome {
     Ok(())
 }
 
-#[test]
-fn gesture_command_is_one_step() -> Outcome {
-    let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+/// Opens a document of test on `track`, at the value 0.
+fn open_document(track: &mut Track) -> Result<crate::ids::DocumentId, Box<dyn std::error::Error>> {
     let document =
         crate::ids::DocumentId::from_raw(t3dd_base::RawHandle::new(0, core::num::NonZeroU32::MIN));
     track
@@ -263,6 +261,14 @@ fn gesture_command_is_one_step() -> Outcome {
                 revision: 0,
             }),
         );
+    Ok(document)
+}
+
+#[test]
+fn gesture_command_is_one_step() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let document = open_document(&mut track)?;
     let mut source = interface();
     let call = |phase: &str, value: i64| {
         format!("{{\"document\":\"{document}\",\"value\":{value},\"phase\":\"{phase}\"}}")
@@ -326,19 +332,7 @@ fn gesture_command_is_one_step() -> Outcome {
 fn two_calls_same_objects_two_steps_and_selective_blocked() -> Outcome {
     let registry = registry()?;
     let mut track = Track::open(&registry, MAIN)?;
-    let document =
-        crate::ids::DocumentId::from_raw(t3dd_base::RawHandle::new(0, core::num::NonZeroU32::MIN));
-    track
-        .world
-        .resource::<OpenDocuments>()
-        .ok_or("documents")?
-        .open(
-            document,
-            Box::new(TestDocument {
-                value: 0,
-                revision: 0,
-            }),
-        );
+    let document = open_document(&mut track)?;
     let mut agent = interface();
     for value in [1, 2, 3] {
         let _ = registry.call(

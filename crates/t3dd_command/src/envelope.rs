@@ -294,21 +294,15 @@ impl Serialize for EnvelopeJson<'_> {
         let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("format", RESULT_FORMAT)?;
         map.serialize_entry("status", envelope.status.as_str())?;
-        match &envelope.result {
-            Some(result) => map.serialize_entry("result", &ValueToSerde(result.as_ref()))?,
-            None => map.serialize_entry("result", &())?,
-        }
-        match &envelope.error {
-            Some(error) => map.serialize_entry(
-                "error",
-                &ErrorJson {
-                    error,
-                    envelope,
-                    registry: self.registry,
-                },
-            )?,
-            None => map.serialize_entry("error", &())?,
-        }
+        map.serialize_entry("result", &envelope.result.as_deref().map(ValueToSerde))?;
+        map.serialize_entry(
+            "error",
+            &envelope.error.as_ref().map(|error| ErrorJson {
+                error,
+                envelope,
+                registry: self.registry,
+            }),
+        )?;
         map.serialize_entry(
             "invocation",
             &InvocationJson {
@@ -321,32 +315,29 @@ impl Serialize for EnvelopeJson<'_> {
             "applied_at_tick",
             &envelope.applied_at_tick.map(|tick| tick.0),
         )?;
-        match &envelope.stamp {
-            Some(stamp) => map.serialize_entry(
-                "stamp",
-                &StampJson {
-                    stamp,
-                    late_by: envelope.late_by,
-                },
-            )?,
-            None => map.serialize_entry("stamp", &())?,
-        }
-        match envelope.undo {
-            Some(undo) => map.serialize_entry("undo", &UndoJson(undo))?,
-            None => map.serialize_entry("undo", &())?,
-        }
+        map.serialize_entry(
+            "stamp",
+            &envelope.stamp.as_ref().map(|stamp| StampJson {
+                stamp,
+                late_by: envelope.late_by,
+            }),
+        )?;
+        map.serialize_entry("undo", &envelope.undo.map(UndoJson))?;
         map.serialize_entry("undoable", &envelope.undo.is_some())?;
         map.serialize_entry("job", &envelope.job.map(|job| job.to_string()))?;
         map.serialize_entry("dry_run", &envelope.dry_run)?;
-        let warnings: Vec<&str> = envelope
-            .warnings
-            .codes()
-            .iter()
-            .map(|code| code.as_str())
-            .collect();
-        map.serialize_entry("warnings", &warnings)?;
+        map.serialize_entry("warnings", &WarningsJson(&envelope.warnings))?;
         map.serialize_entry("events_after", &envelope.events_after)?;
         map.end()
+    }
+}
+
+/// The codes of the warnings, as a list of texts.
+struct WarningsJson<'a>(&'a Warnings);
+
+impl Serialize for WarningsJson<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.codes().iter().map(|code| code.as_str()))
     }
 }
 
@@ -392,10 +383,7 @@ impl Serialize for StampJson<'_> {
         map.serialize_entry("player", &stamp.player.to_raw())?;
         map.serialize_entry("source", &stamp.source.to_string())?;
         map.serialize_entry("seq", &stamp.seq)?;
-        match stamp.target.as_tick() {
-            Some(tick) => map.serialize_entry("target_tick", &tick.0)?,
-            None => map.serialize_entry("target_tick", &())?,
-        }
+        map.serialize_entry("target_tick", &stamp.target.as_tick().map(|tick| tick.0))?;
         map.serialize_entry("origin", stamp.origin.as_str())?;
         map.serialize_entry("late_by", &self.late_by)?;
         map.serialize_entry("state", "authoritative")?;

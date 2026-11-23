@@ -75,16 +75,6 @@ impl ScriptInboxes {
         self.active.load(Ordering::Acquire)
     }
 
-    fn close(&self, run: u32) {
-        if let Ok(mut inboxes) = self.inboxes.lock() {
-            let before = inboxes.len();
-            inboxes.retain(|inbox| inbox.run != run);
-            if inboxes.len() != before {
-                self.active.fetch_sub(1, Ordering::AcqRel);
-            }
-        }
-    }
-
     #[expect(
         clippy::vec_box,
         reason = "the box of a call moves from the outbound queue to its script, never copied"
@@ -235,7 +225,8 @@ pub(crate) fn script_run(
     let args = value_as::<ScriptRunArgs>(raw).ok_or_else(crate::gate::internal)?;
     let registry = ctx.registry;
     let job = ctx.job();
-    let text = if args.script.is_empty() {
+    // The script named by a path is read once, at the first step: the job keeps it after.
+    let text = if args.script.is_empty() && ctx.control.state.is_none() {
         let path = StoragePath::parse(&args.path)
             .ok_or_else(|| built(codes::INVALID_ARGUMENTS, args.path.clone()))?;
         let bytes = ctx.files().read(&path).map_err(persist::io)?;
@@ -296,7 +287,7 @@ pub(crate) fn script_run(
         }
         return Ok(JobStep::Continue);
     }
-    registry.scripts.close(state.number);
+    registry.scripts.close_job(job);
     let report = ScriptReport {
         status: if state.run.stopped().is_some() {
             "stopped"

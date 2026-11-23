@@ -150,7 +150,12 @@ pub(crate) fn build(entries: &[CatalogEntry<'_>], modules: &[&str]) -> Catalog {
     for entry in entries {
         let full = describe(entry, texts);
         describe_bytes.push(serde_json::to_vec(&full).unwrap_or_default());
-        textless.push(describe(entry, false));
+        // Without texts, the full description is already the form the fingerprint reads.
+        textless.push(if texts {
+            describe(entry, false)
+        } else {
+            full.clone()
+        });
         index.push(json!({
             "name": entry.decl.name,
             "summary": if texts { entry.decl.summary } else { "" },

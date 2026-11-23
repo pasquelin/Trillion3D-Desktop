@@ -49,6 +49,39 @@ fn doc_value(track: &mut Track) -> Option<i64> {
         .map(|document| document.value)
 }
 
+/// An agent's source granted reads only.
+fn reader() -> CallSource {
+    CallSource::new(
+        7,
+        CallOrigin::Local,
+        Grants::NONE.grant(Effect::Observe),
+        (AuthorKind::Agent, 1),
+        false,
+    )
+}
+
+/// Runs jobs and steps, at most `rounds` times, until the envelope of `invocation` comes
+/// back over; gives it back with the turns of jobs taken.
+fn run_until_answered(
+    registry: &Registry,
+    runner: &RecordingRunner,
+    track: &mut Track,
+    invocation: InvocationId,
+    rounds: usize,
+) -> (Option<Box<Envelope>>, usize) {
+    let mut turns = 0;
+    for _ in 0..rounds {
+        turns += runner.run_once(registry);
+        track.step(registry);
+        if let Some(envelope) = drain(registry).into_iter().find(|envelope| {
+            envelope.invocation == invocation && envelope.status != Status::Pending
+        }) {
+            return (Some(envelope), turns);
+        }
+    }
+    (None, turns)
+}
+
 /// Calls `name` and runs boundaries until its envelope comes back.
 fn call_on_track(
     registry: &Registry,
@@ -140,13 +173,7 @@ fn batch_cites_earlier_step_and_returns_only_requested() -> Outcome {
 fn batch_checks_each_step_against_the_caller() -> Outcome {
     let registry = registry()?;
     let _track = Track::open(&registry, MAIN)?;
-    let mut reader = CallSource::new(
-        7,
-        CallOrigin::Local,
-        Grants::NONE.grant(Effect::Observe),
-        (AuthorKind::Agent, 1),
-        false,
-    );
+    let mut reader = reader();
     let refused = registry
         .call(
             &mut reader,
@@ -189,13 +216,7 @@ fn command_call_runs_the_named_command() -> Outcome {
         .ok_or("now")?;
     assert_eq!(envelope.status, Status::Done);
     assert_eq!(envelope.command, registry.find("command.list"));
-    let mut reader = CallSource::new(
-        7,
-        CallOrigin::Local,
-        Grants::NONE.grant(Effect::Observe),
-        (AuthorKind::Agent, 1),
-        false,
-    );
+    let mut reader = reader();
     let refused = registry
         .call(
             &mut reader,
@@ -489,10 +510,7 @@ impl UndoEntry for SlowSet {
         target: &mut dyn DocumentAccess,
         ctx: &mut UndoCtx,
     ) -> Result<UndoProgress, CommandError> {
-        let document = target
-            .as_any_mut()
-            .downcast_mut::<TestDocument>()
-            .ok_or_else(crate::gate::internal)?;
+        let document = test_document(target)?;
         if ctx.slice == 0 {
             document.value = (self.before + self.after) / 2;
             return Ok(UndoProgress::Continue);
@@ -505,10 +523,7 @@ impl UndoEntry for SlowSet {
         target: &mut dyn DocumentAccess,
         _ctx: &mut UndoCtx,
     ) -> Result<UndoProgress, CommandError> {
-        let document = target
-            .as_any_mut()
-            .downcast_mut::<TestDocument>()
-            .ok_or_else(crate::gate::internal)?;
+        let document = test_document(target)?;
         document.value = self.after;
         Ok(UndoProgress::Done)
     }
@@ -675,19 +690,7 @@ fn script_run_replays_in_a_job() -> Outcome {
         .ready()
         .ok_or("now")?;
     assert_eq!(pending.status, Status::Pending, "{pending:?}");
-    let mut report = None;
-    for _ in 0..16 {
-        runner.run_once(&registry);
-        track.step(&registry);
-        for envelope in drain(&registry) {
-            if envelope.invocation == pending.invocation && envelope.status != Status::Pending {
-                report = Some(envelope);
-            }
-        }
-        if report.is_some() {
-            break;
-        }
-    }
+    let (report, _) = run_until_answered(&registry, &runner, &mut track, pending.invocation, 16);
     let report = report.ok_or("a report")?;
     let lines = report
         .result_as::<crate::scripts::ScriptReport>()
@@ -1279,20 +1282,8 @@ fn recorded_script_sleeps_until_its_next_line() -> Outcome {
         .call(&mut source, CallRequest::json("script.run", &args))
         .ready()
         .ok_or("now")?;
-    let mut turns = 0;
-    let mut report = None;
-    for _ in 0..20 {
-        turns += runner.run_once(&registry);
-        track.step(&registry);
-        for envelope in drain(&registry) {
-            if envelope.invocation == pending.invocation && envelope.status != Status::Pending {
-                report = Some(envelope);
-            }
-        }
-        if report.is_some() {
-            break;
-        }
-    }
+    let (report, turns) =
+        run_until_answered(&registry, &runner, &mut track, pending.invocation, 20);
     let report = report.ok_or("a report")?;
     assert_eq!(
         report
