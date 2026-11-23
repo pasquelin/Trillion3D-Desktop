@@ -219,7 +219,14 @@ impl Script {
             .and_then(|seed| SessionSeed::parse(seed).ok())
             .ok_or_else(|| line_error(1, "the header gives the seed in 16 hexadecimal digits"))?;
         let header = ScriptHeader {
-            api_level: u32::try_from(header["api_level"].as_u64().unwrap_or(0)).unwrap_or(0),
+            // Optional (a script written by hand); given, a level of the interface.
+            api_level: match header.get("api_level") {
+                None => 0,
+                Some(level) => level
+                    .as_u64()
+                    .and_then(|level| u32::try_from(level).ok())
+                    .ok_or_else(|| line_error(1, "`api_level` is not a level of the interface"))?,
+            },
             catalog: header["catalog"].as_str().unwrap_or_default().to_owned(),
             modules: header["modules"]
                 .as_array()
@@ -265,25 +272,59 @@ impl Script {
             let name = value["call"]
                 .as_str()
                 .ok_or_else(|| line_error(line, "a line names its command in `call`"))?;
-            let stamp = match (
-                value["player"].as_u64(),
-                value["source"].as_str(),
-                value["seq"].as_u64(),
-            ) {
-                (Some(player), Some(source), Some(seq)) => Some(RecordedStamp {
-                    player: PlayerId::from_raw(u32::try_from(player).unwrap_or(u32::MAX)),
-                    source: SourceId::live(source.parse().unwrap_or(0)),
-                    seq: u32::try_from(seq).unwrap_or(u32::MAX),
-                }),
-                _ => None,
+            // A stamp is read whole or refused: never a number saturated, never a source
+            // read as another, never the world as a player.
+            let stamp = match (value.get("player"), value.get("source"), value.get("seq")) {
+                (None, None, None) => None,
+                (Some(player), Some(source), Some(seq)) => {
+                    let player = player
+                        .as_u64()
+                        .and_then(|player| u32::try_from(player).ok())
+                        .map(PlayerId::from_raw)
+                        .filter(|player| *player != PlayerId::WORLD)
+                        .ok_or_else(|| line_error(line, "`player` is not a player's number"))?;
+                    let source = source
+                        .as_str()
+                        .and_then(SourceId::parse)
+                        .ok_or_else(|| line_error(line, "`source` is not a source's number"))?;
+                    let seq = seq
+                        .as_u64()
+                        .and_then(|seq| u32::try_from(seq).ok())
+                        .ok_or_else(|| line_error(line, "`seq` is not a sequence number"))?;
+                    Some(RecordedStamp {
+                        player,
+                        source,
+                        seq,
+                    })
+                }
+                _ => {
+                    return Err(line_error(
+                        line,
+                        "a stamp gives `player`, `source` and `seq` together",
+                    ));
+                }
+            };
+            let track = match value.get("track") {
+                None => 0,
+                Some(track) => track
+                    .as_u64()
+                    .and_then(|track| u16::try_from(track).ok())
+                    .ok_or_else(|| line_error(line, "`track` is not a track's number"))?,
+            };
+            let tick = match value.get("tick") {
+                None => None,
+                Some(tick) => Some(
+                    tick.as_u64()
+                        .ok_or_else(|| line_error(line, "`tick` is not a step"))?,
+                ),
             };
             script.lines.push(ScriptLine::Call(ScriptCall {
                 name: name.to_owned(),
                 args: value
                     .get("args")
                     .map_or_else(|| "{}".to_owned(), Value::to_string),
-                track: u16::try_from(value["track"].as_u64().unwrap_or(0)).unwrap_or(0),
-                tick: value["tick"].as_u64(),
+                track,
+                tick,
                 expect: value.get("expect").cloned(),
                 stamp,
                 line,
@@ -342,29 +383,62 @@ impl Script {
     }
 }
 
+/// A page of the record of a track.
+pub struct CallsPage {
+    /// The calls, in their order.
+    pub calls: Vec<CallRecordEntry>,
+    /// The number to read after next time.
+    pub next: u64,
+    /// The calls the ring lost before they were read.
+    pub missed: u64,
+}
+
 impl Registry {
     /// The calls applied on `track`, in their order, from the ring of the track.
     pub fn calls(&self, track: TrackId) -> Vec<CallRecordEntry> {
-        let mut calls = Vec::new();
-        if let Some(reader) = self
-            .tracks
-            .get(usize::from(track.to_raw()))
-            .and_then(|inbound| inbound.record.get())
-        {
-            reader.read_after(0, |_, record| calls.push(record));
-        }
-        calls
+        self.calls_page(track, 0, usize::MAX).calls
+    }
+
+    /// The calls applied on `track` after the number `after` in its record, at most
+    /// `limit`, read in place; the number to read after next time, and the calls the ring
+    /// lost before they were read.
+    pub fn calls_page(&self, track: TrackId, after: u64, limit: usize) -> CallsPage {
+        let mut page = CallsPage {
+            calls: Vec::new(),
+            next: after,
+            missed: 0,
+        };
+        let Some(inbound) = self.tracks.get(usize::from(track.to_raw())) else {
+            return page;
+        };
+        let Ok(reader) = inbound.record.lock() else {
+            return page;
+        };
+        let Some(reader) = reader.as_ref() else {
+            return page;
+        };
+        let read = reader.read_after_while(after, |_, record| {
+            if page.calls.len() >= limit {
+                return core::ops::ControlFlow::Break(());
+            }
+            page.calls.push(record);
+            core::ops::ControlFlow::Continue(())
+        });
+        page.next = read.last;
+        page.missed = read.missed;
+        page
     }
 
     /// Exports the calls of `source` on `track` as a script, with their arguments from the
-    /// journal of the source; arguments lost to the turning of the journal are said.
+    /// journal of the source; arguments lost to the turning of the journal are said, and so
+    /// are the calls the ring of the record lost (the number given with the script).
     pub fn export_script(
         &self,
         source: &CallSource,
         track: TrackId,
         seed: (SessionSeed, u64),
         steps: (Option<u64>, Option<u64>),
-    ) -> Result<Script, CommandError> {
+    ) -> Result<(Script, u64), CommandError> {
         let mut script = Script {
             header: ScriptHeader {
                 api_level: crate::catalog::API_LEVEL,
@@ -375,15 +449,17 @@ impl Registry {
             },
             lines: Vec::new(),
         };
-        let calls = self.calls(track);
-        let first = calls.first().map_or(0, |call| call.tick);
-        for (number, call) in calls.iter().enumerate() {
+        let page = self.calls_page(track, 0, usize::MAX);
+        let mut first = None;
+        for call in &page.calls {
             if SourceId::from_word(call.source) != source.id()
                 || steps.0.is_some_and(|from| call.tick < from)
                 || steps.1.is_some_and(|to| call.tick > to)
             {
                 continue;
             }
+            // The steps count from the first call exported.
+            let first = *first.get_or_insert(call.tick);
             let Some(decl) = self.decl(crate::decl::CommandId(call.command)) else {
                 continue;
             };
@@ -410,10 +486,10 @@ impl Registry {
                     source: SourceId::from_word(call.stamp_source),
                     seq: call.stamp_seq,
                 }),
-                line: number + 2,
+                line: script.lines.len() + 2,
             }));
         }
-        Ok(script)
+        Ok((script, page.missed))
     }
 
     /// Validates a script before any execution: a command of an absent module, an unknown
@@ -460,6 +536,12 @@ pub struct ScriptRun {
     /// The calls given and not answered, with the rank of their line in `script.lines`.
     waiting: Vec<(InvocationId, usize)>,
     results: Vec<LineResult>,
+    /// The results kept at most: those past it are counted, not kept.
+    results_kept: usize,
+    /// The results not kept.
+    results_dropped: u64,
+    /// The calls whose result differs from the one expected, kept or not.
+    differs: u32,
     stopped: Option<CommandError>,
     stop_on_error: bool,
     asap: bool,
@@ -475,10 +557,19 @@ impl ScriptRun {
             start: None,
             waiting: Vec::new(),
             results: Vec::new(),
+            results_kept: usize::MAX,
+            results_dropped: 0,
+            differs: 0,
             stopped: None,
             stop_on_error,
             asap: false,
         }
+    }
+
+    /// Keeps at most `count` results: those past it are counted (`results_dropped`).
+    pub fn keep_results(mut self, count: usize) -> Self {
+        self.results_kept = count;
+        self
     }
 
     /// Each call given as soon as the one before answered, not at its recorded step.
@@ -527,6 +618,11 @@ impl ScriptRun {
             let rank = self.next;
             match line {
                 ScriptLine::Checkpoint(checkpoint) => {
+                    // As soon as possible, the fingerprint is read once every call before
+                    // it answered: never on a world still changing.
+                    if self.asap && !self.waiting.is_empty() {
+                        return None;
+                    }
                     if self.asap || checkpoint.at <= elapsed {
                         self.next += 1;
                         // Borrowed again: the borrow given back must not be the loop's.
@@ -555,7 +651,13 @@ impl ScriptRun {
                     });
                     match registry.call(&mut self.source, request) {
                         CallTicket::Queued(invocation) => self.waiting.push((invocation, rank)),
-                        CallTicket::Ready(envelope) => self.collect_line(registry, &envelope, rank),
+                        CallTicket::Ready(envelope) => {
+                            self.collect_line(registry, &envelope, rank);
+                            // A call refused at once stops the replay there.
+                            if self.stopped.is_some() {
+                                return None;
+                            }
+                        }
                     }
                 }
             }
@@ -628,6 +730,11 @@ impl ScriptRun {
         if envelope.status == Status::Failed && self.stop_on_error {
             self.stopped = envelope.error.clone();
         }
+        self.differs += u32::from(differs);
+        if self.results.len() >= self.results_kept {
+            self.results_dropped += 1;
+            return;
+        }
         self.results.push(LineResult {
             line,
             status: envelope.status,
@@ -641,9 +748,19 @@ impl ScriptRun {
         self.stopped.is_some() || (self.next >= self.script.lines.len() && self.waiting.is_empty())
     }
 
-    /// The results, in the order they came.
+    /// The results kept, in the order they came.
     pub fn results(&self) -> &[LineResult] {
         &self.results
+    }
+
+    /// The results not kept, past `keep_results`.
+    pub fn results_dropped(&self) -> u64 {
+        self.results_dropped
+    }
+
+    /// The calls whose result differs from the one expected, kept or not.
+    pub fn differs(&self) -> u32 {
+        self.differs
     }
 
     /// Why the script stopped, if it did.

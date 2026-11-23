@@ -53,6 +53,12 @@ codes! {
     LIMIT_EXCEEDED = "command.limit_exceeded";
     /// An error of input or output.
     IO_FAILED = "command.io_failed";
+    /// A path setting is not text (UTF-8): refused when the setting is written.
+    PATH_NOT_TEXT = "command.path_not_text";
+    /// No person confirmed the call within `confirmation.ttl_ms`.
+    CONFIRMATION_EXPIRED = "command.confirmation_expired";
+    /// Warning: a resume record cannot be read; its temporaries are kept.
+    RECORD_UNREADABLE = "persist.record_unreadable";
     /// Internal: a handler stopped on an operation of storage that answers later; its job
     /// runs it again then. Never in an envelope.
     STORAGE_WAITING = "command.storage_waiting";
@@ -101,6 +107,10 @@ codes! {
     STEP_CONFLICT = "history.step_conflict";
     /// Nothing to undo (the warning of an `unchanged`).
     NOTHING_TO_UNDO = "history.nothing_to_undo";
+    /// Warning: nothing to redo; the call answers `unchanged`.
+    NOTHING_TO_REDO = "history.nothing_to_redo";
+    /// Warning: no step to set aside; the call answers `unchanged`.
+    NOTHING_TO_CLEAR = "history.nothing_to_clear";
     /// The step does not exist any more.
     UNKNOWN_STEP = "history.unknown_step";
     /// Nothing kept to restore.
@@ -142,6 +152,31 @@ codes! {
     /// A checkpoint of a job whose fingerprints do not match any more.
     CHECKPOINT_STALE = "job.checkpoint_stale";
 }
+
+/// The general codes (docs/design/commandes.md §3.5.3): any command may answer them, besides
+/// the codes its declaration lists (`CommandDecl::errors`).
+pub static GENERAL: &[&ErrorCode] = &[
+    &UNKNOWN_COMMAND,
+    &MODULE_ABSENT,
+    &MODULE_OFF,
+    &INVALID_ARGUMENTS,
+    &UNAVAILABLE,
+    &UNSUPPORTED_IN_MODE,
+    &PERMISSION_DENIED,
+    &NEEDS_CONFIRMATION,
+    &NOT_FOUND,
+    &STALE_REFERENCE,
+    &ID_CONFLICT,
+    &CONFLICT,
+    &INVALID_STATE,
+    &BUSY,
+    &TIMEOUT,
+    &CANCELLED,
+    &LIMIT_EXCEEDED,
+    &IO_FAILED,
+    &NOT_SENDABLE_FROM_SYSTEM,
+    &INTERNAL,
+];
 
 #[cfg(test)]
 mod tests {

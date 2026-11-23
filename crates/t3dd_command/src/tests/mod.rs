@@ -9,6 +9,7 @@ macro_rules! desc {
 
 mod boundary;
 mod catalog;
+mod events;
 mod gate;
 mod history;
 mod jobs;
@@ -395,7 +396,7 @@ fn demo_render(
     })
 }
 
-fn plan(_raw: &dyn Reflect, _ctx: &mut ObserveCtx<'_>) -> Result<Plan, CommandError> {
+pub(crate) fn plan(_raw: &dyn Reflect, _ctx: &mut ObserveCtx<'_>) -> Result<Plan, CommandError> {
     Ok(Plan {
         summary: "the value would change".to_owned(),
         ..Plan::default()
@@ -567,6 +568,7 @@ pub(crate) fn host(caller_may_wait: bool) -> HostFacts {
         caller_may_wait,
         session_seed: SessionSeed(0xa1),
         steps_per_second: STEPS_PER_SECOND,
+        project_fingerprint: 0x7e57,
     }
 }
 
@@ -671,7 +673,7 @@ pub(crate) struct RecordingRunner {
 pub(crate) struct SharedRunner(pub(crate) std::sync::Arc<RecordingRunner>);
 
 impl BackgroundRunner for SharedRunner {
-    fn spawn(&self, job: JobTask) -> Result<(), CommandError> {
+    fn spawn(&self, job: JobTask) -> Result<(), Box<crate::jobs::SpawnRefused>> {
         if let Ok(mut bands) = self.0.bands.lock() {
             bands.push(job.priority());
         }

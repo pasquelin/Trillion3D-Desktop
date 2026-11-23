@@ -151,6 +151,10 @@ pub struct Envelope {
     pub(crate) group: StepGroup,
     /// How it reached the boundary.
     pub(crate) kind: CallKind,
+    /// Counted once in `deferred_by_budget`.
+    pub(crate) counted: bool,
+    /// The scopes of its caller, set at the gate: what a job it starts may do in its name.
+    pub(crate) grants: crate::endpoint::Grants,
     /// Its arguments in the journal of its source.
     pub(crate) args_ref: ArgsRef,
 }
@@ -184,6 +188,8 @@ impl Envelope {
             author,
             group: StepGroup::Call,
             kind: CallKind::Surface,
+            counted: false,
+            grants: crate::endpoint::Grants::NONE,
             args_ref: ArgsRef::default(),
         }
     }
@@ -192,6 +198,36 @@ impl Envelope {
     pub(crate) fn fail(&mut self, error: CommandError) {
         self.status = Status::Failed;
         self.error = Some(error);
+    }
+
+    /// The call handed over to who carries it on (a job, a confirmation): its arguments
+    /// and its result move into a pending envelope of the same call; this one keeps the rest.
+    pub(crate) fn hand_over(&mut self) -> Box<Envelope> {
+        Box::new(Envelope {
+            invocation: self.invocation,
+            command: self.command,
+            status: Status::Pending,
+            result: self.result.take(),
+            error: None,
+            track: self.track,
+            applied_at_tick: None,
+            stamp: self.stamp,
+            late_by: 0,
+            undo: None,
+            job: None,
+            dry_run: self.dry_run,
+            warnings: Warnings::default(),
+            events_after: 0,
+            request_key: self.request_key.clone(),
+            args: self.args.take(),
+            origin: self.origin,
+            author: self.author,
+            group: self.group,
+            kind: self.kind,
+            counted: false,
+            grants: self.grants,
+            args_ref: self.args_ref,
+        })
     }
 
     /// A copy of the envelope, its result copied through the reflection; the arguments are
@@ -223,6 +259,8 @@ impl Envelope {
             author: self.author,
             group: self.group,
             kind: self.kind,
+            counted: self.counted,
+            grants: self.grants,
             args_ref: self.args_ref,
         }
     }
@@ -327,6 +365,8 @@ impl Serialize for EnvelopeJson<'_> {
         map.serialize_entry("job", &envelope.job.map(|job| job.to_string()))?;
         map.serialize_entry("dry_run", &envelope.dry_run)?;
         map.serialize_entry("warnings", &WarningsJson(&envelope.warnings))?;
+        // The warnings past `WARNINGS_MAX`: counted, so that none is lost unsaid.
+        map.serialize_entry("warnings_dropped", &envelope.warnings.dropped())?;
         map.serialize_entry("events_after", &envelope.events_after)?;
         map.end()
     }

@@ -18,6 +18,8 @@ use std::path::PathBuf;
 
 /// The defaults of the settings, each with its reason in the table of §9.4.
 pub mod defaults {
+    /// `link.max_waiting_calls`: a few dozen agents, each with a few waits.
+    pub const MAX_WAITING_CALLS: u32 = 256;
     /// `command.boundary_budget_permille`: 3 % of a step, 97 % left to the systems.
     pub const BOUNDARY_BUDGET_PERMILLE: u32 = 30;
     /// `command.inbound_capacity`: a burst of an agent of a few hundred calls fits.
@@ -108,6 +110,8 @@ pub mod defaults {
 
 /// The bounds of the settings, inclusive, as the facade declares them.
 pub mod bounds {
+    /// `link.max_waiting_calls`.
+    pub const MAX_WAITING_CALLS: (u32, u32) = (1, 65_536);
     /// `command.boundary_budget_permille`; 0 is without limit.
     pub const BOUNDARY_BUDGET_PERMILLE: (u32, u32) = (0, 1000);
     /// `command.inbound_capacity`, `command.outbound_capacity`.
@@ -118,8 +122,39 @@ pub mod bounds {
     pub const SUGGESTIONS: (u32, u32) = (0, 16);
     /// `command.batch_max_steps`.
     pub const BATCH_MAX_STEPS: (u32, u32) = (1, 100_000);
+    /// `command.list_limit`: its upper bound is `command.list_limit_max`, checked by the
+    /// declaration.
+    pub const LIST_LIMIT: (u32, u32) = (1, 100_000);
     /// `command.list_limit_max`.
     pub const LIST_LIMIT_MAX: (u32, u32) = (1, 100_000);
+    /// `event.max_subscriptions`.
+    pub const EVENT_MAX_SUBSCRIPTIONS: (u32, u32) = (1, 4096);
+    /// `event.read_limit`: its upper bound is `event.read_limit_max`, checked by the
+    /// declaration.
+    pub const EVENT_READ_LIMIT: (u32, u32) = (1, 1_048_576);
+    /// `event.read_limit_max`.
+    pub const EVENT_READ_LIMIT_MAX: (u32, u32) = (1, 1_048_576);
+    /// `confirmation.ttl_ms`.
+    pub const CONFIRMATION_TTL_MS: (u32, u32) = (1000, 86_400_000);
+    /// `confirmation.max_pending`.
+    pub const CONFIRMATION_MAX_PENDING: (u32, u32) = (1, 1024);
+    /// `gesture.max_duration_ms`.
+    pub const GESTURE_MAX_DURATION_MS: (u32, u32) = (1000, 86_400_000);
+    /// `gesture.max_open`: per track.
+    pub const GESTURE_MAX_OPEN: (u32, u32) = (1, 256);
+    /// `history.max_steps`: per document.
+    pub const HISTORY_MAX_STEPS: (u32, u32) = (1, 1_000_000);
+    /// `history.max_bytes`: per document, 1 MiB to 16 GiB.
+    pub const HISTORY_MAX_BYTES: (u64, u64) = (1 << 20, 16 << 30);
+    /// `history.max_total_bytes`: from 4 MiB; its upper bound is `memory.allowed_bytes`,
+    /// checked by the declaration.
+    pub const HISTORY_MAX_TOTAL_BYTES_MIN: u64 = super::defaults::HISTORY_TOTAL_MIN_BYTES;
+    /// `session.calls_capacity`: per track.
+    pub const SESSION_CALLS_CAPACITY: (u32, u32) = (0, 1_048_576);
+    /// `session.args_log_bytes`: per source, up to 1 GiB.
+    pub const SESSION_ARGS_LOG_BYTES: (u64, u64) = (0, 1 << 30);
+    /// `job.checkpoint_kept`: per job.
+    pub const JOB_CHECKPOINT_KEPT: (u32, u32) = (1, 1024);
     /// `job.wait_max_ms`, `event.read_wait_max_ms`.
     pub const WAIT_MAX_MS: (u32, u32) = (0, 3_599_000);
     /// `job.finished_kept`.
@@ -199,6 +234,8 @@ impl Default for SearchSettings {
 /// The plain values of the global settings this crate reads, as the facade hands them.
 #[derive(Clone, PartialEq, Debug)]
 pub struct CommandSettingsValues {
+    /// `link.max_waiting_calls`.
+    pub max_waiting_calls: u32,
     /// `command.inbound_capacity`: calls per track.
     pub inbound_capacity: u32,
     /// `command.outbound_capacity`: envelopes.
@@ -271,6 +308,7 @@ impl CommandSettingsValues {
     /// from the memory allowed to the process (`memory.allowed_bytes`).
     pub fn with_rules(user_data_dir: Option<PathBuf>, memory_allowed_bytes: u64) -> Self {
         Self {
+            max_waiting_calls: defaults::MAX_WAITING_CALLS,
             inbound_capacity: defaults::INBOUND_CAPACITY,
             outbound_capacity: defaults::OUTBOUND_CAPACITY,
             suggestions: defaults::SUGGESTIONS,
@@ -315,8 +353,8 @@ pub fn history_total_bytes_rule(memory_allowed_bytes: u64) -> u64 {
         .max(defaults::HISTORY_TOTAL_MIN_BYTES)
 }
 
-/// The fields of `CommandSettingsValues` that changed, one bit each, in the order of the
-/// structure.
+/// The fields of `CommandSettingsValues` that changed, one bit each, by the rank of
+/// `SettingField`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct CommandSettingsChanged(pub u64);
 
@@ -335,7 +373,9 @@ impl CommandSettingsChanged {
     }
 }
 
-/// The fields of `CommandSettingsValues`, by rank.
+/// The fields of `CommandSettingsValues`, by rank: the bit of each in
+/// `CommandSettingsChanged`. A rank, not an order of the structure: a field added takes the
+/// next rank.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[repr(u8)]
 pub enum SettingField {
@@ -401,11 +441,48 @@ pub enum SettingField {
     Search,
     /// `job.max_running`.
     JobMaxRunning,
+    /// `link.max_waiting_calls`.
+    MaxWaitingCalls,
 }
 
-/// The bytes a path setting may hold: `PATH_MAX` of Linux, the largest of the systems
-/// served (macOS takes 1 024). A path longer than that is refused by the system anyway.
-pub const PATH_SETTING_MAX_BYTES: usize = 4096;
+/// The bytes a path setting may hold: the long paths of Windows (32 767 units), the
+/// largest of the systems served; a path longer than that is refused by every system.
+pub const PATH_SETTING_MAX_BYTES: usize = 32 * 1024;
+
+/// Why a path setting is refused.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum PathRefusal {
+    /// Longer than `PATH_SETTING_MAX_BYTES`.
+    TooLong,
+    /// Not text: the settings, the files and the messages of the engine are UTF-8.
+    NotText,
+}
+
+impl PathRefusal {
+    /// The refusal of `path`, if any.
+    pub fn of(path: &std::path::Path) -> Option<Self> {
+        match path.to_str() {
+            None => Some(Self::NotText),
+            Some(text) => (text.len() > PATH_SETTING_MAX_BYTES).then_some(Self::TooLong),
+        }
+    }
+
+    /// The refusal of `path`, if any, with its code: what the declaration of a path
+    /// setting runs when it is written, so that the refusal reaches its writer.
+    pub fn check(path: &std::path::Path) -> Result<(), crate::error::CommandError> {
+        match Self::of(path) {
+            None => Ok(()),
+            Some(Self::NotText) => Err(crate::error::built(
+                crate::codes::PATH_NOT_TEXT,
+                format!("the path {} is not text", path.display()),
+            )),
+            Some(Self::TooLong) => Err(crate::error::built(
+                crate::codes::LIMIT_EXCEEDED,
+                format!("a path setting holds at most {PATH_SETTING_MAX_BYTES} bytes"),
+            )),
+        }
+    }
+}
 
 /// The words of a cell of a path: its length, then its bytes.
 const PATH_CELL_WORDS: usize = 1 + PATH_SETTING_MAX_BYTES / 8;
@@ -425,17 +502,24 @@ impl PathCell {
             stamp: AtomicU64::new(0),
             words: (0..PATH_CELL_WORDS).map(|_| AtomicU64::new(0)).collect(),
         };
-        cell.write(path);
+        // A path refused leaves the cell empty: the declaration refused it before.
+        let _refused = cell.write(path);
         cell
     }
 
-    /// Writes `path` (none: empty). A path longer than `PATH_SETTING_MAX_BYTES` is not
-    /// written: `false`, the cell keeps its value.
-    pub(crate) fn write(&self, path: Option<&PathBuf>) -> bool {
-        let bytes = path.map_or(&[][..], |path| path.as_os_str().as_encoded_bytes());
-        if bytes.len() > PATH_SETTING_MAX_BYTES {
-            return false;
-        }
+    /// Writes `path` (none: empty). A path refused (`PathRefusal`) is not written: the
+    /// cell keeps its value, and the refusal is given back.
+    pub(crate) fn write(&self, path: Option<&PathBuf>) -> Result<(), PathRefusal> {
+        let bytes = match path {
+            None => &[][..],
+            Some(path) => {
+                let text = path.to_str().ok_or(PathRefusal::NotText)?;
+                if text.len() > PATH_SETTING_MAX_BYTES {
+                    return Err(PathRefusal::TooLong);
+                }
+                text.as_bytes()
+            }
+        };
         let stamp = self.stamp.load(Ordering::Relaxed);
         self.stamp.store(stamp | 1, Ordering::Relaxed);
         core::sync::atomic::fence(Ordering::Release);
@@ -447,7 +531,7 @@ impl PathCell {
             word.store(u64::from_le_bytes(eight), Ordering::Relaxed);
         }
         self.stamp.store((stamp | 1) + 1, Ordering::Release);
-        true
+        Ok(())
     }
 
     /// Reads the path, off the frame.
@@ -481,6 +565,7 @@ impl PathCell {
 /// The global settings, live: atomic words read without a lock, written by
 /// `Registry::apply_settings`.
 pub(crate) struct LiveSettings {
+    pub(crate) max_waiting_calls: AtomicU32,
     pub(crate) suggestions: AtomicU32,
     pub(crate) batch_max_steps: AtomicU32,
     pub(crate) list_limit: AtomicU32,
@@ -517,6 +602,7 @@ impl LiveSettings {
     /// The live settings of `values`.
     pub(crate) fn new(values: &CommandSettingsValues) -> Self {
         let live = Self {
+            max_waiting_calls: AtomicU32::new(0),
             suggestions: AtomicU32::new(0),
             batch_max_steps: AtomicU32::new(0),
             list_limit: AtomicU32::new(0),
@@ -549,14 +635,25 @@ impl LiveSettings {
             job_checkpoint_dir: PathCell::new(None),
             session_calls_file: PathCell::new(None),
         };
-        live.apply(values, CommandSettingsChanged::ALL);
+        // The values of the construction passed the declaration: none is refused here.
+        let _refused = live.apply(values, CommandSettingsChanged::ALL);
         live
     }
 
-    /// Applies the changed fields of `values`. Never allocates.
-    pub(crate) fn apply(&self, values: &CommandSettingsValues, changed: CommandSettingsChanged) {
+    /// Applies the changed fields of `values`. Never allocates. The path fields refused
+    /// (`PathRefusal`), which keep their value.
+    pub(crate) fn apply(
+        &self,
+        values: &CommandSettingsValues,
+        changed: CommandSettingsChanged,
+    ) -> CommandSettingsChanged {
         use SettingField as F;
-        let words: [(F, &AtomicU32, u32); 22] = [
+        let words: [(F, &AtomicU32, u32); 23] = [
+            (
+                F::MaxWaitingCalls,
+                &self.max_waiting_calls,
+                values.max_waiting_calls,
+            ),
             (F::Suggestions, &self.suggestions, values.suggestions),
             (
                 F::BatchMaxSteps,
@@ -691,18 +788,29 @@ impl LiveSettings {
             self.script_stop_on_error
                 .store(values.script_stop_on_error, Ordering::Relaxed);
         }
-        if changed.has(F::PersistBackupDir) {
-            self.persist_backup_dir
-                .write(values.persist_backup_dir.as_ref());
+        let mut refused = CommandSettingsChanged::default();
+        for (field, cell, value) in [
+            (
+                F::PersistBackupDir,
+                &self.persist_backup_dir,
+                &values.persist_backup_dir,
+            ),
+            (
+                F::JobCheckpointDir,
+                &self.job_checkpoint_dir,
+                &values.job_checkpoint_dir,
+            ),
+            (
+                F::SessionCallsFile,
+                &self.session_calls_file,
+                &values.session_calls_file,
+            ),
+        ] {
+            if changed.has(field) && cell.write(value.as_ref()).is_err() {
+                refused.0 |= 1 << field as u32;
+            }
         }
-        if changed.has(F::JobCheckpointDir) {
-            self.job_checkpoint_dir
-                .write(values.job_checkpoint_dir.as_ref());
-        }
-        if changed.has(F::SessionCallsFile) {
-            self.session_calls_file
-                .write(values.session_calls_file.as_ref());
-        }
+        refused
     }
 
     /// A number, read.
@@ -777,13 +885,20 @@ mod tests {
         let cell = PathCell::new(Some(&first));
         assert_eq!(cell.read(), Some(first));
         let second = PathBuf::from("/elsewhere/backup");
-        assert!(cell.write(Some(&second)));
+        assert_eq!(cell.write(Some(&second)), Ok(()));
         assert_eq!(cell.read(), Some(second.clone()));
+        // A long path of Windows fits; past the cell, refused.
+        let windows = PathBuf::from("x".repeat(32_767));
+        assert_eq!(cell.write(Some(&windows)), Ok(()));
+        assert_eq!(cell.read(), Some(windows.clone()));
         let long = PathBuf::from("x".repeat(PATH_SETTING_MAX_BYTES + 1));
-        assert!(!cell.write(Some(&long)));
-        assert_eq!(cell.read(), Some(second));
-        assert!(cell.write(None));
+        assert_eq!(cell.write(Some(&long)), Err(PathRefusal::TooLong));
+        assert_eq!(cell.read(), Some(windows));
+        assert_eq!(cell.write(Some(&second)), Ok(()));
+        assert_eq!(cell.write(None), Ok(()));
         assert_eq!(cell.read(), None);
+        assert!(PathRefusal::check(&long).is_err());
+        assert!(PathRefusal::check(&second).is_ok());
     }
 
     #[test]

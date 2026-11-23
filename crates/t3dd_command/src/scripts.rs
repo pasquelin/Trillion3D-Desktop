@@ -21,6 +21,7 @@ use crate::persist::{self, StoragePath};
 use crate::record::{Script, ScriptLine, ScriptRun};
 use crate::reflected::{reflected_choice, reflected_struct};
 use crate::registry::Registry;
+use crate::settings::LiveSettings;
 
 /// The first number of the replays `script.run` draws: above those a host draws itself.
 const SCRIPT_RUN_BASE: u32 = 1 << 31;
@@ -98,7 +99,10 @@ impl Registry {
     /// `script.run` go to its job instead, and wake it.
     pub fn take_outbound(&self) -> Option<Box<Envelope>> {
         loop {
-            let envelope = self.outbound.pop()?;
+            let envelope = match self.outbound.pop() {
+                Some(envelope) => envelope,
+                None => self.overflow.lock().ok()?.pop_front()?,
+            };
             let run = envelope.invocation.source.run;
             if run < SCRIPT_RUN_BASE || self.scripts.active.load(Ordering::Acquire) == 0 {
                 return Some(envelope);
@@ -135,8 +139,8 @@ reflected_struct! {
         pub script: String,
         /// A logical path `root:relative` of the script, when `script` is empty.
         pub path: String [.with_length(0, 4096).with_flags(FieldFlags::PATH)],
-        /// Stop at the first failed call.
-        pub stop_on_error: bool,
+        /// Stop at the first failed call; `script.stop_on_error` when absent.
+        pub stop_on_error: Option<bool>,
         /// When the calls are given.
         pub timing: ScriptTiming,
     }
@@ -149,8 +153,11 @@ reflected_struct! {
         pub status: String [.with_flags(FieldFlags::TRUSTED)],
         /// The code that stopped it.
         pub stopped: String [.with_flags(FieldFlags::TRUSTED)],
-        /// The envelope of each call, JSON, in the order they answered.
+        /// The envelope of each call, JSON, in the order they answered: at most
+        /// `command.list_limit_max`, the answer stays bounded.
         pub lines: Vec<String> [.with_flags(FieldFlags::UNTRUSTED)],
+        /// The envelopes past that bound: counted, not given.
+        pub lines_dropped: u64 [.with_range(crate::commands::COUNTER_RANGE)],
         /// The calls whose result differs from the one expected.
         pub differs: u32,
         /// The checkpoints met: the fingerprint of the world is checked by the host that
@@ -166,21 +173,44 @@ struct ScriptJob {
     unchecked: u32,
 }
 
-/// The classes of the calls of a script, granted to its replay: each checked against the
-/// caller at the gate.
-fn grants_of(registry: &Registry, script: &Script) -> Grants {
-    let mut grants = Grants::NONE;
+/// The scopes of a replay: those of its caller, never more. Each call of the script is
+/// checked against them; a class under confirmation is granted only when a person
+/// confirmed the script, given whole at the gate (`confirmed`); a script read from a path
+/// was not seen by that person, so such a line refuses the run.
+fn replay_grants(
+    registry: &Registry,
+    script: &Script,
+    caller: Grants,
+    confirmed: bool,
+) -> Result<Grants, CommandError> {
+    let mut grants = caller.without_approve();
     for line in &script.lines {
-        if let ScriptLine::Call(call) = line
-            && let Some(decl) = registry.find(&call.name).and_then(|id| registry.decl(id))
-        {
-            grants = grants.grant(decl.effect());
-            if decl.admin {
-                grants = grants.grant_admin();
+        let ScriptLine::Call(call) = line else {
+            continue;
+        };
+        let id = registry
+            .find(&call.name)
+            .ok_or_else(|| registry.unknown(&call.name))?;
+        let decl = registry
+            .decl(id)
+            .ok_or_else(|| registry.unknown(&call.name))?;
+        let waits = registry
+            .admit(id, decl, caller, decl.gate_check.is_none())
+            .map_err(|error| built(error.code(), format!("line {}: {}", call.line, error.0)))?;
+        if waits {
+            if !confirmed {
+                return Err(built(
+                    codes::PERMISSION_DENIED,
+                    format!(
+                        "line {}: {} waits for a person, who did not see a script read from a path; give the script whole to have it confirmed",
+                        call.line, decl.name
+                    ),
+                ));
             }
+            grants = grants.grant(decl.effect());
         }
     }
-    grants
+    Ok(grants)
 }
 
 /// The check of the scopes of `script.run`: every call of a script given whole, against
@@ -225,6 +255,10 @@ pub(crate) fn script_run(
     let args = value_as::<ScriptRunArgs>(raw).ok_or_else(crate::gate::internal)?;
     let registry = ctx.registry;
     let job = ctx.job();
+    let caller = ctx.caller_grants();
+    // A script given whole passed the gate line by line, with its confirmation if a line
+    // needed one; a script read from a path is checked here.
+    let confirmed = !args.script.is_empty();
     // The script named by a path is read once, at the first step: the job keeps it after.
     let text = if args.script.is_empty() && ctx.control.state.is_none() {
         let path = StoragePath::parse(&args.path)
@@ -244,14 +278,19 @@ pub(crate) fn script_run(
         if let Some((line, error)) = registry.validate_script(&script).into_iter().next() {
             return Err(built(error.code(), format!("line {line}: {}", error.0)));
         }
-        let grants = grants_of(registry, &script);
+        let grants = replay_grants(registry, &script, caller, confirmed)?;
         let number = SCRIPT_RUN_BASE
             + registry
                 .counters
                 .script_runs
                 .fetch_add(1, Ordering::Relaxed)
                 % SCRIPT_RUN_BASE;
-        let mut run = ScriptRun::new(script, number, grants, args.stop_on_error);
+        let stop_on_error = args
+            .stop_on_error
+            .unwrap_or_else(|| registry.live.script_stop_on_error.load(Ordering::Relaxed));
+        let kept =
+            usize::try_from(LiveSettings::get(&registry.live.list_limit_max)).unwrap_or(usize::MAX);
+        let mut run = ScriptRun::new(script, number, grants, stop_on_error).keep_results(kept);
         if args.timing == ScriptTiming::Asap {
             run = run.asap();
         }
@@ -281,7 +320,7 @@ pub(crate) fn script_run(
         } else if let Some(due) = state.run.next_due() {
             // Nothing to wait for but the step of the next line: the boundary of the main
             // track wakes it then, never a turn for nothing.
-            if registry.sleep_until(job, TickIndex(due)) {
+            if registry.sleep_until(job, MAIN_TRACK, TickIndex(due)) {
                 ctx.sleep();
             }
         }
@@ -306,15 +345,8 @@ pub(crate) fn script_run(
             .iter()
             .map(|line| line.envelope.clone())
             .collect(),
-        differs: u32::try_from(
-            state
-                .run
-                .results()
-                .iter()
-                .filter(|line| line.differs)
-                .count(),
-        )
-        .unwrap_or(u32::MAX),
+        lines_dropped: state.run.results_dropped(),
+        differs: state.run.differs(),
         unchecked_checkpoints: state.unchecked,
     };
     *value_as_mut::<ScriptReport>(out).ok_or_else(crate::gate::internal)? = report;
@@ -344,6 +376,9 @@ reflected_struct! {
         pub path: String [.with_flags(FieldFlags::UNTRUSTED)],
         /// The job that writes it.
         pub job: String [.with_flags(FieldFlags::TRUSTED)],
+        /// The calls the ring of the record lost before the export: the script misses them
+        /// (`session.calls_capacity` keeps more).
+        pub lost_calls: u64 [.with_range(crate::commands::COUNTER_RANGE)],
     }
 }
 
@@ -382,22 +417,17 @@ pub(crate) fn export_script(
         )
     })?;
     let seed = (registry.host.session_seed, 0);
-    let script = registry.export_script(source, track, seed, (args.from, args.to))?;
+    let (script, lost) = registry.export_script(source, track, seed, (args.from, args.to))?;
     let result = value_as_mut::<ExportResult>(out).ok_or_else(crate::gate::internal)?;
+    result.lost_calls = lost;
     let Some(path) = &args.path else {
         result.script = script.to_text();
         return Ok(Applied::Done);
     };
     StoragePath::parse(path).ok_or_else(|| built(codes::INVALID_ARGUMENTS, path.clone()))?;
-    let mut envelope = Envelope::new(
-        crate::ids::InvocationId::NONE,
-        track,
-        crate::ids::CallOrigin::Local,
-        crate::ids::Author {
-            kind: crate::ids::AuthorKind::Person,
-            id: crate::ids::AuthorId(0),
-        },
-    );
+    // The write is the caller's: its origin, its author, its invocation.
+    let mut envelope = Envelope::new(ctx.site.invocation, track, source.origin, source.author);
+    envelope.grants = source.grants;
     envelope.command = registry.find("session.export_script");
     envelope.args = Some(Box::new(WriteTextArgs {
         path: path.clone(),

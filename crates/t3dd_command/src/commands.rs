@@ -369,8 +369,7 @@ fn command_status(
     page.slow_commands = registry.counters.slow_commands.load(Ordering::Relaxed);
     page.busy_refusals = registry.counters.busy_refusals.load(Ordering::Relaxed);
     page.outbound = u64::try_from(registry.outbound.len()).unwrap_or(u64::MAX);
-    page.confirmations =
-        u64::try_from(registry.confirmations.waiting(now).len()).unwrap_or(u64::MAX);
+    page.confirmations = u64::try_from(registry.confirmations.count(now)).unwrap_or(u64::MAX);
     Ok(Applied::Done)
 }
 
@@ -461,10 +460,14 @@ fn session_info(
 }
 
 reflected_struct! {
-    /// A track, optional.
-    pub struct TrackArgs = "command.track_args" {
+    /// The arguments of `session.list_calls`.
+    pub struct CallsArgs = "session.calls_args" {
         /// The track; the main one when absent.
         pub track: Option<u32> [.with_range(NumericRange::Unsigned { min: 0, max: 65_535 })],
+        /// The calls after this number of the record (`next` of a previous page).
+        pub from: Option<u64> [.with_range(COUNTER_RANGE)],
+        /// The size of the page; `command.list_limit` when 0, at most `command.list_limit_max`.
+        pub limit: u32,
     }
 }
 
@@ -489,6 +492,10 @@ reflected_struct! {
     pub struct CallList = "session.call_list" {
         /// The calls.
         pub calls: Vec<CallEntry>,
+        /// The number to read after for the next page: `from` of the next call.
+        pub next: u64 [.with_range(COUNTER_RANGE)],
+        /// The calls the ring of the record lost before this page could read them.
+        pub missed: u64 [.with_range(COUNTER_RANGE)],
     }
 }
 
@@ -497,10 +504,24 @@ fn session_list_calls(
     out: &mut dyn Reflect,
     ctx: &mut ObserveCtx<'_>,
 ) -> HandlerResult {
-    let track = track_of(args::<TrackArgs>(raw)?.track);
+    let args = args::<CallsArgs>(raw)?;
+    let track = track_of(args.track);
     let registry = ctx.registry();
+    let limit = page_limit(
+        args.limit,
+        &registry.live.list_limit,
+        &registry.live.list_limit_max,
+    );
+    // Read in place in the ring of the record, one page: never a copy of the ring.
+    let read = registry.calls_page(
+        track,
+        args.from.unwrap_or(0),
+        usize::try_from(limit).unwrap_or(usize::MAX),
+    );
     let page = result::<CallList>(out)?;
-    for call in registry.calls(track) {
+    page.next = read.next;
+    page.missed = read.missed;
+    for call in read.calls {
         page.calls.push(CallEntry {
             invocation: call.invocation().to_string(),
             name: registry
@@ -606,11 +627,17 @@ fn job_wait(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'_>) 
             ctx.site.source.as_deref_mut(),
         )
     {
-        source.waits.push(crate::jobs::Waiting {
-            invocation: crate::ids::InvocationId::NONE,
+        // One answer, under this call's invocation: the report once the job ends or at the
+        // deadline.
+        let invocation = source.current_invocation();
+        let on = crate::jobs::WaitOn::Job {
             job: id,
-            deadline_ns: deadline,
-        });
+            report: true,
+        };
+        if !registry.register_wait(source, invocation, deadline, on) {
+            return Err(registry.busy());
+        }
+        return Ok(Applied::Pending);
     }
     Ok(Applied::Done)
 }
@@ -653,15 +680,18 @@ fn job_resume(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>
                 format!("not a checkpoint: {text}"),
             )
         })?;
-    let mut envelope = crate::envelope::Envelope::new(
-        crate::ids::InvocationId::NONE,
-        MAIN_TRACK,
-        crate::ids::CallOrigin::Local,
-        crate::ids::Author {
-            kind: crate::ids::AuthorKind::Person,
-            id: crate::ids::AuthorId(0),
-        },
+    // The job resumed is the caller's: its origin, its author, its scopes.
+    let (origin, author, grants) = ctx.site.source.as_deref().map_or(
+        (
+            crate::ids::CallOrigin::Local,
+            crate::ids::Author::FIRST_PERSON,
+            crate::endpoint::Grants::NONE,
+        ),
+        |source| (source.origin, source.author, source.grants),
     );
+    let mut envelope =
+        crate::envelope::Envelope::new(ctx.site.invocation, MAIN_TRACK, origin, author);
+    envelope.grants = grants;
     registry.resume_checkpoint(&mut ctx.site().files()?, &path, &mut envelope)?;
     if let Some(error) = envelope.error {
         return Err(error);
@@ -787,6 +817,11 @@ reflected_struct! {
         pub after: u64 [.with_range(COUNTER_RANGE)],
         /// The events at most; `event.read_limit` when 0.
         pub limit: u32,
+        /// Read a subscription of this connection from where it read last, instead of
+        /// `topics` after `after`.
+        pub subscription: Option<u64> [.with_range(COUNTER_RANGE)],
+        /// How long to wait for an event, in milliseconds, at most `event.read_wait_max_ms`.
+        pub wait_ms: u32,
     }
 }
 
@@ -812,7 +847,7 @@ reflected_struct! {
         /// The events.
         pub events: Vec<EventEntry>,
         /// The number to read after next time.
-        pub last: u64,
+        pub last: u64 [.with_range(COUNTER_RANGE)],
         /// One line per gap: the topic and the events lost.
         pub gaps: Vec<String> [.with_flags(FieldFlags::TRUSTED)],
     }
@@ -834,57 +869,124 @@ fn topics_of(
 
 fn event_read(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'_>) -> HandlerResult {
     let args = args::<EventArgs>(raw)?;
-    let registry = ctx.registry();
-    let topics = topics_of(registry, &args.topics)?;
-    let limit = page_limit(
+    let registry = ctx.site.registry;
+    let limit = usize::try_from(page_limit(
         args.limit,
         &registry.live.event_read_limit,
         &registry.live.event_read_limit_max,
-    );
-    let read = registry.read_events(
-        &topics,
-        args.after,
-        usize::try_from(limit).unwrap_or(usize::MAX),
-    );
-    let page = result::<EventPage>(out)?;
-    page.last = read.last;
-    for record in read.events {
-        page.events.push(EventEntry {
-            seq: record.seq,
-            topic: registry
-                .events
-                .topics
-                .get(usize::from(record.topic))
-                .map_or_else(String::new, |topic| topic.decl.name.to_owned()),
-            track: u32::from(record.track),
-            tick: record.tick,
-            payload: record.payload.to_vec(),
-        });
+    ))
+    .unwrap_or(usize::MAX);
+    if let Some(subscription) = args.subscription {
+        let source = ctx.site.source.as_deref().ok_or_else(no_source)?;
+        let read = registry.read_subscription(
+            source.id(),
+            crate::events::SubscriptionId(subscription),
+            limit,
+        )?;
+        *result::<EventPage>(out)? = event_page(registry, read);
+        return Ok(Applied::Done);
     }
-    page.gaps = read
-        .gaps
-        .iter()
-        .map(|(topic, lost)| format!("{topic}: {lost}"))
-        .collect();
+    let topics = topics_of(registry, &args.topics)?;
+    let read = registry.read_events(&topics, args.after, limit);
+    // Nothing yet: a bounded wait (`event.read_wait_max_ms`), answered by the endpoint as
+    // soon as an event comes, never a blocked thread.
+    if read.events.is_empty()
+        && read.gaps.is_empty()
+        && let Some(deadline) = registry.event_wait_deadline(args.wait_ms)
+        && let Some(source) = ctx.site.source.as_deref_mut()
+    {
+        let invocation = source.current_invocation();
+        let on = crate::jobs::WaitOn::Events {
+            topics,
+            after: args.after,
+            limit,
+        };
+        if !registry.register_wait(source, invocation, deadline, on) {
+            return Err(registry.busy());
+        }
+        return Ok(Applied::Pending);
+    }
+    *result::<EventPage>(out)? = event_page(registry, read);
     Ok(Applied::Done)
+}
+
+/// A page of events, as `event.read` answers it.
+pub(crate) fn event_page(registry: &Registry, read: crate::events::EventsRead) -> EventPage {
+    EventPage {
+        last: read.last,
+        events: read
+            .events
+            .into_iter()
+            .map(|record| EventEntry {
+                seq: record.seq,
+                topic: registry
+                    .events
+                    .topics
+                    .get(usize::from(record.topic))
+                    .map_or_else(String::new, |topic| topic.decl.name.to_owned()),
+                track: u32::from(record.track),
+                tick: record.tick,
+                payload: record.payload.to_vec(),
+            })
+            .collect(),
+        gaps: read
+            .gaps
+            .iter()
+            .map(|(topic, lost)| {
+                let name = registry
+                    .events
+                    .topics
+                    .get(usize::from(*topic))
+                    .map_or("", |topic| topic.decl.name);
+                format!("{name}: {lost}")
+            })
+            .collect(),
+    }
+}
+
+/// The refusal of a call that needs its connection and has none (a batch, a script, a
+/// system).
+fn no_source() -> CommandError {
+    built(
+        codes::UNAVAILABLE,
+        "this command is bound to its connection; a batch, a script or a system has none"
+            .to_owned(),
+    )
+}
+
+reflected_struct! {
+    /// A subscription.
+    pub struct SubscriptionResult = "event.subscription" {
+        /// Its number, for `event.read` and `event.unsubscribe`.
+        pub subscription: u64 [.with_range(COUNTER_RANGE)],
+    }
+}
+
+reflected_struct! {
+    /// The arguments of `event.unsubscribe`.
+    pub struct UnsubscribeArgs = "event.unsubscribe_args" {
+        /// The subscription.
+        pub subscription: u64 [.with_range(COUNTER_RANGE)],
+    }
 }
 
 fn event_subscribe(
     raw: &dyn Reflect,
-    _out: &mut dyn Reflect,
+    out: &mut dyn Reflect,
     ctx: &mut ControlCtx<'_>,
 ) -> HandlerResult {
     let registry = ctx.site.registry;
     let topics = topics_of(registry, &args::<EventArgs>(raw)?.topics)?;
-    let subscription = registry.subscribe(&topics).ok_or_else(|| {
+    // Bound to its connection, which gives it back at its end.
+    let source = ctx.site.source.as_deref_mut().ok_or_else(no_source)?;
+    let subscription = registry.subscribe(source.id(), &topics).ok_or_else(|| {
         CommandError::new(
             codes::LIMIT_EXCEEDED,
             t3dd_base::message!("too many subscriptions on this topic"),
         )
     })?;
-    if let Some(source) = ctx.site.source.as_deref_mut() {
-        source.subscriptions.push(subscription);
-    }
+    source.subscriptions.push(subscription);
+    result::<SubscriptionResult>(out)?.subscription = subscription.0;
     Ok(Applied::Done)
 }
 
@@ -894,8 +996,16 @@ fn event_unsubscribe(
     ctx: &mut ControlCtx<'_>,
 ) -> HandlerResult {
     let registry = ctx.site.registry;
-    let topics = topics_of(registry, &args::<EventArgs>(raw)?.topics)?;
-    registry.unsubscribe(&topics);
+    let id = crate::events::SubscriptionId(args::<UnsubscribeArgs>(raw)?.subscription);
+    let source = ctx.site.source.as_deref_mut().ok_or_else(no_source)?;
+    if !source.subscriptions.contains(&id) {
+        return Err(built(
+            codes::NOT_FOUND,
+            "no subscription of that number for this connection".to_owned(),
+        ));
+    }
+    registry.unsubscribe(source.id(), id)?;
+    source.subscriptions.retain(|kept| *kept != id);
     Ok(Applied::Done)
 }
 
@@ -910,8 +1020,20 @@ reflected_struct! {
 reflected_struct! {
     /// The confirmations waiting.
     pub struct ConfirmationList = "confirmation.list" {
-        /// The tokens.
-        pub tokens: Vec<String> [.with_flags(FieldFlags::TRUSTED)],
+        /// The calls waiting.
+        pub confirmations: Vec<ConfirmationEntry>,
+    }
+}
+
+reflected_struct! {
+    /// A call waiting for a person.
+    pub struct ConfirmationEntry = "confirmation.entry" {
+        /// Its token, hexadecimal.
+        pub token: String [.with_flags(FieldFlags::TRUSTED)],
+        /// Its command.
+        pub command: String [.with_flags(FieldFlags::TRUSTED)],
+        /// What it would do.
+        pub plan: String [.with_flags(FieldFlags::UNTRUSTED)],
     }
 }
 
@@ -921,21 +1043,30 @@ fn confirmation_list(
     ctx: &mut ObserveCtx<'_>,
 ) -> HandlerResult {
     let registry = ctx.registry();
-    result::<ConfirmationList>(out)?.tokens = registry
+    result::<ConfirmationList>(out)?.confirmations = registry
         .confirmations
         .waiting(registry.clock.now().0)
         .into_iter()
-        .map(|(token, _)| format!("{token:x}"))
+        .map(|parked| ConfirmationEntry {
+            token: format!("{:x}", parked.token),
+            command: parked
+                .command
+                .and_then(|id| registry.decl(id))
+                .map_or_else(String::new, |decl| decl.name.to_owned()),
+            plan: parked.plan,
+        })
         .collect();
     Ok(Applied::Done)
 }
 
 fn token_of(ctx: &ControlCtx<'_>, raw: &dyn Reflect) -> Result<u64, CommandError> {
+    // A person approves, by the source of the call: no source (a batch, a script, a system)
+    // never approves.
     let approve = ctx
         .site
         .source
         .as_deref()
-        .is_none_or(|source| source.grants().approve());
+        .is_some_and(|source| source.grants().approve());
     if !approve {
         return Err(built(
             codes::PERMISSION_DENIED,
@@ -978,8 +1109,15 @@ reflected_struct! {
         pub cascade: bool,
         /// Undo the steps of this author: blocked until the reading of the patents.
         pub author: Option<String>,
-        /// Undo a batch or a gesture in every document.
+        /// Undo a batch in every document: the `group` its result gave.
         pub group: Option<u64> [.with_range(COUNTER_RANGE)],
+        /// Undo a gesture in every document.
+        pub gesture: Option<u64> [.with_range(COUNTER_RANGE)],
+        /// `history.list`: the rank to start at, from a previous page.
+        pub cursor: u32,
+        /// `history.list`: the size of the page; `command.list_limit` when 0, at most
+        /// `command.list_limit_max`.
+        pub limit: u32,
     }
 }
 
@@ -987,7 +1125,7 @@ reflected_struct! {
     /// One step of a history.
     pub struct StepEntry = "history.step_entry" {
         /// Its number.
-        pub step: u64,
+        pub step: u64 [.with_range(COUNTER_RANGE)],
         /// The outermost command.
         pub command: String [.with_flags(FieldFlags::TRUSTED)],
         /// Its revision.
@@ -1008,6 +1146,8 @@ reflected_struct! {
         pub revision: u64,
         /// The bytes set aside or put back.
         pub bytes: u64,
+        /// `history.list`: the cursor of the next page; 0 at the end.
+        pub next_cursor: u32,
     }
 }
 
@@ -1022,7 +1162,16 @@ fn history_steps(
     ctx: &mut ObserveCtx<'_>,
     wanted: Option<u64>,
 ) -> Result<(), CommandError> {
-    let document = document_of(&args::<HistoryArgs>(raw)?.document)?;
+    let args = args::<HistoryArgs>(raw)?;
+    let document = document_of(&args.document)?;
+    let registry = ctx.registry();
+    let limit = usize::try_from(page_limit(
+        args.limit,
+        &registry.live.list_limit,
+        &registry.live.list_limit_max,
+    ))
+    .unwrap_or(usize::MAX);
+    let cursor = usize::try_from(args.cursor).unwrap_or(usize::MAX);
     let steps = ctx
         .site
         .steps
@@ -1032,8 +1181,15 @@ fn history_steps(
     let (list, applied) = steps.steps(document).ok_or_else(unknown_document)?;
     let page = result::<HistoryPage>(out)?;
     for (rank, step) in list.iter().enumerate() {
-        if wanted.is_some_and(|wanted| step.number.0 != wanted) {
+        if let Some(wanted) = wanted {
+            if step.number.0 != wanted {
+                continue;
+            }
+        } else if rank < cursor {
             continue;
+        } else if page.steps.len() >= limit {
+            page.next_cursor = u32::try_from(rank).unwrap_or(u32::MAX);
+            break;
         }
         page.steps.push(StepEntry {
             step: step.number.0,
@@ -1074,6 +1230,7 @@ fn history_edit(
     raw: &dyn Reflect,
     out: &mut dyn Reflect,
     ctx: &mut EditCtx<'_>,
+    nothing: t3dd_base::ErrorCode,
     act: fn(
         &mut crate::history::HistoryStore,
         DocumentId,
@@ -1118,7 +1275,7 @@ fn history_edit(
         })
         .collect();
     if outcome.steps.is_empty() {
-        ctx.site.warn(codes::NOTHING_TO_UNDO);
+        ctx.site.warn(nothing);
         return Ok(Applied::Unchanged);
     }
     Ok(Applied::Done)
@@ -1127,6 +1284,11 @@ fn history_edit(
 fn undo_request(args: &HistoryArgs) -> Result<UndoRequest, CommandError> {
     if args.author.is_some() {
         return Err(selective_blocked());
+    }
+    if let Some(gesture) = args.gesture {
+        return Ok(UndoRequest::Group(StepGroup::Gesture(
+            crate::ids::GestureId(gesture),
+        )));
     }
     Ok(match (args.group, args.step, args.cascade) {
         (Some(group), _, _) => UndoRequest::Group(StepGroup::Batch(crate::ids::BatchId(group))),
@@ -1137,21 +1299,35 @@ fn undo_request(args: &HistoryArgs) -> Result<UndoRequest, CommandError> {
 }
 
 fn history_undo(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut EditCtx<'_>) -> HandlerResult {
-    history_edit(raw, out, ctx, |store, document, args, documents, tick| {
-        store.undo(document, undo_request(args)?, documents, tick)
-    })
+    history_edit(
+        raw,
+        out,
+        ctx,
+        codes::NOTHING_TO_UNDO,
+        |store, document, args, documents, tick| {
+            store.undo(document, undo_request(args)?, documents, tick)
+        },
+    )
 }
 
 fn history_redo(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut EditCtx<'_>) -> HandlerResult {
-    history_edit(raw, out, ctx, |store, document, _, documents, tick| {
-        store.redo(document, documents, tick)
-    })
+    history_edit(
+        raw,
+        out,
+        ctx,
+        codes::NOTHING_TO_REDO,
+        |store, document, _, documents, tick| store.redo(document, documents, tick),
+    )
 }
 
 fn history_clear(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut EditCtx<'_>) -> HandlerResult {
-    history_edit(raw, out, ctx, |store, document, _, _, _| {
-        store.clear(document)
-    })
+    history_edit(
+        raw,
+        out,
+        ctx,
+        codes::NOTHING_TO_CLEAR,
+        |store, document, _, _, _| store.clear(document),
+    )
 }
 
 fn history_restore(
@@ -1159,9 +1335,13 @@ fn history_restore(
     out: &mut dyn Reflect,
     ctx: &mut EditCtx<'_>,
 ) -> HandlerResult {
-    history_edit(raw, out, ctx, |store, document, _, _, _| {
-        store.restore(document)
-    })
+    history_edit(
+        raw,
+        out,
+        ctx,
+        codes::NOTHING_TO_RESTORE,
+        |store, document, _, _, _| store.restore(document),
+    )
 }
 
 reflected_struct! {
@@ -1196,19 +1376,15 @@ fn gesture_open(
     let registry = ctx.site.registry;
     let now = registry.clock.now().0;
     let max_open = LiveSettings::get(&registry.live.gesture_max_open);
+    // In the name of the caller: its edits join the gesture until it closes.
+    let source = ctx.site.invocation.source;
     let gestures = ctx
         .site
         .gestures
         .as_deref_mut()
         .ok_or_else(crate::context::no_world)?;
     let id = gestures
-        .open(
-            document,
-            crate::ids::SourceId::ENGINE,
-            "gesture.open",
-            now,
-            max_open,
-        )
+        .open(document, source, &args.label, now, max_open, true)
         .ok_or_else(|| {
             CommandError::new(
                 codes::LIMIT_EXCEEDED,
@@ -1230,38 +1406,65 @@ fn gesture_close(
         .gestures
         .as_deref_mut()
         .ok_or_else(crate::context::no_world)?;
-    Ok(if gestures.close(id) {
-        Applied::Done
-    } else {
-        Applied::Unchanged
-    })
+    if !gestures.close(id) {
+        return Ok(Applied::Unchanged);
+    }
+    let site = &ctx.site;
+    site.registry.emit_core(
+        crate::events::CoreTopic::GestureClosed,
+        site.track,
+        site.tick,
+        site.invocation,
+        [id.0, crate::boundary::GESTURE_CLOSED, 0],
+    );
+    Ok(Applied::Done)
 }
 
+reflected_struct! {
+    /// The arguments of `gesture.list`.
+    pub struct GestureListArgs = "gesture.list_args" {
+        /// Only the gestures on this document.
+        pub document: Option<String> [.with_length(1, 32)],
+        /// The track; the main one when absent.
+        pub track: Option<u32> [.with_range(NumericRange::Unsigned { min: 0, max: 65_535 })],
+    }
+}
+
+/// `gesture.list`: read at once, from what node 1 of the track published.
 fn gesture_list(
-    _raw: &dyn Reflect,
+    raw: &dyn Reflect,
     out: &mut dyn Reflect,
-    ctx: &mut ControlCtx<'_>,
+    ctx: &mut ObserveCtx<'_>,
 ) -> HandlerResult {
-    let gestures = ctx
-        .site
+    let args = args::<GestureListArgs>(raw)?;
+    let document = args.document.as_deref().map(document_of).transpose()?;
+    let track = track_of(args.track);
+    let registry = ctx.registry();
+    let inbound = registry
+        .track(track)
+        .ok_or_else(|| crate::gate::unknown_track(track))?;
+    let now = registry.clock.now().0;
+    result::<GestureList>(out)?.gestures = inbound
         .gestures
-        .as_deref_mut()
-        .ok_or_else(crate::context::no_world)?;
-    result::<GestureList>(out)?.gestures = gestures
-        .open
-        .iter()
+        .read()
+        .filter(|gesture| document.is_none_or(|wanted| gesture.document == Some(wanted)))
         .map(|gesture| {
             format!(
-                "{} {} {}",
+                "{} {} {} {}ms {}",
                 gesture.id.0,
                 gesture
                     .document
                     .map_or_else(|| "-".to_owned(), |document| document.to_string()),
-                gesture.label
+                gesture.source,
+                now.saturating_sub(gesture.opened_ns) / crate::settings::NS_PER_MS,
+                gesture
+                    .command
+                    .and_then(|id| registry.decl(id))
+                    .map_or("gesture.open", |decl| decl.name),
             )
         })
         .collect();
-    Ok(Applied::Unchanged)
+    Ok(Applied::Done)
 }
 
 reflected_struct! {
@@ -1379,14 +1582,15 @@ fn pending_resume(
         args.accept,
         &registry.persist_options(),
     )?;
+    // A report for every batch, the torn ones said by their line and a warning.
     if outcomes
         .iter()
         .any(|outcome| outcome.kind == persist::ResumeKind::Torn)
     {
-        return Err(CommandError::new(
-            codes::WRITE_TORN,
-            t3dd_base::message!("an interrupted write can neither complete nor roll back"; hint_command = "backup.restore"),
-        ));
+        ctx.site.warn(codes::WRITE_TORN);
+    }
+    for outcome in &outcomes {
+        ctx.site.registry.write_resumed(&ctx.site, outcome);
     }
     result::<PendingList>(out)?.writes = outcomes
         .iter()
@@ -1481,6 +1685,18 @@ fn play_player_add(
         )
     })?;
     result::<PlayerList>(out)?.player = player.to_raw();
+    let site = &ctx.site;
+    site.registry.emit_core(
+        crate::events::CoreTopic::PlayerAdded,
+        site.track,
+        site.tick,
+        site.invocation,
+        [
+            u64::from(site.track.to_raw()),
+            u64::from(player.to_raw()),
+            0,
+        ],
+    );
     Ok(Applied::Done)
 }
 
@@ -1492,11 +1708,22 @@ fn play_player_remove(
     let player = PlayerId::from_raw(args::<PlayArgs>(raw)?.player);
     let removed = ctx.with_module_state::<PlayerTable, _>(|table| table.remove(player))?;
     result::<PlayerList>(out)?.player = player.to_raw();
-    Ok(if removed {
-        Applied::Done
-    } else {
-        Applied::Unchanged
-    })
+    if !removed {
+        return Ok(Applied::Unchanged);
+    }
+    let site = &ctx.site;
+    site.registry.emit_core(
+        crate::events::CoreTopic::PlayerRemoved,
+        site.track,
+        site.tick,
+        site.invocation,
+        [
+            u64::from(site.track.to_raw()),
+            u64::from(player.to_raw()),
+            0,
+        ],
+    );
+    Ok(Applied::Done)
 }
 
 fn play_binding_set(
@@ -1525,11 +1752,11 @@ fn play_binding_set(
             "a binding belongs to the source that calls".to_owned(),
         )
     })?;
+    result::<PlayerList>(out)?.player = player.to_raw();
     if source.bindings.player(track) == player {
         return Ok(Applied::Unchanged);
     }
     source.bindings.set(track, player);
-    result::<PlayerList>(out)?.player = player.to_raw();
     Ok(Applied::Done)
 }
 
@@ -1662,7 +1889,7 @@ static SESSION_INFO: CommandDecl = CommandDecl::new(
 static SESSION_LIST_CALLS: CommandDecl = CommandDecl::new(
     "session.list_calls",
     "List the calls applied on a track, in their total order.",
-    desc!(TrackArgs),
+    desc!(CallsArgs),
     desc!(CallList),
     Entry::Observe(session_list_calls),
 )
@@ -1803,7 +2030,7 @@ static JOB_RESUME: CommandDecl = CommandDecl::new(
 .plan(plan_by_name);
 static JOB_LIST: CommandDecl = CommandDecl::new(
     "job.list",
-    "List the checkpoints of resumable jobs found on the disk.",
+    "List the jobs of the process, by state and page; or the checkpoints found on the disk.",
     desc!(JobListArgs),
     desc!(JobList),
     Entry::Observe(job_list),
@@ -1838,7 +2065,7 @@ static EVENT_SUBSCRIBE: CommandDecl = CommandDecl::new(
     "event.subscribe",
     "Subscribe to topics: their events are kept for the readers.",
     desc!(EventArgs),
-    desc!(NoResult),
+    desc!(SubscriptionResult),
     Entry::Control(event_subscribe),
 )
 .phase(Phase::Immediate)
@@ -1850,13 +2077,13 @@ static EVENT_SUBSCRIBE: CommandDecl = CommandDecl::new(
 static EVENT_UNSUBSCRIBE: CommandDecl = CommandDecl::new(
     "event.unsubscribe",
     "End a subscription to topics.",
-    desc!(EventArgs),
+    desc!(UnsubscribeArgs),
     desc!(NoResult),
     Entry::Control(event_unsubscribe),
 )
 .phase(Phase::Immediate)
 .examples(&[Example {
-    args: "{\"topics\":[\"job.finished\"]}",
+    args: "{\"subscription\":1}",
     result: None,
 }])
 .plan(plan_by_name);
@@ -1975,13 +2202,13 @@ static HISTORY_RESTORE: CommandDecl = CommandDecl::new(
 .errors(&[&codes::NOTHING_TO_RESTORE]);
 static GESTURE_LIST: CommandDecl = CommandDecl::new(
     "gesture.list",
-    "List the gestures open on a track.",
-    desc!(GestureArgs),
+    "List the gestures open on a track: number, document, source, age, command.",
+    desc!(GestureListArgs),
     desc!(GestureList),
-    Entry::Control(gesture_list),
+    Entry::Observe(gesture_list),
 )
-.examples(EMPTY)
-.plan(plan_by_name);
+.phase(Phase::Immediate)
+.examples(EMPTY);
 static GESTURE_OPEN: CommandDecl = CommandDecl::new(
     "gesture.open",
     "Open a gesture: the edits of its source until it closes make one step.",
@@ -2269,4 +2496,4 @@ fn check_call_by_name(
 
 /// The names of the reads that node 1 plays, not node 2: they read the history, which node 1
 /// holds.
-pub(crate) const NODE1_READS: &[&str] = &["history.list", "history.get"];
+pub(crate) const NODE1_READS: [&str; 2] = ["history.list", "history.get"];

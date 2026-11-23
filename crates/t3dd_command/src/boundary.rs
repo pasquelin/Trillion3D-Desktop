@@ -9,7 +9,7 @@
 //! envelopes in the waiting table of the track.
 
 use core::ops::Range;
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicU64, Ordering};
 use std::collections::VecDeque;
 
 use t3dd_base::{IdSource, Nanos, PlayerId, TickIndex, TrackId};
@@ -21,15 +21,16 @@ use crate::context::{
     CallSite, ControlCtx, DestroyCtx, EditCtx, ExternalCtx, ObserveCtx, PlayCtx, WorldAccess,
     WorldRead,
 };
-use crate::decl::{CommandDecl, CommandId, Effect, Entry, PlayKind, Scope, TypedCommand};
+use crate::decl::{CommandDecl, CommandId, Effect, Entry, PlayKind, Scope, SystemSendable};
 use crate::envelope::{CallKind, Envelope, Status, Warnings};
-use crate::error::CommandError;
+use crate::error::{CommandError, built};
+use crate::events::CoreTopic;
 use crate::gate::finish;
 use crate::history::StepSink;
 use crate::ids::{CallOrigin, DocumentId, GestureId, SourceId, StepGroup, StepScope};
 use crate::play::{Admission, DateKind, PlayLimits, PlayStamp, PlayerTable, StampTarget};
 use crate::record::CallRecordEntry;
-use crate::registry::{Registry, TrackInbound, capacity};
+use crate::registry::{Registry, capacity};
 use crate::settings::{BoundaryBudget, LiveSettings, NS_PER_MS};
 
 /// The reads of a step, ranged by node 1 for node 2: a resource of the world of each track
@@ -53,16 +54,99 @@ impl BoundaryReads {
 pub(crate) struct GestureTable {
     pub(crate) open: Vec<OpenGesture>,
     next: u64,
+    /// Changed since the last publication.
+    changed: bool,
 }
 
 /// One open gesture.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct OpenGesture {
     pub(crate) id: GestureId,
     pub(crate) document: Option<DocumentId>,
     pub(crate) source: SourceId,
-    pub(crate) label: &'static str,
+    /// The command of gesture that opened it, or the label given to `gesture.open`.
+    pub(crate) label: String,
+    /// Opened by `gesture.open`: every edit of its source joins it until it closes.
+    pub(crate) explicit: bool,
     pub(crate) opened_ns: u64,
+}
+
+/// One gesture as `gesture.list` reads it, published by node 1.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct GestureView {
+    pub(crate) id: GestureId,
+    pub(crate) document: Option<DocumentId>,
+    pub(crate) source: SourceId,
+    pub(crate) opened_ns: u64,
+    /// The command of gesture that opened it; `None` for `gesture.open`.
+    pub(crate) command: Option<CommandId>,
+}
+
+/// The gestures open on a track, published by node 1 for the immediate reads: one slot per
+/// place of the table, written by node 1 only, read without a lock. A slot's number is
+/// written last and read around the rest: a slot that changed while read is passed over.
+pub(crate) struct PublishedGestures {
+    slots: Box<[[AtomicU64; 5]]>,
+}
+
+/// The word of an absent document or command.
+const NO_WORD: u64 = u64::MAX;
+
+impl PublishedGestures {
+    pub(crate) fn new(max_open: u32) -> Self {
+        Self {
+            slots: (0..max_open.max(1))
+                .map(|_| core::array::from_fn(|_| AtomicU64::new(0)))
+                .collect(),
+        }
+    }
+
+    /// Publishes the table, at node 1.
+    fn publish(&self, registry: &Registry, table: &GestureTable) {
+        for (rank, slot) in self.slots.iter().enumerate() {
+            let Some(gesture) = table.open.get(rank) else {
+                slot[0].store(0, Ordering::Release);
+                continue;
+            };
+            slot[0].store(0, Ordering::Release);
+            slot[1].store(
+                gesture.document.map_or(NO_WORD, |document| {
+                    crate::events::handle_word(document.raw())
+                }),
+                Ordering::Relaxed,
+            );
+            slot[2].store(gesture.source.to_word(), Ordering::Relaxed);
+            slot[3].store(gesture.opened_ns, Ordering::Relaxed);
+            let command = (!gesture.explicit)
+                .then(|| registry.find(&gesture.label))
+                .flatten()
+                .map_or(NO_WORD, |id| u64::from(id.0));
+            slot[4].store(command, Ordering::Relaxed);
+            slot[0].store(gesture.id.0, Ordering::Release);
+        }
+    }
+
+    /// The gestures published.
+    pub(crate) fn read(&self) -> impl Iterator<Item = GestureView> + '_ {
+        self.slots.iter().filter_map(|slot| {
+            let id = slot[0].load(Ordering::Acquire);
+            if id == 0 {
+                return None;
+            }
+            let document = slot[1].load(Ordering::Relaxed);
+            let source = slot[2].load(Ordering::Relaxed);
+            let opened_ns = slot[3].load(Ordering::Relaxed);
+            let command = slot[4].load(Ordering::Relaxed);
+            (slot[0].load(Ordering::Acquire) == id).then(|| GestureView {
+                id: GestureId(id),
+                document: (document != NO_WORD)
+                    .then(|| DocumentId::from_raw(crate::events::raw_of_word(document))),
+                source: SourceId::from_word(source),
+                opened_ns,
+                command: u32::try_from(command).ok().map(CommandId),
+            })
+        })
+    }
 }
 
 impl GestureTable {
@@ -70,6 +154,7 @@ impl GestureTable {
         Self {
             open: Vec::with_capacity(usize::try_from(max_open).unwrap_or(0)),
             next: 1,
+            changed: false,
         }
     }
 
@@ -78,9 +163,10 @@ impl GestureTable {
         &mut self,
         document: Option<DocumentId>,
         source: SourceId,
-        label: &'static str,
+        label: &str,
         now_ns: u64,
         max_open: u32,
+        explicit: bool,
     ) -> Option<GestureId> {
         if self.open.len() >= usize::try_from(max_open).unwrap_or(0) {
             return None;
@@ -91,9 +177,11 @@ impl GestureTable {
             id,
             document,
             source,
-            label,
+            label: label.to_owned(),
+            explicit,
             opened_ns: now_ns,
         });
+        self.changed = true;
         Some(id)
     }
 
@@ -101,22 +189,30 @@ impl GestureTable {
     pub(crate) fn close(&mut self, id: GestureId) -> bool {
         let before = self.open.len();
         self.open.retain(|gesture| gesture.id != id);
-        self.open.len() != before
+        let closed = self.open.len() != before;
+        self.changed |= closed;
+        closed
     }
 
     /// The gesture of `source` on `document`.
-    fn of(&self, source: SourceId, label: &'static str) -> Option<&OpenGesture> {
+    fn of(&self, source: SourceId, label: &str) -> Option<&OpenGesture> {
         self.open
             .iter()
             .find(|gesture| gesture.source == source && gesture.label == label)
     }
 
-    /// Closes the gestures past their duration.
-    fn expire(&mut self, now_ns: u64, max_ns: u64) -> usize {
-        let before = self.open.len();
-        self.open
-            .retain(|gesture| now_ns.saturating_sub(gesture.opened_ns) < max_ns);
-        before - self.open.len()
+    /// Closes the gestures past their duration, each told to `closed`.
+    fn expire(&mut self, now_ns: u64, max_ns: u64, mut closed: impl FnMut(GestureId)) {
+        let mut changed = false;
+        self.open.retain(|gesture| {
+            let alive = now_ns.saturating_sub(gesture.opened_ns) < max_ns;
+            if !alive {
+                closed(gesture.id);
+                changed = true;
+            }
+            alive
+        });
+        self.changed |= changed;
     }
 }
 
@@ -139,7 +235,7 @@ pub struct TrackCommands {
     )]
     order: Vec<Box<Envelope>>,
     capacity: usize,
-    pub(crate) record: Option<SequencedRing<CallRecordEntry>>,
+    pub(crate) record: SequencedRing<CallRecordEntry>,
     pub(crate) ids: IdSource,
     pub(crate) gestures: GestureTable,
     rank: u32,
@@ -224,6 +320,22 @@ impl Registry {
     pub fn open_track(&self, track: TrackId, limits: &PlayLimits) -> Option<TrackCommands> {
         let inbound = self.open_inbound(track, limits)?;
         inbound.next_tick.store(0, Ordering::Release);
+        inbound.players.forget();
+        // A track opened again: the calls left in its queue answer that it closed.
+        while let Some(mut left) = inbound.inbound.pop() {
+            if left.kind == CallKind::SourceEnded {
+                continue;
+            }
+            left.fail(crate::gate::unknown_track(track));
+            self.deliver(left);
+        }
+        // Its record, reserved now; the readers of the session read it from its birth.
+        let record = SequencedRing::new(capacity(LiveSettings::get(
+            &self.live.session_calls_capacity,
+        )));
+        if let Ok(mut reader) = inbound.record.lock() {
+            *reader = Some(record.reader());
+        }
         let capacity = usize::try_from(LiveSettings::get(&self.live.inbound_capacity)).ok()?;
         let pending = usize::try_from(limits.pending_capacity).ok()?;
         let per_step =
@@ -235,8 +347,8 @@ impl Registry {
             dated: Vec::with_capacity(pending),
             order: Vec::with_capacity(per_step.min(pending).max(1)),
             capacity,
-            record: None,
-            ids: IdSource::new(self.host.session_seed, 0).ok()?,
+            record,
+            ids: self.track_ids()?,
             gestures: GestureTable::new(LiveSettings::get(&self.live.gesture_max_open)),
             rank: 0,
         })
@@ -291,30 +403,47 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     let start = registry.clock.now().0;
     let mut woke = false;
     commands.rank = 0;
+    // `history.max_steps` and `history.max_bytes` changed: in force from this boundary.
+    if let Some(store) = steps.store() {
+        let bounds = registry.history_bounds();
+        if store.bounds() != bounds {
+            store.set_bounds(bounds);
+        }
+    }
     let Some(inbound) = registry.track(track) else {
         return report;
     };
     inbound.next_tick.store(tick.0 + 1, Ordering::Release);
-    if track == crate::gate::MAIN_TRACK && !registry.sleepers.is_empty() {
-        registry.wake_sleepers(tick);
+    if !registry.sleepers.is_empty() {
+        registry.wake_sleepers(track, tick);
     }
     let gesture_max_ns =
         u64::from(LiveSettings::get(&registry.live.gesture_max_duration_ms)) * NS_PER_MS;
-    commands.gestures.expire(start, gesture_max_ns);
+    commands.gestures.expire(start, gesture_max_ns, |gesture| {
+        registry.emit_core(
+            CoreTopic::GestureClosed,
+            track,
+            tick,
+            crate::ids::InvocationId::NONE,
+            [gesture.0, GESTURE_EXPIRED, 0],
+        );
+    });
     // 1. The envelopes left waiting, then the reads finished by node 2.
     flush_waiting(registry, &mut commands.waiting, &mut woke);
-    crate::context::with_resource::<BoundaryReads, _>(&*world, |reads| {
+    // The reads still with node 2 hold their places: admission counts them.
+    let in_flight = crate::context::with_resource::<BoundaryReads, _>(&*world, |reads| {
         while let Some(envelope) = reads.finished.pop() {
             put_out(registry, &mut commands.waiting, envelope, &mut woke);
         }
+        reads.pending.len() + reads.finished.len()
     })
-    .ok();
+    .unwrap_or(0);
     // 2. The calls not over at the last boundary first, then those of the surfaces: every
     // accepted call has a place for its envelope.
     while let Some(envelope) = commands.again.pop_back() {
         commands.deferred.push_front(envelope);
     }
-    while commands.waiting.len() + commands.deferred.len() < commands.capacity {
+    while commands.waiting.len() + commands.deferred.len() + in_flight < commands.capacity {
         let Some(envelope) = inbound.inbound.pop() else {
             break;
         };
@@ -348,7 +477,6 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         registry,
         world,
         tick,
-        track,
         budget,
         play_limits,
         commands,
@@ -365,10 +493,18 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         {
             commands.deferred.push_front(envelope);
             report.deferred_by_budget = u32::try_from(commands.deferred.len()).unwrap_or(u32::MAX);
+            // A call left over several boundaries is counted once.
+            let mut newly = 0_u64;
+            for left in &mut commands.deferred {
+                if !left.counted {
+                    left.counted = true;
+                    newly += 1;
+                }
+            }
             registry
                 .counters
                 .deferred_by_budget
-                .fetch_add(u64::from(report.deferred_by_budget), Ordering::Relaxed);
+                .fetch_add(newly, Ordering::Relaxed);
             break;
         }
         let Some(decl) = envelope.command.and_then(|id| registry.decl(id)) else {
@@ -394,7 +530,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             }
             registry.job_applied(&envelope);
             report.applied += 1;
-            record_call(registry, commands, inbound, &envelope, tick);
+            record_call(registry, commands, &envelope, tick);
             put_out(registry, &mut commands.waiting, envelope, &mut woke);
             continue;
         }
@@ -408,7 +544,9 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             }
             continue;
         }
-        let node1_read = crate::commands::NODE1_READS.contains(&decl.name);
+        let node1_read = envelope
+            .command
+            .is_some_and(|id| registry.node1_reads.contains(&Some(id)));
         if !node1_read && (envelope.dry_run || decl.effect() == Effect::Observe) {
             // Left in the slot when the table is full, or when the world has none.
             let mut slot = Some(envelope);
@@ -455,16 +593,19 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             envelope.warnings.push(codes::SLOW_AT_BOUNDARY);
         }
         report.applied += 1;
-        record_call(registry, commands, inbound, &envelope, tick);
+        record_call(registry, commands, &envelope, tick);
         put_out(registry, &mut commands.waiting, envelope, &mut woke);
     }
-    // The players changed only by an applied call: published then, for the bindings.
-    if report.applied > 0 || report.play_applied > 0 || report.play_refused > 0 {
-        crate::context::with_resource::<PlayerTable, _>(&*world, |table| {
-            inbound.players.publish(table)
-        })
-        .ok();
+    // The gestures changed: published for `gesture.list`, read at once.
+    if core::mem::take(&mut commands.gestures.changed) {
+        inbound.gestures.publish(registry, &commands.gestures);
     }
+    // The players change by `play.player.*`, by the game, or by a table replaced: the
+    // revision of the table says it, read here; published only when it moved.
+    crate::context::with_resource::<PlayerTable, _>(&*world, |table| {
+        inbound.players.publish(table)
+    })
+    .ok();
     if woke {
         registry.wake();
     }
@@ -483,7 +624,6 @@ fn play_actions(
     registry: &Registry,
     world: &mut dyn WorldAccess,
     tick: TickIndex,
-    track: TrackId,
     budget: BoundaryBudget,
     limits: PlayLimits,
     commands: &mut TrackCommands,
@@ -571,9 +711,7 @@ fn play_actions(
         if let Some(aimed) = envelope.stamp.and_then(|stamp| stamp.target.as_tick()) {
             envelope.late_by = tick.0.saturating_sub(aimed.0);
         }
-        if let Some(inbound) = registry.track(track) {
-            record_call(registry, commands, inbound, &envelope, tick);
-        }
+        record_call(registry, commands, &envelope, tick);
         put_out(registry, &mut commands.waiting, envelope, woke);
     }
     commands.order = order;
@@ -596,7 +734,7 @@ fn is_due(registry: &Registry, target: &StampTarget, tick: TickIndex) -> bool {
 }
 
 /// The error of a refusal of node 1.
-fn play_error(admission: Admission, table_full: bool) -> CommandError {
+pub(crate) fn play_error(admission: Admission, table_full: bool) -> CommandError {
     if table_full {
         return CommandError::new(
             codes::TOO_MANY_PENDING,
@@ -692,6 +830,7 @@ fn apply_job_end(
             gestures: None,
             steps: None,
             files: None,
+            invocation: envelope.invocation,
         },
         world,
         steps,
@@ -774,6 +913,7 @@ fn apply_one(
             },
             steps: if is_read { steps.take() } else { None },
             files: None,
+            invocation: envelope.invocation,
         };
         match decl.entry {
             Entry::Control(handler) => handler(
@@ -870,17 +1010,17 @@ fn gesture_group(
     args: &dyn Reflect,
     commands: &mut TrackCommands,
 ) -> Result<(StepGroup, Option<(DocumentId, GestureId)>), CommandError> {
+    // The gesture the call names, or the one its source opened by `gesture.open`: every
+    // edit of the source joins it, one step, whatever its own phase says.
+    if let Some(gesture) = commands.gestures.open.iter().find(|gesture| {
+        gesture.source == envelope.invocation.source
+            && (Some(gesture.id) == group_gesture(envelope.group) || gesture.explicit)
+    }) {
+        let open = gesture.document.map(|document| (document, gesture.id));
+        return Ok((StepGroup::Gesture(gesture.id), open));
+    }
     let Some(_kind) = decl.gesture else {
-        let open = commands
-            .gestures
-            .open
-            .iter()
-            .find(|gesture| {
-                gesture.source == envelope.invocation.source
-                    && Some(gesture.id) == group_gesture(envelope.group)
-            })
-            .and_then(|gesture| gesture.document.map(|document| (document, gesture.id)));
-        return Ok((envelope.group, open));
+        return Ok((envelope.group, None));
     };
     let phase = decl
         .args
@@ -896,7 +1036,7 @@ fn gesture_group(
         Some(open) => open.id,
         None => commands
             .gestures
-            .open(None, source, decl.name, now, max_open)
+            .open(None, source, decl.name, now, max_open, false)
             .ok_or_else(|| {
                 CommandError::new(
                     codes::LIMIT_EXCEEDED,
@@ -918,6 +1058,11 @@ fn group_gesture(group: StepGroup) -> Option<GestureId> {
     }
 }
 
+/// The reason of `gesture.closed`: closed by a call.
+pub(crate) const GESTURE_CLOSED: u64 = 0;
+/// The reason of `gesture.closed`: past `gesture.max_duration_ms`.
+pub(crate) const GESTURE_EXPIRED: u64 = 1;
+
 /// The rank of the variant `update` of the argument `phase` of a command of gesture; `begin`
 /// (rank 0) acts as it.
 const GESTURE_UPDATE: usize = 1;
@@ -928,20 +1073,26 @@ const GESTURE_END: usize = 2;
 fn record_call(
     registry: &Registry,
     commands: &mut TrackCommands,
-    inbound: &TrackInbound,
     envelope: &Envelope,
     tick: TickIndex,
 ) {
     let rank = commands.rank;
     commands.rank += 1;
-    let ring = commands.record.get_or_insert_with(|| {
-        let ring = SequencedRing::new(capacity(LiveSettings::get(
-            &registry.live.session_calls_capacity,
-        )));
-        let _ = inbound.record.set(ring.reader());
-        ring
-    });
-    ring.push(CallRecordEntry::of(registry, envelope, tick, rank));
+    commands
+        .record
+        .push(CallRecordEntry::of(registry, envelope, tick, rank));
+    // `command.applied`, on explicit subscription: one atomic read when nobody listens.
+    registry.emit_core(
+        crate::events::CoreTopic::Applied,
+        envelope.track,
+        tick,
+        envelope.invocation,
+        [
+            envelope.command.map_or(u64::MAX, |id| u64::from(id.0)),
+            envelope.status as u64,
+            u64::from(rank),
+        ],
+    );
 }
 
 /// The number of reads ranged for node 2: zero, the node finishes in place without a task.
@@ -1018,6 +1169,7 @@ fn play_read(registry: &Registry, envelope: &mut Envelope, world: &dyn WorldRead
                     gestures: None,
                     steps: None,
                     files: None,
+                    invocation: envelope.invocation,
                 },
                 world: Some(world),
             },
@@ -1032,6 +1184,53 @@ fn play_read(registry: &Registry, envelope: &mut Envelope, world: &dyn WorldRead
     }
     envelope.result = Some(result);
     finish(envelope, outcome);
+}
+
+impl Registry {
+    /// The bounds of one history, as the settings say now.
+    pub(crate) fn history_bounds(&self) -> crate::history::HistoryBounds {
+        crate::history::HistoryBounds {
+            max_steps: LiveSettings::get(&self.live.history_max_steps),
+            max_bytes: self.live.history_max_bytes.load(Ordering::Relaxed),
+        }
+    }
+
+    /// The work of node S5 for the histories of `track`: publishes their bytes and, when
+    /// every history of the process passes `history.max_total_bytes`, brings those of the
+    /// track under their share of it (the bound in proportion of what the track holds),
+    /// `history.trimmed` emitted for each document. The documents trimmed.
+    pub fn hold_history_share(
+        &self,
+        track: TrackId,
+        tick: TickIndex,
+        steps: &mut dyn StepSink,
+    ) -> u32 {
+        let (Some(inbound), Some(store)) = (self.track(track), steps.store()) else {
+            return 0;
+        };
+        let own = store.total_bytes();
+        inbound.history_bytes.store(own, Ordering::Release);
+        let total: u64 = self
+            .tracks
+            .iter()
+            .map(|other| other.history_bytes.load(Ordering::Acquire))
+            .fold(0, u64::saturating_add);
+        let max = self.live.history_max_total_bytes.load(Ordering::Relaxed);
+        if total <= max || own == 0 {
+            return 0;
+        }
+        let share = u64::try_from(u128::from(max) * u128::from(own) / u128::from(total))
+            .unwrap_or(u64::MAX);
+        let mut trimmed = Vec::new();
+        store.trim_to(share, &mut trimmed);
+        inbound
+            .history_bytes
+            .store(store.total_bytes(), Ordering::Release);
+        for recorded in &trimmed {
+            self.history_trimmed(track, tick, crate::ids::InvocationId::NONE, recorded);
+        }
+        u32::try_from(trimmed.len()).unwrap_or(u32::MAX)
+    }
 }
 
 /// What node S2 of the service lot receives: what it lends, the history, the step.
@@ -1064,6 +1263,13 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
     let mut woke = false;
     // The jobs whose operation of storage ended go on: a service of the lot, never a frame.
     registry.service_storage();
+    // `confirmation.max_pending` changed: the table takes its size here, off the frame.
+    let mut dropped = Vec::new();
+    registry.confirmations.resize(
+        LiveSettings::get(&registry.live.confirmation_max_pending),
+        &mut dropped,
+    );
+    registry.tell_expired(dropped);
     flush_waiting(registry, waiting, &mut woke);
     let mut left = registry.global_queue.len();
     while left > 0 {
@@ -1111,6 +1317,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
             gestures: None,
             steps: None,
             files: None,
+            invocation: envelope.invocation,
         };
         let outcome = match decl.entry {
             Entry::Control(handler) => handler(
@@ -1182,11 +1389,13 @@ pub trait SentCommandSink {
 /// the key. Its result lives on the stack: nothing allocates for a type whose starting value
 /// is its `Default`.
 #[inline]
-pub fn run_sent<C: TypedCommand>(
+pub fn run_sent<C: SystemSendable>(
     args: &C::Args,
     world: &mut dyn WorldAccess,
     sink: &mut dyn SentCommandSink,
 ) {
+    // The rule of the sendable commands, evaluated at the build of each sender.
+    const { <C as SystemSendable>::TRACK_ONLY };
     match <C::Result as Reflected>::starting() {
         Some(mut result) => run_sent_erased(C::DECL, args, &mut result, world, sink),
         None => record_refusal(C::DECL, sink),
@@ -1201,7 +1410,7 @@ pub fn run_sent_erased(
     world: &mut dyn WorldAccess,
     sink: &mut dyn SentCommandSink,
 ) {
-    let Some(command) = sink.registry().find(decl.name) else {
+    let Some(command) = sink.registry().find_decl(decl) else {
         return;
     };
     if decl.scope != Scope::Track {
@@ -1243,6 +1452,7 @@ pub fn run_sent_erased(
                     gestures: None,
                     steps: None,
                     files: None,
+                    invocation: crate::ids::InvocationId::NONE,
                 },
                 world: Some(world),
             },
@@ -1254,25 +1464,29 @@ pub fn run_sent_erased(
         match outcome {
             Ok(crate::decl::Applied::Done) => Status::Done,
             Ok(crate::decl::Applied::Unchanged) => Status::Unchanged,
+            Ok(crate::decl::Applied::Pending) => Status::Pending,
             Err(_) => Status::Failed,
         },
     );
 }
 
 fn record_refusal(decl: &'static CommandDecl, sink: &mut dyn SentCommandSink) {
-    if let Some(command) = sink.registry().find(decl.name) {
+    if let Some(command) = sink.registry().find_decl(decl) {
         sink.record(command, Status::Failed);
     }
 }
 
 /// The refusal of a command a system may not send, on the paths where the type is not known
 /// at compile time.
-pub fn not_sendable(_decl: &'static CommandDecl) -> CommandError {
-    CommandError::new(
+pub fn not_sendable(decl: &'static CommandDecl) -> CommandError {
+    let why = if decl.scope == Scope::Global {
+        "is global and applies in the service lot; a system sends commands of its track only; go through a data of the world"
+    } else {
+        "is not a game action nor a command of control; a system sends those only"
+    };
+    built(
         codes::NOT_SENDABLE_FROM_SYSTEM,
-        t3dd_base::message!(
-            "the settings are global and apply in the service lot; a system cannot write one; go through a data of the world"
-        ),
+        format!("{} {why}", decl.name),
     )
 }
 
@@ -1286,10 +1500,7 @@ pub fn source_ended(registry: &Registry, source: SourceId, track: TrackId) -> bo
         crate::ids::InvocationId { source, seq: 0 },
         track,
         CallOrigin::Local,
-        crate::ids::Author {
-            kind: crate::ids::AuthorKind::Person,
-            id: crate::ids::AuthorId(0),
-        },
+        crate::ids::Author::FIRST_PERSON,
     ));
     mark.kind = CallKind::SourceEnded;
     inbound.inbound.push(mark).is_ok()

@@ -123,8 +123,8 @@ pub use play::{
 #[cfg(feature = "rollback")]
 pub use play_log::{PlayLog, ReplayReport, replay_logged_inputs};
 pub use record::{
-    CallRecordEntry, LineResult, SCRIPT_FORMAT, Script, ScriptCall, ScriptCheckpoint, ScriptHeader,
-    ScriptLine, ScriptRun,
+    CallRecordEntry, CallsPage, LineResult, SCRIPT_FORMAT, Script, ScriptCall, ScriptCheckpoint,
+    ScriptHeader, ScriptLine, ScriptRun,
 };
 pub use registry::{HostFacts, OutboundWaker, Registry, RegistryBuilder, ShippedOutput};
 pub use schema::{

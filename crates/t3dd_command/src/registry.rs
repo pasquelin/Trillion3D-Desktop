@@ -72,6 +72,9 @@ pub struct HostFacts {
     pub session_seed: SessionSeed,
     /// The steps per second of a new track (`frame.sim.rate_hz`).
     pub steps_per_second: u32,
+    /// The fingerprint of the project the host runs: a checkpoint of another project's
+    /// state never resumes.
+    pub project_fingerprint: u64,
 }
 
 /// Who owns a domain.
@@ -125,6 +128,14 @@ impl<T> TrackSlots<T> {
         self.segments.get(segment)?.get()?.get(offset)?.get()
     }
 
+    /// Every slot written, in the order of the numbers.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &T> {
+        self.segments
+            .iter()
+            .filter_map(OnceLock::get)
+            .flat_map(|slots| slots.iter().filter_map(OnceLock::get))
+    }
+
     pub(crate) fn get_or_init(&self, index: usize, init: impl FnOnce() -> T) -> Option<&T> {
         let (segment, offset) = Self::locate(index);
         let slots = self
@@ -141,8 +152,15 @@ pub(crate) struct TrackInbound {
     pub(crate) inbound: BoundedQueue<Box<Envelope>>,
     pub(crate) open: AtomicBool,
     pub(crate) players: PublishedPlayers,
+    pub(crate) gestures: crate::boundary::PublishedGestures,
     pub(crate) next_tick: AtomicU64,
-    pub(crate) record: OnceLock<t3dd_collections::RingReader<crate::record::CallRecordEntry>>,
+    /// The bytes of the histories the track holds, published by its node S5: the process
+    /// total is their sum (`history.max_total_bytes`).
+    pub(crate) history_bytes: AtomicU64,
+    /// The reader of the record of the track, set at each opening; read by the commands
+    /// of the session, never by a frame.
+    pub(crate) record:
+        std::sync::Mutex<Option<t3dd_collections::RingReader<crate::record::CallRecordEntry>>>,
 }
 
 /// Counters of the registry, read by `command.status`.
@@ -174,8 +192,11 @@ pub struct Registry {
     pub(crate) tracks: TrackSlots<TrackInbound>,
     pub(crate) outbound: BoundedQueue<Box<Envelope>>,
     pub(crate) global_queue: BoundedQueue<Box<Envelope>>,
+    /// The envelopes delivered off the frame while the outbound queue was full: read after
+    /// it, never lost.
+    pub(crate) overflow: std::sync::Mutex<std::collections::VecDeque<Box<Envelope>>>,
     /// Jobs asleep until a step of the main track: woken by its boundary.
-    pub(crate) sleepers: BoundedQueue<(crate::ids::JobId, u64)>,
+    pub(crate) sleepers: BoundedQueue<(crate::ids::JobId, TrackId, u64)>,
     pub(crate) waker: OnceLock<Box<dyn OutboundWaker>>,
     pub(crate) runner: OnceLock<Box<dyn BackgroundRunner>>,
     pub(crate) storage: Box<dyn StorageBackend>,
@@ -185,6 +206,14 @@ pub struct Registry {
     pub(crate) confirmations: Confirmations,
     pub(crate) counters: Counters,
     pub(crate) scripts: crate::scripts::ScriptInboxes,
+    /// The one source of identities of the session: each track takes a range of it at its
+    /// birth (§3.8.4).
+    pub(crate) session_ids: std::sync::Mutex<t3dd_base::IdSource>,
+    /// The reads node 1 plays, by number.
+    pub(crate) node1_reads: [Option<CommandId>; 2],
+    /// The commands by the address of their declaration: a command sent by a system is
+    /// found without hashing its name.
+    pub(crate) by_decl: FastMap<usize, CommandId>,
     pub(crate) clock: MonotonicClock,
     pub(crate) error_codes: Box<[t3dd_base::ErrorCode]>,
 }
@@ -207,7 +236,8 @@ pub struct RegistryBuilder {
     names: FastSet<&'static str>,
     time_bases: Vec<Box<dyn TimeBase>>,
     storage: Option<Box<dyn StorageBackend>>,
-    previous: Option<(u64, Vec<&'static str>)>,
+    /// The registry this one replaces: its generation, and each name with its own.
+    previous: Option<(u64, Vec<(&'static str, u64)>)>,
 }
 
 impl RegistryBuilder {
@@ -244,7 +274,7 @@ impl RegistryBuilder {
             previous
                 .commands
                 .iter()
-                .map(|command| command.decl.name)
+                .map(|command| (command.decl.name, command.generation))
                 .collect(),
         ));
         self
@@ -366,10 +396,17 @@ impl RegistryBuilder {
             .map(|(decl, module)| Command {
                 decl,
                 module: *module,
-                generation: match &self.previous {
-                    Some((previous, names)) if names.contains(&decl.name) => *previous,
-                    _ => generation,
-                },
+                // A name already known keeps the generation it had; a new one takes this.
+                generation: self
+                    .previous
+                    .as_ref()
+                    .and_then(|(_, names)| {
+                        names
+                            .iter()
+                            .find(|(name, _)| *name == decl.name)
+                            .map(|(_, kept)| *kept)
+                    })
+                    .unwrap_or(generation),
             })
             .collect();
         let mut by_name: FastMap<&'static str, CommandId> = FastMap::default();
@@ -421,6 +458,14 @@ impl RegistryBuilder {
             .settings
             .job_max_running
             .saturating_add(self.settings.job_finished_kept);
+        let node1_reads = crate::commands::NODE1_READS.map(|name| by_name.get(name).copied());
+        let by_decl = commands
+            .iter()
+            .enumerate()
+            .filter_map(|(rank, command)| {
+                Some((decl_key(command.decl), CommandId(u32::try_from(rank).ok()?)))
+            })
+            .collect();
         let registry = Registry {
             commands,
             by_name,
@@ -435,6 +480,7 @@ impl RegistryBuilder {
             outbound: BoundedQueue::new(outbound_capacity),
             global_queue: BoundedQueue::new(capacity(self.settings.inbound_capacity)),
             sleepers: BoundedQueue::new(capacity(self.settings.job_max_running)),
+            overflow: std::sync::Mutex::new(std::collections::VecDeque::new()),
             waker: OnceLock::new(),
             runner: OnceLock::new(),
             storage: self
@@ -446,6 +492,12 @@ impl RegistryBuilder {
             confirmations: Confirmations::new(self.settings.confirmation_max_pending),
             counters: Counters::default(),
             scripts: crate::scripts::ScriptInboxes::default(),
+            session_ids: std::sync::Mutex::new(
+                t3dd_base::IdSource::new(self.host.session_seed, 0)
+                    .map_err(|error| refused(codes::DECLARATION_INVALID, error.to_string()))?,
+            ),
+            node1_reads,
+            by_decl,
             clock: MonotonicClock::start(),
             error_codes: error_codes.into_boxed_slice(),
         };
@@ -454,6 +506,29 @@ impl RegistryBuilder {
             .catalog_builds
             .fetch_add(1, Ordering::Relaxed);
         Ok(registry)
+    }
+}
+
+/// The ranks of identities each track takes from the source of the session at its birth:
+/// a bound of structure (a track does not create 2⁴⁰ objects), not of behaviour.
+const TRACK_ID_RANGE: u64 = 1 << 40;
+
+/// The key of a declaration: its address, the same for its life.
+pub(crate) fn decl_key(decl: &'static CommandDecl) -> usize {
+    core::ptr::from_ref(decl).addr()
+}
+
+impl Registry {
+    /// The range of identities of a track born now: taken from the source of the session,
+    /// in the order the tracks are born.
+    pub(crate) fn track_ids(&self) -> Option<t3dd_base::IdSource> {
+        let mut ids = self.session_ids.lock().ok()?;
+        (ids.remaining() >= TRACK_ID_RANGE).then(|| ids.split(TRACK_ID_RANGE))
+    }
+
+    /// The command of a declaration, by its address.
+    pub(crate) fn find_decl(&self, decl: &'static CommandDecl) -> Option<CommandId> {
+        self.by_decl.get(&decl_key(decl)).copied()
     }
 }
 
@@ -564,6 +639,18 @@ fn check_decl(decl: &'static CommandDecl) -> Result<(), RegistrationError> {
     }
     if !decl.details.is_empty() && decl.details == decl.summary {
         return Err(invalid("its details say more than its summary"));
+    }
+    if decl.destructive && decl.effect() != crate::decl::Effect::External {
+        return Err(invalid(
+            "only an external command is declared destructive; a destroy command always is",
+        ));
+    }
+    if matches!(decl.entry, crate::decl::Entry::Edit(_))
+        && decl.phase == crate::decl::Phase::Immediate
+    {
+        return Err(invalid(
+            "an edit is applied at the boundary of its track, which holds the documents",
+        ));
     }
     if decl.apply.is_some() && !matches!(decl.entry, crate::decl::Entry::Background { .. }) {
         return Err(invalid(
@@ -747,9 +834,15 @@ impl Registry {
     }
 
     /// Applies a new version of the settings of this crate, from node S3 of the service lot:
-    /// atomic words and cells of paths, never an allocation.
-    pub fn apply_settings(&self, values: &CommandSettingsValues, changed: &CommandSettingsChanged) {
-        self.live.apply(values, *changed);
+    /// atomic words and cells of paths, never an allocation. The path fields refused
+    /// (`PathRefusal`: too long, or not text), which keep their value: the declaration
+    /// refuses them at their write (`PathRefusal::check`), this says one that passed it.
+    pub fn apply_settings(
+        &self,
+        values: &CommandSettingsValues,
+        changed: &CommandSettingsChanged,
+    ) -> CommandSettingsChanged {
+        self.live.apply(values, *changed)
     }
 
     /// Installs the waker of the endpoint, once.
@@ -808,8 +901,12 @@ impl Registry {
                 inbound: BoundedQueue::new(capacity(inbound_capacity)),
                 open: AtomicBool::new(false),
                 players: PublishedPlayers::new(limits.max_players),
+                gestures: crate::boundary::PublishedGestures::new(LiveSettings::get(
+                    &self.live.gesture_max_open,
+                )),
                 next_tick: AtomicU64::new(0),
-                record: OnceLock::new(),
+                record: std::sync::Mutex::new(None),
+                history_bytes: AtomicU64::new(0),
             })?;
         inbound.open.store(true, Ordering::Release);
         Some(inbound)

@@ -69,6 +69,21 @@ impl SourceId {
     }
 }
 
+impl SourceId {
+    /// Reads the text `Display` writes: `number`, or `number` `r` `run`. `None` for any
+    /// other text: an unreadable source is never taken for another.
+    pub fn parse(text: &str) -> Option<Self> {
+        let (number, run) = match text.split_once('r') {
+            Some((number, run)) => (number, run.parse().ok()?),
+            None => (text, 0),
+        };
+        Some(Self {
+            run,
+            number: number.parse().ok()?,
+        })
+    }
+}
+
 impl fmt::Display for SourceId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.run == 0 {
@@ -192,6 +207,15 @@ pub struct Author {
     pub kind: AuthorKind,
     /// The rank in the table of authors.
     pub id: AuthorId,
+}
+
+impl Author {
+    /// The first person of the session, rank 0: who the engine names when no caller made
+    /// a call (the mark of a source that ended).
+    pub const FIRST_PERSON: Self = Self {
+        kind: AuthorKind::Person,
+        id: AuthorId(0),
+    };
 }
 
 /// The revision of a document.

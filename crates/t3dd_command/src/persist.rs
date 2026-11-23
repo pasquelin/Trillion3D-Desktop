@@ -74,13 +74,28 @@ impl StoragePath {
     /// A path under `root`; `None` when `relative` climbs out of it or is empty.
     pub fn new(root: StorageRoot, relative: &str) -> Option<Self> {
         let clean = relative.trim_matches('/');
+        // No climbing, no other separator, no root, no control character: a name is a name
+        // on every system.
         let valid = !clean.is_empty()
-            && clean
-                .split('/')
-                .all(|part| !part.is_empty() && part != ".." && part != ".");
+            && clean.split('/').all(|part| {
+                !part.is_empty()
+                    && part != ".."
+                    && part != "."
+                    && !part
+                        .chars()
+                        .any(|letter| letter == '\\' || letter == ':' || letter.is_control())
+            });
         valid.then(|| Self {
             root,
             relative: clean.to_owned(),
+        })
+    }
+
+    /// The folder holding the file, its root for a file at the root.
+    pub fn folder(&self) -> StoragePath {
+        self.parent().unwrap_or_else(|| StoragePath {
+            root: self.root,
+            relative: String::new(),
         })
     }
 
@@ -285,6 +300,46 @@ pub trait StorageBackend: Send + Sync {
     /// Takes the exclusive lock of a file; `None` when another holder has it. Never waits:
     /// a lock taken or refused at once.
     fn try_lock(&self, path: &StoragePath) -> Result<Option<StorageLock>, StorageError>;
+    /// The names of the resume records this process knows, kept once listed: `pending/`
+    /// is listed once per process. `None`: no memory, listed at each write.
+    fn pending_names(&self) -> Option<&PendingNames> {
+        None
+    }
+}
+
+/// The names of the resume records of a backend, once listed.
+#[derive(Debug, Default)]
+pub struct PendingNames {
+    names: Mutex<Option<Vec<String>>>,
+}
+
+impl PendingNames {
+    fn get(&self) -> Option<Vec<String>> {
+        self.names.lock().ok().and_then(|names| names.clone())
+    }
+
+    fn set(&self, listed: &[String]) {
+        if let Ok(mut names) = self.names.lock() {
+            *names = Some(listed.to_vec());
+        }
+    }
+
+    fn add(&self, name: &str) {
+        if let Ok(mut names) = self.names.lock()
+            && let Some(names) = names.as_mut()
+            && !names.iter().any(|known| known == name)
+        {
+            names.push(name.to_owned());
+        }
+    }
+
+    fn forget(&self, name: &str) {
+        if let Ok(mut names) = self.names.lock()
+            && let Some(names) = names.as_mut()
+        {
+            names.retain(|known| known != name);
+        }
+    }
 }
 
 /// The answers of the operations of one run of a handler, kept for its replay: a handler
@@ -535,6 +590,29 @@ impl<'a> StorageCalls<'a> {
         Ok(free)
     }
 
+    /// The names of `pending/` the backend keeps.
+    fn pending_names(&self) -> Option<Vec<String>> {
+        self.backend.pending_names().and_then(PendingNames::get)
+    }
+
+    fn set_pending_names(&self, names: &[String]) {
+        if let Some(kept) = self.backend.pending_names() {
+            kept.set(names);
+        }
+    }
+
+    fn remember_pending_name(&self, name: &str) {
+        if let Some(kept) = self.backend.pending_names() {
+            kept.add(name);
+        }
+    }
+
+    fn forget_pending_name(&self, name: &str) {
+        if let Some(kept) = self.backend.pending_names() {
+            kept.forget(name);
+        }
+    }
+
     /// Frees the locks held: the write is over.
     pub fn release_locks(&mut self) {
         self.log().locks.clear();
@@ -546,6 +624,12 @@ impl<'a> StorageCalls<'a> {
             .log()
             .batch
             .get_or_insert_with(|| NEXT_BATCH.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// The name of the batch of this handler: the token of the process and its number, so
+    /// that two processes, or one relaunched after a cut, never take the same.
+    pub(crate) fn batch_name(&mut self) -> String {
+        format!("b{:032x}-{}", process_token(), self.batch_number())
     }
 }
 
@@ -586,6 +670,8 @@ pub struct WrittenFiles {
     pub files: Vec<WrittenFile>,
     /// The interrupted writes resumed on the way.
     pub resumed: Vec<ResumeOutcome>,
+    /// The resume records that could not be read: their temporaries are kept.
+    pub unreadable_records: Vec<String>,
 }
 
 /// A point where a test cuts a write, as a crash would: compiled for every build, used by
@@ -628,6 +714,22 @@ const COPY_DIGITS: usize = 8;
 
 /// The number drawn for the next batch of this process.
 static NEXT_BATCH: AtomicU64 = AtomicU64::new(1);
+
+/// The token of this process: 128 bits drawn at its start (the random keys the standard
+/// library gives each process, over the clock and the number of the process).
+pub(crate) fn process_token() -> u128 {
+    static TOKEN: std::sync::OnceLock<u128> = std::sync::OnceLock::new();
+    *TOKEN.get_or_init(|| {
+        use std::hash::{BuildHasher, Hasher};
+        let draw = |salt: u64| {
+            let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+            hasher.write_u64(salt);
+            hasher.write_u128(t3dd_base::MonotonicClock::start().now().0.into());
+            hasher.finish()
+        };
+        (u128::from(draw(1)) << 64) | u128::from(draw(2))
+    })
+}
 
 /// One file of a resume record.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -742,6 +844,16 @@ pub struct ResumeOutcome {
     pub kind: ResumeKind,
 }
 
+impl ResumeOutcome {
+    /// The number of the batch within its process, for an event.
+    pub fn batch_number(&self) -> u64 {
+        self.batch
+            .rsplit_once('-')
+            .and_then(|(_, number)| number.parse().ok())
+            .unwrap_or(0)
+    }
+}
+
 /// An interrupted write concerning a file, for a reader.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct PendingWrite {
@@ -779,8 +891,8 @@ fn hash_of(
 ) -> Result<Option<ContentHash>, CommandError> {
     match storage.read(path) {
         Ok(bytes) => Ok(Some(ContentHash::of(&bytes))),
-        Err(error) if error.waiting => Err(io(error)),
-        Err(_) => Ok(None),
+        Err(error) if error.not_found => Ok(None),
+        Err(error) => Err(io(error)),
     }
 }
 
@@ -797,19 +909,57 @@ fn bad_path(text: &str) -> CommandError {
 
 /// The resume records waiting, by batch.
 fn records(storage: &mut StorageCalls<'_>) -> Result<BTreeMap<String, Record>, CommandError> {
+    Ok(records_and_unreadable(storage)?.0)
+}
+
+/// The resume records waiting, by batch, and the names of those that cannot be read. The
+/// folder is listed once per process: the backend keeps its names after.
+fn records_and_unreadable(
+    storage: &mut StorageCalls<'_>,
+) -> Result<(BTreeMap<String, Record>, Vec<String>), CommandError> {
     let folder = pending_folder().ok_or_else(|| bad_path(PENDING_FOLDER))?;
+    let names = match storage.pending_names() {
+        Some(names) => names,
+        None => {
+            let names = storage.list(&folder).map_err(io)?;
+            storage.set_pending_names(&names);
+            names
+        }
+    };
     let mut found = BTreeMap::new();
-    for name in storage.list(&folder).map_err(io)? {
+    let mut unreadable = Vec::new();
+    for name in names {
         if !name.ends_with(RECORD_SUFFIX) {
             continue;
         }
         let path = folder.join(&name).ok_or_else(|| bad_path(&name))?;
-        let text = storage.read(&path).map_err(io)?;
-        if let Some(record) = core::str::from_utf8(&text).ok().and_then(Record::parse) {
-            found.insert(record.batch.clone(), record);
+        let text = match storage.read(&path) {
+            Ok(text) => text,
+            // Removed since it was listed: resumed by another write.
+            Err(error) if error.not_found => {
+                storage.forget_pending_name(&name);
+                continue;
+            }
+            Err(error) => return Err(io(error)),
+        };
+        match core::str::from_utf8(&text).ok().and_then(Record::parse) {
+            Some(record) => {
+                found.insert(record.batch.clone(), record);
+            }
+            None => unreadable.push(name),
         }
     }
-    Ok(found)
+    Ok((found, unreadable))
+}
+
+/// Removes a resume record and forgets its name.
+fn remove_record(
+    storage: &mut StorageCalls<'_>,
+    record_file: &StoragePath,
+) -> Result<(), CommandError> {
+    storage.remove(record_file).map_err(io)?;
+    storage.forget_pending_name(record_file.file_name());
+    Ok(())
 }
 
 /// The path of the record of `batch`.
@@ -874,7 +1024,7 @@ fn resume_record(
         kind,
     };
     if accept {
-        storage.remove(&record_file).map_err(io)?;
+        remove_record(storage, &record_file)?;
         return Ok(outcome(ResumeKind::Accepted));
     }
     let mut states = Vec::with_capacity(record.lines.len());
@@ -909,7 +1059,7 @@ fn resume_record(
             }
         }
         sync_parents(storage, record.lines.iter().map(|line| &line.path), sync)?;
-        storage.remove(&record_file).map_err(io)?;
+        remove_record(storage, &record_file)?;
         return Ok(outcome(ResumeKind::Completed));
     }
     let mut can_roll_back = true;
@@ -937,7 +1087,7 @@ fn resume_record(
         }
         storage.remove(&line.temp).map_err(io)?;
     }
-    storage.remove(&record_file).map_err(io)?;
+    remove_record(storage, &record_file)?;
     Ok(outcome(ResumeKind::RolledBack))
 }
 
@@ -952,9 +1102,8 @@ fn sync_parents<'a>(
     }
     let mut folders: Vec<StoragePath> = Vec::new();
     for path in paths {
-        if let Some(folder) = path.parent()
-            && !folders.contains(&folder)
-        {
+        let folder = path.folder();
+        if !folders.contains(&folder) {
             folders.push(folder);
         }
     }
@@ -969,13 +1118,19 @@ fn remove_orphans(
     storage: &mut StorageCalls<'_>,
     path: &StoragePath,
     named: &[StoragePath],
+    listed: &mut Vec<(StoragePath, Vec<String>)>,
 ) -> Result<(), CommandError> {
     let prefix = format!(".{}.", path.file_name());
-    let folder = path.parent();
-    let names = match &folder {
-        Some(folder) => storage.list(folder).map_err(io)?,
-        None => Vec::new(),
+    let folder = path.folder();
+    let rank = match listed.iter().position(|(seen, _)| *seen == folder) {
+        Some(rank) => rank,
+        None => {
+            let names = storage.list(&folder).map_err(io)?;
+            listed.push((folder, names));
+            listed.len() - 1
+        }
     };
+    let names = listed[rank].1.clone();
     for name in names {
         if !(name.starts_with(&prefix) && name.ends_with(TEMP_SUFFIX)) {
             continue;
@@ -1008,6 +1163,8 @@ fn copies_in(
     folder: &StoragePath,
 ) -> Result<Vec<StoragePath>, CommandError> {
     let mut names = storage.list(folder).map_err(io)?;
+    // A name that is not a number is not a copy of ours.
+    names.retain(|name| !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_digit()));
     names.sort();
     Ok(names.iter().filter_map(|name| folder.join(name)).collect())
 }
@@ -1042,7 +1199,8 @@ pub fn replace_files(
     let sync = options.sync == PersistSync::Full;
     let mut written = WrittenFiles::default();
     // Interrupted writes of these files first, then their orphans.
-    let waiting = records(storage)?;
+    let (waiting, unreadable) = records_and_unreadable(storage)?;
+    written.unreadable_records = unreadable;
     let mut named = Vec::new();
     for record in waiting.values() {
         named.extend(record.lines.iter().map(|line| line.temp.clone()));
@@ -1058,10 +1216,14 @@ pub fn replace_files(
             written.resumed.push(outcome);
         }
     }
-    for file in files {
-        remove_orphans(storage, file.path, &named)?;
+    // A record that cannot be read names temporaries no one knows: none is removed then.
+    if written.unreadable_records.is_empty() {
+        let mut listed = Vec::new();
+        for file in files {
+            remove_orphans(storage, file.path, &named, &mut listed)?;
+        }
     }
-    let batch = format!("b{}", storage.batch_number());
+    let batch = storage.batch_name();
     // 1. Temporaries, locked until the end of the batch.
     let mut lines = Vec::with_capacity(files.len());
     for file in files {
@@ -1070,8 +1232,15 @@ pub fn replace_files(
             .path
             .sibling(&temp_name)
             .ok_or_else(|| bad_path(&temp_name))?;
+        // Locked before it is written: no other writer takes it for an orphan.
+        storage.write(&temp, &[], false).map_err(io)?;
+        if !storage.hold_lock(&temp).map_err(io)? {
+            return Err(built(
+                codes::IO_FAILED,
+                format!("another writer holds {}", temp.to_text()),
+            ));
+        }
         storage.write(&temp, file.bytes, sync).map_err(io)?;
-        storage.hold_lock(&temp).map_err(io)?;
         let old = hash_of(storage, file.path)?;
         lines.push(RecordLine {
             path: file.path.clone(),
@@ -1084,14 +1253,13 @@ pub fn replace_files(
     if options.cut == Some(CutPoint::AfterTemporaries) {
         return Ok(written);
     }
-    // 2. Kept copies of the files that exist.
+    // 2. Kept copies of the files that exist; the oldest go only once the write holds.
+    let mut dropped_copies = Vec::new();
     for line in &mut lines {
         if line.old.is_some() {
             let (copy, dropped) = next_copy(storage, &line.path, options.backups_kept)?;
             storage.link_or_copy(&line.path, &copy, sync).map_err(io)?;
-            for old in dropped {
-                storage.remove(&old).map_err(io)?;
-            }
+            dropped_copies.extend(dropped);
             line.copy = Some(copy);
         }
     }
@@ -1105,15 +1273,25 @@ pub fn replace_files(
     storage
         .write(&record_file, record.to_text().as_bytes(), sync)
         .map_err(io)?;
+    storage.remember_pending_name(record_file.file_name());
     if options.cut == Some(CutPoint::AfterRecord) {
         return Ok(written);
     }
-    // 4. Folders, before the first rename.
-    sync_parents(storage, record.lines.iter().map(|line| &line.temp), sync)?;
+    // 4. Folders, before the first rename: those of the temporaries, of the kept copies.
+    sync_parents(
+        storage,
+        record
+            .lines
+            .iter()
+            .flat_map(|line| core::iter::once(&line.temp).chain(line.copy.as_ref())),
+        sync,
+    )?;
     if sync && let Some(folder) = pending_folder() {
         storage.sync_folder(&folder).map_err(io)?;
     }
-    // 5. Renames, then the folders of arrival.
+    // 5. Renames, then the folders of arrival. The locks go first: a temporary renamed
+    // locked would block the reading of the file it becomes.
+    storage.release_locks();
     for (rank, line) in record.lines.iter().enumerate() {
         storage.rename(&line.temp, &line.path).map_err(io)?;
         if rank == 0 && options.cut == Some(CutPoint::AfterFirstRename) {
@@ -1124,9 +1302,11 @@ pub fn replace_files(
     if options.cut == Some(CutPoint::AfterLastRename) {
         return Ok(written);
     }
-    // 6. The record removed: the write succeeded.
-    storage.remove(&record_file).map_err(io)?;
-    storage.release_locks();
+    // 6. The record removed: the write succeeded; then the oldest copies go.
+    remove_record(storage, &record_file)?;
+    for old in dropped_copies {
+        storage.remove(&old).map_err(io)?;
+    }
     for (line, file) in record.lines.into_iter().zip(files) {
         written.files.push(WrittenFile {
             path: line.path,
@@ -1154,7 +1334,9 @@ fn torn(batch: &str) -> CommandError {
 static TORN: t3dd_base::MessageTemplate = t3dd_base::MessageTemplate::checked(
     "{what}",
     &["what"],
-    Some("restore a kept copy, or keep the disk as it is with `accept: true`"),
+    Some(
+        "restore a kept copy, or keep the disk as it is: persist.pending.resume with its batch and accept: true",
+    ),
     Some("backup.restore"),
 );
 
@@ -1176,6 +1358,7 @@ pub struct MemoryStorage {
     finished: Mutex<Vec<(StorageTicket, StorageResult)>>,
     /// Wakes of the operations released, until collected.
     wakes: Mutex<Vec<StorageWake>>,
+    pending: PendingNames,
 }
 
 impl MemoryStorage {
@@ -1256,7 +1439,12 @@ impl MemoryStorage {
     /// The names of the files of a folder, now.
     pub fn list(&self, folder: &StoragePath) -> Result<Vec<String>, StorageError> {
         let files = self.files.lock().map_err(|_| Self::poisoned(folder))?;
-        let prefix = format!("{}/", folder.relative);
+        // The root lists the files at the root.
+        let prefix = if folder.relative.is_empty() {
+            String::new()
+        } else {
+            format!("{}/", folder.relative)
+        };
         Ok(files
             .keys()
             .filter(|path| path.root == folder.root)
@@ -1359,6 +1547,10 @@ impl StorageBackend for MemoryStorage {
         !self.later.load(Ordering::Relaxed)
     }
 
+    fn pending_names(&self) -> Option<&PendingNames> {
+        Some(&self.pending)
+    }
+
     fn try_lock(&self, path: &StoragePath) -> Result<Option<StorageLock>, StorageError> {
         let locked = self.locked.lock().map_err(|_| Self::poisoned(path))?;
         if locked.contains(path) {
@@ -1378,19 +1570,23 @@ mod native {
     use std::path::{Path, PathBuf};
 
     use super::{
-        StorageAnswer, StorageBackend, StorageError, StorageLock, StorageOp, StoragePath,
-        StorageResult, StorageRoot, StorageStart, StorageTicket, StorageWake,
+        PendingNames, StorageAnswer, StorageBackend, StorageError, StorageLock, StorageOp,
+        StoragePath, StorageResult, StorageRoot, StorageStart, StorageTicket, StorageWake,
     };
 
     /// The files of the native platforms, each root at a folder given by the host.
     pub struct NativeFiles {
         roots: Vec<(StorageRoot, PathBuf)>,
+        pending: PendingNames,
     }
 
     impl NativeFiles {
         /// The folders of the roots; a root not given refuses its paths.
         pub fn new(roots: Vec<(StorageRoot, PathBuf)>) -> Self {
-            Self { roots }
+            Self {
+                roots,
+                pending: PendingNames::default(),
+            }
         }
 
         fn path(&self, path: &StoragePath) -> Result<PathBuf, StorageError> {
@@ -1446,6 +1642,10 @@ mod native {
 
         fn answers_at_once(&self) -> bool {
             true
+        }
+
+        fn pending_names(&self) -> Option<&PendingNames> {
+            Some(&self.pending)
         }
 
         fn try_lock(&self, path: &StoragePath) -> Result<Option<StorageLock>, StorageError> {
@@ -2052,6 +2252,186 @@ mod tests {
                 assert!(bytes == old || bytes == new, "cut at {fail_at}: {bytes:?}");
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn persist_records_of_two_processes_kept_and_resumed_after_relaunch() -> Outcome {
+        let first = MemoryStorage::new();
+        let (a, _) = cut_second_write(&first, PersistSync::Full, CutPoint::AfterRecord)?;
+        let ours = pending_list(&mut StorageCalls::immediate(&first))?;
+        assert_eq!(ours.len(), 1);
+        // The batch is named by the token of this process and its number.
+        let token = format!("{:032x}", process_token());
+        assert!(
+            ours[0].batch.starts_with(&format!("b{token}-")),
+            "{}",
+            ours[0].batch
+        );
+        // Another process drew the same number: its token keeps its record apart.
+        let other = ours[0]
+            .batch
+            .replacen(&token, &format!("{:032x}", !process_token()), 1);
+        let ours_path = record_path(&ours[0].batch).ok_or("a record")?;
+        let text = String::from_utf8(first.read(&ours_path).map_err(io)?)?.replacen(
+            &ours[0].batch,
+            &other,
+            1,
+        );
+        first
+            .write(&record_path(&other).ok_or("a record")?, text.as_bytes())
+            .map_err(io)?;
+        // A relaunch: a new process lists the folder again and resumes both records.
+        let second = MemoryStorage::new();
+        for (file, bytes) in first.snapshot() {
+            second.write(&file, &bytes).map_err(io)?;
+        }
+        let outcomes = resume(
+            &mut StorageCalls::immediate(&second),
+            None,
+            false,
+            &options(PersistSync::Full, None),
+        )?;
+        assert_eq!(outcomes.len(), 2);
+        assert_eq!(read_now(&second, &a)?, b"a2");
+        assert!(pending_list(&mut StorageCalls::immediate(&second))?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn logical_path_refuses_separators_and_controls() {
+        for text in ["..\\..\\x", "a:b", "a\u{1}b", "a\nb", "a/\u{7f}"] {
+            assert!(
+                StoragePath::new(StorageRoot::Project, text).is_none(),
+                "{text:?}"
+            );
+        }
+        assert!(StoragePath::parse("project:..\\..\\x").is_none());
+        assert!(StoragePath::parse("project:scenes/a.toml").is_some());
+    }
+
+    /// A storage that keeps the order of what it is asked: the creation of a file (empty),
+    /// its write, its lock.
+    struct Ordered<'a> {
+        inner: &'a MemoryStorage,
+        asked: std::sync::Mutex<Vec<(&'static str, String)>>,
+    }
+
+    impl Ordered<'_> {
+        fn note(&self, kind: &'static str, path: &StoragePath) {
+            if let Ok(mut asked) = self.asked.lock() {
+                asked.push((kind, path.to_text()));
+            }
+        }
+
+        fn first(&self, kind: &str, path: &str) -> Option<usize> {
+            self.asked.lock().ok().and_then(|asked| {
+                asked
+                    .iter()
+                    .position(|(seen, seen_path)| *seen == kind && seen_path == path)
+            })
+        }
+    }
+
+    impl StorageBackend for Ordered<'_> {
+        fn begin(&self, op: StorageOp<'_>, wake: StorageWake) -> StorageStart {
+            if let StorageOp::Write { path, bytes, .. } = &op {
+                self.note(if bytes.is_empty() { "create" } else { "write" }, path);
+            }
+            self.inner.begin(op, wake)
+        }
+        fn take(&self, ticket: StorageTicket) -> Option<StorageResult> {
+            self.inner.take(ticket)
+        }
+        fn woken(&self, out: &mut dyn FnMut(StorageWake)) {
+            self.inner.woken(out);
+        }
+        fn answers_at_once(&self) -> bool {
+            self.inner.answers_at_once()
+        }
+        fn try_lock(&self, path: &StoragePath) -> Result<Option<StorageLock>, StorageError> {
+            self.note("lock", path);
+            self.inner.try_lock(path)
+        }
+    }
+
+    #[test]
+    fn persist_temporary_locked_before_it_is_written() -> Outcome {
+        let inner = MemoryStorage::new();
+        let ordered = Ordered {
+            inner: &inner,
+            asked: std::sync::Mutex::new(Vec::new()),
+        };
+        let a = path("scenes/a.toml")?;
+        replace_files(
+            &mut StorageCalls::immediate(&ordered),
+            &[FileWrite {
+                path: &a,
+                bytes: b"a1",
+            }],
+            &options(PersistSync::Full, None),
+        )?;
+        let temps: Vec<String> = ordered
+            .asked
+            .lock()
+            .map_err(|_| "poisoned")?
+            .iter()
+            .filter(|(kind, path)| *kind == "write" && path.ends_with(TEMP_SUFFIX))
+            .map(|(_, path)| path.clone())
+            .collect();
+        assert_eq!(temps.len(), 1);
+        for temp in &temps {
+            let created = ordered.first("create", temp).ok_or("created empty")?;
+            let locked = ordered.first("lock", temp).ok_or("locked")?;
+            let written = ordered.first("write", temp).ok_or("written")?;
+            // Another writer's sweep never finds it unlocked with bytes in it.
+            assert!(created < locked && locked < written, "{temp}");
+        }
+        // Its lock is given back at the rename.
+        assert_eq!(inner.held(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn persist_root_file_orphans_removed() -> Outcome {
+        let storage = MemoryStorage::new();
+        let settings = path("t3dd.toml")?;
+        let orphan = path(".t3dd.toml.b0.t3dd-writing")?;
+        storage.write(&orphan, b"orphan").map_err(io)?;
+        replace_files(
+            &mut StorageCalls::immediate(&storage),
+            &[FileWrite {
+                path: &settings,
+                bytes: b"[project]",
+            }],
+            &options(PersistSync::Full, None),
+        )?;
+        assert!(!storage.exists(&orphan));
+        assert_eq!(read_now(&storage, &settings)?, b"[project]");
+        Ok(())
+    }
+
+    #[test]
+    fn persist_copies_ignore_names_not_numbers() -> Outcome {
+        let storage = MemoryStorage::new();
+        let a = path("a.toml")?;
+        let folder = copies_folder(&a).ok_or("a folder")?;
+        let notes = folder.join("notes.txt").ok_or("a name")?;
+        storage.write(&notes, b"mine").map_err(io)?;
+        for version in [&b"one"[..], b"two", b"three"] {
+            replace_files(
+                &mut StorageCalls::immediate(&storage),
+                &[FileWrite {
+                    path: &a,
+                    bytes: version,
+                }],
+                &options(PersistSync::Full, None),
+            )?;
+        }
+        let copies = copies_of(&mut StorageCalls::immediate(&storage), &a)?;
+        assert_eq!(copies.len(), 2);
+        assert!(copies.iter().all(|copy| copy.file_name() != "notes.txt"));
+        assert_eq!(read_now(&storage, &notes)?, b"mine");
         Ok(())
     }
 }

@@ -135,7 +135,8 @@ fn mcp_hints(decl: &CommandDecl) -> Value {
     json!({
         "readOnlyHint": effect == Effect::Observe,
         "idempotentHint": effect == Effect::Observe || decl.idempotent,
-        "destructiveHint": effect == Effect::Destroy,
+        "destructiveHint": effect == Effect::Destroy
+            || (effect == Effect::External && decl.destructive),
         "openWorldHint": effect == Effect::External,
     })
 }

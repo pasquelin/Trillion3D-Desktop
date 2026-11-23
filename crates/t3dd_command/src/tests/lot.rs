@@ -156,7 +156,8 @@ fn batch_cites_earlier_step_and_returns_only_requested() -> Outcome {
     assert_eq!(result.steps.len(), 1);
     assert_eq!(result.steps[0].step, 1);
     assert_eq!(doc_value(&mut track), Some(4));
-    // Both steps of the document are one group: undone together.
+    // The step the batch made in the document carries the group of the batch: undone by
+    // `history.undo {group}`, in every document the batch touched.
     let undo = format!("{{\"document\":\"0v1\",\"group\":{}}}", result.group);
     let undone = call_on_track(
         &registry,
@@ -573,8 +574,69 @@ fn undo_goes_on_over_two_boundaries_as_one_step() -> Outcome {
     track.step(&registry);
     assert_eq!(doc_value(&mut track), Some(5));
     assert!(drain(&registry).is_empty());
-    // A new step waits for the end of the undo.
+    // A new step is refused until the undo ends (`INVALID_STATE`): the engine says it.
     assert!(track.history.is_sliced(doc()));
+    let refused = track.history.record(
+        &scope_of(2),
+        doc(),
+        Box::new(SlowSet {
+            before: 5,
+            after: 6,
+        }),
+    );
+    assert_eq!(
+        refused.err().map(|error| error.code()),
+        Some(codes::INVALID_STATE)
+    );
+    // A redo of the same document at the same boundary never takes the undo's cut: the
+    // undo goes on first and ends, then the redo puts the step back, whole.
+    let CallTicket::Queued(redo) = registry.call(
+        &mut source,
+        CallRequest::json("history.redo", r#"{"document":"0v1"}"#),
+    ) else {
+        return Err("queued".into());
+    };
+    track.step(&registry);
+    let answers = drain(&registry);
+    let status_of = |wanted| {
+        answers
+            .iter()
+            .find(|answer| answer.invocation == wanted)
+            .map(|answer| answer.status)
+    };
+    assert_eq!(
+        (status_of(invocation), status_of(redo)),
+        (Some(Status::Done), Some(Status::Done)),
+        "{answers:?}"
+    );
+    assert_eq!(doc_value(&mut track), Some(10));
+    assert!(!track.history.is_sliced(doc()));
+    Ok(())
+}
+
+#[test]
+fn sliced_undo_finishes_alone() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    open_doc(&mut track, 10)?;
+    track.history.record(
+        &scope_of(1),
+        doc(),
+        Box::new(SlowSet {
+            before: 0,
+            after: 10,
+        }),
+    )?;
+    let mut source = interface();
+    let CallTicket::Queued(invocation) = registry.call(
+        &mut source,
+        CallRequest::json("history.undo", r#"{"document":"0v1"}"#),
+    ) else {
+        return Err("queued".into());
+    };
+    track.step(&registry);
+    assert_eq!(doc_value(&mut track), Some(5));
+    assert!(drain(&registry).is_empty());
     track.step(&registry);
     assert_eq!(doc_value(&mut track), Some(0));
     let done = drain(&registry);
@@ -612,13 +674,11 @@ fn history_and_job_events_are_emitted() -> Outcome {
             "job.finished",
         ],
     )?;
-    registry.subscribe(&wanted).ok_or("subscribed")?;
+    registry
+        .subscribe(SourceId::live(1), &wanted)
+        .ok_or("subscribed")?;
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
     let mut track = Track::open(&registry, MAIN)?;
-    track.history.set_bounds(HistoryBounds {
-        max_steps: 1,
-        max_bytes: 1 << 20,
-    });
     open_doc(&mut track, 0)?;
     let mut source = interface();
     for value in [1, 2] {
@@ -774,12 +834,12 @@ fn every_outcome_has_declared_code() -> Outcome {
             );
         }
     }
-    // Every answer carries a code: a refusal of each kind.
+    // Every answer carries a code its command declares: a refusal of each kind.
     let mut source = interface();
     for (name, args) in [
-        ("demo.nothing", "{}"),
         ("demo.set", "{\"value\":\"x\"}"),
         ("job.status", "{\"id\":\"9v9\"}"),
+        ("history.undo", "{\"document\":\"9v9\"}"),
     ] {
         let envelope = registry
             .call(&mut source, CallRequest::json(name, args))
@@ -787,17 +847,64 @@ fn every_outcome_has_declared_code() -> Outcome {
             .ok_or("now")?;
         let code = envelope.error_code().ok_or("a code")?;
         assert!(
-            codes::ALL.contains(&&code),
-            "{name}: {} is not declared",
+            codes::GENERAL.contains(&&code)
+                || describe_errors(name)?
+                    .iter()
+                    .any(|listed| listed == code.as_str()),
+            "{name}: {} is neither general nor among its declared codes",
             code.as_str()
         );
     }
+    // A name no command has: the code of the gate, declared once for all.
+    let unknown = registry
+        .call(&mut source, CallRequest::json("demo.nothing", "{}"))
+        .ready()
+        .ok_or("now")?;
+    assert_eq!(unknown.error_code(), Some(codes::UNKNOWN_COMMAND));
     Ok(())
 }
 
 #[test]
 fn effect_matches_reach() -> Outcome {
     let registry = registry()?;
+    // Each read, played with its example, changes neither the world, nor the documents and
+    // their histories, nor the settings and the catalogue.
+    let mut track = Track::open(&registry, MAIN)?;
+    open_doc(&mut track, 7)?;
+    track.world.value = 3;
+    let mut source = interface();
+    let print = |track: &mut Track, registry: &Registry| {
+        (
+            track.world.value,
+            doc_value(track),
+            track
+                .history
+                .steps(doc())
+                .map(|(steps, applied)| (steps.len(), applied)),
+            registry.fingerprint(),
+            registry.generation(),
+            registry
+                .modules()
+                .map(|module| registry.module_on(module))
+                .collect::<Vec<_>>(),
+            crate::settings::LiveSettings::get(&registry.live.list_limit),
+        )
+    };
+    let before = print(&mut track, &registry);
+    for decl in registry.decls() {
+        if !matches!(decl.entry, Entry::Observe(_)) {
+            continue;
+        }
+        for example in decl.examples {
+            let _ = call_on_track(
+                &registry,
+                &mut track,
+                &mut source,
+                CallRequest::json(decl.name, example.args),
+            );
+            assert_eq!(print(&mut track, &registry), before, "{}", decl.name);
+        }
+    }
     for decl in registry.decls() {
         assert_eq!(decl.effect(), decl.entry.effect(), "{}", decl.name);
         let describe: serde_json::Value = serde_json::from_slice(registry.describe(decl.name)?)?;
@@ -810,7 +917,10 @@ fn effect_matches_reach() -> Outcome {
         );
         assert_eq!(
             hints["destructiveHint"].as_bool(),
-            Some(decl.effect() == Effect::Destroy),
+            Some(
+                decl.effect() == Effect::Destroy
+                    || (decl.effect() == Effect::External && decl.destructive)
+            ),
             "{}",
             decl.name
         );
@@ -879,6 +989,21 @@ fn validator_agrees_with_schema() -> Outcome {
 fn unconvertible_value_refused() -> Outcome {
     let registry = registry()?;
     let mut source = interface();
+    // Read from JSON: a fraction, an integer past the range of its field, a text.
+    for value in ["1.5", "9223372036854775808", "\"x\""] {
+        let refused = registry
+            .call(
+                &mut source,
+                CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")),
+            )
+            .ready()
+            .ok_or("now")?;
+        assert_eq!(
+            refused.error_code(),
+            Some(codes::INVALID_ARGUMENTS),
+            "{value}"
+        );
+    }
     let refused = registry
         .call(
             &mut source,
@@ -895,7 +1020,7 @@ fn write_returns_effective_state() -> Outcome {
     let registry = registry()?;
     let mut track = Track::open(&registry, MAIN)?;
     let mut source = interface();
-    for (status, value) in [(Status::Done, 5), (Status::Unchanged, 5)] {
+    for (status, text) in [(Status::Done, "done"), (Status::Unchanged, "unchanged")] {
         let envelope = call_on_track(
             &registry,
             &mut track,
@@ -903,12 +1028,14 @@ fn write_returns_effective_state() -> Outcome {
             CallRequest::json("demo.set", "{\"value\":5}"),
         )?;
         assert_eq!(envelope.status, status);
-        assert_eq!(
-            envelope
-                .result_as::<ValueResult>()
-                .map(|result| result.value),
-            Some(value)
-        );
+        // The boundary hands the result the handler wrote, the state in force, in the
+        // envelope and in its JSON, whatever the status.
+        let json: serde_json::Value = serde_json::from_str(&envelope.to_json(&registry))?;
+        assert_eq!(json["status"], text);
+        assert_eq!(json["result"]["value"], 5);
+        // The warnings lost for want of room are counted in the JSON, none here.
+        assert_eq!(json["warnings_dropped"], 0);
+        assert_eq!(envelope.applied_at_tick, Some(TickIndex(track.tick - 1)));
     }
     assert_eq!(track.world.value, 5);
     Ok(())
@@ -931,6 +1058,14 @@ fn noop_pushes_no_step() -> Outcome {
             ),
         )?;
         assert_eq!(envelope.status, status, "{envelope:?}");
+        // The boundary gives an undo reference to the call that pushed a step only.
+        assert_eq!(
+            envelope.undo.is_some(),
+            status == Status::Done,
+            "{envelope:?}"
+        );
+        let json: serde_json::Value = serde_json::from_str(&envelope.to_json(&registry))?;
+        assert_eq!(json["undoable"], status == Status::Done);
     }
     assert_eq!(
         track.history.steps(doc()).map(|(steps, _)| steps.len()),
@@ -1002,6 +1137,11 @@ fn gesture_expires() -> Outcome {
     let mut short = settings();
     short.gesture_max_duration_ms = 1;
     let registry = registry_with(&short, host(true), |_| Ok(()))?;
+    let closed = topics(&registry, &["gesture.closed"])?;
+    registry
+        .subscribe(SourceId::live(1), &closed)
+        .ok_or("subscribed")?;
+    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
     let mut track = Track::open(&registry, MAIN)?;
     open_doc(&mut track, 0)?;
     let mut source = interface();
@@ -1018,6 +1158,10 @@ fn gesture_expires() -> Outcome {
     std::thread::sleep(std::time::Duration::from_millis(3));
     track.step(&registry);
     assert!(track.commands.gestures.open.is_empty());
+    registry.sort_events(&mut sorter);
+    let said = registry.read_events(&closed, 0, 16).events;
+    assert_eq!(said.len(), 1);
+    assert_eq!(said[0].payload[1], crate::boundary::GESTURE_EXPIRED);
     Ok(())
 }
 
@@ -1061,10 +1205,10 @@ fn agent_call_during_gesture_is_own_step() -> Outcome {
         &mut person,
         CallRequest::json("demo.set_value", &edit(3, "end")),
     )?;
-    // The person's drag is one step; the agent's call is its own.
+    // The person's drag is one step, even past the agent's call; the agent's is its own.
     assert_eq!(
         track.history.steps(doc()).map(|(steps, _)| steps.len()),
-        Some(3)
+        Some(2)
     );
     let groups: Vec<StepGroup> = track
         .history
@@ -1100,9 +1244,9 @@ fn reads_over_budget_wait_next_step() -> Outcome {
     let late = crate::boundary::play_boundary_reads(&registry, &track.world, 0..ranged, Nanos(0));
     assert_eq!((late.played, late.left), (0, 2));
     assert!(drain(&registry).is_empty());
-    let next =
-        crate::boundary::play_boundary_reads(&registry, &track.world, 0..ranged, Nanos(u64::MAX));
-    assert_eq!(next.played, 2);
+    // The next step: its boundary keeps the reads left, in their order, and plays them.
+    let report = track.step(&registry);
+    assert_eq!(report.applied, 0);
     assert_eq!(drain(&registry).len(), 2);
     Ok(())
 }
@@ -1152,18 +1296,24 @@ fn command_status_counts() -> Outcome {
 fn no_hardcoded_text() -> Outcome {
     let registry = registry()?;
     for decl in registry.decls() {
-        // A title is a key of text, never a sentence written in the code.
-        if !decl.title.is_empty() {
-            assert!(
-                decl.title.bytes().all(|byte| byte.is_ascii_lowercase()
+        // A title is a key of text, never a sentence written in the code; the key exists:
+        // until the tables of texts (P3b), the keys are the names of the catalogue.
+        assert!(
+            !decl.title.is_empty()
+                && decl.title.bytes().all(|byte| byte.is_ascii_lowercase()
                     || byte.is_ascii_digit()
                     || byte == b'.'
                     || byte == b'_'),
-                "{}: {}",
-                decl.name,
-                decl.title
-            );
-        }
+            "{}: {}",
+            decl.name,
+            decl.title
+        );
+        assert!(
+            registry.find(decl.title).is_some(),
+            "{}: the key {} names no text",
+            decl.name,
+            decl.title
+        );
         assert!(!decl.summary.is_empty(), "{}", decl.name);
     }
     Ok(())
@@ -1282,8 +1432,29 @@ fn recorded_script_sleeps_until_its_next_line() -> Outcome {
         .call(&mut source, CallRequest::json("script.run", &args))
         .ready()
         .ok_or("now")?;
-    let (report, turns) =
-        run_until_answered(&registry, &runner, &mut track, pending.invocation, 20);
+    // Step by step: the first line applied, the value stays 3 for the gap the record
+    // kept before the second line.
+    let mut values = Vec::new();
+    let mut report = None;
+    let mut turns = 0;
+    for _ in 0..20 {
+        turns += runner.run_once(&registry);
+        track.step(&registry);
+        values.push(track.world.value);
+        if let Some(envelope) = drain(&registry).into_iter().find(|envelope| {
+            envelope.invocation == pending.invocation && envelope.status != Status::Pending
+        }) {
+            report = Some(envelope);
+            break;
+        }
+    }
+    let threes = values.iter().filter(|value| **value == 3).count();
+    assert!(threes >= 4, "{values:?}");
+    let first_four = values
+        .iter()
+        .position(|value| *value == 4)
+        .ok_or("4 at the end")?;
+    assert!(values[..first_four].iter().all(|value| *value != 4));
     let report = report.ok_or("a report")?;
     assert_eq!(
         report
@@ -1397,4 +1568,488 @@ fn job_list_filters_by_state_and_pages() -> Outcome {
     assert!(list("{\"state\":\"finished\"}")?.jobs.is_empty());
     assert_eq!(list("{\"state\":\"running\"}")?.jobs.len(), 1);
     Ok(())
+}
+
+// --- The corrections of the first review ------------------------------------------------------
+
+/// A drag of test on the document: `phase` and its value.
+fn drag(value: i64, phase: &str) -> String {
+    format!("{{\"document\":\"0v1\",\"value\":{value},\"phase\":\"{phase}\"}}")
+}
+
+#[test]
+fn gesture_open_joins_the_edits_of_its_caller() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    open_doc(&mut track, 0)?;
+    let mut source = interface();
+    let opened = call_on_track(
+        &registry,
+        &mut track,
+        &mut source,
+        CallRequest::json("gesture.open", r#"{"label":"paint","document":"0v1"}"#),
+    )?;
+    assert_eq!(opened.status, Status::Done, "{opened:?}");
+    let id = opened
+        .result_as::<crate::commands::GestureList>()
+        .map(|list| list.opened)
+        .ok_or("a gesture")?;
+    // `gesture.list` reads at once what node 1 published: the gesture, its document.
+    let listed = registry
+        .call(&mut source, CallRequest::json("gesture.list", "{}"))
+        .ready()
+        .ok_or("at once")?;
+    let lines = listed
+        .result_as::<crate::commands::GestureList>()
+        .map(|list| list.gestures.clone())
+        .unwrap_or_default();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with(&format!("{id} 0v1 ")) && line.ends_with("gesture.open")),
+        "{lines:?}"
+    );
+    for value in [1, 2] {
+        call_on_track(
+            &registry,
+            &mut track,
+            &mut source,
+            CallRequest::json("demo.set_value", &drag(value, "end")),
+        )?;
+    }
+    let steps = |track: &mut Track| track.history.steps(doc()).map(|(steps, _)| steps.len());
+    assert_eq!(steps(&mut track), Some(1), "one gesture, one step");
+    call_on_track(
+        &registry,
+        &mut track,
+        &mut source,
+        CallRequest::json("gesture.close", &format!("{{\"id\":{id}}}")),
+    )?;
+    call_on_track(
+        &registry,
+        &mut track,
+        &mut source,
+        CallRequest::json("demo.set_value", &drag(3, "end")),
+    )?;
+    assert_eq!(steps(&mut track), Some(2));
+    Ok(())
+}
+
+#[test]
+fn batch_never_holds_a_confirmation_nor_in_atomic_a_step_it_cannot_undo() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    for steps in [
+        r#"{"steps":[{"name":"confirmation.approve","args":{"token":"1"}}]}"#,
+        r#"{"steps":[{"name":"confirmation.reject","args":{"token":"1"}}]}"#,
+        r#"{"atomic":true,"steps":[{"name":"demo.set","args":{"value":1}}]}"#,
+        r#"{"atomic":true,"steps":[{"name":"demo.remove","args":{}}]}"#,
+    ] {
+        let refused = call_on_track(
+            &registry,
+            &mut track,
+            &mut source,
+            CallRequest::json("command.run_batch", steps),
+        )?;
+        assert_eq!(
+            refused.error_code(),
+            Some(codes::INVALID_ARGUMENTS),
+            "{steps}"
+        );
+    }
+    assert_eq!(track.world.value, 0);
+    // Not atomic, a control command is a step.
+    let done = call_on_track(
+        &registry,
+        &mut track,
+        &mut source,
+        CallRequest::json(
+            "command.run_batch",
+            r#"{"steps":[{"name":"demo.set","args":{"value":1}}]}"#,
+        ),
+    )?;
+    assert_eq!(done.status, Status::Done, "{done:?}");
+    assert_eq!(track.world.value, 1);
+    Ok(())
+}
+
+#[test]
+fn undo_of_a_gesture_by_its_group() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    open_doc(&mut track, 0)?;
+    let mut source = interface();
+    for (value, phase) in [(1, "begin"), (2, "update"), (3, "end")] {
+        call_on_track(
+            &registry,
+            &mut track,
+            &mut source,
+            CallRequest::json("demo.set_value", &drag(value, phase)),
+        )?;
+    }
+    let group = track
+        .history
+        .steps(doc())
+        .and_then(|(steps, _)| steps.first().map(|step| step.group))
+        .ok_or("a step")?;
+    let StepGroup::Gesture(gesture) = group else {
+        return Err(format!("{group:?}").into());
+    };
+    let undone = call_on_track(
+        &registry,
+        &mut track,
+        &mut source,
+        CallRequest::json(
+            "history.undo",
+            &format!("{{\"document\":\"0v1\",\"gesture\":{}}}", gesture.0),
+        ),
+    )?;
+    assert_eq!(undone.status, Status::Done, "{undone:?}");
+    assert_eq!(doc_value(&mut track), Some(0));
+    Ok(())
+}
+
+#[test]
+fn history_and_calls_read_by_pages() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    open_doc(&mut track, 0)?;
+    let mut source = interface();
+    for value in 1..=3 {
+        call_on_track(
+            &registry,
+            &mut track,
+            &mut source,
+            CallRequest::json("demo.set_value", &drag(value, "end")),
+        )?;
+    }
+    let page = |track: &mut Track, source: &mut CallSource, args: &str| {
+        call_on_track(
+            &registry,
+            track,
+            source,
+            CallRequest::json("history.list", args),
+        )
+        .ok()
+        .and_then(|envelope| {
+            envelope
+                .result_as::<crate::commands::HistoryPage>()
+                .cloned()
+        })
+    };
+    let first = page(&mut track, &mut source, r#"{"document":"0v1","limit":2}"#).ok_or("a page")?;
+    assert_eq!((first.steps.len(), first.next_cursor), (2, 2));
+    let rest = page(
+        &mut track,
+        &mut source,
+        &format!(
+            "{{\"document\":\"0v1\",\"limit\":2,\"cursor\":{}}}",
+            first.next_cursor
+        ),
+    )
+    .ok_or("a page")?;
+    assert_eq!((rest.steps.len(), rest.next_cursor), (1, 0));
+    assert_ne!(first.steps[0].step, rest.steps[0].step);
+    // The record of the calls, a page at a time, read in place.
+    let calls = |source: &mut CallSource, args: &str| {
+        registry
+            .call(source, CallRequest::json("session.list_calls", args))
+            .ready()
+            .and_then(|envelope| envelope.result_as::<crate::commands::CallList>().cloned())
+    };
+    let first = calls(&mut source, r#"{"limit":2}"#).ok_or("a page")?;
+    assert_eq!(first.calls.len(), 2);
+    let rest = calls(&mut source, &format!("{{\"from\":{}}}", first.next)).ok_or("a page")?;
+    assert!(!rest.calls.is_empty());
+    assert_ne!(first.calls[0].invocation, rest.calls[0].invocation);
+    assert_eq!(rest.missed, 0);
+    Ok(())
+}
+
+#[test]
+fn write_resumed_emitted() -> Outcome {
+    let storage = Arc::new(MemoryStorage::new());
+    let registry = registry_on(&storage)?;
+    let runner = runner_of(&registry);
+    let mut track = Track::open(&registry, MAIN)?;
+    let resumed = topics(&registry, &["persist.write_resumed"])?;
+    registry
+        .subscribe(SourceId::live(1), &resumed)
+        .ok_or("subscribed")?;
+    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    let file = StoragePath::parse("project:a.toml").ok_or("a path")?;
+    for (bytes, cut) in [
+        (&b"a1"[..], None),
+        (&b"a2"[..], Some(crate::persist::CutPoint::AfterRecord)),
+    ] {
+        crate::persist::replace_files(
+            &mut crate::persist::StorageCalls::immediate(&*storage),
+            &[crate::persist::FileWrite { path: &file, bytes }],
+            &crate::persist::PersistOptions {
+                sync: crate::settings::PersistSync::Full,
+                backups_kept: 5,
+                cut,
+            },
+        )?;
+    }
+    let mut source = interface();
+    let pending = registry
+        .call(
+            &mut source,
+            CallRequest::json("persist.pending.resume", "{}"),
+        )
+        .ready()
+        .ok_or("now")?;
+    let (answer, _) = run_until_answered(&registry, &runner, &mut track, pending.invocation, 8);
+    assert_eq!(answer.map(|answer| answer.status), Some(Status::Done));
+    registry.sort_events(&mut sorter);
+    assert_eq!(registry.read_events(&resumed, 0, 16).events.len(), 1);
+    assert_eq!(storage.read(&file).map_err(|error| error.cause)?, b"a2");
+    Ok(())
+}
+
+#[test]
+fn history_max_bytes_bounds_each_history() -> Outcome {
+    let mut small = settings();
+    small.history_max_bytes = 32;
+    let registry = registry_with(&small, host(true), |_| Ok(()))?;
+    let mut track = Track::open(&registry, MAIN)?;
+    open_doc(&mut track, 0)?;
+    let mut source = interface();
+    for value in 1..=4 {
+        call_on_track(
+            &registry,
+            &mut track,
+            &mut source,
+            CallRequest::json("demo.set_value", &drag(value, "end")),
+        )?;
+    }
+    // Steps of 16 bytes under a bound of 32: the two newest stay.
+    assert_eq!(
+        track.history.steps(doc()).map(|(steps, _)| steps.len()),
+        Some(2)
+    );
+    Ok(())
+}
+
+/// A script given whole: a call refused when it runs, then a call that applies.
+fn failing_then_setting() -> String {
+    "{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}\n\
+     {\"call\":\"history.undo\",\"args\":{\"document\":\"9v9\"}}\n\
+     {\"call\":\"demo.set\",\"args\":{\"value\":1}}\n"
+        .to_owned()
+}
+
+#[test]
+fn script_stop_on_error_follows_its_setting() -> Outcome {
+    for (stop, status, value) in [(true, "stopped", 0), (false, "done", 1)] {
+        let mut values = settings();
+        values.script_stop_on_error = stop;
+        let registry = registry_with(&values, host(true), |_| Ok(()))?;
+        let runner = runner_of(&registry);
+        let mut track = Track::open(&registry, MAIN)?;
+        let mut source = interface();
+        let args =
+            serde_json::json!({"script": failing_then_setting(), "timing": "asap"}).to_string();
+        let pending = registry
+            .call(&mut source, CallRequest::json("script.run", &args))
+            .ready()
+            .ok_or("now")?;
+        let (report, _) =
+            run_until_answered(&registry, &runner, &mut track, pending.invocation, 16);
+        let report = report.ok_or("a report")?;
+        assert_eq!(
+            report
+                .result_as::<crate::scripts::ScriptReport>()
+                .map(|report| report.status.as_str()),
+            Some(status),
+            "{report:?}"
+        );
+        assert_eq!(track.world.value, value);
+    }
+    Ok(())
+}
+
+#[test]
+fn event_wait_bounded_by_its_setting() -> Outcome {
+    let mut values = settings();
+    values.event_read_wait_max_ms = 0;
+    let registry = registry_with(&values, host(true), |_| Ok(()))?;
+    let mut source = interface();
+    // A wait bounded to nothing answers at once, never left pending.
+    let read = registry
+        .call(
+            &mut source,
+            CallRequest::json(
+                "event.read",
+                r#"{"topics":["job.finished"],"wait_ms":1000}"#,
+            ),
+        )
+        .ready()
+        .ok_or("at once")?;
+    assert_eq!(read.status, Status::Done, "{read:?}");
+    assert!(source.waits.is_empty());
+    Ok(())
+}
+
+#[test]
+fn script_read_from_a_path_keeps_the_scopes_of_its_caller() -> Outcome {
+    let storage = Arc::new(MemoryStorage::new());
+    let registry = registry_on(&storage)?;
+    let runner = runner_of(&registry);
+    let mut track = Track::open(&registry, MAIN)?;
+    let path = StoragePath::parse("project:replay.jsonl").ok_or("a path")?;
+    storage
+        .write(
+            &path,
+            b"{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}\n\
+              {\"call\":\"demo.set\",\"args\":{\"value\":1}}\n",
+        )
+        .map_err(|error| error.cause)?;
+    // A caller granted `persist` only: the line of `control` is refused, never replayed.
+    let mut writer = CallSource::new(
+        5,
+        CallOrigin::Link,
+        Grants::NONE.grant(Effect::Persist),
+        (AuthorKind::Agent, 1),
+        false,
+    );
+    let pending = registry
+        .call(
+            &mut writer,
+            CallRequest::json("script.run", r#"{"path":"project:replay.jsonl"}"#),
+        )
+        .ready()
+        .ok_or("now")?;
+    assert_eq!(pending.status, Status::Pending, "{pending:?}");
+    let (refused, _) = run_until_answered(&registry, &runner, &mut track, pending.invocation, 8);
+    assert_eq!(
+        refused.and_then(|answer| answer.error_code()),
+        Some(codes::PERMISSION_DENIED)
+    );
+    assert_eq!(track.world.value, 0);
+    // A person granted every class replays it.
+    let mut person = interface();
+    let pending = registry
+        .call(
+            &mut person,
+            CallRequest::json("script.run", r#"{"path":"project:replay.jsonl"}"#),
+        )
+        .ready()
+        .ok_or("now")?;
+    let (done, _) = run_until_answered(&registry, &runner, &mut track, pending.invocation, 16);
+    assert_eq!(done.map(|answer| answer.status), Some(Status::Done));
+    assert_eq!(track.world.value, 1);
+    Ok(())
+}
+
+#[test]
+fn export_starts_at_its_first_call_and_says_what_the_ring_lost() -> Outcome {
+    let mut small = settings();
+    small.session_calls_capacity = 2;
+    let registry = registry_with(&small, host(true), |_| Ok(()))?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    for value in 1..=4 {
+        call_on_track(
+            &registry,
+            &mut track,
+            &mut source,
+            CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")),
+        )?;
+        track.step(&registry);
+    }
+    let from = registry
+        .calls(MAIN)
+        .last()
+        .map(|call| call.tick)
+        .ok_or("a call")?;
+    let exported = registry
+        .call(
+            &mut source,
+            CallRequest::json("session.export_script", &format!("{{\"from\":{from}}}")),
+        )
+        .ready()
+        .and_then(|envelope| {
+            envelope
+                .result_as::<crate::scripts::ExportResult>()
+                .cloned()
+        })
+        .ok_or("a script")?;
+    // The ring of two calls lost the first two: said, never silent.
+    assert_eq!(exported.lost_calls, 2);
+    let script = crate::record::Script::parse(&exported.script)?;
+    let ticks: Vec<Option<u64>> = script
+        .lines
+        .iter()
+        .filter_map(|line| match line {
+            crate::record::ScriptLine::Call(call) => Some(call.tick),
+            crate::record::ScriptLine::Checkpoint(_) => None,
+        })
+        .collect();
+    // Its steps count from the first call it exports.
+    assert_eq!(ticks, [Some(0)]);
+    Ok(())
+}
+
+#[test]
+fn script_report_keeps_a_bounded_number_of_lines() -> Outcome {
+    let mut small = settings();
+    small.list_limit_max = 1;
+    let registry = registry_with(&small, host(true), |_| Ok(()))?;
+    let runner = runner_of(&registry);
+    let mut track = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    let script = "{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}\n\
+         {\"call\":\"demo.set\",\"args\":{\"value\":1}}\n\
+         {\"call\":\"demo.set\",\"args\":{\"value\":2}}\n";
+    let args = serde_json::json!({"script": script, "timing": "asap"}).to_string();
+    let pending = registry
+        .call(&mut source, CallRequest::json("script.run", &args))
+        .ready()
+        .ok_or("now")?;
+    let (report, _) = run_until_answered(&registry, &runner, &mut track, pending.invocation, 16);
+    let report = report.ok_or("a report")?;
+    let lines = report
+        .result_as::<crate::scripts::ScriptReport>()
+        .ok_or("the report")?;
+    assert_eq!(
+        (lines.lines.len(), lines.lines_dropped),
+        (1, 1),
+        "{report:?}"
+    );
+    assert_eq!(track.world.value, 2);
+    Ok(())
+}
+
+static DESTRUCTIVE_SET: CommandDecl = CommandDecl::new(
+    "gi.set",
+    "Set a value, said destructive.",
+    desc!(ValueArgs),
+    desc!(ValueResult),
+    Entry::Control(demo_set),
+)
+.examples(&[Example {
+    args: "{\"value\":1}",
+    result: None,
+}])
+.plan(plan)
+.destructive();
+
+static DESTRUCTIVE_SET_OF: CommandSet = CommandSet {
+    module: Some(ModuleName("gi")),
+    commands: &[&DESTRUCTIVE_SET],
+    topics: &[],
+};
+
+#[test]
+fn only_an_external_command_is_declared_destructive() {
+    let refused = registry_with(&settings(), host(true), |builder| {
+        builder.add_set(&DESTRUCTIVE_SET_OF).map(|_| ())
+    });
+    assert_eq!(
+        refused.err().map(|error| error.code()),
+        Some(codes::DECLARATION_INVALID)
+    );
 }

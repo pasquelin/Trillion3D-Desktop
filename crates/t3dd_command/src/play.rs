@@ -249,13 +249,28 @@ enum SeqVerdict {
 }
 
 impl SeqWindow {
-    fn admit(&mut self, seq: u32) -> SeqVerdict {
+    /// What the window says of `seq`, without marking it.
+    fn verdict(&self, seq: u32) -> SeqVerdict {
+        if self.seen == 0 || seq > self.high {
+            return SeqVerdict::New;
+        }
+        let back = self.high - seq;
+        if back >= DUPLICATE_WINDOW {
+            SeqVerdict::Stale
+        } else if self.seen & (1_u64 << back) != 0 {
+            SeqVerdict::Duplicate
+        } else {
+            SeqVerdict::New
+        }
+    }
+
+    /// Marks `seq` seen: once its action is admitted, never before (a refusal by quota may
+    /// be sent again).
+    fn mark(&mut self, seq: u32) {
         if self.seen == 0 {
             self.high = seq;
             self.seen = 1;
-            return SeqVerdict::New;
-        }
-        if seq > self.high {
+        } else if seq > self.high {
             let shift = seq - self.high;
             self.seen = if shift >= DUPLICATE_WINDOW {
                 1
@@ -263,18 +278,11 @@ impl SeqWindow {
                 (self.seen << shift) | 1
             };
             self.high = seq;
-            return SeqVerdict::New;
-        }
-        let back = self.high - seq;
-        if back >= DUPLICATE_WINDOW {
-            return SeqVerdict::Stale;
-        }
-        let bit = 1_u64 << back;
-        if self.seen & bit != 0 {
-            SeqVerdict::Duplicate
         } else {
-            self.seen |= bit;
-            SeqVerdict::New
+            let back = self.high - seq;
+            if back < DUPLICATE_WINDOW {
+                self.seen |= 1_u64 << back;
+            }
         }
     }
 }
@@ -314,6 +322,9 @@ pub struct PlayerTable {
     sources_per_player: usize,
     capacity: usize,
     next_id: u32,
+    /// One more at each player added or removed and at each copy: what the published list
+    /// compares to publish only a change.
+    revision: u64,
 }
 
 /// What node 1 decides for one action.
@@ -342,7 +353,13 @@ impl PlayerTable {
             sources_per_player: per,
             capacity,
             next_id: PlayerId::FIRST_LOCAL.to_raw(),
+            revision: 0,
         }
+    }
+
+    /// The revision of the table: one more at each change of its players.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Adds a player: the next number, never reused in this world, so the same on replay.
@@ -368,6 +385,7 @@ impl PlayerTable {
             SeqWindow::default(),
             self.sources_per_player,
         ));
+        self.revision += 1;
         Some(id)
     }
 
@@ -376,6 +394,7 @@ impl PlayerTable {
         match self.row_mut(player) {
             Some(row) if !row.removed => {
                 row.removed = true;
+                self.revision += 1;
                 true
             }
             _ => false,
@@ -432,9 +451,10 @@ impl PlayerTable {
         if self.rows[rank].removed {
             return Admission::UnknownPlayer;
         }
+        let mut window_place = None;
         if stamp.origin.may_resend() {
             let start = rank * self.sources_per_player;
-            let windows = &mut self.windows[start..start + self.sources_per_player];
+            let windows = &self.windows[start..start + self.sources_per_player];
             let place = windows
                 .iter()
                 .position(|window| window.source == Some(stamp.source))
@@ -442,10 +462,14 @@ impl PlayerTable {
             let Some(place) = place else {
                 return Admission::TooManySources;
             };
-            let window = &mut windows[place];
-            window.source = Some(stamp.source);
-            match window.admit(stamp.seq) {
-                SeqVerdict::New => {}
+            let window = &windows[place];
+            let verdict = if window.source == Some(stamp.source) {
+                window.verdict(stamp.seq)
+            } else {
+                SeqVerdict::New
+            };
+            match verdict {
+                SeqVerdict::New => window_place = Some(start + place),
                 SeqVerdict::Duplicate => {
                     self.rows[rank].duplicates += 1;
                     return Admission::Duplicate;
@@ -464,6 +488,12 @@ impl PlayerTable {
         if row.quota_used >= quota {
             row.rate_limited += 1;
             return Admission::RateLimited;
+        }
+        // Admitted: its number is seen from now on, its place taken by its source.
+        if let Some(place) = window_place {
+            let window = &mut self.windows[place];
+            window.source = Some(stamp.source);
+            window.mark(stamp.seq);
         }
         row.quota_used += 1;
         row.accepted += 1;
@@ -491,6 +521,8 @@ impl PlayerTable {
         dst.sources_per_player = self.sources_per_player;
         dst.capacity = self.capacity;
         dst.next_id = self.next_id;
+        // A table replaced is published again.
+        dst.revision = dst.revision.max(self.revision) + 1;
     }
 }
 
@@ -531,6 +563,8 @@ pub enum PlayerChange {
 /// The players a track publishes for the first sorting of a binding, read without a lock:
 /// the count of numbers issued and a bit per removed player.
 pub(crate) struct PublishedPlayers {
+    /// The revision of the table published last; written by node 1 only.
+    revision: core::sync::atomic::AtomicU64,
     issued: core::sync::atomic::AtomicU32,
     removed: Box<[core::sync::atomic::AtomicU64]>,
 }
@@ -542,6 +576,7 @@ impl PublishedPlayers {
     pub(crate) fn new(max_players: u32) -> Self {
         let words = usize::try_from(max_players.div_ceil(WORD_BITS)).unwrap_or(1);
         Self {
+            revision: core::sync::atomic::AtomicU64::new(u64::MAX),
             issued: core::sync::atomic::AtomicU32::new(0),
             removed: (0..words.max(1))
                 .map(|_| core::sync::atomic::AtomicU64::new(0))
@@ -549,9 +584,18 @@ impl PublishedPlayers {
         }
     }
 
+    /// The players issued in the world: one is a solo world.
+    pub(crate) fn issued(&self) -> u32 {
+        self.issued.load(core::sync::atomic::Ordering::Acquire)
+    }
+
     /// Publishes a table, at node 1.
     pub(crate) fn publish(&self, table: &PlayerTable) {
         use core::sync::atomic::Ordering;
+        // Nothing changed since the last publication: nothing written.
+        if self.revision.swap(table.revision(), Ordering::Relaxed) == table.revision() {
+            return;
+        }
         self.issued
             .store(table.next_id().to_raw(), Ordering::Release);
         for row in table.rows() {
@@ -566,6 +610,12 @@ impl PublishedPlayers {
                 }
             }
         }
+    }
+
+    /// Forgets the table published: the next one is published whole (a track opened again).
+    pub(crate) fn forget(&self) {
+        self.revision
+            .store(u64::MAX, core::sync::atomic::Ordering::Relaxed);
     }
 
     /// Whether the published list knows `player` (issued and not removed): a first sorting,

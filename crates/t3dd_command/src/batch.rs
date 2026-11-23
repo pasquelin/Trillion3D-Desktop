@@ -32,6 +32,9 @@ pub const CALL_BY_NAME: &str = "command.call";
 /// The name of the batch.
 pub const RUN_BATCH: &str = "command.run_batch";
 
+/// The commands a batch never holds: a person answers them, one by one, by their source.
+const CONFIRMATIONS: [&str; 2] = ["confirmation.approve", "confirmation.reject"];
+
 /// The key of a reference to the result of an earlier step.
 const STEP_KEY: &str = "$step";
 
@@ -101,7 +104,7 @@ reflected_struct! {
         /// `done`, `partial` (a step failed, the others kept), or `rolled_back`.
         pub status: String [.with_flags(FieldFlags::TRUSTED)],
         /// The group of its steps: `history.undo {group}` undoes them together.
-        pub group: u64,
+        pub group: u64 [.with_range(crate::commands::COUNTER_RANGE)],
         /// The steps applied.
         pub applied: u32,
         /// The steps asked by `return`.
@@ -246,7 +249,10 @@ impl Registry {
                 "command.call does not call itself".to_owned(),
             ));
         }
-        let mut call = CallRequest::json(&inner.name, &inner.args).wait(inner.wait_ms);
+        let mut call =
+            CallRequest::json(&inner.name, &inner.args).wait(inner.wait_ms.max(request.wait_ms));
+        call.at = request.at;
+        call.group = request.group;
         if inner.dry_run || request.dry_run {
             call = call.dry_run();
         }
@@ -297,12 +303,15 @@ fn check_step(
     let decl = registry
         .decl(id)
         .ok_or_else(|| registry.unknown(&step.name))?;
+    // Atomic, a batch holds only what it undoes: reads and edits. A command leaving the
+    // machine is never a step: `run_step` does not play it.
     let allowed = match decl.entry {
-        Entry::Observe(_) | Entry::Control(_) | Entry::Edit(_) => true,
-        Entry::Destroy(_) | Entry::External(_) => !atomic,
-        Entry::Persist(_) | Entry::Background { .. } | Entry::Play(_) => false,
+        Entry::Observe(_) | Entry::Edit(_) => true,
+        Entry::Control(_) | Entry::Destroy(_) => !atomic,
+        Entry::External(_) | Entry::Persist(_) | Entry::Background { .. } | Entry::Play(_) => false,
     };
     if !allowed
+        || CONFIRMATIONS.contains(&decl.name)
         || decl.scope != Scope::Track
         || decl.phase == Phase::Background
         || decl.play == PlayKind::Input
@@ -312,12 +321,17 @@ fn check_step(
         return Err(built(
             codes::INVALID_ARGUMENTS,
             format!(
-                "{} cannot be a step of a batch: a batch applies at one boundary, undoes what it applied, and holds no job, write of files, game action or global command",
+                "{} cannot be a step of a batch: a batch applies at one boundary, undoes what it applied when atomic, and holds no job, write of files, external call, game action, confirmation or global command",
                 decl.name
             ),
         ));
     }
     let confirm = registry.admit(id, decl, grants, true)?;
+    registry.check_available(
+        decl,
+        crate::gate::MAIN_TRACK,
+        crate::ids::InvocationId::NONE,
+    )?;
     if !step.args.contains(STEP_KEY) {
         crate::gate::read_args(decl, &step.args)?;
     }
@@ -326,7 +340,11 @@ fn check_step(
 
 /// An error of a step, said with its number.
 fn at_step(number: usize, error: &CommandError) -> CommandError {
-    built(error.code(), format!("step {number}: {}", error.0))
+    // The field at fault and the advice to retry stay.
+    let mut said = built(error.code(), format!("step {number}: {}", error.0));
+    said.0.field = error.0.field;
+    said.0.retryable = error.0.retryable;
+    said
 }
 
 /// `command.run_batch`, at the boundary of its track.
@@ -361,6 +379,7 @@ pub(crate) fn run_batch(
                         status: match applied {
                             Applied::Done => "done",
                             Applied::Unchanged => "unchanged",
+                            Applied::Pending => "pending",
                         }
                         .to_owned(),
                         result: value.to_string(),
@@ -431,6 +450,7 @@ fn run_step(
         gestures: None,
         steps: None,
         files: None,
+        invocation: ctx.site.invocation,
     };
     let applied = match decl.entry {
         Entry::Observe(handler) => handler(
@@ -463,10 +483,8 @@ fn run_step(
                 world: &mut *ctx.world,
                 steps: &mut *ctx.steps,
                 ids: &mut *ctx.ids,
-                scope: StepScope {
-                    label: decl.name,
-                    ..*scope
-                },
+                // The step is the batch's: its label is the outer command's.
+                scope: *scope,
                 gesture: None,
                 undo: None,
                 again: false,

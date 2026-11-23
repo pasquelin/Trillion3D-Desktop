@@ -118,46 +118,69 @@ impl Grants {
 
 /// A journal of the arguments of one source: canonical JSON, written by the thread that
 /// read them, off the frame; when full, the oldest arguments go, and an export says so.
+///
+/// A ring of bytes: an argument is written at the absolute position `end`, at
+/// `end % capacity` in the ring; one that would cross the end of the ring starts at its
+/// beginning, the tail left unused. Writing takes only the room asked, never moves what is
+/// kept. An argument is still kept while fewer than `capacity` bytes were written since it.
 #[derive(Debug, Default)]
 pub(crate) struct ArgsLog {
     bytes: Vec<u8>,
-    /// The absolute position of `bytes[0]`.
-    start: u64,
+    /// The absolute position of the next byte written.
+    end: u64,
+    /// The absolute position the ring started at, at its last allocation: what was written
+    /// before is lost.
+    floor: u64,
     capacity: usize,
 }
 
 impl ArgsLog {
-    /// Writes `args`; allocated at the first call of the source.
+    /// Writes `args`. The ring follows `session.args_log_bytes` (`capacity`): allocated at
+    /// the first call of the source, and again when the setting changes, what it held lost.
     pub(crate) fn write(&mut self, args: &[u8], capacity: u64) -> ArgsRef {
-        if self.capacity == 0 {
-            self.capacity = usize::try_from(capacity).unwrap_or(usize::MAX);
-            self.bytes
-                .reserve(self.capacity.min(args.len().max(1) * 64));
+        let capacity = usize::try_from(capacity).unwrap_or(usize::MAX);
+        if capacity != self.capacity {
+            self.bytes = Vec::new();
+            self.capacity = capacity;
+            self.floor = self.end;
         }
-        if args.len() > self.capacity {
+        let len = args.len();
+        if len == 0 || len > self.capacity {
             return ArgsRef::default();
         }
-        while self.bytes.len() + args.len() > self.capacity {
-            let drop = (self.bytes.len() / 2).max(1).min(self.bytes.len());
-            self.bytes.drain(..drop);
-            self.start += u64::try_from(drop).unwrap_or(0);
+        let ring = u64::try_from(self.capacity).unwrap_or(u64::MAX);
+        let mut at = self.end;
+        let mut place = usize::try_from(at % ring).unwrap_or(0);
+        if place + len > self.capacity {
+            // The tail is too short: the argument starts the next turn.
+            at += ring - u64::try_from(place).unwrap_or(0);
+            place = 0;
         }
-        let at = self.start + u64::try_from(self.bytes.len()).unwrap_or(0);
-        self.bytes.extend_from_slice(args);
-        ArgsRef {
-            at,
-            len: u32::try_from(args.len()).unwrap_or(u32::MAX),
+        if place + len > self.bytes.len() {
+            // The first turn: the ring grows up to its capacity, never past it.
+            self.bytes.resize(place + len, 0);
         }
+        self.bytes[place..place + len].copy_from_slice(args);
+        let len = u32::try_from(len).unwrap_or(u32::MAX);
+        self.end = at + u64::from(len);
+        ArgsRef { at, len }
     }
 
     /// The arguments at `reference`, when still kept.
     pub(crate) fn read(&self, reference: ArgsRef) -> Option<&[u8]> {
-        let from = usize::try_from(reference.at.checked_sub(self.start)?).ok()?;
-        let to = from + usize::try_from(reference.len).ok()?;
-        if reference.len == 0 {
+        let ring = u64::try_from(self.capacity).ok()?;
+        let len = u64::from(reference.len);
+        if len == 0
+            || ring == 0
+            || reference.at < self.floor
+            || reference.at + len > self.end
+            || self.end > reference.at + ring
+        {
             return None;
         }
-        self.bytes.get(from..to)
+        let place = usize::try_from(reference.at % ring).ok()?;
+        self.bytes
+            .get(place..place + usize::try_from(reference.len).ok()?)
     }
 }
 
@@ -168,15 +191,19 @@ pub struct CallSource {
     pub(crate) author: Author,
     pub(crate) grants: Grants,
     pub(crate) invocations: SessionCounter,
+    /// The last number given.
+    pub(crate) current: InvocationId,
     pub(crate) play_seq: u32,
     pub(crate) bindings: PlayBindings,
     pub(crate) seen_generation: Option<u64>,
     pub(crate) approved: Vec<&'static str>,
     pub(crate) args_log: ArgsLog,
-    pub(crate) request_keys: Vec<(String, Box<Envelope>)>,
+    pub(crate) request_keys: std::collections::VecDeque<(String, Box<Envelope>)>,
     pub(crate) request_keys_kept: usize,
     pub(crate) subscriptions: Vec<crate::events::SubscriptionId>,
     pub(crate) waits: Vec<crate::jobs::Waiting>,
+    /// A person at a terminal: keeps `approve`, as the interface does.
+    pub(crate) terminal: bool,
 }
 
 impl CallSource {
@@ -204,15 +231,17 @@ impl CallSource {
             },
             grants,
             invocations: SessionCounter::starting_at(1),
+            current: InvocationId::NONE,
             play_seq: 0,
             bindings: PlayBindings::default(),
             seen_generation: None,
             approved: Vec::new(),
             args_log: ArgsLog::default(),
-            request_keys: Vec::new(),
+            request_keys: std::collections::VecDeque::new(),
             request_keys_kept: 0,
             subscriptions: Vec::new(),
             waits: Vec::new(),
+            terminal,
         }
     }
 
@@ -256,9 +285,10 @@ impl CallSource {
         self.grants
     }
 
-    /// Changes the scopes: `approve` never given to an agent's origin.
+    /// Changes the scopes: `approve` never given to an agent's origin; the interface and a
+    /// terminal keep theirs.
     pub fn set_grants(&mut self, grants: Grants) {
-        self.grants = if self.origin == CallOrigin::Local {
+        self.grants = if self.origin == CallOrigin::Local || self.terminal {
             grants
         } else {
             grants.without_approve()
@@ -273,10 +303,16 @@ impl CallSource {
     /// The next number of a call.
     pub(crate) fn next_invocation(&mut self) -> InvocationId {
         let seq = self.invocations.issue();
-        InvocationId {
+        self.current = InvocationId {
             source: self.id,
             seq: u32::try_from(seq).unwrap_or(u32::MAX),
-        }
+        };
+        self.current
+    }
+
+    /// The call being checked or run: the last number given.
+    pub(crate) fn current_invocation(&self) -> InvocationId {
+        self.current
     }
 
     /// The next number of a game action of this source, set at acceptance.
@@ -289,18 +325,19 @@ impl CallSource {
     /// Remembers the envelope of a call that carried a key of request: calling again with
     /// the key gives this result instead of applying again.
     pub fn remember(&mut self, envelope: &Envelope) {
-        let Some(key) = envelope.request_key.clone() else {
-            return;
-        };
         if self.request_keys_kept == 0 || envelope.invocation.source != self.id {
             return;
         }
-        self.request_keys.retain(|(known, _)| *known != key);
-        if self.request_keys.len() >= self.request_keys_kept {
-            self.request_keys.remove(0);
+        let Some(key) = envelope.request_key.as_deref() else {
+            return;
+        };
+        self.request_keys.retain(|(known, _)| known != key);
+        // The bound may have shrunk: the oldest go until there is room for this one.
+        while self.request_keys.len() >= self.request_keys_kept {
+            self.request_keys.pop_front();
         }
         self.request_keys
-            .push((key, Box::new(envelope.duplicate())));
+            .push_back((key.to_owned(), Box::new(envelope.duplicate())));
     }
 
     /// The envelope kept for `key`.
@@ -350,5 +387,24 @@ mod tests {
         let second = log.write(b"{\"b\":22222}", 16);
         assert_eq!(log.read(first), None);
         assert_eq!(log.read(second), Some(&b"{\"b\":22222}"[..]));
+        // The ring never grows past its capacity, and keeps what fits.
+        for _ in 0..100 {
+            let kept = log.write(b"{\"c\":3}", 16);
+            assert_eq!(log.read(kept), Some(&b"{\"c\":3}"[..]));
+        }
+        assert!(log.bytes.len() <= 16);
+        // The setting changed: a new ring, the old arguments lost.
+        let before = log.write(b"{\"d\":4}", 16);
+        let after = log.write(b"{\"e\":5}", 32);
+        assert_eq!(log.read(before), None);
+        assert_eq!(log.read(after), Some(&b"{\"e\":5}"[..]));
+    }
+
+    #[test]
+    fn terminal_keeps_approve_after_set_grants() {
+        let all = Grants::NONE.grant_all().grant_approve();
+        let mut terminal = CallSource::new(2, CallOrigin::Link, all, (AuthorKind::Person, 0), true);
+        terminal.set_grants(all);
+        assert!(terminal.grants().approve());
     }
 }

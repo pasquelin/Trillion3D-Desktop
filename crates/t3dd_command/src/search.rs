@@ -59,8 +59,11 @@ fn words<'a>(text: &'a str, settings: &'a Rules) -> impl Iterator<Item = String>
         .map(|word| fold(word, settings.stemming))
 }
 
-/// The English plural brought back to the singular: `entities` → `entity`, `settings` →
-/// `setting`, `boxes` → `box`; a word of three letters or fewer is kept.
+/// The English plural and its singular brought to one form: `entities` → `entity`,
+/// `settings` → `setting`, `boxes` → `box`. A singular in `-us`, `-is` or `-as` takes the
+/// `e` its plural in `-ses` keeps (`status` and `statuses` → `statuse`, `alias` and
+/// `aliases` → `aliase`), so that `releases` and `release` still meet (`release`). A word of
+/// three letters or fewer is kept.
 fn fold(word: String, stemming: Stemming) -> String {
     if stemming == Stemming::None || word.len() <= 3 {
         return word;
@@ -73,8 +76,11 @@ fn fold(word: String, stemming: Stemming) -> String {
             return format!("{stem}{}", &suffix[..suffix.len() - 2]);
         }
     }
-    if word.ends_with("ss") || word.ends_with("us") || word.ends_with("is") {
+    if word.ends_with("ss") {
         return word;
+    }
+    if word.ends_with("us") || word.ends_with("is") || word.ends_with("as") {
+        return format!("{word}e");
     }
     match word.strip_suffix('s') {
         Some(stem) => stem.to_owned(),
@@ -126,23 +132,28 @@ impl SearchIndex {
         let mut frequencies: FastMap<String, u32> = FastMap::default();
         let mut totals = [0.0; FIELDS];
         for fields in documents {
-            let mut counts = Vec::with_capacity(FIELDS);
+            let mut counts: Vec<FastMap<String, u32>> = Vec::with_capacity(FIELDS);
             let mut lengths = [0.0; FIELDS];
-            let mut seen: Vec<String> = Vec::new();
             for (field, text) in fields.iter().enumerate() {
                 let mut count: FastMap<String, u32> = FastMap::default();
                 for word in words(text, &rules) {
                     lengths[field] += 1.0;
-                    if !seen.contains(&word) {
-                        seen.push(word.clone());
-                    }
                     *count.entry(word).or_insert(0) += 1;
                 }
                 totals[field] += lengths[field];
                 counts.push(count);
             }
-            for word in seen {
-                *frequencies.entry(word).or_insert(0) += 1;
+            // The words of the document, each once: the keys of its tables of counts, a word
+            // counted in the first field that holds it.
+            for (field, count) in counts.iter().enumerate() {
+                for word in count.keys() {
+                    if !counts[..field]
+                        .iter()
+                        .any(|before| before.contains_key(word))
+                    {
+                        *frequencies.entry(word.clone()).or_insert(0) += 1;
+                    }
+                }
             }
             index_documents.push(Document { counts, lengths });
         }
@@ -267,6 +278,29 @@ mod tests {
             },
         );
         assert!(none.search("entities", 3).iter().all(|hit| hit.rank != 1));
+    }
+
+    #[test]
+    fn plural_in_ses_meets_its_singular() {
+        for (plural, singular) in [
+            ("aliases", "alias"),
+            ("statuses", "status"),
+            ("canvases", "canvas"),
+            ("releases", "release"),
+            ("databases", "database"),
+            ("phases", "phase"),
+            ("classes", "class"),
+            ("entities", "entity"),
+        ] {
+            assert_eq!(
+                fold(plural.to_owned(), Stemming::Plural),
+                fold(singular.to_owned(), Stemming::Plural),
+                "{plural}"
+            );
+        }
+        let documents = vec![["link.alias", "Give a command an alias.", "", ""]];
+        let index = SearchIndex::build(&documents, &SearchSettings::default());
+        assert_eq!(index.search("aliases", 1)[0].rank, 0);
     }
 
     #[test]

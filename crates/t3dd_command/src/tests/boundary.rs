@@ -6,6 +6,39 @@ use crate::envelope::Status;
 use crate::gate::{CallRequest, CallTicket};
 use crate::settings::CommandSettingsChanged;
 
+/// A global command: applied in the service lot, on what it lends.
+fn world_set(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>) -> HandlerResult {
+    let value = value_as::<ValueArgs>(raw)
+        .ok_or_else(crate::gate::internal)?
+        .value;
+    let world = world_of(ctx.world()?)?;
+    world.value = value;
+    value_as_mut::<ValueResult>(out)
+        .ok_or_else(crate::gate::internal)?
+        .value = value;
+    Ok(Applied::Done)
+}
+
+static WORLD_SET: CommandDecl = CommandDecl::new(
+    "gi.set",
+    "Set the value every track shares.",
+    desc!(ValueArgs),
+    desc!(ValueResult),
+    Entry::Control(world_set),
+)
+.examples(&[Example {
+    args: "{\"value\":1}",
+    result: None,
+}])
+.plan(plan)
+.global();
+
+static WORLD_SET_OF: CommandSet = CommandSet {
+    module: Some(ModuleName("gi")),
+    commands: &[&WORLD_SET],
+    topics: &[],
+};
+
 #[test]
 fn deferred_call_returns_envelope() -> Outcome {
     let registry = registry()?;
@@ -117,7 +150,9 @@ fn full_inbound_queue_answers_busy() -> Outcome {
 
 #[test]
 fn tracks_boundaries_share_nothing() -> Outcome {
-    let registry = registry()?;
+    let registry = registry_with(&settings(), host(true), |builder| {
+        builder.add_set(&WORLD_SET_OF).map(|_| ())
+    })?;
     let mut first = Track::open(&registry, MAIN)?;
     let mut second = Track::open(&registry, TrackId::from_raw(1))?;
     let mut source = interface();
@@ -138,23 +173,50 @@ fn tracks_boundaries_share_nothing() -> Outcome {
     assert_eq!(registry.calls(MAIN).len(), 1);
     assert_eq!(registry.calls(TrackId::from_raw(1)).len(), 1);
     assert_eq!(drain(&registry).len(), 2);
-    // A global command is accepted at the main track and applied in the service lot.
+    // A global command is accepted at the boundary of the main track, never applied by a
+    // boundary of a track, and applied in the service lot on what it lends.
     let mut waiting = VecDeque::new();
-    let _ = registry.call(
+    let CallTicket::Queued(invocation) = registry.call(
         &mut source,
-        CallRequest::json("event.subscribe", "{\"topics\":[\"job.finished\"]}"),
+        CallRequest::json("gi.set", "{\"value\":7}").on(TrackId::from_raw(1)),
+    ) else {
+        return Err("queued".into());
+    };
+    let reports = std::thread::scope(|scope| {
+        let registry = &registry;
+        let one = scope.spawn(|| first.step(registry));
+        let two = scope.spawn(|| second.step(registry));
+        (one.join().ok(), two.join().ok())
+    });
+    assert_eq!(
+        (
+            reports.0.map(|report| report.applied),
+            reports.1.map(|report| report.applied)
+        ),
+        (Some(0), Some(0))
     );
+    assert_eq!((first.world.value, second.world.value), (1, 2));
+    let mut lent = TestWorld::new(&first.limits, 16);
     let report = crate::boundary::apply_global_writes(
         &registry,
         crate::boundary::GlobalInput {
-            lent: &mut first.world,
+            lent: &mut lent,
             steps: &mut first.history,
             tick: TickIndex(1),
             waiting: &mut waiting,
             ids: &mut first.commands.ids,
         },
     );
-    assert_eq!(report.applied, 0);
+    assert_eq!(report.applied, 1);
+    assert_eq!(
+        (lent.value, first.world.value, second.world.value),
+        (7, 1, 2)
+    );
+    assert!(
+        drain(&registry)
+            .iter()
+            .any(|envelope| envelope.invocation == invocation && envelope.status == Status::Done)
+    );
     Ok(())
 }
 
@@ -190,27 +252,35 @@ fn budget_defers_and_keeps_order() -> Outcome {
 fn settings_applied_next_boundary() -> Outcome {
     let registry = registry()?;
     let mut track = Track::open(&registry, MAIN)?;
+    let document = open_document(&mut track)?;
     let mut source = interface();
-    let mut values = settings();
-    values.session_calls_capacity = 2;
-    // The budget of the track comes with the version applied to its world: a new one at
-    // step k is read at step k + 1.
-    track.budget = BoundaryBudget {
-        budget_permille: 1,
-        ..BoundaryBudget::with_defaults(1)
-    };
+    let edit =
+        |value: i64| format!("{{\"document\":\"{document}\",\"value\":{value},\"phase\":\"end\"}}");
     for value in 1..=3 {
         let _ = registry.call(
             &mut source,
-            CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")),
+            CallRequest::json("demo.set_value", &edit(value)),
         );
+        track.step(&registry);
     }
+    let steps = |track: &mut Track| track.history.steps(document).map(|(steps, _)| steps.len());
+    assert_eq!(steps(&mut track), Some(3));
+    // `history.max_steps` applied by the service lot: in force from the next boundary,
+    // from the value applied, nothing given by hand.
+    let mut values = settings();
+    values.history_max_steps = 1;
+    let changed =
+        CommandSettingsChanged::default().with(crate::settings::SettingField::HistoryMaxSteps);
+    let refused = registry.apply_settings(&values, &changed);
+    assert_eq!(refused, CommandSettingsChanged::default());
+    assert_eq!(
+        steps(&mut track),
+        Some(3),
+        "nothing moves before a boundary"
+    );
+    let _ = registry.call(&mut source, CallRequest::json("demo.set_value", &edit(4)));
     track.step(&registry);
-    assert_eq!(track.world.value, 1);
-    track.budget.budget_permille = 0;
-    registry.apply_settings(&values, &CommandSettingsChanged::ALL);
-    track.step(&registry);
-    assert_eq!(track.world.value, 3);
+    assert_eq!(steps(&mut track), Some(1));
     Ok(())
 }
 
@@ -334,21 +404,20 @@ fn two_calls_same_objects_two_steps_and_selective_blocked() -> Outcome {
     let mut track = Track::open(&registry, MAIN)?;
     let document = open_document(&mut track)?;
     let mut agent = interface();
-    for value in [1, 2, 3] {
+    for value in [1, 2] {
         let _ = registry.call(
             &mut agent,
             CallRequest::json(
                 "demo.set_value",
-                &format!("{{\"document\":\"{document}\",\"value\":{value},\"phase\":\"update\"}}"),
+                &format!("{{\"document\":\"{document}\",\"value\":{value},\"phase\":\"end\"}}"),
             ),
         );
         track.step(&registry);
     }
     let _ = drain(&registry);
-    // A command of gesture with `update` alone opens its own gesture, one per call source
-    // and label: these three were closed by none, so they made one step.
+    // Two calls on the same object, each a gesture closed by its own `end`: two steps.
     let (steps, _) = track.history.steps(document).ok_or("a history")?;
-    assert!(!steps.is_empty());
+    assert_eq!(steps.len(), 2);
     let first = steps[0].number.0;
     let _ = registry.call(
         &mut agent,

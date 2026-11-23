@@ -63,7 +63,9 @@ fn events_ordered_per_topic_and_gap_reported() -> Outcome {
         !registry.emit(topic, MAIN, TickIndex(0), invocation, [0; 6]),
         "nobody listens: nothing built"
     );
-    registry.subscribe(&[topic]).ok_or("subscribed")?;
+    registry
+        .subscribe(crate::ids::SourceId::live(1), &[topic])
+        .ok_or("subscribed")?;
     let mut sorter = registry.event_sorter().ok_or("one sorter")?;
     assert!(registry.event_sorter().is_none());
     for word in 0..10 {
@@ -202,7 +204,7 @@ fn commands_from_systems_run_on_the_world() -> Outcome {
         type Result = crate::commands::NoResult;
         const DECL: &'static CommandDecl = &DEMO_MOVE;
     }
-    const _: () = assert!(<Move as crate::decl::TypedCommand>::SENDABLE_BY_SYSTEMS);
+    impl crate::decl::SystemSendable for Move {}
     let registry = registry()?;
     let limits = PlayLimits::with_rules(STEPS_PER_SECOND);
     let mut world = TestWorld::new(&limits, 16);
@@ -251,9 +253,35 @@ fn play_log_replays_the_actions_of_a_step() -> Outcome {
     ));
     let limits = PlayLimits::with_rules(STEPS_PER_SECOND);
     let mut world = TestWorld::new(&limits, 16);
-    let report = crate::play_log::replay_logged_inputs(&registry, &log, TickIndex(3), &mut world);
+    let report =
+        crate::play_log::replay_logged_inputs(&registry, &mut log, TickIndex(3), &mut world);
     assert_eq!((report.replayed, world.value), (1, 2));
     assert_eq!(log.floor(), Some(TickIndex(3)));
+    // Full, the oldest step goes whole; a step bigger than the journal is never a floor.
+    for _ in 0..7 {
+        assert!(log.record(TickIndex(3), id, &stamp, &MoveArgs { dx: 1 }));
+    }
+    assert!(log.record(TickIndex(4), id, &stamp, &MoveArgs { dx: 1 }));
+    assert_eq!((log.len(), log.floor()), (1, Some(TickIndex(4))));
+    for _ in 0..8 {
+        assert!(log.record(TickIndex(5), id, &stamp, &MoveArgs { dx: 1 }));
+    }
+    assert!(log.record(TickIndex(5), id, &stamp, &MoveArgs { dx: 1 }));
+    assert_eq!(log.floor(), None);
+    assert!(log.record(TickIndex(6), id, &stamp, &MoveArgs { dx: 1 }));
+    assert_eq!(log.floor(), Some(TickIndex(6)));
+    // The replay of a step allocates nothing.
+    let mut log = crate::play_log::PlayLog::new(&registry, 8);
+    for tick in 0..4 {
+        assert!(log.record(TickIndex(tick), id, &stamp, &MoveArgs { dx: 1 }));
+    }
+    let mut replayed = crate::play_log::ReplayReport::default();
+    let allocations = allocation_counter::measure(|| {
+        replayed =
+            crate::play_log::replay_logged_inputs(&registry, &mut log, TickIndex(2), &mut world);
+    })
+    .count_total;
+    assert_eq!((allocations, replayed.replayed), (0, 1));
     Ok(())
 }
 

@@ -91,6 +91,12 @@ fn job_resumes_from_checkpoint() -> Outcome {
         last.result_as::<ValueResult>().map(|result| result.value),
         Some(3)
     );
+    // Resumed and ended: no checkpoint is left.
+    assert!(
+        registry
+            .checkpoints(&mut StorageCalls::immediate(registry.storage()))?
+            .is_empty()
+    );
     Ok(())
 }
 
@@ -163,5 +169,187 @@ fn job_without_runner_fails() -> Outcome {
     assert!(
         matches!(refused, CallTicket::Ready(envelope) if envelope.error_code() == Some(crate::codes::UNAVAILABLE))
     );
+    Ok(())
+}
+
+#[test]
+fn job_wait_answers_pending_then_once() -> Outcome {
+    let mut one = settings();
+    one.max_waiting_calls = 1;
+    let registry = registry_with(&one, host(true), |_| Ok(()))?;
+    let runner = shared_runner(&registry);
+    let job = start(&registry)?;
+    let mut source = interface();
+    let wait = format!("{{\"id\":\"{job}\",\"wait_ms\":500}}");
+    let first = registry
+        .call(&mut source, CallRequest::json("job.wait", &wait))
+        .ready()
+        .ok_or("now")?;
+    assert_eq!(first.status, Status::Pending, "{first:?}");
+    // The table of waits is bounded by `link.max_waiting_calls`.
+    let second = registry
+        .call(&mut source, CallRequest::json("job.wait", &wait))
+        .ready()
+        .ok_or("now")?;
+    assert_eq!(second.error_code(), Some(crate::codes::BUSY));
+    while runner.run_once(&registry) > 0 {}
+    let answers = registry.service_waits(&mut source);
+    assert_eq!(answers.len(), 1);
+    assert_eq!(answers[0].invocation, first.invocation);
+    assert!(
+        answers[0]
+            .to_json(&registry)
+            .contains("\"state\":\"finished\"")
+    );
+    assert!(registry.service_waits(&mut source).is_empty(), "one answer");
+    // A job started with a wait answers under its own call once it ends: its final
+    // envelope, the one answer; the wait is dropped.
+    let _ = drain(&registry);
+    let CallTicket::Queued(invocation) =
+        registry.call(&mut source, CallRequest::json("demo.run", "{}").wait(500))
+    else {
+        return Err("queued".into());
+    };
+    assert_eq!(source.waits.len(), 1);
+    while runner.run_once(&registry) > 0 {}
+    let ended = drain(&registry);
+    assert_eq!(
+        ended
+            .iter()
+            .filter(|answer| answer.invocation == invocation)
+            .map(|answer| answer.status)
+            .collect::<Vec<_>>(),
+        [Status::Done]
+    );
+    assert!(registry.service_waits(&mut source).is_empty());
+    assert!(source.waits.is_empty());
+    Ok(())
+}
+
+#[test]
+fn checkpoint_named_by_its_job_and_erased_at_its_end() -> Outcome {
+    let registry = registry()?;
+    let runner = shared_runner(&registry);
+    let job = start(&registry)?;
+    runner.run_once(&registry);
+    let mut files = StorageCalls::immediate(registry.storage());
+    let checkpoints = registry.checkpoints(&mut files)?;
+    assert_eq!(checkpoints.len(), 1);
+    let name = checkpoints[0].path.file_name().to_owned();
+    let own = format!("{:032x}-{job}", crate::persist::process_token());
+    assert!(name.starts_with(&own), "{name}");
+    // It carries the fingerprint of the project.
+    let text = files
+        .read(&checkpoints[0].path)
+        .map_err(|error| error.cause)?;
+    assert!(
+        String::from_utf8_lossy(&text).contains("project\t0000000000007e57"),
+        "{}",
+        String::from_utf8_lossy(&text)
+    );
+    while runner.run_once(&registry) > 0 {}
+    assert!(
+        registry.checkpoints(&mut files)?.is_empty(),
+        "erased at its end"
+    );
+    Ok(())
+}
+
+#[test]
+fn checkpoints_bounded_by_checkpoint_kept() -> Outcome {
+    let mut one = settings();
+    one.job_checkpoint_kept = 1;
+    let registry = registry_with(&one, host(true), |_| Ok(()))?;
+    let runner = shared_runner(&registry);
+    let first = start(&registry)?;
+    let second = start(&registry)?;
+    runner.run_once(&registry);
+    registry.cancel_job(first)?;
+    registry.cancel_job(second)?;
+    while runner.run_once(&registry) > 0 {}
+    let kept = registry.checkpoints(&mut StorageCalls::immediate(registry.storage()))?;
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    Ok(())
+}
+
+/// A runner that takes no job.
+struct Refusing;
+
+impl BackgroundRunner for Refusing {
+    fn spawn(&self, job: JobTask) -> Result<(), Box<crate::jobs::SpawnRefused>> {
+        Err(Box::new(crate::jobs::SpawnRefused {
+            task: job,
+            error: CommandError::new(
+                crate::codes::UNAVAILABLE,
+                t3dd_base::message!("the runner is stopping"),
+            ),
+        }))
+    }
+}
+
+#[test]
+fn refused_spawn_gives_its_place_back() -> Outcome {
+    let mut one = settings();
+    one.job_max_running = 1;
+    let registry = registry_with(&one, host(true), |_| Ok(()))?;
+    registry.set_runner(Box::new(Refusing));
+    let mut source = interface();
+    // Each call is told why; none finds the table full of jobs that never ran.
+    for _ in 0..3 {
+        let answer = registry
+            .call(&mut source, CallRequest::json("demo.run", "{}"))
+            .ready()
+            .ok_or("now")?;
+        assert_eq!(
+            answer.error_code(),
+            Some(crate::codes::UNAVAILABLE),
+            "{answer:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn pause_and_resume_racing_the_runner_lose_no_job() -> Outcome {
+    let registry = registry()?;
+    let runner = shared_runner(&registry);
+    let job = start(&registry)?;
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for _ in 0..500 {
+                let _paused = registry.pause_job(job).is_ok();
+                let _resumed = registry.resume_job(job).is_ok();
+            }
+        });
+        for _ in 0..2000 {
+            runner.run_once(&registry);
+        }
+    });
+    // Resumed for good: the job is taken again and ends, never left parked.
+    registry.resume_job(job)?;
+    for _ in 0..100 {
+        if runner.run_once(&registry) == 0 {
+            break;
+        }
+    }
+    let info = registry.job_info(job).ok_or("kept")?;
+    assert_eq!(info.state, JobState::Finished);
+    Ok(())
+}
+
+#[test]
+fn ends_delivered_past_a_full_outbound_queue_are_never_lost() -> Outcome {
+    let mut small = settings();
+    small.outbound_capacity = 16;
+    let registry = registry_with(&small, host(true), |_| Ok(()))?;
+    let runner = shared_runner(&registry);
+    let jobs = (0..24)
+        .map(|_| start(&registry))
+        .collect::<Result<Vec<_>, _>>()?;
+    // The endpoint is slow: nothing read while every job ends.
+    while runner.run_once(&registry) > 0 {}
+    let ended = drain(&registry);
+    assert_eq!(ended.len(), jobs.len());
+    assert!(ended.iter().all(|envelope| envelope.status == Status::Done));
     Ok(())
 }

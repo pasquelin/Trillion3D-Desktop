@@ -5,11 +5,10 @@
 //! phase. The context of a handler carries neither the surface nor the client.
 
 use core::fmt::Write as _;
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::Ordering;
 
 use serde::de::DeserializeSeed;
 use t3dd_base::{BuiltDetail, MessageTemplate, PlayerId, RationalTime, TickIndex, TrackId};
-use t3dd_collections::BoundedQueue;
 use t3dd_reflect::{NameRule, Reflect, ReflectSeed, UnknownFields, ValueToSerde};
 
 use crate::codes;
@@ -18,7 +17,7 @@ use crate::decl::{
     Applied, CommandDecl, CommandId, Entry, Phase, Plan, PlayKind, Scope, WhenModuleOff,
 };
 use crate::endpoint::{CallSource, Grants};
-use crate::envelope::{CallKind, Envelope, Status, Warnings};
+use crate::envelope::{Envelope, Status, Warnings};
 use crate::error::{BUILT, CommandError, built};
 use crate::ids::{CallOrigin, InvocationId, SourceId, StepGroup};
 use crate::play::{DateKind, DateTarget, PlayStamp, StampTarget, TimeBaseIndex};
@@ -159,78 +158,207 @@ pub const MAIN_TRACK: TrackId = TrackId::from_raw(0);
 
 /// The confirmations that wait for a person: fixed places, each a box of one call.
 pub(crate) struct Confirmations {
-    slots: Box<[ConfirmSlot]>,
+    /// The places, as many as `confirmation.max_pending`; taken and given back under the
+    /// lock, by the gate and the endpoints only, never by a frame.
+    table: std::sync::Mutex<ConfirmTable>,
 }
 
-struct ConfirmSlot {
-    generation: AtomicU32,
-    call: BoundedQueue<Box<Envelope>>,
-    expires_ns: AtomicU64,
+#[derive(Default)]
+struct ConfirmTable {
+    places: Vec<Option<Parked>>,
+    /// The number of the next token.
+    next: u32,
+}
+
+/// A call waiting for a person.
+struct Parked {
+    token: u64,
+    call: Box<Envelope>,
+    expires_ns: u64,
+    /// What the call would do, said with the request.
+    plan: String,
+    /// A person approved: its source takes it again, with itself (`service_waits`).
+    approved: bool,
+}
+
+/// A call parked, as `confirmation.list` reads it.
+pub(crate) struct ParkedView {
+    pub(crate) token: u64,
+    pub(crate) command: Option<CommandId>,
+    pub(crate) plan: String,
 }
 
 impl Confirmations {
     pub(crate) fn new(count: u32) -> Self {
+        let mut table = ConfirmTable::default();
+        table
+            .places
+            .resize_with(usize::try_from(count.max(1)).unwrap_or(1), || None);
         Self {
-            slots: (0..count.max(1))
-                .map(|_| ConfirmSlot {
-                    generation: AtomicU32::new(0),
-                    call: BoundedQueue::new(core::num::NonZeroUsize::MIN),
-                    expires_ns: AtomicU64::new(0),
-                })
-                .collect(),
+            table: std::sync::Mutex::new(table),
         }
     }
 
-    /// Parks a call until a person approves; its token, or `None` when every place is
-    /// taken.
-    fn park(&self, call: Box<Envelope>, now_ns: u64, ttl_ns: u64) -> Result<u64, Box<Envelope>> {
-        let mut call = call;
-        for (index, slot) in self.slots.iter().enumerate() {
-            if slot.expires_ns.load(Ordering::Acquire) <= now_ns {
-                drop(slot.call.pop());
-            }
-            match slot.call.push(call) {
-                Ok(()) => {
-                    let generation = slot.generation.fetch_add(1, Ordering::AcqRel) + 1;
-                    slot.expires_ns
-                        .store(now_ns.saturating_add(ttl_ns), Ordering::Release);
-                    let index = u64::try_from(index).unwrap_or(u64::MAX);
-                    return Ok((index << 32) | u64::from(generation));
-                }
-                Err(back) => call = back,
+    /// Takes the expired calls out, for their callers to be told.
+    #[expect(
+        clippy::vec_box,
+        reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
+    )]
+    fn expire(table: &mut ConfirmTable, now_ns: u64, out: &mut Vec<Box<Envelope>>) {
+        for place in &mut table.places {
+            if place
+                .as_ref()
+                .is_some_and(|parked| parked.expires_ns <= now_ns)
+                && let Some(parked) = place.take()
+            {
+                out.push(parked.call);
             }
         }
-        Err(call)
+    }
+
+    /// Parks a call until a person approves: its token, or the call back when every place
+    /// is taken. The calls past their time are given back in `expired`.
+    #[expect(
+        clippy::vec_box,
+        reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
+    )]
+    fn park(
+        &self,
+        call: Box<Envelope>,
+        plan: String,
+        now_ns: u64,
+        ttl_ns: u64,
+        expired: &mut Vec<Box<Envelope>>,
+    ) -> Result<u64, Box<Envelope>> {
+        let Ok(mut table) = self.table.lock() else {
+            return Err(call);
+        };
+        Self::expire(&mut table, now_ns, expired);
+        let Some(rank) = table.places.iter().position(Option::is_none) else {
+            return Err(call);
+        };
+        table.next = table.next.wrapping_add(1).max(1);
+        let token = (u64::try_from(rank).unwrap_or(u64::MAX) << 32) | u64::from(table.next);
+        table.places[rank] = Some(Parked {
+            token,
+            call,
+            expires_ns: now_ns.saturating_add(ttl_ns),
+            plan,
+            approved: false,
+        });
+        Ok(token)
     }
 
     /// Takes the call of `token`, when it still waits.
     pub(crate) fn take(&self, token: u64, now_ns: u64) -> Option<Box<Envelope>> {
-        let slot = self.slots.get(usize::try_from(token >> 32).ok()?)?;
-        let generation = u32::try_from(token & u64::from(u32::MAX)).ok()?;
-        if slot.generation.load(Ordering::Acquire) != generation
-            || slot.expires_ns.load(Ordering::Acquire) <= now_ns
+        let mut table = self.table.lock().ok()?;
+        let place = table
+            .places
+            .iter_mut()
+            .find(|place| place.as_ref().is_some_and(|parked| parked.token == token))?;
+        if place
+            .as_ref()
+            .is_some_and(|parked| parked.expires_ns <= now_ns)
         {
             return None;
         }
-        slot.call.pop()
+        place.take().map(|parked| parked.call)
     }
 
-    /// The tokens waiting, with their commands.
-    pub(crate) fn waiting(&self, now_ns: u64) -> Vec<(u64, Option<CommandId>)> {
-        self.slots
-            .iter()
-            .enumerate()
-            .filter(|(_, slot)| {
-                !slot.call.is_empty() && slot.expires_ns.load(Ordering::Acquire) > now_ns
+    /// Marks the call of `token` approved: its source takes it again. Its command.
+    fn approve(&self, token: u64, now_ns: u64) -> Option<Option<CommandId>> {
+        let mut table = self.table.lock().ok()?;
+        let parked = table
+            .places
+            .iter_mut()
+            .flatten()
+            .find(|parked| parked.token == token && parked.expires_ns > now_ns)?;
+        parked.approved = true;
+        Some(parked.call.command)
+    }
+
+    /// The calls of `source` a person approved, and those past their time.
+    #[expect(
+        clippy::vec_box,
+        reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
+    )]
+    fn take_settled(
+        &self,
+        source: crate::ids::SourceId,
+        now_ns: u64,
+    ) -> (Vec<Box<Envelope>>, Vec<Box<Envelope>>) {
+        let (mut approved, mut expired) = (Vec::new(), Vec::new());
+        if let Ok(mut table) = self.table.lock() {
+            Self::expire(&mut table, now_ns, &mut expired);
+            for place in &mut table.places {
+                if place.as_ref().is_some_and(|parked| {
+                    parked.approved && parked.call.invocation.source == source
+                }) && let Some(parked) = place.take()
+                {
+                    approved.push(parked.call);
+                }
+            }
+        }
+        (approved, expired)
+    }
+
+    /// Takes the size of `confirmation.max_pending`: the calls past a smaller table are
+    /// given back, for their callers to be told.
+    #[expect(
+        clippy::vec_box,
+        reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
+    )]
+    pub(crate) fn resize(&self, count: u32, out: &mut Vec<Box<Envelope>>) {
+        let Ok(mut table) = self.table.lock() else {
+            return;
+        };
+        let count = usize::try_from(count.max(1)).unwrap_or(1);
+        if table.places.len() == count {
+            return;
+        }
+        if table.places.len() > count {
+            out.extend(
+                table
+                    .places
+                    .drain(count..)
+                    .flatten()
+                    .map(|parked| parked.call),
+            );
+        } else {
+            table.places.resize_with(count, || None);
+        }
+    }
+
+    /// How many calls wait for a person: counted in place.
+    pub(crate) fn count(&self, now_ns: u64) -> usize {
+        self.table.lock().map_or(0, |table| {
+            table
+                .places
+                .iter()
+                .flatten()
+                .filter(|parked| parked.expires_ns > now_ns && !parked.approved)
+                .count()
+        })
+    }
+
+    /// The calls waiting, with their commands and plans.
+    pub(crate) fn waiting(&self, now_ns: u64) -> Vec<ParkedView> {
+        self.table
+            .lock()
+            .map(|table| {
+                table
+                    .places
+                    .iter()
+                    .flatten()
+                    .filter(|parked| parked.expires_ns > now_ns && !parked.approved)
+                    .map(|parked| ParkedView {
+                        token: parked.token,
+                        command: parked.call.command,
+                        plan: parked.plan.clone(),
+                    })
+                    .collect()
             })
-            .map(|(index, slot)| {
-                let index = u64::try_from(index).unwrap_or(u64::MAX);
-                (
-                    (index << 32) | u64::from(slot.generation.load(Ordering::Acquire)),
-                    None,
-                )
-            })
-            .collect()
+            .unwrap_or_default()
     }
 }
 
@@ -307,23 +435,7 @@ impl Registry {
             ));
         }
         let mut confirm = self.admit(id, decl, source.grants, decl.gate_check.is_none())?;
-        if let Some(available) = decl.available {
-            let mut warnings = Warnings::default();
-            let ctx = ObserveCtx {
-                site: CallSite {
-                    registry: self,
-                    track: envelope.track,
-                    tick: TickIndex(0),
-                    warnings: &mut warnings,
-                    source: None,
-                    gestures: None,
-                    steps: None,
-                    files: None,
-                },
-                world: None,
-            };
-            available(&ctx)?;
-        }
+        self.check_available(decl, envelope.track, envelope.invocation)?;
         // 4. The arguments, then the stamp of a game action.
         let args = match &request.args {
             CallArgs::Json(text) => read_args(decl, text)?,
@@ -342,6 +454,34 @@ impl Registry {
             confirm = check(self, args.as_ref(), source.grants)?;
         }
         self.finish_check(source, request, envelope, decl, id, args, confirm)
+    }
+
+    /// The dynamic condition of `decl`, when it declares one.
+    pub(crate) fn check_available(
+        &self,
+        decl: &'static CommandDecl,
+        track: TrackId,
+        invocation: InvocationId,
+    ) -> Result<(), CommandError> {
+        let Some(available) = decl.available else {
+            return Ok(());
+        };
+        let mut warnings = Warnings::default();
+        let ctx = ObserveCtx {
+            site: CallSite {
+                registry: self,
+                track,
+                tick: TickIndex(0),
+                warnings: &mut warnings,
+                source: None,
+                gestures: None,
+                steps: None,
+                files: None,
+                invocation,
+            },
+            world: None,
+        };
+        available(&ctx)
     }
 
     /// Whether `grants` hold the class `effect`: `true` when it waits for a person.
@@ -424,6 +564,20 @@ impl Registry {
         args: Box<dyn Reflect>,
         confirm: bool,
     ) -> Result<Checked, CommandError> {
+        envelope.grants = source.grants;
+        // A game action of a solo world (one player, a local origin) pays its stamp only:
+        // neither a copy in JSON nor a place in the journal.
+        let solo_play = decl.play == PlayKind::Input
+            && source.origin != CallOrigin::Network
+            && self
+                .track(envelope.track)
+                .is_some_and(|inbound| inbound.players.issued() <= 1);
+        if solo_play {
+            envelope.args = Some(args);
+            envelope.result = Some((decl.result.default_value.ok_or_else(internal)?)());
+            envelope.stamp = Some(self.stamp(source, request, envelope.track)?);
+            return Ok(Checked::Run(decl));
+        }
         let canonical = if crate::batch::carries_nested_args(decl) {
             let mut value = serde_json::to_value(ValueToSerde(args.as_ref())).unwrap_or_default();
             crate::batch::nested_args_as_objects(decl, &mut value);
@@ -463,36 +617,54 @@ impl Registry {
     ) -> CommandError {
         let now = self.clock.now().0;
         let ttl = u64::from(LiveSettings::get(&self.live.confirmation_ttl_ms)) * NS_PER_MS;
-        let parked = Box::new(Envelope {
-            invocation: envelope.invocation,
-            command: envelope.command,
-            status: Status::Pending,
-            result: envelope.result.take(),
-            error: None,
-            track: envelope.track,
-            applied_at_tick: None,
-            stamp: envelope.stamp,
-            late_by: 0,
-            undo: None,
-            job: None,
-            dry_run: false,
-            warnings: Warnings::default(),
-            events_after: 0,
-            request_key: envelope.request_key.clone(),
-            args: envelope.args.take(),
-            origin: envelope.origin,
-            author: envelope.author,
-            group: envelope.group,
-            kind: CallKind::Surface,
-            args_ref: envelope.args_ref,
-        });
-        match self.confirmations.park(parked, now, ttl) {
-            Ok(token) => CommandError::built(
-                codes::NEEDS_CONFIRMATION,
-                &NEEDS_CONFIRMATION,
-                format!("{} waits for a person to confirm it", decl.name),
-                vec![("token", BuiltDetail::Text(format!("{token:x}")))],
-            ),
+        // The plan goes with the request: a person decides on what the call would do.
+        let plan = {
+            let mut probe = Envelope::new(
+                envelope.invocation,
+                envelope.track,
+                envelope.origin,
+                envelope.author,
+            );
+            probe.args = envelope.args.as_deref().and_then(|args| {
+                let mut copy = (decl.args.default_value?)();
+                t3dd_reflect::copy_value(copy.as_mut(), args).ok()?;
+                Some(copy)
+            });
+            self.plan_now(&mut probe, decl, None);
+            probe
+                .result_as::<crate::decl::Plan>()
+                .map(|plan| plan.summary.clone())
+                .unwrap_or_default()
+        };
+        let parked = envelope.hand_over();
+        let mut expired = Vec::new();
+        let parked = self
+            .confirmations
+            .park(parked, plan.clone(), now, ttl, &mut expired);
+        self.tell_expired(expired);
+        match parked {
+            Ok(token) => {
+                self.emit_core(
+                    crate::events::CoreTopic::ConfirmationRequested,
+                    envelope.track,
+                    TickIndex(0),
+                    envelope.invocation,
+                    [
+                        token,
+                        envelope.command.map_or(u64::MAX, |id| u64::from(id.0)),
+                        0,
+                    ],
+                );
+                CommandError::built(
+                    codes::NEEDS_CONFIRMATION,
+                    &NEEDS_CONFIRMATION,
+                    format!("{} waits for a person to confirm it", decl.name),
+                    vec![
+                        ("token", BuiltDetail::Text(format!("{token:x}"))),
+                        ("plan", BuiltDetail::Text(plan)),
+                    ],
+                )
+            }
             Err(_) => CommandError::built(
                 codes::BUSY,
                 &BUILT,
@@ -503,25 +675,78 @@ impl Registry {
         }
     }
 
-    /// Approves a parked call: it is dispatched as its caller sent it; its envelope goes
-    /// to its caller through the outbound queue.
-    pub(crate) fn approve(&self, token: u64) -> Result<InvocationId, CommandError> {
-        let envelope = self.take_confirmation(token)?;
-        let invocation = envelope.invocation;
-        let decl = envelope
-            .command
-            .and_then(|id| self.decl(id))
-            .ok_or_else(internal)?;
-        if let CallTicket::Ready(done) = self.dispatch(envelope, decl, None, 0) {
-            self.deliver(done);
+    /// Tells the callers of the calls a person did not confirm in time.
+    #[expect(
+        clippy::vec_box,
+        reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
+    )]
+    pub(crate) fn tell_expired(&self, expired: Vec<Box<Envelope>>) {
+        for mut call in expired {
+            call.fail(CommandError::new(
+                codes::CONFIRMATION_EXPIRED,
+                t3dd_base::message!("no person confirmed the call in time"; hint_command = "confirmation.list"),
+            ));
+            self.deliver(call);
         }
-        Ok(invocation)
+    }
+
+    /// Approves a parked call: its source takes it again and dispatches it with itself, at
+    /// its next service (`service_waits`); the command approved joins what it may call.
+    pub(crate) fn approve(&self, token: u64) -> Result<InvocationId, CommandError> {
+        let now = self.clock.now().0;
+        self.confirmations
+            .approve(token, now)
+            .ok_or_else(|| built(codes::NOT_FOUND, format!("no confirmation {token:x} waits")))?;
+        self.emit_core(
+            crate::events::CoreTopic::ConfirmationResolved,
+            MAIN_TRACK,
+            TickIndex(0),
+            InvocationId::NONE,
+            [token, 1, 0],
+        );
+        self.wake();
+        Ok(InvocationId::NONE)
+    }
+
+    /// The calls of `source` a person approved, dispatched with it; the calls past their
+    /// time told. What `service_waits` does first.
+    #[expect(
+        clippy::vec_box,
+        reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
+    )]
+    pub(crate) fn service_confirmations(
+        &self,
+        source: &mut CallSource,
+        answered: &mut Vec<Box<Envelope>>,
+    ) {
+        let (approved, expired) = self
+            .confirmations
+            .take_settled(source.id(), self.clock.now().0);
+        self.tell_expired(expired);
+        for call in approved {
+            let Some(decl) = call.command.and_then(|id| self.decl(id)) else {
+                continue;
+            };
+            if !source.approved.contains(&decl.name) {
+                source.approved.push(decl.name);
+            }
+            if let CallTicket::Ready(done) = self.dispatch(call, decl, Some(&mut *source), 0) {
+                answered.push(done);
+            }
+        }
     }
 
     /// Rejects a parked call: its caller gets `cancelled`.
     pub(crate) fn reject(&self, token: u64) -> Result<InvocationId, CommandError> {
         let mut envelope = self.take_confirmation(token)?;
         let invocation = envelope.invocation;
+        self.emit_core(
+            crate::events::CoreTopic::ConfirmationResolved,
+            envelope.track,
+            TickIndex(0),
+            invocation,
+            [token, 0, 0],
+        );
         envelope.fail(CommandError::new(
             codes::CANCELLED,
             t3dd_base::message!("a person refused the command"),
@@ -540,9 +765,10 @@ impl Registry {
     /// Puts an envelope in the outbound queue for its caller, off the frame.
     pub(crate) fn deliver(&self, envelope: Box<Envelope>) {
         if let Err(envelope) = self.outbound.push(envelope) {
-            // Off the frame, the endpoint may wait for a place: it is the one consumer,
-            // so a full queue means it is slow; the envelope is dropped only past it.
-            drop(envelope);
+            // Off the frame: a slow endpoint finds it after the queue, never lost.
+            if let Ok(mut overflow) = self.overflow.lock() {
+                overflow.push_back(envelope);
+            }
         }
         self.wake();
     }
@@ -560,6 +786,20 @@ impl Registry {
             Some(date) => self.resolve_date(date)?,
         };
         let (player, stamp_source, seq) = match request.recorded {
+            // A recorded stamp comes from a replay of a script only: a call never names
+            // the author of another; and never the world as a player.
+            Some(_) if source.id.run == 0 => {
+                return Err(built(
+                    codes::PERMISSION_DENIED,
+                    "only a replay of a script gives a recorded stamp".to_owned(),
+                ));
+            }
+            Some(recorded) if recorded.player == PlayerId::WORLD => {
+                return Err(crate::boundary::play_error(
+                    crate::play::Admission::UnknownPlayer,
+                    false,
+                ));
+            }
             Some(recorded) => (recorded.player, recorded.source, recorded.seq),
             None => (
                 source.bindings.player(track),
@@ -652,6 +892,20 @@ impl Registry {
             || matches!(decl.entry, Entry::Persist(_) | Entry::Background { .. });
         if to_job && !envelope.dry_run {
             self.start_job(&mut envelope, decl, wait_ms);
+            // A caller that waits gets one answer: the final envelope when the job ends in
+            // time, its `pending` at the deadline otherwise.
+            if let (Some(job), Some(deadline), Some(source)) =
+                (envelope.job, self.wait_deadline(wait_ms), source)
+                && envelope.status == Status::Pending
+                && self.register_wait(
+                    source,
+                    envelope.invocation,
+                    deadline,
+                    crate::jobs::WaitOn::Job { job, report: false },
+                )
+            {
+                return CallTicket::Queued(envelope.invocation);
+            }
             return CallTicket::Ready(envelope);
         }
         if decl.phase == Phase::Immediate {
@@ -720,6 +974,7 @@ impl Registry {
                     gestures: None,
                     steps: None,
                     files: None,
+                    invocation: envelope.invocation,
                 },
                 world,
             };
@@ -762,6 +1017,7 @@ impl Registry {
             gestures: None,
             steps: None,
             files: None,
+            invocation: envelope.invocation,
         };
         let outcome = match decl.entry {
             Entry::Observe(handler) => handler(
@@ -798,6 +1054,7 @@ pub(crate) fn finish(envelope: &mut Envelope, outcome: Result<Applied, CommandEr
     match outcome {
         Ok(Applied::Done) => envelope.status = Status::Done,
         Ok(Applied::Unchanged) => envelope.status = Status::Unchanged,
+        Ok(Applied::Pending) => envelope.status = Status::Pending,
         Err(error) => envelope.fail(error),
     }
 }

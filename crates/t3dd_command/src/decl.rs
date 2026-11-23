@@ -280,6 +280,9 @@ pub enum Applied {
     Done,
     /// Nothing to do: the state was already the target; no step, no event.
     Unchanged,
+    /// The answer comes later, under the same invocation: a bounded wait registered with
+    /// the source of the call.
+    Pending,
 }
 
 /// What a handler answers.
@@ -418,6 +421,9 @@ pub struct CommandDecl {
     pub when_module_off: WhenModuleOff,
     /// Whether it touches the piloting itself: the scope `admin` is required too.
     pub admin: bool,
+    /// An `external` command that may lose data outside the engine (a delete on a service):
+    /// said to MCP (`destructiveHint`). A `destroy` command always is.
+    pub destructive: bool,
     /// Whether calling again with the same arguments changes nothing more.
     pub idempotent: bool,
     /// Whether its handler and result allocate nothing on the frame.
@@ -476,6 +482,7 @@ impl CommandDecl {
             requires: Capabilities::NONE,
             when_module_off: WhenModuleOff::Refuse,
             admin: false,
+            destructive: false,
             idempotent: false,
             alloc_free: false,
             play: PlayKind::None,
@@ -548,6 +555,14 @@ impl CommandDecl {
     pub const fn admin(self) -> Self {
         Self {
             admin: true,
+            ..self
+        }
+    }
+
+    /// An `external` command that may lose data outside the engine.
+    pub const fn destructive(self) -> Self {
+        Self {
+            destructive: true,
             ..self
         }
     }
@@ -701,13 +716,19 @@ pub trait TypedCommand: 'static {
     type Result: Reflected;
     /// The declaration.
     const DECL: &'static CommandDecl;
-    /// Whether a system may send it: only commands of scope `track`. `send` checks it in a
-    /// constant block, so a setting written by a system does not compile.
-    const SENDABLE_BY_SYSTEMS: bool = matches!(Self::DECL.scope, Scope::Track);
 }
 
-/// A command a system may send: the macro implements it for `scope = track` only.
-pub trait SystemSendable: TypedCommand {}
+/// A command a system may send: the macro implements it for `scope = track` only. The
+/// rule is here, once: `run_sent` (and `DeferredWriter::send`) evaluate `TRACK_ONLY`, so a
+/// command of scope `global` marked sendable, a setting written by a system, does not
+/// compile.
+pub trait SystemSendable: TypedCommand {
+    /// Evaluated where the command is sent: fails the build for a `global` command.
+    const TRACK_ONLY: () = assert!(
+        matches!(Self::DECL.scope, Scope::Track),
+        "a system sends commands of its track only"
+    );
+}
 
 /// A game action. Not sealable (the macro writes the implementation in the game's crate):
 /// the table of lanes, built from the declarations, is the guard of the paired shortcut.

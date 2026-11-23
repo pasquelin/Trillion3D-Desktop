@@ -276,3 +276,129 @@ fn bounds_trim_the_oldest_steps() -> Outcome {
     assert_eq!(store.steps(id).map(|(steps, _)| steps.len()), Some(2));
     Ok(())
 }
+
+#[test]
+fn group_undo_refused_under_a_newer_step() -> Outcome {
+    let mut store = HistoryStore::new(bounds());
+    let mut documents = OpenDocuments::default();
+    let id = document(0);
+    open(&mut documents, id);
+    let group = StepGroup::Batch(BatchId(3));
+    set(&mut documents, id, 5);
+    store.record(
+        &scope(1, group),
+        id,
+        Box::new(SetValue {
+            before: 0,
+            after: 5,
+        }),
+    )?;
+    set(&mut documents, id, 6);
+    store.record(
+        &scope(2, StepGroup::Call),
+        id,
+        Box::new(SetValue {
+            before: 5,
+            after: 6,
+        }),
+    )?;
+    // A newer step covers the group: undoing the group alone would be selective.
+    let refused = store.undo(id, UndoRequest::Group(group), &mut documents, TickIndex(0));
+    assert_eq!(
+        refused.err().map(|error| error.code()),
+        Some(codes::SELECTIVE_UNDO_BLOCKED)
+    );
+    assert_eq!(value(&mut documents, id), Some(6));
+    Ok(())
+}
+
+#[test]
+fn absorbed_drag_marks_modified_and_clear_does_not() -> Outcome {
+    let mut store = HistoryStore::new(bounds());
+    let mut documents = OpenDocuments::default();
+    let id = document(0);
+    open(&mut documents, id);
+    let drag = StepGroup::Gesture(crate::ids::GestureId(4));
+    store.record(
+        &scope(1, drag),
+        id,
+        Box::new(SetValue {
+            before: 0,
+            after: 1,
+        }),
+    )?;
+    store.mark_saved(id);
+    assert!(store.is_clean(id));
+    // The drag goes on into the saved step: the document is no longer what was saved.
+    store.record(
+        &scope(2, drag),
+        id,
+        Box::new(SetValue {
+            before: 1,
+            after: 2,
+        }),
+    )?;
+    assert_eq!(store.steps(id).map(|(steps, _)| steps.len()), Some(1));
+    assert!(!store.is_clean(id));
+    // Saved again, then cleared: the document did not change, it stays clean.
+    store.mark_saved(id);
+    store.clear(id)?;
+    assert!(store.is_clean(id));
+    Ok(())
+}
+
+#[test]
+fn step_revision_is_the_document_revision() -> Outcome {
+    let mut store = HistoryStore::new(bounds());
+    let id = document(0);
+    store.record_at(
+        &scope(1, StepGroup::Call),
+        id,
+        crate::ids::Revision(42),
+        Box::new(SetValue {
+            before: 0,
+            after: 1,
+        }),
+    )?;
+    let revision = store
+        .steps(id)
+        .and_then(|(steps, _)| steps.first().map(|step| step.revision));
+    assert_eq!(revision, Some(crate::ids::Revision(42)));
+    Ok(())
+}
+
+#[test]
+fn total_bound_trims_the_histories_of_a_track_to_their_share() -> Outcome {
+    let mut values = settings();
+    values.history_max_total_bytes = 32;
+    let registry = registry_with(&values, host(true), |_| Ok(()))?;
+    let trimmed = registry.topic("history.trimmed").ok_or("a topic")?;
+    registry
+        .subscribe(crate::ids::SourceId::live(1), &[trimmed])
+        .ok_or("subscribed")?;
+    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let (first, second) = (document(0), document(1));
+    for (seq, id) in [(1, first), (2, second), (3, first), (4, second)] {
+        track.history.record(
+            &scope(seq, StepGroup::Call),
+            id,
+            Box::new(SetValue {
+                before: 0,
+                after: 1,
+            }),
+        )?;
+    }
+    assert_eq!(track.history.total_bytes(), 64);
+    let documents = registry.hold_history_share(MAIN, TickIndex(0), &mut track.history);
+    assert_eq!(documents, 2);
+    assert!(track.history.total_bytes() <= 32);
+    registry.sort_events(&mut sorter);
+    assert_eq!(registry.read_events(&[trimmed], 0, 16).events.len(), 2);
+    // Under the bound: nothing more goes.
+    assert_eq!(
+        registry.hold_history_share(MAIN, TickIndex(1), &mut track.history),
+        0
+    );
+    Ok(())
+}

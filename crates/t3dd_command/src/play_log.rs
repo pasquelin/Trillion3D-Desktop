@@ -9,19 +9,21 @@ use t3dd_base::TickIndex;
 use t3dd_reflect::{Reflect, copy_value};
 
 use crate::context::{PlayCtx, WorldAccess};
-use crate::decl::{CommandDecl, CommandId, Entry, PlayKind};
+use crate::decl::{CommandId, Entry, PlayKind};
 use crate::play::PlayStamp;
 use crate::registry::Registry;
 
 /// The marker of the option in the binary: read by the entry of its code.
 const MARKER: &str = "t3dd-option:t3dd_command:rollback";
 
-/// One lane: the places of the arguments of one `input` command.
+/// One lane: the places of the arguments of one `input` command, and the place of its
+/// result at a replay, emptied from `blank` before each action.
 struct Lane {
     command: CommandId,
-    decl: &'static CommandDecl,
     slots: Vec<Box<dyn Reflect>>,
     next: usize,
+    result: Box<dyn Reflect>,
+    blank: Box<dyn Reflect>,
 }
 
 /// One action of the order.
@@ -36,8 +38,12 @@ struct Logged {
 /// The journal of the game actions of one track.
 pub struct PlayLog {
     lanes: Vec<Lane>,
+    /// The actions, in the order of their steps.
     order: VecDeque<Logged>,
     capacity: usize,
+    /// The step that lost some of its actions to a full order (it held more than the
+    /// capacity alone): never shown by `floor`.
+    broken: Option<TickIndex>,
 }
 
 /// What a replay did.
@@ -62,11 +68,13 @@ impl PlayLog {
             .filter(|(_, command)| command.decl.play == PlayKind::Input)
             .filter_map(|(rank, command)| {
                 let make = command.decl.args.default_value?;
+                let result = command.decl.result.default_value?;
                 Some(Lane {
                     command: CommandId(u32::try_from(rank).ok()?),
-                    decl: command.decl,
                     slots: (0..capacity).map(|_| make()).collect(),
                     next: 0,
+                    result: result(),
+                    blank: result(),
                 })
             })
             .collect();
@@ -74,6 +82,7 @@ impl PlayLog {
             lanes,
             order: VecDeque::with_capacity(capacity),
             capacity,
+            broken: None,
         }
     }
 
@@ -98,7 +107,14 @@ impl PlayLog {
         }
         lane.next = (slot + 1) % self.capacity;
         if self.order.len() == self.capacity {
-            self.order.pop_front();
+            // Full: every action of the oldest step goes, never a part of it.
+            let oldest = self.order.front().map(|logged| logged.tick);
+            while self.order.front().map(|logged| logged.tick) == oldest {
+                self.order.pop_front();
+            }
+            if oldest == Some(tick) {
+                self.broken = Some(tick);
+            }
         }
         self.order.push_back(Logged {
             tick,
@@ -111,7 +127,14 @@ impl PlayLog {
 
     /// The oldest step whose actions are all kept: a track never goes back past it.
     pub fn floor(&self) -> Option<TickIndex> {
-        self.order.front().map(|logged| logged.tick)
+        let first = self.order.front()?.tick;
+        match self.broken {
+            Some(broken) if broken >= first => {
+                let after = self.order.partition_point(|logged| logged.tick <= broken);
+                self.order.get(after).map(|logged| logged.tick)
+            }
+            _ => Some(first),
+        }
     }
 
     /// The actions kept.
@@ -125,27 +148,32 @@ impl PlayLog {
     }
 }
 
-/// Replays the actions kept for `tick`, in their order: no envelope, no topic.
+/// Replays the actions kept for `tick`, in their order: no envelope, no topic, no
+/// allocation (the result of each action goes to the place of its lane). The step is found
+/// by a binary search: the order is sorted by step.
 pub fn replay_logged_inputs(
     registry: &Registry,
-    log: &PlayLog,
+    log: &mut PlayLog,
     tick: TickIndex,
     world: &mut dyn WorldAccess,
 ) -> ReplayReport {
-    let _ = registry;
     let mut report = ReplayReport::default();
-    for logged in log.order.iter().filter(|logged| logged.tick == tick) {
-        let lane = &log.lanes[logged.lane];
-        let Entry::Play(handler) = lane.decl.entry else {
+    let first = log.order.partition_point(|logged| logged.tick < tick);
+    let PlayLog { lanes, order, .. } = log;
+    for logged in order
+        .range(first..)
+        .take_while(|logged| logged.tick == tick)
+    {
+        let lane = &mut lanes[logged.lane];
+        let Some(Entry::Play(handler)) = registry.decl(lane.command).map(|decl| decl.entry) else {
             continue;
         };
-        let Some(make) = lane.decl.result.default_value else {
+        if copy_value(lane.result.as_mut(), lane.blank.as_ref()).is_err() {
             continue;
-        };
-        let mut result = make();
+        }
         let outcome = handler(
             lane.slots[logged.slot].as_ref(),
-            result.as_mut(),
+            lane.result.as_mut(),
             &mut PlayCtx {
                 world: &mut *world,
                 stamp: &logged.stamp,

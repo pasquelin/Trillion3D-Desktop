@@ -11,10 +11,13 @@ use std::sync::OnceLock;
 use t3dd_base::{TickIndex, TrackId};
 use t3dd_collections::{BoundedQueue, FixedRecord, RingReader, SequencedRing};
 
+use crate::codes;
 use crate::decl::TopicDecl;
-use crate::ids::InvocationId;
+use crate::error::{CommandError, built};
+use crate::ids::{InvocationId, SourceId};
 use crate::registry::{Registry, capacity};
 use crate::settings::LiveSettings;
+use std::sync::Mutex;
 
 /// The words of the payload of an event: what is large is read by a command, the event
 /// carries its identifier.
@@ -92,6 +95,21 @@ pub(crate) struct EventHub {
     pub(crate) core: CoreTopics,
     next_subscription: AtomicU64,
     sorter_taken: AtomicBool,
+    /// The subscriptions: their source, their topics, where each read last. Touched by the
+    /// immediate commands `event.*` and the end of a source, never by a frame.
+    subscriptions: Mutex<Vec<Subscription>>,
+    /// The global number the sorter has numbered up to at the end of its last pass: a
+    /// reader never reads past it, so that a pass half seen is never read out of order.
+    level: AtomicU64,
+}
+
+/// One subscription.
+struct Subscription {
+    id: SubscriptionId,
+    source: SourceId,
+    topics: Vec<TopicId>,
+    /// Per topic: the number in its ring read last, and its losses already told.
+    cursors: Vec<(u64, u64)>,
 }
 
 impl EventHub {
@@ -111,12 +129,15 @@ impl EventHub {
             job_finished: find("job.finished"),
             history_changed: find("history.changed"),
             history_trimmed: find("history.trimmed"),
+            by_rank: CoreTopic::ALL.map(|topic| find(topic.name())),
         };
         Self {
             topics,
             core,
             next_subscription: AtomicU64::new(1),
             sorter_taken: AtomicBool::new(false),
+            subscriptions: Mutex::new(Vec::new()),
+            level: AtomicU64::new(0),
         }
     }
 }
@@ -137,6 +158,71 @@ pub(crate) struct CoreTopics {
     pub(crate) job_finished: Option<TopicId>,
     pub(crate) history_changed: Option<TopicId>,
     pub(crate) history_trimmed: Option<TopicId>,
+    /// The other topics of the foundation, by the rank of `CoreTopic`.
+    pub(crate) by_rank: [Option<TopicId>; CoreTopic::ALL.len()],
+}
+
+/// The other topics the foundation emits.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum CoreTopic {
+    /// `command.catalog_changed {fingerprint}`.
+    CatalogChanged,
+    /// `command.applied {command, status, track, tick}`.
+    Applied,
+    /// `confirmation.requested {token, command}`.
+    ConfirmationRequested,
+    /// `confirmation.resolved {token, approved}`.
+    ConfirmationResolved,
+    /// `gesture.closed {gesture, reason}`: 0 closed, 1 expired.
+    GestureClosed,
+    /// `persist.write_resumed {batch, files, outcome}`.
+    WriteResumed,
+    /// `play.player.added {track, player}`.
+    PlayerAdded,
+    /// `play.player.removed {track, player}`.
+    PlayerRemoved,
+    /// `event.gap {topic, lost}`.
+    Gap,
+}
+
+impl CoreTopic {
+    /// Every one, by rank.
+    pub(crate) const ALL: [CoreTopic; 9] = [
+        Self::CatalogChanged,
+        Self::Applied,
+        Self::ConfirmationRequested,
+        Self::ConfirmationResolved,
+        Self::GestureClosed,
+        Self::WriteResumed,
+        Self::PlayerAdded,
+        Self::PlayerRemoved,
+        Self::Gap,
+    ];
+
+    /// The name of the topic.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::CatalogChanged => "command.catalog_changed",
+            Self::Applied => "command.applied",
+            Self::ConfirmationRequested => "confirmation.requested",
+            Self::ConfirmationResolved => "confirmation.resolved",
+            Self::GestureClosed => "gesture.closed",
+            Self::WriteResumed => "persist.write_resumed",
+            Self::PlayerAdded => "play.player.added",
+            Self::PlayerRemoved => "play.player.removed",
+            Self::Gap => "event.gap",
+        }
+    }
+}
+
+/// The handle of a word written by `handle_word`.
+pub(crate) fn raw_of_word(word: u64) -> t3dd_base::RawHandle {
+    let index = u32::try_from(word & u64::from(u32::MAX)).unwrap_or(u32::MAX);
+    let generation = u32::try_from(word >> 32)
+        .ok()
+        .and_then(core::num::NonZeroU32::new)
+        .unwrap_or(core::num::NonZeroU32::MIN);
+    t3dd_base::RawHandle::new(index, generation)
 }
 
 /// The word of a handle: its generation above its index.
@@ -145,6 +231,60 @@ pub(crate) fn handle_word(raw: t3dd_base::RawHandle) -> u64 {
 }
 
 impl Registry {
+    /// Emits a topic of the foundation: one atomic read when nobody listens.
+    pub(crate) fn emit_core(
+        &self,
+        topic: CoreTopic,
+        track: TrackId,
+        tick: TickIndex,
+        invocation: InvocationId,
+        words: [u64; 3],
+    ) {
+        if let Some(topic) = self.events.core.by_rank[topic as usize] {
+            self.emit(
+                topic,
+                track,
+                tick,
+                invocation,
+                [words[0], words[1], words[2], 0, 0, 0],
+            );
+        }
+    }
+
+    /// Tells the readers of this registry that `next` replaces it, a reload:
+    /// `command.catalog_changed {fingerprint, generation}`, the fingerprint by its first
+    /// eight bytes. Called at the exchange, while this one still serves.
+    pub fn announce_replacement(&self, next: &Registry) {
+        let mut head = [0_u8; 8];
+        head.copy_from_slice(&next.fingerprint().0[..8]);
+        self.emit_core(
+            CoreTopic::CatalogChanged,
+            crate::gate::MAIN_TRACK,
+            TickIndex(0),
+            InvocationId::NONE,
+            [u64::from_le_bytes(head), next.generation(), 0],
+        );
+    }
+
+    /// `persist.write_resumed {batch, files, outcome}`.
+    pub(crate) fn write_resumed(
+        &self,
+        site: &crate::context::CallSite<'_>,
+        outcome: &crate::persist::ResumeOutcome,
+    ) {
+        self.emit_core(
+            CoreTopic::WriteResumed,
+            site.track,
+            site.tick,
+            site.invocation,
+            [
+                outcome.batch_number(),
+                u64::try_from(outcome.files.len()).unwrap_or(u64::MAX),
+                outcome.kind as u64,
+            ],
+        );
+    }
+
     /// `history.trimmed {document, removed_steps, bytes}`.
     pub(crate) fn history_trimmed(
         &self,
@@ -228,6 +368,8 @@ impl Registry {
 pub struct EventSorter {
     rings: Vec<Option<SequencedRing<EventRecord>>>,
     next: u64,
+    /// The records lost by each topic, as last told by `event.gap`.
+    lost_told: Vec<u64>,
 }
 
 /// What a read of events found.
@@ -290,43 +432,199 @@ impl Registry {
         true
     }
 
-    /// Subscribes to `topics`: the queue of a topic is allocated at its first subscriber.
-    pub fn subscribe(&self, topics: &[TopicId]) -> Option<SubscriptionId> {
+    /// Subscribes `source` to `topics`: the queue of a topic is allocated at its first
+    /// subscriber; nothing is built for a topic nobody reads. `None` when a topic has
+    /// `event.max_subscriptions` already.
+    pub fn subscribe(&self, source: SourceId, topics: &[TopicId]) -> Option<SubscriptionId> {
         let max = LiveSettings::get(&self.live.event_max_subscriptions);
         let ring = LiveSettings::get(&self.live.event_ring_capacity);
+        let mut table = self.events.subscriptions.lock().ok()?;
         for topic in topics {
             let state = self.events.topics.get(usize::from(topic.0))?;
             if state.subscribers.load(Ordering::Acquire) >= max {
                 return None;
             }
         }
+        let mut cursors = Vec::with_capacity(topics.len());
         for topic in topics {
             if let Some(state) = self.events.topics.get(usize::from(topic.0)) {
                 state
                     .queue
                     .get_or_init(|| BoundedQueue::new(capacity(ring)));
                 state.subscribers.fetch_add(1, Ordering::AcqRel);
+                // From now on: what came before is not this subscription's.
+                let newest = state.reader.get().map_or(0, |reader| reader.newest());
+                cursors.push((newest, state.lost.load(Ordering::Acquire)));
             }
         }
-        Some(SubscriptionId(
+        let id = SubscriptionId(
             self.events
                 .next_subscription
                 .fetch_add(1, Ordering::Relaxed),
-        ))
+        );
+        table.push(Subscription {
+            id,
+            source,
+            topics: topics.to_vec(),
+            cursors,
+        });
+        Some(id)
     }
 
-    /// Ends a subscription to `topics`.
-    pub fn unsubscribe(&self, topics: &[TopicId]) {
+    /// Ends the subscription `id` of `source`: refused for another source's.
+    pub fn unsubscribe(&self, source: SourceId, id: SubscriptionId) -> Result<(), CommandError> {
+        let mut table = self
+            .events
+            .subscriptions
+            .lock()
+            .map_err(|_| crate::gate::internal())?;
+        let rank = table
+            .iter()
+            .position(|subscription| subscription.id == id && subscription.source == source)
+            .ok_or_else(|| {
+                built(
+                    codes::NOT_FOUND,
+                    "no subscription of that number for this connection".to_owned(),
+                )
+            })?;
+        let subscription = table.swap_remove(rank);
+        drop(table);
+        self.release_topics(&subscription.topics);
+        Ok(())
+    }
+
+    /// The end of a connection: its subscriptions given back, its waits dropped.
+    pub fn end_source(&self, source: &mut crate::endpoint::CallSource) {
+        self.end_subscriptions(source.id());
+        source.subscriptions.clear();
+        source.waits.clear();
+    }
+
+    /// Ends every subscription of `source`: what the end of a connection does.
+    pub fn end_subscriptions(&self, source: SourceId) {
+        let ended: Vec<Subscription> = match self.events.subscriptions.lock() {
+            Ok(mut table) => {
+                let (ended, kept) = core::mem::take(&mut *table)
+                    .into_iter()
+                    .partition(|subscription| subscription.source == source);
+                *table = kept;
+                ended
+            }
+            Err(_) => Vec::new(),
+        };
+        for subscription in ended {
+            self.release_topics(&subscription.topics);
+        }
+    }
+
+    fn release_topics(&self, topics: &[TopicId]) {
         for topic in topics {
             if let Some(state) = self.events.topics.get(usize::from(topic.0)) {
-                let _ =
-                    state
-                        .subscribers
-                        .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                            count.checked_sub(1)
-                        });
+                // Never below zero: a count already at zero stays there.
+                let _released = state
+                    .subscribers
+                    .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                        count.checked_sub(1)
+                    })
+                    .is_ok();
             }
         }
+    }
+
+    /// Reads the subscription `id` of `source` from where it read last, at most `limit`
+    /// events, up to the level the sorter reached; its gaps are the records overwritten
+    /// before it read them and those its topics lost since.
+    pub fn read_subscription(
+        &self,
+        source: SourceId,
+        id: SubscriptionId,
+        limit: usize,
+    ) -> Result<EventsRead, CommandError> {
+        let level = self.events.level.load(Ordering::Acquire);
+        let mut table = self
+            .events
+            .subscriptions
+            .lock()
+            .map_err(|_| crate::gate::internal())?;
+        let subscription = table
+            .iter_mut()
+            .find(|subscription| subscription.id == id && subscription.source == source)
+            .ok_or_else(|| {
+                built(
+                    codes::NOT_FOUND,
+                    "no subscription of that number for this connection".to_owned(),
+                )
+            })?;
+        let mut read = EventsRead::default();
+        // Each record read with the records of its ring overwritten just before it.
+        let mut found: Vec<(usize, u64, EventRecord, u64)> = Vec::new();
+        // Per topic: the records overwritten before the one the read stopped on, and the
+        // number to read after once they are told.
+        let mut tails: Vec<Option<(u64, u64)>> = vec![None; subscription.topics.len()];
+        for (rank, (topic, cursor)) in subscription
+            .topics
+            .iter()
+            .zip(subscription.cursors.iter_mut())
+            .enumerate()
+        {
+            let Some(state) = self.events.topics.get(usize::from(topic.0)) else {
+                continue;
+            };
+            let lost = state.lost.load(Ordering::Acquire);
+            if lost > cursor.1 {
+                read.gaps.push((topic.0, lost - cursor.1));
+                cursor.1 = lost;
+            }
+            let Some(reader) = state.reader.get() else {
+                continue;
+            };
+            let mut taken = 0;
+            // The next number not yet accounted for: read, or told overwritten.
+            let mut next = cursor.0 + 1;
+            reader.read_after_while(cursor.0, |sequence, record| {
+                let overwritten = sequence.saturating_sub(next);
+                if record.seq > level || taken >= limit {
+                    if overwritten > 0 {
+                        tails[rank] = Some((overwritten, sequence - 1));
+                    }
+                    return core::ops::ControlFlow::Break(());
+                }
+                taken += 1;
+                found.push((rank, sequence, record, overwritten));
+                next = sequence + 1;
+                core::ops::ControlFlow::Continue(())
+            });
+        }
+        found.sort_by_key(|(_, _, record, _)| record.seq);
+        // The records past `limit` are read next time: their topic's tail waits with them.
+        for (rank, _, _, _) in found.iter().skip(limit) {
+            if let Some(tail) = tails.get_mut(*rank) {
+                *tail = None;
+            }
+        }
+        found.truncate(limit);
+        for (rank, sequence, record, overwritten) in found {
+            if let Some(cursor) = subscription.cursors.get_mut(rank) {
+                cursor.0 = cursor.0.max(sequence);
+            }
+            if overwritten > 0 {
+                read.gaps.push((record.topic, overwritten));
+            }
+            read.last = record.seq;
+            read.events.push(record);
+        }
+        for ((topic, cursor), tail) in subscription
+            .topics
+            .iter()
+            .zip(subscription.cursors.iter_mut())
+            .zip(tails)
+        {
+            if let Some((overwritten, to)) = tail {
+                read.gaps.push((topic.0, overwritten));
+                cursor.0 = cursor.0.max(to);
+            }
+        }
+        Ok(read)
     }
 
     /// The one sorter of this registry; `None` once taken.
@@ -337,6 +635,7 @@ impl Registry {
         Some(EventSorter {
             rings: self.events.topics.iter().map(|_| None).collect(),
             next: 0,
+            lost_told: vec![0; self.events.topics.len()],
         })
     }
 
@@ -360,12 +659,29 @@ impl Registry {
                 ring.push(record);
                 sorted += 1;
             }
+            // Records lost by a full queue: told once by `event.gap`, never a silence.
+            let lost = state.lost.load(Ordering::Acquire);
+            if let Some(told) = sorter.lost_told.get_mut(rank)
+                && lost > *told
+            {
+                let newly = lost - *told;
+                *told = lost;
+                self.emit_core(
+                    CoreTopic::Gap,
+                    crate::gate::MAIN_TRACK,
+                    TickIndex(0),
+                    InvocationId::NONE,
+                    [u64::try_from(rank).unwrap_or(u64::MAX), newly, 0],
+                );
+            }
         }
+        self.events.level.store(sorter.next, Ordering::Release);
         sorted
     }
 
     /// Reads the events of `topics` after the number `after`, at most `limit`.
     pub fn read_events(&self, topics: &[TopicId], after: u64, limit: usize) -> EventsRead {
+        let level = self.events.level.load(Ordering::Acquire);
         let mut read = EventsRead {
             last: after,
             ..EventsRead::default()
@@ -374,24 +690,18 @@ impl Registry {
             let Some(state) = self.events.topics.get(usize::from(topic.0)) else {
                 continue;
             };
-            let lost = state.lost.swap(0, Ordering::AcqRel);
+            let lost = state.lost.load(Ordering::Acquire);
             if lost > 0 {
                 read.gaps.push((topic.0, lost));
             }
             let Some(reader) = state.reader.get() else {
                 continue;
             };
-            let mut missed_before = 0;
             reader.read_after(0, |_, record| {
-                if record.seq > after {
+                if record.seq > after && record.seq <= level {
                     read.events.push(record);
-                } else {
-                    missed_before += 0;
                 }
             });
-            if missed_before > 0 {
-                read.gaps.push((topic.0, missed_before));
-            }
         }
         read.events.sort_by_key(|record| record.seq);
         read.events.truncate(limit);

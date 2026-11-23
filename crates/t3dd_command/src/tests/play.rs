@@ -489,3 +489,120 @@ fn sequence_dated_command_needs_its_base() -> Outcome {
     assert_eq!(refused.error_code(), Some(codes::NO_TIME_BASE));
     Ok(())
 }
+
+#[test]
+fn recorded_stamp_only_from_a_replay_and_never_the_world() -> Outcome {
+    let registry = registry()?;
+    let _track = Track::open(&registry, MAIN)?;
+    let stamp = |player| RecordedStamp {
+        player,
+        source: SourceId::live(3),
+        seq: 1,
+    };
+    // A live source never names the author of another.
+    let mut ui = interface();
+    let mut request = CallRequest::json("demo.move", "{\"dx\":1}");
+    request.recorded = Some(stamp(PLAYER_0));
+    let refused = registry.call(&mut ui, request).ready().ok_or("now")?;
+    assert_eq!(refused.error_code(), Some(codes::PERMISSION_DENIED));
+    // A replay never plays as the world.
+    let mut replay = CallSource::replay(1, SourceId::live(3), Grants::interface());
+    let mut request = CallRequest::json("demo.move", "{\"dx\":1}");
+    request.recorded = Some(stamp(PlayerId::WORLD));
+    let refused = registry.call(&mut replay, request).ready().ok_or("now")?;
+    assert_eq!(refused.error_code(), Some(codes::UNKNOWN_PLAYER));
+    // A script that carries the world's number is refused at its reading.
+    let script = "{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}\n\
+        {\"call\":\"demo.move\",\"args\":{\"dx\":1},\"player\":4294967295,\"source\":\"3\",\"seq\":1}\n";
+    let error = crate::record::Script::parse(script)
+        .err()
+        .ok_or("refused")?;
+    assert_eq!(error.code(), codes::SCRIPT_LINE_INVALID);
+    // Nor a number past its range, nor a source it cannot read, nor half a stamp.
+    for line in [
+        "\"player\":4294967296,\"source\":\"3\",\"seq\":1",
+        "\"player\":0,\"source\":\"x\",\"seq\":1",
+        "\"player\":0,\"source\":\"3\",\"seq\":4294967296",
+        "\"player\":0,\"seq\":1",
+    ] {
+        let script = format!(
+            "{{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}}\n{{\"call\":\"demo.move\",\"args\":{{}},{line}}}\n"
+        );
+        assert!(crate::record::Script::parse(&script).is_err(), "{line}");
+    }
+    Ok(())
+}
+
+#[test]
+fn refused_by_quota_may_be_sent_again() {
+    use crate::play::Admission;
+    let limits = PlayLimits::with_rules(STEPS_PER_SECOND);
+    let mut table = PlayerTable::new(&limits);
+    let player = table.add(true).unwrap_or(PlayerId::WORLD);
+    let stamp = |seq| crate::play::PlayStamp {
+        player,
+        source: SourceId::replay(1, SourceId::live(3)),
+        seq,
+        target: crate::play::StampTarget::tick(TickIndex(0)),
+        origin: CallOrigin::Script,
+        sub_step: 0,
+    };
+    assert_eq!(
+        table.admit(&stamp(0), TickIndex(0), 1, false),
+        Admission::Apply
+    );
+    assert_eq!(
+        table.admit(&stamp(1), TickIndex(0), 1, false),
+        Admission::RateLimited
+    );
+    // Refused by the quota, its number was not taken: sent again, it applies once.
+    assert_eq!(
+        table.admit(&stamp(1), TickIndex(1), 1, false),
+        Admission::Apply
+    );
+    assert_eq!(
+        table.admit(&stamp(1), TickIndex(2), 1, false),
+        Admission::Duplicate
+    );
+}
+
+#[test]
+fn players_published_only_when_they_change() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let mut ui = interface();
+    moved(&registry, &mut ui, 1)?;
+    track.step(&registry);
+    let revision = track
+        .world
+        .resource::<PlayerTable>()
+        .map(|table| table.revision())
+        .ok_or("players")?;
+    // Steps without a change of player leave the revision: nothing is written again.
+    for _ in 0..3 {
+        moved(&registry, &mut ui, 1)?;
+        track.step(&registry);
+    }
+    assert_eq!(
+        track
+            .world
+            .resource::<PlayerTable>()
+            .map(|table| table.revision()),
+        Some(revision)
+    );
+    let _ = registry.call(
+        &mut ui,
+        CallRequest::json("play.player.add", "{\"player\":0}"),
+    );
+    track.step(&registry);
+    // The new player is known to the bindings at once.
+    let bound = registry
+        .call(
+            &mut ui,
+            CallRequest::json("play.binding.set", "{\"player\":1}"),
+        )
+        .ready()
+        .ok_or("now")?;
+    assert_eq!(bound.status, Status::Done, "{bound:?}");
+    Ok(())
+}

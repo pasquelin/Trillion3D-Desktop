@@ -376,6 +376,7 @@ pub fn envelope_schema(result: Value) -> Value {
             "job": {"type": ["string", "null"]},
             "dry_run": {"type": "boolean"},
             "warnings": {"type": "array", "items": {"type": "string"}},
+            "warnings_dropped": {"type": "integer"},
             "events_after": {"type": "integer"}
         },
         "required": ["format", "status", "result", "error", "invocation"]

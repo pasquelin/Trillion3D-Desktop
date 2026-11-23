@@ -113,6 +113,9 @@ pub struct CallSite<'a> {
     pub(crate) steps: Option<&'a mut dyn StepSink>,
     /// The log of the operations of storage, in a job only: a thread of a frame has none.
     pub(crate) files: Option<&'a mut StorageLog>,
+    /// The call: what a handler names when it acts in the caller's name (a gesture, a
+    /// subscription, a job it starts).
+    pub(crate) invocation: crate::ids::InvocationId,
 }
 
 impl CallSite<'_> {
@@ -136,6 +139,11 @@ impl CallSite<'_> {
     /// The track of the call.
     pub fn track(&self) -> TrackId {
         self.track
+    }
+
+    /// The call.
+    pub fn invocation(&self) -> crate::ids::InvocationId {
+        self.invocation
     }
 
     /// The step before which the call is applied.
@@ -279,7 +287,19 @@ impl<'a> EditCtx<'a> {
         document: DocumentId,
         entry: Box<dyn crate::history::UndoEntry>,
     ) -> Result<crate::history::RecordedStep, CommandError> {
-        let recorded = self.steps.record(&self.scope, document, entry)?;
+        // The step carries the revision of the document it leaves.
+        let revision =
+            with_resource_mut::<crate::history::OpenDocuments, _>(&mut *self.world, |documents| {
+                documents.get_mut(document).map(|access| access.revision())
+            })
+            .ok()
+            .flatten();
+        let recorded = match revision {
+            Some(revision) => self
+                .steps
+                .record_at(&self.scope, document, revision, entry)?,
+            None => self.steps.record(&self.scope, document, entry)?,
+        };
         if recorded.removed_steps > 0 {
             self.site.registry.history_trimmed(
                 self.site.track,
@@ -313,6 +333,12 @@ impl<'a> PersistCtx<'a> {
         let written = registry.replace_files(&mut self.site.files()?, files)?;
         if !written.resumed.is_empty() {
             self.site.warn(codes::WRITE_INTERRUPTED);
+        }
+        if !written.unreadable_records.is_empty() {
+            self.site.warn(codes::RECORD_UNREADABLE);
+        }
+        for outcome in &written.resumed {
+            registry.write_resumed(&self.site, outcome);
         }
         Ok(written)
     }
@@ -428,6 +454,11 @@ impl JobCtx<'_> {
         self.control.progress(self.registry, permille, stage);
     }
 
+    /// The scopes of the caller that started the job: what it may do in its name.
+    pub fn caller_grants(&self) -> crate::endpoint::Grants {
+        self.control.grants
+    }
+
     /// The stage the job resumes from (0 for a fresh job).
     pub fn resumed_stage(&self) -> u32 {
         self.control.resumed_stage()
@@ -477,6 +508,9 @@ impl JobCtx<'_> {
         let written = registry.replace_files(&mut self.files(), files)?;
         if !written.resumed.is_empty() {
             self.warnings.push(codes::WRITE_INTERRUPTED);
+        }
+        if !written.unreadable_records.is_empty() {
+            self.warnings.push(codes::RECORD_UNREADABLE);
         }
         Ok(written)
     }

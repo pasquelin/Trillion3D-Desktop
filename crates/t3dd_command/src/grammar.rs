@@ -157,14 +157,20 @@ pub enum NameFault {
 }
 
 impl NameFault {
-    /// What the fault means, for a message.
-    pub const fn reason(self) -> &'static str {
+    /// What the fault means, for a message: the limits said from their constants.
+    pub fn reason(self) -> String {
         match self {
-            Self::TooLong => "a name holds at most 64 bytes",
-            Self::Segments => "a name is `domain.verb`, with at most two subdomains between them",
-            Self::Segment => "each segment of a name is lower snake_case: `[a-z][a-z0-9_]*`",
+            Self::TooLong => format!("a name holds at most {NAME_MAX_BYTES} bytes"),
+            Self::Segments => format!(
+                "a name is `domain.verb`, with at most {} subdomains between them",
+                NAME_MAX_SEGMENTS - 2
+            ),
+            Self::Segment => {
+                "each segment of a name is lower snake_case: `[a-z][a-z0-9_]*`".to_owned()
+            }
             Self::Verb => {
                 "the last segment is a verb of the closed list, alone or as `verb_object`"
+                    .to_owned()
             }
         }
     }

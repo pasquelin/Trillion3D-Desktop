@@ -92,18 +92,30 @@ struct JobSlot {
     /// read by the job as it parks.
     storage_woken: AtomicBool,
     parked: BoundedQueue<JobTask>,
-    outcome: BoundedQueue<Box<Envelope>>,
+    /// The final envelope, read in place by `job.status` and `job.wait` (calls of the
+    /// caller's thread, never of a frame).
+    outcome: std::sync::Mutex<Option<Box<Envelope>>>,
 }
 
 impl JobSlot {
     /// Keeps `envelope` as the final envelope of the job, in place of the one kept before.
     fn keep_outcome(&self, envelope: Box<Envelope>) {
-        drop(self.outcome.pop());
-        if let Err(envelope) = self.outcome.push(envelope) {
-            drop(envelope);
+        if let Ok(mut outcome) = self.outcome.lock() {
+            *outcome = Some(envelope);
+        }
+    }
+
+    /// Forgets the final envelope: the place is taken again.
+    fn clear_outcome(&self) {
+        if let Ok(mut outcome) = self.outcome.lock() {
+            *outcome = None;
         }
     }
 }
+
+/// The word of a place being taken: its generation changes before it shows `Running`, so
+/// that an old handle never reads the new job.
+const CLAIMING: u8 = 7;
 
 /// The table of jobs: fixed places, a state word each.
 pub(crate) struct JobTable {
@@ -128,7 +140,7 @@ impl JobTable {
                     ended: AtomicU64::new(0),
                     storage_woken: AtomicBool::new(false),
                     parked: BoundedQueue::new(core::num::NonZeroUsize::MIN),
-                    outcome: BoundedQueue::new(core::num::NonZeroUsize::MIN),
+                    outcome: std::sync::Mutex::new(None),
                 })
                 .collect(),
             ends: AtomicU64::new(0),
@@ -208,17 +220,12 @@ impl JobTable {
             let slot = &self.slots[rank];
             if slot
                 .state
-                .compare_exchange(
-                    current,
-                    JobState::Running as u8,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                )
+                .compare_exchange(current, CLAIMING, Ordering::AcqRel, Ordering::Acquire)
                 .is_err()
             {
                 continue;
             }
-            drop(slot.outcome.pop());
+            slot.clear_outcome();
             slot.cancel.store(false, Ordering::Release);
             slot.pause.store(false, Ordering::Release);
             slot.progress.store(0, Ordering::Release);
@@ -229,6 +236,7 @@ impl JobTable {
                 .wrapping_add(1)
                 .max(1);
             slot.generation.store(generation, Ordering::Release);
+            slot.state.store(JobState::Running as u8, Ordering::Release);
             let index = u32::try_from(rank).ok()?;
             return Some(JobId::from_raw(RawHandle::new(
                 index,
@@ -257,6 +265,10 @@ pub struct JobControl {
     pub(crate) state: Option<Box<dyn core::any::Any + Send>>,
     /// The step asked not to be taken again before a wake (`JobCtx::sleep`).
     pub(crate) sleeping: bool,
+    /// The checkpoint the job wrote last: erased when it ends.
+    pub(crate) checkpoint: Option<StoragePath>,
+    /// The scopes of the caller: what the job may do in its name, never more.
+    pub(crate) grants: crate::endpoint::Grants,
 }
 
 impl JobControl {
@@ -338,19 +350,51 @@ pub enum JobPoll {
 /// Provided by the facade over the scheduler (`JobRunner` of the scheduler's design).
 pub trait BackgroundRunner: Send + Sync {
     /// Runs `job` on the band of its priority; the job comes back to
-    /// `Registry::step_job` until it is over.
-    fn spawn(&self, job: JobTask) -> Result<(), CommandError>;
+    /// `Registry::step_job` until it is over. Refused, the job comes back with the reason.
+    fn spawn(&self, job: JobTask) -> Result<(), Box<SpawnRefused>>;
 }
 
-/// A wait of a caller on a job, served by its endpoint without blocking a thread.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// A job the runner refused, given back with the reason.
+pub struct SpawnRefused {
+    /// The job.
+    pub task: JobTask,
+    /// Why.
+    pub error: CommandError,
+}
+
+/// A wait of a caller, served by its endpoint without blocking a thread.
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Waiting {
     /// The call that waits.
     pub invocation: InvocationId,
-    /// The job.
-    pub job: JobId,
     /// When it answers anyway, on the monotonic clock of the registry.
     pub deadline_ns: u64,
+    /// What it waits for.
+    pub on: WaitOn,
+}
+
+/// What a call waits for.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum WaitOn {
+    /// A job. `report`: `job.wait`, answered by the report of the job when it ends or at
+    /// the deadline. Otherwise the call that started the job: its final envelope is the
+    /// answer when the job ends in time, its `pending` at the deadline.
+    Job {
+        /// The job.
+        job: JobId,
+        /// Whether the answer is the report.
+        report: bool,
+    },
+    /// Events after a number (`event.read` with `wait_ms`), answered by a page as soon as
+    /// one comes, or an empty page at the deadline.
+    Events {
+        /// The topics.
+        topics: Vec<crate::events::TopicId>,
+        /// The number to read after.
+        after: u64,
+        /// The events at most.
+        limit: usize,
+    },
 }
 
 /// What `job.status` reads of a job.
@@ -416,34 +460,22 @@ impl Registry {
         if let (Some(slot), Some(command)) = (self.jobs.slot(id), envelope.command) {
             slot.command.store(command.0, Ordering::Release);
         }
-        let args_json = envelope
-            .args
-            .as_deref()
-            .map(|args| serde_json::to_vec(&t3dd_reflect::ValueToSerde(args)).unwrap_or_default())
-            .unwrap_or_default();
-        let job_envelope = Box::new(Envelope {
-            invocation: envelope.invocation,
-            command: envelope.command,
-            status: Status::Pending,
-            result: envelope.result.take(),
-            error: None,
-            track: envelope.track,
-            applied_at_tick: None,
-            stamp: None,
-            late_by: 0,
-            undo: None,
-            job: Some(id),
-            dry_run: false,
-            warnings: Warnings::default(),
-            events_after: 0,
-            request_key: envelope.request_key.clone(),
-            args: envelope.args.take(),
-            origin: envelope.origin,
-            author: envelope.author,
-            group: envelope.group,
-            kind: envelope.kind,
-            args_ref: envelope.args_ref,
-        });
+        // Its arguments in JSON, for its checkpoints only.
+        let args_json = if decl.resumable == crate::decl::Resumable::Checkpoint {
+            envelope
+                .args
+                .as_deref()
+                .map(|args| {
+                    serde_json::to_vec(&t3dd_reflect::ValueToSerde(args)).unwrap_or_default()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let mut job_envelope = envelope.hand_over();
+        job_envelope.job = Some(id);
+        job_envelope.stamp = None;
+        job_envelope.dry_run = false;
         let task = JobTask {
             decl,
             envelope: job_envelope,
@@ -458,17 +490,22 @@ impl Registry {
                 ending: false,
                 state: None,
                 sleeping: false,
+                checkpoint: None,
+                grants: envelope.grants,
             },
             priority: decl.priority,
         };
         envelope.status = Status::Pending;
         envelope.job = Some(id);
-        if let Err(error) = runner.spawn(task) {
+        if let Err(refused) = runner.spawn(task) {
+            // The place goes back free, its count of running jobs with it.
             if let Some(slot) = self.jobs.slot(id) {
-                self.end_job(slot, JobState::Failed);
+                self.jobs.release();
+                slot.state.store(JobState::Free as u8, Ordering::Release);
             }
             envelope.status = Status::Failed;
-            envelope.error = Some(error);
+            envelope.job = None;
+            envelope.error = Some(refused.error);
         }
     }
 
@@ -497,7 +534,7 @@ impl Registry {
         }
         if slot.pause.load(Ordering::Acquire) {
             slot.state.store(JobState::Paused as u8, Ordering::Release);
-            return self.park(slot, task);
+            return self.park(slot, task, true);
         }
         let (Some(args), Some(mut result)) =
             (task.envelope.args.take(), task.envelope.result.take())
@@ -515,7 +552,7 @@ impl Registry {
         if task.control.storage.is_waiting() {
             // An operation of storage answers later: the step runs again from its start
             // once it has; its warnings come with that run.
-            return self.park(slot, task);
+            return self.park(slot, task, false);
         }
         task.control.storage.clear();
         for code in warnings.codes() {
@@ -524,7 +561,7 @@ impl Registry {
         match outcome {
             Ok(JobStep::Continue) if task.control.sleeping => {
                 task.control.sleeping = false;
-                self.park(slot, task)
+                self.park(slot, task, false)
             }
             Ok(JobStep::Continue) => JobPoll::Continue(task),
             Ok(JobStep::Done) if task.decl.apply.is_some() => {
@@ -557,6 +594,7 @@ impl Registry {
         warnings: &mut Warnings,
     ) -> Result<JobStep, CommandError> {
         let track = task.envelope.track;
+        let invocation = task.envelope.invocation;
         let mut unchanged = false;
         let outcome = match task.decl.entry {
             Entry::Background { run, .. } => {
@@ -577,6 +615,7 @@ impl Registry {
                     gestures: None,
                     steps: None,
                     files: Some(&mut *task.control.storage),
+                    invocation,
                 };
                 let applied = match entry {
                     Entry::Persist(handler) => {
@@ -608,15 +647,24 @@ impl Registry {
     /// Keeps a job until it is taken again: by `job.resume`, or by the service of storage
     /// when the operation it waits on ends. A wake that came while it parked takes it again
     /// at once.
-    fn park(&self, slot: &JobSlot, task: JobTask) -> JobPoll {
+    fn park(&self, slot: &JobSlot, task: JobTask, paused: bool) -> JobPoll {
         if let Err(task) = slot.parked.push(task) {
+            // The one place is the job's own: a second task of the same job cannot be.
             drop(task);
             return JobPoll::Parked;
         }
-        if slot.storage_woken.load(Ordering::Acquire)
-            && !slot.pause.load(Ordering::Acquire)
+        // Read again once kept: a resume or a wake that came between the decision and the
+        // keeping found nothing to take, and takes it now.
+        let resumed = paused && !slot.pause.load(Ordering::Acquire);
+        let woken = !paused
+            && slot.storage_woken.load(Ordering::Acquire)
+            && !slot.pause.load(Ordering::Acquire);
+        if (resumed || woken)
             && let Some(task) = slot.parked.pop()
         {
+            if resumed {
+                slot.state.store(JobState::Running as u8, Ordering::Release);
+            }
             return JobPoll::Continue(task);
         }
         JobPoll::Parked
@@ -655,12 +703,29 @@ impl Registry {
                 self.wake();
                 JobPoll::Parked
             }
-            Err(envelope) => JobPoll::Continue(JobTask {
-                decl,
-                envelope,
-                control,
-                priority,
-            }),
+            Err(envelope) => {
+                // The queue is full: the job sleeps until the next boundary of the track,
+                // never a turn for nothing.
+                let track = if decl.scope == crate::decl::Scope::Global {
+                    crate::gate::MAIN_TRACK
+                } else {
+                    envelope.track
+                };
+                let next = self
+                    .track(track)
+                    .map_or(0, |inbound| inbound.next_tick.load(Ordering::Acquire));
+                let job = control.id;
+                let task = JobTask {
+                    decl,
+                    envelope,
+                    control,
+                    priority,
+                };
+                if self.sleep_until(job, track, t3dd_base::TickIndex(next)) {
+                    return self.park(slot, task, false);
+                }
+                JobPoll::Continue(task)
+            }
         }
     }
 
@@ -698,6 +763,15 @@ impl Registry {
     }
 
     fn finish_job(&self, slot: &JobSlot, mut task: JobTask, state: JobState) {
+        // Over, its checkpoint goes: a cancelled job keeps it, to resume after.
+        if state != JobState::Cancelled
+            && let Some(checkpoint) = task.control.checkpoint.take()
+        {
+            let removed = StorageCalls::immediate(self.storage()).remove(&checkpoint);
+            if removed.is_err() {
+                task.envelope.warnings.push(codes::IO_FAILED);
+            }
+        }
         self.scripts.close_job(task.control.id);
         self.job_event(
             true,
@@ -728,12 +802,8 @@ impl Registry {
     /// The final envelope of a finished job, for `job.wait`.
     pub(crate) fn job_outcome(&self, id: JobId) -> Option<Envelope> {
         let slot = self.jobs.slot(id)?;
-        let envelope = slot.outcome.pop()?;
-        let copy = envelope.duplicate();
-        if let Err(back) = slot.outcome.push(envelope) {
-            drop(back);
-        }
-        Some(copy)
+        let outcome = slot.outcome.lock().ok()?;
+        outcome.as_deref().map(Envelope::duplicate)
     }
 
     /// Asks a job to stop: `true` when it was still running, `false` when it had ended.
@@ -776,8 +846,7 @@ impl Registry {
         slot.pause.store(false, Ordering::Release);
         if let Some(task) = slot.parked.pop() {
             slot.state.store(JobState::Running as u8, Ordering::Release);
-            let runner = self.runner.get().ok_or_else(Registry::no_runner)?;
-            runner.spawn(task)?;
+            self.spawn_or_fail(slot, task);
         }
         Ok(JobState::from_word(slot.state.load(Ordering::Acquire)))
     }
@@ -796,30 +865,57 @@ impl Registry {
                 self.decl(crate::decl::CommandId(slot.command.load(Ordering::Acquire)))
             })
             .ok_or_else(unknown_job)?;
+        // Named by the job: the token of the process and the handle, so that no other job
+        // of this process or of another takes its name.
         let name = format!(
-            "{}/{}{CHECKPOINT_SUFFIX}",
+            "{}/{:032x}-{}{CHECKPOINT_SUFFIX}",
             command.name,
-            control.id.raw().index()
+            persist::process_token(),
+            control.id
         );
         let path = StoragePath::new(StorageRoot::Checkpoint, &name)
             .ok_or_else(|| built(codes::INVALID_ARGUMENTS, name.clone()))?;
         let mut bytes = format!(
-            "{CHECKPOINT_FORMAT}\ncommand\t{}\ncatalog\t{}\nstage\t{stage}\nargs\t{}\n\n",
+            "{CHECKPOINT_FORMAT}\ncommand\t{}\ncatalog\t{}\nproject\t{:016x}\nstage\t{stage}\nargs\t{}\n\n",
             command.name,
             self.fingerprint(),
+            self.host.project_fingerprint,
             String::from_utf8_lossy(&control.args_json),
         )
         .into_bytes();
         bytes.extend_from_slice(state);
         let options = self.persist_options();
+        let mut files = StorageCalls::new(self.storage(), &mut control.storage);
         persist::replace_files(
-            &mut StorageCalls::new(self.storage(), &mut control.storage),
+            &mut files,
             &[FileWrite {
                 path: &path,
                 bytes: &bytes,
             }],
             &options,
         )?;
+        // At most `job.checkpoint_kept` in the folder of the command: the others of this
+        // command go, those of other processes first.
+        if let Some(folder) = path.parent() {
+            let kept = usize::try_from(LiveSettings::get(&self.live.job_checkpoint_kept))
+                .unwrap_or(usize::MAX)
+                .max(1);
+            let mut names: Vec<String> = files
+                .list(&folder)
+                .map_err(persist::io)?
+                .into_iter()
+                .filter(|name| name.ends_with(CHECKPOINT_SUFFIX) && *name != path.file_name())
+                .collect();
+            let own = format!("{:032x}-", persist::process_token());
+            names.sort_by_key(|name| name.starts_with(&own));
+            let extra = (names.len() + 1).saturating_sub(kept);
+            for name in names.iter().take(extra) {
+                if let Some(old) = folder.join(name) {
+                    files.remove(&old).map_err(persist::io)?;
+                }
+            }
+        }
+        control.checkpoint = Some(path);
         Ok(())
     }
 
@@ -873,15 +969,18 @@ impl Registry {
                 .and_then(|rest| rest.strip_prefix('\t'))
                 .map(str::to_owned)
         };
-        let (Some(command), Some(catalog), Some(stage), Some(args)) = (
+        let (Some(command), Some(catalog), Some(project), Some(stage), Some(args)) = (
             field("command"),
             field("catalog"),
+            field("project"),
             field("stage"),
             field("args"),
         ) else {
             return Ok(None);
         };
-        let stale = catalog != self.fingerprint().to_string();
+        // Another catalogue, or another project: the state is not this one's.
+        let stale = catalog != self.fingerprint().to_string()
+            || project != format!("{:016x}", self.host.project_fingerprint);
         // What follows the header is the state: kept in place, never copied.
         bytes.drain(..split + 2);
         let state = bytes;
@@ -927,6 +1026,10 @@ impl Registry {
             .default_value
             .ok_or_else(crate::gate::internal)?)());
         self.start_job_from(envelope, decl, (checkpoint.stage, state));
+        if envelope.error.is_none() {
+            // Resumed: its new job writes its own.
+            files.remove(path).map_err(persist::io)?;
+        }
         Ok(())
     }
 
@@ -965,23 +1068,46 @@ impl Registry {
 
     /// Puts `job` asleep until the step `tick` of the main track; `false` when the table of
     /// sleepers is full (the job is then taken again at once).
-    pub(crate) fn sleep_until(&self, job: JobId, tick: t3dd_base::TickIndex) -> bool {
-        self.sleepers.push((job, tick.0)).is_ok()
+    pub(crate) fn sleep_until(
+        &self,
+        job: JobId,
+        track: TrackId,
+        tick: t3dd_base::TickIndex,
+    ) -> bool {
+        self.sleepers.push((job, track, tick.0)).is_ok()
     }
 
-    /// Wakes the jobs asleep until `tick` or before: what the boundary of the main track
-    /// does. Never allocates; the others go back to sleep.
-    pub(crate) fn wake_sleepers(&self, tick: t3dd_base::TickIndex) {
+    /// Wakes the jobs asleep until `tick` of `track` or before: what the boundary of a
+    /// track does. Never allocates; the others go back to sleep.
+    pub(crate) fn wake_sleepers(&self, track: TrackId, tick: t3dd_base::TickIndex) {
         for _ in 0..self.sleepers.len() {
-            let Some((job, due)) = self.sleepers.pop() else {
+            let Some((job, on, due)) = self.sleepers.pop() else {
                 break;
             };
-            if due <= tick.0 {
+            if on == track && due <= tick.0 {
                 self.wake_job(job);
-            } else if let Err(back) = self.sleepers.push((job, due)) {
+            } else if let Err(back) = self.sleepers.push((job, on, due)) {
                 self.wake_job(back.0);
             }
         }
+    }
+
+    /// Gives a job taken again to the runner; refused, the job fails and its caller gets
+    /// its envelope with the reason.
+    fn spawn_or_fail(&self, slot: &JobSlot, task: JobTask) {
+        let (mut task, error) = match self.runner.get() {
+            Some(runner) => match runner.spawn(task) {
+                Ok(()) => return,
+                Err(refused) => {
+                    let SpawnRefused { task, error } = *refused;
+                    (task, error)
+                }
+            },
+            None => (task, Registry::no_runner()),
+        };
+        self.counters.lost_jobs.fetch_add(1, Ordering::Relaxed);
+        task.envelope.fail(error);
+        self.finish_job(slot, task, JobState::Failed);
     }
 
     /// Takes a parked job again: what it waited on came. `true` when it was parked.
@@ -990,44 +1116,108 @@ impl Registry {
             return false;
         };
         slot.storage_woken.store(true, Ordering::Release);
-        let Some(runner) = self.runner.get() else {
+        // Without a runner the job stays kept: the wake is read when it parks next.
+        if self.runner.get().is_none() {
             return false;
-        };
+        }
         let Some(task) = slot.parked.pop() else {
             return false;
         };
-        if runner.spawn(task).is_err() {
-            self.counters.lost_jobs.fetch_add(1, Ordering::Relaxed);
-        }
+        self.spawn_or_fail(slot, task);
         true
     }
 
-    /// Answers the waits of `source` whose job ended or whose deadline passed: never a
-    /// blocked thread.
+    /// Answers the waits of `source` whose job ended, whose events came, or whose deadline
+    /// passed: never a blocked thread.
     pub fn service_waits(&self, source: &mut crate::endpoint::CallSource) -> Vec<Box<Envelope>> {
         let now = self.clock.now().0;
         let mut answered = Vec::new();
+        self.service_confirmations(source, &mut answered);
+        let (origin, author) = (source.origin, source.author);
+        let answer = |invocation, status| {
+            let mut envelope = Box::new(Envelope::new(
+                invocation,
+                crate::gate::MAIN_TRACK,
+                origin,
+                author,
+            ));
+            envelope.status = status;
+            envelope
+        };
         source.waits.retain(|waiting| {
-            let over = self
-                .job_info(waiting.job)
-                .is_none_or(|info| info.state.is_over());
-            if over || now >= waiting.deadline_ns {
-                let mut envelope = Box::new(Envelope::new(
-                    waiting.invocation,
-                    crate::gate::MAIN_TRACK,
-                    source.origin,
-                    source.author,
-                ));
-                envelope.job = Some(waiting.job);
-                envelope.status = Status::Done;
-                envelope.result = Some(Box::new(self.job_report(waiting.job)));
-                answered.push(envelope);
-                false
-            } else {
-                true
+            let late = now >= waiting.deadline_ns;
+            match &waiting.on {
+                WaitOn::Job { job, report } => {
+                    let over = self.job_info(*job).is_none_or(|info| info.state.is_over());
+                    if over && !report {
+                        // The final envelope of the job is the one answer.
+                        return false;
+                    }
+                    if !over && !late {
+                        return true;
+                    }
+                    let mut envelope = answer(
+                        waiting.invocation,
+                        if *report {
+                            Status::Done
+                        } else {
+                            Status::Pending
+                        },
+                    );
+                    envelope.job = Some(*job);
+                    if *report {
+                        envelope.result = Some(Box::new(self.job_report(*job)));
+                    }
+                    answered.push(envelope);
+                    false
+                }
+                WaitOn::Events {
+                    topics,
+                    after,
+                    limit,
+                } => {
+                    let read = self.read_events(topics, *after, *limit);
+                    if read.events.is_empty() && read.gaps.is_empty() && !late {
+                        return true;
+                    }
+                    let mut envelope = answer(waiting.invocation, Status::Done);
+                    envelope.result = Some(Box::new(crate::commands::event_page(self, read)));
+                    answered.push(envelope);
+                    false
+                }
             }
         });
         answered
+    }
+
+    /// Registers a wait of `source`: `false` when its table is full
+    /// (`link.max_waiting_calls`).
+    pub(crate) fn register_wait(
+        &self,
+        source: &mut crate::endpoint::CallSource,
+        invocation: InvocationId,
+        deadline_ns: u64,
+        on: WaitOn,
+    ) -> bool {
+        let max = usize::try_from(LiveSettings::get(&self.live.max_waiting_calls)).unwrap_or(0);
+        if source.waits.len() >= max {
+            return false;
+        }
+        source.waits.push(Waiting {
+            invocation,
+            deadline_ns,
+            on,
+        });
+        true
+    }
+
+    /// The deadline of a wait of events of `wait_ms`, bounded by `event.read_wait_max_ms`.
+    pub(crate) fn event_wait_deadline(&self, wait_ms: u32) -> Option<u64> {
+        if !self.host.caller_may_wait || wait_ms == 0 {
+            return None;
+        }
+        let bounded = wait_ms.min(LiveSettings::get(&self.live.event_read_wait_max_ms));
+        (bounded > 0).then(|| self.clock.now().0 + u64::from(bounded) * NS_PER_MS)
     }
 
     /// The deadline of a wait of `wait_ms`, bounded by `job.wait_max_ms`; `None` when the
@@ -1037,7 +1227,7 @@ impl Registry {
             return None;
         }
         let bounded = wait_ms.min(LiveSettings::get(&self.live.job_wait_max_ms));
-        Some(self.clock.now().0 + u64::from(bounded) * NS_PER_MS)
+        (bounded > 0).then(|| self.clock.now().0 + u64::from(bounded) * NS_PER_MS)
     }
 
     /// The report of a job, as `job.status` gives it.
