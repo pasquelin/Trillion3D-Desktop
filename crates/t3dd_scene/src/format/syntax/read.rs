@@ -445,6 +445,20 @@ impl Flush<'_> {
         Ok(())
     }
 
+    /// Puts the tables that end the file (`[[merge_conflict]]`) the root holds, after the
+    /// objects: what the reader of records gives with the last block of the file.
+    #[cfg(feature = "engine")]
+    pub(crate) fn trailer(&mut self) -> Result<(), SceneError> {
+        for child in self.values.children(ROOT) {
+            let key = self.values.key(child);
+            if key == "merge_conflict" {
+                self.out.begin_trailer();
+                self.other_tables(child, key)?;
+            }
+        }
+        Ok(())
+    }
+
     /// A table this reader does not know, kept under its path.
     fn other_tables(&mut self, node: u32, key: &str) -> Result<(), SceneError> {
         // The path once, in canonical text; every table of the list names it.

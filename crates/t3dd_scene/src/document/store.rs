@@ -125,6 +125,78 @@ pub(crate) struct KeptEntry {
     pub(crate) spot: SourceSpot,
 }
 
+/// A block kept outside any object (an object whose keys cannot be read), and the object it
+/// followed in its file: written back after it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LooseBlock {
+    pub(crate) block: KeptEntry,
+    /// The object before it in the file; `None` before every object.
+    pub(crate) after: Option<StableId>,
+}
+
+/// The room of the buffers no live object uses any more, by buffer: what the compaction
+/// gives back once it passes the room in use.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Waste {
+    pub(crate) texts: usize,
+    pub(crate) links: usize,
+    pub(crate) aux: usize,
+    pub(crate) kept: usize,
+    pub(crate) unknown: usize,
+    pub(crate) comments: usize,
+    pub(crate) syntax: usize,
+}
+
+/// The buffers of the changes and the lookups of a document, their capacity kept from one to
+/// the next: a second change of the same size allocates nothing.
+#[derive(Default)]
+pub(crate) struct Work {
+    /// The records of a subtree, parents first.
+    pub(crate) subtree: Vec<u32>,
+    /// The sources of a copy that no other source holds.
+    pub(crate) tops: Vec<u32>,
+    /// A mark per record.
+    pub(crate) marks: Vec<u8>,
+    /// The copy of each record copied.
+    pub(crate) placed: FastMap<u32, u32>,
+    /// The new identity of each object copied.
+    pub(crate) new_ids: FastMap<StableId, StableId>,
+    /// The numbers taken among siblings, for a free name.
+    pub(crate) taken: Vec<bool>,
+    /// One value of each type, copied out of its column then into it again.
+    pub(crate) columns: Vec<Option<Box<dyn DetachedColumn>>>,
+    /// Per type: whether its values hold references (`UNKNOWN`, `YES`, `NO`).
+    pub(crate) holds: Vec<u8>,
+    /// Per type: whether its values copy (`UNKNOWN`, `YES`, `NO`).
+    pub(crate) copies: Vec<u8>,
+    /// The walk of the types that hold references.
+    pub(crate) seen: Vec<&'static t3dd_reflect::TypeDesc>,
+    /// The keys and tables of an object, copied out of the document then into it again.
+    pub(crate) syntax: SourceTree,
+    /// The siblings whose order keys are renewed.
+    pub(crate) siblings: Vec<u32>,
+    /// The order keys a renewal replaced: the record, its generation, the old key in
+    /// `renewed_text`.
+    pub(crate) renewed: Vec<(u32, NonZeroU32, u32, u32)>,
+    pub(crate) renewed_text: String,
+    /// The buffers of the last compaction, kept for the next one.
+    pub(crate) spare_texts: String,
+    pub(crate) spare_links: Vec<Link>,
+    pub(crate) spare_aux: Vec<ObjectAux>,
+    pub(crate) spare_kept: Vec<KeptEntry>,
+    pub(crate) spare_unknown: Vec<UnknownEntry>,
+    pub(crate) spare_comments: Vec<CommentEntry>,
+    pub(crate) spare_syntax: SourceTree,
+    pub(crate) spare_references: References,
+}
+
+/// Not yet known, for a mark per type.
+pub(crate) const UNKNOWN: u8 = 0;
+/// Yes, for a mark per type.
+pub(crate) const YES: u8 = 1;
+/// No, for a mark per type.
+pub(crate) const NO: u8 = 2;
+
 /// A field a type does not know, kept with its text.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct UnknownEntry {
@@ -213,11 +285,15 @@ pub struct Document {
     /// The objects whose keys or tables the record does not say, by syntax.
     pub(crate) syntax: SourceTree,
     /// Blocks kept outside any object: an object whose keys cannot be read.
-    pub(crate) loose: Vec<KeptEntry>,
+    pub(crate) loose: Vec<LooseBlock>,
     /// The comments that end the file.
     pub(crate) tail: Vec<TextRange>,
     pub(crate) references: References,
     pub(crate) revision: u64,
+    /// The room no live object uses any more.
+    pub(crate) waste: Waste,
+    /// The buffers of the changes and the lookups.
+    pub(crate) work: Work,
 }
 
 impl Default for Document {
@@ -247,6 +323,8 @@ impl Document {
             tail: Vec::new(),
             references: References::default(),
             revision: 0,
+            waste: Waste::default(),
+            work: Work::default(),
         }
     }
 
@@ -275,6 +353,7 @@ impl Document {
         self.tail.clear();
         self.references.clear();
         self.revision = 0;
+        self.waste = Waste::default();
     }
 
     // ---- the identity of the document ----
@@ -484,7 +563,7 @@ impl Document {
     pub fn loose_blocks(&self) -> impl Iterator<Item = (KeptReason, &str)> + '_ {
         self.loose
             .iter()
-            .map(|kept| (kept.reason, self.text(kept.text)))
+            .map(|loose| (loose.block.reason, self.text(loose.block.text)))
     }
 
     // ---- references ----

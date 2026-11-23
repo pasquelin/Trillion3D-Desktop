@@ -18,18 +18,25 @@
 //! - **The writing** (`DocumentWriter`) builds the syntax tree of the document for the
 //!   canonical writer: a document opened then written without a change gives its bytes back.
 //! - **The changes** (`Document::insert_object`, `set_component`, `copy_subtrees`…) are what
-//!   the editions apply, one object at a time.
+//!   the editions apply, one object at a time. A copy is all or nothing; a replaced value
+//!   gives back the kept blocks and the unknown fields it drops, for the undo to restore.
+//! - **The buffers stay bounded** (`Document::compact`): the texts, links and kept pieces a
+//!   change leaves dead are rebuilt away as soon as they outweigh the living ones, and before
+//!   a save; the work buffers of the lookups and changes keep their capacity.
 
 mod change;
+mod compact;
 mod error;
 mod query;
 mod read;
 mod splice;
 mod store;
 mod syntax_copy;
+mod values;
 mod walk;
 mod write;
 
+pub use change::{DroppedBlock, DroppedField, Replaced};
 pub use error::{DocumentError, codes};
 pub use read::{DocumentLimits, DocumentRead};
 pub use store::{Children, Document, DocumentKey, ObjectSlot};

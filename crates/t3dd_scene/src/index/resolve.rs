@@ -8,7 +8,8 @@ use t3dd_collections::FastMap;
 
 use crate::document::DocumentKey;
 use crate::format::SceneError;
-use crate::format::syntax::{Blocks, DocumentClass, SourceTree, SyntaxReader, cut_blocks};
+use crate::format::syntax::value::to_u32;
+use crate::format::syntax::{DocumentClass, SourceTree, SyntaxReader, cut_header};
 
 /// The codes of the index.
 pub mod codes {
@@ -91,7 +92,6 @@ pub struct IndexReport {
 
 /// The reading of the headers, its buffers kept.
 struct HeaderReader {
-    blocks: Blocks,
     syntax: SyntaxReader,
     tree: SourceTree,
 }
@@ -99,7 +99,6 @@ struct HeaderReader {
 impl Default for HeaderReader {
     fn default() -> Self {
         Self {
-            blocks: Blocks::new(),
             syntax: SyntaxReader::new(),
             tree: SourceTree::new(),
         }
@@ -108,13 +107,8 @@ impl Default for HeaderReader {
 
 impl HeaderReader {
     fn key(&mut self, text: &str) -> Result<Option<DocumentKey>, SceneError> {
-        cut_blocks(text, &mut self.blocks);
-        let end = self
-            .blocks
-            .objects
-            .first()
-            .map_or(text.len(), |first| first.start);
-        let header = text.get(..end).unwrap_or(text);
+        // The header alone: the objects after it are not even cut.
+        let header = text.get(..cut_header(text)).unwrap_or(text);
         self.tree.clear();
         self.syntax.read(header, &mut self.tree)?;
         if self
@@ -172,7 +166,11 @@ pub struct DocumentIndex {
     clashes: Vec<(u32, u32)>,
     reader: HeaderReader,
     head: String,
-    listed: Vec<String>,
+    /// The paths listed by a build, end to end, and each as a range of them.
+    listed_text: String,
+    listed: Vec<(u32, u32)>,
+    /// A path in lower case, being looked for.
+    fold: String,
 }
 
 impl DocumentIndex {
@@ -195,24 +193,32 @@ impl DocumentIndex {
     pub fn build(&mut self, roots: &[&str], files: &mut dyn DocumentFiles) -> IndexReport {
         self.clear();
         let mut report = IndexReport::default();
+        let mut text = core::mem::take(&mut self.listed_text);
         let mut listed = core::mem::take(&mut self.listed);
+        text.clear();
         listed.clear();
         for root in roots {
             files.list(root, &mut |path| {
                 if is_document_path(path) {
-                    listed.push(path.to_owned());
+                    let start = to_u32(text.len());
+                    text.push_str(path);
+                    listed.push((start, to_u32(text.len())));
                 }
             });
         }
-        listed.sort_unstable();
-        listed.dedup();
-        for path in &listed {
+        let of =
+            |&(start, end): &(u32, u32)| text.get(start as usize..end as usize).unwrap_or_default();
+        listed.sort_unstable_by(|a, b| of(a).cmp(of(b)));
+        listed.dedup_by(|a, b| of(a) == of(b));
+        for range in &listed {
+            let path = of(range);
             report.files += 1;
             match self.key_of_file(files, path) {
                 Some(key) => self.add(path, key),
-                None => report.unreadable.push(path.clone()),
+                None => report.unreadable.push(path.to_owned()),
             }
         }
+        self.listed_text = text;
         self.listed = listed;
         report
     }
@@ -230,14 +236,18 @@ impl DocumentIndex {
                 self.by_key.insert(key.0, at);
             }
         }
-        let folded = path.to_lowercase();
-        match self.folded.get(&folded).copied() {
+        let mut fold = core::mem::take(&mut self.fold);
+        fold.clear();
+        fold.extend(path.chars().flat_map(char::to_lowercase));
+        match self.folded.get(fold.as_str()).copied() {
             Some(first) if self.path(first) != Some(path) => self.clashes.push((first, at)),
             Some(_) => {}
             None => {
-                self.folded.insert(folded, at);
+                // Copied only for a path not met before.
+                self.folded.insert(fold.clone(), at);
             }
         }
+        self.fold = fold;
     }
 
     /// The count of files indexed.
@@ -250,7 +260,8 @@ impl DocumentIndex {
         self.entries.is_empty()
     }
 
-    /// Each file indexed: its identity and its path, in the order of their paths.
+    /// Each file indexed: its identity and its path, in the order of their paths after a
+    /// build, then in the order they were added.
     pub fn entries(&self) -> impl Iterator<Item = (DocumentKey, &str)> + '_ {
         self.entries
             .iter()
@@ -272,8 +283,9 @@ impl DocumentIndex {
             .filter_map(|&(first, other)| Some((self.path(first)?, self.path(other)?)))
     }
 
-    /// The path of the document `key`: by the index, or else by `hint`, whose header must
-    /// carry `key` (the file is then indexed).
+    /// The path of the document `key`: by the index — between files of the same identity (a
+    /// file copied by hand), the one `hint` names when it is one of them, else the first — or
+    /// else by `hint`, whose header must carry `key` (the file is then indexed).
     pub fn resolve(
         &mut self,
         key: DocumentKey,
@@ -287,7 +299,15 @@ impl DocumentIndex {
         {
             self.add(hint, key);
         }
-        self.path_of(key).ok_or(DocumentNotFound(key))
+        let first = *self.by_key.get(&key.0).ok_or(DocumentNotFound(key))?;
+        let twin = hint.and_then(|hint| {
+            self.duplicates
+                .iter()
+                .find(|&&(of, other)| of == first && self.path(other) == Some(hint))
+                .map(|&(_, other)| other)
+        });
+        self.path(twin.unwrap_or(first))
+            .ok_or(DocumentNotFound(key))
     }
 
     /// The identity the header of the file `path` carries, when it reads.

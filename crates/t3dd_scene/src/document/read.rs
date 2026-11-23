@@ -6,23 +6,26 @@
 
 use t3dd_base::{ErrorCode, FieldPath, STABLE_ID_TEXT_BYTES, StableId};
 use t3dd_ecs::{ComponentKey, EcsError, FrozenTypes};
-use t3dd_reflect::{FieldDesc, Reflect, ValueKind, is_text_key};
+use t3dd_reflect::{Reflect, TypeDesc, TypeKind, ValueKind, is_text_key};
 
 use crate::document::error::codes;
 use crate::document::store::{
-    CommentEntry, Document, KeptEntry, Link, NONE, ObjectRecord, TextRange, UnknownEntry, flag,
-    id_text,
+    CommentEntry, Document, KeptEntry, Link, LooseBlock, NONE, ObjectRecord, TextRange,
+    UnknownEntry, flag, id_text,
 };
 use crate::document::syntax_copy::{copy_comments, copy_object, copy_table, says_more};
+use crate::document::values::{Level, ValueReader};
 use crate::document::walk::{each_handle, holds_entities};
 use crate::format::codes as format_codes;
 use crate::format::syntax::read::is_a_path;
 use crate::format::syntax::value::to_u32;
-use crate::format::syntax::{DocumentFormat, SourceTree, SyntaxReader, TableKind};
+use crate::format::syntax::value::{NodeKind, ROOT, ValueTree};
+use crate::format::syntax::{DocumentFormat, SourceTree};
 use crate::format::{
     CommentPlace, KeptBlock, KeptReason, ObjectHead, ReadContext, ReadReport, RecordReader,
     RecordSink, Remarks, SceneError, SourceSpot,
 };
+use crate::identity::is_order_key;
 use crate::migrate::MigrationRegistry;
 
 /// The keys an object record holds whole: an object with these keys only, uncommented, keeps
@@ -34,15 +37,6 @@ pub(crate) const RECORD_KEYS: &[&str] = &["name", "parent", "order"];
 
 /// The value of the header key `purpose` of a screen of the interface (§3.22.2).
 const UI_SCREEN: &str = "ui_screen";
-
-/// The line that opens the block of an object, after the end of the line before.
-const OBJECT_LINE: &str = "\n[[object]]";
-
-/// The line that opens a table that ends a file.
-const TRAILER_LINE: &str = "\n[[merge_conflict]]";
-
-/// What a component block kept as it is needs before it to be read alone: an object.
-const KEPT_BLOCK_OBJECT: &str = "[[object]]\nid = \"0000000000000000-0000000000000000\"\n\n";
 
 /// The bounds of a reading, from the settings of the scene.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -83,6 +77,7 @@ impl Document {
             parents: Vec::new(),
             spots: Vec::new(),
             started: (0, 0, 0),
+            last_object: None,
             remarks: Remarks::new(),
         };
         let mut read_context = ReadContext {
@@ -104,11 +99,9 @@ impl Document {
             spots: &spots,
             remarks,
         };
-        let mut pieces = PieceReader::default();
-        keep_trailer(self, text, format, &mut pieces);
         finish.hierarchy(self);
         finish.dangling_values(self);
-        finish.refused_texts(self, context.types, format, &mut pieces);
+        finish.refused_texts(self, context.types);
         for remark in finish.remarks.list() {
             report
                 .remarks
@@ -131,6 +124,8 @@ struct Builder<'d> {
     spots: Vec<SourceSpot>,
     /// The lengths of the kept blocks, unknown fields and comments when the object began.
     started: (u32, u32, u32),
+    /// The last object read: a block kept outside any object follows it.
+    last_object: Option<StableId>,
     remarks: Remarks,
 }
 
@@ -180,13 +175,27 @@ impl RecordSink for Builder<'_> {
                 document.index.insert(head.id, at);
             }
         }
-        let name = match head.name {
+        let tree = head.syntax;
+        let keys = tree
+            .objects()
+            .first()
+            .and_then(|object| tree.tables(object).first());
+        // An empty name is a name: the reader gives none, the keys of the object hold it.
+        let name = head
+            .name
+            .or_else(|| keys.and_then(|keys| tree.entry(keys, "name")).map(|_| ""));
+        let name = match name {
             Some(name) => {
                 flags |= flag::NAMED;
                 document.store_text(name)
             }
             None => TextRange::default(),
         };
+        if !is_order_key(head.order) {
+            // Kept as it is; a sibling still finds a key next to it, by its bytes.
+            self.remarks
+                .add(format_codes::VALUE_INVALID, head.spot, "order");
+        }
         let order = document.store_text(head.order);
         let links = to_u32(document.links.len());
         document.records.push(ObjectRecord {
@@ -215,20 +224,27 @@ impl RecordSink for Builder<'_> {
                     .add(format_codes::VALUE_INVALID, head.spot, "source_key");
             }
         }
-        let tree = head.syntax;
         if let Some(object) = tree.objects().first()
             && says_more(tree, object, PLAIN_KEYS)
         {
             // The keys the record holds stay too: their comments are written with them.
-            let kept = copy_object(tree, object, head.id, &mut document.syntax);
+            let kept = copy_object(tree, object, head.id, &[], &mut document.syntax);
             if let Some(aux) = document.aux_mut(at) {
                 aux.syntax = kept;
+            }
+        }
+        // The last block of the file gives the tables that end it, then its last comments.
+        if !tree.trailer_tables().is_empty() {
+            document.head.begin_trailer();
+            for table in tree.trailer_tables() {
+                copy_table(tree, table, &mut document.head);
             }
         }
         for comment in tree.tail_comments() {
             let range = document.store_text(comment);
             document.tail.push(range);
         }
+        self.last_object = Some(head.id);
         self.open = at;
         self.started = (
             to_u32(document.kept.len()),
@@ -240,11 +256,14 @@ impl RecordSink for Builder<'_> {
 
     fn component(&mut self, key: ComponentKey, value: &dyn Reflect) -> Result<(), SceneError> {
         let open = self.open;
-        let pushed = self.document.column_mut(self.types, key).and_then(|column| {
-            let row = column.values.push_reflected(value)?;
-            column.owners.push(open);
-            Ok(row)
-        });
+        let pushed = self
+            .document
+            .column_mut(self.types, key)
+            .and_then(|column| {
+                let row = column.values.push_reflected(value)?;
+                column.owners.push(open);
+                Ok(row)
+            });
         match pushed {
             Ok(row) => {
                 let document = &mut *self.document;
@@ -282,7 +301,10 @@ impl RecordSink for Builder<'_> {
             spot: block.spot,
         };
         if self.open == NONE {
-            document.loose.push(entry);
+            document.loose.push(LooseBlock {
+                block: entry,
+                after: self.last_object,
+            });
         } else {
             document.kept.push(entry);
         }
@@ -336,55 +358,6 @@ struct Finish<'b> {
     parents: &'b [Option<StableId>],
     spots: &'b [SourceSpot],
     remarks: Remarks,
-}
-
-/// Keeps the tables that end the file (`[[merge_conflict]]`) when they lie in its last block,
-/// after its last object: the reader of records gives objects only, so that block alone is
-/// read again, by syntax. A block that cannot be read is already kept whole.
-fn keep_trailer(
-    document: &mut Document,
-    text: &str,
-    format: DocumentFormat,
-    pieces: &mut PieceReader,
-) {
-    let Some(at) = memchr::memmem::rfind(text.as_bytes(), OBJECT_LINE.as_bytes()) else {
-        return;
-    };
-    let block = text.get(at + 1..).unwrap_or_default();
-    if memchr::memmem::find(block.as_bytes(), TRAILER_LINE.as_bytes()).is_none() {
-        return;
-    }
-    if let Some(tree) = pieces.read(format, "", block) {
-        document.head.begin_trailer();
-        for table in tree.trailer_tables() {
-            copy_table(tree, table, &mut document.head);
-        }
-    }
-}
-
-/// The reading by syntax, alone, of a piece of a file the reader of records does not give:
-/// a rare path, its buffers made at its first piece and kept for the others of the reading.
-#[derive(Default)]
-struct PieceReader {
-    syntax: Option<SyntaxReader>,
-    text: String,
-    tree: SourceTree,
-}
-
-impl PieceReader {
-    /// The tree of `piece`, read behind the key `format` of the file and `before`; `None`
-    /// when it cannot be read.
-    fn read(&mut self, format: DocumentFormat, before: &str, piece: &str) -> Option<&SourceTree> {
-        self.text.clear();
-        self.text.push_str("format = \"");
-        format.write_text(&mut self.text);
-        self.text.push_str("\"\n\n");
-        self.text.push_str(before);
-        self.text.push_str(piece);
-        let syntax = self.syntax.get_or_insert_with(SyntaxReader::new);
-        syntax.read(&self.text, &mut self.tree).ok()?;
-        Some(&self.tree)
-    }
 }
 
 impl Finish<'_> {
@@ -504,28 +477,14 @@ impl Finish<'_> {
     }
 
     /// Says, in the blocks kept for an invalid value, a path where the identity of an asset
-    /// is due, and, in a screen, a literal text where a key of text is due: each with the
-    /// line of its field.
-    fn refused_texts(
-        &mut self,
-        document: &Document,
-        types: &FrozenTypes,
-        format: DocumentFormat,
-        pieces: &mut PieceReader,
-    ) {
+    /// is due, and, in a screen, a literal text where a key of text is due, at any depth of
+    /// the value: each with its field and its line.
+    fn refused_texts(&mut self, document: &Document, types: &FrozenTypes) {
         let screen = document.head_text("purpose") == Some(UI_SCREEN);
-        // What a field refuses in a text: a path where the identity of an asset is due, a
-        // literal text in a screen where a key of text is due.
-        let refusal = |field: &FieldDesc| -> Option<ErrorCode> {
-            let kinds = [field.value_kind, field.item_kind];
-            if kinds.contains(&ValueKind::AssetRef) {
-                Some(format_codes::ASSET_PATH_REFUSED)
-            } else if screen && kinds.contains(&ValueKind::TextKey) {
-                Some(codes::LITERAL_TEXT_REFUSED)
-            } else {
-                None
-            }
-        };
+        // Made at the first block to read again: a rare path, for a block already refused.
+        let mut reader: Option<ValueReader> = None;
+        let mut seen = Vec::new();
+        let mut stack: Vec<(u32, Level, u32)> = Vec::new();
         for kept in &document.kept {
             if kept.reason != KeptReason::ValueInvalid {
                 continue;
@@ -537,41 +496,64 @@ impl Finish<'_> {
             else {
                 continue;
             };
-            if !desc.fields.iter().any(|field| refusal(field).is_some()) {
+            if !may_refuse(desc, screen, &mut seen) {
                 continue;
             }
-            // Read again by syntax: a rare path, for a block already refused.
             let block = document.text(kept.text);
-            let Some(tree) = pieces.read(format, KEPT_BLOCK_OBJECT, block) else {
+            let reader = reader.get_or_insert_with(ValueReader::default);
+            if !reader.read(block) {
+                continue;
+            }
+            let tree = &reader.tree;
+            let Some(table) = tree
+                .find(ROOT, "object")
+                .and_then(|object| tree.children(object).next())
+            else {
                 continue;
             };
-            let Some(object) = tree.objects().first() else {
-                continue;
-            };
-            for table in tree.tables(object) {
-                if table.kind() != TableKind::Component {
-                    continue;
-                }
-                for entry in tree.entries(table) {
-                    let key = tree.key(entry);
-                    let Some(code) = desc
-                        .field_rank(key)
-                        .and_then(|rank| desc.fields.get(rank))
-                        .and_then(refusal)
-                    else {
-                        continue;
-                    };
-                    let refused = each_text(tree.value(entry), |found| {
-                        if code == codes::LITERAL_TEXT_REFUSED {
-                            !is_text_key(found)
-                        } else {
-                            is_a_path(found)
+            stack.clear();
+            stack.push((
+                table,
+                Level::Value(desc, desc.value_kind, desc.value_kind),
+                NONE,
+            ));
+            while let Some((node, level, named)) = stack.pop() {
+                match ValueReader::skip_optional(level) {
+                    Level::Value(desc, kind, items) => {
+                        if let Some(code) = refusal(kind, screen) {
+                            let refused = tree.text_of(node).is_some_and(|text| {
+                                if code == codes::LITERAL_TEXT_REFUSED {
+                                    !is_text_key(text)
+                                } else {
+                                    is_a_path(text)
+                                }
+                            });
+                            if refused {
+                                let at = tree.node(node).map_or(0, |found| found.value_start);
+                                let mut spot = kept.spot;
+                                spot.line += lines_before(block, at);
+                                self.remarks.add(code, spot, tree.key(named));
+                            }
+                            continue;
                         }
-                    });
-                    if refused {
-                        let mut spot = kept.spot;
-                        spot.line += line_of_key(block, key);
-                        self.remarks.add(code, spot, key);
+                        push_inner(tree, node, desc, items, named, &mut stack);
+                    }
+                    Level::Fields(fields) => {
+                        for child in tree.children(node) {
+                            let key = tree.key(child);
+                            if let Some(field) = fields.iter().find(|field| field.name == key) {
+                                stack.push((child, Level::of_field(field), child));
+                            }
+                        }
+                    }
+                    Level::Ranked(fields) => {
+                        if let [one] = fields {
+                            stack.push((node, Level::of_field(one), named));
+                        } else {
+                            for (item, field) in tree.children(node).zip(fields) {
+                                stack.push((item, Level::of_field(field), named));
+                            }
+                        }
                     }
                 }
             }
@@ -579,52 +561,106 @@ impl Finish<'_> {
     }
 }
 
-/// Whether `test` holds for one of the texts of a value in canonical text: the value itself
-/// when it is a text, the texts of a list.
-fn each_text(value: &str, test: impl Fn(&str) -> bool) -> bool {
-    let mut rest = value;
-    let mut decoded = String::new();
-    while let Some(open) = rest.find(['"', '\'']) {
-        let quote = rest.as_bytes().get(open).copied().unwrap_or(b'"');
-        let inside = rest.get(open + 1..).unwrap_or_default();
-        decoded.clear();
-        let mut end = None;
-        let mut chars = inside.char_indices();
-        while let Some((at, character)) = chars.next() {
-            if quote == b'"' && character == '\\' {
-                if let Some((_, escaped)) = chars.next() {
-                    decoded.push(escaped);
+/// What a value of `kind` refuses in a text: a path where the identity of an asset is due,
+/// and, in a screen, a literal text where a key of text is due.
+fn refusal(kind: ValueKind, screen: bool) -> Option<ErrorCode> {
+    match kind {
+        ValueKind::AssetRef => Some(format_codes::ASSET_PATH_REFUSED),
+        ValueKind::TextKey if screen => Some(codes::LITERAL_TEXT_REFUSED),
+        _ => None,
+    }
+}
+
+/// Pushes the values inside the composite or the list `node` of type `desc` (its items of
+/// kind `items`), each with the node of the key that names it.
+fn push_inner(
+    tree: &ValueTree,
+    node: u32,
+    desc: &'static TypeDesc,
+    items: ValueKind,
+    named: u32,
+    stack: &mut Vec<(u32, Level, u32)>,
+) {
+    match desc.kind {
+        TypeKind::Struct => {
+            for child in tree.children(node) {
+                let key = tree.key(child);
+                if let Some(field) = desc.field_rank(key).and_then(|rank| desc.fields.get(rank)) {
+                    stack.push((child, Level::of_field(field), child));
                 }
-            } else if character == char::from(quote) {
-                end = Some(at);
-                break;
-            } else {
-                decoded.push(character);
             }
         }
-        let Some(end) = end else {
-            return false;
-        };
-        if test(&decoded) {
-            return true;
+        TypeKind::Tuple if desc.is_wrapper() => {
+            if let Some(field) = desc.fields.first() {
+                stack.push((node, Level::of_field(field), named));
+            }
         }
-        rest = inside.get(end + 1..).unwrap_or_default();
+        TypeKind::Tuple => {
+            for (item, field) in tree.children(node).zip(desc.fields) {
+                stack.push((item, Level::of_field(field), named));
+            }
+        }
+        TypeKind::Enum => {
+            for child in tree.children(node) {
+                let key = tree.key(child);
+                let Some(variant) = desc.variants.iter().find(|variant| variant.name == key) else {
+                    continue;
+                };
+                let level = if variant
+                    .fields
+                    .first()
+                    .is_some_and(|first| first.name == "0")
+                {
+                    Level::Ranked(variant.fields)
+                } else {
+                    Level::Fields(variant.fields)
+                };
+                stack.push((child, level, child));
+            }
+        }
+        TypeKind::Opaque => {
+            if let Some(item) = desc.fields.first()
+                && tree.kind(node) == NodeKind::List
+            {
+                for child in tree.children(node) {
+                    stack.push((child, Level::Value(item.type_desc(), items, items), named));
+                }
+            }
+        }
+    }
+}
+
+/// Whether a value of `root` can hold, at any depth, the identity of an asset, or, in a
+/// screen, a key of text; `seen` is a buffer of the walk.
+fn may_refuse(root: &'static TypeDesc, screen: bool, seen: &mut Vec<&'static TypeDesc>) -> bool {
+    seen.clear();
+    seen.push(root);
+    let mut at = 0;
+    while let Some(&desc) = seen.get(at) {
+        at += 1;
+        let fields = desc
+            .fields
+            .iter()
+            .chain(desc.variants.iter().flat_map(|variant| variant.fields));
+        for field in fields {
+            if refusal(field.value_kind, screen).is_some()
+                || refusal(field.item_kind, screen).is_some()
+            {
+                return true;
+            }
+            let inner = field.type_desc();
+            if !seen.iter().any(|known| core::ptr::eq(*known, inner)) {
+                seen.push(inner);
+            }
+        }
     }
     false
 }
 
-/// The count of lines before the line of `key` in a kept block (whose first line is the
-/// spot of the block).
-fn line_of_key(block: &str, key: &str) -> u32 {
-    block
-        .lines()
-        .position(|line| {
-            line.trim_start()
-                .strip_prefix(key)
-                .is_some_and(|rest| rest.trim_start().starts_with('='))
-        })
-        .and_then(|before| u32::try_from(before).ok())
-        .unwrap_or(0)
+/// The count of line breaks of `block` before the offset `at`.
+fn lines_before(block: &str, at: u32) -> u32 {
+    let end = (at as usize).min(block.len());
+    to_u32(memchr::memchr_iter(b'\n', block.as_bytes().get(..end).unwrap_or_default()).count())
 }
 
 /// Puts the record `at` first in the children of `parent` (`NONE`: the roots).
@@ -737,19 +773,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn texts_of_a_value_are_found_in_lists_and_alone() {
-        let path = |text: &str| each_text(text, is_a_path);
-        assert!(path("\"meshes/crate.mesh\""));
-        assert!(path("[\"0123\", 'a\\b']"));
-        assert!(!path("\"0123456789abcdef0123456789abcdef\""));
-        assert!(!path("[\"a\", \"b\"]"));
-        assert!(each_text("\"Press \\\"start\\\"\"", |text| text == "Press \"start\""));
-    }
-
-    #[test]
-    fn the_line_of_a_key_is_counted_from_the_block() {
+    fn the_lines_before_a_value_are_counted_from_the_block() {
         let block = "# about\n[object.\"x@1\"]\nmesh = \"a/b\"";
-        assert_eq!(line_of_key(block, "mesh"), 2);
-        assert_eq!(line_of_key(block, "other"), 0);
+        let at = block.find("\"a/b").map_or(0, to_u32);
+        assert_eq!(lines_before(block, at), 2);
+        assert_eq!(lines_before(block, 0), 0);
     }
 }

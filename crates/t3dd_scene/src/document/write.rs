@@ -1,13 +1,12 @@
 //! The writing of a document (docs/design/scene.md §3.4, §3.6): its syntax tree built from the
 //! records — the header as read, each object with its keys, its components through the walk
-//! of the reflection, its unknown fields after its known ones, its comments in their place,
-//! its kept blocks byte for byte, its keys and tables held by syntax — then written by the
-//! canonical writer. A document opened and written without a change gives the bytes it was
-//! read from, when they were canonical.
+//! of the reflection, its unknown fields after its known ones (or back inside their value),
+//! its comments in their place, its kept blocks byte for byte, its keys and tables held by
+//! syntax, a block kept outside any object after the object it followed — then written by
+//! the canonical writer. A document opened and written without a change gives the bytes it
+//! was read from, when they were canonical.
 
-use t3dd_base::STABLE_ID_TEXT_BYTES;
-
-use t3dd_reflect::TypeDesc;
+use t3dd_base::{STABLE_ID_TEXT_BYTES, StableId};
 
 use crate::document::read::RECORD_KEYS;
 use crate::document::splice::splice_unknown;
@@ -18,6 +17,7 @@ use crate::document::store::{
 use crate::document::syntax_copy::{
     copy_entry, copy_entry_comments, copy_object_comments, copy_table, shape_of,
 };
+use crate::document::values::{Level, ValueReader};
 use crate::format::syntax::tree::Table;
 use crate::format::syntax::value::to_u32;
 use crate::format::syntax::{SourceTree, TableKind, TreeWriter};
@@ -28,8 +28,8 @@ use crate::format::{ComponentWriter, SceneError, WriteReport};
 pub struct DocumentWritten {
     /// What the writing of the values reports (the NaN written `nan`).
     pub values: WriteReport,
-    /// The unknown fields inside a value (not at the top of their block), which the text of
-    /// the value cannot take back: kept in the document, not written.
+    /// The unknown fields inside a value (not at the top of their block) whose place the
+    /// value no longer has: kept in the document, not written.
     pub unknown_not_written: u32,
 }
 
@@ -41,8 +41,15 @@ pub struct DocumentWriter {
     tree: SourceTree,
     /// The component and kept tables of the object being written, being ordered.
     run: Vec<(Table, u32)>,
+    /// The reader of a value an unknown field goes back into.
+    values: ValueReader,
     /// A value with an unknown field put back into it.
     spliced: String,
+    /// The entry each comment of a component goes to (`NONE`: its header).
+    places: Vec<u32>,
+    /// The blocks kept outside any object, by the object they follow, and whether written.
+    loose: Vec<(StableId, u32)>,
+    loose_written: Vec<bool>,
 }
 
 impl DocumentWriter {
@@ -81,6 +88,22 @@ impl DocumentWriter {
         for table in head.head_tables() {
             copy_table(head, table, out);
         }
+        // The blocks kept outside any object: before every object, or by the one they follow.
+        self.loose.clear();
+        self.loose_written.clear();
+        for (rank, loose) in document.loose.iter().enumerate() {
+            self.loose_written.push(false);
+            match loose.after {
+                Some(after) => self.loose.push((after, to_u32(rank))),
+                None => {
+                    out.begin_table(TableKind::Kept, document.text(loose.block.text), 0);
+                    if let Some(written) = self.loose_written.last_mut() {
+                        *written = true;
+                    }
+                }
+            }
+        }
+        self.loose.sort_unstable();
         let mut written = DocumentWritten::default();
         for (at, record) in document.records.iter().enumerate() {
             if record.has(flag::LIVE) {
@@ -88,8 +111,11 @@ impl DocumentWriter {
             }
         }
         out.begin_trailer();
-        for loose in &document.loose {
-            out.begin_table(TableKind::Kept, document.text(loose.text), 0);
+        // A block whose object is gone: at the end of the objects.
+        for (loose, &done) in document.loose.iter().zip(&self.loose_written) {
+            if !done {
+                out.begin_table(TableKind::Kept, document.text(loose.block.text), 0);
+            }
         }
         for table in head.trailer_tables() {
             copy_table(head, table, out);
@@ -180,7 +206,7 @@ impl DocumentWriter {
                 }
             }
             let mine = slice(&document.comments, comments);
-            place_comments(document, mine, link.key, out);
+            self.place_comments(document, mine, link.key, out);
         }
         let kept = slice(&document.kept, aux.map_or((0, 0), |aux| aux.kept));
         for block in kept {
@@ -193,7 +219,38 @@ impl DocumentWriter {
         }
         out.end_object();
         self.order_kept(document, kept, out);
+        self.loose_after(document, record.id, out);
         Ok(())
+    }
+
+    /// Writes, after the tables of the object just written, the blocks kept outside any
+    /// object that followed it in its file: in the order they came.
+    fn loose_after(&mut self, document: &Document, id: StableId, out: &mut SourceTree) {
+        let first = self.loose.partition_point(|&(after, _)| after < id);
+        for index in first..self.loose.len() {
+            let Some(&(after, rank)) = self.loose.get(index) else {
+                break;
+            };
+            if after != id {
+                break;
+            }
+            let (Some(loose), Some(done)) = (
+                document.loose.get(rank as usize),
+                self.loose_written.get_mut(rank as usize),
+            ) else {
+                continue;
+            };
+            if *done {
+                continue;
+            }
+            *done = true;
+            out.begin_table(TableKind::Kept, document.text(loose.block.text), 0);
+            // The object is closed: its range of tables takes the block.
+            let end = to_u32(out.tables.len());
+            if let Some(object) = out.objects.last_mut() {
+                object.tables.1 = end;
+            }
+        }
     }
 
     /// Puts the unknown field `field`, found inside a value, back into the text of that value
@@ -202,7 +259,7 @@ impl DocumentWriter {
         &mut self,
         document: &Document,
         field: &UnknownEntry,
-        desc: &'static TypeDesc,
+        desc: &'static t3dd_reflect::TypeDesc,
         out: &mut SourceTree,
     ) -> bool {
         let mut steps = field.path.steps();
@@ -226,14 +283,13 @@ impl DocumentWriter {
             return false;
         };
         self.spliced.clear();
-        let name = document.text(field.name);
-        let text = document.text(field.text);
+        let named = (document.text(field.name), document.text(field.text));
         if !splice_unknown(
+            &mut self.values,
             out.value(&entry),
-            root.type_desc(),
+            Level::of_field(root),
             steps,
-            name,
-            text,
+            named,
             &mut self.spliced,
         ) {
             return false;
@@ -298,70 +354,83 @@ impl DocumentWriter {
             *slot = *table;
         }
     }
-}
 
-/// Gives the component block just written the comments of its type: those of its header,
-/// those of each field (a comment whose field is not there goes before the block, never
-/// lost).
-fn place_comments(
-    document: &Document,
-    comments: &[CommentEntry],
-    key: t3dd_ecs::ComponentKey,
-    out: &mut SourceTree,
-) {
-    let Some(table) = out.tables.last().copied() else {
-        return;
-    };
-    let mine = || comments.iter().filter(move |comment| comment.key == key);
-    if mine().next().is_none() {
-        return;
-    }
-    let field_of = |out: &SourceTree, comment: &CommentEntry| -> Option<u32> {
-        let field = document.text(comment.field?);
-        (table.entries.0..table.entries.1).find(|&at| {
-            out.entries
-                .get(at as usize)
-                .is_some_and(|entry| out.key(entry) == field)
-        })
-    };
-    // The header: its own comments, and those whose field is not there.
-    let first = to_u32(out.comments.len());
-    let mut header_trailing = None;
-    for comment in mine() {
-        let header = comment.field.is_none() || field_of(out, comment).is_none();
-        if !header {
-            continue;
+    /// Gives the component block just written the comments of its type: those of its header,
+    /// those of each field (a comment whose field is not there goes before the block, never
+    /// lost). The place of each comment is found once.
+    fn place_comments(
+        &mut self,
+        document: &Document,
+        comments: &[CommentEntry],
+        key: t3dd_ecs::ComponentKey,
+        out: &mut SourceTree,
+    ) {
+        let Some(table) = out.tables.last().copied() else {
+            return;
+        };
+        if !comments.iter().any(|comment| comment.key == key) {
+            return;
         }
-        if comment.trailing && comment.field.is_none() && header_trailing.is_none() {
-            header_trailing = Some(comment.text);
-            continue;
+        self.places.clear();
+        for comment in comments {
+            let place = comment
+                .field
+                .filter(|_| comment.key == key)
+                .and_then(|field| {
+                    let field = document.text(field);
+                    (table.entries.0..table.entries.1).find(|&at| {
+                        out.entries
+                            .get(at as usize)
+                            .is_some_and(|entry| out.key(entry) == field)
+                    })
+                })
+                .unwrap_or(NONE);
+            self.places.push(place);
         }
-        out.store_comment(document.text(comment.text));
-    }
-    let leading = (first, to_u32(out.comments.len()));
-    let trailing = header_trailing.map_or(NONE, |text| out.store_comment(document.text(text)));
-    if let Some(last) = out.tables.last_mut() {
-        last.leading = leading;
-        last.trailing = trailing;
-    }
-    for at in table.entries.0..table.entries.1 {
+        let mine = || {
+            comments
+                .iter()
+                .zip(&self.places)
+                .filter(move |(comment, _)| comment.key == key)
+        };
+        // The header: its own comments, and those whose field is not there.
         let first = to_u32(out.comments.len());
-        let mut trailing = None;
-        for comment in mine() {
-            if field_of(out, comment) != Some(at) {
+        let mut header_trailing = None;
+        for (comment, &place) in mine() {
+            if place != NONE {
                 continue;
             }
-            if comment.trailing && trailing.is_none() {
-                trailing = Some(comment.text);
-            } else {
-                out.store_comment(document.text(comment.text));
+            if comment.trailing && comment.field.is_none() && header_trailing.is_none() {
+                header_trailing = Some(comment.text);
+                continue;
             }
+            out.store_comment(document.text(comment.text));
         }
         let leading = (first, to_u32(out.comments.len()));
-        let trailing = trailing.map_or(NONE, |text| out.store_comment(document.text(text)));
-        if let Some(entry) = out.entries.get_mut(at as usize) {
-            entry.leading = leading;
-            entry.trailing = trailing;
+        let trailing = header_trailing.map_or(NONE, |text| out.store_comment(document.text(text)));
+        if let Some(last) = out.tables.last_mut() {
+            last.leading = leading;
+            last.trailing = trailing;
+        }
+        for at in table.entries.0..table.entries.1 {
+            if !self.places.contains(&at) {
+                continue;
+            }
+            let first = to_u32(out.comments.len());
+            let mut trailing = None;
+            for (comment, _) in mine().filter(|&(_, &place)| place == at) {
+                if comment.trailing && trailing.is_none() {
+                    trailing = Some(comment.text);
+                } else {
+                    out.store_comment(document.text(comment.text));
+                }
+            }
+            let leading = (first, to_u32(out.comments.len()));
+            let trailing = trailing.map_or(NONE, |text| out.store_comment(document.text(text)));
+            if let Some(entry) = out.entries.get_mut(at as usize) {
+                entry.leading = leading;
+                entry.trailing = trailing;
+            }
         }
     }
 }

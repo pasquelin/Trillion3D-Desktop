@@ -45,6 +45,57 @@ impl Component for Label {
         &ComponentDecl::of_cloneable::<Label>().with_role(Role::Authored);
 }
 
+/// A slot of a rack.
+#[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+#[reflect(name = "test.slot")]
+struct Slot {
+    x: f32,
+}
+
+/// A rack: a list of tables, where a field unknown to a slot lies inside the value.
+#[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+#[reflect(name = "test.rack")]
+struct Rack {
+    all: Vec<Slot>,
+}
+
+/// The mesh of a model: an asset, one level down.
+#[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
+#[reflect(name = "test.mesh_ref")]
+struct MeshRef {
+    #[reflect(default = AssetId::from_bits(0))]
+    asset: AssetId,
+}
+
+/// A model, its asset inside a structure.
+#[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
+#[reflect(name = "test.model")]
+struct Model {
+    #[reflect(default = MeshRef { asset: AssetId::from_bits(0) })]
+    mesh: MeshRef,
+}
+
+/// A value that moves but is never copied: its column refuses a copy.
+#[derive(Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+#[reflect(name = "test.owned")]
+struct Owned {
+    level: u32,
+}
+
+impl Component for Rack {
+    const DECL: &'static ComponentDecl =
+        &ComponentDecl::of_cloneable::<Rack>().with_role(Role::Authored);
+}
+
+impl Component for Model {
+    const DECL: &'static ComponentDecl =
+        &ComponentDecl::of_cloneable::<Model>().with_role(Role::Authored);
+}
+
+impl Component for Owned {
+    const DECL: &'static ComponentDecl = &ComponentDecl::of::<Owned>().with_role(Role::Authored);
+}
+
 static TEST_TYPES: ComponentSet = ComponentSet {
     module: "test",
     components: &[
@@ -56,6 +107,9 @@ static TEST_TYPES: ComponentSet = ComponentSet {
         Lamp::DECL,
         Body::DECL,
         Surface::DECL,
+        Rack::DECL,
+        Model::DECL,
+        Owned::DECL,
     ],
 };
 
@@ -668,7 +722,7 @@ fn a_copy_points_to_its_own_copies() -> Outcome {
 #[test]
 fn order_keys_total_and_stable() -> Outcome {
     // Insertions at places drawn by a fixed generator: every key strictly between its
-    // neighbours, never ending with the lowest digit, the same keys every run.
+    // neighbours, the same keys every run.
     let mut keys: Vec<String> = Vec::new();
     let mut state = 0x9e37_79b9_7f4a_7c15_u64;
     let mut key = String::new();
@@ -683,16 +737,32 @@ fn order_keys_total_and_stable() -> Outcome {
             .map_or("", String::as_str);
         let after = keys.get(at).map(String::as_str);
         assert_eq!(
-            order_key_between(before, after, &mut key)?,
+            order_key_between(before, after, &mut key),
             OrderPlacement::Between
         );
-        assert!(is_order_key(&key) && !key.ends_with('0'));
+        assert!(is_order_key(&key));
         assert!(before < key.as_str() && after.is_none_or(|after| key.as_str() < after));
         keys.insert(at, key.clone());
     }
     assert!(keys.windows(2).all(|pair| pair[0] < pair[1]));
     assert!(keys.iter().all(|key| key.len() <= 12), "keys stay short");
-    assert_eq!(keys.first().map(String::as_str), Some("000V"));
+    assert_eq!(keys.first().map(String::as_str), Some("Zl"));
+    // After a whole key, towards the next: never tied (an `a0` is no prefix to lengthen).
+    assert_eq!(
+        order_key_between("a0", Some("b0"), &mut key),
+        OrderPlacement::Between
+    );
+    let middle = key.clone();
+    assert_eq!(
+        order_key_between(&middle, Some("b0"), &mut key),
+        OrderPlacement::Between
+    );
+    assert!("a0" < middle.as_str() && middle < key && key.as_str() < "b0");
+    // Two siblings of one key: no key between them, the edit gives them new ones.
+    assert_eq!(
+        order_key_between("a1", Some("a1"), &mut key),
+        OrderPlacement::Tied
+    );
     Ok(())
 }
 
@@ -1108,5 +1178,437 @@ fn a_warm_writer_writes_again_without_allocating() -> Outcome {
     result?;
     assert_eq!(out, WAREHOUSE);
     assert_eq!(counted, 0);
+    Ok(())
+}
+
+// ---- the first review of the lot ----
+
+/// A document of identities drawn from `seed`, and its source of identities.
+fn drawn(seed: u64) -> Result<(Document, IdSource), Box<dyn std::error::Error>> {
+    let mut ids = IdSource::new(SessionSeed(seed), 1)?;
+    let document = Document::create(DocumentKey(ids.next()));
+    Ok((document, ids))
+}
+
+#[test]
+fn a_source_under_another_is_copied_with_it_once() -> Outcome {
+    let types = types(true)?;
+    let (mut document, mut ids) = drawn(21)?;
+    let parent = document.insert_object(ids.next(), None, Some("Parent"), "a0")?;
+    let child = document.insert_object(ids.next(), Some(parent), Some("Child"), "a0")?;
+    let mut copies = Vec::new();
+    document.copy_subtrees(&[child, parent], None, &types, &mut ids, &mut copies)?;
+    assert_eq!(copies.len(), 1);
+    assert_eq!(document.len(), 4, "the parent and its child, once");
+    let copy = *copies.first().ok_or("the copy")?;
+    assert_eq!(document.name(copy), Some("Parent"));
+    assert_eq!(document.descendants(copy), Some(1));
+    Ok(())
+}
+
+#[test]
+fn a_copy_holding_an_identity_twice_is_refused() -> Outcome {
+    let types = types(true)?;
+    let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\nname = \"Top\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"\nparent = \"1f2c4a1b7e3d5f60-0000000000000001\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"\n";
+    let (mut document, _) = open(text)?;
+    let top = document
+        .find(id("1f2c4a1b7e3d5f60-0000000000000001")?)
+        .ok_or("top")?;
+    let mut ids = IdSource::new(SessionSeed(22), 1)?;
+    let mut copies = Vec::new();
+    let refused = document.copy_subtrees(&[top], None, &types, &mut ids, &mut copies);
+    assert_eq!(refused.map_err(|error| error.code()), Err(codes::READ_ONLY));
+    assert_eq!(document.len(), 3);
+    Ok(())
+}
+
+#[test]
+fn a_copy_is_all_or_nothing() -> Outcome {
+    let types = types(true)?;
+    let (mut document, mut ids) = drawn(23)?;
+    let top = document.insert_object(ids.next(), None, Some("Top"), "a0")?;
+    let first = document.insert_object(ids.next(), Some(top), Some("First"), "a0")?;
+    let second = document.insert_object(ids.next(), Some(top), Some("Second"), "a1")?;
+    document.set_component(first, &types, &Crate::default())?;
+    document.set_component(second, &types, &Owned { level: 3 })?;
+    let before = written(&document)?;
+    let mut copies = Vec::new();
+    let refused = document.copy_subtrees(&[top], None, &types, &mut ids, &mut copies);
+    assert!(refused.is_err(), "a value that is never copied");
+    assert!(copies.is_empty());
+    assert_eq!(document.len(), 3);
+    assert_eq!(document.descendants(top), Some(2));
+    assert_eq!(document.children(None).count(), 1);
+    assert_eq!(written(&document)?, before);
+    Ok(())
+}
+
+#[test]
+fn a_free_name_ignores_numbers_out_of_reach() -> Outcome {
+    let (mut document, mut ids) = drawn(24)?;
+    document.insert_object(ids.next(), None, Some("Crate 4000000000"), "a0")?;
+    document.insert_object(ids.next(), None, Some("Crate 18446744073709551615"), "a1")?;
+    document.insert_object(ids.next(), None, Some("Crate"), "a2")?;
+    let mut name = String::new();
+    document.free_name(None, "Crate", &mut name);
+    assert_eq!(name, "Crate 2");
+    Ok(())
+}
+
+#[test]
+fn a_corrected_invalid_value_does_not_come_back() -> Outcome {
+    let types = types(true)?;
+    let text = one_object(
+        "\n[object.\"test.crate@2\"]\nlabel = \"x\"\nmass = \"heavy\"\nkind = \"fixed\"\ntags = []\ncount = 1\n",
+    );
+    let (mut document, _) = open(&text)?;
+    let slot = document
+        .find(id("1f2c4a1b7e3d5f60-000000000000002a")?)
+        .ok_or("the object")?;
+    assert_eq!(document.kept_blocks(slot).count(), 1);
+    document.set_component(
+        slot,
+        &types,
+        &Crate {
+            label: "x".to_owned(),
+            mass: 2.0,
+            count: 1,
+            ..Crate::default()
+        },
+    )?;
+    let corrected = written(&document)?;
+    assert_eq!(corrected, text.replace("\"heavy\"", "2.0"));
+    let (again, report) = open(&corrected)?;
+    assert_eq!(report.kept, 0);
+    let slot = again
+        .find(id("1f2c4a1b7e3d5f60-000000000000002a")?)
+        .ok_or("read back")?;
+    assert_eq!(again.kept_blocks(slot).count(), 0);
+    Ok(())
+}
+
+#[test]
+fn a_replaced_value_drops_the_unknown_fields_inside_it() -> Outcome {
+    let types = types(true)?;
+    let text = one_object(
+        "\n[object.\"test.rack@1\"]\nall = [\n  { x = 1.0 },\n  { x = 2.0, extra = 1 },\n]\n",
+    );
+    assert_eq!(canonical(&text)?, text);
+    let (mut document, _) = open(&text)?;
+    assert_eq!(written(&document)?, text, "put back in its place");
+    let slot = document
+        .find(id("1f2c4a1b7e3d5f60-000000000000002a")?)
+        .ok_or("the rack")?;
+    document.set_component(
+        slot,
+        &types,
+        &Rack {
+            all: vec![Slot { x: 2.0 }],
+        },
+    )?;
+    assert_eq!(
+        written(&document)?,
+        one_object("\n[object.\"test.rack@1\"]\nall = [\n  { x = 2.0 },\n]\n"),
+        "never put back in another place"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_loose_block_stays_in_its_place() -> Outcome {
+    let mut text = "format = \"t3dd.scene.v1\"\n".to_owned();
+    for rank in 1..=10_u32 {
+        if rank == 2 {
+            text.push_str("\n[[object]]\nid = \"not an identity\"\nname = \"Second\"\n");
+        } else {
+            text.push_str(&format!(
+                "\n[[object]]\nid = \"1f2c4a1b7e3d5f60-{rank:016x}\"\nname = \"Object {rank}\"\n"
+            ));
+        }
+    }
+    let (document, _) = open(&text)?;
+    assert_eq!(document.loose_blocks().count(), 1);
+    assert_eq!(written(&document)?, text);
+    Ok(())
+}
+
+#[test]
+fn a_copy_has_no_key_of_source() -> Outcome {
+    let types = types(true)?;
+    let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000002a\"\nname = \"Imported\"\nsource_key = \"2O2Fr$t4X7Zf8NOew3FLOH\"\n";
+    let (mut document, _) = open(text)?;
+    let source = document
+        .find(id("1f2c4a1b7e3d5f60-000000000000002a")?)
+        .ok_or("source")?;
+    let mut ids = IdSource::new(SessionSeed(25), 1)?;
+    let mut copies = Vec::new();
+    document.copy_subtrees(&[source], None, &types, &mut ids, &mut copies)?;
+    let copy = *copies.first().ok_or("the copy")?;
+    assert_eq!(document.source_key(copy), None);
+    assert_eq!(written(&document)?.matches("source_key").count(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_read_only_object_neither_gains_nor_loses_children() -> Outcome {
+    let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\nname = \"Twin\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\nname = \"Twin again\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"\nname = \"Child\"\nparent = \"1f2c4a1b7e3d5f60-0000000000000001\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000003\"\nname = \"Free\"\n";
+    let (mut document, _) = open(text)?;
+    let twin = document
+        .find(id("1f2c4a1b7e3d5f60-0000000000000001")?)
+        .ok_or("twin")?;
+    let child = document
+        .find(id("1f2c4a1b7e3d5f60-0000000000000002")?)
+        .ok_or("child")?;
+    let free = document
+        .find(id("1f2c4a1b7e3d5f60-0000000000000003")?)
+        .ok_or("free")?;
+    let read_only = Err(codes::READ_ONLY);
+    assert_eq!(
+        document
+            .set_parent(free, Some(twin))
+            .map_err(|error| error.code()),
+        read_only,
+        "moved under a read-only object"
+    );
+    assert_eq!(
+        document
+            .set_parent(child, None)
+            .map_err(|error| error.code()),
+        read_only,
+        "moved out of a read-only object"
+    );
+    let new = id("1f2c4a1b7e3d5f60-0000000000000009")?;
+    assert_eq!(
+        document
+            .insert_object(new, Some(twin), None, "a0")
+            .map(|_| ())
+            .map_err(|error| error.code()),
+        read_only
+    );
+    assert_eq!(document.descendants(twin), Some(1));
+    Ok(())
+}
+
+#[test]
+fn a_second_lookup_removal_and_free_name_allocate_nothing() -> Outcome {
+    let (mut document, mut ids) = drawn(26)?;
+    let level = document.insert_object(ids.next(), None, Some("Level"), "a0")?;
+    let mut items = Vec::new();
+    for rank in 0..20_u32 {
+        let order = format!("a{rank}");
+        items.push(document.insert_object(ids.next(), Some(level), Some("Item"), &order)?);
+    }
+    let mut found = Vec::with_capacity(32);
+    let mut name = String::with_capacity(64);
+    document.find_path("/Level/Item", &mut found)?;
+    document.free_name(Some(level), "Item", &mut name);
+    let first = *items.first().ok_or("an item")?;
+    let second = *items.get(1).ok_or("an item")?;
+    document.remove_subtree(first)?;
+    let mut result = Ok(0);
+    let counted = allocation_counter::measure(|| {
+        let _ = document.find_path("/Level/Item", &mut found);
+        document.free_name(Some(level), "Item", &mut name);
+        result = document.remove_subtree(second);
+    })
+    .count_total;
+    result?;
+    assert_eq!(found.len(), 19);
+    assert_eq!(name, "Item 2");
+    assert_eq!(counted, 0);
+    Ok(())
+}
+
+#[test]
+fn an_asset_path_inside_a_structure_is_refused_on_its_line() -> Outcome {
+    let text =
+        one_object("\n[object.\"test.model@1\"]\nmesh = { asset = \"meshes/crate.mesh\" }\n");
+    let (_, report) = open(&text)?;
+    let refused: Vec<(String, u32)> = report
+        .remarks
+        .of(format_codes::ASSET_PATH_REFUSED)
+        .map(|remark| (report.remarks.subject(remark).to_owned(), remark.spot.line))
+        .collect();
+    assert_eq!(refused, vec![("asset".to_owned(), 7)]);
+    Ok(())
+}
+
+#[test]
+fn a_link_between_twin_files_follows_its_hint() -> Outcome {
+    let key = "1f2c4a1b7e3d5f60-0000000000000001";
+    let mut files = Files(vec![
+        ("scenes/level.scene.toml".to_owned(), scene_file(key)),
+        ("scenes/level copy.scene.toml".to_owned(), scene_file(key)),
+    ]);
+    let mut index = DocumentIndex::new();
+    index.build(&["scenes"], &mut files);
+    let key = DocumentKey(id(key)?);
+    assert_eq!(
+        index.resolve(key, Some("scenes/level.scene.toml"), &mut files)?,
+        "scenes/level.scene.toml"
+    );
+    assert_eq!(
+        index.resolve(key, Some("scenes/level copy.scene.toml"), &mut files)?,
+        "scenes/level copy.scene.toml"
+    );
+    Ok(())
+}
+
+#[test]
+fn siblings_after_whole_keys_are_never_tied() -> Outcome {
+    let (mut document, mut ids) = drawn(27)?;
+    let a = document.insert_object(ids.next(), None, Some("A"), "a0")?;
+    document.insert_object(ids.next(), None, Some("C"), "b0")?;
+    let mut order = String::new();
+    assert_eq!(
+        document.order_key_for(None, Some(a), &mut order)?,
+        OrderPlacement::Between
+    );
+    let b = document.insert_object(ids.next(), None, Some("B"), &order)?;
+    assert_eq!(
+        document.order_key_for(None, Some(b), &mut order)?,
+        OrderPlacement::Between
+    );
+    document.insert_object(ids.next(), None, Some("B2"), &order)?;
+    let text = written(&document)?;
+    let names: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("name = "))
+        .collect();
+    assert_eq!(names, vec!["\"A\"", "\"B\"", "\"B2\"", "\"C\""]);
+    Ok(())
+}
+
+#[test]
+fn keys_added_at_the_end_stay_short() -> Outcome {
+    let mut last = String::new();
+    let mut next = String::new();
+    for _ in 0..1000 {
+        order_key_between(&last, None, &mut next);
+        core::mem::swap(&mut last, &mut next);
+    }
+    assert!(last.len() <= 4, "{last}");
+    Ok(())
+}
+
+#[test]
+fn tied_siblings_get_new_keys_in_their_order() -> Outcome {
+    let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\nname = \"First\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"\nname = \"Second\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000003\"\nname = \"Third\"\n";
+    let (mut document, _) = open(text)?;
+    let first = document
+        .find(id("1f2c4a1b7e3d5f60-0000000000000001")?)
+        .ok_or("first")?;
+    let mut order = String::new();
+    document.order_key_for(None, Some(first), &mut order)?;
+    let new = id("1f2c4a1b7e3d5f60-00000000000000ff")?;
+    document.insert_object(new, None, Some("Inserted"), &order)?;
+    let (again, _) = open(&written(&document)?)?;
+    let text = written(&again)?;
+    let names: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("name = "))
+        .collect();
+    assert_eq!(
+        names,
+        vec!["\"First\"", "\"Inserted\"", "\"Second\"", "\"Third\""]
+    );
+    Ok(())
+}
+
+#[test]
+fn an_empty_name_is_a_path_by_identity() -> Outcome {
+    let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\nname = \"\"\n";
+    let (document, _) = open(text)?;
+    let slot = document
+        .find(id("1f2c4a1b7e3d5f60-0000000000000001")?)
+        .ok_or("the object")?;
+    let mut path = String::new();
+    document.write_path(slot, &mut path);
+    assert_eq!(path, "/1f2c4a1b7e3d5f60-0000000000000001");
+    assert_eq!(document.resolve(&ObjectRef::parse(&path)?), Ok(slot));
+    assert_eq!(written(&document)?, text, "the empty name written back");
+    // Named empty by an edit: the same.
+    let (mut document, mut ids) = drawn(29)?;
+    let slot = document.insert_object(ids.next(), None, Some("Named"), "a0")?;
+    document.set_name(slot, Some(""))?;
+    path.clear();
+    document.write_path(slot, &mut path);
+    assert_eq!(document.resolve(&ObjectRef::parse(&path)?), Ok(slot));
+    Ok(())
+}
+
+#[test]
+fn an_order_key_outside_the_digits_is_said_and_kept() -> Outcome {
+    let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\nname = \"Odd\"\norder = \"a_1\"\n";
+    let (mut document, report) = open(text)?;
+    assert_eq!(said(&report, format_codes::VALUE_INVALID), vec!["order"]);
+    let odd = document
+        .find(id("1f2c4a1b7e3d5f60-0000000000000001")?)
+        .ok_or("odd")?;
+    let mut order = String::new();
+    document.order_key_for(None, Some(odd), &mut order)?;
+    document.insert_object(
+        id("1f2c4a1b7e3d5f60-0000000000000002")?,
+        None,
+        Some("Next"),
+        &order,
+    )?;
+    let written = written(&document)?;
+    assert!(written.contains("order = \"a_1\""), "kept as it is");
+    assert!(written.find("\"Odd\"") < written.find("\"Next\""));
+    Ok(())
+}
+
+#[test]
+fn the_index_reads_no_object() -> Outcome {
+    // A file read whole: the header is cut at its first object, whatever follows.
+    let header = scene_file("1f2c4a1b7e3d5f60-0000000000000001");
+    let objects = |count: u32| {
+        let mut text = header.clone();
+        for rank in 0..count {
+            text.push_str(&format!(
+                "\n[[object]]\nid = \"1f2c4a1b7e3d5f60-{rank:016x}\"\n"
+            ));
+        }
+        text
+    };
+    let counted = |text: String| -> Result<u64, Box<dyn std::error::Error>> {
+        let mut files = Files(vec![("scenes/level.scene.toml".to_owned(), text)]);
+        let mut index = DocumentIndex::new();
+        let counted = allocation_counter::measure(|| {
+            index.build(&["scenes"], &mut files);
+        })
+        .count_total;
+        assert_eq!(index.len(), 1);
+        Ok(counted)
+    };
+    assert_eq!(counted(objects(1000))?, counted(objects(1))?);
+    Ok(())
+}
+
+#[test]
+fn the_next_key_without_its_last_character_lies_between() -> Outcome {
+    let mut key = String::new();
+    assert_eq!(
+        order_key_between("a", Some("a00"), &mut key),
+        OrderPlacement::Between
+    );
+    assert_eq!(key, "a0");
+    Ok(())
+}
+
+#[test]
+fn siblings_of_one_key_are_written_by_identity_whatever_their_order() -> Outcome {
+    let make = |first: &str, second: &str| -> Result<String, Box<dyn std::error::Error>> {
+        let (mut document, _) = drawn(28)?;
+        document.insert_object(id(first)?, None, Some(first), "a0")?;
+        document.insert_object(id(second)?, None, Some(second), "a0")?;
+        written(&document)
+    };
+    let low = "1f2c4a1b7e3d5f60-0000000000000001";
+    let high = "1f2c4a1b7e3d5f60-0000000000000002";
+    let one = make(low, high)?;
+    assert_eq!(make(high, low)?, one);
+    assert!(one.find(low) < one.find(high));
     Ok(())
 }

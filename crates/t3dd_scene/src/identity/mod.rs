@@ -30,7 +30,8 @@ pub mod codes {
     use t3dd_base::ErrorCode;
 
     t3dd_base::error_code!(
-        /// A path that names several objects: their identities are listed.
+        /// A path that names several objects: their count is given, and `find_path` lists
+        /// them, for the answer of a command to name their identities.
         pub AMBIGUOUS_PATH = "scene.ambiguous_path"
     );
     t3dd_base::error_code!(
@@ -47,7 +48,7 @@ pub mod codes {
 pub enum LookupError {
     /// No object answers it.
     NotFound,
-    /// Several objects answer a path: `count` of them.
+    /// Several objects answer a path: `count` of them, which `find_path` gives.
     Ambiguous {
         /// How many.
         count: u32,
@@ -71,7 +72,10 @@ impl core::fmt::Display for LookupError {
         write!(f, "{}: ", self.code())?;
         match self {
             Self::NotFound => f.write_str("no object of the document answers the reference"),
-            Self::Ambiguous { count } => write!(f, "the path names {count} objects"),
+            Self::Ambiguous { count } => write!(
+                f,
+                "the path names {count} objects: name one by its identity"
+            ),
             Self::Invalid(error) => write!(f, "{error}"),
         }
     }

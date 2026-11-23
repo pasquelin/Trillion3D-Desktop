@@ -92,12 +92,13 @@ pub(crate) fn copy_object_comments(from: &SourceTree, keys: &Table, to: &mut Sou
     }
 }
 
-/// Copies the object `object` of `from` into `to`, under the identity `id`: its keys, their
-/// comments, its other tables. Its index in `to`.
+/// Copies the object `object` of `from` into `to`, under the identity `id`: its keys but
+/// those of `skip`, their comments, its other tables. Its index in `to`.
 pub(crate) fn copy_object(
     from: &SourceTree,
     object: &ObjectNode,
     id: StableId,
+    skip: &[&str],
     to: &mut SourceTree,
 ) -> u32 {
     let at = to_u32(to.objects.len());
@@ -109,7 +110,7 @@ pub(crate) fn copy_object(
         copy_object_comments(from, keys, to);
         for entry in from.entries(keys) {
             let key = from.key(entry);
-            if key != "id" {
+            if key != "id" && !skip.contains(&key) {
                 copy_entry(from, entry, to);
             }
         }
