@@ -1,0 +1,540 @@
+//! Where the rows of an archetype are: its chunks (slots shared by every column of the
+//! archetype), its groups (one suite of chunks per value of its group key; a single group
+//! when it carries none), and the entity of each row. A row is a slot and an offset packed in
+//! 32 bits; its rank in the archetype — (group, rank in the group) — never depends on the
+//! size of the chunks.
+//!
+//! Private to the storage.
+
+use t3dd_alloc::MemoryAccount;
+
+use crate::entity::EntityHandle;
+use crate::registry::error::EcsError;
+use crate::storage::{Row, RowMove, RowPlace, as_index};
+
+/// The rows of one group: its chunks, in order, and its count of rows. The rows of a group
+/// are dense: only its last chunk is partial.
+#[derive(Debug)]
+struct GroupRows {
+    key: u128,
+    chunks: Vec<u32>,
+    len: u32,
+}
+
+/// What a slot holds.
+#[derive(Clone, Copy, Debug)]
+enum SlotState {
+    /// A chunk of the group of this key, at this position among its chunks.
+    Used { group: u128, position: u32 },
+    /// A free chunk, kept in reserve.
+    Free,
+}
+
+/// The new slot an allocation took, if any: the columns make or refill its chunk.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum SlotTaken {
+    /// The row went into a chunk that existed.
+    None,
+    /// A chunk was taken from the reserve, or made: its slot.
+    Chunk(u32),
+}
+
+/// The layout of the rows of one archetype.
+#[derive(Debug)]
+pub(super) struct ArchetypeLayout {
+    shift: u32,
+    groups: Vec<GroupRows>,
+    /// The counts of rows of the groups, summed by ranges (a tree of partial sums, by the rank
+    /// of the group): the rows of the groups before one, in a logarithmic count of reads, kept
+    /// up to date by each row taken or freed.
+    sums: Vec<u32>,
+    slots: Vec<SlotState>,
+    /// The free slots, kept in reserve: the last one is taken first.
+    free_slots: Vec<u32>,
+    /// The entity of each row, by slot: the room of a whole chunk while the slot holds memory,
+    /// none once `trim` gave it back.
+    entities: Vec<Vec<EntityHandle>>,
+    /// The lists of chunks of the groups that emptied, kept with their room: a group that
+    /// comes and goes allocates nothing. Emptied by `trim`.
+    spare_lists: Vec<Vec<u32>>,
+    /// The lists of chunks reserved for groups not made yet, by their key (`reserve_rows`):
+    /// each new group finds its own.
+    reserved_lists: Vec<(u128, Vec<u32>)>,
+    /// The free slots promised to the reservations not used yet: a second reservation adds
+    /// its own slots instead of counting those of the first.
+    promised: u32,
+    len: u32,
+    /// The memory account the lists of entities of the slots are counted in, one block each.
+    account: MemoryAccount,
+}
+
+impl ArchetypeLayout {
+    /// An empty layout of chunks of `1 << shift` rows, its blocks counted in `account`.
+    pub(super) fn new(shift: u32, account: MemoryAccount) -> Self {
+        Self {
+            shift,
+            groups: Vec::new(),
+            sums: Vec::new(),
+            slots: Vec::new(),
+            free_slots: Vec::new(),
+            entities: Vec::new(),
+            spare_lists: Vec::new(),
+            reserved_lists: Vec::new(),
+            promised: 0,
+            len: 0,
+            account,
+        }
+    }
+
+    /// The rows of a chunk.
+    fn chunk_rows(&self) -> u32 {
+        1 << self.shift
+    }
+
+    /// The bytes of the list of entities of a slot that holds memory.
+    fn entities_bytes(&self) -> usize {
+        as_index(self.chunk_rows()).saturating_mul(size_of::<EntityHandle>())
+    }
+
+    /// The shift of a row into its slot.
+    pub(super) fn shift(&self) -> u32 {
+        self.shift
+    }
+
+    /// The count of rows.
+    pub(super) fn len(&self) -> u32 {
+        self.len
+    }
+
+    /// The count of slots, used or free.
+    pub(super) fn slot_count(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// The free slots, kept in reserve.
+    pub(super) fn free_slots(&self) -> &[u32] {
+        &self.free_slots
+    }
+
+    /// The group of `key`, by its rank among the groups.
+    fn group_rank(&self, key: u128) -> Result<usize, usize> {
+        self.groups.binary_search_by_key(&key, |group| group.key)
+    }
+
+    /// Takes the next row of the group `key` for `entity`. Everything that can fail is done
+    /// before anything changes: a refusal leaves the layout as it was (a slot made goes to
+    /// the reserve).
+    pub(super) fn allocate(
+        &mut self,
+        key: u128,
+        entity: EntityHandle,
+    ) -> Result<(Row, SlotTaken), EcsError> {
+        let chunk_rows = self.chunk_rows();
+        let found = self.group_rank(key);
+        // The rows of the group, its count of chunks, and the chunk its next row falls in.
+        let (in_group, chunk_count, next_chunk) = match found {
+            Ok(rank) => {
+                let group = self.groups.get(rank).ok_or(EcsError::NoSuchRow)?;
+                let next = group.chunks.get(as_index(group.len / chunk_rows)).copied();
+                (group.len, group.chunks.len(), next)
+            }
+            Err(_) => (0, 0, None),
+        };
+        let needs_chunk = in_group % chunk_rows == 0;
+        let position = u32::try_from(chunk_count).map_err(|_| EcsError::ColumnFull)?;
+        if needs_chunk && self.free_slots.is_empty() {
+            let slot = self.new_slot()?;
+            self.free_slots.push(slot);
+        }
+        let slot = if needs_chunk {
+            *self.free_slots.last().ok_or(EcsError::NoSuchRow)?
+        } else {
+            next_chunk.ok_or(EcsError::NoSuchRow)?
+        };
+        let offset = in_group % chunk_rows;
+        let row =
+            Row::from_place(RowPlace { slot, offset }, self.shift).ok_or(EcsError::ColumnFull)?;
+        // Nothing fails past this point.
+        let mut taken = SlotTaken::None;
+        if needs_chunk {
+            self.free_slots.pop();
+            self.promised = self.promised.saturating_sub(1);
+            self.hold_entities(slot);
+            taken = SlotTaken::Chunk(slot);
+        }
+        let rank = match found {
+            Ok(rank) => rank,
+            Err(rank) => {
+                let reserved = self
+                    .reserved_lists
+                    .iter()
+                    .position(|(reserved, _)| *reserved == key);
+                let chunks = match reserved {
+                    Some(at) => self.reserved_lists.swap_remove(at).1,
+                    None => self.spare_lists.pop().unwrap_or_default(),
+                };
+                self.groups.insert(
+                    rank,
+                    GroupRows {
+                        key,
+                        chunks,
+                        len: 0,
+                    },
+                );
+                self.rebuild_sums();
+                rank
+            }
+        };
+        if let Some(group) = self.groups.get_mut(rank) {
+            if needs_chunk {
+                group.chunks.push(slot);
+                if let Some(state) = self.slots.get_mut(as_index(slot)) {
+                    *state = SlotState::Used {
+                        group: key,
+                        position,
+                    };
+                }
+            }
+            group.len += 1;
+        }
+        self.len += 1;
+        self.add_to_sums(rank, true);
+        if let Some(entities) = self.entities.get_mut(as_index(slot)) {
+            entities.push(entity);
+        }
+        Ok((row, taken))
+    }
+
+    /// A slot never used before, holding no memory yet.
+    fn new_slot(&mut self) -> Result<u32, EcsError> {
+        let slot = u32::try_from(self.slots.len()).map_err(|_| EcsError::ColumnFull)?;
+        if Row::from_place(
+            RowPlace {
+                slot,
+                offset: self.chunk_rows() - 1,
+            },
+            self.shift,
+        )
+        .is_none()
+        {
+            return Err(EcsError::ColumnFull);
+        }
+        self.slots.push(SlotState::Free);
+        self.entities.push(Vec::new());
+        Ok(slot)
+    }
+
+    /// Gives the list of entities of `slot` the room of a whole chunk, if it holds none.
+    fn hold_entities(&mut self, slot: u32) {
+        let rows = as_index(self.chunk_rows());
+        let bytes = self.entities_bytes();
+        if let Some(entities) = self.entities.get_mut(as_index(slot))
+            && entities.capacity() == 0
+        {
+            entities.reserve_exact(rows);
+            self.account.block_taken(bytes);
+        }
+    }
+
+    /// Whether the free `slot` holds memory.
+    pub(super) fn holds_memory(&self, slot: u32) -> bool {
+        self.entities
+            .get(as_index(slot))
+            .is_some_and(|entities| entities.capacity() > 0)
+    }
+
+    /// Gives back the list of entities of the free `slot`; returns the bytes given back.
+    pub(super) fn release_slot(&mut self, slot: u32) -> u64 {
+        let bytes = self.entities_bytes();
+        let Some(entities) = self.entities.get_mut(as_index(slot)) else {
+            return 0;
+        };
+        if entities.capacity() == 0 {
+            return 0;
+        }
+        *entities = Vec::new();
+        self.account.block_given_back(bytes);
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
+
+    /// Gives back the lists of chunks kept for the groups that emptied; returns the bytes
+    /// given back.
+    pub(super) fn release_spare_lists(&mut self) -> u64 {
+        let bytes = spare_lists_bytes(&self.spare_lists);
+        self.spare_lists = Vec::new();
+        bytes
+    }
+
+    /// The last row of the group of `row`, which takes its place when it leaves.
+    pub(super) fn last_of_group(&self, row: Row) -> Result<Row, EcsError> {
+        let group = self.group_of(row)?;
+        let last = group.len.checked_sub(1).ok_or(EcsError::NoSuchRow)?;
+        let chunk_rows = self.chunk_rows();
+        let slot = *group
+            .chunks
+            .get(as_index(last / chunk_rows))
+            .ok_or(EcsError::NoSuchRow)?;
+        Row::from_place(
+            RowPlace {
+                slot,
+                offset: last % chunk_rows,
+            },
+            self.shift,
+        )
+        .ok_or(EcsError::NoSuchRow)
+    }
+
+    /// Frees `row`, `last` (its `last_of_group`, read before the columns did the same) taking
+    /// its place: returns that move, if a row moved.
+    pub(super) fn free(&mut self, row: Row, last: Row) -> Result<Option<RowMove>, EcsError> {
+        let rank = self.group_rank_of(row)?;
+        let shift = self.shift;
+        let hole = row.place(shift);
+        let last_place = last.place(shift);
+        let moved_entity = self
+            .entities
+            .get_mut(as_index(last_place.slot))
+            .and_then(Vec::pop)
+            .ok_or(EcsError::NoSuchRow)?;
+        let moved = if row == last {
+            None
+        } else {
+            let place = self
+                .entities
+                .get_mut(as_index(hole.slot))
+                .and_then(|entities| entities.get_mut(as_index(hole.offset)))
+                .ok_or(EcsError::NoSuchRow)?;
+            *place = moved_entity;
+            Some(RowMove {
+                entity: moved_entity,
+                from: last,
+                to: row,
+            })
+        };
+        let chunk_rows = self.chunk_rows();
+        let group = self.groups.get_mut(rank).ok_or(EcsError::NoSuchRow)?;
+        group.len -= 1;
+        self.len -= 1;
+        if group.len % chunk_rows == 0
+            && let Some(slot) = group.chunks.pop()
+        {
+            if let Some(state) = self.slots.get_mut(as_index(slot)) {
+                *state = SlotState::Free;
+            }
+            self.free_slots.push(slot);
+        }
+        if group.len == 0 {
+            let emptied = self.groups.remove(rank);
+            self.spare_lists.push(emptied.chunks);
+            self.rebuild_sums();
+        } else {
+            self.add_to_sums(rank, false);
+        }
+        Ok(moved)
+    }
+
+    /// Adds one row to the group of `rank` in the partial sums (`grow`), or takes one away.
+    fn add_to_sums(&mut self, rank: usize, grow: bool) {
+        let mut at = rank.saturating_add(1);
+        while let Some(sum) = at.checked_sub(1).and_then(|index| self.sums.get_mut(index)) {
+            if grow {
+                *sum += 1;
+            } else {
+                *sum -= 1;
+            }
+            at += at.isolate_lowest_one();
+        }
+    }
+
+    /// The rows of the groups before the group of `rank`.
+    fn rows_before(&self, rank: usize) -> u32 {
+        let mut at = rank;
+        let mut total = 0_u32;
+        while at > 0 {
+            total += self.sums.get(at - 1).copied().unwrap_or(0);
+            at -= at.isolate_lowest_one();
+        }
+        total
+    }
+
+    /// Makes the partial sums again from the counts of the groups, when a group comes or goes.
+    /// Its room is kept: no allocation once the groups have come.
+    fn rebuild_sums(&mut self) {
+        self.sums.clear();
+        self.sums.extend(self.groups.iter().map(|group| group.len));
+        let count = self.sums.len();
+        for at in 1..=count {
+            let parent = at + at.isolate_lowest_one();
+            if parent <= count {
+                let child = self.sums.get(at - 1).copied().unwrap_or(0);
+                if let Some(sum) = self.sums.get_mut(parent - 1) {
+                    *sum += child;
+                }
+            }
+        }
+    }
+
+    /// The key of the group of `row`.
+    fn group_key_of(&self, row: Row) -> Result<u128, EcsError> {
+        match self.slots.get(as_index(row.place(self.shift).slot)) {
+            Some(SlotState::Used { group, .. }) => Ok(*group),
+            _ => Err(EcsError::NoSuchRow),
+        }
+    }
+
+    /// The rank of the group of `row` among the groups.
+    fn group_rank_of(&self, row: Row) -> Result<usize, EcsError> {
+        let key = self.group_key_of(row)?;
+        self.group_rank(key).map_err(|_| EcsError::NoSuchRow)
+    }
+
+    /// The group of `row`.
+    fn group_of(&self, row: Row) -> Result<&GroupRows, EcsError> {
+        self.groups
+            .get(self.group_rank_of(row)?)
+            .ok_or(EcsError::NoSuchRow)
+    }
+
+    /// The entity at `row`.
+    pub(super) fn entity_at(&self, row: Row) -> Result<EntityHandle, EcsError> {
+        let place = row.place(self.shift);
+        self.entities
+            .get(as_index(place.slot))
+            .and_then(|entities| entities.get(as_index(place.offset)))
+            .copied()
+            .ok_or(EcsError::NoSuchRow)
+    }
+
+    /// The rank of `row` in the archetype: the rows of the groups of smaller keys, then its
+    /// rank in its group. The same for any size of chunk; a logarithmic count of reads in the
+    /// count of groups.
+    pub(super) fn rank_of(&self, row: Row) -> Result<u32, EcsError> {
+        let place = row.place(self.shift);
+        let (key, position) = match self.slots.get(as_index(place.slot)) {
+            Some(SlotState::Used { group, position }) => (*group, *position),
+            _ => return Err(EcsError::NoSuchRow),
+        };
+        let rank = self.group_rank(key).map_err(|_| EcsError::NoSuchRow)?;
+        Ok(self.rows_before(rank) + (position << self.shift) + place.offset)
+    }
+
+    /// The chunks in the order of the rows (groups by key, then their chunks), with the count
+    /// of rows of each.
+    pub(super) fn chunks_in_order(&self, f: &mut dyn FnMut(u32, u32)) {
+        let chunk_rows = self.chunk_rows();
+        for group in &self.groups {
+            let mut left = group.len;
+            for &slot in &group.chunks {
+                let rows = left.min(chunk_rows);
+                f(slot, rows);
+                left -= rows;
+            }
+        }
+    }
+
+    /// The groups: their key and their count of rows, by key.
+    pub(super) fn groups(&self, f: &mut dyn FnMut(u128, u32)) {
+        for group in &self.groups {
+            f(group.key, group.len);
+        }
+    }
+
+    /// Reserves `chunks` chunks for the group of key `group` (zero: the group of an archetype
+    /// without a group key): free slots past those already promised, and the room of the
+    /// list of chunks of the group, so that the rows they hold are placed later without any
+    /// allocation. Returns the free slots promised, which the columns fill.
+    pub(super) fn reserve_chunks(&mut self, chunks: u32, group: u128) -> Result<&[u32], EcsError> {
+        let free = u32::try_from(self.free_slots.len()).unwrap_or(u32::MAX);
+        let unpromised = free.saturating_sub(self.promised);
+        self.reserve_slots(chunks.saturating_sub(unpromised), chunks, group)?;
+        self.promised = self.promised.saturating_add(chunks);
+        Ok(self.hold_next_free(self.promised))
+    }
+
+    /// Takes `count` more free slots, and the room of `chunks` more chunks in the group of key
+    /// `group`.
+    fn reserve_slots(&mut self, count: u32, chunks: u32, group: u128) -> Result<(), EcsError> {
+        self.free_slots
+            .reserve(usize::try_from(count).map_err(|_| EcsError::ColumnFull)?);
+        for _ in 0..count {
+            let slot = self.new_slot()?;
+            self.free_slots.push(slot);
+        }
+        let chunks = usize::try_from(chunks).map_err(|_| EcsError::ColumnFull)?;
+        match self.group_rank(group) {
+            Ok(rank) => {
+                if let Some(group) = self.groups.get_mut(rank) {
+                    group.chunks.reserve(chunks);
+                }
+            }
+            Err(_) => {
+                match self
+                    .reserved_lists
+                    .iter_mut()
+                    .find(|(reserved, _)| *reserved == group)
+                {
+                    Some((_, list)) => list.reserve(chunks),
+                    None => self
+                        .reserved_lists
+                        .push((group, Vec::with_capacity(chunks))),
+                }
+                // Room for every group reserved and not made yet.
+                let pending = self.reserved_lists.len();
+                self.groups.reserve(pending);
+                self.sums.reserve(pending);
+            }
+        }
+        Ok(())
+    }
+
+    /// The `wanted` free slots the next chunks will take (the last of the reserve), each
+    /// holding the room of its list of entities.
+    fn hold_next_free(&mut self, wanted: u32) -> &[u32] {
+        let start = self.free_slots.len().saturating_sub(as_index(wanted));
+        for at in start..self.free_slots.len() {
+            if let Some(&slot) = self.free_slots.get(at) {
+                self.hold_entities(slot);
+            }
+        }
+        self.free_slots.get(start..).unwrap_or(&[])
+    }
+
+    /// The bytes of the lists of the layout: the entities of the rows and the lists kept for
+    /// the groups that emptied.
+    pub(super) fn bytes(&self) -> u64 {
+        let entities: usize = self
+            .entities
+            .iter()
+            .map(|entities| {
+                entities
+                    .capacity()
+                    .saturating_mul(size_of::<EntityHandle>())
+            })
+            .sum();
+        u64::try_from(entities)
+            .unwrap_or(u64::MAX)
+            .saturating_add(spare_lists_bytes(&self.spare_lists))
+    }
+}
+
+/// The bytes of the lists kept for the groups that emptied.
+fn spare_lists_bytes(lists: &[Vec<u32>]) -> u64 {
+    let bytes: usize = lists
+        .iter()
+        .map(|list| list.capacity().saturating_mul(size_of::<u32>()))
+        .sum::<usize>()
+        .saturating_add(lists.len().saturating_mul(size_of::<Vec<u32>>()));
+    u64::try_from(bytes).unwrap_or(u64::MAX)
+}
+
+impl Drop for ArchetypeLayout {
+    /// The lists of entities still held go back to the account with the layout.
+    fn drop(&mut self) {
+        let bytes = self.entities_bytes();
+        for entities in &self.entities {
+            if entities.capacity() > 0 {
+                self.account.block_given_back(bytes);
+            }
+        }
+    }
+}

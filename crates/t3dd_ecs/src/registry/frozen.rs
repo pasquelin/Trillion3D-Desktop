@@ -1,0 +1,334 @@
+//! The registry of types and its freeze: each module declares its types at its step
+//! `declare`; before the first frame the registry freezes, and each type gets its key, local
+//! to this build (docs/design/ecs.md §3.4). The freeze can start again: a reload of the game
+//! code freezes a new registry and matches the old one by stable names.
+
+use core::any::TypeId;
+
+use t3dd_base::{NameKey, is_name_segment};
+use t3dd_collections::FastMap;
+use t3dd_reflect::{Reflect, TypeKind, check_bounds};
+
+use crate::identity::IDENTITY_TYPES;
+use crate::registry::decl::{Component, ComponentDecl, ComponentSet, Role, Storage, Tracking};
+use crate::registry::error::EcsError;
+use crate::registry::{ComponentKey, REPLICATION_BUILT, ROLLBACK_BUILT};
+
+/// The types declared so far, set after set, in the order the modules start: the socle's
+/// first.
+#[derive(Clone, Debug)]
+pub struct TypeRegistry {
+    sets: Vec<&'static ComponentSet>,
+}
+
+impl Default for TypeRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TypeRegistry {
+    /// A registry that holds the types of the socle (`identity`), declared first.
+    pub fn new() -> Self {
+        Self {
+            sets: vec![&IDENTITY_TYPES],
+        }
+    }
+
+    /// Declares the types of a module, after those already declared.
+    pub fn declare(&mut self, set: &'static ComponentSet) {
+        self.sets.push(set);
+    }
+
+    /// Freezes the registry: checks every declaration and gives each type its key, in the
+    /// order of the modules, then of the stable names within a module.
+    pub fn freeze(&self) -> Result<FrozenTypes, EcsError> {
+        let mut entries: Vec<TypeEntry> = Vec::new();
+        let mut modules: Vec<&'static str> = Vec::new();
+        let mut owners: FastMap<&'static str, &'static str> = FastMap::default();
+        for set in &self.sets {
+            if !is_name_segment(set.module) {
+                return Err(EcsError::DeclarationRefused {
+                    ty: set.module,
+                    reason: "the name of a module is one segment `[a-z][a-z0-9_]*`",
+                });
+            }
+            if !modules.contains(&set.module) {
+                modules.push(set.module);
+            }
+            let first = entries.len();
+            for &decl in set.components {
+                check_declaration(set.module, decl)?;
+                let name = decl.desc.stable_name;
+                if let Some(&owner) = owners.get(name) {
+                    return Err(EcsError::DuplicateType {
+                        name,
+                        first: owner,
+                        second: set.module,
+                    });
+                }
+                owners.insert(name, set.module);
+                entries.push(TypeEntry {
+                    decl,
+                    module: set.module,
+                    tracking: resolved_tracking(decl),
+                });
+            }
+            if let Some(module_entries) = entries.get_mut(first..) {
+                module_entries.sort_unstable_by_key(|entry| entry.decl.desc.stable_name);
+            }
+            if entries.len() > usize::from(u16::MAX) {
+                return Err(EcsError::TooManyTypes { module: set.module });
+            }
+        }
+        let mut by_name: Vec<ComponentKey> = (0..entries.len())
+            .filter_map(|at| u16::try_from(at).ok().map(ComponentKey))
+            .collect();
+        by_name.sort_unstable_by_key(|key| {
+            entries
+                .get(key.index())
+                .map_or("", |entry| entry.decl.desc.stable_name)
+        });
+        let names = names_and_aliases(&entries)?;
+        let by_type = entries
+            .iter()
+            .enumerate()
+            .filter_map(|(at, entry)| {
+                u16::try_from(at)
+                    .ok()
+                    .map(|raw| ((entry.decl.ops().type_id)(), ComponentKey(raw)))
+            })
+            .collect();
+        Ok(FrozenTypes {
+            entries,
+            by_name,
+            names,
+            by_type,
+            modules,
+        })
+    }
+}
+
+/// The table of every stable name and every former name (alias) to its key. Refuses a name
+/// or an alias given to two types, and an alias equal to the name of another type: a name
+/// read in a document names one type only.
+fn names_and_aliases(
+    entries: &[TypeEntry],
+) -> Result<FastMap<&'static str, ComponentKey>, EcsError> {
+    let mut names: FastMap<&'static str, ComponentKey> = FastMap::default();
+    let keyed = || {
+        entries
+            .iter()
+            .enumerate()
+            .filter_map(|(rank, entry)| Some((ComponentKey(u16::try_from(rank).ok()?), entry)))
+    };
+    // The stable names first, so that an alias equal to any of them is refused whatever the
+    // order of the declarations.
+    let named = keyed().map(|(key, entry)| (key, entry, entry.decl.desc.stable_name));
+    let aliased = keyed().flat_map(|(key, entry)| {
+        entry
+            .decl
+            .desc
+            .aliases
+            .iter()
+            .map(move |alias| (key, entry, *alias))
+    });
+    for (key, entry, name) in named.chain(aliased) {
+        match names.get(name) {
+            Some(&existing) if existing == key => {}
+            Some(&first) => {
+                return Err(EcsError::DuplicateType {
+                    name,
+                    first: entries.get(first.index()).map_or("", |owner| owner.module),
+                    second: entry.module,
+                });
+            }
+            None => {
+                names.insert(name, key);
+            }
+        }
+    }
+    Ok(names)
+}
+
+/// What the freeze checks of one declaration.
+fn check_declaration(module: &'static str, decl: &'static ComponentDecl) -> Result<(), EcsError> {
+    let ty = decl.desc.stable_name;
+    let refused = |reason| Err(EcsError::DeclarationRefused { ty, reason });
+    let in_module = ty
+        .strip_prefix(module)
+        .and_then(|rest| rest.strip_prefix('.'))
+        .is_some_and(|rest| !rest.is_empty());
+    if !in_module {
+        return refused("its stable name does not start with the name of its module and a dot");
+    }
+    let dense = matches!(decl.storage, Storage::Dense) && decl.relation.is_none();
+    if decl.toggle && !dense {
+        return refused("a switch lives in the column of the archetype: the type must be dense");
+    }
+    if decl.predicted && !dense {
+        return refused("a predicted type is photographed by columns: it must be dense");
+    }
+    if decl.group_key {
+        if !dense {
+            return refused("a group key orders the rows of an archetype: it must be dense");
+        }
+        let own_type = decl
+            .ops()
+            .group_type
+            .is_some_and(|group_type| group_type() == (decl.ops().type_id)());
+        if !own_type {
+            return refused("the group key must be the type of the component itself");
+        }
+    }
+    Ok(())
+}
+
+/// The marks the world keeps for a type: by row for a type of role `authored`, and, in a
+/// build that has their option, for a type `replicated` (`replication`) or `predicted`
+/// (`rollback`); otherwise what the declaration says.
+fn resolved_tracking(decl: &ComponentDecl) -> Tracking {
+    let forced = matches!(decl.role, Role::Authored)
+        || (decl.replicated && replication_forces_rows())
+        || (decl.predicted && ROLLBACK_BUILT);
+    if forced {
+        Tracking::Rows
+    } else {
+        decl.tracking
+    }
+}
+
+/// Whether the option `replication` imposes the row marks of a type `replicated`.
+#[cfg(feature = "replication")]
+fn replication_forces_rows() -> bool {
+    // The marker of the option, read by its code: in the binary if and only if this code is.
+    core::hint::black_box(crate::registry::REPLICATION_MARKER);
+    REPLICATION_BUILT
+}
+
+/// Without the option `replication`, a type `replicated` is static data and costs no mark.
+#[cfg(not(feature = "replication"))]
+fn replication_forces_rows() -> bool {
+    REPLICATION_BUILT
+}
+
+/// One frozen type.
+#[derive(Clone, Copy, Debug)]
+struct TypeEntry {
+    decl: &'static ComponentDecl,
+    module: &'static str,
+    tracking: Tracking,
+}
+
+/// The frozen registry: each type with its key, a number local to this build that never
+/// leaves the process (an empty module changes it). Read by every world made from it.
+#[derive(Clone, Debug)]
+pub struct FrozenTypes {
+    entries: Vec<TypeEntry>,
+    by_name: Vec<ComponentKey>,
+    /// Every stable name and former name to its key: one read for `type_by_name`.
+    names: FastMap<&'static str, ComponentKey>,
+    by_type: FastMap<TypeId, ComponentKey>,
+    modules: Vec<&'static str>,
+}
+
+impl FrozenTypes {
+    /// The count of types.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether no type is frozen.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Every key, in order.
+    pub fn keys(&self) -> impl Iterator<Item = ComponentKey> + '_ {
+        (0..self.entries.len()).filter_map(|at| u16::try_from(at).ok().map(ComponentKey))
+    }
+
+    /// Every key, in the order of the stable names: the order of the fingerprints.
+    pub fn keys_by_name(&self) -> &[ComponentKey] {
+        &self.by_name
+    }
+
+    /// The key of `T` in this build.
+    pub fn key_of<T: Component>(&self) -> Option<ComponentKey> {
+        self.by_type.get(&TypeId::of::<T>()).copied()
+    }
+
+    /// The key of the type that `decl` declares, in this build.
+    pub fn key_of_decl(&self, decl: &ComponentDecl) -> Option<ComponentKey> {
+        self.by_type.get(&(decl.ops().type_id)()).copied()
+    }
+
+    /// The declaration of the type of `key`.
+    pub fn decl(&self, key: ComponentKey) -> Result<&'static ComponentDecl, EcsError> {
+        self.entry(key).map(|entry| entry.decl)
+    }
+
+    /// The module that declared the type of `key`.
+    pub fn module(&self, key: ComponentKey) -> Result<&'static str, EcsError> {
+        self.entry(key).map(|entry| entry.module)
+    }
+
+    /// The marks the world keeps for the type of `key`: its declaration, or `Rows` where its
+    /// role or a built option imposes them.
+    pub fn tracking(&self, key: ComponentKey) -> Result<Tracking, EcsError> {
+        self.entry(key).map(|entry| entry.tracking)
+    }
+
+    /// The modules that declared types, in their order.
+    pub fn modules(&self) -> &[&'static str] {
+        &self.modules
+    }
+
+    /// The key of the type named `stable_name`, by its stable name or a former name, in one
+    /// read of the table made at the freeze; a name whose module (its prefix) declared nothing
+    /// here is `ModuleAbsent`.
+    pub fn type_by_name(&self, stable_name: &str) -> Result<ComponentKey, EcsError> {
+        if let Some(&key) = self.names.get(stable_name) {
+            return Ok(key);
+        }
+        let module = stable_name
+            .split_once('.')
+            .map_or(stable_name, |(module, _)| module);
+        if self.modules.contains(&module) {
+            return Err(EcsError::UnknownType);
+        }
+        NameKey::new(module)
+            .map(|module| Err(EcsError::ModuleAbsent { module }))
+            .unwrap_or(Err(EcsError::UnknownType))
+    }
+
+    /// The stable name of the type of `key`; empty for a key of another build.
+    pub fn name_of(&self, key: ComponentKey) -> &'static str {
+        self.entry(key)
+            .map_or("", |entry| entry.decl.desc.stable_name)
+    }
+
+    /// The frozen entry of `key`.
+    fn entry(&self, key: ComponentKey) -> Result<&TypeEntry, EcsError> {
+        self.entries.get(key.index()).ok_or(EcsError::UnknownType)
+    }
+}
+
+/// Checks the bounds of every field of `value`, nested composites included.
+pub(crate) fn check_value_bounds(value: &dyn Reflect) -> Result<(), EcsError> {
+    let desc = value.type_desc();
+    let fields = match desc.kind {
+        TypeKind::Struct | TypeKind::Tuple => desc.fields,
+        TypeKind::Enum => value
+            .variant_rank()
+            .and_then(|rank| desc.variants.get(rank))
+            .map_or(&[][..], |variant| variant.fields),
+        TypeKind::Opaque => &[],
+    };
+    for (rank, field) in fields.iter().enumerate() {
+        if let Some(inner) = value.field(rank) {
+            check_bounds(field, inner)?;
+        }
+    }
+    Ok(())
+}
