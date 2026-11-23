@@ -48,5 +48,5 @@ pub use queue::Band;
 pub use sleep::SPIN_CALIBRATION_MAX;
 pub use threads::{
     CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread, NativeThreads,
-    NoThreads, ThreadKind, ThreadProvider, ThreadRecord, ThreadState,
+    NoThreads, PinState, ThreadKind, ThreadProvider, ThreadRecord, ThreadState,
 };

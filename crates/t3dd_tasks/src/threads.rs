@@ -9,7 +9,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use atomic_refcell::AtomicRefCell;
-use t3dd_topology::{ReadBack, ThreadClass};
+use t3dd_topology::{PinRefusal, ReadBack, ThreadClass};
 
 use crate::participant::{AttachedRole, Family, ParticipantIndex, Shared, TaskError};
 
@@ -167,6 +167,17 @@ pub enum ThreadState {
     Refused,
 }
 
+/// Whether a worker was fixed to its units (`task.pin_workers`, §3.4).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum PinState {
+    /// Not asked: `task.pin_workers` is off, or the thread is not a worker.
+    NotAsked,
+    /// Placed on the units the rule gives it.
+    Placed,
+    /// Refused, and why: the thread runs where the system puts it.
+    Refused(PinRefusal),
+}
+
 /// A thread of the scheduler, as `task.thread.list` gives it.
 #[derive(Clone, PartialEq, Debug)]
 pub struct ThreadRecord {
@@ -186,6 +197,8 @@ pub struct ThreadRecord {
     pub occupancy: CoreOccupancy,
     /// Its place among the participants, when it runs tasks.
     pub participant: Option<ParticipantIndex>,
+    /// Whether it was fixed to its units.
+    pub pinned: PinState,
 }
 
 /// One place of the list of threads.
@@ -394,6 +407,7 @@ pub(crate) fn spawn_dedicated(
         stack_bytes: Some(stack_bytes),
         occupancy: spec.occupancy,
         participant: None,
+        pinned: PinState::NotAsked,
     })?;
     let place = enlisted.at;
     let context = DedicatedContext {

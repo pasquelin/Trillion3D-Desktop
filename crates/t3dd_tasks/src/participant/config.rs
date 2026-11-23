@@ -5,7 +5,7 @@
 //! derived from the topology by the rules of t3dd_topology.
 
 use t3dd_base::NanoDuration;
-use t3dd_topology::ThreadClass;
+use t3dd_topology::{Placement, ThreadClass};
 
 /// A count the author may set, or leave to the rule of the machine.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -151,6 +151,12 @@ pub struct SchedulerConfig {
     pub global_queue_slots: Count,
     /// `task.fixed_task_slots`.
     pub fixed_task_slots: Count,
+    /// `task.boxed_task_slots` (amendment 5, point 3): the boxed tasks in flight; `Auto`
+    /// follows the rule of `task.global_queue_slots`.
+    pub boxed_task_slots: Count,
+    /// `task.pin_workers` (§3.4, amendment 5, point 10); `None`: the rule (`pin_rule`, off
+    /// under macOS, Android and on one level).
+    pub pin_workers: Option<Placement>,
     /// `task.local_queue_slots`.
     pub local_queue_slots: u32,
     /// `task.attached_inbox_slots`.
@@ -236,6 +242,8 @@ impl Default for SchedulerConfig {
             attached_participants_max: 4,
             global_queue_slots: Count::Auto,
             fixed_task_slots: Count::Auto,
+            boxed_task_slots: Count::Auto,
+            pin_workers: None,
             local_queue_slots: 256,
             attached_inbox_slots: 256,
             frame_class: ThreadClass::Critical,

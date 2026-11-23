@@ -27,7 +27,7 @@ use crate::counters::Counter;
 use crate::fixed::{PooledTask, TaskKind, TaskPayload, TaskTraits};
 use crate::queue::{Band, TaskRef};
 use crate::sleep::spin;
-use crate::threads::{CoreOccupancy, ThreadKind, ThreadRecord, ThreadState};
+use crate::threads::{CoreOccupancy, PinState, ThreadKind, ThreadRecord, ThreadState};
 
 /// The role of an attached thread: whether it runs tasks.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -115,6 +115,7 @@ pub(crate) fn attach(
         stack_bytes: None,
         occupancy,
         participant: None,
+        pinned: PinState::NotAsked,
     })?;
     let read_back = match class {
         Some(class) => take_class(shared, enlisted.at, class),

@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use t3dd_alloc::{TaskScratch, WorkerArena, trim_requested_epoch};
 use t3dd_base::NanoDuration;
+use t3dd_topology::{WorkerPlacement, place_current_thread};
 
 use super::take::{Found, has_work};
 use super::{Family, Occupant, Shared, TaskContext, take_class};
@@ -16,7 +17,7 @@ use crate::counters::Counter;
 use crate::fixed::PooledTask;
 use crate::queue::Band;
 use crate::sleep::{calibrate_as_ponger, spin};
-use crate::threads::{CoreOccupancy, ThreadKind, ThreadRecord, ThreadState};
+use crate::threads::{CoreOccupancy, PinState, ThreadKind, ThreadRecord, ThreadState};
 
 /// Wakes the participant of place `place`, if it has a thread.
 #[inline]
@@ -123,6 +124,8 @@ pub(crate) struct WorkerStart {
     pub(crate) family: Family,
     /// Its place in the list of threads.
     pub(crate) thread_place: usize,
+    /// The units `task.pin_workers` gives it; `None`: not placed.
+    pub(crate) placed_on: Option<WorkerPlacement>,
 }
 
 /// Starts a worker of `family` in place `place`, through the provider.
@@ -130,6 +133,7 @@ pub(crate) fn spawn_worker(
     shared: &Arc<Shared>,
     place: usize,
     family: Family,
+    placed_on: Option<WorkerPlacement>,
 ) -> Result<(), super::TaskError> {
     let class = shared.tunables.class_of(family);
     let stack = shared.stack_bytes[family.index()];
@@ -143,6 +147,7 @@ pub(crate) fn spawn_worker(
         stack_bytes: Some(stack),
         occupancy: CoreOccupancy::Sleeping,
         participant: Some(super::ParticipantIndex(place)),
+        pinned: PinState::NotAsked,
     })?;
     let slot = &shared.slots[place];
     let occupant = match family {
@@ -161,6 +166,7 @@ pub(crate) fn spawn_worker(
         place,
         family,
         thread_place: enlisted.at,
+        placed_on,
     };
     let spawned = shared
         .provider
@@ -191,6 +197,17 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     let _ = t3dd_journal::register_current_thread();
     let mut family = start.family;
     take_class(shared, start.thread_place, shared.tunables.class_of(family));
+    // `task.pin_workers`: off, no call is made; refused, the thread runs on where the
+    // system puts it, and the refusal is kept for `task.worker.list`.
+    if let Some(placement) = &start.placed_on {
+        let pinned = match place_current_thread(placement) {
+            Ok(()) => PinState::Placed,
+            Err(refusal) => PinState::Refused(refusal),
+        };
+        shared
+            .threads
+            .update(start.thread_place, |record| record.pinned = pinned);
+    }
     let mut class_epoch = shared.tunables.class_epoch.load(Ordering::Acquire);
     let mut arena = WorkerArena::new(shared.account, shared.arena_initial_bytes);
     let mut stage = Stage::now(shared);

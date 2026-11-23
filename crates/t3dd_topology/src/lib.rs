@@ -25,6 +25,7 @@ mod error;
 #[cfg(test)]
 mod fixture;
 mod level_ratio;
+mod pin;
 mod probe;
 mod rule;
 mod system;
@@ -44,6 +45,9 @@ pub use error::TopologyError;
 pub use level_ratio::{
     HARDWARE_THREADS_NOT_TOLD, LevelRatioAbsence, LevelRatioParticipants, LevelRatioReading,
     LevelRatioRule, level_ratio_participants, level_ratio_room, read_level_ratio,
+};
+pub use pin::{
+    PinRefusal, WorkerPlacement, pin_current_thread, place_current_thread, worker_placement,
 };
 pub use probe::{
     CALIBRATION_RUNS, PROBE_PIECES, ProbeBlocked, ProbeClock, ProbeLength, ProbeLengthRule,

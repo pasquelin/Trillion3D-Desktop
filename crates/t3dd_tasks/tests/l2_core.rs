@@ -3,7 +3,8 @@
 //! a frame band, a full global queue refuses an outside poster and runs a frame task on the
 //! spot for a participant, no wake is lost when a task is posted as the worker falls asleep,
 //! workers come and leave without restarting, each thread is listed with its class asked
-//! and read back, and a machine of one core runs a frame worker and a service worker. Every
+//! and read back, a machine of one core runs a frame worker and a service worker, and
+//! `task.pin_workers` costs nothing off and keeps a refusal without failing the start. Every
 //! test ends within a bound of time, or fails.
 
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -14,10 +15,12 @@ use std::time::Instant;
 
 use t3dd_base::NanoDuration;
 use t3dd_tasks::{
-    AttachedRole, Band, CoreOccupancy, Count, Family, Scheduler, SchedulerConfig, TaskContext,
-    TaskError, TaskKind, TaskPayload, TaskTraits, ThreadKind, WaitReport,
+    AttachedRole, Band, CoreOccupancy, Count, Family, PinState, Scheduler, SchedulerConfig,
+    TaskContext, TaskError, TaskKind, TaskPayload, TaskTraits, ThreadKind, WaitReport,
 };
-use t3dd_topology::{CpuTopology, LevelDescription, ReadBack, TopologyDescription};
+use t3dd_topology::{
+    CpuTopology, LevelDescription, PinRefusal, Placement, ReadBack, TopologyDescription,
+};
 
 /// The bound of time of a test: past it, the test fails instead of hanging.
 const LIMIT: Duration = Duration::from_secs(60);
@@ -55,7 +58,7 @@ fn quiet_config() -> SchedulerConfig {
 }
 
 /// The counters a test's tasks move, by their payload's first word.
-static COUNTS: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
+static COUNTS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
 
 fn count(_ctx: &TaskContext<'_>, payload: TaskPayload) {
     if let Some(counter) = usize::try_from(payload.0[0])
@@ -286,6 +289,65 @@ fn one_core_runs_a_frame_worker_and_a_service_worker() {
         }
         assert_eq!(me.wait_task(handle)?, WaitReport::Done);
         assert!(until(|| COUNTS[8].load(Ordering::Acquire) >= 4));
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// The pin states of the workers of `scheduler`, of `family` when given.
+fn pin_states(scheduler: &Scheduler, family: Option<Family>) -> Vec<PinState> {
+    scheduler
+        .thread_list()
+        .iter()
+        .filter(|record| match (record.kind, family) {
+            (ThreadKind::Worker(_), None) => true,
+            (ThreadKind::Worker(of), Some(wanted)) => of == wanted,
+            _ => false,
+        })
+        .map(|record| record.pinned)
+        .collect()
+}
+
+#[test]
+fn pinning_off_by_default_costs_nothing() {
+    within(|| {
+        // One level: the rule places nothing, on every system; no call is made.
+        let scheduler = Scheduler::start(&quiet_config(), &one_level(4))?;
+        let states = pin_states(&scheduler, None);
+        assert_eq!(states.len(), 4);
+        assert!(states.iter().all(|state| *state == PinState::NotAsked));
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+#[test]
+fn pinning_refused_is_kept_and_the_start_goes_on() {
+    within(|| {
+        let mut config = quiet_config();
+        config.pin_workers = Some(Placement::Core);
+        let scheduler = Scheduler::start(&config, &one_level(2))?;
+        // Each frame worker records the answer of the system as it starts. On one level,
+        // every unit is a unit of the frame: the rule gives the service worker none.
+        let frame = || pin_states(&scheduler, Some(Family::Frame));
+        assert!(until(|| frame()
+            .iter()
+            .all(|state| *state != PinState::NotAsked)));
+        assert_eq!(frame().len(), 1);
+        assert_eq!(
+            pin_states(&scheduler, Some(Family::Service)),
+            [PinState::NotAsked]
+        );
+        if cfg!(target_vendor = "apple") {
+            // macOS fixes no thread to a unit: refused, said, and kept.
+            let refused = PinState::Refused(PinRefusal::UnsupportedOnPlatform);
+            assert!(frame().iter().all(|state| *state == refused));
+        }
+        // The workers run all the same.
+        for _ in 0..20 {
+            scheduler.spawn_fixed(&COUNT, TaskPayload([9, 0, 0, 0]), Band::Service)?;
+        }
+        assert!(until(|| COUNTS[9].load(Ordering::Acquire) >= 20));
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));

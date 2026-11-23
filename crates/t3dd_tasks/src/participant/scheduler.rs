@@ -16,6 +16,7 @@ use t3dd_collections::BoundedQueue;
 use t3dd_topology::{
     CpuTopology, FAST_LEVEL_MIN_CAPACITY, LevelRatioReading, Placement, SystemKind, ThreadClass,
     WorkerPlan, WorkerRules, level_ratio_participants, placement_rule, plan_workers,
+    worker_placement,
 };
 
 use super::attached::{AttachedRole, AttachedThread, attach};
@@ -226,6 +227,7 @@ struct Resolved {
     service_helps: bool,
     tail_fast_only: bool,
     domain_first: bool,
+    placement: Placement,
 }
 
 /// Resolves `config` on `topology`, with `occupying` threads that occupy a core and a
@@ -247,7 +249,8 @@ fn resolve_all(
     };
     let blocking = resolve(config.max_blocking, plan.blocking).max(1);
     let service_helps = choose(config.service_helps_frame, service_helps_rule(topology));
-    let placement = placement_rule(SystemKind::current(), topology);
+    let rule = placement_rule(SystemKind::current(), topology);
+    let placement = config.pin_workers.unwrap_or(rule);
     Resolved {
         counts: WorkerCounts {
             frame,
@@ -273,6 +276,7 @@ fn resolve_all(
             config.steal_domain_first,
             topology.domains().len() >= 2 && placement != Placement::Off,
         ),
+        placement,
         plan,
     }
 }
@@ -479,7 +483,7 @@ impl Scheduler {
                     FIXED_TASKS_MIN,
                 ),
                 per_place(
-                    config.global_queue_slots,
+                    config.boxed_task_slots,
                     places,
                     GLOBAL_SLOTS_PER_PARTICIPANT,
                     GLOBAL_SLOTS_MIN,
@@ -554,8 +558,8 @@ impl Scheduler {
             shared,
             stopped: false,
         };
-        scheduler.grow(Family::Frame, counts.frame, &resolved.plan)?;
-        scheduler.grow(Family::Service, counts.service, &resolved.plan)?;
+        scheduler.grow(Family::Frame, counts.frame, &resolved)?;
+        scheduler.grow(Family::Service, counts.service, &resolved)?;
         scheduler.calibrate_at_start();
         Ok(scheduler)
     }
@@ -607,15 +611,18 @@ impl Scheduler {
         }
     }
 
-    /// Starts `count` more workers of `family`, in free places.
-    fn grow(&self, family: Family, count: u32, plan: &WorkerPlan) -> Result<(), TaskError> {
+    /// Starts `count` more workers of `family`, in free places, each with its domain and
+    /// the units `task.pin_workers` gives it.
+    fn grow(&self, family: Family, count: u32, resolved: &Resolved) -> Result<(), TaskError> {
         let shared = &self.shared;
+        let plan = &resolved.plan;
         let domains = match family {
             Family::Frame => &plan.frame_domains,
             Family::Service => &plan.service_domains,
         };
         let mut started = 0;
-        let mut rank = 0_usize;
+        // The rank of the next worker in its family: after those that run already.
+        let mut rank = shared.workers_of(family) as usize;
         for place in 0..shared.worker_places {
             if started == count {
                 break;
@@ -625,6 +632,15 @@ impl Scheduler {
                 continue;
             }
             let domain = domains.get(rank).copied().unwrap_or(0);
+            let placed_on = shared.topology.try_borrow().ok().and_then(|topology| {
+                worker_placement(
+                    &topology,
+                    plan,
+                    resolved.placement,
+                    family == Family::Frame,
+                    rank,
+                )
+            });
             rank += 1;
             for mask in shared.domain_masks.iter() {
                 mask.remove(place, Ordering::Relaxed);
@@ -635,7 +651,7 @@ impl Scheduler {
             slot.state
                 .domain
                 .store(u32::from(domain), Ordering::Relaxed);
-            spawn_worker(shared, place, family)?;
+            spawn_worker(shared, place, family, placed_on)?;
             started += 1;
         }
         if started < count {
@@ -703,7 +719,7 @@ impl Scheduler {
         ] {
             let have = shared.workers_of(family);
             if wanted > have {
-                self.grow(family, wanted - have, &resolved.plan)?;
+                self.grow(family, wanted - have, &resolved)?;
             } else if wanted < have {
                 self.shrink(family, have - wanted);
             }
