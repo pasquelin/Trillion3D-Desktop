@@ -49,7 +49,7 @@ pub use id::{
 };
 pub use label::{
     COLOR_SPACE_TEXT_BYTES, Chromaticity, ColorSpace, ColorSpaceData, NAME_KEY_MAX_BYTES, NameKey,
-    PhotometricUnit, TransferCurve, is_name_segment,
+    PhotometricUnit, TransferCurve, is_name_segment, same_text,
 };
 pub use message::{BuiltDetail, BuiltMessage, EngineError, ErrorMessage, MessageTemplate};
 pub use module::{HostKind, HostProfile, HostSet, KnownModule, ModuleName};

@@ -7,8 +7,35 @@ use t3dd_base::is_name_segment;
 /// Whether `text` is a key of text: segments of `[a-z][a-z0-9_]*` joined by single dots
 /// (`menu.start`). A sentence, a capital or a blank is a literal text, never a key. Its
 /// length is bounded by the field (`length`), like any text.
-pub fn is_text_key(text: &str) -> bool {
-    text.split('.').all(is_name_segment)
+pub const fn is_text_key(text: &str) -> bool {
+    dotted_segments(text) >= 1
+}
+
+/// The one grammar of the names joined by dots, keys of text and stable names alike: the
+/// count of segments `[a-z][a-z0-9_]*` of `text` joined by single dots; zero when one
+/// segment is outside the grammar, or empty.
+pub(crate) const fn dotted_segments(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    let mut at = 0;
+    let mut segments = 0;
+    while at <= bytes.len() {
+        if at == bytes.len() || bytes[at] == b'.' {
+            let (_, rest) = bytes.split_at(start);
+            let (segment, _) = rest.split_at(at - start);
+            let valid = match core::str::from_utf8(segment) {
+                Ok(segment) => is_name_segment(segment),
+                Err(_) => false,
+            };
+            if !valid {
+                return 0;
+            }
+            segments += 1;
+            start = at + 1;
+        }
+        at += 1;
+    }
+    segments
 }
 
 #[cfg(test)]
@@ -31,6 +58,11 @@ mod tests {
             "menu-start",
         ] {
             assert!(!is_text_key(literal), "{literal}");
+            assert_eq!(dotted_segments(literal), 0, "{literal}");
         }
+        // The one grammar counts the segments: a stable name needs two.
+        assert_eq!(dotted_segments("menu"), 1);
+        assert_eq!(dotted_segments("physics.rigid_body"), 2);
+        assert_eq!(dotted_segments("a.b.c2"), 3);
     }
 }

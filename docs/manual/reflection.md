@@ -1,0 +1,112 @@
+# Describing your types: `#[derive(Reflect)]`
+
+Every type the engine reads or writes for you — a component, a resource, the arguments of a
+command, a group of settings — carries one static description: its stable name, its version,
+its fields, their bounds and units. The commands, the settings, the scene files, the network
+and the editor all read that one description. You write it once, with `#[derive(Reflect)]`.
+
+Your crate depends on `t3dd_reflect`: `use t3dd_reflect::Reflect` brings the trait and its
+derivation.
+
+```rust
+use t3dd_reflect::Reflect;
+
+/// A body that falls.
+#[derive(Default, Reflect)]
+#[reflect(name = "physics.rigid_body", version = 2, alias("physics.body"))]
+pub struct RigidBody {
+    /// The mass of the body.
+    #[reflect(range(0.0..=1.0e6), unit = "kg")]
+    pub mass: f32,
+    #[reflect(color_space = "linear_srgb", editor(display = "color", group = "debug"))]
+    pub debug_tint: [f32; 3],
+    #[reflect(skip)]
+    pub cache: Vec<u8>,
+}
+```
+
+## Names and versions
+
+- `name = "module.name"` is required: lowercase words joined by dots. It is what a scene file
+  writes; renaming the Rust type changes nothing.
+- `version = N` (1 when omitted). Raise it when you change the kind, the unit or the color
+  space of an existing field.
+- `alias("module.former_name")` keeps old documents readable after a rename. Fields and
+  variants take `alias(…)` and `rename = "…"` too. Two fields, or two variants, never share
+  a name or a former name.
+- Variants are named in `snake_case`, a run of capitals making one word: `RGB` is `rgb`,
+  `HDRPq` is `hdr_pq`, `Foo_Bar` is `foo_bar`. The name is written in your files: renaming a
+  variant needs an `alias` of its former name.
+
+## The type
+
+Beside `name`, `version` and `alias(…)`, the type takes:
+
+| Attribute | Effect |
+|-----------|--------|
+| `relation` | the type is the payload of a link between two entities |
+| `default` | its starting value is its `Default`, checked (see below) |
+| `editor(title = "…", category = "…", display = "…", hidden)` | how the editor lists and shows it: its title, the category of the menu that adds a component, its form of display |
+
+## Fields
+
+| Attribute | Effect |
+|-----------|--------|
+| `range(a..=b)` | bounds of a number (or of the numbers of a list or a position), both included, checked against the width of the field; on a type that wraps one number, in the kind of that number, and within its own bounds |
+| `length(a..=b)` | bounds of the length of a text, a list or an optional text; not on a wrapper |
+| `pattern = "…"` | a pattern a text (or each text of a list) must match, a documented subset of JSON Schema patterns; not on a wrapper |
+| `unit = "…"` | a unit of the closed list (`m`, `m/s`, `kg`, `lm`, `dB`, `samples`…); a count is `count(<noun>)`, for example `count(workers)` |
+| `color_space = "…"` | the space a color is written in (`srgb`, `linear_srgb`, `acescg`…, or a space your project names, `named:studio_log`); required on a field shown as a color |
+| `text_key` | the text is a key that localisation resolves, never shown as is |
+| `timecode(format = "24000/1001", drop_frame = false)` or `timecode(format_field = "…")` | where the format of a time code comes from; a time code without it does not compile, nor does a rate of zero, or dropped frame numbers at a rate other than 30000/1001 and 60000/1001 |
+| `read_only` | never written by a command or by the inspector |
+| `replicate = true`, `quantize = "net.position"` | sent over the network, with the setting that sets its precision |
+| `saved = false` | not written to scenes and saves |
+| `skip` | not described at all; beside it, only `default` |
+| `default = expr`, `default` | the starting value of the field (see below) |
+| `editor(title, category, group, order, display, hidden, multi_edit)` | how the editor shows it |
+
+`display` is one of `color`, `angle`, `length`, `slider`, `hidden`. References to entities,
+links and stable identities are never edited across several selected objects.
+
+The `editor(…)` attributes, like the documentation, belong to the level "texts": a build
+without the `descriptions` option of `t3dd_reflect` keeps none of them, and its exported
+catalog has no `editor` block.
+
+## Starting values
+
+A type that implements `Default` starts from it; `#[reflect(default)]` on the type says so
+and checks it, and its fields then take no `default`.
+
+A structure without `Default` starts field by field: each field from its `default = expr`
+(`default` alone is the `Default` of the field's type; the expression may name `Self`), or
+else from the starting value of its type. A `skip` field, which the reflection does not
+describe, starts from its `default` or else from the `Default` of its type. When one field
+has neither, the structure has no starting value: it can be loaded and edited in place, but
+not created from nothing. Only a structure whose every field has a `default` shows its
+starting value in its description, the one a command reads for its arguments.
+
+An enumeration starts from its `Default`. A variant made current starts its fields the same
+way, field by field.
+
+## Documentation
+
+`///` comments on the type, its fields and its variants become their documentation in the
+editor and in the command schemas. A shipped game keeps them only if its project turns on the
+`descriptions` option of `t3dd_reflect`.
+
+## Mistakes caught when you build
+
+A name outside the grammar or given twice, a unit outside the list, a range that does not
+fit the field, a length or a pattern on a field that cannot take it, an unsupported pattern,
+a color without its space, a time code without its format or with an invalid one, a skipped
+field that is described: each stops the build with a message that names the field or the
+name. A type without a stable name, a type with a parameter and a union stop it too, with a
+message on the type.
+
+## Exporting the catalog
+
+`t3dd_reflect::export_catalog(&types, &mut out)` writes the descriptions of a list of types
+as JSON, sorted by stable name, with a fingerprint of the whole. Two processes compare their
+fingerprints before they share a scene. The `editor` blocks are written only by a build with
+the `descriptions` option.
