@@ -479,28 +479,44 @@ pub struct JobInfo {
     pub command: u32,
 }
 
-// The life of a checkpoint (docs/design/commandes.md §3.4, amendments 13 and 14). The
+// The life of a checkpoint (docs/design/commandes.md §3.4, amendments 13 to 15). The
 // checkpoints of a registry belong to it: written in its own folder,
 // `<token>/<command>/<birth>-<job>.ckpt` under the root of checkpoints, under the lock of
-// `<token>.lock`, taken at its first checkpoint and held for its life. Within it, the table
-// of jobs is the one authority; between registries, only that lock, taken and kept, never
-// tested then acted on.
+// `<token>.lock`, created already held at its freeze (made aside, locked, renamed) and held
+// for its life. Within it, the table of jobs is the one authority; between registries,
+// only that lock, taken and kept, never looked at then taken.
 //
-// | state           | on the disk                     | who moves it on                                | a death leaves               |
-// |-----------------|---------------------------------|------------------------------------------------|------------------------------|
-// | written         | `.ckpt`, the folder locked      | its job, at each checkpoint (`replace_files`)  | the point, resumable         |
-// | left            | the same, its job over          | its job, cancelled: keeps it to resume         | the point, resumable         |
-// | resuming        | the same, marked in the table   | a resume: marks it (one at a time), reads it,  | the point, resumable         |
-// |                 |                                 | starts the job; refused or cancelled before    |                              |
-// |                 |                                 | the start, the mark goes, the file never moved |                              |
-// | erased          | nothing                         | its job at its last step, by its log, before   | the point, resumable again   |
-// |                 |                                 | its end is posted; the resume once its job     | (its job's or the resume's   |
-// |                 |                                 | started                                        | erasing is not done)         |
-// | left by a death | `.ckpt`, the folder's lock free | nobody, until a registry adopts the folder     | —                            |
-// | adopted         | the same, its lock held by the  | the registry that took the lock (its list and  | the folder, free again       |
-// |                 | registry that adopts it         | its resumes); empty, its lock file erased      |                              |
+// | state             | on the disk                      | who moves it on                              | a death leaves                     |
+// |-------------------|----------------------------------|----------------------------------------------|------------------------------------|
+// | (freeze)          | `<token>.lock`, held             | the registry, at its freeze                  | its lock file, free; or, cut while |
+// |                   |                                  |                                              | made aside, a `.new` file no one   |
+// |                   |                                  |                                              | reads                              |
+// | written           | `.ckpt`, the folder held         | its job, at each checkpoint                  | the point, resumable               |
+// | left              | the same, its job over           | its job, cancelled: keeps it to resume       | the point, resumable               |
+// | resuming          | the same, marked in the table    | a resume: marks it (one at a time), reads it,| the point, resumable               |
+// |                   |                                  | starts the job; refused or cancelled before  |                                    |
+// |                   |                                  | the start, the mark goes, the file never     |                                    |
+// |                   |                                  | moved                                        |                                    |
+// | erased            | nothing                          | its job at its last step, by its log, before | the point                          |
+// |                   |                                  | its end is posted; the resume, once its job  |                                    |
+// |                   |                                  | started                                      |                                    |
+// | resumed, not      | the point, marked for the life   | nobody: the resume that could not erase it   | two points for one job: the old,   |
+// | erasable          | of the registry                  | keeps it marked, `io_failed` said            | and the one the resumed job wrote; |
+// |                   |                                  |                                              | the next resume takes either as a  |
+// |                   |                                  |                                              | point of its own, the job runs     |
+// |                   |                                  |                                              | again from it                      |
+// | left by a death   | `.ckpt`, the folder's lock free  | a resume of another registry, which adopts   | —                                  |
+// | adopted           | the same, its lock held by the   | the resume that took the lock: marks, starts,| the folder, free again             |
+// |                   | registry that resumes from it    | erases; then gives the lock back at once,    |                                    |
+// |                   |                                  | the lock file erased first, while held, when |                                    |
+// |                   |                                  | the folder holds no checkpoint at all        |                                    |
 //
-// A folder whose lock another registry holds is never read nor touched.
+// A death between the start of a job resumed and the erasing of its old point leaves two
+// points for one job, both resumable: a resume of either runs the job again from that
+// point; the other stays until resumed or erased by the housekeeping of its folder.
+// `job.list {resumable: true}` only reads: the points of its own folder and of the folders
+// whose lock is free, none adopted, nothing erased. A folder whose lock is held is never
+// read nor touched.
 
 /// The format of a checkpoint.
 const CHECKPOINT_FORMAT: &str = "t3dd.job-checkpoint.v1";
@@ -516,6 +532,20 @@ fn folder_lock_path(token: &str) -> Result<StoragePath, CommandError> {
     let name = format!("{token}{FOLDER_LOCK_SUFFIX}");
     StoragePath::new(StorageRoot::Checkpoint, &name)
         .ok_or_else(|| built(codes::INVALID_ARGUMENTS, name))
+}
+
+/// Whether `token` is the token of a folder: 32 hexadecimal digits.
+fn is_folder_token(token: &str) -> bool {
+    token.len() == 32 && token.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// The token of the folder a checkpoint is in: the first part of its path.
+fn folder_token(path: &StoragePath) -> String {
+    path.relative
+        .split('/')
+        .next()
+        .unwrap_or_default()
+        .to_owned()
 }
 
 /// The job a name of checkpoint (`<birth>-<job>.ckpt`) belongs to.
@@ -549,16 +579,39 @@ mod place {
 }
 pub(crate) use place::ReservedPlace;
 
-/// The folders of checkpoints of a registry: its own, and those of registries gone that it
-/// adopted. Touched by jobs and callers, never by a frame.
-#[derive(Default)]
+/// The folders of checkpoints of a registry: its own, and those of registries gone that a
+/// resume adopts for its time. Touched by jobs and callers, never by a frame.
 pub(crate) struct CheckpointFolders {
-    /// The lock of its own folder, from its first checkpoint to its end.
+    /// The lock of its own folder, created held at its freeze; `None` when the storage
+    /// could not make it (its checkpoints are then refused).
     own: Option<persist::StorageLock>,
-    /// The folders it adopted, by token, each with its lock, kept until it is empty.
+    /// The folders its resumes adopted, by token, each with its lock, given back once
+    /// nothing in it is resumed by this registry.
     adopted: Vec<(String, persist::StorageLock)>,
-    /// The checkpoints a resume of this registry reads: one resume at a time.
+    /// The checkpoints a resume or the housekeeping of this registry holds: one at a time.
     resuming: Vec<StoragePath>,
+    /// The checkpoints resumed that could not be erased: marked for the life of the
+    /// registry, never resumed again by it.
+    unerased: Vec<StoragePath>,
+}
+
+impl CheckpointFolders {
+    /// The folders of a registry of token `token`: its own lock created held now.
+    pub(crate) fn at_freeze(storage: &dyn persist::StorageBackend, token: &str) -> Self {
+        Self {
+            own: folder_lock_path(token)
+                .ok()
+                .and_then(|path| storage.create_locked(&path).ok()),
+            adopted: Vec::new(),
+            resuming: Vec::new(),
+            unerased: Vec::new(),
+        }
+    }
+
+    /// Whether `path` is held by this registry: resumed, cleared, or unerasable.
+    fn holds(&self, path: &StoragePath) -> bool {
+        self.resuming.contains(path) || self.unerased.contains(path)
+    }
 }
 
 /// A checkpoint found on the disk.
@@ -1024,6 +1077,7 @@ impl Registry {
         if let Some(spawned) = task.envelope.spawned.take() {
             if let Some(path) = &spawned.marked {
                 self.unmark_resuming(path);
+                self.leave_adopted(&folder_token(path));
             }
             self.free_reserved(Some(spawned));
         }
@@ -1196,45 +1250,11 @@ impl Registry {
             .ok_or_else(|| built(codes::INVALID_ARGUMENTS, name))
     }
 
-    /// Takes the lock of the folder of this registry, at its first need, and holds it for
-    /// its life.
-    fn lock_own_folder(&self) -> Result<(), CommandError> {
-        let taken = self
-            .checkpoint_folders
-            .lock()
-            .map_err(|_| crate::gate::internal())?
-            .own
-            .is_some();
-        if taken {
-            return Ok(());
-        }
-        let path = folder_lock_path(&self.checkpoint_token)?;
-        let lock = self
-            .storage()
-            .write_locked(&path, &[], false)
-            .map_err(persist::io)?
-            .ok_or_else(|| {
-                built(
-                    codes::IO_FAILED,
-                    format!("another holder has the lock of the checkpoints {path}"),
-                )
-            })?;
-        let mut folders = self
-            .checkpoint_folders
-            .lock()
-            .map_err(|_| crate::gate::internal())?;
-        if folders.own.is_none() {
-            folders.own = Some(lock);
-        }
-        Ok(())
-    }
-
-    /// Whether this registry may read and touch the folder `token`: its own, one it
-    /// adopted, or one it adopts now by taking its lock, free (its registry is gone), and
-    /// keeping it. A folder whose lock is held is another's that lives.
-    fn holds_folder(&self, token: &str) -> Result<bool, CommandError> {
+    /// Whether a resume of this registry may read and touch the folder `token`: its own, or
+    /// a folder of a registry gone, adopted now by taking its lock (free) and keeping it
+    /// until the resume ends. Held: a registry that lives.
+    fn adopt_for_resume(&self, token: &str) -> Result<bool, CommandError> {
         if token == self.checkpoint_token {
-            self.lock_own_folder()?;
             return Ok(true);
         }
         let adopted = self
@@ -1249,7 +1269,7 @@ impl Registry {
         }
         let Some(lock) = self
             .storage()
-            .write_locked(&folder_lock_path(token)?, &[], false)
+            .try_lock(&folder_lock_path(token)?)
             .map_err(persist::io)?
         else {
             return Ok(false);
@@ -1264,13 +1284,98 @@ impl Registry {
         Ok(true)
     }
 
-    /// Marks `path` as resumed by a call of this registry: `false` when another call does.
+    /// The lock of the adopted folder `token`, taken out of the table once no checkpoint
+    /// of it is held by this registry; `None` otherwise (or not adopted).
+    fn adoption_to_give_back(&self, token: &str) -> Option<persist::StorageLock> {
+        let mut folders = self.checkpoint_folders.lock().ok()?;
+        let held = folders
+            .resuming
+            .iter()
+            .chain(&folders.unerased)
+            .any(|path| folder_token(path) == token);
+        if held {
+            return None;
+        }
+        let rank = folders
+            .adopted
+            .iter()
+            .position(|(adopted, _)| adopted == token)?;
+        Some(folders.adopted.swap_remove(rank).1)
+    }
+
+    /// Gives an adopted folder back, in memory only (the end of a call that failed): its
+    /// lock goes, its files stay.
+    fn leave_adopted(&self, token: &str) {
+        drop(self.adoption_to_give_back(token));
+    }
+
+    /// Gives an adopted folder back at the end of a resume: when it holds no checkpoint at
+    /// all, whatever the command, its lock file is erased while the lock is held; then the
+    /// lock goes.
+    fn give_adopted_back(
+        &self,
+        files: &mut StorageCalls<'_>,
+        token: &str,
+    ) -> Result<(), CommandError> {
+        if token == self.checkpoint_token {
+            return Ok(());
+        }
+        let Some(lock) = self.adoption_to_give_back(token) else {
+            return Ok(());
+        };
+        let folder = StoragePath::new(StorageRoot::Checkpoint, token)
+            .ok_or_else(|| built(codes::INVALID_ARGUMENTS, token.to_owned()))?;
+        let mut empty = true;
+        for command in files.list_folders(&folder).map_err(persist::io)? {
+            let Some(inner) = folder.join(&command) else {
+                continue;
+            };
+            if files
+                .list(&inner)
+                .map_err(persist::io)?
+                .iter()
+                .any(|name| name.ends_with(CHECKPOINT_SUFFIX))
+            {
+                empty = false;
+                break;
+            }
+        }
+        if empty {
+            match files.remove(&folder_lock_path(token)?) {
+                Err(error) if error.waiting => {
+                    // Asked again at the next run: the lock stays meanwhile.
+                    self.keep_adopted(token, lock)?;
+                    return Err(persist::io(error));
+                }
+                Err(error) if !error.not_found => {
+                    drop(lock);
+                    return Err(persist::io(error));
+                }
+                _ => {}
+            }
+        }
+        drop(lock);
+        Ok(())
+    }
+
+    /// Puts the lock of an adopted folder back in the table.
+    fn keep_adopted(&self, token: &str, lock: persist::StorageLock) -> Result<(), CommandError> {
+        self.checkpoint_folders
+            .lock()
+            .map_err(|_| crate::gate::internal())?
+            .adopted
+            .push((token.to_owned(), lock));
+        Ok(())
+    }
+
+    /// Marks `path` as held by a call of this registry: `false` when another call, or the
+    /// housekeeping, holds it, or when it could not be erased once resumed.
     fn mark_resuming(&self, path: &StoragePath) -> Result<bool, CommandError> {
         let mut folders = self
             .checkpoint_folders
             .lock()
             .map_err(|_| crate::gate::internal())?;
-        if folders.resuming.contains(path) {
+        if folders.holds(path) {
             return Ok(false);
         }
         folders.resuming.push(path.clone());
@@ -1284,18 +1389,21 @@ impl Registry {
         }
     }
 
-    /// Whether the checkpoint `name` of the folder `token` is out of reach of a resume or a
-    /// housekeeping: marked by a resume, or the point of a job of this registry that lives.
-    fn checkpoint_in_use(&self, token: &str, path: &StoragePath) -> bool {
-        let marked = self
-            .checkpoint_folders
-            .lock()
-            .is_ok_and(|folders| folders.resuming.contains(path));
-        let living = token == self.checkpoint_token
+    /// A point resumed that could not be erased: marked for the life of the registry.
+    fn mark_unerased(&self, path: &StoragePath) {
+        if let Ok(mut folders) = self.checkpoint_folders.lock() {
+            folders.resuming.retain(|marked| marked != path);
+            folders.unerased.push(path.clone());
+        }
+    }
+
+    /// Whether the point `path` of this registry's folder is the point of one of its jobs
+    /// that lives.
+    fn checkpoint_of_living_job(&self, path: &StoragePath) -> bool {
+        folder_token(path) == self.checkpoint_token
             && checkpoint_job(path.file_name())
                 .and_then(|job| self.job_info(job))
-                .is_some_and(|info| !info.state.is_over());
-        marked || living
+                .is_some_and(|info| !info.state.is_over())
     }
 
     /// Writes a checkpoint of a job: the stage done and the bytes of what it made, in the
@@ -1313,7 +1421,21 @@ impl Registry {
                 self.decl(crate::decl::CommandId(slot.command.load(Ordering::Acquire)))
             })
             .ok_or_else(unknown_job)?;
-        self.lock_own_folder()?;
+        let held = self
+            .checkpoint_folders
+            .lock()
+            .map_err(|_| crate::gate::internal())?
+            .own
+            .is_some();
+        if !held {
+            return Err(built(
+                codes::IO_FAILED,
+                format!(
+                    "the folder of checkpoints {} could not be locked at the freeze",
+                    self.checkpoint_token
+                ),
+            ));
+        }
         // The birth is drawn once: a step replayed writes the same name.
         let born = *control
             .checkpoint_born
@@ -1364,37 +1486,40 @@ impl Registry {
             .iter()
             .filter(|name| name.ends_with(CHECKPOINT_SUFFIX) && *name != path.file_name())
             .filter_map(|name| folder.join(name))
-            .filter(|old| !self.checkpoint_in_use(&self.checkpoint_token, old))
+            .filter(|old| !self.checkpoint_of_living_job(old))
             .collect();
         // Oldest first: the names begin with their birth.
         names.sort_unstable_by(|first, second| first.file_name().cmp(second.file_name()));
         let extra = (names.len() + 1).saturating_sub(kept);
-        for old in names.iter().take(extra) {
+        // Chosen and marked under the lock a resume marks under: a point a resume holds is
+        // never chosen, a point chosen is never resumed.
+        let chosen: Vec<StoragePath> = {
+            let mut folders = self
+                .checkpoint_folders
+                .lock()
+                .map_err(|_| crate::gate::internal())?;
+            let chosen: Vec<StoragePath> = names
+                .into_iter()
+                .filter(|old| !folders.holds(old))
+                .take(extra)
+                .collect();
+            folders.resuming.extend(chosen.iter().cloned());
+            chosen
+        };
+        let mut failed = None;
+        for old in &chosen {
             match files.remove(old) {
-                Err(error) if !error.not_found => return Err(persist::io(error)),
+                Err(error) if !error.not_found && failed.is_none() => failed = Some(error),
                 _ => {}
             }
         }
-        Ok(())
-    }
-
-    /// The folders this registry reads: its own and those it adopted, the folders of
-    /// registries gone adopted now (their lock taken and kept).
-    fn readable_folders(&self, files: &mut StorageCalls<'_>) -> Result<Vec<String>, CommandError> {
-        let root = folder_lock_path(&self.checkpoint_token)?.folder();
-        for name in files.list(&root).map_err(persist::io)? {
-            if let Some(token) = name.strip_suffix(FOLDER_LOCK_SUFFIX) {
-                // Held: a registry that lives; never read.
-                let _adopted = self.holds_folder(token)?;
-            }
+        for old in &chosen {
+            self.unmark_resuming(old);
         }
-        let folders = self
-            .checkpoint_folders
-            .lock()
-            .map_err(|_| crate::gate::internal())?;
-        let mut tokens = vec![self.checkpoint_token.clone()];
-        tokens.extend(folders.adopted.iter().map(|(token, _)| token.clone()));
-        Ok(tokens)
+        match failed {
+            Some(error) => Err(persist::io(error)),
+            None => Ok(()),
+        }
     }
 
     /// The checkpoints of the folder `token`, by command, with their paths.
@@ -1424,51 +1549,40 @@ impl Registry {
         Ok(found)
     }
 
-    /// Erases the lock file of the adopted folder `token` once it holds no checkpoint, and
-    /// gives its lock back.
-    fn release_adopted_if_empty(
-        &self,
-        files: &mut StorageCalls<'_>,
-        token: &str,
-    ) -> Result<(), CommandError> {
-        if !self.checkpoints_of(files, token)?.is_empty() {
-            return Ok(());
-        }
-        let lock = {
-            let mut folders = self
-                .checkpoint_folders
-                .lock()
-                .map_err(|_| crate::gate::internal())?;
-            let Some(rank) = folders.adopted.iter().position(|(held, _)| held == token) else {
-                return Ok(());
-            };
-            folders.adopted.swap_remove(rank).1
-        };
-        // Given back before its file goes: a system that refuses to erase an open file
-        // erases it then.
-        drop(lock);
-        match files.remove(&folder_lock_path(token)?) {
-            Err(error) if !error.not_found => Err(persist::io(error)),
-            _ => Ok(()),
-        }
-    }
-
     /// The checkpoints this registry may resume, with whether each is stale: those of its
-    /// folder and of the folders it adopted, none a resume reads nor of a job that lives.
-    /// An adopted folder found empty is given back.
+    /// folder and of the folders whose lock is free. A reading only: no folder adopted,
+    /// nothing erased; none held by this registry nor of one of its jobs that lives.
     pub fn checkpoints(
         &self,
         files: &mut StorageCalls<'_>,
     ) -> Result<Vec<Checkpoint>, CommandError> {
-        let mut found = Vec::new();
-        for token in self.readable_folders(files)? {
-            let paths = self.checkpoints_of(files, &token)?;
-            if paths.is_empty() && token != self.checkpoint_token {
-                self.release_adopted_if_empty(files, &token)?;
+        let root = folder_lock_path(&self.checkpoint_token)?.folder();
+        let mut tokens = vec![self.checkpoint_token.clone()];
+        for name in files.list(&root).map_err(persist::io)? {
+            let Some(token) = name.strip_suffix(FOLDER_LOCK_SUFFIX) else {
+                continue;
+            };
+            if token == self.checkpoint_token || !is_folder_token(token) {
                 continue;
             }
-            for path in paths {
-                if self.checkpoint_in_use(&token, &path) {
+            // Free now: its registry is gone. Given back at once: only read.
+            if self
+                .storage()
+                .try_lock(&folder_lock_path(token)?)
+                .map_err(persist::io)?
+                .is_some()
+            {
+                tokens.push(token.to_owned());
+            }
+        }
+        let mut found = Vec::new();
+        for token in tokens {
+            for path in self.checkpoints_of(files, &token)? {
+                let held = self
+                    .checkpoint_folders
+                    .lock()
+                    .is_ok_and(|folders| folders.holds(&path));
+                if held || self.checkpoint_of_living_job(&path) {
                     continue;
                 }
                 let bytes = files.read(&path).map_err(persist::io)?;
@@ -1525,13 +1639,44 @@ impl Registry {
         ))
     }
 
+    /// The path of a checkpoint asked of `job.resume`: `<token>/<command>/<name>.ckpt`, its
+    /// token 32 hexadecimal digits, its command one of this registry that writes
+    /// checkpoints; refused before any file otherwise.
+    pub(crate) fn checkpoint_asked(&self, text: &str) -> Result<StoragePath, CommandError> {
+        let refused = || {
+            built(
+                codes::INVALID_ARGUMENTS,
+                format!("not a checkpoint: {text}; expected <token>/<command>/<name>.ckpt"),
+            )
+        };
+        let mut parts = text.split('/');
+        let (Some(token), Some(command), Some(name), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return Err(refused());
+        };
+        let known = self
+            .find(command)
+            .and_then(|id| self.decl(id))
+            .is_some_and(|decl| decl.resumable == crate::decl::Resumable::Checkpoint);
+        if !is_folder_token(token)
+            || !known
+            || name.len() <= CHECKPOINT_SUFFIX.len()
+            || !name.ends_with(CHECKPOINT_SUFFIX)
+        {
+            return Err(refused());
+        }
+        StoragePath::new(StorageRoot::Checkpoint, text).ok_or_else(refused)
+    }
+
     /// Resumes a job from a checkpoint after a relaunch (the life of a checkpoint, above):
-    /// the folder must be this registry's or one it adopts (held by a registry that lives:
-    /// `busy`); the point is marked in the table (one resume at a time: `busy`) and the
-    /// place of the job taken (a table full touches nothing); then the point is read, the
-    /// job started, the point erased. Refused, stale or unreadable before the start, the
-    /// mark goes and the file never moved; a death leaves the point. `spawned` keeps where
-    /// the resume stands from one run of the call to the next: the job starts once.
+    /// the folder must be this registry's, or one of a registry gone that this resume
+    /// adopts (held: `busy`); the point is marked in the table (one at a time: `busy`) and
+    /// the place of the job taken (a table full touches nothing); then the point is read,
+    /// the job started, the point erased, an adopted folder given back. Refused, stale or
+    /// unreadable before the start, the mark goes and the file never moved; a death leaves
+    /// the point. `spawned` keeps where the resume stands from one run of the call to the
+    /// next: the job starts once.
     pub(crate) fn resume_checkpoint(
         &self,
         files: &mut StorageCalls<'_>,
@@ -1541,27 +1686,22 @@ impl Registry {
     ) -> Result<(), CommandError> {
         use crate::envelope::ResumeStep;
         let busy = |why: &str| built(codes::BUSY, why.to_owned());
-        let token = path
-            .relative
-            .split('/')
-            .next()
-            .unwrap_or_default()
-            .to_owned();
-        if !self.holds_folder(&token)? {
-            return Err(busy(
-                "the registry that wrote this checkpoint still runs; it resumes its own",
-            ));
-        }
+        let token = folder_token(path);
         if spawned.marked.as_ref() != Some(path) {
-            let living = token == self.checkpoint_token
-                && checkpoint_job(path.file_name())
-                    .and_then(|job| self.job_info(job))
-                    .is_some_and(|info| !info.state.is_over());
-            if living {
+            if !self.adopt_for_resume(&token)? {
+                return Err(busy(
+                    "the registry that wrote this checkpoint still runs; it resumes its own",
+                ));
+            }
+            if self.checkpoint_of_living_job(path) {
+                self.leave_adopted(&token);
                 return Err(busy("the job of this checkpoint still runs"));
             }
             if !self.mark_resuming(path)? {
-                return Err(busy("another call resumes this checkpoint"));
+                self.leave_adopted(&token);
+                return Err(busy(
+                    "another call resumes this checkpoint, or it could not be erased once resumed",
+                ));
             }
             spawned.marked = Some(path.clone());
         }
@@ -1589,11 +1729,13 @@ impl Registry {
             ResumeStep::Started(job) => {
                 envelope.status = Status::Pending;
                 envelope.job = Some(job);
-                // Started: the point goes, then the mark (kept if it could not go, so that
-                // this registry never resumes it twice).
+                // Started: the point goes, then the mark. Not erasable, it stays marked for
+                // the life of the registry, and the call says so.
                 match files.remove(path) {
                     Err(error) if error.waiting => return Err(persist::io(error)),
                     Err(error) if !error.not_found => {
+                        self.mark_unerased(path);
+                        spawned.marked = None;
                         envelope.warnings.push(codes::IO_FAILED);
                         return Ok(());
                     }
@@ -1601,15 +1743,17 @@ impl Registry {
                 }
                 self.unmark_resuming(path);
                 spawned.marked = None;
-                if token != self.checkpoint_token {
-                    self.release_adopted_if_empty(files, &token)?;
-                }
-                Ok(())
+                self.give_adopted_back(files, &token)
             }
-            ResumeStep::Refused(code) => Err(CommandError::new(
-                code,
-                t3dd_base::message!("the runner refused the job of this checkpoint; the checkpoint is kept"; hint_command = "job.resume"),
-            )),
+            ResumeStep::Refused(code) => {
+                self.unmark_resuming(path);
+                spawned.marked = None;
+                self.give_adopted_back(files, &token)?;
+                Err(CommandError::new(
+                    code,
+                    t3dd_base::message!("the runner refused the job of this checkpoint; the checkpoint is kept"; hint_command = "job.resume"),
+                ))
+            }
             ResumeStep::Start | ResumeStep::Reserved(_) => Err(crate::gate::internal()),
         }
     }
@@ -1724,7 +1868,7 @@ impl Registry {
         let Some(runner) = self.runner.get() else {
             let mut task = task;
             task.envelope.fail(Registry::no_runner());
-            self.finish_job(slot, task, JobState::Failed);
+            self.close_off_runner(slot, task, JobState::Failed);
             return;
         };
         let Err(refused) = runner.spawn(task) else {
@@ -1735,7 +1879,16 @@ impl Registry {
             // The table holds a place per job: never full; ended at once if it were.
             let SpawnRefused { mut task, error } = *refused;
             task.envelope.fail(error);
-            self.finish_job(slot, task, JobState::Failed);
+            self.close_off_runner(slot, task, JobState::Failed);
+        }
+    }
+
+    /// The last step of a job no runner takes: run here, off any frame, as long as it goes
+    /// on at once; parked on its storage, the wake takes it again.
+    fn close_off_runner(&self, slot: &JobSlot, task: JobTask, state: JobState) {
+        let mut poll = self.close_job(slot, task, state);
+        while let JobPoll::Continue(task) = poll {
+            poll = self.step_job(task);
         }
     }
 
@@ -1749,7 +1902,7 @@ impl Registry {
                 continue;
             };
             task.envelope.fail(error);
-            self.finish_job(slot, task, JobState::Failed);
+            self.close_off_runner(slot, task, JobState::Failed);
             ended += 1;
         }
         ended

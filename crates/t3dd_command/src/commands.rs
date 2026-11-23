@@ -673,13 +673,8 @@ fn job_resume(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>
         *result::<JobReport>(out)? = registry.job_report(id);
         return Ok(Applied::Done);
     }
-    let path =
-        StoragePath::new(crate::persist::StorageRoot::Checkpoint, text).ok_or_else(|| {
-            built(
-                codes::INVALID_ARGUMENTS,
-                format!("not a checkpoint: {text}"),
-            )
-        })?;
+    // `<token>/<command>/<name>.ckpt`, refused before any file otherwise.
+    let path = registry.checkpoint_asked(text)?;
     // The job resumed is the caller's (its origin, its author, its scopes) under an
     // invocation of its own, drawn on the caller's thread before the files are reached and
     // kept when this call goes on as a job: its end answers the caller.
@@ -709,6 +704,10 @@ fn job_resume(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>
     // call goes on as, when it reaches its files there).
     ctx.site.spawned = Some(caller);
     resumed?;
+    // What the resume says of itself (a point it could not erase) goes with the call.
+    for code in envelope.warnings.codes() {
+        ctx.site.warn(*code);
+    }
     if let Some(error) = envelope.error {
         return Err(error);
     }

@@ -228,6 +228,8 @@ pub enum StorageOp<'a> {
     Exists(&'a StoragePath),
     /// The names of the files of a folder; empty when it does not exist.
     List(&'a StoragePath),
+    /// The names of the folders a folder holds; empty when it does not exist.
+    ListFolders(&'a StoragePath),
     /// Makes `to` hold the bytes of `from`: a hard link when it can (no byte copied), a copy
     /// otherwise, synced when `sync`.
     LinkOrCopy {
@@ -309,6 +311,10 @@ pub trait StorageBackend: Send + Sync {
         bytes: &[u8],
         sync: bool,
     ) -> Result<Option<StorageLock>, StorageError>;
+    /// Creates the empty file `path` already held by the lock it gives back: there is no
+    /// instant when it exists without being held (made aside, locked, then renamed onto its
+    /// name). An error when it exists already. Never waits.
+    fn create_locked(&self, path: &StoragePath) -> Result<StorageLock, StorageError>;
     /// The names of the resume records this process knows, kept once listed: `pending/`
     /// is listed once per process. `None`: no memory, listed at each write.
     fn pending_names(&self) -> Option<&PendingNames> {
@@ -557,6 +563,14 @@ impl<'a> StorageCalls<'a> {
     /// The names of the files of a folder; empty when it does not exist.
     pub fn list(&mut self, folder: &StoragePath) -> Result<Vec<String>, StorageError> {
         match self.run(StorageOp::List(folder))? {
+            StorageAnswer::Names(names) => Ok(names),
+            other => Err(unexpected(folder, &other)),
+        }
+    }
+
+    /// The names of the folders a folder holds.
+    pub fn list_folders(&mut self, folder: &StoragePath) -> Result<Vec<String>, StorageError> {
+        match self.run(StorageOp::ListFolders(folder))? {
             StorageAnswer::Names(names) => Ok(names),
             other => Err(unexpected(folder, &other)),
         }
@@ -1475,6 +1489,8 @@ pub struct MemoryStorage {
     at_release: AtomicBool,
     /// The operations begun, all modes.
     begun: AtomicU64,
+    /// Every removal fails.
+    fail_removes: AtomicBool,
     next_ticket: AtomicU64,
     /// Operations begun later: their ticket, wake, and answer or operation, until released.
     held: Mutex<Vec<(StorageTicket, StorageWake, HeldOp)>>,
@@ -1598,6 +1614,9 @@ impl MemoryStorage {
 
     /// Removes a file, now.
     pub fn remove(&self, path: &StoragePath) -> Result<(), StorageError> {
+        if self.fail_removes.load(Ordering::Relaxed) {
+            return Err(StorageError::failed(path, "failure of test".to_owned()));
+        }
         let mut files = self.files.lock().map_err(|_| Self::poisoned(path))?;
         files.remove(path);
         Ok(())
@@ -1628,6 +1647,29 @@ impl MemoryStorage {
             .collect())
     }
 
+    /// The names of the folders a folder holds, now.
+    pub fn list_folders(&self, folder: &StoragePath) -> Result<Vec<String>, StorageError> {
+        let files = self.files.lock().map_err(|_| Self::poisoned(folder))?;
+        let prefix = if folder.relative.is_empty() {
+            String::new()
+        } else {
+            format!("{}/", folder.relative)
+        };
+        let mut names: Vec<String> = files
+            .keys()
+            .filter(|path| path.root == folder.root)
+            .filter_map(|path| path.relative.strip_prefix(&prefix))
+            .filter_map(|rest| rest.split_once('/').map(|(first, _)| first.to_owned()))
+            .collect();
+        names.dedup();
+        Ok(names)
+    }
+
+    /// Makes every removal fail (`true`), for the tests of a point that cannot be erased.
+    pub fn fail_removes(&self, fail: bool) {
+        self.fail_removes.store(fail, Ordering::Relaxed);
+    }
+
     /// Holds the lock of `path` as another writer would, for the tests of orphans.
     pub fn hold_lock(&self, path: &StoragePath) {
         if let Ok(mut locked) = self.locked.lock() {
@@ -1651,6 +1693,7 @@ impl MemoryStorage {
             StorageOp::Remove(path) => self.remove(path).map(|()| StorageAnswer::Done),
             StorageOp::Exists(path) => Ok(StorageAnswer::Flag(self.exists(path))),
             StorageOp::List(folder) => self.list(folder).map(StorageAnswer::Names),
+            StorageOp::ListFolders(folder) => self.list_folders(folder).map(StorageAnswer::Names),
             StorageOp::LinkOrCopy { from, to, .. } => {
                 let bytes = self.read(from)?;
                 self.write(to, &bytes).map(|()| StorageAnswer::Done)
@@ -1720,6 +1763,7 @@ enum OwnedOp {
     Remove(StoragePath),
     Exists(StoragePath),
     List(StoragePath),
+    ListFolders(StoragePath),
     LinkOrCopy {
         from: StoragePath,
         to: StoragePath,
@@ -1744,6 +1788,7 @@ impl OwnedOp {
             StorageOp::Remove(path) => Self::Remove(path.clone()),
             StorageOp::Exists(path) => Self::Exists(path.clone()),
             StorageOp::List(folder) => Self::List(folder.clone()),
+            StorageOp::ListFolders(folder) => Self::ListFolders(folder.clone()),
             StorageOp::LinkOrCopy { from, to, sync } => Self::LinkOrCopy {
                 from: from.clone(),
                 to: to.clone(),
@@ -1765,6 +1810,7 @@ impl OwnedOp {
             Self::Remove(path) => StorageOp::Remove(path),
             Self::Exists(path) => StorageOp::Exists(path),
             Self::List(folder) => StorageOp::List(folder),
+            Self::ListFolders(folder) => StorageOp::ListFolders(folder),
             Self::LinkOrCopy { from, to, sync } => StorageOp::LinkOrCopy {
                 from,
                 to,
@@ -1840,6 +1886,23 @@ impl StorageBackend for MemoryStorage {
         Ok(Some(StorageLock::new(Box::new(MemoryLock {
             held: Some((std::sync::Arc::clone(&self.taken), path.clone())),
         }))))
+    }
+
+    fn create_locked(&self, path: &StoragePath) -> Result<StorageLock, StorageError> {
+        // The file and its lock in one hold of the files: never seen unheld.
+        let mut files = self.files.lock().map_err(|_| Self::poisoned(path))?;
+        if files.contains_key(path) {
+            return Err(StorageError::failed(path, "the file exists".to_owned()));
+        }
+        let held = if self.exclusive.load(Ordering::Relaxed) {
+            let mut taken = self.taken.lock().map_err(|_| Self::poisoned(path))?;
+            taken.push(path.clone());
+            Some((std::sync::Arc::clone(&self.taken), path.clone()))
+        } else {
+            None
+        };
+        files.insert(path.clone(), Vec::new());
+        Ok(StorageLock::new(Box::new(MemoryLock { held })))
     }
 
     fn write_locked(
@@ -1958,6 +2021,49 @@ mod native {
             }
         }
 
+        fn create_locked(&self, path: &StoragePath) -> Result<StorageLock, StorageError> {
+            let real = self.path(path)?;
+            make_parent(&real)?;
+            // Made aside under a name no one else draws, locked, then renamed onto its
+            // name: the lock follows the file, so the name is never seen unheld. The
+            // standard library opens a file with the right to rename it while open, on
+            // every system.
+            let mut aside = real.clone().into_os_string();
+            aside.push(format!(".{:032x}.new", super::fresh_token()));
+            let aside = PathBuf::from(aside);
+            let file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&aside)
+                .map_err(|failure| error(&aside, &failure))?;
+            match file.try_lock() {
+                Ok(()) => {}
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    let _ = fs::remove_file(&aside);
+                    return Err(error(
+                        &aside,
+                        &std::io::Error::from(std::io::ErrorKind::WouldBlock),
+                    ));
+                }
+                Err(std::fs::TryLockError::Error(failure)) => {
+                    let _ = fs::remove_file(&aside);
+                    return Err(error(&aside, &failure));
+                }
+            }
+            if real.exists() {
+                let _ = fs::remove_file(&aside);
+                return Err(error(
+                    &real,
+                    &std::io::Error::from(std::io::ErrorKind::AlreadyExists),
+                ));
+            }
+            if let Err(failure) = fs::rename(&aside, &real) {
+                let _ = fs::remove_file(&aside);
+                return Err(error(&real, &failure));
+            }
+            Ok(StorageLock::new(Box::new(FileLock { _file: file })))
+        }
+
         fn write_locked(
             &self,
             path: &StoragePath,
@@ -2003,6 +2109,9 @@ mod native {
                 StorageOp::Remove(path) => self.remove(path).map(|()| StorageAnswer::Done),
                 StorageOp::Exists(path) => Ok(StorageAnswer::Flag(self.exists(path))),
                 StorageOp::List(folder) => self.list(folder).map(StorageAnswer::Names),
+                StorageOp::ListFolders(folder) => {
+                    self.list_folders(folder).map(StorageAnswer::Names)
+                }
                 StorageOp::LinkOrCopy { from, to, sync } => self
                     .link_or_copy(from, to, sync)
                     .map(|()| StorageAnswer::Done),
@@ -2061,6 +2170,25 @@ mod native {
             for entry in entries {
                 let entry = entry.map_err(|failure| error(&real, &failure))?;
                 if entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                    names.push(entry.file_name().to_string_lossy().into_owned());
+                }
+            }
+            Ok(names)
+        }
+
+        fn list_folders(&self, folder: &StoragePath) -> Result<Vec<String>, StorageError> {
+            let real = self.path(folder)?;
+            let entries = match fs::read_dir(&real) {
+                Ok(entries) => entries,
+                Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => {
+                    return Ok(Vec::new());
+                }
+                Err(failure) => return Err(error(&real, &failure)),
+            };
+            let mut names = Vec::new();
+            for entry in entries {
+                let entry = entry.map_err(|failure| error(&real, &failure))?;
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                     names.push(entry.file_name().to_string_lossy().into_owned());
                 }
             }
@@ -2686,6 +2814,10 @@ mod tests {
         ) -> Result<Option<StorageLock>, StorageError> {
             self.note("locked write", path);
             self.inner.write_locked(path, bytes, sync)
+        }
+        fn create_locked(&self, path: &StoragePath) -> Result<StorageLock, StorageError> {
+            self.note("created locked", path);
+            self.inner.create_locked(path)
         }
     }
 

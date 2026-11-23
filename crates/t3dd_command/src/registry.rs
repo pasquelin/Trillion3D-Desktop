@@ -481,6 +481,15 @@ impl RegistryBuilder {
                 Some((decl_key(command.decl), CommandId(u32::try_from(rank).ok()?)))
             })
             .collect();
+        let storage: Box<dyn StorageBackend> = self
+            .storage
+            .unwrap_or_else(|| Box::new(MemoryStorage::new()));
+        // The folder of its checkpoints, its lock created held now, before any job.
+        let checkpoint_token = format!("{:032x}", crate::persist::fresh_token());
+        let checkpoint_folders = std::sync::Mutex::new(crate::jobs::CheckpointFolders::at_freeze(
+            storage.as_ref(),
+            &checkpoint_token,
+        ));
         let registry = Registry {
             commands,
             by_name,
@@ -500,13 +509,11 @@ impl RegistryBuilder {
             overflowed: core::sync::atomic::AtomicUsize::new(0),
             waker: OnceLock::new(),
             runner: OnceLock::new(),
-            storage: self
-                .storage
-                .unwrap_or_else(|| Box::new(MemoryStorage::new())),
+            storage,
             time_bases: self.time_bases.into_boxed_slice(),
             jobs: JobTable::new(job_slots),
-            checkpoint_token: format!("{:032x}", crate::persist::fresh_token()),
-            checkpoint_folders: std::sync::Mutex::default(),
+            checkpoint_token,
+            checkpoint_folders,
             events: EventHub::new(self.sets.iter().flat_map(|set| set.topics.iter().copied())),
             confirmations: Confirmations::new(self.settings.confirmation_max_pending),
             counters: Counters::default(),

@@ -847,6 +847,12 @@ impl crate::persist::StorageBackend for SharedStorage {
     ) -> Result<Option<crate::persist::StorageLock>, crate::persist::StorageError> {
         self.0.write_locked(path, bytes, sync)
     }
+    fn create_locked(
+        &self,
+        path: &crate::persist::StoragePath,
+    ) -> Result<crate::persist::StorageLock, crate::persist::StorageError> {
+        self.0.create_locked(path)
+    }
 }
 
 /// A folder of the tests, erased when the test ends, failed or not.

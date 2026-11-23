@@ -187,7 +187,8 @@ pub(crate) enum ResumeStep {
     Reserved(crate::jobs::ReservedPlace),
     /// The job started.
     Started(crate::ids::JobId),
-    /// The runner refused the job: the checkpoint goes back.
+    /// The runner refused the job: its mark goes, the checkpoint stays where it was, and
+    /// the runs that follow say why without starting it again.
     Refused(t3dd_base::ErrorCode),
 }
 

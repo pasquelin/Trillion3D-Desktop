@@ -815,6 +815,14 @@ fn life_resume_refused_by_the_runner_leaves_the_point() -> Outcome {
         assert_eq!(finals[0].error_code(), Some(crate::codes::UNAVAILABLE));
         assert_eq!(storage.read(&path).ok(), Some(bytes), "{answers:?}");
         assert_eq!(storage.unanswered(), 0, "{answers:?}");
+        // The mark gone with the refusal: asked again, it starts.
+        runner
+            .refuse
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        let before = renders(&registry);
+        let _ = ask_resume(&registry, &mut interface(), &path)?;
+        let _ = settle(&registry, &inner, &storage);
+        assert_eq!(renders(&registry), before + 1, "{answers:?}");
     }
     Ok(())
 }
@@ -991,5 +999,353 @@ fn reserved_place_is_hidden_until_its_start() -> Outcome {
     registry.free_reserved_place(place);
     let job = start(&registry)?;
     assert!(registry.job_info(job).is_some());
+    Ok(())
+}
+
+// --- The folder of a registry on the disk ---------------------------------------------
+
+/// A job of three stages that writes a checkpoint at each, of another command.
+static CLOSING_RENDER: CommandDecl = CommandDecl::new(
+    "ck.export",
+    "Render three images, a checkpoint at each.",
+    desc!(crate::commands::NoArgs),
+    desc!(ValueResult),
+    Entry::Background {
+        effect: crate::decl::Effect::Control,
+        run: demo_render,
+    },
+)
+.examples(ONE)
+.plan(plan)
+.job(JobPriority::Background, crate::decl::Resumable::Checkpoint);
+
+/// A folder of the tests on the disk, and the roots of a storage in it.
+fn disk(
+    name: &str,
+) -> (
+    TestFolder,
+    Vec<(crate::persist::StorageRoot, std::path::PathBuf)>,
+) {
+    use crate::persist::StorageRoot;
+    let folder = TestFolder(std::env::temp_dir().join(format!(
+        "t3dd-{name}-{}-{:x}",
+        std::process::id(),
+        crate::persist::fresh_token() % 0x1_0000_0000
+    )));
+    let roots = vec![
+        (StorageRoot::Project, folder.0.join("project")),
+        (StorageRoot::Backup, folder.0.join("backup")),
+        (StorageRoot::Checkpoint, folder.0.join("jobs")),
+    ];
+    (folder, roots)
+}
+
+/// A registry over the files of `roots`, with the command sets `sets`.
+fn on_disk(
+    roots: &[(crate::persist::StorageRoot, std::path::PathBuf)],
+    sets: &[&'static CommandSet],
+) -> Result<Registry, Box<dyn std::error::Error>> {
+    let mut builder = RegistryBuilder::new(DIRECTORY, &settings(), host(true));
+    builder.with_storage(Box::new(crate::persist::NativeFiles::new(roots.to_vec())));
+    builder.add_set(&crate::commands::CORE_SET)?;
+    for set in sets {
+        builder.add_set(set)?;
+    }
+    Ok(builder.freeze()?)
+}
+
+/// The names of the files at the root of the checkpoints.
+fn root_files(
+    roots: &[(crate::persist::StorageRoot, std::path::PathBuf)],
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let root = roots
+        .iter()
+        .find(|(root, _)| *root == crate::persist::StorageRoot::Checkpoint)
+        .map(|(_, path)| path.clone())
+        .ok_or("a root")?;
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            names.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    Ok(names)
+}
+
+/// Runs a job of `command` on `registry` once its first checkpoint is written, cancels it:
+/// its checkpoint left, by its path.
+fn left_on_disk(
+    registry: &Registry,
+    runner: &RecordingRunner,
+    command: &str,
+) -> Result<crate::persist::StoragePath, Box<dyn std::error::Error>> {
+    let job = registry
+        .call(&mut interface(), CallRequest::json(command, "{}"))
+        .ready()
+        .and_then(|envelope| envelope.job)
+        .ok_or("a job")?;
+    runner.run_once(registry);
+    registry.cancel_job(job)?;
+    while runner.run_once(registry) > 0 {}
+    let _ = drain(registry);
+    registry
+        .checkpoints(&mut StorageCalls::immediate(registry.storage()))?
+        .into_iter()
+        .map(|checkpoint| checkpoint.path)
+        .find(|path| path.relative.contains(&format!("/{command}/")))
+        .ok_or_else(|| "a checkpoint".into())
+}
+
+#[test]
+fn disk_two_first_checkpoints_at_once_never_fail() -> Outcome {
+    for _ in 0..100 {
+        let (_folder, roots) = disk("first-two");
+        let registry = on_disk(&roots, &[&DEMO_SET_OF])?;
+        let runner = shared_runner(&registry);
+        let jobs = [start(&registry)?, start(&registry)?];
+        let tasks: Vec<JobTask> = runner
+            .jobs
+            .lock()
+            .map(|mut queued| queued.drain(..).collect())
+            .unwrap_or_default();
+        assert_eq!(tasks.len(), 2);
+        // Their first steps at once, each writing the first checkpoint of the registry.
+        std::thread::scope(|scope| {
+            for task in tasks {
+                let registry = &registry;
+                scope.spawn(move || {
+                    let _ = registry.step_job(task);
+                });
+            }
+        });
+        for job in jobs {
+            assert_ne!(
+                registry.job_info(job).map(|info| info.state),
+                Some(JobState::Failed)
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn disk_a_living_owner_is_never_adopted() -> Outcome {
+    for _ in 0..100 {
+        let (_folder, roots) = disk("living");
+        let owner = on_disk(&roots, &[&DEMO_SET_OF])?;
+        let owner_runner = shared_runner(&owner);
+        let reader = on_disk(&roots, &[&DEMO_SET_OF])?;
+        let reader_runner = shared_runner(&reader);
+        let job = start(&owner)?;
+        let done = std::sync::atomic::AtomicBool::new(false);
+        // The owner writes its first checkpoint while the other lists the folders.
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                owner_runner.run_once(&owner);
+                done.store(true, std::sync::atomic::Ordering::Release);
+            });
+            scope.spawn(|| {
+                while !done.load(std::sync::atomic::Ordering::Acquire) {
+                    let _ = reader.checkpoints(&mut StorageCalls::immediate(reader.storage()));
+                }
+            });
+        });
+        assert_eq!(
+            owner.job_info(job).map(|info| info.state),
+            Some(JobState::Running)
+        );
+        // Still the owner's: the other resumes nothing of it.
+        owner.cancel_job(job)?;
+        while owner_runner.run_once(&owner) > 0 {}
+        let path = owner
+            .checkpoints(&mut StorageCalls::immediate(owner.storage()))?
+            .first()
+            .map(|checkpoint| checkpoint.path.clone())
+            .ok_or("a checkpoint")?;
+        let asked = reader
+            .call(
+                &mut interface(),
+                CallRequest::json("job.resume", &format!("{{\"id\":\"{}\"}}", path.relative)),
+            )
+            .ready()
+            .ok_or("now")?;
+        while reader_runner.run_once(&reader) > 0 {}
+        let ends = drain(&reader);
+        let end = ends
+            .iter()
+            .find(|end| end.status != Status::Pending)
+            .map_or(asked.error_code(), |end| end.error_code());
+        assert_eq!(end, Some(crate::codes::BUSY), "{ends:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn disk_a_dead_folder_adopted_resumed_given_back() -> Outcome {
+    let (_folder, roots) = disk("dead");
+    let owner = on_disk(&roots, &[&DEMO_SET_OF])?;
+    let owner_runner = shared_runner(&owner);
+    let path = left_on_disk(&owner, &owner_runner, "demo.run")?;
+    let owner_lock = format!("{}.lock", owner.checkpoint_token);
+    drop(owner_runner);
+    drop(owner);
+    let heir = on_disk(&roots, &[&DEMO_SET_OF])?;
+    let heir_runner = shared_runner(&heir);
+    // Listed without being adopted: its lock file stays, free.
+    let listed = heir.checkpoints(&mut StorageCalls::immediate(heir.storage()))?;
+    assert_eq!(listed.len(), 1);
+    assert!(root_files(&roots)?.contains(&owner_lock));
+    // Resumed: adopted for the time of the resume, its point erased, then given back with
+    // its lock file, the folder empty.
+    let _ = heir
+        .call(
+            &mut interface(),
+            CallRequest::json("job.resume", &format!("{{\"id\":\"{}\"}}", path.relative)),
+        )
+        .ready()
+        .ok_or("now")?;
+    while heir_runner.run_once(&heir) > 0 {}
+    let ends = drain(&heir);
+    assert!(
+        ends.iter().any(|end| end.status == Status::Done),
+        "{ends:?}"
+    );
+    assert!(!root_files(&roots)?.contains(&owner_lock));
+    assert!(
+        heir.checkpoints(&mut StorageCalls::immediate(heir.storage()))?
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[test]
+fn disk_a_registry_without_a_command_never_takes_a_folder_for_empty() -> Outcome {
+    static RENDER_ONLY: CommandSet = CommandSet {
+        module: Some(ModuleName("ck")),
+        commands: &[&CLOSING_RENDER],
+        topics: &[],
+    };
+    let (_folder, roots) = disk("partial");
+    let owner = on_disk(&roots, &[&DEMO_SET_OF, &RENDER_ONLY])?;
+    let owner_runner = shared_runner(&owner);
+    let _demo = left_on_disk(&owner, &owner_runner, "demo.run")?;
+    let export = left_on_disk(&owner, &owner_runner, "ck.export")?;
+    let owner_lock = format!("{}.lock", owner.checkpoint_token);
+    drop(owner_runner);
+    drop(owner);
+    // A registry with no command that writes checkpoints lists the folders: it finds
+    // nothing of its own there, and never takes the folder for empty.
+    let blind = on_disk(&roots, &[])?;
+    assert!(
+        blind
+            .checkpoints(&mut StorageCalls::immediate(blind.storage()))?
+            .is_empty()
+    );
+    assert!(
+        root_files(&roots)?.contains(&owner_lock),
+        "{:?}",
+        root_files(&roots)?
+    );
+    // A registry that knows `ck.export` only lists the folder: it reads, adopts nothing,
+    // erases nothing; the folder still holds a point of `demo.run`, its lock file stays.
+    let partial = on_disk(&roots, &[&RENDER_ONLY])?;
+    let listed = partial.checkpoints(&mut StorageCalls::immediate(partial.storage()))?;
+    assert!(
+        listed.iter().any(|found| found.path == export),
+        "{listed:?}"
+    );
+    assert!(
+        root_files(&roots)?.contains(&owner_lock),
+        "{:?}",
+        root_files(&roots)?
+    );
+    // A registry that knows both resumes both: the folder empty, its lock file goes.
+    let heir = on_disk(&roots, &[&DEMO_SET_OF, &RENDER_ONLY])?;
+    let heir_runner = shared_runner(&heir);
+    for path in heir.checkpoints(&mut StorageCalls::immediate(heir.storage()))? {
+        let _ = heir
+            .call(
+                &mut interface(),
+                CallRequest::json(
+                    "job.resume",
+                    &format!("{{\"id\":\"{}\"}}", path.path.relative),
+                ),
+            )
+            .ready()
+            .ok_or("now")?;
+        while heir_runner.run_once(&heir) > 0 {}
+        let _ = drain(&heir);
+        // One point left after the first: the lock file stays until the last.
+    }
+    assert!(!root_files(&roots)?.contains(&owner_lock));
+    Ok(())
+}
+
+#[test]
+fn disk_a_registry_without_points_makes_only_its_lock() -> Outcome {
+    let (_folder, roots) = disk("none");
+    let registry = on_disk(&roots, &[&DEMO_SET_OF])?;
+    assert_eq!(
+        root_files(&roots)?,
+        [format!("{}.lock", registry.checkpoint_token)]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_point_resumed_that_cannot_be_erased_stays_marked_and_says_so() -> Outcome {
+    let (storage, registry, runner) = life(Answers::AtOnce)?;
+    let path = left_checkpoint(&registry, &runner, &storage)?;
+    storage.fail_removes(true);
+    let asked = ask_resume(&registry, &mut interface(), &path)?;
+    let resume = asked.job.ok_or("the call goes on as a job")?;
+    let _ = settle(&registry, &runner, &storage);
+    storage.fail_removes(false);
+    // The call says it; the point stays, marked: never resumed again by this registry.
+    let outcome = registry.job_outcome(resume).ok_or("its outcome")?;
+    assert!(
+        outcome.warnings.codes().contains(&crate::codes::IO_FAILED),
+        "{outcome:?}"
+    );
+    assert!(checkpoint_files(&storage).contains(&path));
+    let again = ask_resume(&registry, &mut interface(), &path)?;
+    let ends = settle(&registry, &runner, &storage);
+    let end = ends
+        .iter()
+        .find(|end| end.status != Status::Pending)
+        .map_or(again.error_code(), |end| end.error_code());
+    assert_eq!(end, Some(crate::codes::BUSY), "{ends:?}");
+    Ok(())
+}
+
+#[test]
+fn resume_of_a_path_not_a_checkpoint_is_refused_before_any_file() -> Outcome {
+    let (storage, registry, _runner) = life(Answers::AtOnce)?;
+    let token = "0123456789abcdef0123456789abcdef";
+    let begun = storage.begun();
+    for path in [
+        "x".to_owned(),
+        "../demo.run/x.ckpt".to_owned(),
+        format!("{token}/demo.run/x.txt"),
+        format!("{token}/no.such/x.ckpt"),
+        format!("{token}/demo.run/.ckpt"),
+        format!("{token}x/demo.run/x.ckpt"),
+        format!("{token}/demo.run/x.ckpt/y"),
+    ] {
+        let refused = registry
+            .call(
+                &mut interface(),
+                CallRequest::json("job.resume", &format!("{{\"id\":\"{path}\"}}")),
+            )
+            .ready()
+            .ok_or("at once")?;
+        assert_eq!(
+            refused.error_code(),
+            Some(crate::codes::INVALID_ARGUMENTS),
+            "{path}: {refused:?}"
+        );
+    }
+    assert_eq!(storage.begun(), begun);
     Ok(())
 }
