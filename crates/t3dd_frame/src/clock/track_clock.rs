@@ -279,27 +279,28 @@ impl TrackClock {
             }
             return plan;
         }
-        let ticks = match self.mode {
-            ClockMode::Lockstep => self.substeps.min(room),
-            ClockMode::AsFastAsPossible => self.limits.max_ticks_per_job.min(room),
-            ClockMode::Realtime | ClockMode::External => {
-                let last = match self.mode {
-                    ClockMode::Realtime => self.last_due_real(now),
-                    _ => self.last_due_external(),
-                };
-                let Some(last) = last.filter(|last| *last >= self.next) else {
-                    return plan;
-                };
-                let mut backlog = (last.0 - self.next.0).saturating_add(1);
-                if backlog > u64::from(self.limits.max_backlog_ticks) {
-                    plan.dropped = Some(self.drop_lag(last, backlog, room, now));
-                    backlog = 1;
-                }
-                let most = self.limits.max_ticks_per_job.min(room);
-                u32::try_from(backlog).unwrap_or(u32::MAX).min(most)
+        let most = self.limits.max_ticks_per_job.min(room);
+        let last = match self.mode {
+            ClockMode::Lockstep => {
+                plan.ticks = self.substeps.min(room);
+                return plan;
             }
+            ClockMode::AsFastAsPossible => {
+                plan.ticks = most;
+                return plan;
+            }
+            ClockMode::Realtime => self.last_due_real(now),
+            ClockMode::External => self.last_due_external(),
         };
-        plan.ticks = ticks;
+        let Some(last) = last.filter(|last| *last >= self.next) else {
+            return plan;
+        };
+        let mut backlog = (last.0 - self.next.0).saturating_add(1);
+        if backlog > u64::from(self.limits.max_backlog_ticks) {
+            plan.dropped = Some(self.drop_lag(last, backlog, room, now));
+            backlog = 1;
+        }
+        plan.ticks = u32::try_from(backlog).unwrap_or(u32::MAX).min(most);
         plan
     }
 
@@ -355,12 +356,11 @@ impl TrackClock {
         if done == 0 {
             return;
         }
-        let end = plan.clock(done - 1).end;
         self.next = TickIndex(plan.first.0.saturating_add(u64::from(done)));
         if plan.variable_ns.is_some() {
             self.anchor = RateAnchor {
                 tick: self.next,
-                instant: end,
+                instant: plan.clock(done - 1).end,
                 rate: self.anchor.rate,
             };
             self.real.tick = self.next;
@@ -386,9 +386,7 @@ impl TrackClock {
     /// k is played. The instants go on from the next step's start.
     pub fn set_step_mode(&mut self, step_mode: StepMode, now: Nanos) {
         self.step_mode = step_mode;
-        self.anchor = self.anchor.moved_to(self.next, self.anchor.rate);
-        self.step = SimStep::of_rate(self.anchor.rate);
-        self.re_anchor(now);
+        self.reload_rate(self.anchor.rate, now);
     }
 
     /// The rate changes: `frame.sim.rate_hz`, at the reload of the track's clock, at its
