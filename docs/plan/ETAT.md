@@ -465,11 +465,23 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
   tour 3 et de la conformité n'ont pas eu de tour de plus.
   Puis `ecs-L1` (`f92a8ea`, `t3dd_reflect` : la réflexion), après trois tours, la conformité
   (amendement 5) et `tools/check.sh` ; amendements `ecs.md` 2 à 5, `core.md` 15. En cours :
-  - `commandes-L1` (à finir : `run_batch`, `command.call`, `script.run`, stockage asynchrone,
-    tests nommés), `reglages-L1` et `ecs-L3`, partis de `84d4581`, et `ecs-L2`, parti de
-    `1f27178` : écrits, en reprise de leurs écarts (amendements `commandes.md` 4, `ecs.md` 6 à 8,
-    `reglages.md` 3, `core.md` 19, `scene.md` 2) avant leur relecture complète ;
-  - `ordonnanceur-L2` (noyau d'exécution), en écriture ;
+  - état au 2026-11-23, en relecture complète (amendements `ecs.md` 9 à 12, `commandes.md` 5
+    et 6, `reglages.md` 4 et 5, `ordonnanceur.md` 5, `core.md` 20) :
+    - `ecs-L2` (dérivation `#[derive(Reflect)]`) : **fusionné** après trois tours et la
+      conformité (amendements `ecs.md` 9, 13, 14 ; `core.md` 20) ; la seconde passe `ecs-L2b`
+      (attributs `untrusted`, `trusted`, `path`, mots des drapeaux du catalogue) part dès la
+      fusion de `commandes-L1` ;
+    - `ecs-L3` (le monde) : tour 2 en correction ;
+    - `reglages-L1` : tour 1 corrigé (la tâche de réglages ne libère plus rien en régime
+      établi), tour 2 à lancer ; restent à couvrir les libérations hors régime établi
+      (`Option<String>` vide ↔ rempli, espace couleur nommé, chemins d'erreur, réponses de
+      lecture) ;
+    - `commandes-L1` : fini ; tour 1 relu sur les zones 1 à 5 (54 défauts, dont une faille
+      d'approbation par lot), zones 6 à 10 en relecture, puis corrections en une fois ;
+    - `ordonnanceur-L2` (noyau d'exécution) : écrit, `task.pin_workers` compris ; tour 1 à
+      lancer ; à y ajouter : reposer le placement quand la topologie change (§3.4) ;
+  - test instable vu par `reglages-L1` : `t3dd_project::window::a_creation_of_the_same_game_running_is_refused`
+    (`project.creation_running` sur un dossier temporaire), passé à la relance ; à corriger ;
   - à faire par un petit lot : `web-target = true` sur les crates centrales déjà fusionnées
     (`t3dd_base`, `t3dd_math`, `t3dd_collections`, `t3dd_alloc`, `t3dd_journal`, `t3dd_reflect`,
     `t3dd_frame`), `workspace.md` §15.18, et `tools/check.sh web-target` sur elles ; l'analyse

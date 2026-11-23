@@ -16,5 +16,14 @@ chantier = "P1"
 couche = 1
 design = "docs/design/ecs.md"
 
+# The analysis of the syntax, and nothing of the engine: the expansion names `t3dd_reflect`,
+# which re-exports the derivation (docs/design/ecs.md §3.1, §6.6, amendment 6). No
+# dependency for the tests either: `t3dd_reflect` depends on this crate, and the graph of
+# the workspace refuses any cycle; the tests of the derivation live in `t3dd_reflect`.
+[dependencies]
+syn = { workspace = true }
+quote = { workspace = true }
+proc-macro2 = { workspace = true }
+
 [lints]
 workspace = true

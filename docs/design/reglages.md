@@ -3124,6 +3124,34 @@ le bloc « Validation » ne changent pas.
 | 9 | `t3dd_settings` porte `web-target = true` (`workspace.md` §15.18) | §10 |
 | 10 | précisions de L1 : le nom déclaré d'un réglage à clé porte un segment `*` que chaque clé remplace (`journal.level.*` → `journal.level.render`) ; `SettingsBuilder::declare_keys(nom, &[NameKey])` déclare une liste de clés, et une liste inconnue est refusée au gel (`SettingsError::UnknownKeySet`) ; `SettingsError::Cycle` devient `FactCycle` et `DefaultCycle` ; `SettingList<T>` garde ses éléments sous la forme d'une version (`Box<[SettingValue]>`), échangée sans conversion ; `TrackDelta::value_of_key` | §4, §9 |
 
+**Amendement 4 (2026-11-23, validé par DEC-233)** : ce que la relecture de `reglages-L1` a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | une sortie et un profil de joueur ne reçoivent une copie que des ensembles qui ont des champs de leur portée ; ils n'ont rien à lire ailleurs, et chaque publication leur parvient | §3.9, §6 |
+| 2 | un réglage se marque toujours dans le contexte de sa portée, quelle que soit la couche qui l'a changé ; un fichier de profil de joueur ou de scène qui pose un réglage d'une autre portée est refusé à la lecture | §3.4, §3.9 |
+| 3 | ordre du gel : fichiers, résolution des seuls réglages de `setting.*` (`own_set()`), ligne de commande, résolution, `reshape`, résolution ; les sélecteurs de profils sont résolus avant les réglages de leurs profils | §3.6 |
+| 4 | un essai à blanc ne prend pas de numéro de version | §4 |
+| 5 | les machines synthétiques de la table (§3.6) couvrent aussi x86-64, des lignes de cache de 64 octets et des pages de 4 Kio (Windows, Linux, console, navigateur), pour prouver qu'aucun défaut ne suppose les valeurs d'une machine (DEC-148) | §3.6, §12 |
+
+**Amendement 5 (2026-11-23, validé par DEC-233)** : ce que les corrections du tour 1 de `reglages-L1` ont précisé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | un profil de joueur créé deux fois est refusé avec `setting.user_exists` (`SettingsError::UserProfileExists`), distinct de `setting.profile_exists` (deux profils de réglages du même nom) ; `user_create` rend un `Result` | §4, §9 |
+| 2 | la tâche de réglages ne libère rien, réponses comprises : les valeurs d'avant et d'après qu'`apply_write` rend vivent dans un tampon de réponses réutilisé, et ce qu'il remplace part dans `released_values` ; écrit par `reglages-L1` | §6 |
+| 3 | un fichier dont seules les lignes ont bougé (`PreparedSource::moved`) recompile les profils et les limites pour leurs origines, sans `reshape` ni nouvelle résolution | §3.4 |
+| 4 | à la lecture de la ligne de commande, seuls le type, la largeur et les bornes sont contrôlés ; le profil choisi, les limites de l'appareil et le contrôle de l'ensemble le sont à la fin du gel, comme pour une commande | §3.6 |
+| 5 | entrent au §4 : `WriteOutcome::dry_run`, le champ `suggested` de `SettingsError::CommandLine`, `KnownFact::names_machine` ; le gel émet une note `setting.clamped` pour chaque valeur ramenée à une limite | §4, §9 |
+
+**Amendement 6 (2026-11-23, validé par DEC-233)** : la tâche de réglages ne libère rien sur aucun chemin (§6).
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | `VersionOut` porte aussi `released_replies`, `released_notes`, `released_prepared`, `released_facts`, `released_fact_values`, et `free_released()` les vide hors de l'image ; `SettingType` gagne `take_value` et `into_value` ; `FactSet::replace` | §4, §6 |
+| 2 | les profils se compilent hors de l'image, dans la tâche qui lit les fichiers, à côté de `prepare_source` : un fichier de profils ou de plateforme qui change de forme (ou dont les lignes bougent) donne un recueil compilé que la tâche de réglages échange contre l'ancien, rendu dans une liste à libérer ; `reshape` n'alloue ni ne libère plus rien dans la tâche ; écrit par `reglages-L1` | §3.4, §6 |
+| 3 | entrent au §4 : `ProfileCompiler` (créé par `SettingsRegistry::profile_compiler()` une fois le registre gelé ; il garde sa copie de ce que la compilation lit), `CompiledShape` (seul `notes()` public), `PreparedSource::shape`, `released_shapes` ; la façade passe chaque fichier de forme par le compilateur, dans l'ordre où le registre les reçoit. La tâche de réglages ne compile jamais : une forme reçue sans compilation applique ses valeurs, garde profils et rangs, et la réponse porte `setting.shape_not_compiled` (§9) | §4, §9 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.

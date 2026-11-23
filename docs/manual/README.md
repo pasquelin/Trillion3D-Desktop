@@ -14,6 +14,7 @@ Each work package adds the pages for what it ships.
 |------|----------------|
 | [Profiling with Tracy](profiling.md) | see a run in the Tracy profiler, record one without a window, instrument your own code |
 | [Workspace tools](workspace-tools.md) | time a build of the workspace, check the crate graph, run every check with `tools/check.sh` |
+| [Describing your types](reflection.md) | `#[derive(Reflect)]`: names, versions, bounds, units, color spaces, editor attributes, the exported catalog |
 
 ## What belongs here
 

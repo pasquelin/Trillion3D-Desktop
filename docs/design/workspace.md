@@ -2493,6 +2493,11 @@ Ce que le troisième tour de relecture de LT2b a trouvé dans la règle de l'ame
 
 1. **Quelle zone, quel seuil.** Sur les puces ARM pilotées par le régulateur de puissance du noyau, le premier point `passive` (celui où le régulateur se met en route, déjà en réduisant la puissance) n'a pas d'appareil rattaché ; seul le second en a un. Une zone est donc retenue dès qu'un de ses points `passive` a un appareil rattaché, et elle se compare alors au point `passive` le plus bas de la zone, rattaché ou non. Les zones sans aucun rattachement (`x86_pkg_temp`, `int340x`, `iwlwifi`) restent écartées. Un téléphone refroidi par un programme hors du noyau, sans rattachement, donne « non lue », et le résultat le dit.
 
+
+### Amendement 13 (2026-11-23, validé par DEC-233)
+
+Ce que le lot `web-target` des crates centrales a trouvé : le code propre au navigateur se met sous `cfg(all(target_arch = "wasm32", target_os = "unknown"))`, la condition que `core.md` donne déjà pour `MonotonicClock`, et non sous `cfg(target_family = "wasm")`, qui couvrirait aussi WASI, où l'horloge et les fichiers du système existent (`core.md` amendement 21). Le §15.18 et le commentaire de `tools/clippy-web/clippy.toml` le disent ainsi ; le commentaire est corrigé par le lot `web-target`.
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
