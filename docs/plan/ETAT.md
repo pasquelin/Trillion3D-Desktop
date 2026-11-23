@@ -471,7 +471,11 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
       conformité (amendements `ecs.md` 9, 13, 14 ; `core.md` 20) ; la seconde passe `ecs-L2b`
       (attributs `untrusted`, `trusted`, `path`, mots des drapeaux du catalogue) part dès la
       fusion de `commandes-L1` ;
-    - `ecs-L3` (le monde) : tour 2 en correction ;
+    - `ecs-L3` (le monde) : **fusionné** après trois tours et la conformité (amendements
+      `ecs.md` 11, 12, 15, 16) ; à `ecs-L6` : prendre le compteur d'emprunt des dispositions une
+      fois par nœud (T-ECS-1), non une fois par tâche (amendement 15) ;
+    - `scene-L0` (squelette de `t3dd_scene`) : en écriture ;
+    - `web-target` (crates centrales pour le navigateur ; `core.md` amendement 21) : tour 2 ;
     - `reglages-L1` : tour 1 corrigé (la tâche de réglages ne libère plus rien en régime
       établi), tour 2 à lancer ; restent à couvrir les libérations hors régime établi
       (`Option<String>` vide ↔ rempli, espace couleur nommé, chemins d'erreur, réponses de
