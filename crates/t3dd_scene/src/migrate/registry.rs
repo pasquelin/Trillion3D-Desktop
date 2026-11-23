@@ -231,18 +231,9 @@ impl FixtureCheck {
         if let StepAction::Object(_) = step.action {
             ObjectValue::new(&mut self.before, ROOT).set_version(step.type_name, step.to);
         }
-        let got_root = if matches!(step.action, StepAction::Object(_)) {
-            ROOT
-        } else {
-            block
-        };
-        let wanted_root = if matches!(step.action, StepAction::Object(_)) {
-            ROOT
-        } else {
-            expected
-        };
-        canonical_fields(&self.before, got_root, &mut self.walk, &mut self.got);
-        canonical_fields(&self.after, wanted_root, &mut self.walk, &mut self.wanted);
+        // `read` gave the root for a step of an object, the table of the block otherwise.
+        canonical_fields(&self.before, block, &mut self.walk, &mut self.got);
+        canonical_fields(&self.after, expected, &mut self.walk, &mut self.wanted);
         if self.got == self.wanted {
             Ok(())
         } else {

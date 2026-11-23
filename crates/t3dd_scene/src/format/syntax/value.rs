@@ -311,9 +311,7 @@ impl ValueTree {
     #[cfg(feature = "engine")]
     pub(crate) fn rename(&mut self, id: u32, key: &str) {
         let key = self.store(key);
-        if let Some(node) = self.node_mut(id) {
-            node.key = key;
-        }
+        self.set_key(id, key);
     }
 
     /// Sets the kind of `id`.
@@ -325,25 +323,13 @@ impl ValueTree {
     }
 
     /// Copies the value of `source` into `target`, which takes its kind and a copy of its
-    /// children; a loop over a stack of pairs, never a recursion.
+    /// children; a loop over a stack of pairs, never a recursion. A text is shared, not
+    /// copied: the buffer only grows until the tree is cleared, so its range stays valid.
     #[cfg(feature = "engine")]
     pub(crate) fn copy_into(&mut self, source: u32, target: u32) {
         let mut pairs = vec![(source, target)];
         while let Some((from, to)) = pairs.pop() {
             let kind = self.kind(from);
-            let kind = match kind {
-                NodeKind::Text(start, end) => {
-                    let text = self.range((start, end)).to_owned();
-                    let (start, end) = self.store(&text);
-                    NodeKind::Text(start, end)
-                }
-                NodeKind::DateTime(start, end) => {
-                    let text = self.range((start, end)).to_owned();
-                    let (start, end) = self.store(&text);
-                    NodeKind::DateTime(start, end)
-                }
-                other => other,
-            };
             if let Some(node) = self.node_mut(to) {
                 node.kind = kind;
                 node.flags = flag::DEFINED;

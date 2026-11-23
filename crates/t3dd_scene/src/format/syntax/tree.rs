@@ -33,6 +33,12 @@ impl Span32 {
     pub(crate) fn is_empty(self) -> bool {
         self.start == self.end
     }
+
+    /// The text of the span in `text`; empty when it lies outside.
+    pub(crate) fn of(self, text: &str) -> &str {
+        text.get(self.start as usize..self.end as usize)
+            .unwrap_or_default()
+    }
 }
 
 /// What a value is, as read.
@@ -394,9 +400,7 @@ impl SourceTree {
     }
 
     pub(crate) fn slice(&self, span: Span32) -> &str {
-        self.text
-            .get(span.start as usize..span.end as usize)
-            .unwrap_or_default()
+        span.of(&self.text)
     }
 
     fn optional(&self, span: Span32) -> Option<&str> {
@@ -659,12 +663,7 @@ impl SourceTree {
     fn sort_entries(&mut self, (start, end): (u32, u32), rank: fn(&str) -> u8) {
         let text = &self.text;
         if let Some(entries) = self.entries.get_mut(start as usize..end as usize) {
-            entries.sort_unstable_by_key(|entry| {
-                let key = text
-                    .get(entry.key.start as usize..entry.key.end as usize)
-                    .unwrap_or_default();
-                (rank(key), entry.key.start)
-            });
+            entries.sort_unstable_by_key(|entry| (rank(entry.key.of(text)), entry.key.start));
         }
     }
 
@@ -808,10 +807,6 @@ struct TableSortKey {
 
 impl TableSortKey {
     fn compare(&self, other: &Self, text: &str) -> core::cmp::Ordering {
-        let slice = |span: Span32| {
-            text.get(span.start as usize..span.end as usize)
-                .unwrap_or_default()
-        };
         self.rank
             .cmp(&other.rank)
             .then(self.group.cmp(&other.group))
@@ -820,7 +815,7 @@ impl TableSortKey {
                 self.texts
                     .iter()
                     .zip(&other.texts)
-                    .map(|(a, b)| slice(*a).cmp(slice(*b)))
+                    .map(|(a, b)| a.of(text).cmp(b.of(text)))
                     .find(|ordering| ordering.is_ne())
                     .unwrap_or(core::cmp::Ordering::Equal)
             })
@@ -846,11 +841,7 @@ impl TableKeys<'_> {
             .get(table.entries.0 as usize..table.entries.1 as usize)
             .unwrap_or_default();
         for entry in entries {
-            let key = self
-                .text
-                .get(entry.key.start as usize..entry.key.end as usize)
-                .unwrap_or_default();
-            let slot = match key {
+            let slot = match entry.key.of(self.text) {
                 "target" => 0,
                 "component" => 1,
                 "field" => 2,

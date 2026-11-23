@@ -12,6 +12,8 @@ use toml_parser::lexer::Token;
 use toml_parser::parser::{Event, EventKind, parse_document};
 use toml_parser::{ErrorSink, ParseError, Source, Span};
 
+use crate::format::syntax::value::to_u32;
+
 /// One event of a value: a mark of structure, or a decoded scalar.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum SyntaxEvent<'a> {
@@ -242,7 +244,7 @@ impl<'s> Receiver<'s, '_> {
             self.errors.at(span.start());
             return;
         };
-        let start = offset_u32(self.keys.len());
+        let start = to_u32(self.keys.len());
         let mut in_place: &'s str = "";
         let mut flag = Flag::default();
         raw.decode_key(&mut in_place, &mut flag);
@@ -253,7 +255,7 @@ impl<'s> Receiver<'s, '_> {
         } else {
             self.keys.push_str(in_place);
         }
-        self.parts.push((start, offset_u32(self.keys.len())));
+        self.parts.push((start, to_u32(self.keys.len())));
     }
 
     /// Decodes a scalar, in place when it can.
@@ -398,15 +400,14 @@ impl Receiver<'_, '_> {
         if !self.full() {
             return;
         }
+        let start = self.base + self.key_start.unwrap_or(span.start());
         if self.frames.is_empty() {
-            let start = self.base + self.key_start.unwrap_or(span.start());
             let path = KeyPath {
                 text: self.keys.as_str(),
                 parts: self.parts.as_slice(),
             };
             self.sink.piece(Piece::Entry { path, start });
         } else {
-            let start = self.base + self.key_start.unwrap_or(span.start());
             let count = self.parts.len();
             for index in 0..count {
                 if index > 0 {
@@ -517,9 +518,4 @@ fn scalar_event(text: &str, kind: ScalarKind) -> Option<SyntaxEvent<'_>> {
             .ok()
             .map(SyntaxEvent::Int),
     }
-}
-
-/// An offset of the buffer of keys, as 32 bits; a key path of 4 GiB does not exist.
-fn offset_u32(len: usize) -> u32 {
-    u32::try_from(len).unwrap_or(u32::MAX)
 }

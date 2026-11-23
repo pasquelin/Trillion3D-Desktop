@@ -219,11 +219,6 @@ impl Flush<'_> {
         self.out.remarks.add(code, spot, subject);
     }
 
-    /// Whether `node` is a list of tables.
-    fn is_table_list(&self, node: u32) -> bool {
-        is_table_list(self.values, node)
-    }
-
     /// Puts the children of the root, the part of the file being `part`.
     fn root(&mut self, part: Part) -> Result<(), SceneError> {
         if part == Part::Head {
@@ -323,7 +318,7 @@ impl Flush<'_> {
 
     /// The variants, each followed by its overrides.
     fn variants(&mut self, node: u32) -> Result<(), SceneError> {
-        if !self.is_table_list(node) {
+        if !is_table_list(self.values, node) {
             return Err(self.grammar(node, "`variant` as a list of tables"));
         }
         for item in self.values.children(node) {
@@ -417,6 +412,14 @@ impl Flush<'_> {
             NodeKind::Table | NodeKind::Unset => (ValueShape::Table, Span32::EMPTY),
         };
         self.out.push_stored(key, value, decoded, shape);
+        self.copy_entry_comments(node);
+    }
+
+    /// Copies the comments of the node `node` to the last entry of the tree.
+    fn copy_entry_comments(&mut self, node: u32) {
+        let Some(found) = self.values.node(node).copied() else {
+            return;
+        };
         let leading = copy_comments(self.values, found.leading, self.out);
         let trailing = copy_comment(self.values, found.trailing, self.out);
         if let Some(entry) = self.out.entries.last_mut() {
@@ -443,14 +446,7 @@ impl Flush<'_> {
         }
         self.copy_comments_of(node);
         // The key `id`, which `begin_object` wrote, takes the comments it had.
-        if let Some(found) = self.values.node(id_node).copied() {
-            let leading = copy_comments(self.values, found.leading, self.out);
-            let trailing = copy_comment(self.values, found.trailing, self.out);
-            if let Some(entry) = self.out.entries.last_mut() {
-                entry.leading = leading;
-                entry.trailing = trailing;
-            }
-        }
+        self.copy_entry_comments(id_node);
         let values = self.values;
         for child in values.children(node) {
             if child != id_node && block_of(values, child).is_none() {
@@ -537,35 +533,27 @@ impl Flush<'_> {
     /// Says a kind or an edge of curve this version does not know, and a path given where
     /// the name of an event is due.
     fn check_curve(&mut self, curve: u32, id: StableId) {
-        let kind = self
-            .values
-            .find(curve, "kind")
-            .and_then(|found| self.values.text_of(found).map(|text| (found, text)));
+        let values = self.values;
+        let kind = text_entry(values, curve, "kind");
         if let Some((found, kind)) = kind
             && !KNOWN_CURVE_KINDS.contains(&kind)
         {
             self.remark(codes::CURVE_KIND_UNKNOWN, found, Some(id), kind);
         }
         for edge in ["before", "after"] {
-            let value = self
-                .values
-                .find(curve, edge)
-                .and_then(|found| self.values.text_of(found).map(|text| (found, text)));
-            if let Some((found, value)) = value
+            if let Some((found, value)) = text_entry(values, curve, edge)
                 && !KNOWN_CURVE_EDGES.contains(&value)
             {
                 self.remark(codes::CURVE_KIND_UNKNOWN, found, Some(id), value);
             }
         }
         if kind.is_some_and(|(_, kind)| kind == EVENT_CURVE)
-            && let Some(keys) = self.values.find(curve, "keys")
+            && let Some(keys) = values.find(curve, "keys")
         {
-            for key in self.values.children(keys) {
-                let event = self
-                    .values
+            for key in values.children(keys) {
+                let event = values
                     .find(key, "v")
-                    .and_then(|value| self.values.find(value, "event"))
-                    .and_then(|found| self.values.text_of(found).map(|text| (found, text)));
+                    .and_then(|value| text_entry(values, value, "event"));
                 if let Some((found, name)) = event
                     && is_a_path(name)
                 {
@@ -574,6 +562,12 @@ impl Flush<'_> {
             }
         }
     }
+}
+
+/// The child `key` of the table `table` when it is a text: its node and its decoded text.
+fn text_entry<'v>(values: &'v ValueTree, table: u32, key: &str) -> Option<(u32, &'v str)> {
+    let found = values.find(table, key)?;
+    values.text_of(found).map(|text| (found, text))
 }
 
 /// Whether `node` is a list of tables.

@@ -308,11 +308,10 @@ impl Store {
     }
 
     fn text<'a>(&'a self, file: &'a str, text: TextRef) -> &'a str {
-        let (source, start, end) = match text {
-            TextRef::Source(start, end) => (file, start, end),
-            TextRef::Copy(start, end) => (self.copies.as_str(), start, end),
-        };
-        source.get(start as usize..end as usize).unwrap_or_default()
+        match text {
+            TextRef::Source(start, end) => own_text(file, (start, end)),
+            TextRef::Copy(start, end) => own_text(&self.copies, (start, end)),
+        }
     }
 
     fn path(&self, (start, end): (u32, u32)) -> KeyPath<'_> {
@@ -668,7 +667,7 @@ fn own(texts: &mut String, text: &str) -> (u32, u32) {
     (start, to_u32(texts.len()))
 }
 
-/// A span of `texts`.
+/// The span `(start, end)` of `texts`; empty when it lies outside.
 fn own_text(texts: &str, (start, end): (u32, u32)) -> &str {
     texts.get(start as usize..end as usize).unwrap_or_default()
 }
@@ -1814,13 +1813,13 @@ fn slice<T>(list: &[T], (start, end): (u32, u32)) -> &[T] {
 
 /// The text a place names.
 fn place_text<'a>(file: &'a str, store: &'a Store, texts: &'a str, place: Place) -> &'a str {
-    let (source, start, end) = match place {
-        Place::File(start, end) => (file, start, end),
-        Place::Copy(start, end) => (store.copies.as_str(), start, end),
-        Place::Key(start, end) => (store.keys.as_str(), start, end),
-        Place::Own(start, end) => (texts, start, end),
+    let (source, range) = match place {
+        Place::File(start, end) => (file, (start, end)),
+        Place::Copy(start, end) => (store.copies.as_str(), (start, end)),
+        Place::Key(start, end) => (store.keys.as_str(), (start, end)),
+        Place::Own(start, end) => (texts, (start, end)),
     };
-    source.get(start as usize..end as usize).unwrap_or_default()
+    own_text(source, range)
 }
 
 /// Keeps a whole block that cannot be read, and says why.

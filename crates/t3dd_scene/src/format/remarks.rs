@@ -4,6 +4,7 @@
 use t3dd_base::ErrorCode;
 
 use crate::format::error::SourceSpot;
+use crate::format::syntax::value::to_u32;
 
 /// One remark: what, where, and about what.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -37,9 +38,11 @@ impl Remarks {
 
     /// Adds a remark about `subject`.
     pub fn add(&mut self, code: ErrorCode, spot: SourceSpot, subject: &str) {
-        let start = text_offset(&self.texts);
+        // The buffer never reaches 4 GiB; a longer one saturates (the subjects past it
+        // read empty).
+        let start = to_u32(self.texts.len());
         self.texts.push_str(subject);
-        let end = text_offset(&self.texts);
+        let end = to_u32(self.texts.len());
         self.list.push(Remark {
             code,
             spot,
@@ -69,10 +72,4 @@ impl Remarks {
     pub fn of(&self, code: ErrorCode) -> impl Iterator<Item = &Remark> {
         self.list.iter().filter(move |remark| remark.code == code)
     }
-}
-
-/// The length of `text` as an offset of 32 bits; the buffer of remarks never reaches 4 GiB,
-/// and a longer one saturates (the subjects past it read empty).
-fn text_offset(text: &str) -> u32 {
-    u32::try_from(text.len()).unwrap_or(u32::MAX)
 }

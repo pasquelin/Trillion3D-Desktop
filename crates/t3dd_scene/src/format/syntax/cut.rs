@@ -98,13 +98,12 @@ fn comments_above(bytes: &[u8], line: usize, floor: usize) -> usize {
         let above_start = memchr::memrchr(b'\n', bytes.get(floor..above_end).unwrap_or_default())
             .map_or(floor, |at| floor + at + 1);
         let content = bytes.get(above_start..above_end).unwrap_or_default();
-        let trimmed = content
+        // A blank line or a comment line belongs to the block; any other ends the search.
+        match content
             .iter()
-            .position(|&byte| byte != b' ' && byte != b'\t' && byte != b'\r')
-            .map(|at| &content[at..]);
-        match trimmed {
-            None => start = above_start,
-            Some(rest) if rest.first() == Some(&b'#') => start = above_start,
+            .find(|&&byte| byte != b' ' && byte != b'\t' && byte != b'\r')
+        {
+            None | Some(b'#') => start = above_start,
             Some(_) => break,
         }
     }

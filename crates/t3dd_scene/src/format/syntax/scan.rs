@@ -3,6 +3,8 @@
 //! (docs/design/core.md §3.10). It takes the bytes, never a path: the file is read by who
 //! asks.
 
+use t3dd_collections::SeededMap;
+
 use crate::format::error::{ParseProblem, SceneError};
 use crate::format::syntax::cut::{Blocks, cut_blocks};
 use crate::format::syntax::events::{DriveMode, Driver, Piece, PieceSink};
@@ -22,13 +24,9 @@ pub struct TypesUsed {
 impl TypesUsed {
     /// The types: stable name, oldest version, most recent version.
     pub fn iter(&self) -> impl Iterator<Item = (&str, u32, u32)> {
-        self.types.iter().map(|&(span, oldest, newest)| {
-            let name = self
-                .names
-                .get(span.start as usize..span.end as usize)
-                .unwrap_or_default();
-            (name, oldest, newest)
-        })
+        self.types
+            .iter()
+            .map(|&(span, oldest, newest)| (name_in(&self.names, span), oldest, newest))
     }
 
     /// Whether the file names the type `name`.
@@ -47,9 +45,12 @@ impl TypesUsed {
     }
 }
 
-/// Collects the headers of component blocks.
+/// Collects the headers of component blocks, each name once, however many blocks carry it.
 struct Headers<'t> {
     found: &'t mut TypesUsed,
+    /// Each name met, with its place in `found.types`. Names read from a file: a seeded
+    /// table.
+    seen: &'t mut SeededMap<Box<str>, usize>,
 }
 
 impl PieceSink for Headers<'_> {
@@ -59,6 +60,14 @@ impl PieceSink for Headers<'_> {
             && path.get(0) == "object"
             && let Some((name, version)) = component_key(path.get(1))
         {
+            if let Some(&index) = self.seen.get(name) {
+                if let Some(range) = self.found.types.get_mut(index) {
+                    range.1 = range.1.min(version);
+                    range.2 = range.2.max(version);
+                }
+                return;
+            }
+            self.seen.insert(Box::from(name), self.found.types.len());
             let start = to_u32(self.found.names.len());
             self.found.names.push_str(name);
             let span = Span32 {
@@ -87,38 +96,31 @@ pub fn scan_types(file: &[u8]) -> Result<TypesUsed, SceneError> {
     cut_blocks(text, &mut blocks);
     let mut driver = Driver::new();
     let mut found = TypesUsed::default();
+    let mut seen = SeededMap::default();
     let ranges = core::iter::once(blocks.header.clone()).chain(blocks.objects.iter().cloned());
     for block in ranges {
         let piece = text.get(block.clone()).unwrap_or_default();
-        let mut headers = Headers { found: &mut found };
+        let mut headers = Headers {
+            found: &mut found,
+            seen: &mut seen,
+        };
         if let Some(at) = driver.run(piece, block.start, DriveMode::HeadersOnly, &mut headers) {
             return Err(parse_failure(text, &block, at, &mut LineCursor::new()));
         }
     }
-    merge_types(&mut found);
+    sort_types(&mut found);
     Ok(found)
 }
 
-/// Sorts the types by name and keeps each once, with its range of versions.
-fn merge_types(found: &mut TypesUsed) {
+/// Sorts the types, each named once, by name.
+fn sort_types(found: &mut TypesUsed) {
     let TypesUsed { names, types } = found;
-    let name = |span: &Span32| {
-        names
-            .get(span.start as usize..span.end as usize)
-            .unwrap_or_default()
-    };
-    types.sort_unstable_by(|a, b| name(&a.0).cmp(name(&b.0)).then(a.1.cmp(&b.1)));
-    let mut kept = 0;
-    for index in 0..types.len() {
-        let current = types[index];
-        if kept > 0 && name(&types[kept - 1].0) == name(&current.0) {
-            let previous = &mut types[kept - 1];
-            previous.1 = previous.1.min(current.1);
-            previous.2 = previous.2.max(current.2);
-        } else {
-            types[kept] = current;
-            kept += 1;
-        }
-    }
-    types.truncate(kept);
+    types.sort_unstable_by(|a, b| name_in(names, a.0).cmp(name_in(names, b.0)));
+}
+
+/// The name `span` of `names`.
+fn name_in(names: &str, span: Span32) -> &str {
+    names
+        .get(span.start as usize..span.end as usize)
+        .unwrap_or_default()
 }

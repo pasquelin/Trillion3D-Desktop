@@ -68,8 +68,7 @@ keys = [
 
 /// Reads `text` and writes it again.
 fn rewrite(text: &str) -> Result<String, SceneError> {
-    let mut tree = SourceTree::new();
-    read_source_tree(text, &mut tree)?;
+    let tree = tree_of(text)?;
     let mut out = String::new();
     write_source_tree(&tree, &mut out);
     Ok(out)
