@@ -1,0 +1,325 @@
+//! The index of the names of the settings: built once, at the freeze, for the commands and
+//! the files; never on the path of a read (`docs/design/reglages.md` §6). A copy of it goes to
+//! the background tasks that read files, so that a parsed file names its settings by key.
+
+use t3dd_base::{KnownModule, ModuleName};
+use t3dd_collections::FastMap;
+
+use crate::decl::{FieldIndex, SettingDecl, SettingSetDecl};
+
+/// The longest name of a setting, in bytes (the grammar of the commands).
+pub const SETTING_NAME_MAX_BYTES: usize = 64;
+
+/// The most names an unknown name is answered with (the upper bound of
+/// `setting.suggestions`).
+pub const SUGGESTIONS_MAX: usize = 16;
+
+/// A setting of one registry, by number: dense, from zero, in the order the sets were added.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub struct SettingKey(pub u32);
+
+impl SettingKey {
+    /// The number, to index a slice.
+    pub const fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// What the index knows of one setting.
+#[derive(Clone, Copy, Debug)]
+struct IndexEntry {
+    set: &'static SettingSetDecl,
+    field: FieldIndex,
+    module: ModuleName,
+}
+
+/// The answer to a name.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Lookup {
+    /// A setting, by its name or, `renamed`, by one of its former names.
+    Found {
+        /// The setting.
+        key: SettingKey,
+        /// Whether the name is a former name.
+        renamed: bool,
+    },
+    /// A name of the domain of a known module that the project does not take: its settings
+    /// do not exist (`command.module_absent` for a command; an entry of a file is kept).
+    ModuleAbsent(ModuleName),
+    /// No setting of this name.
+    Unknown,
+}
+
+/// The names an unknown name is answered with: at most `SUGGESTIONS_MAX`, in order of
+/// distance, then of name.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Suggestions {
+    keys: [SettingKey; SUGGESTIONS_MAX],
+    count: u8,
+}
+
+impl Default for Suggestions {
+    fn default() -> Self {
+        Self {
+            keys: [SettingKey(0); SUGGESTIONS_MAX],
+            count: 0,
+        }
+    }
+}
+
+impl Suggestions {
+    /// The settings proposed.
+    pub fn iter(&self) -> impl Iterator<Item = SettingKey> + '_ {
+        self.keys.iter().take(usize::from(self.count)).copied()
+    }
+
+    /// Whether nothing is proposed.
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    fn push(&mut self, key: SettingKey) {
+        let at = usize::from(self.count);
+        if at < SUGGESTIONS_MAX && !self.keys[..at].contains(&key) {
+            self.keys[at] = key;
+            self.count += 1;
+        }
+    }
+}
+
+/// The index of the names of the settings of a registry.
+#[derive(Clone, Debug, Default)]
+pub struct DeclIndex {
+    entries: Vec<IndexEntry>,
+    names: FastMap<&'static str, SettingKey>,
+    former: FastMap<&'static str, SettingKey>,
+    directory: &'static [KnownModule],
+    present: Vec<ModuleName>,
+}
+
+/// Why a declaration cannot enter the index.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum IndexRefusal {
+    /// The name breaks the grammar.
+    BadName(&'static str),
+    /// Two settings, or a setting and a former name, share a name.
+    Duplicate(&'static str),
+}
+
+impl DeclIndex {
+    pub(crate) fn new(directory: &'static [KnownModule]) -> Self {
+        Self {
+            directory,
+            ..Self::default()
+        }
+    }
+
+    /// Adds the settings of `set`, declared by `module`. Nothing is added when one is refused.
+    pub(crate) fn add_set(
+        &mut self,
+        module: ModuleName,
+        set: &'static SettingSetDecl,
+        keep: impl Fn(&SettingDecl) -> bool,
+    ) -> Result<Vec<SettingKey>, IndexRefusal> {
+        let mut added = Vec::new();
+        let mut names: Vec<&'static str> = Vec::new();
+        for setting in set.settings.iter().filter(|setting| keep(setting)) {
+            if !is_setting_name(setting.name) {
+                return Err(IndexRefusal::BadName(setting.name));
+            }
+            for name in core::iter::once(setting.name).chain(setting.renamed_from.iter().copied()) {
+                if self.names.contains_key(name)
+                    || self.former.contains_key(name)
+                    || names.contains(&name)
+                {
+                    return Err(IndexRefusal::Duplicate(name));
+                }
+                names.push(name);
+            }
+        }
+        for (rank, setting) in set.settings.iter().enumerate() {
+            if !keep(setting) {
+                continue;
+            }
+            let (Ok(field), Ok(number)) = (u16::try_from(rank), u32::try_from(self.entries.len()))
+            else {
+                return Err(IndexRefusal::BadName(setting.name));
+            };
+            let key = SettingKey(number);
+            self.entries.push(IndexEntry {
+                set,
+                field: FieldIndex(field),
+                module,
+            });
+            self.names.insert(setting.name, key);
+            for former in setting.renamed_from {
+                self.former.insert(former, key);
+            }
+            added.push(key);
+        }
+        if !self.present.contains(&module) {
+            self.present.push(module);
+        }
+        Ok(added)
+    }
+
+    /// The count of settings.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether the index holds no setting.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// What `name` names.
+    pub fn lookup(&self, name: &str) -> Lookup {
+        if let Some(key) = self.names.get(name) {
+            return Lookup::Found {
+                key: *key,
+                renamed: false,
+            };
+        }
+        if let Some(key) = self.former.get(name) {
+            return Lookup::Found {
+                key: *key,
+                renamed: true,
+            };
+        }
+        let domain = name.split_once('.').map_or(name, |(domain, _)| domain);
+        self.directory
+            .iter()
+            .find(|module| module.name.0 == domain || module.extra_domains.contains(&domain))
+            .filter(|module| !self.present.contains(&module.name))
+            .map_or(Lookup::Unknown, |module| Lookup::ModuleAbsent(module.name))
+    }
+
+    /// The declaration of the set and the rank of the setting `key`.
+    pub fn location(&self, key: SettingKey) -> Option<(&'static SettingSetDecl, FieldIndex)> {
+        self.entries
+            .get(key.index())
+            .map(|entry| (entry.set, entry.field))
+    }
+
+    /// The declaration of the setting `key`.
+    pub fn decl(&self, key: SettingKey) -> Option<&'static SettingDecl> {
+        let (set, field) = self.location(key)?;
+        set.settings.get(field.index())
+    }
+
+    /// The module that declared the setting `key`.
+    pub fn module(&self, key: SettingKey) -> Option<ModuleName> {
+        self.entries.get(key.index()).map(|entry| entry.module)
+    }
+
+    /// The name of the setting `key`.
+    pub fn name(&self, key: SettingKey) -> &'static str {
+        self.decl(key).map_or("", |decl| decl.name)
+    }
+
+    /// The names close to `name`: of its domain or former names, within `max_distance` edits
+    /// of one letter (insertion, removal, replacement, swap of two neighbours), at most
+    /// `count`. Allocates nothing.
+    pub fn suggest(&self, name: &str, count: usize, max_distance: usize) -> Suggestions {
+        let mut best: [(usize, SettingKey); SUGGESTIONS_MAX] =
+            [(usize::MAX, SettingKey(u32::MAX)); SUGGESTIONS_MAX];
+        let count = count.min(SUGGESTIONS_MAX);
+        let domain = name.split_once('.').map_or(name, |(domain, _)| domain);
+        let current = self
+            .names
+            .iter()
+            .filter(|(candidate, _)| candidate.split_once('.').is_some_and(|(d, _)| d == domain));
+        for (candidate, key) in current.chain(self.former.iter()) {
+            let Some(distance) = edit_distance(name.as_bytes(), candidate.as_bytes(), max_distance)
+            else {
+                continue;
+            };
+            let rank = (distance, *key);
+            if let Some(slot) = best[..count].iter().position(|held| rank < *held) {
+                best[slot..count].rotate_right(1);
+                best[slot] = rank;
+            }
+        }
+        let mut suggestions = Suggestions::default();
+        best[..count]
+            .iter()
+            .filter(|(distance, _)| *distance != usize::MAX)
+            .for_each(|(_, key)| suggestions.push(*key));
+        suggestions
+    }
+}
+
+/// Whether `name` follows the grammar of the names of settings: lower `snake_case` segments
+/// joined by dots, at least two, 64 bytes at most.
+pub fn is_setting_name(name: &str) -> bool {
+    name.len() <= SETTING_NAME_MAX_BYTES
+        && name.contains('.')
+        && name.split('.').all(t3dd_base::is_name_segment)
+}
+
+/// The edits that turn `a` into `b` (insertion, removal, replacement, swap of two
+/// neighbours), when at most `limit`; `None` past it. Three rows on the stack: names are 64
+/// bytes at most, and a longer one is never near.
+fn edit_distance(a: &[u8], b: &[u8], limit: usize) -> Option<usize> {
+    const ROW: usize = SETTING_NAME_MAX_BYTES + 1;
+    if a.len() >= ROW || b.len() >= ROW || a.len().abs_diff(b.len()) > limit {
+        return None;
+    }
+    let mut before = [0_usize; ROW];
+    let mut previous = [0_usize; ROW];
+    let mut current = [0_usize; ROW];
+    for (at, cell) in previous.iter_mut().enumerate().take(b.len() + 1) {
+        *cell = at;
+    }
+    for i in 1..=a.len() {
+        current[0] = i;
+        let mut row_best = current[0];
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut cell = (previous[j] + 1)
+                .min(current[j - 1] + 1)
+                .min(previous[j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                cell = cell.min(before[j - 2] + 1);
+            }
+            current[j] = cell;
+            row_best = row_best.min(cell);
+        }
+        if row_best > limit {
+            return None;
+        }
+        before = previous;
+        previous = current;
+    }
+    let distance = previous[b.len()];
+    (distance <= limit).then_some(distance)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distances_count_one_letter_edits() {
+        assert_eq!(edit_distance(b"shadow", b"shadow", 2), Some(0));
+        assert_eq!(edit_distance(b"shadow", b"shadwo", 2), Some(1));
+        assert_eq!(edit_distance(b"shadow", b"shado", 2), Some(1));
+        assert_eq!(edit_distance(b"shadow", b"shxdwo", 2), Some(2));
+        assert_eq!(edit_distance(b"shadow", b"light", 2), None);
+        assert_eq!(edit_distance(b"", b"ab", 2), Some(2));
+    }
+
+    #[test]
+    fn names_follow_the_grammar() {
+        assert!(is_setting_name("shadow.atlas_size"));
+        assert!(is_setting_name("frame.sim.rate_hz"));
+        assert!(!is_setting_name("shadow"));
+        assert!(!is_setting_name("Shadow.size"));
+        assert!(!is_setting_name("shadow..size"));
+        assert!(!is_setting_name(&format!(
+            "a.{}",
+            "b".repeat(SETTING_NAME_MAX_BYTES)
+        )));
+    }
+}

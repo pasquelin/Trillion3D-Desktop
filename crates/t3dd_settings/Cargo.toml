@@ -12,6 +12,38 @@ publish.workspace = true
 chantier = "P1"
 couche = 1
 design = "docs/design/reglages.md"
+kind = "socle"
+# t3dd_base is public: the worlds, steps, module names, hosts, rates, color spaces and keys
+# of the declarations are its types. t3dd_reflect is public: a set of settings is a
+# reflected value, and a declaration names the descriptors of its fields. t3dd_collections
+# is public: a selector holds an interned name, and the fingerprint of the simulation
+# settings is a content hash.
+public-deps = ["t3dd_base", "t3dd_reflect", "t3dd_collections"]
+
+[features]
+default = ["author-files"]
+# The build setting `setting.author_files` (docs/design/reglages.md §3.11, §3.13): the reader
+# and editor of the files of the author. On for the editor, the tool and a game in
+# development; the preparation of a shipped game builds the crate without it, which then
+# reads only the cooked table and the file of the player. The reader of the files of the
+# author comes with the lot that writes it (DEC-234).
+author-files = []
+
+# The registry (docs/design/reglages.md §10, §14 lot L1): the foundation types, the one
+# reader and the descriptors of the reflection, the engine's tables, interned names and
+# content hashes, and the journal, for the derived defaults brought within their bounds and
+# the slow freezes. The lots that read the files and declare the commands add what they use
+# (DEC-234).
+[dependencies]
+t3dd_base = { path = "../t3dd_base" }
+t3dd_collections = { path = "../t3dd_collections" }
+t3dd_journal = { path = "../t3dd_journal" }
+t3dd_reflect = { path = "../t3dd_reflect" }
+
+# For the tests only, never in what the crate ships: counts the allocations of one thread,
+# for the test that proves the settings task allocates nothing in a steady state.
+[dev-dependencies]
+allocation-counter = { workspace = true }
 
 [lints]
 workspace = true

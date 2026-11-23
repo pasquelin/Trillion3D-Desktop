@@ -1,0 +1,446 @@
+//! The scopes of a value: per world, per output, per user profile; their addresses, their
+//! birth, and the versions each one applies.
+
+use t3dd_base::{HostProfile, TrackId};
+use t3dd_settings::{
+    Address, CommandLineSetting, EntryValue, FactSet, FactValue, FileLayer, PublishTarget, Refusal,
+    ReplyOutcome, SettingValue, SettingsPublisher, TrackName, UserProfileId, codes,
+};
+
+use crate::sets::{ACCESS_SET, FRAME_SET, SHADOW_SET, key as name_key};
+use crate::{builder, file, freeze, key, prepared, registry_with, run, set, value, write};
+
+fn track(raw: u16) -> TrackId {
+    TrackId::from_raw(raw)
+}
+
+#[test]
+fn track_setting_differs_per_track() {
+    let mut registry = freeze(builder(HostProfile::Development));
+    let cascades = key(&registry, "shadow.cascades");
+    let mut main = registry.track_born(track(0), Some(name_key("main")), None);
+    let mut preview = registry.track_born(track(1), Some(name_key("preview")), None);
+    let (_, version, _) = run(
+        &mut registry,
+        vec![
+            set("shadow.cascades", SettingValue::Unsigned(2)),
+            set("shadow.cascades@preview", SettingValue::Unsigned(6)),
+        ],
+        0,
+    );
+    let Some(mut version) = version else {
+        panic!("a version");
+    };
+    let address = |name| Address::Track(TrackName::Named(name_key(name)));
+    assert_eq!(
+        registry.effective(cascades, address("main")),
+        Some(&SettingValue::Unsigned(2))
+    );
+    assert_eq!(
+        registry.effective(cascades, address("preview")),
+        Some(&SettingValue::Unsigned(6))
+    );
+    assert_eq!(
+        registry.effective(cascades, Address::Track(TrackName::Id(track(1)))),
+        Some(&SettingValue::Unsigned(6))
+    );
+    // Each world applies its own buffer, at its own step.
+    for (target, copies, expected) in [(track(0), &mut main, 2_u8), (track(1), &mut preview, 6)] {
+        let Some(mut delta) = version.take_delta(PublishTarget::Track(target)) else {
+            panic!("a buffer for {target}");
+        };
+        copies.apply_delta(&mut delta);
+        let Some(copy) = copies.get(&SHADOW_SET) else {
+            panic!("a copy of the shadows");
+        };
+        assert_eq!(
+            copy.read(t3dd_settings::FieldIndex(1)),
+            SettingValue::Unsigned(u64::from(expected))
+        );
+    }
+    // The provenance gives one row per world, and the common one.
+    let Some(provenance) = registry.provenance(cascades, Address::Common) else {
+        panic!("a provenance");
+    };
+    assert_eq!(provenance.rows.len(), 3);
+}
+
+#[test]
+fn track_addresses_refused_when_wrong() {
+    let mut registry = freeze(builder(HostProfile::Development));
+    registry.track_born(track(0), Some(name_key("main")), None);
+    assert!(matches!(
+        write(
+            &mut registry,
+            "shadow.softness@main",
+            SettingValue::Float(0.25)
+        ),
+        Err(Refusal::NotPerTrack)
+    ));
+    assert!(matches!(
+        write(
+            &mut registry,
+            "shadow.cascades@absent",
+            SettingValue::Unsigned(2)
+        ),
+        Err(Refusal::UnknownTrack)
+    ));
+}
+
+#[test]
+fn global_setting_refused_from_scene() {
+    let mut registry = freeze(builder(HostProfile::Development));
+    let index = registry.decl_index().clone();
+    let scene = file(
+        &index,
+        FileLayer::Scene(track(0)),
+        "scenes/main.scene",
+        &[
+            ("shadow.softness", SettingValue::Float(0.25)),
+            ("shadow.cascades", SettingValue::Unsigned(3)),
+        ],
+    );
+    registry.track_born(track(0), None, Some(*prepared(scene)));
+    let cascades = key(&registry, "shadow.cascades");
+    let world = Address::Track(TrackName::Id(track(0)));
+    assert_eq!(
+        registry.effective(cascades, world),
+        Some(&SettingValue::Unsigned(3))
+    );
+    assert_eq!(
+        value(&registry, "shadow.softness"),
+        SettingValue::Float(0.5)
+    );
+    // A scene table swapped in later reports the refused entry and applies the rest.
+    let scene = file(
+        &index,
+        FileLayer::Scene(track(0)),
+        "scenes/main.scene",
+        &[
+            ("shadow.softness", SettingValue::Float(0.25)),
+            ("shadow.cascades", SettingValue::Unsigned(5)),
+        ],
+    );
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![t3dd_settings::SettingsEntry::SwapSource(prepared(scene))],
+        0,
+    );
+    let [ReplyOutcome::Swapped(swap)] = replies.as_slice() else {
+        panic!("a swap: {replies:?}");
+    };
+    assert!(
+        swap.errors
+            .iter()
+            .any(|error| error.code == codes::SOURCE_NOT_ALLOWED)
+    );
+    assert_eq!(
+        registry.effective(cascades, world),
+        Some(&SettingValue::Unsigned(5))
+    );
+}
+
+#[test]
+fn command_line_entry_waits_for_its_track() {
+    let mut second = builder(HostProfile::Development);
+    second.add_command_line(&[CommandLineSetting {
+        target: Box::from("shadow.cascades@preview"),
+        value: EntryValue::Value(SettingValue::Unsigned(7)),
+        argument: 1,
+    }]);
+    let mut registry = freeze(second);
+    registry.track_born(track(3), Some(name_key("preview")), None);
+    let cascades = key(&registry, "shadow.cascades");
+    let world = Address::Track(TrackName::Id(track(3)));
+    assert_eq!(
+        registry.effective(cascades, world),
+        Some(&SettingValue::Unsigned(7))
+    );
+    assert_eq!(
+        registry.effective(cascades, Address::Common),
+        Some(&SettingValue::Unsigned(4))
+    );
+}
+
+#[test]
+fn command_line_value_refused_fails_the_freeze() {
+    let mut second = builder(HostProfile::Development);
+    second.add_command_line(&[CommandLineSetting {
+        target: Box::from("shadow.cascades"),
+        value: EntryValue::Value(SettingValue::Unsigned(99)),
+        argument: 2,
+    }]);
+    let Err(t3dd_settings::SettingsError::CommandLine { argument, refusal }) = second.freeze()
+    else {
+        panic!("refused");
+    };
+    assert_eq!(argument, 2);
+    assert!(matches!(refusal, Refusal::OutOfRange { .. }));
+}
+
+#[test]
+fn output_scope_resolves_per_output() {
+    let mut registry = freeze(builder(HostProfile::Development));
+    let rate = key(&registry, "frame.output.rate_hz");
+    registry.output_born(name_key("main"));
+    registry.output_born(name_key("wall"));
+    let wall = Address::Output(name_key("wall"));
+    let main = Address::Output(name_key("main"));
+    assert!(
+        write(
+            &mut registry,
+            "frame.output.rate_hz@output:wall",
+            SettingValue::Unsigned(60)
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        registry.effective(rate, wall),
+        Some(&SettingValue::Rate(t3dd_base::Rate::new_const(60, 1)))
+    );
+    assert_eq!(registry.effective(rate, main), Some(&SettingValue::Empty));
+}
+
+#[test]
+fn output_born_gets_resolution() {
+    let mut registry = freeze(builder(HostProfile::Development));
+    assert!(
+        write(
+            &mut registry,
+            "frame.output.rate_hz",
+            SettingValue::Unsigned(120)
+        )
+        .is_ok()
+    );
+    let copies = registry.output_born(name_key("headset"));
+    let Some(copy) = copies.get(&FRAME_SET) else {
+        panic!("a copy of the frame");
+    };
+    assert_eq!(
+        copy.read(t3dd_settings::FieldIndex(4)),
+        SettingValue::Rate(t3dd_base::Rate::new_const(120, 1))
+    );
+}
+
+#[test]
+fn output_common_entry_applies_to_every_stage() {
+    let mut registry = freeze(builder(HostProfile::Development));
+    let rate = key(&registry, "frame.output.rate_hz");
+    registry.output_born(name_key("main"));
+    registry.output_born(name_key("wall"));
+    assert!(
+        write(
+            &mut registry,
+            "frame.output.rate_hz",
+            SettingValue::Unsigned(90)
+        )
+        .is_ok()
+    );
+    let ninety = SettingValue::Rate(t3dd_base::Rate::new_const(90, 1));
+    for stage in ["main", "wall"] {
+        assert_eq!(
+            registry.effective(rate, Address::Output(name_key(stage))),
+            Some(&ninety)
+        );
+    }
+    assert!(
+        write(
+            &mut registry,
+            "frame.output.rate_hz@output:wall",
+            SettingValue::Unsigned(60)
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        registry.effective(rate, Address::Output(name_key("main"))),
+        Some(&ninety)
+    );
+    assert_eq!(
+        registry.effective(rate, Address::Output(name_key("wall"))),
+        Some(&SettingValue::Rate(t3dd_base::Rate::new_const(60, 1)))
+    );
+    let Some(provenance) = registry.provenance(rate, Address::Common) else {
+        panic!("a provenance");
+    };
+    // The common row and one per live stage.
+    assert_eq!(
+        provenance
+            .rows
+            .iter()
+            .filter(|row| row.target.is_some())
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn unknown_output_address_refused() {
+    let mut registry = freeze(builder(HostProfile::Development));
+    registry.output_born(name_key("main"));
+    assert!(matches!(
+        write(
+            &mut registry,
+            "frame.output.rate_hz@output:absent",
+            SettingValue::Unsigned(60)
+        ),
+        Err(Refusal::UnknownOutput)
+    ));
+    assert!(matches!(
+        write(
+            &mut registry,
+            "shadow.softness@output:main",
+            SettingValue::Float(0.25)
+        ),
+        Err(Refusal::NotPerOutput)
+    ));
+}
+
+fn profile(name: &str) -> UserProfileId {
+    UserProfileId(name_key(name))
+}
+
+#[test]
+fn user_scope_resolves_per_profile() {
+    let mut registry = freeze(builder(HostProfile::Development));
+    let scale = key(&registry, "ui_access.text_scale");
+    registry.user_born(profile("p1"), None);
+    registry.user_born(profile("p2"), None);
+    assert!(
+        write(
+            &mut registry,
+            "ui_access.text_scale",
+            SettingValue::Float(1.25)
+        )
+        .is_ok()
+    );
+    assert!(
+        write(
+            &mut registry,
+            "ui_access.text_scale@user:p2",
+            SettingValue::Float(2.0)
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        registry.effective(scale, Address::User(profile("p1"))),
+        Some(&SettingValue::Float(1.25))
+    );
+    assert_eq!(
+        registry.effective(scale, Address::User(profile("p2"))),
+        Some(&SettingValue::Float(2.0))
+    );
+    let Some(provenance) = registry.provenance(scale, Address::Common) else {
+        panic!("a provenance");
+    };
+    assert_eq!(
+        provenance
+            .rows
+            .iter()
+            .filter(|row| row.target.is_some())
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn user_profile_starts_from_platform_facts() {
+    let mut registry = registry_with(
+        FactSet::new()
+            .with("platform.a11y.text_scale", FactValue::Float(1.5))
+            .with("platform.a11y.high_contrast", FactValue::Bool(true)),
+    );
+    let scale = key(&registry, "ui_access.text_scale");
+    let (copies, written) = registry.user_create(profile("player"));
+    assert_eq!(written.len(), 2);
+    assert!(written.contains(&(scale, SettingValue::Float(1.5))));
+    let Some(copy) = copies.get(&ACCESS_SET) else {
+        panic!("a copy of the accessibility");
+    };
+    assert_eq!(
+        copy.read(t3dd_settings::FieldIndex(0)),
+        SettingValue::Float(1.5)
+    );
+    // The fact changes later: the profile keeps its starting value.
+    let facts = FactSet::new().with("platform.a11y.text_scale", FactValue::Float(1.0));
+    run(
+        &mut registry,
+        vec![t3dd_settings::SettingsEntry::Facts(facts)],
+        0,
+    );
+    let person = Address::User(profile("player"));
+    assert_eq!(
+        registry.effective(scale, person),
+        Some(&SettingValue::Float(1.5))
+    );
+    assert_eq!(
+        registry
+            .position(scale, person)
+            .map(|position| position.source()),
+        Some(t3dd_settings::Source::User)
+    );
+    // A profile made afterwards starts from the new fact.
+    registry.user_create(profile("guest"));
+    assert_eq!(
+        registry.effective(scale, Address::User(profile("guest"))),
+        Some(&SettingValue::Float(1.0))
+    );
+}
+
+#[test]
+fn unknown_user_address_refused() {
+    let mut registry = freeze(builder(HostProfile::Development));
+    registry.user_born(profile("p1"), None);
+    assert!(matches!(
+        write(
+            &mut registry,
+            "ui_access.text_scale@user:absent",
+            SettingValue::Float(2.0)
+        ),
+        Err(Refusal::UnknownUser)
+    ));
+    assert!(matches!(
+        write(
+            &mut registry,
+            "shadow.softness@user:p1",
+            SettingValue::Float(0.25)
+        ),
+        Err(Refusal::NotPerUser)
+    ));
+}
+
+#[test]
+fn removed_contexts_go() {
+    let mut registry = freeze(builder(HostProfile::Development));
+    registry.track_born(track(0), Some(name_key("main")), None);
+    registry.track_born(track(1), Some(name_key("preview")), None);
+    registry.track_removed(track(0));
+    let cascades = key(&registry, "shadow.cascades");
+    assert_eq!(
+        registry.effective(cascades, Address::Track(TrackName::Id(track(0)))),
+        None
+    );
+    assert!(
+        write(
+            &mut registry,
+            "shadow.cascades@preview",
+            SettingValue::Unsigned(5)
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        registry.effective(cascades, Address::Track(TrackName::Id(track(1)))),
+        Some(&SettingValue::Unsigned(5))
+    );
+    registry.output_born(name_key("wall"));
+    registry.output_removed(name_key("wall"));
+    registry.user_born(profile("p1"), None);
+    registry.user_removed(profile("p1"));
+    assert!(matches!(
+        write(
+            &mut registry,
+            "ui_access.text_scale@user:p1",
+            SettingValue::Float(2.0)
+        ),
+        Err(Refusal::UnknownUser)
+    ));
+}

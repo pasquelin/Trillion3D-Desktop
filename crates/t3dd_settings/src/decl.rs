@@ -1,0 +1,532 @@
+//! What a declaration of settings is: static data, written by the derivation `Settings` (or
+//! by hand, which is worth as much), read by the registry at its freeze and never built by
+//! reflection at run time (`docs/design/reglages.md` §3.3, §4).
+
+use core::fmt;
+
+use t3dd_base::{HostKind, HostProfile};
+use t3dd_reflect::Reflect;
+
+use crate::fact::FactView;
+use crate::value::{KindMismatch, SettingValue};
+
+/// The rank of a setting among the settings of its set (`SettingSetDecl::settings`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub struct FieldIndex(pub u16);
+
+impl FieldIndex {
+    /// The rank, to index a slice.
+    pub const fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// Where a value of a setting comes from, from the weakest to the strongest. The order is a
+/// constant: changing it would change the meaning of every file written (EX-22).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub enum Source {
+    /// The default of the declaration, in the code.
+    Declared,
+    /// `settings/project.toml` of the project.
+    Project,
+    /// The platform files whose conditions hold, in the order the project writes.
+    Platform,
+    /// The root document of the scene of a world: `scope = track` only.
+    Scene,
+    /// The file of the user, or of one user profile.
+    User,
+    /// The command line, the commands, the interface: in memory.
+    Session,
+}
+
+impl Source {
+    /// The six sources, from the weakest to the strongest.
+    pub const ALL: [Source; 6] = [
+        Self::Declared,
+        Self::Project,
+        Self::Platform,
+        Self::Scene,
+        Self::User,
+        Self::Session,
+    ];
+
+    /// The name of the source, in messages and in the provenance.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Declared => "default",
+            Self::Project => "project",
+            Self::Platform => "platform",
+            Self::Scene => "scene",
+            Self::User => "user",
+            Self::Session => "session",
+        }
+    }
+
+    const fn bit(self) -> u8 {
+        1 << self as u8
+    }
+}
+
+impl fmt::Display for Source {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The sources where a setting admits a value, besides its default.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct SourceSet(u8);
+
+impl SourceSet {
+    /// No source.
+    pub const NONE: Self = Self(0);
+
+    /// The set of `sources`.
+    pub const fn of(sources: &[Source]) -> Self {
+        let mut bits = 0;
+        let mut at = 0;
+        while at < sources.len() {
+            bits |= sources[at].bit();
+            at += 1;
+        }
+        Self(bits)
+    }
+
+    /// Whether `source` is in the set.
+    pub const fn contains(self, source: Source) -> bool {
+        self.0 & source.bit() != 0
+    }
+
+    /// Whether the set holds a source other than the default: otherwise the setting is a
+    /// constant, not a setting.
+    pub const fn has_writable_source(self) -> bool {
+        self.0 & !Source::Declared.bit() != 0
+    }
+}
+
+impl fmt::Display for SourceSet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut first = true;
+        for source in Source::ALL {
+            if self.contains(source) {
+                if !first {
+                    f.write_str(", ")?;
+                }
+                f.write_str(source.as_str())?;
+                first = false;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Who may change a setting in a shipped game.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Writer {
+    /// Only the author: project, platform, scene, and the session of a development host.
+    Author,
+    /// The player too, through the user and session sources.
+    Player,
+}
+
+/// What one value of a setting is for.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Scope {
+    /// One value for the whole host.
+    Global,
+    /// One value per world (a track of the frame loop); the only scope with a scene source.
+    Track,
+    /// One value per output stage.
+    Output,
+    /// One value per user profile.
+    User,
+}
+
+impl Scope {
+    /// The name of the scope.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Global => "global",
+            Self::Track => "track",
+            Self::Output => "output",
+            Self::User => "user",
+        }
+    }
+}
+
+/// What a value waits for before the consumer applies it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ReloadTarget {
+    /// A named resource that is remade (a pool, the clock of a track).
+    Resource(&'static str),
+    /// The scene of the world.
+    Scene,
+    /// The module: stopped then started.
+    Module,
+    /// The host: the process.
+    Host,
+}
+
+impl ReloadTarget {
+    /// How late the target reloads, from the soonest: a value derived from a setting that
+    /// waits takes the later of its own moment and that of what it reads.
+    pub const fn lateness(self) -> u8 {
+        match self {
+            Self::Resource(_) => 1,
+            Self::Scene => 2,
+            Self::Module => 3,
+            Self::Host => 4,
+        }
+    }
+}
+
+/// When a new value takes effect: the three moments of rule n°4, not one more.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum TakesEffect {
+    /// At step 1c of the next step of each world.
+    NextBoundary,
+    /// At the next load of the target.
+    Reload {
+        /// What reloads.
+        target: ReloadTarget,
+        /// Why the value cannot be applied sooner.
+        reason: &'static str,
+    },
+    /// At the next build: written by the configuration of the build, never at run time.
+    Build {
+        /// Why the value is fixed by the build.
+        reason: &'static str,
+    },
+}
+
+/// Whether the default depends on the machine (DEC-105).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum MachineRule {
+    /// `machine = none`: the author declares that the right value does not depend on the
+    /// machine.
+    None,
+    /// Nothing said: admitted only with a derived default, which is a rule on the machine.
+    Unstated,
+}
+
+/// Where the default comes from.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum DefaultOrigin {
+    /// `measure: <bench and result file>`.
+    Measure(&'static str),
+    /// `trillion3d: <study, section>`: a hint, never a value that comes from elsewhere.
+    Trillion3d(&'static str),
+    /// `standard: <standard or interface>`.
+    Standard(&'static str),
+    /// `fact: <fact>`.
+    Fact(&'static str),
+    /// `reasoning: <sentence>`.
+    Reasoning(&'static str),
+    /// `to_measure: <bench>`.
+    ToMeasure(&'static str),
+}
+
+/// The group of render levels a setting belongs to.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum GroupName {
+    /// `group = none`: no level touches it.
+    None,
+    /// The group of this name.
+    Named(&'static str),
+}
+
+/// In which outputs of a build a setting exists (DEC-144).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum OnlyIn {
+    /// Every output.
+    All,
+    /// The development outputs only: absent from a shipped game.
+    Development,
+    /// The test outputs only: absent from a shipped game.
+    Test,
+}
+
+/// What a selector chooses (`docs/design/reglages.md` §3.5). Choosing a profile is writing
+/// its selector: it has sources, a provenance and bounds, like any setting.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Selects {
+    /// One profile among those of a group: the value is the name of the profile, and its
+    /// profiles set only settings of this group.
+    Group(&'static str),
+    /// A free profile of this name, on or off: the value is a boolean. Two free profiles that
+    /// set the same setting say which comes after the other.
+    Free(&'static str),
+}
+
+/// A setting on its way out.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Deprecation {
+    /// The setting that replaces it.
+    pub replaced_by: &'static str,
+    /// The version from which it is removed.
+    pub removed_in: &'static str,
+}
+
+/// How a default is made. The fixed value and the value by host are those of the `Default`
+/// the derivation writes for the set: the default is written once, in the code.
+#[derive(Clone, Copy, Debug)]
+pub enum DefaultRule {
+    /// The value of the field in the default of the set.
+    Fixed,
+    /// The value of the field in the default of the set made for the profile of the host
+    /// (`development = …, shipped = …`).
+    ByHost,
+    /// A pure rule on the facts of the machine and on other settings, which says what it
+    /// reads. Total: it gives a value for any set of facts, a fact absent included.
+    Derived {
+        /// The rule.
+        rule: fn(&FactView<'_>) -> SettingValue,
+        /// The facts and settings it reads; `gpu.*` reads every fact under `gpu`.
+        reads: &'static [&'static str],
+    },
+}
+
+impl DefaultRule {
+    /// Whether the default is a rule.
+    pub const fn is_derived(&self) -> bool {
+        matches!(self, Self::Derived { .. })
+    }
+}
+
+/// One setting of a set.
+#[derive(Clone, Copy, Debug)]
+pub struct SettingDecl {
+    /// The full name, `domain.path`: the grammar of the commands, 64 bytes at most.
+    pub name: &'static str,
+    /// The ranks of the reflection from the set down to the field (one rank for a field of
+    /// the set, more for a field of a nested structure).
+    pub path: &'static [u32],
+    /// How the default is made.
+    pub default: DefaultRule,
+    /// Whether the default depends on the machine (DEC-105).
+    pub machine: MachineRule,
+    /// Where the default comes from.
+    pub origin: DefaultOrigin,
+    /// The sources that may give it a value.
+    pub sources: SourceSet,
+    /// Who may change it in a shipped game.
+    pub writer: Writer,
+    /// One value for what.
+    pub scope: Scope,
+    /// The value changes the result of the simulation: per world (`scope = track`),
+    /// replayed from the record, imposed on a world that does not decide (DEC-136).
+    pub simulation: bool,
+    /// When a new value takes effect.
+    pub takes_effect: TakesEffect,
+    /// Its group of render levels; `None` takes the group of the set.
+    pub group: Option<GroupName>,
+    /// When the setting is a selector: what it chooses.
+    pub selects: Option<Selects>,
+    /// What a change makes the consumers redo (`pipelines`, `gpu_memory`…).
+    pub rebuilds: &'static [&'static str],
+    /// The version that brought it.
+    pub since: Option<&'static str>,
+    /// Its former names, read in the files and resolved to this one.
+    pub renamed_from: &'static [&'static str],
+    /// Whether it is on its way out.
+    pub deprecated: Option<Deprecation>,
+    /// In which outputs it exists.
+    pub only_in: OnlyIn,
+}
+
+/// What the default of a set is made for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct DefaultContext {
+    /// The kind of the host.
+    pub host: HostKind,
+    /// The profile of the host: the defaults `by_host` read it.
+    pub profile: HostProfile,
+}
+
+/// A combination of values that the check of a set refuses (REG-6).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct CombinationError {
+    /// The settings in cause, by their full names.
+    pub settings: &'static [&'static str],
+    /// Why the combination is refused.
+    pub reason: &'static str,
+}
+
+impl fmt::Display for CombinationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} ({})", self.reason, self.settings.join(", "))
+    }
+}
+
+/// A set of settings: one structure, which is what the systems read.
+#[derive(Clone, Copy, Debug)]
+pub struct SettingSetDecl {
+    /// The domain of its settings: its module, or a domain of the foundation.
+    pub domain: &'static str,
+    /// The stable name of the structure in the reflection.
+    pub type_name: &'static str,
+    /// The group of render levels of its settings, unless a setting says otherwise.
+    pub group: GroupName,
+    /// Its settings, in the order of their `FieldIndex`.
+    pub settings: &'static [SettingDecl],
+    /// The default of the set, for the profile of the host.
+    pub new_default: fn(&DefaultContext) -> Box<dyn SettingSetValue>,
+    /// A pure check of a combination of fields, on the set as it would be after a write.
+    pub check: Option<SetCheck>,
+}
+
+/// The check of a combination of the fields of a set (REG-6).
+pub type SetCheck = fn(&dyn SettingSetValue) -> Result<(), CombinationError>;
+
+impl SettingSetDecl {
+    /// The group of the setting at `field`.
+    pub fn group_of(&self, field: FieldIndex) -> GroupName {
+        self.settings
+            .get(field.index())
+            .and_then(|setting| setting.group)
+            .unwrap_or(self.group)
+    }
+
+    /// The rank of the setting of full name `name`.
+    pub fn field_named(&self, name: &str) -> Option<FieldIndex> {
+        self.settings
+            .iter()
+            .position(|setting| setting.name == name)
+            .and_then(|rank| u16::try_from(rank).ok())
+            .map(FieldIndex)
+    }
+}
+
+/// A set of settings as a value: what the derivation implements. Its fields are read and
+/// written by rank, through a `match`, never by name.
+pub trait SettingSetValue: Reflect {
+    /// The declaration of the set.
+    fn decl(&self) -> &'static SettingSetDecl;
+    /// The value of the setting at `field`.
+    fn read(&self, field: FieldIndex) -> SettingValue;
+    /// Writes `value` into the setting at `field`; never converts. Refused, the field is left
+    /// as it was.
+    fn write(&mut self, field: FieldIndex, value: &SettingValue) -> Result<(), KindMismatch>;
+    /// Moves `value` into the setting at `field` and leaves its former value in `value`:
+    /// without allocation for a scalar or a text.
+    fn swap(&mut self, field: FieldIndex, value: &mut SettingValue) -> Result<(), KindMismatch>;
+    /// A copy of the set, boxed: a published copy for a world.
+    fn clone_set(&self) -> Box<dyn SettingSetValue>;
+}
+
+/// A setting, designated without its name in text: the derivation writes one constant per
+/// field (`ShadowSettings::ATLAS_SIZE`).
+#[derive(Clone, Copy, Debug)]
+pub struct SettingRef {
+    /// The set.
+    pub set: &'static SettingSetDecl,
+    /// The setting in the set.
+    pub field: FieldIndex,
+}
+
+impl SettingRef {
+    /// The declaration of the setting.
+    pub fn decl(&self) -> Option<&'static SettingDecl> {
+        self.set.settings.get(self.field.index())
+    }
+}
+
+/// The fields of one set that changed: one bit per field, a word of 64 bits per 64 fields,
+/// made once at the size of the set and cleared at the next step 1c.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct FieldBits {
+    words: Box<[u64]>,
+}
+
+/// The bits of a word.
+const WORD_BITS: usize = u64::BITS as usize;
+
+impl FieldBits {
+    /// The bits of a set of `count` fields, all clear.
+    pub fn for_fields(count: usize) -> Self {
+        Self {
+            words: vec![0; count.div_ceil(WORD_BITS)].into_boxed_slice(),
+        }
+    }
+
+    /// The bits of a set of `count` fields, all set: a start is a change of every field.
+    pub fn all(count: usize) -> Self {
+        let mut bits = Self::for_fields(count);
+        for field in 0..count {
+            bits.mark_index(field);
+        }
+        bits
+    }
+
+    /// Marks `field` changed.
+    pub fn mark(&mut self, field: FieldIndex) {
+        self.mark_index(field.index());
+    }
+
+    fn mark_index(&mut self, field: usize) {
+        if let Some(word) = self.words.get_mut(field / WORD_BITS) {
+            *word |= 1 << (field % WORD_BITS);
+        }
+    }
+
+    /// Whether `field` changed.
+    pub fn contains(&self, field: FieldIndex) -> bool {
+        let field = field.index();
+        self.words
+            .get(field / WORD_BITS)
+            .is_some_and(|word| word & (1 << (field % WORD_BITS)) != 0)
+    }
+
+    /// Whether no field changed.
+    pub fn is_clear(&self) -> bool {
+        self.words.iter().all(|word| *word == 0)
+    }
+
+    /// Clears every bit.
+    pub fn clear(&mut self) {
+        self.words.iter_mut().for_each(|word| *word = 0);
+    }
+
+    /// The fields that changed, in order.
+    pub fn iter(&self) -> impl Iterator<Item = FieldIndex> + '_ {
+        self.words.iter().enumerate().flat_map(|(at, word)| {
+            (0..WORD_BITS)
+                .filter(move |bit| word & (1 << bit) != 0)
+                .filter_map(move |bit| u16::try_from(at * WORD_BITS + bit).ok())
+                .map(FieldIndex)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sources_are_ordered_and_named() {
+        assert!(Source::Session > Source::User && Source::User > Source::Scene);
+        assert!(Source::Platform > Source::Project && Source::Project > Source::Declared);
+        let set = SourceSet::of(&[Source::Project, Source::Session]);
+        assert!(set.contains(Source::Project) && !set.contains(Source::User));
+        assert!(set.has_writable_source());
+        assert!(!SourceSet::of(&[Source::Declared]).has_writable_source());
+        assert_eq!(set.to_string(), "project, session");
+    }
+
+    #[test]
+    fn field_bits_mark_and_list() {
+        let mut bits = FieldBits::for_fields(130);
+        assert!(bits.is_clear());
+        bits.mark(FieldIndex(0));
+        bits.mark(FieldIndex(129));
+        bits.mark(FieldIndex(500));
+        assert!(bits.contains(FieldIndex(129)) && !bits.contains(FieldIndex(1)));
+        assert_eq!(
+            bits.iter().collect::<Vec<_>>(),
+            [FieldIndex(0), FieldIndex(129)]
+        );
+        bits.clear();
+        assert!(bits.is_clear());
+        assert_eq!(FieldBits::all(3).iter().count(), 3);
+    }
+}

@@ -1,5 +1,72 @@
-//! Settings registry: every tunable value is declared once with a default, bounds and a scope.
+//! The registry of settings: every tunable value is declared once, with its default, its
+//! bounds, its sources and its scope; read in a system as a plain field; changed by one writer
+//! at a time, applied at the next step of each world.
 //!
-//! Work package P1. Design: `docs/design/reglages.md`.
-//! Intentionally empty until that design is validated
-//! (`docs/regles/01-lire-specifier-concevoir.md`).
+//! Work package P1. Design: `docs/design/reglages.md` (§3, §4; lot L1 of §14).
+//!
+//! - **The declaration** (`SettingSetDecl`, `SettingDecl`): static data, written by the
+//!   derivation `Settings` or by hand; the default is written once, in the `Default` of the
+//!   set, or as a rule on the facts of the machine (`DefaultRule::Derived`, DEC-105).
+//! - **Six sources** in a fixed order (default, project, platform, scene, user, session), one
+//!   rule for the profiles chosen in each, the limits of the device on top, the values
+//!   imposed on a world that does not decide (DEC-136); the provenance of each value.
+//! - **The facts** of the machine (`FactSet`), never written by an author; the derived
+//!   defaults follow them when they change; the synthetic machines prove it.
+//! - **One writer**: the settings task (`SettingsRegistry::apply_batch`) applies a batch of
+//!   writes, clears, swapped sources, facts and reloads, and gives back a version: one buffer
+//!   per world, output or user profile, applied at step 1c through `SettingsPublisher`,
+//!   without resolution, lookup or allocation.
+//! - Nothing happens when nothing changes; no lock, no shared count; no `unsafe`.
+
+mod address;
+pub mod codes;
+mod commands;
+mod decl;
+mod fact;
+mod file;
+mod index;
+mod own;
+mod registry;
+mod source;
+mod synthetic;
+mod value;
+
+pub use address::{Address, AddressInvalid, TrackName, UserProfileId, split_address};
+pub use decl::{
+    CombinationError, DefaultContext, DefaultOrigin, DefaultRule, Deprecation, FieldBits,
+    FieldIndex, GroupName, MachineRule, OnlyIn, ReloadTarget, Scope, Selects, SetCheck,
+    SettingDecl, SettingRef, SettingSetDecl, SettingSetValue, Source, SourceSet, TakesEffect,
+    Writer,
+};
+pub use fact::{
+    CpuLevel, DEVICE_CLASSES, FactSet, FactValue, FactView, KNOWN_FACTS, KnownFact, Means,
+    PRESSURE_LEVELS, THERMAL_STATES, available_units, known_fact, name_matches,
+};
+pub use index::{
+    DeclIndex, Lookup, SETTING_NAME_MAX_BYTES, SUGGESTIONS_MAX, SettingKey, Suggestions,
+    is_setting_name,
+};
+pub use own::{ProfileLimitPolicy, REGISTRY_SET, RegistrySettings};
+pub use registry::kind::{ScalarKind, SettingKind, Shape};
+pub use registry::publish::{
+    PublishTarget, PublishedCopies, SettingsPublisher, SettingsVersion, TrackDelta,
+};
+pub use registry::types::{
+    Candidate, Cause, ClearOutcome, ClearRequest, ClearWhat, FactsOutcome, Note, Position,
+    Provenance, ProvenanceRow, ReadRequest, Refusal, Reloaded, ReplyOutcome, SettingChanged,
+    SettingTarget, SettingsBatch, SettingsEntry, SettingsReply, SwapOutcome, VersionOut,
+    WriteOutcome, WriteRequest, WriteStatus,
+};
+pub use registry::{
+    CommandLineSetting, FreezeReport, ImposedValues, SettingsBuilder, SettingsError,
+    SettingsRegistry,
+};
+pub use source::{
+    ConditionTest, EntryValue, FileCondition, FileEntry, FileError, FileLayer, FileLimit,
+    FileOrigin, FilePosition, KeptEntry, ParsedSettingsFile, PreparedSource, ProfileDef,
+    SourceEntry, SourceSnapshot, ValueOrigin, prepare_source,
+};
+pub use synthetic::{SyntheticMachine, synthetic_machines};
+pub use value::{
+    KindMismatch, SETTING_VALUE_BYTES, SettingType, SettingValue, choice_rank, choice_value,
+};

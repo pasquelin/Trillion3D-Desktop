@@ -1,0 +1,552 @@
+//! The value of a setting, as the registry holds it: one enumeration of 24 bytes for every
+//! admitted type, stored densely, compared exactly, never converted. A field of a set of
+//! settings turns into a value and back through `SettingType`, which only the admitted types
+//! implement: what the derivation refuses is any other type, a type with interior
+//! mutability first (`docs/design/reglages.md` §3.3).
+
+use core::fmt;
+
+use t3dd_base::{ColorSpace, NameKey, Rate};
+use t3dd_collections::{NameId, name_text};
+
+/// A value of a setting. A scalar (every variant but `Text` and `List`) is copied without
+/// allocation; a text or a list is allocated by the thread that reads it, off the frame.
+#[derive(Clone, Debug, Default)]
+pub enum SettingValue {
+    /// The empty value of an optional setting: a true value, which beats the weaker sources,
+    /// never the absence of an entry.
+    #[default]
+    Empty,
+    /// A boolean.
+    Bool(bool),
+    /// A signed integer.
+    Signed(i64),
+    /// An unsigned integer.
+    Unsigned(u64),
+    /// A finite float.
+    Float(f64),
+    /// A closed choice: the rank of its variant. A known color space is one too.
+    Choice(u16),
+    /// A rational rate, compared exactly, never as a float.
+    Rate(Rate),
+    /// An interned name: the profile a selector chooses.
+    Name(NameId),
+    /// A text; a color space that a project names (`named:<key>`) is one too.
+    Text(Box<str>),
+    /// A list of values of one kind.
+    List(Box<[SettingValue]>),
+}
+
+/// The size of a value: the dense stores hold one per setting.
+pub const SETTING_VALUE_BYTES: usize = 24;
+
+const _: () = assert!(core::mem::size_of::<SettingValue>() == SETTING_VALUE_BYTES);
+
+impl PartialEq for SettingValue {
+    /// Exact: two floats are equal when their bits are, so that `0.0` and `-0.0`, whose
+    /// texts differ, are two values.
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Empty, Self::Empty) => true,
+            (Self::Bool(a), Self::Bool(b)) => a == b,
+            (Self::Signed(a), Self::Signed(b)) => a == b,
+            (Self::Unsigned(a), Self::Unsigned(b)) => a == b,
+            (Self::Float(a), Self::Float(b)) => a.to_bits() == b.to_bits(),
+            (Self::Choice(a), Self::Choice(b)) => a == b,
+            (Self::Rate(a), Self::Rate(b)) => a == b,
+            (Self::Name(a), Self::Name(b)) => a == b,
+            (Self::Text(a), Self::Text(b)) => a == b,
+            (Self::List(a), Self::List(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+impl SettingValue {
+    /// Whether the value allocates nothing to copy.
+    pub fn is_scalar(&self) -> bool {
+        !matches!(self, Self::Text(_) | Self::List(_))
+    }
+
+    /// The value as a signed integer, when it is an integer that fits one.
+    pub fn as_signed(&self) -> Option<i64> {
+        match *self {
+            Self::Signed(value) => Some(value),
+            Self::Unsigned(value) => i64::try_from(value).ok(),
+            _ => None,
+        }
+    }
+
+    /// The value as an unsigned integer, when it is an integer that fits one.
+    pub fn as_unsigned(&self) -> Option<u64> {
+        match *self {
+            Self::Unsigned(value) => Some(value),
+            Self::Signed(value) => u64::try_from(value).ok(),
+            _ => None,
+        }
+    }
+
+    /// The value as a float: a float, or an integer that a float of 64 bits holds exactly.
+    pub fn as_float(&self) -> Option<f64> {
+        match *self {
+            Self::Float(value) => Some(value),
+            Self::Signed(value) => exact_float_of_signed(value),
+            Self::Unsigned(value) => exact_float_of_unsigned(value),
+            _ => None,
+        }
+    }
+
+    /// The value as a boolean.
+    pub fn as_bool(&self) -> Option<bool> {
+        match *self {
+            Self::Bool(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    /// The value as a text.
+    pub fn as_text(&self) -> Option<&str> {
+        match self {
+            Self::Text(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// Orders two numbers of the same kind: integers, floats, rates. `None` across kinds.
+    pub fn compare_number(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        match (self, other) {
+            (Self::Rate(a), Self::Rate(b)) => Some(compare_rates(*a, *b)),
+            (Self::Float(_), _) | (_, Self::Float(_)) => {
+                self.as_float()?.partial_cmp(&other.as_float()?)
+            }
+            _ => Some(wide_integer(self)?.cmp(&wide_integer(other)?)),
+        }
+    }
+}
+
+/// An integer of either sign, widened for a comparison.
+fn wide_integer(value: &SettingValue) -> Option<i128> {
+    match *value {
+        SettingValue::Signed(value) => Some(i128::from(value)),
+        SettingValue::Unsigned(value) => Some(i128::from(value)),
+        _ => None,
+    }
+}
+
+/// Orders two rates exactly, by their cross products.
+fn compare_rates(a: Rate, b: Rate) -> core::cmp::Ordering {
+    let left = u64::from(a.num()) * u64::from(b.den());
+    let right = u64::from(b.num()) * u64::from(a.den());
+    left.cmp(&right)
+}
+
+/// The greatest integer a float of 64 bits holds exactly: 2⁵³.
+const EXACT_FLOAT_INTEGER: u64 = 1 << f64::MANTISSA_DIGITS;
+
+/// `value` as a float, when the float holds it exactly.
+fn exact_float_of_signed(value: i64) -> Option<f64> {
+    exact_float_of_unsigned(value.unsigned_abs()).map(
+        |float| {
+            if value < 0 { -float } else { float }
+        },
+    )
+}
+
+/// `value` as a float, when the float holds it exactly.
+fn exact_float_of_unsigned(value: u64) -> Option<f64> {
+    // Within 2⁵³ the conversion is exact; past it, refused rather than rounded.
+    (value <= EXACT_FLOAT_INTEGER).then_some(value as f64)
+}
+
+impl fmt::Display for SettingValue {
+    /// The canonical text: `null`, `true`, decimals, the shortest float that reads back,
+    /// `#<rank>` for a choice, the text form of a rate, a name, a quoted text, a list in
+    /// brackets.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => f.write_str("null"),
+            Self::Bool(value) => write!(f, "{value}"),
+            Self::Signed(value) => write!(f, "{value}"),
+            Self::Unsigned(value) => write!(f, "{value}"),
+            Self::Float(value) => write!(f, "{value:?}"),
+            Self::Choice(rank) => write!(f, "#{rank}"),
+            Self::Rate(rate) => write!(f, "{rate}"),
+            Self::Name(name) => f.write_str(name_text(*name)),
+            Self::Text(text) => write!(f, "{text:?}"),
+            Self::List(items) => {
+                f.write_str("[")?;
+                for (at, item) in items.iter().enumerate() {
+                    if at > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{item}")?;
+                }
+                f.write_str("]")
+            }
+        }
+    }
+}
+
+/// A value of another kind than the field holds, or past the width of its type: never
+/// converted, never written.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct KindMismatch;
+
+impl fmt::Display for KindMismatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the value is not of the kind the setting holds")
+    }
+}
+
+impl std::error::Error for KindMismatch {}
+
+/// A type a field of a set of settings may have: the closed list of `docs/design/reglages.md`
+/// §3.3. The derivation writes a field through it; no other type is admitted.
+pub trait SettingType {
+    /// The value of the field.
+    fn to_value(&self) -> SettingValue;
+    /// A field made from `value`, of its kind and within the width of the type.
+    fn from_value(value: &SettingValue) -> Result<Self, KindMismatch>
+    where
+        Self: Sized;
+    /// Writes `value` into the field; refused, the field is left as it was.
+    fn assign(&mut self, value: &SettingValue) -> Result<(), KindMismatch>
+    where
+        Self: Sized,
+    {
+        *self = Self::from_value(value)?;
+        Ok(())
+    }
+    /// Moves `value` into the field and leaves the former value in `value`: how a version is
+    /// applied at step 1c, without allocation for a scalar or a text.
+    fn swap_value(&mut self, value: &mut SettingValue) -> Result<(), KindMismatch>
+    where
+        Self: Sized,
+    {
+        let fresh = Self::from_value(value)?;
+        *value = core::mem::replace(self, fresh).to_value();
+        Ok(())
+    }
+}
+
+impl SettingType for bool {
+    fn to_value(&self) -> SettingValue {
+        SettingValue::Bool(*self)
+    }
+    fn from_value(value: &SettingValue) -> Result<Self, KindMismatch> {
+        value.as_bool().ok_or(KindMismatch)
+    }
+}
+
+/// Implements `SettingType` for the integers: a value of either sign is admitted when the
+/// type holds it; a float never is.
+macro_rules! integer_setting {
+    ($($ty:ty => $variant:ident, $wide:ty, $read:ident;)*) => {$(
+        impl SettingType for $ty {
+            fn to_value(&self) -> SettingValue {
+                SettingValue::$variant(<$wide>::from(*self))
+            }
+            fn from_value(value: &SettingValue) -> Result<Self, KindMismatch> {
+                value.$read().and_then(|wide| <$ty>::try_from(wide).ok()).ok_or(KindMismatch)
+            }
+        }
+    )*};
+}
+
+integer_setting! {
+    i8 => Signed, i64, as_signed;
+    i16 => Signed, i64, as_signed;
+    i32 => Signed, i64, as_signed;
+    i64 => Signed, i64, as_signed;
+    u8 => Unsigned, u64, as_unsigned;
+    u16 => Unsigned, u64, as_unsigned;
+    u32 => Unsigned, u64, as_unsigned;
+    u64 => Unsigned, u64, as_unsigned;
+}
+
+impl SettingType for f64 {
+    fn to_value(&self) -> SettingValue {
+        SettingValue::Float(*self)
+    }
+    fn from_value(value: &SettingValue) -> Result<Self, KindMismatch> {
+        value
+            .as_float()
+            .filter(|float| float.is_finite())
+            .ok_or(KindMismatch)
+    }
+}
+
+impl SettingType for f32 {
+    fn to_value(&self) -> SettingValue {
+        SettingValue::Float(f64::from(*self))
+    }
+    fn from_value(value: &SettingValue) -> Result<Self, KindMismatch> {
+        let wide = f64::from_value(value)?;
+        // Rounded to the nearest 32-bit float, which is what the field keeps; past the
+        // range of a 32-bit float, refused.
+        let narrow = wide as f32;
+        narrow.is_finite().then_some(narrow).ok_or(KindMismatch)
+    }
+}
+
+impl SettingType for Rate {
+    fn to_value(&self) -> SettingValue {
+        SettingValue::Rate(*self)
+    }
+    fn from_value(value: &SettingValue) -> Result<Self, KindMismatch> {
+        match *value {
+            SettingValue::Rate(rate) => Ok(rate),
+            // A whole rate given as an integer (`120` is 120/1), never a float.
+            SettingValue::Unsigned(_) | SettingValue::Signed(_) => value
+                .as_unsigned()
+                .and_then(|hz| u32::try_from(hz).ok())
+                .and_then(|hz| Rate::new(hz, 1).ok())
+                .ok_or(KindMismatch),
+            _ => Err(KindMismatch),
+        }
+    }
+}
+
+impl SettingType for NameId {
+    fn to_value(&self) -> SettingValue {
+        SettingValue::Name(*self)
+    }
+    fn from_value(value: &SettingValue) -> Result<Self, KindMismatch> {
+        match *value {
+            SettingValue::Name(name) => Ok(name),
+            _ => Err(KindMismatch),
+        }
+    }
+}
+
+impl SettingType for ColorSpace {
+    /// A known space is a choice, by its rank in `ColorSpace::KNOWN`; a space a project
+    /// names is the text of its key.
+    fn to_value(&self) -> SettingValue {
+        match self {
+            Self::Named(key) => SettingValue::Text(Box::from(key.as_str())),
+            known => ColorSpace::KNOWN
+                .iter()
+                .position(|space| space == known)
+                .and_then(|rank| u16::try_from(rank).ok())
+                .map_or(SettingValue::Empty, SettingValue::Choice),
+        }
+    }
+    fn from_value(value: &SettingValue) -> Result<Self, KindMismatch> {
+        match value {
+            SettingValue::Choice(rank) => ColorSpace::KNOWN
+                .get(usize::from(*rank))
+                .copied()
+                .ok_or(KindMismatch),
+            SettingValue::Text(key) => NameKey::new(key)
+                .map(ColorSpace::Named)
+                .map_err(|_| KindMismatch),
+            _ => Err(KindMismatch),
+        }
+    }
+}
+
+impl SettingType for String {
+    fn to_value(&self) -> SettingValue {
+        SettingValue::Text(Box::from(self.as_str()))
+    }
+    fn from_value(value: &SettingValue) -> Result<Self, KindMismatch> {
+        value.as_text().map(String::from).ok_or(KindMismatch)
+    }
+    /// Swaps the text without allocating: the box of the value becomes the string of the
+    /// field, and the former string the box of the value (a string made from a box has no
+    /// spare capacity to shrink).
+    fn swap_value(&mut self, value: &mut SettingValue) -> Result<(), KindMismatch> {
+        let SettingValue::Text(text) = value else {
+            return Err(KindMismatch);
+        };
+        let fresh = core::mem::take(text).into_string();
+        *text = core::mem::replace(self, fresh).into_boxed_str();
+        Ok(())
+    }
+}
+
+impl<T: SettingType> SettingType for Option<T> {
+    fn to_value(&self) -> SettingValue {
+        self.as_ref()
+            .map_or(SettingValue::Empty, SettingType::to_value)
+    }
+    fn from_value(value: &SettingValue) -> Result<Self, KindMismatch> {
+        match value {
+            SettingValue::Empty => Ok(None),
+            present => T::from_value(present).map(Some),
+        }
+    }
+}
+
+impl<T: SettingType> SettingType for Vec<T> {
+    fn to_value(&self) -> SettingValue {
+        SettingValue::List(self.iter().map(SettingType::to_value).collect())
+    }
+    fn from_value(value: &SettingValue) -> Result<Self, KindMismatch> {
+        match value {
+            SettingValue::List(items) => items.iter().map(T::from_value).collect(),
+            _ => Err(KindMismatch),
+        }
+    }
+}
+
+/// The value of a closed choice of `rank`, for the choices the derivation `SettingChoice`
+/// writes, and for a choice written by hand.
+pub fn choice_value(rank: usize) -> SettingValue {
+    u16::try_from(rank).map_or(SettingValue::Empty, SettingValue::Choice)
+}
+
+/// The rank of the closed choice `value`, below `count`.
+pub fn choice_rank(value: &SettingValue, count: usize) -> Result<usize, KindMismatch> {
+    match *value {
+        SettingValue::Choice(rank) if usize::from(rank) < count => Ok(usize::from(rank)),
+        _ => Err(KindMismatch),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn integers_fit_or_are_refused() {
+        assert_eq!(u8::from_value(&SettingValue::Unsigned(255)), Ok(255));
+        assert_eq!(
+            u8::from_value(&SettingValue::Unsigned(256)),
+            Err(KindMismatch)
+        );
+        assert_eq!(i8::from_value(&SettingValue::Signed(-128)), Ok(-128));
+        assert_eq!(
+            u32::from_value(&SettingValue::Signed(-1)),
+            Err(KindMismatch)
+        );
+        assert_eq!(u32::from_value(&SettingValue::Signed(7)), Ok(7));
+        assert_eq!(
+            u32::from_value(&SettingValue::Float(2.0)),
+            Err(KindMismatch)
+        );
+        assert_eq!(
+            u32::from_value(&SettingValue::Text("3".into())),
+            Err(KindMismatch)
+        );
+    }
+
+    #[test]
+    fn floats_take_exact_integers_and_refuse_the_rest() {
+        assert_eq!(f64::from_value(&SettingValue::Unsigned(3)), Ok(3.0));
+        assert_eq!(f64::from_value(&SettingValue::Signed(-3)), Ok(-3.0));
+        assert_eq!(
+            f64::from_value(&SettingValue::Unsigned(u64::MAX)),
+            Err(KindMismatch)
+        );
+        assert_eq!(
+            f32::from_value(&SettingValue::Float(1e39)),
+            Err(KindMismatch)
+        );
+        assert_eq!(
+            f64::from_value(&SettingValue::Bool(true)),
+            Err(KindMismatch)
+        );
+        assert_eq!(
+            exact_float_of_unsigned(EXACT_FLOAT_INTEGER),
+            Some(9_007_199_254_740_992.0)
+        );
+        assert_eq!(exact_float_of_unsigned(EXACT_FLOAT_INTEGER + 1), None);
+    }
+
+    #[test]
+    fn floats_compare_by_their_bits() {
+        assert_ne!(SettingValue::Float(0.0), SettingValue::Float(-0.0));
+        assert_eq!(SettingValue::Float(1.5), SettingValue::Float(1.5));
+        assert_ne!(SettingValue::Signed(1), SettingValue::Unsigned(1));
+    }
+
+    #[test]
+    fn numbers_order_across_widths() {
+        use core::cmp::Ordering::{Greater, Less};
+        let rate = |num, den| SettingValue::Rate(Rate::new_const(num, den));
+        assert_eq!(rate(24000, 1001).compare_number(&rate(24, 1)), Some(Less));
+        assert_eq!(
+            SettingValue::Signed(-1).compare_number(&SettingValue::Unsigned(0)),
+            Some(Less)
+        );
+        assert_eq!(
+            SettingValue::Float(2.5).compare_number(&SettingValue::Unsigned(2)),
+            Some(Greater)
+        );
+        assert_eq!(
+            SettingValue::Bool(true).compare_number(&SettingValue::Unsigned(2)),
+            None
+        );
+    }
+
+    #[test]
+    fn rates_read_whole_integers_but_no_float() {
+        assert_eq!(
+            Rate::from_value(&SettingValue::Unsigned(120)),
+            Ok(Rate::new_const(120, 1))
+        );
+        assert_eq!(
+            Rate::from_value(&SettingValue::Float(120.0)),
+            Err(KindMismatch)
+        );
+        assert_eq!(
+            Rate::from_value(&SettingValue::Unsigned(0)),
+            Err(KindMismatch)
+        );
+    }
+
+    #[test]
+    fn texts_swap_without_losing_either() {
+        let mut field = String::from("old");
+        let mut value = SettingValue::Text("new".into());
+        assert_eq!(field.swap_value(&mut value), Ok(()));
+        assert_eq!(field, "new");
+        assert_eq!(value, SettingValue::Text("old".into()));
+    }
+
+    #[test]
+    fn optional_values_are_empty_or_present() {
+        let mut field: Option<Rate> = Some(Rate::new_const(60, 1));
+        assert_eq!(field.assign(&SettingValue::Empty), Ok(()));
+        assert_eq!(field, None);
+        assert_eq!(field.to_value(), SettingValue::Empty);
+        let rate = Rate::new_const(24000, 1001);
+        assert_eq!(field.assign(&SettingValue::Rate(rate)), Ok(()));
+        assert_eq!(field, Some(rate));
+    }
+
+    #[test]
+    fn color_spaces_are_choices_or_named_keys() {
+        for (rank, space) in ColorSpace::KNOWN.iter().enumerate() {
+            assert_eq!(space.to_value(), choice_value(rank));
+            assert_eq!(ColorSpace::from_value(&choice_value(rank)), Ok(*space));
+        }
+        let Ok(key) = NameKey::new("studio_log") else {
+            panic!("a valid key");
+        };
+        let named = ColorSpace::Named(key);
+        assert_eq!(ColorSpace::from_value(&named.to_value()), Ok(named));
+        assert_eq!(
+            ColorSpace::from_value(&choice_value(ColorSpace::KNOWN.len())),
+            Err(KindMismatch)
+        );
+    }
+
+    #[test]
+    fn canonical_texts() {
+        let list = SettingValue::List(Box::new([
+            SettingValue::Unsigned(1),
+            SettingValue::Float(0.5),
+        ]));
+        assert_eq!(list.to_string(), "[1, 0.5]");
+        assert_eq!(SettingValue::Empty.to_string(), "null");
+        assert_eq!(SettingValue::Text("a\"b".into()).to_string(), "\"a\\\"b\"");
+        assert_eq!(
+            SettingValue::Rate(Rate::new_const(24000, 1001)).to_string(),
+            "24000/1001"
+        );
+        assert_eq!(SettingValue::Choice(2).to_string(), "#2");
+    }
+}
