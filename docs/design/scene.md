@@ -3743,6 +3743,18 @@ crate partagée, et la règle 7 de `prep-scene-formats` l'a retenue. Rien d'autr
 | 6 | les tables `[[merge_conflict]]` placées après le dernier objet sont données au récepteur par un crochet `RecordSink::trailer` du lecteur d'enregistrements ; L2 écrit ce crochet dans `src/format/records.rs` (exception à la propriété de L1, déjà fusionné) et ne relit pas le fichier par la syntaxe | §3.4, §14 |
 | 7 | un objet sans nom apparaît dans un chemin lisible par son identité ; le chemin stable d'un élément d'écran s'écrit « identité du document/identité/… » ; quand aucune clé d'ordre ne tient entre deux frères, la nouvelle est égale à la suivante et l'identité départage | §3.3, §3.22.2 |
 
+**Amendement 11 (2026-11-23, validé par DEC-233)** : ce que le tour 1 de la relecture complète de L2 a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | remplacer par commande la valeur d'un composant retire les blocs gardés du même nom stable (une valeur invalide corrigée ne revient pas à la réouverture) et les champs inconnus rangés à l'intérieur de l'ancienne valeur ; le pas d'annulation les rend | §3.6 |
+| 2 | un champ inconnu imbriqué est remis dans sa valeur par l'arbre de valeurs de L1 (`ValueTree`), sans second lecteur de texte | §3.4 |
+| 3 | les tampons du document (liens, textes, blocs gardés, champs inconnus, commentaires, références) sont compactés à chaque enregistrement et dès que leur place morte dépasse leur place vivante (règle d'amortissement, comme la croissance d'un tableau) : la mémoire suit la taille du document, pas le nombre d'éditions | §6 |
+| 4 | la liste des composants d'un objet est une plage d'un tableau commun du document (pas quatre couples rangés dans l'enregistrement) | §6 |
+| 5 | une copie de sous-arbres est tout ou rien (types copiables et identités libres vérifiés avant toute insertion) ; une source qui descend d'une autre source n'est copiée qu'avec elle ; une copie n'a pas de `source_key` ; un sous-arbre qui contient un objet en double (lecture seule) n'est pas copié, et un objet en lecture seule ne gagne ni ne perd d'enfant | §3.8 |
+| 6 | une édition garde ses tampons de travail dans le document (capacité gardée) : le budget du §6 (une allocation par pas nouveau) vaut pour la résolution d'un chemin, la copie, le retrait d'un sous-arbre et le nom libre | §6 |
+| 7 | un bloc libre (objet aux clés illisibles) est réécrit à sa place, après l'objet qui le précédait : ouvrir puis enregistrer sans changement rend les mêmes octets | §3.4 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
