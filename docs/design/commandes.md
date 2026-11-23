@@ -4054,6 +4054,37 @@ frontière.
 
 **Amendement 3 (2026-11-20, validé par DEC-233)** : `t3dd_command` réexporte les macros de `t3dd_command_macros`. Une crate qui déclare des commandes ne dépend que de `t3dd_command` (`ordonnanceur.md`, amendement 2). Les manifestes des crates de ce design grandissent avec le code qui s'en sert (DEC-234).
 
+**Amendement 4 (2026-11-23, validé par DEC-233)** : ce que le lot `commandes-L1` a précisé. Le statut et
+le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | le réexport des macros (amendement 3) est écrit par `commandes-L2`, qui ajoute la dépendance à `t3dd_command_macros` et le `pub use` | §14 |
+| 2 | la confiance d'un texte (`untrusted`, `trusted`) et le genre « chemin » d'un argument se lisent dans la réflexion : `FieldFlags::UNTRUSTED`, `TRUSTED` et `PATH` (`ecs.md` amendement 8), posés par la dérivation ou par un descripteur écrit à la main ; le rédacteur de schémas et la porte lisent ces drapeaux, sans liste à part dans la déclaration | §3.10, §3.18 |
+| 3 | `BoundaryInput` reçoit aussi `play_limits` et `commands: &mut TrackCommands` (table d'attente, file des appels acceptés, table des actions datées, anneau du relevé, source d'identifiants, gestes), réservés à la naissance de la piste par `Registry::open_track` ; `frame-L3` le passe | §4 ; `frame.md` |
+| 4 | `RegistryBuilder::new(directory, settings, host: HostFacts)` (sorte d'hôte, profil, sortie, capacités, `caller_may_wait`, graine, cadence), `freeze()` sans argument, `with_storage`, `after(&Registry)`, `add_time_base` ; la porte est `call(&self, source: &mut CallSource, request)` : l'état de chaque source (numéros, portées, liaisons, journal des arguments, clés de requête) appartient à son fil, sans verrou | §4 |
+| 5 | les chemins de réglages (`persist.backup_dir`, `session.calls_file`, `job.checkpoint_dir`) vivent dans une `PathCell` (mots atomiques à verrou de séquence, au plus 4 096 octets) : la dernière valeur l'emporte, une lecture déchirée est refaite, rien n'est alloué sur la frame | §4, §9.4 |
+| 6 | synonymes, mots écartés, racine et poids de la recherche sont pris au gel suivant (`command.search.synonyms` compris) | §3.13, §9 |
+| 7 | les commandes `persist` s'exécutent toujours en travail de fond, quelle que soit leur phase déclarée : une écriture de fichier ne bloque jamais une frame | §3.4.1 |
+| 8 | `history.list` et `history.get` se jouent au nœud 1, qui tient l'historique | §5 |
+| 9 | `DocumentId`, `Revision` et `StepNumber` sont définis dans `t3dd_command` ; `t3dd_scene` les reprend (`scene.md` amendement 2) | §4 ; `scene.md` |
+| 10 | `DocumentAccess::as_any_mut`, `StepSink::store`, `rollback_scope(&mut OpenDocuments)` ; `TimeBase::rate` et `TimeBase::sequence` | §3.8.2, §3.16 |
+| 11 | un réglage `job.max_running` borne la table des travaux (défaut : `command.inbound_capacity`) | §9 |
+| 12 | les commandes du socle sont déclarées à la main par une macro interne tant que `#[derive(Reflect)]` (`ecs-L2`) et `#[command]` (`commandes-L2`) ne sont pas fusionnés ; `commandes-L2` les réécrit avec elles | §14 |
+
+**Amendement 5 (2026-11-23, validé par DEC-233)** : ce que la fin du lot `commandes-L1` a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | les entiers de 64 bits se lisent sous la seule forme du schéma (`ecs.md` amendement 10) | §3.3.1 |
+| 2 | `args` de `command.call` et des étapes de `command.run_batch` est un objet JSON, dans le schéma comme à la porte ; un texte est refusé (une seule forme) ; `run_batch` n'a pas de `dry_run` à lui : l'essai à blanc de la requête vaut pour tout le lot | §3.4, §9 |
+| 3 | `script.run` au rythme `recorded` : quand la ligne suivante est à venir et qu'aucune réponse n'est attendue, le travail dort jusqu'à son instant (`JobCtx::sleep`), il ne répond jamais `Continue` à vide ; un travail annulé ou fini retire sa boîte de réception ; les points de contrôle sont comptés dans `unchecked_checkpoints` tant qu'un travail n'a pas l'empreinte du monde, que le lot qui la lui donne (intégration du monde, `ecs.md`) vérifie | §3.17 |
+| 4 | la fin appliquée à la frontière d'une commande globale s'applique au lot de service, comme le design le prévoit, au lieu d'être refusée à l'inscription ; un `job.cancel` qui arrive après que la fin est posée répond `stopped: false` et l'état `finishing`, et la fin s'applique | §3.4.1 |
+| 5 | l'écriture de `session.export_script` avec `path`, comme la reprise de `job.resume`, est un travail sans invocation ; le résultat rend l'identifiant du travail | §3.17 |
+| 6 | `job.list` liste les travaux du processus, avec `state` et `cursor` comme au §9 | §9 |
+| 7 | une commande qui touche un fichier rend `pending` puis son enveloppe finale (`job.resume` d'un point de reprise, `backup.list`), par la règle des fichiers (amendement 4, point 7) | §3.4.1 |
+| 8 | entrent au §4 : `reflected_struct!` accepte `as "nom"` ; `GateCheckFn` et le déclarant `checked_by` ; `applied_at_boundary(ApplyFn)` ; `JobCtx::state`, `sleep`, `job`, `files` ; `Registry::service_storage` ; `StorageBackend` à ticket et réveil ; les codes internes `command.storage_waiting` et `command.files_in_job` ; le compteur `lost_jobs` ; le champ `reason` de `command.list` | §4, §9 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.

@@ -3659,6 +3659,8 @@ prend serait refusée par le contrôle des entrées citées (`workspace.md` §15
 reprend, la conformité comprise (`workspace.md`, amendement 2) : Cargo unit les options d'une
 crate partagée, et la règle 7 de `prep-scene-formats` l'a retenue. Rien d'autre ne change.
 
+**Amendement 2 (2026-11-23, validé par DEC-233)** : `DocumentId`, `Revision` et `StepNumber` sont définis dans `t3dd_command` (`commandes.md` amendement 4, point 9) ; `t3dd_scene` les reprend de là.
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
