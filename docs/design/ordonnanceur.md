@@ -4057,6 +4057,11 @@ change pas : elle n'a pas de cible, chaque crate choisit la sienne ; seul son co
 | 3 | une tâche enfant porte le nœud de son parent, à toute profondeur : un petit-enfant est compté dans le nœud, qui ne finit qu'après lui | §3.7 |
 | 4 | chaque participant, attachés compris, dit son cache propre (« au repos ») aussi au départ d'une exécution qu'il lance, pas seulement dans `pump`, `wait` et à son départ | §3.7 |
 | 5 | code ajouté à la liste fermée et au §9 : `task.output_needs_growth` (un manque de place de `BlockOutput`, distinct de `task.output_busy`) ; la pose dans une boîte de réception distingue « pleine » de « thread parti » (`task.inbox_full`, `task.bound_thread_gone`) | §3.18, §4, §9 |
+| 6 | l'issue d'un nœud exclusif (`RepeatStep`, `EndRun`, comme `Continue` et `Finish`) s'applique à sa dernière unité, quand ses enfants ont fini | §3.7 |
+| 7 | `signal_milestone` est refusé hors d'une exécution en vol, et un jalon ne compte qu'un signal par pas | §3.7, §4 |
+| 8 | la pile des nœuds finis d'un participant grandit au repos (`at_rest`), jamais pendant une image : la table tient le plus grand nombre de nœuds installé ; le cache des graphes est réservé à la création du participant, suit le nombre de graphes vivants (agrandi au repos) et remonte en tête l'entrée qui sert ; le défaut de `task.graph_cache_entries` est « le nombre de graphes vivants » | §3.7, §9 |
+| 9 | une exécution lancée sans port (`run_graph`) qui échoue le dit à son attente : `wait` et `is_done` rendent l'issue (`Done`, `Ended`, `Failed`) | §4 |
+| 10 | quand toutes les files sont pleines, un départ ou une suite se fait par une boucle, jamais par un appel récursif ; le retrait d'un graphe qu'un lecteur tient rend `Busy` | §3.7 |
 
 ## 16. Validation
 
