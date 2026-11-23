@@ -75,11 +75,10 @@ pub enum Due {
     NextBeat,
 }
 
-/// The step due at the first beat counted after the clock was last anchored, the instant
+/// The first beat counted after the clock was last anchored: the instant the step due at
 /// it starts at, kept so that no wake computes it again, and that beat's index.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 struct BeatOrigin {
-    tick: TickIndex,
     sim: SimInstant,
     beat: u64,
 }
@@ -339,11 +338,9 @@ impl TrackClock {
         };
         self.dropped.add(dropped);
         self.re_anchor(now);
-        let (tick, sim) = (self.real.tick, self.real.sim);
         if let Some(beats) = &mut self.external {
             beats.origin = Some(BeatOrigin {
-                tick,
-                sim,
+                sim: self.real.sim,
                 beat: beats.last,
             });
         }
@@ -462,24 +459,19 @@ impl TrackClock {
     /// source's rate, exactly. A source whose image number goes back (a source restarted,
     /// a number that wrapped) starts again from that beat: the next step is due at it.
     pub fn external_beat(&mut self, image: Option<u64>) {
-        let Some(beats) = self.external else {
+        let Some(beats) = &mut self.external else {
             return;
         };
         let index = image.unwrap_or(beats.seen);
-        let restart = beats.origin.is_none() || index < beats.last;
-        // Computed only when the origin moves: never at an ordinary beat.
-        let origin = restart.then(|| BeatOrigin {
-            tick: self.next,
-            sim: tick_start(self.anchor, self.next),
-            beat: index,
-        });
-        if let Some(beats) = &mut self.external {
-            beats.seen = beats.seen.saturating_add(1);
-            beats.last = index;
-            if origin.is_some() {
-                beats.origin = origin;
-            }
+        if beats.origin.is_none() || index < beats.last {
+            // Computed only when the origin moves: never at an ordinary beat.
+            beats.origin = Some(BeatOrigin {
+                sim: tick_start(self.anchor, self.next),
+                beat: index,
+            });
         }
+        beats.seen = beats.seen.saturating_add(1);
+        beats.last = index;
     }
 }
 
