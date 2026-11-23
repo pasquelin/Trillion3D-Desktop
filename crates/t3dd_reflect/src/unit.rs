@@ -3,7 +3,7 @@
 
 use core::fmt;
 
-use t3dd_base::{PhotometricUnit, is_name_segment};
+use t3dd_base::{PhotometricUnit, is_name_segment, same_text};
 
 /// The unit of a quantity. The list is closed: the derivation refuses any other text. A
 /// count of named things is `Count`, written `count(<noun>)` (`count(workers)`), its noun in
@@ -171,10 +171,16 @@ impl Unit {
 
     /// Reads a unit from its text: a unit of the list, a unit of light, or a count,
     /// `count(<noun>)`. `None` for any other text: a word alone is not a count. Takes a
-    /// `'static` text, since a count keeps it.
-    pub fn from_text(text: &'static str) -> Option<Unit> {
-        if let Some(unit) = Self::FIXED.iter().find(|unit| unit.as_str() == text) {
-            return Some(*unit);
+    /// `'static` text, since a count keeps it. Constant: the derivation reads the unit of a
+    /// field at compile time, and refuses there a text outside the list.
+    pub const fn from_text(text: &'static str) -> Option<Unit> {
+        let wanted = text.as_bytes();
+        let mut at = 0;
+        while at < Self::FIXED.len() {
+            if same_text(Self::FIXED[at].as_str().as_bytes(), wanted) {
+                return Some(Self::FIXED[at]);
+            }
+            at += 1;
         }
         if let Ok(light) = PhotometricUnit::parse(text) {
             return Some(Self::Light(light));
@@ -192,7 +198,7 @@ impl Unit {
         }
         let (open, rest) = bytes.split_at(COUNT_OPEN.len());
         let (noun, close) = rest.split_at(rest.len() - 1);
-        if !same_bytes(open, COUNT_OPEN) || close[0] != COUNT_CLOSE {
+        if !same_text(open, COUNT_OPEN) || close[0] != COUNT_CLOSE {
             return None;
         }
         match core::str::from_utf8(noun) {
@@ -225,21 +231,6 @@ impl Unit {
 const COUNT_OPEN: &[u8] = b"count(";
 /// What closes it.
 const COUNT_CLOSE: u8 = b')';
-
-/// Whether two texts are the same, at compile time.
-const fn same_bytes(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut at = 0;
-    while at < a.len() {
-        if a[at] != b[at] {
-            return false;
-        }
-        at += 1;
-    }
-    true
-}
 
 impl fmt::Display for Unit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

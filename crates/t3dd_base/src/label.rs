@@ -4,7 +4,7 @@
 use core::fmt;
 
 use crate::error::BaseError;
-use crate::text::{read_keyword, write_ascii};
+use crate::text::write_ascii;
 
 /// The most bytes of a `NameKey`.
 pub const NAME_KEY_MAX_BYTES: usize = 31;
@@ -71,6 +71,22 @@ impl NameKey {
 /// of that rule, for the keys of names, the error codes and the names of the reflection.
 pub const fn is_name_segment(text: &str) -> bool {
     is_name_segment_bytes(text.as_bytes())
+}
+
+/// Whether two texts are the same, byte for byte, in a constant: the one constant comparison
+/// of texts of the engine (the labels here, the units of the reflection).
+pub const fn same_text(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut at = 0;
+    while at < a.len() {
+        if a[at] != b[at] {
+            return false;
+        }
+        at += 1;
+    }
+    true
 }
 
 /// `is_name_segment`, on bytes.
@@ -228,11 +244,6 @@ impl ColorSpace {
         })
     }
 
-    /// The text form of a space of `KNOWN`; empty for a named one, which `KNOWN` holds not.
-    fn known_text_or_empty(self) -> &'static str {
-        self.known_text().unwrap_or_default()
-    }
-
     /// The primaries, white and transfer curve of a known space; `None` for a named one,
     /// which its configuration describes.
     pub const fn data(self) -> Option<ColorSpaceData> {
@@ -272,20 +283,36 @@ impl ColorSpace {
         end
     }
 
-    /// Reads the text form; an unknown form is refused.
-    pub fn parse(text: &str) -> Result<Self, BaseError> {
+    /// Reads the text form; an unknown form is refused. Constant: the derivation of the
+    /// reflection reads the space of a field at compile time.
+    pub const fn parse(text: &str) -> Result<Self, BaseError> {
         let invalid = BaseError::TextInvalid {
             expected: COLOR_SPACE_TEXT_FORM,
         };
-        if let Some(key) = text.strip_prefix(NAMED_PREFIX) {
-            return NameKey::new(key).map(Self::Named).map_err(|_| invalid);
+        let bytes = text.as_bytes();
+        if bytes.len() >= NAMED_PREFIX.len() {
+            let (prefix, key) = bytes.split_at(NAMED_PREFIX.len());
+            if same_text(prefix, NAMED_PREFIX.as_bytes()) {
+                return match core::str::from_utf8(key) {
+                    Ok(key) => match NameKey::new(key) {
+                        Ok(key) => Ok(Self::Named(key)),
+                        Err(_) => Err(invalid),
+                    },
+                    Err(_) => Err(invalid),
+                };
+            }
         }
-        read_keyword(
-            text,
-            &Self::KNOWN,
-            Self::known_text_or_empty,
-            COLOR_SPACE_TEXT_FORM,
-        )
+        let mut at = 0;
+        while at < Self::KNOWN.len() {
+            let space = Self::KNOWN[at];
+            if let Some(known) = space.known_text()
+                && same_text(known.as_bytes(), bytes)
+            {
+                return Ok(space);
+            }
+            at += 1;
+        }
+        Err(invalid)
     }
 }
 
@@ -334,9 +361,19 @@ impl PhotometricUnit {
         }
     }
 
-    /// Reads the text form; an unknown unit is refused.
-    pub fn parse(text: &str) -> Result<Self, BaseError> {
-        read_keyword(text, &Self::ALL, Self::as_str, PHOTOMETRIC_UNIT_TEXT_FORM)
+    /// Reads the text form; an unknown unit is refused. Constant: the derivation of the
+    /// reflection reads the unit of a field at compile time.
+    pub const fn parse(text: &str) -> Result<Self, BaseError> {
+        let mut at = 0;
+        while at < Self::ALL.len() {
+            if same_text(Self::ALL[at].as_str().as_bytes(), text.as_bytes()) {
+                return Ok(Self::ALL[at]);
+            }
+            at += 1;
+        }
+        Err(BaseError::TextInvalid {
+            expected: PHOTOMETRIC_UNIT_TEXT_FORM,
+        })
     }
 }
 
@@ -486,7 +523,7 @@ mod tests {
                 // Not in the list of known spaces: a rank past it.
                 ColorSpace::Named(_) => usize::MAX,
             },
-            ColorSpace::known_text_or_empty,
+            |space| space.known_text().unwrap_or_default(),
             ColorSpace::parse("unknown_space"),
         )?;
         check_keyword_list(

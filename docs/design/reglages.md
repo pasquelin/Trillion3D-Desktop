@@ -3144,6 +3144,14 @@ le bloc « Validation » ne changent pas.
 | 4 | à la lecture de la ligne de commande, seuls le type, la largeur et les bornes sont contrôlés ; le profil choisi, les limites de l'appareil et le contrôle de l'ensemble le sont à la fin du gel, comme pour une commande | §3.6 |
 | 5 | entrent au §4 : `WriteOutcome::dry_run`, le champ `suggested` de `SettingsError::CommandLine`, `KnownFact::names_machine` ; le gel émet une note `setting.clamped` pour chaque valeur ramenée à une limite | §4, §9 |
 
+**Amendement 6 (2026-11-23, validé par DEC-233)** : la tâche de réglages ne libère rien sur aucun chemin (§6).
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | `VersionOut` porte aussi `released_replies`, `released_notes`, `released_prepared`, `released_facts`, `released_fact_values`, et `free_released()` les vide hors de l'image ; `SettingType` gagne `take_value` et `into_value` ; `FactSet::replace` | §4, §6 |
+| 2 | les profils se compilent hors de l'image, dans la tâche qui lit les fichiers, à côté de `prepare_source` : un fichier de profils ou de plateforme qui change de forme (ou dont les lignes bougent) donne un recueil compilé que la tâche de réglages échange contre l'ancien, rendu dans une liste à libérer ; `reshape` n'alloue ni ne libère plus rien dans la tâche ; écrit par `reglages-L1` | §3.4, §6 |
+| 3 | entrent au §4 : `ProfileCompiler` (créé par `SettingsRegistry::profile_compiler()` une fois le registre gelé ; il garde sa copie de ce que la compilation lit), `CompiledShape` (seul `notes()` public), `PreparedSource::shape`, `released_shapes` ; la façade passe chaque fichier de forme par le compilateur, dans l'ordre où le registre les reçoit. La tâche de réglages ne compile jamais : une forme reçue sans compilation applique ses valeurs, garde profils et rangs, et la réponse porte `setting.shape_not_compiled` (§9) | §4, §9 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
