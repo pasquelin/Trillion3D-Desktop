@@ -27,6 +27,8 @@ pub mod codes;
 mod commands;
 mod containers;
 mod decl;
+#[cfg(doctest)]
+mod derive_refusals;
 mod fact;
 mod file;
 mod index;
