@@ -1,0 +1,130 @@
+//! `#[derive(Settings)]` and `#[derive(SettingChoice)]`: a setting is declared once, as a
+//! field of a structure, with its default, its sources, its writer and its scope; the
+//! structure is what the systems read.
+//!
+//! Work package P1, lot L2. Design: `docs/design/reglages.md` (§3.3, §3.17, §3.18, §3.20,
+//! §4, §14; amendments 3 to 10, §15).
+//!
+//! The derivation writes what a person would write by hand with the types of `t3dd_settings`
+//! (as `t3dd_settings` declares its own settings, `setting.*`): a static `SettingSetDecl`, one
+//! `SettingDecl` per field, the `Default` of the set, one `SettingRef` per field, and the
+//! `SettingSetValue` of the set, a `match` on the rank of each field. `t3dd_settings`
+//! re-exports both derivations: a crate that declares settings names `t3dd_settings`, and
+//! `t3dd_reflect` for the reflection every set derives.
+//!
+//! ```text
+//! /// Shadow map settings of the `shadow` module.
+//! #[derive(Clone, Settings, Reflect)]
+//! #[reflect(name = "shadow.settings", version = 1, default)]
+//! #[settings(domain = "shadow", group = "shadow_budget", check = shadow_settings_valid)]
+//! pub struct ShadowSettings {
+//!     /// Cascades of the directional light, per world.
+//!     #[reflect(range(1..=8), unit = "count(cascades)")]
+//!     #[setting(default = 4, machine = none,
+//!               origin = "reasoning: a visual choice, not a capacity",
+//!               scope = track, sources = "project, platform, scene, user, session",
+//!               writer = player)]
+//!     pub cascades: u8,
+//! }
+//! ```
+//!
+//! # What it writes
+//!
+//! | Item | What it is |
+//! |------|------------|
+//! | `ShadowSettings::DECL` | the `&'static SettingSetDecl` a module gives the registry, one static: its address is the identity of the set |
+//! | `ShadowSettings::CASCADES` | a `SettingRef` per field, its name in capitals: a setting named without its text |
+//! | `impl Default` | the defaults, each written once, there: the reflection takes it by `#[reflect(default)]`; a host of development's values for `by_host` |
+//! | `impl SettingSetValue` | read, write and swap by rank; `read_keyed` and `write_keyed` for the settings per key |
+//!
+//! The set derives `Clone` (a published copy is a clone) and `Reflect` (the bounds, the unit
+//! and the description of each setting are those of the reflection, one syntax for the
+//! commands and the settings). It does not derive `Default`: the derivation writes it.
+//!
+//! # The attributes
+//!
+//! On the structure, `#[settings(…)]`:
+//!
+//! | Key | Meaning |
+//! |-----|---------|
+//! | `domain = "shadow"` | the domain of its settings, required: a setting is named `domain.field`; a domain of several segments (`shadow.cascade`) names a nested part |
+//! | `group = "name"` or `group = none` | the group of render levels of its settings, unless one says its own; required when a field does not say one |
+//! | `check = function` | a pure check of a combination of fields, `fn(&dyn SettingSetValue) -> Result<(), CombinationError>` |
+//!
+//! On each field, `#[setting(…)]` (every field of the set is a setting):
+//!
+//! | Key | Meaning |
+//! |-----|---------|
+//! | `default = <expression>` | a fixed default, with `machine = none` |
+//! | `default = by_host(development = …, shipped = …)` | one value for a shipped game, one for every other host (development, headless), with `machine = none`; names `t3dd_base::HostProfile` |
+//! | `default = derived(rule, reads = ["fact", "domain.setting", "family.*"])` | a pure rule on the facts and on other settings, `fn(&FactView) -> SettingValue`; the `Default` of the set holds the rule's value on a machine that tells nothing, or the `Default` of the field's type when the rule gives a value of another kind (the type implements `Default`) |
+//! | `machine = none` | the right value does not depend on the machine (DEC-105) |
+//! | `origin = "<kind>: <text>"` | `measure`, `trillion3d`, `standard`, `fact`, `reasoning` or `to_measure`, required |
+//! | `sources = "project, platform, scene, user, session"` | the sources that may give a value, one at least, required |
+//! | `writer = player` or `writer = author` | who may change it in a shipped game, required |
+//! | `scope = global`, `track`, `output` or `user` | one value for what; `global` when not said |
+//! | `simulation` | the value changes the result of the simulation: `scope = track` (DEC-136) |
+//! | `takes_effect = next_boundary`, `reload(<target>, reason = "…")` or `build(reason = "…")` | when a new value applies; a target is `resource("name")`, `scene`, `module` or `host`; `next_boundary` when not said |
+//! | `group = "name"` or `group = none` | its own group of render levels |
+//! | `selects = group("name")` or `selects = free("name")` | the setting is the selector of a group of profiles, or of a free profile |
+//! | `keys = "set_of_keys"` | the set of keys of a setting per key (a field `KeyedSetting<T>`), named `domain.field.*` |
+//! | `rebuilds = ["pipelines", …]` | what a change makes the consumers redo |
+//! | `since = "…"`, `renamed_from = ["domain.former"]`, `deprecated(replaced_by = "…", removed_in = "…")` | its history |
+//! | `only_in = all`, `development` or `test` | in which outputs it exists; `all` when not said (DEC-144) |
+//!
+//! On the reflection of a field, `#[reflect(range(a..=b))]` bounds a number and
+//! `#[reflect(unit = "…")]` gives its unit; `rename` changes the name of the setting with the
+//! name of the field.
+//!
+//! On a closed choice, `#[derive(SettingChoice, Reflect)]` on an enumeration of variants
+//! without fields: a value is the rank of a variant, named in `snake_case` by the reflection.
+//!
+//! # Refused
+//!
+//! At the expansion, each refusal naming the setting and the rule: a field without
+//! description, default, origin, sources or writer; a fixed default without `machine = none`
+//! (DEC-105); the source `scene` without `scope = track`, or with `scope = user`; `simulation`
+//! without `scope = track` (DEC-136); a setting `debug.*` marked `simulation` (DEC-144); a
+//! setting `editor.*` with the sources `project`, `platform` or `scene`
+//! (`setting.source_not_allowed`); a reload or a build without its reason; a type with
+//! interior mutability (`Cell`, `RefCell`, an atomic, a lock…); `Option<Option<T>>`,
+//! `Option<SettingList<T>>`, a container in a list or per key, a text per key; a setting per
+//! key without its `keys`, or `keys` on another field; `#[reflect(skip)]` or a second default
+//! in `#[reflect(default …)]`; a set without domain, without group, generic or not a
+//! structure with named fields.
+//!
+//! At compile time, by constants: a type outside the closed list (`SettingType`); a number
+//! without `range` or without `unit` in its reflection; a name outside the grammar of the
+//! names of the engine. The registry checks the rest at its freeze: the length of a name,
+//! its uniqueness, the kind of a field behind an alias of its type.
+//!
+//! The texts of the refusals are proven by the tests of this crate (`src/expand/tests.rs`),
+//! on the expansion: this crate may not depend on `t3dd_settings`, even for its tests, since
+//! `t3dd_settings` depends on it.
+
+mod attrs;
+mod choice;
+mod expand;
+
+use proc_macro::TokenStream;
+
+/// Derives the declaration of a set of settings: a static `SettingSetDecl`, the `Default` of
+/// the set, one `SettingRef` per field and `t3dd_settings::SettingSetValue`. The attributes
+/// are those of the documentation of this crate.
+#[proc_macro_derive(Settings, attributes(settings, setting))]
+pub fn derive_settings(input: TokenStream) -> TokenStream {
+    let input = syn::parse_macro_input!(input as syn::DeriveInput);
+    expand::derive(&input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Derives `t3dd_settings::SettingType` for a closed choice: an enumeration of variants
+/// without fields, a value of which is the rank of its variant.
+#[proc_macro_derive(SettingChoice)]
+pub fn derive_setting_choice(input: TokenStream) -> TokenStream {
+    let input = syn::parse_macro_input!(input as syn::DeriveInput);
+    choice::derive(&input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}

@@ -1034,6 +1034,16 @@ dependencies = [
  "t3dd_journal",
  "t3dd_math",
  "t3dd_reflect",
+ "t3dd_settings_macros",
+]
+
+[[package]]
+name = "t3dd_settings_macros"
+version = "0.0.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]

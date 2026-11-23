@@ -1,0 +1,1136 @@
+//! What `#[derive(Settings)]` writes: the static declaration of the set (`SettingSetDecl`),
+//! one `SettingDecl` per field, the `Default` of the set (where each default is written,
+//! once), one `SettingRef` per field, and the `SettingSetValue` of the set, a `match` on the
+//! rank of each field. Nothing is built at run time, nothing is looked up by name.
+//!
+//! What the tokens tell, the derivation checks at once: the rules of a declaration
+//! (`docs/design/reglages.md` §3.3, §3.17, §3.18, §3.20), each refusal naming the setting and
+//! the rule. What they do not tell (the kind of a field behind its type, the bounds and the
+//! unit the reflection writes, the grammar of a name), the expansion asks the compiler through
+//! constants of `t3dd_reflect`; a refusal there is a compile error whose text names the
+//! setting.
+//!
+//! The items the expansion makes live in an anonymous constant: only `DECL` and the constants
+//! of the fields are seen outside. Their names are long, so that an expression of `default =
+//! …` written by the author, which sees the names of its own module, never meets one.
+
+use proc_macro2::{Span, TokenStream};
+use quote::{format_ident, quote, quote_spanned};
+use syn::ext::IdentExt;
+use syn::spanned::Spanned;
+use syn::{Data, DeriveInput, Fields, GenericArgument, Ident, LitStr, PathArguments, Type};
+
+use crate::attrs::{
+    DefaultAttr, GroupAttr, OnlyInWord, OriginKind, ReflectFieldAttrs, ReloadTargetAttr, ScopeWord,
+    SelectsAttr, SetAttrs, SettingAttrs, SourceWord, TakesEffectAttr, WriterWord, has_description,
+};
+
+/// The family whose settings never change the simulation (DEC-144): a setting of debugging
+/// is never `simulation`.
+const DEBUG_FAMILY: &str = "debug";
+/// The family of the editor: never in the versioned project (`etude-editeur.md` §5).
+const EDITOR_FAMILY: &str = "editor";
+/// The sources the family of the editor refuses: those of the versioned project.
+const EDITOR_REFUSED_SOURCES: [SourceWord; 3] =
+    [SourceWord::Project, SourceWord::Platform, SourceWord::Scene];
+/// The segment of the name of a setting per key that each key replaces (`journal.level.*`).
+const KEY_SEGMENT: &str = "*";
+/// The name of the constant that holds the declaration of the set.
+const DECL_CONSTANT: &str = "DECL";
+/// The types whose value changes behind a shared reference: a read of a setting is a plain
+/// load of a field, which they would make something else (§3.9). Matched on the last
+/// segment of a path; the atomics by their prefix. The raw cell of the standard library is
+/// not listed: it is not shared between threads, which `Reflect` asks of every set.
+const INTERIOR_MUTABILITY: [&str; 9] = [
+    "Cell",
+    "RefCell",
+    "OnceCell",
+    "LazyCell",
+    "OnceLock",
+    "LazyLock",
+    "Mutex",
+    "RwLock",
+    "ReentrantLock",
+];
+/// The prefix of the atomic types of the standard library.
+const ATOMIC_PREFIX: &str = "Atomic";
+/// The container of an optional value.
+const OPTION: &str = "Option";
+/// The container of a list of settings.
+const SETTING_LIST: &str = "SettingList";
+/// The container of a setting per key.
+const KEYED_SETTING: &str = "KeyedSetting";
+/// The text type, refused per key: one value per key is a scalar.
+const TEXT: &str = "String";
+
+/// The path of the registry, as the expansion names it.
+fn settings_crate() -> TokenStream {
+    quote!(::t3dd_settings)
+}
+
+/// The path of the reflection, as the expansion names it.
+fn reflect_crate() -> TokenStream {
+    quote!(::t3dd_reflect)
+}
+
+/// A local name of the expansion, invisible to the code of the crate that derives.
+fn local(name: &str) -> Ident {
+    Ident::new(name, Span::mixed_site())
+}
+
+/// A check at compile time, placed at `span`: `condition`, or a refusal that says `text`.
+fn check_at(span: Span, condition: &TokenStream, text: &str) -> TokenStream {
+    let text = LitStr::new(text, Span::call_site());
+    quote_spanned!(span => ::core::assert!(#condition, "{}", #text);)
+}
+
+/// The refusals of a derivation, gathered so that one compilation names them all.
+#[derive(Default)]
+struct Refusals(Option<syn::Error>);
+
+impl Refusals {
+    /// Adds a refusal at `span`.
+    fn at(&mut self, span: Span, text: impl core::fmt::Display) {
+        self.push(syn::Error::new(span, text));
+    }
+
+    /// Adds `error`.
+    fn push(&mut self, error: syn::Error) {
+        match &mut self.0 {
+            Some(all) => all.combine(error),
+            None => self.0 = Some(error),
+        }
+    }
+
+    /// The refusals, if any.
+    fn finish(self) -> syn::Result<()> {
+        self.0.map_or(Ok(()), Err)
+    }
+}
+
+/// What a field holds, by the last segment of its type.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Holder {
+    /// One value.
+    Plain,
+    /// `Option<T>`.
+    Optional,
+    /// `SettingList<T>`.
+    List,
+    /// `KeyedSetting<T>`.
+    Keyed,
+}
+
+/// The type behind invisible delimiters and parentheses.
+fn bare(ty: &Type) -> &Type {
+    match ty {
+        Type::Group(group) => bare(&group.elem),
+        Type::Paren(paren) => bare(&paren.elem),
+        other => other,
+    }
+}
+
+/// The last segment of the path of `ty`, and its first type argument.
+fn last_segment(ty: &Type) -> Option<(&Ident, Option<&Type>)> {
+    let Type::Path(path) = bare(ty) else {
+        return None;
+    };
+    let segment = path.path.segments.last()?;
+    let argument = match &segment.arguments {
+        PathArguments::AngleBracketed(arguments) => {
+            arguments.args.iter().find_map(|argument| match argument {
+                GenericArgument::Type(inner) => Some(inner),
+                _ => None,
+            })
+        }
+        _ => None,
+    };
+    Some((&segment.ident, argument))
+}
+
+/// What `ty` holds, and the type of its item.
+fn holder_of(ty: &Type) -> (Holder, Option<&Type>) {
+    match last_segment(ty) {
+        Some((ident, item)) if ident == OPTION => (Holder::Optional, item),
+        Some((ident, item)) if ident == SETTING_LIST => (Holder::List, item),
+        Some((ident, item)) if ident == KEYED_SETTING => (Holder::Keyed, item),
+        _ => (Holder::Plain, None),
+    }
+}
+
+/// The first type of interior mutability written in `ty`, looked for in every argument.
+fn interior_mutability(ty: &Type) -> Option<&Ident> {
+    match bare(ty) {
+        Type::Path(path) => path.path.segments.iter().find_map(|segment| {
+            let name = segment.ident.to_string();
+            if INTERIOR_MUTABILITY.contains(&name.as_str()) || name.starts_with(ATOMIC_PREFIX) {
+                return Some(&segment.ident);
+            }
+            match &segment.arguments {
+                PathArguments::AngleBracketed(arguments) => {
+                    arguments.args.iter().find_map(|argument| match argument {
+                        GenericArgument::Type(inner) => interior_mutability(inner),
+                        _ => None,
+                    })
+                }
+                _ => None,
+            }
+        }),
+        Type::Array(array) => interior_mutability(&array.elem),
+        Type::Slice(slice) => interior_mutability(&slice.elem),
+        Type::Reference(reference) => interior_mutability(&reference.elem),
+        Type::Ptr(pointer) => interior_mutability(&pointer.elem),
+        Type::Tuple(tuple) => tuple.elems.iter().find_map(interior_mutability),
+        _ => None,
+    }
+}
+
+/// A setting as the expansion sees it.
+struct SettingField<'a> {
+    /// The field.
+    ident: &'a Ident,
+    /// Its type.
+    ty: &'a Type,
+    /// What it holds.
+    holder: Holder,
+    /// Its rank, in the set and in the reflection.
+    rank: u16,
+    /// The name of its field in the reflection.
+    field_name: String,
+    /// Where that name is written.
+    field_name_span: Span,
+    /// Its full name: `domain.field`, `domain.field.*` per key.
+    name: String,
+    /// Its attributes.
+    attrs: SettingAttrs,
+}
+
+/// Writes the derivation of a set of settings.
+pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
+    let ident = &input.ident;
+    let owner = ident.to_string();
+    if !input.generics.params.is_empty() {
+        return Err(syn::Error::new_spanned(
+            &input.generics,
+            "a set of settings has no parameter: its declaration is one static table",
+        ));
+    }
+    let named = match &input.data {
+        Data::Struct(data) => match &data.fields {
+            Fields::Named(named) => named,
+            _ => {
+                return Err(syn::Error::new(
+                    ident.span(),
+                    "a set of settings is a structure with named fields: each field is one \
+                     setting, named after it",
+                ));
+            }
+        },
+        _ => {
+            return Err(syn::Error::new(
+                ident.span(),
+                "a set of settings is a structure with named fields",
+            ));
+        }
+    };
+    let set = SetAttrs::read(&input.attrs)?;
+    let Some(domain) = set.domain.clone() else {
+        return Err(syn::Error::new(
+            ident.span(),
+            "a set of settings says its domain: `#[settings(domain = \"module\")]`",
+        ));
+    };
+    let mut refusals = Refusals::default();
+    let mut fields = Vec::new();
+    for (position, field) in named.named.iter().enumerate() {
+        let Some(field_ident) = &field.ident else {
+            continue;
+        };
+        let Ok(rank) = u16::try_from(position) else {
+            refusals.at(
+                field_ident.span(),
+                format!("`{owner}` holds more settings than a rank of 16 bits numbers"),
+            );
+            break;
+        };
+        let attrs = SettingAttrs::read(&field.attrs)?;
+        let reflect = ReflectFieldAttrs::read(&field.attrs)?;
+        let (field_name, field_name_span) = match &reflect.rename {
+            Some(rename) => (rename.value(), rename.span()),
+            None => (field_ident.unraw().to_string(), field_ident.span()),
+        };
+        let (holder, _) = holder_of(&field.ty);
+        let mut name = format!("{}.{field_name}", domain.value());
+        if holder == Holder::Keyed {
+            name.push('.');
+            name.push_str(KEY_SEGMENT);
+        }
+        let setting = SettingField {
+            ident: field_ident,
+            ty: &field.ty,
+            holder,
+            rank,
+            field_name,
+            field_name_span,
+            name,
+            attrs,
+        };
+        check_field(&setting, &reflect, &field.attrs, &owner, &mut refusals);
+        fields.push(setting);
+    }
+    if set.group.is_none() {
+        for field in fields.iter().filter(|field| field.attrs.group.is_none()) {
+            refusals.at(
+                field.ident.span(),
+                format!(
+                    "the setting `{}` has no group of render levels: say it on the set or on \
+                     the field, `group = \"<group>\"` or `group = none`",
+                    field.name
+                ),
+            );
+        }
+    }
+    refusals.finish()?;
+    Ok(write_set(input, &set, &domain, &fields))
+}
+
+/// Checks one setting against the rules a declaration follows; each refusal names the
+/// setting and the rule.
+fn check_field(
+    field: &SettingField,
+    reflect: &ReflectFieldAttrs,
+    attrs: &[syn::Attribute],
+    owner: &str,
+    refusals: &mut Refusals,
+) {
+    let name = &field.name;
+    let span = field.ident.span();
+    let family = field.name.split('.').next().unwrap_or_default();
+    if let Some(at) = reflect.skip {
+        refusals.at(
+            at,
+            format!(
+                "every field of a set is a setting: `skip` would take `{name}` out of the \
+                 reflection; move what is not a setting out of `{owner}`"
+            ),
+        );
+    }
+    if let Some(at) = reflect.default {
+        refusals.at(
+            at,
+            format!(
+                "the default of `{name}` is written once, in `#[setting(default = …)]`: the \
+                 reflection takes the `Default` the derivation writes"
+            ),
+        );
+    }
+    if field.ident.unraw() == DECL_CONSTANT.to_lowercase() {
+        refusals.at(
+            span,
+            format!(
+                "a setting named `{}` would share its constant with the declaration of the set, \
+                 `{owner}::{DECL_CONSTANT}`",
+                field.field_name
+            ),
+        );
+    }
+    if !has_description(attrs) {
+        refusals.at(
+            span,
+            format!(
+                "the setting `{name}` has no description: write a `///` comment, in English, \
+                 for an author and for an agent"
+            ),
+        );
+    }
+    let attrs = &field.attrs;
+    let Some(written_at) = attrs.written_at else {
+        refusals.at(
+            span,
+            format!(
+                "the field `{}` of `{owner}` is not declared: every field of a set is a setting, \
+                 `#[setting(default = …, origin = \"…\", sources = \"…\", writer = …)]`",
+                field.field_name
+            ),
+        );
+        return;
+    };
+    check_type(field, refusals);
+    match &attrs.default {
+        None => refusals.at(
+            written_at,
+            format!("the setting `{name}` has no default: `default = …`, written once, here"),
+        ),
+        Some(default) => {
+            if !matches!(default.value, DefaultAttr::Derived { .. }) && attrs.machine_none.is_none()
+            {
+                refusals.at(
+                    default.span,
+                    format!(
+                        "the setting `{name}` has a fixed default without `machine = none` \
+                         (DEC-105): say that the right value does not depend on the machine, or \
+                         derive the default from the facts of the machine, \
+                         `default = derived(rule, reads = [\"…\"])`"
+                    ),
+                );
+            }
+        }
+    }
+    if attrs.origin.is_none() {
+        refusals.at(
+            written_at,
+            format!(
+                "the setting `{name}` does not say where its default comes from: `origin = \
+                 \"measure: …\"`, `\"standard: …\"`, `\"fact: …\"`, `\"reasoning: …\"`…"
+            ),
+        );
+    }
+    if attrs.writer.is_none() {
+        refusals.at(
+            written_at,
+            format!(
+                "the setting `{name}` does not say who may change it in a shipped game: \
+                 `writer = player` or `writer = author`"
+            ),
+        );
+    }
+    let scope = attrs
+        .scope
+        .as_ref()
+        .map_or(ScopeWord::Global, |scope| scope.value);
+    match &attrs.sources {
+        None => refusals.at(
+            written_at,
+            format!(
+                "the setting `{name}` admits no source besides its default: it would be a \
+                 constant; `sources = \"project, session\"`…"
+            ),
+        ),
+        Some(sources) => {
+            if sources.value.contains(&SourceWord::Scene) {
+                match scope {
+                    ScopeWord::Track => {}
+                    ScopeWord::User => refusals.at(
+                        sources.span,
+                        format!(
+                            "the setting `{name}` is per user profile: a scene sets nothing of a \
+                             person, the source `scene` is refused with `scope = user`"
+                        ),
+                    ),
+                    ScopeWord::Global | ScopeWord::Output => refusals.at(
+                        sources.span,
+                        format!(
+                            "the setting `{name}` takes the source `scene` without `scope = \
+                             track`: only a value per world comes from the scene of a world \
+                             (setting.not_per_track)"
+                        ),
+                    ),
+                }
+            }
+            if family == EDITOR_FAMILY {
+                for refused in EDITOR_REFUSED_SOURCES
+                    .iter()
+                    .filter(|source| sources.value.contains(source))
+                {
+                    refusals.at(
+                        sources.span,
+                        format!(
+                            "the setting `{name}` of the family `{EDITOR_FAMILY}.*` takes the \
+                             source `{}`: the editor is never in the versioned project, its \
+                             settings come from the user and the session \
+                             (setting.source_not_allowed)",
+                            refused.name()
+                        ),
+                    );
+                }
+            }
+        }
+    }
+    if let Some(simulation) = attrs.simulation {
+        if scope != ScopeWord::Track {
+            refusals.at(
+                simulation,
+                format!(
+                    "the setting `{name}` changes the simulation without `scope = track` \
+                     (DEC-136): a setting of the simulation is per world, replayed from the \
+                     record and imposed on a world that does not decide"
+                ),
+            );
+        }
+        if family == DEBUG_FAMILY {
+            refusals.at(
+                simulation,
+                format!(
+                    "the setting `{name}` of the family `{DEBUG_FAMILY}.*` is marked \
+                     `simulation`: debugging never changes the simulation (DEC-144)"
+                ),
+            );
+        }
+    }
+    if let Some(takes_effect) = &attrs.takes_effect {
+        let reason = match &takes_effect.value {
+            TakesEffectAttr::NextBoundary => None,
+            TakesEffectAttr::Reload { reason, .. } | TakesEffectAttr::Build { reason } => {
+                Some(reason)
+            }
+        };
+        if let Some(reason) = reason
+            && reason
+                .as_ref()
+                .is_none_or(|reason| reason.value().trim().is_empty())
+        {
+            refusals.at(
+                takes_effect.span,
+                format!(
+                    "the setting `{name}` waits for a reload or a build without saying why: \
+                     `reason = \"…\"`"
+                ),
+            );
+        }
+    }
+    match (field.holder, &attrs.keys) {
+        (Holder::Keyed, None) => refusals.at(
+            written_at,
+            format!(
+                "the setting per key `{name}` does not name its set of keys, known at the \
+                 freeze: `keys = \"<set of keys>\"`"
+            ),
+        ),
+        (Holder::Plain | Holder::Optional | Holder::List, Some(keys)) => refusals.at(
+            keys.span(),
+            format!(
+                "the setting `{name}` names a set of keys but holds one value: a setting per \
+                 key is a field `KeyedSetting<T>`"
+            ),
+        ),
+        _ => {}
+    }
+}
+
+/// Checks the type of a setting: the closed list of `reglages.md` §3.3, as far as the tokens
+/// tell. The rest is the bound `SettingType`, and the kind the registry reads at its freeze.
+fn check_type(field: &SettingField, refusals: &mut Refusals) {
+    let name = &field.name;
+    if let Some(cell) = interior_mutability(field.ty) {
+        refusals.at(
+            cell.span(),
+            format!(
+                "the setting `{name}` holds `{cell}`, whose value changes behind a shared \
+                 reference: a read of a setting is a plain load of a field"
+            ),
+        );
+        return;
+    }
+    let (holder, item) = holder_of(field.ty);
+    let Some(item) = item else {
+        return;
+    };
+    let (inner, _) = holder_of(item);
+    let refusal = match (holder, inner) {
+        (Holder::Optional, Holder::Optional) => {
+            Some("an optional setting holds one value or none, never an optional one")
+        }
+        (Holder::Optional, Holder::List) => {
+            Some("an optional setting holds no list: an empty list already says none")
+        }
+        (Holder::Optional | Holder::List, Holder::Keyed) => {
+            Some("a setting per key is a field of the set, never inside another value")
+        }
+        (Holder::List, Holder::Optional | Holder::List) => {
+            Some("a list of settings holds values of one admitted type, not containers")
+        }
+        (Holder::Keyed, Holder::Optional | Holder::List | Holder::Keyed) => {
+            Some("a setting per key holds one value per key, of one admitted type")
+        }
+        (Holder::Keyed, Holder::Plain)
+            if last_segment(item).is_some_and(|(ident, _)| ident == TEXT) =>
+        {
+            Some("a setting per key holds a scalar per key, never a text")
+        }
+        _ => None,
+    };
+    if let Some(refusal) = refusal {
+        refusals.at(item.span(), format!("the setting `{name}`: {refusal}"));
+    }
+}
+
+/// `Option::Some(value)`, or `None`, by full paths.
+fn optional(value: Option<TokenStream>) -> TokenStream {
+    match value {
+        Some(value) => quote!(::core::option::Option::Some(#value)),
+        None => quote!(::core::option::Option::None),
+    }
+}
+
+/// A group of render levels, as `GroupName`.
+fn group_name(s: &TokenStream, group: &GroupAttr) -> TokenStream {
+    match group {
+        GroupAttr::None => quote!(#s::GroupName::None),
+        GroupAttr::Named(name) => quote!(#s::GroupName::Named(#name)),
+    }
+}
+
+/// The checks that each segment of a dotted `text` follows the grammar of a name; `family`
+/// admits a last segment `*` (`gpu.*`).
+fn name_checks(text: &LitStr, family: bool, refusal: &str) -> TokenStream {
+    let r = reflect_crate();
+    let value = text.value();
+    let base = if family {
+        value.strip_suffix(".*").unwrap_or(&value)
+    } else {
+        &value
+    };
+    let condition = base
+        .split('.')
+        .map(|segment| quote!(#r::derive_support::is_name_segment(#segment)))
+        .reduce(|all, one| quote!(#all && #one))
+        .unwrap_or_else(|| quote!(false));
+    check_at(text.span(), &condition, refusal)
+}
+
+/// The constant name of the field `ident`: its name in capitals.
+fn constant_name(ident: &Ident) -> Ident {
+    format_ident!(
+        "{}",
+        ident.unraw().to_string().to_uppercase(),
+        span = ident.span()
+    )
+}
+
+/// The reason of a reload or a build, as written; empty when absent (refused before the
+/// expansion is written).
+fn reason_text(reason: Option<&LitStr>) -> LitStr {
+    reason
+        .cloned()
+        .unwrap_or_else(|| LitStr::new("", Span::call_site()))
+}
+
+/// Writes the `SettingDecl` of one setting.
+fn setting_decl(field: &SettingField) -> TokenStream {
+    let s = settings_crate();
+    let attrs = &field.attrs;
+    let name = LitStr::new(&field.name, field.field_name_span);
+    let rank = u32::from(field.rank);
+    let default = match attrs.default.as_ref().map(|default| &default.value) {
+        Some(DefaultAttr::ByHost { .. }) => quote!(#s::DefaultRule::ByHost),
+        Some(DefaultAttr::Derived { rule, reads }) => {
+            quote!(#s::DefaultRule::Derived { rule: #rule, reads: &[#(#reads),*] })
+        }
+        Some(DefaultAttr::Value(_)) | None => quote!(#s::DefaultRule::Fixed),
+    };
+    let machine = if attrs.machine_none.is_some() {
+        quote!(#s::MachineRule::None)
+    } else {
+        quote!(#s::MachineRule::Unstated)
+    };
+    let origin = attrs
+        .origin
+        .as_ref()
+        .map_or_else(TokenStream::new, |origin| {
+            let (kind, text) = &origin.value;
+            let text = LitStr::new(text, origin.span);
+            let variant = match kind {
+                OriginKind::Measure => quote!(Measure),
+                OriginKind::Trillion3d => quote!(Trillion3d),
+                OriginKind::Standard => quote!(Standard),
+                OriginKind::Fact => quote!(Fact),
+                OriginKind::Reasoning => quote!(Reasoning),
+                OriginKind::ToMeasure => quote!(ToMeasure),
+            };
+            quote!(#s::DefaultOrigin::#variant(#text))
+        });
+    let sources = attrs
+        .sources
+        .iter()
+        .flat_map(|sources| sources.value.iter())
+        .map(|source| match source {
+            SourceWord::Project => quote!(#s::Source::Project),
+            SourceWord::Platform => quote!(#s::Source::Platform),
+            SourceWord::Scene => quote!(#s::Source::Scene),
+            SourceWord::User => quote!(#s::Source::User),
+            SourceWord::Session => quote!(#s::Source::Session),
+        });
+    let writer = match attrs.writer {
+        Some(WriterWord::Player) => quote!(#s::Writer::Player),
+        Some(WriterWord::Author) | None => quote!(#s::Writer::Author),
+    };
+    let scope = match attrs.scope.as_ref().map(|scope| scope.value) {
+        Some(ScopeWord::Track) => quote!(#s::Scope::Track),
+        Some(ScopeWord::Output) => quote!(#s::Scope::Output),
+        Some(ScopeWord::User) => quote!(#s::Scope::User),
+        Some(ScopeWord::Global) | None => quote!(#s::Scope::Global),
+    };
+    let simulation = attrs.simulation.is_some();
+    let takes_effect = match attrs.takes_effect.as_ref().map(|effect| &effect.value) {
+        Some(TakesEffectAttr::Reload { target, reason }) => {
+            let reason = reason_text(reason.as_ref());
+            let target = match target {
+                ReloadTargetAttr::Resource(resource) => {
+                    quote!(#s::ReloadTarget::Resource(#resource))
+                }
+                ReloadTargetAttr::Scene => quote!(#s::ReloadTarget::Scene),
+                ReloadTargetAttr::Module => quote!(#s::ReloadTarget::Module),
+                ReloadTargetAttr::Host => quote!(#s::ReloadTarget::Host),
+            };
+            quote!(#s::TakesEffect::Reload { target: #target, reason: #reason })
+        }
+        Some(TakesEffectAttr::Build { reason }) => {
+            let reason = reason_text(reason.as_ref());
+            quote!(#s::TakesEffect::Build { reason: #reason })
+        }
+        Some(TakesEffectAttr::NextBoundary) | None => quote!(#s::TakesEffect::NextBoundary),
+    };
+    let group = optional(attrs.group.as_ref().map(|group| group_name(&s, group)));
+    let selects = optional(attrs.selects.as_ref().map(|selects| match selects {
+        SelectsAttr::Group(group) => quote!(#s::Selects::Group(#group)),
+        SelectsAttr::Free(profile) => quote!(#s::Selects::Free(#profile)),
+    }));
+    let keys = optional(attrs.keys.as_ref().map(|keys| quote!(#keys)));
+    let rebuilds = attrs.rebuilds.iter().flatten();
+    let since = optional(attrs.since.as_ref().map(|since| quote!(#since)));
+    let renamed_from = attrs.renamed_from.iter().flatten();
+    let deprecated = optional(attrs.deprecated.as_ref().map(|(replaced_by, removed_in)| {
+        quote!(#s::Deprecation { replaced_by: #replaced_by, removed_in: #removed_in })
+    }));
+    let only_in = match attrs.only_in {
+        Some(OnlyInWord::Development) => quote!(#s::OnlyIn::Development),
+        Some(OnlyInWord::Test) => quote!(#s::OnlyIn::Test),
+        Some(OnlyInWord::All) | None => quote!(#s::OnlyIn::All),
+    };
+    quote! {
+        #s::SettingDecl {
+            name: #name,
+            path: &[#rank],
+            default: #default,
+            machine: #machine,
+            origin: #origin,
+            sources: #s::SourceSet::of(&[#(#sources),*]),
+            writer: #writer,
+            scope: #scope,
+            simulation: #simulation,
+            takes_effect: #takes_effect,
+            group: #group,
+            selects: #selects,
+            keys: #keys,
+            rebuilds: &[#(#rebuilds),*],
+            since: #since,
+            renamed_from: &[#(#renamed_from),*],
+            deprecated: #deprecated,
+            only_in: #only_in,
+        }
+    }
+}
+
+/// The value a field starts with: its default, written here and nowhere else. `shipped` is
+/// the local that says whether the host is a shipped game; `derived` the function that runs
+/// a rule on an unknown machine.
+fn starting_value(field: &SettingField, shipped: &Ident, derived: &Ident) -> TokenStream {
+    let s = settings_crate();
+    let value = match field.attrs.default.as_ref() {
+        Some(default) => match &default.value {
+            DefaultAttr::Value(expr) => quote!(#expr),
+            DefaultAttr::ByHost {
+                development,
+                shipped: shipped_value,
+            } => quote!(if #shipped { #shipped_value } else { #development }),
+            DefaultAttr::Derived { .. } => {
+                let rank = usize::from(field.rank);
+                quote_spanned!(default.span => #derived(#rank))
+            }
+        },
+        None => quote!(::core::default::Default::default()),
+    };
+    if field.holder == Holder::Keyed {
+        quote!(#s::KeyedSetting::new(#value))
+    } else {
+        value
+    }
+}
+
+/// Writes the derivation of a set, once its declaration is checked.
+fn write_set(
+    input: &DeriveInput,
+    set: &SetAttrs,
+    domain: &LitStr,
+    fields: &[SettingField],
+) -> TokenStream {
+    let (s, r) = (settings_crate(), reflect_crate());
+    let ident = &input.ident;
+    let vis = &input.vis;
+    let owner = ident.to_string();
+    let decl = format_ident!("__T3DD_SETTINGS_DECL");
+    let new_default = format_ident!("__t3dd_settings_new_default");
+    let starting = format_ident!("__t3dd_settings_starting");
+    let derived = format_ident!("__t3dd_settings_derived");
+    let (field, value, key, context, shipped, rank, setting, rule, reads, facts) = (
+        local("field"),
+        local("value"),
+        local("key"),
+        local("context"),
+        local("shipped"),
+        local("rank"),
+        local("setting"),
+        local("rule"),
+        local("reads"),
+        local("facts"),
+    );
+
+    let group = set.group.as_ref().map_or_else(
+        || quote!(#s::GroupName::None),
+        |group| group_name(&s, group),
+    );
+    let check = optional(
+        set.check
+            .as_ref()
+            .map(|check| quote!(#check as #s::SetCheck)),
+    );
+    let decls = fields.iter().map(setting_decl);
+
+    let by_host = fields.iter().any(|field| {
+        matches!(
+            field.attrs.default.as_ref().map(|default| &default.value),
+            Some(DefaultAttr::ByHost { .. })
+        )
+    });
+    let any_derived = fields.iter().any(|field| {
+        matches!(
+            field.attrs.default.as_ref().map(|default| &default.value),
+            Some(DefaultAttr::Derived { .. })
+        )
+    });
+    let (starting_parameter, from_context, development_host) = if by_host {
+        (
+            quote!(#shipped: bool),
+            quote!(::core::matches!(#context.profile, ::t3dd_base::HostProfile::ShippedGame)),
+            quote!(false),
+        )
+    } else {
+        (TokenStream::new(), TokenStream::new(), TokenStream::new())
+    };
+    let context_parameter = if by_host { quote!(#context) } else { quote!(_) };
+    let members = fields.iter().map(|field| field.ident);
+    let starts = fields
+        .iter()
+        .map(|field| starting_value(field, &shipped, &derived));
+    let derived_function = if any_derived {
+        quote! {
+            /// The value of a derived default on a machine that tells nothing: the rule of
+            /// the setting at `rank` run on no fact; the `Default` of the type when the rule
+            /// gives a value of another kind (the freeze reports such a rule).
+            fn #derived<T: #s::SettingType + ::core::default::Default>(#rank: usize) -> T {
+                match #decl.settings.get(#rank).map(|#setting| #setting.default) {
+                    ::core::option::Option::Some(#s::DefaultRule::Derived {
+                        rule: #rule,
+                        reads: #reads,
+                    }) => {
+                        let #facts = #s::FactSet::new();
+                        let #value = #rule(&#s::FactView::of_facts(&#facts, #reads));
+                        <T as #s::SettingType>::from_value(&#value).unwrap_or_default()
+                    }
+                    _ => <T as ::core::default::Default>::default(),
+                }
+            }
+        }
+    } else {
+        TokenStream::new()
+    };
+
+    let constants = fields.iter().map(|field| {
+        let constant = constant_name(field.ident);
+        let rank = field.rank;
+        let doc = format!("The setting `{}`.", field.name);
+        quote! {
+            #[doc = #doc]
+            #vis const #constant: #s::SettingRef = #s::SettingRef {
+                set: &#decl,
+                field: #s::FieldIndex(#rank),
+            };
+        }
+    });
+    let decl_constant = format_ident!("{DECL_CONSTANT}");
+    let decl_doc = format!(
+        "The declaration of the settings of `{owner}`: what its module gives the registry."
+    );
+
+    let (plain, keyed): (Vec<&SettingField>, Vec<&SettingField>) = fields
+        .iter()
+        .partition(|field| field.holder != Holder::Keyed);
+    let plain_ranks: Vec<u16> = plain.iter().map(|field| field.rank).collect();
+    let plain_members: Vec<&Ident> = plain.iter().map(|field| field.ident).collect();
+    let by_rank = |arms: TokenStream, otherwise: TokenStream, unused: TokenStream| {
+        if plain.is_empty() {
+            quote!({
+                let _ = (#field, #unused);
+                #otherwise
+            })
+        } else {
+            quote!(match #field.0 {
+                #arms
+                _ => #otherwise,
+            })
+        }
+    };
+    let read = by_rank(
+        quote!(#(#plain_ranks => #s::SettingType::to_value(&self.#plain_members),)*),
+        quote!(#s::SettingValue::Empty),
+        quote!(()),
+    );
+    let mismatch = quote!(::core::result::Result::Err(#s::KindMismatch));
+    let write = by_rank(
+        quote!(#(#plain_ranks => #s::SettingType::assign(&mut self.#plain_members, #value),)*),
+        mismatch.clone(),
+        quote!(#value),
+    );
+    let swap = by_rank(
+        quote!(#(#plain_ranks => #s::SettingType::swap_value(&mut self.#plain_members, #value),)*),
+        mismatch.clone(),
+        quote!(#value),
+    );
+    let keyed_methods = if keyed.is_empty() {
+        TokenStream::new()
+    } else {
+        let ranks = keyed.iter().map(|field| field.rank);
+        let members: Vec<&Ident> = keyed.iter().map(|field| field.ident).collect();
+        let ranks_again = ranks.clone();
+        quote! {
+            fn read_keyed(&self, #field: #s::FieldIndex, #key: usize) -> #s::SettingValue {
+                match #field.0 {
+                    #(#ranks => self.#members.read(#key),)*
+                    _ => #s::SettingValue::Empty,
+                }
+            }
+            fn write_keyed(
+                &mut self,
+                #field: #s::FieldIndex,
+                #key: usize,
+                #value: &#s::SettingValue,
+            ) -> ::core::result::Result<(), #s::KindMismatch> {
+                match #field.0 {
+                    #(#ranks_again => self.#members.write(#key, #value),)*
+                    _ => #mismatch,
+                }
+            }
+        }
+    };
+
+    let checks = compile_checks(ident, domain, fields);
+    let count = fields.len();
+    let field_count = format!(
+        "every field of `{owner}` is a setting the reflection describes, in the same order"
+    );
+    let count_check = check_at(
+        ident.span(),
+        &quote!(<#ident as #r::Reflected>::TYPE_DESC.fields.len() == #count),
+        &field_count,
+    );
+
+    quote! {
+        const _: () = {
+            static #decl: #s::SettingSetDecl = #s::SettingSetDecl {
+                domain: #domain,
+                type_name: <#ident as #r::Reflected>::TYPE_DESC.stable_name,
+                group: #group,
+                settings: &[#(#decls),*],
+                new_default: #new_default,
+                check: #check,
+            };
+
+            fn #new_default(
+                #context_parameter: &#s::DefaultContext,
+            ) -> ::std::boxed::Box<dyn #s::SettingSetValue> {
+                ::std::boxed::Box::new(#starting(#from_context))
+            }
+
+            /// The set at its defaults, each written here once.
+            fn #starting(#starting_parameter) -> #ident {
+                #ident {
+                    #(#members: #starts,)*
+                }
+            }
+
+            #derived_function
+
+            impl ::core::default::Default for #ident {
+                /// The defaults of the declaration, those of a host of development.
+                fn default() -> Self {
+                    #starting(#development_host)
+                }
+            }
+
+            impl #ident {
+                #[doc = #decl_doc]
+                #vis const #decl_constant: &'static #s::SettingSetDecl = &#decl;
+                #(#constants)*
+            }
+
+            impl #s::SettingSetValue for #ident {
+                fn decl(&self) -> &'static #s::SettingSetDecl {
+                    &#decl
+                }
+                fn read(&self, #field: #s::FieldIndex) -> #s::SettingValue {
+                    #read
+                }
+                fn write(
+                    &mut self,
+                    #field: #s::FieldIndex,
+                    #value: &#s::SettingValue,
+                ) -> ::core::result::Result<(), #s::KindMismatch> {
+                    #write
+                }
+                fn swap(
+                    &mut self,
+                    #field: #s::FieldIndex,
+                    #value: &mut #s::SettingValue,
+                ) -> ::core::result::Result<(), #s::KindMismatch> {
+                    #swap
+                }
+                fn clone_set(&self) -> ::std::boxed::Box<dyn #s::SettingSetValue> {
+                    ::std::boxed::Box::new(::core::clone::Clone::clone(self))
+                }
+                #keyed_methods
+            }
+
+            const _: () = {
+                #count_check
+                #checks
+            };
+        };
+    }
+}
+
+/// The checks at compile time: each type admitted, each number bounded and with its unit,
+/// each name in the grammar of the names of the engine.
+fn compile_checks(ident: &Ident, domain: &LitStr, fields: &[SettingField]) -> TokenStream {
+    let (s, r) = (settings_crate(), reflect_crate());
+    let mut checks = name_checks(
+        domain,
+        false,
+        &format!(
+            "the domain `{}` of `{ident}` is outside the grammar of names: segments \
+             `[a-z][a-z0-9_]*` joined by dots",
+            domain.value()
+        ),
+    );
+    let desc = quote!(<#ident as #r::Reflected>::TYPE_DESC);
+    for field in fields {
+        let name = &field.name;
+        let rank = usize::from(field.rank);
+        let ty = field.ty;
+        let span = ty.span();
+        let admitted_type = match (field.holder, holder_of(ty).1) {
+            (Holder::Keyed, Some(item)) => item,
+            _ => ty,
+        };
+        // The bound is checked where the type is written: a type outside the closed list is
+        // refused there, by name.
+        checks.extend(quote_spanned! {span =>
+            let _ = {
+                const fn admitted<T: #s::SettingType>() {}
+                admitted::<#admitted_type>
+            };
+        });
+        let field_desc = quote!(#desc.fields[#rank]);
+        checks.extend(check_at(
+            field.ident.span(),
+            &quote!(
+                !::core::matches!(
+                    #field_desc.item_kind,
+                    #r::ValueKind::Int { .. } | #r::ValueKind::Float { .. }
+                ) || #field_desc.range.is_some()
+            ),
+            &format!(
+                "the setting `{name}` holds numbers without bounds: `#[reflect(range(a..=b))]`, \
+                 both bounds given and included"
+            ),
+        ));
+        checks.extend(check_at(
+            field.ident.span(),
+            &quote!(
+                !::core::matches!(
+                    #field_desc.item_kind,
+                    #r::ValueKind::Int { .. } | #r::ValueKind::Float { .. } | #r::ValueKind::Rate
+                ) || #field_desc.unit.is_some()
+            ),
+            &format!(
+                "the setting `{name}` holds numbers without a unit: `#[reflect(unit = \"…\")]`, \
+                 `\"none\"` for a quantity without one"
+            ),
+        ));
+        let field_name = &field.field_name;
+        checks.extend(check_at(
+            field.field_name_span,
+            &quote!(#r::derive_support::is_name_segment(#field_name)),
+            &format!(
+                "the name `{}` of the setting `{name}` is outside `[a-z][a-z0-9_]*`",
+                field.field_name
+            ),
+        ));
+        checks.extend(text_checks(field));
+    }
+    checks
+}
+
+/// The checks of the names an attribute of a setting writes: its set of keys, what its rule
+/// reads, what it rebuilds, its former names, its replacement, what it selects, what it
+/// reloads.
+fn text_checks(field: &SettingField) -> TokenStream {
+    let name = &field.name;
+    let attrs = &field.attrs;
+    let mut checks = TokenStream::new();
+    let mut segment = |text: &LitStr, what: &str| {
+        checks.extend(name_checks(
+            text,
+            false,
+            &format!(
+                "the {what} `{}` of the setting `{name}` is outside `[a-z][a-z0-9_]*`",
+                text.value()
+            ),
+        ));
+    };
+    if let Some(keys) = &attrs.keys {
+        segment(keys, "set of keys");
+    }
+    for rebuilt in attrs.rebuilds.iter().flatten() {
+        segment(rebuilt, "rebuilt part");
+    }
+    match &attrs.selects {
+        Some(SelectsAttr::Group(group)) => segment(group, "group of profiles"),
+        Some(SelectsAttr::Free(profile)) => segment(profile, "free profile"),
+        None => {}
+    }
+    if let Some(TakesEffectAttr::Reload {
+        target: ReloadTargetAttr::Resource(resource),
+        ..
+    }) = attrs.takes_effect.as_ref().map(|effect| &effect.value)
+    {
+        segment(resource, "reloaded resource");
+    }
+    let mut dotted = |text: &LitStr, family: bool, what: &str| {
+        checks.extend(name_checks(
+            text,
+            family,
+            &format!(
+                "the {what} `{}` of the setting `{name}` is outside the grammar of names: \
+                 segments `[a-z][a-z0-9_]*` joined by dots",
+                text.value()
+            ),
+        ));
+    };
+    if let Some(DefaultAttr::Derived { reads, .. }) =
+        attrs.default.as_ref().map(|default| &default.value)
+    {
+        for read in reads {
+            dotted(read, true, "read");
+        }
+    }
+    for former in attrs.renamed_from.iter().flatten() {
+        dotted(former, false, "former name");
+    }
+    if let Some((replaced_by, _)) = &attrs.deprecated {
+        dotted(replaced_by, false, "replacement");
+    }
+    checks
+}
+
+#[cfg(test)]
+mod tests;

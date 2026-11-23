@@ -1,0 +1,781 @@
+//! The proofs of the derivation, on sets written for the test: what a declaration accepted
+//! writes, where its default is written, and each refusal, whose text names the setting and
+//! the rule. A refusal of the expansion is an error the compiler shows at its place; a
+//! refusal at compile time is a check written in the code, whose text names the setting.
+//! (The place of an error is not readable here: outside a compiler, the spans of
+//! `proc-macro2` carry no position.)
+
+use syn::{DeriveInput, parse_quote};
+
+use super::derive;
+use crate::choice;
+
+/// `text` without its spaces, so that a search does not depend on how tokens are printed.
+fn compact(text: &str) -> String {
+    text.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// The text of the refusal of `input`; a failure when the derivation accepts it.
+fn refused(input: &DeriveInput) -> Result<String, String> {
+    match derive(input) {
+        Ok(_) => Err(format!("`{}` was accepted", input.ident)),
+        Err(error) => Ok(error
+            .into_iter()
+            .map(|error| error.to_string())
+            .collect::<Vec<_>>()
+            .join("\n")),
+    }
+}
+
+/// The code the derivation writes for `input`, as text.
+fn written(input: &DeriveInput) -> Result<String, String> {
+    derive(input)
+        .map(|code| code.to_string())
+        .map_err(|error| format!("`{}` was refused: {error}", input.ident))
+}
+
+/// Whether `text` holds `part`, spaces aside; the failure says both.
+fn holds(text: &str, part: &str) -> Result<(), String> {
+    if compact(text).contains(&compact(part)) {
+        Ok(())
+    } else {
+        Err(format!("`{part}` is not in: {text}"))
+    }
+}
+
+/// How many times `text` holds `part`, spaces aside.
+fn count(text: &str, part: &str) -> usize {
+    compact(text).matches(&compact(part)).count()
+}
+
+/// A set of one setting, its attribute `#[setting(…)]` given; `#[reflect(…)]` bounds it.
+fn one_setting(setting: proc_macro2::TokenStream) -> DeriveInput {
+    parse_quote! {
+        #[settings(domain = "shadow", group = "shadow_budget")]
+        struct ShadowSettings {
+            /// Cascades of the directional light, per world.
+            #[reflect(range(1..=8), unit = "count(cascades)")]
+            #[setting(#setting)]
+            cascades: u8,
+        }
+    }
+}
+
+#[test]
+fn accepted_declaration_writes_its_parts() -> Result<(), String> {
+    let input = one_setting(quote::quote! {
+        default = 4, machine = none, origin = "reasoning: a visual choice, not a capacity",
+        scope = track, sources = "project, platform, scene, user, session", writer = player,
+        takes_effect = reload(resource("shadow_atlas"), reason = "the atlas is made at start"),
+        rebuilds = ["gpu_memory"], since = "0.1", renamed_from = ["shadow.splits"],
+        deprecated(replaced_by = "shadow.cascade_count", removed_in = "0.4")
+    });
+    let code = written(&input)?;
+    // Valid Rust, whole.
+    syn::parse_str::<syn::File>(&code).map_err(|error| format!("{error}: {code}"))?;
+    for part in [
+        "static __T3DD_SETTINGS_DECL : :: t3dd_settings :: SettingSetDecl",
+        "domain : \"shadow\"",
+        "type_name : < ShadowSettings as :: t3dd_reflect :: Reflected > :: TYPE_DESC . stable_name",
+        "group : :: t3dd_settings :: GroupName :: Named (\"shadow_budget\")",
+        "name : \"shadow.cascades\"",
+        "path : & [0u32]",
+        "machine : :: t3dd_settings :: MachineRule :: None",
+        "origin : :: t3dd_settings :: DefaultOrigin :: Reasoning (\"a visual choice, not a capacity\")",
+        "sources : :: t3dd_settings :: SourceSet :: of (& [:: t3dd_settings :: Source :: Project , \
+         :: t3dd_settings :: Source :: Platform , :: t3dd_settings :: Source :: Scene , \
+         :: t3dd_settings :: Source :: User , :: t3dd_settings :: Source :: Session])",
+        "writer : :: t3dd_settings :: Writer :: Player",
+        "scope : :: t3dd_settings :: Scope :: Track",
+        "simulation : false",
+        "takes_effect : :: t3dd_settings :: TakesEffect :: Reload { target : :: t3dd_settings :: \
+         ReloadTarget :: Resource (\"shadow_atlas\") , reason : \"the atlas is made at start\" }",
+        "group : :: core :: option :: Option :: None",
+        "rebuilds : & [\"gpu_memory\"]",
+        "since : :: core :: option :: Option :: Some (\"0.1\")",
+        "renamed_from : & [\"shadow.splits\"]",
+        "deprecated : :: core :: option :: Option :: Some (:: t3dd_settings :: Deprecation { \
+         replaced_by : \"shadow.cascade_count\" , removed_in : \"0.4\" })",
+        "only_in : :: t3dd_settings :: OnlyIn :: All",
+        "const DECL : & 'static :: t3dd_settings :: SettingSetDecl = & __T3DD_SETTINGS_DECL",
+        "const CASCADES : :: t3dd_settings :: SettingRef = :: t3dd_settings :: SettingRef { set : \
+         & __T3DD_SETTINGS_DECL , field : :: t3dd_settings :: FieldIndex (0u16) , }",
+        "impl :: t3dd_settings :: SettingSetValue for ShadowSettings",
+        "0u16 => :: t3dd_settings :: SettingType :: swap_value (& mut self . cascades , value)",
+        "impl :: core :: default :: Default for ShadowSettings",
+    ] {
+        holds(&code, part)?;
+    }
+    // A set without a setting per key reads and writes no key: the trait's own answer.
+    if count(&code, "fn read_keyed") != 0 {
+        return Err(format!("a set without keys writes `read_keyed`: {code}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn default_exists_once() -> Result<(), String> {
+    // Each default is a value no other part of the expansion writes: it is found once, in
+    // the starting value of the set, which `Default` and the registry's `new_default` call.
+    let input: DeriveInput = parse_quote! {
+        #[settings(domain = "kit", group = none)]
+        struct KitSettings {
+            /// A fixed default.
+            #[reflect(range(0..=99_999), unit = "none")]
+            #[setting(default = 4321, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            fixed: u32,
+            /// A default by host.
+            #[reflect(range(0..=99_999), unit = "none")]
+            #[setting(default = by_host(development = 7001, shipped = 7002), machine = none,
+                      origin = "reasoning: a test", sources = "project", writer = author)]
+            by_host: u32,
+            /// A derived default.
+            #[reflect(range(0..=99_999), unit = "none")]
+            #[setting(default = derived(edge_rule, reads = ["memory.allowed_bytes"]),
+                      origin = "fact: memory.allowed_bytes", sources = "project",
+                      writer = author)]
+            derived: u32,
+            /// A default per key.
+            #[reflect(range(0..=99_999), unit = "none")]
+            #[setting(default = 6543, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author, keys = "kit_channels")]
+            level: KeyedSetting<u32>,
+        }
+    };
+    let code = written(&input)?;
+    for value in ["4321", "7001", "7002", "6543"] {
+        if count(&code, value) != 1 {
+            return Err(format!("the default `{value}` is not written once: {code}"));
+        }
+    }
+    // The rule is named once, in the declaration; the starting value runs it from there.
+    if count(&code, "edge_rule") != 1 {
+        return Err(format!("the rule is not named once: {code}"));
+    }
+    // The declaration carries no second copy of a fixed or by-host default.
+    holds(
+        &code,
+        "default : :: t3dd_settings :: DefaultRule :: Fixed ,",
+    )?;
+    holds(
+        &code,
+        "default : :: t3dd_settings :: DefaultRule :: ByHost ,",
+    )?;
+    holds(
+        &code,
+        "default : :: t3dd_settings :: DefaultRule :: Derived { rule : edge_rule , reads : & \
+         [\"memory.allowed_bytes\"] }",
+    )?;
+    // The values by host follow the profile of the host; `Default` is a development host's.
+    holds(
+        &code,
+        ":: core :: matches ! (context . profile , :: t3dd_base :: HostProfile :: ShippedGame)",
+    )?;
+    holds(&code, "if shipped { 7002 } else { 7001 }")?;
+    holds(
+        &code,
+        "fn default () -> Self { __t3dd_settings_starting (false) }",
+    )?;
+    // A derived default starts as its rule on a machine that tells nothing.
+    holds(&code, ":: t3dd_settings :: FactSet :: new ()")?;
+    holds(
+        &code,
+        "machine : :: t3dd_settings :: MachineRule :: Unstated",
+    )?;
+    // The setting per key starts every key at its default, and is read and written by key.
+    holds(
+        &code,
+        "level : :: t3dd_settings :: KeyedSetting :: new (6543)",
+    )?;
+    holds(&code, "name : \"kit.level.*\"")?;
+    holds(
+        &code,
+        "keys : :: core :: option :: Option :: Some (\"kit_channels\")",
+    )?;
+    holds(&code, "3u16 => self . level . read (key)")?;
+    holds(&code, "3u16 => self . level . write (key , value)")?;
+    Ok(())
+}
+
+#[test]
+fn fixed_default_without_machine_none_refused() -> Result<(), String> {
+    for setting in [
+        quote::quote! {
+            default = 4, origin = "reasoning: a choice", sources = "project", writer = author
+        },
+        quote::quote! {
+            default = by_host(development = 4, shipped = 2), origin = "reasoning: a choice",
+            sources = "project", writer = author
+        },
+    ] {
+        holds(
+            &refused(&one_setting(setting))?,
+            "the setting `shadow.cascades` has a fixed default without `machine = none` (DEC-105)",
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn scene_source_needs_track_scope() -> Result<(), String> {
+    holds(
+        &refused(&one_setting(quote::quote! {
+            default = 4, machine = none, origin = "reasoning: a choice",
+            sources = "project, scene", writer = author
+        }))?,
+        "the setting `shadow.cascades` takes the source `scene` without `scope = track`",
+    )?;
+    holds(
+        &refused(&one_setting(quote::quote! {
+            default = 4, machine = none, origin = "reasoning: a choice", scope = output,
+            sources = "scene", writer = author
+        }))?,
+        "(setting.not_per_track)",
+    )?;
+    holds(
+        &refused(&one_setting(quote::quote! {
+            default = 4, machine = none, origin = "reasoning: a choice", scope = user,
+            sources = "user, scene", writer = player
+        }))?,
+        "the setting `shadow.cascades` is per user profile: a scene sets nothing of a person, \
+         the source `scene` is refused with `scope = user`",
+    )
+}
+
+#[test]
+fn simulation_setting_is_per_track() -> Result<(), String> {
+    holds(
+        &refused(&one_setting(quote::quote! {
+            default = 4, machine = none, origin = "reasoning: a rule of the game",
+            sources = "project", writer = author, simulation
+        }))?,
+        "the setting `shadow.cascades` changes the simulation without `scope = track` (DEC-136)",
+    )?;
+    let code = written(&one_setting(quote::quote! {
+        default = 4, machine = none, origin = "reasoning: a rule of the game", scope = track,
+        sources = "project", writer = author, simulation
+    }))?;
+    holds(&code, "simulation : true")
+}
+
+/// A set of the domain `domain`, its one setting declared by `setting`.
+fn in_domain(domain: &str, setting: proc_macro2::TokenStream) -> DeriveInput {
+    parse_quote! {
+        #[settings(domain = #domain, group = none)]
+        struct FamilySettings {
+            /// A setting of the family.
+            #[setting(#setting)]
+            enabled: bool,
+        }
+    }
+}
+
+#[test]
+fn debug_setting_cannot_be_simulation() -> Result<(), String> {
+    let text = refused(&in_domain(
+        "debug.draw",
+        quote::quote! {
+            default = false, machine = none, origin = "reasoning: off by default",
+            scope = track, sources = "project, session", writer = author, simulation,
+            only_in = development
+        },
+    ))?;
+    holds(
+        &text,
+        "the setting `debug.draw.enabled` of the family `debug.*` is marked `simulation`: \
+         debugging never changes the simulation (DEC-144)",
+    )?;
+    // The same setting without the mark is accepted.
+    written(&in_domain(
+        "debug.draw",
+        quote::quote! {
+            default = false, machine = none, origin = "reasoning: off by default",
+            scope = track, sources = "project, session", writer = author, only_in = development
+        },
+    ))
+    .map(drop)
+}
+
+#[test]
+fn editor_settings_refuse_project_source() -> Result<(), String> {
+    for source in ["project", "platform", "scene"] {
+        let sources = format!("user, {source}");
+        let text = refused(&in_domain(
+            "editor",
+            quote::quote! {
+                default = true, machine = none, origin = "reasoning: a layout of the editor",
+                scope = track, sources = #sources, writer = player, only_in = development
+            },
+        ))?;
+        holds(
+            &text,
+            &format!(
+                "the setting `editor.enabled` of the family `editor.*` takes the source \
+                 `{source}`: the editor is never in the versioned project, its settings come \
+                 from the user and the session (setting.source_not_allowed)"
+            ),
+        )?;
+    }
+    // From the user and the session, per user profile: accepted.
+    written(&in_domain(
+        "editor",
+        quote::quote! {
+            default = true, machine = none, origin = "reasoning: a layout of the editor",
+            scope = user, sources = "user, session", writer = player, only_in = development
+        },
+    ))
+    .map(drop)
+}
+
+#[test]
+fn development_settings_absent_from_production() -> Result<(), String> {
+    // The macro's part: the mark reaches the declaration, which the registry reads to leave
+    // the setting out of a shipped game.
+    for (word, variant) in [
+        (Some("development"), "Development"),
+        (Some("test"), "Test"),
+        (Some("all"), "All"),
+        (None, "All"),
+    ] {
+        let only_in = word.map(|word| {
+            let word = syn::Ident::new(word, proc_macro2::Span::call_site());
+            quote::quote!(, only_in = #word)
+        });
+        let code = written(&in_domain(
+            "debug.draw",
+            quote::quote! {
+                default = false, machine = none, origin = "reasoning: off by default",
+                sources = "session", writer = author #only_in
+            },
+        ))?;
+        holds(
+            &code,
+            &format!("only_in : :: t3dd_settings :: OnlyIn :: {variant}"),
+        )?;
+    }
+    Ok(())
+}
+
+/// A set of one setting of type `ty`, bounded by the reflection.
+fn of_type(ty: syn::Type) -> DeriveInput {
+    parse_quote! {
+        #[settings(domain = "kit", group = none)]
+        struct KitSettings {
+            /// A setting of the type tested.
+            #[reflect(range(0..=9), unit = "none")]
+            #[setting(default = Default::default(), machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            value: #ty,
+        }
+    }
+}
+
+#[test]
+fn interior_mutability_refused() -> Result<(), String> {
+    for (ty, cell) in [
+        (parse_quote!(core::cell::Cell<u32>), "Cell"),
+        (parse_quote!(RefCell<u32>), "RefCell"),
+        (parse_quote!(std::sync::atomic::AtomicU32), "AtomicU32"),
+        (parse_quote!(Option<std::sync::Mutex<u32>>), "Mutex"),
+        (parse_quote!(SettingList<OnceLock<u32>>), "OnceLock"),
+    ] {
+        holds(
+            &refused(&of_type(ty))?,
+            &format!(
+                "the setting `kit.value` holds `{cell}`, whose value changes behind a shared \
+                 reference: a read of a setting is a plain load of a field"
+            ),
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn containers_outside_the_closed_list_refused() -> Result<(), String> {
+    for (ty, refusal) in [
+        (
+            parse_quote!(Option<Option<u32>>),
+            "an optional setting holds one value or none, never an optional one",
+        ),
+        (
+            parse_quote!(Option<SettingList<u32>>),
+            "an optional setting holds no list: an empty list already says none",
+        ),
+        (
+            parse_quote!(SettingList<Option<u32>>),
+            "a list of settings holds values of one admitted type, not containers",
+        ),
+        (
+            parse_quote!(Option<KeyedSetting<u8>>),
+            "a setting per key is a field of the set, never inside another value",
+        ),
+    ] {
+        holds(
+            &refused(&of_type(ty))?,
+            &format!("the setting `kit.value`: {refusal}"),
+        )?;
+    }
+    // A setting per key holds a scalar per key.
+    let input: DeriveInput = parse_quote! {
+        #[settings(domain = "kit", group = none)]
+        struct KitSettings {
+            /// A text per key.
+            #[setting(default = String::new(), machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author, keys = "kit_channels")]
+            label: KeyedSetting<String>,
+        }
+    };
+    holds(
+        &refused(&input)?,
+        "the setting `kit.label.*`: a setting per key holds a scalar per key, never a text",
+    )
+}
+
+#[test]
+fn setting_per_key_names_its_keys() -> Result<(), String> {
+    let input: DeriveInput = parse_quote! {
+        #[settings(domain = "journal", group = none)]
+        struct JournalSettings {
+            /// The level of each channel.
+            #[setting(default = 2, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            level: KeyedSetting<u8>,
+            /// One value, given a set of keys.
+            #[setting(default = 2, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author, keys = "journal_channels")]
+            depth: u8,
+        }
+    };
+    let text = refused(&input)?;
+    holds(
+        &text,
+        "the setting per key `journal.level.*` does not name its set of keys, known at the \
+         freeze: `keys = \"<set of keys>\"`",
+    )?;
+    holds(
+        &text,
+        "the setting `journal.depth` names a set of keys but holds one value",
+    )
+}
+
+#[test]
+fn reload_without_reason_refused() -> Result<(), String> {
+    for effect in [
+        quote::quote!(reload(module)),
+        quote::quote!(reload(host, reason = " ")),
+        quote::quote!(build),
+        quote::quote!(build(reason = "")),
+    ] {
+        holds(
+            &refused(&one_setting(quote::quote! {
+                default = 4, machine = none, origin = "reasoning: a choice",
+                sources = "project", writer = author, takes_effect = #effect
+            }))?,
+            "the setting `shadow.cascades` waits for a reload or a build without saying why",
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn incomplete_declarations_refused() -> Result<(), String> {
+    let input: DeriveInput = parse_quote! {
+        #[settings(domain = "kit")]
+        struct KitSettings {
+            #[setting(default = 1, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            undocumented: u8,
+            /// Nothing said.
+            undeclared: u8,
+            /// No default, no origin, no source, no writer.
+            #[setting(group = none)]
+            bare: u8,
+        }
+    };
+    let text = refused(&input)?;
+    for part in [
+        "the setting `kit.undocumented` has no description: write a `///` comment, in English",
+        "the field `undeclared` of `KitSettings` is not declared: every field of a set is a \
+         setting",
+        "the setting `kit.bare` has no default",
+        "the setting `kit.bare` does not say where its default comes from",
+        "the setting `kit.bare` does not say who may change it in a shipped game",
+        "the setting `kit.bare` admits no source besides its default: it would be a constant",
+        "the setting `kit.undocumented` has no group of render levels",
+    ] {
+        holds(&text, part)?;
+    }
+    // The field that says its group is not asked for one.
+    if text.contains("`kit.bare` has no group") {
+        return Err(format!("a field with its group is asked for one: {text}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn reflection_takes_no_second_default_nor_skip() -> Result<(), String> {
+    let input: DeriveInput = parse_quote! {
+        #[settings(domain = "kit", group = none)]
+        struct KitSettings {
+            /// A second default.
+            #[reflect(default = 3, range(0..=9), unit = "none")]
+            #[setting(default = 1, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            twice: u8,
+            /// Out of the reflection.
+            #[reflect(skip)]
+            #[setting(default = 1, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            hidden: u8,
+        }
+    };
+    let text = refused(&input)?;
+    holds(
+        &text,
+        "the default of `kit.twice` is written once, in `#[setting(default = …)]`",
+    )?;
+    holds(
+        &text,
+        "every field of a set is a setting: `skip` would take `kit.hidden` out of the reflection",
+    )
+}
+
+#[test]
+fn numbers_are_bounded_and_have_a_unit_at_compile_time() -> Result<(), String> {
+    let code = written(&one_setting(quote::quote! {
+        default = 4, machine = none, origin = "reasoning: a choice", sources = "project",
+        writer = author
+    }))?;
+    for part in [
+        "the setting `shadow.cascades` holds numbers without bounds: `#[reflect(range(a..=b))]`",
+        "the setting `shadow.cascades` holds numbers without a unit",
+        "< ShadowSettings as :: t3dd_reflect :: Reflected > :: TYPE_DESC . fields [0usize] . range \
+         . is_some ()",
+        "< ShadowSettings as :: t3dd_reflect :: Reflected > :: TYPE_DESC . fields . len () == 1usize",
+        "const fn admitted < T : :: t3dd_settings :: SettingType > () { } admitted :: < u8 >",
+        ":: t3dd_reflect :: derive_support :: is_name_segment (\"shadow\")",
+        ":: t3dd_reflect :: derive_support :: is_name_segment (\"cascades\")",
+    ] {
+        holds(&code, part)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn renamed_field_names_its_setting() -> Result<(), String> {
+    let input: DeriveInput = parse_quote! {
+        #[settings(domain = "shadow", group = none)]
+        struct ShadowSettings {
+            /// The edge of the atlas.
+            #[reflect(rename = "atlas_edge", range(256..=16384), unit = "px")]
+            #[setting(default = derived(atlas_edge_rule, reads = ["gpu.*", "memory.allowed_bytes"]),
+                      origin = "fact: gpu.memory_bytes", sources = "project, user, session",
+                      writer = player)]
+            atlas_size: u32,
+        }
+    };
+    let code = written(&input)?;
+    holds(&code, "name : \"shadow.atlas_edge\"")?;
+    holds(&code, "const ATLAS_SIZE")?;
+    // A family read names its segments, the `*` aside.
+    holds(
+        &code,
+        ":: t3dd_reflect :: derive_support :: is_name_segment (\"gpu\")",
+    )
+}
+
+#[test]
+fn attribute_forms_refused() -> Result<(), String> {
+    for (setting, refusal) in [
+        (
+            quote::quote!(origin = "guess: none"),
+            "an origin is `measure: <bench and result file>`",
+        ),
+        (
+            quote::quote!(sources = "project, disk"),
+            "`disk` is not a source",
+        ),
+        (
+            quote::quote!(sources = "user, user"),
+            "the source `user` is given twice",
+        ),
+        (
+            quote::quote!(machine = some),
+            "`machine = none` is the one value",
+        ),
+        (
+            quote::quote!(writer = nobody),
+            "this is `author` or `player`",
+        ),
+        (
+            quote::quote!(scope = world),
+            "this is a scope: `global`, `track`, `output` or `user`",
+        ),
+        (
+            quote::quote!(writer = player, writer = author),
+            "this key is given twice",
+        ),
+        (quote::quote!(colour = 3), "a setting takes `default`"),
+        (
+            quote::quote!(default = by_host(development = 1)),
+            "a default by host gives both values",
+        ),
+        (
+            quote::quote!(default = derived(rule, reads = [])),
+            "a derived default reads one fact or setting at least",
+        ),
+        (
+            quote::quote!(takes_effect = later),
+            "a setting takes effect at `next_boundary`",
+        ),
+        (
+            quote::quote!(selects = level("render")),
+            "a selector chooses a profile of a `group(\"…\")`",
+        ),
+        (
+            quote::quote!(deprecated(replaced_by = "kit.new")),
+            "a deprecation names its replacement and the version that removes it",
+        ),
+    ] {
+        holds(&refused(&one_setting(setting))?, refusal)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn set_shapes_refused() -> Result<(), String> {
+    for (input, refusal) in [
+        (
+            parse_quote! {
+                #[settings(domain = "kit", group = none)]
+                struct KitSettings<T> { value: T }
+            },
+            "a set of settings has no parameter",
+        ),
+        (
+            parse_quote! {
+                #[settings(domain = "kit", group = none)]
+                struct KitSettings(u8);
+            },
+            "a set of settings is a structure with named fields",
+        ),
+        (
+            parse_quote! {
+                #[settings(domain = "kit", group = none)]
+                enum KitSettings { On }
+            },
+            "a set of settings is a structure with named fields",
+        ),
+        (
+            parse_quote! {
+                #[settings(group = none)]
+                struct KitSettings {}
+            },
+            "a set of settings says its domain",
+        ),
+        (
+            parse_quote! {
+                #[settings(domain = "kit", group = none, owner = "me")]
+                struct KitSettings {}
+            },
+            "a set takes `domain`, `group` and `check`",
+        ),
+        (
+            parse_quote! {
+                #[settings(domain = "kit", group = none)]
+                struct KitSettings {
+                    /// Named like the declaration.
+                    #[setting(default = true, machine = none, origin = "reasoning: a test",
+                              sources = "project", writer = author)]
+                    decl: bool,
+                }
+            },
+            "would share its constant with the declaration of the set, `KitSettings::DECL`",
+        ),
+    ] {
+        holds(&refused(&input)?, refusal)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_set_checks_its_combinations_and_selects() -> Result<(), String> {
+    let input: DeriveInput = parse_quote! {
+        #[settings(domain = "render", group = "render_level", check = levels_valid)]
+        struct LevelSettings {
+            /// The level of rendering.
+            #[setting(default = high(), machine = none, origin = "reasoning: a test",
+                      sources = "project, user", writer = player,
+                      selects = group("render_level"), group = none)]
+            level: NameId,
+            /// A free profile.
+            #[setting(default = false, machine = none, origin = "reasoning: a test",
+                      sources = "session", writer = author, selects = free("demo"))]
+            demo: bool,
+        }
+    };
+    let code = written(&input)?;
+    for part in [
+        "check : :: core :: option :: Option :: Some (levels_valid as :: t3dd_settings :: SetCheck)",
+        "group : :: t3dd_settings :: GroupName :: Named (\"render_level\")",
+        "selects : :: core :: option :: Option :: Some (:: t3dd_settings :: Selects :: Group \
+         (\"render_level\"))",
+        "group : :: core :: option :: Option :: Some (:: t3dd_settings :: GroupName :: None)",
+        "selects : :: core :: option :: Option :: Some (:: t3dd_settings :: Selects :: Free \
+         (\"demo\"))",
+    ] {
+        holds(&code, part)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn choice_values_are_ranks_of_variants() -> Result<(), String> {
+    let input: DeriveInput = parse_quote! {
+        enum Policy { Clamp, Refuse = 7, HdrPq }
+    };
+    let code = choice::derive(&input)
+        .map(|code| code.to_string())
+        .map_err(|error| error.to_string())?;
+    syn::parse_str::<syn::File>(&code).map_err(|error| format!("{error}: {code}"))?;
+    for part in [
+        "impl :: t3dd_settings :: SettingType for Policy",
+        "Self :: Clamp => 0u16 , Self :: Refuse => 1u16 , Self :: HdrPq => 2u16 ,",
+        "0u16 => :: core :: result :: Result :: Ok (Self :: Clamp)",
+        "2u16 => :: core :: result :: Result :: Ok (Self :: HdrPq)",
+        "_ => :: core :: result :: Result :: Err (:: t3dd_settings :: KindMismatch)",
+    ] {
+        holds(&code, part)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn choice_shapes_refused() -> Result<(), String> {
+    for (input, refusal) in [
+        (
+            parse_quote! { enum Mode { Off, Level(u8) } },
+            "the variant `Level` of the closed choice `Mode` holds fields",
+        ),
+        (
+            parse_quote! { enum Mode {} },
+            "a closed choice has one variant at least",
+        ),
+        (
+            parse_quote! { struct Mode { on: bool } },
+            "a closed choice is an enumeration of variants without fields",
+        ),
+        (
+            parse_quote! { enum Mode<T> { Off, On(T) } },
+            "a closed choice has no parameter",
+        ),
+    ] {
+        let input: DeriveInput = input;
+        match choice::derive(&input) {
+            Ok(_) => return Err(format!("`{}` was accepted", input.ident)),
+            Err(error) => holds(&error.to_string(), refusal)?,
+        }
+    }
+    Ok(())
+}
