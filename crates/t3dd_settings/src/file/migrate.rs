@@ -1,0 +1,177 @@
+//! The migration of a file (`setting.file.migrate`, `docs/design/reglages.md` §3.11, §9): a
+//! file rewritten in the current format, each entry under a former name renamed, each entry
+//! of a setting the engine no longer knows dropped, and a report that says what was kept,
+//! renamed and dropped, with the value of each line dropped (EX-23).
+
+use t3dd_reflect::TextSpan;
+
+use crate::codes;
+use crate::file::json::{self, JsonKind};
+use crate::file::meaning::ValueReader;
+use crate::file::text::json_string;
+use crate::file::{FORMAT, FormatCheck, LineIndex, SettingsFileError, check_format};
+use crate::index::{DeclIndex, Lookup};
+
+/// The objects of the file around a value: the file, then `values` or `select`.
+const SECTION_DEPTH: usize = 2;
+
+/// An entry renamed.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RenamedEntry {
+    /// The former name, as written.
+    pub from: Box<str>,
+    /// The current name.
+    pub to: Box<str>,
+}
+
+/// An entry dropped, with the text of its value: the report keeps what the file loses.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct DroppedEntry {
+    /// Its name, as written.
+    pub name: Box<str>,
+    /// The text of its value, as written.
+    pub value: Box<str>,
+}
+
+/// What a migration did.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct MigrationReport {
+    /// The entries kept under their name: settings known, settings of a module the project
+    /// does not take.
+    pub kept: Vec<Box<str>>,
+    /// The entries renamed.
+    pub renamed: Vec<RenamedEntry>,
+    /// The entries dropped: no setting of this name, or a second entry of a setting.
+    pub dropped: Vec<DroppedEntry>,
+}
+
+impl MigrationReport {
+    /// Records the entry `name`, written as `value`, under the current names of `index`;
+    /// gives the name it keeps, or `None` when it is dropped. `seen` holds the names already
+    /// kept in the same table.
+    pub(crate) fn record(
+        &mut self,
+        index: &DeclIndex,
+        name: &str,
+        value: &str,
+        seen: &mut Vec<Box<str>>,
+    ) -> Option<Box<str>> {
+        let kept: Box<str> = match index.lookup(name) {
+            Lookup::Found { key, renamed } => {
+                Box::from(if renamed { index.name(key) } else { name })
+            }
+            Lookup::ModuleAbsent(_) => Box::from(name),
+            Lookup::Unknown => {
+                self.dropped.push(DroppedEntry {
+                    name: Box::from(name),
+                    value: Box::from(value),
+                });
+                return None;
+            }
+        };
+        if seen.contains(&kept) {
+            self.dropped.push(DroppedEntry {
+                name: Box::from(name),
+                value: Box::from(value),
+            });
+            return None;
+        }
+        if &*kept == name {
+            self.kept.push(kept.clone());
+        } else {
+            self.renamed.push(RenamedEntry {
+                from: Box::from(name),
+                to: kept.clone(),
+            });
+        }
+        seen.push(kept.clone());
+        Some(kept)
+    }
+}
+
+/// Migrates the file of the player `text`: the same layout as the writer's, the values as
+/// they were written. A file of a newer engine is refused, a text that is not JSON too.
+pub fn migrate_player_file(
+    text: &str,
+    index: &DeclIndex,
+) -> Result<(String, MigrationReport), SettingsFileError> {
+    let lines = LineIndex::new(text);
+    let depth = SECTION_DEPTH + ValueReader::new(index).max_value_depth();
+    let document = json::parse(text, depth).map_err(|error| {
+        let span = TextSpan {
+            start: error.at,
+            end: error.at,
+        };
+        SettingsFileError::Invalid(lines.error(codes::FILE_INVALID, span, error.message))
+    })?;
+    if document
+        .tokens
+        .first()
+        .is_none_or(|root| root.kind != JsonKind::Object)
+    {
+        return Err(SettingsFileError::Invalid(lines.error(
+            codes::FILE_INVALID,
+            TextSpan::NONE,
+            "a file of settings is an object",
+        )));
+    }
+    let mut report = MigrationReport::default();
+    let mut out = String::from("{\n  \"format\": ");
+    json_string(FORMAT, &mut out);
+    for key in document.members(0) {
+        let key_token = document.tokens[key];
+        let Some(value) = document.tokens.get(key + 1) else {
+            continue;
+        };
+        let name = document.text(&key_token);
+        if key_token.duplicate {
+            continue;
+        }
+        if name == "format" {
+            if value.kind == JsonKind::Text
+                && check_format(document.text(value)) == FormatCheck::TooNew
+            {
+                return Err(SettingsFileError::VersionTooNew);
+            }
+            continue;
+        }
+        out.push_str(",\n  ");
+        json_string(name, &mut out);
+        out.push_str(": ");
+        if !matches!(name, "values" | "select") || value.kind != JsonKind::Object {
+            out.push_str(lines.slice(value.span));
+            continue;
+        }
+        out.push('{');
+        let mut seen = Vec::new();
+        let mut first = true;
+        for entry in document.members(key + 1) {
+            let entry_token = document.tokens[entry];
+            let Some(entry_value) = document.tokens.get(entry + 1) else {
+                continue;
+            };
+            let written = lines.slice(entry_value.span);
+            let entry_name = document.text(&entry_token);
+            let kept = if entry_token.duplicate {
+                report.dropped.push(DroppedEntry {
+                    name: Box::from(entry_name),
+                    value: Box::from(written),
+                });
+                None
+            } else {
+                report.record(index, entry_name, written, &mut seen)
+            };
+            let Some(kept) = kept else {
+                continue;
+            };
+            out.push_str(if first { "\n    " } else { ",\n    " });
+            first = false;
+            json_string(&kept, &mut out);
+            out.push_str(": ");
+            out.push_str(written);
+        }
+        out.push_str(if first { "}" } else { "\n  }" });
+    }
+    out.push_str("\n}\n");
+    Ok((out, report))
+}

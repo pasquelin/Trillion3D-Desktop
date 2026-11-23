@@ -1441,10 +1441,13 @@ dependencies = [
  "allocation-counter",
  "t3dd_base",
  "t3dd_collections",
+ "t3dd_command",
  "t3dd_journal",
  "t3dd_math",
  "t3dd_reflect",
  "t3dd_settings_macros",
+ "toml_edit",
+ "zmij",
 ]
 
 [[package]]

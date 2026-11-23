@@ -1,0 +1,350 @@
+//! The text of a value, as a file holds it: the walk of the reflection (`Reflect::visit`) gives
+//! a plain value, written in JSON for the player's file and in TOML 1.0 for the files of the
+//! author. What is written is what the reader of the reflection reads back: a choice by the
+//! name of its variant, a rate by its text form, an empty optional value as `null` (JSON) or
+//! `{}` (TOML).
+
+use core::fmt::Write as _;
+
+use t3dd_base::{
+    AssetId, Rate, RawHandle, StableId, TIMECODE_TEXT_BYTES, Timecode, TimecodeFormat,
+};
+use t3dd_reflect::{CellCoords, FieldDesc, TypeDesc, TypeKind, ValueVisitor, VariantDesc};
+
+/// A value as a file writes it.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) enum Plain {
+    /// An empty optional value.
+    Null,
+    /// A boolean.
+    Bool(bool),
+    /// A signed integer.
+    Signed(i64),
+    /// An unsigned integer.
+    Unsigned(u64),
+    /// A float, and the width of its field.
+    Float(f64, u8),
+    /// A text.
+    Text(String),
+    /// A list.
+    List(Vec<Plain>),
+    /// A table, its keys in order.
+    Table(Vec<(String, Plain)>),
+}
+
+/// What an open composite of the walk holds.
+enum Open {
+    /// A list: its items.
+    List(Vec<Plain>),
+    /// A structure, a tuple or an enumeration: its fields, the variant, the name of the
+    /// next field.
+    Composite {
+        desc: &'static TypeDesc,
+        variant: Option<&'static VariantDesc>,
+        next: Option<&'static str>,
+        fields: Vec<(String, Plain)>,
+    },
+}
+
+/// Builds a `Plain` from the walk of a value.
+#[derive(Default)]
+pub(crate) struct PlainVisitor {
+    open: Vec<Open>,
+    done: Option<Plain>,
+}
+
+impl PlainVisitor {
+    /// The value walked, once the walk is over.
+    pub(crate) fn finish(self) -> Option<Plain> {
+        self.done
+    }
+
+    /// Puts a value where the walk is: an item of the open list, the field of the open
+    /// composite, or the whole value.
+    fn put(&mut self, value: Plain) {
+        match self.open.last_mut() {
+            Some(Open::List(items)) => items.push(value),
+            Some(Open::Composite { next, fields, .. }) => {
+                let name = next.take().unwrap_or_default();
+                fields.push((String::from(name), value));
+            }
+            None => self.done = Some(value),
+        }
+    }
+}
+
+/// The value of a composite that ends: a structure is a table of its fields; a tuple a list;
+/// a wrapper its field; a variant without data the text of its name, any other a table of one
+/// key, its name, whose value is its field, the list of its fields or their table.
+fn close_composite(
+    desc: &'static TypeDesc,
+    variant: Option<&'static VariantDesc>,
+    fields: Vec<(String, Plain)>,
+) -> Plain {
+    let shaped = |kind: TypeKind, wrapper: bool, fields: Vec<(String, Plain)>| {
+        if wrapper {
+            return fields
+                .into_iter()
+                .next()
+                .map_or(Plain::Null, |(_, value)| value);
+        }
+        match kind {
+            TypeKind::Tuple => Plain::List(fields.into_iter().map(|(_, value)| value).collect()),
+            _ => Plain::Table(fields),
+        }
+    };
+    match (desc.kind, variant) {
+        (TypeKind::Enum, Some(variant)) if variant.fields.is_empty() => {
+            Plain::Text(String::from(variant.name))
+        }
+        (TypeKind::Enum, Some(variant)) => Plain::Table(vec![(
+            String::from(variant.name),
+            shaped(variant.kind, variant.is_wrapper(), fields),
+        )]),
+        _ => shaped(desc.kind, desc.is_wrapper(), fields),
+    }
+}
+
+impl ValueVisitor for PlainVisitor {
+    fn begin_composite(&mut self, desc: &'static TypeDesc) {
+        self.open.push(Open::Composite {
+            desc,
+            variant: None,
+            next: None,
+            fields: Vec::new(),
+        });
+    }
+
+    fn variant(&mut self, chosen: &'static VariantDesc, _rank: usize) {
+        if let Some(Open::Composite { variant, .. }) = self.open.last_mut() {
+            *variant = Some(chosen);
+        }
+    }
+
+    fn field(&mut self, field: &'static FieldDesc, _rank: usize) {
+        if let Some(Open::Composite { next, .. }) = self.open.last_mut() {
+            *next = Some(field.name);
+        }
+    }
+
+    fn end_composite(&mut self) {
+        if let Some(Open::Composite {
+            desc,
+            variant,
+            fields,
+            ..
+        }) = self.open.pop()
+        {
+            let value = close_composite(desc, variant, fields);
+            self.put(value);
+        }
+    }
+
+    fn begin_list(&mut self, count: usize) {
+        self.open.push(Open::List(Vec::with_capacity(count)));
+    }
+
+    fn end_list(&mut self) {
+        if let Some(Open::List(items)) = self.open.pop() {
+            self.put(Plain::List(items));
+        }
+    }
+
+    fn none(&mut self) {
+        self.put(Plain::Null);
+    }
+
+    fn bool(&mut self, value: bool) {
+        self.put(Plain::Bool(value));
+    }
+
+    fn signed(&mut self, value: i64, _bits: u8) {
+        self.put(Plain::Signed(value));
+    }
+
+    fn unsigned(&mut self, value: u64, _bits: u8) {
+        self.put(Plain::Unsigned(value));
+    }
+
+    fn float(&mut self, value: f64, bits: u8) {
+        self.put(Plain::Float(value, bits));
+    }
+
+    fn text(&mut self, value: &str) {
+        self.put(Plain::Text(String::from(value)));
+    }
+
+    fn name(&mut self, value: &str) {
+        self.put(Plain::Text(String::from(value)));
+    }
+
+    fn stable_id(&mut self, value: StableId) {
+        self.put(Plain::Text(value.to_string()));
+    }
+
+    fn entity(&mut self, value: RawHandle) {
+        self.put(Plain::Text(value.to_string()));
+    }
+
+    fn world_position(&mut self, value: [f64; 3]) {
+        let bits = FLOAT_64_BITS;
+        self.put(Plain::List(
+            value.iter().map(|lane| Plain::Float(*lane, bits)).collect(),
+        ));
+    }
+
+    fn asset_ref(&mut self, value: AssetId) {
+        self.put(Plain::Text(value.to_string()));
+    }
+
+    fn rate(&mut self, value: Rate) {
+        self.put(Plain::Text(value.to_string()));
+    }
+
+    fn timecode(&mut self, value: Timecode, format: Option<TimecodeFormat>) {
+        let drop_frame = format.is_some_and(|format| format.drop_frame);
+        let mut out = [0_u8; TIMECODE_TEXT_BYTES];
+        let len = value.write_text(drop_frame, &mut out);
+        let text = out
+            .get(..len)
+            .and_then(|bytes| core::str::from_utf8(bytes).ok())
+            .unwrap_or_default();
+        self.put(Plain::Text(String::from(text)));
+    }
+
+    fn cell_key(&mut self, value: CellCoords) {
+        self.put(Plain::Text(value.to_string()));
+    }
+
+    fn text_key(&mut self, value: &str) {
+        self.put(Plain::Text(String::from(value)));
+    }
+}
+
+/// The width of a float of 64 bits: a world position, a number of a file of the author.
+pub(crate) const FLOAT_64_BITS: u8 = 64;
+
+/// The width of a float field of 32 bits: its shortest text is that of a 32-bit float.
+const FLOAT_32_BITS: u8 = 32;
+
+/// The shortest text of a finite float that reads back to the same value of its width, always
+/// with a point or an exponent, so that it reads back as a float.
+pub(crate) fn float_text(value: f64, bits: u8, out: &mut String) {
+    let mut buffer = zmij::Buffer::new();
+    let text = if bits == FLOAT_32_BITS {
+        // Narrowing wanted: the field holds a 32-bit float, widened exactly.
+        buffer.format_finite(value as f32)
+    } else {
+        buffer.format_finite(value)
+    };
+    out.push_str(text);
+    if !text.contains(['.', 'e', 'E']) {
+        out.push_str(".0");
+    }
+}
+
+/// Writes `text` as a JSON string (RFC 8259): `"`, `\` and the control characters escaped.
+pub(crate) fn json_string(text: &str, out: &mut String) {
+    out.push('"');
+    for letter in text.chars() {
+        match letter {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            control if control < ' ' => {
+                // Writing into a `String` cannot fail.
+                let _ = write!(out, "\\u{:04x}", u32::from(control));
+            }
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+}
+
+/// Writes `value` in JSON, on one line.
+pub(crate) fn json_value(value: &Plain, out: &mut String) {
+    match value {
+        Plain::Null => out.push_str("null"),
+        Plain::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
+        Plain::Signed(value) => {
+            let _ = write!(out, "{value}");
+        }
+        Plain::Unsigned(value) => {
+            let _ = write!(out, "{value}");
+        }
+        Plain::Float(value, bits) => float_text(*value, *bits, out),
+        Plain::Text(text) => json_string(text, out),
+        Plain::List(items) => {
+            out.push('[');
+            for (at, item) in items.iter().enumerate() {
+                if at > 0 {
+                    out.push_str(", ");
+                }
+                json_value(item, out);
+            }
+            out.push(']');
+        }
+        Plain::Table(fields) => {
+            out.push('{');
+            for (at, (key, item)) in fields.iter().enumerate() {
+                if at > 0 {
+                    out.push_str(", ");
+                }
+                json_string(key, out);
+                out.push_str(": ");
+                json_value(item, out);
+            }
+            out.push('}');
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn json(value: &Plain) -> String {
+        let mut out = String::new();
+        json_value(value, &mut out);
+        out
+    }
+
+    #[test]
+    fn floats_are_short_and_read_back_as_floats() {
+        let float = |value, bits| {
+            let mut out = String::new();
+            float_text(value, bits, &mut out);
+            out
+        };
+        assert_eq!(float(1.0, 64), "1.0");
+        assert_eq!(float(f64::from(0.1_f32), 32), "0.1");
+        assert_eq!(float(0.1, 64), "0.1");
+        let large = float(1e300, 64);
+        assert!(large.contains('e'), "{large}");
+        assert_eq!(large.parse::<f64>().ok(), Some(1e300));
+        assert_eq!(float(-2.5, 64), "-2.5");
+    }
+
+    #[test]
+    fn texts_are_escaped() {
+        let text = Plain::Text(String::from("a\"b\\c\n\u{1}\u{7f}é"));
+        assert_eq!(json(&text), "\"a\\\"b\\\\c\\n\\u0001\u{7f}é\"");
+    }
+
+    #[test]
+    fn tables_and_lists_stay_on_one_line() {
+        let value = Plain::Table(vec![
+            (String::from("named"), Plain::Text(String::from("studio"))),
+            (
+                String::from("a.b"),
+                Plain::List(vec![Plain::Unsigned(1), Plain::Float(0.5, 64)]),
+            ),
+        ]);
+        assert_eq!(json(&value), "{\"named\": \"studio\", \"a.b\": [1, 0.5]}");
+        assert_eq!(json(&Plain::Null), "null");
+    }
+}

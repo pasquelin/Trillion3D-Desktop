@@ -1,0 +1,1251 @@
+//! The files of the author, in TOML (`docs/design/reglages.md` §3.11), behind the option
+//! `author-files`: their syntax by `toml_edit`, which keeps the position of each value; their
+//! meaning by the reader of the reflection, one error per wrong entry; their edition, which
+//! keeps the comments and the order of the author and changes one line per value; their
+//! creation in TOML 1.0, the directive of the schema on the first line; their migration.
+
+use t3dd_base::NameKey;
+use t3dd_reflect::{TextSpan, ValueEvent};
+use toml_edit::{ArrayOfTables, Document, DocumentMut, Item, Key, Table, TableLike, Value};
+
+use crate::codes;
+use crate::fact::FactValue;
+use crate::file::meaning::{AUTO, EventSink, ValueReader, ValueSyntax};
+use crate::file::migrate::MigrationReport;
+use crate::file::toml_text::toml_value;
+use crate::file::{
+    FORMAT, FormatCheck, LineIndex, SettingsFileError, check_format, unknown_name_message,
+};
+use crate::index::{DeclIndex, Lookup, SettingKey};
+use crate::own::RegistrySettings;
+use crate::source::{
+    ConditionTest, EntryValue, FileCondition, FileEntry, FileError, FileLayer, FileLimit,
+    FileOrigin, KeptEntry, ParsedSettingsFile, ProfileDef,
+};
+use crate::value::SettingValue;
+
+/// The key of the identifier of the format.
+const FORMAT_KEY: &str = "format";
+/// The values.
+const VALUES: &str = "values";
+/// The choices of profiles.
+const SELECT: &str = "select";
+/// The order of the platforms, in the file of the project.
+const PLATFORMS: &str = "platforms";
+/// The key of the order, in `[platforms]`.
+const ORDER: &str = "order";
+/// The profiles.
+const PROFILES: &str = "profiles";
+/// The parent of a profile.
+const EXTENDS: &str = "extends";
+/// The free profiles a profile comes after.
+const AFTER: &str = "after";
+/// The conditions of a platform file.
+const MATCH: &str = "match";
+/// The limits of a platform file.
+const LIMITS: &str = "limits";
+/// The bounds of a limit or of a condition.
+const MIN: &str = "min";
+/// See `MIN`.
+const MAX: &str = "max";
+/// The conflicts a merge kept (DEC-188).
+pub(crate) const MERGE_CONFLICT: &str = "merge_conflict";
+/// The fields of a conflict.
+pub(crate) const CONFLICT_SECTION: &str = "section";
+/// See `CONFLICT_SECTION`.
+pub(crate) const CONFLICT_NAME: &str = "name";
+/// See `CONFLICT_SECTION`.
+pub(crate) const CONFLICT_BASE: &str = "base";
+/// See `CONFLICT_SECTION`.
+pub(crate) const CONFLICT_OURS: &str = "ours";
+/// See `CONFLICT_SECTION`.
+pub(crate) const CONFLICT_THEIRS: &str = "theirs";
+/// The greatest integer a float of 64 bits holds exactly: 2⁵³.
+const EXACT_FLOAT_INTEGER: u64 = 1 << f64::MANTISSA_DIGITS;
+/// The prefix of the directive of the schema, on the first line of a file the engine creates.
+const SCHEMA_DIRECTIVE: &str = "#:schema ";
+
+/// The sections a file of `layer` may hold.
+fn sections_of(layer: FileLayer) -> &'static [&'static str] {
+    match layer {
+        FileLayer::Project => &[VALUES, SELECT, PLATFORMS, PROFILES],
+        FileLayer::Platform(_) => &[MATCH, VALUES, SELECT, LIMITS],
+        FileLayer::EngineProfiles | FileLayer::ProjectProfiles => &[PROFILES],
+        FileLayer::User | FileLayer::UserProfile(_) | FileLayer::Scene(_) | FileLayer::Session => {
+            &[VALUES, SELECT]
+        }
+    }
+}
+
+/// A span of `toml_edit`, or none.
+fn span_of(range: Option<core::ops::Range<usize>>) -> TextSpan {
+    range.map_or(TextSpan::NONE, |range| TextSpan {
+        start: range.start,
+        end: range.end,
+    })
+}
+
+/// A node of the tree: a value, a table, or an array of tables.
+#[derive(Clone, Copy)]
+enum Node<'a> {
+    Value(&'a Value),
+    Table(&'a Table),
+    Tables(&'a ArrayOfTables),
+}
+
+impl<'a> Node<'a> {
+    fn of(item: &'a Item) -> Option<Self> {
+        match item {
+            Item::None => None,
+            Item::Value(value) => Some(Self::Value(value)),
+            Item::Table(table) => Some(Self::Table(table)),
+            Item::ArrayOfTables(tables) => Some(Self::Tables(tables)),
+        }
+    }
+
+    fn span(self) -> TextSpan {
+        match self {
+            Self::Value(value) => span_of(value.span()),
+            Self::Table(table) => span_of(table.span()),
+            Self::Tables(tables) => span_of(tables.span()),
+        }
+    }
+
+    /// The text, when the node is a string.
+    fn as_str(self) -> Option<&'a str> {
+        match self {
+            Self::Value(value) => value.as_str(),
+            _ => None,
+        }
+    }
+
+    /// Whether the node is an empty table, inline or not.
+    fn is_empty_table(self) -> bool {
+        match self {
+            Self::Value(Value::InlineTable(table)) => table.is_empty(),
+            Self::Table(table) => table.is_empty(),
+            _ => false,
+        }
+    }
+
+    /// Checks the node before it is read: no deeper than `max_depth` tables and lists, no
+    /// date (no setting holds one). By an explicit stack: the text never decides the depth
+    /// of a call.
+    fn check(self, max_depth: usize) -> Result<(), (TextSpan, &'static str)> {
+        let mut stack: Vec<(Node<'a>, usize)> = vec![(self, 0)];
+        while let Some((node, depth)) = stack.pop() {
+            let deeper = |stack: &mut Vec<(Node<'a>, usize)>, child: Node<'a>| {
+                if depth + 1 > max_depth {
+                    return Err((child.span(), "nested deeper than the setting holds"));
+                }
+                stack.push((child, depth + 1));
+                Ok(())
+            };
+            match node {
+                Self::Value(Value::Datetime(date)) => {
+                    return Err((span_of(date.span()), "a date is no value of a setting"));
+                }
+                Self::Value(Value::Array(array)) => {
+                    for item in array.iter() {
+                        deeper(&mut stack, Self::Value(item))?;
+                    }
+                }
+                Self::Value(Value::InlineTable(inline)) => {
+                    for (_, item) in inline.iter() {
+                        deeper(&mut stack, Self::Value(item))?;
+                    }
+                }
+                Self::Value(_) => {}
+                Self::Table(table) => {
+                    for (_, item) in table.iter() {
+                        if let Some(child) = Self::of(item) {
+                            deeper(&mut stack, child)?;
+                        }
+                    }
+                }
+                Self::Tables(tables) => {
+                    for each in tables.iter() {
+                        deeper(&mut stack, Self::Table(each))?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives the events of the node, in order. Called on a node checked: its depth is
+    /// bounded.
+    fn emit(self, out: &mut EventSink<'_>) {
+        let span = self.span();
+        match self {
+            Self::Value(value) => match value {
+                Value::String(text) => out(ValueEvent::Text(text.value()), span),
+                Value::Integer(number) => out(ValueEvent::Int(*number.value()), span),
+                Value::Float(number) => out(ValueEvent::Float(*number.value()), span),
+                Value::Boolean(flag) => out(ValueEvent::Bool(*flag.value()), span),
+                // Refused by `check` before any event.
+                Value::Datetime(_) => {}
+                Value::Array(array) => {
+                    out(ValueEvent::ListStart, span);
+                    for item in array.iter() {
+                        Self::Value(item).emit(out);
+                    }
+                    out(ValueEvent::ListEnd, span);
+                }
+                Value::InlineTable(inline) => {
+                    out(ValueEvent::TableStart, span);
+                    for (key, item) in inline.iter() {
+                        out(ValueEvent::Key(key), span_of(item.span()));
+                        Self::Value(item).emit(out);
+                    }
+                    out(ValueEvent::TableEnd, span);
+                }
+            },
+            Self::Table(table) => {
+                out(ValueEvent::TableStart, span);
+                for (key, item) in table.iter() {
+                    if let Some(child) = Self::of(item) {
+                        out(ValueEvent::Key(key), child.span());
+                        child.emit(out);
+                    }
+                }
+                out(ValueEvent::TableEnd, span);
+            }
+            Self::Tables(tables) => {
+                out(ValueEvent::ListStart, span);
+                for each in tables.iter() {
+                    Self::Table(each).emit(out);
+                }
+                out(ValueEvent::ListEnd, span);
+            }
+        }
+    }
+}
+
+/// The reading of one file of the author.
+struct AuthorReading<'t, 'i> {
+    lines: LineIndex<'t>,
+    values: ValueReader<'i>,
+    own: &'t RegistrySettings,
+    max_depth: usize,
+    errors: Vec<FileError>,
+}
+
+impl AuthorReading<'_, '_> {
+    fn error(&mut self, code: t3dd_base::ErrorCode, span: TextSpan, message: impl Into<Box<str>>) {
+        let error = self.lines.error(code, span, message);
+        self.errors.push(error);
+    }
+
+    /// The place of the key `name` of `table`, or of `fallback`.
+    fn key_place(&self, table: &dyn TableLike, name: &str, fallback: TextSpan) -> TextSpan {
+        table
+            .key(name)
+            .and_then(Key::span)
+            .map_or(fallback, |range| TextSpan {
+                start: range.start,
+                end: range.end,
+            })
+    }
+
+    /// Reads the value of `key` from `node`.
+    fn value(&mut self, key: SettingKey, node: Node<'_>) -> Option<EntryValue> {
+        if let Err((span, message)) = node.check(self.max_depth) {
+            self.error(codes::WRONG_TYPE, span, message);
+            return None;
+        }
+        let emit = |out: &mut EventSink<'_>| node.emit(out);
+        let syntax = ValueSyntax {
+            span: node.span(),
+            is_auto: node.as_str() == Some(AUTO),
+            is_empty_table: node.is_empty_table(),
+            emit: &emit,
+        };
+        let mut errors = Vec::new();
+        let read = self.values.read(key, &syntax, &mut errors);
+        for error in errors {
+            self.error(error.code, error.span, error.message);
+        }
+        read
+    }
+
+    /// The setting `name`: its key, or why there is none (an entry of an absent module is
+    /// added to `kept`).
+    fn setting(
+        &mut self,
+        name: &str,
+        span: TextSpan,
+        kept: &mut Vec<KeptEntry>,
+    ) -> Option<SettingKey> {
+        let index = self.values.index();
+        match index.lookup(name) {
+            Lookup::Found { key, .. } => Some(key),
+            Lookup::ModuleAbsent(_) => {
+                kept.push(KeptEntry {
+                    name: Box::from(name),
+                    at: self.lines.at(span),
+                });
+                None
+            }
+            Lookup::Unknown => {
+                let message = unknown_name_message(index, self.own, name);
+                self.error(codes::UNKNOWN, span, message);
+                None
+            }
+        }
+    }
+
+    /// Reads the entries of `table`, but the keys in `skip`, into `out`.
+    fn entries(
+        &mut self,
+        table: &dyn TableLike,
+        skip: &[&str],
+        out: &mut Vec<FileEntry>,
+        kept: &mut Vec<KeptEntry>,
+    ) {
+        for (name, item) in table.iter() {
+            if skip.contains(&name) {
+                continue;
+            }
+            let Some(node) = Node::of(item) else {
+                continue;
+            };
+            let span = self.key_place(table, name, node.span());
+            let Some(key) = self.setting(name, span, kept) else {
+                continue;
+            };
+            if let Some(value) = self.value(key, node) {
+                out.push(FileEntry {
+                    key,
+                    value,
+                    at: self.lines.at(span),
+                });
+            }
+        }
+    }
+
+    /// A name key of a profile or a platform.
+    fn name_key(&mut self, text: &str, span: TextSpan) -> Option<NameKey> {
+        match NameKey::new(text) {
+            Ok(key) => Some(key),
+            Err(_) => {
+                self.error(
+                    codes::FILE_INVALID,
+                    span,
+                    format!("`{text}` is not a name `[a-z][a-z0-9_]*` of 31 bytes at most"),
+                );
+                None
+            }
+        }
+    }
+
+    /// The names of a list of texts.
+    fn name_list(&mut self, node: Node<'_>) -> Option<Vec<NameKey>> {
+        let Node::Value(Value::Array(array)) = node else {
+            self.error(codes::FILE_INVALID, node.span(), "a list of names");
+            return None;
+        };
+        let mut names = Vec::with_capacity(array.len());
+        for item in array.iter() {
+            let span = span_of(item.span());
+            let Some(text) = item.as_str() else {
+                self.error(codes::FILE_INVALID, span, "a name, as a text");
+                return None;
+            };
+            names.push(self.name_key(text, span)?);
+        }
+        Some(names)
+    }
+
+    /// The selector a table `[profiles.<selector>]` names: a setting that selects, by its
+    /// name, or by the group or the free profile it selects.
+    fn selector(&mut self, name: &str, span: TextSpan) -> Option<SettingKey> {
+        let index = self.values.index();
+        if let Lookup::Found { key, .. } = index.lookup(name)
+            && index.decl(key).is_some_and(|decl| decl.selects.is_some())
+        {
+            return Some(key);
+        }
+        let found = (0..index.len())
+            .filter_map(|at| u32::try_from(at).ok().map(SettingKey))
+            .find(|key| {
+                index.decl(*key).is_some_and(|decl| match decl.selects {
+                    Some(
+                        crate::decl::Selects::Group(selected)
+                        | crate::decl::Selects::Free(selected),
+                    ) => selected == name,
+                    None => false,
+                })
+            });
+        if found.is_none() {
+            self.error(
+                codes::UNKNOWN,
+                span,
+                format!("`{name}`: no selector of this name"),
+            );
+        }
+        found
+    }
+
+    /// Reads `[profiles.<selector>.<name>]`.
+    fn profiles(&mut self, node: Node<'_>, parsed: &mut ParsedSettingsFile) {
+        let Some(selectors) = table_like(node) else {
+            self.error(codes::FILE_INVALID, node.span(), "`profiles` is a table");
+            return;
+        };
+        for (selector_name, item) in selectors.iter() {
+            let Some(by_name) = Node::of(item) else {
+                continue;
+            };
+            let span = self.key_place(selectors, selector_name, by_name.span());
+            let Some(selector) = self.selector(selector_name, span) else {
+                continue;
+            };
+            let Some(profiles) = table_like(by_name) else {
+                self.error(codes::FILE_INVALID, span, "a table of profiles");
+                continue;
+            };
+            for (profile_name, item) in profiles.iter() {
+                let Some(profile) = Node::of(item) else {
+                    continue;
+                };
+                let span = self.key_place(profiles, profile_name, profile.span());
+                let Some(name) = self.name_key(profile_name, span) else {
+                    continue;
+                };
+                let Some(content) = table_like(profile) else {
+                    self.error(codes::FILE_INVALID, span, "a profile is a table");
+                    continue;
+                };
+                let extends = match content.get(EXTENDS).and_then(Node::of) {
+                    Some(parent) => match parent.as_str() {
+                        Some(text) => self.name_key(text, parent.span()),
+                        None => {
+                            self.error(codes::FILE_INVALID, parent.span(), "a name, as a text");
+                            None
+                        }
+                    },
+                    None => None,
+                };
+                let after = match content.get(AFTER).and_then(Node::of) {
+                    Some(list) => self.name_list(list).unwrap_or_default(),
+                    None => Vec::new(),
+                };
+                let mut values = Vec::new();
+                self.entries(content, &[EXTENDS, AFTER], &mut values, &mut parsed.kept);
+                parsed.profiles.push(ProfileDef {
+                    selector,
+                    name,
+                    extends,
+                    after,
+                    values,
+                    at: self.lines.at(span),
+                });
+            }
+        }
+    }
+
+    /// Reads `[platforms] order`.
+    fn platforms(&mut self, node: Node<'_>, parsed: &mut ParsedSettingsFile) {
+        let Some(platforms) = table_like(node) else {
+            self.error(codes::FILE_INVALID, node.span(), "`platforms` is a table");
+            return;
+        };
+        for (name, item) in platforms.iter() {
+            let Some(child) = Node::of(item) else {
+                continue;
+            };
+            if name == ORDER {
+                parsed.platform_order = self.name_list(child);
+            } else {
+                let span = self.key_place(platforms, name, child.span());
+                self.error(
+                    codes::FILE_INVALID,
+                    span,
+                    format!("`{name}` is no key of `platforms`"),
+                );
+            }
+        }
+    }
+
+    /// A fact value of a condition.
+    fn fact_value(&mut self, node: Node<'_>) -> Option<FactValue> {
+        let Node::Value(value) = node else {
+            self.error(codes::FILE_INVALID, node.span(), "a value of a fact");
+            return None;
+        };
+        match value {
+            Value::String(text) => Some(FactValue::Text(Box::from(text.value().as_str()))),
+            Value::Boolean(flag) => Some(FactValue::Bool(*flag.value())),
+            Value::Integer(number) => match u64::try_from(*number.value()) {
+                Ok(count) => Some(FactValue::Unsigned(count)),
+                Err(_) => {
+                    self.error(codes::FILE_INVALID, node.span(), "a fact is never negative");
+                    None
+                }
+            },
+            Value::Float(number) => Some(FactValue::Float(*number.value())),
+            _ => {
+                self.error(codes::FILE_INVALID, node.span(), "a value of a fact");
+                None
+            }
+        }
+    }
+
+    /// A bound of a condition: a number.
+    fn bound(&mut self, node: Node<'_>) -> Option<f64> {
+        match node {
+            Node::Value(Value::Integer(number)) => {
+                let whole = *number.value();
+                if whole.unsigned_abs() <= EXACT_FLOAT_INTEGER {
+                    // Within 2⁵³ the conversion is exact.
+                    Some(whole as f64)
+                } else {
+                    self.error(
+                        codes::FILE_INVALID,
+                        node.span(),
+                        "a bound past 2^53, which a float does not hold exactly",
+                    );
+                    None
+                }
+            }
+            Node::Value(Value::Float(number)) => Some(*number.value()),
+            _ => {
+                self.error(codes::FILE_INVALID, node.span(), "a bound is a number");
+                None
+            }
+        }
+    }
+
+    /// Reads `[match]`.
+    fn conditions(&mut self, node: Node<'_>, parsed: &mut ParsedSettingsFile) {
+        let Some(conditions) = table_like(node) else {
+            self.error(codes::FILE_INVALID, node.span(), "`match` is a table");
+            return;
+        };
+        for (fact, item) in conditions.iter() {
+            let Some(child) = Node::of(item) else {
+                continue;
+            };
+            let span = self.key_place(conditions, fact, child.span());
+            let test = match table_like(child) {
+                Some(bounds) => {
+                    let min = bounds
+                        .get(MIN)
+                        .and_then(Node::of)
+                        .and_then(|bound| self.bound(bound));
+                    let max = bounds
+                        .get(MAX)
+                        .and_then(Node::of)
+                        .and_then(|bound| self.bound(bound));
+                    ConditionTest::Within { min, max }
+                }
+                None => match self.fact_value(child) {
+                    Some(value) => ConditionTest::Equals(value),
+                    None => continue,
+                },
+            };
+            parsed.conditions.push(FileCondition {
+                fact: Box::from(fact),
+                test,
+                at: self.lines.at(span),
+            });
+        }
+    }
+
+    /// Reads `[limits]`: `name = { min = …, max = … }`, each bound a value of the setting.
+    fn limits(&mut self, node: Node<'_>, parsed: &mut ParsedSettingsFile) {
+        let Some(limits) = table_like(node) else {
+            self.error(codes::FILE_INVALID, node.span(), "`limits` is a table");
+            return;
+        };
+        for (name, item) in limits.iter() {
+            let Some(child) = Node::of(item) else {
+                continue;
+            };
+            let span = self.key_place(limits, name, child.span());
+            let Some(key) = self.setting(name, span, &mut parsed.kept) else {
+                continue;
+            };
+            let Some(bounds) = table_like(child) else {
+                self.error(
+                    codes::FILE_INVALID,
+                    span,
+                    "a limit is `{ min = …, max = … }`",
+                );
+                continue;
+            };
+            let mut bound = |which: &str| {
+                let node = bounds.get(which).and_then(Node::of)?;
+                match self.value(key, node)? {
+                    EntryValue::Value(value) => Some(value),
+                    EntryValue::Auto => None,
+                }
+            };
+            let (min, max) = (bound(MIN), bound(MAX));
+            parsed.limits.push(FileLimit {
+                key,
+                min,
+                max,
+                at: self.lines.at(span),
+            });
+        }
+    }
+}
+
+/// The node as a table, inline or not.
+fn table_like(node: Node<'_>) -> Option<&dyn TableLike> {
+    match node {
+        Node::Value(Value::InlineTable(inline)) => Some(inline),
+        Node::Table(table) => Some(table),
+        _ => None,
+    }
+}
+
+/// The deepest value of a setting, and the tables around it in a file: a limit
+/// (`{ min = …, max = … }`) holds a value one table deeper.
+const LIMIT_DEPTH: usize = 1;
+
+/// Reads the file of the author `text`. Never panics: a text that is not TOML gives one error,
+/// at its place, and nothing else; any other fault gives one error per wrong entry, the file
+/// read to its end. A file of a newer engine is not read.
+pub fn parse_settings_file(
+    text: &str,
+    origin: FileOrigin,
+    index: &DeclIndex,
+    own: &RegistrySettings,
+) -> ParsedSettingsFile {
+    let layer = origin.layer;
+    let mut parsed = ParsedSettingsFile::new(origin);
+    let lines = LineIndex::new(text);
+    let document = match Document::parse(text) {
+        Ok(document) => document,
+        Err(error) => {
+            let span = span_of(error.span());
+            parsed
+                .errors
+                .push(lines.error(codes::FILE_INVALID, span, error.message()));
+            return parsed;
+        }
+    };
+    let mut values = ValueReader::new(index);
+    let max_depth = values.max_value_depth() + LIMIT_DEPTH;
+    let mut reading = AuthorReading {
+        lines,
+        values,
+        own,
+        max_depth,
+        errors: Vec::new(),
+    };
+    let root = document.as_table();
+    match root.get(FORMAT_KEY).and_then(Node::of) {
+        Some(node) => match node.as_str().map(check_format) {
+            Some(FormatCheck::Readable) => {}
+            Some(FormatCheck::TooNew) => {
+                reading.error(
+                    codes::FILE_VERSION_TOO_NEW,
+                    node.span(),
+                    "written by a newer engine: neither read nor written",
+                );
+                parsed.errors = reading.errors;
+                return parsed;
+            }
+            _ => reading.error(
+                codes::FILE_INVALID,
+                node.span(),
+                "not the identifier of this format",
+            ),
+        },
+        None => reading.error(
+            codes::FILE_INVALID,
+            TextSpan::NONE,
+            "the key `format` is missing",
+        ),
+    }
+    let allowed = sections_of(layer);
+    for (name, item) in root.iter() {
+        let Some(node) = Node::of(item) else {
+            continue;
+        };
+        if name == FORMAT_KEY || name == MERGE_CONFLICT {
+            continue;
+        }
+        let span = reading.key_place(root, name, node.span());
+        if !allowed.contains(&name) {
+            reading.error(
+                codes::FILE_INVALID,
+                span,
+                format!("`{name}` is no section of this file"),
+            );
+            continue;
+        }
+        match name {
+            VALUES | SELECT => match table_like(node) {
+                Some(entries) => {
+                    reading.entries(entries, &[], &mut parsed.values, &mut parsed.kept);
+                }
+                None => reading.error(codes::FILE_INVALID, span, format!("`{name}` is a table")),
+            },
+            PLATFORMS => reading.platforms(node, &mut parsed),
+            PROFILES => reading.profiles(node, &mut parsed),
+            MATCH => reading.conditions(node, &mut parsed),
+            _ => reading.limits(node, &mut parsed),
+        }
+    }
+    parsed.errors.append(&mut reading.errors);
+    parsed
+}
+
+/// A section of a file of the author, for an edit.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum FileSection {
+    /// `[values]`.
+    Values,
+    /// `[select]`.
+    Select,
+    /// `[profiles.<selector>.<name>]`.
+    Profile {
+        /// The selector, as the table names it.
+        selector: Box<str>,
+        /// The profile.
+        name: NameKey,
+    },
+}
+
+impl FileSection {
+    /// The path of its table.
+    fn path(&self) -> Vec<&str> {
+        match self {
+            Self::Values => vec![VALUES],
+            Self::Select => vec![SELECT],
+            Self::Profile { selector, name } => vec![PROFILES, selector, name.as_str()],
+        }
+    }
+}
+
+/// One change of a file of the author.
+#[derive(Clone, PartialEq, Debug)]
+pub enum FileEdit {
+    /// Sets the entry of `key`, in place when the section holds it already (under its name or
+    /// a former one), at the end of the section otherwise. In `values` or `select`, a conflict
+    /// a merge kept on that name is settled and removed.
+    Set {
+        /// The section.
+        section: FileSection,
+        /// The setting.
+        key: SettingKey,
+        /// Its value.
+        value: EntryValue,
+    },
+    /// Removes the entry of `key` from `section`, under any of its names.
+    Remove {
+        /// The section.
+        section: FileSection,
+        /// The setting.
+        key: SettingKey,
+    },
+    /// Sets the limit of `key` in `[limits]`.
+    SetLimit {
+        /// The setting.
+        key: SettingKey,
+        /// The least value.
+        min: Option<SettingValue>,
+        /// The greatest value.
+        max: Option<SettingValue>,
+    },
+    /// Removes the limit of `key`.
+    RemoveLimit {
+        /// The setting.
+        key: SettingKey,
+    },
+    /// Sets a condition of `[match]`.
+    SetCondition {
+        /// The fact.
+        fact: Box<str>,
+        /// Its test.
+        test: ConditionTest,
+    },
+    /// Removes a condition of `[match]`.
+    RemoveCondition {
+        /// The fact.
+        fact: Box<str>,
+    },
+    /// Writes `[platforms] order`.
+    SetOrder {
+        /// The platforms, in order.
+        order: Vec<NameKey>,
+    },
+    /// Sets the parent and the predecessors of a profile, creating it when it is absent.
+    SetProfileLinks {
+        /// The selector, as the table names it.
+        selector: Box<str>,
+        /// The profile.
+        name: NameKey,
+        /// Its parent.
+        extends: Option<NameKey>,
+        /// The free profiles it comes after.
+        after: Vec<NameKey>,
+    },
+    /// Removes a profile.
+    RemoveProfile {
+        /// The selector, as the table names it.
+        selector: Box<str>,
+        /// The profile.
+        name: NameKey,
+    },
+}
+
+/// An error of an edit that names a setting.
+fn value_error(index: &DeclIndex, key: SettingKey) -> SettingsFileError {
+    SettingsFileError::Value {
+        name: Box::from(index.name(key)),
+    }
+}
+
+/// The value of `key` as `toml_edit` holds it, written in TOML 1.0.
+fn toml_of(
+    values: &mut ValueReader<'_>,
+    key: SettingKey,
+    value: &EntryValue,
+) -> Result<Value, SettingsFileError> {
+    let index = values.index();
+    let plain = values
+        .plain_entry(key, value)
+        .ok_or_else(|| value_error(index, key))?;
+    let mut text = String::new();
+    toml_value(&plain, &mut text);
+    text.parse::<Value>().map_err(|_| value_error(index, key))
+}
+
+/// A text value.
+fn text_value(text: &str) -> Value {
+    Value::from(text)
+}
+
+/// The table at `path` under `root`, created when `create`: the tables on the way are
+/// implicit, so that the file shows one header, `[profiles.<selector>.<name>]`.
+fn table_at<'d>(root: &'d mut Table, path: &[&str], create: bool) -> Option<&'d mut Table> {
+    let mut at = root;
+    for (rank, part) in path.iter().enumerate() {
+        if !at.contains_key(part) {
+            if !create {
+                return None;
+            }
+            let mut fresh = Table::new();
+            fresh.set_implicit(rank + 1 < path.len());
+            at.insert(part, Item::Table(fresh));
+        }
+        at = at.get_mut(part)?.as_table_mut()?;
+    }
+    Some(at)
+}
+
+/// The key under which `table` holds the entry of `key`: its name or a former one.
+fn held_name(table: &Table, index: &DeclIndex, key: SettingKey) -> Option<String> {
+    table
+        .iter()
+        .map(|(name, _)| name)
+        .find(|name| matches!(index.lookup(name), Lookup::Found { key: found, .. } if found == key))
+        .map(String::from)
+}
+
+/// Puts `value` under `name` in `table`, keeping the place, the spaces and the comment of the
+/// value it replaces.
+fn put_value(table: &mut Table, name: &str, mut value: Value) {
+    match table.get_mut(name) {
+        Some(Item::Value(former)) => {
+            *value.decor_mut() = former.decor().clone();
+            *former = value;
+        }
+        Some(item) => *item = Item::Value(value),
+        None => {
+            table.insert(name, Item::Value(value));
+        }
+    }
+}
+
+/// Removes the conflicts a merge kept on `name` in `section`.
+fn settle_conflicts(document: &mut DocumentMut, section: &str, name: &str) {
+    let Some(Item::ArrayOfTables(conflicts)) = document.get_mut(MERGE_CONFLICT) else {
+        return;
+    };
+    conflicts.retain(|conflict| {
+        let field = |key| conflict.get(key).and_then(Item::as_str);
+        !(field(CONFLICT_SECTION) == Some(section) && field(CONFLICT_NAME) == Some(name))
+    });
+    if conflicts.is_empty() {
+        document.remove(MERGE_CONFLICT);
+    }
+}
+
+/// Applies `edit` to `document`.
+fn apply(
+    document: &mut DocumentMut,
+    edit: &FileEdit,
+    values: &mut ValueReader<'_>,
+) -> Result<(), SettingsFileError> {
+    let index = values.index();
+    match edit {
+        FileEdit::Set {
+            section,
+            key,
+            value,
+        } => {
+            let value = toml_of(values, *key, value)?;
+            let path = section.path();
+            let table = table_at(document.as_table_mut(), &path, true)
+                .ok_or_else(|| value_error(index, *key))?;
+            let name =
+                held_name(table, index, *key).unwrap_or_else(|| String::from(index.name(*key)));
+            put_value(table, &name, value);
+            if matches!(section, FileSection::Values | FileSection::Select) {
+                settle_conflicts(document, path.join(".").as_str(), &name);
+                if name != index.name(*key) {
+                    settle_conflicts(document, path.join(".").as_str(), index.name(*key));
+                }
+            }
+        }
+        FileEdit::Remove { section, key } => {
+            if let Some(table) = table_at(document.as_table_mut(), &section.path(), false) {
+                while let Some(name) = held_name(table, index, *key) {
+                    table.remove(&name);
+                }
+            }
+        }
+        FileEdit::SetLimit { key, min, max } => {
+            let mut bounds = toml_edit::InlineTable::new();
+            for (which, bound) in [(MIN, min), (MAX, max)] {
+                if let Some(bound) = bound {
+                    let bound = toml_of(values, *key, &EntryValue::Value(bound.clone()))?;
+                    bounds.insert(which, bound);
+                }
+            }
+            let table = table_at(document.as_table_mut(), &[LIMITS], true)
+                .ok_or_else(|| value_error(index, *key))?;
+            let name =
+                held_name(table, index, *key).unwrap_or_else(|| String::from(index.name(*key)));
+            put_value(table, &name, Value::InlineTable(bounds));
+        }
+        FileEdit::RemoveLimit { key } => {
+            if let Some(table) = table_at(document.as_table_mut(), &[LIMITS], false) {
+                while let Some(name) = held_name(table, index, *key) {
+                    table.remove(&name);
+                }
+            }
+        }
+        FileEdit::SetCondition { fact, test } => {
+            let value = match test {
+                ConditionTest::Equals(value) => fact_toml(value)
+                    .ok_or_else(|| SettingsFileError::Value { name: fact.clone() })?,
+                ConditionTest::Within { min, max } => {
+                    let mut bounds = toml_edit::InlineTable::new();
+                    for (which, bound) in [(MIN, min), (MAX, max)] {
+                        if let Some(bound) = bound {
+                            bounds.insert(which, number_toml(*bound));
+                        }
+                    }
+                    Value::InlineTable(bounds)
+                }
+            };
+            let table = table_at(document.as_table_mut(), &[MATCH], true)
+                .ok_or_else(|| SettingsFileError::Value { name: fact.clone() })?;
+            put_value(table, fact, value);
+        }
+        FileEdit::RemoveCondition { fact } => {
+            if let Some(table) = table_at(document.as_table_mut(), &[MATCH], false) {
+                table.remove(fact);
+            }
+        }
+        FileEdit::SetOrder { order } => {
+            let list: toml_edit::Array = order.iter().map(|name| name.as_str()).collect();
+            let table = table_at(document.as_table_mut(), &[PLATFORMS], true).ok_or_else(|| {
+                SettingsFileError::Value {
+                    name: Box::from(PLATFORMS),
+                }
+            })?;
+            put_value(table, ORDER, Value::Array(list));
+        }
+        FileEdit::SetProfileLinks {
+            selector,
+            name,
+            extends,
+            after,
+        } => {
+            let path = [PROFILES, selector, name.as_str()];
+            let table = table_at(document.as_table_mut(), &path, true).ok_or_else(|| {
+                SettingsFileError::Value {
+                    name: selector.clone(),
+                }
+            })?;
+            match extends {
+                Some(parent) => put_value(table, EXTENDS, text_value(parent.as_str())),
+                None => {
+                    table.remove(EXTENDS);
+                }
+            }
+            if after.is_empty() {
+                table.remove(AFTER);
+            } else {
+                let list: toml_edit::Array = after.iter().map(|name| name.as_str()).collect();
+                put_value(table, AFTER, Value::Array(list));
+            }
+        }
+        FileEdit::RemoveProfile { selector, name } => {
+            if let Some(table) = table_at(document.as_table_mut(), &[PROFILES, selector], false) {
+                table.remove(name.as_str());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A fact value in TOML.
+fn fact_toml(value: &FactValue) -> Option<Value> {
+    Some(match value {
+        FactValue::Bool(flag) => Value::from(*flag),
+        FactValue::Unsigned(count) => Value::from(i64::try_from(*count).ok()?),
+        FactValue::Float(number) => number_toml(*number),
+        FactValue::Text(text) => text_value(text),
+        FactValue::Absent | FactValue::Levels(_) => return None,
+    })
+}
+
+/// A number in TOML: its shortest text.
+fn number_toml(number: f64) -> Value {
+    let mut text = String::new();
+    crate::file::text::float_text(number, crate::file::text::FLOAT_64_BITS, &mut text);
+    text.parse::<Value>()
+        .unwrap_or_else(|_| Value::from(number))
+}
+
+/// Parses `text` for an edit, refusing a file of a newer engine.
+fn editable(text: &str) -> Result<DocumentMut, SettingsFileError> {
+    let document = Document::parse(text).map_err(|error| {
+        let lines = LineIndex::new(text);
+        SettingsFileError::Invalid(lines.error(
+            codes::FILE_INVALID,
+            span_of(error.span()),
+            error.message(),
+        ))
+    })?;
+    if document
+        .as_table()
+        .get(FORMAT_KEY)
+        .and_then(Item::as_str)
+        .is_some_and(|format| check_format(format) == FormatCheck::TooNew)
+    {
+        return Err(SettingsFileError::VersionTooNew);
+    }
+    Ok(document.into_mut())
+}
+
+/// Edits the file of the author `text`: only the lines of the entries changed change, the
+/// comments and the order of the author are kept.
+pub fn edit_settings_file(
+    text: &str,
+    edits: &[FileEdit],
+    index: &DeclIndex,
+) -> Result<String, SettingsFileError> {
+    let mut document = editable(text)?;
+    let mut values = ValueReader::new(index);
+    for edit in edits {
+        apply(&mut document, edit, &mut values)?;
+    }
+    Ok(document.to_string())
+}
+
+/// A new file of the author, in TOML 1.0: on its first line the directive of the schema
+/// `directive` (a path relative to the file; none when `setting.schema_directive` is off),
+/// then the format, then `edits`, the entries of each section sorted by name.
+pub fn new_settings_file(
+    directive: Option<&str>,
+    edits: &[FileEdit],
+    index: &DeclIndex,
+) -> Result<String, SettingsFileError> {
+    let mut document = DocumentMut::new();
+    document.insert(FORMAT_KEY, toml_edit::value(FORMAT));
+    if let Some(directive) = directive
+        && let Some(format) = document.as_table_mut().key_mut(FORMAT_KEY)
+    {
+        let mut format = format;
+        format
+            .leaf_decor_mut()
+            .set_prefix(format!("{SCHEMA_DIRECTIVE}{directive}\n"));
+    }
+    let mut sorted: Vec<&FileEdit> = edits.iter().collect();
+    sorted.sort_by(|a, b| sort_name(index, a).cmp(sort_name(index, b)));
+    let mut values = ValueReader::new(index);
+    for edit in sorted {
+        apply(&mut document, edit, &mut values)?;
+    }
+    let mut text = document.to_string();
+    // A table's header is separated from what precedes it by an empty line.
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    Ok(text)
+}
+
+/// The name an edit is sorted by in a new file.
+fn sort_name<'i>(index: &'i DeclIndex, edit: &'i FileEdit) -> &'i str {
+    match edit {
+        FileEdit::Set { key, .. }
+        | FileEdit::Remove { key, .. }
+        | FileEdit::SetLimit { key, .. }
+        | FileEdit::RemoveLimit { key } => index.name(*key),
+        FileEdit::SetCondition { fact, .. } | FileEdit::RemoveCondition { fact } => fact,
+        FileEdit::SetOrder { .. }
+        | FileEdit::SetProfileLinks { .. }
+        | FileEdit::RemoveProfile { .. } => "",
+    }
+}
+
+/// The path of the directive of the schema for a file at `file`, a path relative to the
+/// project: `../.t3dd/schema/settings.schema.json` for `settings/project.toml`.
+pub fn schema_directive(file: &str) -> String {
+    let depth = file.trim_matches('/').matches('/').count();
+    let mut path = "../".repeat(depth);
+    path.push_str(SCHEMA_FILE);
+    path
+}
+
+/// The schema of the settings, in the project (`setting.schema.generate`).
+const SCHEMA_FILE: &str = ".t3dd/schema/settings.schema.json";
+
+/// A conflict a merge kept in the file (`[[merge_conflict]]`, DEC-188).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct MergeConflictEntry {
+    /// The section: `values`, `select`, `profiles.<selector>.<name>`…
+    pub section: Box<str>,
+    /// The name of the entry.
+    pub name: Box<str>,
+    /// The text of the value in the common version, absent there when `None`.
+    pub base: Option<Box<str>>,
+    /// The text of our value, kept in the file.
+    pub ours: Option<Box<str>>,
+    /// The text of their value.
+    pub theirs: Option<Box<str>>,
+}
+
+/// The conflicts a merge kept in the file `text`: `setting.file.check` lists them, the CI
+/// (`setting.strict_files`) refuses a file that keeps one.
+pub fn merge_conflicts(text: &str) -> Result<Vec<MergeConflictEntry>, SettingsFileError> {
+    let document = editable(text)?;
+    let Some(Item::ArrayOfTables(conflicts)) = document.get(MERGE_CONFLICT) else {
+        return Ok(Vec::new());
+    };
+    Ok(conflicts
+        .iter()
+        .map(|conflict| {
+            let field = |key| conflict.get(key).and_then(Item::as_str).map(Box::from);
+            MergeConflictEntry {
+                section: field(CONFLICT_SECTION).unwrap_or_default(),
+                name: field(CONFLICT_NAME).unwrap_or_default(),
+                base: field(CONFLICT_BASE),
+                ours: field(CONFLICT_OURS),
+                theirs: field(CONFLICT_THEIRS),
+            }
+        })
+        .collect())
+}
+
+/// Migrates the file of the author `text`, in place: each entry under a former name renamed
+/// at its place, its comments kept; each entry of a setting the engine no longer knows
+/// dropped, with its value in the report; the entries of an absent module kept; the format
+/// brought to the current one.
+pub fn migrate_settings_file(
+    text: &str,
+    index: &DeclIndex,
+) -> Result<(String, MigrationReport), SettingsFileError> {
+    let mut document = editable(text)?;
+    let mut report = MigrationReport::default();
+    if let Some(Item::Value(format)) = document.get_mut(FORMAT_KEY) {
+        let mut current = Value::from(FORMAT);
+        *current.decor_mut() = format.decor().clone();
+        *format = current;
+    }
+    let root = document.as_table_mut();
+    for section in [VALUES, SELECT, LIMITS] {
+        if let Some(table) = root.get_mut(section).and_then(Item::as_table_like_mut) {
+            migrate_table(table, index, &[], &mut report);
+        }
+    }
+    if let Some(selectors) = root.get_mut(PROFILES).and_then(Item::as_table_like_mut) {
+        for (_, by_name) in selectors.iter_mut() {
+            let Some(profiles) = by_name.as_table_like_mut() else {
+                continue;
+            };
+            for (_, profile) in profiles.iter_mut() {
+                if let Some(profile) = profile.as_table_like_mut() {
+                    migrate_table(profile, index, &[EXTENDS, AFTER], &mut report);
+                }
+            }
+        }
+    }
+    Ok((document.to_string(), report))
+}
+
+/// Migrates the entries of one table, its order kept, the keys in `skip` untouched.
+fn migrate_table(
+    table: &mut dyn TableLike,
+    index: &DeclIndex,
+    skip: &[&str],
+    report: &mut MigrationReport,
+) {
+    let entries: Vec<(Key, Item)> = table
+        .iter()
+        .filter_map(|(name, item)| {
+            let (key, _) = table.get_key_value(name)?;
+            Some((key.clone(), item.clone()))
+        })
+        .collect();
+    table.clear();
+    let mut seen = Vec::new();
+    for (key, item) in entries {
+        let name = key.get();
+        if skip.contains(&name) {
+            table.entry_format(&key).or_insert(item);
+            continue;
+        }
+        let written = item.to_string();
+        let Some(kept) = report.record(index, name, written.trim(), &mut seen) else {
+            continue;
+        };
+        if &*kept == name {
+            table.entry_format(&key).or_insert(item);
+        } else {
+            let renamed = Key::new(&*kept).with_leaf_decor(key.leaf_decor().clone());
+            table.entry_format(&renamed).or_insert(item);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_directive_climbs_to_the_project() {
+        assert_eq!(
+            schema_directive("settings/project.toml"),
+            "../.t3dd/schema/settings.schema.json"
+        );
+        assert_eq!(
+            schema_directive("settings/platforms/small.toml"),
+            "../../.t3dd/schema/settings.schema.json"
+        );
+    }
+
+    #[test]
+    fn checks_refuse_dates_and_depth() {
+        let Ok(document) = Document::parse("a = [[1]]\nb = 1979-05-27\nc = [1]") else {
+            panic!("a document");
+        };
+        let root = document.as_table();
+        let node = |name| root.get(name).and_then(Node::of);
+        assert!(node("a").is_some_and(|node| node.check(1).is_err()));
+        assert!(node("a").is_some_and(|node| node.check(2).is_ok()));
+        assert!(node("b").is_some_and(|node| node.check(4).is_err()));
+        assert!(node("c").is_some_and(|node| node.check(1).is_ok()));
+    }
+}

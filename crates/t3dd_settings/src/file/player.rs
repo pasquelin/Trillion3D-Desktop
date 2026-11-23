@@ -1,0 +1,432 @@
+//! The file of the player, in JSON (`docs/design/reglages.md` §3.11, « Le fichier du joueur »):
+//! read by our reader, its values by the reader of the reflection; written whole by our
+//! writer, one key per line in the order of the registry, and every entry the last reading
+//! did not apply as written copied back as it was.
+
+use t3dd_base::ErrorCode;
+
+use crate::codes;
+use crate::decl::{Source, TakesEffect};
+use crate::file::json::{self, JsonDocument, JsonKind};
+use crate::file::meaning::{AUTO, EventSink, ValueReader, ValueSyntax};
+use crate::file::text::{json_string, json_value};
+use crate::file::{
+    FORMAT, FormatCheck, LineIndex, SettingsFileError, check_format, unknown_name_message,
+};
+use crate::index::{DeclIndex, Lookup, SettingKey};
+use crate::own::RegistrySettings;
+use crate::source::{
+    FileEntry, FileLayer, FileOrigin, FilePosition, KeptEntry, ParsedSettingsFile, SourceSnapshot,
+};
+use t3dd_reflect::TextSpan;
+
+/// The objects of the file around a value: the file itself, then `values` or `select`.
+const SECTION_DEPTH: usize = 2;
+
+/// The object of the file an entry is in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PlayerSection {
+    /// `values`.
+    Values,
+    /// `select`: the choices of profiles.
+    Select,
+}
+
+impl PlayerSection {
+    /// The key of the object.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Values => "values",
+            Self::Select => "select",
+        }
+    }
+}
+
+/// Why an entry of the file was not applied as written.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum KeptReason {
+    /// No setting of this name: a typing error, or a setting the engine removed.
+    Unknown,
+    /// A setting of a module the project does not take.
+    ModuleAbsent,
+    /// A value its setting refuses, with the code of the refusal.
+    Refused(ErrorCode),
+}
+
+/// An entry of the last file read, not applied as written: copied back as it was.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct KeptPlayerEntry {
+    /// Its object.
+    pub section: PlayerSection,
+    /// Its name, as written.
+    pub name: Box<str>,
+    /// The text of its value, as written.
+    pub text: Box<str>,
+    /// Why it was not applied.
+    pub reason: KeptReason,
+    /// The setting, for a value refused: a value the player chooses for it replaces the
+    /// entry.
+    pub key: Option<SettingKey>,
+    /// Where it was.
+    pub at: FilePosition,
+}
+
+/// What the writer copies back from the last file read: the entries not applied, the former
+/// names under which entries were applied, the object `meta`, the objects it does not know.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct KeptEntries {
+    entries: Vec<KeptPlayerEntry>,
+    renamed: Vec<(SettingKey, Box<str>)>,
+    meta: Option<Box<str>>,
+    others: Vec<(Box<str>, Box<str>)>,
+    too_new: bool,
+}
+
+impl KeptEntries {
+    /// The entries not applied, in the order they were read.
+    pub fn entries(&self) -> &[KeptPlayerEntry] {
+        &self.entries
+    }
+
+    /// The former name under which the entry of `key` was applied.
+    pub fn former_name(&self, key: SettingKey) -> Option<&str> {
+        self.renamed
+            .iter()
+            .find(|(held, _)| *held == key)
+            .map(|(_, name)| &**name)
+    }
+
+    /// The text of the object `meta`, as written.
+    pub fn meta(&self) -> Option<&str> {
+        self.meta.as_deref()
+    }
+
+    /// Whether the file was written by a newer engine: it is then never written.
+    pub fn is_too_new(&self) -> bool {
+        self.too_new
+    }
+}
+
+/// The source a file of `layer` feeds, for the check of its entries.
+fn source_of(layer: FileLayer) -> Source {
+    match layer {
+        FileLayer::Project | FileLayer::EngineProfiles | FileLayer::ProjectProfiles => {
+            Source::Project
+        }
+        FileLayer::Platform(_) => Source::Platform,
+        FileLayer::User | FileLayer::UserProfile(_) => Source::User,
+        FileLayer::Scene(_) => Source::Scene,
+        FileLayer::Session => Source::Session,
+    }
+}
+
+/// Reads the file of the player `text`. Never panics: a text that is not JSON gives one
+/// error, at its place, and nothing else; any other fault gives one error per wrong entry,
+/// the file read to its end. The entries not applied come back in `KeptEntries`, for the
+/// writer.
+pub fn parse_player_file(
+    text: &str,
+    origin: FileOrigin,
+    index: &DeclIndex,
+    own: &RegistrySettings,
+) -> (ParsedSettingsFile, KeptEntries) {
+    let source = source_of(origin.layer);
+    let mut parsed = ParsedSettingsFile::new(origin);
+    let mut kept = KeptEntries::default();
+    let lines = LineIndex::new(text);
+    let mut values = ValueReader::new(index);
+    let depth = SECTION_DEPTH + values.max_value_depth();
+    let document = match json::parse(text, depth) {
+        Ok(document) => document,
+        Err(error) => {
+            let span = TextSpan {
+                start: error.at,
+                end: error.at,
+            };
+            parsed
+                .errors
+                .push(lines.error(codes::FILE_INVALID, span, error.message));
+            return (parsed, kept);
+        }
+    };
+    let Some(root) = document
+        .tokens
+        .first()
+        .filter(|root| root.kind == JsonKind::Object)
+    else {
+        let span = document
+            .tokens
+            .first()
+            .map_or(TextSpan::NONE, |root| root.span);
+        parsed.errors.push(lines.error(
+            codes::FILE_INVALID,
+            span,
+            "a file of settings is an object",
+        ));
+        return (parsed, kept);
+    };
+    // The format first, wherever it is: a file of a newer engine is not read.
+    let format = document.members(0).find(|key| {
+        !document.tokens[*key].duplicate && document.text(&document.tokens[*key]) == "format"
+    });
+    match format.and_then(|key| document.tokens.get(key + 1)) {
+        Some(value) if value.kind == JsonKind::Text => match check_format(document.text(value)) {
+            FormatCheck::Readable => {}
+            FormatCheck::TooNew => {
+                parsed.errors.push(lines.error(
+                    codes::FILE_VERSION_TOO_NEW,
+                    value.span,
+                    "written by a newer engine: neither read nor written",
+                ));
+                kept.too_new = true;
+                return (parsed, kept);
+            }
+            FormatCheck::Foreign => parsed.errors.push(lines.error(
+                codes::FILE_INVALID,
+                value.span,
+                "not the identifier of this format",
+            )),
+        },
+        Some(value) => {
+            parsed
+                .errors
+                .push(lines.error(codes::FILE_INVALID, value.span, "the format is a text"))
+        }
+        None => parsed.errors.push(lines.error(
+            codes::FILE_INVALID,
+            root.span,
+            "the key `format` is missing",
+        )),
+    }
+    for key in document.members(0) {
+        let key_token = document.tokens[key];
+        let Some(value) = document.tokens.get(key + 1) else {
+            continue;
+        };
+        let name = document.text(&key_token);
+        if key_token.duplicate {
+            parsed.errors.push(lines.error(
+                codes::FILE_INVALID,
+                key_token.span,
+                "a key written twice in one object",
+            ));
+            continue;
+        }
+        let section = match name {
+            "format" => continue,
+            "meta" => {
+                kept.meta = Some(Box::from(lines.slice(value.span)));
+                continue;
+            }
+            "values" => PlayerSection::Values,
+            "select" => PlayerSection::Select,
+            other => {
+                parsed.errors.push(lines.error(
+                    codes::FILE_INVALID,
+                    key_token.span,
+                    format!("`{other}` is no object of a file of settings"),
+                ));
+                kept.others
+                    .push((Box::from(other), Box::from(lines.slice(value.span))));
+                continue;
+            }
+        };
+        if value.kind != JsonKind::Object {
+            parsed.errors.push(lines.error(
+                codes::FILE_INVALID,
+                value.span,
+                format!("`{name}` is an object"),
+            ));
+            continue;
+        }
+        let mut reading = Reading {
+            document: &document,
+            lines: &lines,
+            values: &mut values,
+            own,
+            source,
+            section,
+        };
+        for entry in document.members(key + 1) {
+            reading.entry(entry, &mut parsed, &mut kept);
+        }
+    }
+    (parsed, kept)
+}
+
+/// The reading of one object of entries.
+struct Reading<'r, 'i> {
+    document: &'r JsonDocument,
+    lines: &'r LineIndex<'r>,
+    values: &'r mut ValueReader<'i>,
+    own: &'r RegistrySettings,
+    source: Source,
+    section: PlayerSection,
+}
+
+impl Reading<'_, '_> {
+    /// Reads the member whose key is at `key`.
+    fn entry(&mut self, key: usize, parsed: &mut ParsedSettingsFile, kept: &mut KeptEntries) {
+        let document = self.document;
+        let key_token = document.tokens[key];
+        let Some(value) = document.tokens.get(key + 1).copied() else {
+            return;
+        };
+        let name = document.text(&key_token);
+        let at = self.lines.at(key_token.span);
+        if key_token.duplicate {
+            parsed.errors.push(self.lines.error(
+                codes::FILE_INVALID,
+                key_token.span,
+                format!("`{name}` is written twice"),
+            ));
+            return;
+        }
+        let mut keep = |reason, key: Option<SettingKey>| {
+            kept.entries.push(KeptPlayerEntry {
+                section: self.section,
+                name: Box::from(name),
+                text: Box::from(self.lines.slice(value.span)),
+                reason,
+                key,
+                at,
+            });
+        };
+        let index = self.values.index();
+        let (setting, renamed) = match index.lookup(name) {
+            Lookup::Found { key, renamed } => (key, renamed),
+            Lookup::ModuleAbsent(_) => {
+                parsed.kept.push(KeptEntry {
+                    name: Box::from(name),
+                    at,
+                });
+                keep(KeptReason::ModuleAbsent, None);
+                return;
+            }
+            Lookup::Unknown => {
+                parsed.errors.push(self.lines.error(
+                    codes::UNKNOWN,
+                    key_token.span,
+                    unknown_name_message(index, self.own, name),
+                ));
+                keep(KeptReason::Unknown, None);
+                return;
+            }
+        };
+        if let Some(decl) = index.decl(setting) {
+            let refusal = if !decl.sources.contains(self.source) {
+                Some(codes::SOURCE_NOT_ALLOWED)
+            } else if matches!(decl.takes_effect, TakesEffect::Build { .. }) {
+                Some(codes::BUILD_TIME)
+            } else {
+                None
+            };
+            if let Some(code) = refusal {
+                parsed
+                    .errors
+                    .push(self.lines.error(code, key_token.span, name));
+                keep(KeptReason::Refused(code), Some(setting));
+                return;
+            }
+        }
+        let emit = |out: &mut EventSink<'_>| {
+            document.emit(key + 1, out);
+        };
+        let syntax = ValueSyntax {
+            span: value.span,
+            is_auto: value.kind == JsonKind::Text && document.text(&value) == AUTO,
+            is_empty_table: false,
+            emit: &emit,
+        };
+        let mut errors = Vec::new();
+        match self.values.read(setting, &syntax, &mut errors) {
+            Some(entry) => {
+                parsed.values.push(FileEntry {
+                    key: setting,
+                    value: entry,
+                    at,
+                });
+                if renamed {
+                    kept.renamed.push((setting, Box::from(name)));
+                }
+            }
+            None => {
+                let code = errors.first().map_or(codes::WRONG_TYPE, |error| error.code);
+                for error in errors {
+                    parsed
+                        .errors
+                        .push(self.lines.error(error.code, error.span, error.message));
+                }
+                keep(KeptReason::Refused(code), Some(setting));
+            }
+        }
+    }
+}
+
+/// Writes the file of the player for the content `source`: the format, the object `meta`
+/// kept, then `values` and `select`, one key per line in the order of the registry, each
+/// followed by the entries of the last file read that were not applied, as they were
+/// written. An entry applied under a former name keeps that name. Refused for a file of a
+/// newer engine.
+pub fn write_player_file(
+    index: &DeclIndex,
+    source: &SourceSnapshot,
+    kept: &KeptEntries,
+    out: &mut String,
+) -> Result<(), SettingsFileError> {
+    if kept.too_new {
+        return Err(SettingsFileError::VersionTooNew);
+    }
+    let mut values = ValueReader::new(index);
+    out.push_str("{\n  \"format\": ");
+    json_string(FORMAT, out);
+    if let Some(meta) = &kept.meta {
+        out.push_str(",\n  \"meta\": ");
+        out.push_str(meta);
+    }
+    for section in [PlayerSection::Values, PlayerSection::Select] {
+        out.push_str(",\n  ");
+        json_string(section.as_str(), out);
+        out.push_str(": {");
+        let mut first = true;
+        let mut line = |out: &mut String| {
+            out.push_str(if first { "\n    " } else { ",\n    " });
+            first = false;
+        };
+        for (key, entry) in &source.values {
+            let selector = values.is_selector(*key);
+            if selector != (section == PlayerSection::Select) {
+                continue;
+            }
+            let name = kept.former_name(*key).unwrap_or_else(|| index.name(*key));
+            let Some(plain) = values.plain_entry(*key, &entry.value) else {
+                return Err(SettingsFileError::Value {
+                    name: Box::from(name),
+                });
+            };
+            line(out);
+            json_string(name, out);
+            out.push_str(": ");
+            json_value(&plain, out);
+        }
+        for entry in kept.entries.iter().filter(|entry| entry.section == section) {
+            // A value the player chose since replaces the refused one.
+            if entry.key.is_some_and(|key| source.get(key).is_some()) {
+                continue;
+            }
+            line(out);
+            json_string(&entry.name, out);
+            out.push_str(": ");
+            out.push_str(&entry.text);
+        }
+        out.push_str(if first { "}" } else { "\n  }" });
+    }
+    for (name, text) in &kept.others {
+        out.push_str(",\n  ");
+        json_string(name, out);
+        out.push_str(": ");
+        out.push_str(text);
+    }
+    out.push_str("\n}\n");
+    Ok(())
+}
