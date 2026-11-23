@@ -24,7 +24,7 @@ use crate::registry::types::{
 };
 use crate::registry::{
     Context, ContextName, Ctx, ImposedValues, Limit, Pending, Resolved, SettingsError,
-    SettingsRegistry, WaitingFact, beyond, copies_for, sorted_get,
+    SettingsRegistry, WaitingFact, beyond, copies_for, read_at, sorted_get, write_at,
 };
 use crate::source::{
     ConditionTest, EntryValue, FileError, FileLayer, PreparedSource, SourceEntry, SourceSnapshot,
@@ -184,11 +184,12 @@ impl SettingsRegistry {
                 suggestions: Default::default(),
             });
         };
-        let (kind, leaf, set, field, path, selects) = (
+        let (kind, leaf, set, field, key_slot, path, selects) = (
             info.kind,
             info.leaf,
             info.set,
             info.field,
+            info.key_slot,
             info.path,
             info.decl.selects,
         );
@@ -224,12 +225,11 @@ impl SettingsRegistry {
         let reference = self
             .reference_mut(set, ctx)
             .ok_or(Refusal::WrongType { expected: kind })?;
-        let former = reference.read(field);
-        reference
-            .write(field, value)
+        let former = read_at(&*reference, field, key_slot);
+        write_at(&mut *reference, field, key_slot, value)
             .map_err(|_| Refusal::WrongType { expected: kind })?;
         // The value in the canonical form of its kind (`120` for a rate is `120/1`).
-        let canonical = reference.read(field);
+        let canonical = read_at(&*reference, field, key_slot);
         let reflected: &dyn Reflect = &*reference;
         let bounded =
             resolve(reflected, &path).and_then(|leaf_value| check_bounds(leaf, leaf_value));
@@ -241,7 +241,7 @@ impl SettingsRegistry {
             (Err(error), _, _) => Err(bounds_refusal(error, kind, leaf)),
         };
         // The former value was read from this very field: it writes back.
-        if reference.write(field, &former).is_err() {
+        if write_at(&mut *reference, field, key_slot, &former).is_err() {
             return Err(Refusal::WrongType { expected: kind });
         }
         combined.map(|()| canonical)
@@ -1258,7 +1258,7 @@ impl SettingsRegistry {
         let Some(info) = self.info(key) else {
             return;
         };
-        let (set, field, scope) = (info.set, info.field, info.decl.scope);
+        let (set, field, key_slot, scope) = (info.set, info.field, info.key_slot, info.decl.scope);
         let Some(value) = self.running_at(key, ctx).cloned() else {
             return;
         };
@@ -1273,7 +1273,7 @@ impl SettingsRegistry {
                         out.changed_sets.push(set);
                     }
                     state.changed.mark(field);
-                    if state.reference.write(field, &value).is_err() {
+                    if write_at(&mut *state.reference, field, key_slot, &value).is_err() {
                         return;
                     }
                 }
@@ -1299,7 +1299,13 @@ impl SettingsRegistry {
                         continue;
                     }
                     for at in 0..count {
-                        self.push_delta(make(at), set, decl, field, value.clone(), number, deltas);
+                        self.push_delta(
+                            make(at),
+                            (set, decl, field, key_slot),
+                            value.clone(),
+                            number,
+                            deltas,
+                        );
                     }
                 }
             }
@@ -1307,25 +1313,24 @@ impl SettingsRegistry {
                 if let Some(context) = self.context_mut(ctx)
                     && let Some((_, reference)) =
                         context.references.iter_mut().find(|(held, _)| *held == set)
-                    && reference.write(field, &value).is_err()
+                    && write_at(&mut **reference, field, key_slot, &value).is_err()
                 {
                     return;
                 }
-                self.push_delta(ctx, set, decl, field, value, number, deltas);
+                self.push_delta(ctx, (set, decl, field, key_slot), value, number, deltas);
             }
         }
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one entry of a buffer and where it goes"
-    )]
     fn push_delta(
         &mut self,
         ctx: Ctx,
-        set: usize,
-        decl: &'static crate::decl::SettingSetDecl,
-        field: FieldIndex,
+        (set, decl, field, key_slot): (
+            usize,
+            &'static crate::decl::SettingSetDecl,
+            FieldIndex,
+            Option<u32>,
+        ),
         value: SettingValue,
         number: u64,
         deltas: &mut Vec<TrackDelta>,
@@ -1354,7 +1359,7 @@ impl SettingsRegistry {
             }
         };
         if let Some(delta) = deltas.get_mut(at) {
-            delta.push(set, decl, field, value);
+            delta.push(set, decl, (field, key_slot), value);
         }
     }
 
@@ -1542,16 +1547,18 @@ impl SettingsRegistry {
         order.sort_by_key(|key| self.info(*key).map(|info| info.topo));
         for key in order {
             let fresh = self.resolve(key, ctx);
-            let field = self.info(key).map(|info| (info.set, info.field));
+            let field = self
+                .info(key)
+                .map(|info| (info.set, info.field, info.key_slot));
             if let Some(held) = self.resolved_at_mut(key, ctx) {
                 *held = fresh;
             }
-            if let Some((set, field)) = field
+            if let Some((set, field, key_slot)) = field
                 && let Some(value) = self.resolved_at(key, ctx).map(|held| held.value.clone())
                 && let Some(context) = self.context_mut(ctx)
                 && let Some((_, reference)) =
                     context.references.iter_mut().find(|(held, _)| *held == set)
-                && reference.write(field, &value).is_err()
+                && write_at(&mut **reference, field, key_slot, &value).is_err()
             {
                 continue;
             }

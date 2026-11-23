@@ -110,6 +110,7 @@ pub const fn base(name: &'static str, path: &'static [u32]) -> SettingDecl {
         takes_effect: TakesEffect::NextBoundary,
         group: None,
         selects: None,
+        keys: None,
         rebuilds: &[],
         since: None,
         renamed_from: &[],
@@ -646,4 +647,5 @@ pub const ALL_SETS: &[(&str, &SettingSetDecl)] = &[
     ("task", &THROTTLE_SET),
     ("ui_access", &ACCESS_SET),
     ("audio", &AUDIO_SET),
+    ("kit", &crate::kit::KIT_SET),
 ];

@@ -328,6 +328,7 @@ const fn registry_setting(
         takes_effect: TakesEffect::NextBoundary,
         group: None,
         selects: None,
+        keys: None,
         rebuilds: &[],
         since: None,
         renamed_from: &[],

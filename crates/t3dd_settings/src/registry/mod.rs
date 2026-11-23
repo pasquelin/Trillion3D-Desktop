@@ -83,6 +83,8 @@ pub(crate) struct SettingInfo {
     pub(crate) decl: &'static SettingDecl,
     pub(crate) set: usize,
     pub(crate) field: FieldIndex,
+    /// For a setting per key: the rank of its key in its `KeyedSetting`.
+    pub(crate) key_slot: Option<u32>,
     pub(crate) leaf: &'static FieldDesc,
     pub(crate) path: FieldPath,
     pub(crate) kind: SettingKind,
@@ -107,6 +109,8 @@ pub(crate) struct SetState {
     pub(crate) module: usize,
     /// The key of each field; none for a setting absent from this host (`only_in`).
     pub(crate) keys: Vec<Option<SettingKey>>,
+    /// Every setting of the set, settings per key included.
+    pub(crate) members: Vec<SettingKey>,
     /// The running common values: what `current` gives, and where a write is checked.
     pub(crate) reference: Box<dyn SettingSetValue>,
     /// The fields of the reference changed by the last batch.
@@ -266,8 +270,13 @@ impl SettingsRegistry {
         self.settings.is_empty()
     }
 
-    /// The name of `key`.
-    pub fn name(&self, key: SettingKey) -> &'static str {
+    /// The name of `key`: for a setting per key, with its key.
+    pub fn name(&self, key: SettingKey) -> &str {
+        self.index.name(key)
+    }
+
+    /// The declared name of `key`: for a setting per key, with its `*`.
+    pub(crate) fn decl_name(&self, key: SettingKey) -> &'static str {
         self.settings
             .get(key.index())
             .map_or("", |info| info.decl.name)
@@ -1022,14 +1031,14 @@ pub(crate) fn copies_for(registry: &SettingsRegistry, ctx: Ctx) -> PublishedCopi
     let mut copies = PublishedCopies::default();
     for state in &registry.sets {
         let mut copy = state.reference.clone_set();
-        for (field, key) in state.keys.iter().enumerate() {
-            let (Ok(field), Some(key)) = (u16::try_from(field), key) else {
+        for key in &state.members {
+            let Some(info) = registry.info(*key) else {
                 continue;
             };
             let inner = registry.ctx_for(*key, ctx);
             if inner != Ctx::Common
                 && let Some(value) = registry.running_at(*key, inner)
-                && copy.write(FieldIndex(field), value).is_err()
+                && write_at(&mut *copy, info.field, info.key_slot, value).is_err()
             {
                 continue;
             }
@@ -1037,4 +1046,29 @@ pub(crate) fn copies_for(registry: &SettingsRegistry, ctx: Ctx) -> PublishedCopi
         copies.push(copy);
     }
     copies
+}
+
+/// The value of the setting at `field` of `set`, or of the key `slot` of a setting per key.
+pub(crate) fn read_at(
+    set: &dyn SettingSetValue,
+    field: FieldIndex,
+    slot: Option<u32>,
+) -> SettingValue {
+    match slot.and_then(|slot| usize::try_from(slot).ok()) {
+        Some(slot) => set.read_keyed(field, slot),
+        None => set.read(field),
+    }
+}
+
+/// Writes the setting at `field` of `set`, or the key `slot` of a setting per key.
+pub(crate) fn write_at(
+    set: &mut dyn SettingSetValue,
+    field: FieldIndex,
+    slot: Option<u32>,
+    value: &SettingValue,
+) -> Result<(), crate::value::KindMismatch> {
+    match slot.and_then(|slot| usize::try_from(slot).ok()) {
+        Some(slot) => set.write_keyed(field, slot, value),
+        None => set.write(field, value),
+    }
 }

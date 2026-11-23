@@ -26,6 +26,8 @@ struct DeltaEntry {
     set_rank: u32,
     set: &'static SettingSetDecl,
     field: FieldIndex,
+    /// For a setting per key: the rank of its key.
+    key: Option<u32>,
     value: SettingValue,
 }
 
@@ -68,13 +70,14 @@ impl TrackDelta {
         &mut self,
         set_rank: usize,
         set: &'static SettingSetDecl,
-        field: FieldIndex,
+        (field, key): (FieldIndex, Option<u32>),
         value: SettingValue,
     ) {
         self.entries.push(DeltaEntry {
             set_rank: u32::try_from(set_rank).unwrap_or(u32::MAX),
             set,
             field,
+            key,
             value,
         });
     }
@@ -82,7 +85,7 @@ impl TrackDelta {
     /// Sorts the entries by set and field and cuts them into runs, one per set.
     pub(crate) fn finish(&mut self) {
         self.entries
-            .sort_unstable_by_key(|entry| (entry.set_rank, entry.field));
+            .sort_unstable_by_key(|entry| (entry.set_rank, entry.field, entry.key));
         let mut start = 0;
         for end in 1..=self.entries.len() {
             let cut = self
@@ -154,15 +157,27 @@ impl TrackDelta {
         set: &'static SettingSetDecl,
         field: FieldIndex,
     ) -> Option<&SettingValue> {
+        self.value_of_key(set, field, None)
+    }
+
+    /// The value of the key of rank `key` of the setting per key at `field` of the set `set`;
+    /// with `None`, that of the field itself.
+    pub fn value_of_key(
+        &self,
+        set: &'static SettingSetDecl,
+        field: FieldIndex,
+        key: Option<u32>,
+    ) -> Option<&SettingValue> {
         self.entries
             .iter()
-            .find(|entry| core::ptr::eq(entry.set, set) && entry.field == field)
+            .find(|entry| core::ptr::eq(entry.set, set) && entry.field == field && entry.key == key)
             .map(|entry| &entry.value)
     }
 
     /// Applies the `run`-th set to `target`, its published copy: each changed field is moved
     /// in, its former value moved out into this buffer, and its bit marked in `changed`.
-    /// No allocation for a scalar or a text.
+    /// No allocation for a scalar, a text or a list; a key of a setting per key is written in
+    /// place, its setting sized at the freeze.
     pub fn apply_set(
         &mut self,
         run: usize,
@@ -173,7 +188,10 @@ impl TrackDelta {
             return Ok(());
         };
         for entry in self.entries.get_mut(start..end).into_iter().flatten() {
-            target.swap(entry.field, &mut entry.value)?;
+            match entry.key.and_then(|key| usize::try_from(key).ok()) {
+                Some(key) => target.write_keyed(entry.field, key, &entry.value)?,
+                None => target.swap(entry.field, &mut entry.value)?,
+            }
             changed.mark(entry.field);
         }
         Ok(())

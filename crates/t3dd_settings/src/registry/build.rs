@@ -5,15 +5,17 @@
 use core::fmt;
 use std::collections::BinaryHeap;
 
-use t3dd_base::{FieldPath, HostKind, HostProfile, KnownModule, ModuleName, MonotonicClock};
+use t3dd_base::{
+    FieldPath, HostKind, HostProfile, KnownModule, ModuleName, MonotonicClock, NameKey,
+};
 use t3dd_collections::FastMap;
 use t3dd_reflect::{FieldDesc, Reflect, TypeDesc, value_as};
 
 use crate::address::{Address, split_address};
 use crate::codes;
 use crate::decl::{
-    DefaultContext, DefaultRule, FieldBits, FieldIndex, GroupName, MachineRule, OnlyIn, Scope,
-    Selects, SettingDecl, SettingSetDecl, Source, TakesEffect,
+    DefaultContext, DefaultRule, FieldBits, GroupName, MachineRule, OnlyIn, Scope, Selects,
+    SettingDecl, SettingSetDecl, Source, TakesEffect,
 };
 use crate::fact::FactSet;
 use crate::index::{DeclIndex, IndexRefusal, Lookup, SettingKey};
@@ -22,7 +24,8 @@ use crate::registry::kind::{ScalarKind, SettingKind, Shape};
 use crate::registry::profiles::ProfileBook;
 use crate::registry::types::{Note, Position, Refusal};
 use crate::registry::{
-    Ctx, ModuleState, Resolved, SetState, SettingInfo, SettingsRegistry, own_set, scope_rank,
+    Ctx, ModuleState, Resolved, SetState, SettingInfo, SettingsRegistry, own_set, read_at,
+    scope_rank, write_at,
 };
 use crate::source::{
     EntryValue, FileError, FileLayer, ParsedSettingsFile, SourceEntry, SourceSnapshot, ValueOrigin,
@@ -63,8 +66,13 @@ pub enum SettingsError {
     NoReason(&'static str),
     /// A selector of the wrong kind, of its own group, or two selectors for one group.
     BadSelector(&'static str),
-    /// A cycle between derived defaults, derived facts and selectors, named by its settings.
-    Cycle(Vec<&'static str>),
+    /// A cycle through a derived fact, named by its settings and its fact.
+    FactCycle(Vec<&'static str>),
+    /// A cycle between derived defaults of settings or selectors, without a derived fact,
+    /// named by its settings.
+    DefaultCycle(Vec<&'static str>),
+    /// A setting per key whose set of keys no one declared.
+    UnknownKeySet(&'static str),
     /// A value of the command line refused, with the rank of its argument.
     CommandLine {
         /// The rank of the argument.
@@ -82,7 +90,8 @@ impl SettingsError {
     /// The stable code of the domain `setting`, when the error has one.
     pub fn code(&self) -> Option<t3dd_base::ErrorCode> {
         match self {
-            Self::Cycle(_) => Some(codes::FACT_CYCLE),
+            Self::FactCycle(_) => Some(codes::FACT_CYCLE),
+            Self::DefaultCycle(_) => Some(codes::DEFAULT_CYCLE),
             Self::CommandLine { refusal, .. } => refusal.code(),
             Self::UnknownTrack(_) => Some(codes::UNKNOWN_TRACK),
             Self::NotSimulation(_) => Some(codes::SOURCE_NOT_ALLOWED),
@@ -125,7 +134,15 @@ impl fmt::Display for SettingsError {
             }
             Self::NoReason(name) => write!(f, "`{name}` takes effect later without a reason"),
             Self::BadSelector(name) => write!(f, "`{name}` is not a valid selector"),
-            Self::Cycle(names) => write!(f, "a cycle of defaults: {}", names.join(" -> ")),
+            Self::FactCycle(names) => {
+                write!(f, "a cycle through a derived fact: {}", names.join(" -> "))
+            }
+            Self::DefaultCycle(names) => {
+                write!(f, "a cycle of defaults: {}", names.join(" -> "))
+            }
+            Self::UnknownKeySet(name) => {
+                write!(f, "`{name}` is per key of a set of keys no one declared")
+            }
             Self::CommandLine { argument, refusal } => {
                 write!(f, "argument {argument} refused: {refusal:?}")
             }
@@ -179,6 +196,7 @@ pub struct SettingsBuilder {
     sets: Vec<(ModuleName, &'static SettingSetDecl, Vec<SettingKey>)>,
     facts: FactSet,
     derived_facts: Vec<(&'static str, &'static [&'static str])>,
+    key_sets: Vec<(&'static str, Vec<NameKey>)>,
     files: Vec<ParsedSettingsFile>,
     command_line: Vec<CommandLineSetting>,
     error: Option<SettingsError>,
@@ -200,6 +218,7 @@ impl SettingsBuilder {
             sets: Vec::new(),
             facts: FactSet::new(),
             derived_facts: Vec::new(),
+            key_sets: Vec::new(),
             files: Vec::new(),
             command_line: Vec::new(),
             error: None,
@@ -223,13 +242,27 @@ impl SettingsBuilder {
         }
         let shipped = is_shipped(self.profile);
         let keep = move |setting: &SettingDecl| !shipped || setting.only_in == OnlyIn::All;
-        let keys = self
-            .index
-            .add_set(module, set, keep)
-            .map_err(|refusal| match refusal {
-                IndexRefusal::BadName(name) => SettingsError::BadName(name),
-                IndexRefusal::Duplicate(name) => SettingsError::Duplicate(name),
-            })?;
+        if let Some(setting) = set.settings.iter().find(|setting| {
+            setting
+                .keys
+                .is_some_and(|name| !self.key_sets.iter().any(|(held, _)| *held == name))
+        }) {
+            return Err(SettingsError::UnknownKeySet(setting.name));
+        }
+        let key_sets = &self.key_sets;
+        let keys_of = |name: &str| {
+            key_sets
+                .iter()
+                .find(|(held, _)| *held == name)
+                .map_or_else(Vec::new, |(_, keys)| keys.clone())
+        };
+        let keys =
+            self.index
+                .add_set(module, set, keep, keys_of)
+                .map_err(|refusal| match refusal {
+                    IndexRefusal::BadName(name) => SettingsError::BadName(name),
+                    IndexRefusal::Duplicate(name) => SettingsError::Duplicate(name),
+                })?;
         self.sets.push((module, set, keys));
         Ok(())
     }
@@ -260,6 +293,15 @@ impl SettingsBuilder {
                 domain: set.domain,
                 module,
             })
+        }
+    }
+
+    /// Declares the set of keys `name` (`journal_channels`), known at the freeze: a setting
+    /// per key of this set gets one setting per key, in this order. Declared before the sets
+    /// that use it; declared again, it keeps its first keys.
+    pub fn declare_keys(&mut self, name: &'static str, keys: &[NameKey]) {
+        if !self.key_sets.iter().any(|(held, _)| *held == name) {
+            self.key_sets.push((name, keys.to_vec()));
         }
     }
 
@@ -467,14 +509,17 @@ impl SettingsRegistry {
             let Some((_, field)) = self.index.location(key) else {
                 continue;
             };
-            if let Some(slot) = by_field.get_mut(field.index()) {
+            let key_slot = self.index.key_slot(key);
+            if key_slot.is_none()
+                && let Some(slot) = by_field.get_mut(field.index())
+            {
                 *slot = Some(key);
             }
             let setting = &decl.settings[field.index()];
             let (leaf, path) =
                 leaf_of(type_desc, setting.path).ok_or(SettingsError::BadPath(setting.name))?;
             let kind =
-                SettingKind::of_field(leaf).ok_or(SettingsError::TypeNotAdmitted(setting.name))?;
+                kind_of(setting, leaf).ok_or(SettingsError::TypeNotAdmitted(setting.name))?;
             check_selector(setting, kind, decl.group_of(field))?;
             let slot = match scope_rank(setting.scope) {
                 Some(rank) => {
@@ -488,12 +533,13 @@ impl SettingsRegistry {
                 decl: setting,
                 set,
                 field,
+                key_slot,
                 leaf,
                 path,
                 kind,
                 group: decl.group_of(field),
                 slot,
-                declared: reference.read(field),
+                declared: read_at(&*reference, field, key_slot),
                 topo: 0,
                 dependents: Vec::new(),
                 reads_settings: Vec::new(),
@@ -505,6 +551,7 @@ impl SettingsRegistry {
             decl,
             module: module_rank,
             keys: by_field,
+            members: keys.to_vec(),
             reference,
             changed: FieldBits::for_fields(decl.settings.len()),
             scoped,
@@ -566,7 +613,7 @@ impl SettingsRegistry {
                 // From the setting the fact reads, follow what reads it, down to a rule that
                 // reads the fact.
                 let mut seen = vec![false; self.settings.len()];
-                let mut stack = vec![(key, vec![self.name(key)])];
+                let mut stack = vec![(key, vec![self.decl_name(key)])];
                 while let Some((at, chain)) = stack.pop() {
                     let Some(info) = self.info(at) else {
                         continue;
@@ -579,7 +626,7 @@ impl SettingsRegistry {
                         let mut cycle = chain.clone();
                         cycle.push(fact);
                         cycle.push(read);
-                        return Err(SettingsError::Cycle(cycle));
+                        return Err(SettingsError::FactCycle(cycle));
                     }
                     if seen[at.index()] {
                         continue;
@@ -589,7 +636,7 @@ impl SettingsRegistry {
                     // reads the fact through a setting.
                     for dependent in &info.dependents {
                         let mut next = chain.clone();
-                        next.push(self.name(*dependent));
+                        next.push(self.decl_name(*dependent));
                         stack.push((*dependent, next));
                     }
                 }
@@ -635,7 +682,7 @@ impl SettingsRegistry {
         if left.is_empty() {
             Ok(())
         } else {
-            Err(SettingsError::Cycle(left))
+            Err(SettingsError::DefaultCycle(left))
         }
     }
 
@@ -812,15 +859,19 @@ impl SettingsRegistry {
     /// Writes the resolved values into the references of the sets.
     fn fill_references(&mut self) {
         for state in &mut self.sets {
-            for (field, key) in state.keys.iter().enumerate() {
-                let held = key.and_then(|key| self.common.get(key.index()));
-                let (Ok(field), Some(held)) = (u16::try_from(field), held) else {
+            for key in &state.members {
+                let (Some(info), Some(held)) =
+                    (self.settings.get(key.index()), self.common.get(key.index()))
+                else {
                     continue;
                 };
-                if state
-                    .reference
-                    .write(FieldIndex(field), &held.value)
-                    .is_err()
+                if write_at(
+                    &mut *state.reference,
+                    info.field,
+                    info.key_slot,
+                    &held.value,
+                )
+                .is_err()
                 {
                     continue;
                 }
@@ -886,5 +937,21 @@ fn check_selector(
                 Err(SettingsError::BadSelector(setting.name))
             }
         }
+    }
+}
+
+/// The kind of a setting: that of its field, or, for a setting per key, that of one key,
+/// a scalar (a write of a key at step 1c allocates nothing).
+fn kind_of(setting: &SettingDecl, leaf: &'static FieldDesc) -> Option<SettingKind> {
+    let kind = SettingKind::of_field(leaf)?;
+    match setting.keys {
+        None => Some(kind),
+        Some(_) if kind.shape == Shape::List && kind.scalar != ScalarKind::Text => {
+            Some(SettingKind {
+                scalar: kind.scalar,
+                shape: Shape::One,
+            })
+        }
+        Some(_) => None,
     }
 }

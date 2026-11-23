@@ -8,6 +8,7 @@ use core::fmt;
 
 use t3dd_base::{ColorSpace, NameKey, Rate};
 use t3dd_collections::{NameId, name_text};
+use t3dd_math::{Vec3, Vec4};
 
 /// A value of a setting. A scalar (every variant but `Text` and `List`) is copied without
 /// allocation; a text or a list is allocated by the thread that reads it, off the frame.
@@ -31,6 +32,8 @@ pub enum SettingValue {
     Rate(Rate),
     /// An interned name: the profile a selector chooses.
     Name(NameId),
+    /// A small vector of the maths (`Vec3`, `Vec4`), its unused lanes at zero.
+    Vector([f32; 4]),
     /// A text; a color space that a project names (`named:<key>`) is one too.
     Text(Box<str>),
     /// A list of values of one kind.
@@ -56,6 +59,9 @@ impl PartialEq for SettingValue {
             (Self::Choice(a), Self::Choice(b)) => a == b,
             (Self::Rate(a), Self::Rate(b)) => a == b,
             (Self::Name(a), Self::Name(b)) => a == b,
+            (Self::Vector(a), Self::Vector(b)) => {
+                a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits())
+            }
             (Self::Text(a), Self::Text(b)) => a == b,
             (Self::List(a), Self::List(b)) => a == b,
             _ => false,
@@ -65,7 +71,7 @@ impl PartialEq for SettingValue {
 
 impl SettingValue {
     /// Whether the value allocates nothing to copy.
-    pub fn is_scalar(&self) -> bool {
+    pub const fn is_scalar(&self) -> bool {
         !matches!(self, Self::Text(_) | Self::List(_))
     }
 
@@ -173,6 +179,7 @@ impl fmt::Display for SettingValue {
             Self::Choice(rank) => write!(f, "#{rank}"),
             Self::Rate(rate) => write!(f, "{rate}"),
             Self::Name(name) => f.write_str(name_text(*name)),
+            Self::Vector([x, y, z, w]) => write!(f, "[{x:?}, {y:?}, {z:?}, {w:?}]"),
             Self::Text(text) => write!(f, "{text:?}"),
             Self::List(items) => {
                 f.write_str("[")?;
@@ -210,6 +217,14 @@ pub trait SettingType {
     fn from_value(value: &SettingValue) -> Result<Self, KindMismatch>
     where
         Self: Sized;
+    /// Whether `value` makes a field of this type, without making it (so without allocating
+    /// for a text).
+    fn fits(value: &SettingValue) -> bool
+    where
+        Self: Sized,
+    {
+        Self::from_value(value).is_ok()
+    }
     /// Writes `value` into the field; refused, the field is left as it was.
     fn assign(&mut self, value: &SettingValue) -> Result<(), KindMismatch>
     where
@@ -354,6 +369,9 @@ impl SettingType for String {
     fn from_value(value: &SettingValue) -> Result<Self, KindMismatch> {
         value.as_text().map(String::from).ok_or(KindMismatch)
     }
+    fn fits(value: &SettingValue) -> bool {
+        value.as_text().is_some()
+    }
     /// Swaps the text without allocating: the box of the value becomes the string of the
     /// field, and the former string the box of the value (a string made from a box has no
     /// spare capacity to shrink).
@@ -380,17 +398,34 @@ impl<T: SettingType> SettingType for Option<T> {
     }
 }
 
-impl<T: SettingType> SettingType for Vec<T> {
-    fn to_value(&self) -> SettingValue {
-        SettingValue::List(self.iter().map(SettingType::to_value).collect())
-    }
-    fn from_value(value: &SettingValue) -> Result<Self, KindMismatch> {
-        match value {
-            SettingValue::List(items) => items.iter().map(T::from_value).collect(),
-            _ => Err(KindMismatch),
+/// Implements `SettingType` for a small vector of the maths: its lanes, the unused ones at
+/// zero; finite, never converted from anything else.
+macro_rules! vector_setting {
+    ($ty:ty, $lanes:literal) => {
+        impl SettingType for $ty {
+            fn to_value(&self) -> SettingValue {
+                let mut lanes = [0.0; 4];
+                lanes[..$lanes].copy_from_slice(&self.to_array());
+                SettingValue::Vector(lanes)
+            }
+            fn from_value(value: &SettingValue) -> Result<Self, KindMismatch> {
+                let SettingValue::Vector(lanes) = value else {
+                    return Err(KindMismatch);
+                };
+                let mut used = [0.0; $lanes];
+                used.copy_from_slice(&lanes[..$lanes]);
+                if used.iter().all(|lane| lane.is_finite()) {
+                    Ok(<$ty>::from_array(used))
+                } else {
+                    Err(KindMismatch)
+                }
+            }
         }
-    }
+    };
 }
+
+vector_setting!(Vec3, 3);
+vector_setting!(Vec4, 4);
 
 /// The value of a closed choice of `rank`, for the choices the derivation `SettingChoice`
 /// writes, and for a choice written by hand.

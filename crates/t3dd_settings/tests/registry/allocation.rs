@@ -1,5 +1,6 @@
 //! C-2: the settings task allocates nothing for scalar writes in a steady state, and a world
-//! applies its buffer at step 1c without allocating, with fake worlds.
+//! applies its buffer at step 1c without allocating, a changed list included, with fake
+//! worlds.
 
 use t3dd_base::{HostProfile, TrackId};
 use t3dd_settings::{
@@ -41,11 +42,17 @@ fn settings_task_allocates_nothing_in_steady_state() {
         set: &THROTTLE_SET,
         field: t3dd_settings::FieldIndex(2),
     };
+    let steps = SettingRef {
+        set: &crate::kit::KIT_SET,
+        field: t3dd_settings::FieldIndex(3),
+    };
     let preview = Address::Track(t3dd_settings::TrackName::Named(name_key("preview")));
     let mut batch = SettingsBatch::new();
     let mut out = VersionOut::new();
-    // One round: three scalar writes, the version applied by each world, its buffers given
-    // back. The first rounds make the buffers; the later ones reuse them.
+    // One round: three scalar writes, and every other round a list per world, the version
+    // applied by each world, its buffers given back. The first rounds make the buffers; the
+    // later ones reuse them. The task checks and resolves the list, which copies it; step 1c
+    // moves it into each world without conversion.
     let mut round = |step: u64, batch: &mut SettingsBatch, out: &mut VersionOut, measured: bool| {
         let parity = step % 2;
         batch.push(
@@ -64,9 +71,24 @@ fn settings_task_allocates_nothing_in_steady_state() {
             step,
             scalar_write(workers, Address::Common, SettingValue::Unsigned(3 + parity)),
         );
-        let count = allocation_counter::measure(|| {
-            let version = registry.apply_batch(batch, out);
-            if let Some(mut version) = version {
+        let list = parity == 1;
+        if list {
+            let items = [
+                SettingValue::Unsigned(step % 8 + 1),
+                SettingValue::Unsigned(9),
+            ];
+            batch.push(
+                step,
+                scalar_write(steps, Address::Common, SettingValue::List(Box::new(items))),
+            );
+        }
+        let mut version = None;
+        let task = allocation_counter::measure(|| {
+            version = registry.apply_batch(batch, out);
+        })
+        .count_total;
+        let step_1c = allocation_counter::measure(|| {
+            if let Some(mut version) = version.take() {
                 for (track, world) in tracks.iter().zip(worlds.iter_mut()) {
                     world.clear_changed();
                     if let Some(mut delta) = version.take_delta(PublishTarget::Track(*track)) {
@@ -79,12 +101,20 @@ fn settings_task_allocates_nothing_in_steady_state() {
         })
         .count_total;
         if measured {
+            if !list {
+                assert_eq!(
+                    task, 0,
+                    "round {step}: the task allocates nothing for scalars"
+                );
+            }
             assert_eq!(
-                count, 0,
-                "round {step}: the task and step 1c allocate nothing"
+                step_1c, 0,
+                "round {step}: step 1c allocates nothing, a list included"
             );
         }
-        assert_eq!(out.replies.len(), 3);
+        assert_eq!(out.replies.len(), 3 + usize::from(list));
+        // The former lists the worlds gave back are freed off the frame, by the service batch.
+        out.released_values.clear();
     };
     for step in 0..4 {
         round(step, &mut batch, &mut out, false);
@@ -99,6 +129,19 @@ fn settings_task_allocates_nothing_in_steady_state() {
         copy.read(t3dd_settings::FieldIndex(1)),
         SettingValue::Unsigned(3)
     );
+    // The last list reached both worlds.
+    for world in &worlds {
+        let Some(kit) = world.get(&crate::kit::KIT_SET) else {
+            panic!("a copy of the kit");
+        };
+        assert_eq!(
+            kit.read(t3dd_settings::FieldIndex(3)),
+            SettingValue::List(Box::new([
+                SettingValue::Unsigned(8),
+                SettingValue::Unsigned(9)
+            ]))
+        );
+    }
 }
 
 #[test]

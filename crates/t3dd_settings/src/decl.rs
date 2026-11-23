@@ -322,6 +322,10 @@ pub struct SettingDecl {
     pub group: Option<GroupName>,
     /// When the setting is a selector: what it chooses.
     pub selects: Option<Selects>,
+    /// For a setting per key (a field `KeyedSetting<T>`): the name of the set of keys, known
+    /// at the freeze (`journal_channels`). Its name then holds one segment `*`, which each
+    /// key replaces (`journal.level.*` gives `journal.level.<channel>`).
+    pub keys: Option<&'static str>,
     /// What a change makes the consumers redo (`pipelines`, `gpu_memory`…).
     pub rebuilds: &'static [&'static str],
     /// The version that brought it.
@@ -412,6 +416,23 @@ pub trait SettingSetValue: Reflect {
     fn swap(&mut self, field: FieldIndex, value: &mut SettingValue) -> Result<(), KindMismatch>;
     /// A copy of the set, boxed: a published copy for a world.
     fn clone_set(&self) -> Box<dyn SettingSetValue>;
+    /// The value of the key of rank `key` of the setting per key at `field`. A set without
+    /// such a setting reads nothing.
+    fn read_keyed(&self, field: FieldIndex, key: usize) -> SettingValue {
+        let _ = (field, key);
+        SettingValue::Empty
+    }
+    /// Writes the key of rank `key` of the setting per key at `field`; never converts. A set
+    /// without such a setting refuses.
+    fn write_keyed(
+        &mut self,
+        field: FieldIndex,
+        key: usize,
+        value: &SettingValue,
+    ) -> Result<(), KindMismatch> {
+        let _ = (field, key, value);
+        Err(KindMismatch)
+    }
 }
 
 /// A setting, designated without its name in text: the derivation writes one constant per

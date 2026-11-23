@@ -72,8 +72,13 @@ t3dd_base::error_code!(
     pub UNKNOWN_USER = "setting.unknown_user"
 );
 t3dd_base::error_code!(
-    /// A cycle between derived defaults, or between a derived default and a derived fact.
+    /// A cycle between a derived default and a derived fact.
     pub FACT_CYCLE = "setting.fact_cycle"
+);
+t3dd_base::error_code!(
+    /// A cycle between derived defaults of settings, or through the selector of a group,
+    /// without a derived fact.
+    pub DEFAULT_CYCLE = "setting.default_cycle"
 );
 t3dd_base::error_code!(
     /// A profile, or the parent of a profile, that no file declares.
@@ -161,6 +166,7 @@ pub static ALL: &[&ErrorCode] = &[
     &NOT_PER_USER,
     &UNKNOWN_USER,
     &FACT_CYCLE,
+    &DEFAULT_CYCLE,
     &PROFILE_UNKNOWN,
     &PROFILE_CYCLE,
     &PROFILE_TOO_DEEP,

@@ -317,14 +317,17 @@ fn derived_fact_cycle_refused() {
         second.declare_derived_fact("cpu.throttled", reads);
         second.freeze()
     };
-    let Err(SettingsError::Cycle(names)) = cyclic(&["cyc.factor"]) else {
+    let Err(SettingsError::FactCycle(names)) = cyclic(&["cyc.factor"]) else {
         panic!("a cycle is refused");
     };
     assert!(
         names.contains(&"cpu.throttled") && names.contains(&"cyc.factor"),
         "{names:?}"
     );
-    assert_eq!(SettingsError::Cycle(names).code(), Some(codes::FACT_CYCLE));
+    assert_eq!(
+        SettingsError::FactCycle(names).code(),
+        Some(codes::FACT_CYCLE)
+    );
     // A derived fact that reads another setting is no cycle.
     assert!(cyclic(&["setting.fact_settle_ms"]).is_ok());
 }

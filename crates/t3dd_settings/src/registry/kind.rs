@@ -2,6 +2,7 @@
 //! to be written, without conversion (`docs/design/reglages.md` §3.8, step 4).
 
 use t3dd_base::ColorSpace;
+use t3dd_math::{Vec3, Vec4};
 use t3dd_reflect::{FieldDesc, NumericRange, Reflected, TypeDesc, TypeKind, ValueKind};
 
 use crate::value::SettingValue;
@@ -34,6 +35,11 @@ pub enum ScalarKind {
     Rate,
     /// The name of a profile.
     Name,
+    /// A small vector of the maths, of `lanes` lanes.
+    Vector {
+        /// The count of lanes used.
+        lanes: u8,
+    },
     /// A text.
     Text,
 }
@@ -107,6 +113,12 @@ fn scalar_of(desc: &TypeDesc) -> Option<ScalarKind> {
     if desc.same_type(<ColorSpace as Reflected>::TYPE_DESC) {
         return Some(ScalarKind::ColorSpace);
     }
+    if desc.same_type(<Vec3 as Reflected>::TYPE_DESC) {
+        return Some(ScalarKind::Vector { lanes: 3 });
+    }
+    if desc.same_type(<Vec4 as Reflected>::TYPE_DESC) {
+        return Some(ScalarKind::Vector { lanes: 4 });
+    }
     Some(match desc.value_kind {
         ValueKind::Bool => ScalarKind::Bool,
         ValueKind::Int { bits, signed } => ScalarKind::Int { bits, signed },
@@ -151,6 +163,10 @@ fn check_scalar(kind: ScalarKind, value: &SettingValue) -> Result<(), KindRefusa
             };
         }
         (ScalarKind::Float { .. }, SettingValue::Float(number)) => number.is_finite(),
+        (ScalarKind::Vector { lanes }, SettingValue::Vector(values)) => {
+            let (used, unused) = values.split_at(usize::from(lanes).min(values.len()));
+            used.iter().all(|lane| lane.is_finite()) && unused.iter().all(|lane| *lane == 0.0)
+        }
         (ScalarKind::Float { .. }, SettingValue::Signed(_) | SettingValue::Unsigned(_)) => {
             value.as_float().is_some()
         }
@@ -217,9 +233,11 @@ mod tests {
             })
         );
         assert_eq!(
-            kind_of::<Vec<u32>>().map(|kind| kind.shape),
+            kind_of::<crate::SettingList<u32>>().map(|kind| kind.shape),
             Some(Shape::List)
         );
+        assert_eq!(kind_of::<Vec3>(), one(ScalarKind::Vector { lanes: 3 }));
+        assert_eq!(kind_of::<Vec4>(), one(ScalarKind::Vector { lanes: 4 }));
         assert_eq!(kind_of::<t3dd_base::StableId>(), None);
     }
 
@@ -258,6 +276,21 @@ mod tests {
             panic!("ColorSpace is admitted");
         };
         assert_eq!(space.check(&SettingValue::Choice(9)), Ok(()));
+        let Some(vector) = kind_of::<Vec3>() else {
+            panic!("Vec3 is admitted");
+        };
+        assert_eq!(
+            vector.check(&SettingValue::Vector([1.0, 2.0, 3.0, 0.0])),
+            Ok(())
+        );
+        assert_eq!(
+            vector.check(&SettingValue::Vector([1.0, 2.0, 3.0, 4.0])),
+            Err(KindRefusal::WrongType)
+        );
+        assert_eq!(
+            vector.check(&SettingValue::Vector([f32::NAN, 0.0, 0.0, 0.0])),
+            Err(KindRefusal::WrongType)
+        );
         assert_eq!(
             space.check(&SettingValue::Choice(10)),
             Err(KindRefusal::NotInChoices)

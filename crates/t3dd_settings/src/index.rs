@@ -2,7 +2,7 @@
 //! the files; never on the path of a read (`docs/design/reglages.md` §6). A copy of it goes to
 //! the background tasks that read files, so that a parsed file names its settings by key.
 
-use t3dd_base::{KnownModule, ModuleName};
+use t3dd_base::{KnownModule, ModuleName, NameKey};
 use t3dd_collections::FastMap;
 
 use crate::decl::{FieldIndex, SettingDecl, SettingSetDecl};
@@ -26,11 +26,22 @@ impl SettingKey {
 }
 
 /// What the index knows of one setting.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct IndexEntry {
     set: &'static SettingSetDecl,
     field: FieldIndex,
+    /// For a setting per key: the rank of its key.
+    slot: Option<u32>,
     module: ModuleName,
+    name: Box<str>,
+}
+
+/// A setting about to enter the index.
+struct Planned {
+    field: FieldIndex,
+    slot: Option<u32>,
+    name: Box<str>,
+    former: Vec<Box<str>>,
 }
 
 /// The answer to a name.
@@ -91,8 +102,8 @@ impl Suggestions {
 #[derive(Clone, Debug, Default)]
 pub struct DeclIndex {
     entries: Vec<IndexEntry>,
-    names: FastMap<&'static str, SettingKey>,
-    former: FastMap<&'static str, SettingKey>,
+    names: FastMap<Box<str>, SettingKey>,
+    former: FastMap<Box<str>, SettingKey>,
     directory: &'static [KnownModule],
     present: Vec<ModuleName>,
 }
@@ -114,47 +125,95 @@ impl DeclIndex {
         }
     }
 
-    /// Adds the settings of `set`, declared by `module`. Nothing is added when one is refused.
+    /// Adds the settings of `set`, declared by `module`: a setting per key once per key of
+    /// its set of keys (`keys`). Nothing is added when one is refused.
     pub(crate) fn add_set(
         &mut self,
         module: ModuleName,
         set: &'static SettingSetDecl,
         keep: impl Fn(&SettingDecl) -> bool,
+        keys: impl Fn(&str) -> Vec<NameKey>,
     ) -> Result<Vec<SettingKey>, IndexRefusal> {
-        let mut added = Vec::new();
-        let mut names: Vec<&'static str> = Vec::new();
-        for setting in set.settings.iter().filter(|setting| keep(setting)) {
-            if !is_setting_name(setting.name) {
-                return Err(IndexRefusal::BadName(setting.name));
-            }
-            for name in core::iter::once(setting.name).chain(setting.renamed_from.iter().copied()) {
-                if self.names.contains_key(name)
-                    || self.former.contains_key(name)
-                    || names.contains(&name)
-                {
-                    return Err(IndexRefusal::Duplicate(name));
-                }
-                names.push(name);
-            }
-        }
+        // Every name, current and former, with what it names: checked before anything enters.
+        let mut planned: Vec<Planned> = Vec::new();
         for (rank, setting) in set.settings.iter().enumerate() {
             if !keep(setting) {
                 continue;
             }
-            let (Ok(field), Ok(number)) = (u16::try_from(rank), u32::try_from(self.entries.len()))
-            else {
-                return Err(IndexRefusal::BadName(setting.name));
+            let refused = IndexRefusal::BadName(setting.name);
+            let field = FieldIndex(u16::try_from(rank).map_err(|_| refused)?);
+            let Some(set_of_keys) = setting.keys else {
+                if !is_setting_name(setting.name) {
+                    return Err(refused);
+                }
+                planned.push(Planned {
+                    field,
+                    slot: None,
+                    name: Box::from(setting.name),
+                    former: setting
+                        .renamed_from
+                        .iter()
+                        .map(|name| Box::from(*name))
+                        .collect(),
+                });
+                continue;
             };
+            let stars = setting
+                .name
+                .split('.')
+                .filter(|segment| *segment == "*")
+                .count();
+            if stars != 1 || !is_setting_name(&setting.name.replace('*', "key")) {
+                return Err(refused);
+            }
+            for (slot, key) in keys(set_of_keys).iter().enumerate() {
+                let slot = u32::try_from(slot).map_err(|_| refused)?;
+                let expand = |template: &str| Box::<str>::from(template.replace('*', key.as_str()));
+                let name = expand(setting.name);
+                if !is_setting_name(&name) {
+                    return Err(refused);
+                }
+                planned.push(Planned {
+                    field,
+                    slot: Some(slot),
+                    name,
+                    former: setting
+                        .renamed_from
+                        .iter()
+                        .map(|name| expand(name))
+                        .collect(),
+                });
+            }
+        }
+        let mut seen: Vec<&str> = Vec::new();
+        for plan in &planned {
+            for text in core::iter::once(&plan.name).chain(&plan.former) {
+                let text: &str = text;
+                if self.names.contains_key(text)
+                    || self.former.contains_key(text)
+                    || seen.contains(&text)
+                {
+                    return Err(IndexRefusal::Duplicate(declared_name(set, plan.field)));
+                }
+                seen.push(text);
+            }
+        }
+        let mut added = Vec::with_capacity(planned.len());
+        for plan in planned {
+            let number = u32::try_from(self.entries.len())
+                .map_err(|_| IndexRefusal::BadName(declared_name(set, plan.field)))?;
             let key = SettingKey(number);
-            self.entries.push(IndexEntry {
-                set,
-                field: FieldIndex(field),
-                module,
-            });
-            self.names.insert(setting.name, key);
-            for former in setting.renamed_from {
+            self.names.insert(plan.name.clone(), key);
+            for former in plan.former {
                 self.former.insert(former, key);
             }
+            self.entries.push(IndexEntry {
+                set,
+                field: plan.field,
+                slot: plan.slot,
+                module,
+                name: plan.name,
+            });
             added.push(key);
         }
         if !self.present.contains(&module) {
@@ -213,9 +272,16 @@ impl DeclIndex {
         self.entries.get(key.index()).map(|entry| entry.module)
     }
 
-    /// The name of the setting `key`.
-    pub fn name(&self, key: SettingKey) -> &'static str {
-        self.decl(key).map_or("", |decl| decl.name)
+    /// The name of the setting `key`: for a setting per key, with its key.
+    pub fn name(&self, key: SettingKey) -> &str {
+        self.entries
+            .get(key.index())
+            .map_or("", |entry| &entry.name)
+    }
+
+    /// For a setting per key: the rank of its key.
+    pub fn key_slot(&self, key: SettingKey) -> Option<u32> {
+        self.entries.get(key.index()).and_then(|entry| entry.slot)
     }
 
     /// The names close to `name`: of its domain or former names, within `max_distance` edits
@@ -248,6 +314,13 @@ impl DeclIndex {
             .for_each(|(_, key)| suggestions.push(*key));
         suggestions
     }
+}
+
+/// The declared name of the setting at `field`, for an error.
+fn declared_name(set: &'static SettingSetDecl, field: FieldIndex) -> &'static str {
+    set.settings
+        .get(field.index())
+        .map_or(set.type_name, |setting| setting.name)
 }
 
 /// Whether `name` follows the grammar of the names of settings: lower `snake_case` segments
