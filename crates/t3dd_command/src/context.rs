@@ -116,6 +116,9 @@ pub struct CallSite<'a> {
     /// The call: what a handler names when it acts in the caller's name (a gesture, a
     /// subscription, a job it starts).
     pub(crate) invocation: crate::ids::InvocationId,
+    /// The caller of a job this call starts, drawn on the caller's thread and kept when the
+    /// call goes on as a job (`files_in_job`): the job answers the caller then.
+    pub(crate) spawned: Option<crate::envelope::SpawnedCall>,
 }
 
 impl CallSite<'_> {

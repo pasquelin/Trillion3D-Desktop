@@ -155,8 +155,20 @@ pub struct Envelope {
     pub(crate) counted: bool,
     /// The scopes of its caller, set at the gate: what a job it starts may do in its name.
     pub(crate) grants: crate::endpoint::Grants,
+    /// The caller of the job this call starts, reserved before it went on as a job.
+    pub(crate) spawned: Option<SpawnedCall>,
     /// Its arguments in the journal of its source.
     pub(crate) args_ref: ArgsRef,
+}
+
+/// The caller of a job a call starts: its own invocation, drawn from the caller's source,
+/// and who the caller is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct SpawnedCall {
+    pub(crate) invocation: InvocationId,
+    pub(crate) origin: CallOrigin,
+    pub(crate) author: Author,
+    pub(crate) grants: crate::endpoint::Grants,
 }
 
 impl Envelope {
@@ -190,6 +202,7 @@ impl Envelope {
             kind: CallKind::Surface,
             counted: false,
             grants: crate::endpoint::Grants::NONE,
+            spawned: None,
             args_ref: ArgsRef::default(),
         }
     }
@@ -226,6 +239,7 @@ impl Envelope {
             kind: self.kind,
             counted: false,
             grants: self.grants,
+            spawned: self.spawned,
             args_ref: self.args_ref,
         })
     }
@@ -261,6 +275,7 @@ impl Envelope {
             kind: self.kind,
             counted: self.counted,
             grants: self.grants,
+            spawned: self.spawned,
             args_ref: self.args_ref,
         }
     }

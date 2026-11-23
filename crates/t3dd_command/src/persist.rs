@@ -363,17 +363,24 @@ pub struct StorageLog {
     cursor: usize,
     waiting: Option<StorageTicket>,
     batch: Option<u64>,
-    locks: Vec<(StoragePath, Option<StorageLockHeld>)>,
+    locks: Vec<StorageLockHeld>,
 }
 
-/// A lock kept by a log across the runs of its handler.
+/// A lock taken by a log across the runs of its handler: whether it was taken, and the lock
+/// while it is held. Given back, its answer stays for the replays.
 struct StorageLockHeld {
-    _lock: StorageLock,
+    path: StoragePath,
+    taken: bool,
+    lock: Option<StorageLock>,
 }
 
 impl fmt::Debug for StorageLockHeld {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("StorageLockHeld")
+        f.debug_struct("StorageLockHeld")
+            .field("path", &self.path)
+            .field("taken", &self.taken)
+            .field("held", &self.lock.is_some())
+            .finish()
     }
 }
 
@@ -471,7 +478,7 @@ impl<'a> StorageCalls<'a> {
     /// Runs `op`: its answer from the log on a replay, from the backend otherwise.
     fn run(&mut self, op: StorageOp<'_>) -> StorageResult {
         let backend = self.backend;
-        let keep = !backend.answers_at_once();
+        let keep = !self.answers_at_once();
         let log = self.log();
         if let Some(answer) = log.replayed() {
             return answer;
@@ -565,8 +572,8 @@ impl<'a> StorageCalls<'a> {
     }
 
     /// Creates, locks and writes `path` by one handle (`StorageBackend::write_locked`), and
-    /// keeps the lock until `release_locks`: `false` when another holder has it. Done once:
-    /// a replay answers from the log.
+    /// keeps the lock until `release_lock`: `false` when another holder has it. Done once:
+    /// a replay answers from the log, the lock given back or not.
     pub fn write_holding_lock(
         &mut self,
         path: &StoragePath,
@@ -575,22 +582,32 @@ impl<'a> StorageCalls<'a> {
     ) -> Result<bool, StorageError> {
         let backend = self.backend;
         let log = self.log();
-        if let Some((_, held)) = log.locks.iter().find(|(locked, _)| locked == path) {
-            return Ok(held.is_some());
+        if let Some(held) = log.locks.iter().find(|held| held.path == *path) {
+            return Ok(held.taken);
         }
-        let held = backend
-            .write_locked(path, bytes, sync)?
-            .map(|lock| StorageLockHeld { _lock: lock });
-        let free = held.is_some();
-        log.locks.push((path.clone(), held));
-        Ok(free)
+        let lock = backend.write_locked(path, bytes, sync)?;
+        let taken = lock.is_some();
+        log.locks.push(StorageLockHeld {
+            path: path.clone(),
+            taken,
+            lock,
+        });
+        Ok(taken)
+    }
+
+    /// Gives back the lock of `path` taken by `write_holding_lock`; a replay still answers
+    /// that it was taken.
+    pub fn release_lock(&mut self, path: &StoragePath) {
+        if let Some(held) = self.log().locks.iter_mut().find(|held| held.path == *path) {
+            held.lock = None;
+        }
     }
 
     /// Whether the lock of `path` is free now (taken and freed at once). Asked once: a
     /// replay answers from the log.
     pub fn lock_is_free(&mut self, path: &StoragePath) -> Result<bool, StorageError> {
         let backend = self.backend;
-        let keep = !backend.answers_at_once();
+        let keep = !self.answers_at_once();
         let log = self.log();
         if let Some(answer) = log.replayed() {
             return match answer? {
@@ -634,10 +651,6 @@ impl<'a> StorageCalls<'a> {
     }
 
     /// Frees the locks held: the write is over.
-    pub fn release_locks(&mut self) {
-        self.log().locks.clear();
-    }
-
     /// The number of the batch of this handler: drawn once, the same on a replay.
     pub(crate) fn batch_number(&mut self) -> u64 {
         *self
@@ -941,18 +954,20 @@ fn bad_path(text: &str) -> CommandError {
 
 /// The resume records waiting, by batch.
 fn records(storage: &mut StorageCalls<'_>) -> Result<BTreeMap<String, Record>, CommandError> {
-    Ok(records_and_unreadable(storage)?.0)
+    Ok(records_and_unreadable(storage, false)?.0)
 }
 
 /// The resume records waiting, by batch, and the names of those that cannot be read. The
-/// folder is listed once per process: the backend keeps its names after.
+/// folder is listed once per process: the backend keeps its names after; `relist` lists it
+/// again (a record met that this process did not know: another process wrote it since).
 fn records_and_unreadable(
     storage: &mut StorageCalls<'_>,
+    relist: bool,
 ) -> Result<(BTreeMap<String, Record>, Vec<String>), CommandError> {
     let folder = pending_folder().ok_or_else(|| bad_path(PENDING_FOLDER))?;
     // Kept in memory only by a backend that answers at once: listed once per process.
     let keep = storage.answers_at_once();
-    let names = match storage.pending_names().filter(|_| keep) {
+    let names = match storage.pending_names().filter(|_| keep && !relist) {
         Some(names) => names,
         None => {
             let names = storage.list(&folder).map_err(io)?;
@@ -1150,12 +1165,14 @@ fn sync_parents<'a>(
 }
 
 /// Removes the orphan temporaries of `path`: those no record names and whose lock is free.
+/// `true` when it met a temporary whose record exists though none read named it: a record
+/// written by another process after `pending/` was read.
 fn remove_orphans(
     storage: &mut StorageCalls<'_>,
     path: &StoragePath,
     named: &[StoragePath],
     listed: &mut Vec<(StoragePath, Vec<String>)>,
-) -> Result<(), CommandError> {
+) -> Result<bool, CommandError> {
     let prefix = format!(".{}.", path.file_name());
     let folder = path.folder();
     let rank = match listed.iter().position(|(seen, _)| *seen == folder) {
@@ -1166,6 +1183,7 @@ fn remove_orphans(
             listed.len() - 1
         }
     };
+    let mut unknown = false;
     for name in &listed[rank].1 {
         // `.{file}.{batch}.{TEMP_SUFFIX}`: the batch between the two.
         let Some(batch) = name
@@ -1181,17 +1199,18 @@ fn remove_orphans(
             continue;
         }
         // The record of its batch exists: a write of another process, listed after this
-        // one read `pending/`; never an orphan.
+        // one read `pending/`; never an orphan, and its record is to be read.
         if let Some(record) = batch.strip_suffix('.').and_then(record_path)
             && storage.exists(&record).map_err(io)?
         {
+            unknown = true;
             continue;
         }
         if storage.lock_is_free(&temp).map_err(io)? {
             storage.remove(&temp).map_err(io)?;
         }
     }
-    Ok(())
+    Ok(unknown)
 }
 
 /// The kept copies of `path`, oldest first.
@@ -1244,30 +1263,42 @@ pub fn replace_files(
 ) -> Result<WrittenFiles, CommandError> {
     let sync = options.sync == PersistSync::Full;
     let mut written = WrittenFiles::default();
-    // Interrupted writes of these files first, then their orphans.
-    let (waiting, unreadable) = records_and_unreadable(storage)?;
-    written.unreadable_records = unreadable;
-    let mut named = Vec::new();
-    for record in waiting.values() {
-        named.extend(record.lines.iter().map(|line| line.temp.clone()));
-        if record
-            .lines
-            .iter()
-            .any(|line| files.iter().any(|file| file.path == &line.path))
-        {
-            let outcome = resume_record(storage, record, false, options)?;
-            if outcome.kind == ResumeKind::Torn {
-                return Err(torn(&outcome.batch));
+    // Interrupted writes of these files first, then their orphans. A record met there that
+    // was not read (another process wrote it since): `pending/` is listed again, once, and
+    // its files resumed like the others before any is written; a file a record names is
+    // never written over while that record waits.
+    let mut relist = false;
+    loop {
+        let (waiting, unreadable) = records_and_unreadable(storage, relist)?;
+        written.unreadable_records = unreadable;
+        let mut named = Vec::new();
+        for record in waiting.values() {
+            named.extend(record.lines.iter().map(|line| line.temp.clone()));
+            if record
+                .lines
+                .iter()
+                .any(|line| files.iter().any(|file| file.path == &line.path))
+            {
+                let outcome = resume_record(storage, record, false, options)?;
+                if outcome.kind == ResumeKind::Torn {
+                    return Err(torn(&outcome.batch));
+                }
+                written.resumed.push(outcome);
             }
-            written.resumed.push(outcome);
         }
-    }
-    // A record that cannot be read names temporaries no one knows: none is removed then.
-    if written.unreadable_records.is_empty() {
+        // A record that cannot be read names temporaries no one knows: none is removed then.
+        if !written.unreadable_records.is_empty() {
+            break;
+        }
         let mut listed = Vec::new();
+        let mut unknown = false;
         for file in files {
-            remove_orphans(storage, file.path, &named, &mut listed)?;
+            unknown |= remove_orphans(storage, file.path, &named, &mut listed)?;
         }
+        if !unknown || relist {
+            break;
+        }
+        relist = true;
     }
     let batch = storage.batch_name();
     // 1. Temporaries, locked until the end of the batch.
@@ -1337,15 +1368,16 @@ pub fn replace_files(
     if sync && let Some(folder) = pending_folder() {
         storage.sync_folder(&folder).map_err(io)?;
     }
-    // 5. Renames, then the locks (held until each temporary is its file: no other writer
-    // takes one for an orphan meanwhile), then the folders of arrival.
+    // 5. Renames, each lock given back right after its own (held until its temporary is
+    // its file: no other writer takes it for an orphan meanwhile), then the folders of
+    // arrival.
     for (rank, line) in record.lines.iter().enumerate() {
         storage.rename(&line.temp, &line.path).map_err(io)?;
+        storage.release_lock(&line.temp);
         if rank == 0 && options.cut == Some(CutPoint::AfterFirstRename) {
             return Ok(written);
         }
     }
-    storage.release_locks();
     sync_parents(storage, record.lines.iter().map(|line| &line.path), sync)?;
     if options.cut == Some(CutPoint::AfterLastRename) {
         return Ok(written);
@@ -2570,9 +2602,10 @@ mod tests {
                 .count())
         };
         assert_eq!(temporaries(&other)?, 2);
-        // This process writes the same file: it does not know the record, but finds it
-        // before taking the other's temporary for an orphan.
-        replace_files(
+        // This process writes the same file: it does not know the record, finds it before
+        // taking the other's temporary for an orphan, lists `pending/` again and ends the
+        // other's write first (both its files), never writing over it half done.
+        let written = replace_files(
             &mut StorageCalls::immediate(&this),
             &[FileWrite {
                 path: &a,
@@ -2580,7 +2613,11 @@ mod tests {
             }],
             &options(PersistSync::Full, None),
         )?;
-        assert_eq!(temporaries(&this)?, 2);
+        assert_eq!(written.resumed.len(), 1);
+        assert_eq!(written.resumed[0].kind, ResumeKind::Completed);
+        assert_eq!(temporaries(&this)?, 0);
+        assert_eq!(read_now(&this, &a)?, b"a3");
+        assert_eq!(read_now(&this, &path("scenes/b.toml")?)?, b"b2");
         clean(Some(folder));
         Ok(())
     }

@@ -54,7 +54,6 @@ impl BoundaryReads {
 /// The open gestures of a track: a gesture belongs to the source that opened it.
 pub(crate) struct GestureTable {
     pub(crate) open: Vec<OpenGesture>,
-    next: u64,
     /// Changed since the last publication.
     changed: bool,
 }
@@ -116,6 +115,11 @@ impl PublishedGestures {
                 slot[0].store(0, Ordering::Release);
                 continue;
             };
+            if slot[0].load(Ordering::Relaxed) == gesture.id.0 {
+                // The same gesture in the same place: its words never change, nothing to
+                // write, and a reader never sees it vanish.
+                continue;
+            }
             slot[0].store(0, Ordering::Relaxed);
             // The place reads empty before any of its words changes.
             core::sync::atomic::fence(Ordering::Release);
@@ -166,26 +170,25 @@ impl GestureTable {
     fn new(max_open: u32) -> Self {
         Self {
             open: Vec::with_capacity(usize::try_from(max_open).unwrap_or(0)),
-            next: 1,
             changed: false,
         }
     }
 
-    /// Opens a gesture, at most `max_open`.
+    /// Opens a gesture, at most `max_open`, at `now_ns`; its number drawn from `groups`, the
+    /// counter batches draw from too.
     pub(crate) fn open(
         &mut self,
         document: Option<DocumentId>,
         source: SourceId,
         label: Cow<'static, str>,
-        now_ns: u64,
-        max_open: u32,
+        (now_ns, max_open): (u64, u32),
         explicit: bool,
+        groups: &AtomicU64,
     ) -> Option<GestureId> {
         if self.open.len() >= usize::try_from(max_open).unwrap_or(0) {
             return None;
         }
-        let id = GestureId(self.next);
-        self.next += 1;
+        let id = GestureId(groups.fetch_add(1, Ordering::Relaxed) + 1);
         self.open.push(OpenGesture {
             id,
             document,
@@ -847,6 +850,7 @@ fn apply_job_end(
             steps: None,
             files: None,
             invocation: envelope.invocation,
+            spawned: None,
         },
         world,
         steps,
@@ -931,6 +935,7 @@ fn apply_one(
             steps: if is_read { steps.take() } else { None },
             files: None,
             invocation: envelope.invocation,
+            spawned: None,
         };
         match decl.entry {
             Entry::Control(handler) => handler(
@@ -1068,13 +1073,10 @@ fn gesture_group(
         })
         .map(|gesture| (gesture.id, gesture.document));
     if let Some((id, on)) = joined {
-        // A gesture of its own the call ends still closes, and says it.
+        // The gesture of its own the call ends closes, and says it, whether the call joined
+        // it by its group or joined another.
         if phase == Some(GESTURE_END)
-            && let Some(implicit) = commands
-                .gestures
-                .of(source, decl.name)
-                .map(|open| open.id)
-                .filter(|implicit| *implicit != id)
+            && let Some(implicit) = commands.gestures.of(source, decl.name).map(|open| open.id)
         {
             close_gesture(registry, commands, implicit, envelope, tick);
         }
@@ -1090,7 +1092,14 @@ fn gesture_group(
         Some(open) => open.id,
         None => commands
             .gestures
-            .open(None, source, Cow::Borrowed(decl.name), now, max_open, false)
+            .open(
+                None,
+                source,
+                Cow::Borrowed(decl.name),
+                (now, max_open),
+                false,
+                &registry.counters.groups,
+            )
             .ok_or_else(|| {
                 CommandError::new(
                     codes::LIMIT_EXCEEDED,
@@ -1243,6 +1252,7 @@ fn play_read(registry: &Registry, envelope: &mut Envelope, world: &dyn WorldRead
                     steps: None,
                     files: None,
                     invocation: envelope.invocation,
+                    spawned: None,
                 },
                 world: Some(world),
             },
@@ -1392,6 +1402,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
             steps: None,
             files: None,
             invocation: envelope.invocation,
+            spawned: None,
         };
         let outcome = match decl.entry {
             Entry::Control(handler) => handler(
@@ -1527,6 +1538,7 @@ pub fn run_sent_erased(
                     steps: None,
                     files: None,
                     invocation: crate::ids::InvocationId::NONE,
+                    spawned: None,
                 },
                 world: Some(world),
             },
@@ -1604,10 +1616,18 @@ mod tests {
                 torn
             });
             let mut table = GestureTable::new(4);
+            let groups = AtomicU64::new(0);
             for _ in 0..20_000 {
-                let id = table.next;
+                let id = groups.load(Ordering::Relaxed) + 1;
                 let source = SourceId::live(u32::try_from(id).unwrap_or(u32::MAX));
-                let opened = table.open(None, source, Cow::Borrowed("drag"), id * 3, 4, true);
+                let opened = table.open(
+                    None,
+                    source,
+                    Cow::Borrowed("drag"),
+                    (id * 3, 4),
+                    true,
+                    &groups,
+                );
                 published.publish(&registry, &table);
                 if let Some(opened) = opened {
                     table.close(opened);

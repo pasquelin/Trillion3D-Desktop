@@ -98,22 +98,24 @@ struct JobSlot {
     /// The final envelope, for the result `job.status` gives: kept by the endpoint when it
     /// takes the envelope out (`take_outbound`), never by a frame; read by the caller's
     /// thread.
-    outcome: std::sync::Mutex<Option<Box<Envelope>>>,
+    /// With the job it ends: a place taken again is never read as its old job, and no
+    /// frame ever empties it.
+    outcome: std::sync::Mutex<Option<(JobId, Box<Envelope>)>>,
 }
 
 impl JobSlot {
     /// Keeps `envelope` as the final envelope of the job, in place of the one kept before.
-    fn keep_outcome(&self, envelope: Box<Envelope>) {
+    fn keep_outcome(&self, job: JobId, envelope: Box<Envelope>) {
         if let Ok(mut outcome) = self.outcome.lock() {
-            *outcome = Some(envelope);
+            *outcome = Some((job, envelope));
         }
     }
 
-    /// Forgets the final envelope: the place is taken again.
-    fn clear_outcome(&self) {
-        if let Ok(mut outcome) = self.outcome.lock() {
-            *outcome = None;
-        }
+    /// Whether the final envelope of `job` is kept.
+    fn has_outcome(&self, job: JobId) -> bool {
+        self.outcome
+            .lock()
+            .is_ok_and(|outcome| outcome.as_ref().is_some_and(|(kept, _)| *kept == job))
     }
 }
 
@@ -231,7 +233,6 @@ impl JobTable {
             {
                 continue;
             }
-            slot.clear_outcome();
             slot.error_rank.store(u32::MAX, Ordering::Release);
             slot.cancel.store(false, Ordering::Release);
             slot.pause.store(false, Ordering::Release);
@@ -280,6 +281,8 @@ pub struct JobControl {
     pub(crate) answers_pending: bool,
     /// The birth of its checkpoint, the first part of its name: drawn once.
     pub(crate) checkpoint_born: Option<i64>,
+    /// The lock of its checkpoint while the job runs: no other process erases it.
+    pub(crate) checkpoint_lock: Option<persist::StorageLock>,
 }
 
 impl JobControl {
@@ -505,6 +508,7 @@ impl Registry {
                 grants: envelope.grants,
                 answers_pending: false,
                 checkpoint_born: None,
+                checkpoint_lock: None,
             },
             priority: decl.priority,
         };
@@ -629,6 +633,7 @@ impl Registry {
                     steps: None,
                     files: Some(&mut *task.control.storage),
                     invocation,
+                    spawned: task.envelope.spawned,
                 };
                 let applied = match entry {
                     Entry::Persist(handler) => {
@@ -782,6 +787,8 @@ impl Registry {
     }
 
     fn finish_job(&self, slot: &JobSlot, mut task: JobTask, state: JobState) {
+        // Its checkpoint is free again: erased below, or kept for a resume.
+        task.control.checkpoint_lock = None;
         // Over, its checkpoint goes: a cancelled job keeps it, to resume after.
         if state != JobState::Cancelled
             && let Some(checkpoint) = task.control.checkpoint.take()
@@ -802,6 +809,13 @@ impl Registry {
         task.envelope.args = None;
         slot.progress.store(PERMILLE_DONE, Ordering::Release);
         self.keep_job_error(slot, &task.envelope);
+        if task.control.answers_pending && state == JobState::Finished {
+            // It reran a call whose answer (`pending`) its caller has already, and whose
+            // result comes by the job it started: kept for `job.status`, never sent twice.
+            slot.keep_outcome(task.control.id, Box::new(task.envelope.duplicate()));
+            self.end_job(slot, state);
+            return;
+        }
         self.end_job(slot, state);
         self.deliver(task.envelope);
     }
@@ -844,10 +858,13 @@ impl Registry {
         if envelope.status == Status::Pending {
             return;
         }
-        if let Some(slot) = envelope.job.and_then(|id| self.jobs.slot(id))
+        if let Some(job) = envelope.job
+            && let Some(slot) = self.jobs.slot(job)
             && JobState::from_word(slot.state.load(Ordering::Acquire)).is_over()
         {
-            slot.keep_outcome(Box::new(envelope.duplicate()));
+            slot.keep_outcome(job, Box::new(envelope.duplicate()));
+            // A `job.wait` that waits for this result answers now.
+            self.wake();
         }
     }
 
@@ -866,11 +883,21 @@ impl Registry {
         self.error_codes.get(usize::try_from(rank).ok()?).copied()
     }
 
+    /// Whether the final envelope of `job` is kept.
+    fn has_job_outcome(&self, job: JobId) -> bool {
+        self.jobs
+            .slot(job)
+            .is_some_and(|slot| slot.has_outcome(job))
+    }
+
     /// The final envelope of a finished job, for `job.wait`.
     pub(crate) fn job_outcome(&self, id: JobId) -> Option<Envelope> {
         let slot = self.jobs.slot(id)?;
         let outcome = slot.outcome.lock().ok()?;
-        outcome.as_deref().map(Envelope::duplicate)
+        outcome
+            .as_ref()
+            .filter(|(kept, _)| *kept == id)
+            .map(|(_, envelope)| envelope.duplicate())
     }
 
     /// Asks a job to stop: `true` when it was still running, `false` when it had ended.
@@ -911,10 +938,7 @@ impl Registry {
     pub fn resume_job(&self, id: JobId) -> Result<JobState, CommandError> {
         let slot = self.jobs.slot(id).ok_or_else(unknown_job)?;
         slot.pause.store(false, Ordering::Release);
-        // Without a runner the job stays parked: a runner set later takes it at its wake.
-        if self.runner.get().is_some()
-            && let Some(task) = slot.parked.pop()
-        {
+        if let Some(task) = slot.parked.pop() {
             slot.state.store(JobState::Running as u8, Ordering::Release);
             self.spawn_or_fail(slot, task);
         }
@@ -982,27 +1006,40 @@ impl Registry {
                     .and_then(|job| self.job_info(job))
                     .is_some_and(|info| !info.state.is_over())
             };
-            let mut names: Vec<String> = files
+            // Those of this process first, each group oldest first (the names begin with
+            // their birth): split once, each group sorted.
+            let (mut names, mut others): (Vec<String>, Vec<String>) = files
                 .list(&folder)
                 .map_err(persist::io)?
                 .into_iter()
                 .filter(|name| {
                     name.ends_with(CHECKPOINT_SUFFIX) && *name != path.file_name() && !running(name)
                 })
-                .collect();
-            // Those of this process first, each group oldest first (the names begin with
-            // their birth).
-            names.sort_by(|first, second| {
-                (!first.contains(own.as_str()), first)
-                    .cmp(&(!second.contains(own.as_str()), second))
-            });
-            let extra = (names.len() + 1).saturating_sub(kept);
-            for name in names.iter().take(extra) {
-                if let Some(old) = folder.join(name) {
-                    files.remove(&old).map_err(persist::io)?;
+                .partition(|name| name.contains(own.as_str()));
+            names.sort_unstable();
+            others.sort_unstable();
+            names.append(&mut others);
+            let mut extra = (names.len() + 1).saturating_sub(kept);
+            for name in &names {
+                if extra == 0 {
+                    break;
                 }
+                let Some(old) = folder.join(name) else {
+                    continue;
+                };
+                // Locked: the job of another process still runs on it; never erased.
+                if !files.lock_is_free(&old).map_err(persist::io)? {
+                    continue;
+                }
+                files.remove(&old).map_err(persist::io)?;
+                extra -= 1;
             }
         }
+        // Locked as long as its job runs: the lock of the file written now. The old one is
+        // given back first: it held the file this write replaced, and the same path locked
+        // twice by this process would be refused to itself.
+        control.checkpoint_lock = None;
+        control.checkpoint_lock = self.storage().try_lock(&path).map_err(persist::io)?;
         control.checkpoint = Some(path);
         Ok(())
     }
@@ -1185,9 +1222,12 @@ impl Registry {
     /// the job goes to the table of refusals: the service ends it off the frame
     /// (`service_storage`), since a wake may come from a boundary.
     fn spawn_or_fail(&self, slot: &JobSlot, task: JobTask) {
+        // A job exists only once a runner is set (`start_job`), and a runner is never taken
+        // back: the type alone asks for this branch, which never loses a job.
         let Some(runner) = self.runner.get() else {
-            // No runner: the job stays parked until one is set.
-            let _kept = slot.parked.push(task).is_ok();
+            let mut task = task;
+            task.envelope.fail(Registry::no_runner());
+            self.finish_job(slot, task, JobState::Failed);
             return;
         };
         let Err(refused) = runner.spawn(task) else {
@@ -1224,10 +1264,6 @@ impl Registry {
             return false;
         };
         slot.storage_woken.store(true, Ordering::Release);
-        // Without a runner the job stays kept: the wake is read when it parks next.
-        if self.runner.get().is_none() {
-            return false;
-        }
         let Some(task) = slot.parked.pop() else {
             return false;
         };
@@ -1256,7 +1292,10 @@ impl Registry {
             let late = now >= waiting.deadline_ns;
             match &waiting.on {
                 WaitOn::Job { job, report } => {
-                    let over = self.job_info(*job).is_none_or(|info| info.state.is_over());
+                    // A report waits for the result kept, not only for the end.
+                    let over = self.job_info(*job).is_none_or(|info| {
+                        info.state.is_over() && (!*report || self.has_job_outcome(*job))
+                    });
                     if over && !report {
                         // The final envelope of the job is the one answer.
                         return false;
@@ -1360,9 +1399,14 @@ impl Registry {
                 .to_owned(),
             progress_permille: info.map_or(0, |info| info.progress),
             stage: info.map_or(0, |info| info.stage),
+            // The code of its word, or that of the envelope kept when the code is foreign to
+            // the registry: a failed job always says why.
             error: info
                 .filter(|info| info.state.is_over())
-                .and_then(|_| self.job_error(id))
+                .and_then(|_| {
+                    self.job_error(id)
+                        .or_else(|| outcome.as_ref().and_then(Envelope::error_code))
+                })
                 .map_or_else(String::new, |code| code.as_str().to_owned()),
             result: outcome.map_or_else(String::new, |envelope| envelope.to_json(self)),
             stopped: false,

@@ -932,11 +932,16 @@ fn effect_matches_reach() -> Outcome {
             assert_eq!(print(&mut track, &registry), before, "{}", decl.name);
         }
         // Refused, a read changes nothing either.
-        let _ = call_on_track(
+        let refused = call_on_track(
             &registry,
             &mut track,
             &mut source,
             CallRequest::json(decl.name, r#"{"no_such_field":1}"#),
+        )?;
+        assert!(
+            refused.error_code().is_some(),
+            "{} took an unknown field",
+            decl.name
         );
         assert_eq!(
             print(&mut track, &registry),
@@ -2240,5 +2245,163 @@ fn end_of_a_gesture_command_closes_it_beside_an_explicit_gesture() -> Outcome {
     let said = registry.read_events(&closed, 0, 16).events;
     assert_eq!(said.len(), 1, "{said:?}");
     assert_eq!(said[0].payload[1], crate::boundary::GESTURE_CLOSED);
+    Ok(())
+}
+
+// --- The groups of the history ---------------------------------------------------------------
+
+/// The value of the test document `document` of `track`.
+fn value_of(track: &mut Track, document: DocumentId) -> Option<i64> {
+    let documents = track.world.resource::<OpenDocuments>()?;
+    documents
+        .get_mut(document)?
+        .as_any_mut()
+        .downcast_mut::<TestDocument>()
+        .map(|test| test.value)
+}
+
+#[test]
+fn group_undo_resumed_after_its_first_document_ends_the_one_cut() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    open_doc(&mut track, 10)?;
+    let second = DocumentId::from_raw(t3dd_base::RawHandle::new(1, core::num::NonZeroU32::MIN));
+    track
+        .world
+        .resource::<OpenDocuments>()
+        .ok_or("documents")?
+        .open(
+            second,
+            Box::new(TestDocument {
+                value: 20,
+                revision: 0,
+            }),
+        );
+    // One batch on both: a quick step on the first; on the second, after a step of its own,
+    // one undone in two slices.
+    let number = registry
+        .counters
+        .groups
+        .fetch_add(1, core::sync::atomic::Ordering::Relaxed)
+        + 1;
+    let batch = StepScope {
+        group: StepGroup::Batch(crate::ids::BatchId(number)),
+        ..scope_of(2)
+    };
+    track.history.record(
+        &batch,
+        doc(),
+        Box::new(SetValue {
+            before: 0,
+            after: 10,
+        }),
+    )?;
+    track.history.record(
+        &scope_of(1),
+        second,
+        Box::new(SetValue {
+            before: 0,
+            after: 4,
+        }),
+    )?;
+    track.history.record(
+        &batch,
+        second,
+        Box::new(SlowSet {
+            before: 4,
+            after: 20,
+        }),
+    )?;
+    let mut source = interface();
+    let CallTicket::Queued(invocation) = registry.call(
+        &mut source,
+        CallRequest::json(
+            "history.undo",
+            &format!("{{\"document\":\"0v1\",\"group\":{number}}}"),
+        ),
+    ) else {
+        return Err("queued".into());
+    };
+    track.step(&registry);
+    // The first document undone, the second cut: no answer yet.
+    assert_eq!(value_of(&mut track, doc()), Some(0));
+    assert_eq!(value_of(&mut track, second), Some(12));
+    assert!(track.history.is_sliced(second));
+    assert!(drain(&registry).is_empty());
+    // Nothing is taken from a document whose undo is cut, whatever the share.
+    let mut trimmed = Vec::new();
+    track.history.trim_to(0, &mut trimmed);
+    assert_eq!(
+        track.history.steps(second).map(|(steps, _)| steps.len()),
+        Some(2)
+    );
+    // Resumed, the call finds its group in the second document, though the one it names
+    // holds it applied no more, and ends it.
+    track.step(&registry);
+    let answers = drain(&registry);
+    let answer = answers
+        .iter()
+        .find(|answer| answer.invocation == invocation)
+        .ok_or("answered")?;
+    assert_eq!(answer.status, Status::Done, "{answers:?}");
+    assert_eq!(value_of(&mut track, second), Some(4));
+    assert!(!track.history.is_sliced(second));
+    Ok(())
+}
+
+#[test]
+fn one_group_number_names_one_group_batch_or_gesture() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    open_doc(&mut track, 0)?;
+    let mut source = interface();
+    // A batch, then a gesture: their numbers come from one counter.
+    let batch = call_on_track(
+        &registry,
+        &mut track,
+        &mut source,
+        CallRequest::json(
+            "command.run_batch",
+            r#"{"steps":[{"name":"demo.set_value","args":{"document":"0v1","value":5}}]}"#,
+        ),
+    )?;
+    let batch = batch
+        .result_as::<crate::batch::BatchResult>()
+        .map(|result| result.group)
+        .ok_or("a batch")?;
+    for (value, phase) in [(6, "begin"), (7, "end")] {
+        call_on_track(
+            &registry,
+            &mut track,
+            &mut source,
+            CallRequest::json("demo.set_value", &drag(value, phase)),
+        )?;
+    }
+    let groups: Vec<StepGroup> = track
+        .history
+        .steps(doc())
+        .map(|(steps, _)| steps.iter().map(|step| step.group).collect())
+        .unwrap_or_default();
+    let [StepGroup::Batch(first), StepGroup::Gesture(gesture)] = groups[..] else {
+        return Err(format!("{groups:?}").into());
+    };
+    assert_eq!(first.0, batch);
+    assert_ne!(gesture.0, batch, "one number, one group");
+    // `{"group": n}` of the gesture undoes the gesture alone.
+    let undone = call_on_track(
+        &registry,
+        &mut track,
+        &mut source,
+        CallRequest::json(
+            "history.undo",
+            &format!("{{\"document\":\"0v1\",\"group\":{}}}", gesture.0),
+        ),
+    )?;
+    assert_eq!(undone.status, Status::Done, "{undone:?}");
+    assert_eq!(doc_value(&mut track), Some(5));
+    assert_eq!(
+        track.history.steps(doc()).map(|(_, applied)| applied),
+        Some(1)
+    );
     Ok(())
 }

@@ -156,6 +156,8 @@ fn no_wait_when_caller_may_not_wait() -> Outcome {
         assert!(answer.to_json(&registry).contains("\"state\":\"running\""));
         assert_eq!(source.waits.len(), waits);
         while runner.run_once(&registry) > 0 {}
+        // The endpoint takes the end out (its result kept), then serves the waits.
+        let _ = drain(&registry);
         assert_eq!(registry.service_waits(&mut source).len(), waits);
     }
     Ok(())
@@ -193,6 +195,10 @@ fn job_wait_answers_pending_then_once() -> Outcome {
         .ok_or("now")?;
     assert_eq!(second.error_code(), Some(crate::codes::BUSY));
     while runner.run_once(&registry) > 0 {}
+    // Ended, but its result not yet kept by the endpoint: the report waits for it.
+    assert!(registry.service_waits(&mut source).is_empty());
+    let ended = drain(&registry);
+    assert_eq!(ended.len(), 1);
     let answers = registry.service_waits(&mut source);
     assert_eq!(answers.len(), 1);
     assert_eq!(answers[0].invocation, first.invocation);
@@ -391,5 +397,115 @@ fn jobs_started_at_once_on_free_places_are_never_busy() -> Outcome {
         while runner.run_once(&registry) > 0 {}
         let _ = drain(&registry);
     }
+    Ok(())
+}
+
+#[test]
+fn report_of_a_place_taken_again_is_never_the_old_job() -> Outcome {
+    let mut one = settings();
+    one.job_max_running = 1;
+    one.job_finished_kept = 0;
+    let registry = registry_with(&one, host(true), |_| Ok(()))?;
+    let runner = shared_runner(&registry);
+    let first = start(&registry)?;
+    while runner.run_once(&registry) > 0 {}
+    let _ = drain(&registry);
+    assert!(registry.job_outcome(first).is_some());
+    // The place is taken again: the result kept is its old job's, never the new one's.
+    let second = start(&registry)?;
+    assert!(registry.job_outcome(first).is_none());
+    assert!(registry.job_outcome(second).is_none());
+    while runner.run_once(&registry) > 0 {}
+    let _ = drain(&registry);
+    let report = registry.job_report(second);
+    assert_eq!(report.state, "finished");
+    assert!(!report.result.is_empty());
+    Ok(())
+}
+
+#[test]
+fn checkpoint_resume_answers_its_caller_once() -> Outcome {
+    let registry = registry()?;
+    let runner = shared_runner(&registry);
+    let job = start(&registry)?;
+    runner.run_once(&registry);
+    registry.cancel_job(job)?;
+    while runner.run_once(&registry) > 0 {}
+    let _ = drain(&registry);
+    let checkpoints = registry.checkpoints(&mut StorageCalls::immediate(registry.storage()))?;
+    let mut source = interface();
+    let args = format!("{{\"id\":\"{}\"}}", checkpoints[0].path.relative);
+    let asked = registry
+        .call(&mut source, CallRequest::json("job.resume", &args))
+        .ready()
+        .ok_or("now")?;
+    assert_eq!(asked.status, Status::Pending, "{asked:?}");
+    while runner.run_once(&registry) > 0 {}
+    let answers = drain(&registry);
+    // One final answer, to the caller's source; none more for the call itself.
+    let finals: Vec<_> = answers
+        .iter()
+        .filter(|answer| answer.status != Status::Pending)
+        .collect();
+    assert_eq!(finals.len(), 1, "{answers:?}");
+    assert_eq!(finals[0].invocation.source, asked.invocation.source);
+    assert!(
+        answers
+            .iter()
+            .all(|answer| answer.invocation != asked.invocation)
+    );
+    // `job.status` of the job resumed gives its result.
+    let resumed = finals[0].job.ok_or("a job")?;
+    assert!(!registry.job_report(resumed).result.is_empty());
+    Ok(())
+}
+
+/// A registry on the files of `folder`: two of them are two processes on one disk.
+fn registry_on_disk(
+    folder: &std::path::Path,
+    kept: u32,
+) -> Result<Registry, Box<dyn std::error::Error>> {
+    use crate::persist::StorageRoot;
+    let mut values = settings();
+    values.job_checkpoint_kept = kept;
+    let mut builder = RegistryBuilder::new(DIRECTORY, &values, host(true));
+    builder.with_storage(Box::new(crate::persist::NativeFiles::new(vec![
+        (StorageRoot::Project, folder.join("project")),
+        (StorageRoot::Backup, folder.join("backup")),
+        (StorageRoot::Checkpoint, folder.join("jobs")),
+    ])));
+    builder.add_set(&crate::commands::CORE_SET)?;
+    builder.add_set(&DEMO_SET_OF)?;
+    Ok(builder.freeze()?)
+}
+
+#[test]
+fn checkpoint_of_a_running_job_is_never_erased_by_another_process() -> Outcome {
+    let folder = std::env::temp_dir().join(format!(
+        "t3dd-checkpoints-{}-{}",
+        std::process::id(),
+        crate::persist::process_token() % 1_000_000
+    ));
+    let first = registry_on_disk(&folder, 1)?;
+    let second = registry_on_disk(&folder, 1)?;
+    let (first_runner, second_runner) = (shared_runner(&first), shared_runner(&second));
+    let running = start(&first)?;
+    // Two of its three steps: its checkpoint written twice, its lock taken again each time.
+    first_runner.run_once(&first);
+    first_runner.run_once(&first);
+    let before = first.checkpoints(&mut StorageCalls::immediate(first.storage()))?;
+    assert_eq!(before.len(), 1);
+    // The other process runs a job to its end (its place keeps the number of the first
+    // process's job, ended there), then writes past the bound of one: the checkpoint of the
+    // job still running elsewhere is locked, and stays.
+    let _ = start(&second)?;
+    while second_runner.run_once(&second) > 0 {}
+    let _ = start(&second)?;
+    second_runner.run_once(&second);
+    let after = second.checkpoints(&mut StorageCalls::immediate(second.storage()))?;
+    assert_eq!(after.len(), 2, "{after:?}");
+    assert!(after.iter().any(|found| found.path == before[0].path));
+    assert!(first.cancel_job(running)?);
+    let _ = std::fs::remove_dir_all(&folder);
     Ok(())
 }

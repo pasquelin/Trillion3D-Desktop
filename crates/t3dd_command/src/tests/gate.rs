@@ -596,8 +596,9 @@ fn settings_applied_without_allocation() -> Outcome {
 
 #[test]
 fn approved_call_outlives_its_time_and_is_approved_once() -> Outcome {
+    // A lifetime long enough for the approval to come well within it, on any machine.
     let mut short = settings();
-    short.confirmation_ttl_ms = 1;
+    short.confirmation_ttl_ms = 200;
     let registry = registry_with(&short, host(true), |_| Ok(()))?;
     let mut track = Track::open(&registry, MAIN)?;
     track.world.value = 7;
@@ -641,7 +642,7 @@ fn approved_call_outlives_its_time_and_is_approved_once() -> Outcome {
             .is_some()
     );
     // Past its time, the approved call waits for its source all the same.
-    std::thread::sleep(std::time::Duration::from_millis(3));
+    std::thread::sleep(std::time::Duration::from_millis(250));
     let expired = registry.service_waits(&mut agent);
     assert!(
         expired

@@ -681,18 +681,25 @@ fn job_resume(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>
             )
         })?;
     // The job resumed is the caller's (its origin, its author, its scopes) under an
-    // invocation of its own: this call answers `pending` with the job.
-    let (origin, author, grants) = ctx.site.source.as_deref().map_or(
-        (
-            crate::ids::CallOrigin::Local,
-            crate::ids::Author::FIRST_PERSON,
-            crate::endpoint::Grants::NONE,
-        ),
-        |source| (source.origin, source.author, source.grants),
-    );
-    let invocation = registry.job_invocation(ctx.site.source.as_deref_mut());
-    let mut envelope = crate::envelope::Envelope::new(invocation, MAIN_TRACK, origin, author);
-    envelope.grants = grants;
+    // invocation of its own, drawn on the caller's thread before the files are reached and
+    // kept when this call goes on as a job: its end answers the caller.
+    let caller = match ctx.site.spawned {
+        Some(caller) => caller,
+        None => {
+            let source = ctx.site.source.as_deref_mut().ok_or_else(no_source)?;
+            let (origin, author, grants) = (source.origin, source.author, source.grants);
+            crate::envelope::SpawnedCall {
+                invocation: registry.job_invocation(Some(source)),
+                origin,
+                author,
+                grants,
+            }
+        }
+    };
+    ctx.site.spawned = Some(caller);
+    let mut envelope =
+        crate::envelope::Envelope::new(caller.invocation, MAIN_TRACK, caller.origin, caller.author);
+    envelope.grants = caller.grants;
     registry.resume_checkpoint(&mut ctx.site().files()?, &path, &mut envelope)?;
     if let Some(error) = envelope.error {
         return Err(error);
@@ -1274,8 +1281,7 @@ fn history_edit(
 
 fn undo_request(
     args: &HistoryArgs,
-    store: &mut crate::history::HistoryStore,
-    document: DocumentId,
+    store: &crate::history::HistoryStore,
 ) -> Result<UndoRequest, CommandError> {
     if args.author.is_some() {
         return Err(selective_blocked());
@@ -1283,7 +1289,7 @@ fn undo_request(
     Ok(match (args.group, args.step, args.cascade) {
         (Some(group), _, _) => UndoRequest::Group(
             store
-                .group_numbered(document, group)
+                .group_numbered(group)
                 .ok_or_else(crate::history::unknown_step)?,
         ),
         (None, Some(step), true) => UndoRequest::Cascade(StepNumber(step)),
@@ -1299,7 +1305,7 @@ fn history_undo(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut EditCtx<'_>)
         ctx,
         codes::NOTHING_TO_UNDO,
         |store, document, args, documents, tick| {
-            let request = undo_request(args, store, document)?;
+            let request = undo_request(args, store)?;
             store.undo(document, request, documents, tick)
         },
     )
@@ -1383,9 +1389,9 @@ fn gesture_open(
             document,
             source,
             std::borrow::Cow::Owned(args.label.clone()),
-            now,
-            max_open,
+            (now, max_open),
             true,
+            &registry.counters.groups,
         )
         .ok_or_else(|| {
             CommandError::new(

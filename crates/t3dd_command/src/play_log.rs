@@ -9,7 +9,7 @@ use t3dd_base::TickIndex;
 use t3dd_reflect::{Reflect, copy_value};
 
 use crate::context::{PlayCtx, WorldAccess};
-use crate::decl::{CommandDecl, CommandId, Entry, PlayKind};
+use crate::decl::{CommandDecl, Entry, PlayKind};
 use crate::play::PlayStamp;
 use crate::registry::Registry;
 
@@ -19,7 +19,6 @@ const MARKER: &str = "t3dd-option:t3dd_command:rollback";
 /// One lane: the places of the arguments of one `input` command, and the place of its
 /// result at a replay, emptied from `blank` before each action.
 struct Lane {
-    command: CommandId,
     /// Its declaration, kept: a reload renumbers the commands, never moves a declaration.
     decl: &'static CommandDecl,
     slots: Vec<Box<dyn Reflect>>,
@@ -66,13 +65,11 @@ impl PlayLog {
         let lanes = registry
             .commands
             .iter()
-            .enumerate()
-            .filter(|(_, command)| command.decl.play == PlayKind::Input)
-            .filter_map(|(rank, command)| {
+            .filter(|command| command.decl.play == PlayKind::Input)
+            .filter_map(|command| {
                 let make = command.decl.args.default_value?;
                 let result = command.decl.result.default_value?;
                 Some(Lane {
-                    command: CommandId(u32::try_from(rank).ok()?),
                     decl: command.decl,
                     slots: (0..capacity).map(|_| make()).collect(),
                     next: 0,
@@ -89,18 +86,24 @@ impl PlayLog {
         }
     }
 
-    /// Keeps an applied action; full, the oldest goes. Never allocates.
+    /// Keeps an applied action of the command `decl` declares; full, the oldest goes. Never
+    /// allocates. Its lane is found by the declaration, never by a number, which a reload
+    /// may give another command (as the replay does).
     pub fn record(
         &mut self,
         tick: TickIndex,
-        command: CommandId,
+        decl: &'static CommandDecl,
         stamp: &PlayStamp,
         args: &dyn Reflect,
     ) -> bool {
         if self.capacity == 0 {
             return false;
         }
-        let Some(lane_rank) = self.lanes.iter().position(|lane| lane.command == command) else {
+        let Some(lane_rank) = self
+            .lanes
+            .iter()
+            .position(|lane| core::ptr::eq(lane.decl, decl))
+        else {
             return false;
         };
         let lane = &mut self.lanes[lane_rank];

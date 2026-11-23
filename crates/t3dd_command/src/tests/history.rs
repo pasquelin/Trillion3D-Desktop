@@ -515,3 +515,48 @@ fn saved_after_the_absorbed_step_is_lost() -> Outcome {
     assert!(!store.is_clean(id), "the drag changed what was saved");
     Ok(())
 }
+
+#[test]
+fn cascade_checks_every_step_before_undoing_the_first() -> Outcome {
+    let drag = StepGroup::Gesture(crate::ids::GestureId(9));
+    let mut store = HistoryStore::new(bounds());
+    let mut documents = OpenDocuments::default();
+    let id = document(0);
+    open(&mut documents, id);
+    // [G, A, B, C]: a drag on the field 1; an agent's two steps on the field 1, then one on
+    // the field 2; the drag goes on past them all, covering A and B.
+    store.record(&scope(1, drag), id, Keyed::on(1, 0, 1))?;
+    store.record(&scope(2, StepGroup::Call), id, Keyed::on(1, 1, 2))?;
+    store.record(&scope(3, StepGroup::Call), id, Keyed::on(1, 2, 3))?;
+    store.record(&scope(4, StepGroup::Call), id, Keyed::on(2, 3, 4))?;
+    store.record(&scope(5, drag), id, Keyed::on(1, 4, 5))?;
+    let numbers: Vec<StepNumber> = store
+        .steps(id)
+        .map(|(steps, _)| steps.iter().map(|step| step.number).collect())
+        .unwrap_or_default();
+    assert_eq!(numbers.len(), 4);
+    set(&mut documents, id, 5);
+    // Down to A: B is covered while G stays; refused before C, not covered, is undone.
+    let refused = store.undo(
+        id,
+        UndoRequest::Cascade(numbers[1]),
+        &mut documents,
+        TickIndex(0),
+    );
+    assert_eq!(
+        refused.err().map(|error| error.code()),
+        Some(codes::SELECTIVE_UNDO_BLOCKED)
+    );
+    assert_eq!(store.steps(id).map(|(_, applied)| applied), Some(4));
+    assert_eq!(value(&mut documents, id), Some(5));
+    // Down to G: the cover goes in the same call, nothing is refused.
+    store.undo(
+        id,
+        UndoRequest::Cascade(numbers[0]),
+        &mut documents,
+        TickIndex(0),
+    )?;
+    assert_eq!(store.steps(id).map(|(_, applied)| applied), Some(0));
+    assert_eq!(value(&mut documents, id), Some(0));
+    Ok(())
+}

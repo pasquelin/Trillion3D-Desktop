@@ -318,6 +318,22 @@ impl Confirmations {
         (approved, expired)
     }
 
+    /// Takes every call of `source` out of the table, approved ones included: its
+    /// connection ended, no one is left to take them again nor to be told.
+    pub(crate) fn drop_source(&self, source: crate::ids::SourceId) {
+        let Ok(mut table) = self.table.lock() else {
+            return;
+        };
+        for place in &mut table.places {
+            if place
+                .as_ref()
+                .is_some_and(|parked| parked.call.invocation.source == source)
+            {
+                *place = None;
+            }
+        }
+    }
+
     /// Takes the size of `confirmation.max_pending`: the calls past a smaller table are
     /// given back, for their callers to be told.
     #[expect(
@@ -495,6 +511,7 @@ impl Registry {
                 steps: None,
                 files: None,
                 invocation,
+                spawned: None,
             },
             world: None,
         };
@@ -1003,6 +1020,7 @@ impl Registry {
                     steps: None,
                     files: None,
                     invocation: envelope.invocation,
+                    spawned: None,
                 },
                 world,
             };
@@ -1046,18 +1064,23 @@ impl Registry {
             steps: None,
             files: None,
             invocation: envelope.invocation,
+            spawned: None,
         };
+        // The caller of a job the handler starts, read back when the call goes on as a job.
+        let mut spawned = None;
         let outcome = match decl.entry {
-            Entry::Observe(handler) => handler(
-                args.as_ref(),
-                result.as_mut(),
-                &mut ObserveCtx { site, world: None },
-            ),
-            Entry::Control(handler) => handler(
-                args.as_ref(),
-                result.as_mut(),
-                &mut ControlCtx { site, world: None },
-            ),
+            Entry::Observe(handler) => {
+                let mut ctx = ObserveCtx { site, world: None };
+                let outcome = handler(args.as_ref(), result.as_mut(), &mut ctx);
+                spawned = ctx.site.spawned;
+                outcome
+            }
+            Entry::Control(handler) => {
+                let mut ctx = ControlCtx { site, world: None };
+                let outcome = handler(args.as_ref(), result.as_mut(), &mut ctx);
+                spawned = ctx.site.spawned;
+                outcome
+            }
             _ => Err(built(
                 codes::INTERNAL,
                 format!(
@@ -1069,6 +1092,7 @@ impl Registry {
         envelope.warnings = warnings;
         if crate::boundary::is_files_in_job(&outcome) {
             envelope.args = Some(args);
+            envelope.spawned = spawned;
             self.continue_as_job(envelope, decl);
             return;
         }

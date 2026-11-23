@@ -355,7 +355,7 @@ pub(crate) fn run_batch(
 ) -> HandlerResult {
     let args = value_as::<BatchArgs>(raw).ok_or_else(crate::gate::internal)?;
     let registry = ctx.site.registry;
-    let batch = BatchId(registry.counters.batches.fetch_add(1, Ordering::Relaxed) + 1);
+    let batch = BatchId(registry.counters.groups.fetch_add(1, Ordering::Relaxed) + 1);
     let scope = StepScope {
         group: StepGroup::Batch(batch),
         ..ctx.scope
@@ -451,6 +451,7 @@ fn run_step(
         steps: None,
         files: None,
         invocation: ctx.site.invocation,
+        spawned: None,
     };
     let applied = match decl.entry {
         Entry::Observe(handler) => handler(

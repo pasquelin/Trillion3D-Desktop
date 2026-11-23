@@ -493,11 +493,12 @@ impl Registry {
                 line: script.lines.len() + 2,
             }));
         }
-        // The calls the ring lost are older than the oldest it keeps: from a step at or
-        // before that one, none of them was in the range asked.
+        // The calls the ring lost are no newer than the oldest call it keeps, and several
+        // calls share a step: only from a step after that one is none of them in the range
+        // asked.
         let oldest = page.calls.first().map(|call| call.tick);
         let lost = match (steps.0, oldest) {
-            (Some(from), Some(oldest)) if from >= oldest => 0,
+            (Some(from), Some(oldest)) if from > oldest => 0,
             _ => page.missed,
         };
         Ok((script, lost))

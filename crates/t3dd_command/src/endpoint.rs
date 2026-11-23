@@ -279,12 +279,15 @@ impl CallSource {
         self.grants
     }
 
-    /// Changes the scopes: `approve` is never given by a change, only kept by a source
-    /// that had it (the interface, a terminal); everything else is set as asked.
+    /// Changes the scopes: `approve` is never given by a change; a source that had it (the
+    /// interface, a terminal) keeps it only while the change keeps it. Everything else is
+    /// set as asked.
     pub fn set_grants(&mut self, grants: Grants) {
-        let kept = self.grants.approve();
-        let grants = grants.without_approve();
-        self.grants = if kept { grants.grant_approve() } else { grants };
+        self.grants = if self.grants.approve() {
+            grants
+        } else {
+            grants.without_approve()
+        };
     }
 
     /// The player bound for `track`.
@@ -387,15 +390,17 @@ mod tests {
     }
 
     #[test]
-    fn terminal_keeps_approve_after_set_grants() {
+    fn set_grants_takes_approve_away_and_never_adds_it() {
         let all = Grants::NONE.grant_all().grant_approve();
         let mut terminal = CallSource::new(2, CallOrigin::Link, all, (AuthorKind::Person, 0), true);
         terminal.set_grants(all);
         assert!(terminal.grants().approve());
-        // Kept when it was there, never added where it was not.
+        // Taken away when the change drops it, never added where it was not.
         let without = Grants::NONE.grant_all();
         terminal.set_grants(without);
-        assert!(terminal.grants().approve());
+        assert!(!terminal.grants().approve());
+        terminal.set_grants(all);
+        assert!(!terminal.grants().approve());
         let mut agent =
             CallSource::new(3, CallOrigin::Link, without, (AuthorKind::Agent, 1), false);
         agent.set_grants(all);

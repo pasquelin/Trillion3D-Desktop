@@ -1,8 +1,9 @@
 //! The search of the catalogue (`command.search`, docs/design/commandes.md §3.12.2): a
 //! lexical score, BM25F over four fields (the name, the summary, the details, the
 //! examples), weighted per field before the saturation (Robertson, Zaragoza and Taylor,
-//! CIKM 2004). Words are cut into runs of letters and digits, lowered, the English plural
-//! folded to the singular, the stop words dropped; the table of synonyms widens the query,
+//! CIKM 2004). Words are cut into runs of letters and digits, lowered, the stop words
+//! dropped; each word gives its candidate forms (itself and what its English plural may come
+//! from), and two words meet when they share one. The table of synonyms widens the query,
 //! never the index. Built once, when the catalogue is frozen.
 
 use t3dd_collections::FastMap;
@@ -49,45 +50,46 @@ pub fn parse_synonyms(text: &str) -> Result<Vec<(String, String)>, SynonymError>
     Ok(pairs)
 }
 
-/// The words of a text: runs of letters and digits, lowered, folded, the stop words
-/// dropped.
+/// The words of a text: runs of letters and digits, lowered, the stop words dropped.
 fn words<'a>(text: &'a str, settings: &'a Rules) -> impl Iterator<Item = String> + 'a {
     text.split(|c: char| !c.is_alphanumeric())
         .filter(|word| !word.is_empty())
         .map(str::to_lowercase)
         .filter(|word| !settings.stop_words.iter().any(|stop| stop == word))
-        .map(|word| fold(word, settings.stemming))
 }
 
-/// The English plural brought back to its singular, so that both meet: `entities` →
-/// `entity`, `settings` → `setting`, `boxes` → `box`; `-ses` after `us` and `is` loses its
-/// `es` (`statuses` → `status`), `-ases` loses its `s` (`cases` → `case`, `phases` →
-/// `phase`), an `-as` loses its `s` (`cameras` → `camera`, `schemas` → `schema`); a
-/// singular in `-us`, `-is` or `-ss` is kept. A word of three letters or fewer is kept.
-fn fold(word: String, stemming: Stemming) -> String {
+/// The candidate forms of a word, each once: the word itself; without its final `s`,
+/// unless it ends in `ss` (`cameras` → `camera`, `pauses` → `pause`); without its final
+/// `es` after `s`, `x`, `ch` or `sh` (`statuses` → `status`, `boxes` → `box`); `-ies` as
+/// `-y` (`entities` → `entity`). Two words meet when they share a form: `aliases` and
+/// `alias`, `cases` and `case`, a singular and its plural whatever its ending. A word of
+/// three letters or fewer, or with the plural not folded, is its only form.
+fn forms(word: &str, stemming: Stemming) -> Vec<String> {
+    let mut forms = vec![word.to_owned()];
     if stemming == Stemming::None || word.len() <= 3 {
-        return word;
+        return forms;
     }
+    let mut add = |form: String| {
+        if !forms.contains(&form) {
+            forms.push(form);
+        }
+    };
     if let Some(stem) = word.strip_suffix("ies") {
-        return format!("{stem}y");
+        add(format!("{stem}y"));
     }
-    for suffix in ["ches", "shes", "sses", "xes", "zes"] {
-        if let Some(stem) = word.strip_suffix(suffix) {
-            return format!("{stem}{}", &suffix[..suffix.len() - 2]);
-        }
+    if let Some(stem) = word.strip_suffix('s')
+        && !stem.ends_with('s')
+    {
+        add(stem.to_owned());
     }
-    for suffix in ["uses", "ises"] {
-        if word.ends_with(suffix) {
-            return word[..word.len() - 2].to_owned();
-        }
+    if let Some(stem) = word.strip_suffix("es")
+        && ["s", "x", "ch", "sh"]
+            .iter()
+            .any(|ending| stem.ends_with(ending))
+    {
+        add(stem.to_owned());
     }
-    if word.ends_with("ss") || word.ends_with("us") || word.ends_with("is") {
-        return word;
-    }
-    match word.strip_suffix('s') {
-        Some(stem) => stem.to_owned(),
-        None => word,
-    }
+    forms
 }
 
 /// The rules of a search, from its settings.
@@ -140,7 +142,10 @@ impl SearchIndex {
                 let mut count: FastMap<String, u32> = FastMap::default();
                 for word in words(text, &rules) {
                     lengths[field] += 1.0;
-                    *count.entry(word).or_insert(0) += 1;
+                    // Counted under each of its forms: a query word meets it by any.
+                    for form in forms(&word, rules.stemming) {
+                        *count.entry(form).or_insert(0) += 1;
+                    }
                 }
                 totals[field] += lengths[field];
                 counts.push(count);
@@ -179,11 +184,15 @@ impl SearchIndex {
     /// The commands that match `query`, best first, at most `limit`; equal scores keep the
     /// order of the catalogue, so the ranks are deterministic.
     pub fn search(&self, query: &str, limit: usize) -> Vec<Hit> {
-        let mut terms: Vec<String> = Vec::new();
-        for word in words(query, &self.rules) {
-            if !terms.contains(&word) {
-                terms.push(word);
+        // Each word of the query once, with its forms.
+        let mut terms: Vec<Vec<String>> = Vec::new();
+        let add = |terms: &mut Vec<Vec<String>>, word: &str| {
+            if !terms.iter().any(|forms| forms[0] == word) {
+                terms.push(forms(word, self.rules.stemming));
             }
+        };
+        for word in words(query, &self.rules) {
+            add(&mut terms, &word);
         }
         let lowered = query.to_lowercase();
         let query_words: Vec<&str> = lowered
@@ -191,31 +200,43 @@ impl SearchIndex {
             .filter(|word| !word.is_empty())
             .collect();
         for (from, to) in &self.synonyms {
-            let present = query_words.contains(&from.as_str()) || terms.contains(from);
+            let present = query_words.contains(&from.as_str())
+                || terms.iter().any(|forms| forms.contains(from));
             if present {
                 for word in words(to, &self.rules) {
-                    if !terms.contains(&word) {
-                        terms.push(word);
-                    }
+                    add(&mut terms, &word);
                 }
             }
         }
         let total = self.documents.len() as f64;
-        let terms: Vec<(String, f64)> = terms
+        // Per word, its forms some document holds, each with its inverse frequency.
+        let terms: Vec<Vec<(String, f64)>> = terms
             .into_iter()
-            .filter_map(|term| {
-                let idf = self.idf(&term, total)?;
-                Some((term, idf))
+            .map(|forms| {
+                forms
+                    .into_iter()
+                    .filter_map(|form| {
+                        let idf = self.idf(&form, total)?;
+                        Some((form, idf))
+                    })
+                    .collect::<Vec<_>>()
             })
+            .filter(|forms| !forms.is_empty())
             .collect();
         let mut hits: Vec<Hit> = self
             .documents
             .iter()
             .enumerate()
             .filter_map(|(rank, document)| {
+                // A word scores by the best of its forms: met by one, never counted twice.
                 let score: f64 = terms
                     .iter()
-                    .map(|(term, idf)| self.term_score(document, term, *idf))
+                    .map(|forms| {
+                        forms
+                            .iter()
+                            .map(|(form, idf)| self.term_score(document, form, *idf))
+                            .fold(0.0, f64::max)
+                    })
                     .sum();
                 (score > 0.0).then_some(Hit { rank, score })
             })
@@ -282,9 +303,22 @@ mod tests {
         assert!(none.search("entities", 3).iter().all(|hit| hit.rank != 1));
     }
 
+    /// Whether two words share a form.
+    fn meet(first: &str, second: &str) -> bool {
+        let second = forms(second, Stemming::Plural);
+        forms(first, Stemming::Plural)
+            .iter()
+            .any(|form| second.contains(form))
+    }
+
     #[test]
-    fn plural_in_ses_meets_its_singular() {
+    fn a_plural_meets_its_singular_whatever_its_ending() {
         for (plural, singular) in [
+            ("pauses", "pause"),
+            ("causes", "cause"),
+            ("houses", "house"),
+            ("aliases", "alias"),
+            ("atlases", "atlas"),
             ("cameras", "camera"),
             ("schemas", "schema"),
             ("areas", "area"),
@@ -294,23 +328,24 @@ mod tests {
             ("releases", "release"),
             ("databases", "database"),
             ("classes", "class"),
+            ("boxes", "box"),
             ("entities", "entity"),
         ] {
-            // The plural comes back to its singular, which is kept as it is.
-            assert_eq!(
-                fold(plural.to_owned(), Stemming::Plural),
-                singular,
-                "{plural}"
-            );
-            assert_eq!(
-                fold(singular.to_owned(), Stemming::Plural),
-                singular,
-                "{singular}"
-            );
+            assert!(meet(plural, singular), "{plural} / {singular}");
+            assert!(meet(singular, plural), "{singular} / {plural}");
         }
-        let documents = vec![["scene.camera", "Give the camera of a scene.", "", ""]];
+        // A singular in `ss` keeps its `s`.
+        assert_eq!(forms("class", Stemming::Plural), ["class"]);
+        assert!(!meet("pause", "phase"));
+        let documents = vec![
+            ["scene.camera", "Give the camera of a scene.", "", ""],
+            ["job.pause", "Pause a job.", "", ""],
+            ["job.status", "Give the status of a job.", "", ""],
+        ];
         let index = SearchIndex::build(&documents, &SearchSettings::default());
         assert_eq!(index.search("cameras", 1)[0].rank, 0);
+        assert_eq!(index.search("pauses", 1)[0].rank, 1);
+        assert_eq!(index.search("statuses", 1)[0].rank, 2);
     }
 
     #[test]

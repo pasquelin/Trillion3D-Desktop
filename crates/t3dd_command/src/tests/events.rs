@@ -496,7 +496,13 @@ fn a_loss_is_told_once_and_a_wait_sleeps_until_something_comes() -> Outcome {
         .result_as::<crate::commands::EventPage>()
         .cloned()
         .ok_or("a page")?;
-    assert_eq!(page.gaps.len(), 1, "{page:?}");
+    // The 136 the queue lost, and the first event the mark of them pushed out of the ring.
+    assert_eq!(
+        page.gaps,
+        ["job.finished: 136", "job.finished: 1"],
+        "{page:?}"
+    );
+    assert_eq!(page.events.len(), 63);
     // Read again from where it stopped, with a wait: the loss is not told again, and
     // nothing new wakes it.
     let waiting = read(&mut source, page.last, 1000)
@@ -513,5 +519,114 @@ fn a_loss_is_told_once_and_a_wait_sleeps_until_something_comes() -> Outcome {
         .result_as::<crate::commands::EventPage>()
         .ok_or("a page")?;
     assert_eq!((page.events.len(), page.gaps.len()), (1, 0), "{page:?}");
+    Ok(())
+}
+
+#[test]
+fn a_burst_past_the_ring_between_two_reads_is_counted_exactly() -> Outcome {
+    let mut values = settings();
+    values.event_ring_capacity = 16;
+    let registry = registry_with(&values, host(true), |_| Ok(()))?;
+    let finished = topic(&registry, "job.finished")?;
+    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    let burst = |count: u64, sorter: &mut crate::events::EventSorter| {
+        for word in 0..count {
+            registry.emit(
+                finished,
+                MAIN,
+                TickIndex(word),
+                InvocationId::NONE,
+                [word; 6],
+            );
+        }
+        registry.sort_events(sorter);
+    };
+    // Losses from before a subscription are never its own: 24 lost before it is born.
+    registry
+        .subscribe(SourceId::live(9), &[finished])
+        .ok_or("subscribed")?;
+    burst(40, &mut sorter);
+    let source = SourceId::live(1);
+    let id = registry
+        .subscribe(source, &[finished])
+        .ok_or("subscribed")?;
+    assert_eq!(drain_subscription(&registry, source, id)?, (0, 0));
+    let before = registry.read_events(&[finished], 0, 1000).last;
+    // A burst of 100 between two reads: the queue keeps 16 and loses 84, the ring keeps 16
+    // of the 17 records sorted (16 events and the mark of the 84).
+    burst(100, &mut sorter);
+    let (events, gaps) = drain_subscription(&registry, source, id)?;
+    assert_eq!((events, gaps), (15, 85));
+    // A reader by number, from where it stood: the same count.
+    let read = registry.read_events(&[finished], before, 1000);
+    let lost: u64 = read.gaps.iter().map(|(_, lost)| lost).sum();
+    assert_eq!((read.events.len(), lost), (15, 85), "{read:?}");
+    // Read again from its last: nothing told twice.
+    let again = registry.read_events(&[finished], read.last, 1000);
+    assert!(
+        again.events.is_empty() && again.gaps.is_empty(),
+        "{again:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn end_of_a_connection_takes_its_confirmations_away_approved_ones_too() -> Outcome {
+    let mut two = settings();
+    two.confirmation_max_pending = 2;
+    let registry = registry_with(&two, host(true), |_| Ok(()))?;
+    let agent_of = |number| {
+        CallSource::new(
+            number,
+            CallOrigin::Link,
+            Grants::NONE
+                .grant(Effect::Observe)
+                .under_confirmation(Effect::Destroy),
+            (AuthorKind::Agent, 1),
+            false,
+        )
+    };
+    let park = |agent: &mut CallSource| -> Result<(), Box<dyn std::error::Error>> {
+        let asked = registry
+            .call(agent, CallRequest::json("demo.remove", "{}"))
+            .ready()
+            .ok_or("at once")?;
+        assert_eq!(
+            asked.error_code(),
+            Some(codes::NEEDS_CONFIRMATION),
+            "{asked:?}"
+        );
+        Ok(())
+    };
+    let mut agent = agent_of(2);
+    park(&mut agent)?;
+    park(&mut agent)?;
+    // A person approves one: it waits for its source.
+    let token = registry
+        .confirmations
+        .waiting(0)
+        .first()
+        .map(|parked| parked.token)
+        .ok_or("parked")?;
+    let mut person = interface();
+    let approved = registry
+        .call(
+            &mut person,
+            CallRequest::json(
+                "confirmation.approve",
+                &format!("{{\"token\":\"{token:x}\"}}"),
+            ),
+        )
+        .ready()
+        .ok_or("at once")?;
+    assert_eq!(approved.status, Status::Done, "{approved:?}");
+    assert_eq!(registry.confirmations.count(0), 1);
+    // The connection ends: both places are free again.
+    registry.end_source(&mut agent);
+    assert_eq!(registry.confirmations.count(0), 0);
+    let mut other = agent_of(3);
+    park(&mut other)?;
+    park(&mut other)?;
+    assert_eq!(registry.confirmations.count(0), 2);
     Ok(())
 }

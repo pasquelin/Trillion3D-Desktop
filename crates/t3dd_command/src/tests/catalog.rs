@@ -235,7 +235,10 @@ fn commands_from_systems_run_on_the_world() -> Outcome {
 fn play_log_replays_the_actions_of_a_step() -> Outcome {
     let registry = registry()?;
     let mut log = crate::play_log::PlayLog::new(&registry, 8);
-    let id = registry.find("demo.move").ok_or("the input")?;
+    let decl = registry
+        .find("demo.move")
+        .and_then(|id| registry.decl(id))
+        .ok_or("the input")?;
     let stamp = crate::play::PlayStamp {
         player: PLAYER_0,
         source: crate::ids::SourceId::live(1),
@@ -244,13 +247,18 @@ fn play_log_replays_the_actions_of_a_step() -> Outcome {
         origin: crate::ids::CallOrigin::Local,
         sub_step: 0,
     };
-    assert!(log.record(TickIndex(3), id, &stamp, &MoveArgs { dx: 2 }));
-    assert!(!log.record(
-        TickIndex(3),
-        registry.find("demo.set").ok_or("a tool")?,
-        &stamp,
-        &ValueArgs { value: 1 }
-    ));
+    assert!(log.record(TickIndex(3), decl, &stamp, &MoveArgs { dx: 2 }));
+    assert!(
+        !log.record(
+            TickIndex(3),
+            registry
+                .find("demo.set")
+                .and_then(|id| registry.decl(id))
+                .ok_or("a tool")?,
+            &stamp,
+            &ValueArgs { value: 1 }
+        )
+    );
     let limits = PlayLimits::with_rules(STEPS_PER_SECOND);
     let mut world = TestWorld::new(&limits, 16);
     let report =
@@ -259,21 +267,21 @@ fn play_log_replays_the_actions_of_a_step() -> Outcome {
     assert_eq!(log.floor(), Some(TickIndex(3)));
     // Full, the oldest step goes whole; a step bigger than the journal is never a floor.
     for _ in 0..7 {
-        assert!(log.record(TickIndex(3), id, &stamp, &MoveArgs { dx: 1 }));
+        assert!(log.record(TickIndex(3), decl, &stamp, &MoveArgs { dx: 1 }));
     }
-    assert!(log.record(TickIndex(4), id, &stamp, &MoveArgs { dx: 1 }));
+    assert!(log.record(TickIndex(4), decl, &stamp, &MoveArgs { dx: 1 }));
     assert_eq!((log.len(), log.floor()), (1, Some(TickIndex(4))));
     for _ in 0..8 {
-        assert!(log.record(TickIndex(5), id, &stamp, &MoveArgs { dx: 1 }));
+        assert!(log.record(TickIndex(5), decl, &stamp, &MoveArgs { dx: 1 }));
     }
-    assert!(log.record(TickIndex(5), id, &stamp, &MoveArgs { dx: 1 }));
+    assert!(log.record(TickIndex(5), decl, &stamp, &MoveArgs { dx: 1 }));
     assert_eq!(log.floor(), None);
-    assert!(log.record(TickIndex(6), id, &stamp, &MoveArgs { dx: 1 }));
+    assert!(log.record(TickIndex(6), decl, &stamp, &MoveArgs { dx: 1 }));
     assert_eq!(log.floor(), Some(TickIndex(6)));
     // The replay of a step allocates nothing.
     let mut log = crate::play_log::PlayLog::new(&registry, 8);
     for tick in 0..4 {
-        assert!(log.record(TickIndex(tick), id, &stamp, &MoveArgs { dx: 1 }));
+        assert!(log.record(TickIndex(tick), decl, &stamp, &MoveArgs { dx: 1 }));
     }
     let mut replayed = crate::play_log::ReplayReport::default();
     let allocations = allocation_counter::measure(|| {
@@ -350,6 +358,7 @@ static EARLY_SET: CommandSet = CommandSet {
 fn play_log_replays_by_declaration_after_a_reload() -> Outcome {
     let before = registry()?;
     let id = before.find("demo.move").ok_or("the input")?;
+    let decl = before.decl(id).ok_or("its declaration")?;
     let mut log = crate::play_log::PlayLog::new(&before, 8);
     let stamp = crate::play::PlayStamp {
         player: PLAYER_0,
@@ -359,7 +368,7 @@ fn play_log_replays_by_declaration_after_a_reload() -> Outcome {
         origin: crate::ids::CallOrigin::Local,
         sub_step: 0,
     };
-    assert!(log.record(TickIndex(2), id, &stamp, &MoveArgs { dx: 3 }));
+    assert!(log.record(TickIndex(2), decl, &stamp, &MoveArgs { dx: 3 }));
     // A reload adds a command before it: the numbers move, the declaration does not.
     let after = registry_with(&settings(), host(true), |builder| {
         builder.add_set(&EARLY_SET).map(|_| ())

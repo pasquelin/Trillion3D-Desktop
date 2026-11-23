@@ -172,8 +172,8 @@ pub(crate) struct Counters {
     pub(crate) busy_refusals: AtomicU64,
     /// Jobs the runner refused to take again: they stay running, never ended.
     pub(crate) lost_jobs: AtomicU64,
-    /// The batches drawn: the identity of the next one.
-    pub(crate) batches: AtomicU64,
+    /// The groups drawn, batches and gestures alike: one number names one group.
+    pub(crate) groups: AtomicU64,
     /// The replays of scripts drawn: the number of the next run.
     pub(crate) script_runs: AtomicU32,
     /// The invocations given to jobs started where no caller's source is at hand.
@@ -223,6 +223,9 @@ pub struct Registry {
     pub(crate) by_decl: FastMap<usize, CommandId>,
     pub(crate) clock: MonotonicClock,
     pub(crate) error_codes: Box<[t3dd_base::ErrorCode]>,
+    /// The rank of each code in `error_codes`, made at the freeze: one lookup, at a
+    /// boundary too.
+    pub(crate) code_ranks: FastMap<t3dd_base::ErrorCode, u32>,
 }
 
 /// The only thing the frame calls to tell the endpoint that envelopes wait: implemented by
@@ -508,6 +511,11 @@ impl RegistryBuilder {
             node1_reads,
             by_decl,
             clock: MonotonicClock::start(),
+            code_ranks: error_codes
+                .iter()
+                .enumerate()
+                .filter_map(|(rank, code)| Some((*code, u32::try_from(rank).ok()?)))
+                .collect(),
             error_codes: error_codes.into_boxed_slice(),
         };
         registry
@@ -970,11 +978,7 @@ impl Registry {
 
     /// The rank of an error code in the closed list of this registry, for the fixed records.
     pub(crate) fn code_rank(&self, code: t3dd_base::ErrorCode) -> u32 {
-        self.error_codes
-            .iter()
-            .position(|known| *known == code)
-            .and_then(|rank| u32::try_from(rank).ok())
-            .unwrap_or(u32::MAX)
+        self.code_ranks.get(&code).copied().unwrap_or(u32::MAX)
     }
 
     /// The folder of the kept copies (`persist.backup_dir`), as applied last: the host

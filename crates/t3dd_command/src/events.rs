@@ -86,6 +86,9 @@ pub(crate) struct TopicState {
     queue: OnceLock<BoundedQueue<EventRecord>>,
     lost: AtomicU64,
     reader: OnceLock<RingReader<EventRecord>>,
+    /// The global number of the newest record its ring let go, 0 before any: a reader
+    /// asking for events after an older number is told a gap.
+    dropped: AtomicU64,
 }
 
 /// The topics of a registry.
@@ -110,14 +113,19 @@ struct Subscription {
     topics: Vec<TopicId>,
     /// Per topic: the number in its ring read last.
     cursors: Vec<u64>,
+    /// Per topic: the total of losses its marks carried, as last told to it; born with the
+    /// total of the topic then, so losses from before it are never its.
+    losses: Vec<u64>,
 }
 
 /// The step a mark of losses carries in place of a step: no event is dated so far.
 const LOSS_MARK: u64 = u64::MAX;
 
 /// Whether `record` is a mark of losses: the sorter numbers it like an event, in the ring of
-/// its topic, with the count of records its queue lost before it. A reader meets it once,
-/// at its place in the order, and says the gap then: never twice, never a silence.
+/// its topic, with the total its queue lost so far (`payload[0]`) and the count lost since
+/// the mark before (`payload[1]`). A reader meets it once, at its place in the order, and
+/// says the gap then: never twice, never a silence. A subscription says what the total grew
+/// by since it last told one, so a mark its ring let go is told by the next one.
 fn is_loss_mark(record: &EventRecord) -> bool {
     record.tick == LOSS_MARK
 }
@@ -151,6 +159,7 @@ impl EventHub {
                 queue: OnceLock::new(),
                 lost: AtomicU64::new(0),
                 reader: OnceLock::new(),
+                dropped: AtomicU64::new(0),
             })
             .collect();
         let find = |name: &str| topic_named(&topics, name);
@@ -270,22 +279,21 @@ pub(crate) fn handle_word(raw: t3dd_base::RawHandle) -> u64 {
 
 impl Registry {
     /// Emits a topic of the foundation: one atomic read when nobody listens.
-    pub(crate) fn emit_core(
+    pub(crate) fn emit_core<const WORDS: usize>(
         &self,
         topic: CoreTopic,
         track: TrackId,
         tick: TickIndex,
         invocation: InvocationId,
-        words: [u64; 3],
+        words: [u64; WORDS],
     ) {
+        const { assert!(WORDS <= EVENT_PAYLOAD_WORDS) };
         if let Some(topic) = self.events.core.by_rank[topic as usize] {
-            self.emit(
-                topic,
-                track,
-                tick,
-                invocation,
-                [words[0], words[1], words[2], 0, 0, 0],
-            );
+            let mut payload = [0; EVENT_PAYLOAD_WORDS];
+            for (place, word) in payload.iter_mut().zip(words) {
+                *place = word;
+            }
+            self.emit(topic, track, tick, invocation, payload);
         }
     }
 
@@ -314,12 +322,9 @@ impl Registry {
         invocation: InvocationId,
         outcome: &crate::persist::ResumeOutcome,
     ) {
-        let Some(topic) = self.events.core.by_rank[CoreTopic::WriteResumed as usize] else {
-            return;
-        };
         let token = outcome.batch_token();
-        self.emit(
-            topic,
+        self.emit_core(
+            CoreTopic::WriteResumed,
             track,
             tick,
             invocation,
@@ -329,7 +334,6 @@ impl Registry {
                 outcome.kind as u64,
                 u64::try_from(token >> 64).unwrap_or(0),
                 u64::try_from(token & u128::from(u64::MAX)).unwrap_or(0),
-                0,
             ],
         );
     }
@@ -495,14 +499,17 @@ impl Registry {
             }
         }
         let mut cursors = Vec::with_capacity(topics.len());
+        let mut losses = Vec::with_capacity(topics.len());
         for topic in topics {
             if let Some(state) = self.events.topics.get(usize::from(topic.0)) {
                 state
                     .queue
                     .get_or_init(|| BoundedQueue::new(capacity(ring)));
                 state.subscribers.fetch_add(1, Ordering::AcqRel);
-                // From now on: what came before is not this subscription's.
+                // From now on: what came before is not this subscription's, its losses
+                // neither.
                 cursors.push(state.reader.get().map_or(0, RingReader::newest));
+                losses.push(state.lost.load(Ordering::Acquire));
             }
         }
         let id = SubscriptionId(
@@ -515,6 +522,7 @@ impl Registry {
             source,
             topics: topics.to_vec(),
             cursors,
+            losses,
         });
         Some(id)
     }
@@ -539,6 +547,8 @@ impl Registry {
     /// The end of a connection: its subscriptions given back, its waits dropped.
     pub fn end_source(&self, source: &mut crate::endpoint::CallSource) {
         self.end_subscriptions(source.id());
+        // Its calls waiting for a person, approved ones too, leave the table with it.
+        self.confirmations.drop_source(source.id());
         source.subscriptions.clear();
         source.waits.clear();
     }
@@ -647,7 +657,14 @@ impl Registry {
             }
             read.last = record.seq;
             if is_loss_mark(&record) {
-                read.gaps.push((record.topic, record.payload[0]));
+                // What the total grew by since this subscription last told one: a mark its
+                // ring let go is told here, and nothing from before its birth.
+                if let Some(told) = subscription.losses.get_mut(rank)
+                    && record.payload[0] > *told
+                {
+                    read.gaps.push((record.topic, record.payload[0] - *told));
+                    *told = record.payload[0];
+                }
             } else {
                 read.events.push(record);
             }
@@ -695,6 +712,16 @@ impl Registry {
                     let _made = state.reader.set(ring.reader()).is_ok();
                     ring
                 });
+                // Full: the oldest record goes; its number is kept for the readers that
+                // ask from before it.
+                let size = u64::try_from(ring.capacity()).unwrap_or(u64::MAX);
+                if ring.newest() >= size
+                    && let Some(reader) = state.reader.get()
+                    && let t3dd_collections::RingRead::Record(old) =
+                        reader.get(ring.newest() + 1 - size)
+                {
+                    state.dropped.store(old.seq, Ordering::Release);
+                }
                 *next += 1;
                 record.seq = *next;
                 ring.push(record);
@@ -718,7 +745,7 @@ impl Registry {
                         track: 0,
                         tick: LOSS_MARK,
                         invocation: (0, 0),
-                        payload: [newly, 0, 0, 0, 0, 0],
+                        payload: [lost, newly, 0, 0, 0, 0],
                     },
                     &mut sorter.next,
                 );
@@ -743,7 +770,10 @@ impl Registry {
     /// Reads the events of `topics` numbered after `after`, at most `limit`, up to the
     /// level of the sorter. Each ring is entered where `after` stands, found by halving,
     /// never read from its start; the marks of losses after `after` are said as gaps, so a
-    /// reader that gives back its `last` is told a loss once.
+    /// reader that gives back its `last` is told a loss once. A topic whose ring let go
+    /// records numbered after `after` is told a gap too: as many as its ring let go, at most
+    /// the numbers between `after` and the last record let go (a reader by number cannot
+    /// know which of those were this topic's; a subscription is told the exact count).
     pub fn read_events(&self, topics: &[TopicId], after: u64, limit: usize) -> EventsRead {
         let level = self.events_level();
         let mut read = EventsRead {
@@ -755,6 +785,8 @@ impl Registry {
         }
         // Gathered in the list of the answer itself; the marks of losses then leave it.
         let found = &mut read.events;
+        // Whether a ring held more than `limit` could take: something is left for later.
+        let mut left = false;
         for topic in topics {
             let Some(reader) = self
                 .events
@@ -766,7 +798,11 @@ impl Registry {
             };
             let mut taken = 0;
             reader.read_after_while(ring_cursor(reader, after), |_, record| {
-                if record.seq > level || taken >= limit {
+                if record.seq > level {
+                    return core::ops::ControlFlow::Break(());
+                }
+                if taken >= limit {
+                    left = true;
                     return core::ops::ControlFlow::Break(());
                 }
                 if record.seq > after {
@@ -777,16 +813,48 @@ impl Registry {
             });
         }
         found.sort_by_key(|record| record.seq);
+        let whole = !left && found.len() <= limit;
         found.truncate(limit);
         read.last = found.last().map_or(after, |record| record.seq);
+        // The records let go, newest first among the topics: when nothing was left out by
+        // `limit`, everything up to them is read, and the next read starts past them.
+        let dropped = |topic: &TopicId| {
+            self.events
+                .topics
+                .get(usize::from(topic.0))
+                .map_or(0, |state| state.dropped.load(Ordering::Acquire))
+                .min(level)
+        };
+        if whole && let Some(newest) = topics.iter().map(dropped).max() {
+            read.last = read.last.max(newest);
+        }
         let gaps = &mut read.gaps;
         read.events.retain(|record| {
             let mark = is_loss_mark(record);
             if mark {
-                gaps.push((record.topic, record.payload[0]));
+                gaps.push((record.topic, record.payload[1]));
             }
             !mark
         });
+        for topic in topics {
+            let let_go = dropped(topic).min(read.last);
+            if let_go <= after {
+                continue;
+            }
+            let Some(reader) = self
+                .events
+                .topics
+                .get(usize::from(topic.0))
+                .and_then(|state| state.reader.get())
+            else {
+                continue;
+            };
+            let size = u64::try_from(reader.capacity()).unwrap_or(u64::MAX);
+            let count = reader.newest().saturating_sub(size).min(let_go - after);
+            if count > 0 {
+                read.gaps.push((topic.0, count));
+            }
+        }
         read
     }
 }
