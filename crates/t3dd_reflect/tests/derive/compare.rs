@@ -375,14 +375,15 @@ fn values_go_from_one_twin_to_the_other() -> Outcome {
 }
 
 /// Checks every name of `desc` against the grammar the derivation checks, down to the types
-/// of its fields, each type once: its stable name and former names (`module.name`), the
+/// of its fields, each type once (by `TypeDesc::same_type`: name, version, shape, so that a
+/// list of texts seen does not hide a list of items): its stable name and former names (`module.name`), the
 /// names and former names of its named fields and of its variants (`[a-z][a-z0-9_]*`), the
 /// settings that quantize a field (`domain.name`).
-fn names_follow_the_grammar(desc: &'static TypeDesc, seen: &mut Vec<&'static str>) -> Outcome {
-    if seen.contains(&desc.stable_name) {
+fn names_follow_the_grammar(desc: &'static TypeDesc, seen: &mut Vec<&'static TypeDesc>) -> Outcome {
+    if seen.iter().any(|known| known.same_type(desc)) {
         return Ok(());
     }
-    seen.push(desc.stable_name);
+    seen.push(desc);
     let owner = desc.stable_name;
     for name in core::iter::once(&owner).chain(desc.aliases) {
         if !is_stable_name(name) {
@@ -396,7 +397,10 @@ fn names_follow_the_grammar(desc: &'static TypeDesc, seen: &mut Vec<&'static str
             }
         }
     }
-    let variants = desc.variants.iter().map(|variant| (variant.kind, variant.fields));
+    let variants = desc
+        .variants
+        .iter()
+        .map(|variant| (variant.kind, variant.fields));
     for (kind, fields) in core::iter::once((desc.kind, desc.fields)).chain(variants) {
         for field in fields {
             // A field by rank, or the item of a container, is named by the reflection.

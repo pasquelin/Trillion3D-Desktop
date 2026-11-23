@@ -159,9 +159,9 @@ fn a_variant_of_several_fields_without_starting_values_is_adopted() -> Outcome {
     let pair = Tie::Pair { a, b };
     // The reader enters a variant at the starting values of its fields, and refuses this one,
     // `NoDefault` (the rule of the reader, docs/design/ecs.md amendment 2, point 11); the
-    // value read into is left as it was.
+    // value read into, a variant that holds data, is left as it was.
     let (a_text, b_text) = (a.to_string(), b.to_string());
-    let mut tie = Tie::Off;
+    let mut tie = Tie::Counted(7);
     let events = [
         E::TableStart,
         E::Key("pair"),
@@ -177,7 +177,7 @@ fn a_variant_of_several_fields_without_starting_values_is_adopted() -> Outcome {
         read_events(&mut tie, &events),
         Some(ReflectError::NoDefault)
     );
-    assert_eq!(tie, Tie::Off);
+    assert_eq!(tie, Tie::Counted(7));
     // By the copy of the reflection: each field made from the field of the source.
     let mut tie = Tie::Off;
     tie.set_from(&pair)?;
@@ -189,8 +189,9 @@ fn a_variant_of_several_fields_without_starting_values_is_adopted() -> Outcome {
     let mut tie = Tie::Off;
     transfer(&Tie::One(b), &mut tie)?;
     assert_eq!(tie, Tie::One(b));
-    // A field with a `default` starts from it; a field without a starting value, made from a
-    // value of another type, is `NoDefault`.
+    // A field with a `default` starts from it. Made from a value of another type, a field
+    // that is a composite without a starting value (`Held`) is `NoDefault`, a field read
+    // whole (`One`) is `TypeMismatch`; either way the current variant and its data stay.
     tie.select_variant(3)?;
     assert_eq!(tie, Tie::Counted(3));
     assert_eq!(
@@ -200,7 +201,7 @@ fn a_variant_of_several_fields_without_starting_values_is_adopted() -> Outcome {
     assert_eq!(
         tie,
         Tie::Counted(3),
-        "a refused variant leaves the value as it was"
+        "`Held` refused: the current variant and its data stay"
     );
     assert_eq!(
         tie.select_variant_with(2, &7u32),
@@ -209,7 +210,7 @@ fn a_variant_of_several_fields_without_starting_values_is_adopted() -> Outcome {
     assert_eq!(
         tie,
         Tie::Counted(3),
-        "a refused variant leaves the value as it was"
+        "`One` refused: the current variant and its data stay"
     );
     Ok(())
 }

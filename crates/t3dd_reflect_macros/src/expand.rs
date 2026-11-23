@@ -6,9 +6,11 @@
 //! What the tokens do not tell (whether the type implements `Default`, the kind of a field,
 //! the unit, the color space or the format of a time code a text names, whether a name
 //! follows the grammar), the expansion asks the compiler through the constants of
-//! `t3dd_reflect::derive_support`; a refusal there is a compile error placed at the field or
-//! the name, whose text names it (a check that reads an attribute is written at the
-//! attribute, its path spelled there, so that the compiler points at it). The names the
+//! `t3dd_reflect::derive_support`; a refusal there is a compile error whose text names the
+//! field. The checks of a fixed format of a time code, of a unit and of a color space are
+//! written at the text of their attribute, their path spelled there, so that the compiler
+//! points at it; the checks of `range`, `length`, `pattern` and `text_key` at the field; those
+//! of a name at the name. The names the
 //! expansion makes are hygienic (`Span::mixed_site`), the trait it needs is brought in
 //! without a name (`as _`), and the items of the prelude and the macros of `core` are named
 //! by their full paths: an expression of `default = …` sees only the names of its own crate,
