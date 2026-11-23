@@ -1899,7 +1899,7 @@ colonnes effacées de `ecs.md` ; les éditions sont une énumération de donnée
 
 ```rust
 // ---- t3dd_scene: the "scene" module ----
-pub static SCENE_MODULE: PresentModule;             // core.md §3.6: name "scene", hosts editor, tool, game
+pub static MODULE: ModuleDefinition;               // core.md §3.6 (amendment 4): name "scene", hosts editor, tool, game, server
 
 t3dd_base::define_handle! { pub struct DocumentId; }   // session handle of an open document
 pub struct DocumentKey(pub StableId);                    // persistent identity, written in the header
@@ -2597,7 +2597,7 @@ ok, sources ok` (refaite à la seconde passe avec `toml_edit`, `toml_writer` et 
 forme de scène (règles 1 et 2, Q-SC3) ; `rustix` dans `t3dd_command` (règle 6 : `persist.sync`
 reste `full`).
 
-Dépendances du moteur reprises : `t3dd_base`, `t3dd_alloc`, `t3dd_collections` (dont BLAKE3 pour les
+(Amendement 3 point 2 et DEC-234 : le manifeste ne déclare que ce que le code emploie ; le paragraphe qui suit dit la liste visée, pas l'ordre des lignes.) Dépendances du moteur reprises : `t3dd_base`, `t3dd_alloc`, `t3dd_collections` (dont BLAKE3 pour les
 identités dérivées et les empreintes), `t3dd_journal`, `t3dd_reflect`, `t3dd_ecs`, `t3dd_tasks`,
 `t3dd_command`, `t3dd_settings`, `t3dd_frame`, `t3dd_module`. Toutes sont déclarées au manifeste
 par le lot L0, **sauf `t3dd_module`**, crate neuve de P1 qui n'existe qu'après `core-L6` : sa
@@ -3555,7 +3555,7 @@ validations, qui recopie le §10, fixé par la mesure de `prep-scene-formats` (�
 `rustix` n'est pas une clé de ce design (règle 6 : `persist.sync` reste `full`). L0, qui déclare le manifeste, attend
 donc `core-L0b`. `Cargo.lock` se raccorde à la fusion (DEC-082).
 
-**Lot L0, le squelette** (comme `frame.md` §14). Il possède le manifeste, `lib.rs` (qui déclare
+**Lot L0, le squelette** (comme `frame.md` §14 ; amendements 3 et 4, DEC-234, l'emportent sur ce paragraphe et le suivant : `state.rs` et le manifeste grandissent avec le code, les `mod.rs` sont vides, et deux lignes d'export de `lib.rs` reviennent à L1 et L7). Il possède le manifeste, `lib.rs` (qui déclare
 tous les modules de §3.1) et `src/state.rs` (`EditedDocuments`, `SceneCatalog`, avec tous leurs
 champs) ; il crée, **vides**, les `mod.rs` de chaque dossier et `src/module.rs`, avec, dans chacun,
 la déclaration vide des types de champ que `state.rs` nomme (`DocumentSet` dans `document`,
@@ -3669,6 +3669,14 @@ crate partagée, et la règle 7 de `prep-scene-formats` l'a retenue. Rien d'autr
 | 2 | §10 et §14 suivent DEC-234 : un manifeste ne déclare que les dépendances que le code emploie ; une dépendance qui ne sert qu'au moteur s'écrit `optional = true` et entre dans l'option `engine` dans le même commit ; la ligne `t3dd_module` de L7 n'est plus une exception | §10, §14 |
 | 3 | module `scene` : `initial-state = { development = "on", shipped = "on" }` (un jeu livré qui garde le module, un jeu à mods, s'en sert) ; ni `default-only-in`, ni `provides`, ni `platforms` | §3.2 |
 | 4 | `scene-L0` crée aussi, vides, les `mod.rs` de chaque module du §3.1, `merge`, et `module.rs` | §14 |
+
+**Amendement 4 (2026-11-23, validé par DEC-233)** : ce que la conformité de `scene-L0` a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | le descripteur du module est `t3dd_scene::MODULE: ModuleDefinition` à la racine de la crate (le nom que la liste générée de `core.md` §3.6 attend), hôtes `editor`, `tool`, `game`, `server` ; il remplace `SCENE_MODULE: PresentModule` | §4 |
+| 2 | `lib.rs` reçoit deux lignes d'export après L0 : `pub use module::MODULE;` par `scene-L7`, `pub use …::scan_types;` (`core.md` l'attend à la racine) par `scene-L1` ; une ligne chacun, raccordée à la fusion par l'agent qui conduit (comme `state.rs`, DEC-234) | §14 |
+| 3 | `tools/check.sh` construit `t3dd_scene` sans `engine` dès qu'une étape le fait (lot d'outillage `core-LT`) ; d'ici là, l'agent qui conduit le lance à la main avant chaque fusion d'un lot de la scène | §14 |
 
 ## 16. Validation
 

@@ -1,0 +1,544 @@
+//! The facts of the machine: values read, never written by an author; what a derived default
+//! reads instead of a number taken on the machine of measure (DEC-105,
+//! `docs/design/reglages.md` §3.6). The levels of cores are a list of any length, never two
+//! fixed boxes.
+
+use core::fmt;
+
+use t3dd_base::NameKey;
+
+use crate::value::SettingValue;
+
+/// One level of cores, from the fastest to the slowest in `cpu.levels`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct CpuLevel {
+    /// The name the system gives the level.
+    pub name: NameKey,
+    /// The units the process may use on it: energy mode, affinity, quota.
+    pub available: u32,
+    /// The units of the level.
+    pub max: u32,
+    /// The data cache of level 1 of a core, in bytes.
+    pub l1d_bytes: u64,
+    /// The cache of level 2, in bytes.
+    pub l2_bytes: u64,
+    /// The cores that share one cache of level 2.
+    pub cores_per_l2: u32,
+}
+
+/// The value of a fact.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub enum FactValue {
+    /// The machine does not say it: a rule that reads it takes its named fallback.
+    #[default]
+    Absent,
+    /// A boolean.
+    Bool(bool),
+    /// A count, a size in bytes, a duration in nanoseconds.
+    Unsigned(u64),
+    /// A real number (a quota, a ratio).
+    Float(f64),
+    /// A name or a choice (`os`, `memory.pressure`, `device.class`), or a path.
+    Text(Box<str>),
+    /// The levels of cores.
+    Levels(Box<[CpuLevel]>),
+}
+
+impl FactValue {
+    /// Whether the machine said it.
+    pub fn is_present(&self) -> bool {
+        !matches!(self, Self::Absent)
+    }
+
+    /// The value as a number, when it is one: a count, a real, or the units available on
+    /// every level.
+    pub fn as_number(&self) -> Option<f64> {
+        match self {
+            // Facts compare within the precision of a float of 64 bits: counts and sizes of
+            // a machine are far below 2⁵³.
+            Self::Unsigned(value) => Some(*value as f64),
+            Self::Float(value) => Some(*value),
+            Self::Levels(levels) => Some(f64::from(available_units(levels))),
+            Self::Absent | Self::Bool(_) | Self::Text(_) => None,
+        }
+    }
+}
+
+impl fmt::Display for FactValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Absent => f.write_str("absent"),
+            Self::Bool(value) => write!(f, "{value}"),
+            Self::Unsigned(value) => write!(f, "{value}"),
+            Self::Float(value) => write!(f, "{value:?}"),
+            Self::Text(text) => write!(f, "{text:?}"),
+            Self::Levels(levels) => {
+                f.write_str("[")?;
+                for (at, level) in levels.iter().enumerate() {
+                    if at > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{} {}/{}", level.name, level.available, level.max)?;
+                }
+                f.write_str("]")
+            }
+        }
+    }
+}
+
+/// The units available on all `levels`.
+pub(crate) fn available_units(levels: &[CpuLevel]) -> u32 {
+    levels
+        .iter()
+        .fold(0_u32, |sum, level| sum.saturating_add(level.available))
+}
+
+/// A set of facts, by name, in the order of their names.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct FactSet {
+    entries: Vec<(Box<str>, FactValue)>,
+}
+
+/// The value of a fact that is not in a set.
+static ABSENT: FactValue = FactValue::Absent;
+
+impl FactSet {
+    /// An empty set.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets the fact `name`; an absent value is kept, and says that the fact went away.
+    pub fn set(&mut self, name: &str, value: FactValue) {
+        self.replace(name, value);
+    }
+
+    /// Sets the fact `name`, taking the name it is given: a new fact keeps it, without a
+    /// copy. Gives the value replaced, and the name when the set held one already.
+    pub(crate) fn replace_owned(
+        &mut self,
+        name: Box<str>,
+        value: FactValue,
+    ) -> (Option<FactValue>, Option<Box<str>>) {
+        match self.position(&name) {
+            Ok(at) => (
+                self.entries
+                    .get_mut(at)
+                    .map(|(_, held)| core::mem::replace(held, value)),
+                Some(name),
+            ),
+            Err(at) => {
+                self.entries.insert(at, (name, value));
+                (None, None)
+            }
+        }
+    }
+
+    /// Sets the fact `name`, and gives the value it replaced.
+    pub(crate) fn replace(&mut self, name: &str, value: FactValue) -> Option<FactValue> {
+        match self.position(name) {
+            Ok(at) => self
+                .entries
+                .get_mut(at)
+                .map(|(_, held)| core::mem::replace(held, value)),
+            Err(at) => {
+                self.entries.insert(at, (Box::from(name), value));
+                None
+            }
+        }
+    }
+
+    /// The same, chained.
+    pub fn with(mut self, name: &str, value: FactValue) -> Self {
+        self.set(name, value);
+        self
+    }
+
+    /// The value of `name`; absent when the set does not hold it.
+    pub fn get(&self, name: &str) -> &FactValue {
+        self.position(name)
+            .ok()
+            .and_then(|at| self.entries.get(at))
+            .map_or(&ABSENT, |(_, value)| value)
+    }
+
+    /// The facts, in the order of their names.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &FactValue)> {
+        self.entries.iter().map(|(name, value)| (&**name, value))
+    }
+
+    /// Takes every fact out, by name and value, keeping the capacity of the set.
+    pub(crate) fn drain(&mut self) -> impl Iterator<Item = (Box<str>, FactValue)> + '_ {
+        self.entries.drain(..)
+    }
+
+    /// The count of facts.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether the set holds no fact.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    fn position(&self, name: &str) -> Result<usize, usize> {
+        self.entries
+            .binary_search_by(|(held, _)| (**held).cmp(name))
+    }
+}
+
+/// How a change of a fact moves the means of the machine: a fact that withdraws means
+/// applies at once, one that gives some back waits `setting.fact_settle_ms`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Means {
+    /// The fact does not change, or its change gives and takes nothing: applied at once.
+    Neutral,
+    /// More is more means (cores, memory, quota).
+    MoreIsMore,
+    /// More is fewer means (units occupied by threads of the engine).
+    MoreIsFewer,
+    /// `true` is fewer means (energy saving, throttled).
+    TrueIsFewer,
+    /// A choice whose later names give fewer means (`normal`, `warning`, `critical`).
+    Ordered(&'static [&'static str]),
+}
+
+impl Means {
+    /// Whether going from `old` to `new` gives means back.
+    pub fn gives_back(self, old: &FactValue, new: &FactValue) -> bool {
+        match self {
+            Self::Neutral => false,
+            Self::MoreIsMore => matches!(
+                (old.as_number(), new.as_number()),
+                (Some(old), Some(new)) if new > old
+            ),
+            Self::MoreIsFewer => matches!(
+                (old.as_number(), new.as_number()),
+                (Some(old), Some(new)) if new < old
+            ),
+            Self::TrueIsFewer => {
+                matches!((old, new), (FactValue::Bool(true), FactValue::Bool(false)))
+            }
+            Self::Ordered(names) => {
+                let rank = |value: &FactValue| match value {
+                    FactValue::Text(text) => names.iter().position(|name| **name == **text),
+                    _ => None,
+                };
+                matches!((rank(old), rank(new)), (Some(old), Some(new)) if new < old)
+            }
+        }
+    }
+}
+
+/// What the engine knows of one fact: its name (`prefix.*` for a family), who gives it,
+/// whether it changes while running and how its changes move the means of the machine.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct KnownFact {
+    /// The name, or `prefix.*` for a family of facts.
+    pub name: &'static str,
+    /// Who gives it.
+    pub provider: &'static str,
+    /// Whether it changes while running.
+    pub changes: bool,
+    /// How a change moves the means of the machine.
+    pub means: Means,
+    /// Whether it names a machine rather than describes it (`cpu.model`, `os.version`): a
+    /// platform that matches only on such facts does not know a device made after the game.
+    pub names_machine: bool,
+}
+
+/// The levels of memory pressure, from the least to the most pressing.
+pub const PRESSURE_LEVELS: &[&str] = &["normal", "warning", "critical"];
+
+/// The thermal states, from the coolest.
+pub const THERMAL_STATES: &[&str] = &["cool", "warm", "hot", "overheat"];
+
+/// The classes of devices of `device.class`.
+pub const DEVICE_CLASSES: &[&str] = &[
+    "desktop", "laptop", "console", "handheld", "tablet", "phone", "browser",
+];
+
+/// The facts of P1 (`docs/design/reglages.md` §3.6, §3.18, §3.4): the table a design
+/// completes when it adds a fact (the GPU and the display in P2).
+pub const KNOWN_FACTS: &[KnownFact] = &[
+    known("os", "facade", false, Means::Neutral),
+    naming("os.version", "facade"),
+    known("arch", "facade", false, Means::Neutral),
+    known("os.user_config_dir", "facade", false, Means::Neutral),
+    known("os.user_data_dir", "facade", false, Means::Neutral),
+    known("os.user_cache_dir", "facade", false, Means::Neutral),
+    known("os.user_runtime_dir", "facade", false, Means::Neutral),
+    naming("cpu.model", "t3dd_topology"),
+    known("cpu.levels", "t3dd_topology", true, Means::MoreIsMore),
+    known(
+        "cpu.allowed_units",
+        "t3dd_topology",
+        true,
+        Means::MoreIsMore,
+    ),
+    known("cpu.quota", "t3dd_topology", true, Means::MoreIsMore),
+    known("cpu.occupied_units", "t3dd_tasks", true, Means::MoreIsFewer),
+    known("cpu.available_total", "t3dd_tasks", true, Means::MoreIsMore),
+    known("cpu.throttled", "facade", true, Means::TrueIsFewer),
+    known("cpu.level_ratio", "facade", true, Means::Neutral),
+    known("clock.resolution_ns", "facade", false, Means::Neutral),
+    known("cpu.cache_line_bytes", "t3dd_alloc", false, Means::Neutral),
+    known("memory.page_bytes", "t3dd_alloc", false, Means::Neutral),
+    known("memory.total_bytes", "t3dd_alloc", false, Means::Neutral),
+    known(
+        "memory.allowed_bytes",
+        "t3dd_alloc",
+        true,
+        Means::MoreIsMore,
+    ),
+    known(
+        "memory.pressure",
+        "t3dd_alloc",
+        true,
+        Means::Ordered(PRESSURE_LEVELS),
+    ),
+    known(
+        "memory.returns_to_system",
+        "t3dd_alloc",
+        false,
+        Means::Neutral,
+    ),
+    known(
+        "memory.copy_saturation_threads",
+        "facade",
+        true,
+        Means::Neutral,
+    ),
+    known(
+        "power.low_power_mode",
+        "t3dd_topology",
+        true,
+        Means::TrueIsFewer,
+    ),
+    known(
+        "power.thermal_state",
+        "t3dd_topology",
+        true,
+        Means::Ordered(THERMAL_STATES),
+    ),
+    known("host.kind", "facade", false, Means::Neutral),
+    known("host.profile", "facade", false, Means::Neutral),
+    known("host.caller_may_wait", "facade", false, Means::Neutral),
+    known("device.class", "facade", false, Means::Neutral),
+    known("platform.a11y.*", "facade", true, Means::Neutral),
+    known("audio.device.*", "audio", true, Means::Neutral),
+];
+
+const fn known(
+    name: &'static str,
+    provider: &'static str,
+    changes: bool,
+    means: Means,
+) -> KnownFact {
+    KnownFact {
+        name,
+        provider,
+        changes,
+        means,
+        names_machine: false,
+    }
+}
+
+/// A fact that names the machine: it does not change and moves no means.
+const fn naming(name: &'static str, provider: &'static str) -> KnownFact {
+    KnownFact {
+        names_machine: true,
+        ..known(name, provider, false, Means::Neutral)
+    }
+}
+
+/// What the engine knows of the fact `name`.
+pub(crate) fn known_fact(name: &str) -> Option<&'static KnownFact> {
+    KNOWN_FACTS
+        .iter()
+        .find(|fact| name_matches(fact.name, name))
+}
+
+/// Whether `name` is `pattern`, or falls under the family `pattern` (`gpu.*`).
+pub(crate) fn name_matches(pattern: &str, name: &str) -> bool {
+    match pattern.strip_suffix(".*") {
+        Some(prefix) => name
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with('.')),
+        None => pattern == name,
+    }
+}
+
+/// What a derived default sees: the facts and the settings it declares, nothing else. A
+/// fact or a setting it does not declare reads as absent, in every build: a rule cannot
+/// depend on more than it says.
+pub struct FactView<'f> {
+    facts: &'f FactSet,
+    reads: &'static [&'static str],
+    settings: Option<&'f dyn SettingLookup>,
+}
+
+/// Where a view reads the settings: the registry, in the context of the value it derives.
+pub(crate) trait SettingLookup {
+    /// The value of the setting `name` in the context of the view.
+    fn setting(&self, name: &str) -> Option<&SettingValue>;
+}
+
+impl<'f> FactView<'f> {
+    /// A view of `facts` limited to `reads`, without settings: what a rule that reads only
+    /// facts sees, and what a test of a rule gives it.
+    pub fn of_facts(facts: &'f FactSet, reads: &'static [&'static str]) -> Self {
+        Self {
+            facts,
+            reads,
+            settings: None,
+        }
+    }
+
+    pub(crate) fn with_settings(
+        facts: &'f FactSet,
+        reads: &'static [&'static str],
+        settings: &'f dyn SettingLookup,
+    ) -> Self {
+        Self {
+            facts,
+            reads,
+            settings: Some(settings),
+        }
+    }
+
+    fn declared(&self, name: &str) -> bool {
+        self.reads.iter().any(|read| name_matches(read, name))
+    }
+
+    /// The fact `name`; absent when the rule does not declare it.
+    pub fn fact(&self, name: &str) -> &'f FactValue {
+        if self.declared(name) {
+            self.facts.get(name)
+        } else {
+            &ABSENT
+        }
+    }
+
+    /// The fact `name` as a count.
+    pub fn unsigned(&self, name: &str) -> Option<u64> {
+        match self.fact(name) {
+            FactValue::Unsigned(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    /// The fact `name` as a real number.
+    pub fn float(&self, name: &str) -> Option<f64> {
+        match self.fact(name) {
+            FactValue::Float(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    /// The fact `name` as a boolean.
+    pub fn boolean(&self, name: &str) -> Option<bool> {
+        match self.fact(name) {
+            FactValue::Bool(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    /// The fact `name` as a text.
+    pub fn text(&self, name: &str) -> Option<&'f str> {
+        match self.fact(name) {
+            FactValue::Text(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// The fact `name` as levels of cores; none when absent.
+    pub fn levels(&self, name: &str) -> &'f [CpuLevel] {
+        match self.fact(name) {
+            FactValue::Levels(levels) => levels,
+            _ => &[],
+        }
+    }
+
+    /// The value of the setting `name`, in the context of the value derived; `None` when the
+    /// rule does not declare it.
+    pub fn setting(&self, name: &str) -> Option<&SettingValue> {
+        if !self.declared(name) {
+            return None;
+        }
+        self.settings.and_then(|settings| settings.setting(name))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn level(name: &str, available: u32, max: u32) -> CpuLevel {
+        let Ok(name) = NameKey::new(name) else {
+            panic!("a valid level name");
+        };
+        CpuLevel {
+            name,
+            available,
+            max,
+            l1d_bytes: 65_536,
+            l2_bytes: 4_194_304,
+            cores_per_l2: 4,
+        }
+    }
+
+    #[test]
+    fn a_view_reads_only_what_it_declares() {
+        let facts = FactSet::new()
+            .with("memory.allowed_bytes", FactValue::Unsigned(1 << 30))
+            .with("gpu.memory_bytes", FactValue::Unsigned(1 << 28))
+            .with("os", FactValue::Text("macos".into()));
+        let view = FactView::of_facts(&facts, &["memory.allowed_bytes", "gpu.*"]);
+        assert_eq!(view.unsigned("memory.allowed_bytes"), Some(1 << 30));
+        assert_eq!(view.unsigned("gpu.memory_bytes"), Some(1 << 28));
+        assert_eq!(view.text("os"), None);
+        assert!(!view.fact("os").is_present());
+        assert_eq!(view.setting("task.frame_workers"), None);
+    }
+
+    #[test]
+    fn sets_keep_names_in_order_and_replace() {
+        let mut facts = FactSet::new()
+            .with("b", FactValue::Bool(true))
+            .with("a", FactValue::Unsigned(1));
+        facts.set("a", FactValue::Unsigned(2));
+        let names: Vec<_> = facts.iter().map(|(name, _)| name).collect();
+        assert_eq!(names, ["a", "b"]);
+        assert_eq!(facts.get("a"), &FactValue::Unsigned(2));
+        assert_eq!(facts.get("c"), &FactValue::Absent);
+        assert_eq!(facts.len(), 2);
+    }
+
+    #[test]
+    fn families_match_their_members_only() {
+        assert!(name_matches("gpu.*", "gpu.memory_bytes"));
+        assert!(!name_matches("gpu.*", "gpu"));
+        assert!(!name_matches("gpu.*", "gpux.memory"));
+        assert!(known_fact("platform.a11y.text_scale").is_some());
+        assert!(known_fact("cpu.levels").is_some());
+        assert!(known_fact("cpu.made_up").is_none());
+    }
+
+    #[test]
+    fn means_given_back_wait_and_withdrawn_do_not() {
+        let fewer = FactValue::Levels(Box::new([level("p", 2, 8)]));
+        let more = FactValue::Levels(Box::new([level("p", 8, 8)]));
+        assert!(Means::MoreIsMore.gives_back(&fewer, &more));
+        assert!(!Means::MoreIsMore.gives_back(&more, &fewer));
+        let pressure = Means::Ordered(PRESSURE_LEVELS);
+        let critical = FactValue::Text("critical".into());
+        let normal = FactValue::Text("normal".into());
+        assert!(pressure.gives_back(&critical, &normal));
+        assert!(!pressure.gives_back(&normal, &critical));
+        assert!(Means::TrueIsFewer.gives_back(&FactValue::Bool(true), &FactValue::Bool(false)));
+        assert!(!Means::Neutral.gives_back(&FactValue::Bool(true), &FactValue::Bool(false)));
+        assert_eq!(available_units(&[level("p", 2, 8), level("e", 4, 4)]), 6);
+    }
+}

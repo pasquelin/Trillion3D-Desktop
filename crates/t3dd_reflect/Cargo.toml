@@ -13,6 +13,8 @@ chantier = "P1"
 couche = 1
 design = "docs/design/ecs.md"
 kind = "socle"
+# A central crate of the web export (workspace.md §15.18): compiled for wasm32-unknown-unknown.
+web-target = true
 # t3dd_base is public: the path of a field, the identities, the rates and time codes, the
 # color spaces and units of light are its types, named by the descriptors and the visitor.
 # t3dd_collections is public through the reflection of its interned names; t3dd_math
