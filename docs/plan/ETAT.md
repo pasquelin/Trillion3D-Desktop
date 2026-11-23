@@ -474,26 +474,19 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
     - `ecs-L3` (le monde) : **fusionné** après trois tours et la conformité (amendements
       `ecs.md` 11, 12, 15, 16) ; à `ecs-L6` : prendre le compteur d'emprunt des dispositions une
       fois par nœud (T-ECS-1), non une fois par tâche (amendement 15) ;
-    - `scene-L0` (squelette de `t3dd_scene`) : en écriture ;
-    - `web-target` (crates centrales pour le navigateur ; `core.md` amendement 21) : deux tours,
-      conformité fusionnable, trois mineurs en correction ; à trancher en P8b : avant toute
-      source donnée par l'hôte, la date (1970) est marquée `given` comme une vraie date ;
-    - `reglages-L1` : tour 1 corrigé (la tâche de réglages ne libère plus rien en régime
-      établi), tour 2 à lancer ; restent à couvrir les libérations hors régime établi
-      (`Option<String>` vide ↔ rempli, espace couleur nommé, chemins d'erreur, réponses de
-      lecture) ;
-    - `commandes-L1` : fini ; tour 1 relu sur les zones 1 à 5 (54 défauts, dont une faille
-      d'approbation par lot), zones 6 à 10 en relecture, puis corrections en une fois ;
-    - `ordonnanceur-L2` (noyau d'exécution) : écrit, `task.pin_workers` compris ; tour 1 à
-      lancer ; à y ajouter : reposer le placement quand la topologie change (§3.4) ;
+    - `web-target` (crates centrales pour le navigateur ; `core.md` amendement 21) : **fusionné**
+      après deux tours et la conformité (trois mineurs corrigés) ; à trancher en P8b : avant
+      toute source donnée par l'hôte, la date (1970) est marquée `given` comme une vraie date ;
+      `tools/check.sh web-target` demande la cible web sur le compilateur épinglé ;
+    - `scene-L0` (squelette de `t3dd_scene`) : tour 1 en relecture ;
+    - `reglages-L1` : trois tours corrigés (amendement 8 : espace couleur en clé tassée),
+      conformité en cours ;
+    - `commandes-L1` : tour 2 relu (34 points, dont un mutex sur le chemin d'une frame ;
+      `commandes.md` amendement 8), corrections en cours ;
+    - `ordonnanceur-L2` (noyau d'exécution) : tour 2 corrigé (`ordonnanceur.md` amendements 7
+      et 8), tour 3 à lancer sur les seules corrections ;
   - test instable vu par `reglages-L1` : `t3dd_project::window::a_creation_of_the_same_game_running_is_refused`
     (`project.creation_running` sur un dossier temporaire), passé à la relance ; à corriger ;
-  - à faire par un petit lot : `web-target = true` sur les crates centrales déjà fusionnées
-    (`t3dd_base`, `t3dd_math`, `t3dd_collections`, `t3dd_alloc`, `t3dd_journal`, `t3dd_reflect`,
-    `t3dd_frame`), `workspace.md` §15.18, et `tools/check.sh web-target` sur elles ; l'analyse
-    relève déjà `SystemTime::now` (`t3dd_base/src/wall.rs`, `UtcClock::now`) et `std::fs`
-    (`t3dd_journal/src/service.rs`), à mettre derrière `cfg(not(target_family = "wasm"))` ou un
-    trait ; la cible web n'est installée que pour `stable`, pas pour le compilateur épinglé ;
   Puis `ordonnanceur-L1` (`dc047a1`, `t3dd_topology` : lecture du processeur), après trois tours,
   la conformité (amendement 4, `core.md` 18) et `tools/check.sh` ; le code Linux, Android et
   Windows n'est pas compilé sur la machine de mesure. Le 2026-11-23, la limite hebdomadaire
