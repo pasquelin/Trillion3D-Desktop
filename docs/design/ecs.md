@@ -5305,6 +5305,17 @@ statut et le bloc « Validation » ne changent pas.
 | 3 | `reserve_rows` refuse un groupe qui ne correspond pas à l'archétype (`None` sur un archétype groupé, `Some` sur un archétype sans groupe) ; plusieurs groupes nouveaux réservés à la suite ont chacun leur liste et leur place | §4, amendement 12 point 2 |
 | 4 | `trim` vérifie toutes les colonnes de tous les archétypes visés avant de rendre quoi que ce soit ; le rapport compte tout ce qui a été rendu | §3.10 |
 
+**Amendement 16 (2026-11-23, validé par DEC-233)** : ce que la conformité d'`ecs-L3` a trouvé.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | entrent au §4 : `StructureKind`, `StructureRecord`, `BlockRead`, `BlockWrite`, `FingerprintsWritten`, `RelationDecl`, `RelationOrder`, `CellKeyPart`, `LayoutsRead` ; `TypeRegistry` (`freeze`, `key_of`, `key_of_decl`, `keys_by_name`, `name_of`) ; `IDENTITY_MODULE`, `IDENTITY_TYPES`, `STORAGE_ACCOUNT`, `ENTITIES_ACCOUNT` ; `ComponentDecl::{of_cloneable, with_*, toggled}` ; `CellKey128::folded` ; `unrelate_now` rend `Result<bool, EcsError>` (vrai si un lien existait). Les constantes de défauts et de bornes de `registry/rules.rs` sont `pub(crate)` (lues par `src/settings` à L8) | §4 |
+| 2 | entre dans les fichiers d'`ecs-L3` : `crates/t3dd_ecs/tests/l3_world/**` | §14 |
+| 3 | une seule fonction FNV-1a constante : `t3dd_reflect::shape::Fnv`, rendue publique ; `RuleId::of_name` l'appelle | §3.19 |
+| 4 | une destruction en cascade vérifie et prend tous les magasins de toute la cascade une fois au départ : elle va au bout ou refuse avant de commencer | §3.18 |
+| 5 | les compteurs d'emprunt des blocs d'une colonne sont chacun sur leur ligne de cache (`CacheAligned`), comme les magasins (§6.4) | §6.4 |
+| 6 | l'empreinte des composants parcourt les entités une seule fois, avec un hacheur par type couvert, gardés d'un appel à l'autre (zéro allocation en régime établi) | §3.20 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
