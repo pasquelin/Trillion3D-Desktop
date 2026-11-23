@@ -4048,6 +4048,16 @@ change pas : elle n'a pas de cible, chaque crate choisit la sienne ; seul son co
 | 4 | après l'installation d'un graphe, chaque worker endormi est réveillé une fois pour vider son cache, afin que l'ancien graphe soit libéré ; jamais en régime établi | §3.7 |
 | 5 | `Scheduler::suspended_systems()` et `resume_system()` sont à L3 ; la commande `task.system.resume` et ses sujets restent à L5 | §3.24, §14 |
 
+**Amendement 14 (2026-11-24, validé par DEC-233)** : ce que le tour 1 de la relecture de L3 a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | « son poseur la prend » (§3.20) ne vaut que pour un poseur worker : une tâche de graphe posée par un thread attaché prévient toujours, car il peut quitter `pump` ou `wait` en laissant sa file | §3.20 |
+| 2 | la panique est attrapée aussi autour d'une tâche enfant (à toute profondeur) et autour du `plan()` d'un nœud de système, et traitée comme celle d'un lot : l'unité du nœud est comptée, l'entrée revient toujours | §3.24 |
+| 3 | une tâche enfant porte le nœud de son parent, à toute profondeur : un petit-enfant est compté dans le nœud, qui ne finit qu'après lui | §3.7 |
+| 4 | chaque participant, attachés compris, dit son cache propre (« au repos ») aussi au départ d'une exécution qu'il lance, pas seulement dans `pump`, `wait` et à son départ | §3.7 |
+| 5 | code ajouté à la liste fermée et au §9 : `task.output_needs_growth` (un manque de place de `BlockOutput`, distinct de `task.output_busy`) ; la pose dans une boîte de réception distingue « pleine » de « thread parti » (`task.inbox_full`, `task.bound_thread_gone`) | §3.18, §4, §9 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
