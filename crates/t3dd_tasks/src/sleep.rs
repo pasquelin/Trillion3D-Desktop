@@ -283,6 +283,22 @@ pub(crate) fn stop_searching(shared: &Shared, family: Family, place: usize, why:
     }
 }
 
+/// A keeper of time that leaves its family (a reduction), counted as searching or not
+/// (amendment 11 point 1): it gave the role back when it woke; a deadline left, nobody
+/// keeping it and nobody searching, a worker of service asleep is woken to keep it. Counted,
+/// it passed through `stop_searching` first, whose wake is then searching: no second one.
+pub(crate) fn keeper_leaves(shared: &Shared, place: usize) {
+    // The role given back, then the looks at the deadline, the keeper and the sleepers; a
+    // worker going to sleep orders its bit before its look at the keeper the same way.
+    fence(Ordering::SeqCst);
+    if shared.sleep.deadline().is_some()
+        && !shared.sleep.has_keeper()
+        && shared.sleep.searching(Family::Service) == 0
+    {
+        wake_worker(shared, Family::Service, place);
+    }
+}
+
 /// After a post for `family`: wakes sleepers when nobody of the family searches already
 /// (one for `chain`, more for `burst`).
 #[inline]
@@ -1038,6 +1054,7 @@ mod rule_tests {
         );
         Ok(())
     }
+
     /// With a keeper of time in place, the last searcher of service that leaves without
     /// work wakes nobody: the deadline is kept already.
     #[test]
@@ -1055,6 +1072,30 @@ mod rule_tests {
         shared.sleep.begin_search(Family::Service);
         stop_searching(shared, Family::Service, 0, StopSearch::Leaving);
         assert!(sleepers.remove(1, Ordering::SeqCst), "nobody woken");
+        Ok(())
+    }
+    /// The service helps the frame: two tasks of a frame wait (a slow helper takes one under
+    /// the tail rule). A worker of service that leaves, the last searcher — the post left its
+    /// wake to it — wakes another asleep (amendment 11 point 2).
+    #[test]
+    fn leaving_wakes_the_service_for_frame_work_it_helps_with() -> Result<(), TaskError> {
+        let scheduler = by_hand()?;
+        let shared = &scheduler.shared;
+        shared.tunables.service_helps.store(true, Ordering::Relaxed);
+        shared
+            .tunables
+            .tail_fast_only
+            .store(true, Ordering::Relaxed);
+        waiting_on(shared, Shelf::Band(Band::Frame))?;
+        waiting_on(shared, Shelf::Band(Band::Frame))?;
+        let sleepers = &shared.sleep.sleepers[Family::Service.index()];
+        sleepers.insert(1, Ordering::SeqCst);
+        shared.sleep.begin_search(Family::Service);
+        stop_searching(shared, Family::Service, 0, StopSearch::Leaving);
+        assert!(
+            !sleepers.remove(1, Ordering::SeqCst),
+            "the worker of service woken"
+        );
         Ok(())
     }
 }

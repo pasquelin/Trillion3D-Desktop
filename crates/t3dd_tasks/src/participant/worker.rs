@@ -19,7 +19,8 @@ use crate::counters::Counter;
 use crate::fixed::PooledTask;
 use crate::queue::{Band, Shelf};
 use crate::sleep::{
-    StopSearch, calibrate_as_ponger, park, spin, stop_searching, wake_one_after_write,
+    StopSearch, calibrate_as_ponger, keeper_leaves, park, spin, stop_searching,
+    wake_one_after_write,
 };
 use crate::threads::{CoreOccupancy, PinState, ThreadKind, ThreadRecord, ThreadState};
 
@@ -94,7 +95,7 @@ pub(crate) fn hand_over_queues(shared: &Shared, place: usize) {
                 let _ = queue.push(task);
                 break;
             }
-            notify_shelf(shared, Shelf::Band(band), place);
+            notify_shelf(shared, Shelf::Band(band), place, false);
         }
         if queue.len() == 0 {
             shared.band_masks[band.index()].remove(place, Ordering::SeqCst);
@@ -368,6 +369,12 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     // Leaving while counted as searching: by the rule, the wake goes on if work waits.
     if searching {
         stop_searching(shared, family, place, StopSearch::Leaving);
+    }
+    // The keeper of time that leaves — a reduction — gave the role back when it woke,
+    // counted as searching or not: the deadline left goes to a worker of service asleep
+    // (amendment 11 point 1).
+    if left_keeper && family == Family::Service {
+        keeper_leaves(shared, place);
     }
     leave(shared, place, start.thread_place);
 }

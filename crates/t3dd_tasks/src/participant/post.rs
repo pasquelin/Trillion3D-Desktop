@@ -57,18 +57,20 @@ pub(crate) fn shelf_of(band: Band, traits: TaskTraits, frame_helps: bool) -> She
     }
 }
 
-/// Wakes who serves `shelf`, when nobody of the family searches.
+/// Wakes who serves `shelf`, when nobody of the family searches. `in_queue`: the task went
+/// into the queue of the participant at `start`, the poster, not on the global shelf.
 #[inline]
-pub(crate) fn notify_shelf(shared: &Shared, shelf: Shelf, start: usize) {
+pub(crate) fn notify_shelf(shared: &Shared, shelf: Shelf, start: usize, in_queue: bool) {
     match shelf {
         Shelf::Band(band @ (Band::Urgent | Band::Frame)) => {
             notify(shared, Family::Frame, start);
             // Under the tail rule, the slow helper leaves the last task to the fast family:
-            // woken only for a task it takes (amendment 10 point 2). The look comes after
-            // the barrier of the wake of the frame, so two posts racing see each other.
+            // woken only for a task it takes (amendment 10 point 2): the poster's queue, when
+            // the task went there, then the shelf (amendment 11 point 3). The look comes
+            // after the barrier of the wake of the frame, so two posts racing see each other.
             if shared.tunables.service_helps.load(Ordering::Relaxed)
                 && (!shared.tunables.tail_fast_only.load(Ordering::Relaxed)
-                    || helper_takes_after_post(shared, band, start))
+                    || helper_takes_after_post(shared, band, in_queue.then_some(start)))
             {
                 notify(shared, Family::Service, start);
             }
@@ -111,7 +113,7 @@ pub(crate) fn pour_frame_shelf(shared: &Shared) {
             std::thread::yield_now();
         }
     }
-    notify_shelf(shared, Shelf::Band(Band::Deferred), 0);
+    notify_shelf(shared, Shelf::Band(Band::Deferred), 0, false);
 }
 
 /// Whether the shelf of the frame workers is left to the service: the frame never helps,
@@ -163,11 +165,11 @@ pub(crate) fn post(
             let slot = &shared.slots[place];
             if slot.queues[band.index()].push(task_ref).is_ok() {
                 shared.band_masks[band.index()].insert_owned(place);
-                notify_shelf(shared, shelf, place);
+                notify_shelf(shared, shelf, place, true);
                 return Ok(Placed::Queued(posted));
             }
             if shared.globals.push(shelf, task_ref).is_ok() {
-                notify_shelf(shared, shelf, place);
+                notify_shelf(shared, shelf, place, false);
                 return Ok(Placed::Queued(posted));
             }
             if shared.counting() {
@@ -191,7 +193,7 @@ pub(crate) fn post(
                 Poster::Participant(place) => place,
                 Poster::Outside => posted.slot as usize,
             };
-            notify_shelf(shared, shelf, start);
+            notify_shelf(shared, shelf, start, false);
             Ok(Placed::Queued(posted))
         }
     }

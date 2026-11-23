@@ -334,18 +334,27 @@ fn band_has_for(shared: &Shared, band: Band, tail: bool) -> bool {
     found || shared.globals.len(Shelf::Band(band)) > 1
 }
 
-/// After a post of a frame band at `place`, whether a slow helper under the tail rule takes
-/// a task now (amendment 10 point 2): the queue at `place` holds two tasks at least, or the
-/// shelf more than one. One read of a queue and one of the shelf, not a walk of the queues:
-/// a queue that holds two got them by two posts, the second of which looked. A post from
-/// outside goes to the shelf, its `place` names no queue of its own; a queue of two read
-/// there still holds a task the helper takes.
-pub(crate) fn helper_takes_after_post(shared: &Shared, band: Band, place: usize) -> bool {
-    shared.globals.len(Shelf::Band(band)) > 1
-        || shared
-            .slots
-            .get(place)
-            .is_some_and(|slot| slot.queues[band.index()].len() >= 2)
+/// After a post of a frame band, whether a slow helper under the tail rule takes a task now
+/// (amendment 10 point 2, amendment 11 point 3): the queue the task went into, `queue` (the
+/// poster's own), holds two tasks at least, or else the shelf more than one. Never a walk of
+/// the queues, never the queue of another participant: a queue that holds two got them by
+/// two posts of its owner, the second of which looked; a post on the shelf reads the shelf
+/// alone.
+pub(crate) fn helper_takes_after_post(shared: &Shared, band: Band, queue: Option<usize>) -> bool {
+    queue
+        .and_then(|place| shared.slots.get(place))
+        .is_some_and(|slot| slot.queues[band.index()].len() >= 2)
+        || shared.globals.len(Shelf::Band(band)) > 1
+}
+
+/// Whether a task of a frame waits that a worker of service takes: the service helps the
+/// frame, and under the tail rule leaves the last task to the fast family, as `find` does.
+fn service_helps_with_frame(shared: &Shared) -> bool {
+    if !shared.tunables.service_helps.load(Ordering::Relaxed) {
+        return false;
+    }
+    let tail = shared.tunables.tail_fast_only.load(Ordering::Relaxed);
+    band_has_for(shared, Band::Urgent, tail) || band_has_for(shared, Band::Frame, tail)
 }
 
 /// The work a sleeper of a family would take now (amendment 9 point 2): the one predicate read
@@ -355,8 +364,9 @@ pub(crate) enum SleeperWork {
     /// None.
     Nothing,
     /// Work any sleeper of the family takes — a worker as an attached participant serving
-    /// it: the bands, the shelf of the frame family without frame workers, the shelf left to
-    /// the service when the frame never helps.
+    /// it: the bands, the tasks of a frame the service helps with, the shelf of the frame
+    /// family without frame workers, the shelf left to the service when the frame never
+    /// helps.
     Anyone,
     /// Work only the workers of the family take: the shelf of the frame workers, between two
     /// runs, when the frame family has workers.
@@ -380,7 +390,10 @@ pub(crate) fn sleeper_work(shared: &Shared, family: Family) -> SleeperWork {
             SleeperWork::Nothing
         }
         Family::Service => {
-            if band_has(shared, Band::Service)
+            // The tasks of a frame it helps with first, in the order of `find` (amendment 11
+            // point 2): one function says what a worker of service takes.
+            if service_helps_with_frame(shared)
+                || band_has(shared, Band::Service)
                 || band_has(shared, Band::Deferred)
                 || frame_shelf_orphaned(shared)
             {
@@ -419,14 +432,7 @@ pub(crate) fn has_work(shared: &Shared, occupant: Occupant, place: usize) -> boo
     };
     match occupant {
         Occupant::FrameWorker => sleeper_work(shared, Family::Frame) != SleeperWork::Nothing,
-        Occupant::ServiceWorker => {
-            let helps = shared.tunables.service_helps.load(Ordering::Relaxed);
-            let tail = helps && shared.tunables.tail_fast_only.load(Ordering::Relaxed);
-            (helps
-                && (band_has_for(shared, Band::Urgent, tail)
-                    || band_has_for(shared, Band::Frame, tail)))
-                || sleeper_work(shared, Family::Service) != SleeperWork::Nothing
-        }
+        Occupant::ServiceWorker => sleeper_work(shared, Family::Service) != SleeperWork::Nothing,
         // What `find` serves it: the work of a frame any sleeper takes, and that of service
         // when there is no worker of service.
         Occupant::AttachedParticipant => {

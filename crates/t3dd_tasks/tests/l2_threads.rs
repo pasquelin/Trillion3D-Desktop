@@ -1263,3 +1263,153 @@ fn a_single_frame_task_wakes_no_slow_helper() {
     })
     .unwrap_or_else(|error| panic!("{error}"));
 }
+
+/// The tasks of a frame a slow helper ran, by test: from outside, from a participant's queue.
+static HELPED: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+
+fn helped(_ctx: &TaskContext<'_>, payload: TaskPayload) {
+    if let Some(count) = usize::try_from(payload.0[0])
+        .ok()
+        .and_then(|at| HELPED.get(at))
+    {
+        count.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+static HELPED_TASK: TaskKind = TaskKind {
+    name: "test.helped",
+    run: helped,
+};
+
+/// Two tasks of a frame posted while the frame worker is busy, from outside (`own_queue`
+/// false) or by an attached participant in its own queue: the slow helper takes one of two
+/// under the tail rule, so the post wakes it, and a task runs before the frame worker is let
+/// go (amendment 11 point 3).
+fn two_frame_tasks_wake_the_helper(own_queue: bool) -> Result<(), TaskError> {
+    let at = usize::from(own_queue);
+    let mut config = quiet_config();
+    config.frame_workers = Count::Set(1);
+    config.service_workers = Count::Set(1);
+    config.service_helps_frame = t3dd_tasks::Choice::On;
+    config.tail_fast_only = t3dd_tasks::Choice::On;
+    let scheduler = Scheduler::start(&config, &one_level(4))?;
+    let release = Arc::new(AtomicBool::new(false));
+    let busy = hold(&scheduler, Band::Frame, &release)?;
+    let service = Family::ALL
+        .iter()
+        .position(|family| *family == Family::Service)
+        .unwrap_or(1);
+    let asleep = until(|| scheduler.status().asleep[service] >= 1);
+    let before = counter(&scheduler.status(), Counter::WakesReceived);
+    let payload = TaskPayload([u64::from(own_queue), 0, 0, 0]);
+    let ran = std::thread::scope(|scope| {
+        let scheduler = &scheduler;
+        let poster = scope.spawn(move || {
+            if own_queue {
+                let mut me = scheduler.attach_current_thread(
+                    AttachedRole::Participant("poster"),
+                    CoreOccupancy::Sleeping,
+                )?;
+                me.spawn_fixed(&HELPED_TASK, payload, Band::Frame)?;
+                me.spawn_fixed(&HELPED_TASK, payload, Band::Frame)?;
+                // It does not run them: it waits until the helper took one, then leaves its
+                // queue to the frame worker.
+                let ran = until(|| HELPED[at].load(Ordering::Acquire) >= 1);
+                drop(me);
+                Ok::<bool, TaskError>(ran)
+            } else {
+                scheduler.spawn_fixed(&HELPED_TASK, payload, Band::Frame)?;
+                scheduler.spawn_fixed(&HELPED_TASK, payload, Band::Frame)?;
+                Ok(until(|| HELPED[at].load(Ordering::Acquire) >= 1))
+            }
+        });
+        poster.join().unwrap_or(Err(TaskError::Stopping))
+    })?;
+    let woken = counter(&scheduler.status(), Counter::WakesReceived) - before;
+    release.store(true, Ordering::Release);
+    assert!(asleep, "the worker of service never slept");
+    assert!(ran, "no task ran while the frame worker was busy");
+    assert!(woken >= 1, "the slow helper was not woken");
+    assert!(until(|| HELPED[at].load(Ordering::Acquire) == 2));
+    assert!(until(|| scheduler.is_finished(busy)));
+    Ok(())
+}
+
+#[test]
+fn two_frame_tasks_from_outside_wake_the_slow_helper() {
+    within(|| two_frame_tasks_wake_the_helper(false)).unwrap_or_else(|error| panic!("{error}"));
+}
+
+#[test]
+fn two_frame_tasks_in_a_participants_queue_wake_the_slow_helper() {
+    within(|| two_frame_tasks_wake_the_helper(true)).unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// The timer of the reduction test ran.
+static REDUCED_FIRED: AtomicBool = AtomicBool::new(false);
+
+fn reduced_fired(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    REDUCED_FIRED.store(true, Ordering::Release);
+}
+
+static REDUCED_TIMER: TaskKind = TaskKind {
+    name: "test.reduced_timer",
+    run: reduced_fired,
+};
+
+/// The time between arming the timer of the reduction test and its hour.
+const REDUCED_TIMER_NS: u64 = 1_000_000_000;
+
+/// What the timer of the reduction test may be late by before the test fails.
+const REDUCED_LATE: Duration = Duration::from_secs(5);
+
+/// A keeper of time that leaves on a reduction gives its role back: the worker of service
+/// that stays keeps the timer, which goes off at its hour (amendment 11 point 1).
+#[test]
+fn a_keeper_that_leaves_on_a_reduction_gives_its_timer_back() {
+    within(|| {
+        let mut config = quiet_config();
+        let topology = one_level(4);
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(1);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let service = Family::ALL
+            .iter()
+            .position(|family| *family == Family::Service)
+            .unwrap_or(1);
+        // The first worker of service busy; a second comes, at the higher place, and sleeps.
+        let release = Arc::new(AtomicBool::new(false));
+        let busy = hold(&scheduler, Band::Service, &release)?;
+        config.service_workers = Count::Set(2);
+        let grown = scheduler.apply(&config, &topology).map(drop);
+        let second_asleep = until(|| scheduler.status().asleep[service] >= 1);
+        // The timer armed: the second, the only one asleep, becomes its keeper.
+        let armed = Instant::now();
+        let at = t3dd_base::Nanos(scheduler.clock().now().0 + REDUCED_TIMER_NS);
+        scheduler.wake_service_at(at, &REDUCED_TIMER, TaskPayload::default());
+        std::thread::sleep(Duration::from_millis(50));
+        let keeper_asleep = until(|| scheduler.status().asleep[service] >= 1);
+        // The first ends its task and sleeps too, the role taken.
+        release.store(true, Ordering::Release);
+        let both_asleep = until(|| scheduler.status().asleep[service] >= 2);
+        // The reduction takes the higher place: the keeper leaves; the timer goes on.
+        config.service_workers = Count::Set(1);
+        let reduced = scheduler.apply(&config, &topology).map(drop);
+        let mut fired = false;
+        while armed.elapsed() < Duration::from_nanos(REDUCED_TIMER_NS) + REDUCED_LATE {
+            if REDUCED_FIRED.load(Ordering::Acquire) {
+                fired = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            grown.is_ok() && reduced.is_ok() && second_asleep && keeper_asleep && both_asleep,
+            "grown {grown:?}, reduced {reduced:?}, asleep {second_asleep} {keeper_asleep} {both_asleep}"
+        );
+        assert!(scheduler.is_finished(busy));
+        assert!(fired, "the keeper left on a reduction and the timer was lost");
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
