@@ -3049,6 +3049,7 @@ client elle vient du monde qui fait foi (`reglages.md` §3.17).
 | `cli.catalog_cache_dir` | chemin | `derived(user_cache_dir, reads = ["os.user_cache_dir"])` ; `fact` | — | — | `global` ; utilisateur ; `author` | `next_boundary` | — |
 | `script.stop_on_error` | booléen | vrai, `machine = none` ; `reasoning` | — | — | `global` ; session ; `author` | `next_boundary` | — |
 | `job.checkpoint_dir` (seconde passe, §3.7.1) | chemin | `derived(user_data_dir, reads = ["os.user_data_dir"])`, puis `t3dd/jobs` ; `fact` : un dossier de données, jamais un cache, pour qu'un point de reprise survive à un nettoyeur (même raison que `persist.backup_dir`) | — | — | `global` ; projet, utilisateur, session ; `author` | `next_boundary` | — |
+| `job.max_running` (amendement 14) | entier | `command.inbound_capacity` ; `reasoning:` autant de travaux qu'un point d'entrée peut en demander à la fois | 1 à 65 536 | travaux | le registre d'un hôte ; projet, session ; `author` | au gel ; une valeur plus basse s'applique tout de suite | — |
 | `job.checkpoint_kept` (seconde passe) | entier | 4, `machine = none` ; `reasoning:` assez pour reprendre les derniers rendus coupés, borné pour ne pas remplir le disque (DEC-131) | 1 à 1 024 | points de reprise par travail | `global` ; projet, session ; `author` | immédiat | — |
 | `mcp.approve_new_tools` (seconde passe, §3.9.4 ; réglage de l'outil) | booléen | vrai, `machine = none` ; `reasoning:` DEC-152 ; le mettre à faux n'est permis que par `--grant` (CI, sans personne), jamais par une connexion MCP | — | — | `global` ; projet, session ; `author` | connexions suivantes | — |
 | `command.search.synonyms` (seconde passe, T-PIL-6) | liste de couples de textes | la table livrée avec le moteur (`crates/t3dd_command/data/search_synonyms.tsv`, écrite par `commandes-L10`, §14), `machine = none` ; `reasoning:` des mots courants vers les noms des commandes ; elle élargit la requête, jamais l'index (§3.12.2) ; `to_measure: prep-commandes-recherche` | au plus 4 096 couples | — | `global` ; projet ; `author` | `next_boundary` | — |
@@ -4186,6 +4187,19 @@ le bloc « Validation » ne changent pas.
 | 6 | `job.cancel` d'un travail parqué pose le drapeau et rend la tâche au lanceur : aucune opération de stockage sur le fil de l'appelant | §3.4, §5 |
 | 7 | une place réservée se consomme (`start` ou `give_back`, `#[must_use]`, champ privé) ; `RESERVED` → `Free` par un échange atomique qui vérifie l'état | §3.4 |
 | 8 | §9.4 reçoit la ligne de `job.max_running` (type, bornes, unité, portée, prise d'effet, provenance du défaut), et `core-L7` l'ajoute à `CommandCoreSettings` | §9.4 |
+| 9 | le jeton est tiré une fois par **registre** (deux registres d'un même processus ne partagent jamais un dossier) ; le verrou du dossier propre est pris au premier point (un registre sans point ne crée aucun fichier) ; un point repris qu'on ne peut pas effacer reste marqué pour la vie du registre, avec un avertissement ; un dossier adopté vidé perd son `.lock`, le dossier vide peut rester | §3.4 |
+
+**Amendement 15 (2026-11-23, validé par DEC-233)** : ce que le cinquième passage de conformité de `commandes-L1` a trouvé sur le verrou de dossier. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | le verrou du dossier propre est pris **au gel du registre**, une fois, avant tout travail (remplace « au premier point » de l'amendement 14 point 9) ; il est créé déjà pris : un fichier temporaire verrouillé, puis renommé en `<jeton>.lock` (aucun instant où il existe sans être tenu) | §3.4 |
+| 2 | adopter un dossier mort est une action d'une reprise seulement : prendre son verrou, marquer les points repris, puis rendre le verrou dès qu'il ne reste rien de reprenable pour ce registre (jamais gardé pour des points d'un autre projet ou d'un autre catalogue) ; un dossier est « vide » quand il n'a plus aucun `.ckpt`, quelle que soit la commande ; son `.lock` s'efface **pendant** que le verrou est tenu | §3.4 |
+| 3 | `job.list {resumable: true}` reste une lecture : il liste les points des dossiers dont le verrou est libre sans les adopter ni rien effacer | §3.4, §9.1 |
+| 4 | un point repris qu'on ne peut pas effacer garde une marque « effacement raté » que la fin du travail ne retire pas ; l'avertissement `io_failed` part sur l'enveloppe de l'appel | §3.4 |
+| 5 | le ménage choisit les points à effacer et les marque sous le même verrou que la reprise | §3.4 |
+| 6 | le chemin d'un point demandé à `job.resume` doit être `<32 chiffres hexadécimaux>/<commande>/<nom>.ckpt`, refusé avant tout fichier sinon | §3.4 |
+| 7 | un travail refusé par l'exécuteur après un réveil passe par sa fin journalisée (`close_job`), comme les autres | §3.4 |
 
 ## 16. Validation
 
