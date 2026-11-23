@@ -4168,11 +4168,24 @@ le bloc « Validation » ne changent pas.
 
 | # | Ce qui change | Où |
 |:--:|---------------|----|
-| 1 | une reprise **prend** le point par un renommage atomique (`<nom>.ckpt` → `<nom>.taken-<jeton du processus>`) : un seul gagnant, le perdant reçoit « introuvable » ; le gagnant lit le point pris, lance le travail, puis efface le point pris ; si le lancement est refusé ou si la reprise est annulée avant le lancement, le point pris est renommé en arrière (jamais perdu) ; un point pris dont le processus n'existe plus (jeton inconnu, verrou libre) redevient un point au ménage | §3.4 |
+| 1 | une reprise prend d'abord le verrou du point (tenu : `busy`), puis **prend** le point par un renommage atomique (`<nom>.ckpt` → `<nom>.ckpt.taken-<jeton du processus>`) : un seul gagnant, le perdant reçoit `busy` ou « introuvable » ; le gagnant lit le point pris, lance le travail, puis efface le point pris ; si le lancement est refusé ou si la reprise est annulée avant le lancement, le point pris est renommé en arrière (jamais perdu) ; un point pris dont le processus n'existe plus (jeton inconnu, verrou libre) redevient un point au ménage | §3.4 |
 | 2 | le `.lock` d'un travail porte le jeton du processus dans son nom et naît avec le travail, avant tout point ; le ménage n'efface un `.lock` sans `.ckpt` que s'il est d'un processus dont le jeton n'est plus vivant (verrou libre) **et** plus vieux que `job.checkpoint_lock_grace_ms` (réglage, défaut 60 000) ; jamais un `.lock` d'un travail de ce processus qui vit | §3.4, §9 |
-| 3 | la fin d'un travail efface le `.ckpt`, puis rend le verrou, puis efface le `.lock` ; la réécriture d'un point (refus) passe par `replace_files`, comme toute écriture de point | §3.4 |
+| 3 | la fin d'un travail efface le `.ckpt`, puis rend le verrou, puis efface le `.lock` ; un refus du lancement rend le point par un renommage en arrière, sans réécrire un octet ; chaque opération de la fin passe par son propre appel (une réponse tardive n'empêche pas les suivantes) | §3.4 |
 | 4 | une place réservée a un état à elle, caché de `job.list` et de `job.status` jusqu'au lancement | §3.4 |
 | 5 | la vie d'un point (écrit, pris, rendu, effacé, abandonné) est décrite par une table d'états dans le code, et chaque transition a son test, deux reprises simultanées comprises | §3.4 |
+
+**Amendement 14 (2026-11-23, validé par DEC-233)** : les points de reprise appartiennent à un processus. Quatre passages de conformité ont trouvé des courses entre processus à chaque version d'un verrou par point ; on retire la cause : plus aucun partage fin entre processus. Remplace les points 1, 2 et 4 de l'amendement 13 et le point 1 de l'amendement 12 ; le point 7 de l'amendement 10. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | chaque processus écrit ses points dans son propre dossier `checkpoints/<jeton>/` et tient, toute sa vie, le verrou de `checkpoints/<jeton>.lock` ; aucun verrou par point, aucun renommage `.taken`, aucun réglage de délai de grâce | §3.4 |
+| 2 | dans un processus, la table des travaux est la seule autorité : une reprise marque le point « en reprise » dans la table (exclusion en mémoire), le lit, lance le travail, puis l'efface ; un refus ou une annulation avant le lancement rend la marque, le fichier n'a jamais bougé ; une mort du processus laisse le point en place, reprenable | §3.4 |
+| 3 | un processus **adopte** le dossier d'un processus mort en prenant son verrou (libre) et en le gardant jusqu'à ce qu'il ait repris ou effacé tous ses points ; jamais de test du verrou suivi d'une action ; `job.list {resumable: true}` montre les points de ce processus et des dossiers adoptés ; un dossier dont le verrou est tenu n'est ni lu ni touché | §3.4 |
+| 4 | le ménage ne touche que le dossier de ce processus et les dossiers adoptés, d'après la table ; un dossier adopté vide est effacé avec son `.lock` | §3.4 |
+| 5 | la fin d'un travail à points (succès, échec, annulation) est le dernier pas du travail, par son journal de rejeu : chaque opération de stockage attend sa réponse ; le point est effacé **avant** que la fin soit postée (vrai aussi pour une commande dont la fin s'applique à une frontière) | §3.4, §3.15 |
+| 6 | `job.cancel` d'un travail parqué pose le drapeau et rend la tâche au lanceur : aucune opération de stockage sur le fil de l'appelant | §3.4, §5 |
+| 7 | une place réservée se consomme (`start` ou `give_back`, `#[must_use]`, champ privé) ; `RESERVED` → `Free` par un échange atomique qui vérifie l'état | §3.4 |
+| 8 | §9.4 reçoit la ligne de `job.max_running` (type, bornes, unité, portée, prise d'effet, provenance du défaut), et `core-L7` l'ajoute à `CommandCoreSettings` | §9.4 |
 
 ## 16. Validation
 
