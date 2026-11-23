@@ -10,8 +10,8 @@ use core::time::Duration;
 
 use t3dd_base::{MonotonicClock, NanoDuration, Nanos};
 
-use crate::convert::real;
 use crate::topology::CpuTopology;
+use t3dd_base::noise::real;
 
 /// The multiplier of the loop: one step of a linear congruential sequence (the constants of
 /// Knuth's MMIX). The loop's definition, not a setting: each step depends on the one before,

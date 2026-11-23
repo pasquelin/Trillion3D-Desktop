@@ -11,12 +11,12 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use crate::convert::real;
 use crate::description::{
     AbsentFact, CapacitySource, CpuQuota, DomainDescription, LevelDescription, LevelLabel,
     TopologyDescription, TopologyFact, UnitDescription,
 };
 use crate::units::UnitSet;
+use t3dd_base::noise::real;
 
 /// Two cores whose capacities (or highest frequencies) are within this ratio of each other
 /// belong to one level: the kernel spreads the cores of one level by a few hundredths (the

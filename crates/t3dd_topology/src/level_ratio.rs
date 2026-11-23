@@ -8,10 +8,9 @@
 
 use t3dd_base::NanoDuration;
 
-use t3dd_base::noise::{Gap, median_and_range, noise_gap};
+use t3dd_base::noise::{Gap, median_and_range, noise_gap, real};
 use t3dd_math::transcendental::ln;
 
-use crate::convert::real;
 use crate::topology::CpuTopology;
 
 /// How the interrupted loops are told (`task.throttle.level_interrupt_factor`,

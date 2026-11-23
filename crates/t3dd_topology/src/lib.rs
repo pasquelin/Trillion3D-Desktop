@@ -19,7 +19,6 @@
 
 mod class;
 pub mod codes;
-mod convert;
 mod description;
 mod energy;
 mod error;

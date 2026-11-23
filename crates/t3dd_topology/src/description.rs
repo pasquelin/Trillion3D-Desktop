@@ -233,7 +233,7 @@ pub struct CpuQuota {
 impl CpuQuota {
     /// The share in processors (2.5 for 250 000 in 100 000).
     pub fn processors(self) -> f64 {
-        crate::convert::real(self.runtime_us) / crate::convert::real(self.period_us)
+        t3dd_base::noise::real(self.runtime_us) / t3dd_base::noise::real(self.period_us)
     }
 
     /// The share rounded up to whole processors, at least one (§3.3, rule 1: the fraction
