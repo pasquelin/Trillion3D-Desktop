@@ -291,9 +291,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         }
         // The measure of the ratio of the levels, when one runs and this worker has a place
         // in it it has not taken yet; a measure past its deadline is closed by who sees it.
-        if shared.throttle.has_place_for(shared, joined_epoch)
-            && let Some(epoch) = shared.throttle.measure_epoch()
-        {
+        if let Some(epoch) = shared.throttle.place_for(shared, joined_epoch) {
             joined_epoch = epoch;
             shared.throttle.join_measure(shared, epoch);
             continue;
@@ -366,7 +364,7 @@ fn sleep(
     if has_work(shared, seeker.occupant, place)
         || shared.stopping.load(Ordering::Acquire)
         || slot.state.departing.load(Ordering::Acquire)
-        || shared.throttle.has_place_for(shared, joined_epoch)
+        || shared.throttle.place_for(shared, joined_epoch).is_some()
         || (family == Family::Service && !shared.perf_hint_inbox.is_empty())
     {
         return Rest {
@@ -499,10 +497,10 @@ mod tests {
     use core::time::Duration;
     use std::time::Instant;
 
-    use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
-
     use crate::fixed::{TaskKind, TaskPayload};
-    use crate::participant::{Count, Scheduler, SchedulerConfig, TaskContext, TaskError};
+    use crate::participant::{
+        Count, Scheduler, SchedulerConfig, TaskContext, TaskError, given_machine,
+    };
     use crate::queue::Band;
 
     /// The bound of time of the test.
@@ -554,12 +552,7 @@ mod tests {
     /// and no queue of a frame is left marked as holding work.
     #[test]
     fn a_leaving_worker_hands_its_queued_work_over() -> Result<(), TaskError> {
-        let description = TopologyDescription::of_levels(
-            vec![LevelDescription::cores("Performance", 4)],
-            128,
-            16_384,
-        );
-        let topology = CpuTopology::from_description(&description)?;
+        let topology = given_machine(&[("Performance", 4)])?;
         let mut config = SchedulerConfig::default();
         config.throttle.probe = false;
         config.frame_workers = Count::Set(2);

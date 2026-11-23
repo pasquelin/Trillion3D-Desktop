@@ -128,23 +128,14 @@ mod tests {
     use core::sync::atomic::{AtomicU64, Ordering};
 
     use t3dd_base::NanoDuration;
-    use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
     use super::TaskContext;
     use crate::fixed::{TaskKind, TaskPayload};
-    use crate::participant::{AttachedRole, Count, Scheduler, SchedulerConfig, TaskError};
+    use crate::participant::{
+        AttachedRole, Count, Scheduler, SchedulerConfig, TaskError, given_machine,
+    };
     use crate::queue::Band;
     use crate::threads::{CoreOccupancy, NoThreads};
-
-    /// A machine of two cores of one level, given.
-    fn two_cores() -> Result<CpuTopology, TaskError> {
-        let description = TopologyDescription::of_levels(
-            vec![LevelDescription::cores("Performance", 2)],
-            128,
-            16_384,
-        );
-        Ok(CpuTopology::from_description(&description)?)
-    }
 
     /// Runs that did not see themselves marked as running, and runs.
     static UNMARKED: AtomicU64 = AtomicU64::new(0);
@@ -200,7 +191,11 @@ mod tests {
         config.throttle.probe = false;
         config.global_queue_slots = Count::Set(4);
         config.local_queue_slots = 4;
-        let scheduler = Scheduler::start_with(&config, &two_cores()?, Box::new(NoThreads))?;
+        let scheduler = Scheduler::start_with(
+            &config,
+            &given_machine(&[("Performance", 2)])?,
+            Box::new(NoThreads),
+        )?;
         let mut me = scheduler
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
         let place = me.id().map_or(usize::MAX, |id| id.0);

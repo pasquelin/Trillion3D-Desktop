@@ -544,3 +544,18 @@ pub(crate) fn take_class(shared: &Shared, place: usize, class: ThreadClass) -> R
     }
     read_back
 }
+
+/// A machine given rather than read, for the tests of the crate: one level per
+/// `(label, cores)`.
+#[cfg(test)]
+pub(crate) fn given_machine(levels: &[(&str, u16)]) -> Result<CpuTopology, TaskError> {
+    let description = t3dd_topology::TopologyDescription::of_levels(
+        levels
+            .iter()
+            .map(|&(label, cores)| t3dd_topology::LevelDescription::cores(label, cores))
+            .collect(),
+        128,
+        16_384,
+    );
+    Ok(CpuTopology::from_description(&description)?)
+}

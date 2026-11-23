@@ -1,5 +1,5 @@
 //! What the tests of lot L2 share: the bound of time every test ends within, the wait for a
-//! condition under that bound, a machine of one level given rather than read, and the
+//! condition under that bound, machines given rather than read, and the
 //! settings of a test with the probe off.
 
 use core::time::Duration;
@@ -36,17 +36,22 @@ pub fn until(mut done: impl FnMut() -> bool) -> bool {
     true
 }
 
-/// A machine of `cores` cores of one level, given rather than read.
-pub fn one_level(cores: u16) -> CpuTopology {
-    let description = TopologyDescription::of_levels(
-        vec![LevelDescription::cores("Performance", cores)],
-        128,
-        16_384,
-    );
+/// A machine given rather than read: one level per `(label, cores)`.
+pub fn levels(levels: &[(&str, u16)]) -> CpuTopology {
+    let levels = levels
+        .iter()
+        .map(|&(label, cores)| LevelDescription::cores(label, cores))
+        .collect();
+    let description = TopologyDescription::of_levels(levels, 128, 16_384);
     match CpuTopology::from_description(&description) {
         Ok(topology) => topology,
         Err(error) => panic!("a test topology: {error}"),
     }
+}
+
+/// A machine of `cores` cores of one level, given rather than read.
+pub fn one_level(cores: u16) -> CpuTopology {
+    levels(&[("Performance", cores)])
 }
 
 /// The settings of a test: the probe off (its own tests turn it on).

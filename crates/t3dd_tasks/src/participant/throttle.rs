@@ -538,33 +538,38 @@ impl Throttle {
             .then(|| self.level.epoch.load(Ordering::Acquire))
     }
 
-    /// Whether a participant that last joined `joined_epoch` has a place to take in the
-    /// measure running: only then does it keep from sleeping (amendment 6, point 7).
+    /// The measure running, when a participant that last joined `joined_epoch` has a place
+    /// to take in it: only then does it keep from sleeping (amendment 6, point 7).
     #[inline]
-    pub(crate) fn has_place_for(&self, shared: &Shared, joined_epoch: u64) -> bool {
+    pub(crate) fn place_for(&self, shared: &Shared, joined_epoch: u64) -> Option<u64> {
         let level = &self.level;
-        self.measure_epoch()
-            .is_some_and(|epoch| epoch != joined_epoch)
-            && level.joined.load(Ordering::Acquire) < level.wanted.load(Ordering::Acquire)
-            && shared.clock.now().0 < level.deadline.load(Ordering::Acquire)
+        self.measure_epoch().filter(|&epoch| {
+            epoch != joined_epoch
+                && level.joined.load(Ordering::Acquire) < level.wanted.load(Ordering::Acquire)
+                && shared.clock.now().0 < level.deadline.load(Ordering::Acquire)
+        })
     }
 
     /// Closes the measure running when its deadline is past and every participant that took
     /// a place finished: whoever sees it closes it, so that a measure is always closed.
     pub(crate) fn close_if_due(&self, shared: &Shared) {
         let level = &self.level;
-        if !level.active.load(Ordering::Acquire)
-            || shared.clock.now().0 < level.deadline.load(Ordering::Acquire)
+        if level.active.load(Ordering::Acquire)
+            && shared.clock.now().0 >= level.deadline.load(Ordering::Acquire)
+            && self.all_finished()
         {
-            return;
+            self.read_measure(shared);
         }
+    }
+
+    /// Whether every participant that took a place in the measure running finished.
+    fn all_finished(&self) -> bool {
+        let level = &self.level;
         let joined = level
             .joined
             .load(Ordering::Acquire)
             .min(level.wanted.load(Ordering::Acquire));
-        if level.finished.load(Ordering::Acquire) >= joined {
-            self.read_measure(shared);
-        }
+        level.finished.load(Ordering::Acquire) >= joined
     }
 
     /// The starting thread waits for the measure to close, closing it itself when it can.
@@ -651,15 +656,10 @@ impl Throttle {
             }
         }
         level.finished.fetch_add(1, Ordering::AcqRel);
-        let joined = level
-            .joined
-            .load(Ordering::Acquire)
-            .min(level.wanted.load(Ordering::Acquire));
-        let cut = level.cut.load(Ordering::Acquire);
-        if level.finished.load(Ordering::Acquire) >= joined
-            && (cut || shared.clock.now() >= deadline)
-        {
+        if level.cut.load(Ordering::Acquire) && self.all_finished() {
             self.read_measure(shared);
+        } else {
+            self.close_if_due(shared);
         }
     }
 
@@ -789,23 +789,14 @@ mod measure_tests {
     use core::time::Duration;
 
     use t3dd_base::NanoDuration;
-    use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
     use super::lock;
-    use crate::participant::{Scheduler, SchedulerConfig, TaskError};
+    use crate::participant::{Scheduler, SchedulerConfig, TaskError, given_machine};
     use crate::threads::NoThreads;
 
     /// A scheduler without threads on two levels, whose measures last `window`.
     fn two_levels(window: NanoDuration) -> Result<Scheduler, TaskError> {
-        let description = TopologyDescription::of_levels(
-            vec![
-                LevelDescription::cores("Performance", 2),
-                LevelDescription::cores("Efficiency", 2),
-            ],
-            128,
-            16_384,
-        );
-        let topology = CpuTopology::from_description(&description)?;
+        let topology = given_machine(&[("Performance", 2), ("Efficiency", 2)])?;
         let mut config = SchedulerConfig::default();
         config.throttle.level_calibration = window;
         Scheduler::start_with(&config, &topology, Box::new(NoThreads))
@@ -820,7 +811,7 @@ mod measure_tests {
             let throttle = &shared.throttle;
             assert!(throttle.launch_measure(shared, wanted));
             assert_eq!(throttle.measure_epoch(), None);
-            assert!(!throttle.has_place_for(shared, 0));
+            assert_eq!(throttle.place_for(shared, 0), None);
             let report = lock(&throttle.level.report).clone();
             assert_eq!(report.launched, 1);
             assert!(report.ended.is_some());
@@ -837,9 +828,9 @@ mod measure_tests {
         let throttle = &shared.throttle;
         assert!(throttle.launch_measure(shared, 2));
         assert!(throttle.measure_epoch().is_some());
-        assert!(throttle.has_place_for(shared, 0));
+        assert!(throttle.place_for(shared, 0).is_some());
         std::thread::sleep(Duration::from_millis(10));
-        assert!(!throttle.has_place_for(shared, 0));
+        assert_eq!(throttle.place_for(shared, 0), None);
         throttle.close_if_due(shared);
         assert_eq!(throttle.measure_epoch(), None);
         let report = lock(&throttle.level.report).clone();

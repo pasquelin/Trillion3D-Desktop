@@ -413,10 +413,8 @@ mod calibration_tests {
     use core::time::Duration;
     use std::sync::mpsc;
 
-    use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
-
     use super::{BALL_DONE, BALL_IDLE, calibrate_as_pinger, calibrate_as_ponger};
-    use crate::participant::{AttachedRole, Scheduler, SchedulerConfig, TaskError};
+    use crate::participant::{AttachedRole, Scheduler, SchedulerConfig, TaskError, given_machine};
     use crate::threads::{CoreOccupancy, NoThreads};
 
     /// Rounds of the test: each lasts the longest a calibration may, 20 ms.
@@ -429,15 +427,13 @@ mod calibration_tests {
     /// answering: the answer never overwrites it, and the ponger always ends.
     #[test]
     fn the_ponger_always_ends_when_the_pinger_stops_at_its_bound() -> Result<(), TaskError> {
-        let description = TopologyDescription::of_levels(
-            vec![LevelDescription::cores("Performance", 2)],
-            128,
-            16_384,
-        );
-        let topology = CpuTopology::from_description(&description)?;
         let mut config = SchedulerConfig::default();
         config.throttle.probe = false;
-        let scheduler = Scheduler::start_with(&config, &topology, Box::new(NoThreads))?;
+        let scheduler = Scheduler::start_with(
+            &config,
+            &given_machine(&[("Performance", 2)])?,
+            Box::new(NoThreads),
+        )?;
         let pinger = scheduler
             .attach_current_thread(AttachedRole::Participant("pinger"), CoreOccupancy::Sleeping)?;
         let pinger_place = pinger.id().map_or(usize::MAX, |id| id.0);

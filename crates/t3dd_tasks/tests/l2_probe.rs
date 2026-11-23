@@ -13,26 +13,12 @@ use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
 
-use l2_common::{one_level, quiet_config, until, within};
+use l2_common::{levels, one_level, quiet_config, until, within};
 use t3dd_base::NanoDuration;
 use t3dd_tasks::{
     AttachedRole, Band, CoreOccupancy, Count, Counter, Scheduler, SchedulerConfig, SchedulerStatus,
     TaskContext, TaskError, TaskKind, TaskPayload, TaskTraits,
 };
-use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
-
-fn topology(levels: &[(&str, u16)]) -> CpuTopology {
-    let levels = levels
-        .iter()
-        .map(|(name, cores)| LevelDescription::cores(name, *cores))
-        .collect();
-    let description = TopologyDescription::of_levels(levels, 128, 16_384);
-    match CpuTopology::from_description(&description) {
-        Ok(topology) => topology,
-        Err(error) => panic!("a test topology: {error}"),
-    }
-}
-
 fn nothing(_ctx: &TaskContext<'_>, _payload: TaskPayload) {}
 
 static NOTHING: TaskKind = TaskKind {
@@ -195,7 +181,7 @@ fn level_calibration_after_spin_calibration_never_together() {
     within(|| {
         let scheduler = Scheduler::start(
             &SchedulerConfig::default(),
-            &topology(&[("Performance", 2), ("Efficiency", 2)]),
+            &levels(&[("Performance", 2), ("Efficiency", 2)]),
         )?;
         let calibration = scheduler.status().calibration;
         let spin = calibration.spin.ok_or(TaskError::Stopping)?;
@@ -218,13 +204,13 @@ fn level_remeasure_waits_for_nothing_in_flight() {
         config.frame_workers = Count::Set(2);
         config.service_workers = Count::Set(2);
         let scheduler =
-            Scheduler::start(&config, &topology(&[("Performance", 2), ("Efficiency", 2)]))?;
+            Scheduler::start(&config, &levels(&[("Performance", 2), ("Efficiency", 2)]))?;
         let launched = |scheduler: &Scheduler| scheduler.status().calibration.level.launched;
         assert_eq!(launched(&scheduler), 1);
         let ratio_before = scheduler.throttle_reading().level_ratio;
         // A reread that changes a fact while a run is open: no measure.
         scheduler.open_frame_run();
-        let changed = topology(&[("Performance", 3), ("Efficiency", 1)]);
+        let changed = levels(&[("Performance", 3), ("Efficiency", 1)]);
         assert!(scheduler.apply(&config, &changed)?.topology_changed);
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(
@@ -254,7 +240,7 @@ fn a_measure_of_no_length_ends_at_once_and_leaves_no_worker_idle() {
         let mut config = SchedulerConfig::default();
         config.throttle.level_calibration = NanoDuration(0);
         let scheduler =
-            Scheduler::start(&config, &topology(&[("Performance", 2), ("Efficiency", 2)]))?;
+            Scheduler::start(&config, &levels(&[("Performance", 2), ("Efficiency", 2)]))?;
         // `start` came back: the measure launched at the start is closed, empty.
         let level = scheduler.status().calibration.level;
         assert_eq!(level.launched, 1);

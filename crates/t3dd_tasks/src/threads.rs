@@ -5,7 +5,7 @@
 //! starts or attaches is listed with its role, the class asked and the class read back,
 //! and whether it occupies a core during the frame.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use t3dd_topology::{PinRefusal, ReadBack, ThreadClass};
@@ -200,16 +200,6 @@ pub struct ThreadRecord {
     pub pinned: PinState,
 }
 
-/// One place of the list of threads.
-#[derive(Default)]
-struct ThreadEntry {
-    /// The thread it lists.
-    record: Option<ThreadRecord>,
-    /// Moved, under the lock, each time the place is freed: a handle of an older
-    /// generation reads its thread ended.
-    generation: u64,
-}
-
 /// A place of the list, and the generation it was taken at.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Enlisted {
@@ -225,57 +215,62 @@ pub const MOST_DEDICATED_THREADS: usize = 256;
 
 /// The list of the threads of the scheduler (amendment 6, point 1): a fixed table under an
 /// ordinary lock, which serves only off the frame — a thread that starts, changes class or
-/// place, or ends; the commands that read it. Whether a dedicated thread was asked to stop
-/// is an atomic of its place, read by its body without the lock.
+/// place, or ends; the commands that read it. Whether a dedicated thread was asked to stop,
+/// and whether it ended, are atomics of its place, read without the lock.
 pub(crate) struct ThreadRegistry {
-    entries: Mutex<Box<[ThreadEntry]>>,
+    records: Mutex<Box<[Option<ThreadRecord>]>>,
     stops: Box<[AtomicBool]>,
+    /// Moved, under the lock, each time a place is freed: a handle of an older generation
+    /// reads its thread ended.
+    generations: Box<[AtomicU64]>,
 }
 
 impl ThreadRegistry {
     /// A list of `places` places.
     pub(crate) fn new(places: usize) -> Self {
         Self {
-            entries: Mutex::new((0..places).map(|_| ThreadEntry::default()).collect()),
+            records: Mutex::new((0..places).map(|_| None).collect()),
             stops: (0..places).map(|_| AtomicBool::new(false)).collect(),
+            generations: (0..places).map(|_| AtomicU64::new(0)).collect(),
         }
     }
 
     /// Takes a free place for `record`.
     pub(crate) fn enlist(&self, record: ThreadRecord) -> Result<Enlisted, TaskError> {
-        let mut entries = lock(&self.entries);
-        let (at, entry) = entries
+        let mut records = lock(&self.records);
+        let (at, place) = records
             .iter_mut()
             .enumerate()
-            .find(|(_, entry)| entry.record.is_none())
+            .find(|(_, place)| place.is_none())
             .ok_or(TaskError::TooManyThreads {
                 places: "the threads of the scheduler",
             })?;
-        entry.record = Some(record);
+        *place = Some(record);
         if let Some(stop) = self.stops.get(at) {
             stop.store(false, Ordering::Release);
         }
         Ok(Enlisted {
             at,
-            generation: entry.generation,
+            generation: self
+                .generations
+                .get(at)
+                .map_or(0, |generation| generation.load(Ordering::Acquire)),
         })
     }
 
     /// Changes the record of place `at`.
     pub(crate) fn update(&self, at: usize, change: impl FnOnce(&mut ThreadRecord)) {
-        if let Some(record) = lock(&self.entries)
-            .get_mut(at)
-            .and_then(|entry| entry.record.as_mut())
-        {
+        if let Some(record) = lock(&self.records).get_mut(at).and_then(Option::as_mut) {
             change(record);
         }
     }
 
     /// Frees place `at`: its thread ended. Its generation moves first, under the lock.
     pub(crate) fn release(&self, at: usize) {
-        if let Some(entry) = lock(&self.entries).get_mut(at) {
-            entry.generation = entry.generation.wrapping_add(1);
-            entry.record = None;
+        let mut records = lock(&self.records);
+        if let (Some(place), Some(generation)) = (records.get_mut(at), self.generations.get(at)) {
+            generation.fetch_add(1, Ordering::AcqRel);
+            *place = None;
         }
     }
 
@@ -293,27 +288,21 @@ impl ThreadRegistry {
             .is_none_or(|stop| stop.load(Ordering::Acquire))
     }
 
-    /// Whether the thread enlisted as `enlisted` ended.
+    /// Whether the thread enlisted as `enlisted` ended: one read, without the lock.
     pub(crate) fn finished(&self, enlisted: Enlisted) -> bool {
-        lock(&self.entries)
+        self.generations
             .get(enlisted.at)
-            .is_none_or(|entry| entry.generation != enlisted.generation)
+            .is_none_or(|generation| generation.load(Ordering::Acquire) != enlisted.generation)
     }
 
     /// The threads listed now: off the frame, it allocates.
     pub(crate) fn list(&self) -> Vec<ThreadRecord> {
-        lock(&self.entries)
-            .iter()
-            .filter_map(|entry| entry.record.clone())
-            .collect()
+        lock(&self.records).iter().flatten().cloned().collect()
     }
 
     /// The threads listed whose record passes `test`.
     fn count_where(&self, test: impl Fn(&ThreadRecord) -> bool) -> u32 {
-        let count = lock(&self.entries)
-            .iter()
-            .filter(|entry| entry.record.as_ref().is_some_and(&test))
-            .count();
+        let count = lock(&self.records).iter().flatten().filter(|record| test(record)).count();
         u32::try_from(count).unwrap_or(u32::MAX)
     }
 

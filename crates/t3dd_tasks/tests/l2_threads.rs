@@ -247,23 +247,6 @@ impl PerfHintSink for RecordingSink {
     }
 }
 
-/// A sink of a test that only counts its closes.
-struct ClosingSink(Arc<AtomicU64>);
-
-impl PerfHintSink for ClosingSink {
-    fn open(&mut self, _threads: &[OsThreadId], _target_ns: u64) -> PerfHintState {
-        PerfHintState::Active
-    }
-
-    fn report_actual(&mut self, _work_ns: u64) {}
-
-    fn set_target(&mut self, _target_ns: u64) {}
-
-    fn close(&mut self) {
-        self.0.fetch_add(1, Ordering::AcqRel);
-    }
-}
-
 fn note_nothing(_ctx: &TaskContext<'_>, _payload: TaskPayload) {}
 
 static NOTE_NOTHING: TaskKind = TaskKind {
@@ -282,7 +265,7 @@ fn perf_hint_receives_targets_and_actuals() {
     within(|| {
         let scheduler = Scheduler::start(&quiet_config(), &one_level(4))?;
         let received = Arc::new(Received::default());
-        let closed = Arc::new(AtomicU64::new(0));
+        let second = Arc::new(Received::default());
         scheduler.set_perf_hint(Box::new(RecordingSink(Arc::clone(&received))));
         // The owner of the session, a worker of service, opens it at its rest.
         assert!(until(
@@ -315,9 +298,9 @@ fn perf_hint_receives_targets_and_actuals() {
             LOTS * (LOTS - 1) / 2
         );
         // A new sink closes the old one.
-        scheduler.set_perf_hint(Box::new(ClosingSink(Arc::clone(&closed))));
+        scheduler.set_perf_hint(Box::new(RecordingSink(Arc::clone(&second))));
         assert!(until(|| received.closes.load(Ordering::Acquire) == 1));
-        assert_eq!(closed.load(Ordering::Acquire), 0);
+        assert_eq!(second.closes.load(Ordering::Acquire), 0);
         // Off by the setting: no session, and the sink in force is closed.
         let mut config = quiet_config();
         config.perf_hint = false;
@@ -326,7 +309,7 @@ fn perf_hint_receives_targets_and_actuals() {
         assert!(until(
             || scheduler.status().perf_hint == PerfHintState::Absent
         ));
-        assert_eq!(closed.load(Ordering::Acquire), 1);
+        assert_eq!(second.closes.load(Ordering::Acquire), 1);
         scheduler.report_lot_duration(NanoDuration(1));
         assert_eq!(received.actuals.load(Ordering::Acquire), LOTS);
         Ok::<(), TaskError>(())

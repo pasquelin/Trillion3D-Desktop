@@ -119,16 +119,10 @@ impl Counters {
         }
     }
 
-    /// The word of `counter`.
-    #[inline]
-    fn word(&self, counter: Counter) -> &AtomicU64 {
-        &self.values[counter.index()]
-    }
-
     /// Adds `amount` to `counter`: by its participant only, a load then a store.
     #[inline]
     pub(crate) fn add(&self, counter: Counter, amount: u64) {
-        let word = self.word(counter);
+        let word = &self.values[counter.index()];
         word.store(
             word.load(Ordering::Relaxed).wrapping_add(amount),
             Ordering::Relaxed,
@@ -137,9 +131,10 @@ impl Counters {
 
     /// The value of `counter` since the last clear.
     pub(crate) fn get(&self, counter: Counter) -> u64 {
-        self.word(counter)
+        let at = counter.index();
+        self.values[at]
             .load(Ordering::Relaxed)
-            .wrapping_sub(self.baseline[counter.index()].load(Ordering::Relaxed))
+            .wrapping_sub(self.baseline[at].load(Ordering::Relaxed))
     }
 
     /// Back to zero (`task.counter.clear`), off the frame: the readings start again from
