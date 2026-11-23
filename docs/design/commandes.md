@@ -4122,6 +4122,48 @@ le bloc « Validation » ne changent pas.
 | 7 | une lecture d'événements ne signale un trou qu'une fois par lecteur (pertes au-delà de ce qu'il a déjà vu) ; une attente ne se réveille que si le niveau a passé son curseur | §3.10 |
 | 8 | `link.connection.set_grants` ne donne jamais `approve` à un terminal qui ne l'avait pas (rappel de la règle, précisé : il le garde s'il l'avait) | §3.13 |
 
+**Amendement 9 (2026-11-23, validé par DEC-233)** : ce que les corrections du tour 2 de `commandes-L1` ont précisé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | `StorageBackend::write_locked` (méthode obligatoire : créer, verrouiller et écrire le temporaire par le même handle) ; `StorageCalls::write_holding_lock` remplace `hold_lock` | §3.6, §4 |
+| 2 | entrent au §4 : `WrittenFiles.copies_left` (copies anciennes restées, avertissement `io_failed`), `ResumeOutcome::batch_token` (le numéro du lot et le jeton du processus, en deux mots), `HistoryStore::group_numbered`, `Registry::admit_scopes` (classe et `admin` seulement, vérifiés par ligne avant le départ d'un script) | §3.6, §3.9, §3.17, §4 |
+| 3 | une perte dans un anneau d'événements est une marque numérotée à sa place ; chaque lecteur la rencontre une fois | §3.10 |
+| 4 | nom d'un point de reprise : `{naissance:016x}-{jeton:032x}-{travail}.ckpt` (la naissance, tirée une fois par travail, ordonne le ménage par âge) | §3.4 |
+| 5 | `ExportResult.lost_calls` est un maximum : l'anneau ne garde rien d'un appel perdu, donc pas sa source ; 0 quand `from` est au plus ancien appel gardé ou après | §3.17 |
+| 6 | la table des gestes publiée a des places pour la borne maximale de `gesture.max_open` ; un changement du réglage ne retaille jamais ce que lisent les lecteurs | §3.8 |
+
+**Amendement 10 (2026-11-23, validé par DEC-233)** : ce que la relecture de `commandes-L1` (tour 3) a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | lots et gestes tirent leur numéro de groupe d'un seul compteur : un numéro désigne un seul groupe ; `history.undo {group}` le cherche dans tous les documents, pas coupé compris | §3.9, §9.1 |
+| 2 | une annulation vérifie tout avant de défaire le premier pas ; un pas couvert par un geste n'est pas refusé quand le pas qui le couvre est défait par le même appel | §3.9 |
+| 3 | la recherche compare des formes candidates : un mot donne lui-même, sans son `s` final (sauf `ss`), et sans son `es` final après `s`, `x`, `ch`, `sh` ; deux mots se rejoignent s'ils partagent une forme (`pauses`/`pause`, `aliases`/`alias`, `cameras`/`camera`, `statuses`/`status`, `cases`/`case`) ; remplace l'amendement 8 point 4 | §3.12.2 |
+| 4 | `set_grants` garde `approve` seulement si le terminal l'avait **et** si la demande le garde ; il ne l'ajoute jamais | §3.13 |
+| 5 | un lecteur dont le curseur est sous le plus ancien événement gardé reçoit un trou pour le sujet ; la marque de pertes porte le total cumulé ; un abonnement ne reçoit pas les pertes d'avant lui | §3.10 |
+| 6 | `ExportResult.lost_calls` vaut 0 seulement quand `from` est **après** le pas du plus ancien appel gardé (plusieurs appels partagent un pas) ; remplace l'amendement 9 point 5 sur ce seuil | §3.17 |
+| 7 | un point de reprise est verrouillé tant que son travail tourne ; le ménage n'efface jamais un point dont le verrou n'est pas libre (travail vivant d'un autre processus) | §3.4 |
+| 8 | la fin d'une connexion retire de la table des confirmations les appels de cette source, approuvés compris | §3.13 |
+
+**Amendement 11 (2026-11-23, validé par DEC-233)** : ce que les corrections du tour 3 de `commandes-L1` ont précisé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | le nombre de pertes est exact pour un abonnement ; pour une lecture par numéro (`event.read` sans abonnement), c'est une borne haute (au plus ce que l'anneau a écrasé, au plus l'écart de numéros), exacte quand le sujet est seul à émettre | §3.10 |
+| 2 | formes candidates de la recherche : un mot de trois lettres ou moins n'a que lui-même ; `-ies` donne aussi `-y` (complète l'amendement 10 point 3) | §3.12.2 |
+| 3 | une écriture relit `pending/` au plus une fois, quand elle trouve une fiche qu'aucune lecture n'a nommée ; le verrou de chaque fichier est rendu juste après son renommage, et le journal de rejeu garde la prise du verrou (un rejeu ne recrée jamais le temporaire) | §3.6 |
+
+**Amendement 12 (2026-11-23, validé par DEC-233)** : ce que la conformité de `commandes-L1` a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | le verrou d'un point de reprise est pris sur un fichier voisin qui ne se lit jamais (`<nom>.lock`), tenu tant que le travail tourne ; le ménage teste ce fichier ; le point de reprise lui-même se lit toujours, Windows compris ; précise l'amendement 10 point 7 | §3.4 |
+| 2 | `job.resume` d'un point de reprise refuse (`busy`) un point dont le `.lock` est tenu (travail vivant, ici ou ailleurs) ; sinon il réserve la place du travail, lit et retire le point, puis lance le travail : aucune opération de stockage après le lancement (un rejeu ne relance jamais), et un point n'est jamais perdu quand le travail ne part pas ; un `.lock` est effacé à la fin de son travail même sans point écrit, et le ménage retire un `.lock` libre sans `.ckpt` | §3.4 |
+| 3 | un pas de `command.run_batch` refuse une commande `Phase::Immediate` (elle se joue sur le fil de l'appelant, jamais à une frontière) ; le résultat gardé d'un travail se lit sous un verrou, sur le fil de l'appelant seulement, jamais dans une frame ; remplace « `job.status` lit sans verrou » du §3.15 | §3.11, §3.15 |
+| 4 | une marque de pertes écrasée ne compte pas comme un événement perdu : le compte d'un abonnement reste exact | §3.10 |
+| 5 | une fiche de `pending/` dont un temporaire est encore verrouillé (écriture d'un autre processus en cours) n'est pas reprise : l'écriture répond `busy`, à réessayer | §3.6 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.

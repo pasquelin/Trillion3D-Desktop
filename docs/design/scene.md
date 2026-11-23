@@ -3678,6 +3678,29 @@ crate partagée, et la règle 7 de `prep-scene-formats` l'a retenue. Rien d'autr
 | 2 | `lib.rs` reçoit deux lignes d'export après L0 : `pub use module::MODULE;` par `scene-L7`, `pub use …::scan_types;` (`core.md` l'attend à la racine) par `scene-L1` ; une ligne chacun, raccordée à la fusion par l'agent qui conduit (comme `state.rs`, DEC-234) | §14 |
 | 3 | `tools/check.sh` construit `t3dd_scene` sans `engine` dès qu'une étape le fait (lot d'outillage `core-LT`) ; d'ici là, l'agent qui conduit le lance à la main avant chaque fusion d'un lot de la scène | §14 |
 
+**Amendement 5 (2026-11-23, validé par DEC-233)** : ce que le lot L1 (format et migration) a précisé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | `SceneError` vit dans `format::error` ; chaque lot y ajoute ses variantes, une ligne chacune, raccordée à la fusion (DEC-234) ; `FormatTooNew { read, engine }`, `SaveNewerThanGame { file, game, spot }` | §4 |
+| 2 | `SourceSpot` n'a pas de champ `file` : le format lit des octets, jamais un chemin ; l'appelant ajoute le fichier | §4 |
+| 3 | `RecordSink` a des méthodes par défaut `header`, `unknown_field`, `field_filled`, `comment` ; `ObjectHead.syntax: &SourceTree` (surcharges, pistes, `meta`, commentaires des clés) ; `KeptReason::MigrationFailed` | §3.4, §4 |
+| 4 | `inf` et `-inf` d'un champ flottant de composant sont gardés et relus (pas seulement au niveau de la syntaxe) : le lecteur de valeurs de la réflexion les accepte (`ecs.md` amendement 17) ; `nan` reste refusé | §3.4 |
+| 5 | `ryu` est derrière `engine` (seule la partie moteur écrit des `f32`) ; `format::syntax` n'en a pas besoin | §3.19, §10 |
+| 6 | codes neufs : `scene.format_unknown`, `scene.value_unwritable`, `scene.file_too_large`, `scene.migration_failed`, `scene.migration_declaration_invalid` (déclarés dans `format::codes::ALL` et `migrate::codes::ALL`, repris par `signals_have_a_channel` en L7) | §9 |
+| 7 | choix d'écriture : les changements d'un delta de cellule s'écrivent en tables `[[override]]` ; les références d'entités passent par un crochet `EntityIds` (L4 fournit les poignées ; `NoEntities` les refuse) ; une table d'en-tête après les objets, ou un objet après `[[merge_conflict]]`, est une erreur de grammaire ; un commentaire dans une valeur sur plusieurs lignes passe au champ suivant ; un texte dont une ligne commence par `[` ou par `#` (espaces de tête compris) s'écrit sur une ligne ; un commentaire de fin a une espace avant `#` ; dans le chemin lent (blocs de forme rare), un bloc gardé s'écrit en texte canonique | §3.4, §3.5 |
+| 8 | les fichiers d'or vivent sous `crates/t3dd_scene/tests/golden/` (L1 les crée ; chaque lot qui change le format les régénère) | §14 |
+
+**Amendement 6 (2026-11-23, validé par DEC-233)** : ce que la relecture de L1 (tour 1) a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | entrent au §4, publics parce que les lots suivants (chargement, enregistrement, fusion, comparaison) et les tests s'en servent : `RecordReader`, `SyntaxReader`, `TreeWriter`, `ComponentWriter`, `write_source_tree`, `cut_blocks` et `Blocks`, `shard_of`, `ReadReport`, `ReadContext`, `DocumentFormat`, `DocumentClass`, `check_cell_base`, `WriteReport`, les constantes `RESERVED_*` et `KNOWN_*` | §4 |
+| 2 | une table du format écrite sous une autre forme que la sienne est refusée par une erreur de grammaire (`[include]` au lieu de `[[include]]`, de même `override`, `removed`, `variant.override` ; `[[settings]]`) ; les formes en ligne (`object = [{…}]`, `include = [{…}]`, `settings = {…}`) sont lues comme les tables | §3.4 |
+| 3 | un objet dont l'en-tête est invalide (`id`, `parent`, `instance_of`) est gardé en entier, composants compris, et signalé | §3.5 |
+| 4 | une faute dans `load` est signalée (pas `Eager` en silence) ; deux blocs du même type dans un objet (ancien et nouveau nom) : le second est gardé et signalé ; un bloc qu'un pas d'objet ne migre pas est gardé (`MigrationMissing`) | §3.5 |
+| 5 | `ScaleNumber` garde un entier quand le champ en était un, et refuse un résultat non entier | §3.5 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.

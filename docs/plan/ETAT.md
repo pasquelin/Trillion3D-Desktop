@@ -478,17 +478,18 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
       après deux tours et la conformité (trois mineurs corrigés) ; à trancher en P8b : avant
       toute source donnée par l'hôte, la date (1970) est marquée `given` comme une vraie date ;
       `tools/check.sh web-target` demande la cible web sur le compilateur épinglé ;
-    - `scene-L0` (squelette de `t3dd_scene`) : tour 1 propre, conformité en cours ; clippy
-      passe avec et sans `engine` (lancé à la main) ; à faire par le prochain lot d'outillage
+    - `scene-L0` (squelette de `t3dd_scene`) : **fusionné** après un tour propre et la
+      conformité (`scene.md` amendements 3 et 4) ; clippy passe avec et sans `engine` (lancé à
+      la main) ; `scene-L1` (format et migration) en écriture ; à faire par le prochain lot d'outillage
       (`core-LT`) : une étape de `tools/check.sh` qui construit `t3dd_scene` sans `engine` ;
       `scene-L1` et `scene-L8` ferment derrière `engine` leurs sous-modules qui ont besoin du
       moteur ;
-    - `reglages-L1` : trois tours corrigés (amendement 8 : espace couleur en clé tassée),
-      conformité en cours ;
-    - `commandes-L1` : tour 2 relu (34 points, dont un mutex sur le chemin d'une frame ;
-      `commandes.md` amendement 8), corrections en cours ;
-    - `ordonnanceur-L2` (noyau d'exécution) : tour 2 corrigé (`ordonnanceur.md` amendements 7
-      et 8), tour 3 à lancer sur les seules corrections ;
+    - `reglages-L1` (`t3dd_settings`) : **fusionné** après trois tours et deux passages de
+      conformité (amendements `reglages.md` 3 à 10, `core.md` 22) ; `SettingsRegistry::schema`
+      reste à écrire ; `frame-L1` (temps et pistes) en écriture ;
+    - `commandes-L1` : tour 2 corrigé (`commandes.md` amendements 8 et 9), tour 3 en relecture ;
+    - `ordonnanceur-L2` (noyau d'exécution) : trois tours (`ordonnanceur.md` amendements 7 et 8),
+      conformité en cours (elle relit les corrections du tour 3) ;
   - test instable vu par `reglages-L1` : `t3dd_project::window::a_creation_of_the_same_game_running_is_refused`
     (`project.creation_running` sur un dossier temporaire), passé à la relance ; à corriger ;
   Puis `ordonnanceur-L1` (`dc047a1`, `t3dd_topology` : lecture du processeur), après trois tours,

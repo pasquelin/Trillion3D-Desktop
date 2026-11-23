@@ -1,0 +1,305 @@
+//! C-2: the settings task allocates nothing in a steady state (scalar writes, a clear, a
+//! switch of profile, a color space a project names, files swapped in), and a world applies
+//! its buffer at step 1c without allocating, a changed list included, with fake worlds.
+
+use t3dd_base::{ColorSpace, HostProfile, TrackId};
+use t3dd_settings::{
+    Address, ClearRequest, ClearWhat, EntryValue, FileLayer, ParsedSettingsFile, ProfileDef,
+    PublishTarget, PublishedCopies, SettingRef, SettingTarget, SettingType, SettingValue,
+    SettingsBatch, SettingsEntry, SettingsPublisher, SettingsRegistry, Source, SourceSnapshot,
+    VersionOut, WriteRequest, prepare_source,
+};
+
+use crate::sets::{FRAME_SET, LEVEL_SET, SHADOW_SET, THROTTLE_SET, key as name_key, name};
+use crate::{builder, entry, file, freeze, key, names, origin, position};
+
+/// A write of the session by constant: no name to read, no text.
+fn scalar_write(reference: SettingRef, address: Address, value: SettingValue) -> SettingsEntry {
+    SettingsEntry::Write(WriteRequest {
+        target: SettingTarget::Ref(reference, address),
+        value: EntryValue::Value(value),
+        source: Source::Session,
+        dry_run: false,
+    })
+}
+
+/// Applies `batch` in the settings task, then its version at step 1c of each world, the
+/// buffers given back: what the task allocated and freed, and what step 1c allocated.
+fn apply(
+    registry: &mut SettingsRegistry,
+    tracks: &[TrackId],
+    worlds: &mut [PublishedCopies],
+    batch: &mut SettingsBatch,
+    out: &mut VersionOut,
+) -> (allocation_counter::AllocationInfo, u64) {
+    let mut version = None;
+    let task = allocation_counter::measure(|| {
+        version = registry.apply_batch(batch, out);
+    });
+    let step_1c = allocation_counter::measure(|| {
+        if let Some(mut version) = version.take() {
+            for (track, world) in tracks.iter().zip(worlds.iter_mut()) {
+                world.clear_changed();
+                if let Some(mut delta) = version.take_delta(PublishTarget::Track(*track)) {
+                    world.apply_delta(&mut delta);
+                    batch.give_back(delta);
+                }
+            }
+            batch.give_back_version(version);
+        }
+    })
+    .count_total;
+    (task, step_1c)
+}
+
+/// Whether every answer of the batch says it was done.
+fn all_done(out: &VersionOut) -> bool {
+    out.replies.iter().all(|reply| match &reply.outcome {
+        t3dd_settings::ReplyOutcome::Written(outcome) => outcome.is_ok(),
+        t3dd_settings::ReplyOutcome::Cleared(outcome) => outcome.is_ok(),
+        t3dd_settings::ReplyOutcome::Swapped(swap) => swap.errors.is_empty(),
+        _ => false,
+    })
+}
+
+#[test]
+fn settings_task_allocates_nothing_in_steady_state() {
+    // The project lists a platform; the profiles of the shadow budget give the cascades.
+    let probe = names();
+    let project = |span: u64| {
+        let mut parsed = file(
+            &probe,
+            FileLayer::Project,
+            "settings/project.toml",
+            &[("frame.catchup_span_ms", SettingValue::Unsigned(span))],
+        );
+        parsed.platform_order = Some(vec![name_key("big")]);
+        parsed
+    };
+    let platform = |scale: f64| {
+        file(
+            &probe,
+            FileLayer::Platform(name_key("big")),
+            "settings/platforms/big.toml",
+            &[("frame.time_scale", SettingValue::Float(scale))],
+        )
+    };
+    let user = |gain: f32| {
+        file(
+            &probe,
+            FileLayer::User,
+            "settings.json",
+            &[("kit.gain", SettingValue::Vector([gain, 1.0, 1.0, 1.0]))],
+        )
+    };
+    let mut profiles =
+        ParsedSettingsFile::new(origin(FileLayer::EngineProfiles, "engine/shadow.toml"));
+    profiles.profiles = ["low", "high"]
+        .iter()
+        .zip([2_u64, 3])
+        .map(|(profile, cascades)| ProfileDef {
+            selector: key(&probe, "render.shadow_budget"),
+            name: name_key(profile),
+            extends: None,
+            after: Vec::new(),
+            values: vec![entry(
+                &probe,
+                "shadow.cascades",
+                SettingValue::Unsigned(cascades),
+                0,
+            )],
+            at: position(0),
+        })
+        .collect();
+    let mut second = builder(HostProfile::Development);
+    for parsed in [project(250), platform(1.0), user(1.0), profiles] {
+        second.add_source_file(parsed);
+    }
+    let mut registry = freeze(second);
+    let mut compiler = registry.profile_compiler();
+    let mut held = [
+        prepare_source(&SourceSnapshot::default(), project(250)).snapshot,
+        prepare_source(&SourceSnapshot::default(), platform(1.0)).snapshot,
+        prepare_source(&SourceSnapshot::default(), user(1.0)).snapshot,
+    ];
+    let tracks = [TrackId::from_raw(0), TrackId::from_raw(1)];
+    let mut worlds: Vec<PublishedCopies> = tracks
+        .iter()
+        .zip(["main", "preview"])
+        .map(|(track, name)| registry.track_born(*track, Some(name_key(name)), None))
+        .collect();
+    let softness = SettingRef {
+        set: &SHADOW_SET,
+        field: t3dd_settings::FieldIndex(2),
+    };
+    let cascades = SettingRef {
+        set: &SHADOW_SET,
+        field: t3dd_settings::FieldIndex(1),
+    };
+    let workers = SettingRef {
+        set: &THROTTLE_SET,
+        field: t3dd_settings::FieldIndex(2),
+    };
+    let steps = SettingRef {
+        set: &crate::kit::KIT_SET,
+        field: t3dd_settings::FieldIndex(3),
+    };
+    let budget = SettingRef {
+        set: &LEVEL_SET,
+        field: t3dd_settings::FieldIndex(1),
+    };
+    let color_space = SettingRef {
+        set: &FRAME_SET,
+        field: t3dd_settings::FieldIndex(5),
+    };
+    let budgets = [
+        SettingValue::Name(name("low")),
+        SettingValue::Name(name("high")),
+    ];
+    let spaces = [
+        ColorSpace::Named(name_key("studio")).to_value(),
+        ColorSpace::Named(name_key("stage")).to_value(),
+    ];
+    let preview = Address::Track(t3dd_settings::TrackName::Named(name_key("preview")));
+    let mut batch = SettingsBatch::new();
+    let mut out = VersionOut::new();
+    // One round: scalar writes, a switch of profile, a color space, a clear and three files,
+    // the version applied by each world, its buffers given back; every other round, a list in
+    // a batch of its own. The first rounds make the buffers; the later ones reuse them. The
+    // task checks and resolves the list, which copies it; step 1c moves it into each world
+    // without conversion.
+    let mut round = |step: u64, batch: &mut SettingsBatch, out: &mut VersionOut, measured: bool| {
+        let parity = step % 2;
+        batch.push(
+            step,
+            scalar_write(
+                softness,
+                Address::Common,
+                SettingValue::Float(0.25 + 0.25 * parity as f64),
+            ),
+        );
+        batch.push(
+            step,
+            scalar_write(cascades, preview, SettingValue::Unsigned(2 + parity)),
+        );
+        batch.push(
+            step,
+            scalar_write(workers, Address::Common, SettingValue::Unsigned(3 + parity)),
+        );
+        // A switch of profile, a color space a project names, a clear by constant.
+        let odd = usize::from(parity == 1);
+        batch.push(
+            step,
+            scalar_write(budget, Address::Common, budgets[odd].clone()),
+        );
+        batch.push(
+            step,
+            scalar_write(color_space, Address::Common, spaces[odd].clone()),
+        );
+        batch.push(
+            step,
+            SettingsEntry::Clear(ClearRequest {
+                what: ClearWhat::One(SettingTarget::Ref(workers, Address::Common)),
+                source: Source::Session,
+            }),
+        );
+        // The files of the project, of the platform and of the player, read again off the
+        // frame and compiled there.
+        let sources = [
+            project(200 + 50 * parity),
+            platform(1.0 + parity as f64),
+            user(1.0 + parity as f32),
+        ];
+        for (held, parsed) in held.iter_mut().zip(sources) {
+            let mut prepared = prepare_source(held, parsed);
+            compiler.compile(&mut prepared, registry.registry_settings());
+            held.clone_from(&prepared.snapshot);
+            batch.push(step, SettingsEntry::SwapSource(Box::new(prepared)));
+        }
+        let (task, step_1c) = apply(&mut registry, &tracks, &mut worlds, batch, out);
+        if measured {
+            assert_eq!(
+                (task.count_total, task.count_current),
+                (0, 0),
+                "round {step}: the task allocates and frees nothing for scalars, clears, \
+                 profiles, color spaces and files"
+            );
+            assert_eq!(step_1c, 0, "round {step}: step 1c allocates nothing");
+        }
+        assert_eq!(out.replies.len(), 9);
+        assert!(all_done(out), "{:?}", out.replies);
+        // The profile chosen reached the main world: low gives two cascades, high three.
+        let Some(shadow) = worlds[0].get(&SHADOW_SET) else {
+            panic!("a copy of the shadows");
+        };
+        assert_eq!(
+            shadow.read(t3dd_settings::FieldIndex(1)),
+            SettingValue::Unsigned(2 + parity),
+            "round {step}: the profile switched the cascades"
+        );
+        // What the worlds gave back is freed off the frame, by the service batch.
+        out.free_released();
+        if parity == 1 {
+            let items = [
+                SettingValue::Unsigned(step % 8 + 1),
+                SettingValue::Unsigned(9),
+            ];
+            batch.push(
+                step,
+                scalar_write(steps, Address::Common, SettingValue::List(Box::new(items))),
+            );
+            let (_, step_1c) = apply(&mut registry, &tracks, &mut worlds, batch, out);
+            if measured {
+                assert_eq!(
+                    step_1c, 0,
+                    "round {step}: step 1c allocates nothing for a list"
+                );
+            }
+            assert_eq!(out.replies.len(), 1);
+            assert!(all_done(out), "{:?}", out.replies);
+            out.free_released();
+        }
+    };
+    for step in 0..4 {
+        round(step, &mut batch, &mut out, false);
+    }
+    for step in 4..64 {
+        round(step, &mut batch, &mut out, true);
+    }
+    let Some(copy) = worlds[1].get(&SHADOW_SET) else {
+        panic!("a copy of the shadows");
+    };
+    assert_eq!(
+        copy.read(t3dd_settings::FieldIndex(1)),
+        SettingValue::Unsigned(3)
+    );
+    // The last list reached both worlds.
+    for world in &worlds {
+        let Some(kit) = world.get(&crate::kit::KIT_SET) else {
+            panic!("a copy of the kit");
+        };
+        assert_eq!(
+            kit.read(t3dd_settings::FieldIndex(3)),
+            SettingValue::List(Box::new([
+                SettingValue::Unsigned(8),
+                SettingValue::Unsigned(9)
+            ]))
+        );
+    }
+}
+
+#[test]
+fn nothing_changes_nothing_is_done() {
+    let mut registry = freeze(builder(HostProfile::Development));
+    registry.track_born(TrackId::from_raw(0), None, None);
+    let mut batch = SettingsBatch::new();
+    let mut out = VersionOut::new();
+    for _ in 0..3 {
+        let count = allocation_counter::measure(|| {
+            assert!(registry.apply_batch(&mut batch, &mut out).is_none());
+        })
+        .count_total;
+        assert_eq!(count, 0);
+        assert!(out.replies.is_empty() && out.events.is_empty() && out.changed_sets.is_empty());
+    }
+}
