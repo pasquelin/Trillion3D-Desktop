@@ -54,8 +54,10 @@ impl MemoryAccount {
     }
 
     /// Counts a block of `bytes` taken under this tag: one relaxed addition per counter,
-    /// on a block event only.
-    pub(crate) fn block_taken(self, bytes: usize) {
+    /// on a block event only. Public for the owners of blocks outside this crate (the chunks
+    /// of the world): one call per block, never per value, and each block given back once by
+    /// `block_given_back` with the same size.
+    pub fn block_taken(self, bytes: usize) {
         if let Some(counters) = self.counters() {
             counters.grow(widen(bytes));
             counters.blocks.fetch_add(1, Ordering::Relaxed);
@@ -63,8 +65,8 @@ impl MemoryAccount {
         }
     }
 
-    /// Counts a block of `bytes` given back under this tag.
-    pub(crate) fn block_given_back(self, bytes: usize) {
+    /// Counts a block of `bytes` given back under this tag: the size it was taken with.
+    pub fn block_given_back(self, bytes: usize) {
         if let Some(counters) = self.counters() {
             counters.shrink(widen(bytes));
             counters.blocks.fetch_sub(1, Ordering::Relaxed);
