@@ -5264,7 +5264,7 @@ statut et le bloc « Validation » ne changent pas.
 
 | # | Ce qui change | Où |
 |:--:|---------------|----|
-| 1 | le lecteur de la réflexion applique en entrée la règle des entiers de 64 bits (`commandes.md` §3.3.1), sous une seule forme, celle du schéma : un entier dont la plage dépasse 2⁵³ se lit seulement en texte décimal, un entier dont la plage tient dans 2⁵³ seulement en nombre JSON ; l'autre forme est refusée avec le code de genre faux. Le lecteur et le schéma disent ainsi la même chose. Écrit par `commandes-L1` (le lecteur de `t3dd_reflect`, permis à ce lot pour cela), avec les deux entrées rendues à `validator_agrees_with_schema` | §3.14, `commandes.md` §3.3.1 |
+| 1 | le lecteur de la réflexion applique en entrée la règle des entiers de 64 bits (`commandes.md` §3.3.1), sous une seule forme, celle du schéma : un entier dont la plage dépasse 2⁵³ se lit seulement en texte décimal, un entier dont la plage tient dans 2⁵³ seulement en nombre JSON ; l'autre forme est refusée avec le code de genre faux. Le lecteur et le schéma disent ainsi la même chose. La règle vaut pour l'entrée JSON des commandes (`ReflectSeed` pose `with_one_integer_form()`), pas pour le format texte des fichiers, qui lit un entier en nombre ; un compteur passé en argument reçoit une plage sous 2⁵³ et reste un nombre. Écrit par `commandes-L1` (le lecteur de `t3dd_reflect`, permis à ce lot pour cela), avec les deux entrées rendues à `validator_agrees_with_schema` | §3.14, `commandes.md` §3.3.1 |
 
 **Amendement 11 (2026-11-23, validé par DEC-233)** : ce que la relecture d'`ecs-L3` a trouvé. Le statut et le bloc « Validation » ne changent pas.
 
@@ -5277,6 +5277,13 @@ statut et le bloc « Validation » ne changent pas.
 | 5 | `StoreRead::block_mut` refuse un type tenu par un index (`StableIdentity`) : une identité ne change que par le monde, qui tient l'index | §3.19 |
 | 6 | option `cell-key-128` : le repli sur 64 bits mélange les 128 bits par un vrai hachage (un tour de `draw::block`), au lieu d'un XOR qui fait se croiser les champs ; les valeurs publiées du test changent | §3.22 |
 | 7 | des variantes d'`EcsError` justes pour un numéro d'archétype inconnu, l'échec d'ouverture d'un compte mémoire et le débordement d'une colonne, au lieu de `UnknownType` et `Full` | §4 |
+
+**Amendement 12 (2026-11-23, validé par DEC-233)** : ce que la relecture d'`ecs-L3` (tour 2) a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | un changement de structure du monde se signale par un drapeau « changement en cours », seul sur sa ligne de cache, par exclusion croisée : le changement pose le drapeau, barrière, puis vérifie que les magasins visés sont libres ; une part emprunte sa propre cellule, barrière, lit le drapeau et rend `Busy` s'il est posé. Côté part, une seule lecture d'une ligne que personne n'écrit pendant une frame ; les deux opérations atomiques par magasin et par tâche du §3 restent les seules écritures | §3, T-ECS-1 |
+| 2 | `reserve_rows(archetype, rows, group: Option<GroupKey>)` réserve les lignes et la liste de blocs du groupe nommé (le groupe sans clé si `None`) ; aucune allocation ensuite pour ce groupe | §4 |
 
 ## 16. Validation
 
