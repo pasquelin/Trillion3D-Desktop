@@ -442,7 +442,10 @@ impl SettingsRegistry {
                 .is_none_or(|held| held.value != after.value);
             self.outcome((key, ctx, set), written, changed, after, source)
         } else {
-            // Resolved once, by `drain`: the answer reads what it put in place.
+            // Resolved once, by `drain`: the answer reads what it put in place. Whether the
+            // value changed comes from its count of changes, which assumes `drain` resolves a
+            // key once at most: the work list takes keys in the order of their dependencies,
+            // and a key comes after every key it reads, so nothing marks it again behind it.
             let before = self.resolved_at(key, ctx).map(|held| held.changes);
             let former = self.pose(key, ctx, source, Some(entry));
             release_entry(former, out);
@@ -451,6 +454,10 @@ impl SettingsRegistry {
             let after = self.resolved_at(key, ctx).cloned().unwrap_or_else(|| {
                 Resolved::new(SettingValue::Empty, Position::Default { derived: false })
             });
+            debug_assert!(
+                before.is_none_or(|before| after.changes.wrapping_sub(before) <= 1),
+                "a key resolved more than once by one drain"
+            );
             let changed = before != Some(after.changes);
             self.outcome((key, ctx, set), written, changed, after, source)
         };

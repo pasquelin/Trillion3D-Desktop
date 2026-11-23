@@ -391,15 +391,6 @@ impl SettingSetDecl {
             .and_then(|setting| setting.group)
             .unwrap_or(self.group)
     }
-
-    /// The rank of the setting of full name `name`.
-    pub fn field_named(&self, name: &str) -> Option<FieldIndex> {
-        self.settings
-            .iter()
-            .position(|setting| setting.name == name)
-            .and_then(|rank| u16::try_from(rank).ok())
-            .map(FieldIndex)
-    }
 }
 
 /// A set of settings as a value: what the derivation implements. Its fields are read and

@@ -138,7 +138,6 @@ impl SettingsRegistry {
         let mut shadow = SettingsRegistry::empty(self.profile, self.index.clone());
         shadow.settings = self.settings.clone();
         shadow.sets = self.sets.clone();
-        shadow.set_ranks = self.set_ranks.clone();
         shadow.set_addresses = self.set_addresses.clone();
         shadow.own_rank = self.own_rank;
         shadow.project = self.project.clone();

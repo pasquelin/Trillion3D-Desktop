@@ -6,8 +6,8 @@ use t3dd_base::{ColorSpace, HostProfile, TrackId};
 use t3dd_settings::{
     Address, ClearRequest, ClearWhat, EntryValue, FileLayer, ParsedSettingsFile, ProfileDef,
     PublishTarget, PublishedCopies, SettingRef, SettingTarget, SettingType, SettingValue,
-    SettingsBatch, SettingsEntry, SettingsPublisher, Source, SourceSnapshot, VersionOut,
-    WriteRequest, prepare_source,
+    SettingsBatch, SettingsEntry, SettingsPublisher, SettingsRegistry, Source, SourceSnapshot,
+    VersionOut, WriteRequest, prepare_source,
 };
 
 use crate::sets::{FRAME_SET, LEVEL_SET, SHADOW_SET, THROTTLE_SET, key as name_key, name};
@@ -20,6 +20,45 @@ fn scalar_write(reference: SettingRef, address: Address, value: SettingValue) ->
         value: EntryValue::Value(value),
         source: Source::Session,
         dry_run: false,
+    })
+}
+
+/// Applies `batch` in the settings task, then its version at step 1c of each world, the
+/// buffers given back: what the task allocated and freed, and what step 1c allocated.
+fn apply(
+    registry: &mut SettingsRegistry,
+    tracks: &[TrackId],
+    worlds: &mut [PublishedCopies],
+    batch: &mut SettingsBatch,
+    out: &mut VersionOut,
+) -> (allocation_counter::AllocationInfo, u64) {
+    let mut version = None;
+    let task = allocation_counter::measure(|| {
+        version = registry.apply_batch(batch, out);
+    });
+    let step_1c = allocation_counter::measure(|| {
+        if let Some(mut version) = version.take() {
+            for (track, world) in tracks.iter().zip(worlds.iter_mut()) {
+                world.clear_changed();
+                if let Some(mut delta) = version.take_delta(PublishTarget::Track(*track)) {
+                    world.apply_delta(&mut delta);
+                    batch.give_back(delta);
+                }
+            }
+            batch.give_back_version(version);
+        }
+    })
+    .count_total;
+    (task, step_1c)
+}
+
+/// Whether every answer of the batch says it was done.
+fn all_done(out: &VersionOut) -> bool {
+    out.replies.iter().all(|reply| match &reply.outcome {
+        t3dd_settings::ReplyOutcome::Written(outcome) => outcome.is_ok(),
+        t3dd_settings::ReplyOutcome::Cleared(outcome) => outcome.is_ok(),
+        t3dd_settings::ReplyOutcome::Swapped(swap) => swap.errors.is_empty(),
+        _ => false,
     })
 }
 
@@ -124,10 +163,11 @@ fn settings_task_allocates_nothing_in_steady_state() {
     let preview = Address::Track(t3dd_settings::TrackName::Named(name_key("preview")));
     let mut batch = SettingsBatch::new();
     let mut out = VersionOut::new();
-    // One round: three scalar writes, and every other round a list per world, the version
-    // applied by each world, its buffers given back. The first rounds make the buffers; the
-    // later ones reuse them. The task checks and resolves the list, which copies it; step 1c
-    // moves it into each world without conversion.
+    // One round: scalar writes, a switch of profile, a color space, a clear and three files,
+    // the version applied by each world, its buffers given back; every other round, a list in
+    // a batch of its own. The first rounds make the buffers; the later ones reuse them. The
+    // task checks and resolves the list, which copies it; step 1c moves it into each world
+    // without conversion.
     let mut round = |step: u64, batch: &mut SettingsBatch, out: &mut VersionOut, measured: bool| {
         let parity = step % 2;
         batch.push(
@@ -176,8 +216,30 @@ fn settings_task_allocates_nothing_in_steady_state() {
             held.clone_from(&prepared.snapshot);
             batch.push(step, SettingsEntry::SwapSource(Box::new(prepared)));
         }
-        let list = parity == 1;
-        if list {
+        let (task, step_1c) = apply(&mut registry, &tracks, &mut worlds, batch, out);
+        if measured {
+            assert_eq!(
+                (task.count_total, task.count_current),
+                (0, 0),
+                "round {step}: the task allocates and frees nothing for scalars, clears, \
+                 profiles, color spaces and files"
+            );
+            assert_eq!(step_1c, 0, "round {step}: step 1c allocates nothing");
+        }
+        assert_eq!(out.replies.len(), 9);
+        assert!(all_done(out), "{:?}", out.replies);
+        // The profile chosen reached the main world: low gives two cascades, high three.
+        let Some(shadow) = worlds[0].get(&SHADOW_SET) else {
+            panic!("a copy of the shadows");
+        };
+        assert_eq!(
+            shadow.read(t3dd_settings::FieldIndex(1)),
+            SettingValue::Unsigned(2 + parity),
+            "round {step}: the profile switched the cascades"
+        );
+        // What the worlds gave back is freed off the frame, by the service batch.
+        out.free_released();
+        if parity == 1 {
             let items = [
                 SettingValue::Unsigned(step % 8 + 1),
                 SettingValue::Unsigned(9),
@@ -186,51 +248,17 @@ fn settings_task_allocates_nothing_in_steady_state() {
                 step,
                 scalar_write(steps, Address::Common, SettingValue::List(Box::new(items))),
             );
-        }
-        let mut version = None;
-        let task = allocation_counter::measure(|| {
-            version = registry.apply_batch(batch, out);
-        })
-        .count_total;
-        let step_1c = allocation_counter::measure(|| {
-            if let Some(mut version) = version.take() {
-                for (track, world) in tracks.iter().zip(worlds.iter_mut()) {
-                    world.clear_changed();
-                    if let Some(mut delta) = version.take_delta(PublishTarget::Track(*track)) {
-                        world.apply_delta(&mut delta);
-                        batch.give_back(delta);
-                    }
-                }
-                batch.give_back_version(version);
-            }
-        })
-        .count_total;
-        if measured {
-            if !list {
+            let (_, step_1c) = apply(&mut registry, &tracks, &mut worlds, batch, out);
+            if measured {
                 assert_eq!(
-                    task, 0,
-                    "round {step}: the task allocates nothing for scalars, clears, profiles, \
-                     color spaces and files"
+                    step_1c, 0,
+                    "round {step}: step 1c allocates nothing for a list"
                 );
             }
-            assert_eq!(
-                step_1c, 0,
-                "round {step}: step 1c allocates nothing, a list included"
-            );
+            assert_eq!(out.replies.len(), 1);
+            assert!(all_done(out), "{:?}", out.replies);
+            out.free_released();
         }
-        assert_eq!(out.replies.len(), 9 + usize::from(list));
-        assert!(
-            out.replies.iter().all(|reply| match &reply.outcome {
-                t3dd_settings::ReplyOutcome::Written(outcome) => outcome.is_ok(),
-                t3dd_settings::ReplyOutcome::Cleared(outcome) => outcome.is_ok(),
-                t3dd_settings::ReplyOutcome::Swapped(swap) => swap.errors.is_empty(),
-                _ => false,
-            }),
-            "{:?}",
-            out.replies
-        );
-        // The former lists the worlds gave back are freed off the frame, by the service batch.
-        out.free_released();
     };
     for step in 0..4 {
         round(step, &mut batch, &mut out, false);

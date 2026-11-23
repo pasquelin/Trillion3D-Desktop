@@ -70,4 +70,5 @@ pub use source::{
     SourceEntry, SourceSnapshot, ValueOrigin, prepare_source,
 };
 pub use synthetic::{SyntheticMachine, synthetic_machines};
+pub use t3dd_base::{TickIndex, TrackId};
 pub use value::{KindMismatch, PackedKey, SettingType, SettingValue, choice_value};

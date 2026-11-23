@@ -20,7 +20,7 @@ use core::cmp::Reverse;
 
 use t3dd_base::FieldPath;
 use t3dd_base::{HostProfile, ModuleName, NameKey, Nanos, TickIndex, TrackId};
-use t3dd_collections::{ContentHash, ContentHasher, FastMap};
+use t3dd_collections::{ContentHash, ContentHasher};
 use t3dd_reflect::FieldDesc;
 
 use crate::address::{Address, TrackName, UserProfileId};
@@ -233,7 +233,6 @@ pub struct SettingsRegistry {
     pub(crate) settings: Vec<SettingInfo>,
     pub(crate) common: Vec<Resolved>,
     pub(crate) sets: Vec<SetState>,
-    pub(crate) set_ranks: FastMap<&'static str, usize>,
     /// The rank of each set by the address of its static declaration, sorted: how a
     /// reference by constant finds its set, without hashing a name.
     pub(crate) set_addresses: Vec<(usize, usize)>,
@@ -290,7 +289,7 @@ impl SettingsRegistry {
     }
 
     /// The setting `reference` designates.
-    pub fn key_of(&self, reference: SettingRef) -> Option<SettingKey> {
+    pub(crate) fn key_of(&self, reference: SettingRef) -> Option<SettingKey> {
         let set = self.set_rank(reference.set)?;
         self.sets
             .get(set)?
@@ -300,17 +299,16 @@ impl SettingsRegistry {
             .flatten()
     }
 
-    /// The rank of the set `decl`: by the address of its declaration, a search in a short
-    /// sorted list; by its name only for a declaration that is a copy.
+    /// The rank of the set `decl`: by the address of its static declaration, a search in a
+    /// short sorted list. A declaration the registry did not receive has no rank: what
+    /// names it is refused.
     pub(crate) fn set_rank(&self, decl: &'static SettingSetDecl) -> Option<usize> {
         let address = core::ptr::from_ref(decl).addr();
-        match self
+        let at = self
             .set_addresses
             .binary_search_by_key(&address, |(held, _)| *held)
-        {
-            Ok(at) => self.set_addresses.get(at).map(|(_, rank)| *rank),
-            Err(_) => self.set_ranks.get(decl.type_name).copied(),
-        }
+            .ok()?;
+        self.set_addresses.get(at).map(|(_, rank)| *rank)
     }
 
     /// The count of settings.
@@ -386,11 +384,6 @@ impl SettingsRegistry {
     /// When the next fact that gives means back matures: the conductor gives a batch then.
     pub fn next_fact_due(&self) -> Option<Nanos> {
         self.waiting_facts.iter().map(|fact| fact.due).min()
-    }
-
-    /// Whether values imposed or released wait for a batch.
-    pub fn has_work(&self) -> bool {
-        self.dirty
     }
 
     /// The sets whose common values the last batch changed: for `settings_changed` of their

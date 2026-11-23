@@ -141,12 +141,6 @@ impl TrackDelta {
         self.runs.len()
     }
 
-    /// The declaration of the `run`-th set with changed fields.
-    pub fn set_at(&self, run: usize) -> Option<&'static SettingSetDecl> {
-        let (start, _) = *self.runs.get(run)?;
-        self.entries.get(start).map(|entry| entry.set)
-    }
-
     /// The rank in the registry of the `run`-th set with changed fields: where an owner that
     /// keeps its copies by that rank finds the copy to apply it to, without a search.
     pub fn set_rank(&self, run: usize) -> Option<usize> {
@@ -154,15 +148,6 @@ impl TrackDelta {
         self.entries
             .get(start)
             .and_then(|entry| usize::try_from(entry.set_rank).ok())
-    }
-
-    /// The value of `field` of the set `set` in this buffer: what a world applies.
-    pub fn value_of(
-        &self,
-        set: &'static SettingSetDecl,
-        field: FieldIndex,
-    ) -> Option<&SettingValue> {
-        self.value_of_key(set, field, None)
     }
 
     /// The value of the key of rank `key` of the setting per key at `field` of the set `set`;
@@ -281,9 +266,12 @@ impl PublishedCopies {
         self.sets.iter().flatten().map(|copy| &**copy)
     }
 
-    /// Takes the copies, to insert them as the resources of a world.
-    pub fn into_sets(self) -> Vec<Box<dyn SettingSetValue>> {
-        self.sets.into_iter().flatten().collect()
+    /// Takes the copies, to insert them as the resources of a world: indexed by the rank of
+    /// their set in the registry, the rank `TrackDelta::set_rank` gives, so that the world
+    /// applies its buffers at step 1c by that rank, without a search. A set the context does
+    /// not receive is `None`.
+    pub fn into_sets(self) -> Vec<Option<Box<dyn SettingSetValue>>> {
+        self.sets
     }
 
     /// The rank of the copy of `set`.

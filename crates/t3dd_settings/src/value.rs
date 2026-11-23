@@ -409,6 +409,7 @@ const fn packed_key_fits() -> bool {
         let mut at = 0;
         while at < limbs.len() {
             let wide = limbs[at] as u128 * KEY_BASE + carry;
+            // Truncation wanted: the limb keeps the low 64 bits, the high ones carry on.
             limbs[at] = wide as u64;
             carry = wide >> 64;
             at += 1;

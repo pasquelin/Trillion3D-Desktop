@@ -8,7 +8,6 @@ use std::collections::BinaryHeap;
 use t3dd_base::{
     FieldPath, HostKind, HostProfile, KnownModule, ModuleName, MonotonicClock, NameKey,
 };
-use t3dd_collections::FastMap;
 use t3dd_reflect::{FieldDesc, Reflect, TypeDesc, value_as};
 
 use crate::address::{Address, UserProfileId, split_address};
@@ -483,7 +482,6 @@ impl SettingsRegistry {
             settings: Vec::new(),
             common: Vec::new(),
             sets: Vec::new(),
-            set_ranks: FastMap::default(),
             set_addresses: Vec::new(),
             own_rank: None,
             modules: Vec::new(),
@@ -584,7 +582,6 @@ impl SettingsRegistry {
                 group_selector: None,
             });
         }
-        self.set_ranks.insert(decl.type_name, set);
         let address = core::ptr::from_ref(decl).addr();
         let at = self
             .set_addresses
