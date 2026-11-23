@@ -4952,6 +4952,13 @@ statut et le bloc « Validation » ne changent pas.
 | 2 | dans le navigateur, `journal.file` n'ouvre aucun fichier : la demande est refusée et dite dans le journal, par le chemin d'un fichier qu'on ne peut pas ouvrir ; le journal d'une page part vers la console par l'observateur des enregistrements | §3.5, table « Export web » |
 | 3 | WASI (WebAssembly hors navigateur) garde l'horloge et les fichiers du système : la condition du navigateur est celle de `MonotonicClock`, pas `target_family = "wasm"` | §3.3, §3.5 |
 
+**Amendement 22 (2026-11-23, validé par DEC-233)** : ce que la conformité de `reglages-L1` a trouvé.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | `t3dd_base::NAME_MAX_BYTES: usize = 64`, à côté de `is_name_segment` : la longueur maximale d'un nom de la grammaire commune (`commandes.md` §9.3), à un seul endroit pour toutes les crates | §3.1, §4 |
+| 2 | à trancher en P8b : avant toute source donnée par l'hôte, `WallClock::sample` rend l'époque marquée `given` comme une vraie date (amendement 21 point 1) ; un état distinct ou `utc()` qui rend `None` tant que rien n'est donné | §3.3 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.

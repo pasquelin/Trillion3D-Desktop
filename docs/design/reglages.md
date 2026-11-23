@@ -3169,6 +3169,15 @@ le bloc « Validation » ne changent pas.
 | 2 | `FactSet::replace_owned(Box<str>, valeur)` garde le nom reçu pour un fait nouveau ; pour un fait connu, l'ancienne valeur et le nom en trop partent dans les listes à libérer | §3.7 |
 | 3 | une adresse mal écrite d'un réglage dont le module est absent répond `ModuleAbsent` | §3.10 |
 
+**Amendement 9 (2026-11-23, validé par DEC-233)** : ce que la conformité de `reglages-L1` a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | entrent au §4, publics parce que la façade de commandes, l'image, la scène ou les tests d'intégration s'en servent : `Address`, `AddressInvalid`, `TrackName`, `UserProfileId` ; `KeyedSetting`, `SettingList` ; `CombinationError`, `DefaultContext`, `DefaultOrigin`, `DefaultRule`, `Deprecation`, `FieldBits`, `FieldIndex`, `GroupName`, `MachineRule`, `OnlyIn`, `ReloadTarget`, `Scope`, `Selects`, `SetCheck`, `SettingSetValue`, `Source`, `SourceSet`, `TakesEffect`, `Writer` ; `CpuLevel`, `DEVICE_CLASSES`, `FactValue`, `FactView`, `KNOWN_FACTS`, `KnownFact`, `Means`, `PRESSURE_LEVELS`, `THERMAL_STATES` ; `DeclIndex`, `Lookup`, `SettingKey`, `Suggestions` ; `ProfileLimitPolicy`, `REGISTRY_SET`, `RegistrySettings` ; `ScalarKind`, `SettingKind`, `Shape` ; `PublishTarget`, `PublishedCopies`, `TrackDelta::set_rank` ; `Candidate`, `Cause`, `ClearOutcome`, `ClearRequest`, `ClearWhat`, `FactsOutcome`, `Note`, `Position`, `Provenance`, `ProvenanceRow`, `ReadRequest`, `Refusal`, `Reloaded`, `ReplyOutcome`, `SettingChanged`, `SettingTarget`, `SwapOutcome`, `VersionOut`, `WriteOutcome`, `WriteRequest`, `WriteStatus` ; `CommandLineSetting`, `CompiledShape`, `FreezeReport`, `ImposedValues`, `ProfileCompiler`, `SettingsError` ; `ConditionTest`, `EntryValue`, `FileCondition`, `FileEntry`, `FileError`, `FileLayer`, `FileLimit`, `FileOrigin`, `FilePosition`, `KeptEntry`, `ParsedSettingsFile`, `ProfileDef`, `SourceEntry`, `SourceSnapshot`, `ValueOrigin`, `prepare_source` ; `SyntheticMachine`, `synthetic_machines` ; `KindMismatch`, `SettingType`, `choice_value`, `SettingValue::Empty`, `SettingValue::Rate` ; le module `codes`. Le reste est privé à la crate (`FactSet::replace` et `replace_owned` compris) | §4 |
+| 2 | `track_born(&mut self, track, name: Option<NameKey>, scene: Option<PreparedSource>) -> PublishedCopies` (les copies rangées par rang de l'ensemble) ; `add_command_line(&mut self, arguments: &[CommandLineSetting])` | §4 |
+| 3 | aucun hachage de nom sur le chemin d'une écriture : le rang d'un ensemble se trouve par l'adresse de sa déclaration statique, triée au gel ; une seule résolution par écriture ; l'étape 1c applique les copies par rang, sans recherche | §3.9, §6 |
+| 4 | la longueur maximale d'un nom est `t3dd_base::NAME_MAX_BYTES` (64), commune à toutes les crates (`core.md` amendement 22) | §3.10 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
