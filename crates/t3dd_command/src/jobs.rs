@@ -8,16 +8,20 @@
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::num::NonZeroU32;
 
-use t3dd_base::RawHandle;
+use t3dd_base::{RawHandle, TrackId};
 use t3dd_collections::BoundedQueue;
+use t3dd_reflect::Reflect;
 
 use crate::codes;
-use crate::context::{CallSite, JobCtx, PersistCtx};
+use crate::context::{CallSite, ControlCtx, DestroyCtx, JobCtx, ObserveCtx, PersistCtx};
 use crate::decl::{CommandDecl, Entry, JobPriority, JobStep};
 use crate::envelope::{Envelope, Status, Warnings};
 use crate::error::{CommandError, built};
 use crate::ids::{InvocationId, JobId};
-use crate::persist::{self, FileWrite, PersistOptions, StoragePath, StorageRoot};
+use crate::persist::{
+    self, FileWrite, PersistOptions, StorageCalls, StorageLog, StoragePath, StorageRoot,
+    StorageWake,
+};
 use crate::registry::Registry;
 use crate::settings::{LiveSettings, NS_PER_MS};
 
@@ -79,6 +83,9 @@ struct JobSlot {
     stage: AtomicU32,
     command: AtomicU32,
     ended: AtomicU64,
+    /// An operation of storage the job waits on has ended: set by the service of storage,
+    /// read by the job as it parks.
+    storage_woken: AtomicBool,
     parked: BoundedQueue<JobTask>,
     outcome: BoundedQueue<Box<Envelope>>,
 }
@@ -104,6 +111,7 @@ impl JobTable {
                     stage: AtomicU32::new(0),
                     command: AtomicU32::new(0),
                     ended: AtomicU64::new(0),
+                    storage_woken: AtomicBool::new(false),
                     parked: BoundedQueue::new(core::num::NonZeroUsize::MIN),
                     outcome: BoundedQueue::new(core::num::NonZeroUsize::MIN),
                 })
@@ -131,6 +139,20 @@ impl JobTable {
             self.running.fetch_sub(1, Ordering::AcqRel);
         }
         claimed
+    }
+
+    /// The jobs of the table, running, paused or among the ends kept.
+    pub(crate) fn listed(&self) -> impl Iterator<Item = JobId> + '_ {
+        self.slots.iter().enumerate().filter_map(|(rank, slot)| {
+            if JobState::from_word(slot.state.load(Ordering::Acquire)) == JobState::Free {
+                return None;
+            }
+            let generation = NonZeroU32::new(slot.generation.load(Ordering::Acquire))?;
+            Some(JobId::from_raw(RawHandle::new(
+                u32::try_from(rank).ok()?,
+                generation,
+            )))
+        })
     }
 
     /// One job less runs; never below zero.
@@ -208,6 +230,13 @@ pub struct JobControl {
     pub(crate) resumed_stage: u32,
     pub(crate) resumed_state: Vec<u8>,
     pub(crate) args_json: Vec<u8>,
+    /// The operations of storage of the running step, kept for its replay.
+    pub(crate) storage: StorageLog,
+    /// The call that started the job, and its track: what its events carry.
+    pub(crate) invocation: InvocationId,
+    pub(crate) track: TrackId,
+    /// The job is done and its end waits for a place in the queue of its track.
+    pub(crate) ending: bool,
 }
 
 impl JobControl {
@@ -230,6 +259,13 @@ impl JobControl {
             slot.progress.store(permille, Ordering::Release);
             slot.stage.store(stage, Ordering::Release);
         }
+        registry.job_event(
+            false,
+            self.id,
+            self.invocation,
+            self.track,
+            [u64::from(permille), u64::from(stage)],
+        );
     }
 
     pub(crate) fn resumed_stage(&self) -> u32 {
@@ -396,6 +432,10 @@ impl Registry {
                 resumed_stage: resumed.0,
                 resumed_state: resumed.1,
                 args_json,
+                storage: StorageLog::new(wake_of(id)),
+                invocation: envelope.invocation,
+                track: envelope.track,
+                ending: false,
             },
             priority: decl.priority,
         };
@@ -425,6 +465,9 @@ impl Registry {
         let Some(slot) = self.jobs.slot(task.control.id) else {
             return JobPoll::Done;
         };
+        if task.control.ending {
+            return self.post_job_end(slot, task);
+        }
         if slot.cancel.load(Ordering::Acquire) {
             task.envelope.fail(cancelled());
             self.finish_job(slot, task, JobState::Cancelled);
@@ -432,10 +475,7 @@ impl Registry {
         }
         if slot.pause.load(Ordering::Acquire) {
             slot.state.store(JobState::Paused as u8, Ordering::Release);
-            if let Err(task) = slot.parked.push(task) {
-                drop(task);
-            }
-            return JobPoll::Parked;
+            return self.park(slot, task);
         }
         let (Some(args), Some(mut result)) =
             (task.envelope.args.take(), task.envelope.result.take())
@@ -444,45 +484,27 @@ impl Registry {
             self.finish_job(slot, task, JobState::Failed);
             return JobPoll::Done;
         };
+        slot.storage_woken.store(false, Ordering::Release);
+        task.control.storage.rewind();
         let mut warnings = Warnings::default();
-        let outcome: Result<JobStep, CommandError> = match task.decl.entry {
-            Entry::Background { run, .. } => {
-                let mut ctx = JobCtx {
-                    registry: self,
-                    control: &mut task.control,
-                    warnings: &mut warnings,
-                };
-                run(args.as_ref(), result.as_mut(), &mut ctx)
-            }
-            Entry::Persist(handler) => {
-                let mut ctx = PersistCtx {
-                    site: CallSite {
-                        registry: self,
-                        track: task.envelope.track,
-                        tick: t3dd_base::TickIndex(0),
-                        warnings: &mut warnings,
-                        source: None,
-                        gestures: None,
-                        steps: None,
-                    },
-                    world: None,
-                };
-                handler(args.as_ref(), result.as_mut(), &mut ctx).map(|applied| {
-                    if applied == crate::decl::Applied::Unchanged {
-                        task.envelope.status = Status::Unchanged;
-                    }
-                    JobStep::Done
-                })
-            }
-            _ => Err(crate::gate::internal()),
-        };
+        let outcome = self.run_step(&mut task, args.as_ref(), result.as_mut(), &mut warnings);
+        task.envelope.args = Some(args);
+        task.envelope.result = Some(result);
+        if task.control.storage.is_waiting() {
+            // An operation of storage answers later: the step runs again from its start
+            // once it has; its warnings come with that run.
+            return self.park(slot, task);
+        }
+        task.control.storage.clear();
         for code in warnings.codes() {
             task.envelope.warnings.push(*code);
         }
-        task.envelope.args = Some(args);
-        task.envelope.result = Some(result);
         match outcome {
             Ok(JobStep::Continue) => JobPoll::Continue(task),
+            Ok(JobStep::Done) if task.decl.apply.is_some() => {
+                task.control.ending = true;
+                self.post_job_end(slot, task)
+            }
             Ok(JobStep::Done) => {
                 if task.envelope.status == Status::Pending {
                     task.envelope.status = Status::Done;
@@ -498,7 +520,161 @@ impl Registry {
         }
     }
 
+    /// Runs the handler of a job once, with the files of its log.
+    fn run_step(
+        &self,
+        task: &mut JobTask,
+        args: &dyn Reflect,
+        result: &mut dyn Reflect,
+        warnings: &mut Warnings,
+    ) -> Result<JobStep, CommandError> {
+        let track = task.envelope.track;
+        let mut unchanged = false;
+        let outcome = match task.decl.entry {
+            Entry::Background { run, .. } => {
+                let mut ctx = JobCtx {
+                    registry: self,
+                    control: &mut task.control,
+                    warnings,
+                };
+                return run(args, result, &mut ctx);
+            }
+            entry => {
+                let site = CallSite {
+                    registry: self,
+                    track,
+                    tick: t3dd_base::TickIndex(0),
+                    warnings,
+                    source: None,
+                    gestures: None,
+                    steps: None,
+                    files: Some(&mut task.control.storage),
+                };
+                let applied = match entry {
+                    Entry::Persist(handler) => {
+                        handler(args, result, &mut PersistCtx { site, world: None })
+                    }
+                    Entry::Observe(handler) => {
+                        handler(args, result, &mut ObserveCtx { site, world: None })
+                    }
+                    Entry::Control(handler) => {
+                        handler(args, result, &mut ControlCtx { site, world: None })
+                    }
+                    Entry::Destroy(handler) => {
+                        handler(args, result, &mut DestroyCtx { site, world: None })
+                    }
+                    _ => Err(crate::gate::internal()),
+                };
+                applied.map(|applied| {
+                    unchanged = applied == crate::decl::Applied::Unchanged;
+                    JobStep::Done
+                })
+            }
+        };
+        if unchanged {
+            task.envelope.status = Status::Unchanged;
+        }
+        outcome
+    }
+
+    /// Keeps a job until it is taken again: by `job.resume`, or by the service of storage
+    /// when the operation it waits on ends. A wake that came while it parked takes it again
+    /// at once.
+    fn park(&self, slot: &JobSlot, task: JobTask) -> JobPoll {
+        if let Err(task) = slot.parked.push(task) {
+            drop(task);
+            return JobPoll::Parked;
+        }
+        if task_woken(slot)
+            && !slot.pause.load(Ordering::Acquire)
+            && let Some(task) = slot.parked.pop()
+        {
+            return JobPoll::Continue(task);
+        }
+        JobPoll::Parked
+    }
+
+    /// The end of a job whose command applies it at a boundary: its envelope goes, with
+    /// what the job made, into the queue of its track as an internal continuation; the job
+    /// is finished only once applied. A full queue is tried again at the next step.
+    fn post_job_end(&self, slot: &JobSlot, task: JobTask) -> JobPoll {
+        let JobTask {
+            decl,
+            mut envelope,
+            control,
+            priority,
+        } = task;
+        envelope.kind = crate::envelope::CallKind::JobEnd;
+        envelope.status = Status::Pending;
+        let Some(inbound) = self.track(envelope.track) else {
+            envelope.fail(crate::gate::unknown_track(envelope.track));
+            let task = JobTask {
+                decl,
+                envelope,
+                control,
+                priority,
+            };
+            self.finish_job(slot, task, JobState::Failed);
+            return JobPoll::Done;
+        };
+        match inbound.inbound.push(envelope) {
+            Ok(()) => {
+                self.wake();
+                JobPoll::Parked
+            }
+            Err(envelope) => JobPoll::Continue(JobTask {
+                decl,
+                envelope,
+                control,
+                priority,
+            }),
+        }
+    }
+
+    /// The end of a job applied at the boundary of its track: its outcome kept for
+    /// `job.wait`, its state set. The boundary puts the envelope out.
+    pub(crate) fn job_applied(&self, envelope: &Envelope) {
+        let Some(slot) = envelope.job.and_then(|id| self.jobs.slot(id)) else {
+            return;
+        };
+        slot.progress.store(PERMILLE_DONE, Ordering::Release);
+        drop(slot.outcome.pop());
+        if let Err(copy) = slot.outcome.push(Box::new(envelope.duplicate())) {
+            drop(copy);
+        }
+        let state = if envelope.status == Status::Failed {
+            JobState::Failed
+        } else {
+            JobState::Finished
+        };
+        self.end_job(slot, state);
+        if let Some(job) = envelope.job {
+            self.job_event(
+                true,
+                job,
+                envelope.invocation,
+                envelope.track,
+                [state as u64, 0],
+            );
+        }
+    }
+
+    /// Goes on as a job with a call whose handler reached files on a thread of a frame: the
+    /// handler runs again in the job, from its start, with a fresh result.
+    pub(crate) fn continue_as_job(&self, envelope: &mut Envelope, decl: &'static CommandDecl) {
+        envelope.result = decl.result.default_value.map(|make| make());
+        envelope.warnings = Warnings::default();
+        self.start_job(envelope, decl, 0);
+    }
+
     fn finish_job(&self, slot: &JobSlot, mut task: JobTask, state: JobState) {
+        self.job_event(
+            true,
+            task.control.id,
+            task.control.invocation,
+            task.control.track,
+            [state as u64, 0],
+        );
         task.envelope.args = None;
         slot.progress.store(PERMILLE_DONE, Ordering::Release);
         let copy = Box::new(task.envelope.duplicate());
@@ -582,10 +758,9 @@ impl Registry {
     /// Writes a checkpoint of a job: the stage done and the bytes of what it made.
     pub(crate) fn write_checkpoint(
         &self,
-        control: &JobControl,
+        control: &mut JobControl,
         stage: u32,
         state: &[u8],
-        _warnings: &mut Warnings,
     ) -> Result<(), CommandError> {
         let command = self
             .jobs
@@ -611,7 +786,7 @@ impl Registry {
         bytes.extend_from_slice(state);
         let options = self.persist_options();
         persist::replace_files(
-            self.storage(),
+            &mut StorageCalls::new(self.storage(), &mut control.storage),
             &[FileWrite {
                 path: &path,
                 bytes: &bytes,
@@ -622,7 +797,10 @@ impl Registry {
     }
 
     /// The checkpoints found, with whether each is stale.
-    pub fn checkpoints(&self) -> Result<Vec<Checkpoint>, CommandError> {
+    pub fn checkpoints(
+        &self,
+        files: &mut StorageCalls<'_>,
+    ) -> Result<Vec<Checkpoint>, CommandError> {
         let mut found = Vec::new();
         for decl in self.decls() {
             if decl.resumable != crate::decl::Resumable::Checkpoint {
@@ -631,10 +809,7 @@ impl Registry {
             let Some(folder) = StoragePath::new(StorageRoot::Checkpoint, decl.name) else {
                 continue;
             };
-            let names = self
-                .storage()
-                .list(&folder)
-                .map_err(|error| built(codes::IO_FAILED, error.cause))?;
+            let names = files.list(&folder).map_err(persist::io)?;
             for name in names
                 .iter()
                 .filter(|name| name.ends_with(CHECKPOINT_SUFFIX))
@@ -642,7 +817,7 @@ impl Registry {
                 let Some(path) = folder.join(name) else {
                     continue;
                 };
-                if let Some(checkpoint) = self.read_checkpoint(&path)? {
+                if let Some(checkpoint) = self.read_checkpoint(files, &path)? {
                     found.push(checkpoint.0);
                 }
             }
@@ -652,12 +827,10 @@ impl Registry {
 
     fn read_checkpoint(
         &self,
+        files: &mut StorageCalls<'_>,
         path: &StoragePath,
     ) -> Result<Option<(Checkpoint, String, Vec<u8>)>, CommandError> {
-        let bytes = self
-            .storage()
-            .read(path)
-            .map_err(|error| built(codes::IO_FAILED, error.cause))?;
+        let bytes = files.read(path).map_err(persist::io)?;
         let Some(split) = bytes.windows(2).position(|pair| pair == b"\n\n") else {
             return Ok(None);
         };
@@ -699,11 +872,12 @@ impl Registry {
     /// since (`job.checkpoint_stale`).
     pub(crate) fn resume_checkpoint(
         &self,
+        files: &mut StorageCalls<'_>,
         path: &StoragePath,
         envelope: &mut Envelope,
     ) -> Result<(), CommandError> {
         let (checkpoint, args, state) = self
-            .read_checkpoint(path)?
+            .read_checkpoint(files, path)?
             .ok_or_else(|| built(codes::NOT_FOUND, format!("no checkpoint at {path}")))?;
         if checkpoint.stale {
             return Err(CommandError::new(
@@ -739,14 +913,33 @@ impl Registry {
     /// Writes files the one way a command does.
     pub(crate) fn replace_files(
         &self,
+        calls: &mut StorageCalls<'_>,
         files: &[FileWrite<'_>],
-        warnings: &mut Warnings,
     ) -> Result<persist::WrittenFiles, CommandError> {
-        let written = persist::replace_files(self.storage(), files, &self.persist_options())?;
-        if !written.resumed.is_empty() {
-            warnings.push(codes::WRITE_INTERRUPTED);
-        }
-        Ok(written)
+        persist::replace_files(calls, files, &self.persist_options())
+    }
+
+    /// Collects the operations of storage that ended and takes their jobs again: what the
+    /// host calls when the backend wakes it (and the service lot at each pass). Never
+    /// blocks. The number of jobs taken again.
+    pub fn service_storage(&self) -> usize {
+        let mut taken = 0;
+        self.storage().woken(&mut |wake| {
+            let Some(slot) = job_of(wake).and_then(|id| self.jobs.slot(id)) else {
+                return;
+            };
+            slot.storage_woken.store(true, Ordering::Release);
+            let Some(runner) = self.runner.get() else {
+                return;
+            };
+            if let Some(task) = slot.parked.pop() {
+                taken += 1;
+                if runner.spawn(task).is_err() {
+                    self.counters.lost_jobs.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        });
+        taken
     }
 
     /// Answers the waits of `source` whose job ended or whose deadline passed: never a
@@ -830,4 +1023,22 @@ fn cancelled() -> CommandError {
         codes::CANCELLED,
         t3dd_base::message!("the job was cancelled; what it wrote stays"),
     )
+}
+
+/// The wake word of a job: its handle, generation above index.
+fn wake_of(id: JobId) -> StorageWake {
+    let raw = id.raw();
+    StorageWake((u64::from(raw.generation().get()) << 32) | u64::from(raw.index()))
+}
+
+/// The job of a wake word.
+fn job_of(wake: StorageWake) -> Option<JobId> {
+    let index = u32::try_from(wake.0 & u64::from(u32::MAX)).ok()?;
+    let generation = NonZeroU32::new(u32::try_from(wake.0 >> 32).ok()?)?;
+    Some(JobId::from_raw(RawHandle::new(index, generation)))
+}
+
+/// Whether the operation a parked job waits on ended while it parked.
+fn task_woken(slot: &JobSlot) -> bool {
+    slot.storage_woken.load(Ordering::Acquire)
 }

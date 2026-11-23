@@ -125,6 +125,9 @@ impl GestureTable {
 pub struct TrackCommands {
     waiting: VecDeque<Box<Envelope>>,
     deferred: VecDeque<Box<Envelope>>,
+    /// Calls not over, run again first at the next boundary: a sliced undo, the end of a
+    /// job applied in several slices.
+    again: VecDeque<Box<Envelope>>,
     #[expect(
         clippy::vec_box,
         reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
@@ -228,6 +231,7 @@ impl Registry {
         Some(TrackCommands {
             waiting: VecDeque::with_capacity(capacity + pending),
             deferred: VecDeque::with_capacity(capacity),
+            again: VecDeque::with_capacity(capacity),
             dated: Vec::with_capacity(pending),
             order: Vec::with_capacity(per_step.min(pending).max(1)),
             capacity,
@@ -297,7 +301,11 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         }
     })
     .ok();
-    // 2. The calls of the surfaces: every accepted call has a place for its envelope.
+    // 2. The calls not over at the last boundary first, then those of the surfaces: every
+    // accepted call has a place for its envelope.
+    while let Some(envelope) = commands.again.pop_back() {
+        commands.deferred.push_front(envelope);
+    }
     while commands.waiting.len() + commands.deferred.len() < commands.capacity {
         let Some(envelope) = inbound.inbound.pop() else {
             break;
@@ -361,6 +369,27 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             continue;
         };
         envelope.applied_at_tick = Some(tick);
+        if envelope.kind == CallKind::JobEnd {
+            let ran = apply_job_end(
+                registry,
+                &mut envelope,
+                decl,
+                world,
+                steps,
+                tick,
+                track,
+                commands,
+            );
+            if ran == Ran::Again {
+                commands.again.push_back(envelope);
+                continue;
+            }
+            registry.job_applied(&envelope);
+            report.applied += 1;
+            record_call(registry, commands, inbound, &envelope, tick);
+            put_out(registry, &mut commands.waiting, envelope, &mut woke);
+            continue;
+        }
         if decl.scope == Scope::Global {
             match registry.global_queue.push(envelope) {
                 Ok(()) => report.global += 1,
@@ -394,7 +423,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             continue;
         }
         let began = registry.clock.now().0;
-        apply_one(
+        let ran = apply_one(
             registry,
             &mut envelope,
             decl,
@@ -404,6 +433,11 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             track,
             commands,
         );
+        if ran == Ran::Again {
+            commands.again.push_back(envelope);
+            report.applied += 1;
+            continue;
+        }
         let took = registry.clock.now().0.saturating_sub(began);
         if budget_ns.is_some_and(|budget_ns| took > budget_ns) {
             report.slow += 1;
@@ -609,6 +643,81 @@ fn run_play(registry: &Registry, envelope: &mut Envelope, world: &mut dyn WorldA
     finish(envelope, outcome);
 }
 
+/// Whether a call applied at a boundary is over.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Ran {
+    /// Over: its envelope goes out.
+    Over,
+    /// Not over: it runs again first at the next boundary.
+    Again,
+}
+
+/// Applies the end of a job on the world of its track: an internal continuation, one slice
+/// per boundary while it answers `Continue`, all under the scope of its call (one step).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the parts of node 1, each borrowed apart"
+)]
+fn apply_job_end(
+    registry: &Registry,
+    envelope: &mut Envelope,
+    decl: &'static CommandDecl,
+    world: &mut dyn WorldAccess,
+    steps: &mut dyn StepSink,
+    tick: TickIndex,
+    track: TrackId,
+    commands: &mut TrackCommands,
+) -> Ran {
+    let (Some(apply), Some(args), Some(mut result)) =
+        (decl.apply, envelope.args.take(), envelope.result.take())
+    else {
+        envelope.fail(crate::gate::internal());
+        return Ran::Over;
+    };
+    let mut warnings = core::mem::take(&mut envelope.warnings);
+    let mut ctx = EditCtx {
+        site: CallSite {
+            registry,
+            track,
+            tick,
+            warnings: &mut warnings,
+            source: None,
+            gestures: None,
+            steps: None,
+            files: None,
+        },
+        world,
+        steps,
+        ids: &mut commands.ids,
+        scope: StepScope {
+            invocation: envelope.invocation,
+            group: envelope.group,
+            label: decl.name,
+            author: envelope.author,
+        },
+        gesture: None,
+        undo: None,
+        again: false,
+    };
+    let outcome = apply(args.as_ref(), result.as_mut(), &mut ctx);
+    let undo = ctx.undo;
+    envelope.warnings = warnings;
+    envelope.args = Some(args);
+    envelope.result = Some(result);
+    match outcome {
+        Ok(crate::decl::JobStep::Continue) => Ran::Again,
+        Ok(crate::decl::JobStep::Done) => {
+            envelope.undo = undo;
+            finish(envelope, Ok(crate::decl::Applied::Done));
+            Ran::Over
+        }
+        Err(error) => {
+            finish(envelope, Err(error));
+            Ran::Over
+        }
+    }
+}
+
 /// Applies one call of a surface on the world of its track.
 #[expect(
     clippy::too_many_arguments,
@@ -623,13 +732,14 @@ fn apply_one(
     tick: TickIndex,
     track: TrackId,
     commands: &mut TrackCommands,
-) {
+) -> Ran {
     let (Some(args), Some(mut result)) = (envelope.args.take(), envelope.result.take()) else {
         envelope.fail(crate::gate::internal());
-        return;
+        return Ran::Over;
     };
     let mut warnings = core::mem::take(&mut envelope.warnings);
     let mut undo = None;
+    let mut again = false;
     let edit_group = match decl.entry {
         Entry::Edit(_) => Some(gesture_group(
             registry,
@@ -656,6 +766,7 @@ fn apply_one(
                 Some(&mut commands.gestures)
             },
             steps: if is_read { steps.take() } else { None },
+            files: None,
         };
         match decl.entry {
             Entry::Control(handler) => handler(
@@ -681,9 +792,11 @@ fn apply_one(
                         },
                         gesture,
                         undo: None,
+                        again: false,
                     };
                     let outcome = handler(args.as_ref(), result.as_mut(), &mut ctx);
                     undo = ctx.undo;
+                    again = ctx.again;
                     outcome
                 }
                 (Some(Err(error)), _) => Err(error),
@@ -721,8 +834,24 @@ fn apply_one(
     envelope.warnings = warnings;
     envelope.undo = undo;
     envelope.args = Some(args);
+    if again && outcome.is_ok() {
+        envelope.result = Some(result);
+        return Ran::Again;
+    }
+    if is_files_in_job(&outcome) {
+        registry.continue_as_job(envelope, decl);
+        return Ran::Over;
+    }
     envelope.result = Some(result);
     finish(envelope, outcome);
+    Ran::Over
+}
+
+/// Whether a handler stopped because it reached files on a thread of a frame.
+pub(crate) fn is_files_in_job(outcome: &crate::decl::HandlerResult) -> bool {
+    outcome
+        .as_ref()
+        .is_err_and(|error| error.code() == codes::FILES_IN_JOB)
 }
 
 /// The group of the step of an `edit` call: a command of gesture opens, feeds and closes
@@ -881,6 +1010,7 @@ fn play_read(registry: &Registry, envelope: &mut Envelope, world: &dyn WorldRead
                     source: None,
                     gestures: None,
                     steps: None,
+                    files: None,
                 },
                 world: Some(world),
             },
@@ -889,6 +1019,10 @@ fn play_read(registry: &Registry, envelope: &mut Envelope, world: &dyn WorldRead
     };
     envelope.warnings = warnings;
     envelope.args = Some(args);
+    if is_files_in_job(&outcome) {
+        registry.continue_as_job(envelope, decl);
+        return;
+    }
     envelope.result = Some(result);
     finish(envelope, outcome);
 }
@@ -939,6 +1073,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
             source: None,
             gestures: None,
             steps: None,
+            files: None,
         };
         let _ = &steps;
         let outcome = match decl.entry {
@@ -970,8 +1105,12 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         };
         envelope.warnings = warnings;
         envelope.args = Some(args);
-        envelope.result = Some(result);
-        finish(&mut envelope, outcome);
+        if is_files_in_job(&outcome) {
+            registry.continue_as_job(&mut envelope, decl);
+        } else {
+            envelope.result = Some(result);
+            finish(&mut envelope, outcome);
+        }
         report.applied += 1;
         match registry.outbound.push(envelope) {
             Ok(()) => woke = true,
@@ -1070,6 +1209,7 @@ pub fn run_sent_erased(
                     source: None,
                     gestures: None,
                     steps: None,
+                    files: None,
                 },
                 world: Some(world),
             },

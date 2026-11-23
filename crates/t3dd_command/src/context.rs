@@ -15,7 +15,7 @@ use crate::error::CommandError;
 use crate::history::StepSink;
 use crate::ids::{DocumentId, GestureId, StepScope};
 use crate::jobs::JobControl;
-use crate::persist::{FileWrite, StorageBackend, WrittenFiles};
+use crate::persist::{FileWrite, StorageCalls, StorageLog, WrittenFiles};
 use crate::play::PlayStamp;
 use crate::registry::Registry;
 
@@ -75,6 +75,15 @@ fn missing_state() -> CommandError {
     )
 }
 
+/// The error of a handler that reaches files on a thread of a frame: never seen by a caller,
+/// the call goes on as a job.
+pub(crate) fn files_in_job() -> CommandError {
+    crate::error::built(
+        codes::FILES_IN_JOB,
+        "files are reached in a job; the call goes on as one".to_owned(),
+    )
+}
+
 /// The error of a command that reaches a world where it has none.
 pub(crate) fn no_world() -> CommandError {
     CommandError::new(
@@ -92,9 +101,23 @@ pub struct CallSite<'a> {
     pub(crate) source: Option<&'a mut CallSource>,
     pub(crate) gestures: Option<&'a mut crate::boundary::GestureTable>,
     pub(crate) steps: Option<&'a mut dyn StepSink>,
+    /// The log of the operations of storage, in a job only: a thread of a frame has none.
+    pub(crate) files: Option<&'a mut StorageLog>,
 }
 
 impl CallSite<'_> {
+    /// The files (docs/design/commandes.md §3.18.7). In a job, through the log of this
+    /// handler; on a thread of a frame there are none: the call goes on as a job, where the
+    /// handler runs again from its start. A handler therefore reaches its files before it
+    /// changes anything or writes its result.
+    pub fn files(&mut self) -> Result<StorageCalls<'_>, CommandError> {
+        let registry = self.registry;
+        match self.files.as_deref_mut() {
+            Some(log) => Ok(StorageCalls::new(registry.storage(), log)),
+            None => Err(files_in_job()),
+        }
+    }
+
     /// The registry, for the commands of the registry itself.
     pub fn registry(&self) -> &Registry {
         self.registry
@@ -191,6 +214,7 @@ pub struct EditCtx<'a> {
     pub(crate) scope: StepScope,
     pub(crate) gesture: Option<(DocumentId, GestureId)>,
     pub(crate) undo: Option<UndoRef>,
+    pub(crate) again: bool,
 }
 
 impl<'a> EditCtx<'a> {
@@ -234,6 +258,32 @@ impl<'a> EditCtx<'a> {
         self.undo = Some(undo);
     }
 
+    /// The call is not over: it runs again at the next boundary of its track, under the same
+    /// scope (one step), before any other call of that track. Its result is written by the
+    /// run that ends it.
+    pub fn again(&mut self) {
+        self.again = true;
+    }
+
+    /// Records the step of `entry` on `document` and announces the steps the bound of the
+    /// history removed (`history.trimmed`).
+    pub fn record_step(
+        &mut self,
+        document: DocumentId,
+        entry: Box<dyn crate::history::UndoEntry>,
+    ) -> Result<crate::history::RecordedStep, CommandError> {
+        let recorded = self.steps.record(&self.scope, document, entry)?;
+        if recorded.removed_steps > 0 {
+            self.site.registry.history_trimmed(
+                self.site.track,
+                self.site.tick,
+                self.scope.invocation,
+                &recorded,
+            );
+        }
+        Ok(recorded)
+    }
+
     /// What every context shares.
     pub fn site(&mut self) -> &mut CallSite<'a> {
         &mut self.site
@@ -249,12 +299,15 @@ pub struct PersistCtx<'a> {
 impl<'a> PersistCtx<'a> {
     /// Writes files the one way a command does (docs/design/commandes.md §3.4.1):
     /// temporaries synced per `persist.sync`, previous versions kept, a resume record,
-    /// folders synced before the first rename, renames, record removed. A blocking task
-    /// only.
+    /// folders synced before the first rename, renames, record removed. In a job: a
+    /// `persist` command always runs as one.
     pub fn replace_files(&mut self, files: &[FileWrite<'_>]) -> Result<WrittenFiles, CommandError> {
-        self.site
-            .registry
-            .replace_files(files, &mut *self.site.warnings)
+        let registry = self.site.registry;
+        let written = registry.replace_files(&mut self.site.files()?, files)?;
+        if !written.resumed.is_empty() {
+            self.site.warn(codes::WRITE_INTERRUPTED);
+        }
+        Ok(written)
     }
 
     /// The case of one file.
@@ -266,9 +319,9 @@ impl<'a> PersistCtx<'a> {
         self.replace_files(&[FileWrite { path, bytes }])
     }
 
-    /// The storage the command writes through.
-    pub fn storage(&self) -> &dyn StorageBackend {
-        self.site.registry.storage()
+    /// The files, to read before writing.
+    pub fn files(&mut self) -> Result<StorageCalls<'_>, CommandError> {
+        self.site.files()
     }
 
     /// The world of the track, when the command touches one.
@@ -300,9 +353,9 @@ impl<'a> DestroyCtx<'a> {
         }
     }
 
-    /// The storage, to erase through.
-    pub fn storage(&self) -> &dyn StorageBackend {
-        self.site.registry.storage()
+    /// The files, to erase through.
+    pub fn files(&mut self) -> Result<StorageCalls<'_>, CommandError> {
+        self.site.files()
     }
 
     /// What every context shares.
@@ -385,13 +438,23 @@ impl JobCtx<'_> {
     /// Writes a checkpoint of a job declared `resumable = checkpoint`: the stage done and
     /// the bytes of what the job made, through `PersistCtx::replace_file`'s mechanism.
     pub fn checkpoint(&mut self, stage: u32, state: &[u8]) -> Result<(), CommandError> {
-        self.registry
-            .write_checkpoint(self.control, stage, state, &mut *self.warnings)
+        self.registry.write_checkpoint(self.control, stage, state)
+    }
+
+    /// The files of the job, through the log of this step: an operation that answers later
+    /// stops the step, which runs again from its start once the answer is there.
+    pub fn files(&mut self) -> StorageCalls<'_> {
+        StorageCalls::new(self.registry.storage(), &mut self.control.storage)
     }
 
     /// Writes files, for a job of class `persist`.
     pub fn replace_files(&mut self, files: &[FileWrite<'_>]) -> Result<WrittenFiles, CommandError> {
-        self.registry.replace_files(files, &mut *self.warnings)
+        let registry = self.registry;
+        let written = registry.replace_files(&mut self.files(), files)?;
+        if !written.resumed.is_empty() {
+            self.warnings.push(codes::WRITE_INTERRUPTED);
+        }
+        Ok(written)
     }
 
     /// The registry.

@@ -4,6 +4,7 @@ use super::*;
 use crate::envelope::Status;
 use crate::gate::{CallRequest, CallTicket};
 use crate::jobs::JobState;
+use crate::persist::StorageCalls;
 
 fn shared_runner(registry: &Registry) -> std::sync::Arc<RecordingRunner> {
     let runner = std::sync::Arc::new(RecordingRunner::default());
@@ -71,7 +72,7 @@ fn job_resumes_from_checkpoint() -> Outcome {
     runner.run_once(&registry);
     assert!(registry.cancel_job(job)?);
     runner.run_once(&registry);
-    let checkpoints = registry.checkpoints()?;
+    let checkpoints = registry.checkpoints(&mut StorageCalls::immediate(registry.storage()))?;
     assert_eq!(checkpoints.len(), 1);
     assert_eq!(checkpoints[0].stage, 2);
     assert!(!checkpoints[0].stale);
@@ -81,7 +82,8 @@ fn job_resumes_from_checkpoint() -> Outcome {
         .call(&mut source, CallRequest::json("job.resume", &args))
         .ready()
         .ok_or("now")?;
-    assert_eq!(resumed.status, Status::Done, "{resumed:?}");
+    // It reads a file: it goes on as a job, never on the caller's thread.
+    assert_eq!(resumed.status, Status::Pending, "{resumed:?}");
     while runner.run_once(&registry) > 0 {}
     let finished = drain(&registry);
     let last = finished.last().ok_or("an end")?;
@@ -101,13 +103,10 @@ fn job_checkpoint_stale_refused() -> Outcome {
     runner.run_once(&first);
     first.cancel_job(job)?;
     runner.run_once(&first);
-    let copied = first
-        .storage()
-        .read(&first.checkpoints()?[0].path)
-        .map_err(|error| error.cause)?;
-    let path = first.checkpoints()?[0].path.clone();
-    crate::persist::StorageBackend::write(&storage, &path, &copied, false)
-        .map_err(|error| error.cause)?;
+    let mut files = StorageCalls::immediate(first.storage());
+    let path = first.checkpoints(&mut files)?[0].path.clone();
+    let copied = files.read(&path).map_err(|error| error.cause)?;
+    storage.write(&path, &copied).map_err(|error| error.cause)?;
     // Another catalogue: the checkpoint is stale.
     let mut builder = RegistryBuilder::new(DIRECTORY, &settings(), host(true));
     builder.with_storage(Box::new(storage));
@@ -115,16 +114,22 @@ fn job_checkpoint_stale_refused() -> Outcome {
     builder.add_set(&crate::commands::CORE_SET)?;
     builder.add_set(&super::gate_extra::EXTRA)?;
     let other = builder.freeze()?;
-    let _other_runner = shared_runner(&other);
+    let other_runner = shared_runner(&other);
     let mut source = interface();
-    let refused = other
+    let pending = other
         .call(
             &mut source,
             CallRequest::json("job.resume", &format!("{{\"id\":\"{}\"}}", path.relative)),
         )
         .ready()
         .ok_or("now")?;
-    assert_eq!(refused.error_code(), Some(crate::codes::CHECKPOINT_STALE));
+    assert_eq!(pending.status, Status::Pending);
+    while other_runner.run_once(&other) > 0 {}
+    let refused = drain(&other);
+    assert_eq!(
+        refused.last().and_then(|envelope| envelope.error_code()),
+        Some(crate::codes::CHECKPOINT_STALE)
+    );
     Ok(())
 }
 

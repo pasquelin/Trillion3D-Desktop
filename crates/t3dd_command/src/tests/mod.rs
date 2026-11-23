@@ -678,16 +678,15 @@ impl RecordingRunner {
             .lock()
             .map(|mut jobs| jobs.drain(..).collect())
             .unwrap_or_default();
-        let mut again = 0;
+        let ran = taken.len();
         for task in taken {
-            if let JobPoll::Continue(task) = registry.step_job(task) {
-                again += 1;
-                if let Ok(mut jobs) = self.jobs.lock() {
-                    jobs.push_back(task);
-                }
+            if let JobPoll::Continue(task) = registry.step_job(task)
+                && let Ok(mut jobs) = self.jobs.lock()
+            {
+                jobs.push_back(task);
             }
         }
-        again
+        ran
     }
 }
 

@@ -347,6 +347,7 @@ impl Registry {
                     source: None,
                     gestures: None,
                     steps: None,
+                    files: None,
                 },
                 world: None,
             };
@@ -653,6 +654,7 @@ impl Registry {
                     source: None,
                     gestures: None,
                     steps: None,
+                    files: None,
                 },
                 world,
             };
@@ -694,6 +696,7 @@ impl Registry {
             source,
             gestures: None,
             steps: None,
+            files: None,
         };
         let outcome = match decl.entry {
             Entry::Observe(handler) => handler(
@@ -715,6 +718,11 @@ impl Registry {
             )),
         };
         envelope.warnings = warnings;
+        if crate::boundary::is_files_in_job(&outcome) {
+            envelope.args = Some(args);
+            self.continue_as_job(envelope, decl);
+            return;
+        }
         envelope.result = Some(result);
         finish(envelope, outcome);
     }

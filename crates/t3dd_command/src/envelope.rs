@@ -94,6 +94,9 @@ pub(crate) enum CallKind {
     Surface,
     /// The end of a source: its places in the windows of duplicates are freed.
     SourceEnded,
+    /// The end of a background job, applied at the boundary of its track: an internal
+    /// continuation carrying, by move, what the job made.
+    JobEnd,
 }
 
 /// Where the arguments of a call are in the journal of arguments of its source.

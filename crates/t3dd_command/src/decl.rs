@@ -302,6 +302,11 @@ pub type PlayFn = fn(&dyn Reflect, &mut dyn Reflect, &mut PlayCtx<'_>) -> Handle
 /// One step of a background job: called again while it answers `JobStep::Continue`.
 pub type JobFn =
     fn(&dyn Reflect, &mut dyn Reflect, &mut JobCtx<'_>) -> Result<JobStep, CommandError>;
+/// The end of a background job applied at the boundary of its track (docs/design/
+/// commandes.md §3.7.1): what the job made, in its result, applied to the world and the
+/// documents; `JobStep::Continue` goes on at the next boundary, still one step.
+pub type ApplyFn =
+    fn(&dyn Reflect, &mut dyn Reflect, &mut EditCtx<'_>) -> Result<JobStep, CommandError>;
 /// The plan of a dry run: what the call would change, without applying anything.
 pub type PlanFn = fn(&dyn Reflect, &mut ObserveCtx<'_>) -> Result<Plan, CommandError>;
 /// A dynamic condition: `Err(unavailable)` with its reason and the command that unblocks.
@@ -431,6 +436,9 @@ pub struct CommandDecl {
     pub plan: Option<PlanFn>,
     /// A dynamic condition.
     pub available: Option<AvailableFn>,
+    /// For a background job whose end touches the world: its application at the boundary
+    /// of its track, as an internal continuation.
+    pub apply: Option<ApplyFn>,
 }
 
 impl CommandDecl {
@@ -470,6 +478,7 @@ impl CommandDecl {
             entry,
             plan: None,
             available: None,
+            apply: None,
         }
     }
 
@@ -571,6 +580,15 @@ impl CommandDecl {
             phase: Phase::Background,
             priority,
             resumable,
+            ..self
+        }
+    }
+
+    /// With the application of the end of its job at the boundary of its track: the job
+    /// is finished only once applied, and its envelope leaves with the step of application.
+    pub const fn applied_at_boundary(self, apply: ApplyFn) -> Self {
+        Self {
+            apply: Some(apply),
             ..self
         }
     }

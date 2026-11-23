@@ -53,6 +53,12 @@ codes! {
     LIMIT_EXCEEDED = "command.limit_exceeded";
     /// An error of input or output.
     IO_FAILED = "command.io_failed";
+    /// Internal: a handler stopped on an operation of storage that answers later; its job
+    /// runs it again then. Never in an envelope.
+    STORAGE_WAITING = "command.storage_waiting";
+    /// Internal: a handler reached files on a thread of a frame; the call goes on as a job.
+    /// Never in an envelope.
+    FILES_IN_JOB = "command.files_in_job";
     /// A command of global scope sent by a system.
     NOT_SENDABLE_FROM_SYSTEM = "command.not_sendable_from_system";
     /// A defect of the engine; a report is written to the log.

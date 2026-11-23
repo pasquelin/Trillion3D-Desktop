@@ -152,6 +152,8 @@ pub(crate) struct Counters {
     pub(crate) deferred_by_budget: AtomicU64,
     pub(crate) slow_commands: AtomicU64,
     pub(crate) busy_refusals: AtomicU64,
+    /// Jobs the runner refused to take again: they stay running, never ended.
+    pub(crate) lost_jobs: AtomicU64,
 }
 
 /// The registry, frozen; its catalogue built once.

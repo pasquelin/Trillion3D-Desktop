@@ -88,24 +88,134 @@ pub(crate) struct TopicState {
 /// The topics of a registry.
 pub(crate) struct EventHub {
     pub(crate) topics: Box<[TopicState]>,
+    /// The topics this crate emits itself, found once.
+    pub(crate) core: CoreTopics,
     next_subscription: AtomicU64,
     sorter_taken: AtomicBool,
 }
 
 impl EventHub {
     pub(crate) fn new(topics: impl Iterator<Item = &'static TopicDecl>) -> Self {
+        let topics: Box<[TopicState]> = topics
+            .map(|decl| TopicState {
+                decl,
+                subscribers: AtomicU32::new(0),
+                queue: OnceLock::new(),
+                lost: AtomicU64::new(0),
+                reader: OnceLock::new(),
+            })
+            .collect();
+        let find = |name: &str| {
+            topics
+                .iter()
+                .position(|topic| topic.decl.name == name)
+                .and_then(|rank| u16::try_from(rank).ok())
+                .map(TopicId)
+        };
+        let core = CoreTopics {
+            job_progress: find("job.progress"),
+            job_finished: find("job.finished"),
+            history_changed: find("history.changed"),
+            history_trimmed: find("history.trimmed"),
+        };
         Self {
-            topics: topics
-                .map(|decl| TopicState {
-                    decl,
-                    subscribers: AtomicU32::new(0),
-                    queue: OnceLock::new(),
-                    lost: AtomicU64::new(0),
-                    reader: OnceLock::new(),
-                })
-                .collect(),
+            topics,
+            core,
             next_subscription: AtomicU64::new(1),
             sorter_taken: AtomicBool::new(false),
+        }
+    }
+}
+
+/// The topics this crate emits itself, by rank.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct CoreTopics {
+    pub(crate) job_progress: Option<TopicId>,
+    pub(crate) job_finished: Option<TopicId>,
+    pub(crate) history_changed: Option<TopicId>,
+    pub(crate) history_trimmed: Option<TopicId>,
+}
+
+/// The word of a handle: its generation above its index.
+pub(crate) fn handle_word(raw: t3dd_base::RawHandle) -> u64 {
+    (u64::from(raw.generation().get()) << 32) | u64::from(raw.index())
+}
+
+impl Registry {
+    /// `history.trimmed {document, removed_steps, bytes}`.
+    pub(crate) fn history_trimmed(
+        &self,
+        track: TrackId,
+        tick: TickIndex,
+        invocation: InvocationId,
+        recorded: &crate::history::RecordedStep,
+    ) {
+        if let Some(topic) = self.events.core.history_trimmed {
+            self.emit(
+                topic,
+                track,
+                tick,
+                invocation,
+                [
+                    handle_word(recorded.document.raw()),
+                    u64::from(recorded.removed_steps),
+                    recorded.removed_bytes,
+                    0,
+                    0,
+                    0,
+                ],
+            );
+        }
+    }
+
+    /// `history.changed {document, step, revision}`, once per document of `steps`.
+    pub(crate) fn history_changed(
+        &self,
+        track: TrackId,
+        tick: TickIndex,
+        invocation: InvocationId,
+        steps: &[(crate::ids::DocumentId, crate::ids::StepNumber)],
+        revision: crate::ids::Revision,
+    ) {
+        let Some(topic) = self.events.core.history_changed else {
+            return;
+        };
+        for (rank, (document, step)) in steps.iter().enumerate() {
+            if steps[..rank].iter().any(|(seen, _)| seen == document) {
+                continue;
+            }
+            self.emit(
+                topic,
+                track,
+                tick,
+                invocation,
+                [handle_word(document.raw()), step.0, revision.0, 0, 0, 0],
+            );
+        }
+    }
+
+    /// `job.progress {job, permille, stage}` and `job.finished {job, state}`.
+    pub(crate) fn job_event(
+        &self,
+        finished: bool,
+        job: crate::ids::JobId,
+        invocation: InvocationId,
+        track: TrackId,
+        words: [u64; 2],
+    ) {
+        let topic = if finished {
+            self.events.core.job_finished
+        } else {
+            self.events.core.job_progress
+        };
+        if let Some(topic) = topic {
+            self.emit(
+                topic,
+                track,
+                TickIndex(0),
+                invocation,
+                [handle_word(job.raw()), words[0], words[1], 0, 0, 0],
+            );
         }
     }
 }

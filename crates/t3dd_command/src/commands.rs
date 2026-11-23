@@ -611,7 +611,7 @@ fn job_pause(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>)
 
 fn job_resume(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>) -> HandlerResult {
     let text = &args::<JobArgs>(raw)?.id;
-    let registry = ctx.registry();
+    let registry = ctx.site.registry;
     if let Ok(id) = JobId::parse(text) {
         registry.resume_job(id)?;
         *result::<JobReport>(out)? = registry.job_report(id);
@@ -633,7 +633,7 @@ fn job_resume(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>
             id: crate::ids::AuthorId(0),
         },
     );
-    registry.resume_checkpoint(&path, &mut envelope)?;
+    registry.resume_checkpoint(&mut ctx.site().files()?, &path, &mut envelope)?;
     if let Some(error) = envelope.error {
         return Err(error);
     }
@@ -661,10 +661,21 @@ reflected_struct! {
 
 fn job_list(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'_>) -> HandlerResult {
     let resumable = args::<JobListArgs>(raw)?.resumable;
-    let registry = ctx.registry();
+    let registry = ctx.site.registry;
+    // The files first: on a thread of a frame, the call goes on as a job.
+    let checkpoints = if resumable {
+        registry.checkpoints(&mut ctx.site().files()?)?
+    } else {
+        Vec::new()
+    };
     let page = result::<JobList>(out)?;
-    if resumable {
-        for checkpoint in registry.checkpoints()? {
+    if !resumable {
+        for id in registry.jobs.listed() {
+            page.jobs.push(registry.job_report(id));
+        }
+    }
+    {
+        for checkpoint in checkpoints {
             page.jobs.push(JobReport {
                 id: checkpoint.path.relative.clone(),
                 command: checkpoint.command,
@@ -1017,6 +1028,21 @@ fn history_edit(
         crate::context::with_resource_mut::<OpenDocuments, _>(&mut **world, |documents| {
             act(store, document, args, documents, tick)
         })??;
+    if outcome.unfinished {
+        // An entry goes on over several boundaries: the call runs again at the next one,
+        // still one step; its result is written by the run that ends it.
+        ctx.again();
+        return Ok(Applied::Done);
+    }
+    if !outcome.steps.is_empty() {
+        ctx.site.registry.history_changed(
+            ctx.site.track,
+            tick,
+            ctx.scope.invocation,
+            &outcome.steps,
+            outcome.revision,
+        );
+    }
     let page = result::<HistoryPage>(out)?;
     page.revision = outcome.revision.0;
     page.bytes = outcome.bytes;
@@ -1208,7 +1234,7 @@ fn backup_list(
     ctx: &mut ObserveCtx<'_>,
 ) -> HandlerResult {
     let path = path_of(&args::<BackupArgs>(raw)?.path)?;
-    let mut copies = persist::copies_of(ctx.registry().storage(), &path)?;
+    let mut copies = persist::copies_of(&mut ctx.site().files()?, &path)?;
     copies.reverse();
     result::<BackupList>(out)?.copies = copies.iter().map(StoragePath::to_text).collect();
     Ok(Applied::Done)
@@ -1221,7 +1247,7 @@ fn backup_restore(
 ) -> HandlerResult {
     let args = args::<BackupArgs>(raw)?;
     let path = path_of(&args.path)?;
-    let mut copies = persist::copies_of(ctx.storage(), &path)?;
+    let mut copies = persist::copies_of(&mut ctx.files()?, &path)?;
     copies.reverse();
     let rank = usize::try_from(args.copy.max(1) - 1).unwrap_or(usize::MAX);
     let copy = copies.get(rank).ok_or_else(|| {
@@ -1230,10 +1256,7 @@ fn backup_restore(
             t3dd_base::message!("no kept copy of that number"; hint_command = "backup.list"),
         )
     })?;
-    let bytes = ctx
-        .storage()
-        .read(copy)
-        .map_err(|error| built(codes::IO_FAILED, error.cause))?;
+    let bytes = ctx.files()?.read(copy).map_err(persist::io)?;
     ctx.replace_file(&path, &bytes)?;
     result::<BackupList>(out)?.copies = vec![copy.to_text()];
     Ok(Applied::Done)
@@ -1262,7 +1285,7 @@ fn pending_list(
     out: &mut dyn Reflect,
     ctx: &mut ObserveCtx<'_>,
 ) -> HandlerResult {
-    result::<PendingList>(out)?.writes = persist::pending_list(ctx.registry().storage())?
+    result::<PendingList>(out)?.writes = persist::pending_list(&mut ctx.site().files()?)?
         .into_iter()
         .map(|write| {
             let files: Vec<String> = write.files.iter().map(StoragePath::to_text).collect();
@@ -1280,7 +1303,7 @@ fn pending_resume(
     let args = args::<PendingArgs>(raw)?;
     let registry = ctx.site.registry;
     let outcomes = persist::resume(
-        ctx.storage(),
+        &mut ctx.files()?,
         args.batch.as_deref(),
         args.accept,
         &registry.persist_options(),

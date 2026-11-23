@@ -273,7 +273,8 @@ fn bounds_trim_the_oldest_steps() -> Outcome {
                     after: 1,
                 }),
             )?
-            .trimmed;
+            .removed_steps
+            > 0;
     }
     assert!(trimmed);
     assert_eq!(store.steps(id).map(|(steps, _)| steps.len()), Some(2));

@@ -38,6 +38,9 @@ pub enum UndoProgress {
 pub struct UndoCtx {
     /// The step of the boundary.
     pub tick: TickIndex,
+    /// The slice: 0 for the first call, then one more at each boundary the entry answered
+    /// `Continue` before.
+    pub slice: u32,
 }
 
 /// The document side, implemented by the module that owns the kind of document.
@@ -93,8 +96,10 @@ pub struct RecordedStep {
     pub document: DocumentId,
     /// The number of the step.
     pub step: StepNumber,
-    /// Whether older steps left under the bound.
-    pub trimmed: bool,
+    /// The older steps that left under the bound.
+    pub removed_steps: u32,
+    /// Their bytes.
+    pub removed_bytes: u64,
 }
 
 /// The documents open on a track, for the history to reach them: a resource of the world,
@@ -239,13 +244,14 @@ impl DocumentHistory {
 
     /// Trims under the bounds: the reserve first, then the oldest steps; a step bigger than
     /// the bound alone is kept alone.
-    fn trim(&mut self, bounds: HistoryBounds) -> bool {
-        let mut trimmed = false;
+    fn trim(&mut self, bounds: HistoryBounds) -> (u32, u64) {
+        let before = self.bytes;
+        let mut removed = 0_u32;
         let max_steps = usize::try_from(bounds.max_steps).unwrap_or(usize::MAX);
         while self.bytes > bounds.max_bytes && !self.reserve.is_empty() {
             self.reserve.remove(0);
             self.recount();
-            trimmed = true;
+            removed += 1;
         }
         while (self.steps.len() > max_steps || self.bytes > bounds.max_bytes)
             && self.steps.len() > 1
@@ -253,9 +259,9 @@ impl DocumentHistory {
             self.steps.remove(0);
             self.applied = self.applied.saturating_sub(1);
             self.recount();
-            trimmed = true;
+            removed += 1;
         }
-        trimmed
+        (removed, before.saturating_sub(self.bytes))
     }
 }
 
@@ -283,12 +289,27 @@ pub struct HistoryOutcome {
     pub revision: Revision,
     /// The bytes set aside or put back.
     pub bytes: u64,
+    /// Whether an entry answered `Continue`: the call runs again at the next boundary, and
+    /// its outcome then holds every step of the call.
+    pub unfinished: bool,
+}
+
+/// An undo or a redo cut between two boundaries: one entry answered `Continue`.
+#[derive(Clone, Debug, PartialEq)]
+struct Slicing {
+    document: DocumentId,
+    step: StepNumber,
+    undo: bool,
+    slice: u32,
+    /// The steps the call finished in the boundaries before.
+    done: Vec<(DocumentId, StepNumber)>,
 }
 
 /// The store of the histories of the documents a track holds: a stack per document.
 pub struct HistoryStore {
     documents: Vec<DocumentHistory>,
     bounds: HistoryBounds,
+    slicing: Vec<Slicing>,
 }
 
 impl HistoryStore {
@@ -297,6 +318,7 @@ impl HistoryStore {
         Self {
             documents: Vec::new(),
             bounds,
+            slicing: Vec::new(),
         }
     }
 
@@ -382,10 +404,10 @@ impl HistoryStore {
                 if last != Some(step) {
                     return Err(selective_blocked());
                 }
-                self.undo_steps(document, 1, documents, tick)
+                self.undo_steps(document, 1, documents, tick, true)
             }
             UndoRequest::ByAuthor => Err(selective_blocked()),
-            UndoRequest::Last => self.undo_steps(document, 1, documents, tick),
+            UndoRequest::Last => self.undo_steps(document, 1, documents, tick, true),
             UndoRequest::Cascade(step) => {
                 let history = self.history(document).ok_or_else(unknown_document)?;
                 let count = history.steps[..history.applied]
@@ -394,7 +416,7 @@ impl HistoryStore {
                     .position(|candidate| candidate.number == step)
                     .map(|back| back + 1)
                     .ok_or_else(unknown_step)?;
-                self.undo_steps(document, count, documents, tick)
+                self.undo_steps(document, count, documents, tick, true)
             }
             UndoRequest::Group(group) => {
                 let mut outcome = HistoryOutcome::default();
@@ -417,10 +439,14 @@ impl HistoryStore {
                             .take_while(|step| step.group == group)
                             .count()
                     };
-                    let done = self.undo_steps(target, count, documents, tick)?;
+                    let done = self.undo_steps(target, count, documents, tick, true)?;
                     outcome.steps.extend(done.steps);
                     if target == document {
                         outcome.revision = done.revision;
+                    }
+                    if done.unfinished {
+                        outcome.unfinished = true;
+                        return Ok(outcome);
                     }
                 }
                 Ok(outcome)
@@ -428,23 +454,46 @@ impl HistoryStore {
         }
     }
 
-    /// Undoes the last `count` applied steps of `document`, newest first.
+    /// Undoes the last `count` applied steps of `document`, newest first. With `slices`, an
+    /// entry that answers `Continue` stops the call there (`unfinished`), to go on at the
+    /// next boundary; without, it runs to its end now (the rollback of a batch).
     fn undo_steps(
         &mut self,
         document: DocumentId,
         count: usize,
         documents: &mut OpenDocuments,
         tick: TickIndex,
+        slices: bool,
     ) -> Result<HistoryOutcome, CommandError> {
         let access = documents.get_mut(document).ok_or_else(unknown_document)?;
-        let history = self.history(document).ok_or_else(unknown_document)?;
+        let mut slicing = take_cut(&mut self.slicing, document);
+        let history = history_in(&mut self.documents, document).ok_or_else(unknown_document)?;
         let mut outcome = HistoryOutcome::default();
+        if let Some(cut) = slicing
+            .as_mut()
+            .filter(|cut| cut.document == document && cut.undo)
+        {
+            outcome.steps.append(&mut cut.done);
+        }
         for _ in 0..count {
             let Some(last) = history.applied.checked_sub(1) else {
                 break;
             };
             let step = &history.steps[last];
-            run_to_end(|ctx| step.entry.revert(access, ctx), tick)?;
+            let first = slice_of(slicing.as_ref(), document, step.number, true);
+            let progress = run_slices(|ctx| step.entry.revert(access, ctx), tick, first, slices)?;
+            if let Some(slice) = progress {
+                self.slicing.push(Slicing {
+                    document,
+                    step: step.number,
+                    undo: true,
+                    slice,
+                    done: core::mem::take(&mut outcome.steps),
+                });
+                outcome.unfinished = true;
+                outcome.revision = access.revision();
+                return Ok(outcome);
+            }
             history.applied = last;
             outcome.steps.push((document, step.number));
         }
@@ -452,7 +501,8 @@ impl HistoryStore {
         Ok(outcome)
     }
 
-    /// Redoes the last undone step of `document`.
+    /// Redoes the last undone step of `document`; an entry that answers `Continue` goes on
+    /// at the next boundary (`unfinished`).
     pub fn redo(
         &mut self,
         document: DocumentId,
@@ -460,15 +510,36 @@ impl HistoryStore {
         tick: TickIndex,
     ) -> Result<HistoryOutcome, CommandError> {
         let access = documents.get_mut(document).ok_or_else(unknown_document)?;
-        let history = self.history(document).ok_or_else(unknown_document)?;
+        let slicing = take_cut(&mut self.slicing, document);
+        let history = history_in(&mut self.documents, document).ok_or_else(unknown_document)?;
         let mut outcome = HistoryOutcome::default();
         if let Some(step) = history.steps.get(history.applied) {
-            run_to_end(|ctx| step.entry.reapply(access, ctx), tick)?;
+            let first = slice_of(slicing.as_ref(), document, step.number, false);
+            if let Some(slice) =
+                run_slices(|ctx| step.entry.reapply(access, ctx), tick, first, true)?
+            {
+                self.slicing.push(Slicing {
+                    document,
+                    step: step.number,
+                    undo: false,
+                    slice,
+                    done: Vec::new(),
+                });
+                outcome.unfinished = true;
+                outcome.revision = access.revision();
+                return Ok(outcome);
+            }
             outcome.steps.push((document, step.number));
             history.applied += 1;
         }
         outcome.revision = access.revision();
         Ok(outcome)
+    }
+
+    /// Whether an undo or a redo of `document` is cut between two boundaries: a new step
+    /// waits until it ends.
+    pub fn is_sliced(&self, document: DocumentId) -> bool {
+        self.slicing.iter().any(|cut| cut.document == document)
     }
 
     /// Sets every step of `document` aside, in its reserve (the last clear only).
@@ -541,6 +612,12 @@ impl StepSink for HistoryStore {
         entry: Box<dyn UndoEntry>,
     ) -> Result<RecordedStep, CommandError> {
         let bounds = self.bounds;
+        if self.is_sliced(document) {
+            return Err(CommandError::new(
+                codes::INVALID_STATE,
+                t3dd_base::message!("an undo of this document goes on over several steps; record after it ends"; hint_command = "history.list"),
+            ));
+        }
         let history = self.history_or_new(document);
         // A new edit drops what could be redone.
         history.steps.truncate(history.applied);
@@ -551,11 +628,12 @@ impl StepSink for HistoryStore {
         {
             let number = last.number;
             history.recount();
-            let trimmed = history.trim(bounds);
+            let (removed_steps, removed_bytes) = history.trim(bounds);
             return Ok(RecordedStep {
                 document,
                 step: number,
-                trimmed,
+                removed_steps,
+                removed_bytes,
             });
         }
         let number = StepNumber(history.next);
@@ -572,11 +650,12 @@ impl StepSink for HistoryStore {
         });
         history.applied = history.steps.len();
         history.recount();
-        let trimmed = history.trim(bounds);
+        let (removed_steps, removed_bytes) = history.trim(bounds);
         Ok(RecordedStep {
             document,
             step: number,
-            trimmed,
+            removed_steps,
+            removed_bytes,
         })
     }
 
@@ -605,7 +684,7 @@ impl StepSink for HistoryStore {
                     .take_while(|step| step.invocation == scope.invocation)
                     .count()
             };
-            self.undo_steps(document, count, documents, TickIndex(0))?;
+            self.undo_steps(document, count, documents, TickIndex(0), false)?;
             if let Some(history) = self.history(document) {
                 history.steps.truncate(history.applied);
                 history.recount();
@@ -619,14 +698,47 @@ impl StepSink for HistoryStore {
     }
 }
 
-/// Runs an undo or a redo until it answers `Done`: a step of many slices stays one step.
-fn run_to_end(
+/// The cut of `document`, taken out of the list.
+fn take_cut(cuts: &mut Vec<Slicing>, document: DocumentId) -> Option<Slicing> {
+    let rank = cuts.iter().position(|cut| cut.document == document)?;
+    Some(cuts.swap_remove(rank))
+}
+
+/// The history of `document`, borrowed apart from the rest of the store.
+fn history_in(
+    histories: &mut [DocumentHistory],
+    document: DocumentId,
+) -> Option<&mut DocumentHistory> {
+    histories
+        .iter_mut()
+        .find(|history| history.document == Some(document))
+}
+
+/// The slice an entry resumes at: the one after the last cut, when the cut is its own.
+fn slice_of(cut: Option<&Slicing>, document: DocumentId, step: StepNumber, undo: bool) -> u32 {
+    cut.filter(|cut| cut.document == document && cut.step == step && cut.undo == undo)
+        .map_or(0, |cut| cut.slice)
+}
+
+/// Runs an undo or a redo from slice `first`: one slice when `slices` (the next slice to
+/// run when it answers `Continue`), every slice to its end otherwise (`None`: done). A step
+/// of many slices stays one step.
+fn run_slices(
     mut slice: impl FnMut(&mut UndoCtx) -> Result<UndoProgress, CommandError>,
     tick: TickIndex,
-) -> Result<(), CommandError> {
-    let mut ctx = UndoCtx { tick };
-    while slice(&mut ctx)? == UndoProgress::Continue {}
-    Ok(())
+    first: u32,
+    slices: bool,
+) -> Result<Option<u32>, CommandError> {
+    let mut ctx = UndoCtx { tick, slice: first };
+    loop {
+        if slice(&mut ctx)? == UndoProgress::Done {
+            return Ok(None);
+        }
+        ctx.slice += 1;
+        if slices {
+            return Ok(Some(ctx.slice));
+        }
+    }
 }
 
 /// The refusal of the selective undo, blocked until the reading of the patents.
