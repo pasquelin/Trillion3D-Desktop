@@ -73,7 +73,8 @@ pub use error::{ReflectError, codes};
 pub use path::{FieldPathOverflow, check_field_paths_fit, resolve, resolve_mut, write_path_names};
 pub use pattern::{PatternError, pattern_is_supported, pattern_matches};
 pub use reader::{
-    NameRule, ReadError, ReflectReader, TextSpan, UnknownFields, UnknownSink, ValueEvent,
+    NameRule, ReadError, ReaderStacks, ReflectReader, TextSpan, UnknownFields, UnknownSink,
+    ValueEvent,
 };
 pub use reflect::{
     Reflect, Reflected, boxed_default, copy_value, desc_of, value_as, value_as_mut, visit_composite,

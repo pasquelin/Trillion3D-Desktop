@@ -14,9 +14,9 @@
 //! | enumeration | the name of a variant without data, as a text; otherwise a table of one key, the name of the variant, whose value is its field (one by rank), the list of its fields (by rank) or the table of its fields (named) |
 //! | list, array, vector, matrix | a list |
 //! | optional value | its value, or nothing (`Null`, or an absent key) |
-//! | world position | a list of three numbers |
+//! | world position | a list of three finite numbers |
 //! | integer | an integer; for 64 bits, also its canonical decimal text |
-//! | float | a finite float, or an integer it holds exactly |
+//! | float | a float, `inf` and `-inf` included (never NaN), or an integer it holds exactly |
 //! | text, name, key of text | a text |
 //! | identity, entity, asset, rate, time code, cell | their text form (a rate also as a whole integer) |
 //!
@@ -39,6 +39,12 @@
 //! A name read follows the rule of the caller (`NameRule`): looked up only, for the
 //! arguments of a command, or interned, for a scene and the settings, once the whole value
 //! is read (`finish`).
+//!
+//! A loader that reads many values lends the same `ReaderStacks` to the reader of each
+//! (`ReflectReader::reusing`): the stacks are emptied, never given back, and the patterns
+//! compiled and the copies made stay for the next values. Past the first values, a reading
+//! allocates nothing of its own: what it allocates is what the value read owns (a text
+//! longer than the one it replaces, an item more in a list).
 
 use core::fmt;
 use std::collections::VecDeque;
@@ -54,11 +60,12 @@ use crate::bounds::{Admitted, FloatValue, Ranges, Refusal, check_count, check_te
 use crate::cell::CellCoords;
 use crate::desc::{
     EXACT_JSON_INTEGER, FieldDesc, LengthRange, NumericRange, TimecodeFormatSource, TypeDesc,
-    TypeKind, ValueKind, field_rank, nearest_float_of_signed, nearest_float_of_unsigned,
+    TypeKind, ValueKind, field_rank, narrow_to_f32, nearest_float_of_signed,
+    nearest_float_of_unsigned,
 };
 use crate::error::ReflectError;
 use crate::path::{resolve, resolve_for_write, write_path_names};
-use crate::pattern::PatternTable;
+use crate::pattern::{PatternCache, PatternError, PatternTable};
 use crate::provided::{BITS_32, BITS_64};
 use crate::reflect::{Reflect, copy_value, timecode_format, value_as, value_as_mut};
 
@@ -489,6 +496,7 @@ enum NameTarget {
 }
 
 /// A name read under `NameRule::Intern`, interned and written once the whole value is read.
+#[derive(Clone, Copy)]
 struct HeldName {
     path: FieldPath,
     peel: u32,
@@ -575,15 +583,14 @@ enum Progress {
     Done,
 }
 
-/// The reader. One per value read; it allocates its frames as the value nests.
-pub struct ReflectReader<'a> {
-    root: &'a mut dyn Reflect,
-    root_desc: &'static TypeDesc,
-    unknown: UnknownFields<'a>,
-    names: NameRule,
-    path: FieldPath,
-    /// Steps that did not fit in the path: while there are some, nothing can be written.
-    overflow: u32,
+/// The memory of a reader, kept from one value to the next: its stacks, the patterns it has
+/// compiled and the copies it reuses. A loader that reads many values, the components of a
+/// scene, lends the same stacks to the reader of each (`ReflectReader::reusing`): each
+/// reader starts from them emptied, their memory kept, so that once the first values have
+/// grown them, a reading allocates nothing of its own. A reader made by
+/// `ReflectReader::new` has stacks of its own, which go with it.
+#[derive(Default)]
+pub struct ReaderStacks {
     frames: Vec<Frame>,
     /// The fields seen in each open table, by words of bits.
     seen: Vec<u64>,
@@ -592,14 +599,88 @@ pub struct ReflectReader<'a> {
     held_names: Vec<HeldName>,
     /// The texts of the held names, one after the other.
     held_name_texts: String,
-    /// The patterns of the fields met, each compiled once.
-    patterns: PatternTable,
+    /// The patterns of the fields met, each compiled once, and kept for the next values;
+    /// made at the first text that has a pattern to match, so that a value without one pays
+    /// nothing for them.
+    patterns: Option<Box<PatternTable>>,
     /// Copies of variants and lists no longer needed, reused for the next of their type: one
-    /// allocation per type and per reading, not per value.
+    /// allocation per type for all the values read with these stacks, not one per value.
     spare_copies: Vec<Box<dyn Reflect>>,
     /// The errors an event brought after the one `push` returned.
     further_errors: VecDeque<ReadError>,
     unknown_name: String,
+}
+
+impl ReaderStacks {
+    /// Empty stacks, which grow with the first values read.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Empties what one value left, its memory kept; the compiled patterns and the spare
+    /// copies stay for the next values.
+    fn clear(&mut self) {
+        self.frames.clear();
+        self.seen.clear();
+        self.held_timecodes.clear();
+        self.saved_formats.clear();
+        self.held_names.clear();
+        self.held_name_texts.clear();
+        self.further_errors.clear();
+        self.unknown_name.clear();
+    }
+}
+
+/// The stacks a reader works in: those the caller lends for many values, or else its own,
+/// which stay empty while stacks are lent.
+#[derive(Default)]
+struct Stacks<'a> {
+    own: ReaderStacks,
+    lent: Option<&'a mut ReaderStacks>,
+}
+
+impl core::ops::Deref for Stacks<'_> {
+    type Target = ReaderStacks;
+
+    fn deref(&self) -> &ReaderStacks {
+        match &self.lent {
+            Some(lent) => lent,
+            None => &self.own,
+        }
+    }
+}
+
+impl core::ops::DerefMut for Stacks<'_> {
+    fn deref_mut(&mut self) -> &mut ReaderStacks {
+        match &mut self.lent {
+            Some(lent) => lent,
+            None => &mut self.own,
+        }
+    }
+}
+
+/// The patterns of the stacks, made the first time a text has a pattern to match.
+struct LazyPatterns<'s>(&'s mut Option<Box<PatternTable>>);
+
+impl PatternCache for LazyPatterns<'_> {
+    fn matches(&mut self, pattern: &'static str, text: &str) -> Result<bool, PatternError> {
+        self.0
+            .get_or_insert_with(Box::default)
+            .matches(pattern, text)
+    }
+}
+
+/// The reader of one value. Its stacks grow as the value nests: its own (`new`), or stacks
+/// lent from one value to the next (`reusing`), which then cost no allocation per value.
+pub struct ReflectReader<'a> {
+    root: &'a mut dyn Reflect,
+    root_desc: &'static TypeDesc,
+    unknown: UnknownFields<'a>,
+    names: NameRule,
+    path: FieldPath,
+    /// Steps that did not fit in the path: while there are some, nothing can be written.
+    overflow: u32,
+    stacks: Stacks<'a>,
     progress: Progress,
     /// The 64-bit integers in the one form of the schema of the commands (JSON): a decimal
     /// text past ±2⁵³, a number within. Off: both forms are read (the text form of a file).
@@ -616,8 +697,34 @@ impl<'a> ReflectReader<'a> {
     }
 
     /// A reader that fills `target`, a part of its value of departure, does with unknown
-    /// fields what `unknown` says, and with names what `names` says.
+    /// fields what `unknown` says, and with names what `names` says; in stacks of its own.
     pub fn new(target: &'a mut dyn Reflect, unknown: UnknownFields<'a>, names: NameRule) -> Self {
+        Self::with_stacks(target, unknown, names, Stacks::default())
+    }
+
+    /// The same reader, in the stacks `stacks`, lent for this value and kept by the caller
+    /// for the next: emptied first, their memory and their compiled patterns kept. Whatever
+    /// the reading leaves in them is emptied by the next reader they are lent to.
+    pub fn reusing(
+        target: &'a mut dyn Reflect,
+        unknown: UnknownFields<'a>,
+        names: NameRule,
+        stacks: &'a mut ReaderStacks,
+    ) -> Self {
+        stacks.clear();
+        let stacks = Stacks {
+            own: ReaderStacks::default(),
+            lent: Some(stacks),
+        };
+        Self::with_stacks(target, unknown, names, stacks)
+    }
+
+    fn with_stacks(
+        target: &'a mut dyn Reflect,
+        unknown: UnknownFields<'a>,
+        names: NameRule,
+        stacks: Stacks<'a>,
+    ) -> Self {
         let root_desc = target.type_desc();
         Self {
             root: target,
@@ -626,16 +733,7 @@ impl<'a> ReflectReader<'a> {
             names,
             path: FieldPath::EMPTY,
             overflow: 0,
-            frames: Vec::new(),
-            seen: Vec::new(),
-            held_timecodes: Vec::new(),
-            saved_formats: Vec::new(),
-            held_names: Vec::new(),
-            held_name_texts: String::new(),
-            patterns: PatternTable::default(),
-            spare_copies: Vec::new(),
-            further_errors: VecDeque::new(),
-            unknown_name: String::new(),
+            stacks,
             progress: Progress::Waiting,
             one_integer_form: false,
         }
@@ -648,7 +746,7 @@ impl<'a> ReflectReader<'a> {
 
     /// Reads one event at `span`. An error refuses one value; the reader skips it and goes on.
     pub fn push(&mut self, event: ValueEvent<'_>, span: TextSpan) -> Result<(), ReadError> {
-        let Some(top) = self.frames.len().checked_sub(1) else {
+        let Some(top) = self.stacks.frames.len().checked_sub(1) else {
             if self.progress == Progress::Done || !event.begins_value() {
                 return Err(self.unexpected(span));
             }
@@ -657,7 +755,7 @@ impl<'a> ReflectReader<'a> {
             self.after_value();
             return result;
         };
-        match self.frames[top].shape {
+        match self.stacks.frames[top].shape {
             Shape::Skip { .. } => self.push_skip(top, event, span),
             Shape::Table { .. } => self.push_table(top, event, span),
             Shape::Variant { .. } => self.push_variant(top, event, span),
@@ -671,7 +769,7 @@ impl<'a> ReflectReader<'a> {
     /// composite that ends refuses each time code and format that does not fit, after the
     /// error of its end. `None` once all are given.
     pub fn next_error(&mut self) -> Option<ReadError> {
-        self.further_errors.pop_front()
+        self.stacks.further_errors.pop_front()
     }
 
     /// Ends the reading: the whole value must have been read. The names held
@@ -681,9 +779,10 @@ impl<'a> ReflectReader<'a> {
         if self.progress != Progress::Done {
             return Err(self.unexpected(TextSpan::NONE));
         }
-        let held = core::mem::take(&mut self.held_names);
         let mut first = Ok(());
-        for name in held {
+        let mut at = 0;
+        while let Some(&name) = self.stacks.held_names.get(at) {
+            at += 1;
             let written = self.write_held_name(&name);
             if first.is_ok() {
                 first = written;
@@ -701,6 +800,7 @@ impl<'a> ReflectReader<'a> {
             admitted,
         };
         let text = self
+            .stacks
             .held_name_texts
             .get(held.start..held.end)
             .unwrap_or_default();
@@ -802,7 +902,7 @@ impl<'a> ReflectReader<'a> {
 
     /// After a value of the root completed, or a frame closed: done when nothing is open.
     fn after_value(&mut self) {
-        if self.frames.is_empty() && self.progress == Progress::Reading {
+        if self.stacks.frames.is_empty() && self.progress == Progress::Reading {
             self.progress = Progress::Done;
         }
     }
@@ -824,24 +924,19 @@ impl<'a> ReflectReader<'a> {
     /// Passes over the rest of the value that `event` begins, when it opens a table or a list.
     fn pass_over(&mut self, event: ValueEvent<'_>, span: TextSpan) {
         if event.opens() {
-            self.frames.push(Frame {
-                shape: Shape::Skip {
-                    depth: 1,
-                    started: true,
-                    keep: false,
-                },
-                steps: 0,
-                start: span,
-                undo: Undo::Nothing,
-                marks: self.marks(),
-            });
+            let skip = Shape::Skip {
+                depth: 1,
+                started: true,
+                keep: false,
+            };
+            self.open(skip, 0, span, Undo::Nothing);
         }
     }
 
     /// Opens a frame for the value that `event` begins.
     fn open(&mut self, shape: Shape, steps: u32, span: TextSpan, undo: Undo) {
         let marks = self.marks();
-        self.frames.push(Frame {
+        self.stacks.frames.push(Frame {
             shape,
             steps,
             start: span,
@@ -853,9 +948,9 @@ impl<'a> ReflectReader<'a> {
     /// What is held now.
     fn marks(&self) -> Marks {
         Marks {
-            names: self.held_names.len(),
-            texts: self.held_name_texts.len(),
-            timecodes: self.held_timecodes.len(),
+            names: self.stacks.held_names.len(),
+            texts: self.stacks.held_name_texts.len(),
+            timecodes: self.stacks.held_timecodes.len(),
         }
     }
 
@@ -875,7 +970,7 @@ impl<'a> ReflectReader<'a> {
                 if let Ok(target) = self.target_at(&path, peel) {
                     copy_value(target, &*copy).ok();
                 }
-                self.spare_copies.push(copy);
+                self.stacks.spare_copies.push(copy);
             }
         }
     }
@@ -884,7 +979,7 @@ impl<'a> ReflectReader<'a> {
     fn discard(&mut self, undo: Undo) {
         match undo {
             Undo::Variant { undo, .. } => self.recycle(undo),
-            Undo::Restore { copy, .. } => self.spare_copies.push(copy),
+            Undo::Restore { copy, .. } => self.stacks.spare_copies.push(copy),
             Undo::Nothing | Undo::Empty { .. } => {}
         }
     }
@@ -895,11 +990,12 @@ impl<'a> ReflectReader<'a> {
     fn copy_at_path(&mut self, desc: &'static TypeDesc, peel: u32) -> Option<Box<dyn Reflect>> {
         let make = desc.default_value?;
         let mut copy = match self
+            .stacks
             .spare_copies
             .iter()
             .position(|spare| spare.type_desc().same_type(desc))
         {
-            Some(at) => self.spare_copies.swap_remove(at),
+            Some(at) => self.stacks.spare_copies.swap_remove(at),
             None => make(),
         };
         let copied = match self.target(peel) {
@@ -909,7 +1005,7 @@ impl<'a> ReflectReader<'a> {
         if copied {
             Some(copy)
         } else {
-            self.spare_copies.push(copy);
+            self.stacks.spare_copies.push(copy);
             None
         }
     }
@@ -917,12 +1013,12 @@ impl<'a> ReflectReader<'a> {
     /// The frame at `top` ends refused: its value is put back as it was, and the names held
     /// inside it, which no longer have a place, go.
     fn undo_frame(&mut self, top: usize) {
-        let undo = core::mem::replace(&mut self.frames[top].undo, Undo::Nothing);
+        let undo = core::mem::replace(&mut self.stacks.frames[top].undo, Undo::Nothing);
         if !matches!(undo, Undo::Nothing) {
-            let marks = self.frames[top].marks;
-            self.held_names.truncate(marks.names);
-            self.held_name_texts.truncate(marks.texts);
-            self.held_timecodes.truncate(marks.timecodes);
+            let marks = self.stacks.frames[top].marks;
+            self.stacks.held_names.truncate(marks.names);
+            self.stacks.held_name_texts.truncate(marks.texts);
+            self.stacks.held_timecodes.truncate(marks.timecodes);
         }
         self.undo(undo);
     }
@@ -930,15 +1026,15 @@ impl<'a> ReflectReader<'a> {
     /// A copy of a variant no longer needed: kept for the next one of its type.
     fn recycle(&mut self, undo: VariantUndo) {
         if let VariantUndo::Copy(copy) = undo {
-            self.spare_copies.push(copy);
+            self.stacks.spare_copies.push(copy);
         }
     }
 
     /// The frame of a table of `fields`, with no field seen.
     fn table(&mut self, fields: &'static [FieldDesc], peel: u32) -> Shape {
-        let seen_at = self.seen.len();
+        let seen_at = self.stacks.seen.len();
         let words = fields.len().div_ceil(u64::BITS as usize);
-        self.seen.resize(seen_at + words, 0);
+        self.stacks.seen.resize(seen_at + words, 0);
         Shape::Table {
             fields,
             seen_at,
@@ -949,13 +1045,13 @@ impl<'a> ReflectReader<'a> {
 
     /// Closes the frame at `top`: its seen fields, its held time codes and its steps go.
     fn close(&mut self, top: usize) {
-        if let Some(frame) = self.frames.pop() {
+        if let Some(frame) = self.stacks.frames.pop() {
             if let Shape::Table { seen_at, .. } = frame.shape {
-                self.seen.truncate(seen_at);
+                self.stacks.seen.truncate(seen_at);
             }
             self.discard(frame.undo);
-            self.held_timecodes.retain(|held| held.frame < top);
-            self.saved_formats.retain(|saved| saved.frame < top);
+            self.stacks.held_timecodes.retain(|held| held.frame < top);
+            self.stacks.saved_formats.retain(|saved| saved.frame < top);
             self.pop_steps(frame.steps);
         }
         self.after_value();
@@ -972,7 +1068,7 @@ impl<'a> ReflectReader<'a> {
         let error = self.unexpected(span);
         if let Shape::Table {
             awaiting: Some(_), ..
-        } = self.frames[top].shape
+        } = self.stacks.frames[top].shape
         {
             // The key read had no value: its step goes.
             self.pop_steps(1);
@@ -980,11 +1076,11 @@ impl<'a> ReflectReader<'a> {
         // The time codes held for a composite that ends here are checked and written as at
         // its end; their errors follow that of the event out of place (`next_error`).
         if let Shape::Table { fields, peel, .. } | Shape::Ranked { fields, peel, .. } =
-            self.frames[top].shape
+            self.stacks.frames[top].shape
         {
-            let queued = self.further_errors.len();
+            let queued = self.stacks.further_errors.len();
             if let Err(checked) = self.check_timecodes(top, fields, peel) {
-                self.further_errors.insert(queued, checked);
+                self.stacks.further_errors.insert(queued, checked);
             }
         }
         self.undo_frame(top);
@@ -998,12 +1094,12 @@ impl<'a> ReflectReader<'a> {
 
     /// Turns the frame at `top` into a skip of the rest of its value, `depth` levels deep.
     fn resync(&mut self, top: usize, depth: u32) {
-        if let Shape::Table { seen_at, .. } = self.frames[top].shape {
-            self.seen.truncate(seen_at);
+        if let Shape::Table { seen_at, .. } = self.stacks.frames[top].shape {
+            self.stacks.seen.truncate(seen_at);
         }
-        self.held_timecodes.retain(|held| held.frame < top);
-        self.saved_formats.retain(|saved| saved.frame < top);
-        self.frames[top].shape = Shape::Skip {
+        self.stacks.held_timecodes.retain(|held| held.frame < top);
+        self.stacks.saved_formats.retain(|saved| saved.frame < top);
+        self.stacks.frames[top].shape = Shape::Skip {
             depth,
             started: true,
             keep: false,
@@ -1021,21 +1117,21 @@ impl<'a> ReflectReader<'a> {
             mut depth,
             mut started,
             keep,
-        } = self.frames[top].shape
+        } = self.stacks.frames[top].shape
         else {
             return Ok(());
         };
         if !started {
             if !event.begins_value() {
                 // A key without its value: the frame that holds it resynchronizes.
-                self.frames.pop();
+                self.stacks.frames.pop();
                 return match top.checked_sub(1) {
                     Some(parent) => self.misplaced(parent, event, span),
                     None => Err(self.unexpected(span)),
                 };
             }
             started = true;
-            self.frames[top].start = span;
+            self.stacks.frames[top].start = span;
         }
         if event.opens() {
             depth += 1;
@@ -1043,18 +1139,18 @@ impl<'a> ReflectReader<'a> {
             depth = depth.saturating_sub(1);
         }
         if depth > 0 {
-            self.frames[top].shape = Shape::Skip {
+            self.stacks.frames[top].shape = Shape::Skip {
                 depth,
                 started,
                 keep,
             };
             return Ok(());
         }
-        let start = self.frames[top].start;
+        let start = self.stacks.frames[top].start;
         if keep && let UnknownFields::Keep(sink) = &mut self.unknown {
-            sink.keep(&self.path, &self.unknown_name, start.through(span));
+            sink.keep(&self.path, &self.stacks.unknown_name, start.through(span));
         }
-        if let Some(frame) = self.frames.pop() {
+        if let Some(frame) = self.stacks.frames.pop() {
             self.pop_steps(frame.steps);
         }
         self.after_value();
@@ -1063,17 +1159,12 @@ impl<'a> ReflectReader<'a> {
 
     /// Passes over the next value, kept for the sink when `keep`.
     fn skip_next(&mut self, keep: bool, span: TextSpan) {
-        self.frames.push(Frame {
-            shape: Shape::Skip {
-                depth: 0,
-                started: false,
-                keep,
-            },
-            steps: 0,
-            start: span,
-            undo: Undo::Nothing,
-            marks: self.marks(),
-        });
+        let skip = Shape::Skip {
+            depth: 0,
+            started: false,
+            keep,
+        };
+        self.open(skip, 0, span, Undo::Nothing);
     }
 
     // ---- values -------------------------------------------------------------------------
@@ -1276,7 +1367,7 @@ impl<'a> ReflectReader<'a> {
             seen_at,
             awaiting,
             peel,
-        } = self.frames[top].shape
+        } = self.stacks.frames[top].shape
         else {
             return Ok(());
         };
@@ -1284,7 +1375,7 @@ impl<'a> ReflectReader<'a> {
             if !event.begins_value() {
                 return self.misplaced(top, event, span);
             }
-            self.frames[top].shape = Shape::Table {
+            self.stacks.frames[top].shape = Shape::Table {
                 fields,
                 seen_at,
                 awaiting: None,
@@ -1303,15 +1394,15 @@ impl<'a> ReflectReader<'a> {
                 };
                 let word = seen_at + rank / u64::BITS as usize;
                 let bit = 1u64 << (rank % u64::BITS as usize);
-                if self.seen[word] & bit != 0 {
+                if self.stacks.seen[word] & bit != 0 {
                     self.push_step(rank);
                     let refused = self.refuse_next(bare(ReflectError::DuplicateField), span);
                     self.pop_steps(1);
                     return refused;
                 }
-                self.seen[word] |= bit;
+                self.stacks.seen[word] |= bit;
                 self.push_step(rank);
-                self.frames[top].shape = Shape::Table {
+                self.stacks.frames[top].shape = Shape::Table {
                     fields,
                     seen_at,
                     awaiting: Some(rank),
@@ -1333,8 +1424,8 @@ impl<'a> ReflectReader<'a> {
         match self.unknown {
             UnknownFields::Refuse => self.refuse_next(bare(ReflectError::NoSuchField), span),
             UnknownFields::Keep(_) => {
-                self.unknown_name.clear();
-                self.unknown_name.push_str(name);
+                self.stacks.unknown_name.clear();
+                self.stacks.unknown_name.push_str(name);
                 self.skip_next(true, span);
                 Ok(())
             }
@@ -1363,7 +1454,7 @@ impl<'a> ReflectReader<'a> {
             .ok()
             .and_then(|value| value_as::<TimecodeFormat>(&*value).copied())
         {
-            self.saved_formats.push(SavedFormat {
+            self.stacks.saved_formats.push(SavedFormat {
                 frame: top,
                 rank,
                 format,
@@ -1385,9 +1476,14 @@ impl<'a> ReflectReader<'a> {
         peel: u32,
     ) -> Result<(), ReadError> {
         let mut first = Ok(());
-        if self.saved_formats.iter().any(|saved| saved.frame == top) {
+        if self
+            .stacks
+            .saved_formats
+            .iter()
+            .any(|saved| saved.frame == top)
+        {
             let mut at = 0;
-            while let Some(&saved) = self.saved_formats.get(at) {
+            while let Some(&saved) = self.stacks.saved_formats.get(at) {
                 at += 1;
                 if saved.frame == top && !self.format_fits_its_time_codes(top, fields, peel, saved)
                 {
@@ -1396,10 +1492,15 @@ impl<'a> ReflectReader<'a> {
                 }
             }
         }
-        if self.held_timecodes.iter().any(|held| held.frame == top) {
+        if self
+            .stacks
+            .held_timecodes
+            .iter()
+            .any(|held| held.frame == top)
+        {
             // The held time codes stay in the table: the frame closed next drops them.
             let mut at = 0;
-            while let Some(&held) = self.held_timecodes.get(at) {
+            while let Some(&held) = self.stacks.held_timecodes.get(at) {
                 at += 1;
                 if held.frame != top {
                     continue;
@@ -1435,7 +1536,7 @@ impl<'a> ReflectReader<'a> {
             if first.is_ok() {
                 *first = Err(error);
             } else {
-                self.further_errors.push_back(error);
+                self.stacks.further_errors.push_back(error);
             }
         }
     }
@@ -1469,6 +1570,7 @@ impl<'a> ReflectReader<'a> {
                 return true;
             }
             let held = self
+                .stacks
                 .held_timecodes
                 .iter()
                 .filter(|held| held.frame == top && held.rank == rank);
@@ -1527,6 +1629,7 @@ impl<'a> ReflectReader<'a> {
     /// it had before the document.
     fn restore_format(&mut self, top: usize, format_rank: usize) -> Result<(), ReadError> {
         let saved = self
+            .stacks
             .saved_formats
             .iter()
             .find(|saved| saved.frame == top && saved.rank == format_rank)
@@ -1536,7 +1639,7 @@ impl<'a> ReflectReader<'a> {
             // The value it had a moment ago: putting it back cannot be refused.
             self.write(0, |target| target.set_from(&saved.format)).ok();
         }
-        let span = saved.map_or(self.frames[top].start, |saved| saved.span);
+        let span = saved.map_or(self.stacks.frames[top].start, |saved| saved.span);
         let error = self.error(
             Refusal::new(
                 ReflectError::TextInvalid,
@@ -1554,11 +1657,11 @@ impl<'a> ReflectReader<'a> {
         event: ValueEvent<'_>,
         span: TextSpan,
     ) -> Result<(), ReadError> {
-        let Shape::Variant { desc, stage, peel } = self.frames[top].shape else {
+        let Shape::Variant { desc, stage, peel } = self.stacks.frames[top].shape else {
             return Ok(());
         };
         let set_stage = |reader: &mut Self, stage| {
-            reader.frames[top].shape = Shape::Variant { desc, stage, peel };
+            reader.stacks.frames[top].shape = Shape::Variant { desc, stage, peel };
         };
         match stage {
             VariantStage::Key => match event {
@@ -1622,7 +1725,7 @@ impl<'a> ReflectReader<'a> {
         let owner = self.path;
         let current = self.target(peel).map(|target| target.variant_rank());
         self.push_step(rank);
-        self.frames[top].steps += 1;
+        self.stacks.frames[top].steps += 1;
         let current = match current {
             Ok(current) => current,
             Err(error) => return self.fail(event, span, 0, bare(error)),
@@ -1652,7 +1755,7 @@ impl<'a> ReflectReader<'a> {
                     .and_then(|target| target.select_variant(rank))
                 {
                     if let Shape::Table { seen_at, .. } = opened {
-                        self.seen.truncate(seen_at);
+                        self.stacks.seen.truncate(seen_at);
                     }
                     self.recycle(undo);
                     return self.fail(event, span, 0, bare(error));
@@ -1701,13 +1804,13 @@ impl<'a> ReflectReader<'a> {
             VariantUndo::Nothing
         };
         self.push_step(0);
-        let depth = self.frames.len();
+        let depth = self.stacks.frames.len();
         let result = self.begin_value(slot, event, span, 1);
         if result.is_err() {
             self.restore_variant(&owner, peel, undo);
         } else if matches!(undo, VariantUndo::Nothing) {
             // Nothing to put back: an optional value the frame filled stays its undo.
-        } else if let Some(frame) = self.frames.get_mut(depth) {
+        } else if let Some(frame) = self.stacks.frames.get_mut(depth) {
             // The frame opened for the value puts the variant back if it ends refused.
             frame.undo = Undo::Variant { owner, peel, undo };
         } else {
@@ -1767,11 +1870,12 @@ impl<'a> ReflectReader<'a> {
             return VariantUndo::Nothing;
         };
         let mut copy = match self
+            .stacks
             .spare_copies
             .iter()
             .position(|spare| spare.type_desc().same_type(desc))
         {
-            Some(at) => self.spare_copies.swap_remove(at),
+            Some(at) => self.stacks.spare_copies.swap_remove(at),
             None => make(),
         };
         let copied = match self.target_at(owner, peel) {
@@ -1781,7 +1885,7 @@ impl<'a> ReflectReader<'a> {
         if copied {
             VariantUndo::Copy(copy)
         } else {
-            self.spare_copies.push(copy);
+            self.stacks.spare_copies.push(copy);
             VariantUndo::Nothing
         }
     }
@@ -1821,13 +1925,13 @@ impl<'a> ReflectReader<'a> {
             overflowed,
             peel,
             rank,
-        } = self.frames[top].shape
+        } = self.stacks.frames[top].shape
         else {
             return Ok(());
         };
         let count = if fixed.is_some() { next } else { written };
         if event == ValueEvent::ListEnd {
-            let start = self.frames[top].start;
+            let start = self.stacks.frames[top].start;
             let counted = match fixed {
                 Some(fixed) if next < fixed => Err(bare(ReflectError::TooShort)),
                 // Past the count: refused at the first item too many, once.
@@ -1850,7 +1954,7 @@ impl<'a> ReflectReader<'a> {
             length.is_some_and(|length| usize::try_from(length.max).is_ok_and(|max| count >= max));
         if let Shape::Items {
             next, overflowed, ..
-        } = &mut self.frames[top].shape
+        } = &mut self.stacks.frames[top].shape
         {
             *next += 1;
             *overflowed |= past_fixed || past_length;
@@ -1897,7 +2001,7 @@ impl<'a> ReflectReader<'a> {
         let result = self.begin_value(slot, event, span, 1);
         // A world position is added at its end, and counted then.
         let added_later = matches!(
-            self.frames.get(top + 1).map(|frame| &frame.shape),
+            self.stacks.frames.get(top + 1).map(|frame| &frame.shape),
             Some(Shape::Position {
                 append: Some(_),
                 ..
@@ -1906,7 +2010,7 @@ impl<'a> ReflectReader<'a> {
         match result {
             Ok(()) if added_later => {}
             Ok(()) => {
-                if let Shape::Items { written, .. } = &mut self.frames[top].shape {
+                if let Shape::Items { written, .. } = &mut self.stacks.frames[top].shape {
                     *written += 1;
                 }
             }
@@ -1930,12 +2034,12 @@ impl<'a> ReflectReader<'a> {
             next,
             overflowed,
             peel,
-        } = self.frames[top].shape
+        } = self.stacks.frames[top].shape
         else {
             return Ok(());
         };
         if event == ValueEvent::ListEnd {
-            let start = self.frames[top].start;
+            let start = self.stacks.frames[top].start;
             let counted = if next < fields.len() {
                 Err(self.error(bare(ReflectError::TooShort), start.through(span)))
             } else {
@@ -1952,7 +2056,7 @@ impl<'a> ReflectReader<'a> {
             return self.misplaced(top, event, span);
         }
         let Some(field) = fields.get(next) else {
-            self.frames[top].shape = Shape::Ranked {
+            self.stacks.frames[top].shape = Shape::Ranked {
                 fields,
                 next: next + 1,
                 overflowed: true,
@@ -1965,7 +2069,7 @@ impl<'a> ReflectReader<'a> {
             }
             return self.fail(event, span, 0, bare(ReflectError::TooLong));
         };
-        self.frames[top].shape = Shape::Ranked {
+        self.stacks.frames[top].shape = Shape::Ranked {
             fields,
             next: next + 1,
             overflowed,
@@ -1988,12 +2092,12 @@ impl<'a> ReflectReader<'a> {
             ranges,
             peel,
             append,
-        } = self.frames[top].shape
+        } = self.stacks.frames[top].shape
         else {
             return Ok(());
         };
         if event == ValueEvent::ListEnd {
-            let start = self.frames[top].start;
+            let start = self.stacks.frames[top].start;
             let result = if count == values.len() {
                 let position = WorldPosition::from_array(values);
                 let written = match append {
@@ -2021,7 +2125,7 @@ impl<'a> ReflectReader<'a> {
             if result.is_ok()
                 && append.is_some()
                 && let Some(Shape::Items { written, .. }) =
-                    self.frames.last_mut().map(|frame| &mut frame.shape)
+                    self.stacks.frames.last_mut().map(|frame| &mut frame.shape)
             {
                 *written += 1;
             }
@@ -2050,7 +2154,7 @@ impl<'a> ReflectReader<'a> {
         };
         match checked {
             Ok(()) => {
-                self.frames[top].shape = Shape::Position {
+                self.stacks.frames[top].shape = Shape::Position {
                     values,
                     count: count + 1,
                     ranges,
@@ -2089,7 +2193,7 @@ impl<'a> ReflectReader<'a> {
                     slot.length(),
                     slot.pattern(),
                     text,
-                    &mut self.patterns,
+                    &mut LazyPatterns(&mut self.stacks.patterns),
                 )?;
                 Ok(Carrier::Text(text))
             }
@@ -2099,7 +2203,7 @@ impl<'a> ReflectReader<'a> {
                     slot.length(),
                     slot.pattern(),
                     text,
-                    &mut self.patterns,
+                    &mut LazyPatterns(&mut self.stacks.patterns),
                 )?;
                 match self.names {
                     NameRule::Intern => Ok(Carrier::NameText(text)),
@@ -2164,14 +2268,14 @@ impl<'a> ReflectReader<'a> {
             {
                 // Held until the end of the composite that holds the field, or the list
                 // field the time code is an item of.
-                let top = self.frames.len().checked_sub(1);
-                let owner = top.and_then(|top| match self.frames[top].shape {
+                let top = self.stacks.frames.len().checked_sub(1);
+                let owner = top.and_then(|top| match self.stacks.frames[top].shape {
                     Shape::Items { .. } => top.checked_sub(1),
                     _ => Some(top),
                 });
                 let owner = owner.filter(|&owner| {
                     matches!(
-                        self.frames[owner].shape,
+                        self.stacks.frames[owner].shape,
                         Shape::Table { .. } | Shape::Ranked { .. }
                     )
                 });
@@ -2180,11 +2284,12 @@ impl<'a> ReflectReader<'a> {
                         Some(list) => Place::Push(list, slot.peel),
                         None => Place::Set(self.path, slot.peel),
                     };
-                    self.held_timecodes.push(HeldTimecode {
+                    let path = self.error_path();
+                    self.stacks.held_timecodes.push(HeldTimecode {
                         frame,
                         rank,
                         place,
-                        path: self.error_path(),
+                        path,
                         timecode,
                         drop_frame,
                         span,
@@ -2199,14 +2304,15 @@ impl<'a> ReflectReader<'a> {
 
     /// Holds a name until the whole value is read.
     fn hold_name(&mut self, target: NameTarget, peel: u32, text: &str, span: TextSpan) {
-        let start = self.held_name_texts.len();
-        self.held_name_texts.push_str(text);
-        self.held_names.push(HeldName {
+        let start = self.stacks.held_name_texts.len();
+        self.stacks.held_name_texts.push_str(text);
+        let end = self.stacks.held_name_texts.len();
+        self.stacks.held_names.push(HeldName {
             path: self.path,
             peel,
             target,
             start,
-            end: self.held_name_texts.len(),
+            end,
             span,
         });
     }
@@ -2294,8 +2400,14 @@ fn read_int<'t>(
     }
 }
 
-/// Reads a float of `bits`: a finite float, or an integer it holds exactly.
+/// Reads a float of `bits`: a finite float, an infinity, or an integer it holds exactly.
+/// NaN is refused.
 fn read_float<'t>(slot: Slot, bits: u8, event: ValueEvent<'_>) -> Result<Carrier<'t>, Refusal> {
+    if let ValueEvent::Float(value) = event
+        && value.is_infinite()
+    {
+        return read_infinity(slot.ranges(), bits, value);
+    }
     let exact_limit = if bits == BITS_32 {
         EXACT_F32_INTEGER
     } else {
@@ -2323,6 +2435,31 @@ fn read_float<'t>(slot: Slot, bits: u8, event: ValueEvent<'_>) -> Result<Carrier
     Ok(match slot.ranges().check_float(bits, value)? {
         FloatValue::Wide(value) => Carrier::Wide(value),
         FloatValue::Narrow(value) => Carrier::Narrow(value),
+    })
+}
+
+/// Reads an infinity given as such: kept at either width, refused only by a range of the
+/// field, or of a wrapper around it, that does not hold it. A finite float past the width
+/// of its field is not one, and stays refused (`Ranges::check_float`).
+fn read_infinity<'t>(ranges: Ranges, bits: u8, value: f64) -> Result<Carrier<'t>, Refusal> {
+    let narrow = bits == BITS_32;
+    for range in [ranges.outer, ranges.field].into_iter().flatten() {
+        let range = if narrow {
+            range.narrowed_to_f32()
+        } else {
+            range
+        };
+        if !range.contains_float(value) {
+            return Err(Refusal::new(
+                ReflectError::OutOfRange,
+                Admitted::Range(range),
+            ));
+        }
+    }
+    Ok(if narrow {
+        Carrier::Narrow(narrow_to_f32(value))
+    } else {
+        Carrier::Wide(value)
     })
 }
 

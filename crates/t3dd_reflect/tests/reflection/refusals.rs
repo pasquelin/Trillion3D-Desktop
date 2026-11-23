@@ -188,20 +188,74 @@ fn a_wrapper_of_an_optional_value_reads_nothing() {
 }
 
 #[test]
-fn floats_are_finite_and_checked_at_their_width() -> Outcome {
-    for refused in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+fn floats_keep_their_infinities_and_are_checked_at_their_width() -> Outcome {
+    // NaN is refused at both widths, and leaves the field as it was.
+    let mut wide = 1.0f64;
+    let errors = read_into(&mut wide, &[E::Float(f64::NAN)]);
+    assert_eq!(errors[0].error, ReflectError::OutOfRange);
+    assert_eq!(wide, 1.0);
+    let mut narrow = 1.0f32;
+    let errors = read_into(&mut narrow, &[E::Float(f64::NAN)]);
+    assert_eq!(errors[0].error, ReflectError::OutOfRange);
+    assert_eq!(narrow, 1.0);
+    assert_eq!(
+        check_bounds(&TRACK_FIELDS[7], &f64::NAN),
+        Err(ReflectError::OutOfRange)
+    );
+    // An infinity is kept at both widths: a scene keeps one and reads it back
+    // (docs/design/ecs.md, amendment 17).
+    for infinity in [f64::INFINITY, f64::NEG_INFINITY] {
         let mut wide = 1.0f64;
-        let errors = read_into(&mut wide, &[E::Float(refused)]);
-        assert_eq!(errors[0].error, ReflectError::OutOfRange, "{refused}");
-        assert_eq!(wide, 1.0);
+        assert_eq!(read_into(&mut wide, &[E::Float(infinity)]), []);
+        assert_eq!(wide, infinity);
         let mut narrow = 1.0f32;
-        let errors = read_into(&mut narrow, &[E::Float(refused)]);
-        assert_eq!(errors[0].error, ReflectError::OutOfRange, "{refused}");
+        assert_eq!(read_into(&mut narrow, &[E::Float(infinity)]), []);
+        assert_eq!(f64::from(narrow), infinity);
+        // The items of a list and the value of an optional value, the same.
+        let mut floats: Vec<f32> = Vec::new();
+        let list = [E::ListStart, E::Float(infinity), E::Float(2.0), E::ListEnd];
+        assert_eq!(read_into(&mut floats, &list), []);
+        assert_eq!(floats, [narrow, 2.0]);
+        let mut lift: Option<f64> = None;
+        assert_eq!(read_into(&mut lift, &[E::Float(infinity)]), []);
+        assert_eq!(lift, Some(infinity));
+        // A range of the field that does not hold it refuses it, and says the range.
+        let mut track = Track::default();
+        let before = track.gain;
+        let errors = read_into(&mut track, &one_field("gain", &[E::Float(infinity)]));
         assert_eq!(
-            check_bounds(&TRACK_FIELDS[7], &refused),
+            (errors[0].error, errors[0].path, errors[0].admitted),
+            (
+                ReflectError::OutOfRange,
+                path(&[7])?,
+                Admitted::Range(NumericRange::Float {
+                    min: 0.0,
+                    max: f64::from(0.1f32)
+                })
+            )
+        );
+        assert_eq!(track.gain.to_bits(), before.to_bits());
+        // A position in the world stays finite.
+        let origin = [
+            E::ListStart,
+            E::Float(0.0),
+            E::Float(infinity),
+            E::Float(0.0),
+            E::ListEnd,
+        ];
+        let errors = read_into(&mut track, &one_field("origin", &origin));
+        assert_eq!(errors[0].error, ReflectError::OutOfRange);
+        // Written by path, it has no text in JSON: refused (amendment 3).
+        assert_eq!(
+            check_bounds(&TRACK_FIELDS[7], &infinity),
             Err(ReflectError::OutOfRange)
         );
     }
+    // A finite float past the width of 32 bits is no infinity: refused, not rounded to one.
+    let mut narrow = 1.0f32;
+    let errors = read_into(&mut narrow, &[E::Float(1e39)]);
+    assert_eq!(errors[0].error, ReflectError::OutOfRange);
+    assert_eq!(narrow, 1.0);
     // A 32-bit field keeps its value narrowed: 0.1 narrowed is just above 0.1, and the bound
     // narrowed the same way keeps it; what narrows above the bound is refused.
     let mut track = Track::default();

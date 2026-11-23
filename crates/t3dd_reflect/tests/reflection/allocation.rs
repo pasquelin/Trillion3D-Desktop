@@ -1,20 +1,21 @@
 //! A write of a scalar through the reflection allocates nothing (docs/design/ecs.md §3.14
-//! and §12): by path, by the reader, and the checks and walks around it. Counted on this
-//! thread only, so the other tests running meanwhile do not count.
+//! and §12): by path, by the reader, and the checks and walks around it; and a reader whose
+//! stacks are lent from one value to the next allocates nothing of its own (amendment 17).
+//! Counted on this thread only, so the other tests running meanwhile do not count.
 
 use core::fmt;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use t3dd_base::FieldPath;
 use t3dd_reflect::{
-    FieldDesc, NameRule, Reflect, ReflectError, ReflectReader, Reflected, TextSpan, TypeDesc,
-    UnknownFields, ValueEvent as E, ValueKind, ValueVisitor, check_bounds, resolve, resolve_mut,
-    visit_composite, write_path_names,
+    FieldDesc, NameRule, ReaderStacks, Reflect, ReflectError, ReflectReader, Reflected, TextSpan,
+    TypeDesc, UnknownFields, UnknownSink, ValueEvent as E, ValueKind, ValueVisitor, check_bounds,
+    resolve, resolve_mut, visit_composite, write_path_names,
 };
 
 use crate::Outcome;
 use crate::kinds::kinds_sample;
-use crate::reader::{path, spawn_expected};
+use crate::reader::{path, spawn_events, spawn_expected};
 use crate::types::{SPAWN_FIELDS, Shape, Spawn};
 
 /// Counts the allocations `work` makes on this thread.
@@ -252,6 +253,126 @@ fn read_shapes<const N: usize>() -> u64 {
             .all(|shape| *shape == Shape::Segment(1.0, 2.0))
     );
     allocated
+}
+
+/// A sink of unknown fields that counts them and keeps nothing.
+struct Forget(usize);
+
+impl UnknownSink for Forget {
+    fn keep(&mut self, _path: &FieldPath, _name: &str, _value_span: TextSpan) {
+        self.0 += 1;
+    }
+}
+
+/// The events of a whole `Spawn`, an unknown field among them, whose texts the value read
+/// into holds already: what a loader reads component after component. Its lists of tags and
+/// of items are empty: a text added to a list is a text the list owns, made for it, and an
+/// item written by hand is made from the boxed starting value of its type; what they cost
+/// is the value's, not the reader's.
+fn component_events() -> Vec<E<'static>> {
+    let mut events = spawn_events();
+    events.retain(|event| !matches!(event, E::Text("a" | "b")));
+    // The items lie between the start of their list and the two ends that close the value.
+    let items = events
+        .iter()
+        .position(|event| *event == E::Key("items"))
+        .map_or(events.len(), |at| at + 2);
+    let end = events.len().saturating_sub(2).max(items);
+    events.drain(items..end);
+    events.splice(1..1, [E::Key("colour"), E::Text("red")]);
+    events
+}
+
+/// Reads `events` into `spawn` in `stacks`, unknown fields kept: the failures.
+fn read_component(spawn: &mut Spawn, events: &[E<'_>], stacks: &mut ReaderStacks) -> usize {
+    let mut forget = Forget(0);
+    let mut reader = ReflectReader::reusing(
+        spawn,
+        UnknownFields::Keep(&mut forget),
+        NameRule::Intern,
+        stacks,
+    );
+    let mut failures = 0;
+    for event in events {
+        failures += usize::from(reader.push(*event, TextSpan::NONE).is_err());
+    }
+    failures += usize::from(reader.finish().is_err());
+    failures + usize::from(forget.0 != 1)
+}
+
+#[test]
+fn a_reader_reused_from_value_to_value_allocates_nothing_of_its_own() {
+    // docs/design/ecs.md, amendment 17: the stacks are kept from one value to the next, and
+    // a loading allocates nothing per component once they have grown.
+    const VALUES: usize = 100;
+    let events = component_events();
+    let mut spawn = Spawn::default();
+    let mut stacks = ReaderStacks::new();
+    // The first value grows the stacks, compiles the pattern, makes the copy of the array,
+    // and gives the value read its texts and items.
+    let mut failures = read_component(&mut spawn, &events, &mut stacks);
+    let counted = allocations(|| {
+        for _ in 0..VALUES {
+            failures += read_component(&mut spawn, &events, &mut stacks);
+        }
+    });
+    assert_eq!((counted, failures), (0, 0));
+    let expected = Spawn {
+        tags: Vec::new(),
+        items: Vec::new(),
+        ..spawn_expected()
+    };
+    assert_eq!(spawn, expected);
+    // A reader with stacks of its own grows them for each value: what the reuse saves.
+    let alone = allocations(|| {
+        let mut forget = Forget(0);
+        let mut reader = ReflectReader::new(
+            &mut spawn,
+            UnknownFields::Keep(&mut forget),
+            NameRule::Intern,
+        );
+        for event in &events {
+            failures += usize::from(reader.push(*event, TextSpan::NONE).is_err());
+        }
+        failures += usize::from(reader.finish().is_err());
+    });
+    assert_eq!(failures, 0);
+    assert!(alone > 0, "a reader alone allocated nothing");
+}
+
+#[test]
+fn stacks_left_by_a_refused_value_serve_the_next() -> Outcome {
+    // A value abandoned in the middle, its frames still open: the next reader of the same
+    // stacks starts from them emptied.
+    let mut stacks = ReaderStacks::new();
+    let mut spawn = Spawn::default();
+    {
+        let mut reader = ReflectReader::reusing(
+            &mut spawn,
+            UnknownFields::Refuse,
+            NameRule::Intern,
+            &mut stacks,
+        );
+        for event in [E::TableStart, E::Key("items"), E::ListStart, E::TableStart] {
+            reader.push(event, TextSpan::NONE)?;
+        }
+    }
+    let events = spawn_events();
+    let mut failures = 0;
+    let mut again = Spawn::default();
+    let mut reader = ReflectReader::reusing(
+        &mut again,
+        UnknownFields::Refuse,
+        NameRule::Intern,
+        &mut stacks,
+    );
+    for event in &events {
+        failures += usize::from(reader.push(*event, TextSpan::NONE).is_err());
+    }
+    failures += usize::from(reader.finish().is_err());
+    assert_eq!(failures, 0);
+    assert_eq!(again, spawn_expected());
+    Ok(())
 }
 
 #[test]
