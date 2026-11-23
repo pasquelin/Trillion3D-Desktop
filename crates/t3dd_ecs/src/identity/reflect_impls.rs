@@ -32,10 +32,6 @@ macro_rules! reflect_wrapper {
             const TYPE_DESC: &'static TypeDesc =
                 &TypeDesc::tuple($name, SOCLE_TYPE_VERSION, $fields, $default);
 
-            fn starting() -> Option<Self> {
-                None
-            }
-
             fn from_reflected(value: &dyn Reflect) -> Option<Self> {
                 value_as::<Self>(value)
                     .copied()

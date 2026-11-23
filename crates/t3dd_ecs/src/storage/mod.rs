@@ -56,8 +56,12 @@ impl Row {
         self.0
     }
 
-    /// The row of `place`, for chunks of `1 << shift` rows; `None` past 32 bits.
+    /// The row of `place`, for chunks of `1 << shift` rows; `None` past 32 bits or for an
+    /// offset out of the chunk.
     fn from_place(place: RowPlace, shift: u32) -> Option<Self> {
+        if place.offset.checked_shr(shift).unwrap_or(0) != 0 {
+            return None;
+        }
         let slot = place.slot.checked_shl(shift)?;
         if slot >> shift != place.slot {
             return None;
@@ -119,6 +123,13 @@ type StoreCell = CacheAligned<AtomicRefCell<Box<dyn ErasedColumns>>>;
 pub(crate) struct Stores {
     stores: Box<[Option<StoreCell>]>,
     layouts: AtomicRefCell<Vec<ArchetypeLayout>>,
+    /// The gate of a change of structure: held in exclusive mode for the whole of a change of
+    /// the world, and in shared mode for the instant a share borrows a store or reads where
+    /// the rows are. Once a change holds it and found the stores free, no share borrows one
+    /// before the change ends: it never stops half done.
+    structure: AtomicRefCell<()>,
+    /// The memory account of the lists of entities of the layouts.
+    account: MemoryAccount,
 }
 
 /// A slot or an offset of a row as an index.
@@ -149,7 +160,21 @@ impl Stores {
         Ok(Self {
             stores: stores.into_boxed_slice(),
             layouts: AtomicRefCell::new(Vec::new()),
+            structure: AtomicRefCell::new(()),
+            account,
         })
+    }
+
+    /// The gate of a change of structure, exclusive, without waiting: held by the world for
+    /// the whole of a change that touches several stores.
+    pub(crate) fn begin_change(&self) -> Result<AtomicRefMut<'_, ()>, EcsError> {
+        self.structure.exclusive()
+    }
+
+    /// Fails with `Busy` while a change of structure is being made: what a share checks
+    /// before it borrows a store or reads where the rows are.
+    pub(crate) fn share_gate(&self) -> Result<AtomicRef<'_, ()>, EcsError> {
+        self.structure.shared()
     }
 
     /// The cell of the store of `key`.
@@ -207,12 +232,12 @@ impl Stores {
         let shift = shift_of(rows_per_chunk);
         let mut layouts = self.layouts_mut()?;
         if layouts.len() != archetype.index() {
-            return Err(EcsError::UnknownType);
+            return Err(EcsError::UnknownArchetype);
         }
         for &key in columns {
             self.store_mut(key)?.add_column(archetype, shift);
         }
-        layouts.push(ArchetypeLayout::new(shift));
+        layouts.push(ArchetypeLayout::new(shift, self.account));
         Ok(())
     }
 
@@ -221,7 +246,7 @@ impl Stores {
         self.layouts()?
             .get(archetype.index())
             .map(ArchetypeLayout::len)
-            .ok_or(EcsError::UnknownType)
+            .ok_or(EcsError::UnknownArchetype)
     }
 
     /// The count of chunks of `archetype`, used or kept in reserve.
@@ -229,7 +254,7 @@ impl Stores {
         self.layouts()?
             .get(archetype.index())
             .map(ArchetypeLayout::slot_count)
-            .ok_or(EcsError::UnknownType)
+            .ok_or(EcsError::UnknownArchetype)
     }
 
     /// The chunk of `row` of `archetype`, and the row in the chunk.
@@ -241,28 +266,30 @@ impl Stores {
         let layouts = self.layouts()?;
         let layout = layouts
             .get(archetype.index())
-            .ok_or(EcsError::UnknownType)?;
+            .ok_or(EcsError::UnknownArchetype)?;
         let place = row.place(layout.shift());
         Ok((BlockIndex(place.slot), place.offset))
     }
 
-    /// Whether `source` holds a value the store of `key` accepts.
-    pub(crate) fn accepts(
-        &self,
-        key: ComponentKey,
-        source: &BundleValue<'_>,
-    ) -> Result<(), EcsError> {
-        self.cell(key)?.shared()?.accepts(source)
+    /// Takes the value of `source` into the store of `key`, converted and its bounds checked
+    /// once, kept for the change being made.
+    pub(crate) fn stage(&self, key: ComponentKey, source: BundleValue<'_>) -> Result<(), EcsError> {
+        self.store_mut(key)?.stage(source)
     }
 
-    /// The group value of the value in `source`, of the group key `key`.
-    pub(crate) fn group_of_source(
+    /// Drops the value staged in the store of `key`, if any.
+    pub(crate) fn unstage(&self, key: ComponentKey) -> Result<(), EcsError> {
+        self.store_mut(key)?.unstage();
+        Ok(())
+    }
+
+    /// The group value of the value staged in the store of the group key `key`.
+    pub(crate) fn staged_group(
         &self,
         key: ComponentKey,
-        source: &BundleValue<'_>,
         group_of: fn(&dyn Any) -> Option<u128>,
     ) -> Result<u128, EcsError> {
-        self.cell(key)?.shared()?.group_of_source(source, group_of)
+        self.cell(key)?.shared()?.staged_group(group_of)
     }
 
     /// The group value of the row `row` of `archetype`, of the group key `key`.
@@ -289,7 +316,7 @@ impl Stores {
         let mut layouts = self.layouts_mut()?;
         let layout = layouts
             .get_mut(archetype.index())
-            .ok_or(EcsError::UnknownType)?;
+            .ok_or(EcsError::UnknownArchetype)?;
         let (row, taken) = layout.allocate(group, entity)?;
         if let SlotTaken::Chunk(slot) = taken {
             for &key in columns {
@@ -299,15 +326,14 @@ impl Stores {
         Ok(row)
     }
 
-    /// Pushes the value of `source` at `row` (just taken) of the column of `key`.
-    pub(crate) fn push(
+    /// Pushes the value staged in the store of `key` at `row` (just taken) of its column.
+    pub(crate) fn push_staged(
         &self,
         key: ComponentKey,
         archetype: ArchetypeId,
         row: Row,
-        source: BundleValue<'_>,
     ) -> Result<(), EcsError> {
-        self.store_mut(key)?.push(archetype, row, source)
+        self.store_mut(key)?.push_staged(archetype, row)
     }
 
     /// Moves the row `row` of `from` to the row `to_row` (just taken) of `to`: each column of
@@ -324,7 +350,7 @@ impl Stores {
         let mut layouts = self.layouts_mut()?;
         let layout = layouts
             .get_mut(from.archetype.index())
-            .ok_or(EcsError::UnknownType)?;
+            .ok_or(EcsError::UnknownArchetype)?;
         let last = layout.last_of_group(from.row)?;
         for &key in from.columns {
             let kept = to.columns.contains(&key) && replaced != Some(key);
@@ -346,7 +372,7 @@ impl Stores {
         let mut layouts = self.layouts_mut()?;
         let layout = layouts
             .get_mut(archetype.index())
-            .ok_or(EcsError::UnknownType)?;
+            .ok_or(EcsError::UnknownArchetype)?;
         let last = layout.last_of_group(row)?;
         for &key in columns {
             self.store_mut(key)?.take_into(archetype, row, last, None)?;
@@ -364,7 +390,7 @@ impl Stores {
         let layouts = self.layouts()?;
         let layout = layouts
             .get(archetype.index())
-            .ok_or(EcsError::UnknownType)?;
+            .ok_or(EcsError::UnknownArchetype)?;
         let row = Row::from_place(
             RowPlace {
                 slot: block.0,
@@ -381,7 +407,7 @@ impl Stores {
     pub(crate) fn rank_of(&self, archetype: ArchetypeId, row: Row) -> Result<u32, EcsError> {
         self.layouts()?
             .get(archetype.index())
-            .ok_or(EcsError::UnknownType)?
+            .ok_or(EcsError::UnknownArchetype)?
             .rank_of(row)
     }
 
@@ -393,7 +419,7 @@ impl Stores {
     ) -> Result<(), EcsError> {
         self.layouts()?
             .get(archetype.index())
-            .ok_or(EcsError::UnknownType)?
+            .ok_or(EcsError::UnknownArchetype)?
             .chunks_in_order(&mut |slot, rows| f(BlockIndex(slot), rows));
         Ok(())
     }
@@ -406,7 +432,7 @@ impl Stores {
     ) -> Result<(), EcsError> {
         self.layouts()?
             .get(archetype.index())
-            .ok_or(EcsError::UnknownType)?
+            .ok_or(EcsError::UnknownArchetype)?
             .groups(f);
         Ok(())
     }
@@ -436,16 +462,14 @@ impl Stores {
         .ok_or(EcsError::NoSuchRow)
     }
 
-    /// Replaces the value of the row `row` of the column of `key` by the value of `source`
-    /// (moved, or read through the reflection, converted and its bounds checked).
-    pub(crate) fn assign(
+    /// Replaces the value of the row `row` of the column of `key` by the value staged.
+    pub(crate) fn assign_staged(
         &self,
         key: ComponentKey,
         archetype: ArchetypeId,
         row: Row,
-        source: BundleValue<'_>,
     ) -> Result<(), EcsError> {
-        self.store_mut(key)?.assign(archetype, row, source)
+        self.store_mut(key)?.assign_staged(archetype, row)
     }
 
     /// Whether the switch of `row` of the column of `key` is on.
@@ -470,7 +494,8 @@ impl Stores {
     }
 
     /// Makes room for `rows` rows more in `archetype` without making a chunk later: whole
-    /// chunks taken now, kept in reserve. Out of a frame (a loader before its batch).
+    /// chunks taken now, kept in reserve; only the chunks the next rows will take hold memory.
+    /// Out of a frame (a loader before its batch).
     pub(crate) fn reserve(
         &self,
         archetype: ArchetypeId,
@@ -480,43 +505,63 @@ impl Stores {
         let mut layouts = self.layouts_mut()?;
         let layout = layouts
             .get_mut(archetype.index())
-            .ok_or(EcsError::UnknownType)?;
+            .ok_or(EcsError::UnknownArchetype)?;
         let chunk_rows = 1_u32 << layout.shift();
         let in_reserve = u32::try_from(layout.free_slots().len()).unwrap_or(u32::MAX);
         let wanted = rows.div_ceil(chunk_rows);
         layout.reserve_slots(wanted.saturating_sub(in_reserve), wanted)?;
+        let slots = layout.hold_next_free(wanted);
         for &key in columns {
-            self.store_mut(key)?
-                .reserve_free(archetype, layout.free_slots());
+            self.store_mut(key)?.reserve_free(archetype, slots);
         }
         Ok(())
     }
 
-    /// Gives back the emptied chunks of every column past the first `keep_per_column` kept in
-    /// reserve, until `limit` bytes are given back (`u64::MAX`: all of them); returns the
-    /// bytes given back.
+    /// Gives back the emptied chunks of every archetype past the `keep_per_column` kept in
+    /// reserve (those the next rows take), each in every column with the list of its entities,
+    /// and the lists kept for the groups that emptied, until `limit` bytes are given back
+    /// (`u64::MAX`: all of them; lowered by what is given); returns the bytes given back.
     pub(crate) fn trim(
         &self,
         archetypes: &mut dyn Iterator<Item = (ArchetypeId, &[ComponentKey])>,
         keep_per_column: u32,
         limit: &mut u64,
     ) -> Result<u64, EcsError> {
-        let layouts = self.layouts()?;
+        let mut layouts = self.layouts_mut()?;
         let mut given_back = 0_u64;
         for (archetype, columns) in archetypes {
-            let Some(layout) = layouts.get(archetype.index()) else {
+            let Some(layout) = layouts.get_mut(archetype.index()) else {
                 continue;
             };
-            for &key in columns {
+            let mut kept = 0_u32;
+            // From the end of the reserve: the slots the next rows take are kept.
+            let mut at = layout.free_slots().len();
+            while at > 0 {
                 if *limit == 0 {
                     return Ok(given_back);
                 }
-                let released = self.store_mut(key)?.release_free(
-                    archetype,
-                    layout.free_slots(),
-                    keep_per_column,
-                    limit,
-                );
+                at -= 1;
+                let Some(&slot) = layout.free_slots().get(at) else {
+                    continue;
+                };
+                if !layout.holds_memory(slot) {
+                    continue;
+                }
+                if kept < keep_per_column {
+                    kept += 1;
+                    continue;
+                }
+                let mut released = layout.release_slot(slot);
+                for &key in columns {
+                    released = released
+                        .saturating_add(self.store_mut(key)?.release_chunk(archetype, slot));
+                }
+                *limit = limit.saturating_sub(released);
+                given_back = given_back.saturating_add(released);
+            }
+            if *limit > 0 {
+                let released = layout.release_spare_lists();
+                *limit = limit.saturating_sub(released);
                 given_back = given_back.saturating_add(released);
             }
         }
@@ -543,6 +588,7 @@ impl Stores {
     /// The store of `key` borrowed in shared mode, without waiting: what a task takes before
     /// borrowing its chunks.
     pub(crate) fn borrow_store(&self, key: ComponentKey) -> Result<StoreGuard<'_>, EcsError> {
+        let _gate = self.share_gate()?;
         let guard = self.cell(key)?.shared()?;
         Ok(StoreGuard(guard))
     }

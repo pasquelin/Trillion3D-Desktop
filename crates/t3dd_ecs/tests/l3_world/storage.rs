@@ -9,6 +9,11 @@ use crate::support::{
     Zone, at, facts, position_of, rules_with_chunk, test_types, test_world,
 };
 
+/// The size of a row of `Position`, and of an entity in the list of a chunk.
+const POSITION_BYTES: u64 = 12;
+/// The size of an entity in the list of the entities of a chunk.
+const HANDLE_BYTES: u64 = 8;
+
 /// Creates `count` entities with a position equal to their rank.
 fn populate(world: &mut World, count: u16) -> Result<Vec<EntityHandle>, EcsError> {
     (0..count)
@@ -23,11 +28,6 @@ fn groups_of(world: &World, archetype: ArchetypeId) -> Result<Vec<(u128, u32)>, 
     let mut groups = Vec::new();
     share.groups(archetype, &mut |key, rows| groups.push((key, rows)))?;
     Ok(groups)
-}
-
-/// A rank or a key small enough to be a float exactly.
-fn float(value: impl TryInto<u16>) -> Result<f32, EcsError> {
-    value.try_into().map(f32::from).map_err(|_| EcsError::Full)
 }
 
 #[test]
@@ -56,7 +56,8 @@ fn chunks_grow_by_one_and_removal_by_swap_keeps_rows_dense() -> Outcome {
     let expected: Vec<u32> = (0..u32::try_from(kept.len())?).collect();
     assert_eq!(ranks, expected);
     for (rank, entity) in &kept {
-        assert_eq!(position_of(&world, *entity)?, at(float(*rank)?));
+        let value = u16::try_from(*rank)?;
+        assert_eq!(position_of(&world, *entity)?, at(f32::from(value)));
     }
     // The emptied chunks are kept in reserve: the count of chunks does not drop.
     assert_eq!(world.status()?.chunks, 4);
@@ -109,10 +110,15 @@ fn keyed_component_moves_no_entity() -> Outcome {
 #[test]
 fn groups_order_the_rows_by_their_key() -> Outcome {
     let mut world = test_world()?;
-    let zones = [3_u32, 1, 2, 1, 3, 1];
+    let zones = [3_u16, 1, 2, 1, 3, 1];
     let entities: Vec<EntityHandle> = zones
         .iter()
-        .map(|zone| world.create_now(&mut Two(Some(at(float(*zone)?)), Some(Zone(*zone)))))
+        .map(|zone| {
+            world.create_now(&mut Two(
+                Some(at(f32::from(*zone))),
+                Some(Zone(u32::from(*zone))),
+            ))
+        })
         .collect::<Result<_, EcsError>>()?;
     let rank_of =
         |world: &World, entity: &EntityHandle| world.place(*entity).map(|place| place.rank);
@@ -128,8 +134,49 @@ fn groups_order_the_rows_by_their_key() -> Outcome {
     world.insert_now(*entities.get(1).ok_or("six")?, Zone(9))?;
     assert_eq!(rank_of(&world, entities.get(1).ok_or("six")?)?, 5);
     for (zone, entity) in zones.iter().zip(&entities) {
-        assert_eq!(position_of(&world, *entity)?, at(float(*zone)?));
+        assert_eq!(position_of(&world, *entity)?, at(f32::from(*zone)));
     }
+    Ok(())
+}
+
+#[test]
+fn ranks_follow_the_groups_as_they_come_and_go() -> Outcome {
+    let mut world = World::new(&test_types()?, &rules_with_chunk(4096, 64))?;
+    // Eight groups of 100 rows, made in a mixed order.
+    let mut entities = Vec::new();
+    for round in 0..100_u16 {
+        for zone in [5_u32, 2, 7, 0, 3, 6, 1, 4] {
+            let entity =
+                world.create_now(&mut Two(Some(at(f32::from(round))), Some(Zone(zone))))?;
+            entities.push((zone, entity));
+        }
+    }
+    // A group leaves, another loses half its rows.
+    let mut sixth = 0;
+    for (zone, entity) in &entities {
+        if *zone == 6 {
+            sixth += 1;
+        }
+        if *zone == 3 || (*zone == 6 && sixth % 2 == 0) {
+            world.destroy_now(*entity)?;
+        }
+    }
+    let mut ranks: Vec<(u32, u32)> = Vec::new();
+    for (zone, entity) in &entities {
+        if world.contains(*entity) {
+            ranks.push((world.place(*entity)?.rank, *zone));
+        }
+    }
+    ranks.sort_unstable();
+    // Every rank once, from zero, and the zones in their order.
+    for (expected, (rank, _)) in (0_u32..).zip(&ranks) {
+        assert_eq!(*rank, expected);
+    }
+    assert!(ranks.windows(2).all(|pair| match pair {
+        [(_, first), (_, second)] => first <= second,
+        _ => true,
+    }));
+    assert_eq!(ranks.len(), 650);
     Ok(())
 }
 
@@ -304,7 +351,7 @@ fn emptied_world(budget: u64) -> Result<World, EcsError> {
     facts.returns_to_system = false;
     facts.memory_budget_bytes = budget;
     let mut rules = t3dd_ecs::EcsRules::with_rules(facts);
-    rules.chunk_target_bytes = 4096;
+    rules.chunk_target_bytes = Some(4096);
     let mut world = World::new(&test_types()?, &rules)?;
     for entity in populate(&mut world, 1024)? {
         world.destroy_now(entity)?;
@@ -351,25 +398,6 @@ fn trim_keeps_reserve_when_memory_never_shrinks() -> Outcome {
 }
 
 #[test]
-fn world_blocks_counted_in_their_accounts() -> Outcome {
-    let storage = t3dd_alloc::declare_account(t3dd_ecs::STORAGE_ACCOUNT)?;
-    let entities = t3dd_alloc::declare_account(t3dd_ecs::ENTITIES_ACCOUNT)?;
-    let mut world = World::new(&test_types()?, &rules_with_chunk(4096, 64))?;
-    populate(&mut world, 1000)?;
-    let mood = world.create_now(&mut Nothing)?;
-    world.insert_now(mood, Mood { level: 3.0 })?;
-    // Other worlds of the tests count in the same accounts at the same time: what this one
-    // holds is a floor of what they show.
-    let status = world.status()?;
-    assert!(storage.stats().blocks >= status.chunks);
-    assert!(storage.stats().reserved_bytes > 0);
-    assert!(entities.stats().blocks >= 1);
-    assert_eq!(storage.stats().name, "ecs.storage");
-    assert_eq!(entities.stats().name, "ecs.entities");
-    Ok(())
-}
-
-#[test]
 fn reserved_rows_make_no_chunk_later() -> Outcome {
     let mut world = World::new(&test_types()?, &rules_with_chunk(4096, 64))?;
     let position = world.types().key_of::<Position>().ok_or("position")?;
@@ -392,6 +420,51 @@ fn reserved_rows_make_no_chunk_later() -> Outcome {
     assert_eq!(world.status()?.chunks, chunks);
     // The table of the entities grows by one block, once.
     assert!(allocations <= 1, "{allocations} allocations");
+    // On an archetype that holds rows already: its group grows without any allocation.
+    world.reserve_rows(&[position], 1024)?;
+    let allocations = allocation_counter::measure(|| {
+        for rank in 0..1024_u16 {
+            if world
+                .create_now(&mut One(Some(at(f32::from(rank)))))
+                .is_err()
+            {
+                refused += 1;
+            }
+        }
+    })
+    .count_total;
+    assert_eq!(refused, 0);
+    assert_eq!(world.status()?.entities, 2048);
+    assert_eq!(allocations, 0, "{allocations} allocations");
+    Ok(())
+}
+
+#[test]
+fn reserve_after_trim_takes_back_only_what_it_needs() -> Outcome {
+    // Chunks of 256 rows of `Position`.
+    let mut world = World::new(&test_types()?, &rules_with_chunk(4096, 64))?;
+    let position = world.types().key_of::<Position>().ok_or("position")?;
+    for entity in populate(&mut world, 4096)? {
+        world.destroy_now(entity)?;
+    }
+    let mut report = TrimReport::new();
+    world.trim(TrimScope::All, &mut report)?;
+    let trimmed = world.status()?.resident_bytes;
+    // Room for 64 rows: the one chunk kept in reserve serves; the 15 given back stay so.
+    world.reserve_rows(&[position], 64)?;
+    let reserved = world.status()?.resident_bytes;
+    let chunk = 256 * (POSITION_BYTES + HANDLE_BYTES);
+    assert!(
+        reserved < trimmed + chunk,
+        "{reserved} bytes after the reserve, {trimmed} after the trim"
+    );
+    // Room for a whole chunk more: one chunk taken back, not the fifteen.
+    world.reserve_rows(&[position], 512)?;
+    let more = world.status()?.resident_bytes;
+    assert!(
+        more >= trimmed + chunk && more < trimmed + 2 * chunk,
+        "{more}"
+    );
     Ok(())
 }
 

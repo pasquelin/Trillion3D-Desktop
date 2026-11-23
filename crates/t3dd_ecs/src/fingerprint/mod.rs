@@ -6,10 +6,14 @@
 //!   the sorted stable names of its types, the rank of its row, its components sorted by
 //!   stable name, each value by the reflection (floats by their bits). The same script gives
 //!   the same world with two sizes of chunk and at any count of participants.
+//!   The types of an entity are walked by its archetype, merged with the short list of the
+//!   keyed types and of the links: never every type of the world.
 //! - **`content`**: the entities that carry a `StableIdentity`, sorted by it; their components
 //!   of role `authored`, sorted by stable name; each reference to an entity replaced by the
-//!   identity of its target. Two builds of the same game, two machines, give the same
-//!   fingerprint for the same content.
+//!   identity of its target (a destroyed target and a target without identity each by a tag
+//!   of their own). The targets of a link that keeps no order are written sorted, a set: the
+//!   same links made in two orders give the same fingerprint. Two builds of the same game,
+//!   two machines, give the same fingerprint for the same content.
 //! - **by component**: for each type, its rows in the order of the identity of their entity
 //!   (the index, or the stable identity), each NaN brought to one pattern and `-0.0` kept: two
 //!   machines that hold the same state give the same fingerprints, even when their worlds
@@ -47,6 +51,16 @@ pub enum IdentityKeys {
     /// By stable identity (the entities without one are left out), references by the
     /// identity of their target.
     Identity,
+}
+
+/// What `fingerprint_components` wrote.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct FingerprintsWritten {
+    /// The fingerprints written, at the start of the place given.
+    pub written: usize,
+    /// The types the filter covers in this world: more than `written` when the place given
+    /// was too short.
+    pub total: usize,
 }
 
 /// The types a fingerprint by component covers.
@@ -100,6 +114,8 @@ mod tag {
     pub(super) const COMPONENT: u8 = 25;
     pub(super) const SWITCH: u8 = 26;
     pub(super) const LINK: u8 = 27;
+    pub(super) const ENTITY_DESTROYED: u8 = 28;
+    pub(super) const LINK_SET: u8 = 29;
 }
 
 /// The bits of a float, every NaN brought to one pattern, `-0.0` kept.
@@ -227,11 +243,12 @@ impl ValueVisitor for HashVisitor<'_, '_> {
                 self.word(u64::from(value.index()) | (u64::from(value.generation().get()) << 32));
             }
             References::ByIdentity(cells) => match identity_of(cells, handle) {
-                Some(id) => {
+                Target::Identity(id) => {
                     self.byte(tag::STABLE_ID);
                     self.stable(id);
                 }
-                None => self.byte(tag::ENTITY_WITHOUT_IDENTITY),
+                Target::WithoutIdentity => self.byte(tag::ENTITY_WITHOUT_IDENTITY),
+                Target::Destroyed => self.byte(tag::ENTITY_DESTROYED),
             },
         }
     }
@@ -282,14 +299,45 @@ impl ValueVisitor for HashVisitor<'_, '_> {
     }
 }
 
-/// The stable identity of the live entity `entity`, read in its column.
-fn identity_of(cells: &WorldCells, entity: EntityHandle) -> Option<StableId> {
-    let location = cells.entities().ok()?.locate(entity).ok()?;
-    identity_at(cells, location).ok().flatten()
+/// What a reference names, for a fingerprint of identity.
+enum Target {
+    /// A live entity with a stable identity.
+    Identity(StableId),
+    /// A live entity without one.
+    WithoutIdentity,
+    /// An entity no longer live.
+    Destroyed,
+}
+
+/// What `entity` is for a fingerprint of identity: its stable identity, read in its column.
+fn identity_of(cells: &WorldCells, entity: EntityHandle) -> Target {
+    let Some(location) = cells
+        .entities()
+        .ok()
+        .and_then(|entities| entities.locate(entity).ok())
+    else {
+        return Target::Destroyed;
+    };
+    match identity_at(cells, location).ok().flatten() {
+        Some(id) => Target::Identity(id),
+        None => Target::WithoutIdentity,
+    }
+}
+
+/// The key a target of a link is sorted by in a fingerprint of identity: its identity, then
+/// the classes without one.
+fn target_order(cells: &WorldCells, target: EntityHandle) -> u128 {
+    match identity_of(cells, target) {
+        Target::Identity(id) => id.to_bits(),
+        Target::WithoutIdentity => 0,
+        Target::Destroyed => 1,
+    }
 }
 
 /// Walks the value of the type `key` of `entity` into `visitor` (and, for a switch, its bit;
-/// for a link, its targets and payloads): the entity has it (`has_type`).
+/// for a link, its targets and payloads): the entity has it (`has_type`). By identity, the
+/// targets of a link that keeps no order are written sorted by their identity, each pair by
+/// its own hash: a set.
 fn walk_value(
     cells: &WorldCells,
     entity: EntityHandle,
@@ -299,14 +347,37 @@ fn walk_value(
 ) -> Result<(), EcsError> {
     let decl = cells.types.decl(key)?;
     if decl.relation.is_some() {
-        visitor.byte(tag::LINK);
-        cells
-            .pairs(key)?
-            .shared()?
-            .targets_of(entity, &mut |target, payload| {
-                visitor.entity(target.raw());
-                payload.visit(visitor);
-            });
+        let pairs = cells.pairs(key)?.shared()?;
+        let references = visitor.references;
+        match references {
+            References::ByIdentity(_) if decl.ops().order_of.is_none() => {
+                let mut sorted = cells.link_order.exclusive()?;
+                sorted.clear();
+                pairs.targets_of(entity, &mut |target, payload| {
+                    let mut hasher = ContentHasher::new();
+                    let mut pair = HashVisitor {
+                        hasher: &mut hasher,
+                        references,
+                    };
+                    pair.entity(target.raw());
+                    payload.visit(&mut pair);
+                    sorted.push((target_order(cells, target), hasher.finish()));
+                });
+                sorted.sort_unstable();
+                visitor.byte(tag::LINK_SET);
+                visitor.word(u64::try_from(sorted.len()).unwrap_or(u64::MAX));
+                for (_, hash) in sorted.iter() {
+                    visitor.hasher.update(&hash.0);
+                }
+            }
+            _ => {
+                visitor.byte(tag::LINK);
+                pairs.targets_of(entity, &mut |target, payload| {
+                    visitor.entity(target.raw());
+                    payload.visit(visitor);
+                });
+            }
+        }
         return Ok(());
     }
     match decl.storage {
@@ -346,7 +417,8 @@ fn identity_order(
 }
 
 /// Writes, for each type `covered` keeps that the entity has, in the order of the stable
-/// names, its name and its value.
+/// names, its name and its value: the types of its archetype merged with the keyed types and
+/// the links (both lists sorted by name), never every type of the world.
 fn walk_components(
     cells: &WorldCells,
     entity: EntityHandle,
@@ -355,8 +427,30 @@ fn walk_components(
     visitor: &mut HashVisitor<'_, '_>,
     covered: &dyn Fn(ComponentKey) -> bool,
 ) -> Result<(), EcsError> {
-    for &key in cells.types.keys_by_name() {
-        if !covered(key) || !has_type(cells, entity, archetype, key)? {
+    let inside = archetype.by_name();
+    let outside = &cells.outside_by_name;
+    let (mut at_inside, mut at_outside) = (0, 0);
+    loop {
+        let next_inside = inside.get(at_inside).copied();
+        let next_outside = outside.get(at_outside).copied();
+        let (key, from_archetype) = match (next_inside, next_outside) {
+            (None, None) => break,
+            (Some(key), None) => (key, true),
+            (None, Some(key)) => (key, false),
+            (Some(inner), Some(outer)) => {
+                if cells.types.name_of(inner) <= cells.types.name_of(outer) {
+                    (inner, true)
+                } else {
+                    (outer, false)
+                }
+            }
+        };
+        if from_archetype {
+            at_inside += 1;
+        } else {
+            at_outside += 1;
+        }
+        if !covered(key) || (!from_archetype && !has_type(cells, entity, archetype, key)?) {
             continue;
         }
         visitor.byte(tag::COMPONENT);
@@ -427,13 +521,14 @@ impl World {
 
     /// The fingerprint of each type of `filter`, `(stable name, fingerprint)`, sorted by stable
     /// name, never by key (a key is local to a build): written into `out` up to its length;
-    /// returns how many. The rows of each type are taken in the order `keys` gives.
+    /// returns how many, and how many types the filter covers. The rows of each type are taken
+    /// in the order `keys` gives.
     pub fn fingerprint_components(
         &self,
         filter: &ComponentFilter<'_>,
         keys: IdentityKeys,
         out: &mut [(&'static str, ContentHash)],
-    ) -> Result<usize, EcsError> {
+    ) -> Result<FingerprintsWritten, EcsError> {
         let cells: &WorldCells = &self.cells;
         let mut order = cells.identity_order.exclusive()?;
         if keys == IdentityKeys::Identity {
@@ -442,13 +537,15 @@ impl World {
         let entities = cells.entities()?;
         let archetypes = cells.archetypes()?;
         let mut written = 0;
+        let mut total = 0;
         for &key in cells.types.keys_by_name() {
             let name = cells.types.name_of(key);
             if !filter.covers(name) {
                 continue;
             }
+            total += 1;
             let Some(slot) = out.get_mut(written) else {
-                break;
+                continue;
             };
             let mut hasher = ContentHasher::new();
             let mut visitor = HashVisitor {
@@ -486,6 +583,6 @@ impl World {
             *slot = (name, hasher.finish());
             written += 1;
         }
-        Ok(written)
+        Ok(FingerprintsWritten { written, total })
     }
 }

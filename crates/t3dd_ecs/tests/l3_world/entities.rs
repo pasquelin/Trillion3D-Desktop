@@ -1,11 +1,16 @@
 //! The handles of the entities, their reservation in advance, and the immediate changes.
 
-use t3dd_ecs::{EcsError, EntityHandle, ReflectedValues, World};
-use t3dd_reflect::value_as;
+use std::sync::{Arc, Mutex};
+
+use t3dd_ecs::{
+    AppliedFrom, Component, EcsError, EntityHandle, ReflectedValues, ReplicationGroup,
+    StructureKind, StructureObserver, StructureRecord, World,
+};
+use t3dd_reflect::{ReflectError, value_as};
 
 use crate::support::{
-    Frozen, Mood, Nothing, One, Outcome, Position, Two, Velocity, at, position_of, rules,
-    test_types, test_world,
+    Follows, Frozen, Gauge, Holds, Leash, Mood, Nothing, One, Outcome, Position, Two, Velocity, at,
+    position_of, rules, test_types, test_world,
 };
 
 #[test]
@@ -47,9 +52,8 @@ fn reservation_run() -> Result<(Vec<EntityHandle>, World), EcsError> {
     world.destroy_now(early)?;
     let mut handles = [EntityHandle::DANGLING; 8];
     world.reserve_entities(&mut handles)?;
-    for (rank, handle) in handles.iter().take(3).enumerate() {
-        let value = f32::from(u8::try_from(rank).map_err(|_| EcsError::Full)?);
-        world.create_reserved_now(*handle, &mut One(Some(at(value))))?;
+    for (rank, handle) in (0_u8..).zip(handles.iter().take(3)) {
+        world.create_reserved_now(*handle, &mut One(Some(at(f32::from(rank)))))?;
     }
     Ok((handles.to_vec(), world))
 }
@@ -130,30 +134,205 @@ fn insert_remove_move_between_archetypes_keep_values() -> Outcome {
     Ok(())
 }
 
+/// The value of the type `T` of `entity`, read through the reflection.
+fn read<T: Component + Copy>(world: &World, entity: EntityHandle) -> Result<T, EcsError> {
+    let key = world.types().key_of::<T>().ok_or(EcsError::UnknownType)?;
+    let value = world.read_reflected(entity, key)?;
+    value_as::<T>(&*value).copied().ok_or(EcsError::WrongType)
+}
+
 #[test]
 fn reflected_values_converted_and_bounds_checked() -> Outcome {
     let mut world = test_world()?;
     let position = at(5.0);
     let mood = Mood { level: 0.5 };
+    // A gauge given as the carrier of its kind (a `u32`): converted.
     let entity = world.create_now(&mut ReflectedValues(&[
-        (<Position as t3dd_ecs::Component>::DECL, &position),
-        (<Mood as t3dd_ecs::Component>::DECL, &mood),
+        (Position::DECL, &position),
+        (Mood::DECL, &mood),
+        (Gauge::DECL, &40_u32),
     ]))?;
     assert_eq!(position_of(&world, entity)?, position);
-    let velocity = world.types().key_of::<Velocity>().ok_or("velocity")?;
+    assert_eq!(read::<Gauge>(&world, entity)?, Gauge(40));
+    // A group of replication given as its `u32`: converted.
+    let group = world.types().key_of::<ReplicationGroup>().ok_or("group")?;
+    world.insert_reflected(entity, group, &7_u32)?;
+    assert_eq!(
+        read::<ReplicationGroup>(&world, entity)?,
+        ReplicationGroup(7)
+    );
+    // Out of the bounds of its field: refused, the value kept.
+    let gauge = world.types().key_of::<Gauge>().ok_or("gauge")?;
+    assert_eq!(
+        world.insert_reflected(entity, gauge, &101_u32),
+        Err(EcsError::Reflect(ReflectError::OutOfRange))
+    );
+    assert_eq!(read::<Gauge>(&world, entity)?, Gauge(40));
     // A value of another type is refused, and nothing changes.
-    assert!(world.insert_reflected(entity, velocity, &position).is_err());
+    let velocity = world.types().key_of::<Velocity>().ok_or("velocity")?;
+    assert_eq!(
+        world.insert_reflected(entity, velocity, &position),
+        Err(EcsError::Reflect(ReflectError::TypeMismatch))
+    );
     assert!(!world.has(entity, velocity)?);
-    world.insert_reflected(
-        entity,
-        velocity,
-        &Velocity {
+    Ok(())
+}
+
+#[test]
+fn refused_creation_leaves_the_world_as_it_was() -> Outcome {
+    let mut world = test_world()?;
+    let gauge = world.types().key_of::<Gauge>().ok_or("gauge")?;
+    // The second value is out of its bounds: nothing is created, no row is taken.
+    let refused = world.create_now(&mut ReflectedValues(&[
+        (Position::DECL, &at(1.0)),
+        (Gauge::DECL, &Gauge(101)),
+    ]));
+    assert_eq!(refused, Err(EcsError::Reflect(ReflectError::OutOfRange)));
+    assert_eq!(world.status()?.entities, 0);
+    let entity = world.create_now(&mut ReflectedValues(&[
+        (Position::DECL, &at(2.0)),
+        (Gauge::DECL, &Gauge(5)),
+    ]))?;
+    let place = world.place(entity)?;
+    assert_eq!(place.rank, 0);
+    assert_eq!(position_of(&world, entity)?, at(2.0));
+    assert!(world.has(entity, gauge)?);
+    let mut binding = world.storage_binding()?;
+    let share = binding.share();
+    assert_eq!(share.rows(place.archetype)?, 1);
+    // A store borrowed by a share: the creation that needs it refuses before any change, the
+    // other column of the bundle untouched.
+    let velocity = world.types().key_of::<Velocity>().ok_or("velocity")?;
+    let held = share.read_store(velocity)?;
+    let busy = world.create_now(&mut Two(
+        Some(at(3.0)),
+        Some(Velocity {
             x: 1.0,
-            y: 0.0,
-            z: 0.0,
-        },
-    )?;
-    assert!(world.has(entity, velocity)?);
+            y: 1.0,
+            z: 1.0,
+        }),
+    ));
+    assert_eq!(busy, Err(EcsError::Busy));
+    drop(held);
+    assert_eq!(world.status()?.entities, 1);
+    let both = world.create_now(&mut Two(
+        Some(at(4.0)),
+        Some(Velocity {
+            x: 1.0,
+            y: 1.0,
+            z: 1.0,
+        }),
+    ))?;
+    assert_eq!(world.place(both)?.rank, 0);
+    assert_eq!(position_of(&world, both)?, at(4.0));
+    drop(share);
+    drop(binding);
+    Ok(())
+}
+
+/// An observer that, at the destruction of `trigger`, destroys `also`: what an observer of a
+/// hierarchy does to the children.
+struct DestroysAlso {
+    trigger: EntityHandle,
+    also: EntityHandle,
+}
+
+impl StructureObserver for DestroysAlso {
+    fn applied(&mut self, world: &mut World, records: &[StructureRecord], _from: &AppliedFrom) {
+        let triggered = records.iter().any(|record| {
+            record.kind() == StructureKind::Destroy && record.entity() == self.trigger
+        });
+        if triggered && world.contains(self.also) {
+            assert_eq!(world.destroy_now(self.also), Ok(()));
+        }
+    }
+}
+
+#[test]
+fn observer_that_destroys_during_a_cascade_loses_no_source() -> Outcome {
+    let mut world = test_world()?;
+    let follows = world.types().key_of::<Follows>().ok_or("follows")?;
+    let leader = world.create_now(&mut Nothing)?;
+    let followers: Vec<EntityHandle> = (0..4)
+        .map(|_| world.create_now(&mut Nothing))
+        .collect::<Result<_, _>>()?;
+    for follower in &followers {
+        world.relate_now(follows, *follower, leader, &Follows)?;
+    }
+    let child = world.create_now(&mut Nothing)?;
+    world.add_structure_observer(Box::new(DestroysAlso {
+        trigger: *followers.first().ok_or("followers")?,
+        also: child,
+    }));
+    world.destroy_now(leader)?;
+    assert!(!world.contains(leader));
+    assert!(!world.contains(child));
+    for follower in &followers {
+        assert!(!world.contains(*follower), "a source left alive");
+    }
+    assert_eq!(world.status()?.entities, 0);
+    Ok(())
+}
+
+/// An observer that copies every record it receives.
+struct CopiesRecords(Arc<Mutex<Vec<StructureRecord>>>);
+
+impl StructureObserver for CopiesRecords {
+    fn applied(&mut self, _world: &mut World, records: &[StructureRecord], _from: &AppliedFrom) {
+        if let Ok(mut copied) = self.0.lock() {
+            copied.extend_from_slice(records);
+        }
+    }
+}
+
+#[test]
+fn destruction_records_the_links_it_undoes() -> Outcome {
+    let mut world = test_world()?;
+    let holds = world.types().key_of::<Holds>().ok_or("holds")?;
+    let leash = world.types().key_of::<Leash>().ok_or("leash")?;
+    let doomed = world.create_now(&mut Nothing)?;
+    let holder = world.create_now(&mut Nothing)?;
+    let walker = world.create_now(&mut Nothing)?;
+    let held = world.create_now(&mut Nothing)?;
+    world.relate_now(holds, holder, doomed, &Holds)?;
+    world.relate_now(leash, walker, doomed, &Leash)?;
+    world.relate_now(holds, doomed, held, &Holds)?;
+    let copied = Arc::new(Mutex::new(Vec::new()));
+    world.add_structure_observer(Box::new(CopiesRecords(Arc::clone(&copied))));
+    world.destroy_now(doomed)?;
+    let records = copied.lock().map_err(|_| "poisoned")?.clone();
+    let seen: Vec<(StructureKind, EntityHandle)> = records
+        .iter()
+        .map(|record| (record.kind(), record.entity()))
+        .collect();
+    // The destruction, then each pair undone: its source and type, then its target. The
+    // types of links in the order of their names (`test.holds`, then `test.leash`); for each,
+    // the pairs the entity is the source of, then those that target it.
+    assert_eq!(
+        seen,
+        [
+            (StructureKind::Destroy, doomed),
+            (StructureKind::Unrelate, doomed),
+            (StructureKind::LinkTarget, held),
+            (StructureKind::Unrelate, holder),
+            (StructureKind::LinkTarget, doomed),
+            (StructureKind::Unrelate, walker),
+            (StructureKind::LinkTarget, doomed),
+        ]
+    );
+    let keys: Vec<_> = records.iter().map(StructureRecord::key).collect();
+    assert_eq!(
+        keys,
+        [
+            None,
+            Some(holds),
+            Some(holds),
+            Some(holds),
+            Some(holds),
+            Some(leash),
+            Some(leash)
+        ]
+    );
     Ok(())
 }
 

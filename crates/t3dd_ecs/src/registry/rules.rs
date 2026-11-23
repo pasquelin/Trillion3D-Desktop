@@ -67,11 +67,23 @@ pub const ENTITY_BLOCK_ENTRIES_MAX: u32 = 1 << 20;
 /// Default of `ecs.apply.batch_budget_fraction`: an eighth of the nominal step, for batches
 /// of origin `Service` only.
 pub const DEFAULT_APPLY_BATCH_BUDGET_FRACTION: f64 = 0.125;
+/// Lower bound of `ecs.apply.batch_budget_fraction`.
+pub const APPLY_BATCH_BUDGET_FRACTION_MIN: f64 = 0.01;
+/// Upper bound of `ecs.apply.batch_budget_fraction`.
+pub const APPLY_BATCH_BUDGET_FRACTION_MAX: f64 = 1.0;
 /// Default of `ecs.apply.world_batch_rows_per_step`: a property of the game, never of the
 /// machine, so that a batch is cut at the same steps everywhere.
 pub const DEFAULT_WORLD_BATCH_ROWS_PER_STEP: u32 = 16_384;
+/// Lower bound of `ecs.apply.world_batch_rows_per_step`.
+pub const WORLD_BATCH_ROWS_PER_STEP_MIN: u32 = 1;
+/// Upper bound of `ecs.apply.world_batch_rows_per_step`.
+pub const WORLD_BATCH_ROWS_PER_STEP_MAX: u32 = 1_048_576;
 /// Default of `ecs.apply.world_batch_bytes_per_step`: 2 MiB copied per step.
 pub const DEFAULT_WORLD_BATCH_BYTES_PER_STEP: u64 = 2 * 1024 * 1024;
+/// Lower bound of `ecs.apply.world_batch_bytes_per_step`: 4 KiB.
+pub const WORLD_BATCH_BYTES_PER_STEP_MIN: u64 = 4 * 1024;
+/// Upper bound of `ecs.apply.world_batch_bytes_per_step`: 1 GiB.
+pub const WORLD_BATCH_BYTES_PER_STEP_MAX: u64 = 1024 * 1024 * 1024;
 
 /// The share of the memory allowed to the process that the structure log may hold:
 /// 1/1024 (`ecs.log.max_bytes`).
@@ -80,6 +92,10 @@ pub const LOG_MAX_BYTES_DIVISOR: u64 = 1024;
 pub const LOG_MAX_BYTES_RULE_MIN: u64 = 1024 * 1024;
 /// Upper bound of the rule of `ecs.log.max_bytes`: 256 MiB.
 pub const LOG_MAX_BYTES_RULE_MAX: u64 = 256 * 1024 * 1024;
+/// Lower bound of `ecs.log.max_bytes`: 1 MiB.
+pub const LOG_MAX_BYTES_MIN: u64 = 1024 * 1024;
+/// Upper bound of `ecs.log.max_bytes`: 4 GiB.
+pub const LOG_MAX_BYTES_MAX: u64 = 4 * 1024 * 1024 * 1024;
 /// The factor of the rule of `ecs.log.retained_ticks`: twice the backlog of a batch of steps
 /// (`frame.sim.max_backlog_ticks`), so that a reader out of the step that passes once per
 /// batch never misses a step, even one batch late.
@@ -92,12 +108,28 @@ pub const LOG_RETAINED_TICKS_MAX: u32 = 65_536;
 /// Default of `ecs.archetype.warn_tail_fraction`: a warning when the empty rows of the last
 /// chunks of archetypes pass a quarter of the memory of the chunks.
 pub const DEFAULT_ARCHETYPE_WARN_TAIL_FRACTION: f64 = 0.25;
+/// Lower bound of `ecs.archetype.warn_tail_fraction`.
+pub const ARCHETYPE_WARN_TAIL_FRACTION_MIN: f64 = 0.05;
+/// Upper bound of `ecs.archetype.warn_tail_fraction`.
+pub const ARCHETYPE_WARN_TAIL_FRACTION_MAX: f64 = 1.0;
 /// Default of `ecs.spatial.level_pass_margin`: the cheapest form predicted, without bias.
 pub const DEFAULT_SPATIAL_LEVEL_PASS_MARGIN: f64 = 1.0;
+/// Lower bound of `ecs.spatial.level_pass_margin`.
+pub const SPATIAL_LEVEL_PASS_MARGIN_MIN: f64 = 0.25;
+/// Upper bound of `ecs.spatial.level_pass_margin`.
+pub const SPATIAL_LEVEL_PASS_MARGIN_MAX: f64 = 4.0;
 /// Default of `ecs.spatial.shear_tolerance`, on the dot product of the normed columns.
 pub const DEFAULT_SPATIAL_SHEAR_TOLERANCE: f64 = 1e-5;
+/// Lower bound of `ecs.spatial.shear_tolerance`.
+pub const SPATIAL_SHEAR_TOLERANCE_MIN: f64 = 0.0;
+/// Upper bound of `ecs.spatial.shear_tolerance`.
+pub const SPATIAL_SHEAR_TOLERANCE_MAX: f64 = 1e-2;
 /// Default of `ecs.events.retention_steps`: the step of the emission and the next one.
 pub const DEFAULT_EVENTS_RETENTION_STEPS: u32 = 2;
+/// Lower bound of `ecs.events.retention_steps`.
+pub const EVENTS_RETENTION_STEPS_MIN: u32 = 1;
+/// Upper bound of `ecs.events.retention_steps`.
+pub const EVENTS_RETENTION_STEPS_MAX: u32 = 16;
 
 /// What the rules of the world read of the machine and of the other designs, at start.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -123,8 +155,9 @@ pub struct EcsFacts {
 /// facts their rules read. Every field has its default (`EcsRules::with_rules`).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct EcsRules {
-    /// `ecs.chunk.target_bytes`: the target size of a chunk, in bytes.
-    pub chunk_target_bytes: u32,
+    /// `ecs.chunk.target_bytes`: the target size of a chunk, in bytes; `None` (the default)
+    /// derives it from `chunk_l1_fraction` and the first-level cache read (`bounded`).
+    pub chunk_target_bytes: Option<u32>,
     /// `ecs.chunk.l1_fraction`: the share of the first-level cache a chunk aims at.
     pub chunk_l1_fraction: f64,
     /// `ecs.chunk.min_rows`.
@@ -163,11 +196,7 @@ impl EcsRules {
     /// Every default: the fixed ones, and the rules on `facts`.
     pub fn with_rules(facts: EcsFacts) -> Self {
         Self {
-            chunk_target_bytes: chunk_target_bytes_rule(
-                DEFAULT_CHUNK_L1_FRACTION,
-                facts.l1d_bytes,
-                facts.page_bytes,
-            ),
+            chunk_target_bytes: None,
             chunk_l1_fraction: DEFAULT_CHUNK_L1_FRACTION,
             chunk_min_rows: DEFAULT_CHUNK_MIN_ROWS,
             chunk_max_rows: DEFAULT_CHUNK_MAX_ROWS,
@@ -192,11 +221,31 @@ impl EcsRules {
         self.facts.l1d_bytes.is_some()
     }
 
-    /// The values held within the bounds of each setting: what a world is made with, so that
-    /// a value written out of its bounds in a source never reaches the storage.
+    /// The target size of a chunk: the value set, or the rule on `chunk_l1_fraction` and the
+    /// first-level cache read. Within its bounds once `bounded`.
+    pub fn chunk_target(&self) -> u32 {
+        self.chunk_target_bytes.unwrap_or_else(|| {
+            chunk_target_bytes_rule(
+                self.chunk_l1_fraction,
+                self.facts.l1d_bytes,
+                self.facts.page_bytes,
+            )
+        })
+    }
+
+    /// The values held within the bounds of each setting, the target size of a chunk derived
+    /// when it is not set: what a world is made with, so that a value written out of its
+    /// bounds in a source never reaches the storage. A fraction that is not a number takes
+    /// its default.
     pub fn bounded(mut self) -> Self {
+        self.chunk_l1_fraction = bounded_real(
+            self.chunk_l1_fraction,
+            CHUNK_L1_FRACTION_MIN,
+            CHUNK_L1_FRACTION_MAX,
+            DEFAULT_CHUNK_L1_FRACTION,
+        );
         let page = self.facts.page_bytes.clamp(1, CHUNK_TARGET_BYTES_MAX);
-        self.chunk_target_bytes = self.chunk_target_bytes.clamp(page, CHUNK_TARGET_BYTES_MAX);
+        self.chunk_target_bytes = Some(self.chunk_target().clamp(page, CHUNK_TARGET_BYTES_MAX));
         self.chunk_min_rows = self
             .chunk_min_rows
             .clamp(CHUNK_MIN_ROWS_MIN, CHUNK_MIN_ROWS_MAX);
@@ -208,7 +257,56 @@ impl EcsRules {
         self.entity_block_entries = self
             .entity_block_entries
             .clamp(ENTITY_BLOCK_ENTRIES_MIN, ENTITY_BLOCK_ENTRIES_MAX);
+        self.apply_batch_budget_fraction = bounded_real(
+            self.apply_batch_budget_fraction,
+            APPLY_BATCH_BUDGET_FRACTION_MIN,
+            APPLY_BATCH_BUDGET_FRACTION_MAX,
+            DEFAULT_APPLY_BATCH_BUDGET_FRACTION,
+        );
+        self.world_batch_rows_per_step = self
+            .world_batch_rows_per_step
+            .clamp(WORLD_BATCH_ROWS_PER_STEP_MIN, WORLD_BATCH_ROWS_PER_STEP_MAX);
+        self.world_batch_bytes_per_step = self.world_batch_bytes_per_step.clamp(
+            WORLD_BATCH_BYTES_PER_STEP_MIN,
+            WORLD_BATCH_BYTES_PER_STEP_MAX,
+        );
+        self.log_max_bytes = self
+            .log_max_bytes
+            .clamp(LOG_MAX_BYTES_MIN, LOG_MAX_BYTES_MAX);
+        self.log_retained_ticks = self
+            .log_retained_ticks
+            .clamp(LOG_RETAINED_TICKS_MIN, LOG_RETAINED_TICKS_MAX);
+        self.archetype_warn_tail_fraction = bounded_real(
+            self.archetype_warn_tail_fraction,
+            ARCHETYPE_WARN_TAIL_FRACTION_MIN,
+            ARCHETYPE_WARN_TAIL_FRACTION_MAX,
+            DEFAULT_ARCHETYPE_WARN_TAIL_FRACTION,
+        );
+        self.spatial_level_pass_margin = bounded_real(
+            self.spatial_level_pass_margin,
+            SPATIAL_LEVEL_PASS_MARGIN_MIN,
+            SPATIAL_LEVEL_PASS_MARGIN_MAX,
+            DEFAULT_SPATIAL_LEVEL_PASS_MARGIN,
+        );
+        self.spatial_shear_tolerance = bounded_real(
+            self.spatial_shear_tolerance,
+            SPATIAL_SHEAR_TOLERANCE_MIN,
+            SPATIAL_SHEAR_TOLERANCE_MAX,
+            DEFAULT_SPATIAL_SHEAR_TOLERANCE,
+        );
+        self.events_retention_steps = self
+            .events_retention_steps
+            .clamp(EVENTS_RETENTION_STEPS_MIN, EVENTS_RETENTION_STEPS_MAX);
         self
+    }
+}
+
+/// `value` within `min` and `max`; `default` when it is not a number.
+fn bounded_real(value: f64, min: f64, max: f64, default: f64) -> f64 {
+    if value.is_nan() {
+        default
+    } else {
+        value.clamp(min, max)
     }
 }
 
@@ -356,12 +454,69 @@ mod tests {
         };
         let mut rules = EcsRules::with_rules(facts);
         assert!(!rules.chunk_rule_read_the_cache());
-        rules.chunk_target_bytes = 1;
+        rules.chunk_target_bytes = Some(1);
         rules.entity_max = 3;
         rules.chunk_min_rows = 0;
+        rules.chunk_l1_fraction = 100.0;
+        rules.apply_batch_budget_fraction = f64::NAN;
+        rules.world_batch_rows_per_step = 0;
+        rules.world_batch_bytes_per_step = u64::MAX;
+        rules.log_max_bytes = 0;
+        rules.log_retained_ticks = 1;
+        rules.archetype_warn_tail_fraction = 0.0;
+        rules.spatial_level_pass_margin = 9.0;
+        rules.spatial_shear_tolerance = -1.0;
+        rules.events_retention_steps = 99;
         let bounded = rules.bounded();
-        assert_eq!(bounded.chunk_target_bytes, 16 * KIB);
+        assert_eq!(bounded.chunk_target_bytes, Some(16 * KIB));
         assert_eq!(bounded.entity_max, ENTITY_MAX_MIN);
         assert_eq!(bounded.chunk_min_rows, CHUNK_MIN_ROWS_MIN);
+        assert_eq!(bounded.chunk_l1_fraction, CHUNK_L1_FRACTION_MAX);
+        assert_eq!(
+            bounded.apply_batch_budget_fraction,
+            DEFAULT_APPLY_BATCH_BUDGET_FRACTION
+        );
+        assert_eq!(
+            bounded.world_batch_rows_per_step,
+            WORLD_BATCH_ROWS_PER_STEP_MIN
+        );
+        assert_eq!(
+            bounded.world_batch_bytes_per_step,
+            WORLD_BATCH_BYTES_PER_STEP_MAX
+        );
+        assert_eq!(bounded.log_max_bytes, LOG_MAX_BYTES_MIN);
+        assert_eq!(bounded.log_retained_ticks, LOG_RETAINED_TICKS_MIN);
+        assert_eq!(
+            bounded.archetype_warn_tail_fraction,
+            ARCHETYPE_WARN_TAIL_FRACTION_MIN
+        );
+        assert_eq!(
+            bounded.spatial_level_pass_margin,
+            SPATIAL_LEVEL_PASS_MARGIN_MAX
+        );
+        assert_eq!(bounded.spatial_shear_tolerance, SPATIAL_SHEAR_TOLERANCE_MIN);
+        assert_eq!(bounded.events_retention_steps, EVENTS_RETENTION_STEPS_MAX);
+    }
+
+    #[test]
+    fn chunk_target_derived_from_the_fraction_unless_set() {
+        let facts = EcsFacts {
+            l1d_bytes: Some(128 * KIB),
+            page_bytes: 4 * KIB,
+            allowed_bytes: 1 << 34,
+            returns_to_system: true,
+            memory_budget_bytes: 1 << 33,
+            max_backlog_ticks: 16,
+        };
+        let mut rules = EcsRules::with_rules(facts);
+        // The default is not set: derived at one half of the cache.
+        assert_eq!(rules.chunk_target_bytes, None);
+        assert_eq!(rules.bounded().chunk_target_bytes, Some(64 * KIB));
+        // A quarter of the cache: a smaller chunk, with no value set.
+        rules.chunk_l1_fraction = 0.25;
+        assert_eq!(rules.bounded().chunk_target_bytes, Some(32 * KIB));
+        // A value set wins over the fraction.
+        rules.chunk_target_bytes = Some(8 * KIB);
+        assert_eq!(rules.bounded().chunk_target_bytes, Some(8 * KIB));
     }
 }

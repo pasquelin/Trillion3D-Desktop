@@ -27,6 +27,7 @@
 
 use core::fmt;
 
+use t3dd_math::draw;
 use t3dd_reflect::{CELL_COORDS_TEXT_BYTES, CellCoords};
 
 use crate::registry::decl::GroupKey;
@@ -267,14 +268,14 @@ impl CellKey128 {
         Self::from_coords(CellCoords::parse(text)?)
     }
 
-    /// The word folded on 64 bits (the high half on the low one, by exclusive or): the
-    /// fingerprint of the cell in the identity of a generated object, the same width as the
-    /// key of 64 bits.
-    pub const fn folded(self) -> u64 {
-        let high = (self.0 >> 64) as u64;
-        // The low half, the high one dropped on purpose.
-        let low = self.0 as u64;
-        high ^ low
+    /// The word folded on 64 bits by one block of the generator of the engine
+    /// (`t3dd_math::draw::block`), every bit of the key mixed into every bit of the fold, so
+    /// that two keys whose fields differ never cross into one fold the way the halves of an
+    /// exclusive or would: the fingerprint of the cell in the identity of a generated object,
+    /// the same width as the key of 64 bits.
+    pub fn folded(self) -> u64 {
+        let [low, high, _, _] = draw::block(FOLD_KEY, self.0);
+        u64::from(low) | (u64::from(high) << 32)
     }
 }
 
@@ -314,6 +315,11 @@ impl fmt::Debug for CellKey128 {
     }
 }
 
+/// The key of the block that folds a key of 128 bits: a constant of the format of the
+/// identities generated under `cell-key-128`, never of the machine; changing it changes them
+/// all.
+const FOLD_KEY: u64 = 0;
+
 /// The fingerprint of the cell `cell` in the identity of a generated object: its word, on 64
 /// bits.
 #[cfg(not(feature = "cell-key-128"))]
@@ -337,6 +343,17 @@ const CELL_KEY_128_MARKER: &str = "t3dd-option:t3dd_ecs:cell-key-128";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fold_mixes_the_fields() -> Result<(), EcsError> {
+        // By exclusive or of the halves, these two keys fold to the same word: the bit of x
+        // in the low half meets the bit of z in the high one.
+        let first = CellKey128::new(0, 0, 0, 0)?;
+        let second = CellKey128::new(0, 1, 0, 65_536)?;
+        assert_ne!(first.folded(), second.folded());
+        assert_eq!(first.folded(), CellKey128::new(0, 0, 0, 0)?.folded());
+        Ok(())
+    }
 
     #[test]
     fn parts_round_trip_at_their_bounds() -> Result<(), EcsError> {

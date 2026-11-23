@@ -55,7 +55,7 @@ pub use entity::world::{
     STORAGE_ACCOUNT, StorageBinding, StorageShare, StoreRead, World, WorldId, WorldStatus,
 };
 pub use entity::{BundleVisitor, ComponentBundle, EntityHandle, PendingEntity, ReflectedValues};
-pub use fingerprint::{ComponentFilter, FingerprintForm, IdentityKeys};
+pub use fingerprint::{ComponentFilter, FingerprintForm, FingerprintsWritten, IdentityKeys};
 pub use identity::{
     AssetHandle, AssetId, AssetRef, Authority, CellKey, CellKey64, CellKey128, CellKeyText,
     IDENTITY_MODULE, IDENTITY_TYPES, MachineId, Name, ObjectLink, Predicted, ReplicationGroup,

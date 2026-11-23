@@ -12,13 +12,18 @@ use t3dd_reflect::{Reflect, Reflected};
 use crate::entity::EntityHandle;
 use crate::entity::pages::{PageTable, entry_of_rank, rank_of_entry};
 use crate::registry::decl::BundleValue;
-use crate::registry::detached::{source_accepted, value_from_source};
+use crate::registry::detached::value_from_source;
 use crate::registry::error::EcsError;
 
 /// What the world calls on a keyed store, without knowing its type.
 pub(crate) trait KeyedColumn: Any + Send + Sync {
-    /// Whether `source` holds a value the store accepts.
-    fn accepts(&self, source: &BundleValue<'_>) -> Result<(), EcsError>;
+    /// Takes the value of `source`, converted and its bounds checked once, and keeps it for
+    /// the change being made; a value staged before is dropped.
+    fn stage(&mut self, source: BundleValue<'_>) -> Result<(), EcsError>;
+    /// Drops the value staged, if any.
+    fn unstage(&mut self);
+    /// Gives `entity` the value staged; returns whether it replaced one.
+    fn insert_staged(&mut self, entity: EntityHandle) -> Result<bool, EcsError>;
     /// Gives `entity` the value of `source`; returns whether it replaced one.
     fn insert(&mut self, entity: EntityHandle, source: BundleValue<'_>) -> Result<bool, EcsError>;
     /// Removes the value of `entity`; returns whether it had one.
@@ -40,6 +45,8 @@ pub(crate) trait KeyedColumn: Any + Send + Sync {
 struct KeyedStore<T> {
     dense: Vec<(EntityHandle, T)>,
     index: PageTable,
+    /// The value of a creation being made, kept until every value of it is accepted.
+    staged: Option<T>,
 }
 
 /// An empty keyed store of `T`, whose index pages are `page_bytes` long, counted in
@@ -51,6 +58,7 @@ pub(crate) fn keyed_column_for<T: Reflected>(
     Box::new(KeyedStore::<T> {
         dense: Vec::new(),
         index: PageTable::new(page_bytes, account),
+        staged: None,
     })
 }
 
@@ -60,25 +68,40 @@ impl<T: Reflected> KeyedStore<T> {
         let rank = rank_of_entry(self.index.get(entity.raw().index()))?;
         (self.dense.get(rank)?.0 == entity).then_some(rank)
     }
-}
 
-impl<T: Reflected> KeyedColumn for KeyedStore<T> {
-    fn accepts(&self, source: &BundleValue<'_>) -> Result<(), EcsError> {
-        source_accepted::<T>(source)
-    }
-
-    fn insert(&mut self, entity: EntityHandle, source: BundleValue<'_>) -> Result<bool, EcsError> {
-        let value = value_from_source::<T>(source)?;
+    /// Gives `entity` the value `value`; returns whether it replaced one.
+    fn put(&mut self, entity: EntityHandle, value: T) -> Result<bool, EcsError> {
         if let Some(rank) = self.rank(entity) {
             if let Some(slot) = self.dense.get_mut(rank) {
                 slot.1 = value;
             }
             return Ok(true);
         }
-        let entry = entry_of_rank(self.dense.len()).ok_or(EcsError::Full)?;
+        let entry = entry_of_rank(self.dense.len()).ok_or(EcsError::ColumnFull)?;
         self.index.set(entity.raw().index(), entry);
         self.dense.push((entity, value));
         Ok(false)
+    }
+}
+
+impl<T: Reflected> KeyedColumn for KeyedStore<T> {
+    fn stage(&mut self, source: BundleValue<'_>) -> Result<(), EcsError> {
+        self.staged = Some(value_from_source::<T>(source)?);
+        Ok(())
+    }
+
+    fn unstage(&mut self) {
+        self.staged = None;
+    }
+
+    fn insert_staged(&mut self, entity: EntityHandle) -> Result<bool, EcsError> {
+        let value = self.staged.take().ok_or(EcsError::NoComponent)?;
+        self.put(entity, value)
+    }
+
+    fn insert(&mut self, entity: EntityHandle, source: BundleValue<'_>) -> Result<bool, EcsError> {
+        let value = value_from_source::<T>(source)?;
+        self.put(entity, value)
     }
 
     fn remove(&mut self, entity: EntityHandle) -> bool {

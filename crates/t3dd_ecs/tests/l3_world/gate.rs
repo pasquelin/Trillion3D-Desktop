@@ -25,17 +25,25 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The lines of code of a file: its tests and its comments left out.
+/// The lines of code of a file: its module of tests (`#[cfg(test)]` then `mod tests`) and its
+/// comments left out.
 fn code_lines(text: &str) -> Vec<&str> {
     let mut lines = Vec::new();
-    for line in text.lines() {
-        if line.trim_start().starts_with("#[cfg(test)]") {
+    let mut all = text.lines().peekable();
+    while let Some(line) = all.next() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("#[cfg(test)]")
+            && all
+                .peek()
+                .is_some_and(|next| next.trim_start().starts_with("mod tests"))
+        {
             break;
         }
-        let trimmed = line.trim_start();
-        if !trimmed.starts_with("//") {
-            lines.push(line);
+        if trimmed.starts_with("//") {
+            continue;
         }
+        // A comment at the end of a line is left out too.
+        lines.push(line.split_once("//").map_or(line, |(code, _)| code));
     }
     lines
 }
@@ -60,28 +68,67 @@ fn declared_types(lines: &[&str], out: &mut Vec<String>) {
     }
 }
 
+/// Whether `code` holds the word `pub` at `at`, unrestricted (`pub` then a space, never
+/// `pub(crate)`), not inside another word.
+fn public_at(code: &[char], at: usize) -> bool {
+    let before = at
+        .checked_sub(1)
+        .and_then(|before| code.get(before))
+        .is_none_or(|c| !(c.is_alphanumeric() || *c == '_'));
+    before
+        && code.get(at) == Some(&'p')
+        && code.get(at + 1) == Some(&'u')
+        && code.get(at + 2) == Some(&'b')
+        && code.get(at + 3).is_some_and(|c| c.is_whitespace())
+}
+
 /// The public declarations of a file (`pub` without a restriction), each with its signature
-/// up to its body or its end.
+/// up to its body or its end, at the depth of the declaration: parentheses, brackets and angle
+/// brackets balanced (`->` and `=>` are no brackets), so that a signature over several lines,
+/// or with a `,` or a `{` inside its types, is read whole. A `pub trait` and a `pub enum` are
+/// read with their body: the signatures of a trait, the data of the variants.
 fn public_signatures(lines: &[&str]) -> Vec<String> {
+    let code: Vec<char> = lines.join("\n").chars().collect();
     let mut signatures = Vec::new();
     let mut at = 0;
-    while let Some(line) = lines.get(at) {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("pub ") {
-            let mut signature = String::new();
-            for part in lines.iter().skip(at) {
-                signature.push_str(part);
-                signature.push(' ');
-                if part.contains('{')
-                    || part.trim_end().ends_with(';')
-                    || part.trim_end().ends_with(',')
-                {
-                    break;
-                }
-            }
-            signatures.push(signature);
+    while at < code.len() {
+        if !public_at(&code, at) {
+            at += 1;
+            continue;
         }
-        at += 1;
+        let mut signature = String::new();
+        let mut depth = 0_i32;
+        let mut body = 0_i32;
+        let mut end = at;
+        while let Some(&c) = code.get(end) {
+            end += 1;
+            signature.push(c);
+            let arrow =
+                matches!(c, '>') && matches!(code.get(end.wrapping_sub(2)), Some('-' | '='));
+            match c {
+                '(' | '[' | '<' => depth += 1,
+                ')' | ']' => depth -= 1,
+                '>' if !arrow => depth -= 1,
+                _ => {}
+            }
+            if depth > 0 {
+                continue;
+            }
+            let kind = words(&signature).nth(1).unwrap_or("");
+            let whole_body = kind == "trait" || kind == "enum";
+            match c {
+                '{' if whole_body => body += 1,
+                '{' => break,
+                '}' if body > 1 => body -= 1,
+                '}' if body == 1 => break,
+                // The end of a field, or the last field of a structure.
+                ',' | '}' if body == 0 => break,
+                ';' if body == 0 => break,
+                _ => {}
+            }
+        }
+        signatures.push(signature);
+        at = end;
     }
     signatures
 }

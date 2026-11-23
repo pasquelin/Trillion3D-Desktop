@@ -14,7 +14,7 @@ use t3dd_reflect::{Reflect, Reflected};
 
 use crate::registry::ArchetypeId;
 use crate::registry::decl::BundleValue;
-use crate::registry::detached::{made_from_reflected, source_accepted, value_from_source};
+use crate::registry::detached::value_from_source;
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::storage::{Row, as_index};
 
@@ -105,6 +105,10 @@ pub(super) struct DenseStore<T> {
     switched: bool,
     /// The memory account the chunks are counted in, one block each.
     account: MemoryAccount,
+    /// The value of a change being made, converted and its bounds checked once, before any
+    /// row moves: pushed or assigned when every value of the change is accepted, dropped
+    /// otherwise.
+    staged: Option<T>,
 }
 
 impl<T: Reflected> DenseStore<T> {
@@ -115,13 +119,14 @@ impl<T: Reflected> DenseStore<T> {
             columns: Vec::new(),
             switched,
             account,
+            staged: None,
         }
     }
 
     /// The rank of the column of `archetype`.
     fn column_index(&self, archetype: ArchetypeId) -> Result<usize, EcsError> {
         match self.column_of_archetype.get(archetype.index()) {
-            Some(&at) if at != NO_COLUMN => usize::try_from(at).map_err(|_| EcsError::UnknownType),
+            Some(&at) if at != NO_COLUMN => usize::try_from(at).map_err(|_| EcsError::NoComponent),
             _ => Err(EcsError::NoComponent),
         }
     }
@@ -168,14 +173,13 @@ pub(super) trait ErasedColumns: Any + Send + Sync {
     /// Makes sure the chunk `slot` of the column of `archetype` exists and has room for a
     /// whole chunk.
     fn ensure_chunk(&mut self, archetype: ArchetypeId, slot: u32);
-    /// Whether `source` holds a value of the type that the store would accept.
-    fn accepts(&self, source: &BundleValue<'_>) -> Result<(), EcsError>;
-    /// The group value of the value in `source`, through `group_of`.
-    fn group_of_source(
-        &self,
-        source: &BundleValue<'_>,
-        group_of: fn(&dyn Any) -> Option<u128>,
-    ) -> Result<u128, EcsError>;
+    /// Takes the value of `source` (moved, or made through the reflection, its bounds
+    /// checked) and keeps it for the change being made; a value staged before is dropped.
+    fn stage(&mut self, source: BundleValue<'_>) -> Result<(), EcsError>;
+    /// Drops the value staged, if any.
+    fn unstage(&mut self);
+    /// The group value of the value staged, through `group_of`.
+    fn staged_group(&self, group_of: fn(&dyn Any) -> Option<u128>) -> Result<u128, EcsError>;
     /// The group value of the value at `row`.
     fn group_of_row(
         &mut self,
@@ -183,13 +187,8 @@ pub(super) trait ErasedColumns: Any + Send + Sync {
         row: Row,
         group_of: fn(&dyn Any) -> Option<u128>,
     ) -> Result<u128, EcsError>;
-    /// Pushes the value of `source` at `row`, the next row of its chunk; its switch on.
-    fn push(
-        &mut self,
-        archetype: ArchetypeId,
-        row: Row,
-        source: BundleValue<'_>,
-    ) -> Result<(), EcsError>;
+    /// Pushes the value staged at `row`, the next row of its chunk; its switch on.
+    fn push_staged(&mut self, archetype: ArchetypeId, row: Row) -> Result<(), EcsError>;
     /// Takes the value at `hole` out of the column of `from`, the value at `last` taking its
     /// place; pushes it at `to` when given (the next row of its chunk), drops it otherwise.
     fn take_into(
@@ -199,13 +198,8 @@ pub(super) trait ErasedColumns: Any + Send + Sync {
         last: Row,
         to: Option<(ArchetypeId, Row)>,
     ) -> Result<(), EcsError>;
-    /// Replaces the value at `row` by the value of `source`.
-    fn assign(
-        &mut self,
-        archetype: ArchetypeId,
-        row: Row,
-        source: BundleValue<'_>,
-    ) -> Result<(), EcsError>;
+    /// Replaces the value at `row` by the value staged.
+    fn assign_staged(&mut self, archetype: ArchetypeId, row: Row) -> Result<(), EcsError>;
     /// The value at `row`, to write.
     fn value_mut(&mut self, archetype: ArchetypeId, row: Row) -> Option<&mut dyn Reflect>;
     /// Calls `f` with the value at `row`, its chunk borrowed in shared mode.
@@ -219,16 +213,9 @@ pub(super) trait ErasedColumns: Any + Send + Sync {
     fn switch(&self, archetype: ArchetypeId, row: Row) -> Result<bool, EcsError>;
     /// Sets the switch of `row`; returns whether it changed.
     fn set_switch(&mut self, archetype: ArchetypeId, row: Row, on: bool) -> Result<bool, EcsError>;
-    /// Gives back the chunks of the free `slots` of the column of `archetype` past the first
-    /// `keep` that still hold memory, while `limit` bytes are left to give back (lowered by
-    /// what is given); returns the bytes given back.
-    fn release_free(
-        &mut self,
-        archetype: ArchetypeId,
-        slots: &[u32],
-        keep: u32,
-        limit: &mut u64,
-    ) -> u64;
+    /// Gives back the memory of the chunk `slot` of the column of `archetype` (a free slot);
+    /// returns the bytes given back.
+    fn release_chunk(&mut self, archetype: ArchetypeId, slot: u32) -> u64;
     /// Makes sure the chunks of the free `slots` hold room for a whole chunk.
     fn reserve_free(&mut self, archetype: ArchetypeId, slots: &[u32]);
     /// The bytes the store holds.
@@ -290,26 +277,20 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         }
     }
 
-    fn accepts(&self, source: &BundleValue<'_>) -> Result<(), EcsError> {
-        source_accepted::<T>(source)
+    fn stage(&mut self, source: BundleValue<'_>) -> Result<(), EcsError> {
+        self.staged = Some(value_from_source::<T>(source)?);
+        Ok(())
     }
 
-    fn group_of_source(
-        &self,
-        source: &BundleValue<'_>,
-        group_of: fn(&dyn Any) -> Option<u128>,
-    ) -> Result<u128, EcsError> {
-        match source {
-            BundleValue::Moved(any) => any
-                .downcast_ref::<Option<T>>()
-                .and_then(Option::as_ref)
-                .and_then(|value| group_of(value))
-                .ok_or(EcsError::WrongType),
-            BundleValue::Reflected(value) => {
-                let made = made_from_reflected::<T>(*value)?;
-                group_of(&made).ok_or(EcsError::WrongType)
-            }
-        }
+    fn unstage(&mut self) {
+        self.staged = None;
+    }
+
+    fn staged_group(&self, group_of: fn(&dyn Any) -> Option<u128>) -> Result<u128, EcsError> {
+        self.staged
+            .as_ref()
+            .and_then(|value| group_of(value))
+            .ok_or(EcsError::WrongType)
     }
 
     fn group_of_row(
@@ -326,14 +307,9 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
             .ok_or(EcsError::NoSuchRow)
     }
 
-    fn push(
-        &mut self,
-        archetype: ArchetypeId,
-        row: Row,
-        source: BundleValue<'_>,
-    ) -> Result<(), EcsError> {
-        let value = value_from_source::<T>(source)?;
+    fn push_staged(&mut self, archetype: ArchetypeId, row: Row) -> Result<(), EcsError> {
         let switched = self.switched;
+        let value = self.staged.take().ok_or(EcsError::NoComponent)?;
         let (chunk, offset) = self.chunk_mut(archetype, row)?;
         if as_index(offset) != chunk.rows.len() {
             return Err(EcsError::NoSuchRow);
@@ -381,13 +357,8 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         Ok(())
     }
 
-    fn assign(
-        &mut self,
-        archetype: ArchetypeId,
-        row: Row,
-        source: BundleValue<'_>,
-    ) -> Result<(), EcsError> {
-        let value = value_from_source::<T>(source)?;
+    fn assign_staged(&mut self, archetype: ArchetypeId, row: Row) -> Result<(), EcsError> {
+        let value = self.staged.take().ok_or(EcsError::NoComponent)?;
         let (chunk, offset) = self.chunk_mut(archetype, row)?;
         let slot = chunk
             .rows
@@ -454,47 +425,27 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         Ok(chunk.set_switch(offset, on))
     }
 
-    fn release_free(
-        &mut self,
-        archetype: ArchetypeId,
-        slots: &[u32],
-        keep: u32,
-        limit: &mut u64,
-    ) -> u64 {
+    fn release_chunk(&mut self, archetype: ArchetypeId, slot: u32) -> u64 {
         let account = self.account;
         let Ok(at) = self.column_index(archetype) else {
             return 0;
         };
-        let Some(column) = self.columns.get_mut(at) else {
+        let Some(chunk) = self
+            .columns
+            .get_mut(at)
+            .and_then(|column| column.chunks.get_mut(as_index(slot)))
+        else {
             return 0;
         };
-        let mut kept = 0_u32;
-        let mut given_back = 0_u64;
-        for &slot in slots {
-            if *limit == 0 {
-                break;
-            }
-            let Some(chunk) = usize::try_from(slot)
-                .ok()
-                .and_then(|slot| column.chunks.get_mut(slot))
-            else {
-                continue;
-            };
-            let chunk = chunk.get_mut();
-            if chunk.held() == 0 {
-                continue;
-            }
-            if kept < keep {
-                kept += 1;
-                continue;
-            }
-            account.block_given_back(chunk.held());
-            given_back = given_back.saturating_add(chunk.bytes());
-            *limit = limit.saturating_sub(chunk.bytes());
-            chunk.rows = Vec::new();
-            chunk.switches = Vec::new();
-            chunk.switched_on = 0;
+        let chunk = chunk.get_mut();
+        if chunk.held() == 0 {
+            return 0;
         }
+        account.block_given_back(chunk.held());
+        let given_back = chunk.bytes();
+        chunk.rows = Vec::new();
+        chunk.switches = Vec::new();
+        chunk.switched_on = 0;
         given_back
     }
 
@@ -581,7 +532,8 @@ mod tests {
 
     #[test]
     fn chunks_counted_in_their_account() -> Result<(), EcsError> {
-        let account = t3dd_alloc::declare_account("test.ecs.chunks").map_err(|_| EcsError::Full)?;
+        let account = t3dd_alloc::declare_account("test.ecs.chunks")
+            .map_err(|_| EcsError::NoMemoryAccount)?;
         let archetype = ArchetypeId(0);
         let mut store = DenseStore::<MachineId>::new(true, account);
         store.add_column(archetype, 6);
@@ -591,19 +543,18 @@ mod tests {
         // One block per chunk that holds memory, counted once.
         assert_eq!(account.stats().blocks, 2);
         assert_eq!(account.stats().reserved_bytes, 2 * CHUNK_BYTES);
-        let mut all = u64::MAX;
-        let given = store.release_free(archetype, &[0, 1, 2], 0, &mut all);
-        assert_eq!(given, 2 * CHUNK_BYTES);
-        assert_eq!(account.stats().blocks, 0);
-        assert_eq!(account.stats().reserved_bytes, 0);
-        // A limit stops the release once reached: here after the first chunk.
-        store.ensure_chunk(archetype, 0);
-        store.ensure_chunk(archetype, 2);
-        let mut one_byte = 1_u64;
-        let given = store.release_free(archetype, &[0, 1, 2], 0, &mut one_byte);
-        assert_eq!(given, CHUNK_BYTES);
-        assert_eq!(one_byte, 0);
+        // A chunk given back once; a slot without memory gives nothing.
+        assert_eq!(store.release_chunk(archetype, 2), CHUNK_BYTES);
+        assert_eq!(store.release_chunk(archetype, 2), 0);
+        assert_eq!(store.release_chunk(archetype, 1), 0);
         assert_eq!(account.stats().blocks, 1);
+        assert_eq!(account.stats().reserved_bytes, CHUNK_BYTES);
+        // A value staged and dropped leaves the column as it was.
+        store.stage(BundleValue::Reflected(&MachineId(7)))?;
+        store.unstage();
+        assert!(store.push_staged(archetype, Row::from_raw(0)).is_err());
+        store.stage(BundleValue::Reflected(&MachineId(7)))?;
+        store.push_staged(archetype, Row::from_raw(0))?;
         // What is left goes back with the store.
         drop(store);
         assert_eq!(account.stats().blocks, 0);

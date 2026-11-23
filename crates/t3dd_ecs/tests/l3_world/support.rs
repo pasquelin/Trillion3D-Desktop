@@ -3,12 +3,12 @@
 
 use t3dd_ecs::{
     BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentSet, EcsError,
-    EcsFacts, EcsRules, FrozenTypes, GroupKey, OnTargetDestroyed, RelationDecl, RelationOrder,
-    RelationTargets, Role, Storage, Tracking, TypeRegistry, World,
+    EcsFacts, EcsRules, EntityHandle, FrozenTypes, GroupKey, OnTargetDestroyed, RelationDecl,
+    RelationOrder, RelationTargets, Role, Storage, Tracking, TypeRegistry, World,
 };
 use t3dd_reflect::{
-    FieldDesc, Reflect, ReflectError, Reflected, TypeDesc, ValueKind, ValueVisitor, boxed_default,
-    value_as, visit_composite,
+    FieldDesc, NumericRange, Reflect, ReflectError, Reflected, TypeDesc, ValueKind, ValueVisitor,
+    boxed_default, value_as, visit_composite,
 };
 
 /// The result of a test that may fail on an error of the world.
@@ -63,16 +63,20 @@ macro_rules! float_struct {
     };
 }
 
-/// A structure without fields, reflected by hand.
+/// A structure without fields, reflected by hand, with its former names.
 macro_rules! unit_struct {
     ($ty:ident, $name:literal) => {
+        unit_struct!($ty, $name, &[]);
+    };
+    ($ty:ident, $name:literal, $aliases:expr) => {
         #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
         pub struct $ty;
 
         impl Reflected for $ty {
             const VALUE_KIND: ValueKind = ValueKind::Composite;
             const TYPE_DESC: &'static TypeDesc =
-                &TypeDesc::structure($name, 1, &[], Some(boxed_default::<$ty>));
+                &TypeDesc::structure($name, 1, &[], Some(boxed_default::<$ty>))
+                    .with_aliases($aliases);
 
             fn starting() -> Option<Self> {
                 Some(Self)
@@ -109,13 +113,17 @@ macro_rules! unit_struct {
     };
 }
 
-/// A tuple of one `u32`, reflected by hand.
+/// A tuple of one `u32`, reflected by hand: made from itself or from a `u32` (the carrier of
+/// its kind), its field within `$field` (a `FieldDesc` of `u32`).
 macro_rules! number_tuple {
     ($ty:ident, $name:literal, $fields:ident) => {
+        number_tuple!($ty, $name, $fields, FieldDesc::of::<u32>("0"));
+    };
+    ($ty:ident, $name:literal, $fields:ident, $field:expr) => {
         #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
         pub struct $ty(pub u32);
 
-        const $fields: &[FieldDesc] = &[FieldDesc::of::<u32>("0")];
+        const $fields: &[FieldDesc] = &[$field];
 
         impl Reflected for $ty {
             const VALUE_KIND: ValueKind = ValueKind::Composite;
@@ -127,7 +135,9 @@ macro_rules! number_tuple {
             }
 
             fn from_reflected(value: &dyn Reflect) -> Option<Self> {
-                value_as::<Self>(value).copied()
+                value_as::<Self>(value)
+                    .copied()
+                    .or_else(|| value_as::<u32>(value).copied().map(Self))
             }
         }
 
@@ -173,6 +183,60 @@ unit_struct!(Leash, "test.leash");
 unit_struct!(Follows, "test.follows");
 number_tuple!(Zone, "test.zone", ZONE_FIELDS);
 number_tuple!(Rank, "test.rank", RANK_FIELDS);
+number_tuple!(
+    Gauge,
+    "test.gauge",
+    GAUGE_FIELDS,
+    FieldDesc::of::<u32>("0").with_range(NumericRange::Unsigned { min: 0, max: 100 })
+);
+
+/// A reference to another entity, a field of an entity handle.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Aim(pub EntityHandle);
+
+const AIM_FIELDS: &[FieldDesc] = &[FieldDesc::of::<EntityHandle>("0")];
+
+impl Reflected for Aim {
+    const VALUE_KIND: ValueKind = ValueKind::Composite;
+    const TYPE_DESC: &'static TypeDesc = &TypeDesc::tuple("test.aim", 1, AIM_FIELDS, None);
+
+    fn starting() -> Option<Self> {
+        None
+    }
+
+    fn from_reflected(value: &dyn Reflect) -> Option<Self> {
+        value_as::<Self>(value).copied()
+    }
+}
+
+impl Reflect for Aim {
+    fn type_desc(&self) -> &'static TypeDesc {
+        Self::TYPE_DESC
+    }
+
+    fn field(&self, index: usize) -> Option<&dyn Reflect> {
+        match index {
+            0 => Some(&self.0),
+            _ => None,
+        }
+    }
+
+    fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
+        match index {
+            0 => Some(&mut self.0),
+            _ => None,
+        }
+    }
+
+    fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
+        *self = *value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
+        Ok(())
+    }
+
+    fn visit(&self, visitor: &mut dyn ValueVisitor) {
+        visit_composite(self, visitor);
+    }
+}
 
 impl GroupKey for Zone {
     fn group_value(&self) -> u128 {
@@ -246,6 +310,14 @@ impl Component for Follows {
         });
 }
 
+impl Component for Gauge {
+    const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Gauge>();
+}
+
+impl Component for Aim {
+    const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Aim>();
+}
+
 impl Component for Rank {
     const DECL: &'static ComponentDecl = &ComponentDecl::of::<Rank>()
         .with_ordered_relation::<Rank>(RelationTargets::Many, OnTargetDestroyed::Remove);
@@ -265,6 +337,8 @@ pub static TEST_TYPES: ComponentSet = ComponentSet {
         Leash::DECL,
         Follows::DECL,
         Rank::DECL,
+        Gauge::DECL,
+        Aim::DECL,
     ],
 };
 
@@ -304,6 +378,40 @@ pub static LAMP_TYPES: ComponentSet = ComponentSet {
     components: &[Lamp::DECL],
 };
 
+unit_struct!(Lantern, "alias.lantern", &["alias.lamp"]);
+unit_struct!(Torch, "alias.torch", &["alias.lamp"]);
+unit_struct!(Candle, "alias.candle", &["alias.lantern"]);
+
+impl Component for Lantern {
+    const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Lantern>();
+}
+
+impl Component for Torch {
+    const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Torch>();
+}
+
+impl Component for Candle {
+    const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Candle>();
+}
+
+/// A type known by a former name.
+pub static ALIASED_TYPES: ComponentSet = ComponentSet {
+    module: "alias",
+    components: &[Lantern::DECL],
+};
+
+/// Two types of the same former name: refused by the freeze.
+pub static TWICE_ALIASED_TYPES: ComponentSet = ComponentSet {
+    module: "alias",
+    components: &[Lantern::DECL, Torch::DECL],
+};
+
+/// A former name that is the name of another type: refused by the freeze.
+pub static ALIAS_ON_A_NAME_TYPES: ComponentSet = ComponentSet {
+    module: "alias",
+    components: &[Lantern::DECL, Candle::DECL],
+};
+
 /// The facts of a machine: a first-level cache of `l1d_bytes`, pages of 4 KiB, 16 GiB
 /// allowed (pages of 4 KiB), memory that returns to the system, a budget of 8 GiB.
 pub fn facts(l1d_bytes: Option<u32>) -> EcsFacts {
@@ -325,7 +433,7 @@ pub fn rules() -> EcsRules {
 /// Rules whose chunks aim at `target_bytes` and hold from `min_rows`.
 pub fn rules_with_chunk(target_bytes: u32, min_rows: u32) -> EcsRules {
     let mut rules = rules();
-    rules.chunk_target_bytes = target_bytes;
+    rules.chunk_target_bytes = Some(target_bytes);
     rules.chunk_min_rows = min_rows;
     rules
 }

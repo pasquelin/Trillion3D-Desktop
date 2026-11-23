@@ -177,7 +177,8 @@ impl EntityTable {
             let index = self.end;
             let (block, _) = self.place(index);
             if block >= self.blocks.len() {
-                let entries = usize::try_from(self.block_entries).map_err(|_| EcsError::Full)?;
+                let entries =
+                    usize::try_from(self.block_entries).map_err(|_| EcsError::NoMemoryAccount)?;
                 self.account
                     .block_taken(entries.saturating_mul(size_of::<Entry>()));
                 self.blocks.push(
@@ -292,7 +293,7 @@ mod tests {
 
     /// A memory account of the tests of the table.
     fn account() -> Result<MemoryAccount, EcsError> {
-        t3dd_alloc::declare_account("test.ecs.entity_table").map_err(|_| EcsError::Full)
+        t3dd_alloc::declare_account("test.ecs.entity_table").map_err(|_| EcsError::NoMemoryAccount)
     }
 
     fn location(row: u32) -> Location {
@@ -351,8 +352,8 @@ mod tests {
 
     #[test]
     fn blocks_counted_in_their_account() -> Result<(), EcsError> {
-        let account =
-            t3dd_alloc::declare_account("test.ecs.entity_blocks").map_err(|_| EcsError::Full)?;
+        let account = t3dd_alloc::declare_account("test.ecs.entity_blocks")
+            .map_err(|_| EcsError::NoMemoryAccount)?;
         let mut table = EntityTable::new(1 << 12, 1 << 10, account);
         assert_eq!(account.stats().blocks, 0);
         for _ in 0..1500 {

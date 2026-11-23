@@ -101,13 +101,36 @@ impl PageTable {
                 given_back = given_back.saturating_add(page_bytes);
             }
         }
-        given_back
+        // The empty pages at the end of the table leave it, and the table its spare room.
+        let before = self.table_bytes();
+        let used = self
+            .pages
+            .iter()
+            .rposition(Option::is_some)
+            .map_or(0, |last| last + 1);
+        self.pages.truncate(used);
+        self.counts.truncate(used);
+        self.pages.shrink_to_fit();
+        self.counts.shrink_to_fit();
+        given_back.saturating_add(before.saturating_sub(self.table_bytes()))
+    }
+
+    /// The bytes of the table of the pages and of their counts.
+    fn table_bytes(&self) -> u64 {
+        let pages = self
+            .pages
+            .capacity()
+            .saturating_mul(size_of::<Option<Box<[u32]>>>());
+        let counts = self.counts.capacity().saturating_mul(size_of::<u32>());
+        u64::try_from(pages.saturating_add(counts)).unwrap_or(u64::MAX)
     }
 
     /// The bytes the table holds.
     pub(crate) fn bytes(&self) -> u64 {
         let pages = u64::try_from(self.pages.iter().flatten().count()).unwrap_or(u64::MAX);
-        self.page_bytes().saturating_mul(pages)
+        self.page_bytes()
+            .saturating_mul(pages)
+            .saturating_add(self.table_bytes())
     }
 }
 
@@ -138,7 +161,8 @@ mod tests {
 
     #[test]
     fn pages_counted_in_their_account() -> Result<(), EcsError> {
-        let account = t3dd_alloc::declare_account("test.ecs.pages").map_err(|_| EcsError::Full)?;
+        let account =
+            t3dd_alloc::declare_account("test.ecs.pages").map_err(|_| EcsError::NoMemoryAccount)?;
         // Pages of 256 entries: indices 0 and 1000 land on two pages.
         let mut table = PageTable::new(1024, account);
         table.set(0, 7);
@@ -148,7 +172,14 @@ mod tests {
         assert_eq!(account.stats().reserved_bytes, 2 * 1024);
         // An emptied page goes back at `trim`, a page still used stays.
         table.set(1000, EMPTY);
-        assert_eq!(table.trim(), 1024);
+        // The page, and the table of pages cut after the last page still used.
+        let before = table.bytes();
+        let given = table.trim();
+        assert!(given > 1024);
+        assert_eq!(table.bytes(), before - given);
+        assert_eq!(table.get(0), 7);
+        assert_eq!(table.get(1), 8);
+        assert_eq!(table.get(1000), EMPTY);
         assert_eq!(account.stats().blocks, 1);
         assert_eq!(account.stats().reserved_bytes, 1024);
         drop(table);

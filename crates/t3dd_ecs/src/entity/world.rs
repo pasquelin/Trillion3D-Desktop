@@ -21,7 +21,7 @@ use std::sync::Arc;
 use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
 use t3dd_alloc::{TrimReport, TrimScope, declare_account};
 use t3dd_base::StableId;
-use t3dd_collections::BitSet;
+use t3dd_collections::{BitSet, ContentHash};
 use t3dd_reflect::{Reflect, Reflected, value_as};
 
 use crate::entity::EntityHandle;
@@ -105,8 +105,15 @@ pub(crate) struct WorldCells {
     pub(crate) stable_key: Option<ComponentKey>,
     /// The types of links, in the order of their stable names: the order of the cleaning.
     pub(crate) relations_by_name: Box<[ComponentKey]>,
+    /// The keyed types: what a destruction empties, without a look at the other types.
+    pub(crate) keyed_keys: Box<[ComponentKey]>,
+    /// The keyed types and the types of links, in the order of their stable names: what a
+    /// fingerprint merges with the types of an archetype.
+    pub(crate) outside_by_name: Box<[ComponentKey]>,
     /// The order of the entities with an identity, kept between two fingerprints.
     pub(crate) identity_order: AtomicRefCell<Vec<(StableId, EntityHandle)>>,
+    /// The targets of a link of a fingerprint of identity, sorted, kept between two calls.
+    pub(crate) link_order: AtomicRefCell<Vec<(u128, ContentHash)>>,
     shares: AtomicU32,
     bindings: AtomicU32,
 }
@@ -171,11 +178,16 @@ pub struct World {
     trim_kept_bytes: u64,
     /// The types met in the bundle being walked, to refuse one given twice.
     seen: BitSet,
-    /// The entities a destruction destroys in cascade. One destroyed is no longer live, so
+    /// The types whose value a creation staged, to push them or to drop them.
+    staged: Vec<ComponentKey>,
+    /// The entities a destruction destroys in cascade, taken out of the world while it runs:
+    /// an observer that destroys works on its own list. One destroyed is no longer live, so
     /// that a second mention of it is skipped.
     cascade: Vec<EntityHandle>,
     /// The sources of a target being destroyed, for the cleaning of its links.
     sources: Vec<EntityHandle>,
+    /// The records of a destruction, taken out of the world while the observers read them.
+    records: Vec<StructureRecord>,
 }
 
 /// Where an entity is: its archetype, its chunk and its row in the chunk.
@@ -280,16 +292,19 @@ impl World {
                 warn,
                 "ecs",
                 "the first-level data cache of the frame workers is unknown: chunks aim at {} bytes, from the fallback of {} bytes",
-                rules.chunk_target_bytes,
+                rules.chunk_target(),
                 crate::registry::rules::L1D_UNKNOWN_BYTES
             );
         }
         let page_bytes = rules.facts.page_bytes;
-        let storage_account = declare_account(STORAGE_ACCOUNT).map_err(|_| EcsError::Full)?;
-        let entities_account = declare_account(ENTITIES_ACCOUNT).map_err(|_| EcsError::Full)?;
+        let storage_account =
+            declare_account(STORAGE_ACCOUNT).map_err(|_| EcsError::NoMemoryAccount)?;
+        let entities_account =
+            declare_account(ENTITIES_ACCOUNT).map_err(|_| EcsError::NoMemoryAccount)?;
         let mut keyed = Vec::with_capacity(types.len());
         let mut pairs = Vec::with_capacity(types.len());
         let mut relations = Vec::new();
+        let mut keyed_keys = Vec::new();
         for key in types.keys() {
             let decl = types.decl(key)?;
             let is_relation = decl.relation.is_some();
@@ -303,9 +318,13 @@ impl World {
             );
             if is_relation {
                 relations.push(key);
+            } else if matches!(decl.storage, Storage::Keyed) {
+                keyed_keys.push(key);
             }
         }
         relations.sort_unstable_by_key(|key| types.name_of(*key));
+        let mut outside: Vec<ComponentKey> = keyed_keys.iter().chain(&relations).copied().collect();
+        outside.sort_unstable_by_key(|key| types.name_of(*key));
         let stores = Stores::new(types, storage_account)?;
         let archetypes = ArchetypeGraph::new(types, &rules)?;
         let empty = archetypes.get(EMPTY_ARCHETYPE)?;
@@ -326,7 +345,10 @@ impl World {
             stable_index: AtomicRefCell::new(StableIndex::default()),
             stable_key: types.key_of::<StableIdentity>(),
             relations_by_name: relations.into_boxed_slice(),
+            keyed_keys: keyed_keys.into_boxed_slice(),
+            outside_by_name: outside.into_boxed_slice(),
             identity_order: AtomicRefCell::new(Vec::new()),
+            link_order: AtomicRefCell::new(Vec::new()),
             shares: AtomicU32::new(0),
             bindings: AtomicU32::new(0),
         };
@@ -337,8 +359,11 @@ impl World {
             identities_refused: 0,
             trim_kept_bytes: 0,
             seen: BitSet::with_capacity(types.len()),
+            // A bundle stages each type once at most: room for all of them, made once.
+            staged: Vec::with_capacity(types.len()),
             cascade: Vec::new(),
             sources: Vec::new(),
+            records: Vec::new(),
         })
     }
 
@@ -414,70 +439,49 @@ impl World {
         self.create(Some(reserved), values)
     }
 
-    /// Creates an entity, of a reserved handle or of a new one.
+    /// Creates an entity, of a reserved handle or of a new one. The bundle is walked once:
+    /// each value is converted and its bounds checked into its store, where it waits; only
+    /// when every value is accepted does a row move. A refusal drops the values and changes
+    /// nothing.
     fn create(
         &mut self,
         reserved: Option<EntityHandle>,
         values: &mut dyn ComponentBundle,
     ) -> Result<EntityHandle, EcsError> {
         let handle = {
-            let Self { cells, seen, .. } = self;
+            let Self {
+                cells,
+                seen,
+                staged,
+                ..
+            } = self;
             let cells: &WorldCells = cells;
+            let _change = cells.stores.begin_change()?;
             let mut archetypes = cells.archetypes_mut()?;
             seen.clear();
-            let mut check = CheckValues {
+            staged.clear();
+            let mut stage = StageValues {
                 cells,
                 graph: &mut archetypes,
                 seen,
+                staged,
                 archetype: EMPTY_ARCHETYPE,
                 group: 0,
                 identity: None,
                 error: None,
             };
-            values.visit(&mut check);
-            if let Some(error) = check.error {
-                return Err(error);
-            }
-            let (archetype, group, identity) = (check.archetype, check.group, check.identity);
-            let columns = archetypes.get(archetype)?.columns();
-            cells.stores.check_free(columns)?;
-            let mut index = cells.index_mut()?;
-            if let Some(id) = identity {
-                index.check_free(id, EntityHandle::DANGLING)?;
-            }
-            let mut entities = cells.entities_mut()?;
-            let handle = match reserved {
-                Some(handle) => match entities.locate(handle) {
-                    Err(EcsError::Reserved) => handle,
-                    _ => return Err(EcsError::Stale),
-                },
-                None => entities.reserve()?,
+            values.visit(&mut stage);
+            let walked = Walked {
+                archetype: stage.archetype,
+                group: stage.group,
+                identity: stage.identity,
+                error: stage.error,
             };
-            let row = match cells.stores.allocate_row(archetype, columns, group, handle) {
-                Ok(row) => row,
-                Err(error) => {
-                    if reserved.is_none() {
-                        entities.release(handle)?;
-                    }
-                    return Err(error);
-                }
-            };
-            let mut push = PushValues {
-                cells,
-                archetype,
-                row,
-                entity: handle,
-                error: None,
-            };
-            values.visit(&mut push);
-            entities.place_reserved(handle, Location { archetype, row })?;
-            if let Some(error) = push.error {
-                return Err(error);
+            let placed = place_staged(cells, &archetypes, reserved, walked, staged);
+            if placed.is_err() {
+                unstage_all(cells, staged);
             }
-            if let Some(id) = identity {
-                index.insert(id, handle)?;
-            }
-            handle
+            placed?
         };
         self.notify(
             &[StructureRecord::new(handle, None, StructureKind::Create, 0)],
@@ -610,6 +614,7 @@ impl World {
             } else {
                 None
             };
+            let _change = cells.stores.begin_change()?;
             let mut index = cells.index_mut()?;
             if let Some(id) = identity {
                 index.check_free(id, entity)?;
@@ -657,6 +662,7 @@ impl World {
             }
             let cells: &WorldCells = &self.cells;
             let location = cells.entities()?.locate(entity)?;
+            let _change = cells.stores.begin_change()?;
             let previous_identity = if Some(key) == cells.stable_key {
                 identity_at(cells, location)?
             } else {
@@ -691,67 +697,84 @@ impl World {
     /// `Stale`. Its links are cleaned, type of link by type of link in the order of their
     /// stable names: the pairs it is the source of are removed; the pairs that target it
     /// follow the rule of their type (removed, kept dangling, or their source destroyed in
-    /// cascade, each entity once).
+    /// cascade, each entity once). The observers receive, for each entity destroyed, its
+    /// record, then two records per pair undone (`Unrelate`, then `LinkTarget`).
     pub fn destroy_now(&mut self, entity: EntityHandle) -> Result<(), EcsError> {
         self.cells.entities()?.locate(entity)?;
-        self.cascade.clear();
-        self.cascade.push(entity);
+        let mut cascade = mem::take(&mut self.cascade);
+        cascade.clear();
+        cascade.push(entity);
         let mut next = 0;
         let mut outcome = Ok(());
-        while let Some(&doomed) = self.cascade.get(next) {
+        while let Some(&doomed) = cascade.get(next) {
             next += 1;
             if !self.contains(doomed) {
                 continue;
             }
-            if let Err(error) = self.destroy_one(doomed) {
+            let mut records = mem::take(&mut self.records);
+            records.clear();
+            if let Err(error) = self.destroy_one(doomed, &mut cascade, &mut records) {
+                self.records = records;
                 outcome = Err(error);
                 break;
             }
-            self.notify(
-                &[StructureRecord::new(
-                    doomed,
-                    None,
-                    StructureKind::Destroy,
-                    0,
-                )],
-                AppliedFrom::Immediate,
-            );
+            self.notify(&records, AppliedFrom::Immediate);
+            records.clear();
+            self.records = records;
         }
-        self.cascade.clear();
+        cascade.clear();
+        self.cascade = cascade;
         outcome
     }
 
-    /// Destroys one entity; the sources its links destroy in cascade are pushed on the list.
-    fn destroy_one(&mut self, entity: EntityHandle) -> Result<(), EcsError> {
-        let Self {
-            cells,
-            cascade,
-            sources,
-            ..
-        } = self;
+    /// Destroys one entity: its records written into `records`, the sources its links
+    /// destroy in cascade pushed on `cascade`. Only the keyed stores and the stores of links
+    /// are borrowed, never the others: the cost does not grow with the count of types.
+    fn destroy_one(
+        &mut self,
+        entity: EntityHandle,
+        cascade: &mut Vec<EntityHandle>,
+        records: &mut Vec<StructureRecord>,
+    ) -> Result<(), EcsError> {
+        let Self { cells, sources, .. } = self;
         let cells: &WorldCells = cells;
+        let _change = cells.stores.begin_change()?;
         let location = cells.entities()?.locate(entity)?;
         let archetypes = cells.archetypes()?;
         let columns = archetypes.get(location.archetype)?.columns();
-        // Everything this destruction touches is free before anything changes.
+        // The columns are free before anything changes: none is borrowed by a share, and none
+        // can be while the change holds the gate.
         cells.stores.check_free(columns)?;
-        for keyed in cells.keyed.iter().flatten() {
-            drop(keyed.exclusive()?);
-        }
-        for pairs in cells.pairs.iter().flatten() {
-            drop(pairs.exclusive()?);
-        }
-        drop(cells.index_mut()?);
-        drop(cells.entities_mut()?);
+        records.push(StructureRecord::new(
+            entity,
+            None,
+            StructureKind::Destroy,
+            0,
+        ));
         for &relation in cells.relations_by_name.iter() {
-            let decl = cells.types.decl(relation)?;
             let mut pairs = cells.pairs(relation)?.exclusive()?;
-            pairs.unlink_source(entity);
+            if pairs.has_targets(entity) {
+                pairs.unlink_source(entity, &mut |target| {
+                    records.extend(link_records(
+                        entity,
+                        target,
+                        relation,
+                        StructureKind::Unrelate,
+                    ));
+                });
+            }
+            if !pairs.has_sources(entity) {
+                continue;
+            }
             sources.clear();
             pairs.sources_of(entity, &mut |source, _| sources.push(source));
-            let rule = decl.relation.map_or(OnTargetDestroyed::Remove, |relation| {
-                relation.on_target_destroyed
-            });
+            let rule = cells
+                .types
+                .decl(relation)?
+                .relation
+                .map_or(OnTargetDestroyed::Remove, |relation| {
+                    relation.on_target_destroyed
+                });
             for &source in sources.iter() {
                 match rule {
                     OnTargetDestroyed::Remove => {
@@ -765,10 +788,16 @@ impl World {
                         cascade.push(source);
                     }
                 }
+                records.extend(link_records(
+                    source,
+                    entity,
+                    relation,
+                    StructureKind::Unrelate,
+                ));
             }
         }
-        for keyed in cells.keyed.iter().flatten() {
-            keyed.exclusive()?.remove(entity);
+        for &key in cells.keyed_keys.iter() {
+            cells.keyed(key)?.exclusive()?.remove(entity);
         }
         if let Some(id) = identity_at(cells, location)? {
             cells.index_mut()?.remove(id, entity);
@@ -957,6 +986,7 @@ impl World {
     /// makes no chunk. Out of a frame.
     pub fn reserve_rows(&mut self, keys: &[ComponentKey], rows: u32) -> Result<(), EcsError> {
         let cells: &WorldCells = &self.cells;
+        let _change = cells.stores.begin_change()?;
         let mut archetypes = cells.archetypes_mut()?;
         let mut archetype = EMPTY_ARCHETYPE;
         for &key in keys {
@@ -972,9 +1002,10 @@ impl World {
 
     /// What the world gives back at the step `trim` (S5): the emptied chunks of each column
     /// past `ecs.chunk.spare_per_column`, the empty pages of the keyed stores and of the links,
-    /// and the spare room of what the world keeps between two calls. Where memory never
-    /// returns to the system (`memory.returns_to_system` false), the reserve is kept and only
-    /// what passes the memory budget is given back: giving more would return nothing.
+    /// the spare room of the index, and the room of what the world keeps between two calls.
+    /// Where memory never returns to the system (`memory.returns_to_system` false), the
+    /// reserve is kept and only what passes the memory budget is given back, never the room
+    /// kept between two calls: giving more would return nothing.
     pub fn trim(&mut self, scope: TrimScope, report: &mut TrimReport) -> Result<(), EcsError> {
         let facts = self.cells.rules.facts;
         let resident = self.resident_bytes();
@@ -987,9 +1018,11 @@ impl World {
         };
         let mut given_back = 0_u64;
         if scope.covers_pools() && limit > 0 {
-            given_back = given_back.saturating_add(self.trim_stores(&mut limit)?);
+            given_back = given_back.saturating_add(trim_stores(&self.cells, &mut limit)?);
         }
-        if scope.covers_buffers() && limit > 0 {
+        // The room kept between two calls goes back only where memory returns: the last
+        // thing given, under what is left of the limit (all of it there).
+        if scope.covers_buffers() && facts.returns_to_system && limit > 0 {
             given_back = given_back.saturating_add(self.trim_buffers()?);
         }
         self.trim_kept_bytes = if facts.returns_to_system {
@@ -1001,55 +1034,32 @@ impl World {
         Ok(())
     }
 
-    /// Gives back the spare chunks past the reserve of each column, and the empty pages and
-    /// spare room of the keyed stores and of the links, until `limit` bytes are given back
-    /// (lowered by what is given); returns the bytes given back.
-    fn trim_stores(&mut self, limit: &mut u64) -> Result<u64, EcsError> {
-        let cells: &WorldCells = &self.cells;
-        let archetypes = cells.archetypes()?;
-        let mut walk = archetypes
-            .iter()
-            .map(|(id, archetype)| (id, archetype.columns()));
-        let mut given_back =
-            cells
-                .stores
-                .trim(&mut walk, cells.rules.chunk_spare_per_column, limit)?;
-        for keyed in cells.keyed.iter().flatten() {
-            if *limit == 0 {
-                return Ok(given_back);
-            }
-            let released = keyed.exclusive()?.trim();
-            *limit = limit.saturating_sub(released);
-            given_back = given_back.saturating_add(released);
-        }
-        for pairs in cells.pairs.iter().flatten() {
-            if *limit == 0 {
-                return Ok(given_back);
-            }
-            let released = pairs.exclusive()?.trim();
-            *limit = limit.saturating_sub(released);
-            given_back = given_back.saturating_add(released);
-        }
-        Ok(given_back)
-    }
-
     /// Gives back the room of what the world keeps between two calls (the lists of a
-    /// destruction, the order of the identities); returns the bytes given back.
+    /// destruction, the orders of a fingerprint); returns the bytes given back. The list of a
+    /// creation, sized once by the count of types, stays: a creation never allocates it.
     fn trim_buffers(&mut self) -> Result<u64, EcsError> {
-        let bytes = |capacity: usize, size: usize| {
-            u64::try_from(capacity.saturating_mul(size)).unwrap_or(u64::MAX)
-        };
         let handle = size_of::<EntityHandle>();
-        let mut given_back = bytes(self.cascade.capacity(), handle)
-            .saturating_add(bytes(self.sources.capacity(), handle));
+        let mut given_back = capacity_bytes(self.cascade.capacity(), handle)
+            .saturating_add(capacity_bytes(self.sources.capacity(), handle))
+            .saturating_add(capacity_bytes(
+                self.records.capacity(),
+                size_of::<StructureRecord>(),
+            ));
         self.cascade = Vec::new();
         self.sources = Vec::new();
+        self.records = Vec::new();
         let mut order = self.cells.identity_order.exclusive()?;
-        given_back = given_back.saturating_add(bytes(
+        given_back = given_back.saturating_add(capacity_bytes(
             order.capacity(),
             size_of::<(StableId, EntityHandle)>(),
         ));
         *order = Vec::new();
+        let mut links = self.cells.link_order.exclusive()?;
+        given_back = given_back.saturating_add(capacity_bytes(
+            links.capacity(),
+            size_of::<(u128, ContentHash)>(),
+        ));
+        *links = Vec::new();
         Ok(given_back)
     }
 
@@ -1095,7 +1105,7 @@ impl World {
             archetypes: u32::try_from(archetypes.len()).unwrap_or(u32::MAX),
             chunks,
             resident_bytes: self.resident_bytes(),
-            chunk_target_bytes: cells.rules.chunk_target_bytes,
+            chunk_target_bytes: cells.rules.chunk_target(),
             chunk_rule_read_the_cache: cells.rules.chunk_rule_read_the_cache(),
             identities: u64::try_from(cells.index()?.len()).unwrap_or(u64::MAX),
             identities_refused: self.identities_refused,
@@ -1144,12 +1154,7 @@ pub(crate) fn has_type(
 ) -> Result<bool, EcsError> {
     let decl = cells.types.decl(key)?;
     if decl.relation.is_some() {
-        let mut any = false;
-        cells
-            .pairs(key)?
-            .shared()?
-            .targets_of(entity, &mut |_, _| any = true);
-        return Ok(any);
+        return Ok(cells.pairs(key)?.shared()?.has_targets(entity));
     }
     Ok(match decl.storage {
         Storage::Dense => archetype.has(key),
@@ -1196,23 +1201,22 @@ fn step_archetype(
     Ok(to)
 }
 
-/// The group of a row of the archetype `to`: the value of its group key, from `new_value`
-/// when that is the group key, else from the row `row` of `from`; zero without a group key.
+/// The group of a row of the archetype `to`: the value of its group key, from the value
+/// staged when `staged` is that key, else from the row `row` of `from`; zero without a group
+/// key.
 fn group_for(
     cells: &WorldCells,
     graph: &ArchetypeGraph,
     to: ArchetypeId,
     from: Option<Location>,
-    new_value: Option<(ComponentKey, &BundleValue<'_>)>,
+    staged: Option<ComponentKey>,
 ) -> Result<u128, EcsError> {
     let Some(group_key) = graph.get(to)?.group_key() else {
         return Ok(0);
     };
     let group_of = group_of_key(cells, group_key)?;
-    match (new_value, from) {
-        (Some((key, value)), _) if key == group_key => {
-            cells.stores.group_of_source(key, value, group_of)
-        }
+    match (staged, from) {
+        (Some(key), _) if key == group_key => cells.stores.staged_group(key, group_of),
         (_, Some(location)) => {
             cells
                 .stores
@@ -1223,7 +1227,8 @@ fn group_for(
 }
 
 /// Gives the dense type `key` to `entity`: replaced in place when it has it, else the entity
-/// moves to the archetype with it. Returns whether the type was added.
+/// moves to the archetype with it. The value is converted and its bounds checked once, into
+/// its store, before any row moves; dropped on a refusal. Returns whether the type was added.
 fn insert_dense(
     cells: &WorldCells,
     entity: EntityHandle,
@@ -1233,53 +1238,80 @@ fn insert_dense(
     source: BundleValue<'_>,
 ) -> Result<bool, EcsError> {
     let mut graph = cells.archetypes_mut()?;
-    if graph.get(location.archetype)?.has(key) {
-        if !cells.stores.has_store(key) {
-            return Ok(false);
-        }
-        cells.stores.accepts(key, &source)?;
+    let has_store = cells.stores.has_store(key);
+    let had = graph.get(location.archetype)?.has(key);
+    if had && !has_store {
+        return Ok(false);
+    }
+    if has_store {
+        cells.stores.stage(key, source)?;
+    }
+    let insertion = Insertion {
+        entity,
+        location,
+        key,
+        decl,
+        had,
+        staged: has_store.then_some(key),
+    };
+    let placed = place_dense(cells, &mut graph, &insertion);
+    if placed.is_err() && has_store {
+        // The value waits no more: dropped with the refusal.
+        cells.stores.unstage(key)?;
+    }
+    placed
+}
+
+/// What `insert_dense` read of one insertion.
+struct Insertion<'a> {
+    entity: EntityHandle,
+    location: Location,
+    key: ComponentKey,
+    decl: &'a ComponentDecl,
+    /// Whether the entity had the type.
+    had: bool,
+    /// The type, when its value is staged in its column.
+    staged: Option<ComponentKey>,
+}
+
+/// The second half of `insert_dense`, the value staged when the type has a column.
+fn place_dense(
+    cells: &WorldCells,
+    graph: &mut ArchetypeGraph,
+    insertion: &Insertion<'_>,
+) -> Result<bool, EcsError> {
+    let Insertion {
+        entity,
+        location,
+        key,
+        decl,
+        had,
+        staged,
+    } = *insertion;
+    if had {
         if decl.group_key {
             // A new value of the group key moves the row to the group of that value: a change
             // of structure, never a write in place.
             let group_of = group_of_key(cells, key)?;
-            let group = cells.stores.group_of_source(key, &source, group_of)?;
+            let group = cells.stores.staged_group(key, group_of)?;
             let current =
                 cells
                     .stores
                     .group_of_row(key, location.archetype, location.row, group_of)?;
             if group != current {
                 let to = location.archetype;
-                move_entity(
-                    cells,
-                    &graph,
-                    entity,
-                    location,
-                    to,
-                    group,
-                    Some((key, source)),
-                )?;
+                move_entity(cells, graph, entity, location, to, group, staged)?;
                 return Ok(false);
             }
         }
         cells
             .stores
-            .assign(key, location.archetype, location.row, source)?;
+            .assign_staged(key, location.archetype, location.row)?;
         return Ok(false);
     }
-    if cells.stores.has_store(key) {
-        cells.stores.accepts(key, &source)?;
-    }
-    let to = step_archetype(cells, &mut graph, location.archetype, key, true)?;
-    let group = group_for(cells, &graph, to, Some(location), Some((key, &source)))?;
-    move_entity(
-        cells,
-        &graph,
-        entity,
-        location,
-        to,
-        group,
-        Some((key, source)),
-    )?;
+    let to = step_archetype(cells, graph, location.archetype, key, true)?;
+    let group = group_for(cells, graph, to, Some(location), staged)?;
+    move_entity(cells, graph, entity, location, to, group, staged)?;
     Ok(true)
 }
 
@@ -1313,8 +1345,9 @@ fn remove_dense(
 }
 
 /// Moves `entity` from `location` to a row of the group `group` of `to` (the same archetype
-/// when only its group changes); pushes `new_value` when given, in place of the value the row
-/// had of that type. The entity that takes its old row is placed again.
+/// when only its group changes); pushes the value staged in the store of `staged` when
+/// given, in place of the value the row had of that type. The entity that takes its old row
+/// is placed again. The caller holds the gate of the change.
 fn move_entity(
     cells: &WorldCells,
     graph: &ArchetypeGraph,
@@ -1322,7 +1355,7 @@ fn move_entity(
     location: Location,
     to: ArchetypeId,
     group: u128,
-    new_value: Option<(ComponentKey, BundleValue<'_>)>,
+    staged: Option<ComponentKey>,
 ) -> Result<(), EcsError> {
     let from_columns = graph.get(location.archetype)?.columns();
     let to_columns = graph.get(to)?.columns();
@@ -1330,7 +1363,6 @@ fn move_entity(
     cells.stores.check_free(to_columns)?;
     let mut entities = cells.entities_mut()?;
     let to_row = cells.stores.allocate_row(to, to_columns, group, entity)?;
-    let replaced = new_value.as_ref().map(|(key, _)| *key);
     let moved = cells.stores.move_row(
         RowAt {
             archetype: location.archetype,
@@ -1342,12 +1374,10 @@ fn move_entity(
             columns: to_columns,
             row: to_row,
         },
-        replaced,
+        staged,
     )?;
-    if let Some((key, value)) = new_value
-        && cells.stores.has_store(key)
-    {
-        cells.stores.push(key, to, to_row, value)?;
+    if let Some(key) = staged {
+        cells.stores.push_staged(key, to, to_row)?;
     }
     entities.relocate(
         entity,
@@ -1368,113 +1398,186 @@ fn move_entity(
     Ok(())
 }
 
-/// The first walk of a bundle: each value checked, the archetype found, the group value and
-/// the stable identity read.
-struct CheckValues<'a> {
-    cells: &'a WorldCells,
-    graph: &'a mut ArchetypeGraph,
-    seen: &'a mut BitSet,
+/// What the walk of a bundle found.
+struct Walked {
     archetype: ArchetypeId,
     group: u128,
     identity: Option<StableId>,
     error: Option<EcsError>,
 }
 
-impl CheckValues<'_> {
-    /// Checks one value.
-    fn check(
-        &mut self,
-        decl: &'static ComponentDecl,
-        value: &BundleValue<'_>,
-    ) -> Result<(), EcsError> {
-        let cells = self.cells;
-        let key = cells.types.key_of_decl(decl).ok_or(EcsError::UnknownType)?;
-        if self.seen.contains(key.index()) {
-            return Err(EcsError::DuplicateComponent);
-        }
-        if self.seen.capacity() <= key.index() {
-            return Err(EcsError::UnknownType);
-        }
-        self.seen.insert(key.index());
-        if decl.relation.is_some() {
-            return Err(EcsError::WrongType);
-        }
-        match decl.storage {
-            Storage::Dense => {
-                if cells.stores.has_store(key) {
-                    cells.stores.accepts(key, value)?;
-                }
-                if decl.group_key {
-                    self.group =
-                        cells
-                            .stores
-                            .group_of_source(key, value, group_of_key(cells, key)?)?;
-                }
-                self.archetype = step_archetype(cells, self.graph, self.archetype, key, true)?;
-            }
-            Storage::Keyed => {
-                cells.keyed(key)?.exclusive()?.accepts(value)?;
-            }
-        }
-        if Some(key) == cells.stable_key {
-            self.identity = Some(identity_of(value)?);
-        }
-        Ok(())
-    }
-}
-
-impl BundleVisitor for CheckValues<'_> {
-    fn component(&mut self, decl: &'static ComponentDecl, value: BundleValue<'_>) {
-        if self.error.is_some() {
-            return;
-        }
-        if let Err(error) = self.check(decl, &value) {
-            self.error = Some(error);
-        }
-    }
-}
-
-/// The second walk of a bundle: each value pushed into its store.
-struct PushValues<'a> {
+/// The walk of a bundle: each value converted and its bounds checked into its store, where it
+/// waits (`staged`); the archetype found, the group value and the stable identity read.
+struct StageValues<'a> {
     cells: &'a WorldCells,
+    graph: &'a mut ArchetypeGraph,
+    seen: &'a mut BitSet,
+    staged: &'a mut Vec<ComponentKey>,
     archetype: ArchetypeId,
-    row: crate::storage::Row,
-    entity: EntityHandle,
+    group: u128,
+    identity: Option<StableId>,
     error: Option<EcsError>,
 }
 
-impl PushValues<'_> {
-    /// Pushes one value.
-    fn push(
+impl StageValues<'_> {
+    /// Stages one value.
+    fn stage(
         &mut self,
         decl: &'static ComponentDecl,
         value: BundleValue<'_>,
     ) -> Result<(), EcsError> {
         let cells = self.cells;
         let key = cells.types.key_of_decl(decl).ok_or(EcsError::UnknownType)?;
+        if self.seen.capacity() <= key.index() {
+            return Err(EcsError::UnknownType);
+        }
+        if self.seen.contains(key.index()) {
+            return Err(EcsError::DuplicateComponent);
+        }
+        self.seen.insert(key.index());
+        if decl.relation.is_some() {
+            return Err(EcsError::WrongType);
+        }
+        if Some(key) == cells.stable_key {
+            self.identity = Some(identity_of(&value)?);
+        }
         match decl.storage {
             Storage::Dense => {
                 if cells.stores.has_store(key) {
-                    cells.stores.push(key, self.archetype, self.row, value)?;
+                    cells.stores.stage(key, value)?;
+                    self.staged.push(key);
+                    if decl.group_key {
+                        self.group = cells.stores.staged_group(key, group_of_key(cells, key)?)?;
+                    }
                 }
+                self.archetype = step_archetype(cells, self.graph, self.archetype, key, true)?;
             }
             Storage::Keyed => {
-                cells.keyed(key)?.exclusive()?.insert(self.entity, value)?;
+                cells.keyed(key)?.exclusive()?.stage(value)?;
+                self.staged.push(key);
             }
         }
         Ok(())
     }
 }
 
-impl BundleVisitor for PushValues<'_> {
+impl BundleVisitor for StageValues<'_> {
     fn component(&mut self, decl: &'static ComponentDecl, value: BundleValue<'_>) {
         if self.error.is_some() {
             return;
         }
-        if let Err(error) = self.push(decl, value) {
+        if let Err(error) = self.stage(decl, value) {
             self.error = Some(error);
         }
     }
+}
+
+/// Places the entity of a creation whose values are staged: its handle, its row, its values
+/// pushed, its identity indexed. Everything that can refuse does before anything changes.
+fn place_staged(
+    cells: &WorldCells,
+    archetypes: &ArchetypeGraph,
+    reserved: Option<EntityHandle>,
+    walked: Walked,
+    staged: &[ComponentKey],
+) -> Result<EntityHandle, EcsError> {
+    if let Some(error) = walked.error {
+        return Err(error);
+    }
+    let archetype = walked.archetype;
+    let columns = archetypes.get(archetype)?.columns();
+    let mut index = cells.index_mut()?;
+    if let Some(id) = walked.identity {
+        index.check_free(id, EntityHandle::DANGLING)?;
+    }
+    let mut entities = cells.entities_mut()?;
+    let handle = match reserved {
+        Some(handle) => match entities.locate(handle) {
+            Err(EcsError::Reserved) => handle,
+            _ => return Err(EcsError::Stale),
+        },
+        None => entities.reserve()?,
+    };
+    let row = match cells
+        .stores
+        .allocate_row(archetype, columns, walked.group, handle)
+    {
+        Ok(row) => row,
+        Err(error) => {
+            if reserved.is_none() {
+                entities.release(handle)?;
+            }
+            return Err(error);
+        }
+    };
+    // Every value is accepted and the row is taken: nothing refuses past this point.
+    for &key in staged {
+        if cells.keyed.get(key.index()).is_some_and(Option::is_some) {
+            cells.keyed(key)?.exclusive()?.insert_staged(handle)?;
+        } else {
+            cells.stores.push_staged(key, archetype, row)?;
+        }
+    }
+    entities.place_reserved(handle, Location { archetype, row })?;
+    if let Some(id) = walked.identity {
+        index.insert(id, handle)?;
+    }
+    Ok(handle)
+}
+
+/// Drops the values a refused creation staged.
+fn unstage_all(cells: &WorldCells, staged: &[ComponentKey]) {
+    for &key in staged {
+        if let Ok(keyed) = cells.keyed(key) {
+            if let Ok(mut keyed) = keyed.exclusive() {
+                keyed.unstage();
+            }
+        } else {
+            // A refusal to borrow leaves the value staged, dropped by the next stage.
+            let _ = cells.stores.unstage(key);
+        }
+    }
+}
+
+/// The bytes of `capacity` values of `size` bytes.
+fn capacity_bytes(capacity: usize, size: usize) -> u64 {
+    u64::try_from(capacity.saturating_mul(size)).unwrap_or(u64::MAX)
+}
+
+/// Gives back the spare chunks past the reserve of each column, the empty pages and spare
+/// room of the keyed stores and of the links, and the spare room of the index, until `limit`
+/// bytes are given back (lowered by what is given); returns the bytes given back.
+fn trim_stores(cells: &WorldCells, limit: &mut u64) -> Result<u64, EcsError> {
+    let _change = cells.stores.begin_change()?;
+    let archetypes = cells.archetypes()?;
+    let mut walk = archetypes
+        .iter()
+        .map(|(id, archetype)| (id, archetype.columns()));
+    let mut given_back = cells
+        .stores
+        .trim(&mut walk, cells.rules.chunk_spare_per_column, limit)?;
+    for keyed in cells.keyed.iter().flatten() {
+        if *limit == 0 {
+            return Ok(given_back);
+        }
+        let released = keyed.exclusive()?.trim();
+        *limit = limit.saturating_sub(released);
+        given_back = given_back.saturating_add(released);
+    }
+    for pairs in cells.pairs.iter().flatten() {
+        if *limit == 0 {
+            return Ok(given_back);
+        }
+        let released = pairs.exclusive()?.trim();
+        *limit = limit.saturating_sub(released);
+        given_back = given_back.saturating_add(released);
+    }
+    if *limit > 0 {
+        let released = cells.index_mut()?.trim();
+        *limit = limit.saturating_sub(released);
+        given_back = given_back.saturating_add(released);
+    }
+    Ok(given_back)
 }
 
 /// The binding of the storage of a world, while a graph is bound (the service batch, node S6
@@ -1543,6 +1646,7 @@ impl StorageShare {
         Ok(StoreRead {
             key,
             types: &self.cells.types,
+            indexed: Some(key) == self.cells.stable_key,
             guard: self.cells.stores.borrow_store(key)?,
         })
     }
@@ -1553,6 +1657,7 @@ impl StorageShare {
         archetype: ArchetypeId,
         f: &mut dyn FnMut(BlockIndex, u32),
     ) -> Result<(), EcsError> {
+        let _gate = self.cells.stores.share_gate()?;
         self.cells.stores.chunks_in_order(archetype, f)
     }
 
@@ -1562,11 +1667,13 @@ impl StorageShare {
         archetype: ArchetypeId,
         f: &mut dyn FnMut(u128, u32),
     ) -> Result<(), EcsError> {
+        let _gate = self.cells.stores.share_gate()?;
         self.cells.stores.groups(archetype, f)
     }
 
     /// The count of rows of `archetype`.
     pub fn rows(&self, archetype: ArchetypeId) -> Result<u32, EcsError> {
+        let _gate = self.cells.stores.share_gate()?;
         self.cells.stores.rows(archetype)
     }
 
@@ -1577,6 +1684,7 @@ impl StorageShare {
         block: BlockIndex,
         row_in_block: u32,
     ) -> Result<EntityHandle, EcsError> {
+        let _gate = self.cells.stores.share_gate()?;
         self.cells.stores.entity_at(archetype, block, row_in_block)
     }
 }
@@ -1598,6 +1706,8 @@ impl core::fmt::Debug for StorageShare {
 pub struct StoreRead<'s> {
     key: ComponentKey,
     types: &'s FrozenTypes,
+    /// Whether the type is held by an index (`StableIdentity`): written by the world only.
+    indexed: bool,
     guard: StoreGuard<'s>,
 }
 
@@ -1625,13 +1735,17 @@ impl StoreRead<'_> {
     }
 
     /// The rows of the chunk `block` of the column of `archetype`, to write: `Busy` when the
-    /// chunk is borrowed elsewhere.
+    /// chunk is borrowed elsewhere. `WrongType` for a type held by an index
+    /// (`StableIdentity`): an identity changes only through the world, which keeps the index.
     pub fn block_mut<T: Component>(
         &self,
         archetype: ArchetypeId,
         block: BlockIndex,
     ) -> Result<BlockWrite<'_, T>, EcsError> {
         self.check::<T>()?;
+        if self.indexed {
+            return Err(EcsError::WrongType);
+        }
         Ok(BlockWrite {
             rows: self.guard.block_mut::<T>(archetype, block)?,
         })

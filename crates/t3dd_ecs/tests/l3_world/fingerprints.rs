@@ -4,13 +4,13 @@
 use t3dd_base::StableId;
 use t3dd_collections::ContentHash;
 use t3dd_ecs::{
-    ComponentFilter, EcsError, EcsRules, EntityHandle, FingerprintForm, FrozenTypes, IdentityKeys,
-    StableIdentity, World,
+    ComponentFilter, EcsError, EcsRules, EntityHandle, FingerprintForm, FingerprintsWritten,
+    FrozenTypes, IdentityKeys, StableIdentity, World,
 };
 
 use crate::support::{
-    Holds, Mood, One, Outcome, Position, Two, Velocity, Visible, Zone, at, rules, rules_with_chunk,
-    test_types, types_with_extra_first,
+    Aim, Holds, Mood, Nothing, One, Outcome, Position, Two, Velocity, Visible, Zone, at, rules,
+    rules_with_chunk, test_types, test_world, types_with_extra_first,
 };
 
 /// One script of changes: creations, moves, switches, keyed values, groups, links,
@@ -105,7 +105,11 @@ fn by_component(
 ) -> Result<Vec<(&'static str, ContentHash)>, EcsError> {
     let mut out = [("", ContentHash::of(b"")); 32];
     let count = world.fingerprint_components(&ComponentFilter::All, keys, &mut out)?;
-    Ok(out.get(..count).map(<[_]>::to_vec).unwrap_or_default())
+    assert_eq!(count.written, count.total);
+    Ok(out
+        .get(..count.written)
+        .map(<[_]>::to_vec)
+        .unwrap_or_default())
 }
 
 #[test]
@@ -135,6 +139,8 @@ fn component_fingerprints_stable() -> Outcome {
             .filter(|(name, _)| !name.starts_with("extra."))
             .collect();
         assert_eq!(ours, theirs);
+        // One fingerprint per type of the world: the socle's and the module's.
+        assert_eq!(ours.len(), first.types().len());
         let mut names: Vec<&str> = ours.iter().map(|(name, _)| *name).collect();
         assert!(names.is_sorted());
         names.dedup();
@@ -149,8 +155,83 @@ fn component_fingerprints_stable() -> Outcome {
             IdentityKeys::Layout,
             &mut out
         )?,
-        1
+        FingerprintsWritten {
+            written: 1,
+            total: 1
+        }
     );
+    // A place too short: what was written, and how many there were.
+    let mut short = [("", ContentHash::of(b"")); 2];
+    assert_eq!(
+        first.fingerprint_components(&ComponentFilter::All, IdentityKeys::Layout, &mut short)?,
+        FingerprintsWritten {
+            written: 2,
+            total: first.types().len()
+        }
+    );
+    Ok(())
+}
+
+/// The fingerprint by identity of the type named `name` in `world`.
+fn by_identity(world: &World, name: &str) -> Result<ContentHash, EcsError> {
+    let mut out = [("", ContentHash::of(b"")); 1];
+    let names = [name];
+    world.fingerprint_components(
+        &ComponentFilter::Named(&names),
+        IdentityKeys::Identity,
+        &mut out,
+    )?;
+    Ok(out
+        .first()
+        .map(|(_, hash)| *hash)
+        .unwrap_or(ContentHash::of(b"")))
+}
+
+#[test]
+fn reference_to_a_destroyed_entity_has_its_own_tag() -> Outcome {
+    // One world whose aimed entity lives without identity, one where it was destroyed.
+    let mut fingerprints = Vec::new();
+    for destroy in [false, true] {
+        let mut world = test_world()?;
+        let aimed = world.create_now(&mut Nothing)?;
+        world.create_now(&mut Two(
+            Some(Aim(aimed)),
+            Some(StableIdentity(StableId::from_parts(3, 1))),
+        ))?;
+        if destroy {
+            world.destroy_now(aimed)?;
+        }
+        fingerprints.push(by_identity(&world, "test.aim")?);
+    }
+    assert_ne!(fingerprints.first(), fingerprints.last());
+    Ok(())
+}
+
+#[test]
+fn unordered_link_written_as_a_set() -> Outcome {
+    let mut fingerprints = Vec::new();
+    for reversed in [false, true] {
+        let mut world = test_world()?;
+        let holds = world.types().key_of::<Holds>().ok_or("holds")?;
+        let mut made = Vec::new();
+        for rank in 0..4 {
+            made.push(
+                world.create_now(&mut One(Some(StableIdentity(StableId::from_parts(
+                    5, rank,
+                )))))?,
+            );
+        }
+        let (holder, held) = made.split_first().ok_or("four")?;
+        let mut order: Vec<EntityHandle> = held.to_vec();
+        if reversed {
+            order.reverse();
+        }
+        for target in order {
+            world.relate_now(holds, *holder, target, &Holds)?;
+        }
+        fingerprints.push(by_identity(&world, "test.holds")?);
+    }
+    assert_eq!(fingerprints.first(), fingerprints.last());
     Ok(())
 }
 
@@ -175,8 +256,12 @@ fn velocity_fingerprint(x: f32) -> Result<ContentHash, EcsError> {
 fn nan_brought_to_one_pattern_negative_zero_kept() -> Outcome {
     let quiet = f32::NAN;
     let other = f32::from_bits(0x7fc0_1234);
-    assert!(other.is_nan());
-    assert_eq!(velocity_fingerprint(quiet)?, velocity_fingerprint(other)?);
+    let negative = f32::from_bits(0xffc0_0000);
+    let signaling = f32::from_bits(0x7f80_0001);
+    for nan in [other, negative, signaling] {
+        assert!(nan.is_nan());
+        assert_eq!(velocity_fingerprint(quiet)?, velocity_fingerprint(nan)?);
+    }
     assert_ne!(velocity_fingerprint(0.0)?, velocity_fingerprint(-0.0)?);
     Ok(())
 }

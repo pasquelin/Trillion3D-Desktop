@@ -89,6 +89,7 @@ impl TypeRegistry {
                 .get(key.index())
                 .map_or("", |entry| entry.decl.desc.stable_name)
         });
+        let names = names_and_aliases(&entries)?;
         let by_type = entries
             .iter()
             .enumerate()
@@ -101,10 +102,55 @@ impl TypeRegistry {
         Ok(FrozenTypes {
             entries,
             by_name,
+            names,
             by_type,
             modules,
         })
     }
+}
+
+/// The table of every stable name and every former name (alias) to its key. Refuses a name
+/// or an alias given to two types, and an alias equal to the name of another type: a name
+/// read in a document names one type only.
+fn names_and_aliases(
+    entries: &[TypeEntry],
+) -> Result<FastMap<&'static str, ComponentKey>, EcsError> {
+    let mut names: FastMap<&'static str, ComponentKey> = FastMap::default();
+    let mut owners: FastMap<&'static str, &'static str> = FastMap::default();
+    let keyed = || {
+        entries
+            .iter()
+            .enumerate()
+            .filter_map(|(rank, entry)| Some((ComponentKey(u16::try_from(rank).ok()?), entry)))
+    };
+    // The stable names first, so that an alias equal to any of them is refused whatever the
+    // order of the declarations.
+    let named = keyed().map(|(key, entry)| (key, entry, entry.decl.desc.stable_name));
+    let aliased = keyed().flat_map(|(key, entry)| {
+        entry
+            .decl
+            .desc
+            .aliases
+            .iter()
+            .map(move |alias| (key, entry, *alias))
+    });
+    for (key, entry, name) in named.chain(aliased) {
+        match names.get(name) {
+            Some(&existing) if existing == key => {}
+            Some(_) => {
+                return Err(EcsError::DuplicateType {
+                    name,
+                    first: owners.get(name).copied().unwrap_or(""),
+                    second: entry.module,
+                });
+            }
+            None => {
+                names.insert(name, key);
+                owners.insert(name, entry.module);
+            }
+        }
+    }
+    Ok(names)
 }
 
 /// What the freeze checks of one declaration.
@@ -182,6 +228,8 @@ struct TypeEntry {
 pub struct FrozenTypes {
     entries: Vec<TypeEntry>,
     by_name: Vec<ComponentKey>,
+    /// Every stable name and former name to its key: one read for `type_by_name`.
+    names: FastMap<&'static str, ComponentKey>,
     by_type: FastMap<TypeId, ComponentKey>,
     modules: Vec<&'static str>,
 }
@@ -238,22 +286,11 @@ impl FrozenTypes {
         &self.modules
     }
 
-    /// The key of the type named `stable_name`: by its stable name, then by its former
-    /// names; a name whose module (its prefix) declared nothing here is `ModuleAbsent`.
+    /// The key of the type named `stable_name`, by its stable name or a former name, in one
+    /// read of the table made at the freeze; a name whose module (its prefix) declared nothing
+    /// here is `ModuleAbsent`.
     pub fn type_by_name(&self, stable_name: &str) -> Result<ComponentKey, EcsError> {
-        let found = self
-            .by_name
-            .binary_search_by(|key| self.name_of(*key).cmp(stable_name))
-            .ok()
-            .and_then(|at| self.by_name.get(at).copied());
-        if let Some(key) = found {
-            return Ok(key);
-        }
-        let by_alias = self.keys().find(|key| {
-            self.entry(*key)
-                .is_ok_and(|entry| entry.decl.desc.aliases.contains(&stable_name))
-        });
-        if let Some(key) = by_alias {
+        if let Some(&key) = self.names.get(stable_name) {
             return Ok(key);
         }
         let module = stable_name

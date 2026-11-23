@@ -80,7 +80,9 @@ impl ArchetypeGraph {
 
     /// The archetype `id`.
     pub(crate) fn get(&self, id: ArchetypeId) -> Result<&Archetype, EcsError> {
-        self.archetypes.get(id.index()).ok_or(EcsError::UnknownType)
+        self.archetypes
+            .get(id.index())
+            .ok_or(EcsError::UnknownArchetype)
     }
 
     /// The count of archetypes.
@@ -175,7 +177,7 @@ impl ArchetypeGraph {
         let mut by_name = keys.to_vec();
         by_name.sort_unstable_by_key(|key| types.name_of(*key));
         let rows_per_chunk = rows_per_chunk_rule(
-            rules.chunk_target_bytes,
+            rules.chunk_target(),
             row_bytes,
             rules.chunk_min_rows,
             rules.chunk_max_rows,

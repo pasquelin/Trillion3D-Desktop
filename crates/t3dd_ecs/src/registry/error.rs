@@ -99,6 +99,20 @@ pub mod codes {
         /// The same type of component given twice for one entity.
         pub DUPLICATE_COMPONENT = "ecs.duplicate_component"
     );
+    t3dd_base::error_code!(
+        /// A number of archetype that this world does not have.
+        pub UNKNOWN_ARCHETYPE = "ecs.unknown_archetype"
+    );
+    t3dd_base::error_code!(
+        /// A memory account of the world that could not be opened: the table of accounts of
+        /// the process is full.
+        pub NO_MEMORY_ACCOUNT = "ecs.no_memory_account"
+    );
+    t3dd_base::error_code!(
+        /// A column, a keyed store or a store of links that passes the rows its addresses
+        /// number.
+        pub COLUMN_FULL = "ecs.column_full"
+    );
 
     /// Every code of the world.
     pub static ALL: &[&ErrorCode] = &[
@@ -122,6 +136,9 @@ pub mod codes {
         &NOT_RELATION,
         &NO_SUCH_ROW,
         &DUPLICATE_COMPONENT,
+        &UNKNOWN_ARCHETYPE,
+        &NO_MEMORY_ACCOUNT,
+        &COLUMN_FULL,
     ];
 }
 
@@ -225,6 +242,12 @@ pub enum EcsError {
     NoSuchRow,
     /// `ecs.duplicate_component`.
     DuplicateComponent,
+    /// `ecs.unknown_archetype`.
+    UnknownArchetype,
+    /// `ecs.no_memory_account`.
+    NoMemoryAccount,
+    /// `ecs.column_full`.
+    ColumnFull,
 }
 
 impl From<ReflectError> for EcsError {
@@ -276,6 +299,9 @@ impl HasErrorCode for EcsError {
             Self::NotRelation => codes::NOT_RELATION,
             Self::NoSuchRow => codes::NO_SUCH_ROW,
             Self::DuplicateComponent => codes::DUPLICATE_COMPONENT,
+            Self::UnknownArchetype => codes::UNKNOWN_ARCHETYPE,
+            Self::NoMemoryAccount => codes::NO_MEMORY_ACCOUNT,
+            Self::ColumnFull => codes::COLUMN_FULL,
         }
     }
 }
@@ -339,6 +365,13 @@ impl fmt::Display for EcsError {
             Self::DuplicateComponent => {
                 f.write_str("the same type of component is given twice for one entity")
             }
+            Self::UnknownArchetype => f.write_str("this world has no archetype of this number"),
+            Self::NoMemoryAccount => f.write_str(
+                "a memory account of the world could not be opened: the accounts of the process are full",
+            ),
+            Self::ColumnFull => {
+                f.write_str("a column passes the count of rows its addresses number")
+            }
         }
     }
 }
@@ -387,6 +420,9 @@ mod tests {
             EcsError::NotRelation,
             EcsError::NoSuchRow,
             EcsError::DuplicateComponent,
+            EcsError::UnknownArchetype,
+            EcsError::NoMemoryAccount,
+            EcsError::ColumnFull,
         ];
         assert_eq!(all.len(), codes::ALL.len());
         for (error, code) in all.iter().zip(codes::ALL) {

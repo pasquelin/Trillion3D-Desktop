@@ -53,6 +53,13 @@ impl StableIndex {
         self.entities.iter().map(|(id, entity)| (*id, *entity))
     }
 
+    /// Gives back the spare room of the table; returns the bytes given back.
+    pub(crate) fn trim(&mut self) -> u64 {
+        let before = self.bytes();
+        self.entities.shrink_to_fit();
+        before.saturating_sub(self.bytes())
+    }
+
     /// The bytes of the table.
     pub(crate) fn bytes(&self) -> u64 {
         let bytes = self

@@ -6,10 +6,11 @@
 
 use std::thread;
 
-use t3dd_ecs::{BlockIndex, EcsError, EntityHandle, StorageShare, World};
+use t3dd_base::StableId;
+use t3dd_ecs::{BlockIndex, EcsError, EntityHandle, StableIdentity, StorageShare, World};
 
 use crate::support::{
-    Outcome, Position, Two, Velocity, at, position_of, rules_with_chunk, test_types,
+    Outcome, Position, Two, Velocity, at, position_of, rules_with_chunk, test_types, test_world,
 };
 
 /// A world of `count` entities with a position and a velocity, in chunks of 128 rows.
@@ -154,15 +155,44 @@ fn conflicting_borrows_refused_without_waiting() -> Outcome {
 
 #[test]
 fn shares_read_rows_and_entities() -> Outcome {
-    let (world, entities) = moving_world(70)?;
+    let (world, entities) = moving_world(200)?;
     let last = *entities.last().ok_or("entities")?;
     let place = world.place(last)?;
     let mut binding = world.storage_binding()?;
     let share = binding.share();
-    assert_eq!(share.rows(place.archetype)?, 70);
+    assert_eq!(share.rows(place.archetype)?, 200);
     assert_eq!(
         share.entity_at(place.archetype, place.block, place.row_in_block)?,
         last
+    );
+    // A row past the end of its chunk (128 rows) is no row, never the first of the next.
+    assert_eq!(
+        share.entity_at(place.archetype, BlockIndex(0), 128),
+        Err(EcsError::NoSuchRow)
+    );
+    Ok(())
+}
+
+#[test]
+fn identities_written_by_the_world_only() -> Outcome {
+    let mut world = test_world()?;
+    let entity = world.create_now(&mut Two(
+        Some(at(1.0)),
+        Some(StableIdentity(StableId::from_parts(2, 1))),
+    ))?;
+    let archetype = world.place(entity)?.archetype;
+    let stable = world.types().key_of::<StableIdentity>().ok_or("identity")?;
+    let mut binding = world.storage_binding()?;
+    let share = binding.share();
+    let store = share.read_store(stable)?;
+    assert!(matches!(
+        store.block_mut::<StableIdentity>(archetype, BlockIndex(0)),
+        Err(EcsError::WrongType)
+    ));
+    let read = store.block::<StableIdentity>(archetype, BlockIndex(0))?;
+    assert_eq!(
+        read.first().copied(),
+        Some(StableIdentity(StableId::from_parts(2, 1)))
     );
     Ok(())
 }

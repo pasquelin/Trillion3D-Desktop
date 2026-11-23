@@ -6,14 +6,16 @@ use std::thread;
 use t3dd_base::StableId;
 use t3dd_ecs::{
     CellKey, CellKey64, CellKey128, CellKeyPart, Component, ComponentSet, EcsError, EntityHandle,
-    FingerprintForm, REPLICATION_BUILT, ROLLBACK_BUILT, RuleId, StableIdentity, Tracking,
-    TypeRegistry, World, WorldSeed, generated_id,
+    FingerprintForm, MachineId, REPLICATION_BUILT, ROLLBACK_BUILT, RuleId, StableIdentity,
+    Tracking, TypeRegistry, World, WorldSeed, generated_id,
 };
 use t3dd_math::draw;
+use t3dd_reflect::Reflect;
 
 use crate::support::{
-    EXTRA_TYPES, LAMP_TYPES, Mood, NET_TYPES, One, Outcome, Position, TEST_TYPES, Two, Velocity,
-    at, position_of, rules, test_types,
+    ALIAS_ON_A_NAME_TYPES, ALIASED_TYPES, EXTRA_TYPES, LAMP_TYPES, Lantern, Mood, NET_TYPES, One,
+    Outcome, Position, TEST_TYPES, TWICE_ALIASED_TYPES, Two, Velocity, Wind, at, position_of,
+    rules, test_types, types_with_extra_first,
 };
 
 #[test]
@@ -32,6 +34,49 @@ fn type_by_name_aliases_and_absent_module() -> Outcome {
     // The socle comes first, then the modules in their order.
     assert_eq!(types.modules(), &["identity", "test"]);
     assert!(types.key_of::<StableIdentity>() < Some(position));
+    // A former name finds its type.
+    let mut registry = TypeRegistry::new();
+    registry.declare(&ALIASED_TYPES);
+    let aliased = registry.freeze()?;
+    let lantern = aliased.key_of::<Lantern>().ok_or("lantern")?;
+    assert_eq!(aliased.type_by_name("alias.lantern")?, lantern);
+    assert_eq!(aliased.type_by_name("alias.lamp")?, lantern);
+    assert_eq!(
+        aliased.type_by_name("alias.torch"),
+        Err(EcsError::UnknownType)
+    );
+    Ok(())
+}
+
+#[test]
+fn freeze_refuses_a_name_that_names_two_types() {
+    // One former name for two types.
+    let mut registry = TypeRegistry::new();
+    registry.declare(&TWICE_ALIASED_TYPES);
+    assert!(matches!(
+        registry.freeze(),
+        Err(EcsError::DuplicateType {
+            name: "alias.lamp",
+            ..
+        })
+    ));
+    // A former name that is the name of another type.
+    let mut registry = TypeRegistry::new();
+    registry.declare(&ALIAS_ON_A_NAME_TYPES);
+    assert!(matches!(
+        registry.freeze(),
+        Err(EcsError::DuplicateType {
+            name: "alias.lantern",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn list_of_a_socle_type_grows_through_the_reflection() -> Outcome {
+    let mut machines: Vec<MachineId> = vec![MachineId(4)];
+    machines.resize_items(3)?;
+    assert_eq!(machines, vec![MachineId(4), MachineId(0), MachineId(0)]);
     Ok(())
 }
 
@@ -94,10 +139,11 @@ fn solo_build_pays_no_net_marks() -> Outcome {
     // Without the options, the flags are static data: no row mark.
     assert_eq!(types.tracking(replicated)?, expected(REPLICATION_BUILT));
     assert_eq!(types.tracking(predicted)?, expected(ROLLBACK_BUILT));
-    // A type of role `authored` is tracked by row in every build.
-    let position_types = test_types()?;
-    let position = position_types.key_of::<Position>().ok_or("position")?;
-    assert_eq!(position_types.tracking(position)?, Tracking::Rows);
+    // A type of role `authored` is tracked by row in every build, though it declares no
+    // tracking.
+    let wind_types = types_with_extra_first()?;
+    let wind = wind_types.key_of::<Wind>().ok_or("wind")?;
+    assert_eq!(wind_types.tracking(wind)?, Tracking::Rows);
     Ok(())
 }
 
@@ -338,9 +384,9 @@ const PUBLISHED: [(u32, u128); 3] = [
 /// The same, with the key of a cell on 128 bits.
 #[cfg(feature = "cell-key-128")]
 const PUBLISHED: [(u32, u128); 3] = [
-    (0, 271778582032634914956598044590631797519),
-    (1, 230221835225064587161666575640292039309),
-    (1000, 82458666891114526960563921468037718424),
+    (0, 94976081068325786834850395511778418464),
+    (1, 193534697196560846501317563239125741151),
+    (1000, 80490200693180060277286999681111188408),
 ];
 
 /// The fingerprint of a cell in the identity of a generated object.

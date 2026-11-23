@@ -66,8 +66,13 @@ pub(crate) trait PairColumn: Any + Send + Sync {
     fn targets_of(&self, source: EntityHandle, f: &mut dyn FnMut(EntityHandle, &dyn Reflect));
     /// Calls `f` with each source of `target` and its payload, in the order of the ring.
     fn sources_of(&self, target: EntityHandle, f: &mut dyn FnMut(EntityHandle, &dyn Reflect));
-    /// Unlinks every pair of the source `source`; returns how many.
-    fn unlink_source(&mut self, source: EntityHandle) -> u32;
+    /// Unlinks every pair of the source `source`, calling `f` with the target of each, in the
+    /// order of the links.
+    fn unlink_source(&mut self, source: EntityHandle, f: &mut dyn FnMut(EntityHandle));
+    /// Whether `source` is the source of a pair: the head of its ring, one read.
+    fn has_targets(&self, source: EntityHandle) -> bool;
+    /// Whether `target` is the target of a pair: the head of its ring, one read.
+    fn has_sources(&self, target: EntityHandle) -> bool;
     /// Unlinks the pair of `source` to `target` and keeps it, its target dangling.
     fn dangle(&mut self, source: EntityHandle, target: EntityHandle) -> bool;
     /// The count of pairs.
@@ -353,7 +358,7 @@ impl<T: Reflected> PairColumn for PairStore<T> {
         }
         let rank = self.pairs.len();
         if entry_of_rank(rank).is_none() {
-            return Err(EcsError::Full);
+            return Err(EcsError::ColumnFull);
         }
         let before = match order_of {
             Some(order_of) => {
@@ -393,13 +398,21 @@ impl<T: Reflected> PairColumn for PairStore<T> {
         self.walk(Ring::Target, target, f);
     }
 
-    fn unlink_source(&mut self, source: EntityHandle) -> u32 {
-        let mut count = 0;
+    fn unlink_source(&mut self, source: EntityHandle, f: &mut dyn FnMut(EntityHandle)) {
         while let Some(head) = self.head(Ring::Source, source) {
+            if let Some(pair) = self.pairs.get(head) {
+                f(pair.target);
+            }
             self.remove_pair(head);
-            count += 1;
         }
-        count
+    }
+
+    fn has_targets(&self, source: EntityHandle) -> bool {
+        self.head(Ring::Source, source).is_some()
+    }
+
+    fn has_sources(&self, target: EntityHandle) -> bool {
+        self.head(Ring::Target, target).is_some()
     }
 
     fn dangle(&mut self, source: EntityHandle, target: EntityHandle) -> bool {
