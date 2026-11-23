@@ -13,8 +13,9 @@ use core::fmt;
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::collections::BinaryHeap;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 use std::fs::{File, OpenOptions};
-use std::io::{BufWriter, Write as _};
+use std::io::{self, BufWriter, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError, TryLockError};
 
@@ -71,7 +72,30 @@ struct Head {
 /// The file of the journal, open.
 struct JournalFile {
     path: PathBuf,
-    out: BufWriter<File>,
+    out: BufWriter<FileOut>,
+}
+
+/// Where the file of the journal writes: a file of the system.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+type FileOut = File;
+
+/// In the browser (`wasm32-unknown-unknown`), which has no file system, no file opens
+/// (`open_to_append`): a file asked for is said to fail, as any file that cannot be opened,
+/// and this output is never made. The journal of a page goes to its console through the
+/// observer of the records.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+type FileOut = io::Sink;
+
+/// Opens the file at `path` to append to it, made if missing.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+fn open_to_append(path: &Path) -> io::Result<FileOut> {
+    OpenOptions::new().create(true).append(true).open(path)
+}
+
+/// Refuses: the browser has no file system.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+fn open_to_append(_path: &Path) -> io::Result<FileOut> {
+    Err(io::Error::from(io::ErrorKind::Unsupported))
 }
 
 /// What only the drain touches.
@@ -163,7 +187,8 @@ pub fn set_record_subscribers(count: u32) {
 /// Asks for the file of the journal (`journal.file`): `None` closes it. The drain opens it at
 /// its next pass and appends each record, one per line; a file that cannot be opened or
 /// written is said in the journal. The request asks for that drain at once: the loop sees it
-/// pending, and is woken if idle, so that a file to close is not held open.
+/// pending, and is woken if idle, so that a file to close is not held open. In the browser,
+/// which has no file system, a file asked for is said to fail.
 pub fn set_journal_file(path: Option<&Path>) {
     *FILE_REQUEST.lock().unwrap_or_else(PoisonError::into_inner) = path.map(Path::to_path_buf);
     FILE_REQUEST_VERSION.fetch_add(1, Ordering::Release);
@@ -316,19 +341,16 @@ impl ServiceState {
             return;
         }
         flush_or_close(&mut self.file);
-        self.file =
-            asked.and_then(
-                |path| match OpenOptions::new().create(true).append(true).open(&path) {
-                    Ok(file) => Some(JournalFile {
-                        path,
-                        out: BufWriter::new(file),
-                    }),
-                    Err(error) => {
-                        say_file_failed(&path, &error);
-                        None
-                    }
-                },
-            );
+        self.file = asked.and_then(|path| match open_to_append(&path) {
+            Ok(file) => Some(JournalFile {
+                path,
+                out: BufWriter::new(file),
+            }),
+            Err(error) => {
+                say_file_failed(&path, &error);
+                None
+            }
+        });
     }
 }
 
@@ -464,7 +486,7 @@ fn discard(slot: &mut Option<JournalFile>) {
 }
 
 /// Says in the journal that the file at `path` cannot be written.
-fn say_file_failed(path: &Path, error: &std::io::Error) {
+fn say_file_failed(path: &Path, error: &io::Error) {
     if FILE_FAILED.is_enabled() {
         let path = path.display().to_string();
         let error = error.to_string();
@@ -474,8 +496,8 @@ fn say_file_failed(path: &Path, error: &std::io::Error) {
 
 /// Formatted text into the buffer of the file, keeping the first error of the file.
 struct IoLine<'a> {
-    out: &'a mut BufWriter<File>,
-    error: Option<std::io::Error>,
+    out: &'a mut BufWriter<FileOut>,
+    error: Option<io::Error>,
 }
 
 impl fmt::Write for IoLine<'_> {

@@ -12,6 +12,8 @@ publish.workspace = true
 chantier = "P1"
 couche = 0
 design = "docs/design/core.md"
+# A central crate of the web export (workspace.md §15.18): compiled for wasm32-unknown-unknown.
+web-target = true
 
 # The engine's memory (docs/design/core.md): one engine dependency, the
 # foundation types; the arena of a task (`bumpalo`); the resident memory of the process
