@@ -35,7 +35,12 @@ fn lot_cycle_allocates_nothing() {
         lockstep_substeps: 2,
     };
     let mut track = SimTrack::new(spec, settings, Nanos(0));
-    let speeds = [0.5, 2.0].map(|scale| SimSpeed::new(scale).unwrap_or(SimSpeed::NORMAL));
+    let speeds = [0.5, 2.0].map(|scale| {
+        let Some(speed) = SimSpeed::new(scale) else {
+            panic!("{scale} is a speed");
+        };
+        speed
+    });
     let mut now = 0;
     let mut played = 0_u64;
     let mut checksum = 0_u64;

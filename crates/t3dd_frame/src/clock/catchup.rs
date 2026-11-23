@@ -34,8 +34,9 @@ impl CatchupLimits {
     /// The limits that follow `max_ticks_per_job`, as the registry gives it, its bounds
     /// applied: `BACKLOG_LOTS` lots of lag tolerated, as many steps pending — the `auto`
     /// rules of `frame.sim.max_backlog_ticks` and `frame.pipeline.max_pending_ticks`. With
-    /// `max_ticks_per_job` itself `auto` (`ticks_per_job_for_span`), about 133 ms of lag at
-    /// any rate with the default span of 67 ms.
+    /// `max_ticks_per_job` itself `auto` (`ticks_per_job_for_span`) and the default span of
+    /// 67 ms, about 133 ms of lag at 60, 120 and 240 per second; at most about 133 ms at
+    /// another rate, the steps rounded down (83 ms at 24000/1001: one step per lot).
     pub fn derived(max_ticks_per_job: u32) -> Self {
         let backlog = backlog_for_job(max_ticks_per_job);
         Self {

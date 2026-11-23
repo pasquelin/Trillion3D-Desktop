@@ -52,6 +52,7 @@ impl SimSpeed {
 
     /// The speed as a number.
     pub fn as_f64(self) -> f64 {
+        // Exact within the bounds of `frame.time_scale`: at most 2³⁸ units (64), below 2⁵³.
         self.units as f64 / SPEED_ONE as f64
     }
 

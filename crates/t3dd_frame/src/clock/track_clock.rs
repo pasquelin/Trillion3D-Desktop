@@ -101,6 +101,7 @@ struct ExternalBeats {
 pub struct TrackClock {
     anchor: RateAnchor,
     real: RealAnchor,
+    next_due_at: Nanos,
     step: SimStep,
     step_mode: StepMode,
     mode: ClockMode,
@@ -115,6 +116,7 @@ pub struct TrackClock {
 impl TrackClock {
     /// The clock of a track born at real instant `now`: step 0 at instant 0, due at `now`.
     pub fn new(rate: Rate, step_mode: StepMode, settings: ClockSettings, now: Nanos) -> Self {
+        // Step 0 starts at instant 0, at the real anchor: it is due at `now`.
         Self {
             anchor: RateAnchor::at_birth(rate),
             real: RealAnchor {
@@ -123,6 +125,7 @@ impl TrackClock {
                 real: now,
                 speed: settings.speed,
             },
+            next_due_at: now,
             step: SimStep::of_rate(rate),
             step_mode,
             mode: settings.mode,
@@ -195,6 +198,21 @@ impl TrackClock {
         self.dropped
     }
 
+    /// The real instant the next step is due at, kept: computed again only when the lot
+    /// returns, at a new anchor, and when the speed or the rate changes, never at a wake of
+    /// the conductor (DEC-080).
+    #[inline]
+    pub fn next_due_at(&self) -> Nanos {
+        self.next_due_at
+    }
+
+    /// Computes again the instant the next step is due at: after the next step, the real
+    /// anchor or the instants of the steps changed.
+    #[inline]
+    fn refresh_next_due(&mut self) {
+        self.next_due_at = self.due_at(self.next);
+    }
+
     /// The real instant step `tick` is due at, under the real anchor: the anchor's instant
     /// plus the fewest real nanoseconds in which the simulated time from the anchor's step
     /// to `tick` passes at the track's speed.
@@ -259,7 +277,7 @@ impl TrackClock {
         match (self.mode, self.step_mode) {
             (ClockMode::AsFastAsPossible, _) => Due::Now,
             (ClockMode::Lockstep, _) | (_, StepMode::Variable) => Due::NextImage,
-            (ClockMode::Realtime, StepMode::Fixed) => Due::At(self.due_at(self.next)),
+            (ClockMode::Realtime, StepMode::Fixed) => Due::At(self.next_due_at),
             (ClockMode::External, StepMode::Fixed) => match self.last_due_external() {
                 Some(last) if last >= self.next => Due::Now,
                 _ => Due::NextBeat,
@@ -277,6 +295,8 @@ impl TrackClock {
             real: now,
             speed: self.real.speed,
         };
+        // The next step is the anchor's: due at `now`, without a division.
+        self.next_due_at = now;
         if let Some(beats) = &mut self.external {
             beats.origin = None;
         }
@@ -307,6 +327,7 @@ impl TrackClock {
                 plan.variable_ns = Some(duration);
                 plan.step = SimStep::of_duration(duration);
                 self.real.real = now;
+                self.refresh_next_due();
             }
             return plan;
         }
@@ -357,7 +378,7 @@ impl TrackClock {
             Some(reached) => reached
                 .0
                 .saturating_sub(tick_start(self.anchor, self.next).0),
-            None => now.0.saturating_sub(self.due_at(self.next).0),
+            None => now.0.saturating_sub(self.next_due_at.0),
         };
         let dropped = TimeDropped {
             ticks: backlog - 1,
@@ -416,6 +437,7 @@ impl TrackClock {
             self.real.tick = self.next;
             self.real.sim = end;
         }
+        self.refresh_next_due();
     }
 
     /// The speed changes: `frame.time_scale`, applied at the boundary; the next step is due
@@ -684,5 +706,69 @@ mod tests {
             Nanos(0),
         );
         let _ = clock.plan_lot(Nanos(0), 0);
+    }
+
+    #[test]
+    fn kept_due_instant_follows_every_change() {
+        let rate = Rate::whole(120);
+        let mut clock = TrackClock::new(
+            rate,
+            StepMode::Fixed,
+            settings(ClockMode::Realtime, rate),
+            Nanos(5),
+        );
+        let kept = |clock: &TrackClock, after: &str| {
+            assert_eq!(
+                clock.next_due_at(),
+                clock.due_at(clock.next_tick()),
+                "{after}"
+            );
+        };
+        kept(&clock, "birth");
+        let mut now = 5;
+        for _ in 0..50 {
+            now += 3_000_000;
+            let plan = clock.plan_lot(Nanos(now), 0);
+            clock.complete_lot(&plan, plan.ticks);
+            kept(&clock, "a lot");
+        }
+        // A lot ended early by a pause, then nothing played.
+        now += 100_000_000;
+        let plan = clock.plan_lot(Nanos(now), 0);
+        clock.complete_lot(&plan, 2);
+        kept(&clock, "a lot ended early");
+        clock.re_anchor(Nanos(now));
+        kept(&clock, "a new anchor");
+        // Time dropped.
+        now += 1_000_000_000;
+        let plan = clock.plan_lot(Nanos(now), 0);
+        assert!(plan.dropped.is_some());
+        kept(&clock, "time dropped");
+        clock.complete_lot(&plan, plan.ticks);
+        kept(&clock, "the lot after");
+        let Some(quarter) = SimSpeed::new(0.25) else {
+            panic!("0.25 is a speed");
+        };
+        clock.set_speed(quarter, Nanos(now + 1));
+        kept(&clock, "a speed");
+        now += 40_000_000;
+        let plan = clock.plan_lot(Nanos(now), 0);
+        clock.complete_lot(&plan, plan.ticks);
+        kept(&clock, "a lot at a quarter speed");
+        let _ = clock.reload_rate(Rate::new_const(24_000, 1_001), Nanos(now + 2));
+        kept(&clock, "a rate");
+        now += 500_000_000;
+        let plan = clock.plan_lot(Nanos(now), 0);
+        clock.complete_lot(&plan, plan.ticks);
+        kept(&clock, "a lot at the new rate");
+        clock.set_mode(ClockMode::AsFastAsPossible, Nanos(now + 3));
+        kept(&clock, "a mode");
+        clock.set_step_mode(StepMode::Variable, Nanos(now + 4));
+        kept(&clock, "a step mode");
+        clock.set_mode(ClockMode::Realtime, Nanos(now + 5));
+        let plan = clock.plan_lot(Nanos(now + 9_000_000), 0);
+        kept(&clock, "a variable step planned");
+        clock.complete_lot(&plan, 1);
+        kept(&clock, "a variable step");
     }
 }
