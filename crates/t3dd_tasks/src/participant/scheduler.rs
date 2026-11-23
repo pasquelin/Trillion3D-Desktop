@@ -798,6 +798,11 @@ impl Scheduler {
         // at its creation; the classes and the placement at the next rest of each thread;
         // `max_dedicated` and the rest at once.
         *lock(&shared.creation) = creation_rules(config);
+        // What a sleeper of each family takes, before any setting changes: a family whose
+        // work changes is told (amendment 10 point 4), whether by a family gone to zero (its
+        // shelf left to the attached threads) or by a setting (more places of blocking task,
+        // the fast family helping the background).
+        let work_before = Family::ALL.map(|family| sleeper_work(shared, family));
         let perf_hint_before = shared.tunables.perf_hint.load(Ordering::Acquire);
         let frame_helped = shared
             .tunables
@@ -825,9 +830,6 @@ impl Scheduler {
         // Each family is applied, even when the other fails; a growth that fails part way
         // leaves the number of workers that run; the first error is given back.
         let mut failed = None;
-        // What a sleeper of each family takes, before: a family that changes (one gone to
-        // zero leaves its shelf to the attached threads) is told (amendment 10 point 4).
-        let work_before = Family::ALL.map(|family| sleeper_work(shared, family));
         for (family, wanted) in [
             (Family::Frame, after.frame),
             (Family::Service, after.service),

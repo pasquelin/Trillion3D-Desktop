@@ -6,6 +6,7 @@
 
 use core::sync::atomic::Ordering;
 
+use super::take::helper_takes_after_post;
 use super::{Family, Occupant, Shared, TaskError, unpark_participant};
 use crate::counters::Counter;
 use crate::fixed::{PooledTask, Posted, TaskTraits};
@@ -60,9 +61,15 @@ pub(crate) fn shelf_of(band: Band, traits: TaskTraits, frame_helps: bool) -> She
 #[inline]
 pub(crate) fn notify_shelf(shared: &Shared, shelf: Shelf, start: usize) {
     match shelf {
-        Shelf::Band(Band::Urgent | Band::Frame) => {
+        Shelf::Band(band @ (Band::Urgent | Band::Frame)) => {
             notify(shared, Family::Frame, start);
-            if shared.tunables.service_helps.load(Ordering::Relaxed) {
+            // Under the tail rule, the slow helper leaves the last task to the fast family:
+            // woken only for a task it takes (amendment 10 point 2). The look comes after
+            // the barrier of the wake of the frame, so two posts racing see each other.
+            if shared.tunables.service_helps.load(Ordering::Relaxed)
+                && (!shared.tunables.tail_fast_only.load(Ordering::Relaxed)
+                    || helper_takes_after_post(shared, band, start))
+            {
                 notify(shared, Family::Service, start);
             }
         }

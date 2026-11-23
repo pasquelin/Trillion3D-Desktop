@@ -1182,3 +1182,84 @@ fn a_keeper_costs_no_wake_for_a_task() {
     })
     .unwrap_or_else(|error| panic!("{error}"));
 }
+
+#[test]
+fn more_blocking_places_wake_the_workers_for_the_tasks_waiting() {
+    within(|| {
+        let mut config = quiet_config();
+        let topology = one_level(6);
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(3);
+        config.max_blocking = Count::Set(1);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let release = Arc::new(AtomicBool::new(false));
+        let started = Arc::new(AtomicU64::new(0));
+        let blocking = TaskTraits {
+            blocking: true,
+            family: None,
+        };
+        // Three blocking tasks, held: one place of blocking task, so one runs, two wait.
+        for _ in 0..3 {
+            let (release, started) = (Arc::clone(&release), Arc::clone(&started));
+            scheduler.spawn_boxed(
+                Band::Deferred,
+                blocking,
+                Box::new(move |_| {
+                    started.fetch_add(1, Ordering::AcqRel);
+                    let since = Instant::now();
+                    while !release.load(Ordering::Acquire) && since.elapsed() < LIMIT {
+                        std::thread::yield_now();
+                    }
+                }),
+            )?;
+        }
+        let one = until(|| started.load(Ordering::Acquire) == 1);
+        // Whoever was woken has gone back to sleep: two tasks wait, nobody looks at them.
+        std::thread::sleep(Duration::from_millis(100));
+        let waiting = started.load(Ordering::Acquire) == 1;
+        // Three places now: the workers are told, and the two tasks run without another post.
+        config.max_blocking = Count::Set(3);
+        let applied = scheduler.apply(&config, &topology).map(drop);
+        let all = until(|| started.load(Ordering::Acquire) == 3);
+        release.store(true, Ordering::Release);
+        assert!(
+            one && waiting && applied.is_ok(),
+            "one {one}, waiting {waiting}"
+        );
+        assert!(all, "the tasks waiting were not told of the new places");
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+#[test]
+fn a_single_frame_task_wakes_no_slow_helper() {
+    within(|| {
+        let mut config = quiet_config();
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(1);
+        config.service_helps_frame = t3dd_tasks::Choice::On;
+        config.tail_fast_only = t3dd_tasks::Choice::On;
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        let release = Arc::new(AtomicBool::new(false));
+        // The frame worker busy, the worker of service asleep.
+        let busy = hold(&scheduler, Band::Frame, &release)?;
+        let service = Family::ALL
+            .iter()
+            .position(|family| *family == Family::Service)
+            .unwrap_or(1);
+        let asleep = until(|| scheduler.status().asleep[service] >= 1);
+        let before = counter(&scheduler.status(), Counter::WakesReceived);
+        // One task of a frame: the slow helper leaves the last task to the fast family, so
+        // the post does not wake it.
+        scheduler.spawn_fixed(&NOTE_NOTHING, TaskPayload::default(), Band::Frame)?;
+        std::thread::sleep(Duration::from_millis(100));
+        let woken = counter(&scheduler.status(), Counter::WakesReceived) - before;
+        release.store(true, Ordering::Release);
+        assert!(asleep, "the worker of service never slept");
+        assert_eq!(woken, 0, "a slow helper woken for a task it leaves");
+        assert!(until(|| scheduler.is_finished(busy)));
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}

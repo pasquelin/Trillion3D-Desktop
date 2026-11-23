@@ -252,15 +252,7 @@ pub(crate) fn stop_searching(shared: &Shared, family: Family, place: usize, why:
     // The barrier orders the count given back before the looks at the work and at the
     // sleepers, as a sleeper orders its bit before its last look (amendment 9 point 3).
     fence(Ordering::SeqCst);
-    // The last searcher of service leaving with a deadline set: a worker of service asleep
-    // keeps it (amendment 10 point 3).
-    if why == StopSearch::Leaving
-        && family == Family::Service
-        && shared.sleep.deadline().is_some()
-        && shared.sleep.searching(family) == 0
-    {
-        wake_worker(shared, family, place);
-    }
+    // What a sleeper takes, read once: every arm below decides on the same reading.
     match (why, sleeper_work(shared, family)) {
         // Work only the workers take: to a worker asleep — from an attached participant
         // going to sleep (it does not take it), or from one that leaves.
@@ -274,6 +266,17 @@ pub(crate) fn stop_searching(shared: &Shared, family: Family, place: usize, why:
         // searches already and will find it.
         (StopSearch::Leaving, SleeperWork::Anyone) if shared.sleep.searching(family) == 0 => {
             wake_one(shared, family, place);
+        }
+        // No work left, but a deadline nobody keeps: the last searcher of service that
+        // leaves wakes a worker of service asleep, which keeps it (amendment 10 point 3). A
+        // keeper in place keeps it already: no wake.
+        (StopSearch::Leaving, SleeperWork::Nothing)
+            if family == Family::Service
+                && shared.sleep.deadline().is_some()
+                && !shared.sleep.has_keeper()
+                && shared.sleep.searching(family) == 0 =>
+        {
+            wake_worker(shared, family, place);
         }
         // Going to sleep, a participant takes every other kind of work itself.
         _ => {}
@@ -403,6 +406,12 @@ impl Sleep {
             .compare_exchange(0, mark, Ordering::AcqRel, Ordering::Acquire)
             .ok()
             .map(|_| deadline)
+    }
+
+    /// Whether a participant keeps time.
+    #[inline]
+    pub(crate) fn has_keeper(&self) -> bool {
+        self.keeper.load(Ordering::Acquire) != 0
     }
 
     /// The place of the keeper of time, if one keeps it. For the tests.
@@ -1027,6 +1036,25 @@ mod rule_tests {
             !sleepers.remove(1, Ordering::SeqCst),
             "a worker of service woken"
         );
+        Ok(())
+    }
+    /// With a keeper of time in place, the last searcher of service that leaves without
+    /// work wakes nobody: the deadline is kept already.
+    #[test]
+    fn leaving_with_a_keeper_in_place_wakes_nobody() -> Result<(), TaskError> {
+        let scheduler = by_hand()?;
+        let shared = &scheduler.shared;
+        shared.sleep.store_deadline(Some((
+            t3dd_base::Nanos(u64::MAX - 1),
+            &NOTHING,
+            TaskPayload::default(),
+        )));
+        assert!(shared.sleep.become_keeper(2).is_some());
+        let sleepers = &shared.sleep.sleepers[Family::Service.index()];
+        sleepers.insert(1, Ordering::SeqCst);
+        shared.sleep.begin_search(Family::Service);
+        stop_searching(shared, Family::Service, 0, StopSearch::Leaving);
+        assert!(sleepers.remove(1, Ordering::SeqCst), "nobody woken");
         Ok(())
     }
 }

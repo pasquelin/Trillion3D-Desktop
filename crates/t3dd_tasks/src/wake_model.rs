@@ -10,9 +10,12 @@
 //! are woken, and stop searching by the one rule of `crate::sleep::stop_searching`, with the
 //! one predicate of `crate::participant::sleeper_work`: work any sleeper takes (the bands, and
 //! the shelf of the frame family when it has no worker) and work only the workers take (that
-//! shelf, between two runs, when it has workers). The scenarios are those of amendment 9
-//! point 5; in each, every task posted is taken while one participant stays — a lost wake
-//! leaves every thread parked, which the checker reports.
+//! shelf, between two runs, when it has workers). The family is that of service: a worker
+//! that parks while a deadline is set keeps time when nobody does, and the last searcher
+//! that leaves with no work left, a deadline set and no keeper wakes a worker asleep
+//! (amendment 10 point 3). The scenarios are those of amendment 9 point 5; in each, every
+//! task posted is taken while one participant stays — a lost wake leaves every thread
+//! parked, which the checker reports.
 
 use std::sync::OnceLock;
 
@@ -59,6 +62,9 @@ struct World {
     sleepers: AtomicU32,
     /// The tasks taken, and how many are posted in all.
     taken: AtomicU32,
+    /// A deadline is set, and the keeper of time: its place plus one, 0 for none.
+    deadline: AtomicBool,
+    keeper: AtomicU32,
     /// Asked to leave, by place.
     leave: Vec<AtomicBool>,
     /// The participants may start, once their threads are known.
@@ -136,13 +142,36 @@ impl World {
             .is_ok_and(|before| before == 1)
     }
 
-    /// Takes the first sleeper bit from `start` among `allowed`; the place taken.
-    fn take_sleeper(&self, start: u32, allowed: u32) -> Option<u32> {
+    /// Takes one sleeper, as `ParticipantMask::take_one`: the word read in sequential
+    /// consistency, its lowest bit taken by a compare-and-swap, again while the word moves.
+    fn take_one(&self) -> Option<u32> {
+        let mut bits = self.sleepers.load(Ordering::SeqCst);
+        while bits != 0 {
+            let bit = 1 << bits.trailing_zeros();
+            match self.sleepers.compare_exchange(
+                bits,
+                bits & !bit,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return Some(bits.trailing_zeros()),
+                Err(now) => bits = now,
+            }
+        }
+        None
+    }
+
+    /// Takes one worker asleep, as `wake_worker` walks the bits: the word read once with
+    /// `Acquire` (`ParticipantMask::each_from`), from `start` and wrapping, then each worker
+    /// seen there removed in sequential consistency (`ParticipantMask::remove`) until one was
+    /// still asleep; the place taken.
+    fn take_worker(&self, start: u32) -> Option<u32> {
+        let seen = self.sleepers.load(Ordering::Acquire) & self.worker_bits();
         let places = u32::try_from(self.kinds.len()).unwrap_or(0);
         for step in 0..places {
             let place = (start + step) % places;
             let bit = 1 << place;
-            if allowed & bit != 0 && self.sleepers.fetch_and(!bit, Ordering::SeqCst) & bit != 0 {
+            if seen & bit != 0 && self.sleepers.fetch_and(!bit, Ordering::SeqCst) & bit != 0 {
                 return Some(place);
             }
         }
@@ -153,14 +182,15 @@ impl World {
         (1 << self.workers) - 1
     }
 
-    /// `wake_one`, with its retry.
-    fn wake_one(&self, start: u32) {
+    /// `wake_one`, with its retry. Within one word, as the engine, the lowest bit is taken
+    /// whatever the start.
+    fn wake_one(&self) {
         if self.sleepers.load(Ordering::SeqCst) == 0 {
             return;
         }
         loop {
             self.begin_search();
-            if let Some(place) = self.take_sleeper(start, u32::MAX) {
+            if let Some(place) = self.take_one() {
                 self.unpark(place);
                 return;
             }
@@ -178,7 +208,7 @@ impl World {
         }
         loop {
             self.begin_search();
-            if let Some(place) = self.take_sleeper(start, self.worker_bits()) {
+            if let Some(place) = self.take_worker(start) {
                 self.unpark(place);
                 return;
             }
@@ -193,24 +223,24 @@ impl World {
             // No worker asleep: work any sleeper takes, posted meanwhile while its wake was
             // left to this count, goes to one (amendment 10 point 1).
             if self.sleeper_work() == Work::Anyone && self.searching.load(Ordering::SeqCst) == 0 {
-                self.wake_one(start);
+                self.wake_one();
             }
             return;
         }
     }
 
     /// `notify`: the barrier, then a wake when nobody searches.
-    fn notify(&self, start: u32) {
+    fn notify(&self) {
         fence(Ordering::SeqCst);
         if self.searching.load(Ordering::SeqCst) == 0 {
-            self.wake_one(start);
+            self.wake_one();
         }
     }
 
     /// A post in the bands.
     fn post_band(&self) {
         self.bands.fetch_add(1, Ordering::AcqRel);
-        self.notify(0);
+        self.notify();
     }
 
     /// A post on the shelf: the frame told only between two runs (`notify_shelf`).
@@ -219,7 +249,7 @@ impl World {
         // Between the write and the look at the runs (amendment 10 point 5).
         fence(Ordering::SeqCst);
         if self.between_runs() {
-            self.notify(0);
+            self.notify();
         }
     }
 
@@ -229,7 +259,24 @@ impl World {
         // Between the write and the look at the shelf (amendment 10 point 5).
         fence(Ordering::SeqCst);
         if self.shelf.load(Ordering::Acquire) > 0 {
-            self.notify(0);
+            self.notify();
+        }
+    }
+
+    /// `park`: a worker becomes the keeper of time when a deadline is set and nobody keeps
+    /// it, and leaves the role once woken (the deadline is far: it is woken, never timed out).
+    fn park(&self, me: u32, kind: Kind) {
+        let keeps = kind == Kind::Worker
+            && self.deadline.load(Ordering::Acquire)
+            && self
+                .keeper
+                .compare_exchange(0, me + 1, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok();
+        thread::park();
+        if keeps {
+            let _ = self
+                .keeper
+                .compare_exchange(me + 1, 0, Ordering::AcqRel, Ordering::Acquire);
         }
     }
 
@@ -238,16 +285,30 @@ impl World {
         if !self.end_search() {
             return;
         }
-        if why == Why::Found {
-            self.notify(me);
-            return;
+        match (why, kind) {
+            (Why::Found, _) => {
+                self.notify();
+                return;
+            }
+            // A worker going to sleep: nothing to pass on, no barrier, as the engine.
+            (Why::Sleeping, Kind::Worker) => return,
+            (Why::Sleeping, Kind::Attached) | (Why::Leaving, _) => {}
         }
         fence(Ordering::SeqCst);
+        // The predicate read once, every arm decides on it.
         match (why, self.sleeper_work()) {
-            (Why::Sleeping, Work::WorkersOnly) if kind == Kind::Attached => self.wake_worker(me),
-            (Why::Leaving, Work::WorkersOnly) => self.wake_worker(me),
+            (Why::Sleeping | Why::Leaving, Work::WorkersOnly) => self.wake_worker(me),
             (Why::Leaving, Work::Anyone) if self.searching.load(Ordering::SeqCst) == 0 => {
-                self.wake_one(me);
+                self.wake_one();
+            }
+            // Leaving with no work left, a deadline set and nobody keeping it: a worker
+            // asleep keeps it.
+            (Why::Leaving, Work::Nothing)
+                if self.deadline.load(Ordering::Acquire)
+                    && self.keeper.load(Ordering::Acquire) == 0
+                    && self.searching.load(Ordering::SeqCst) == 0 =>
+            {
+                self.wake_worker(me);
             }
             _ => {}
         }
@@ -292,7 +353,7 @@ fn participant(world: &World, me: u32) {
         fence(Ordering::SeqCst);
         let declines = world.has_work(kind) || world.leave[me as usize].load(Ordering::SeqCst);
         if !declines {
-            thread::park();
+            world.park(me, kind);
         }
         let woken = world.sleepers.fetch_and(!bit, Ordering::SeqCst) & bit == 0;
         if woken {
@@ -311,6 +372,8 @@ fn participant(world: &World, me: u32) {
 struct Scenario {
     kinds: Vec<Kind>,
     runs_open: u32,
+    /// A deadline set from the start.
+    deadline: bool,
     /// The tasks posted in all.
     tasks: u32,
 }
@@ -335,6 +398,8 @@ fn run(scenario: &Scenario, act: impl FnOnce(&Arc<World>) -> Vec<thread::JoinHan
         searching: AtomicU32::new(0),
         sleepers: AtomicU32::new(0),
         taken: AtomicU32::new(0),
+        deadline: AtomicBool::new(scenario.deadline),
+        keeper: AtomicU32::new(0),
         leave: (0..places).map(|_| AtomicBool::new(false)).collect(),
         go: AtomicBool::new(false),
         threads: OnceLock::new(),
@@ -408,13 +473,15 @@ fn checker((default, most): (usize, usize)) -> loom::model::Builder {
 }
 
 /// (a) A poster of its own in a race with a departure: the attached participant leaves as
-/// a task is posted; the worker takes it.
+/// a task is posted; the worker takes it. A deadline is set: the worker keeps time when it
+/// parks, and the departure without work left wakes it when it keeps none.
 #[test]
 fn wake_protocol_a_poster_races_a_departure() {
     checker(ONE_TASK_BOUND).check(|| {
         let scenario = Scenario {
             kinds: vec![Kind::Worker, Kind::Attached],
             runs_open: 0,
+            deadline: true,
             tasks: 1,
         };
         run(&scenario, |world| {
@@ -433,6 +500,7 @@ fn wake_protocol_the_shelf_goes_to_the_worker() {
         let scenario = Scenario {
             kinds: vec![Kind::Worker, Kind::Attached],
             runs_open: 1,
+            deadline: false,
             tasks: 1,
         };
         run(&scenario, |world| {
@@ -450,6 +518,7 @@ fn wake_protocol_two_tasks_chain() {
         let scenario = Scenario {
             kinds: vec![Kind::Worker, Kind::Attached],
             runs_open: 0,
+            deadline: false,
             tasks: 2,
         };
         run(&scenario, |world| vec![poster(world, 2)]);
@@ -464,6 +533,7 @@ fn wake_protocol_two_posters() {
         let scenario = Scenario {
             kinds: vec![Kind::Worker, Kind::Attached],
             runs_open: 0,
+            deadline: false,
             tasks: 2,
         };
         run(&scenario, |world| vec![poster(world, 1), poster(world, 1)]);
@@ -478,6 +548,7 @@ fn wake_protocol_the_shelf_without_workers() {
         let scenario = Scenario {
             kinds: vec![Kind::Attached, Kind::Attached],
             runs_open: 0,
+            deadline: false,
             tasks: 1,
         };
         run(&scenario, |world| {
@@ -505,6 +576,8 @@ fn targeted_world(kinds: Vec<Kind>, asleep: u32, runs_open: u32) -> Arc<World> {
         searching: AtomicU32::new(0),
         sleepers: AtomicU32::new(asleep),
         taken: AtomicU32::new(0),
+        deadline: AtomicBool::new(false),
+        keeper: AtomicU32::new(0),
         leave: (0..places).map(|_| AtomicBool::new(false)).collect(),
         go: AtomicBool::new(false),
         threads: OnceLock::new(),
@@ -607,7 +680,7 @@ fn wake_protocol_targeted_wake_one_retries() {
                     world.sleepers.fetch_and(!(1 << 1), Ordering::SeqCst);
                 }),
             ],
-            |world| world.wake_one(0),
+            |world| world.wake_one(),
         );
     });
 }

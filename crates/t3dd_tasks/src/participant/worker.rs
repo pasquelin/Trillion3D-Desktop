@@ -801,4 +801,67 @@ mod tests {
         );
         Ok(())
     }
+
+    /// A task of the keeper's test that ran.
+    static KEEPER_COUNTED_RAN: AtomicBool = AtomicBool::new(false);
+
+    fn keeper_counted_ran(_: &TaskContext<'_>, _: TaskPayload) {
+        KEEPER_COUNTED_RAN.store(true, Ordering::Release);
+    }
+
+    static KEEPER_COUNTED_TASK: TaskKind = TaskKind {
+        name: "test.keeper_counted",
+        run: keeper_counted_ran,
+    };
+
+    /// The keeper of time woken without being counted (as a deadline set again wakes it)
+    /// spins — counted as searching — and finds a task posted meanwhile: counted when it finds
+    /// it, it hands no role over; the chain alone wakes one worker (amendment 10 point 3).
+    #[test]
+    fn a_keeper_counted_when_it_finds_work_hands_nothing_over() -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 6)])?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(3);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let shared = &scheduler.shared;
+        let service = &shared.sleep.sleepers[Family::Service.index()];
+        assert!(until(|| service.count() == 3));
+        let far = t3dd_base::Nanos(shared.clock.now().0 + 60_000_000_000);
+        crate::sleep::Sleep::set_deadline(
+            shared,
+            Some((far, &KEEPER_COUNTED_TASK, TaskPayload::default())),
+        );
+        assert!(until(
+            || shared.sleep.keeper_place().is_some() && service.count() == 3
+        ));
+        let keeper = shared.sleep.keeper_place().ok_or(TaskError::Stopping)?;
+        // A long spin: woken, the keeper searches long enough for the post to find it so.
+        shared.tunables.spin_ns[Family::Service.index()].store(1_000_000_000, Ordering::Relaxed);
+        let woken = |shared: &crate::participant::Shared| {
+            shared
+                .slots
+                .iter()
+                .map(|slot| slot.counters.get(crate::counters::Counter::WakesReceived))
+                .sum::<u64>()
+        };
+        let before = woken(shared);
+        super::unpark_participant(shared, keeper);
+        assert!(until(|| shared.sleep.searching(Family::Service) == 1));
+        scheduler.spawn_fixed(
+            &KEEPER_COUNTED_TASK,
+            TaskPayload([1, 0, 0, 0]),
+            Band::Service,
+        )?;
+        assert!(until(|| KEEPER_COUNTED_RAN.load(Ordering::Acquire)));
+        shared.tunables.spin_ns[Family::Service.index()].store(0, Ordering::Relaxed);
+        assert!(until(|| service.count() == 3));
+        assert_eq!(
+            woken(shared) - before,
+            1,
+            "a counted keeper handed its role over"
+        );
+        Ok(())
+    }
 }

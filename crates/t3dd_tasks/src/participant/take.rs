@@ -334,6 +334,20 @@ fn band_has_for(shared: &Shared, band: Band, tail: bool) -> bool {
     found || shared.globals.len(Shelf::Band(band)) > 1
 }
 
+/// After a post of a frame band at `place`, whether a slow helper under the tail rule takes
+/// a task now (amendment 10 point 2): the queue at `place` holds two tasks at least, or the
+/// shelf more than one. One read of a queue and one of the shelf, not a walk of the queues:
+/// a queue that holds two got them by two posts, the second of which looked. A post from
+/// outside goes to the shelf, its `place` names no queue of its own; a queue of two read
+/// there still holds a task the helper takes.
+pub(crate) fn helper_takes_after_post(shared: &Shared, band: Band, place: usize) -> bool {
+    shared.globals.len(Shelf::Band(band)) > 1
+        || shared
+            .slots
+            .get(place)
+            .is_some_and(|slot| slot.queues[band.index()].len() >= 2)
+}
+
 /// The work a sleeper of a family would take now (amendment 9 point 2): the one predicate read
 /// by `has_work` and by `stop_searching` — never two copies of the rule.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
