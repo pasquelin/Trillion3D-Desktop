@@ -3202,6 +3202,12 @@ le bloc « Validation » ne changent pas.
 | 9 | un ancien nom (`renamed_from`) d'un réglage par clé a la forme `domaine.ancien.*` ; la macro refuse à la compilation un ancien nom par clé sans `.*` final (sans lui, toutes les clés recevraient le même ancien nom et le gel refuserait l'ensemble pour un doublon). Le remplaçant d'un `deprecated` n'a pas cette exigence : un réglage par clé peut être remplacé par un réglage simple | §3.3, §4 |
 | 10 | un nom qui n'a qu'un segment (groupe, jeu de clés, `rebuilds`, `selects`, ressource rechargée) se vérifie en entier par `is_name_segment` : un point y est refusé | §3.3 |
 
+**Amendement 12 (2026-11-23, validé par DEC-233)** : ce que la conformité du lot L2 (macros) a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | un réglage par clé (`KeyedSetting<T>`) tient **une valeur scalaire par clé** : ni texte, ni `Option`, ni liste, ni autre conteneur ; la macro le refuse à la compilation. Raison : l'écriture d'une clé après le gel n'alloue rien (§3.3, zéro allocation), ce qu'un texte ou un conteneur par clé ne tiendrait pas. Un besoin de texte par clé passe par un ensemble par domaine | §3.3 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.

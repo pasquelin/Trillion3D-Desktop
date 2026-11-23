@@ -27,6 +27,8 @@ pub mod codes;
 mod commands;
 mod containers;
 mod decl;
+#[cfg(doctest)]
+mod derive_refusals;
 mod fact;
 mod file;
 mod index;
@@ -71,4 +73,5 @@ pub use source::{
 };
 pub use synthetic::{SyntheticMachine, synthetic_machines};
 pub use t3dd_base::{TickIndex, TrackId};
+pub use t3dd_settings_macros::{SettingChoice, Settings};
 pub use value::{KindMismatch, PackedKey, SettingType, SettingValue, choice_value};

@@ -941,6 +941,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
+name = "ryu"
+version = "1.0.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
+
+[[package]]
 name = "safe_arch"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1414,6 +1420,19 @@ version = "0.0.0"
 [[package]]
 name = "t3dd_scene"
 version = "0.0.0"
+dependencies = [
+ "allocation-counter",
+ "memchr",
+ "ryu",
+ "t3dd_base",
+ "t3dd_collections",
+ "t3dd_ecs",
+ "t3dd_math",
+ "t3dd_reflect",
+ "toml_parser",
+ "toml_writer",
+ "zmij",
+]
 
 [[package]]
 name = "t3dd_settings"
@@ -1425,6 +1444,16 @@ dependencies = [
  "t3dd_journal",
  "t3dd_math",
  "t3dd_reflect",
+ "t3dd_settings_macros",
+]
+
+[[package]]
+name = "t3dd_settings_macros"
+version = "0.0.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]

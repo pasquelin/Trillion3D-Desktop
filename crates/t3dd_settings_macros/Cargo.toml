@@ -1,0 +1,30 @@
+[package]
+name = "t3dd_settings_macros"
+description = "Derive macros for t3dd_settings."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+proc-macro = true
+
+# Porte de validation : tools/check-conformite.sh refuse tout code dans cette
+# crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P1"
+couche = 1
+design = "docs/design/reglages.md"
+
+# The analysis of the syntax, and nothing of the engine (docs/design/reglages.md §10, §14 lot
+# L2): the expansion names `t3dd_settings` and `t3dd_reflect`, which a crate that declares
+# settings depends on, and `t3dd_base` for a default `by_host` (amendment 11, point 4). No
+# dependency for the tests either: `t3dd_settings` depends on this crate, and the graph of
+# the workspace refuses any cycle, development edges included.
+[dependencies]
+syn = { workspace = true }
+quote = { workspace = true }
+proc-macro2 = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,80 @@
+//! What `#[derive(SettingChoice)]` writes: the `SettingType` of a closed choice, a value of
+//! which is the rank of its variant (`SettingValue::Choice`), in the order the variants are
+//! written, the order of their names in the reflection (`snake_case`, by `#[derive(Reflect)]`).
+//! Never a text, never a conversion: a rank past the variants is refused.
+
+use proc_macro2::TokenStream;
+use quote::quote;
+use syn::{Data, DeriveInput, Fields};
+
+use crate::expand::{local, settings_crate};
+
+/// Writes the `SettingType` of a closed choice.
+pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
+    let ident = &input.ident;
+    if !input.generics.params.is_empty() {
+        return Err(syn::Error::new_spanned(
+            &input.generics,
+            "a closed choice has no parameter: its variants are its values",
+        ));
+    }
+    let Data::Enum(data) = &input.data else {
+        return Err(syn::Error::new(
+            ident.span(),
+            "a closed choice is an enumeration of variants without fields",
+        ));
+    };
+    if data.variants.is_empty() {
+        return Err(syn::Error::new(
+            ident.span(),
+            "a closed choice has one variant at least: without one, no value",
+        ));
+    }
+    let mut variants = Vec::new();
+    let mut ranks = Vec::new();
+    for (position, variant) in data.variants.iter().enumerate() {
+        if !matches!(variant.fields, Fields::Unit) {
+            return Err(syn::Error::new(
+                variant.ident.span(),
+                format!(
+                    "the variant `{}` of the closed choice `{ident}` holds fields: a choice is \
+                     one of its names, nothing more",
+                    variant.ident
+                ),
+            ));
+        }
+        let rank = u16::try_from(position).map_err(|_| {
+            syn::Error::new(
+                variant.ident.span(),
+                format!("`{ident}` holds more variants than a rank of 16 bits numbers"),
+            )
+        })?;
+        variants.push(&variant.ident);
+        ranks.push(rank);
+    }
+    let s = settings_crate();
+    let (value, rank) = (local("value"), local("rank"));
+    let mismatch = quote!(::core::result::Result::Err(#s::KindMismatch));
+    Ok(quote! {
+        const _: () = {
+            impl #s::SettingType for #ident {
+                fn to_value(&self) -> #s::SettingValue {
+                    #s::SettingValue::Choice(match self {
+                        #(Self::#variants => #ranks,)*
+                    })
+                }
+                fn from_value(
+                    #value: &#s::SettingValue,
+                ) -> ::core::result::Result<Self, #s::KindMismatch> {
+                    match #value {
+                        #s::SettingValue::Choice(#rank) => match *#rank {
+                            #(#ranks => ::core::result::Result::Ok(Self::#variants),)*
+                            _ => #mismatch,
+                        },
+                        _ => #mismatch,
+                    }
+                }
+            }
+        };
+    })
+}
