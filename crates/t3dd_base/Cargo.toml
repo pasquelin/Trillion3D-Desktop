@@ -12,6 +12,8 @@ publish.workspace = true
 chantier = "P1"
 couche = 0
 design = "docs/design/core.md"
+# A central crate of the web export (workspace.md §15.18): compiled for wasm32-unknown-unknown.
+web-target = true
 
 # No dependency of the engine, and one third-party dependency: `quanta`, the source of
 # the stopwatch of one thread, `ThreadStopwatch`, and of the monotonic clock in the
