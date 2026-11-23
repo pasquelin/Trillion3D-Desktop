@@ -12,6 +12,34 @@ publish.workspace = true
 chantier = "P1"
 couche = 1
 design = "docs/design/scene.md"
+# A module, not the foundation (docs/design/scene.md §3.2, DEC-101): a project without the
+# scene document still has a world, a loop and its commands.
+kind = "module"
+# A central crate of the web export (workspace.md §15.18): compiled for wasm32-unknown-unknown.
+web-target = true
+
+# The module "scene" (docs/design/scene.md §3.2). It owns the domain `scene`; the domain
+# `history` belongs to the foundation. It lives in the editor, the tools and the game, and
+# on a dedicated server, which loads the same levels as its clients (§3.18, DEC-136). It
+# needs the foundation only. A new project takes it, switched on.
+[package.metadata.t3dd.module]
+name = "scene"
+hosts = ["editor", "tool", "game", "server"]
+requires = []
+active-by-default = true
+initial-state = { development = "on", shipped = "on" }
+
+# Each lot of docs/design/scene.md adds the lines of the dependencies its code starts to
+# use (DEC-234), and names in `public-deps` those its interface shows. A dependency that
+# only the engine side uses (the world, the reflection, the commands, the settings, the
+# frame, the scheduler) is written `optional = true` and turned on by the option `engine`.
+[features]
+default = ["engine"]
+# The engine side of the crate (docs/design/scene.md §3.19): the document, the world, the
+# reflection, the projection, the commands. On by default. Without it only `format::syntax`,
+# `merge` and `diff::tree` compile, with their own dependencies: the `t3dd` tool links the
+# crate so, for its merge driver, on a machine where no game is built.
+engine = []
 
 [lints]
 workspace = true
