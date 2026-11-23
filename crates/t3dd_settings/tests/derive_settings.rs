@@ -363,3 +363,59 @@ fn keyed_former_name_reaches_its_key() {
         Lookup::Found { renamed: true, .. }
     ));
 }
+
+/// A set made only of a setting per key: its read, write and swap by rank have no field to
+/// reach.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "journal.settings", version = 1, default)]
+#[settings(domain = "journal", group = none)]
+pub struct JournalSettings {
+    /// The level of each channel.
+    #[reflect(range(0..=5), unit = "none")]
+    #[setting(default = 2, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = author, keys = "journal_channels")]
+    pub level: KeyedSetting<u8>,
+}
+
+#[test]
+fn set_of_one_setting_per_key_derives() {
+    let channels = ["render", "audio"].map(|text| match NameKey::new(text) {
+        Ok(key) => key,
+        Err(error) => panic!("{text} is a key: {error:?}"),
+    });
+    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+    builder.declare_keys("journal_channels", &channels);
+    if let Err(error) = builder.add_set(ModuleName("journal"), JournalSettings::DECL) {
+        panic!("the derived set is taken: {error}");
+    }
+    let registry = match builder.freeze() {
+        Ok((registry, _)) => registry,
+        Err(error) => panic!("the registry freezes: {error}"),
+    };
+    assert_eq!(
+        value(&registry, "journal.level.audio"),
+        SettingValue::Unsigned(2)
+    );
+    let mut set = JournalSettings::default();
+    // By rank, there is no field: nothing to read, nothing to write or swap.
+    assert_eq!(set.read(FieldIndex(0)), SettingValue::Empty);
+    assert!(
+        set.write(FieldIndex(0), &SettingValue::Unsigned(1))
+            .is_err()
+    );
+    let mut swapped = SettingValue::Unsigned(1);
+    assert!(set.swap(FieldIndex(0), &mut swapped).is_err());
+    assert_eq!(swapped, SettingValue::Unsigned(1));
+    // By key, the setting reads and writes; past the setting, nothing.
+    assert_eq!(set.read_keyed(FieldIndex(0), 1), SettingValue::Unsigned(2));
+    assert!(
+        set.write_keyed(FieldIndex(0), 1, &SettingValue::Unsigned(4))
+            .is_ok()
+    );
+    assert_eq!(set.read_keyed(FieldIndex(0), 1), SettingValue::Unsigned(4));
+    assert_eq!(set.read_keyed(FieldIndex(1), 0), SettingValue::Empty);
+    assert!(
+        set.write_keyed(FieldIndex(1), 0, &SettingValue::Unsigned(4))
+            .is_err()
+    );
+}

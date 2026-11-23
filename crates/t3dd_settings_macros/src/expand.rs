@@ -593,13 +593,17 @@ fn check_type(field: &SettingField, refusals: &mut Refusals) {
         (Holder::List, Holder::Optional | Holder::List) => {
             Some("a list of settings holds values of one admitted type, not containers")
         }
-        (Holder::Keyed, Holder::Optional | Holder::List | Holder::Keyed) => {
-            Some("a setting per key holds one value per key, of one admitted type")
-        }
+        (Holder::Keyed, Holder::Optional | Holder::List | Holder::Keyed) => Some(
+            "a setting per key holds one scalar per key, never a container: a write of a \
+                 key after the freeze allocates nothing",
+        ),
         (Holder::Keyed, Holder::Plain)
             if last_segment(item).is_some_and(|(ident, _)| ident == TEXT) =>
         {
-            Some("a setting per key holds a scalar per key, never a text")
+            Some(
+                "a setting per key holds one scalar per key, never a text: a write of a key \
+                 after the freeze allocates nothing",
+            )
         }
         _ => None,
     };

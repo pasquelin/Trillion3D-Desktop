@@ -429,7 +429,17 @@ fn containers_outside_the_closed_list_refused() -> Result<(), String> {
             &format!("the setting `kit.value`: {refusal}"),
         )?;
     }
-    // A setting per key holds a scalar per key.
+    // A setting per key holds one scalar per key, never a container (amendment 12).
+    for ty in [
+        parse_quote!(KeyedSetting<Option<u8>>),
+        parse_quote!(KeyedSetting<SettingList<u8>>),
+    ] {
+        holds(
+            &refused(&of_type(ty))?,
+            "the setting `kit.value.*`: a setting per key holds one scalar per key, never a \
+             container: a write of a key after the freeze allocates nothing",
+        )?;
+    }
     let input: DeriveInput = parse_quote! {
         #[settings(domain = "kit", group = none)]
         struct KitSettings {
@@ -441,7 +451,8 @@ fn containers_outside_the_closed_list_refused() -> Result<(), String> {
     };
     holds(
         &refused(&input)?,
-        "the setting `kit.label.*`: a setting per key holds a scalar per key, never a text",
+        "the setting `kit.label.*`: a setting per key holds one scalar per key, never a text: a \
+         write of a key after the freeze allocates nothing",
     )
 }
 
@@ -602,6 +613,51 @@ fn renamed_field_names_its_setting() -> Result<(), String> {
 #[test]
 fn attribute_forms_refused() -> Result<(), String> {
     for (setting, refusal) in [
+        (
+            quote::quote!(takes_effect = reload(resource("a", "b"), reason = "made at start")),
+            "one name only",
+        ),
+        (quote::quote!(selects = group("a", "b")), "one name only"),
+        (
+            quote::quote!(default = by_host(dev = 1, shipped = 2)),
+            "a default by host takes `development` and `shipped`",
+        ),
+        (
+            quote::quote!(default = by_host(development = 1, development = 2)),
+            "this key is given twice",
+        ),
+        (
+            quote::quote!(default = derived(rule, read = ["memory.allowed_bytes"])),
+            "a derived default says what it reads: `derived(rule, reads = [\"fact\", …])`",
+        ),
+        (
+            quote::quote!(default = derived(rule, reads = ["memory.allowed_bytes"], extra)),
+            "a derived default takes its rule and `reads`, nothing more",
+        ),
+        (
+            quote::quote!(takes_effect = reload(world, reason = "made at start")),
+            "a reload is of `resource(\"<name>\")`, `scene`, `module` or `host`",
+        ),
+        (
+            quote::quote!(takes_effect = reload(module, why = "made at start")),
+            "say why: `reason = \"…\"`",
+        ),
+        (
+            quote::quote!(takes_effect = build(reason = "fixed by the build", extra)),
+            "the reason is the last key",
+        ),
+        (
+            quote::quote!(group = all),
+            "a group is `none` or its name in quotes: `group = \"shadow_budget\"`",
+        ),
+        (
+            quote::quote!(deprecated(replaced_by = "shadow.count", removed = "0.4")),
+            "a deprecation takes `replaced_by` and `removed_in`",
+        ),
+        (
+            quote::quote!(only_in = shipped),
+            "this is `all`, `development` or `test`",
+        ),
         (
             quote::quote!(origin = "guess: none"),
             "an origin is `measure: <bench and result file>`",

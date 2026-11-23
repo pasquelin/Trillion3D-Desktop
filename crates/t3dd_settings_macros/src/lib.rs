@@ -67,7 +67,7 @@
 //! | `takes_effect = next_boundary`, `reload(<target>, reason = "…")` or `build(reason = "…")` | when a new value applies; a target is `resource("name")` (one segment, no dot), `scene`, `module` or `host`; `next_boundary` when not said |
 //! | `group = "name"` or `group = none` | its own group of render levels; one segment, no dot |
 //! | `selects = group("name")` or `selects = free("name")` | the setting is the selector of a group of profiles, or of a free profile; one segment, no dot |
-//! | `keys = "set_of_keys"` | the set of keys of a setting per key (a field `KeyedSetting<T>`), named `domain.field.*`; one segment, no dot |
+//! | `keys = "set_of_keys"` | the set of keys of a setting per key (a field `KeyedSetting<T>`, one scalar per key: never a text nor a container, so that a write of a key after the freeze allocates nothing), named `domain.field.*`; one segment, no dot |
 //! | `rebuilds = ["pipelines", …]` | what a change makes the consumers redo; each one segment, no dot |
 //! | `since = "…"`, `renamed_from = ["domain.former"]`, `deprecated(replaced_by = "…", removed_in = "…")` | its history; a former name is `domain.former.*` for a setting per key, and only for one; a replacement may be either |
 //! | `only_in = all`, `development` or `test` | in which outputs it exists; `all` when not said (DEC-144) |
