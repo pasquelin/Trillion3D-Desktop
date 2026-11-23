@@ -593,3 +593,63 @@ fn settings_applied_without_allocation() -> Outcome {
     assert_eq!(suggestions.matches(',').count(), 0, "{json}");
     Ok(())
 }
+
+#[test]
+fn approved_call_outlives_its_time_and_is_approved_once() -> Outcome {
+    let mut short = settings();
+    short.confirmation_ttl_ms = 1;
+    let registry = registry_with(&short, host(true), |_| Ok(()))?;
+    let mut track = Track::open(&registry, MAIN)?;
+    track.world.value = 7;
+    let mut agent = CallSource::new(
+        2,
+        CallOrigin::Link,
+        Grants::NONE
+            .grant(Effect::Observe)
+            .under_confirmation(Effect::Destroy),
+        (AuthorKind::Agent, 1),
+        false,
+    );
+    let asked = ready(registry.call(&mut agent, CallRequest::json("demo.remove", "{}")))?;
+    assert_eq!(asked.error_code(), Some(codes::NEEDS_CONFIRMATION));
+    let token = registry
+        .confirmations
+        .waiting(0)
+        .first()
+        .map(|parked| parked.token)
+        .ok_or("parked")?;
+    let mut person = interface();
+    let answer = |person: &mut CallSource, name: &str| {
+        ready(registry.call(
+            person,
+            CallRequest::json(name, &format!("{{\"token\":\"{token:x}\"}}")),
+        ))
+    };
+    assert_eq!(
+        answer(&mut person, "confirmation.approve")?.status,
+        Status::Done
+    );
+    // Approved once: neither approved again nor rejected after.
+    assert!(
+        answer(&mut person, "confirmation.approve")?
+            .error_code()
+            .is_some()
+    );
+    assert!(
+        answer(&mut person, "confirmation.reject")?
+            .error_code()
+            .is_some()
+    );
+    // Past its time, the approved call waits for its source all the same.
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    let expired = registry.service_waits(&mut agent);
+    assert!(
+        expired
+            .iter()
+            .all(|answer| answer.error_code() != Some(codes::CONFIRMATION_EXPIRED)),
+        "{expired:?}"
+    );
+    track.step(&registry);
+    assert_eq!(track.world.value, 0);
+    Ok(())
+}

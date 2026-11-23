@@ -226,6 +226,14 @@ impl StorageBackend for SharedStorage {
     fn try_lock(&self, path: &StoragePath) -> Result<Option<StorageLock>, StorageError> {
         self.0.try_lock(path)
     }
+    fn write_locked(
+        &self,
+        path: &StoragePath,
+        bytes: &[u8],
+        sync: bool,
+    ) -> Result<Option<StorageLock>, StorageError> {
+        self.0.write_locked(path, bytes, sync)
+    }
 }
 
 fn registry_on(storage: &Arc<MemoryStorage>) -> Result<Registry, Box<dyn std::error::Error>> {
@@ -297,11 +305,31 @@ fn export_script_writes_its_path_through_a_job() -> Outcome {
         )
         .ready()
         .ok_or("now")?;
-    assert_eq!(exported.status, Status::Done, "{exported:?}");
+    // The call answers `pending` with its job; the job answers under its own invocation.
+    assert_eq!(exported.status, Status::Pending, "{exported:?}");
+    let job = exported
+        .result_as::<crate::scripts::ExportResult>()
+        .map(|result| result.job.clone())
+        .ok_or("a job")?;
     while runner.run_once(&registry) > 0 {}
     let path = StoragePath::parse("project:calls.t3dds").ok_or("a path")?;
     let text = String::from_utf8(storage.read(&path).map_err(|error| error.cause)?)?;
     assert!(text.contains("demo.set"), "{text}");
+    let answers = drain(&registry);
+    // One answer per invocation: none more for the call, one for its job.
+    assert!(
+        answers
+            .iter()
+            .all(|answer| answer.invocation != exported.invocation)
+    );
+    let ended: Vec<_> = answers
+        .iter()
+        .filter(|answer| answer.job.map(|id| id.to_string()) == Some(job.clone()))
+        .collect();
+    assert_eq!(ended.len(), 1, "{answers:?}");
+    assert_eq!(ended[0].status, Status::Done);
+    assert_eq!(ended[0].invocation.source, exported.invocation.source);
+    assert_ne!(ended[0].invocation, exported.invocation);
     Ok(())
 }
 
@@ -613,6 +641,11 @@ fn sliced_undo_finishes_alone() -> Outcome {
     track.step(&registry);
     assert_eq!(doc_value(&mut track), Some(5));
     assert!(drain(&registry).is_empty());
+    // A clear during the cut is refused: it would drop the step the undo goes on with.
+    assert_eq!(
+        track.history.clear(doc()).err().map(|error| error.code()),
+        Some(codes::INVALID_STATE)
+    );
     track.step(&registry);
     assert_eq!(doc_value(&mut track), Some(0));
     let done = drain(&registry);
@@ -831,6 +864,24 @@ fn every_outcome_has_declared_code() -> Outcome {
             code.as_str()
         );
     }
+    // A code of a command's own, not a general one: found among those it declares.
+    let mut track = Track::open(&registry, MAIN)?;
+    open_doc(&mut track, 0)?;
+    let blocked = call_on_track(
+        &registry,
+        &mut track,
+        &mut source,
+        CallRequest::json("history.undo", r#"{"document":"0v1","author":"x"}"#),
+    )?;
+    let code = blocked.error_code().ok_or("a code")?;
+    assert!(!codes::GENERAL.contains(&&code), "{}", code.as_str());
+    assert!(
+        describe_errors("history.undo")?
+            .iter()
+            .any(|listed| listed == code.as_str()),
+        "{} not declared by history.undo",
+        code.as_str()
+    );
     // A name no command has: the code of the gate, declared once for all.
     let unknown = registry
         .call(&mut source, CallRequest::json("demo.nothing", "{}"))
@@ -880,6 +931,19 @@ fn effect_matches_reach() -> Outcome {
             );
             assert_eq!(print(&mut track, &registry), before, "{}", decl.name);
         }
+        // Refused, a read changes nothing either.
+        let _ = call_on_track(
+            &registry,
+            &mut track,
+            &mut source,
+            CallRequest::json(decl.name, r#"{"no_such_field":1}"#),
+        );
+        assert_eq!(
+            print(&mut track, &registry),
+            before,
+            "{} refused",
+            decl.name
+        );
     }
     for decl in registry.decls() {
         assert_eq!(decl.effect(), decl.entry.effect(), "{}", decl.name);
@@ -1424,13 +1488,23 @@ fn recorded_script_sleeps_until_its_next_line() -> Outcome {
             break;
         }
     }
-    let threes = values.iter().filter(|value| **value == 3).count();
-    assert!(threes >= 4, "{values:?}");
+    // The second line comes at its recorded step: the five steps the record kept between
+    // the two lines pass with the value of the first, never sooner.
+    let first_three = values
+        .iter()
+        .position(|value| *value == 3)
+        .ok_or("3 first")?;
     let first_four = values
         .iter()
         .position(|value| *value == 4)
         .ok_or("4 at the end")?;
-    assert!(values[..first_four].iter().all(|value| *value != 4));
+    assert!(first_four - first_three >= 5, "{values:?}");
+    assert!(
+        values[first_three..first_four]
+            .iter()
+            .all(|value| *value == 3),
+        "{values:?}"
+    );
     let report = report.ok_or("a report")?;
     assert_eq!(
         report
@@ -1678,7 +1752,7 @@ fn undo_of_a_gesture_by_its_group() -> Outcome {
         &mut source,
         CallRequest::json(
             "history.undo",
-            &format!("{{\"document\":\"0v1\",\"gesture\":{}}}", gesture.0),
+            &format!("{{\"document\":\"0v1\",\"group\":{}}}", gesture.0),
         ),
     )?;
     assert_eq!(undone.status, Status::Done, "{undone:?}");
@@ -1740,6 +1814,25 @@ fn history_and_calls_read_by_pages() -> Outcome {
     assert!(!rest.calls.is_empty());
     assert_ne!(first.calls[0].invocation, rest.calls[0].invocation);
     assert_eq!(rest.missed, 0);
+    // Every page of one call, each from the `next` of the one before: no call missing,
+    // none twice.
+    let mut paged = Vec::new();
+    let mut from = 0;
+    loop {
+        let page =
+            calls(&mut source, &format!("{{\"from\":{from},\"limit\":1}}")).ok_or("a page")?;
+        if page.calls.is_empty() {
+            break;
+        }
+        paged.extend(page.calls.into_iter().map(|call| call.invocation));
+        from = page.next;
+    }
+    let all: Vec<String> = registry
+        .calls(MAIN)
+        .iter()
+        .map(|call| call.invocation().to_string())
+        .collect();
+    assert_eq!(paged, all);
     Ok(())
 }
 
@@ -1953,8 +2046,22 @@ fn export_starts_at_its_first_call_and_says_what_the_ring_lost() -> Outcome {
                 .cloned()
         })
         .ok_or("a script")?;
-    // The ring of two calls lost the first two: said, never silent.
-    assert_eq!(exported.lost_calls, 2);
+    // The ring of two calls lost the first two, older than the step asked: none in range.
+    assert_eq!(exported.lost_calls, 0);
+    let whole = registry
+        .call(
+            &mut source,
+            CallRequest::json("session.export_script", "{}"),
+        )
+        .ready()
+        .and_then(|envelope| {
+            envelope
+                .result_as::<crate::scripts::ExportResult>()
+                .cloned()
+        })
+        .ok_or("a script")?;
+    // From the start, they are in range: said, never silent.
+    assert_eq!(whole.lost_calls, 2);
     let script = crate::record::Script::parse(&exported.script)?;
     let ticks: Vec<Option<u64>> = script
         .lines
@@ -2028,4 +2135,110 @@ fn only_an_external_command_is_declared_destructive() {
         refused.err().map(|error| error.code()),
         Some(codes::DECLARATION_INVALID)
     );
+}
+
+/// Switches the module `demo` on: what a command of modules does, for a script of test.
+fn debug_switch(
+    _raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut ControlCtx<'_>,
+) -> HandlerResult {
+    ctx.registry().set_module_on("demo", true);
+    value_as_mut::<ValueResult>(out)
+        .ok_or_else(crate::gate::internal)?
+        .value = 1;
+    Ok(Applied::Done)
+}
+
+static DEBUG_SWITCH: CommandDecl = CommandDecl::new(
+    "debug.set",
+    "Switch the module of test on.",
+    desc!(ValueArgs),
+    desc!(ValueResult),
+    Entry::Control(debug_switch),
+)
+.examples(&[Example {
+    args: "{\"value\":1}",
+    result: None,
+}])
+.plan(plan);
+
+static DEBUG_SET_OF: CommandSet = CommandSet {
+    module: Some(ModuleName("debug")),
+    commands: &[&DEBUG_SWITCH],
+    topics: &[],
+};
+
+#[test]
+fn script_switching_a_module_on_then_calling_it_runs() -> Outcome {
+    let registry = registry_with(&settings(), host(true), |builder| {
+        builder.add_set(&DEBUG_SET_OF).map(|_| ())
+    })?;
+    let runner = runner_of(&registry);
+    let mut track = Track::open(&registry, MAIN)?;
+    assert!(registry.set_module_on("demo", false));
+    let script = "{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}\n\
+         {\"call\":\"debug.set\",\"args\":{\"value\":1}}\n\
+         {\"call\":\"demo.set\",\"args\":{\"value\":5}}\n";
+    let args = serde_json::json!({"script": script, "timing": "asap"}).to_string();
+    let mut source = interface();
+    // Before it runs, a line is checked for its class and `admin` only: the module it
+    // switches on is off now, and that is not a refusal.
+    let pending = registry
+        .call(&mut source, CallRequest::json("script.run", &args))
+        .ready()
+        .ok_or("now")?;
+    assert_eq!(pending.status, Status::Pending, "{pending:?}");
+    let (report, _) = run_until_answered(&registry, &runner, &mut track, pending.invocation, 16);
+    let report = report.ok_or("a report")?;
+    assert_eq!(
+        report
+            .result_as::<crate::scripts::ScriptReport>()
+            .map(|report| report.status.as_str()),
+        Some("done"),
+        "{report:?}"
+    );
+    assert_eq!(track.world.value, 5);
+    Ok(())
+}
+
+#[test]
+fn end_of_a_gesture_command_closes_it_beside_an_explicit_gesture() -> Outcome {
+    let registry = registry()?;
+    let closed = topics(&registry, &["gesture.closed"])?;
+    registry
+        .subscribe(SourceId::live(1), &closed)
+        .ok_or("subscribed")?;
+    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    let mut track = Track::open(&registry, MAIN)?;
+    open_doc(&mut track, 0)?;
+    let mut source = interface();
+    // A drag begins (its own gesture), then the caller opens an explicit one.
+    call_on_track(
+        &registry,
+        &mut track,
+        &mut source,
+        CallRequest::json("demo.set_value", &drag(1, "begin")),
+    )?;
+    call_on_track(
+        &registry,
+        &mut track,
+        &mut source,
+        CallRequest::json("gesture.open", r#"{"label":"paint"}"#),
+    )?;
+    assert_eq!(track.commands.gestures.open.len(), 2);
+    // The drag ends: its edit joins the explicit gesture, and its own gesture closes, said.
+    call_on_track(
+        &registry,
+        &mut track,
+        &mut source,
+        CallRequest::json("demo.set_value", &drag(2, "end")),
+    )?;
+    assert_eq!(track.commands.gestures.open.len(), 1);
+    assert!(track.commands.gestures.open[0].explicit);
+    registry.sort_events(&mut sorter);
+    let said = registry.read_events(&closed, 0, 16).events;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].payload[1], crate::boundary::GESTURE_CLOSED);
+    Ok(())
 }

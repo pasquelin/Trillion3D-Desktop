@@ -161,6 +161,9 @@ pub(crate) struct Confirmations {
     /// The places, as many as `confirmation.max_pending`; taken and given back under the
     /// lock, by the gate and the endpoints only, never by a frame.
     table: std::sync::Mutex<ConfirmTable>,
+    /// The size the table has: read in one atomic word by the service lot, which takes the
+    /// lock only when `confirmation.max_pending` differs.
+    size: core::sync::atomic::AtomicU32,
 }
 
 #[derive(Default)]
@@ -203,7 +206,13 @@ impl Confirmations {
             .resize_with(usize::try_from(count.max(1)).unwrap_or(1), || None);
         Self {
             table: std::sync::Mutex::new(table),
+            size: core::sync::atomic::AtomicU32::new(count.max(1)),
         }
+    }
+
+    /// Whether the table must take the size `count`: one atomic read.
+    pub(crate) fn needs_size(&self, count: u32) -> bool {
+        self.size.load(Ordering::Acquire) != count.max(1)
     }
 
     /// Takes the expired calls out, for their callers to be told.
@@ -213,9 +222,10 @@ impl Confirmations {
     )]
     fn expire(table: &mut ConfirmTable, now_ns: u64, out: &mut Vec<Box<Envelope>>) {
         for place in &mut table.places {
+            // An approved call waits for its source, past its time too: a person said yes.
             if place
                 .as_ref()
-                .is_some_and(|parked| parked.expires_ns <= now_ns)
+                .is_some_and(|parked| !parked.approved && parked.expires_ns <= now_ns)
                 && let Some(parked) = place.take()
             {
                 out.push(parked.call);
@@ -263,9 +273,10 @@ impl Confirmations {
             .places
             .iter_mut()
             .find(|place| place.as_ref().is_some_and(|parked| parked.token == token))?;
+        // Past its time, or approved already (its source takes it): not to be taken.
         if place
             .as_ref()
-            .is_some_and(|parked| parked.expires_ns <= now_ns)
+            .is_some_and(|parked| parked.approved || parked.expires_ns <= now_ns)
         {
             return None;
         }
@@ -275,11 +286,9 @@ impl Confirmations {
     /// Marks the call of `token` approved: its source takes it again. Its command.
     fn approve(&self, token: u64, now_ns: u64) -> Option<Option<CommandId>> {
         let mut table = self.table.lock().ok()?;
-        let parked = table
-            .places
-            .iter_mut()
-            .flatten()
-            .find(|parked| parked.token == token && parked.expires_ns > now_ns)?;
+        let parked = table.places.iter_mut().flatten().find(|parked| {
+            parked.token == token && !parked.approved && parked.expires_ns > now_ns
+        })?;
         parked.approved = true;
         Some(parked.call.command)
     }
@@ -319,6 +328,7 @@ impl Confirmations {
         let Ok(mut table) = self.table.lock() else {
             return;
         };
+        self.size.store(count.max(1), Ordering::Release);
         let count = usize::try_from(count.max(1)).unwrap_or(1);
         if table.places.len() == count {
             return;
@@ -509,12 +519,11 @@ impl Registry {
         ))
     }
 
-    /// The scopes and the availability of `decl` for `grants`: whether it waits for a
-    /// person. `scopes`: whether its class is checked here (not for a command whose class
-    /// follows from its arguments).
-    pub(crate) fn admit(
-        &self,
-        id: crate::decl::CommandId,
+    /// The scopes alone of `decl` for `grants` (its class, `admin`): whether it waits for a
+    /// person. What a line of a script is checked against before the script runs: the
+    /// availability is the gate's, when the line is called (a module the script switches
+    /// on is off before it starts).
+    pub(crate) fn admit_scopes(
         decl: &'static CommandDecl,
         grants: Grants,
         scopes: bool,
@@ -527,6 +536,20 @@ impl Registry {
         if decl.admin && !grants.admin() {
             return Err(permission_denied(decl.name, "admin"));
         }
+        Ok(confirm)
+    }
+
+    /// The scopes and the availability of `decl` for `grants`: whether it waits for a
+    /// person. `scopes`: whether its class is checked here (not for a command whose class
+    /// follows from its arguments).
+    pub(crate) fn admit(
+        &self,
+        id: crate::decl::CommandId,
+        decl: &'static CommandDecl,
+        grants: Grants,
+        scopes: bool,
+    ) -> Result<bool, CommandError> {
+        let confirm = Self::admit_scopes(decl, grants, scopes)?;
         if let Some(state) = self.module_state(id)
             && !state.on.load(Ordering::Acquire)
             && decl.when_module_off == WhenModuleOff::Refuse
@@ -572,28 +595,25 @@ impl Registry {
         confirm: bool,
     ) -> Result<Checked, CommandError> {
         envelope.grants = source.grants;
-        // A game action of a solo world (one player, a local origin) pays its stamp only:
-        // neither a copy in JSON nor a place in the journal.
+        // A game action of a solo world (one player, a local origin) skips the copy in JSON
+        // and the place in the journal; its confirmation and its key of request stay.
         let solo_play = decl.play == PlayKind::Input
             && source.origin != CallOrigin::Network
             && self
                 .track(envelope.track)
                 .is_some_and(|inbound| inbound.players.issued() <= 1);
-        if solo_play {
-            envelope.args = Some(args);
-            envelope.result = Some((decl.result.default_value.ok_or_else(internal)?)());
-            envelope.stamp = Some(self.stamp(source, request, envelope.track)?);
-            return Ok(Checked::Run(decl));
+        if !solo_play {
+            let canonical = if crate::batch::carries_nested_args(decl) {
+                let mut value =
+                    serde_json::to_value(ValueToSerde(args.as_ref())).unwrap_or_default();
+                crate::batch::nested_args_as_objects(decl, &mut value);
+                serde_json::to_vec(&value).unwrap_or_default()
+            } else {
+                serde_json::to_vec(&ValueToSerde(args.as_ref())).unwrap_or_default()
+            };
+            let log_bytes = self.live.session_args_log_bytes.load(Ordering::Relaxed);
+            envelope.args_ref = source.args_log.write(&canonical, log_bytes);
         }
-        let canonical = if crate::batch::carries_nested_args(decl) {
-            let mut value = serde_json::to_value(ValueToSerde(args.as_ref())).unwrap_or_default();
-            crate::batch::nested_args_as_objects(decl, &mut value);
-            serde_json::to_vec(&value).unwrap_or_default()
-        } else {
-            serde_json::to_vec(&ValueToSerde(args.as_ref())).unwrap_or_default()
-        };
-        let log_bytes = self.live.session_args_log_bytes.load(Ordering::Relaxed);
-        envelope.args_ref = source.args_log.write(&canonical, log_bytes);
         envelope.args = Some(args);
         envelope.result = Some((decl.result.default_value.ok_or_else(internal)?)());
         if decl.play == PlayKind::Input {
@@ -775,6 +795,7 @@ impl Registry {
             // Off the frame: a slow endpoint finds it after the queue, never lost.
             if let Ok(mut overflow) = self.overflow.lock() {
                 overflow.push_back(envelope);
+                self.overflowed.fetch_add(1, Ordering::AcqRel);
             }
         }
         self.wake();

@@ -87,6 +87,10 @@ fn subscriptions_given_back_at_the_end_of_their_connection() -> Outcome {
         .ok_or("a result")?;
     assert_eq!(result.applied, 0, "{batch:?}");
     assert!(source.subscriptions.is_empty());
+    assert!(
+        !registry.emit(finished, MAIN, TickIndex(1), InvocationId::NONE, [0; 6]),
+        "the batch left no reader: nothing built"
+    );
     Ok(())
 }
 
@@ -448,5 +452,66 @@ fn last_given_back_to_event_read_is_accepted() -> Outcome {
             .map(|page| page.events.len()),
         Some(0)
     );
+    Ok(())
+}
+
+#[test]
+fn a_loss_is_told_once_and_a_wait_sleeps_until_something_comes() -> Outcome {
+    let mut values = settings();
+    values.event_ring_capacity = 64;
+    let registry = registry_with(&values, host(true), |_| Ok(()))?;
+    let finished = topic(&registry, "job.finished")?;
+    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    let mut source = interface();
+    let subscribed = registry
+        .call(
+            &mut source,
+            CallRequest::json("event.subscribe", r#"{"topics":["job.finished"]}"#),
+        )
+        .ready()
+        .ok_or("at once")?;
+    assert_eq!(subscribed.status, Status::Done, "{subscribed:?}");
+    // The queue overflows once.
+    for word in 0..200 {
+        registry.emit(
+            finished,
+            MAIN,
+            TickIndex(word),
+            InvocationId::NONE,
+            [word; 6],
+        );
+    }
+    registry.sort_events(&mut sorter);
+    let read = |source: &mut CallSource, after: u64, wait: u32| {
+        registry.call(
+            source,
+            CallRequest::json(
+                "event.read",
+                &format!("{{\"topics\":[\"job.finished\"],\"after\":{after},\"wait_ms\":{wait}}}"),
+            ),
+        )
+    };
+    let first = read(&mut source, 0, 0).ready().ok_or("at once")?;
+    let page = first
+        .result_as::<crate::commands::EventPage>()
+        .cloned()
+        .ok_or("a page")?;
+    assert_eq!(page.gaps.len(), 1, "{page:?}");
+    // Read again from where it stopped, with a wait: the loss is not told again, and
+    // nothing new wakes it.
+    let waiting = read(&mut source, page.last, 1000)
+        .ready()
+        .ok_or("at once")?;
+    assert_eq!(waiting.status, Status::Pending, "{waiting:?}");
+    assert!(registry.service_waits(&mut source).is_empty());
+    // An event comes: the wait answers it, alone, without the old gap.
+    registry.emit(finished, MAIN, TickIndex(500), InvocationId::NONE, [7; 6]);
+    registry.sort_events(&mut sorter);
+    let answers = registry.service_waits(&mut source);
+    assert_eq!(answers.len(), 1);
+    let page = answers[0]
+        .result_as::<crate::commands::EventPage>()
+        .ok_or("a page")?;
+    assert_eq!((page.events.len(), page.gaps.len()), (1, 0), "{page:?}");
     Ok(())
 }

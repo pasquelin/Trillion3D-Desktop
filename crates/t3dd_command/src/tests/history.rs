@@ -402,3 +402,116 @@ fn total_bound_trims_the_histories_of_a_track_to_their_share() -> Outcome {
     );
     Ok(())
 }
+
+/// A step of test that names the field it touches.
+struct Keyed {
+    key: crate::history::ChangeKey,
+    keys: [crate::history::ChangeKey; 1],
+    before: i64,
+    after: i64,
+}
+
+impl Keyed {
+    fn on(field: u32, before: i64, after: i64) -> Box<Self> {
+        let key = crate::history::ChangeKey {
+            object: t3dd_base::StableId::from_parts(1, 2),
+            component: 0,
+            field,
+        };
+        Box::new(Self {
+            key,
+            keys: [key],
+            before,
+            after,
+        })
+    }
+}
+
+impl crate::history::UndoEntry for Keyed {
+    fn label(&self) -> &'static str {
+        "demo.edit"
+    }
+    fn bytes(&self) -> usize {
+        16
+    }
+    fn keys(&self) -> &[crate::history::ChangeKey] {
+        &self.keys
+    }
+    fn revert(
+        &self,
+        target: &mut dyn crate::history::DocumentAccess,
+        _ctx: &mut crate::history::UndoCtx,
+    ) -> Result<crate::history::UndoProgress, CommandError> {
+        test_document(target)?.value = self.before;
+        Ok(crate::history::UndoProgress::Done)
+    }
+    fn reapply(
+        &self,
+        target: &mut dyn crate::history::DocumentAccess,
+        _ctx: &mut crate::history::UndoCtx,
+    ) -> Result<crate::history::UndoProgress, CommandError> {
+        test_document(target)?.value = self.after;
+        Ok(crate::history::UndoProgress::Done)
+    }
+    fn absorb(&mut self, next: &dyn crate::history::UndoEntry) -> bool {
+        match next.as_any().downcast_ref::<Keyed>() {
+            Some(next) if next.key == self.key => {
+                self.after = next.after;
+                true
+            }
+            _ => false,
+        }
+    }
+    fn as_any(&self) -> &dyn core::any::Any {
+        self
+    }
+}
+
+#[test]
+fn undo_under_a_gesture_that_went_on_past_it_is_refused() -> Outcome {
+    let drag = StepGroup::Gesture(crate::ids::GestureId(9));
+    for (agent_field, refused) in [(1, true), (2, false)] {
+        let mut store = HistoryStore::new(bounds());
+        let mut documents = OpenDocuments::default();
+        let id = document(0);
+        open(&mut documents, id);
+        // A person drags the field 1; an agent edits a field; the drag goes on.
+        set(&mut documents, id, 1);
+        store.record(&scope(1, drag), id, Keyed::on(1, 0, 1))?;
+        store.record(
+            &scope(2, StepGroup::Call),
+            id,
+            Keyed::on(agent_field, 1, 50),
+        )?;
+        set(&mut documents, id, 2);
+        store.record(&scope(3, drag), id, Keyed::on(1, 1, 2))?;
+        assert_eq!(store.steps(id).map(|(steps, _)| steps.len()), Some(2));
+        let undone = store.undo(id, UndoRequest::Last, &mut documents, TickIndex(0));
+        if refused {
+            // The same field: the value of before the agent's step would erase the drag.
+            assert_eq!(
+                undone.err().map(|error| error.code()),
+                Some(codes::SELECTIVE_UNDO_BLOCKED)
+            );
+            assert_eq!(value(&mut documents, id), Some(2));
+        } else {
+            assert!(undone.is_ok());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn saved_after_the_absorbed_step_is_lost() -> Outcome {
+    let drag = StepGroup::Gesture(crate::ids::GestureId(9));
+    let mut store = HistoryStore::new(bounds());
+    let id = document(0);
+    store.record(&scope(1, drag), id, Keyed::on(1, 0, 1))?;
+    store.record(&scope(2, StepGroup::Call), id, Keyed::on(2, 0, 5))?;
+    // Saved at the agent's step, after the drag's.
+    store.mark_saved(id);
+    assert!(store.is_clean(id));
+    store.record(&scope(3, drag), id, Keyed::on(1, 1, 2))?;
+    assert!(!store.is_clean(id), "the drag changed what was saved");
+    Ok(())
+}

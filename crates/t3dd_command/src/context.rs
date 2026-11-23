@@ -337,8 +337,16 @@ impl<'a> PersistCtx<'a> {
         if !written.unreadable_records.is_empty() {
             self.site.warn(codes::RECORD_UNREADABLE);
         }
+        if !written.copies_left.is_empty() {
+            self.site.warn(codes::IO_FAILED);
+        }
         for outcome in &written.resumed {
-            registry.write_resumed(&self.site, outcome);
+            registry.write_resumed(
+                self.site.track,
+                self.site.tick,
+                self.site.invocation,
+                outcome,
+            );
         }
         Ok(written)
     }
@@ -511,6 +519,17 @@ impl JobCtx<'_> {
         }
         if !written.unreadable_records.is_empty() {
             self.warnings.push(codes::RECORD_UNREADABLE);
+        }
+        if !written.copies_left.is_empty() {
+            self.warnings.push(codes::IO_FAILED);
+        }
+        for outcome in &written.resumed {
+            registry.write_resumed(
+                self.control.track,
+                t3dd_base::TickIndex(0),
+                self.control.invocation,
+                outcome,
+            );
         }
         Ok(written)
     }

@@ -176,6 +176,8 @@ pub(crate) struct Counters {
     pub(crate) batches: AtomicU64,
     /// The replays of scripts drawn: the number of the next run.
     pub(crate) script_runs: AtomicU32,
+    /// The invocations given to jobs started where no caller's source is at hand.
+    pub(crate) job_invocations: AtomicU32,
 }
 
 /// The registry, frozen; its catalogue built once.
@@ -195,8 +197,13 @@ pub struct Registry {
     /// The envelopes delivered off the frame while the outbound queue was full: read after
     /// it, never lost.
     pub(crate) overflow: std::sync::Mutex<std::collections::VecDeque<Box<Envelope>>>,
+    /// How many envelopes wait in `overflow`: the endpoint takes its lock only then.
+    pub(crate) overflowed: core::sync::atomic::AtomicUsize,
     /// Jobs asleep until a step of the main track: woken by its boundary.
     pub(crate) sleepers: BoundedQueue<(crate::ids::JobId, TrackId, u64)>,
+    /// The jobs the runner refused to take again, waiting for the service to end them:
+    /// a place per job.
+    pub(crate) refused: BoundedQueue<Box<crate::jobs::SpawnRefused>>,
     pub(crate) waker: OnceLock<Box<dyn OutboundWaker>>,
     pub(crate) runner: OnceLock<Box<dyn BackgroundRunner>>,
     pub(crate) storage: Box<dyn StorageBackend>,
@@ -480,7 +487,9 @@ impl RegistryBuilder {
             outbound: BoundedQueue::new(outbound_capacity),
             global_queue: BoundedQueue::new(capacity(self.settings.inbound_capacity)),
             sleepers: BoundedQueue::new(capacity(self.settings.job_max_running)),
+            refused: BoundedQueue::new(capacity(self.settings.job_max_running)),
             overflow: std::sync::Mutex::new(std::collections::VecDeque::new()),
+            overflowed: core::sync::atomic::AtomicUsize::new(0),
             waker: OnceLock::new(),
             runner: OnceLock::new(),
             storage: self
@@ -901,9 +910,7 @@ impl Registry {
                 inbound: BoundedQueue::new(capacity(inbound_capacity)),
                 open: AtomicBool::new(false),
                 players: PublishedPlayers::new(limits.max_players),
-                gestures: crate::boundary::PublishedGestures::new(LiveSettings::get(
-                    &self.live.gesture_max_open,
-                )),
+                gestures: crate::boundary::PublishedGestures::new(),
                 next_tick: AtomicU64::new(0),
                 record: std::sync::Mutex::new(None),
                 history_bytes: AtomicU64::new(0),

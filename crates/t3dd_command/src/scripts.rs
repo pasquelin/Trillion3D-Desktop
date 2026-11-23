@@ -101,8 +101,18 @@ impl Registry {
         loop {
             let envelope = match self.outbound.pop() {
                 Some(envelope) => envelope,
-                None => self.overflow.lock().ok()?.pop_front()?,
+                // The overflow is read under its lock only when something went there.
+                None if self.overflowed.load(Ordering::Acquire) > 0 => {
+                    let envelope = self.overflow.lock().ok()?.pop_front()?;
+                    self.overflowed.fetch_sub(1, Ordering::AcqRel);
+                    envelope
+                }
+                None => return None,
             };
+            // The end of a job: kept for `job.status`, here, off every frame.
+            if envelope.job.is_some() {
+                self.keep_job_outcome(&envelope);
+            }
             let run = envelope.invocation.source.run;
             if run < SCRIPT_RUN_BASE || self.scripts.active.load(Ordering::Acquire) == 0 {
                 return Some(envelope);
@@ -188,14 +198,13 @@ fn replay_grants(
         let ScriptLine::Call(call) = line else {
             continue;
         };
-        let id = registry
-            .find(&call.name)
-            .ok_or_else(|| registry.unknown(&call.name))?;
         let decl = registry
-            .decl(id)
+            .find(&call.name)
+            .and_then(|id| registry.decl(id))
             .ok_or_else(|| registry.unknown(&call.name))?;
-        let waits = registry
-            .admit(id, decl, caller, decl.gate_check.is_none())
+        // The class and `admin` only: the availability is checked when the line is called
+        // (a module the script switches on is off before it starts).
+        let waits = Registry::admit_scopes(decl, caller, decl.gate_check.is_none())
             .map_err(|error| built(error.code(), format!("line {}: {}", call.line, error.0)))?;
         if waits {
             if !confirmed {
@@ -234,13 +243,12 @@ pub(crate) fn check_script(
     let mut confirm = false;
     for line in &script.lines {
         if let ScriptLine::Call(call) = line {
-            let id = registry
-                .find(&call.name)
-                .ok_or_else(|| registry.unknown(&call.name))?;
             let decl = registry
-                .decl(id)
+                .find(&call.name)
+                .and_then(|id| registry.decl(id))
                 .ok_or_else(|| registry.unknown(&call.name))?;
-            confirm |= registry.admit(id, decl, grants, true)?;
+            // The class and `admin` only, as before a replay from a path.
+            confirm |= Registry::admit_scopes(decl, grants, true)?;
         }
     }
     Ok(confirm)
@@ -376,8 +384,9 @@ reflected_struct! {
         pub path: String [.with_flags(FieldFlags::UNTRUSTED)],
         /// The job that writes it.
         pub job: String [.with_flags(FieldFlags::TRUSTED)],
-        /// The calls the ring of the record lost before the export: the script misses them
-        /// (`session.calls_capacity` keeps more).
+        /// The calls the ring of the record lost in the range exported: the script may miss
+        /// them (`session.calls_capacity` keeps more). At most: the ring keeps no trace of
+        /// the source of a call it lost, so the calls of other sources count too.
         pub lost_calls: u64 [.with_range(crate::commands::COUNTER_RANGE)],
     }
 }
@@ -410,7 +419,7 @@ pub(crate) fn export_script(
         .and_then(|track| u16::try_from(track).ok())
         .map_or(MAIN_TRACK, t3dd_base::TrackId::from_raw);
     let registry = ctx.site.registry;
-    let source = ctx.site.source.as_deref().ok_or_else(|| {
+    let source = ctx.site.source.as_deref_mut().ok_or_else(|| {
         built(
             codes::UNAVAILABLE,
             "an export reads the calls of its own source".to_owned(),
@@ -425,9 +434,12 @@ pub(crate) fn export_script(
         return Ok(Applied::Done);
     };
     StoragePath::parse(path).ok_or_else(|| built(codes::INVALID_ARGUMENTS, path.clone()))?;
-    // The write is the caller's: its origin, its author, its invocation.
-    let mut envelope = Envelope::new(ctx.site.invocation, track, source.origin, source.author);
-    envelope.grants = source.grants;
+    // The write is the caller's (its origin, its author, its scopes) under an invocation
+    // of its own: this call answers `pending` with the job, the job answers at its end.
+    let (origin, author, grants) = (source.origin, source.author, source.grants);
+    let invocation = registry.job_invocation(Some(source));
+    let mut envelope = Envelope::new(invocation, track, origin, author);
+    envelope.grants = grants;
     envelope.command = registry.find("session.export_script");
     envelope.args = Some(Box::new(WriteTextArgs {
         path: path.clone(),
@@ -440,7 +452,7 @@ pub(crate) fn export_script(
     }
     result.path = path.clone();
     result.job = envelope.job.map(|job| job.to_string()).unwrap_or_default();
-    Ok(Applied::Done)
+    Ok(Applied::Pending)
 }
 
 reflected_struct! {

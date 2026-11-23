@@ -191,8 +191,6 @@ pub struct CallSource {
     pub(crate) author: Author,
     pub(crate) grants: Grants,
     pub(crate) invocations: SessionCounter,
-    /// The last number given.
-    pub(crate) current: InvocationId,
     pub(crate) play_seq: u32,
     pub(crate) bindings: PlayBindings,
     pub(crate) seen_generation: Option<u64>,
@@ -202,8 +200,6 @@ pub struct CallSource {
     pub(crate) request_keys_kept: usize,
     pub(crate) subscriptions: Vec<crate::events::SubscriptionId>,
     pub(crate) waits: Vec<crate::jobs::Waiting>,
-    /// A person at a terminal: keeps `approve`, as the interface does.
-    pub(crate) terminal: bool,
 }
 
 impl CallSource {
@@ -231,7 +227,6 @@ impl CallSource {
             },
             grants,
             invocations: SessionCounter::starting_at(1),
-            current: InvocationId::NONE,
             play_seq: 0,
             bindings: PlayBindings::default(),
             seen_generation: None,
@@ -241,7 +236,6 @@ impl CallSource {
             request_keys_kept: 0,
             subscriptions: Vec::new(),
             waits: Vec::new(),
-            terminal,
         }
     }
 
@@ -285,14 +279,12 @@ impl CallSource {
         self.grants
     }
 
-    /// Changes the scopes: `approve` never given to an agent's origin; the interface and a
-    /// terminal keep theirs.
+    /// Changes the scopes: `approve` is never given by a change, only kept by a source
+    /// that had it (the interface, a terminal); everything else is set as asked.
     pub fn set_grants(&mut self, grants: Grants) {
-        self.grants = if self.origin == CallOrigin::Local || self.terminal {
-            grants
-        } else {
-            grants.without_approve()
-        };
+        let kept = self.grants.approve();
+        let grants = grants.without_approve();
+        self.grants = if kept { grants.grant_approve() } else { grants };
     }
 
     /// The player bound for `track`.
@@ -303,16 +295,10 @@ impl CallSource {
     /// The next number of a call.
     pub(crate) fn next_invocation(&mut self) -> InvocationId {
         let seq = self.invocations.issue();
-        self.current = InvocationId {
+        InvocationId {
             source: self.id,
             seq: u32::try_from(seq).unwrap_or(u32::MAX),
-        };
-        self.current
-    }
-
-    /// The call being checked or run: the last number given.
-    pub(crate) fn current_invocation(&self) -> InvocationId {
-        self.current
+        }
     }
 
     /// The next number of a game action of this source, set at acceptance.
@@ -406,5 +392,22 @@ mod tests {
         let mut terminal = CallSource::new(2, CallOrigin::Link, all, (AuthorKind::Person, 0), true);
         terminal.set_grants(all);
         assert!(terminal.grants().approve());
+        // Kept when it was there, never added where it was not.
+        let without = Grants::NONE.grant_all();
+        terminal.set_grants(without);
+        assert!(terminal.grants().approve());
+        let mut agent =
+            CallSource::new(3, CallOrigin::Link, without, (AuthorKind::Agent, 1), false);
+        agent.set_grants(all);
+        assert!(!agent.grants().approve());
+        let mut person = CallSource::new(
+            4,
+            CallOrigin::Local,
+            without,
+            (AuthorKind::Person, 0),
+            false,
+        );
+        person.set_grants(all);
+        assert!(!person.grants().approve());
     }
 }

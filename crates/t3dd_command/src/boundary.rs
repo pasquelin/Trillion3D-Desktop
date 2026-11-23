@@ -95,9 +95,11 @@ pub(crate) struct PublishedGestures {
 const NO_WORD: u64 = u64::MAX;
 
 impl PublishedGestures {
-    pub(crate) fn new(max_open: u32) -> Self {
+    /// Places for as many gestures as `gesture.max_open` may ever allow: a change of the
+    /// setting never resizes what readers read without a lock.
+    pub(crate) fn new() -> Self {
         Self {
-            slots: (0..max_open.max(1))
+            slots: (0..crate::settings::bounds::GESTURE_MAX_OPEN.1.max(1))
                 .map(|_| core::array::from_fn(|_| AtomicU64::new(0)))
                 .collect(),
         }
@@ -107,10 +109,16 @@ impl PublishedGestures {
     fn publish(&self, registry: &Registry, table: &GestureTable) {
         for (rank, slot) in self.slots.iter().enumerate() {
             let Some(gesture) = table.open.get(rank) else {
+                if slot[0].load(Ordering::Relaxed) == 0 {
+                    // The places past the last gesture are empty already: nothing more.
+                    break;
+                }
                 slot[0].store(0, Ordering::Release);
                 continue;
             };
-            slot[0].store(0, Ordering::Release);
+            slot[0].store(0, Ordering::Relaxed);
+            // The place reads empty before any of its words changes.
+            core::sync::atomic::fence(Ordering::Release);
             slot[1].store(
                 gesture.document.map_or(NO_WORD, |document| {
                     crate::events::handle_word(document.raw())
@@ -139,7 +147,10 @@ impl PublishedGestures {
             let source = slot[2].load(Ordering::Relaxed);
             let opened_ns = slot[3].load(Ordering::Relaxed);
             let command = slot[4].load(Ordering::Relaxed);
-            (slot[0].load(Ordering::Acquire) == id).then(|| GestureView {
+            // The words are read before the identifier is read again: changed meanwhile,
+            // the place is passed over.
+            core::sync::atomic::fence(Ordering::Acquire);
+            (slot[0].load(Ordering::Relaxed) == id).then(|| GestureView {
                 id: GestureId(id),
                 document: (document != NO_WORD)
                     .then(|| DocumentId::from_raw(crate::events::raw_of_word(document))),
@@ -323,6 +334,7 @@ impl Registry {
         let inbound = self.open_inbound(track, limits)?;
         inbound.next_tick.store(0, Ordering::Release);
         inbound.players.forget();
+        inbound.history_bytes.store(0, Ordering::Release);
         // A track opened again: the calls left in its queue answer that it closed.
         while let Some(mut left) = inbound.inbound.pop() {
             if left.kind == CallKind::SourceEnded {
@@ -351,7 +363,7 @@ impl Registry {
             capacity,
             record,
             ids: self.track_ids()?,
-            gestures: GestureTable::new(LiveSettings::get(&self.live.gesture_max_open)),
+            gestures: GestureTable::new(crate::settings::bounds::GESTURE_MAX_OPEN.1),
             rank: 0,
         })
     }
@@ -360,6 +372,8 @@ impl Registry {
     pub fn close_track(&self, track: TrackId) {
         if let Some(inbound) = self.tracks.get(usize::from(track.to_raw())) {
             inbound.open.store(false, Ordering::Release);
+            // Its histories leave with it: the total of the process no longer counts them.
+            inbound.history_bytes.store(0, Ordering::Release);
         }
     }
 }
@@ -895,6 +909,7 @@ fn apply_one(
             decl,
             args.as_ref(),
             commands,
+            tick,
         )),
         _ => None,
     };
@@ -1003,6 +1018,13 @@ pub(crate) fn is_files_in_job(outcome: &crate::decl::HandlerResult) -> bool {
         .is_err_and(|error| error.code() == codes::FILES_IN_JOB)
 }
 
+/// The document an `edit` call names in its argument `document`, when it names one.
+fn edit_document(decl: &'static CommandDecl, args: &dyn Reflect) -> Option<DocumentId> {
+    let field = args.field(decl.args.field_rank("document")?)?;
+    let text = t3dd_reflect::value_as::<String>(field)?;
+    DocumentId::parse(text).ok()
+}
+
 /// The group of the step of an `edit` call: a command of gesture opens, feeds and closes
 /// its gesture by its argument `phase` (`begin`, `update`, `end`).
 fn gesture_group(
@@ -1011,26 +1033,46 @@ fn gesture_group(
     decl: &'static CommandDecl,
     args: &dyn Reflect,
     commands: &mut TrackCommands,
+    tick: TickIndex,
 ) -> Result<(StepGroup, Option<(DocumentId, GestureId)>), CommandError> {
-    // The gesture the call names, or the one its source opened by `gesture.open`: every
-    // edit of the source joins it, one step, whatever its own phase says.
-    if let Some(gesture) = commands.gestures.open.iter().find(|gesture| {
-        gesture.source == envelope.invocation.source
-            && (Some(gesture.id) == group_gesture(envelope.group) || gesture.explicit)
-    }) {
-        let open = gesture.document.map(|document| (document, gesture.id));
-        return Ok((StepGroup::Gesture(gesture.id), open));
+    let source = envelope.invocation.source;
+    let phase = decl.gesture.map(|_| {
+        decl.args
+            .field_rank("phase")
+            .and_then(|rank| args.field(rank))
+            .and_then(Reflect::variant_rank)
+            .unwrap_or(GESTURE_UPDATE)
+    });
+    // The gesture the call names, or the one its source opened by `gesture.open` on the
+    // document the call edits (or on every document): the edit joins it, one step.
+    let document = edit_document(decl, args);
+    let joined = commands
+        .gestures
+        .open
+        .iter()
+        .find(|gesture| {
+            gesture.source == source
+                && (Some(gesture.id) == group_gesture(envelope.group)
+                    || (gesture.explicit
+                        && (gesture.document.is_none() || gesture.document == document)))
+        })
+        .map(|gesture| (gesture.id, gesture.document));
+    if let Some((id, on)) = joined {
+        // A gesture of its own the call ends still closes, and says it.
+        if phase == Some(GESTURE_END)
+            && let Some(implicit) = commands
+                .gestures
+                .of(source, decl.name)
+                .map(|open| open.id)
+                .filter(|implicit| *implicit != id)
+        {
+            close_gesture(registry, commands, implicit, envelope, tick);
+        }
+        return Ok((StepGroup::Gesture(id), on.map(|document| (document, id))));
     }
-    let Some(_kind) = decl.gesture else {
+    let Some(phase) = phase else {
         return Ok((envelope.group, None));
     };
-    let phase = decl
-        .args
-        .field_rank("phase")
-        .and_then(|rank| args.field(rank))
-        .and_then(Reflect::variant_rank)
-        .unwrap_or(GESTURE_UPDATE);
-    let source = envelope.invocation.source;
     let now = registry.clock.now().0;
     let max_open = LiveSettings::get(&registry.live.gesture_max_open);
     // Every phase joins the open gesture of the source, or opens one.
@@ -1047,9 +1089,28 @@ fn gesture_group(
             })?,
     };
     if phase == GESTURE_END {
-        commands.gestures.close(id);
+        close_gesture(registry, commands, id, envelope, tick);
     }
     Ok((StepGroup::Gesture(id), None))
+}
+
+/// Closes a gesture by the `end` of its command: `gesture.closed`, reason closed.
+fn close_gesture(
+    registry: &Registry,
+    commands: &mut TrackCommands,
+    id: GestureId,
+    envelope: &Envelope,
+    tick: TickIndex,
+) {
+    if commands.gestures.close(id) {
+        registry.emit_core(
+            CoreTopic::GestureClosed,
+            envelope.track,
+            tick,
+            envelope.invocation,
+            [id.0, GESTURE_CLOSED, 0],
+        );
+    }
 }
 
 /// The gesture of a group, when it is one.
@@ -1265,13 +1326,14 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
     let mut woke = false;
     // The jobs whose operation of storage ended go on: a service of the lot, never a frame.
     registry.service_storage();
-    // `confirmation.max_pending` changed: the table takes its size here, off the frame.
-    let mut dropped = Vec::new();
-    registry.confirmations.resize(
-        LiveSettings::get(&registry.live.confirmation_max_pending),
-        &mut dropped,
-    );
-    registry.tell_expired(dropped);
+    // `confirmation.max_pending` changed: the table takes its size here, off the frame;
+    // unchanged, one atomic read, no lock.
+    let wanted = LiveSettings::get(&registry.live.confirmation_max_pending);
+    if registry.confirmations.needs_size(wanted) {
+        let mut dropped = Vec::new();
+        registry.confirmations.resize(wanted, &mut dropped);
+        registry.tell_expired(dropped);
+    }
     flush_waiting(registry, waiting, &mut woke);
     let mut left = registry.global_queue.len();
     while left > 0 {
@@ -1506,4 +1568,46 @@ pub fn source_ended(registry: &Registry, source: SourceId, track: TrackId) -> bo
     ));
     mark.kind = CallKind::SourceEnded;
     inbound.inbound.push(mark).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn published_gestures_never_read_torn() -> Result<(), Box<dyn std::error::Error>> {
+        let registry = crate::tests::registry()?;
+        let published = PublishedGestures::new();
+        let done = core::sync::atomic::AtomicBool::new(false);
+        let torn = std::thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                let mut torn = 0_u32;
+                while !done.load(Ordering::Acquire) {
+                    for gesture in published.read() {
+                        // Each gesture was written whole: its words agree with its number.
+                        let id = gesture.id.0;
+                        if u64::from(gesture.source.number) != id || gesture.opened_ns != id * 3 {
+                            torn += 1;
+                        }
+                    }
+                }
+                torn
+            });
+            let mut table = GestureTable::new(4);
+            for _ in 0..20_000 {
+                let id = table.next;
+                let source = SourceId::live(u32::try_from(id).unwrap_or(u32::MAX));
+                let opened = table.open(None, source, Cow::Borrowed("drag"), id * 3, 4, true);
+                published.publish(&registry, &table);
+                if let Some(opened) = opened {
+                    table.close(opened);
+                }
+                published.publish(&registry, &table);
+            }
+            done.store(true, Ordering::Release);
+            reader.join().unwrap_or(u32::MAX)
+        });
+        assert_eq!(torn, 0);
+        Ok(())
+    }
 }

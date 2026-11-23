@@ -324,3 +324,50 @@ fn pair_queue_refuses_non_input_and_full_applies_nowhere() -> Outcome {
     assert!(queue.reserve(input).is_ok(), "the place came back");
     Ok(())
 }
+
+#[cfg(feature = "rollback")]
+static EARLY_GET: CommandDecl = CommandDecl::new(
+    "debug.get",
+    "Read the value of the world, early in the catalogue.",
+    desc!(crate::commands::NoArgs),
+    desc!(ValueResult),
+    Entry::Observe(demo_get),
+)
+.examples(&[Example {
+    args: "{}",
+    result: None,
+}]);
+
+#[cfg(feature = "rollback")]
+static EARLY_SET: CommandSet = CommandSet {
+    module: Some(ModuleName("debug")),
+    commands: &[&EARLY_GET],
+    topics: &[],
+};
+
+#[cfg(feature = "rollback")]
+#[test]
+fn play_log_replays_by_declaration_after_a_reload() -> Outcome {
+    let before = registry()?;
+    let id = before.find("demo.move").ok_or("the input")?;
+    let mut log = crate::play_log::PlayLog::new(&before, 8);
+    let stamp = crate::play::PlayStamp {
+        player: PLAYER_0,
+        source: crate::ids::SourceId::live(1),
+        seq: 0,
+        target: crate::play::StampTarget::tick(TickIndex(2)),
+        origin: crate::ids::CallOrigin::Local,
+        sub_step: 0,
+    };
+    assert!(log.record(TickIndex(2), id, &stamp, &MoveArgs { dx: 3 }));
+    // A reload adds a command before it: the numbers move, the declaration does not.
+    let after = registry_with(&settings(), host(true), |builder| {
+        builder.add_set(&EARLY_SET).map(|_| ())
+    })?;
+    assert_ne!(after.find("demo.move"), Some(id));
+    let limits = PlayLimits::with_rules(STEPS_PER_SECOND);
+    let mut world = TestWorld::new(&limits, 16);
+    let report = crate::play_log::replay_logged_inputs(&after, &mut log, TickIndex(2), &mut world);
+    assert_eq!((report.replayed, world.value), (1, 3));
+    Ok(())
+}

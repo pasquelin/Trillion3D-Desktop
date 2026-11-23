@@ -417,14 +417,18 @@ impl Registry {
         let Some(reader) = reader.as_ref() else {
             return page;
         };
-        let read = reader.read_after_while(after, |_, record| {
+        // `next` is the number of the last call given: the call the read stopped on is the
+        // first of the next page, never skipped.
+        let mut next = after;
+        let read = reader.read_after_while(after, |sequence, record| {
             if page.calls.len() >= limit {
                 return core::ops::ControlFlow::Break(());
             }
             page.calls.push(record);
+            next = sequence;
             core::ops::ControlFlow::Continue(())
         });
-        page.next = read.last;
+        page.next = next;
         page.missed = read.missed;
         page
     }
@@ -489,7 +493,14 @@ impl Registry {
                 line: script.lines.len() + 2,
             }));
         }
-        Ok((script, page.missed))
+        // The calls the ring lost are older than the oldest it keeps: from a step at or
+        // before that one, none of them was in the range asked.
+        let oldest = page.calls.first().map(|call| call.tick);
+        let lost = match (steps.0, oldest) {
+            (Some(from), Some(oldest)) if from >= oldest => 0,
+            _ => page.missed,
+        };
+        Ok((script, lost))
     }
 
     /// Validates a script before any execution: a command of an absent module, an unknown

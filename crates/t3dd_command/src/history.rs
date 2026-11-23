@@ -216,6 +216,16 @@ pub struct Step {
     pub revision: Revision,
     /// The entry.
     pub entry: Box<dyn UndoEntry>,
+    /// A gesture went on into this step while newer steps stood after it: the newest of
+    /// them then. Undoing one of those that touches what this step touches would put back
+    /// a value older than the gesture's (the selective path).
+    pub(crate) absorbed_past: Option<StepNumber>,
+}
+
+/// Whether two lists of keys may touch the same field: a list left empty says nothing, so
+/// it may touch anything.
+fn keys_overlap(first: &[ChangeKey], second: &[ChangeKey]) -> bool {
+    first.is_empty() || second.is_empty() || first.iter().any(|key| second.contains(key))
 }
 
 /// The bounds of a history.
@@ -407,8 +417,9 @@ impl HistoryStore {
     }
 
     /// Brings the histories of the store under `share` bytes: the reserves of
-    /// `history.clear` first, then the oldest steps of the biggest history, one at a time;
-    /// a history keeps its last step. What each document lost, in `out`.
+    /// `history.clear` first, then the oldest applied steps of the biggest histories; a
+    /// history keeps its last step and every step that can be redone. What each document
+    /// lost, in `out`.
     pub fn trim_to(&mut self, share: u64, out: &mut Vec<RecordedStep>) {
         let mut total = self.total_bytes();
         for history in &mut self.documents {
@@ -427,24 +438,41 @@ impl HistoryStore {
                 trimmed_into(out, document, history, removed, freed);
             }
         }
-        while total > share {
-            let Some(history) = self
-                .documents
-                .iter_mut()
-                .filter(|history| history.steps.len() > 1)
-                .max_by_key(|history| history.bytes)
-            else {
+        if total <= share {
+            return;
+        }
+        // The biggest histories first; from each, its oldest applied steps, a step that can
+        // be redone never, its last step never: one `drain` per history.
+        let mut order: Vec<usize> = (0..self.documents.len()).collect();
+        order.sort_by_key(|&rank| core::cmp::Reverse(self.documents[rank].bytes));
+        for rank in order {
+            if total <= share {
                 return;
-            };
+            }
+            let history = &mut self.documents[rank];
             let Some(document) = history.document else {
-                return;
+                continue;
             };
-            let freed = DocumentHistory::step_bytes(&history.steps[0]);
-            history.steps.remove(0);
-            history.applied = history.applied.saturating_sub(1);
+            let removable = history.applied.min(history.steps.len().saturating_sub(1));
+            let (mut count, mut freed) = (0, 0_u64);
+            while count < removable && total.saturating_sub(freed) > share {
+                freed = freed.saturating_add(DocumentHistory::step_bytes(&history.steps[count]));
+                count += 1;
+            }
+            if count == 0 {
+                continue;
+            }
+            history.steps.drain(..count);
+            history.applied -= count;
             history.bytes = history.bytes.saturating_sub(freed);
             total = total.saturating_sub(freed);
-            trimmed_into(out, document, history, 1, freed);
+            trimmed_into(
+                out,
+                document,
+                history,
+                u32::try_from(count).unwrap_or(u32::MAX),
+                freed,
+            );
         }
     }
 
@@ -488,6 +516,21 @@ impl HistoryStore {
         if let Some(history) = self.history(document) {
             history.saved = Saved::At(history.last_applied());
         }
+    }
+
+    /// The group numbered `number` among the applied steps of `document`, the newest
+    /// first: a batch or a gesture, whichever made the step.
+    pub fn group_numbered(&mut self, document: DocumentId, number: u64) -> Option<StepGroup> {
+        let history = self.history(document)?;
+        history.steps[..history.applied]
+            .iter()
+            .rev()
+            .map(|step| step.group)
+            .find(|group| match group {
+                StepGroup::Batch(batch) => batch.0 == number,
+                StepGroup::Gesture(gesture) => gesture.0 == number,
+                _ => false,
+            })
     }
 
     /// Whether `document` is at its saved step.
@@ -566,7 +609,9 @@ impl HistoryStore {
                     if done.unfinished {
                         // The cut keeps every step the call undid, in every document.
                         if let Some(cut) = self.slicing.last_mut() {
-                            cut.done = core::mem::take(&mut outcome.steps);
+                            let mut done = core::mem::take(&mut outcome.steps);
+                            done.append(&mut cut.done);
+                            cut.done = done;
                         }
                         outcome.unfinished = true;
                         return Ok(outcome);
@@ -600,6 +645,16 @@ impl HistoryStore {
                 break;
             };
             let step = &history.steps[last];
+            let covered = history.steps[..last].iter().any(|older| {
+                older.absorbed_past.is_some_and(|past| past >= step.number)
+                    && keys_overlap(older.entry.keys(), step.entry.keys())
+            });
+            if covered {
+                if let Some(slicing) = slicing {
+                    self.slicing.push(slicing);
+                }
+                return Err(selective_blocked());
+            }
             let first = slice_of(slicing.as_ref(), document, step.number, true);
             let progress = run_slices(|ctx| step.entry.revert(access, ctx), tick, first, slices)?;
             if let Some(slice) = progress {
@@ -664,7 +719,9 @@ impl HistoryStore {
 
     /// Sets every step of `document` aside, in its reserve (the last clear only).
     pub fn clear(&mut self, document: DocumentId) -> Result<HistoryOutcome, CommandError> {
-        self.slicing.retain(|cut| cut.document != document);
+        if self.is_sliced(document) {
+            return Err(sliced());
+        }
         let history = self.history(document).ok_or_else(unknown_document)?;
         let was_clean = history.is_clean();
         history.drop_redoable();
@@ -760,6 +817,7 @@ impl HistoryStore {
         // A gesture stays one step: its edits join its last step even past a step of another
         // author (an agent's call during a person's drag).
         let saved = history.saved;
+        let newest = history.last_applied();
         if let StepGroup::Gesture(_) | StepGroup::Batch(_) = scope.group
             && let Some(last) = history.steps[..history.applied]
                 .iter_mut()
@@ -769,7 +827,14 @@ impl HistoryStore {
             let before = DocumentHistory::step_bytes(last);
             if last.entry.absorb(entry.as_ref()) {
                 let number = last.number;
-                if saved == Saved::At(Some(number)) {
+                // Newer steps stand after it: an undo of one of them must not erase this.
+                if newest.is_some_and(|newest| newest > number) {
+                    last.absorbed_past = newest.max(last.absorbed_past);
+                }
+                // Saved at this step or after: the document is no longer what was saved.
+                if let Saved::At(Some(at)) = saved
+                    && at >= number
+                {
                     history.saved = Saved::Lost;
                 }
                 let after = DocumentHistory::step_bytes(last);
@@ -794,6 +859,7 @@ impl HistoryStore {
             author: scope.author,
             revision,
             entry,
+            absorbed_past: None,
         };
         history.bytes = history
             .bytes

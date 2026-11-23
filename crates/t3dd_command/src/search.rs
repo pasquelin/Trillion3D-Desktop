@@ -59,11 +59,11 @@ fn words<'a>(text: &'a str, settings: &'a Rules) -> impl Iterator<Item = String>
         .map(|word| fold(word, settings.stemming))
 }
 
-/// The English plural and its singular brought to one form: `entities` → `entity`,
-/// `settings` → `setting`, `boxes` → `box`. A singular in `-us`, `-is` or `-as` takes the
-/// `e` its plural in `-ses` keeps (`status` and `statuses` → `statuse`, `alias` and
-/// `aliases` → `aliase`), so that `releases` and `release` still meet (`release`). A word of
-/// three letters or fewer is kept.
+/// The English plural brought back to its singular, so that both meet: `entities` →
+/// `entity`, `settings` → `setting`, `boxes` → `box`; `-ses` after `us` and `is` loses its
+/// `es` (`statuses` → `status`), `-ases` loses its `s` (`cases` → `case`, `phases` →
+/// `phase`), an `-as` loses its `s` (`cameras` → `camera`, `schemas` → `schema`); a
+/// singular in `-us`, `-is` or `-ss` is kept. A word of three letters or fewer is kept.
 fn fold(word: String, stemming: Stemming) -> String {
     if stemming == Stemming::None || word.len() <= 3 {
         return word;
@@ -76,11 +76,13 @@ fn fold(word: String, stemming: Stemming) -> String {
             return format!("{stem}{}", &suffix[..suffix.len() - 2]);
         }
     }
-    if word.ends_with("ss") {
-        return word;
+    for suffix in ["uses", "ises"] {
+        if word.ends_with(suffix) {
+            return word[..word.len() - 2].to_owned();
+        }
     }
-    if word.ends_with("us") || word.ends_with("is") || word.ends_with("as") {
-        return format!("{word}e");
+    if word.ends_with("ss") || word.ends_with("us") || word.ends_with("is") {
+        return word;
     }
     match word.strip_suffix('s') {
         Some(stem) => stem.to_owned(),
@@ -283,24 +285,32 @@ mod tests {
     #[test]
     fn plural_in_ses_meets_its_singular() {
         for (plural, singular) in [
-            ("aliases", "alias"),
+            ("cameras", "camera"),
+            ("schemas", "schema"),
+            ("areas", "area"),
+            ("cases", "case"),
+            ("phases", "phase"),
             ("statuses", "status"),
-            ("canvases", "canvas"),
             ("releases", "release"),
             ("databases", "database"),
-            ("phases", "phase"),
             ("classes", "class"),
             ("entities", "entity"),
         ] {
+            // The plural comes back to its singular, which is kept as it is.
             assert_eq!(
                 fold(plural.to_owned(), Stemming::Plural),
-                fold(singular.to_owned(), Stemming::Plural),
+                singular,
                 "{plural}"
             );
+            assert_eq!(
+                fold(singular.to_owned(), Stemming::Plural),
+                singular,
+                "{singular}"
+            );
         }
-        let documents = vec![["link.alias", "Give a command an alias.", "", ""]];
+        let documents = vec![["scene.camera", "Give the camera of a scene.", "", ""]];
         let index = SearchIndex::build(&documents, &SearchSettings::default());
-        assert_eq!(index.search("aliases", 1)[0].rank, 0);
+        assert_eq!(index.search("cameras", 1)[0].rank, 0);
     }
 
     #[test]

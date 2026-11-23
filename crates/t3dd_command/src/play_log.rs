@@ -9,7 +9,7 @@ use t3dd_base::TickIndex;
 use t3dd_reflect::{Reflect, copy_value};
 
 use crate::context::{PlayCtx, WorldAccess};
-use crate::decl::{CommandId, Entry, PlayKind};
+use crate::decl::{CommandDecl, CommandId, Entry, PlayKind};
 use crate::play::PlayStamp;
 use crate::registry::Registry;
 
@@ -20,6 +20,8 @@ const MARKER: &str = "t3dd-option:t3dd_command:rollback";
 /// result at a replay, emptied from `blank` before each action.
 struct Lane {
     command: CommandId,
+    /// Its declaration, kept: a reload renumbers the commands, never moves a declaration.
+    decl: &'static CommandDecl,
     slots: Vec<Box<dyn Reflect>>,
     next: usize,
     result: Box<dyn Reflect>,
@@ -71,6 +73,7 @@ impl PlayLog {
                 let result = command.decl.result.default_value?;
                 Some(Lane {
                     command: CommandId(u32::try_from(rank).ok()?),
+                    decl: command.decl,
                     slots: (0..capacity).map(|_| make()).collect(),
                     next: 0,
                     result: result(),
@@ -165,9 +168,14 @@ pub fn replay_logged_inputs(
         .take_while(|logged| logged.tick == tick)
     {
         let lane = &mut lanes[logged.lane];
-        let Some(Entry::Play(handler)) = registry.decl(lane.command).map(|decl| decl.entry) else {
+        // By its declaration, never by its number, which a reload may give another; a
+        // command the registry no longer holds is not replayed.
+        let Entry::Play(handler) = lane.decl.entry else {
             continue;
         };
+        if registry.find_decl(lane.decl).is_none() {
+            continue;
+        }
         if copy_value(lane.result.as_mut(), lane.blank.as_ref()).is_err() {
             continue;
         }

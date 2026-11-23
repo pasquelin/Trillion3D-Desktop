@@ -17,7 +17,7 @@ use crate::envelope::Status;
 use crate::error::{CommandError, built};
 use crate::gate::MAIN_TRACK;
 use crate::history::{OpenDocuments, UndoRequest, selective_blocked, unknown_document};
-use crate::ids::{DocumentId, JobId, StepGroup, StepNumber};
+use crate::ids::{DocumentId, JobId, StepNumber};
 use crate::persist::{self, StoragePath};
 use crate::play::{PlayerKnown, PlayerTable};
 use crate::reflected::{reflected_choice, reflected_struct};
@@ -629,7 +629,7 @@ fn job_wait(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'_>) 
     {
         // One answer, under this call's invocation: the report once the job ends or at the
         // deadline.
-        let invocation = source.current_invocation();
+        let invocation = ctx.site.invocation;
         let on = crate::jobs::WaitOn::Job {
             job: id,
             report: true,
@@ -680,7 +680,8 @@ fn job_resume(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>
                 format!("not a checkpoint: {text}"),
             )
         })?;
-    // The job resumed is the caller's: its origin, its author, its scopes.
+    // The job resumed is the caller's (its origin, its author, its scopes) under an
+    // invocation of its own: this call answers `pending` with the job.
     let (origin, author, grants) = ctx.site.source.as_deref().map_or(
         (
             crate::ids::CallOrigin::Local,
@@ -689,8 +690,8 @@ fn job_resume(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>
         ),
         |source| (source.origin, source.author, source.grants),
     );
-    let mut envelope =
-        crate::envelope::Envelope::new(ctx.site.invocation, MAIN_TRACK, origin, author);
+    let invocation = registry.job_invocation(ctx.site.source.as_deref_mut());
+    let mut envelope = crate::envelope::Envelope::new(invocation, MAIN_TRACK, origin, author);
     envelope.grants = grants;
     registry.resume_checkpoint(&mut ctx.site().files()?, &path, &mut envelope)?;
     if let Some(error) = envelope.error {
@@ -699,7 +700,7 @@ fn job_resume(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>
     if let Some(id) = envelope.job {
         *result::<JobReport>(out)? = registry.job_report(id);
     }
-    Ok(Applied::Done)
+    Ok(Applied::Pending)
 }
 
 reflected_struct! {
@@ -895,7 +896,7 @@ fn event_read(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'_>
         && let Some(deadline) = registry.event_wait_deadline(args.wait_ms)
         && let Some(source) = ctx.site.source.as_deref_mut()
     {
-        let invocation = source.current_invocation();
+        let invocation = ctx.site.invocation;
         let on = crate::jobs::WaitOn::Events {
             topics,
             after: args.after,
@@ -1100,10 +1101,9 @@ reflected_struct! {
         pub cascade: bool,
         /// Undo the steps of this author: blocked until the reading of the patents.
         pub author: Option<String>,
-        /// Undo a batch in every document: the `group` its result gave.
+        /// Undo a group in every document: a batch (the `group` its result gave) or a
+        /// gesture; its kind is read in the history.
         pub group: Option<u64> [.with_range(COUNTER_RANGE)],
-        /// Undo a gesture in every document.
-        pub gesture: Option<u64> [.with_range(COUNTER_RANGE)],
         /// `history.list`: the rank to start at, from a previous page.
         pub cursor: u32,
         /// `history.list`: the size of the page; `command.list_limit` when 0, at most
@@ -1272,17 +1272,20 @@ fn history_edit(
     Ok(Applied::Done)
 }
 
-fn undo_request(args: &HistoryArgs) -> Result<UndoRequest, CommandError> {
+fn undo_request(
+    args: &HistoryArgs,
+    store: &mut crate::history::HistoryStore,
+    document: DocumentId,
+) -> Result<UndoRequest, CommandError> {
     if args.author.is_some() {
         return Err(selective_blocked());
     }
-    if let Some(gesture) = args.gesture {
-        return Ok(UndoRequest::Group(StepGroup::Gesture(
-            crate::ids::GestureId(gesture),
-        )));
-    }
     Ok(match (args.group, args.step, args.cascade) {
-        (Some(group), _, _) => UndoRequest::Group(StepGroup::Batch(crate::ids::BatchId(group))),
+        (Some(group), _, _) => UndoRequest::Group(
+            store
+                .group_numbered(document, group)
+                .ok_or_else(crate::history::unknown_step)?,
+        ),
         (None, Some(step), true) => UndoRequest::Cascade(StepNumber(step)),
         (None, Some(step), false) => UndoRequest::Selective(StepNumber(step)),
         (None, None, _) => UndoRequest::Last,
@@ -1296,7 +1299,8 @@ fn history_undo(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut EditCtx<'_>)
         ctx,
         codes::NOTHING_TO_UNDO,
         |store, document, args, documents, tick| {
-            store.undo(document, undo_request(args)?, documents, tick)
+            let request = undo_request(args, store, document)?;
+            store.undo(document, request, documents, tick)
         },
     )
 }
@@ -1416,12 +1420,9 @@ fn gesture_close(
 }
 
 /// Emits a topic of the core at the track, step and invocation of the call.
-fn emit_at(
-    site: &crate::context::CallSite<'_>,
-    topic: crate::events::CoreTopic,
-    words: [u64; 3],
-) {
-    site.registry.emit_core(topic, site.track, site.tick, site.invocation, words);
+fn emit_at(site: &crate::context::CallSite<'_>, topic: crate::events::CoreTopic, words: [u64; 3]) {
+    site.registry
+        .emit_core(topic, site.track, site.tick, site.invocation, words);
 }
 
 /// Emits `play.player.added` or `play.player.removed` for `player` on the call's track.
@@ -1611,7 +1612,12 @@ fn pending_resume(
         ctx.site.warn(codes::WRITE_TORN);
     }
     for outcome in &outcomes {
-        ctx.site.registry.write_resumed(&ctx.site, outcome);
+        ctx.site.registry.write_resumed(
+            ctx.site.track,
+            ctx.site.tick,
+            ctx.site.invocation,
+            outcome,
+        );
     }
     result::<PendingList>(out)?.writes = outcomes
         .iter()
@@ -2172,7 +2178,8 @@ static HISTORY_REDO: CommandDecl = CommandDecl::new(
     args: "{\"document\":\"0v1\"}",
     result: None,
 }])
-.plan(plan_by_name);
+.plan(plan_by_name)
+.errors(&[&codes::NOTHING_TO_REDO, &codes::STEP_FAILED]);
 static HISTORY_CLEAR: CommandDecl = CommandDecl::new(
     "history.clear",
     "Set the steps of a document aside; history.restore puts them back.",
@@ -2185,7 +2192,8 @@ static HISTORY_CLEAR: CommandDecl = CommandDecl::new(
     result: None,
 }])
 .plan(plan_by_name)
-.undo(crate::decl::UndoKind::Recoverable);
+.undo(crate::decl::UndoKind::Recoverable)
+.errors(&[&codes::NOTHING_TO_CLEAR]);
 static HISTORY_RESTORE: CommandDecl = CommandDecl::new(
     "history.restore",
     "Put the steps set aside back under the steps done since.",

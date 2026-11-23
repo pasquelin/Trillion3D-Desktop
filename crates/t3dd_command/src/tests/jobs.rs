@@ -236,8 +236,10 @@ fn checkpoint_named_by_its_job_and_erased_at_its_end() -> Outcome {
     let checkpoints = registry.checkpoints(&mut files)?;
     assert_eq!(checkpoints.len(), 1);
     let name = checkpoints[0].path.file_name().to_owned();
-    let own = format!("{:032x}-{job}", crate::persist::process_token());
-    assert!(name.starts_with(&own), "{name}");
+    // Its birth first (the names sort by age), then the token of the process and the job.
+    let own = format!("-{:032x}-{job}.", crate::persist::process_token());
+    assert!(name.contains(&own), "{name}");
+    assert_eq!(name.find('-'), Some(16), "{name}");
     // It carries the fingerprint of the project.
     let text = files
         .read(&checkpoints[0].path)
@@ -261,14 +263,28 @@ fn checkpoints_bounded_by_checkpoint_kept() -> Outcome {
     one.job_checkpoint_kept = 1;
     let registry = registry_with(&one, host(true), |_| Ok(()))?;
     let runner = shared_runner(&registry);
+    let checkpoints = |registry: &Registry| {
+        registry
+            .checkpoints(&mut StorageCalls::immediate(registry.storage()))
+            .map(|found| {
+                found
+                    .into_iter()
+                    .map(|checkpoint| checkpoint.path.relative)
+                    .collect::<Vec<_>>()
+            })
+    };
     let first = start(&registry)?;
     let second = start(&registry)?;
     runner.run_once(&registry);
+    // Both run: neither checkpoint goes, past the bound or not.
+    assert_eq!(checkpoints(&registry)?.len(), 2);
+    // The first stops, its checkpoint kept to resume; the second writes again: the oldest
+    // checkpoint of a job not running goes, the second's stays.
     registry.cancel_job(first)?;
-    registry.cancel_job(second)?;
-    while runner.run_once(&registry) > 0 {}
-    let kept = registry.checkpoints(&mut StorageCalls::immediate(registry.storage()))?;
+    runner.run_once(&registry);
+    let kept = checkpoints(&registry)?;
     assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(kept[0].contains(&format!("-{second}.")), "{kept:?}");
     Ok(())
 }
 
@@ -325,8 +341,8 @@ fn pause_and_resume_racing_the_runner_lose_no_job() -> Outcome {
             runner.run_once(&registry);
         }
     });
-    // Resumed for good: the job is taken again and ends, never left parked.
-    registry.resume_job(job)?;
+    // The racer resumed last: nothing else is asked, the job is taken again and ends, never
+    // left parked.
     for _ in 0..100 {
         if runner.run_once(&registry) == 0 {
             break;
@@ -351,5 +367,29 @@ fn ends_delivered_past_a_full_outbound_queue_are_never_lost() -> Outcome {
     let ended = drain(&registry);
     assert_eq!(ended.len(), jobs.len());
     assert!(ended.iter().all(|envelope| envelope.status == Status::Done));
+    Ok(())
+}
+
+#[test]
+fn jobs_started_at_once_on_free_places_are_never_busy() -> Outcome {
+    let mut two = settings();
+    two.job_max_running = 2;
+    two.job_finished_kept = 0;
+    let registry = registry_with(&two, host(true), |_| Ok(()))?;
+    let runner = shared_runner(&registry);
+    for round in 0..200 {
+        // Two callers at once on two free places: a place being taken by one is never
+        // the other's reason to answer `busy`.
+        let answers = std::thread::scope(|scope| {
+            let started = [
+                scope.spawn(|| start(&registry).is_ok()),
+                scope.spawn(|| start(&registry).is_ok()),
+            ];
+            started.map(|thread| thread.join().unwrap_or(false))
+        });
+        assert_eq!(answers, [true, true], "round {round}");
+        while runner.run_once(&registry) > 0 {}
+        let _ = drain(&registry);
+    }
     Ok(())
 }
