@@ -26,7 +26,9 @@ fn groups_of(world: &World, archetype: ArchetypeId) -> Result<Vec<(u128, u32)>, 
     let mut binding = world.storage_binding()?;
     let share = binding.share();
     let mut groups = Vec::new();
-    share.groups(archetype, &mut |key, rows| groups.push((key, rows)))?;
+    share
+        .layouts()?
+        .groups(archetype, &mut |key, rows| groups.push((key, rows)))?;
     Ok(groups)
 }
 
@@ -444,17 +446,21 @@ fn reserved_rows_of_a_group_allocate_nothing() -> Outcome {
     let mut world = World::new(&test_types()?, &rules_with_chunk(4096, 64))?;
     let position = world.types().key_of::<Position>().ok_or("position")?;
     let zone = world.types().key_of::<Zone>().ok_or("zone")?;
-    // The archetype holds a group already; the reserve names another one.
+    // The archetype holds a group already; the reserve names two new ones, one after the
+    // other: each keeps its own room.
     world.create_now(&mut Two(Some(at(0.0)), Some(Zone(1))))?;
     world.reserve_rows(&[position, zone], 1024, Some(Zone(5).group_value()))?;
+    world.reserve_rows(&[position, zone], 1024, Some(Zone(7).group_value()))?;
     let mut refused = 0;
     let allocations = allocation_counter::measure(|| {
-        for rank in 0..1024_u16 {
-            if world
-                .create_now(&mut Two(Some(at(f32::from(rank))), Some(Zone(5))))
-                .is_err()
-            {
-                refused += 1;
+        for zone in [5, 7] {
+            for rank in 0..1024_u16 {
+                if world
+                    .create_now(&mut Two(Some(at(f32::from(rank))), Some(Zone(zone))))
+                    .is_err()
+                {
+                    refused += 1;
+                }
             }
         }
     })
@@ -465,9 +471,32 @@ fn reserved_rows_of_a_group_allocate_nothing() -> Outcome {
 }
 
 #[test]
+fn reserve_refuses_a_group_that_does_not_fit_the_archetype() -> Outcome {
+    let mut world = test_world()?;
+    let position = world.types().key_of::<Position>().ok_or("position")?;
+    let zone = world.types().key_of::<Zone>().ok_or("zone")?;
+    let archetypes = world.status()?.archetypes;
+    // A grouped archetype without a group, a group for an archetype without a group key.
+    assert_eq!(
+        world.reserve_rows(&[position, zone], 64, None),
+        Err(EcsError::WrongType)
+    );
+    assert_eq!(
+        world.reserve_rows(&[position], 64, Some(3)),
+        Err(EcsError::WrongType)
+    );
+    assert_eq!(world.status()?.archetypes, archetypes);
+    Ok(())
+}
+
+#[test]
 fn refused_trim_gives_back_nothing_by_halves() -> Outcome {
     let mut world = World::new(&test_types()?, &rules_with_chunk(4096, 64))?;
     let velocity = world.types().key_of::<Velocity>().ok_or("velocity")?;
+    // Two archetypes emptied: positions alone, then positions and velocities.
+    for entity in populate(&mut world, 1024)? {
+        world.destroy_now(entity)?;
+    }
     for rank in 0..1024_u16 {
         let entity = world.create_now(&mut Two(
             Some(at(f32::from(rank))),
@@ -479,7 +508,8 @@ fn refused_trim_gives_back_nothing_by_halves() -> Outcome {
     let mut binding = world.storage_binding()?;
     let share = binding.share();
     let held = share.read_store(velocity)?;
-    // One column of the archetype is read: nothing of it goes back, not even the other one.
+    // A column of the second archetype is read: nothing goes back, not even the chunks of the
+    // first archetype, checked before it.
     let mut report = TrimReport::new();
     assert_eq!(world.trim(TrimScope::All, &mut report), Err(EcsError::Busy));
     assert_eq!(world.status()?.resident_bytes, before);
@@ -511,11 +541,12 @@ fn reserve_after_trim_takes_back_only_what_it_needs() -> Outcome {
         reserved < trimmed + chunk,
         "{reserved} bytes after the reserve, {trimmed} after the trim"
     );
-    // Room for a whole chunk more: one chunk taken back, not the fifteen.
+    // Room for 512 rows more, on top of the 64 promised: two chunks taken back, not the
+    // fifteen.
     world.reserve_rows(&[position], 512, None)?;
     let more = world.status()?.resident_bytes;
     assert!(
-        more >= trimmed + chunk && more < trimmed + 2 * chunk,
+        more >= trimmed + 2 * chunk && more < trimmed + 3 * chunk,
         "{more}"
     );
     Ok(())

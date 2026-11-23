@@ -199,7 +199,7 @@ fn refused_creation_leaves_the_world_as_it_was() -> Outcome {
     assert!(world.has(entity, gauge)?);
     let mut binding = world.storage_binding()?;
     let share = binding.share();
-    assert_eq!(share.rows(place.archetype)?, 1);
+    assert_eq!(share.layouts()?.rows(place.archetype)?, 1);
     // A store borrowed by a share: the creation that needs it refuses before any change, the
     // other column of the bundle untouched.
     let velocity = world.types().key_of::<Velocity>().ok_or("velocity")?;

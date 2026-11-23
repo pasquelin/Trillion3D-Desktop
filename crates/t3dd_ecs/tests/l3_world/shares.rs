@@ -4,13 +4,16 @@
 //! column paired with those of a read column, spread over threads; tasks `'static` on threads
 //! that only receive their share; every borrow in conflict refused at once, never waited for.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
 use t3dd_base::StableId;
 use t3dd_ecs::{BlockIndex, EcsError, EntityHandle, StableIdentity, StorageShare, World};
 
 use crate::support::{
-    Outcome, Position, Two, Velocity, at, position_of, rules_with_chunk, test_types, test_world,
+    Gauge, Outcome, Position, Two, Velocity, at, position_of, rules_with_chunk, test_types,
+    test_world,
 };
 
 /// A world of `count` entities with a position and a velocity, in chunks of 128 rows.
@@ -61,7 +64,9 @@ fn tasks_write_their_chunks_and_read_another_store_at_once() -> Outcome {
     let mut binding = world.storage_binding()?;
     let mut blocks = Vec::new();
     let probe = binding.share();
-    probe.blocks(archetype, &mut |block, rows| blocks.push((block, rows)))?;
+    probe
+        .layouts()?
+        .blocks(archetype, &mut |block, rows| blocks.push((block, rows)))?;
     drop(probe);
     assert_eq!(blocks.len(), 4);
     // Four persistent workers that only receive `'static` tasks: each owns its share.
@@ -160,17 +165,91 @@ fn shares_read_rows_and_entities() -> Outcome {
     let place = world.place(last)?;
     let mut binding = world.storage_binding()?;
     let share = binding.share();
-    assert_eq!(share.rows(place.archetype)?, 200);
+    assert_eq!(share.layouts()?.rows(place.archetype)?, 200);
     assert_eq!(
-        share.entity_at(place.archetype, place.block, place.row_in_block)?,
+        share
+            .layouts()?
+            .entity_at(place.archetype, place.block, place.row_in_block)?,
         last
     );
     // A row past the end of its chunk (128 rows) is no row, never the first of the next.
     assert_eq!(
-        share.entity_at(place.archetype, BlockIndex(0), 128),
+        share
+            .layouts()?
+            .entity_at(place.archetype, BlockIndex(0), 128),
         Err(EcsError::NoSuchRow)
     );
     Ok(())
+}
+
+#[test]
+fn share_that_comes_during_a_change_never_breaks_it() -> Outcome {
+    let (mut world, entities) = moving_world(300)?;
+    let position = world.types().key_of::<Position>().ok_or("position")?;
+    let mut binding = world.storage_binding()?;
+    let share = binding.share();
+    let stop = Arc::new(AtomicBool::new(false));
+    let reader = {
+        let stop = Arc::clone(&stop);
+        thread::spawn(move || {
+            let mut passed = 0_u32;
+            while !stop.load(Ordering::Relaxed) {
+                if let Ok(store) = share.read_store(position) {
+                    drop(store);
+                    passed += 1;
+                }
+                if let Ok(layouts) = share.layouts() {
+                    drop(layouts);
+                }
+            }
+            (share, passed)
+        })
+    };
+    // Changes while the share comes and goes: each goes to its end, or refuses before it
+    // starts; never half done.
+    let mut done = 0_u32;
+    for round in 0..2000_usize {
+        let Some(&entity) = entities.get(round % entities.len()) else {
+            continue;
+        };
+        let changed = if round % 2 == 0 {
+            world.insert_now(entity, Gauge(1))
+        } else {
+            world.remove_now(entity, gauge_key(&world)?)
+        };
+        match changed {
+            Ok(()) => done += 1,
+            Err(EcsError::Busy | EcsError::NoComponent) => {}
+            Err(other) => return Err(other.into()),
+        }
+    }
+    stop.store(true, Ordering::Relaxed);
+    let (share, _) = reader.join().map_err(|_| "the reader panicked")?;
+    assert!(done > 0);
+    // Every entity kept its values, and the rows of the archetypes count the entities.
+    for (rank, entity) in (0_u16..).zip(&entities) {
+        assert_eq!(position_of(&world, *entity)?, at(f32::from(rank)));
+    }
+    let layouts = share.layouts()?;
+    let mut rows = 0;
+    for entity in &entities {
+        let place = world.place(*entity)?;
+        assert_eq!(
+            layouts.entity_at(place.archetype, place.block, place.row_in_block)?,
+            *entity
+        );
+        rows += 1;
+    }
+    assert_eq!(rows, world.status()?.entities);
+    drop(layouts);
+    drop(share);
+    drop(binding);
+    Ok(())
+}
+
+/// The key of `Gauge` in `world`.
+fn gauge_key(world: &World) -> Result<t3dd_ecs::ComponentKey, EcsError> {
+    world.types().key_of::<Gauge>().ok_or(EcsError::UnknownType)
 }
 
 #[test]

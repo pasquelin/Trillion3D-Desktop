@@ -123,7 +123,7 @@ impl PageTable {
             }
         }
         // The empty pages at the end of the table leave it; its room goes back only when the
-        // cut removed pages, or when it holds more than twice what it uses.
+        // cut removed pages.
         let before = self.table_bytes();
         let used = self
             .pages
@@ -133,7 +133,7 @@ impl PageTable {
         let cut = used < self.pages.len();
         self.pages.truncate(used);
         self.counts.truncate(used);
-        if cut || self.pages.capacity() > used.saturating_mul(2) {
+        if cut {
             self.pages.shrink_to_fit();
             self.counts.shrink_to_fit();
             self.recount_table();

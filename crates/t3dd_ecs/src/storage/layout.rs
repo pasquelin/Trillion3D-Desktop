@@ -57,6 +57,12 @@ pub(super) struct ArchetypeLayout {
     /// The lists of chunks of the groups that emptied, kept with their room: a group that
     /// comes and goes allocates nothing. Emptied by `trim`.
     spare_lists: Vec<Vec<u32>>,
+    /// The lists of chunks reserved for groups not made yet, by their key (`reserve_rows`):
+    /// each new group finds its own.
+    reserved_lists: Vec<(u128, Vec<u32>)>,
+    /// The free slots promised to the reservations not used yet: a second reservation adds
+    /// its own slots instead of counting those of the first.
+    promised: u32,
     len: u32,
     /// The memory account the lists of entities of the slots are counted in, one block each.
     account: MemoryAccount,
@@ -73,6 +79,8 @@ impl ArchetypeLayout {
             free_slots: Vec::new(),
             entities: Vec::new(),
             spare_lists: Vec::new(),
+            reserved_lists: Vec::new(),
+            promised: 0,
             len: 0,
             account,
         }
@@ -150,13 +158,21 @@ impl ArchetypeLayout {
         let mut taken = SlotTaken::None;
         if needs_chunk {
             self.free_slots.pop();
+            self.promised = self.promised.saturating_sub(1);
             self.hold_entities(slot);
             taken = SlotTaken::Chunk(slot);
         }
         let rank = match found {
             Ok(rank) => rank,
             Err(rank) => {
-                let chunks = self.spare_lists.pop().unwrap_or_default();
+                let reserved = self
+                    .reserved_lists
+                    .iter()
+                    .position(|(reserved, _)| *reserved == key);
+                let chunks = match reserved {
+                    Some(at) => self.reserved_lists.swap_remove(at).1,
+                    None => self.spare_lists.pop().unwrap_or_default(),
+                };
                 self.groups.insert(
                     rank,
                     GroupRows {
@@ -423,15 +439,21 @@ impl ArchetypeLayout {
         }
     }
 
+    /// Reserves `chunks` chunks for the group of key `group` (zero: the group of an archetype
+    /// without a group key): free slots past those already promised, and the room of the
+    /// list of chunks of the group, so that the rows they hold are placed later without any
+    /// allocation. Returns the free slots promised, which the columns fill.
+    pub(super) fn reserve_chunks(&mut self, chunks: u32, group: u128) -> Result<&[u32], EcsError> {
+        let free = u32::try_from(self.free_slots.len()).unwrap_or(u32::MAX);
+        let unpromised = free.saturating_sub(self.promised);
+        self.reserve_slots(chunks.saturating_sub(unpromised), chunks, group)?;
+        self.promised = self.promised.saturating_add(chunks);
+        Ok(self.hold_next_free(self.promised))
+    }
+
     /// Takes `count` more free slots, and the room of `chunks` more chunks in the group of key
-    /// `group` (zero: the group of an archetype without a group key), so that the rows they
-    /// hold are placed later without any allocation.
-    pub(super) fn reserve_slots(
-        &mut self,
-        count: u32,
-        chunks: u32,
-        group: u128,
-    ) -> Result<(), EcsError> {
+    /// `group`.
+    fn reserve_slots(&mut self, count: u32, chunks: u32, group: u128) -> Result<(), EcsError> {
         self.free_slots
             .reserve(usize::try_from(count).map_err(|_| EcsError::ColumnFull)?);
         for _ in 0..count {
@@ -446,12 +468,20 @@ impl ArchetypeLayout {
                 }
             }
             Err(_) => {
-                self.groups.reserve(1);
-                self.sums.reserve(1);
-                match self.spare_lists.last_mut() {
-                    Some(list) => list.reserve(chunks),
-                    None => self.spare_lists.push(Vec::with_capacity(chunks)),
+                match self
+                    .reserved_lists
+                    .iter_mut()
+                    .find(|(reserved, _)| *reserved == group)
+                {
+                    Some((_, list)) => list.reserve(chunks),
+                    None => self
+                        .reserved_lists
+                        .push((group, Vec::with_capacity(chunks))),
                 }
+                // Room for every group reserved and not made yet.
+                let pending = self.reserved_lists.len();
+                self.groups.reserve(pending);
+                self.sums.reserve(pending);
             }
         }
         Ok(())
@@ -459,7 +489,7 @@ impl ArchetypeLayout {
 
     /// The `wanted` free slots the next chunks will take (the last of the reserve), each
     /// holding the room of its list of entities.
-    pub(super) fn hold_next_free(&mut self, wanted: u32) -> &[u32] {
+    fn hold_next_free(&mut self, wanted: u32) -> &[u32] {
         let start = self.free_slots.len().saturating_sub(as_index(wanted));
         for at in start..self.free_slots.len() {
             if let Some(&slot) = self.free_slots.get(at) {
