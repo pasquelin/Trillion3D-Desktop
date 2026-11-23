@@ -7,7 +7,7 @@ use t3dd_base::{Nanos, Rate, TickIndex};
 use t3dd_collections::intern;
 use t3dd_frame::clock::{
     CatchupLimits, ClockMode, ClockSettings, DropCause, LotPlan, SimSpeed, StepMode, TimeDropped,
-    TrackClock, VariableBounds,
+    TrackClock, VariableBounds, ticks_per_job_for_span,
 };
 use t3dd_frame::track::{SimTrack, TrackRole, TrackSpec, TrackState};
 
@@ -22,7 +22,7 @@ fn settings(rate: Rate, speed: SimSpeed) -> ClockSettings {
     ClockSettings {
         mode: ClockMode::Realtime,
         speed,
-        limits: CatchupLimits::derived(rate, CATCHUP_SPAN_MS),
+        limits: CatchupLimits::derived(ticks_per_job_for_span(rate, CATCHUP_SPAN_MS)),
         variable: VariableBounds {
             min_step_fraction: 64,
             max_step_ticks: 8,
@@ -126,9 +126,15 @@ fn dropped_time_restarts_on_time() {
     let mut clock = clock(120);
     on_time_for_a_second(&mut clock, 120);
     let next = clock.next_tick();
-    let now = late_by(&clock, 500);
+    // 205 ms late: 205 ms dropped, the lag of the first step not begun — not the 200 ms the
+    // 24 dropped steps last.
+    let now = late_by(&clock, 205);
     let (lots, dropped) = wake(&mut clock, now);
-    assert_eq!((lots.as_slice(), dropped.len()), ([1].as_slice(), 1));
+    assert_eq!(lots, [1]);
+    let [drop] = dropped.as_slice() else {
+        panic!("one drop, not {dropped:?}");
+    };
+    assert_eq!((drop.ticks, drop.real_ns), (24, 205 * NS_PER_MS));
     // The step after the dropped lag is the next one, and nothing is skipped of what the
     // simulation computes: the steps go on from the same index, the next due one step on.
     assert_eq!(clock.next_tick(), TickIndex(next.0 + 1));
@@ -171,6 +177,11 @@ fn resume_has_no_burst() {
     assert_eq!((plan.ticks, plan.dropped), (1, None));
     assert_eq!(plan.first, at);
     assert_eq!(track.clock.dropped().events, 0);
+    // Resuming a track already awake changes nothing: its steps keep their time.
+    track.clock.complete_lot(&plan, plan.ticks);
+    let due = track.clock.due_at(track.clock.next_tick());
+    track.resume(Nanos(later.0 + 1_000 * NS_PER_MS));
+    assert_eq!(track.clock.due_at(track.clock.next_tick()), due);
 }
 
 /// The segment index of a slot: one place per step published, reserved for
@@ -236,8 +247,10 @@ fn segment_index_never_grows() {
     assert_eq!(index.pending(), 16);
     assert!(clock.dropped().events > 0);
 
-    // The author raises the three limits while the track runs: they wait for the reload of
-    // the ring; the running ones hold, and nothing allocates.
+    // The author raises the three limits while the track runs. That a raised value waits
+    // for the reload of the ring is the registry's, proved with the declarations (frame-L6);
+    // what this proves is the clock's part: until it is given new limits, the running ones
+    // hold, the slot never takes more steps, and nothing allocates.
     let raised = CatchupLimits {
         max_ticks_per_job: 12,
         max_backlog_ticks: 24,
@@ -260,7 +273,7 @@ fn segment_index_never_grows() {
     // The limits back to `auto`, and the rate from 120 to 240: the derived limits double
     // (8 to 16 steps per lot), but only from the reload of the clock and the ring.
     let doubled = Rate::whole(240);
-    let derived = CatchupLimits::derived(doubled, CATCHUP_SPAN_MS);
+    let derived = CatchupLimits::derived(ticks_per_job_for_span(doubled, CATCHUP_SPAN_MS));
     assert_eq!(derived.max_ticks_per_job, 16);
     index.steps.clear();
     let largest = stalled(&mut clock, &mut index, 3_000, 150);

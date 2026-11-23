@@ -188,11 +188,12 @@ fn boundary(
     batch: &mut SettingsBatch,
 ) -> Vec<u64> {
     let mut applied = Vec::new();
+    // Step 1c clears the changed fields once, then applies every version due.
+    copies.clear_changed();
     while let Some(entry) = queue.pop_due(tick) {
         assert!(entry.at <= tick);
         let DatedItem::Settings(mut delta) = entry.item;
         applied.push(delta.version());
-        copies.clear_changed();
         copies.apply_delta(&mut delta);
         batch.give_back(delta);
     }
@@ -361,9 +362,9 @@ fn dated_queue_allocates_nothing_in_steady_state() {
             if let Some(delta) = delta.take() {
                 queue.push_settings(delta, tick);
             }
+            first.clear_changed();
             while let Some(entry) = queue.pop_due(tick) {
                 let DatedItem::Settings(mut delta) = entry.item;
-                first.clear_changed();
                 first.apply_delta(&mut delta);
                 batch.give_back(delta);
             }

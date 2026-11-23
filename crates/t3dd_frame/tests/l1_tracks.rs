@@ -6,6 +6,7 @@ use t3dd_collections::{InlineVec, intern};
 use t3dd_ecs::World;
 use t3dd_frame::clock::{
     CatchupLimits, ClockMode, ClockSettings, SimSpeed, StepMode, VariableBounds,
+    ticks_per_job_for_span,
 };
 use t3dd_frame::track::{
     FrameError, GroupCheck, SimTrack, TrackGroup, TrackRole, TrackSpec, TrackTable, codes,
@@ -31,7 +32,7 @@ fn track(name: &str, now: Nanos) -> SimTrack {
     let settings = ClockSettings {
         mode: ClockMode::Realtime,
         speed: SimSpeed::NORMAL,
-        limits: CatchupLimits::derived(rate, 67),
+        limits: CatchupLimits::derived(ticks_per_job_for_span(rate, 67)),
         variable: VariableBounds {
             min_step_fraction: 64,
             max_step_ticks: 8,
@@ -104,7 +105,13 @@ fn table_refuses_past_its_limit_and_reuses_places() {
     assert!(first.is_ok() && second.is_ok());
     let refused = table.add(track("l1.limit_c", Nanos(0)));
     assert_eq!(refused.map_err(|error| error.code), Err(codes::TRACK_LIMIT));
-    // The limit changes while the table runs.
+    // The limit changes while the table runs, never past the identifiers of a track.
+    table.set_limit(usize::MAX);
+    assert_eq!(table.limit(), usize::from(u16::MAX));
+    assert_eq!(
+        TrackTable::new(1, usize::MAX).limit(),
+        usize::from(u16::MAX)
+    );
     table.set_limit(3);
     let third = table.add(track("l1.limit_c", Nanos(0)));
     assert_eq!(third.map(TrackId::to_raw), Ok(2));
@@ -176,10 +183,18 @@ fn groups_hold_their_tracks() {
     );
 
     // A track in a group, named twice, or unknown: refused, and nothing changes.
-    let refused = table.form_group(pair(*b, *c)).map_err(|error| error.code);
-    assert_eq!(refused, Err(codes::GROUP_INVALID));
-    let refused = table.form_group(pair(*c, *c)).map_err(|error| error.code);
-    assert_eq!(refused, Err(codes::GROUP_INVALID));
+    let grouped = table
+        .form_group(pair(*b, *c))
+        .map_err(|error| error.to_string());
+    let twice = table
+        .form_group(pair(*c, *c))
+        .map_err(|error| error.to_string());
+    let (Err(grouped), Err(twice)) = (grouped, twice) else {
+        panic!("both refused");
+    };
+    // One code, a message for each cause.
+    assert!(grouped.starts_with("frame.group_invalid: ") && grouped.contains("already in a group"));
+    assert!(twice.starts_with("frame.group_invalid: ") && twice.contains("named twice"));
     let unknown = TrackId::from_raw(9);
     let refused = table
         .form_group(pair(*c, unknown))
@@ -187,14 +202,15 @@ fn groups_hold_their_tracks() {
     assert_eq!(refused, Err(codes::UNKNOWN_TRACK));
     assert!(table.get(*c).is_some_and(|track| track.group().is_none()));
 
-    // Removing a track takes it out of its group; the last one out dissolves it.
-    assert!(table.remove(*a).is_some());
-    assert_eq!(
-        table.group(group).map(|members| members.tracks.len()),
-        Some(1)
+    // Removing a member dissolves its group: the other one is alone again.
+    assert!(
+        table
+            .remove(*a)
+            .is_some_and(|track| track.group().is_none())
     );
-    assert!(table.remove(*b).is_some());
     assert!(table.group(group).is_none());
+    assert!(table.get(*b).is_some_and(|track| track.group().is_none()));
+    assert!(table.group_of(*b).is_none());
 
     // A group dissolved leaves its tracks alone.
     let d = table.add(track("l1.group_d", Nanos(0)));

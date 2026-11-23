@@ -7,7 +7,7 @@ use t3dd_base::{Nanos, Rate, TickIndex};
 use t3dd_collections::intern;
 use t3dd_frame::clock::{
     CatchupLimits, ClockMode, ClockSettings, Due, SimSpeed, StepMode, VariableBounds, tick_at,
-    tick_start,
+    tick_start, ticks_per_job_for_span,
 };
 use t3dd_frame::track::{SimTrack, TrackRole, TrackSpec};
 
@@ -27,7 +27,7 @@ fn lot_cycle_allocates_nothing() {
     let settings = ClockSettings {
         mode: ClockMode::Realtime,
         speed: SimSpeed::NORMAL,
-        limits: CatchupLimits::derived(rate, 67),
+        limits: CatchupLimits::derived(ticks_per_job_for_span(rate, 67)),
         variable: VariableBounds {
             min_step_fraction: 64,
             max_step_ticks: 8,

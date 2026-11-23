@@ -75,11 +75,20 @@ mod errors {
         )
     }
 
-    /// A track named twice, or already in a group.
-    pub(super) fn group_member(track: TrackId) -> FrameError {
+    /// A track named twice in one group.
+    pub(super) fn group_named_twice(track: TrackId) -> FrameError {
         EngineError::new(
             codes::GROUP_INVALID,
-            message!("track {track} is named twice, or is already in a group", track = track;
+            message!("track {track} is named twice in the group", track = track;
+                     hint = "name each track of a group once"),
+        )
+    }
+
+    /// A track already in a group.
+    pub(super) fn group_member_grouped(track: TrackId) -> FrameError {
+        EngineError::new(
+            codes::GROUP_INVALID,
+            message!("track {track} is already in a group", track = track;
                      hint = "dissolve its group first"),
         )
     }

@@ -4,6 +4,8 @@
 
 use t3dd_base::{Nanos, TickIndex};
 
+use super::anchor::SimInstant;
+
 /// The fixed-point unit of a speed: one is `2³²` units. A speed keeps 32 bits after the
 /// point (about 2·10⁻¹⁰), so the slowest bound of `frame.time_scale`, 0.001, is kept to
 /// 2.3·10⁻⁷ of itself. Written once: the precision of a stored number, not a behaviour.
@@ -38,7 +40,8 @@ impl SimSpeed {
     pub fn new(scale: f64) -> Option<Self> {
         // Exact powers of two, below 2⁵³.
         let units = (scale * SPEED_ONE as f64).round();
-        if !(units >= 1.0 && units <= SPEED_MAX_UNITS as f64) {
+        // A NaN is in no range: refused with the rest.
+        if !(1.0..=SPEED_MAX_UNITS as f64).contains(&units) {
             return None;
         }
         Some(Self {
@@ -82,6 +85,9 @@ impl SimSpeed {
 pub struct RealAnchor {
     /// The step due at `real`.
     pub tick: TickIndex,
+    /// The simulated instant that step starts at, kept so that no wake of the conductor
+    /// computes it again (`frame.md` amendment 5, point 3).
+    pub sim: SimInstant,
     /// The real instant that step is due at.
     pub real: Nanos,
     /// The pace of the steps after it.

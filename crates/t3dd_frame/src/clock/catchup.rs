@@ -31,14 +31,15 @@ pub struct CatchupLimits {
 }
 
 impl CatchupLimits {
-    /// The limits whose settings are all `auto` at `rate`: the steps that cover
-    /// `catchup_span_ms` per lot (`ticks_per_job_for_span`), `BACKLOG_LOTS` lots of lag, as
-    /// many steps pending. About 133 ms of lag at any rate with the default span of 67 ms.
-    pub fn derived(rate: Rate, catchup_span_ms: u32) -> Self {
-        let job = ticks_per_job_for_span(rate, catchup_span_ms);
-        let backlog = backlog_for_job(job);
+    /// The limits that follow `max_ticks_per_job`, as the registry gives it, its bounds
+    /// applied: `BACKLOG_LOTS` lots of lag tolerated, as many steps pending — the `auto`
+    /// rules of `frame.sim.max_backlog_ticks` and `frame.pipeline.max_pending_ticks`. With
+    /// `max_ticks_per_job` itself `auto` (`ticks_per_job_for_span`), about 133 ms of lag at
+    /// any rate with the default span of 67 ms.
+    pub fn derived(max_ticks_per_job: u32) -> Self {
+        let backlog = backlog_for_job(max_ticks_per_job);
         Self {
-            max_ticks_per_job: job,
+            max_ticks_per_job,
             max_backlog_ticks: backlog,
             max_pending_ticks: backlog,
         }
@@ -73,13 +74,15 @@ pub enum DropCause {
 }
 
 /// Time a track dropped at once: the steps due that will never be played, and the real
-/// time they stood for. The simulation then restarts on time, from the same step: nothing
-/// it computes changes, only the time its steps start.
+/// time dropped, the lag of the first step not begun (`now − due_at(next)`, `frame.md`
+/// amendment 5, point 3). The simulation then restarts on time, from the same step:
+/// nothing it computes changes, only the time its steps start.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct TimeDropped {
     /// The steps due that were dropped.
     pub ticks: u64,
-    /// The real time dropped: the lag of the first step not begun when it was dropped.
+    /// The real time dropped: the lag of the first step not begun when it was dropped,
+    /// taken before the new anchor.
     pub real_ns: u64,
     /// Why.
     pub cause: DropCause,
@@ -154,6 +157,23 @@ impl LotPlan {
         }
     }
 
+    /// The clock of the step after `previous`, a step of this lot: it starts where
+    /// `previous` ended, so only its end is computed, one division per step (`frame.md`
+    /// amendment 5, point 3). What node 1 writes at each step of a lot after the first.
+    #[inline]
+    pub fn clock_after(&self, previous: SimClock) -> SimClock {
+        let tick = TickIndex(previous.tick.0.saturating_add(1));
+        let end = match self.variable_ns {
+            Some(duration) => SimInstant(previous.end.0.saturating_add(duration)),
+            None => tick_start(self.anchor, TickIndex(tick.0.saturating_add(1))),
+        };
+        SimClock {
+            tick,
+            start: previous.end,
+            end,
+        }
+    }
+
     /// The step after the last of the lot.
     pub fn end(&self) -> TickIndex {
         TickIndex(self.first.0.saturating_add(u64::from(self.ticks)))
@@ -174,8 +194,22 @@ mod tests {
             1
         );
         assert_eq!(ticks_per_job_for_span(Rate::whole(1), 1), 1);
-        let limits = CatchupLimits::derived(Rate::whole(120), 67);
+        let limits = CatchupLimits::derived(ticks_per_job_for_span(Rate::whole(120), 67));
         assert_eq!(limits.max_backlog_ticks, 16);
         assert_eq!(limits.max_pending_ticks, 16);
+    }
+
+    #[test]
+    fn clock_after_follows_the_lot() {
+        for rate in [Rate::whole(120), Rate::new_const(24_000, 1_001)] {
+            let anchor = RateAnchor::at_birth(rate).moved_to(TickIndex(7), rate);
+            let mut plan = LotPlan::none(TickIndex(10), anchor, SimStep::of_rate(rate));
+            plan.ticks = 1_000;
+            let mut clock = plan.clock(0);
+            for index in 1..plan.ticks {
+                clock = plan.clock_after(clock);
+                assert_eq!(clock, plan.clock(index));
+            }
+        }
     }
 }

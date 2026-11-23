@@ -9,6 +9,10 @@ use super::group::{GroupId, TrackGroup};
 use super::{FrameError, TrackRole, TrackSpec, TrackState, errors};
 use crate::clock::{ClockSettings, LotPlan, TrackClock};
 
+/// The most tracks a table holds: as many as there are identifiers of a track, the limit
+/// of `frame.tracks.limit` (1 to 65 535, §9).
+const TRACK_IDS: usize = u16::MAX as usize;
+
 /// A simulation track, as the frame loop keeps it between two lots: its name and role, its
 /// state, its clock, its dated queue, and its group. Its world, its slots and its graphs
 /// are kept beside it by the parts of the loop that own them.
@@ -61,8 +65,12 @@ impl SimTrack {
 
     /// The track runs again from real instant `now`, after a pause or a sleep without a
     /// deadline: its next step is due at once, and no burst of the steps the pause covered
-    /// follows (CL-7).
+    /// follows (CL-7). A track already awake is left as it is: its steps keep the time
+    /// they are due at.
     pub fn resume(&mut self, now: Nanos) {
+        if self.state == TrackState::Awake {
+            return;
+        }
         self.state = TrackState::Awake;
         self.clock.re_anchor(now);
     }
@@ -87,8 +95,9 @@ impl SimTrack {
 /// when a track is added beyond (A3): a track is only added by a command, between two
 /// cycles of the conductor, never in a step, so each growth is one allocation off the
 /// steady state, counted (`growths`). `frame.tracks.limit` guards against a loop that would
-/// create worlds without end; it changes while the table runs. A track's identifier is its
-/// place in the table; the place of a removed track is given to the next one added.
+/// create worlds without end; it changes while the table runs, within the identifiers a
+/// track may have (`u16::MAX` tracks). A track's identifier is its place in the table; the
+/// place of a removed track is given to the next one added.
 #[derive(Debug)]
 pub struct TrackTable {
     tracks: Vec<Option<SimTrack>>,
@@ -99,12 +108,13 @@ pub struct TrackTable {
 }
 
 impl TrackTable {
-    /// An empty table with room for `initial` tracks, holding at most `limit`.
+    /// An empty table with room for `initial` tracks, holding at most `limit`, itself at
+    /// most `u16::MAX`: every place then has an identifier.
     pub fn new(initial: usize, limit: usize) -> Self {
         Self {
             tracks: Vec::with_capacity(initial),
             live: 0,
-            limit,
+            limit: limit.min(TRACK_IDS),
             groups: Vec::new(),
             growths: 0,
         }
@@ -137,23 +147,13 @@ impl TrackTable {
         Ok(TrackId::from_raw(raw))
     }
 
-    /// Removes the track `id`; it leaves its group, and a group left with no track is
-    /// dissolved.
+    /// Removes the track `id`; its group, if any, is dissolved, and the other tracks of
+    /// the group are alone again (`frame.md` amendment 5, point 2).
     pub fn remove(&mut self, id: TrackId) -> Option<SimTrack> {
         let mut track = self.tracks.get_mut(usize::from(id.to_raw()))?.take()?;
         self.live -= 1;
-        if let Some(group_id) = track.group.take()
-            && let Some(slot) = self.groups.get_mut(usize::from(group_id.0))
-        {
-            let left_empty = slot.as_mut().is_some_and(|group| {
-                if let Some(at) = group.tracks.iter().position(|member| *member == id) {
-                    group.tracks.remove(at);
-                }
-                group.tracks.is_empty()
-            });
-            if left_empty {
-                *slot = None;
-            }
+        if let Some(group) = track.group.take() {
+            self.dissolve_group(group);
         }
         Some(track)
     }
@@ -229,9 +229,9 @@ impl TrackTable {
     }
 
     /// `frame.tracks.limit` changes, while the table runs: a lower limit removes no track,
-    /// it refuses the next ones.
+    /// it refuses the next ones. At most `u16::MAX`.
     pub fn set_limit(&mut self, limit: usize) {
-        self.limit = limit;
+        self.limit = limit.min(TRACK_IDS);
     }
 
     /// Groups `group.tracks`: each must be in the table (`frame.unknown_track`), named once
@@ -242,13 +242,11 @@ impl TrackTable {
         }
         for (rank, id) in group.tracks.iter().enumerate() {
             let track = self.find(*id)?;
-            if track.group.is_some()
-                || group
-                    .tracks
-                    .get(..rank)
-                    .is_some_and(|before| before.contains(id))
-            {
-                return Err(errors::group_member(*id));
+            if group.tracks.iter().take(rank).any(|before| before == id) {
+                return Err(errors::group_named_twice(*id));
+            }
+            if track.group.is_some() {
+                return Err(errors::group_member_grouped(*id));
             }
         }
         let place = match self.groups.iter().position(Option::is_none) {
