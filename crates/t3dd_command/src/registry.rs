@@ -536,7 +536,16 @@ impl RegistryBuilder {
             .counters
             .catalog_builds
             .fetch_add(1, Ordering::Relaxed);
+        // What registries gone left with nothing to resume, harvested before any job.
+        registry.harvest_at_freeze();
         Ok(registry)
+    }
+}
+
+impl Drop for Registry {
+    /// Its folder of checkpoints, when it holds none, goes with it.
+    fn drop(&mut self) {
+        self.close_checkpoint_folder();
     }
 }
 

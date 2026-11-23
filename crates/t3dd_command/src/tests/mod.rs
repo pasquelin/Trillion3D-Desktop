@@ -382,13 +382,17 @@ fn demo_render(
     ctx: &mut JobCtx<'_>,
 ) -> Result<JobStep, CommandError> {
     let result = value_as_mut::<ValueResult>(out).ok_or_else(crate::gate::internal)?;
-    if result.value == 0 {
-        result.value = i64::from(ctx.resumed_stage());
-    }
-    result.value += 1;
-    let stage = u32::try_from(result.value).unwrap_or(0);
+    let done = if result.value == 0 {
+        i64::from(ctx.resumed_stage())
+    } else {
+        result.value
+    };
+    // Its result changed only once its checkpoint is written: a step that runs again (its
+    // storage answering later) writes the same checkpoint.
+    let stage = u32::try_from(done + 1).unwrap_or(0);
     ctx.progress(stage * 333, stage);
     ctx.checkpoint(stage, &[u8::try_from(stage).unwrap_or(0)])?;
+    result.value = done + 1;
     Ok(if stage >= 3 {
         JobStep::Done
     } else {

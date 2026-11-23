@@ -230,6 +230,8 @@ pub enum StorageOp<'a> {
     List(&'a StoragePath),
     /// The names of the folders a folder holds; empty when it does not exist.
     ListFolders(&'a StoragePath),
+    /// Removes an empty folder; a missing one is not an error, one that holds anything is.
+    RemoveFolder(&'a StoragePath),
     /// Makes `to` hold the bytes of `from`: a hard link when it can (no byte copied), a copy
     /// otherwise, synced when `sync`.
     LinkOrCopy {
@@ -574,6 +576,11 @@ impl<'a> StorageCalls<'a> {
             StorageAnswer::Names(names) => Ok(names),
             other => Err(unexpected(folder, &other)),
         }
+    }
+
+    /// Removes an empty folder.
+    pub fn remove_folder(&mut self, folder: &StoragePath) -> Result<(), StorageError> {
+        self.done(folder, StorageOp::RemoveFolder(folder))
     }
 
     /// Makes `to` hold the bytes of `from`: a hard link when it can, a copy otherwise.
@@ -1489,8 +1496,8 @@ pub struct MemoryStorage {
     at_release: AtomicBool,
     /// The operations begun, all modes.
     begun: AtomicU64,
-    /// Every removal fails.
-    fail_removes: AtomicBool,
+    /// The removals of the files whose names end so fail (`""` for all).
+    fail_removes: Mutex<Option<String>>,
     next_ticket: AtomicU64,
     /// Operations begun later: their ticket, wake, and answer or operation, until released.
     held: Mutex<Vec<(StorageTicket, StorageWake, HeldOp)>>,
@@ -1614,7 +1621,12 @@ impl MemoryStorage {
 
     /// Removes a file, now.
     pub fn remove(&self, path: &StoragePath) -> Result<(), StorageError> {
-        if self.fail_removes.load(Ordering::Relaxed) {
+        let fails = self.fail_removes.lock().is_ok_and(|ending| {
+            ending
+                .as_ref()
+                .is_some_and(|ending| path.relative.ends_with(ending.as_str()))
+        });
+        if fails {
             return Err(StorageError::failed(path, "failure of test".to_owned()));
         }
         let mut files = self.files.lock().map_err(|_| Self::poisoned(path))?;
@@ -1667,7 +1679,14 @@ impl MemoryStorage {
 
     /// Makes every removal fail (`true`), for the tests of a point that cannot be erased.
     pub fn fail_removes(&self, fail: bool) {
-        self.fail_removes.store(fail, Ordering::Relaxed);
+        self.fail_removes_ending(fail.then_some(""));
+    }
+
+    /// Makes the removals of the files whose names end with `ending` fail (`None`: none).
+    pub fn fail_removes_ending(&self, ending: Option<&str>) {
+        if let Ok(mut failing) = self.fail_removes.lock() {
+            *failing = ending.map(str::to_owned);
+        }
     }
 
     /// Holds the lock of `path` as another writer would, for the tests of orphans.
@@ -1694,6 +1713,17 @@ impl MemoryStorage {
             StorageOp::Exists(path) => Ok(StorageAnswer::Flag(self.exists(path))),
             StorageOp::List(folder) => self.list(folder).map(StorageAnswer::Names),
             StorageOp::ListFolders(folder) => self.list_folders(folder).map(StorageAnswer::Names),
+            // No folder without a file in it here: an empty one is already gone.
+            StorageOp::RemoveFolder(folder) => {
+                if self.list(folder)?.is_empty() && self.list_folders(folder)?.is_empty() {
+                    Ok(StorageAnswer::Done)
+                } else {
+                    Err(StorageError::failed(
+                        folder,
+                        "the folder is not empty".to_owned(),
+                    ))
+                }
+            }
             StorageOp::LinkOrCopy { from, to, .. } => {
                 let bytes = self.read(from)?;
                 self.write(to, &bytes).map(|()| StorageAnswer::Done)
@@ -1764,6 +1794,7 @@ enum OwnedOp {
     Exists(StoragePath),
     List(StoragePath),
     ListFolders(StoragePath),
+    RemoveFolder(StoragePath),
     LinkOrCopy {
         from: StoragePath,
         to: StoragePath,
@@ -1789,6 +1820,7 @@ impl OwnedOp {
             StorageOp::Exists(path) => Self::Exists(path.clone()),
             StorageOp::List(folder) => Self::List(folder.clone()),
             StorageOp::ListFolders(folder) => Self::ListFolders(folder.clone()),
+            StorageOp::RemoveFolder(folder) => Self::RemoveFolder(folder.clone()),
             StorageOp::LinkOrCopy { from, to, sync } => Self::LinkOrCopy {
                 from: from.clone(),
                 to: to.clone(),
@@ -1811,6 +1843,7 @@ impl OwnedOp {
             Self::Exists(path) => StorageOp::Exists(path),
             Self::List(folder) => StorageOp::List(folder),
             Self::ListFolders(folder) => StorageOp::ListFolders(folder),
+            Self::RemoveFolder(folder) => StorageOp::RemoveFolder(folder),
             Self::LinkOrCopy { from, to, sync } => StorageOp::LinkOrCopy {
                 from,
                 to,
@@ -1933,6 +1966,10 @@ mod native {
         StoragePath, StorageResult, StorageRoot, StorageStart, StorageTicket, StorageWake,
     };
 
+    /// The times a file made already held is made aside before one is held: each is lost
+    /// only to another that took it in the instant between its making and its lock.
+    const ASIDE_ATTEMPTS: u32 = 4;
+
     /// The files of the native platforms, each root at a folder given by the host.
     pub struct NativeFiles {
         roots: Vec<(StorageRoot, PathBuf)>,
@@ -2027,29 +2064,34 @@ mod native {
             // Made aside under a name no one else draws, locked, then renamed onto its
             // name: the lock follows the file, so the name is never seen unheld. The
             // standard library opens a file with the right to rename it while open, on
-            // every system.
-            let mut aside = real.clone().into_os_string();
-            aside.push(format!(".{:032x}.new", super::fresh_token()));
-            let aside = PathBuf::from(aside);
-            let file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&aside)
-                .map_err(|failure| error(&aside, &failure))?;
-            match file.try_lock() {
-                Ok(()) => {}
-                Err(std::fs::TryLockError::WouldBlock) => {
-                    let _ = fs::remove_file(&aside);
-                    return Err(error(
-                        &aside,
-                        &std::io::Error::from(std::io::ErrorKind::WouldBlock),
-                    ));
+            // every system. A file made aside that another takes before it is locked (one
+            // that harvests what a death left) is left to it: another name is drawn.
+            let mut attempt = 0;
+            let (aside, file) = loop {
+                attempt += 1;
+                let mut aside = real.clone().into_os_string();
+                aside.push(format!(".{:032x}.new", super::fresh_token()));
+                let aside = PathBuf::from(aside);
+                let file = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&aside)
+                    .map_err(|failure| error(&aside, &failure))?;
+                match file.try_lock() {
+                    Ok(()) => break (aside, file),
+                    Err(std::fs::TryLockError::WouldBlock) if attempt < ASIDE_ATTEMPTS => {}
+                    Err(std::fs::TryLockError::WouldBlock) => {
+                        return Err(error(
+                            &aside,
+                            &std::io::Error::from(std::io::ErrorKind::WouldBlock),
+                        ));
+                    }
+                    Err(std::fs::TryLockError::Error(failure)) => {
+                        let _ = fs::remove_file(&aside);
+                        return Err(error(&aside, &failure));
+                    }
                 }
-                Err(std::fs::TryLockError::Error(failure)) => {
-                    let _ = fs::remove_file(&aside);
-                    return Err(error(&aside, &failure));
-                }
-            }
+            };
             if real.exists() {
                 let _ = fs::remove_file(&aside);
                 return Err(error(
@@ -2111,6 +2153,16 @@ mod native {
                 StorageOp::List(folder) => self.list(folder).map(StorageAnswer::Names),
                 StorageOp::ListFolders(folder) => {
                     self.list_folders(folder).map(StorageAnswer::Names)
+                }
+                StorageOp::RemoveFolder(folder) => {
+                    let real = self.path(folder)?;
+                    match fs::remove_dir(&real) {
+                        Ok(()) => Ok(StorageAnswer::Done),
+                        Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => {
+                            Ok(StorageAnswer::Done)
+                        }
+                        Err(failure) => Err(error(&real, &failure)),
+                    }
                 }
                 StorageOp::LinkOrCopy { from, to, sync } => self
                     .link_or_copy(from, to, sync)
