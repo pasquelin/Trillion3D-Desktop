@@ -33,16 +33,26 @@ const FORMAT_UNSET: u8 = 0xf9;
 const FORMAT_FIXED: u8 = 0xfa;
 const FORMAT_FIELD: u8 = 0xfb;
 
-/// The running hash.
+/// The running hash: FNV-1a over 64 bits, also the fingerprint of an exported catalog.
 #[derive(Clone, Copy)]
-struct Fnv(u64);
+pub(crate) struct Fnv(u64);
 
 impl Fnv {
+    /// The hash of nothing yet.
+    pub(crate) const fn start() -> Self {
+        Self(FNV_OFFSET_BASIS)
+    }
+
+    /// The hash so far.
+    pub(crate) const fn value(self) -> u64 {
+        self.0
+    }
+
     const fn byte(self, byte: u8) -> Self {
         Self((self.0 ^ byte as u64).wrapping_mul(FNV_PRIME))
     }
 
-    const fn bytes(self, bytes: &[u8]) -> Self {
+    pub(crate) const fn bytes(self, bytes: &[u8]) -> Self {
         let mut hash = self;
         let mut at = 0;
         while at < bytes.len() {
@@ -52,11 +62,11 @@ impl Fnv {
         hash
     }
 
-    const fn text(self, text: &str) -> Self {
+    pub(crate) const fn text(self, text: &str) -> Self {
         self.bytes(text.as_bytes()).byte(END_OF_TEXT)
     }
 
-    const fn word(self, word: u32) -> Self {
+    pub(crate) const fn word(self, word: u32) -> Self {
         self.bytes(&word.to_le_bytes())
     }
 }
@@ -167,7 +177,7 @@ pub const fn shape_hash(
     fields: &[FieldDesc],
     variants: &[VariantDesc],
 ) -> u64 {
-    let mut hash = Fnv(FNV_OFFSET_BASIS).byte(type_kind_tag(kind));
+    let mut hash = Fnv::start().byte(type_kind_tag(kind));
     hash = mix_value_kind(hash, value_kind);
     hash = mix_fields(hash, fields);
     let mut at = 0;

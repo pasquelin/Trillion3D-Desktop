@@ -966,6 +966,7 @@ dependencies = [
  "t3dd_base",
  "t3dd_collections",
  "t3dd_math",
+ "t3dd_reflect_macros",
  "toml_edit",
  "toml_parser",
 ]
@@ -973,6 +974,11 @@ dependencies = [
 [[package]]
 name = "t3dd_reflect_macros"
 version = "0.0.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
 
 [[package]]
 name = "t3dd_render_graph"

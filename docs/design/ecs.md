@@ -5278,6 +5278,24 @@ statut et le bloc « Validation » ne changent pas.
 | 6 | option `cell-key-128` : le repli sur 64 bits mélange les 128 bits par un vrai hachage (un tour de `draw::block`), au lieu d'un XOR qui fait se croiser les champs ; les valeurs publiées du test changent | §3.22 |
 | 7 | des variantes d'`EcsError` justes pour un numéro d'archétype inconnu, l'échec d'ouverture d'un compte mémoire et le débordement d'une colonne, au lieu de `UnknownType` et `Full` | §4 |
 
+**Amendement 12 (2026-11-23, validé par DEC-233)** : ce que la relecture d'`ecs-L3` (tour 2) a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | un changement de structure du monde se signale par un drapeau « changement en cours », seul sur sa ligne de cache, par exclusion croisée : le changement pose le drapeau, barrière, puis vérifie que les magasins visés sont libres ; une part emprunte sa propre cellule, barrière, lit le drapeau et rend `Busy` s'il est posé. Côté part, une seule lecture d'une ligne que personne n'écrit pendant une frame ; les deux opérations atomiques par magasin et par tâche du §3 restent les seules écritures | §3, T-ECS-1 |
+| 2 | `reserve_rows(archetype, rows, group: Option<u128>)` réserve les lignes et la liste de blocs du groupe nommé par la valeur de sa clé (`GroupKey::group_value()` ; le groupe sans clé si `None`) ; aucune allocation ensuite pour ce groupe. La valeur et non la clé : `GroupKey` est `Copy`, donc pas un objet dynamique, et un paramètre générique obligerait à nommer le type à chaque `None` | §4 |
+
+**Amendement 13 (2026-11-23, validé par DEC-233)** : `ecs-L2` se fusionne sans attendre `commandes-L1`. Les attributs de dérivation `untrusted`, `trusted` et `path` (amendement 8) sont écrits par une seconde passe, `ecs-L2b`, dès la fusion de `commandes-L1` : `crates/t3dd_reflect_macros/**` et ses tests de refus dans `crates/t3dd_reflect/src/derive_refusals.rs`, avec `derived_flags_equal_handwritten` (un champ marqué donne le même drapeau que `FieldFlags` posé à la main). Elle passe la relecture complète et la conformité comme un lot. | §14 |
+
+**Amendement 14 (2026-11-23, validé par DEC-233)** : ce que la conformité d'`ecs-L2` a trouvé.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | entrent dans les fichiers d'`ecs-L2`, en plus des exceptions des amendements 6 et 13 : `crates/t3dd_reflect/src/shape.rs` (`Fnv` visible dans la crate), `unit.rs` (`from_text` constant), `crates/t3dd_reflect/tests/derive/**`, et, dans `tests/reflection/`, `main.rs`, `contract.rs`, `recorder.rs` (la partie commune des tests) | §14 |
+| 2 | l'exception à « pas de générique dans une API publique » (amendement 6, point 2) couvre aussi `derive_support::made_from<T>` et `WithoutDefault<T>`, appelés par le seul code généré ; `number_range` est privé | §4 |
+| 3 | `ecs-L2b` possède aussi `crates/t3dd_reflect/src/catalog.rs` : le mot de chaque drapeau de champ vit à un seul endroit, à côté du drapeau dans `desc.rs`, et un test vérifie que chaque drapeau en a un ; le catalogue porte alors `untrusted`, `trusted`, `path` | §14, amendement 13 |
+| 4 | une seule grammaire des noms à points (`is_stable_name` appelle `is_text_key`, ou l'inverse) et une seule comparaison d'octets constante, `t3dd_base::same_text` (`label.rs`, réexportée par une ligne de `lib.rs`) | §3.14 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
