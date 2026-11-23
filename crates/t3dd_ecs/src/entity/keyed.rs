@@ -6,6 +6,7 @@
 
 use core::any::Any;
 
+use t3dd_alloc::MemoryAccount;
 use t3dd_reflect::{Reflect, Reflected};
 
 use crate::entity::EntityHandle;
@@ -41,11 +42,15 @@ struct KeyedStore<T> {
     index: PageTable,
 }
 
-/// An empty keyed store of `T`, whose index pages are `page_bytes` long.
-pub(crate) fn keyed_column_for<T: Reflected>(page_bytes: u32) -> Box<dyn KeyedColumn> {
+/// An empty keyed store of `T`, whose index pages are `page_bytes` long, counted in
+/// `account`.
+pub(crate) fn keyed_column_for<T: Reflected>(
+    page_bytes: u32,
+    account: MemoryAccount,
+) -> Box<dyn KeyedColumn> {
     Box::new(KeyedStore::<T> {
         dense: Vec::new(),
-        index: PageTable::new(page_bytes),
+        index: PageTable::new(page_bytes, account),
     })
 }
 

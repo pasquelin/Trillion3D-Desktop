@@ -3,6 +3,7 @@
 
 use core::any::{Any, TypeId};
 
+use t3dd_alloc::MemoryAccount;
 use t3dd_reflect::{Reflect, Reflected, TypeDesc};
 
 use crate::entity::keyed::{KeyedColumn, keyed_column_for};
@@ -124,11 +125,11 @@ pub(crate) struct ComponentOps {
     /// The bytes of one value.
     pub(crate) size: usize,
     /// A store of dense columns of the type, with a switch per row when asked.
-    pub(crate) column: fn(bool) -> ColumnBox,
+    pub(crate) column: fn(bool, MemoryAccount) -> ColumnBox,
     /// A store keyed by entity.
-    pub(crate) keyed: fn(u32) -> Box<dyn KeyedColumn>,
+    pub(crate) keyed: fn(u32, MemoryAccount) -> Box<dyn KeyedColumn>,
     /// A store of pairs, for a type of link.
-    pub(crate) pairs: fn(u32) -> Box<dyn PairColumn>,
+    pub(crate) pairs: fn(u32, MemoryAccount) -> Box<dyn PairColumn>,
     /// A column outside any archetype.
     pub(crate) detached: fn() -> Box<dyn DetachedColumn>,
     /// The value of the group key, from a value of the type behind `Any`.

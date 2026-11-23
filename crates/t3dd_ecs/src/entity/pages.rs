@@ -2,6 +2,8 @@
 //! (`page / 4` entries of 4 bytes), each made at the first entry of its page and given back at
 //! `trim` once empty: what the keyed stores and the stores of pairs index their entities with.
 
+use t3dd_alloc::MemoryAccount;
+
 /// The bytes of an entry.
 const ENTRY_BYTES: u32 = 4;
 
@@ -15,15 +17,18 @@ pub(crate) struct PageTable {
     /// The entries in use in each page.
     counts: Vec<u32>,
     entries_per_page: u32,
+    /// The memory account the pages are counted in, one block each.
+    account: MemoryAccount,
 }
 
 impl PageTable {
-    /// An empty table of pages of `page_bytes`.
-    pub(crate) fn new(page_bytes: u32) -> Self {
+    /// An empty table of pages of `page_bytes`, counted in `account`.
+    pub(crate) fn new(page_bytes: u32, account: MemoryAccount) -> Self {
         Self {
             pages: Vec::new(),
             counts: Vec::new(),
             entries_per_page: (page_bytes / ENTRY_BYTES).max(1),
+            account,
         }
     }
 
@@ -56,10 +61,14 @@ impl PageTable {
             self.counts.resize(page.saturating_add(1), 0);
         }
         let entries = usize::try_from(self.entries_per_page).unwrap_or(1);
+        let account = self.account;
         let Some(slot) = self.pages.get_mut(page) else {
             return;
         };
-        let table = slot.get_or_insert_with(|| vec![EMPTY; entries].into_boxed_slice());
+        let table = slot.get_or_insert_with(|| {
+            account.block_taken(entries.saturating_mul(size_of::<u32>()));
+            vec![EMPTY; entries].into_boxed_slice()
+        });
         let Some(entry) = table.get_mut(at) else {
             return;
         };
@@ -84,7 +93,11 @@ impl PageTable {
         let page_bytes = self.page_bytes();
         let mut given_back = 0_u64;
         for (page, count) in self.pages.iter_mut().zip(&self.counts) {
-            if *count == 0 && page.take().is_some() {
+            if *count == 0
+                && let Some(taken) = page.take()
+            {
+                self.account
+                    .block_given_back(taken.len().saturating_mul(size_of::<u32>()));
                 given_back = given_back.saturating_add(page_bytes);
             }
         }
@@ -98,6 +111,16 @@ impl PageTable {
     }
 }
 
+impl Drop for PageTable {
+    /// The pages still held go back to the account with the table.
+    fn drop(&mut self) {
+        for page in self.pages.iter().flatten() {
+            self.account
+                .block_given_back(page.len().saturating_mul(size_of::<u32>()));
+        }
+    }
+}
+
 /// A rank of a dense array as the value of an entry: the rank plus one.
 pub(crate) fn entry_of_rank(rank: usize) -> Option<u32> {
     u32::try_from(rank).ok()?.checked_add(1)
@@ -106,4 +129,31 @@ pub(crate) fn entry_of_rank(rank: usize) -> Option<u32> {
 /// The rank of a dense array an entry holds.
 pub(crate) fn rank_of_entry(entry: u32) -> Option<usize> {
     usize::try_from(entry.checked_sub(1)?).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::registry::error::EcsError;
+
+    #[test]
+    fn pages_counted_in_their_account() -> Result<(), EcsError> {
+        let account = t3dd_alloc::declare_account("test.ecs.pages").map_err(|_| EcsError::Full)?;
+        // Pages of 256 entries: indices 0 and 1000 land on two pages.
+        let mut table = PageTable::new(1024, account);
+        table.set(0, 7);
+        table.set(1000, 9);
+        table.set(1, 8);
+        assert_eq!(account.stats().blocks, 2);
+        assert_eq!(account.stats().reserved_bytes, 2 * 1024);
+        // An emptied page goes back at `trim`, a page still used stays.
+        table.set(1000, EMPTY);
+        assert_eq!(table.trim(), 1024);
+        assert_eq!(account.stats().blocks, 1);
+        assert_eq!(account.stats().reserved_bytes, 1024);
+        drop(table);
+        assert_eq!(account.stats().blocks, 0);
+        assert_eq!(account.stats().reserved_bytes, 0);
+        Ok(())
+    }
 }

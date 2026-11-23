@@ -51,8 +51,8 @@ pub use entity::observer::{
     AppliedFrom, BatchOrigin, StructureKind, StructureObserver, StructureRecord,
 };
 pub use entity::world::{
-    BlockRead, BlockWrite, BorrowedValue, EntityPlace, ReservedWorldId, StorageBinding,
-    StorageShare, StoreRead, World, WorldId, WorldStatus,
+    BlockRead, BlockWrite, BorrowedValue, ENTITIES_ACCOUNT, EntityPlace, ReservedWorldId,
+    STORAGE_ACCOUNT, StorageBinding, StorageShare, StoreRead, World, WorldId, WorldStatus,
 };
 pub use entity::{BundleVisitor, ComponentBundle, EntityHandle, PendingEntity, ReflectedValues};
 pub use fingerprint::{ComponentFilter, FingerprintForm, IdentityKeys};

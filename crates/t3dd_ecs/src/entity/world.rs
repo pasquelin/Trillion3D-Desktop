@@ -19,7 +19,7 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
-use t3dd_alloc::{TrimReport, TrimScope};
+use t3dd_alloc::{TrimReport, TrimScope, declare_account};
 use t3dd_base::StableId;
 use t3dd_collections::BitSet;
 use t3dd_reflect::{Reflect, Reflected, value_as};
@@ -40,8 +40,16 @@ use crate::registry::rules::EcsRules;
 use crate::registry::{ArchetypeId, ComponentKey};
 use crate::storage::{BlockIndex, RowAt, StoreGuard, Stores};
 
+/// The memory account of the data of the components: the chunks of the columns and the pages
+/// of the keyed stores and of the links. Also the owner of what the world gives back at
+/// `trim`, in the report.
+pub const STORAGE_ACCOUNT: &str = "ecs.storage";
+
+/// The memory account of the blocks of the table of the entities.
+pub const ENTITIES_ACCOUNT: &str = "ecs.entities";
+
 /// The owner of the memory the world gives back at `trim`, in the report.
-const TRIM_OWNER: &str = "ecs.storage";
+const TRIM_OWNER: &str = STORAGE_ACCOUNT;
 
 /// The counter of the identities of the worlds of the process: the only counter of the
 /// process in this crate, an identifier, not a state of the game. It starts at 1, without code
@@ -233,8 +241,9 @@ pub struct WorldStatus {
     pub storage_shares: u32,
     /// Whether a binding of the storage is open (`storage_binding_open`, 0 or 1).
     pub storage_binding_open: u32,
-    /// The bytes the last `trim` kept in reserve rather than give back, because the memory
-    /// of this target never returns to the system and the budget was not passed.
+    /// The bytes the world still held after the last `trim` where the memory of this target
+    /// never returns to the system: the reserve kept, at most the budget once passed; 0 where
+    /// memory returns.
     pub trim_kept_bytes: u64,
     /// The values of the keyed stores.
     pub keyed_values: u64,
@@ -297,6 +306,8 @@ impl World {
             );
         }
         let page_bytes = rules.facts.page_bytes;
+        let storage_account = declare_account(STORAGE_ACCOUNT).map_err(|_| EcsError::Full)?;
+        let entities_account = declare_account(ENTITIES_ACCOUNT).map_err(|_| EcsError::Full)?;
         let mut keyed = Vec::with_capacity(types.len());
         let mut pairs = Vec::with_capacity(types.len());
         let mut relations = Vec::new();
@@ -305,15 +316,18 @@ impl World {
             let is_relation = decl.relation.is_some();
             keyed.push(
                 (matches!(decl.storage, Storage::Keyed) && !is_relation)
-                    .then(|| AtomicRefCell::new((decl.ops().keyed)(page_bytes))),
+                    .then(|| AtomicRefCell::new((decl.ops().keyed)(page_bytes, storage_account))),
             );
-            pairs.push(is_relation.then(|| AtomicRefCell::new((decl.ops().pairs)(page_bytes))));
+            pairs.push(
+                is_relation
+                    .then(|| AtomicRefCell::new((decl.ops().pairs)(page_bytes, storage_account))),
+            );
             if is_relation {
                 relations.push(key);
             }
         }
         relations.sort_unstable_by_key(|key| types.name_of(*key));
-        let stores = Stores::new(types)?;
+        let stores = Stores::new(types, storage_account)?;
         let archetypes = ArchetypeGraph::new(types, &rules)?;
         let empty = archetypes.get(EMPTY_ARCHETYPE)?;
         stores.create_archetype(EMPTY_ARCHETYPE, empty.columns(), empty.rows_per_chunk())?;
@@ -327,6 +341,7 @@ impl World {
             entities: AtomicRefCell::new(EntityTable::new(
                 rules.entity_max,
                 rules.entity_block_entries,
+                entities_account,
             )),
             archetypes: AtomicRefCell::new(archetypes),
             stable_index: AtomicRefCell::new(StableIndex::default()),
@@ -1059,45 +1074,61 @@ impl World {
     /// What the world gives back at the step `trim` (S5): the emptied chunks of each column
     /// past `ecs.chunk.spare_per_column`, the empty pages of the keyed stores and of the links,
     /// and the spare room of what the world keeps between two calls. Where memory never
-    /// returns to the system (`memory.returns_to_system` false), the reserve is kept unless
-    /// the world passes the memory budget: giving it back would return nothing.
+    /// returns to the system (`memory.returns_to_system` false), the reserve is kept and only
+    /// what passes the memory budget is given back: giving more would return nothing.
     pub fn trim(&mut self, scope: TrimScope, report: &mut TrimReport) -> Result<(), EcsError> {
         let facts = self.cells.rules.facts;
-        self.trim_kept_bytes = 0;
         let resident = self.resident_bytes();
-        if !facts.returns_to_system && resident <= facts.memory_budget_bytes {
-            self.trim_kept_bytes = resident;
-            report.record(TRIM_OWNER, 0);
-            return Ok(());
-        }
+        // What may be given back: everything where memory returns, only the bytes past the
+        // budget where it never does.
+        let mut limit = if facts.returns_to_system {
+            u64::MAX
+        } else {
+            resident.saturating_sub(facts.memory_budget_bytes)
+        };
         let mut given_back = 0_u64;
-        if scope.covers_pools() {
-            given_back = given_back.saturating_add(self.trim_stores()?);
+        if scope.covers_pools() && limit > 0 {
+            given_back = given_back.saturating_add(self.trim_stores(&mut limit)?);
         }
-        if scope.covers_buffers() {
+        if scope.covers_buffers() && limit > 0 {
             given_back = given_back.saturating_add(self.trim_buffers()?);
         }
+        self.trim_kept_bytes = if facts.returns_to_system {
+            0
+        } else {
+            self.resident_bytes()
+        };
         report.record(TRIM_OWNER, given_back);
         Ok(())
     }
 
     /// Gives back the spare chunks past the reserve of each column, and the empty pages and
-    /// spare room of the keyed stores and of the links; returns the bytes given back.
-    fn trim_stores(&mut self) -> Result<u64, EcsError> {
+    /// spare room of the keyed stores and of the links, until `limit` bytes are given back
+    /// (lowered by what is given); returns the bytes given back.
+    fn trim_stores(&mut self, limit: &mut u64) -> Result<u64, EcsError> {
         let cells: &WorldCells = &self.cells;
         let archetypes = cells.archetypes()?;
         let mut walk = archetypes
             .iter()
             .map(|(id, archetype)| (id, archetype.columns()));
-        let mut given_back = cells
-            .stores
-            .trim(&mut walk, cells.rules.chunk_spare_per_column)?;
+        let mut given_back =
+            cells
+                .stores
+                .trim(&mut walk, cells.rules.chunk_spare_per_column, limit)?;
         for (_, keyed) in cells.keyed_stores() {
+            if *limit == 0 {
+                return Ok(given_back);
+            }
             let released = keyed.try_borrow_mut().map_err(|_| EcsError::Busy)?.trim();
+            *limit = limit.saturating_sub(released);
             given_back = given_back.saturating_add(released);
         }
         for pairs in cells.pairs.iter().flatten() {
+            if *limit == 0 {
+                return Ok(given_back);
+            }
             let released = pairs.try_borrow_mut().map_err(|_| EcsError::Busy)?.trim();
+            *limit = limit.saturating_sub(released);
             given_back = given_back.saturating_add(released);
         }
         Ok(given_back)

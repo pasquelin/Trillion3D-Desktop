@@ -10,6 +10,7 @@
 
 use core::any::Any;
 
+use t3dd_alloc::MemoryAccount;
 use t3dd_reflect::{Reflect, Reflected};
 
 use crate::entity::EntityHandle;
@@ -80,13 +81,17 @@ struct PairStore<T> {
     targets: PageTable,
 }
 
-/// An empty store of pairs of `T`, whose index pages are `page_bytes` long.
-pub(crate) fn pair_column_for<T: Reflected>(page_bytes: u32) -> Box<dyn PairColumn> {
+/// An empty store of pairs of `T`, whose index pages are `page_bytes` long, counted in
+/// `account`.
+pub(crate) fn pair_column_for<T: Reflected>(
+    page_bytes: u32,
+    account: MemoryAccount,
+) -> Box<dyn PairColumn> {
     Box::new(PairStore::<T> {
         pairs: Vec::new(),
         payloads: Vec::new(),
-        sources: PageTable::new(page_bytes),
-        targets: PageTable::new(page_bytes),
+        sources: PageTable::new(page_bytes, account),
+        targets: PageTable::new(page_bytes, account),
     })
 }
 

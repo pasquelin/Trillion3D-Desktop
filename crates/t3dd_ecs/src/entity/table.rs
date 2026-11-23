@@ -11,6 +11,7 @@
 
 use core::num::NonZeroU32;
 
+use t3dd_alloc::MemoryAccount;
 use t3dd_base::RawHandle;
 
 use crate::entity::EntityHandle;
@@ -52,11 +53,14 @@ pub(crate) struct EntityTable {
     free_head: u32,
     live: u32,
     reserved: u32,
+    /// The memory account the blocks are counted in, one block each.
+    account: MemoryAccount,
 }
 
 impl EntityTable {
-    /// An empty table for at most `max` entities, in blocks of `block_entries`.
-    pub(crate) fn new(max: u32, block_entries: u32) -> Self {
+    /// An empty table for at most `max` entities, in blocks of `block_entries` counted in
+    /// `account`.
+    pub(crate) fn new(max: u32, block_entries: u32, account: MemoryAccount) -> Self {
         let block_entries = block_entries.max(1);
         let blocks = usize::try_from(max.div_ceil(block_entries)).unwrap_or(0);
         Self {
@@ -67,6 +71,7 @@ impl EntityTable {
             free_head: NO_INDEX,
             live: 0,
             reserved: 0,
+            account,
         }
     }
 
@@ -172,6 +177,8 @@ impl EntityTable {
             let (block, _) = self.place(index);
             if block >= self.blocks.len() {
                 let entries = usize::try_from(self.block_entries).map_err(|_| EcsError::Full)?;
+                self.account
+                    .block_taken(entries.saturating_mul(size_of::<Entry>()));
                 self.blocks.push(
                     vec![
                         Entry {
@@ -275,9 +282,24 @@ impl EntityTable {
     }
 }
 
+impl Drop for EntityTable {
+    /// The blocks go back to the account with the table.
+    fn drop(&mut self) {
+        for block in &self.blocks {
+            self.account
+                .block_given_back(block.len().saturating_mul(size_of::<Entry>()));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A memory account of the tests of the table.
+    fn account() -> Result<MemoryAccount, EcsError> {
+        t3dd_alloc::declare_account("test.ecs.entity_table").map_err(|_| EcsError::Full)
+    }
 
     fn location(row: u32) -> Location {
         Location {
@@ -288,7 +310,7 @@ mod tests {
 
     #[test]
     fn handles_go_stale_and_indices_come_back() -> Result<(), EcsError> {
-        let mut table = EntityTable::new(1 << 10, 1 << 10);
+        let mut table = EntityTable::new(1 << 10, 1 << 10, account()?);
         let first = table.reserve()?;
         assert_eq!(table.locate(first), Err(EcsError::Reserved));
         table.place_reserved(first, location(0))?;
@@ -307,7 +329,7 @@ mod tests {
 
     #[test]
     fn generation_retired_at_the_end_of_the_counter() -> Result<(), EcsError> {
-        let mut table = EntityTable::new(1 << 10, 1 << 10);
+        let mut table = EntityTable::new(1 << 10, 1 << 10, account()?);
         let first = table.reserve()?;
         table.release(first)?;
         table.set_free_generation(first.raw().index(), u32::MAX);
@@ -325,11 +347,29 @@ mod tests {
 
     #[test]
     fn full_at_the_maximum() -> Result<(), EcsError> {
-        let mut table = EntityTable::new(3, 2);
+        let mut table = EntityTable::new(3, 2, account()?);
         for _ in 0..3 {
             table.reserve()?;
         }
         assert_eq!(table.reserve(), Err(EcsError::Full));
+        Ok(())
+    }
+
+    #[test]
+    fn blocks_counted_in_their_account() -> Result<(), EcsError> {
+        let account =
+            t3dd_alloc::declare_account("test.ecs.entity_blocks").map_err(|_| EcsError::Full)?;
+        let mut table = EntityTable::new(1 << 12, 1 << 10, account);
+        assert_eq!(account.stats().blocks, 0);
+        for _ in 0..1500 {
+            table.reserve()?;
+        }
+        let block_bytes = (1_u64 << 10) * u64::try_from(size_of::<Entry>()).unwrap_or(0);
+        assert_eq!(account.stats().blocks, 2);
+        assert_eq!(account.stats().reserved_bytes, 2 * block_bytes);
+        drop(table);
+        assert_eq!(account.stats().blocks, 0);
+        assert_eq!(account.stats().reserved_bytes, 0);
         Ok(())
     }
 }

@@ -20,7 +20,7 @@ mod layout;
 use core::any::Any;
 
 use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
-use t3dd_alloc::CacheAligned;
+use t3dd_alloc::{CacheAligned, MemoryAccount};
 use t3dd_reflect::{Reflect, Reflected};
 
 use crate::entity::EntityHandle;
@@ -106,10 +106,10 @@ pub struct BlockIndex(pub u32);
 /// The columns of one type, as the registry makes them: opaque outside the storage.
 pub(crate) struct ColumnBox(Box<dyn ErasedColumns>);
 
-/// The columns of `T`, empty, with a switch per row when `switched`: what the declaration of
-/// a dense type makes.
-pub(crate) fn column_for<T: Reflected>(switched: bool) -> ColumnBox {
-    ColumnBox(Box::new(DenseStore::<T>::new(switched)))
+/// The columns of `T`, empty, with a switch per row when `switched`, their chunks counted in
+/// `account`: what the declaration of a dense type makes.
+pub(crate) fn column_for<T: Reflected>(switched: bool, account: MemoryAccount) -> ColumnBox {
+    ColumnBox(Box::new(DenseStore::<T>::new(switched, account)))
 }
 
 /// One store of columns, alone on its cache line with its borrow counter.
@@ -129,12 +129,12 @@ fn shift_of(rows_per_chunk: u32) -> u32 {
 impl Stores {
     /// A store of columns for each dense type of `types` that has a column: empty, nothing
     /// allocated before the first row.
-    pub(crate) fn new(types: &FrozenTypes) -> Result<Self, EcsError> {
+    pub(crate) fn new(types: &FrozenTypes, account: MemoryAccount) -> Result<Self, EcsError> {
         let mut stores = Vec::with_capacity(types.len());
         for key in types.keys() {
             let decl = types.decl(key)?;
             let store = if decl.has_column() {
-                let ColumnBox(columns) = (decl.ops().column)(decl.toggle);
+                let ColumnBox(columns) = (decl.ops().column)(decl.toggle, account);
                 Some(CacheAligned(AtomicRefCell::new(columns)))
             } else {
                 None
@@ -500,11 +500,13 @@ impl Stores {
     }
 
     /// Gives back the emptied chunks of every column past the first `keep_per_column` kept in
-    /// reserve; returns the bytes given back.
+    /// reserve, until `limit` bytes are given back (`u64::MAX`: all of them); returns the
+    /// bytes given back.
     pub(crate) fn trim(
         &self,
         archetypes: &mut dyn Iterator<Item = (ArchetypeId, &[ComponentKey])>,
         keep_per_column: u32,
+        limit: &mut u64,
     ) -> Result<u64, EcsError> {
         let layouts = self.layouts()?;
         let mut given_back = 0_u64;
@@ -513,10 +515,14 @@ impl Stores {
                 continue;
             };
             for &key in columns {
+                if *limit == 0 {
+                    return Ok(given_back);
+                }
                 let released = self.store_mut(key)?.release_free(
                     archetype,
                     layout.free_slots(),
                     keep_per_column,
+                    limit,
                 );
                 given_back = given_back.saturating_add(released);
             }

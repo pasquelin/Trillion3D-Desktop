@@ -9,6 +9,7 @@ use core::any::Any;
 use core::mem;
 
 use atomic_refcell::AtomicRefCell;
+use t3dd_alloc::MemoryAccount;
 use t3dd_reflect::{Reflect, Reflected};
 
 use crate::registry::ArchetypeId;
@@ -70,11 +71,16 @@ impl<T> Chunk<T> {
         true
     }
 
-    /// The bytes the chunk holds.
-    fn bytes(&self) -> u64 {
+    /// The bytes the chunk holds: what its memory account counts while it holds them.
+    fn held(&self) -> usize {
         let rows = self.rows.capacity().saturating_mul(size_of::<T>());
         let switches = self.switches.capacity().saturating_mul(size_of::<u64>());
-        u64::try_from(rows.saturating_add(switches)).unwrap_or(u64::MAX)
+        rows.saturating_add(switches)
+    }
+
+    /// The same, in the width of the reports.
+    fn bytes(&self) -> u64 {
+        u64::try_from(self.held()).unwrap_or(u64::MAX)
     }
 }
 
@@ -97,15 +103,18 @@ pub(super) struct DenseStore<T> {
     column_of_archetype: Vec<u32>,
     columns: Vec<Column<T>>,
     switched: bool,
+    /// The memory account the chunks are counted in, one block each.
+    account: MemoryAccount,
 }
 
 impl<T: Reflected> DenseStore<T> {
-    /// An empty store: no column, no allocation.
-    pub(super) fn new(switched: bool) -> Self {
+    /// An empty store: no column, no allocation; its chunks counted in `account`.
+    pub(super) fn new(switched: bool, account: MemoryAccount) -> Self {
         Self {
             column_of_archetype: Vec::new(),
             columns: Vec::new(),
             switched,
+            account,
         }
     }
 
@@ -223,8 +232,15 @@ pub(super) trait ErasedColumns: Any + Send + Sync {
     /// Sets the switch of `row`; returns whether it changed.
     fn set_switch(&mut self, archetype: ArchetypeId, row: Row, on: bool) -> Result<bool, EcsError>;
     /// Gives back the chunks of the free `slots` of the column of `archetype` past the first
-    /// `keep` that still hold memory; returns the bytes given back.
-    fn release_free(&mut self, archetype: ArchetypeId, slots: &[u32], keep: u32) -> u64;
+    /// `keep` that still hold memory, while `limit` bytes are left to give back (lowered by
+    /// what is given); returns the bytes given back.
+    fn release_free(
+        &mut self,
+        archetype: ArchetypeId,
+        slots: &[u32],
+        keep: u32,
+        limit: &mut u64,
+    ) -> u64;
     /// Makes sure the chunks of the free `slots` hold room for a whole chunk.
     fn reserve_free(&mut self, archetype: ArchetypeId, slots: &[u32]);
     /// The bytes the store holds.
@@ -250,6 +266,7 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
 
     fn ensure_chunk(&mut self, archetype: ArchetypeId, slot: u32) {
         let switched = self.switched;
+        let account = self.account;
         let Ok(at) = self.column_index(archetype) else {
             return;
         };
@@ -268,11 +285,19 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         }
         if let Some(chunk) = column.chunks.get_mut(slot) {
             let chunk = chunk.get_mut();
+            let before = chunk.held();
             if chunk.rows.capacity() < rows {
                 chunk.rows.reserve_exact(rows - chunk.rows.len());
             }
             if switched && chunk.switches.len() < words {
+                // Exactly the words of the chunk: a growing `Vec` would round them up.
+                chunk.switches.reserve_exact(words - chunk.switches.len());
                 chunk.switches.resize(words, 0);
+            }
+            // A chunk is counted once, when it takes its memory, and given back once: its
+            // room never changes in between.
+            if before == 0 && chunk.held() > 0 {
+                account.block_taken(chunk.held());
             }
         }
     }
@@ -449,7 +474,14 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         Ok(chunk.set_switch(offset, on))
     }
 
-    fn release_free(&mut self, archetype: ArchetypeId, slots: &[u32], keep: u32) -> u64 {
+    fn release_free(
+        &mut self,
+        archetype: ArchetypeId,
+        slots: &[u32],
+        keep: u32,
+        limit: &mut u64,
+    ) -> u64 {
+        let account = self.account;
         let Ok(at) = self.column_index(archetype) else {
             return 0;
         };
@@ -459,6 +491,9 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         let mut kept = 0_u32;
         let mut given_back = 0_u64;
         for &slot in slots {
+            if *limit == 0 {
+                break;
+            }
             let Some(chunk) = usize::try_from(slot)
                 .ok()
                 .and_then(|slot| column.chunks.get_mut(slot))
@@ -466,14 +501,16 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
                 continue;
             };
             let chunk = chunk.get_mut();
-            if chunk.rows.capacity() == 0 && chunk.switches.capacity() == 0 {
+            if chunk.held() == 0 {
                 continue;
             }
             if kept < keep {
                 kept += 1;
                 continue;
             }
+            account.block_given_back(chunk.held());
             given_back = given_back.saturating_add(chunk.bytes());
+            *limit = limit.saturating_sub(chunk.bytes());
             chunk.rows = Vec::new();
             chunk.switches = Vec::new();
             chunk.switched_on = 0;
@@ -493,6 +530,22 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
             .flat_map(|column| column.chunks.iter())
             .map(|chunk| chunk.try_borrow().map_or(0, |chunk| chunk.bytes()))
             .fold(0, u64::saturating_add)
+    }
+}
+
+impl<T> Drop for DenseStore<T> {
+    /// The chunks still held go back to the account with the store.
+    fn drop(&mut self) {
+        for chunk in self
+            .columns
+            .iter_mut()
+            .flat_map(|column| column.chunks.iter_mut())
+        {
+            let held = chunk.get_mut().held();
+            if held > 0 {
+                self.account.block_given_back(held);
+            }
+        }
     }
 }
 
@@ -547,5 +600,46 @@ impl RowPlace {
     /// The slot of the chunk as an index.
     pub(super) fn slot_index(self) -> usize {
         usize::try_from(self.slot).unwrap_or(usize::MAX)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::identity::MachineId;
+
+    /// The bytes of a chunk of 64 rows of `MachineId` with a word of switches.
+    const CHUNK_BYTES: u64 = 64 * 4 + 8;
+
+    #[test]
+    fn chunks_counted_in_their_account() -> Result<(), EcsError> {
+        let account = t3dd_alloc::declare_account("test.ecs.chunks").map_err(|_| EcsError::Full)?;
+        let archetype = ArchetypeId(0);
+        let mut store = DenseStore::<MachineId>::new(true, account);
+        store.add_column(archetype, 6);
+        store.ensure_chunk(archetype, 0);
+        store.ensure_chunk(archetype, 2);
+        store.ensure_chunk(archetype, 0);
+        // One block per chunk that holds memory, counted once.
+        assert_eq!(account.stats().blocks, 2);
+        assert_eq!(account.stats().reserved_bytes, 2 * CHUNK_BYTES);
+        let mut all = u64::MAX;
+        let given = store.release_free(archetype, &[0, 1, 2], 0, &mut all);
+        assert_eq!(given, 2 * CHUNK_BYTES);
+        assert_eq!(account.stats().blocks, 0);
+        assert_eq!(account.stats().reserved_bytes, 0);
+        // A limit stops the release once reached: here after the first chunk.
+        store.ensure_chunk(archetype, 0);
+        store.ensure_chunk(archetype, 2);
+        let mut one_byte = 1_u64;
+        let given = store.release_free(archetype, &[0, 1, 2], 0, &mut one_byte);
+        assert_eq!(given, CHUNK_BYTES);
+        assert_eq!(one_byte, 0);
+        assert_eq!(account.stats().blocks, 1);
+        // What is left goes back with the store.
+        drop(store);
+        assert_eq!(account.stats().blocks, 0);
+        assert_eq!(account.stats().reserved_bytes, 0);
+        Ok(())
     }
 }

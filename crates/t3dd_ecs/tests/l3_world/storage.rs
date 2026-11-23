@@ -300,36 +300,75 @@ fn trim_gives_back_the_spare_chunks_past_the_reserve() -> Outcome {
     Ok(())
 }
 
-#[test]
-fn trim_keeps_reserve_when_memory_never_shrinks() -> Outcome {
+/// A world of 4 KiB chunks where memory never returns to the system, under `budget`, whose
+/// 1024 entities were all destroyed: its chunks emptied, still held.
+fn emptied_world(budget: u64) -> Result<World, EcsError> {
     let mut facts = facts(Some(128 * 1024));
     facts.returns_to_system = false;
+    facts.memory_budget_bytes = budget;
     let mut rules = t3dd_ecs::EcsRules::with_rules(facts);
     rules.chunk_target_bytes = 4096;
     let mut world = World::new(&test_types()?, &rules)?;
-    let entities = populate(&mut world, 1024)?;
-    for entity in &entities {
-        world.destroy_now(*entity)?;
+    for entity in populate(&mut world, 1024)? {
+        world.destroy_now(entity)?;
     }
+    Ok(world)
+}
+
+#[test]
+fn trim_keeps_reserve_when_memory_never_shrinks() -> Outcome {
+    // Under the budget: nothing would return to the system, so the reserve is kept.
+    let mut world = emptied_world(u64::MAX)?;
     let before = world.status()?.resident_bytes;
     let mut report = TrimReport::new();
     world.trim(TrimScope::All, &mut report)?;
-    // Under the budget: nothing would return to the system, so the reserve is kept.
     assert_eq!(report.total_bytes(), 0);
     assert_eq!(world.status()?.resident_bytes, before);
-    assert!(world.status()?.trim_kept_bytes > 0);
-    // Past the budget, what passes the reserve is given back.
-    let mut tight = rules;
-    tight.facts.memory_budget_bytes = 1;
-    let mut world = World::new(&test_types()?, &tight)?;
-    let entities = populate(&mut world, 1024)?;
-    for entity in &entities {
-        world.destroy_now(*entity)?;
-    }
+    assert_eq!(world.status()?.trim_kept_bytes, before);
+    // Far past the budget: everything past the spare chunks of each column goes back.
+    let mut world = emptied_world(1)?;
     let mut report = TrimReport::new();
     world.trim(TrimScope::All, &mut report)?;
-    assert!(report.total_bytes() > 0);
-    assert_eq!(world.status()?.trim_kept_bytes, 0);
+    let floor = world.status()?.resident_bytes;
+    assert!(report.total_bytes() >= before - floor);
+    assert!(floor < before);
+    assert_eq!(world.status()?.trim_kept_bytes, floor);
+    // Between the two: only what passes the budget goes back, the rest of the reserve stays.
+    let budget = floor + (before - floor) / 2;
+    let mut world = emptied_world(budget)?;
+    assert_eq!(world.status()?.resident_bytes, before);
+    let mut report = TrimReport::new();
+    world.trim(TrimScope::All, &mut report)?;
+    let after = world.status()?.resident_bytes;
+    assert!(
+        after <= budget,
+        "{after} bytes held past a budget of {budget}"
+    );
+    assert!(
+        after > floor,
+        "the whole reserve was given back: {after} bytes left"
+    );
+    assert_eq!(report.total_bytes(), before - after);
+    assert_eq!(world.status()?.trim_kept_bytes, after);
+    Ok(())
+}
+
+#[test]
+fn world_blocks_counted_in_their_accounts() -> Outcome {
+    let storage = t3dd_alloc::declare_account(t3dd_ecs::STORAGE_ACCOUNT)?;
+    let entities = t3dd_alloc::declare_account(t3dd_ecs::ENTITIES_ACCOUNT)?;
+    let mut world = World::new(&test_types()?, &rules_with_chunk(4096, 64))?;
+    populate(&mut world, 1000)?;
+    let mood = world.create_now(&mut Nothing)?;
+    world.insert_now(mood, Mood { level: 3.0 })?;
+    // Other worlds of the tests count in the same accounts at the same time: what this one
+    // holds is a floor of what they show.
+    let status = world.status()?;
+    assert!(storage.stats().blocks >= status.chunks);
+    assert!(storage.stats().reserved_bytes > 0);
+    assert!(entities.stats().blocks >= 1);
+    assert_eq!(storage.stats().name, "ecs.storage");
+    assert_eq!(entities.stats().name, "ecs.entities");
     Ok(())
 }
 
