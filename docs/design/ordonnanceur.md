@@ -3974,6 +3974,7 @@ change pas : elle n'a pas de cible, chaque crate choisit la sienne ; seul son co
 | 6 | `apply` suit pour chaque réglage le moment que dit le §9 : `conductor_class` tout de suite, tailles de pile et classes dédiées à la création du thread, `pin_workers` au repos de chaque worker (et quand la topologie change), `max_dedicated` tout de suite, le registre étant taillé au plus haut de sa plage ; un nombre n'est écrit qu'après une croissance réussie | §9 |
 | 7 | une mesure du rapport entre niveaux est toujours close : celui qui voit l'échéance passée la ferme (lecture vide ou coupée) ; un worker ne refuse de dormir que s'il a une place dans la mesure et ne l'a pas encore rejointe | §3.25 |
 | 8 | avec `task.frame_helps_background = never`, une tâche de fond posée par la famille de frame va à la file de fond de service | §3.13 |
+| 9 | précisions des corrections : un rapport de durée ne réveille le propriétaire du conseil de performance qu'à mi-file (jamais un réveil par frame), un changement de période ou de récepteur tout de suite ; un second qui attend la même tâche reçoit `task.wait_taken` ; `SchedulerConfig::arena_initial_bytes: Option<usize>` (`None` : la règle de `core.md`) ; un échec d'ouverture de compte mémoire rend `memory.accounts_full` | §3.23, §4, §9 |
 
 ## 16. Validation
 
