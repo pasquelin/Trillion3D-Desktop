@@ -219,8 +219,8 @@ fn field_code(
         let message = panic_text(&format!(
             "the color space `{}` of {label} is not a known one (`srgb`, `linear_srgb`, \
              `display_p3`, `linear_display_p3`, `rec2020_linear`, `rec2100_pq`, `rec2100_hlg`, \
-             `acescg`, `aces2065_1`, `cie_xyz_d65`); a space a project names is declared by a \
-             descriptor written by hand",
+             `acescg`, `aces2065_1`, `cie_xyz_d65`), nor a space a project names, \
+             `named:<key>` with a key in `[a-z][a-z0-9_]*` of 31 bytes at most",
             space.value()
         ));
         desc.extend(quote!(.with_color_space(

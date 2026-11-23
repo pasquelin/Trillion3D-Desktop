@@ -4,15 +4,16 @@
 use core::num::NonZeroU32;
 
 use t3dd_base::{
-    AssetId, ColorSpace, PhotometricUnit, Rate, RawHandle, StableId, Timecode, TimecodeFormat,
+    AssetId, ColorSpace, NameKey, PhotometricUnit, Rate, RawHandle, StableId, Timecode,
+    TimecodeFormat,
 };
 use t3dd_collections::{NameId, intern};
 use t3dd_math::{Quat, Vec3, WorldPosition};
 use t3dd_reflect::{
-    CellCoords, EditorDisplay, FieldFlags, FieldTexts, LengthRange, NumericRange, Reflect,
-    ReflectError, Reflected, TimecodeFormatSource, TypeKind, Unit, ValueKind, resolve_mut,
+    CellCoords, EditorDisplay, FieldDesc, FieldFlags, FieldTexts, LengthRange, NumericRange,
+    Reflect, ReflectError, Reflected, TimecodeFormatSource, TypeKind, Unit, ValueKind, resolve_mut,
+    shape_hash,
 };
-use t3dd_reflect_macros::Reflect;
 
 use crate::Outcome;
 use crate::transfer::transfer;
@@ -328,6 +329,38 @@ fn derived_values_read_and_write_by_rank() -> Outcome {
     mode.select_variant_with(4, &RawHandle::new(6, NonZeroU32::MIN))?;
     assert_eq!(mode, Mode::Aimed(RawHandle::new(6, NonZeroU32::MIN)));
     assert!(mode.field(0).is_some() && mode.field(1).is_none());
+    Ok(())
+}
+
+/// A grade in two spaces a project names.
+#[derive(Clone, Debug, PartialEq, Default, Reflect)]
+#[reflect(name = "demo.grade")]
+pub struct Grade {
+    #[reflect(color_space = "named:studio_log", editor(display = "color"))]
+    pub lift: [f32; 3],
+    #[reflect(color_space = "named:print_log")]
+    pub gain: [f32; 3],
+}
+
+#[test]
+fn named_color_space_accepted() -> Outcome {
+    let fields = Grade::TYPE_DESC.fields;
+    assert_eq!(
+        fields[0].color_space,
+        Some(ColorSpace::Named(NameKey::new("studio_log")?))
+    );
+    assert_eq!(
+        fields[1].color_space,
+        Some(ColorSpace::Named(NameKey::new("print_log")?))
+    );
+    // The space counts in the shape, by its name.
+    let lift_alone = [fields[0]];
+    let gain_renamed = [FieldDesc::of::<[f32; 3]>("lift")
+        .with_color_space(ColorSpace::Named(NameKey::new("print_log")?))];
+    assert_ne!(
+        shape_hash(TypeKind::Struct, ValueKind::Composite, &lift_alone, &[]),
+        shape_hash(TypeKind::Struct, ValueKind::Composite, &gain_renamed, &[])
+    );
     Ok(())
 }
 

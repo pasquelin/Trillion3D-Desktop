@@ -26,9 +26,10 @@
 //!   with the option `descriptions`.
 //! - **The catalog** of descriptors written out of the process (`export_catalog`), for an
 //!   isolated extension or a child process of a game, with its fingerprint.
-//! - **`#[derive(Reflect)]`** lives in `t3dd_reflect_macros` and writes what a person would
-//!   write by hand with the constructors of the descriptors; `derive_support` is what its
-//!   expansion names, hidden.
+//! - **`#[derive(Reflect)]`**, re-exported from `t3dd_reflect_macros`: `use
+//!   t3dd_reflect::Reflect` brings the trait and its derivation, which writes what a person
+//!   would write by hand with the constructors of the descriptors; `derive_support` is what
+//!   its expansion names, hidden.
 //!
 //! The provided types: booleans, integers, floats, `String`, `Option<T>`, `Vec<T>`,
 //! arrays; `NameId`, `StableId`, `Nanos`, `NanoDuration`, `TickIndex`, `RawHandle`,
@@ -39,12 +40,15 @@
 mod bounds;
 mod catalog;
 mod cell;
+#[cfg(doctest)]
+mod derive_refusals;
 #[doc(hidden)]
 pub mod derive_support;
 mod desc;
 mod error;
 mod path;
 mod pattern;
+mod pattern_syntax;
 mod provided;
 mod reader;
 mod reflect;
@@ -81,3 +85,7 @@ pub use text_form::is_text_key;
 pub use texts::{EditorDisplay, FieldTexts, TypeTexts, VariantTexts};
 pub use unit::Unit;
 pub use visit::ValueVisitor;
+
+/// Derives `Reflected` and `Reflect`: the static descriptor of a type and the reading and
+/// writing of its fields by rank. Its attributes are documented in `t3dd_reflect_macros`.
+pub use t3dd_reflect_macros::Reflect;

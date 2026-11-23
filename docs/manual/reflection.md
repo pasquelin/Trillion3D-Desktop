@@ -5,10 +5,11 @@ command, a group of settings — carries one static description: its stable name
 its fields, their bounds and units. The commands, the settings, the scene files, the network
 and the editor all read that one description. You write it once, with `#[derive(Reflect)]`.
 
-Your crate depends on `t3dd_reflect` and `t3dd_reflect_macros`.
+Your crate depends on `t3dd_reflect`: `use t3dd_reflect::Reflect` brings the trait and its
+derivation.
 
 ```rust
-use t3dd_reflect_macros::Reflect;
+use t3dd_reflect::Reflect;
 
 /// A body that falls.
 #[derive(Default, Reflect)]
@@ -41,7 +42,7 @@ pub struct RigidBody {
 | `length(a..=b)` | bounds of the length of a text or a list |
 | `pattern = "…"` | a pattern a text must match (a documented subset of JSON Schema patterns) |
 | `unit = "…"` | a unit of the closed list (`m`, `m/s`, `kg`, `lm`, `dB`, `samples`…); a count is `count(<noun>)`, for example `count(workers)` |
-| `color_space = "…"` | the space a color is written in (`srgb`, `linear_srgb`, `acescg`…); required on a field shown as a color |
+| `color_space = "…"` | the space a color is written in (`srgb`, `linear_srgb`, `acescg`…, or a space your project names, `named:studio_log`); required on a field shown as a color |
 | `text_key` | the text is a key that localisation resolves, never shown as is |
 | `timecode(format = "24000/1001", drop_frame = false)` or `timecode(format_field = "…")` | where the format of a time code comes from; a time code without it does not compile |
 | `read_only` | never written by a command or by the inspector |

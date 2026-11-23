@@ -9,8 +9,8 @@
 
 use core::marker::PhantomData;
 
-use t3dd_base::is_name_segment;
 pub use t3dd_base::{ColorSpace, Rate, TimecodeFormat};
+use t3dd_base::{NameKey, is_name_segment};
 
 use crate::desc::{FieldDesc, NumericRange, TypeDesc, TypeKind, ValueKind, VariantDesc};
 use crate::provided::BITS_64;
@@ -106,14 +106,13 @@ pub const fn checked_unit(text: &'static str, refusal: &'static str) -> Unit {
     }
 }
 
-/// The known color space of the text `text`; at compile time, a refusal that says
-/// `refusal`.
+/// The color space of the text `text`; at compile time, a refusal that says `refusal`.
 ///
 /// # Panics
 ///
-/// When the text is not a known color space: in a constant, a compile error.
+/// When the text is not a color space: in a constant, a compile error.
 pub const fn checked_color_space(text: &str, refusal: &'static str) -> ColorSpace {
-    match known_color_space(text) {
+    match color_space_of(text) {
         Some(space) => space,
         None => panic!("{}", refusal),
     }
@@ -170,9 +169,27 @@ const fn bound_as_float(bound: Bound) -> f64 {
     }
 }
 
-/// The known color space of the text `text` (`linear_srgb`); `None` for any other text, a
-/// space a project names included: a key of name is not built at compile time.
-pub const fn known_color_space(text: &str) -> Option<ColorSpace> {
+/// The prefix of the text of a space a project names, `named:<key>`: the text form of
+/// `t3dd_base`, which `color_spaces_read_as_the_foundation_reads_them` holds to it.
+const NAMED_SPACE_PREFIX: &[u8] = b"named:";
+
+/// The color space of the text `text`, as `ColorSpace::parse` reads it: a known space
+/// (`linear_srgb`), or a space a project names (`named:studio_log`), its key checked by
+/// `NameKey::new`. `None` for any other text.
+pub const fn color_space_of(text: &str) -> Option<ColorSpace> {
+    let bytes = text.as_bytes();
+    if bytes.len() > NAMED_SPACE_PREFIX.len() {
+        let (prefix, key) = bytes.split_at(NAMED_SPACE_PREFIX.len());
+        if same_bytes(prefix, NAMED_SPACE_PREFIX) {
+            return match core::str::from_utf8(key) {
+                Ok(key) => match NameKey::new(key) {
+                    Ok(key) => Some(ColorSpace::Named(key)),
+                    Err(_) => None,
+                },
+                Err(_) => None,
+            };
+        }
+    }
     let mut at = 0;
     while at < ColorSpace::KNOWN.len() {
         let space = ColorSpace::KNOWN[at];
@@ -346,6 +363,28 @@ mod tests {
     }
 
     #[test]
+    fn color_spaces_read_as_the_foundation_reads_them() {
+        for text in [
+            "linear_srgb",
+            "acescg",
+            "cie_xyz_d65",
+            "named:studio_log",
+            "named:a",
+            "named:",
+            "named:Studio",
+            "named:a.b",
+            "named",
+            "srgb2",
+            "",
+        ] {
+            assert_eq!(color_space_of(text), ColorSpace::parse(text).ok(), "{text}");
+        }
+        for known in ColorSpace::KNOWN {
+            assert_eq!(color_space_of(&known.to_string()), Some(known));
+        }
+    }
+
+    #[test]
     fn names_follow_the_grammar() {
         assert!(is_stable_name("physics.rigid_body"));
         assert!(is_stable_name("a.b.c2"));
@@ -360,12 +399,7 @@ mod tests {
         ] {
             assert!(!is_stable_name(refused), "{refused}");
         }
-        assert_eq!(
-            known_color_space("linear_srgb"),
-            Some(ColorSpace::LinearSrgb)
-        );
-        assert_eq!(known_color_space("named:studio"), None);
-        assert_eq!(known_color_space("srgb2"), None);
+        assert!(edited_together(ValueKind::Text));
         assert!(!edited_together(ValueKind::EntityHandle));
         assert!(edited_together(ValueKind::Text));
     }

@@ -12,8 +12,7 @@ use t3dd_base::{
 };
 use t3dd_collections::NameId;
 use t3dd_math::{Vec3, WorldPosition};
-use t3dd_reflect::CellCoords;
-use t3dd_reflect_macros::Reflect;
+use t3dd_reflect::{CellCoords, Reflect};
 
 use crate::handwritten::{FILM, MIDNIGHT, SixLists};
 
