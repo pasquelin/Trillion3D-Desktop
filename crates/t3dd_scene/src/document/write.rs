@@ -5,14 +5,15 @@
 //! canonical writer. A document opened and written without a change gives the bytes it was
 //! read from, when they were canonical.
 
-use t3dd_base::{STABLE_ID_TEXT_BYTES, StableId};
+use t3dd_base::STABLE_ID_TEXT_BYTES;
 
 use t3dd_reflect::TypeDesc;
 
 use crate::document::read::RECORD_KEYS;
 use crate::document::splice::splice_unknown;
 use crate::document::store::{
-    CommentEntry, Document, KeptEntry, NONE, ObjectRecord, UnknownEntry, flag, slot_of,
+    CommentEntry, Document, KeptEntry, NONE, ObjectRecord, UnknownEntry, flag, id_text, slice,
+    slot_of,
 };
 use crate::document::syntax_copy::{
     copy_entry, copy_entry_comments, copy_object_comments, copy_table, shape_of,
@@ -297,17 +298,6 @@ impl DocumentWriter {
             *slot = *table;
         }
     }
-}
-
-/// The entries of `range` of `list`.
-fn slice<T>(list: &[T], (start, end): (u32, u32)) -> &[T] {
-    list.get(start as usize..end as usize).unwrap_or_default()
-}
-
-/// Writes the text of `id` into a buffer.
-fn id_text(id: StableId, out: &mut [u8; STABLE_ID_TEXT_BYTES]) -> &str {
-    id.write_text(out);
-    core::str::from_utf8(out).unwrap_or_default()
 }
 
 /// Gives the component block just written the comments of its type: those of its header,

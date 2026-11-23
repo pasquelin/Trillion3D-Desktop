@@ -102,13 +102,9 @@ fn enter(
             TypeKind::Enum => {
                 let variant = desc.variants.get(step)?;
                 let found = table_value(value, span, variant.name)?;
-                // Fields by rank are named by their rank: one is written as that field, more
-                // as a list; named fields as a table.
-                let level = if variant
-                    .fields
-                    .first()
-                    .is_some_and(|first| first.name == "0")
-                {
+                // Fields by rank: one is written as that field, more as a list; named fields
+                // as a table. The same test as the writer of components.
+                let level = if variant.kind == TypeKind::Tuple {
                     Level::Ranked(variant.fields)
                 } else {
                     Level::Fields(variant.fields)

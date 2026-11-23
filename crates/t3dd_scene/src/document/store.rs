@@ -7,9 +7,9 @@
 
 use core::num::NonZeroU32;
 
-use t3dd_base::{FieldPath, RawHandle, StableId};
+use t3dd_base::{FieldPath, RawHandle, STABLE_ID_TEXT_BYTES, StableId};
 use t3dd_collections::FastMap;
-use t3dd_ecs::{ComponentKey, DetachedColumn};
+use t3dd_ecs::{ComponentKey, DetachedColumn, EcsError, FrozenTypes};
 use t3dd_reflect::Reflect;
 
 use crate::format::syntax::SourceTree;
@@ -457,9 +457,7 @@ impl Document {
             .record(slot)
             .and_then(|record| self.aux_of(record))
             .map_or((0, 0), |aux| aux.kept);
-        self.kept
-            .get(range.0 as usize..range.1 as usize)
-            .unwrap_or_default()
+        slice(&self.kept, range)
             .iter()
             .map(|kept| (kept.reason, self.text(kept.type_name), self.text(kept.text)))
     }
@@ -475,9 +473,7 @@ impl Document {
             .record(slot)
             .and_then(|record| self.aux_of(record))
             .map_or((0, 0), |aux| aux.unknown);
-        self.unknown
-            .get(range.0 as usize..range.1 as usize)
-            .unwrap_or_default()
+        slice(&self.unknown, range)
             .iter()
             .filter(move |unknown| unknown.key == key)
             .map(|unknown| (self.text(unknown.name), self.text(unknown.text)))
@@ -522,9 +518,7 @@ impl Document {
     }
 
     pub(crate) fn links_of(&self, record: &ObjectRecord) -> &[Link] {
-        self.links
-            .get(record.links.0 as usize..record.links.1 as usize)
-            .unwrap_or_default()
+        slice(&self.links, record.links)
     }
 
     pub(crate) fn aux_of(&self, record: &ObjectRecord) -> Option<&ObjectAux> {
@@ -546,6 +540,37 @@ impl Document {
             .get(usize::from(key.raw()))
             .and_then(Option::as_ref)
     }
+
+    /// The column of `key`, made at its first value.
+    pub(crate) fn column_mut(
+        &mut self,
+        types: &FrozenTypes,
+        key: ComponentKey,
+    ) -> Result<&mut Column, EcsError> {
+        let index = usize::from(key.raw());
+        if self.columns.len() <= index {
+            self.columns.resize_with(index + 1, || None);
+        }
+        let slot = self.columns.get_mut(index).ok_or(EcsError::UnknownType)?;
+        if slot.is_none() {
+            *slot = Some(Column {
+                values: types.decl(key)?.detached(),
+                owners: Vec::new(),
+            });
+        }
+        slot.as_mut().ok_or(EcsError::UnknownType)
+    }
+}
+
+/// The entries of `range` of `list`.
+pub(crate) fn slice<T>(list: &[T], (start, end): (u32, u32)) -> &[T] {
+    list.get(start as usize..end as usize).unwrap_or_default()
+}
+
+/// Writes the text of `id` into a buffer.
+pub(crate) fn id_text(id: StableId, out: &mut [u8; STABLE_ID_TEXT_BYTES]) -> &str {
+    id.write_text(out);
+    core::str::from_utf8(out).unwrap_or_default()
 }
 
 /// The slot of the record at `at`.

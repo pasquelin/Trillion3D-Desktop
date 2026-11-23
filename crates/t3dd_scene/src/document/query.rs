@@ -3,9 +3,11 @@
 //! name among siblings, the stable path of an element of a screen, the order key of a new
 //! sibling, the objects of a key of source.
 
+use core::fmt::Write as _;
+
 use t3dd_base::{BaseError, STABLE_ID_TEXT_BYTES};
 
-use crate::document::store::{Document, NONE, ObjectSlot, flag};
+use crate::document::store::{Document, NONE, ObjectSlot, flag, id_text};
 use crate::identity::{
     LookupError, ObjectRef, OrderPlacement, order_key_between, path_segments, segment_is,
     write_segment,
@@ -33,8 +35,7 @@ impl Document {
     pub fn write_stable_path(&self, slot: ObjectSlot, out: &mut String) {
         let mut text = [0_u8; STABLE_ID_TEXT_BYTES];
         if let Some(key) = self.key() {
-            key.0.write_text(&mut text);
-            out.push_str(core::str::from_utf8(&text).unwrap_or_default());
+            out.push_str(id_text(key.0, &mut text));
         }
         let mut chain = Vec::new();
         let mut at = self.at(slot).unwrap_or(NONE);
@@ -42,10 +43,9 @@ impl Document {
             chain.push(record.id);
             at = record.parent;
         }
-        for id in chain.iter().rev() {
+        for &id in chain.iter().rev() {
             out.push('/');
-            id.write_text(&mut text);
-            out.push_str(core::str::from_utf8(&text).unwrap_or_default());
+            out.push_str(id_text(id, &mut text));
         }
     }
 
@@ -144,9 +144,8 @@ impl Document {
             return;
         }
         let number = (2..).find(|&number| !taken.get(number).copied().unwrap_or(false));
-        out.push_str(stem);
-        out.push(' ');
-        out.push_str(&number.unwrap_or(2).to_string());
+        // Writing to a `String` never fails.
+        let _ = write!(out, "{stem} {}", number.unwrap_or(2));
     }
 
     /// Writes into `out` an order key for a new child of `parent` (`None`: a root), placed
@@ -203,8 +202,7 @@ impl Document {
             write_segment(self.text(record.name), out);
         } else {
             let mut text = [0_u8; STABLE_ID_TEXT_BYTES];
-            record.id.write_text(&mut text);
-            out.push_str(core::str::from_utf8(&text).unwrap_or_default());
+            out.push_str(id_text(record.id, &mut text));
         }
     }
 
@@ -217,8 +215,7 @@ impl Document {
             segment_is(segment, self.text(record.name))
         } else {
             let mut text = [0_u8; STABLE_ID_TEXT_BYTES];
-            record.id.write_text(&mut text);
-            segment == core::str::from_utf8(&text).unwrap_or_default()
+            segment == id_text(record.id, &mut text)
         }
     }
 }

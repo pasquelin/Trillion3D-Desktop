@@ -66,21 +66,24 @@ pub(crate) fn copy_table(from: &SourceTree, table: &Table, to: &mut SourceTree) 
 /// Gives the keys table of the object being built in `to` the comments of the keys table
 /// `keys` of `from`, and its `id` entry those of the entry `id` there.
 pub(crate) fn copy_object_comments(from: &SourceTree, keys: &Table, to: &mut SourceTree) {
+    // The keys table of the object being built: its first table.
+    let Some(first) = to
+        .open_object
+        .and_then(|open| to.objects.get(open as usize))
+        .map(|object| object.tables.0)
+    else {
+        return;
+    };
     let leading = copy_comments(from, keys.leading, to);
     let trailing = copy_comment(from, keys.trailing, to);
-    if let Some(open) = to.open_object
-        && let Some(first) = to.objects.get(open as usize).map(|object| object.tables.0)
-        && let Some(table) = to.tables.get_mut(first as usize)
-    {
+    if let Some(table) = to.tables.get_mut(first as usize) {
         table.leading = leading;
         table.trailing = trailing;
     }
     if let Some(id) = from.entry(keys, "id").copied() {
         let leading = copy_comments(from, id.leading, to);
         let trailing = copy_comment(from, id.trailing, to);
-        if let Some(open) = to.open_object
-            && let Some(first) = to.objects.get(open as usize).map(|object| object.tables.0)
-            && let Some(at) = to.tables.get(first as usize).map(|table| table.entries.0)
+        if let Some(at) = to.tables.get(first as usize).map(|table| table.entries.0)
             && let Some(entry) = to.entries.get_mut(at as usize)
         {
             entry.leading = leading;

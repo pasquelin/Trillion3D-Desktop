@@ -14,10 +14,12 @@ use crate::document::Document;
 use crate::document::error::DocumentError;
 use crate::document::read::{link_child, unlink_child};
 use crate::document::store::{
-    Column, DocumentKey, Link, NONE, ObjectAux, ObjectRecord, ObjectSlot, flag, slot_of,
+    DocumentKey, Link, NONE, ObjectAux, ObjectRecord, ObjectSlot, TextRange, flag, id_text,
+    slot_of,
 };
 use crate::document::syntax_copy::copy_object;
 use crate::document::walk::{holds_entities, map_handles};
+use crate::format::syntax::value::to_u32;
 use crate::format::syntax::{DocumentClass, DocumentFormat, SourceTree};
 
 impl Document {
@@ -31,10 +33,7 @@ impl Document {
         document.head.begin_head();
         document.head.push_text("format", &text);
         let mut id = [0_u8; t3dd_base::STABLE_ID_TEXT_BYTES];
-        key.0.write_text(&mut id);
-        document
-            .head
-            .push_text("id", core::str::from_utf8(&id).unwrap_or_default());
+        document.head.push_text("id", id_text(key.0, &mut id));
         document
     }
 
@@ -47,27 +46,42 @@ impl Document {
         name: Option<&str>,
         order: &str,
     ) -> Result<ObjectSlot, DocumentError> {
-        if self.index.contains_key(&id) {
-            return Err(DocumentError::IdTaken(id));
-        }
+        self.id_free(id)?;
         let parent_at = match parent {
             Some(parent) => self.at(parent).ok_or(DocumentError::Stale)?,
             None => NONE,
         };
-        let mut flags = flag::LIVE;
-        let name = match name {
-            Some(name) => {
-                flags |= flag::NAMED;
-                self.store_text(name)
-            }
-            None => self.store_text(""),
-        };
+        let name = name.map(|name| self.store_text(name));
         let order = self.store_text(order);
-        let links = u32::try_from(self.links.len()).unwrap_or(NONE);
+        self.insert_record(id, parent_at, name, order)
+    }
+
+    /// Refused when the identity `id` is already an object.
+    fn id_free(&self, id: StableId) -> Result<(), DocumentError> {
+        if self.index.contains_key(&id) {
+            return Err(DocumentError::IdTaken(id));
+        }
+        Ok(())
+    }
+
+    /// Adds the object `id`, its identity free, under the record `parent_at` (`NONE`: a
+    /// root), its name and its order key already in the texts of the document.
+    fn insert_record(
+        &mut self,
+        id: StableId,
+        parent_at: u32,
+        name: Option<TextRange>,
+        order: TextRange,
+    ) -> Result<ObjectSlot, DocumentError> {
+        let flags = match name {
+            Some(_) => flag::LIVE | flag::NAMED,
+            None => flag::LIVE,
+        };
+        let links = to_u32(self.links.len());
         let mut record = ObjectRecord {
             id,
             revision: self.revision,
-            name,
+            name: name.unwrap_or_default(),
             order,
             parent: parent_at,
             first_child: NONE,
@@ -87,7 +101,7 @@ impl Document {
                 at
             }
             None => {
-                let at = u32::try_from(self.records.len()).map_err(|_| EcsError::Full)?;
+                let at = to_u32(self.records.len());
                 if at == NONE {
                     return Err(DocumentError::Ecs(EcsError::Full));
                 }
@@ -235,12 +249,13 @@ impl Document {
         unlink_child(self, top);
         self.remove_descendants(parent, size);
         for &at in &subtree {
-            let keys: Vec<ComponentKey> = self
+            // From the last component: each one taken off leaves the others in place.
+            while let Some(key) = self
                 .records
                 .get(at as usize)
-                .map(|record| self.links_of(record).iter().map(|link| link.key).collect())
-                .unwrap_or_default();
-            for key in keys {
+                .and_then(|record| self.links_of(record).last())
+                .map(|link| link.key)
+            {
                 self.drop_component(at, key)?;
             }
             self.free_record(at);
@@ -297,13 +312,17 @@ impl Document {
             } else {
                 placed.get(&record.parent).copied().unwrap_or(parent_at)
             };
-            let name = self.name(slot_of(at as usize, &record)).map(str::to_owned);
-            let order = self.text(record.order).to_owned();
-            let parent_slot = self.slot_at(under);
-            let copy = self.insert_object(new_id, parent_slot, name.as_deref(), &order)?;
+            // The texts never change in place: the copy shares the name and the order key.
+            let name = record.has(flag::NAMED).then_some(record.name);
+            self.id_free(new_id)?;
+            let copy = self.insert_record(new_id, under, name, record.order)?;
             let copy_at = copy.raw().index();
             placed.insert(at, copy_at);
-            for link in self.links_of(&record).to_vec() {
+            // The links only grow at their end: the range of the source stays where it is.
+            for index in record.links.0..record.links.1 {
+                let Some(&link) = self.links.get(index as usize) else {
+                    continue;
+                };
                 self.copy_component(copy_at, link, types, &mut buffers)?;
             }
             self.copy_aux(&record, copy_at, new_id, &mut buffers.syntax);
@@ -365,43 +384,17 @@ impl Document {
         }
     }
 
-    /// The column of `key`, made at its first value.
-    fn column_mut(
-        &mut self,
-        types: &FrozenTypes,
-        key: ComponentKey,
-    ) -> Result<&mut Column, EcsError> {
-        let index = usize::from(key.raw());
-        if self.columns.len() <= index {
-            self.columns.resize_with(index + 1, || None);
-        }
-        let slot = self.columns.get_mut(index).ok_or(EcsError::UnknownType)?;
-        if slot.is_none() {
-            *slot = Some(Column {
-                values: types.decl(key)?.detached(),
-                owners: Vec::new(),
-            });
-        }
-        slot.as_mut().ok_or(EcsError::UnknownType)
-    }
-
     /// Adds `link` to the components of the record `at`; its range moves to the end of the
     /// links when another lies after it.
     fn push_link(&mut self, at: u32, link: Link) {
         let Some((start, end)) = self.records.get(at as usize).map(|record| record.links) else {
             return;
         };
-        let last = u32::try_from(self.links.len()).unwrap_or(NONE);
+        let last = to_u32(self.links.len());
         let (start, end) = if end == last {
             (start, end)
         } else {
-            let moved = self
-                .links
-                .get(start as usize..end as usize)
-                .unwrap_or_default()
-                .to_vec();
-            self.links.extend_from_slice(&moved);
-            (last, last + (end - start))
+            copy_within(&mut self.links, (start, end))
         };
         self.links.push(link);
         if let Some(record) = self.records.get_mut(at as usize) {
@@ -581,11 +574,11 @@ impl Document {
 
 /// Appends a copy of the entries `range` of `list` to it; the range of the copy.
 fn copy_within<T: Clone>(list: &mut Vec<T>, (start, end): (u32, u32)) -> (u32, u32) {
-    let from = u32::try_from(list.len()).unwrap_or(NONE);
+    let from = to_u32(list.len());
     if start < end && end as usize <= list.len() {
         list.extend_from_within(start as usize..end as usize);
     }
-    (from, u32::try_from(list.len()).unwrap_or(NONE))
+    (from, to_u32(list.len()))
 }
 
 /// The buffers of one copy of objects.
