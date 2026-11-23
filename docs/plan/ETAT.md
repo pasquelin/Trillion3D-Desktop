@@ -491,8 +491,10 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
       moteur ;
     - `reglages-L1` (`t3dd_settings`) : **fusionné** après trois tours et deux passages de
       conformité (amendements `reglages.md` 3 à 10, `core.md` 22) ; `SettingsRegistry::schema`
-      reste à écrire ; `reglages-L2` (macros) : trois tours et la conformité
-      (`reglages.md` amendements 11 et 12) ; tests des refus en ajout ; `scene-L2` (document,
+      reste à écrire ; `reglages-L2` (macros) : **fusionné** (`cab93966`) après trois
+      tours et la conformité (`reglages.md` amendements 11 et 12) ; les tests des refus, ajoutés
+      après la conformité, relus par l'agent qui conduit ; `reglages-L3`, `L4`, `commandes-L2` et
+      `core-LT3` attendent `commandes-L1` ; `scene-L2` (document,
       identités, index) en écriture ;
     - `frame-L1` (temps et pistes) : **fusionné** après trois tours et la conformité (`frame.md`
       amendements 4 à 6) ; à `frame-L6` : déclarer les réglages et cibles de l'horloge, et le test
