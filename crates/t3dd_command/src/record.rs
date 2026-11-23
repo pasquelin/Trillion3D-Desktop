@@ -457,6 +457,7 @@ pub struct ScriptRun {
     script: Script,
     next: usize,
     start: Option<u64>,
+    /// The calls given and not answered, with the rank of their line in `script.lines`.
     waiting: Vec<(InvocationId, usize)>,
     results: Vec<LineResult>,
     stopped: Option<CommandError>,
@@ -523,12 +524,13 @@ impl ScriptRun {
         let start = *self.start.get_or_insert(tick.0);
         let elapsed = tick.0.saturating_sub(start);
         while let Some(line) = self.script.lines.get(self.next) {
+            let rank = self.next;
             match line {
                 ScriptLine::Checkpoint(checkpoint) => {
                     if self.asap || checkpoint.at <= elapsed {
                         self.next += 1;
-                        let ScriptLine::Checkpoint(checkpoint) = &self.script.lines[self.next - 1]
-                        else {
+                        // Borrowed again: the borrow given back must not be the loop's.
+                        let ScriptLine::Checkpoint(checkpoint) = &self.script.lines[rank] else {
                             return None;
                         };
                         return Some(checkpoint);
@@ -544,7 +546,6 @@ impl ScriptRun {
                     if early {
                         return None;
                     }
-                    let call = call.clone();
                     self.next += 1;
                     let mut request =
                         CallRequest::json(&call.name, &call.args).on(TrackId::from_raw(call.track));
@@ -553,12 +554,8 @@ impl ScriptRun {
                         ..stamp
                     });
                     match registry.call(&mut self.source, request) {
-                        CallTicket::Queued(invocation) => {
-                            self.waiting.push((invocation, call.line))
-                        }
-                        CallTicket::Ready(envelope) => {
-                            self.collect_line(registry, &envelope, call.line)
-                        }
+                        CallTicket::Queued(invocation) => self.waiting.push((invocation, rank)),
+                        CallTicket::Ready(envelope) => self.collect_line(registry, &envelope, rank),
                     }
                 }
             }
@@ -616,19 +613,16 @@ impl ScriptRun {
         true
     }
 
-    fn collect_line(&mut self, registry: &Registry, envelope: &Envelope, line: usize) {
+    /// Keeps the result of the call of the line of rank `rank` in `script.lines`.
+    fn collect_line(&mut self, registry: &Registry, envelope: &Envelope, rank: usize) {
         let json = envelope.to_json(registry);
-        let expected = self
-            .script
-            .lines
-            .iter()
-            .find_map(|candidate| match candidate {
-                ScriptLine::Call(call) if call.line == line => call.expect.clone(),
-                _ => None,
-            });
+        let (line, expected) = match self.script.lines.get(rank) {
+            Some(ScriptLine::Call(call)) => (call.line, call.expect.as_ref()),
+            _ => (0, None),
+        };
         let differs = expected.is_some_and(|expected| {
             serde_json::from_str::<Value>(&json)
-                .map(|value| value["result"] != expected)
+                .map(|value| value["result"] != *expected)
                 .unwrap_or(true)
         });
         if envelope.status == Status::Failed && self.stop_on_error {

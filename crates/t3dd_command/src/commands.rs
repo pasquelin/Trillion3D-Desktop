@@ -3,6 +3,8 @@
 //! `gesture`, `backup`, `persist` and `play`. Declared by hand, as the macros would write
 //! them; the facade adds `CORE_SET` to the registry at its step `declare`.
 
+use core::sync::atomic::AtomicU32;
+
 use t3dd_base::{PlayerId, TrackId};
 use t3dd_reflect::{FieldFlags, NumericRange, Reflect, Reflected, value_as, value_as_mut};
 
@@ -11,6 +13,7 @@ use crate::context::{ControlCtx, EditCtx, ObserveCtx, PersistCtx};
 use crate::decl::{
     Applied, CommandDecl, CommandSet, Entry, Example, HandlerResult, Phase, Plan, TopicDecl,
 };
+use crate::envelope::Status;
 use crate::error::{CommandError, built};
 use crate::gate::MAIN_TRACK;
 use crate::history::{OpenDocuments, UndoRequest, selective_blocked, unknown_document};
@@ -43,6 +46,14 @@ fn track_of(track: Option<u32>) -> TrackId {
     track
         .and_then(|track| u16::try_from(track).ok())
         .map_or(MAIN_TRACK, TrackId::from_raw)
+}
+
+/// The size of a page asked: `default` when 0, at most `max`.
+fn page_limit(asked: u32, default: &AtomicU32, max: &AtomicU32) -> u32 {
+    match asked {
+        0 => LiveSettings::get(default),
+        asked => asked.min(LiveSettings::get(max)),
+    }
 }
 
 reflected_struct! {
@@ -109,11 +120,26 @@ fn command_list(
     ctx: &mut ObserveCtx<'_>,
 ) -> HandlerResult {
     let args = args::<ListArgs>(raw)?;
+    let ctx: &ObserveCtx<'_> = ctx;
     let registry = ctx.registry();
-    let limit_max = LiveSettings::get(&registry.live.list_limit_max);
-    let limit = match args.limit {
-        0 => LiveSettings::get(&registry.live.list_limit),
-        limit => limit.min(limit_max),
+    let limit = page_limit(
+        args.limit,
+        &registry.live.list_limit,
+        &registry.live.list_limit_max,
+    );
+    // The greying reads the availability the gate reads: the same function, the same code,
+    // the same reason. Asked only of the commands the filters keep.
+    let unavailable = |decl: &CommandDecl, module: &str| {
+        if !module.is_empty() && registry.module_on(module) == Some(false) {
+            Some(format!(
+                "{}: the module {module} is off",
+                codes::MODULE_OFF.as_str()
+            ))
+        } else {
+            decl.available
+                .and_then(|available| available(ctx).err())
+                .map(|error| format!("{}: {}", error.code().as_str(), error.0))
+        }
     };
     let mut page = ListResult::default();
     let mut rank = 0_u32;
@@ -124,19 +150,6 @@ fn command_list(
                 u32::try_from(id).unwrap_or(u32::MAX),
             ))
             .unwrap_or_default();
-        // The greying reads the availability the gate reads: the same function, the same
-        // code, the same reason.
-        let unavailable = if !module.is_empty() && registry.module_on(module) == Some(false) {
-            Some(format!(
-                "{}: the module {module} is off",
-                codes::MODULE_OFF.as_str()
-            ))
-        } else {
-            decl.available
-                .and_then(|available| available(ctx).err())
-                .map(|error| format!("{}: {}", error.code().as_str(), error.0))
-        };
-        let available = unavailable.is_none();
         let keep = args
             .domain
             .as_deref()
@@ -145,9 +158,8 @@ fn command_list(
             && args
                 .effect
                 .as_deref()
-                .is_none_or(|effect| effect == decl.effect().as_str())
-            && (!args.available_only || available);
-        if !keep {
+                .is_none_or(|effect| effect == decl.effect().as_str());
+        if !keep || (args.available_only && unavailable(decl, module).is_some()) {
             continue;
         }
         rank += 1;
@@ -158,6 +170,11 @@ fn command_list(
             page.next_cursor = rank - 1;
             break;
         }
+        let unavailable = if args.available_only {
+            None
+        } else {
+            unavailable(decl, module)
+        };
         page.commands.push(IndexEntry {
             name: decl.name.to_owned(),
             summary: if registry.catalog.texts {
@@ -168,7 +185,7 @@ fn command_list(
             effect: decl.effect().as_str().to_owned(),
             phase: decl.phase.as_str().to_owned(),
             module: module.to_owned(),
-            available,
+            available: unavailable.is_none(),
             reason: unavailable.unwrap_or_default(),
         });
     }
@@ -213,10 +230,11 @@ fn command_search(
 ) -> HandlerResult {
     let args = args::<SearchArgs>(raw)?;
     let registry = ctx.registry();
-    let limit = match args.limit {
-        0 => LiveSettings::get(&registry.live.list_limit),
-        limit => limit.min(LiveSettings::get(&registry.live.list_limit_max)),
-    };
+    let limit = page_limit(
+        args.limit,
+        &registry.live.list_limit,
+        &registry.live.list_limit_max,
+    );
     let hits = registry
         .search
         .search(&args.query, usize::try_from(limit).unwrap_or(usize::MAX));
@@ -490,10 +508,11 @@ fn session_list_calls(
                 .map_or_else(String::new, |decl| decl.name.to_owned()),
             tick: call.tick,
             rank: call.rank,
-            status: ["done", "unchanged", "failed", "pending"]
+            // The record keeps the status by its rank in `Status`.
+            status: [Status::Done, Status::Unchanged, Status::Failed]
                 .get(usize::from(call.status))
-                .copied()
-                .unwrap_or("pending")
+                .map_or(Status::Pending, |status| *status)
+                .as_str()
                 .to_owned(),
         });
     }
@@ -817,10 +836,11 @@ fn event_read(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'_>
     let args = args::<EventArgs>(raw)?;
     let registry = ctx.registry();
     let topics = topics_of(registry, &args.topics)?;
-    let limit = match args.limit {
-        0 => LiveSettings::get(&registry.live.event_read_limit),
-        limit => limit.min(LiveSettings::get(&registry.live.event_read_limit_max)),
-    };
+    let limit = page_limit(
+        args.limit,
+        &registry.live.event_read_limit,
+        &registry.live.event_read_limit_max,
+    );
     let read = registry.read_events(
         &topics,
         args.after,
@@ -995,11 +1015,13 @@ fn document_of(text: &str) -> Result<DocumentId, CommandError> {
     DocumentId::parse(text).map_err(|_| unknown_document())
 }
 
-fn history_list(
+/// Writes into `out` the steps of the document of `raw`, every one or only `wanted`.
+fn history_steps(
     raw: &dyn Reflect,
     out: &mut dyn Reflect,
     ctx: &mut ObserveCtx<'_>,
-) -> HandlerResult {
+    wanted: Option<u64>,
+) -> Result<(), CommandError> {
     let document = document_of(&args::<HistoryArgs>(raw)?.document)?;
     let steps = ctx
         .site
@@ -1010,6 +1032,9 @@ fn history_list(
     let (list, applied) = steps.steps(document).ok_or_else(unknown_document)?;
     let page = result::<HistoryPage>(out)?;
     for (rank, step) in list.iter().enumerate() {
+        if wanted.is_some_and(|wanted| step.number.0 != wanted) {
+            continue;
+        }
         page.steps.push(StepEntry {
             step: step.number.0,
             command: step.label.to_owned(),
@@ -1018,6 +1043,15 @@ fn history_list(
             applied: rank < applied,
         });
     }
+    Ok(())
+}
+
+fn history_list(
+    raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut ObserveCtx<'_>,
+) -> HandlerResult {
+    history_steps(raw, out, ctx, None)?;
     Ok(Applied::Done)
 }
 
@@ -1026,12 +1060,11 @@ fn history_get(
     out: &mut dyn Reflect,
     ctx: &mut ObserveCtx<'_>,
 ) -> HandlerResult {
-    let args = args::<HistoryArgs>(raw)?;
-    let wanted = args.step.ok_or_else(crate::history::unknown_step)?;
-    history_list(raw, out, ctx)?;
-    let page = result::<HistoryPage>(out)?;
-    page.steps.retain(|step| step.step == wanted);
-    if page.steps.is_empty() {
+    let wanted = args::<HistoryArgs>(raw)?
+        .step
+        .ok_or_else(crate::history::unknown_step)?;
+    history_steps(raw, out, ctx, Some(wanted))?;
+    if result::<HistoryPage>(out)?.steps.is_empty() {
         return Err(crate::history::unknown_step());
     }
     Ok(Applied::Done)
@@ -1258,14 +1291,23 @@ fn path_of(text: &str) -> Result<StoragePath, CommandError> {
     })
 }
 
+/// The kept copies of `path`, newest first.
+fn copies_newest_first(
+    storage: &mut persist::StorageCalls<'_>,
+    path: &StoragePath,
+) -> Result<Vec<StoragePath>, CommandError> {
+    let mut copies = persist::copies_of(storage, path)?;
+    copies.reverse();
+    Ok(copies)
+}
+
 fn backup_list(
     raw: &dyn Reflect,
     out: &mut dyn Reflect,
     ctx: &mut ObserveCtx<'_>,
 ) -> HandlerResult {
     let path = path_of(&args::<BackupArgs>(raw)?.path)?;
-    let mut copies = persist::copies_of(&mut ctx.site().files()?, &path)?;
-    copies.reverse();
+    let copies = copies_newest_first(&mut ctx.site().files()?, &path)?;
     result::<BackupList>(out)?.copies = copies.iter().map(StoragePath::to_text).collect();
     Ok(Applied::Done)
 }
@@ -1277,8 +1319,7 @@ fn backup_restore(
 ) -> HandlerResult {
     let args = args::<BackupArgs>(raw)?;
     let path = path_of(&args.path)?;
-    let mut copies = persist::copies_of(&mut ctx.files()?, &path)?;
-    copies.reverse();
+    let copies = copies_newest_first(&mut ctx.files()?, &path)?;
     let rank = usize::try_from(args.copy.max(1) - 1).unwrap_or(usize::MAX);
     let copy = copies.get(rank).ok_or_else(|| {
         CommandError::new(
@@ -1516,17 +1557,10 @@ fn play_binding_get(
 }
 
 /// The plan of a command whose effect is described by its name: what it would change.
-fn plan_by_name(raw: &dyn Reflect, ctx: &mut ObserveCtx<'_>) -> Result<Plan, CommandError> {
-    let _ = ctx;
-    let mut changes = Vec::new();
-    let mut fields = String::new();
-    if let Ok(text) = serde_json::to_string(&t3dd_reflect::ValueToSerde(raw)) {
-        fields = text;
-    }
-    changes.push(fields);
+fn plan_by_name(raw: &dyn Reflect, _ctx: &mut ObserveCtx<'_>) -> Result<Plan, CommandError> {
     Ok(Plan {
         summary: "the command would apply as asked".to_owned(),
-        changes,
+        changes: vec![serde_json::to_string(&t3dd_reflect::ValueToSerde(raw)).unwrap_or_default()],
         ..Plan::default()
     })
 }

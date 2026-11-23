@@ -95,6 +95,16 @@ struct JobSlot {
     outcome: BoundedQueue<Box<Envelope>>,
 }
 
+impl JobSlot {
+    /// Keeps `envelope` as the final envelope of the job, in place of the one kept before.
+    fn keep_outcome(&self, envelope: Box<Envelope>) {
+        drop(self.outcome.pop());
+        if let Err(envelope) = self.outcome.push(envelope) {
+            drop(envelope);
+        }
+    }
+}
+
 /// The table of jobs: fixed places, a state word each.
 pub(crate) struct JobTable {
     slots: Box<[JobSlot]>,
@@ -603,7 +613,7 @@ impl Registry {
             drop(task);
             return JobPoll::Parked;
         }
-        if task_woken(slot)
+        if slot.storage_woken.load(Ordering::Acquire)
             && !slot.pause.load(Ordering::Acquire)
             && let Some(task) = slot.parked.pop()
         {
@@ -661,10 +671,7 @@ impl Registry {
             return;
         };
         slot.progress.store(PERMILLE_DONE, Ordering::Release);
-        drop(slot.outcome.pop());
-        if let Err(copy) = slot.outcome.push(Box::new(envelope.duplicate())) {
-            drop(copy);
-        }
+        slot.keep_outcome(Box::new(envelope.duplicate()));
         let state = if envelope.status == Status::Failed {
             JobState::Failed
         } else {
@@ -701,11 +708,7 @@ impl Registry {
         );
         task.envelope.args = None;
         slot.progress.store(PERMILLE_DONE, Ordering::Release);
-        let copy = Box::new(task.envelope.duplicate());
-        drop(slot.outcome.pop());
-        if let Err(copy) = slot.outcome.push(copy) {
-            drop(copy);
-        }
+        slot.keep_outcome(Box::new(task.envelope.duplicate()));
         self.end_job(slot, state);
         self.deliver(task.envelope);
     }
@@ -854,12 +857,11 @@ impl Registry {
         files: &mut StorageCalls<'_>,
         path: &StoragePath,
     ) -> Result<Option<(Checkpoint, String, Vec<u8>)>, CommandError> {
-        let bytes = files.read(path).map_err(persist::io)?;
+        let mut bytes = files.read(path).map_err(persist::io)?;
         let Some(split) = bytes.windows(2).position(|pair| pair == b"\n\n") else {
             return Ok(None);
         };
-        let header = String::from_utf8_lossy(&bytes[..split]).into_owned();
-        let state = bytes[split + 2..].to_vec();
+        let header = String::from_utf8_lossy(&bytes[..split]);
         let mut lines = header.lines();
         if lines.next() != Some(CHECKPOINT_FORMAT) {
             return Ok(None);
@@ -880,6 +882,9 @@ impl Registry {
             return Ok(None);
         };
         let stale = catalog != self.fingerprint().to_string();
+        // What follows the header is the state: kept in place, never copied.
+        bytes.drain(..split + 2);
+        let state = bytes;
         Ok(Some((
             Checkpoint {
                 path: path.clone(),
@@ -1092,9 +1097,4 @@ fn job_of(wake: StorageWake) -> Option<JobId> {
     let index = u32::try_from(wake.0 & u64::from(u32::MAX)).ok()?;
     let generation = NonZeroU32::new(u32::try_from(wake.0 >> 32).ok()?)?;
     Some(JobId::from_raw(RawHandle::new(index, generation)))
-}
-
-/// Whether the operation a parked job waits on ended while it parked.
-fn task_woken(slot: &JobSlot) -> bool {
-    slot.storage_woken.load(Ordering::Acquire)
 }

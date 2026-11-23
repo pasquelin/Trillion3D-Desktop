@@ -264,6 +264,17 @@ fn put_out(
     }
 }
 
+/// Gives the envelopes left waiting to the outbound queue, in their order, while it has room.
+fn flush_waiting(registry: &Registry, waiting: &mut VecDeque<Box<Envelope>>, woke: &mut bool) {
+    while let Some(envelope) = waiting.pop_front() {
+        if let Err(envelope) = registry.outbound.push(envelope) {
+            waiting.push_front(envelope);
+            break;
+        }
+        *woke = true;
+    }
+}
+
 /// The work of node 1: envelopes left waiting, game actions of the step, surface writes
 /// under the budget, then the reads of the step ranged for node 2.
 pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> BoundaryReport {
@@ -291,13 +302,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         u64::from(LiveSettings::get(&registry.live.gesture_max_duration_ms)) * NS_PER_MS;
     commands.gestures.expire(start, gesture_max_ns);
     // 1. The envelopes left waiting, then the reads finished by node 2.
-    while let Some(envelope) = commands.waiting.pop_front() {
-        if let Err(envelope) = registry.outbound.push(envelope) {
-            commands.waiting.push_front(envelope);
-            break;
-        }
-        woke = true;
-    }
+    flush_waiting(registry, &mut commands.waiting, &mut woke);
     crate::context::with_resource::<BoundaryReads, _>(&*world, |reads| {
         while let Some(envelope) = reads.finished.pop() {
             put_out(registry, &mut commands.waiting, envelope, &mut woke);
@@ -405,22 +410,21 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         }
         let node1_read = crate::commands::NODE1_READS.contains(&decl.name);
         if !node1_read && (envelope.dry_run || decl.effect() == Effect::Observe) {
-            let mut refused = None;
-            let ranged = crate::context::with_resource::<BoundaryReads, _>(&*world, |reads| {
-                if let Err(back) = reads.pending.push(envelope) {
-                    refused = Some(back);
+            // Left in the slot when the table is full, or when the world has none.
+            let mut slot = Some(envelope);
+            crate::context::with_resource::<BoundaryReads, _>(&*world, |reads| {
+                if let Some(envelope) = slot.take()
+                    && let Err(back) = reads.pending.push(envelope)
+                {
+                    slot = Some(back);
                 }
-            });
-            match (ranged, refused) {
-                (Ok(()), None) => report.reads += 1,
-                (_, Some(mut back)) => {
+            })
+            .ok();
+            match slot {
+                None => report.reads += 1,
+                Some(mut back) => {
                     back.fail(registry.busy());
                     put_out(registry, &mut commands.waiting, back, &mut woke);
-                }
-                (Err(error), None) => {
-                    // A world without a table of reads: the read never ranged; its envelope
-                    // was consumed by the closure that did not run, which cannot happen.
-                    let _ = error;
                 }
             }
             continue;
@@ -887,9 +891,10 @@ fn gesture_group(
     let source = envelope.invocation.source;
     let now = registry.clock.now().0;
     let max_open = LiveSettings::get(&registry.live.gesture_max_open);
-    let id = match (phase, commands.gestures.of(source, decl.name)) {
-        (GESTURE_BEGIN, Some(open)) => open.id,
-        (GESTURE_BEGIN, None) | (_, None) => commands
+    // Every phase joins the open gesture of the source, or opens one.
+    let id = match commands.gestures.of(source, decl.name) {
+        Some(open) => open.id,
+        None => commands
             .gestures
             .open(None, source, decl.name, now, max_open)
             .ok_or_else(|| {
@@ -898,7 +903,6 @@ fn gesture_group(
                     t3dd_base::message!("too many gestures are open on this track"; hint_command = "gesture.list"),
                 )
             })?,
-        (_, Some(open)) => open.id,
     };
     if phase == GESTURE_END {
         commands.gestures.close(id);
@@ -914,9 +918,10 @@ fn group_gesture(group: StepGroup) -> Option<GestureId> {
     }
 }
 
-/// The ranks of the variants of the argument `phase` of a command of gesture.
-const GESTURE_BEGIN: usize = 0;
+/// The rank of the variant `update` of the argument `phase` of a command of gesture; `begin`
+/// (rank 0) acts as it.
 const GESTURE_UPDATE: usize = 1;
+/// The rank of the variant `end`.
 const GESTURE_END: usize = 2;
 
 /// Writes the fixed record of an applied call in the ring of its track.
@@ -958,17 +963,16 @@ pub fn play_boundary_reads(
     let mut report = ReadReport::default();
     let wanted = range.end.saturating_sub(range.start);
     crate::context::with_resource::<BoundaryReads, _>(world, |reads| {
-        for _ in 0..wanted {
+        for begun in 0..wanted {
+            if registry.clock.now() >= deadline {
+                // The reads not begun stay in the table, in their order, for the next step.
+                let pending = u32::try_from(reads.pending.len()).unwrap_or(u32::MAX);
+                report.left = pending.min(wanted - begun);
+                break;
+            }
             let Some(mut envelope) = reads.pending.pop() else {
                 break;
             };
-            if registry.clock.now() >= deadline {
-                if let Err(back) = reads.pending.push(envelope) {
-                    drop(back);
-                }
-                report.left += 1;
-                continue;
-            }
             play_read(registry, &mut envelope, world);
             report.played += 1;
             if let Err(envelope) = registry.outbound.push(envelope)
@@ -1060,13 +1064,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
     let mut woke = false;
     // The jobs whose operation of storage ended go on: a service of the lot, never a frame.
     registry.service_storage();
-    while let Some(envelope) = waiting.pop_front() {
-        if let Err(envelope) = registry.outbound.push(envelope) {
-            waiting.push_front(envelope);
-            break;
-        }
-        woke = true;
-    }
+    flush_waiting(registry, waiting, &mut woke);
     let mut left = registry.global_queue.len();
     while left > 0 {
         left -= 1;
@@ -1097,10 +1095,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
             }
             registry.job_applied(&envelope);
             report.applied += 1;
-            match registry.outbound.push(envelope) {
-                Ok(()) => woke = true,
-                Err(envelope) => waiting.push_back(envelope),
-            }
+            put_out(registry, waiting, envelope, &mut woke);
             continue;
         }
         let (Some(args), Some(mut result)) = (envelope.args.take(), envelope.result.take()) else {
@@ -1117,7 +1112,6 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
             steps: None,
             files: None,
         };
-        let _ = &steps;
         let outcome = match decl.entry {
             Entry::Control(handler) => handler(
                 args.as_ref(),
@@ -1154,10 +1148,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
             finish(&mut envelope, outcome);
         }
         report.applied += 1;
-        match registry.outbound.push(envelope) {
-            Ok(()) => woke = true,
-            Err(envelope) => waiting.push_back(envelope),
-        }
+        put_out(registry, waiting, envelope, &mut woke);
     }
     if woke {
         registry.wake();
@@ -1276,8 +1267,7 @@ fn record_refusal(decl: &'static CommandDecl, sink: &mut dyn SentCommandSink) {
 
 /// The refusal of a command a system may not send, on the paths where the type is not known
 /// at compile time.
-pub fn not_sendable(decl: &'static CommandDecl) -> CommandError {
-    let _ = decl;
+pub fn not_sendable(_decl: &'static CommandDecl) -> CommandError {
     CommandError::new(
         codes::NOT_SENDABLE_FROM_SYSTEM,
         t3dd_base::message!(

@@ -8,6 +8,7 @@
 //! already applied. Not a language: no loop, no condition, no variable.
 
 use core::sync::atomic::Ordering;
+use std::borrow::Cow;
 
 use serde_json::Value;
 use t3dd_reflect::{FieldFlags, Reflect, ValueToSerde, value_as, value_as_mut};
@@ -145,7 +146,8 @@ pub(crate) fn nested_args_as_objects(decl: &'static CommandDecl, value: &mut Val
     if !carries_nested_args(decl) {
         return;
     }
-    let turned = for_each_nested(decl, value, |args| {
+    // The closure never fails: a text that is not JSON stays a text.
+    let _ = for_each_nested(decl, value, |args| {
         if let Value::String(text) = args
             && let Ok(object) = serde_json::from_str::<Value>(text)
         {
@@ -153,7 +155,6 @@ pub(crate) fn nested_args_as_objects(decl: &'static CommandDecl, value: &mut Val
         }
         Ok(())
     });
-    drop(turned);
 }
 
 /// Whether `decl` carries the arguments of other commands.
@@ -411,9 +412,9 @@ fn run_step(
         let mut value: Value = serde_json::from_str(&step.args)
             .map_err(|error| built(codes::INVALID_ARGUMENTS, error.to_string()))?;
         cite(&mut value, results)?;
-        value.to_string()
+        Cow::Owned(value.to_string())
     } else {
-        step.args.clone()
+        Cow::Borrowed(step.args.as_str())
     };
     let args = crate::gate::read_args(decl, &text)?;
     let mut result = (decl

@@ -544,9 +544,10 @@ impl LiveSettings {
             script_stop_on_error: AtomicBool::new(true),
             inbound_capacity: AtomicU32::new(0),
             outbound_capacity: AtomicU32::new(0),
-            persist_backup_dir: PathCell::new(values.persist_backup_dir.as_ref()),
-            job_checkpoint_dir: PathCell::new(values.job_checkpoint_dir.as_ref()),
-            session_calls_file: PathCell::new(values.session_calls_file.as_ref()),
+            // Empty until `apply` writes every field below.
+            persist_backup_dir: PathCell::new(None),
+            job_checkpoint_dir: PathCell::new(None),
+            session_calls_file: PathCell::new(None),
         };
         live.apply(values, CommandSettingsChanged::ALL);
         live

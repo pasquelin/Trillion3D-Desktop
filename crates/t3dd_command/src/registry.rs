@@ -9,7 +9,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 use t3dd_base::{HostKind, HostProfile, KnownModule, MonotonicClock, SessionSeed, TrackId};
-use t3dd_collections::{BoundedQueue, ContentHash, FastMap};
+use t3dd_collections::{BoundedQueue, ContentHash, FastMap, FastSet};
 
 use crate::catalog::{self, Catalog, CatalogEntry};
 use crate::codes;
@@ -203,6 +203,8 @@ pub struct RegistryBuilder {
     settings: CommandSettingsValues,
     host: HostFacts,
     sets: Vec<&'static CommandSet>,
+    /// The names of the commands of `sets`: a name declared twice is refused at once.
+    names: FastSet<&'static str>,
     time_bases: Vec<Box<dyn TimeBase>>,
     storage: Option<Box<dyn StorageBackend>>,
     previous: Option<(u64, Vec<&'static str>)>,
@@ -221,6 +223,7 @@ impl RegistryBuilder {
             settings: settings.clone(),
             host,
             sets: Vec::new(),
+            names: FastSet::default(),
             time_bases: Vec::new(),
             storage: None,
             previous: None,
@@ -274,15 +277,11 @@ impl RegistryBuilder {
                 }
             }
         }
+        let mut names = FastSet::default();
         for decl in set.commands {
             check_name(decl.name, module, extra, self.host.kind)?;
             check_decl(decl)?;
-            let taken = self
-                .sets
-                .iter()
-                .flat_map(|known| known.commands.iter())
-                .any(|known| known.name == decl.name);
-            if taken {
+            if self.names.contains(decl.name) || !names.insert(decl.name) {
                 return Err(refused(
                     codes::NAME_DUPLICATE,
                     format!("the command {} is declared twice", decl.name),
@@ -298,6 +297,7 @@ impl RegistryBuilder {
             })?;
             check_owner(topic.name, module, extra, self.host.kind)?;
         }
+        self.names.extend(names);
         self.sets.push(set);
         Ok(())
     }
@@ -368,8 +368,7 @@ impl RegistryBuilder {
                 module: *module,
                 generation: match &self.previous {
                     Some((previous, names)) if names.contains(&decl.name) => *previous,
-                    Some(_) => generation,
-                    None => generation,
+                    _ => generation,
                 },
             })
             .collect();
@@ -679,11 +678,13 @@ impl Registry {
 
     /// The module of a command, by name.
     pub fn module_of(&self, id: CommandId) -> Option<&'static str> {
-        let command = self.commands.get(id.index())?;
-        command
-            .module
-            .and_then(|rank| self.modules.get(usize::from(rank)))
-            .map(|module| module.name)
+        self.module_state(id).map(|module| module.name)
+    }
+
+    /// The module of a command and its state, when it belongs to one.
+    pub(crate) fn module_state(&self, id: CommandId) -> Option<&ModuleState> {
+        let rank = self.commands.get(id.index())?.module?;
+        self.modules.get(usize::from(rank))
     }
 
     /// The catalogue, as bytes built once.

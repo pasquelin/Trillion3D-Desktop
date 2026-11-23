@@ -4,6 +4,7 @@
 //! stamp of a game action), the confirmation, the key of request, then the queue of the
 //! phase. The context of a handler carries neither the surface nor the client.
 
+use core::fmt::Write as _;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use serde::de::DeserializeSeed;
@@ -379,10 +380,11 @@ impl Registry {
         if decl.admin && !grants.admin() {
             return Err(permission_denied(decl.name, "admin"));
         }
-        if let Some(module) = self.module_of(id)
-            && self.module_on(module) == Some(false)
+        if let Some(state) = self.module_state(id)
+            && !state.on.load(Ordering::Acquire)
             && decl.when_module_off == WhenModuleOff::Refuse
         {
+            let module = state.name;
             return Err(CommandError::built(
                 codes::MODULE_OFF,
                 &MODULE_OFF,
@@ -504,10 +506,7 @@ impl Registry {
     /// Approves a parked call: it is dispatched as its caller sent it; its envelope goes
     /// to its caller through the outbound queue.
     pub(crate) fn approve(&self, token: u64) -> Result<InvocationId, CommandError> {
-        let envelope = self
-            .confirmations
-            .take(token, self.clock.now().0)
-            .ok_or_else(|| built(codes::NOT_FOUND, format!("no confirmation {token:x} waits")))?;
+        let envelope = self.take_confirmation(token)?;
         let invocation = envelope.invocation;
         let decl = envelope
             .command
@@ -521,10 +520,7 @@ impl Registry {
 
     /// Rejects a parked call: its caller gets `cancelled`.
     pub(crate) fn reject(&self, token: u64) -> Result<InvocationId, CommandError> {
-        let mut envelope = self
-            .confirmations
-            .take(token, self.clock.now().0)
-            .ok_or_else(|| built(codes::NOT_FOUND, format!("no confirmation {token:x} waits")))?;
+        let mut envelope = self.take_confirmation(token)?;
         let invocation = envelope.invocation;
         envelope.fail(CommandError::new(
             codes::CANCELLED,
@@ -532,6 +528,13 @@ impl Registry {
         ));
         self.deliver(envelope);
         Ok(invocation)
+    }
+
+    /// The parked call of `token`, when it still waits.
+    fn take_confirmation(&self, token: u64) -> Result<Box<Envelope>, CommandError> {
+        self.confirmations
+            .take(token, self.clock.now().0)
+            .ok_or_else(|| built(codes::NOT_FOUND, format!("no confirmation {token:x} waits")))
     }
 
     /// Puts an envelope in the outbound queue for its caller, off the frame.
@@ -837,7 +840,7 @@ fn read_reflected_args(
                 text = error.to_string();
             }
             if !key.is_empty() {
-                text.push_str(&format!(" (key `{key}`)"));
+                let _ = write!(text, " (key `{key}`)");
             }
             Err(invalid(text, Some(read.path)))
         }

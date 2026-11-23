@@ -231,36 +231,50 @@ struct DocumentHistory {
 }
 
 impl DocumentHistory {
+    fn step_bytes(step: &Step) -> u64 {
+        u64::try_from(step.entry.bytes()).unwrap_or(u64::MAX)
+    }
+
     fn bytes_of(steps: &[Step]) -> u64 {
-        steps
-            .iter()
-            .map(|step| u64::try_from(step.entry.bytes()).unwrap_or(u64::MAX))
-            .sum()
+        steps.iter().map(Self::step_bytes).sum()
     }
 
     fn recount(&mut self) {
         self.bytes = Self::bytes_of(&self.steps) + Self::bytes_of(&self.reserve);
     }
 
+    /// Drops the steps that could be redone: a new edit replaces them.
+    fn drop_redoable(&mut self) {
+        let dropped = Self::bytes_of(&self.steps[self.applied..]);
+        self.bytes = self.bytes.saturating_sub(dropped);
+        self.steps.truncate(self.applied);
+    }
+
     /// Trims under the bounds: the reserve first, then the oldest steps; a step bigger than
-    /// the bound alone is kept alone.
+    /// the bound alone is kept alone. The bytes are counted as the steps leave, once each.
     fn trim(&mut self, bounds: HistoryBounds) -> (u32, u64) {
         let before = self.bytes;
-        let mut removed = 0_u32;
         let max_steps = usize::try_from(bounds.max_steps).unwrap_or(usize::MAX);
-        while self.bytes > bounds.max_bytes && !self.reserve.is_empty() {
-            self.reserve.remove(0);
-            self.recount();
-            removed += 1;
+        let mut reserve_out = 0;
+        while self.bytes > bounds.max_bytes && reserve_out < self.reserve.len() {
+            self.bytes = self
+                .bytes
+                .saturating_sub(Self::step_bytes(&self.reserve[reserve_out]));
+            reserve_out += 1;
         }
-        while (self.steps.len() > max_steps || self.bytes > bounds.max_bytes)
-            && self.steps.len() > 1
+        self.reserve.drain(..reserve_out);
+        let mut steps_out = 0;
+        while (self.steps.len() - steps_out > max_steps || self.bytes > bounds.max_bytes)
+            && self.steps.len() - steps_out > 1
         {
-            self.steps.remove(0);
-            self.applied = self.applied.saturating_sub(1);
-            self.recount();
-            removed += 1;
+            self.bytes = self
+                .bytes
+                .saturating_sub(Self::step_bytes(&self.steps[steps_out]));
+            steps_out += 1;
         }
+        self.steps.drain(..steps_out);
+        self.applied = self.applied.saturating_sub(steps_out);
+        let removed = u32::try_from(reserve_out + steps_out).unwrap_or(u32::MAX);
         (removed, before.saturating_sub(self.bytes))
     }
 }
@@ -328,9 +342,7 @@ impl HistoryStore {
     }
 
     fn history(&mut self, document: DocumentId) -> Option<&mut DocumentHistory> {
-        self.documents
-            .iter_mut()
-            .find(|history| history.document == Some(document))
+        history_in(&mut self.documents, document)
     }
 
     fn history_or_new(&mut self, document: DocumentId) -> &mut DocumentHistory {
@@ -367,24 +379,14 @@ impl HistoryStore {
     /// current step is that one.
     pub fn mark_saved(&mut self, document: DocumentId) {
         if let Some(history) = self.history(document) {
-            history.saved = history
-                .applied
-                .checked_sub(1)
-                .and_then(|last| history.steps.get(last))
-                .map(|step| step.number);
+            history.saved = history.last_applied();
         }
     }
 
     /// Whether `document` is at its saved step.
     pub fn is_clean(&mut self, document: DocumentId) -> bool {
-        self.history(document).is_none_or(|history| {
-            let current = history
-                .applied
-                .checked_sub(1)
-                .and_then(|last| history.steps.get(last))
-                .map(|step| step.number);
-            current == history.saved
-        })
+        self.history(document)
+            .is_none_or(|history| history.last_applied() == history.saved)
     }
 
     /// Undoes as asked. Linear only: `Selective` and `ByAuthor` are blocked.
@@ -620,26 +622,29 @@ impl StepSink for HistoryStore {
         }
         let history = self.history_or_new(document);
         // A new edit drops what could be redone.
-        history.steps.truncate(history.applied);
+        history.drop_redoable();
         if let StepGroup::Gesture(_) | StepGroup::Batch(_) = scope.group
             && let Some(last) = history.steps.last_mut()
             && last.group == scope.group
-            && last.entry.absorb(entry.as_ref())
         {
-            let number = last.number;
-            history.recount();
-            let (removed_steps, removed_bytes) = history.trim(bounds);
-            return Ok(RecordedStep {
-                document,
-                step: number,
-                removed_steps,
-                removed_bytes,
-            });
+            let before = DocumentHistory::step_bytes(last);
+            if last.entry.absorb(entry.as_ref()) {
+                let number = last.number;
+                let after = DocumentHistory::step_bytes(last);
+                history.bytes = history.bytes.saturating_sub(before).saturating_add(after);
+                let (removed_steps, removed_bytes) = history.trim(bounds);
+                return Ok(RecordedStep {
+                    document,
+                    step: number,
+                    removed_steps,
+                    removed_bytes,
+                });
+            }
         }
         let number = StepNumber(history.next);
         history.next += 1;
         let revision = Revision(history.next);
-        history.steps.push(Step {
+        let step = Step {
             number,
             label: scope.label,
             group: scope.group,
@@ -647,9 +652,12 @@ impl StepSink for HistoryStore {
             author: scope.author,
             revision,
             entry,
-        });
+        };
+        history.bytes = history
+            .bytes
+            .saturating_add(DocumentHistory::step_bytes(&step));
+        history.steps.push(step);
         history.applied = history.steps.len();
-        history.recount();
         let (removed_steps, removed_bytes) = history.trim(bounds);
         Ok(RecordedStep {
             document,
@@ -786,17 +794,17 @@ pub fn write_tiles_all_or_none(
     tiles: &[TileDiff],
     undo: bool,
 ) -> Result<(), CommandError> {
-    let pick = |diff: &TileDiff, forward: bool| -> Box<[u8]> {
+    let pick = |diff: &TileDiff, forward: bool| -> &[u8] {
         if forward == undo {
-            diff.before.clone()
+            &diff.before
         } else {
-            diff.after.clone()
+            &diff.after
         }
     };
     for (done, diff) in tiles.iter().enumerate() {
-        if target.write_tile(diff.tile, &pick(diff, true)).is_err() {
+        if target.write_tile(diff.tile, pick(diff, true)).is_err() {
             for back in tiles[..done].iter().rev() {
-                target.write_tile(back.tile, &pick(back, false))?;
+                target.write_tile(back.tile, pick(back, false))?;
             }
             return Err(CommandError::new(
                 codes::STEP_FAILED,
