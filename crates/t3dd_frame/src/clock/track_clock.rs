@@ -224,22 +224,34 @@ impl TrackClock {
         Some(tick_at(self.anchor, SimInstant(sim)))
     }
 
-    /// The last step due at the last beat of the external source, if a beat came since the
-    /// clock was anchored: the last that starts at or before the origin's start plus the
-    /// beats since, at the source's rate. That span is rounded up to the nanosecond: the
-    /// starts of the steps are rounded down from the origin's, so a span rounded down too
-    /// could fall a nanosecond short of a step due at that beat (one step per beat at the
-    /// track's own rate, wherever the origin lies).
+    /// The simulated instant the last beat of the external source has reached, if a beat
+    /// came since the clock was anchored: the origin's start plus the beats since, at the
+    /// source's rate. That span is rounded up to the nanosecond: the starts of the steps are
+    /// rounded down from the origin's, so a span rounded down too could fall a nanosecond
+    /// short of a step due at that beat (one step per beat at the track's own rate,
+    /// wherever the origin lies).
     #[inline]
-    fn last_due_external(&self) -> Option<TickIndex> {
+    fn reached_external(&self) -> Option<SimInstant> {
         let beats = self.external?;
         let origin = beats.origin?;
-        let since = u128::from(beats.last.saturating_sub(origin.beat));
-        // Below 2¹²⁶: `since < 2⁶⁴`, `10⁹ < 2³⁰`, `den < 2³²`.
-        let offset = (since * u128::from(NS_PER_SECOND) * u128::from(beats.source.den()))
-            .div_ceil(u128::from(beats.source.num()));
-        let sim = u64::try_from(u128::from(origin.sim.0) + offset).unwrap_or(u64::MAX);
-        Some(tick_at(self.anchor, SimInstant(sim)))
+        let since = beats.last.saturating_sub(origin.beat);
+        let source = beats.source;
+        let floor = source.instant_ns(since);
+        // Exact below 2¹²⁶: `floor × num ≤ since × 10⁹ × den`, with `since < 2⁶⁴`,
+        // `10⁹ < 2³⁰` and `den < 2³²`. One more nanosecond when the span is not whole.
+        let whole = floor * u128::from(source.num())
+            == u128::from(since) * u128::from(NS_PER_SECOND) * u128::from(source.den());
+        let span = floor + u128::from(!whole);
+        Some(SimInstant(
+            u64::try_from(u128::from(origin.sim.0) + span).unwrap_or(u64::MAX),
+        ))
+    }
+
+    /// The last step due at the last beat of the external source, if a beat came since the
+    /// clock was anchored: the last that starts at or before the instant it has reached.
+    #[inline]
+    fn last_due_external(&self) -> Option<TickIndex> {
+        Some(tick_at(self.anchor, self.reached_external()?))
     }
 
     /// When the next step is due.
@@ -326,10 +338,18 @@ impl TrackClock {
     /// Drops the lag of `backlog` steps due: counted, then a new anchor so that
     /// the next step is due now (at the current beat, under an external source).
     fn drop_lag(&mut self, backlog: u64, room: u32, now: Nanos) -> TimeDropped {
+        // The lag of the first step not begun, taken before the new anchor: in real time,
+        // or, driven by a source, in the source's time — the instant its last beat reached,
+        // whatever real time passed or the track's speed (`frame.md` amendment 5, point 3).
+        let lag = match (self.mode, self.reached_external()) {
+            (ClockMode::External, Some(reached)) => reached
+                .0
+                .saturating_sub(tick_start(self.anchor, self.next).0),
+            _ => now.0.saturating_sub(self.due_at(self.next).0),
+        };
         let dropped = TimeDropped {
             ticks: backlog - 1,
-            // The lag of the first step not begun, taken before the new anchor.
-            real_ns: now.0.saturating_sub(self.due_at(self.next).0),
+            real_ns: lag,
             cause: if room == 0 {
                 DropCause::OutputLate
             } else {

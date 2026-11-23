@@ -73,16 +73,18 @@ pub enum DropCause {
     OutputLate,
 }
 
-/// Time a track dropped at once: the steps due that will never be played, and the real
-/// time dropped, the lag of the first step not begun (`now − due_at(next)`, `frame.md`
-/// amendment 5, point 3). The simulation then restarts on time, from the same step:
-/// nothing it computes changes, only the time its steps start.
+/// Time a track dropped at once: the steps due that will never be played, and the time
+/// dropped, the lag of the first step not begun (`frame.md` amendment 5, point 3): in real
+/// time, `now − due_at(next)`; driven by an external source, in the source's time, the
+/// instant its last beat reached minus the start of that step. The simulation then
+/// restarts on time, from the same step: nothing it computes changes, only the time its
+/// steps start.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct TimeDropped {
     /// The steps due that were dropped.
     pub ticks: u64,
-    /// The real time dropped: the lag of the first step not begun when it was dropped,
-    /// taken before the new anchor.
+    /// The time dropped: the lag of the first step not begun when it was dropped, taken
+    /// before the new anchor; in the source's time under an external source.
     pub real_ns: u64,
     /// Why.
     pub cause: DropCause,
@@ -95,7 +97,7 @@ pub struct DropTotals {
     pub events: u64,
     /// The steps dropped.
     pub ticks: u64,
-    /// The real time dropped.
+    /// The time dropped, as each drop counts it.
     pub real_ns: u64,
 }
 
