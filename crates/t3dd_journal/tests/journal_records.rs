@@ -6,13 +6,14 @@
 
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use t3dd_base::{ArgValue, HasErrorCode, ModuleName, RawHandle, TickIndex};
 use t3dd_journal::{
-    ChannelDeclaration, JournalEntry, JournalError, JournalFilter, JournalGap, JournalLevel,
-    JournalSink, JournalSite, RECORD_BYTES, SubjectFilter, channels, clear, drain, freeze_channels,
-    journal, read_after, read_mark, set_channel_level, set_journal_file,
+    ChannelDeclaration, JOURNAL_CHANNEL, JournalEntry, JournalError, JournalFilter, JournalGap,
+    JournalLevel, JournalSink, JournalSite, RECORD_BYTES, SubjectFilter, channels, clear, drain,
+    freeze_channels, journal, read_after, read_mark, set_channel_level, set_journal_file,
 };
 
 /// What a test keeps of a record it read.
@@ -409,8 +410,12 @@ fn a_limit_stops_the_read_where_it_says() {
     assert_eq!(values, ["0", "1", "2", "3", "4"]);
 }
 
+/// The file of the journal is one for the process: the tests that ask for it take turns.
+static FILE_TURN: Mutex<()> = Mutex::new(());
+
 #[test]
 fn the_file_of_the_journal_receives_each_record() -> std::io::Result<()> {
+    let _turn = FILE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let path = std::env::temp_dir().join(format!("t3dd-journal-test-{}.log", std::process::id()));
     set_journal_file(Some(&path));
     journal!(warn, "test.records.file", "into the file {}", 5_u32);
@@ -428,4 +433,35 @@ fn the_file_of_the_journal_receives_each_record() -> std::io::Result<()> {
     assert!(line.contains("into the file 5"), "{line}");
     assert!(line.contains("journal_records.rs:"), "{line}");
     Ok(())
+}
+
+/// A file that cannot be opened is said in the journal, and nothing is made: the way a file
+/// asked for in the browser, which has no file system, is refused too.
+#[test]
+fn a_file_that_cannot_be_opened_is_said_in_the_journal() {
+    let _turn = FILE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let missing =
+        std::env::temp_dir().join(format!("t3dd-journal-test-missing-{}", std::process::id()));
+    let path = missing.join("journal.log");
+    set_journal_file(Some(&path));
+    settle();
+    set_journal_file(None);
+    settle();
+    assert!(!missing.exists());
+    let path_text = path.display().to_string();
+    // The path is a text value, cut to the room of a record: the record names its beginning.
+    let records = read_channel(JOURNAL_CHANNEL).records;
+    let said = records.iter().find(|seen| {
+        seen.message
+            .strip_prefix("the file of the journal ")
+            .and_then(|rest| rest.split_once(" cannot be written: "))
+            .is_some_and(|(named, _)| {
+                let named = named.trim_end_matches('…');
+                !named.is_empty() && path_text.starts_with(named)
+            })
+    });
+    let Some(said) = said else {
+        panic!("no record says that {path_text} cannot be written: {records:?}");
+    };
+    assert_eq!(said.level, JournalLevel::Error);
 }
