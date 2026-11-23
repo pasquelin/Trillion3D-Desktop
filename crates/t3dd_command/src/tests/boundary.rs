@@ -24,8 +24,8 @@ fn deferred_call_returns_envelope() -> Outcome {
     assert_eq!(delivered[0].status, Status::Done);
     assert_eq!(delivered[0].applied_at_tick, Some(TickIndex(0)));
     let json = delivered[0].to_json(&registry);
-    // An integer of 64 bits without a range under 2⁵³ is a decimal text.
-    assert!(json.contains("\"value\":\"5\""), "{json}");
+    // An integer of 64 bits whose range keeps under 2⁵³ is a number.
+    assert!(json.contains("\"value\":5"), "{json}");
     // Writing the same value again is `unchanged`.
     let _ = registry.call(&mut source, CallRequest::json("demo.set", "{\"value\":5}"));
     track.step(&registry);
@@ -151,6 +151,7 @@ fn tracks_boundaries_share_nothing() -> Outcome {
             steps: &mut first.history,
             tick: TickIndex(1),
             waiting: &mut waiting,
+            ids: &mut first.commands.ids,
         },
     );
     assert_eq!(report.applied, 0);

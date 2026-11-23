@@ -131,7 +131,7 @@ reflected_struct! {
     /// A value read.
     pub struct ValueResult = "demo.value_result" {
         /// The value.
-        pub value: i64,
+        pub value: i64 [.with_range(NumericRange::Signed { min: -1_000_000, max: 1_000_000 })],
     }
 }
 
@@ -181,7 +181,7 @@ reflected_struct! {
         /// The document.
         pub document: String,
         /// The value.
-        pub value: i64,
+        pub value: i64 [.with_range(NumericRange::Signed { min: -1_000_000, max: 1_000_000 })],
         /// The phase of the gesture.
         pub phase: GesturePhase,
     }

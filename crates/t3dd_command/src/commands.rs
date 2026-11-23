@@ -21,6 +21,13 @@ use crate::reflected::{reflected_choice, reflected_struct};
 use crate::registry::Registry;
 use crate::settings::LiveSettings;
 
+/// The range of a counter given in arguments (an event, a step, a batch, a gesture): it
+/// never passes 2⁵³, so it is a JSON number, as the schema says.
+pub(crate) const COUNTER_RANGE: NumericRange = NumericRange::Unsigned {
+    min: 0,
+    max: 1 << 53,
+};
+
 /// The arguments as their type.
 fn args<T: Reflect>(args: &dyn Reflect) -> Result<&T, CommandError> {
     value_as::<T>(args).ok_or_else(crate::gate::internal)
@@ -550,6 +557,9 @@ reflected_struct! {
         pub error: String [.with_flags(FieldFlags::TRUSTED)],
         /// Its final envelope, JSON, when over.
         pub result: String [.with_flags(FieldFlags::UNTRUSTED)],
+        /// For `job.cancel`: whether the job stopped (`false`: it had ended, or its end
+        /// was already posted).
+        pub stopped: bool,
     }
 }
 
@@ -590,7 +600,10 @@ fn job_cancel(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>
     let id = job_id(&args::<JobArgs>(raw)?.id)?;
     let registry = ctx.registry();
     let stopped = registry.cancel_job(id)?;
-    *result::<JobReport>(out)? = registry.job_report(id);
+    *result::<JobReport>(out)? = JobReport {
+        stopped,
+        ..registry.job_report(id)
+    };
     Ok(if stopped {
         Applied::Done
     } else {
@@ -645,19 +658,27 @@ reflected_struct! {
     pub struct JobListArgs = "job.list_args" {
         /// The checkpoints found on the disk instead of the jobs of the process.
         pub resumable: bool,
+        /// Only the jobs in this state (`running`, `paused`, `finishing`, `finished`,
+        /// `failed`, `cancelled`; for checkpoints, `resumable` or `stale`).
+        pub state: Option<String> [.with_length(1, 16)],
+        /// The rank to start at, from a previous page.
+        pub cursor: u32,
     }
 }
 
 reflected_struct! {
     /// The jobs, or the checkpoints.
     pub struct JobList = "job.list" {
-        /// One line per job or checkpoint.
+        /// One line per job or checkpoint; a page of at most `command.list_limit`.
         pub jobs: Vec<JobReport>,
+        /// The cursor of the next page; 0 at the end.
+        pub next_cursor: u32,
     }
 }
 
 fn job_list(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'_>) -> HandlerResult {
-    let resumable = args::<JobListArgs>(raw)?.resumable;
+    let args = args::<JobListArgs>(raw)?;
+    let resumable = args.resumable;
     let registry = ctx.site.registry;
     // The files first: on a thread of a frame, the call goes on as a job.
     let checkpoints = if resumable {
@@ -665,15 +686,13 @@ fn job_list(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'_>) 
     } else {
         Vec::new()
     };
-    let page = result::<JobList>(out)?;
-    if !resumable {
-        for id in registry.jobs.listed() {
-            page.jobs.push(registry.job_report(id));
-        }
-    }
-    {
-        for checkpoint in checkpoints {
-            page.jobs.push(JobReport {
+    let reports = registry
+        .jobs
+        .listed()
+        .filter(|_| !resumable)
+        .map(|id| registry.job_report(id))
+        .chain(checkpoints.into_iter().map(|checkpoint| {
+            JobReport {
                 id: checkpoint.path.relative.clone(),
                 command: checkpoint.command,
                 state: if checkpoint.stale {
@@ -684,8 +703,22 @@ fn job_list(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'_>) 
                 .to_owned(),
                 stage: checkpoint.stage,
                 ..JobReport::default()
-            });
+            }
+        }))
+        .filter(|report| {
+            args.state
+                .as_deref()
+                .is_none_or(|state| report.state == state)
+        });
+    let limit = usize::try_from(LiveSettings::get(&registry.live.list_limit)).unwrap_or(0);
+    let start = usize::try_from(args.cursor).unwrap_or(usize::MAX);
+    let page = result::<JobList>(out)?;
+    for (rank, report) in reports.enumerate().skip(start) {
+        if page.jobs.len() >= limit {
+            page.next_cursor = u32::try_from(rank).unwrap_or(u32::MAX);
+            break;
         }
+        page.jobs.push(report);
     }
     Ok(Applied::Done)
 }
@@ -732,7 +765,7 @@ reflected_struct! {
         /// The topics.
         pub topics: Vec<String>,
         /// The number to read after.
-        pub after: u64,
+        pub after: u64 [.with_range(COUNTER_RANGE)],
         /// The events at most; `event.read_limit` when 0.
         pub limit: u32,
     }
@@ -920,13 +953,13 @@ reflected_struct! {
         /// The document, by its session handle.
         pub document: String [.with_length(1, 32)],
         /// A step: with `cascade`, undo down to it; alone, the selective path (blocked).
-        pub step: Option<u64>,
+        pub step: Option<u64> [.with_range(COUNTER_RANGE)],
         /// Undo every step down to `step`.
         pub cascade: bool,
         /// Undo the steps of this author: blocked until the reading of the patents.
         pub author: Option<String>,
         /// Undo a batch or a gesture in every document.
-        pub group: Option<u64>,
+        pub group: Option<u64> [.with_range(COUNTER_RANGE)],
     }
 }
 
@@ -1106,7 +1139,7 @@ reflected_struct! {
         /// The document (`gesture.open`).
         pub document: Option<String>,
         /// The gesture (`gesture.close`).
-        pub id: u64,
+        pub id: u64 [.with_range(COUNTER_RANGE)],
     }
 }
 
@@ -1641,7 +1674,7 @@ static COMMAND_CALL: CommandDecl = CommandDecl::new(
 )
 .phase(Phase::Immediate)
 .examples(&[Example {
-    args: "{\"name\":\"command.list\",\"args\":\"{}\"}",
+    args: "{\"name\":\"command.list\",\"args\":{}}",
     result: None,
 }])
 .checked_by(check_call_by_name);
@@ -1653,7 +1686,7 @@ static COMMAND_RUN_BATCH: CommandDecl = CommandDecl::new(
     Entry::Edit(crate::batch::run_batch),
 )
 .examples(&[Example {
-    args: "{\"steps\":[{\"name\":\"command.list\",\"args\":\"{}\"}],\"atomic\":true}",
+    args: "{\"steps\":[{\"name\":\"command.list\",\"args\":{}}],\"atomic\":true}",
     result: None,
 }])
 .plan(plan_by_name)

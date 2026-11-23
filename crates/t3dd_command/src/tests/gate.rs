@@ -134,11 +134,12 @@ fn u64_roundtrip_on_all_surfaces() -> Outcome {
             "{json}"
         );
     }
-    let exact = ready(registry.call(
+    // One form only: a number for the wide seed is refused, as the schema says.
+    let refused = ready(registry.call(
         &mut source,
         CallRequest::json("demo.read", "{\"seed\":12,\"small\":3}"),
     ))?;
-    assert_eq!(exact.status, Status::Done);
+    assert_eq!(refused.error_code(), Some(crate::codes::INVALID_ARGUMENTS));
     let describe: serde_json::Value = serde_json::from_slice(registry.describe("demo.read")?)?;
     assert_eq!(
         describe["input_schema"]["properties"]["seed"]["type"],

@@ -486,6 +486,19 @@ impl ScriptRun {
         self
     }
 
+    /// The step at which the next line is due, counted as `submit_due` counts it; `None`
+    /// as soon as possible, or when there is no line left.
+    pub fn next_due(&self) -> Option<u64> {
+        if self.asap || self.stopped.is_some() {
+            return None;
+        }
+        let start = self.start?;
+        match self.script.lines.get(self.next)? {
+            ScriptLine::Call(call) => call.tick.map(|at| start + at),
+            ScriptLine::Checkpoint(checkpoint) => Some(start + checkpoint.at),
+        }
+    }
+
     /// Whether calls given are waiting for their answer.
     pub fn answers_awaited(&self) -> bool {
         !self.waiting.is_empty()

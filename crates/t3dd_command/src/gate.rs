@@ -325,10 +325,7 @@ impl Registry {
         }
         // 4. The arguments, then the stamp of a game action.
         let args = match &request.args {
-            CallArgs::Json(text) => match crate::batch::nested_args_as_text(decl, text) {
-                Some(text) => read_args(decl, &text)?,
-                None => read_args(decl, text)?,
-            },
+            CallArgs::Json(text) => read_args(decl, text)?,
             CallArgs::Value(value) => {
                 let mut copy = (decl.args.default_value.ok_or_else(internal)?)();
                 t3dd_reflect::copy_value(copy.as_mut(), value.as_ref()).map_err(|_| {
@@ -425,7 +422,13 @@ impl Registry {
         args: Box<dyn Reflect>,
         confirm: bool,
     ) -> Result<Checked, CommandError> {
-        let canonical = serde_json::to_vec(&ValueToSerde(args.as_ref())).unwrap_or_default();
+        let canonical = if crate::batch::carries_nested_args(decl) {
+            let mut value = serde_json::to_value(ValueToSerde(args.as_ref())).unwrap_or_default();
+            crate::batch::nested_args_as_objects(decl, &mut value);
+            serde_json::to_vec(&value).unwrap_or_default()
+        } else {
+            serde_json::to_vec(&ValueToSerde(args.as_ref())).unwrap_or_default()
+        };
         let log_bytes = self.live.session_args_log_bytes.load(Ordering::Relaxed);
         envelope.args_ref = source.args_log.write(&canonical, log_bytes);
         envelope.args = Some(args);
@@ -798,6 +801,17 @@ pub(crate) fn finish(envelope: &mut Envelope, outcome: Result<Applied, CommandEr
 
 /// Reads the arguments of `decl` from JSON, in one pass, bounds checked as they are read.
 pub(crate) fn read_args(
+    decl: &'static CommandDecl,
+    text: &str,
+) -> Result<Box<dyn Reflect>, CommandError> {
+    match crate::batch::nested_args_as_text(decl, text)? {
+        Some(text) => read_reflected_args(decl, &text),
+        None => read_reflected_args(decl, text),
+    }
+}
+
+/// Reads arguments already in the form of their reflection.
+fn read_reflected_args(
     decl: &'static CommandDecl,
     text: &str,
 ) -> Result<Box<dyn Reflect>, CommandError> {

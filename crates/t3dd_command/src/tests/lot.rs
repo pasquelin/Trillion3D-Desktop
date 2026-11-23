@@ -379,9 +379,24 @@ static PROBE_GET: CommandDecl = CommandDecl::new(
 .phase(Phase::Immediate)
 .examples(ONE)
 .available(probe_unavailable);
+static PROBE_EXPORT: CommandDecl = CommandDecl::new(
+    "gi.export",
+    "Make a value in a job, applied in the service lot.",
+    desc!(crate::commands::NoArgs),
+    desc!(ValueResult),
+    Entry::Background {
+        effect: crate::decl::Effect::Edit,
+        run: probe_run,
+    },
+)
+.examples(ONE)
+.plan(plan)
+.global()
+.job(JobPriority::Background, Resumable::None)
+.applied_at_boundary(probe_apply);
 static PROBE_SET: CommandSet = CommandSet {
     module: Some(ModuleName("gi")),
-    commands: &[&PROBE_RUN, &PROBE_GET],
+    commands: &[&PROBE_RUN, &PROBE_GET, &PROBE_EXPORT],
     topics: &[],
 };
 static PROBE_MOVE: CommandDecl = CommandDecl::new(
@@ -418,11 +433,23 @@ fn job_end_applied_at_its_boundary() -> Outcome {
         .ok_or("now")?;
     let job = pending.job.ok_or("a job")?;
     runner.run_once(&registry);
-    // The task is over; the job is not: its end waits for the boundary.
+    // The task is over; the job is not: its end waits for the boundary, too late to cancel.
     assert_eq!(
         registry.job_info(job).map(|info| info.state),
-        Some(JobState::Running)
+        Some(JobState::Finishing)
     );
+    let cancel = registry
+        .call(
+            &mut source,
+            CallRequest::json("job.cancel", &format!("{{\"id\":\"{job}\"}}")),
+        )
+        .ready()
+        .ok_or("now")?;
+    let report = cancel
+        .result_as::<crate::commands::JobReport>()
+        .ok_or("a report")?;
+    assert!(!report.stopped);
+    assert_eq!(report.state, "finishing");
     track.step(&registry);
     assert_eq!(track.world.value, 4);
     assert!(drain(&registry).is_empty());
@@ -804,6 +831,7 @@ fn validator_agrees_with_schema() -> Outcome {
             &[
                 "{\"value\":1}",
                 "{\"value\":2000000}",
+                "{\"value\":\"1\"}",
                 "{\"other\":1}",
                 "{}",
             ],
@@ -812,6 +840,7 @@ fn validator_agrees_with_schema() -> Outcome {
             "demo.read",
             &[
                 "{\"seed\":\"18446744073709551615\",\"small\":3}",
+                "{\"seed\":18446744073709551615}",
                 "{\"seed\":\"-1\"}",
                 "{\"small\":9007199254740993}",
             ],
@@ -1168,5 +1197,213 @@ fn greying_follows_reason() -> Outcome {
         entry.reason,
         format!("{}: {}", error.code().as_str(), error.0)
     );
+    Ok(())
+}
+
+// --- The gaps closed before the review -----------------------------------------------------
+
+#[test]
+fn nested_args_are_objects_never_texts() -> Outcome {
+    let registry = registry()?;
+    let _track = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    for (name, args) in [
+        ("command.call", r#"{"name":"command.list","args":"{}"}"#),
+        (
+            "command.run_batch",
+            r#"{"steps":[{"name":"command.list","args":"{}"}]}"#,
+        ),
+    ] {
+        let refused = registry
+            .call(&mut source, CallRequest::json(name, args))
+            .ready()
+            .ok_or("refused now")?;
+        assert_eq!(
+            refused.error_code(),
+            Some(codes::INVALID_ARGUMENTS),
+            "{name}"
+        );
+    }
+    let call: serde_json::Value = serde_json::from_slice(registry.describe("command.call")?)?;
+    assert_eq!(call["input_schema"]["properties"]["args"]["type"], "object");
+    let batch: serde_json::Value = serde_json::from_slice(registry.describe("command.run_batch")?)?;
+    assert_eq!(
+        batch["input_schema"]["properties"]["steps"]["items"]["properties"]["args"]["type"],
+        "object"
+    );
+    Ok(())
+}
+
+/// A script of two calls, five steps apart, recorded then given back.
+fn recorded_script(
+    registry: &Registry,
+    track: &mut Track,
+    source: &mut CallSource,
+) -> Result<String, Box<dyn std::error::Error>> {
+    call_on_track(
+        registry,
+        track,
+        source,
+        CallRequest::json("demo.set", "{\"value\":3}"),
+    )?;
+    for _ in 0..5 {
+        track.step(registry);
+    }
+    call_on_track(
+        registry,
+        track,
+        source,
+        CallRequest::json("demo.set", "{\"value\":4}"),
+    )?;
+    registry
+        .call(source, CallRequest::json("session.export_script", "{}"))
+        .ready()
+        .and_then(|envelope| {
+            envelope
+                .result_as::<crate::scripts::ExportResult>()
+                .map(|result| result.script.clone())
+        })
+        .ok_or_else(|| "a script".into())
+}
+
+#[test]
+fn recorded_script_sleeps_until_its_next_line() -> Outcome {
+    let registry = registry()?;
+    let runner = runner_of(&registry);
+    let mut track = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    let script = recorded_script(&registry, &mut track, &mut source)?;
+    track.world.value = 0;
+    let args = serde_json::json!({"script": script, "timing": "recorded"}).to_string();
+    let pending = registry
+        .call(&mut source, CallRequest::json("script.run", &args))
+        .ready()
+        .ok_or("now")?;
+    let mut turns = 0;
+    let mut report = None;
+    for _ in 0..20 {
+        turns += runner.run_once(&registry);
+        track.step(&registry);
+        for envelope in drain(&registry) {
+            if envelope.invocation == pending.invocation && envelope.status != Status::Pending {
+                report = Some(envelope);
+            }
+        }
+        if report.is_some() {
+            break;
+        }
+    }
+    let report = report.ok_or("a report")?;
+    assert_eq!(
+        report
+            .result_as::<crate::scripts::ScriptReport>()
+            .map(|report| report.status.as_str()),
+        Some("done"),
+        "{report:?}"
+    );
+    assert_eq!(track.world.value, 4);
+    // Woken by an answer or by the step of a line, never a turn for nothing: far fewer
+    // turns than the steps it lasted.
+    assert!(turns <= 5, "{turns} turns");
+    assert_eq!(registry.scripts.open_count(), 0);
+    Ok(())
+}
+
+#[test]
+fn cancelled_script_closes_its_inbox() -> Outcome {
+    let registry = registry()?;
+    let runner = runner_of(&registry);
+    let mut track = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    let script = recorded_script(&registry, &mut track, &mut source)?;
+    let args = serde_json::json!({"script": script, "timing": "recorded"}).to_string();
+    let job = registry
+        .call(&mut source, CallRequest::json("script.run", &args))
+        .ready()
+        .and_then(|envelope| envelope.job)
+        .ok_or("a job")?;
+    runner.run_once(&registry);
+    assert_eq!(registry.scripts.open_count(), 1);
+    assert!(registry.cancel_job(job)?);
+    while runner.run_once(&registry) > 0 {}
+    track.step(&registry);
+    drain(&registry);
+    while runner.run_once(&registry) > 0 {}
+    assert_eq!(registry.scripts.open_count(), 0);
+    assert_eq!(
+        registry.job_info(job).map(|info| info.state),
+        Some(JobState::Cancelled)
+    );
+    Ok(())
+}
+
+#[test]
+fn global_job_end_applied_in_the_service_lot() -> Outcome {
+    let registry = registry_with(&settings(), host(true), |builder| {
+        builder.add_set(&PROBE_SET).map(|_| ())
+    })?;
+    let runner = runner_of(&registry);
+    let mut track = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    let job = registry
+        .call(&mut source, CallRequest::json("gi.export", "{}"))
+        .ready()
+        .and_then(|envelope| envelope.job)
+        .ok_or("a job")?;
+    runner.run_once(&registry);
+    assert_eq!(
+        registry.job_info(job).map(|info| info.state),
+        Some(JobState::Finishing)
+    );
+    assert!(!registry.cancel_job(job)?);
+    let mut waiting = std::collections::VecDeque::new();
+    for value in [4, 9] {
+        crate::boundary::apply_global_writes(
+            &registry,
+            crate::boundary::GlobalInput {
+                lent: &mut track.world,
+                steps: &mut track.history,
+                tick: TickIndex(0),
+                waiting: &mut waiting,
+                ids: &mut track.commands.ids,
+            },
+        );
+        assert_eq!(track.world.value, value);
+    }
+    let done = drain(&registry);
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0].status, Status::Done, "{:?}", done[0]);
+    assert_eq!(
+        registry.job_info(job).map(|info| info.state),
+        Some(JobState::Finished)
+    );
+    Ok(())
+}
+
+#[test]
+fn job_list_filters_by_state_and_pages() -> Outcome {
+    let mut paged = settings();
+    paged.list_limit = 1;
+    let registry = registry_with(&paged, host(true), |_| Ok(()))?;
+    let _runner = runner_of(&registry);
+    let mut source = interface();
+    for _ in 0..2 {
+        registry.call(&mut source, CallRequest::json("demo.run", "{}"));
+    }
+    let list = |args: &str| -> Result<crate::commands::JobList, Box<dyn std::error::Error>> {
+        let mut source = interface();
+        registry
+            .call(&mut source, CallRequest::json("job.list", args))
+            .ready()
+            .and_then(|envelope| envelope.result_as::<crate::commands::JobList>().cloned())
+            .ok_or_else(|| "a list".into())
+    };
+    let first = list("{}")?;
+    assert_eq!((first.jobs.len(), first.next_cursor), (1, 1));
+    let second = list("{\"cursor\":1}")?;
+    assert_eq!((second.jobs.len(), second.next_cursor), (1, 0));
+    assert_ne!(first.jobs[0].id, second.jobs[0].id);
+    assert!(list("{\"state\":\"finished\"}")?.jobs.is_empty());
+    assert_eq!(list("{\"state\":\"running\"}")?.jobs.len(), 1);
     Ok(())
 }

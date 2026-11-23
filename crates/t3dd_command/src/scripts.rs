@@ -55,6 +55,26 @@ impl ScriptInboxes {
         }
     }
 
+    /// Closes the inbox of the job `job`, at its end, whatever the end.
+    pub(crate) fn close_job(&self, job: JobId) {
+        if self.active.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        if let Ok(mut inboxes) = self.inboxes.lock() {
+            let before = inboxes.len();
+            inboxes.retain(|inbox| inbox.job != job);
+            let closed = before - inboxes.len();
+            self.active
+                .fetch_sub(u32::try_from(closed).unwrap_or(u32::MAX), Ordering::AcqRel);
+        }
+    }
+
+    /// The inboxes open.
+    #[cfg(test)]
+    pub(crate) fn open_count(&self) -> u32 {
+        self.active.load(Ordering::Acquire)
+    }
+
     fn close(&self, run: u32) {
         if let Ok(mut inboxes) = self.inboxes.lock() {
             let before = inboxes.len();
@@ -265,7 +285,14 @@ pub(crate) fn script_run(
     }
     if !state.run.is_done() {
         if state.run.answers_awaited() {
+            // Its answers wake it.
             ctx.sleep();
+        } else if let Some(due) = state.run.next_due() {
+            // Nothing to wait for but the step of the next line: the boundary of the main
+            // track wakes it then, never a turn for nothing.
+            if registry.sleep_until(job, TickIndex(due)) {
+                ctx.sleep();
+            }
         }
         return Ok(JobStep::Continue);
     }
@@ -309,9 +336,9 @@ reflected_struct! {
         /// The track; the main one when absent.
         pub track: Option<u32> [.with_range(NumericRange::Unsigned { min: 0, max: 65_535 })],
         /// The first step exported, included.
-        pub from: Option<u64>,
+        pub from: Option<u64> [.with_range(crate::commands::COUNTER_RANGE)],
         /// The last step exported, included.
-        pub to: Option<u64>,
+        pub to: Option<u64> [.with_range(crate::commands::COUNTER_RANGE)],
         /// A logical path `root:relative` to write the script to; given back when absent.
         pub path: Option<String> [.with_length(1, 4096).with_flags(FieldFlags::PATH)],
     }

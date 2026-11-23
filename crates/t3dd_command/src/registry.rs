@@ -174,6 +174,8 @@ pub struct Registry {
     pub(crate) tracks: TrackSlots<TrackInbound>,
     pub(crate) outbound: BoundedQueue<Box<Envelope>>,
     pub(crate) global_queue: BoundedQueue<Box<Envelope>>,
+    /// Jobs asleep until a step of the main track: woken by its boundary.
+    pub(crate) sleepers: BoundedQueue<(crate::ids::JobId, u64)>,
     pub(crate) waker: OnceLock<Box<dyn OutboundWaker>>,
     pub(crate) runner: OnceLock<Box<dyn BackgroundRunner>>,
     pub(crate) storage: Box<dyn StorageBackend>,
@@ -433,6 +435,7 @@ impl RegistryBuilder {
             tracks: TrackSlots::new(),
             outbound: BoundedQueue::new(outbound_capacity),
             global_queue: BoundedQueue::new(capacity(self.settings.inbound_capacity)),
+            sleepers: BoundedQueue::new(capacity(self.settings.job_max_running)),
             waker: OnceLock::new(),
             runner: OnceLock::new(),
             storage: self
@@ -563,12 +566,9 @@ fn check_decl(decl: &'static CommandDecl) -> Result<(), RegistrationError> {
     if !decl.details.is_empty() && decl.details == decl.summary {
         return Err(invalid("its details say more than its summary"));
     }
-    if decl.apply.is_some()
-        && (decl.scope != Scope::Track
-            || !matches!(decl.entry, crate::decl::Entry::Background { .. }))
-    {
+    if decl.apply.is_some() && !matches!(decl.entry, crate::decl::Entry::Background { .. }) {
         return Err(invalid(
-            "the end of a job applied at a boundary is the end of a background job of scope track",
+            "the end applied at a boundary or in the service lot is the end of a background job",
         ));
     }
     if decl.args.default_value.is_none() {

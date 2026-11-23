@@ -284,6 +284,9 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         return report;
     };
     inbound.next_tick.store(tick.0 + 1, Ordering::Release);
+    if track == crate::gate::MAIN_TRACK && !registry.sleepers.is_empty() {
+        registry.wake_sleepers(tick);
+    }
     let gesture_max_ns =
         u64::from(LiveSettings::get(&registry.live.gesture_max_duration_ms)) * NS_PER_MS;
     commands.gestures.expire(start, gesture_max_ns);
@@ -378,7 +381,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
                 steps,
                 tick,
                 track,
-                commands,
+                &mut commands.ids,
             );
             if ran == Ran::Again {
                 commands.again.push_back(envelope);
@@ -666,7 +669,7 @@ fn apply_job_end(
     steps: &mut dyn StepSink,
     tick: TickIndex,
     track: TrackId,
-    commands: &mut TrackCommands,
+    ids: &mut IdSource,
 ) -> Ran {
     let (Some(apply), Some(args), Some(mut result)) =
         (decl.apply, envelope.args.take(), envelope.result.take())
@@ -688,7 +691,7 @@ fn apply_job_end(
         },
         world,
         steps,
-        ids: &mut commands.ids,
+        ids,
         scope: StepScope {
             invocation: envelope.invocation,
             group: envelope.group,
@@ -1037,6 +1040,8 @@ pub struct GlobalInput<'w> {
     pub tick: TickIndex,
     /// The envelopes left waiting by a full outbound queue.
     pub waiting: &'w mut VecDeque<Box<Envelope>>,
+    /// The source of identities of the service lot: what the end of a global job creates.
+    pub ids: &'w mut IdSource,
 }
 
 /// The work of node S2: the global commands accepted at the boundary of the main track,
@@ -1047,7 +1052,10 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         steps,
         tick,
         waiting,
+        ids,
     } = input;
+    // The ends of global jobs not over at this pass go on at the next one: each envelope
+    // of the queue is taken once per pass.
     let mut report = BoundaryReport::default();
     let mut woke = false;
     // The jobs whose operation of storage ended go on: a service of the lot, never a frame.
@@ -1059,10 +1067,42 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         }
         woke = true;
     }
-    while let Some(mut envelope) = registry.global_queue.pop() {
+    let mut left = registry.global_queue.len();
+    while left > 0 {
+        left -= 1;
+        let Some(mut envelope) = registry.global_queue.pop() else {
+            break;
+        };
         let Some(decl) = envelope.command.and_then(|id| registry.decl(id)) else {
             continue;
         };
+        if envelope.kind == CallKind::JobEnd {
+            let ran = apply_job_end(
+                registry,
+                &mut envelope,
+                decl,
+                &mut *lent,
+                &mut *steps,
+                tick,
+                crate::gate::MAIN_TRACK,
+                &mut *ids,
+            );
+            if ran == Ran::Again {
+                if let Err(mut envelope) = registry.global_queue.push(envelope) {
+                    envelope.fail(registry.busy());
+                    registry.job_applied(&envelope);
+                    waiting.push_back(envelope);
+                }
+                continue;
+            }
+            registry.job_applied(&envelope);
+            report.applied += 1;
+            match registry.outbound.push(envelope) {
+                Ok(()) => woke = true,
+                Err(envelope) => waiting.push_back(envelope),
+            }
+            continue;
+        }
         let (Some(args), Some(mut result)) = (envelope.args.take(), envelope.result.take()) else {
             continue;
         };

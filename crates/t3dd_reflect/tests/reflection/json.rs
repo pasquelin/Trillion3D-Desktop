@@ -90,11 +90,21 @@ fn u64_roundtrip_by_the_rule_of_the_commands() -> Outcome {
         assert_eq!((seed.error, error), (None, None));
         assert_eq!(back, kinds);
     }
-    // A number is accepted for a 64-bit field when exact.
-    let mut back = Kinds::default();
-    let (seed, _) = read_json(r#"{"big": 12}"#, &mut back);
-    assert_eq!(seed.error, None);
-    assert_eq!(back.big, 12);
+    // One form only, that of the schema: a number for a wide field, a text for a field
+    // kept within ±2⁵³, are refused as of the wrong kind.
+    for text in [
+        r#"{"big": 12}"#,
+        r#"{"big": 18446744073709551615}"#,
+        r#"{"exact": "-42"}"#,
+    ] {
+        let mut back = Kinds::default();
+        let (seed, _) = read_json(text, &mut back);
+        assert_eq!(
+            seed.error.map(|refusal| refusal.error),
+            Some(ReflectError::TypeMismatch),
+            "{text}"
+        );
+    }
     // A range on the field that holds a wrapper keeps its integer within ±2⁵³: a number.
     let track = Track {
         ticks: Ticks(1 << 53),
@@ -104,10 +114,7 @@ fn u64_roundtrip_by_the_rule_of_the_commands() -> Outcome {
     assert_eq!(value["ticks"], serde_json::Value::from(1u64 << 53));
     let value = serde_json::to_value(ValueToSerde(&Ticks(7)))?;
     assert_eq!(value, serde_json::Value::String(String::from("7")));
-    // Past the signed integers: the same number, read as one, refused by a narrower field.
-    let mut back = Kinds::default();
-    let (seed, _) = read_json(r#"{"big": 18446744073709551615}"#, &mut back);
-    assert_eq!((seed.error, back.big), (None, u64::MAX));
+    // Past the signed integers: a number refused by a narrower field.
     let mut spawn = Spawn::default();
     let (seed, _) = read_json(r#"{"count": 18446744073709551615}"#, &mut spawn);
     assert_eq!(

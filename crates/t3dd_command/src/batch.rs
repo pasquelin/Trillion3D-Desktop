@@ -42,7 +42,7 @@ reflected_struct! {
     pub struct CallByNameArgs = "command.call_args" {
         /// The command to call.
         pub name: String [.with_length(1, 64)],
-        /// Its arguments: a JSON object, or its text.
+        /// Its arguments, a JSON object.
         pub args: String,
         /// A dry run: the plan, nothing applied.
         pub dry_run: bool,
@@ -58,7 +58,7 @@ reflected_struct! {
     pub struct BatchStep = "command.batch_step" {
         /// The command.
         pub name: String [.with_length(1, 64)],
-        /// Its arguments: a JSON object, or its text; `{"$step": n, "pointer": "/p"}` cites
+        /// Its arguments, a JSON object; a value `{"$step": n, "pointer": "/p"}` cites
         /// the result of the step `n`, before this one.
         pub args: String,
     }
@@ -110,20 +110,95 @@ reflected_struct! {
 
 /// The arguments of a command that carries arguments of other commands, with every nested
 /// `args` given as an object turned into its text; `None` for any other command.
-pub(crate) fn nested_args_as_text(decl: &'static CommandDecl, text: &str) -> Option<String> {
-    if decl.name != RUN_BATCH {
-        return None;
+pub(crate) fn nested_args_as_text(
+    decl: &'static CommandDecl,
+    text: &str,
+) -> Result<Option<String>, CommandError> {
+    if !carries_nested_args(decl) {
+        return Ok(None);
     }
-    let mut value: Value = serde_json::from_str(text).ok()?;
-    let steps = value.get_mut("steps")?.as_array_mut()?;
-    for step in steps {
-        if let Some(args) = step.get_mut("args")
-            && (args.is_object() || args.is_array())
-        {
+    // Not JSON: the reader of the reflection says why, with the place.
+    let Ok(mut value) = serde_json::from_str::<Value>(text) else {
+        return Ok(None);
+    };
+    for_each_nested(decl, &mut value, |args| match args {
+        Value::Object(_) => {
             *args = Value::from(args.to_string());
+            Ok(())
+        }
+        Value::Null => {
+            *args = Value::from("{}");
+            Ok(())
+        }
+        _ => Err(built(
+            codes::INVALID_ARGUMENTS,
+            "`args` is a JSON object of the arguments of the command it names".to_owned(),
+        )
+        .at_field(t3dd_base::FieldPath::EMPTY)),
+    })?;
+    Ok(Some(value.to_string()))
+}
+
+/// The arguments of `decl` as the wire carries them, from their reflected JSON: every nested
+/// `args` text given back as its object. What the journal of arguments keeps.
+pub(crate) fn nested_args_as_objects(decl: &'static CommandDecl, value: &mut Value) {
+    if !carries_nested_args(decl) {
+        return;
+    }
+    let turned = for_each_nested(decl, value, |args| {
+        if let Value::String(text) = args
+            && let Ok(object) = serde_json::from_str::<Value>(text)
+        {
+            *args = object;
+        }
+        Ok(())
+    });
+    drop(turned);
+}
+
+/// Whether `decl` carries the arguments of other commands.
+pub(crate) fn carries_nested_args(decl: &'static CommandDecl) -> bool {
+    decl.name == RUN_BATCH || decl.name == CALL_BY_NAME
+}
+
+/// Calls `f` on every nested `args` of `value`, added as null when absent.
+fn for_each_nested(
+    decl: &'static CommandDecl,
+    value: &mut Value,
+    mut f: impl FnMut(&mut Value) -> Result<(), CommandError>,
+) -> Result<(), CommandError> {
+    let Some(map) = value.as_object_mut() else {
+        return Ok(());
+    };
+    if decl.name == CALL_BY_NAME {
+        return f(map.entry("args").or_insert(Value::Null));
+    }
+    if let Some(steps) = map.get_mut("steps").and_then(Value::as_array_mut) {
+        for step in steps {
+            if let Some(step) = step.as_object_mut() {
+                f(step.entry("args").or_insert(Value::Null))?;
+            }
         }
     }
-    Some(value.to_string())
+    Ok(())
+}
+
+/// The schema of `decl` with its nested `args` an object, as the gate reads them.
+pub(crate) fn nested_args_in_schema(decl: &'static CommandDecl, schema: &mut Value) {
+    if !carries_nested_args(decl) {
+        return;
+    }
+    let slot = if decl.name == CALL_BY_NAME {
+        schema.pointer_mut("/properties/args")
+    } else {
+        schema.pointer_mut("/properties/steps/items/properties/args")
+    };
+    if let Some(Value::Object(field)) = slot {
+        field.remove("minLength");
+        field.remove("maxLength");
+        field.remove("x-t3dd-kind");
+        field.insert("type".to_owned(), Value::from("object"));
+    }
 }
 
 impl Registry {
@@ -134,25 +209,14 @@ impl Registry {
         request: &CallRequest<'_>,
     ) -> CallTicket {
         let inner = match &request.args {
-            crate::gate::CallArgs::Json(text) => serde_json::from_str::<Value>(text)
-                .ok()
-                .filter(Value::is_object)
-                .map(|value| CallByNameArgs {
-                    name: value["name"].as_str().unwrap_or_default().to_owned(),
-                    args: match &value["args"] {
-                        Value::String(text) => text.clone(),
-                        Value::Null => String::new(),
-                        other => other.to_string(),
-                    },
-                    dry_run: value["dry_run"].as_bool().unwrap_or(false),
-                    wait_ms: value["wait_ms"]
-                        .as_u64()
-                        .and_then(|wait| u32::try_from(wait).ok())
-                        .unwrap_or(0),
-                    request_key: value["request_key"].as_str().map(str::to_owned),
-                }),
+            crate::gate::CallArgs::Json(text) => self
+                .find(CALL_BY_NAME)
+                .and_then(|id| self.decl(id))
+                .ok_or_else(crate::gate::internal)
+                .and_then(|decl| crate::gate::read_args(decl, text))
+                .map(|args| value_as::<CallByNameArgs>(args.as_ref()).cloned()),
             crate::gate::CallArgs::Value(value) => {
-                value_as::<CallByNameArgs>(value.as_ref()).cloned()
+                Ok(value_as::<CallByNameArgs>(value.as_ref()).cloned())
             }
         };
         let mut refused = |error: CommandError| {
@@ -165,11 +229,15 @@ impl Registry {
             envelope.fail(error);
             CallTicket::Ready(envelope)
         };
-        let Some(inner) = inner else {
-            return refused(built(
-                codes::INVALID_ARGUMENTS,
-                "command.call takes {\"name\", \"args\"}".to_owned(),
-            ));
+        let inner = match inner {
+            Ok(Some(inner)) => inner,
+            Ok(None) => {
+                return refused(built(
+                    codes::INVALID_ARGUMENTS,
+                    "command.call takes {\"name\", \"args\"}".to_owned(),
+                ));
+            }
+            Err(error) => return refused(error),
         };
         if inner.name == CALL_BY_NAME {
             return refused(built(

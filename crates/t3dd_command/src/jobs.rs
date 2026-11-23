@@ -41,6 +41,9 @@ pub enum JobState {
     Failed,
     /// Cancelled.
     Cancelled,
+    /// Done, its end posted to a boundary or to the service lot, not yet applied: too late
+    /// to cancel.
+    Finishing,
 }
 
 impl JobState {
@@ -51,6 +54,7 @@ impl JobState {
             3 => Self::Finished,
             4 => Self::Failed,
             5 => Self::Cancelled,
+            6 => Self::Finishing,
             _ => Self::Free,
         }
     }
@@ -64,6 +68,7 @@ impl JobState {
             Self::Finished => "finished",
             Self::Failed => "failed",
             Self::Cancelled => "cancelled",
+            Self::Finishing => "finishing",
         }
     }
 
@@ -514,6 +519,8 @@ impl Registry {
             Ok(JobStep::Continue) => JobPoll::Continue(task),
             Ok(JobStep::Done) if task.decl.apply.is_some() => {
                 task.control.ending = true;
+                slot.state
+                    .store(JobState::Finishing as u8, Ordering::Release);
                 self.post_job_end(slot, task)
             }
             Ok(JobStep::Done) => {
@@ -617,7 +624,12 @@ impl Registry {
         } = task;
         envelope.kind = crate::envelope::CallKind::JobEnd;
         envelope.status = Status::Pending;
-        let Some(inbound) = self.track(envelope.track) else {
+        let queue = if decl.scope == crate::decl::Scope::Global {
+            Some(&self.global_queue)
+        } else {
+            self.track(envelope.track).map(|inbound| &inbound.inbound)
+        };
+        let Some(queue) = queue else {
             envelope.fail(crate::gate::unknown_track(envelope.track));
             let task = JobTask {
                 decl,
@@ -628,7 +640,7 @@ impl Registry {
             self.finish_job(slot, task, JobState::Failed);
             return JobPoll::Done;
         };
-        match inbound.inbound.push(envelope) {
+        match queue.push(envelope) {
             Ok(()) => {
                 self.wake();
                 JobPoll::Parked
@@ -679,6 +691,7 @@ impl Registry {
     }
 
     fn finish_job(&self, slot: &JobSlot, mut task: JobTask, state: JobState) {
+        self.scripts.close_job(task.control.id);
         self.job_event(
             true,
             task.control.id,
@@ -724,7 +737,7 @@ impl Registry {
     pub fn cancel_job(&self, id: JobId) -> Result<bool, CommandError> {
         let slot = self.jobs.slot(id).ok_or_else(unknown_job)?;
         let state = JobState::from_word(slot.state.load(Ordering::Acquire));
-        if state.is_over() {
+        if state.is_over() || state == JobState::Finishing {
             return Ok(false);
         }
         slot.cancel.store(true, Ordering::Release);
@@ -945,6 +958,27 @@ impl Registry {
         taken
     }
 
+    /// Puts `job` asleep until the step `tick` of the main track; `false` when the table of
+    /// sleepers is full (the job is then taken again at once).
+    pub(crate) fn sleep_until(&self, job: JobId, tick: t3dd_base::TickIndex) -> bool {
+        self.sleepers.push((job, tick.0)).is_ok()
+    }
+
+    /// Wakes the jobs asleep until `tick` or before: what the boundary of the main track
+    /// does. Never allocates; the others go back to sleep.
+    pub(crate) fn wake_sleepers(&self, tick: t3dd_base::TickIndex) {
+        for _ in 0..self.sleepers.len() {
+            let Some((job, due)) = self.sleepers.pop() else {
+                break;
+            };
+            if due <= tick.0 {
+                self.wake_job(job);
+            } else if let Err(back) = self.sleepers.push((job, due)) {
+                self.wake_job(back.0);
+            }
+        }
+    }
+
     /// Takes a parked job again: what it waited on came. `true` when it was parked.
     pub(crate) fn wake_job(&self, id: JobId) -> bool {
         let Some(slot) = self.jobs.slot(id) else {
@@ -1023,6 +1057,7 @@ impl Registry {
                 .and_then(Envelope::error_code)
                 .map_or_else(String::new, |code| code.as_str().to_owned()),
             result: outcome.map_or_else(String::new, |envelope| envelope.to_json(self)),
+            stopped: false,
         }
     }
 }
