@@ -3197,7 +3197,7 @@ le bloc « Validation » ne changent pas.
 | 4 | `by_host` : « livré » = `HostProfile::ShippedGame` ; développement et sans affichage prennent la valeur de développement ; le `Default` simple est celui de l'hôte de développement ; une crate qui emploie `by_host` dépend de `t3dd_base` | §3.6 |
 | 5 | un `Rate` n'a pas de `range` vérifié à la compilation (pas d'intervalle rationnel dans la réflexion) mais exige son `unit` ; un vecteur des maths exige `range` et `unit` | §3.3 |
 | 6 | la longueur d'un nom (`t3dd_base::NAME_MAX_BYTES`) se vérifie à l'ajout de l'ensemble au registre ; la macro vérifie la grammaire par `t3dd_reflect::derive_support::is_name_segment` | §3.3 |
-| 7 | syntaxe de la macro, chaque attribut à un champ de `SettingDecl` : `selects = group(\"…\")` ou `free(\"…\")`, `rebuilds = [...]`, `renamed_from = [...]`, `deprecated(replaced_by = \"…\", removed_in = \"…\")`, `resource(\"nom\")` pour la cible de rechargement, `domain.field.*` pour un réglage par clé ; un ensemble dit son `domain`, un `group` sur l'ensemble ou sur chaque champ ; `writer`, `sources`, `origin` et une description sont exigés pour chaque réglage | §3.3, §4 |
+| 7 | syntaxe de la macro, chaque attribut à un champ de `SettingDecl` : `selects = group("…")` ou `free("…")`, `rebuilds = [...]`, `renamed_from = [...]`, `deprecated(replaced_by = "…", removed_in = "…")`, `resource("nom")` pour la cible de rechargement, `domain.field.*` pour un réglage par clé ; un ensemble dit son `domain`, un `group` sur l'ensemble ou sur chaque champ ; `writer`, `sources`, `origin` et une description sont exigés pour chaque réglage | §3.3, §4 |
 | 8 | le passage de `own.rs` à la dérivation (amendement 3 point 8) demandera `extern crate self as t3dd_settings;` | §14 |
 
 ## 16. Validation
