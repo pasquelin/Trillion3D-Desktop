@@ -4,7 +4,7 @@
 
 use crate::format::syntax::events::{DriveMode, Driver};
 use crate::format::syntax::value::{NodeKind, ROOT, ValueTree, WalkFrame};
-use crate::migrate::block::{BlockValue, ObjectValue, block_key};
+use crate::migrate::block::{BlockValue, ObjectValue};
 use crate::migrate::step::{MigrationError, MigrationStep, StepAction};
 
 /// The steps of the present modules, sorted by type then by version.
@@ -201,9 +201,8 @@ impl FixtureCheck {
         let block = match step.action {
             StepAction::Object(_) => ROOT,
             StepAction::Ops(_) | StepAction::Run(_) => {
-                let mut key = String::new();
-                block_key(step.type_name, version, &mut key);
-                let block = tree.add_keyed(ROOT, &key, NodeKind::Table);
+                let key = tree.store_block_key(step.type_name, version);
+                let block = tree.add(ROOT, key, NodeKind::Table);
                 tree.build_into(block);
                 block
             }

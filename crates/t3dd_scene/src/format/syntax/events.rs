@@ -119,7 +119,7 @@ enum Frame {
 }
 
 /// The driver: the buffers kept from block to block.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Driver {
     tokens: Vec<Token>,
     keys: String,

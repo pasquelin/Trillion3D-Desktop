@@ -357,6 +357,11 @@ impl SourceTree {
         self.comment(entry.trailing)
     }
 
+    /// The comments after everything else, at the end of the file.
+    pub fn tail_comments(&self) -> impl Iterator<Item = &str> {
+        self.comment_range(self.tail)
+    }
+
     /// The name of `object`.
     pub fn object_name(&self, object: &ObjectNode) -> Option<&str> {
         self.optional(object.name)

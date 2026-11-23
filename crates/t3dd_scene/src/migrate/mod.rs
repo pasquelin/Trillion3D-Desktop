@@ -19,7 +19,6 @@ mod block;
 mod registry;
 mod step;
 
-pub(crate) use block::block_key;
 pub use block::{BlockValue, ObjectValue};
 pub use registry::{FixtureFailure, FixtureProblem, MigrationRegistry};
 pub use step::{MigrationError, MigrationStep, StepAction, ValueOp, codes, next_version};

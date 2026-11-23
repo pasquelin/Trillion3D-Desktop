@@ -745,6 +745,88 @@ fn cell_delta_base_mismatch_kept() -> Outcome {
 }
 
 #[test]
+fn variants_keep_their_overrides_sorted_after_them() -> Outcome {
+    let shuffled = r#"format = "t3dd.scene.v1"
+
+[[variant]]
+name = "ruined"
+
+[[variant.override]]
+target = "291f00000000beef-0000000000000004"
+component = "test.crate@2"
+field = "mass"
+value = 1.0
+
+[[variant.override]]
+target = "291f00000000beef-0000000000000003"
+component = "test.crate@2"
+field = "label"
+value = "broken"
+
+[[variant]]
+name = "new"
+"#;
+    let expected = r#"format = "t3dd.scene.v1"
+
+[[variant]]
+name = "ruined"
+
+[[variant.override]]
+target = "291f00000000beef-0000000000000003"
+component = "test.crate@2"
+field = "label"
+value = "broken"
+
+[[variant.override]]
+target = "291f00000000beef-0000000000000004"
+component = "test.crate@2"
+field = "mass"
+value = 1.0
+
+[[variant]]
+name = "new"
+"#;
+    assert_eq!(rewrite(shuffled)?, expected);
+    Ok(())
+}
+
+#[test]
+fn merge_conflicts_end_the_file() -> Outcome {
+    let text = r#"format = "t3dd.scene.v1"
+
+[[object]]
+id = "1f2c4a1b7e3d5f60-000000000000002a"
+name = "Crate"
+
+[[merge_conflict]]
+kind = "field"
+object = "1f2c4a1b7e3d5f60-000000000000002a"
+component = "test.crate@2"
+field = "mass"
+base = "1.0"
+ours = "2.0"
+theirs = "3.0"
+"#;
+    assert_eq!(rewrite(text)?, text);
+    let tree = tree_of(text)?;
+    let trailer = tree.trailer_tables();
+    assert_eq!(trailer.len(), 1);
+    assert_eq!(
+        trailer.first().map(|table| table.kind()),
+        Some(TableKind::Other { array: true })
+    );
+    let after = format!("{text}\n[[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000002b\"\n");
+    assert!(
+        matches!(
+            rewrite(&after),
+            Err(SceneError::ParseFailed(_, ParseProblem::Grammar(_)))
+        ),
+        "the objects come before the tables that end the file"
+    );
+    Ok(())
+}
+
+#[test]
 fn objects_are_written_in_the_order_of_the_hierarchy() -> Outcome {
     let object = |id: &str, parent: Option<&str>, order: &str| {
         let parent = parent.map_or(String::new(), |parent| {

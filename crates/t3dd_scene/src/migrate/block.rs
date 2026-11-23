@@ -2,9 +2,9 @@
 //! tables, lists and scalars, which a migration step reads and changes. The old shape no
 //! longer exists in the code; the step works on this value, never on the type.
 
-use crate::format::syntax::events::{DriveMode, Driver};
-use crate::format::syntax::read::{VERSION_SEPARATOR, component_key};
-use crate::format::syntax::scalars::{write_i64, write_key};
+use crate::format::syntax::events::DriveMode;
+use crate::format::syntax::read::component_key;
+use crate::format::syntax::scalars::write_key;
 use crate::format::syntax::value::{NodeKind, ValueTree};
 use crate::migrate::step::{MigrationError, ValueOp};
 
@@ -112,7 +112,10 @@ impl<'t> BlockValue<'t> {
 
     /// Sets `field` to the TOML value `value` (`2.5`, `"text"`, `[1, 2]`, `{ a = 1 }`).
     pub fn set_value(&mut self, field: &str, value: &str) -> Result<(), MigrationError> {
-        let mut line = String::new();
+        // The reader and its line are kept by the tree, from one block to the next.
+        let mut parser = core::mem::take(&mut self.tree.parser);
+        let mut line = core::mem::take(&mut self.tree.line);
+        line.clear();
         write_key(field, &mut line);
         line.push_str(" = ");
         line.push_str(value);
@@ -120,10 +123,12 @@ impl<'t> BlockValue<'t> {
             self.tree.unlink(self.node, child);
         }
         self.tree.build_into(self.node);
-        let unreadable = Driver::new()
+        let unreadable = parser
             .run(&line, 0, DriveMode::Full, &mut *self.tree)
             .is_some()
             || self.tree.error().is_some();
+        self.tree.parser = parser;
+        self.tree.line = line;
         if unreadable {
             return Err(MigrationError::ValueUnreadable);
         }
@@ -282,9 +287,8 @@ impl<'t> ObjectValue<'t> {
         if let Some((node, _)) = self.find_block(type_name) {
             return BlockValue::new(self.tree, node);
         }
-        let mut key = String::new();
-        block_key(type_name, version, &mut key);
-        let node = self.tree.add_keyed(self.node, &key, NodeKind::Table);
+        let key = self.tree.store_block_key(type_name, version);
+        let node = self.tree.add(self.node, key, NodeKind::Table);
         BlockValue::new(self.tree, node)
     }
 
@@ -302,16 +306,8 @@ impl<'t> ObjectValue<'t> {
     /// Sets the version the block of `type_name` carries.
     pub fn set_version(&mut self, type_name: &str, version: u32) {
         if let Some((node, _)) = self.find_block(type_name) {
-            let mut key = String::new();
-            block_key(type_name, version, &mut key);
-            self.tree.rename(node, &key);
+            let key = self.tree.store_block_key(type_name, version);
+            self.tree.set_key(node, key);
         }
     }
-}
-
-/// The key of a block: `<type>@<version>`.
-pub(crate) fn block_key(type_name: &str, version: u32, out: &mut String) {
-    out.push_str(type_name);
-    out.push(VERSION_SEPARATOR);
-    write_i64(i64::from(version), out);
 }

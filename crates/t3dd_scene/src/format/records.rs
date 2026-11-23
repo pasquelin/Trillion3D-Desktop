@@ -5,7 +5,9 @@
 //! One block at a time. Its pieces are read once (`toml_parser`), and kept as they come, so
 //! that nothing is read twice. A component block at the version of the code goes **straight
 //! to the reader of values** of the reflection, event by event, into a value kept per type
-//! from one object to the next: no tree, no allocation when warm. Only what needs a tree
+//! from one object to the next: no tree, and the buffers of the reading kept from block to
+//! block (the reader of values itself takes its frames anew for each value: it offers no
+//! reuse). This runs in the background jobs of a loading, never in a frame. Only what needs a tree
 //! pays for one: the keys of the object, its overrides, tracks and metadata, and a block to
 //! migrate, which goes through its declared steps before the same reader. What the code does
 //! not know is kept **byte for byte** and said: a block of an absent module, of a retired
@@ -30,16 +32,16 @@ use crate::format::error::{ParseProblem, SceneError, SourceSpot};
 use crate::format::remarks::Remarks;
 use crate::format::syntax::events::{DriveMode, KeyPath, Piece, PieceSink};
 use crate::format::syntax::position::spot_at;
-use crate::format::syntax::read::{Flush, SyntaxReader, component_key, parse_failure};
+use crate::format::syntax::read::{
+    Flush, SyntaxReader, component_key, copy_comments, parse_failure,
+};
 use crate::format::syntax::scalars::write_key;
 use crate::format::syntax::value::{NONE, NodeKind, ROOT, ValueTree, WalkFrame, flag, to_u32};
 use crate::format::syntax::{
     Blocks, DocumentClass, DocumentFormat, LoadMode, SourceTree, SyntaxEvent, cut_blocks,
 };
 use crate::format::translate::{EntityIds, Translator, holds_entities};
-use crate::migrate::{
-    BlockValue, MigrationRegistry, ObjectValue, block_key, codes as migration_codes,
-};
+use crate::migrate::{BlockValue, MigrationRegistry, ObjectValue, codes as migration_codes};
 
 /// What a reading needs from its host.
 pub struct ReadContext<'a> {
@@ -650,6 +652,13 @@ impl ObjectState {
     fn has(&self, key: ComponentKey) -> bool {
         self.components.iter().any(|found| found.key == key)
     }
+
+    /// Whether a block of the type named `name` is already kept.
+    fn keeps(&self, name: &str) -> bool {
+        self.kept
+            .iter()
+            .any(|kept| own_text(&self.texts, kept.name) == name)
+    }
 }
 
 /// Stores `text` in `texts`; its span.
@@ -1062,6 +1071,10 @@ impl RecordReader {
                                 .push(Component::new(key, desc, node, version, start));
                         }
                         Route::Keep(reason) => {
+                            if self.object.keeps(name) {
+                                // The same block twice: the tree says so.
+                                return Ok(Pass::Again);
+                            }
                             let name = own(&mut self.object.texts, name);
                             self.object.kept.push(KeptRecord {
                                 reason,
@@ -1571,9 +1584,11 @@ impl RecordReader {
             };
             if name != desc.stable_name {
                 self.object.renamed += 1;
-                let mut renamed = String::new();
-                block_key(desc.stable_name, version, &mut renamed);
-                self.syntax.values.rename(child, &renamed);
+                let renamed = self
+                    .syntax
+                    .values
+                    .store_block_key(desc.stable_name, version);
+                self.syntax.values.set_key(child, renamed);
             }
             if version == desc.version {
                 continue;
@@ -1678,7 +1693,12 @@ impl RecordReader {
             text,
             out: &mut self.object_tree,
         };
-        let id = match flush.object(item, false) {
+        let object_read = flush.object(item, false);
+        if let Some(range) = self.syntax.values.tail_comments() {
+            self.object_tree.tail =
+                copy_comments(&self.syntax.values, range, &mut self.object_tree);
+        }
+        let id = match object_read {
             Ok(id) => id,
             Err(error) => {
                 let found = self.syntax.values.node(item).copied();

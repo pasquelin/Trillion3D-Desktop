@@ -119,6 +119,11 @@ pub(crate) struct ValueTree {
     /// The fields a migration set aside, each with the block it came from: kept as fields
     /// the type does not know.
     pub(crate) set_aside: Vec<(u32, u32)>,
+    /// The reader of a value a migration step writes as TOML, and its line, kept.
+    #[cfg(feature = "engine")]
+    pub(crate) parser: crate::format::syntax::events::Driver,
+    #[cfg(feature = "engine")]
+    pub(crate) line: String,
     build: Build,
 }
 
@@ -350,6 +355,25 @@ impl ValueTree {
                 pairs.push((child, copy));
                 child = self.node(child).map_or(NONE, |node| node.next);
             }
+        }
+    }
+
+    /// Stores the key of a block, `<type>@<version>`, in the buffer; its range.
+    #[cfg(feature = "engine")]
+    pub(crate) fn store_block_key(&mut self, type_name: &str, version: u32) -> (u32, u32) {
+        let start = to_u32(self.text.len());
+        self.text.push_str(type_name);
+        self.text
+            .push(crate::format::syntax::read::VERSION_SEPARATOR);
+        crate::format::syntax::scalars::write_i64(i64::from(version), &mut self.text);
+        (start, to_u32(self.text.len()))
+    }
+
+    /// Gives `id` the key stored at `key`.
+    #[cfg(feature = "engine")]
+    pub(crate) fn set_key(&mut self, id: u32, key: (u32, u32)) {
+        if let Some(node) = self.node_mut(id) {
+            node.key = key;
         }
     }
 
