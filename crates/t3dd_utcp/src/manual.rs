@@ -5,7 +5,8 @@
 //! hold the arguments of the command under one field, `args`, its `outputs` the envelope
 //! `t3dd.result.v1` around the result schema; both are the schemas of the catalogue, moved,
 //! only their `$schema` dropped where they nest, so the manual says what the gate reads. Its
-//! template is the first the endpoints offer for it: `sse` for the command that streams, then
+//! tags are its domain, its class of effect and its module (`core` for a command of the
+//! foundation or of the tool, as in OpenAPI). Its template is the first the endpoints offer for it: `sse` for the command that streams, then
 //! `http`, then `cli`. Every template names, in `allowed_communication_protocols` (UTCP 1.1),
 //! exactly the protocols the manual uses.
 //!
@@ -18,7 +19,10 @@
 
 use serde_json::{Map, Value, json};
 use t3dd_base::MessageTemplate;
-use t3dd_command::{CATALOG_FORMAT, CommandError, SCHEMA_DIALECT, codes, envelope_schema, grammar};
+use t3dd_command::{
+    CATALOG_FORMAT, CORE_MODULE_LABEL, CommandError, SCHEMA_DIALECT, codes, envelope_schema,
+    grammar, nested_schema,
+};
 
 use crate::endpoints::{HttpEndpoint, Template, TemplateSet, UtcpEndpoints};
 use crate::refusal::refusal;
@@ -265,10 +269,9 @@ fn tool(
     let name = text_field(&command, "name")?;
     let effect = text_field(&command, "effect")?;
     let undo = text_field(&command, "undo")?;
+    let module = command["module"].as_str().unwrap_or(CORE_MODULE_LABEL);
     let mut tags = vec![grammar::domain_of(name), effect];
-    if let Some(module) = command["module"].as_str()
-        && !tags.contains(&module)
-    {
+    if !tags.contains(&module) {
         tags.push(module);
     }
     Ok(json!({
@@ -281,14 +284,10 @@ fn tool(
     }))
 }
 
-/// The schema `field` of `command`, without its `$schema`: it is nested in another schema,
-/// where the keyword may not appear (JSON Schema 2020-12, Core, §8.1.1).
+/// The schema `field` of `command`, moved out of it, ready to nest (`nested_schema`).
 fn take_schema(command: &mut Value, field: &'static str) -> Result<Value, CommandError> {
     match command.get_mut(field).map(Value::take) {
-        Some(Value::Object(mut schema)) => {
-            schema.remove("$schema");
-            Ok(Value::Object(schema))
-        }
+        Some(schema @ Value::Object(_)) => Ok(nested_schema(schema)),
         _ => Err(missing(field)),
     }
 }

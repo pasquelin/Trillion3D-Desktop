@@ -280,7 +280,10 @@ fn description_and_tags_follow_the_catalogue() -> Outcome {
     );
     assert_eq!(manual["tools"][1]["tags"], json!(["frame", "observe"]));
     let foundation = manual_of(&UtcpEndpoints::new(asked(&[Template::Cli])))?;
-    assert_eq!(foundation["tools"][0]["tags"], json!(["event", "observe"]));
+    assert_eq!(
+        foundation["tools"][0]["tags"],
+        json!(["event", "observe", "core"])
+    );
     Ok(())
 }
 

@@ -15,8 +15,9 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use serde_json::{Value, json};
 use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, SessionSeed};
 use t3dd_command::{
-    Capabilities, CommandSet, CommandSettingsValues, HostFacts, Registry, RegistryBuilder,
-    ShippedOutput, command_args, command_result, command_set, envelope_schema,
+    CORE_MODULE_LABEL, Capabilities, CommandSet, CommandSettingsValues, HostFacts, Registry,
+    RegistryBuilder, ShippedOutput, command_args, command_result, command_set, envelope_schema,
+    nested_schema,
 };
 use t3dd_utcp::{HttpEndpoint, Template, TemplateSet, UtcpEndpoints, utcp_manual};
 
@@ -227,15 +228,6 @@ fn list<'v>(value: &'v Value, field: &str) -> &'v [Value] {
     value[field].as_array().map_or(&[], Vec::as_slice)
 }
 
-/// A schema of the catalogue as it nests in a tool: without its `$schema`.
-fn nested(schema: &Value) -> Value {
-    let mut schema = schema.clone();
-    if let Some(map) = schema.as_object_mut() {
-        map.remove("$schema");
-    }
-    schema
-}
-
 /// The schema of the arguments a tool's inputs hold, whatever its template.
 fn args_schema(tool: &Value) -> &Value {
     let args = &tool["inputs"]["properties"]["args"];
@@ -377,12 +369,12 @@ fn parity_utcp() -> Outcome {
                 assert_eq!(tool["name"], command["name"]);
                 assert_eq!(
                     *args_schema(tool),
-                    nested(&command["input_schema"]),
+                    nested_schema(command["input_schema"].clone()),
                     "{name}"
                 );
                 assert_eq!(
                     tool["outputs"],
-                    envelope_schema(nested(&command["result_schema"])),
+                    envelope_schema(command["result_schema"].clone()),
                     "{name}"
                 );
                 let tags = list(tool, "tags");
@@ -391,9 +383,8 @@ fn parity_utcp() -> Outcome {
                     tags.contains(&Value::from(t3dd_command::grammar::domain_of(name))),
                     "{name}"
                 );
-                if !command["module"].is_null() {
-                    assert!(tags.contains(&command["module"]), "{name}");
-                }
+                let module = command["module"].as_str().unwrap_or(CORE_MODULE_LABEL);
+                assert!(tags.contains(&Value::from(module)), "{name}");
             }
             for (module, set) in MODULES {
                 for decl in set.commands {
