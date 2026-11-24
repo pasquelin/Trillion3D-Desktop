@@ -1,13 +1,12 @@
 //! Reading the file of the player, in JSON, and the command line (`docs/design/reglages.md`
 //! §3.11, §3.12, §14 lot L3); and no text, of either syntax, makes a reader panic.
 
-use crate::common::{Draws, errors_at, index, origin, own, setting};
+use crate::common::{Draws, errors_at, index, own, player, setting};
 use t3dd_base::Rate;
 use t3dd_settings::file::{
-    KeptReason, SettingsFileFormat, parse_player_file, read_command_line, settings_file_format,
-    write_player_file,
+    KeptReason, SettingsFileFormat, read_command_line, settings_file_format, write_player_file,
 };
-use t3dd_settings::{EntryValue, FileLayer, SettingValue, SourceSnapshot, codes, prepare_source};
+use t3dd_settings::{EntryValue, SettingValue, SourceSnapshot, codes, prepare_source};
 
 /// A valid file of the player.
 const PLAYER: &str = r#"{
@@ -33,12 +32,7 @@ const PLAYER: &str = r#"{
 #[test]
 fn player_file_reads_every_form() {
     let index = index();
-    let (parsed, kept) = parse_player_file(
-        PLAYER,
-        origin(FileLayer::User, "user:settings.json", PLAYER),
-        &index,
-        &own(),
-    );
+    let (parsed, kept) = player(PLAYER, &index);
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
     assert_eq!(parsed.values.len(), 10);
     assert!(kept.entries().is_empty());
@@ -57,12 +51,7 @@ fn player_file_reads_every_form() {
 fn player_file_error_has_line_and_column() {
     let index = index();
     let broken = "{\n  \"format\": \"t3dd.settings.v1\",\n  \"values\": {\n    \"shadow.cascades\": 3,\n  }\n}\n";
-    let (parsed, _) = parse_player_file(
-        broken,
-        origin(FileLayer::User, "user:settings.json", broken),
-        &index,
-        &own(),
-    );
+    let (parsed, _) = player(broken, &index);
     // The trailing comma: the key expected on line 5, column 3.
     assert_eq!(
         errors_at(&parsed.errors),
@@ -70,12 +59,7 @@ fn player_file_error_has_line_and_column() {
     );
     assert!(parsed.values.is_empty());
     let wrong = "{\n  \"format\": \"t3dd.settings.v1\",\n  \"values\": {\n    \"shadow.cascades\": \"3\",\n    \"shadow.distance\": 2,\n    \"shadow.label\": 3,\n    \"shadow.cascdes\": 1\n  }\n}\n";
-    let (parsed, _) = parse_player_file(
-        wrong,
-        origin(FileLayer::User, "user:settings.json", wrong),
-        &index,
-        &own(),
-    );
+    let (parsed, _) = player(wrong, &index);
     assert_eq!(
         errors_at(&parsed.errors),
         [
@@ -92,12 +76,7 @@ fn player_file_error_has_line_and_column() {
 fn player_file_duplicate_key_refused() {
     let index = index();
     let text = "{\n  \"format\": \"t3dd.settings.v1\",\n  \"values\": {\n    \"shadow.cascades\": 3,\n    \"shadow.cascades\": 5\n  }\n}\n";
-    let (parsed, _) = parse_player_file(
-        text,
-        origin(FileLayer::User, "user:settings.json", text),
-        &index,
-        &own(),
-    );
+    let (parsed, _) = player(text, &index);
     assert_eq!(
         errors_at(&parsed.errors),
         [(String::from("setting.file_invalid"), 5, 5)]
@@ -113,12 +92,7 @@ fn player_file_duplicate_key_refused() {
 fn player_file_depth_within_schema() {
     let index = index();
     // The deepest form a setting of these sets holds reads.
-    let (parsed, _) = parse_player_file(
-        PLAYER,
-        origin(FileLayer::User, "user:settings.json", PLAYER),
-        &index,
-        &own(),
-    );
+    let (parsed, _) = player(PLAYER, &index);
     assert!(parsed.errors.is_empty());
     // Past it, whatever the text, the reader stops at the first bracket too deep.
     for depth in [8, 64, 100_000] {
@@ -127,12 +101,7 @@ fn player_file_depth_within_schema() {
             "[".repeat(depth),
             "]".repeat(depth)
         );
-        let (parsed, _) = parse_player_file(
-            &text,
-            origin(FileLayer::User, "user:settings.json", &text),
-            &index,
-            &own(),
-        );
+        let (parsed, _) = player(&text, &index);
         assert_eq!(parsed.errors.len(), 1, "{depth}");
         assert_eq!(parsed.errors[0].code, codes::FILE_INVALID);
         let first_bracket = u32::try_from(text.find('[').unwrap_or_default()).unwrap_or(0) + 1;
@@ -275,12 +244,7 @@ fn player_file_keeps_unapplied_entries() {
   }
 }
 "#;
-    let (parsed, kept) = parse_player_file(
-        text,
-        origin(FileLayer::User, "user:settings.json", text),
-        &index,
-        &own(),
-    );
+    let (parsed, kept) = player(text, &index);
     let reasons: Vec<_> = kept
         .entries()
         .iter()
@@ -344,12 +308,7 @@ fn player_file_keeps_unapplied_entries() {
     assert!(!rewritten.contains("99999"));
     assert!(rewritten.contains("\"water.level\": {\"deep\": true}"));
     // What was written reads back the same.
-    let (again, _) = parse_player_file(
-        &rewritten,
-        origin(FileLayer::User, "user:settings.json", &rewritten),
-        &index,
-        &own(),
-    );
+    let (again, _) = player(&rewritten, &index);
     assert_eq!(again.values.len(), 4);
 }
 
@@ -357,12 +316,7 @@ fn player_file_keeps_unapplied_entries() {
 fn player_file_of_a_newer_engine_is_never_written() {
     let index = index();
     let text = "{\"format\": \"t3dd.settings.v9\", \"values\": {\"shadow.cascades\": 3}}";
-    let (parsed, kept) = parse_player_file(
-        text,
-        origin(FileLayer::User, "user:settings.json", text),
-        &index,
-        &own(),
-    );
+    let (parsed, kept) = player(text, &index);
     assert!(parsed.values.is_empty());
     assert!(kept.is_too_new());
     let mut out = String::new();
@@ -417,7 +371,6 @@ fn noise(draws: &mut Draws, count: usize) -> Vec<String> {
 #[test]
 fn parse_never_panics() {
     let index = index();
-    let own = own();
     let mut draws = Draws::new(0x5eed_f11e);
     let mut texts = mutations(PLAYER, &mut draws, 1_500);
     #[cfg(feature = "author-files")]
@@ -427,36 +380,21 @@ fn parse_never_panics() {
         let lines = u32::try_from(text.lines().count()).unwrap_or(u32::MAX) + 1;
         #[cfg(feature = "author-files")]
         {
-            let author = t3dd_settings::file::parse_settings_file(
-                text,
-                origin(FileLayer::Project, "settings/project.toml", text),
-                &index,
-                &own,
-            );
+            let author = crate::common::project(text, &index);
             for error in &author.errors {
                 assert!(error.at.line <= lines, "{text:?}: {error:?}");
             }
         }
-        let (player, kept) = parse_player_file(
-            text,
-            origin(FileLayer::User, "user:settings.json", text),
-            &index,
-            &own,
-        );
+        let (parsed, kept) = player(text, &index);
         // Every error has a place within the text.
-        for error in &player.errors {
+        for error in &parsed.errors {
             assert!(error.at.line <= lines, "{text:?}: {error:?}");
         }
         // What was read writes, and reads back.
-        let prepared = prepare_source(&SourceSnapshot::default(), player);
+        let prepared = prepare_source(&SourceSnapshot::default(), parsed);
         let mut written = String::new();
         if write_player_file(&index, &prepared.snapshot, &kept, &mut written).is_ok() {
-            let _ = parse_player_file(
-                &written,
-                origin(FileLayer::User, "user:settings.json", &written),
-                &index,
-                &own,
-            );
+            let _ = player(&written, &index);
         }
     }
 }

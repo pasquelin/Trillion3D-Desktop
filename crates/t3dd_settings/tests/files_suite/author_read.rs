@@ -1,7 +1,7 @@
 //! Reading the files of the author, in TOML (`docs/design/reglages.md` §3.11): every form
 //! of a value, one error per wrong entry with its line and column, unknown names, platforms.
 
-use crate::common::{effective, errors_at, index, origin, own, registry, setting};
+use crate::common::{effective, errors_at, index, key, origin, own, project, registry, setting};
 use t3dd_base::{ColorSpace, Rate};
 use t3dd_settings::file::parse_settings_file;
 use t3dd_settings::{Address, EntryValue, FileLayer, FilePosition, SettingValue, codes};
@@ -36,12 +36,7 @@ pub const PROJECT: &str = r#"format = "t3dd.settings.v1"
 #[test]
 fn author_file_reads_every_form() {
     let index = index();
-    let parsed = parse_settings_file(
-        PROJECT,
-        origin(FileLayer::Project, "settings/project.toml", PROJECT),
-        &index,
-        &own(),
-    );
+    let parsed = project(PROJECT, &index);
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
     assert_eq!(parsed.values.len(), 11);
     assert_eq!(parsed.profiles.len(), 2);
@@ -91,12 +86,9 @@ fn author_file_reads_every_form() {
         effective(&registry, "shadow.bias.spot", common),
         SettingValue::Unsigned(7)
     );
-    let Ok(studio) = t3dd_base::NameKey::new("studio_log") else {
-        panic!("a key");
-    };
     assert_eq!(
         effective(&registry, "shadow.tint_space", common),
-        t3dd_settings::SettingType::to_value(&ColorSpace::Named(studio))
+        t3dd_settings::SettingType::to_value(&ColorSpace::Named(key("studio_log")))
     );
 }
 
@@ -113,12 +105,7 @@ fn reader_error_has_line_and_column() {
 "shadow.atlas_size" = 1024
 "#;
     let index = index();
-    let parsed = parse_settings_file(
-        text,
-        origin(FileLayer::Project, "settings/project.toml", text),
-        &index,
-        &own(),
-    );
+    let parsed = project(text, &index);
     // One error per wrong entry, each at its value; the file read to its end.
     assert_eq!(
         errors_at(&parsed.errors),
@@ -148,12 +135,7 @@ fn reader_error_has_line_and_column() {
     assert_eq!(parsed.values.len(), 1);
     // A text that is not TOML: one error, at its place.
     let broken = "format = \"t3dd.settings.v1\"\n[values\n";
-    let parsed = parse_settings_file(
-        broken,
-        origin(FileLayer::Project, "settings/project.toml", broken),
-        &index,
-        &own(),
-    );
+    let parsed = project(broken, &index);
     assert_eq!(parsed.errors.len(), 1);
     assert_eq!(parsed.errors[0].code, codes::FILE_INVALID);
     assert_eq!(parsed.errors[0].at.line, 2);
@@ -168,12 +150,7 @@ fn unknown_name_in_file_reported_with_line() {
 "shadow.distance" = 80.0
 "#;
     let index = index();
-    let parsed = parse_settings_file(
-        text,
-        origin(FileLayer::Project, "settings/project.toml", text),
-        &index,
-        &own(),
-    );
+    let parsed = project(text, &index);
     assert_eq!(
         errors_at(&parsed.errors),
         [(String::from("setting.unknown"), 3, 1)]
@@ -186,12 +163,7 @@ fn unknown_name_in_file_reported_with_line() {
     assert_eq!(parsed.values.len(), 1);
     // A file of a newer engine is not read.
     let newer = "format = \"t3dd.settings.v2\"\n[values]\n\"shadow.cascades\" = 2\n";
-    let parsed = parse_settings_file(
-        newer,
-        origin(FileLayer::Project, "settings/project.toml", newer),
-        &index,
-        &own(),
-    );
+    let parsed = project(newer, &index);
     assert!(parsed.values.is_empty());
     assert_eq!(parsed.errors[0].code, codes::FILE_VERSION_TOO_NEW);
     // A section the layer does not hold.
@@ -226,11 +198,7 @@ os = "macos"
     let index = index();
     let parsed = parse_settings_file(
         text,
-        origin(
-            FileLayer::Platform(crate::common::key("small")),
-            "small.toml",
-            text,
-        ),
+        origin(FileLayer::Platform(key("small")), "small.toml", text),
         &index,
         &own(),
     );

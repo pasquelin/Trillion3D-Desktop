@@ -1,10 +1,10 @@
 //! Migrating a file (`setting.file.migrate`): renamed, kept, dropped, with the value of each
 //! line dropped (EX-23, `AUT-F27`).
 
-use t3dd_settings::file::{DroppedEntry, RenamedEntry, migrate_player_file, parse_player_file};
-use t3dd_settings::{FileLayer, codes};
+use t3dd_settings::codes;
+use t3dd_settings::file::{DroppedEntry, RenamedEntry, migrate_player_file};
 
-use crate::common::{index, origin, own};
+use crate::common::{index, player};
 
 #[test]
 fn user_file_migration_reports_kept_renamed_dropped() {
@@ -57,12 +57,7 @@ fn user_file_migration_reports_kept_renamed_dropped() {
 }
 "#;
     assert_eq!(written, expected);
-    let (parsed, kept) = parse_player_file(
-        &written,
-        origin(FileLayer::User, "user:settings.json", &written),
-        &index,
-        &own(),
-    );
+    let (parsed, kept) = player(&written, &index);
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
     assert_eq!(parsed.values.len(), 3);
     assert_eq!(kept.entries().len(), 1);
@@ -85,7 +80,8 @@ fn user_file_migration_reports_kept_renamed_dropped() {
 #[cfg(feature = "author-files")]
 #[test]
 fn author_file_migration_renames_in_place() {
-    use t3dd_settings::file::{migrate_settings_file, parse_settings_file};
+    use crate::common::project;
+    use t3dd_settings::file::migrate_settings_file;
 
     let index = index();
     let text = r#"format = "t3dd.settings.v1"
@@ -121,11 +117,6 @@ extends = "medium"
     assert_eq!(report.renamed.len(), 2);
     assert_eq!(report.dropped.len(), 1);
     assert_eq!(&*report.dropped[0].value, "true");
-    let parsed = parse_settings_file(
-        &written,
-        origin(FileLayer::Project, "settings/project.toml", &written),
-        &index,
-        &own(),
-    );
+    let parsed = project(&written, &index);
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
 }

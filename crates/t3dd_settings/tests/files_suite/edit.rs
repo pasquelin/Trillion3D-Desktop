@@ -2,7 +2,7 @@
 //! lot L3, second pass): the comments and the order of the author kept, one line per change,
 //! TOML 1.0 written, three versions merged by name of setting.
 
-use crate::common::{index, key, origin, own, setting};
+use crate::common::{index, key, origin, own, project, setting};
 use t3dd_base::Rate;
 use t3dd_settings::file::{
     FileEdit, FileSection, edit_settings_file, merge_conflicts, merge3, new_settings_file,
@@ -161,12 +161,7 @@ fn edit_keeps_comments_and_order() {
             "[profiles.shadow_budget.tiny]\n\"shadow.cascades\" = 1\nextends = \"small\"\n"
         )
     );
-    let parsed = parse_settings_file(
-        &more,
-        origin(FileLayer::Project, "settings/project.toml", &more),
-        &index,
-        &own(),
-    );
+    let parsed = project(&more, &index);
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
     assert_eq!(parsed.profiles.len(), 2);
     assert_eq!(parsed.platform_order, Some(vec![small]));
@@ -386,12 +381,7 @@ fn settings_merge3_same_key_listed() {
     // Ours stays; the conflict is kept in the file, which stays valid and readable.
     assert!(merged.text.contains("\"shadow.cascades\" = 4"));
     let index = index();
-    let parsed = parse_settings_file(
-        &merged.text,
-        origin(FileLayer::Project, "settings/project.toml", &merged.text),
-        &index,
-        &own(),
-    );
+    let parsed = project(&merged.text, &index);
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
     let Ok(kept) = merge_conflicts(&merged.text) else {
         panic!("the conflicts are listed");

@@ -7,10 +7,11 @@ use t3dd_base::{
 use t3dd_collections::{ContentHash, NameId, intern};
 use t3dd_math::Vec3;
 use t3dd_reflect::Reflect;
+use t3dd_settings::file::{KeptEntries, parse_player_file};
 use t3dd_settings::{
     Address, DeclIndex, FactView, FileError, FileLayer, FileOrigin, KeyedSetting, Lookup,
-    RegistrySettings, SettingChoice, SettingKey, SettingList, SettingValue, Settings,
-    SettingsBuilder, SettingsRegistry,
+    ParsedSettingsFile, RegistrySettings, SettingChoice, SettingKey, SettingList, SettingValue,
+    Settings, SettingsBuilder, SettingsRegistry,
 };
 
 /// What a shadow looks like at its edge.
@@ -183,8 +184,7 @@ pub fn index() -> DeclIndex {
 }
 
 /// The registry frozen with `files`.
-#[cfg(feature = "author-files")]
-pub fn registry(files: Vec<t3dd_settings::ParsedSettingsFile>) -> SettingsRegistry {
+pub fn registry(files: Vec<ParsedSettingsFile>) -> SettingsRegistry {
     let mut builder = builder();
     for file in files {
         builder.add_source_file(file);
@@ -207,6 +207,27 @@ pub fn origin(layer: FileLayer, path: &str, text: &str) -> FileOrigin {
         path: Box::from(path),
         content: ContentHash::of(text.as_bytes()),
     }
+}
+
+/// The file of the player `text`, read as the file of the user.
+pub fn player(text: &str, index: &DeclIndex) -> (ParsedSettingsFile, KeptEntries) {
+    parse_player_file(
+        text,
+        origin(FileLayer::User, "user:settings.json", text),
+        index,
+        &own(),
+    )
+}
+
+/// The file of the author `text`, read as the file of the project.
+#[cfg(feature = "author-files")]
+pub fn project(text: &str, index: &DeclIndex) -> ParsedSettingsFile {
+    t3dd_settings::file::parse_settings_file(
+        text,
+        origin(FileLayer::Project, "settings/project.toml", text),
+        index,
+        &own(),
+    )
 }
 
 /// The key of the setting `name`.

@@ -10,11 +10,11 @@ use t3dd_settings::file::{
     set_aside_unreadable, write_player_file,
 };
 use t3dd_settings::{
-    Address, EntryValue, FileLayer, SettingValue, SourceEntry, SourceSnapshot, UserProfileId,
-    ValueOrigin, codes, prepare_source,
+    Address, DeclIndex, EntryValue, FileLayer, SettingValue, SourceEntry, SourceSnapshot,
+    UserProfileId, ValueOrigin, codes, prepare_source,
 };
 
-use crate::common::{builder, effective, index, key, own, setting};
+use crate::common::{effective, index, key, own, registry, setting};
 
 /// How the tests write: copies kept, as for every file of the project and of the user.
 fn options() -> PersistOptions {
@@ -51,12 +51,11 @@ fn read(storage: &MemoryStorage, path: &StoragePath) -> SettingsText {
 }
 
 /// A content of the source of the user: `values`, each by name.
-fn snapshot(values: &[(&str, SettingValue)]) -> SourceSnapshot {
-    let index = index();
+fn snapshot(index: &DeclIndex, values: &[(&str, SettingValue)]) -> SourceSnapshot {
     let mut snapshot = SourceSnapshot::default();
     for (name, value) in values {
         snapshot.values.push((
-            setting(&index, name),
+            setting(index, name),
             SourceEntry {
                 value: EntryValue::Value(value.clone()),
                 origin: ValueOrigin::Code,
@@ -68,9 +67,14 @@ fn snapshot(values: &[(&str, SettingValue)]) -> SourceSnapshot {
 }
 
 /// The text of the file of the player for `values`.
-fn player_text(values: &[(&str, SettingValue)]) -> String {
+fn player_text(index: &DeclIndex, values: &[(&str, SettingValue)]) -> String {
     let mut text = String::new();
-    let written = write_player_file(&index(), &snapshot(values), &Default::default(), &mut text);
+    let written = write_player_file(
+        index,
+        &snapshot(index, values),
+        &Default::default(),
+        &mut text,
+    );
     if let Err(error) = written {
         panic!("the file of the player is written: {error}");
     }
@@ -118,10 +122,13 @@ fn settings_round_trip_on_memory_storage() {
     let Some(place) = UserFilePlace::shipped() else {
         panic!("a place");
     };
-    let player = player_text(&[
-        ("shadow.cascades", SettingValue::Unsigned(2)),
-        ("shadow.edge_filter", SettingValue::Choice(0)),
-    ]);
+    let player = player_text(
+        &index,
+        &[
+            ("shadow.cascades", SettingValue::Unsigned(2)),
+            ("shadow.edge_filter", SettingValue::Choice(0)),
+        ],
+    );
     write(&storage, place.file(), &player);
     // Read back through the storage, parsed off the frame, frozen.
     let project_read = read(&storage, &project);
@@ -142,13 +149,7 @@ fn settings_round_trip_on_memory_storage() {
     );
     assert!(parsed_project.errors.is_empty() && parsed_player.errors.is_empty());
     assert!(kept.entries().is_empty());
-    let mut builder = builder();
-    builder.add_source_file(parsed_project);
-    builder.add_source_file(parsed_player);
-    let registry = match builder.freeze() {
-        Ok((registry, _)) => registry,
-        Err(error) => panic!("the registry freezes: {error}"),
-    };
+    let registry = registry(vec![parsed_project, parsed_player]);
     let common = Address::Common;
     // The choice of the player beats the project; the project beats the default.
     assert_eq!(
@@ -229,7 +230,10 @@ fn user_profile_file_round_trips() {
         panic!("the file of the profile has a place");
     };
     assert_eq!(path.to_text(), "user:t3dd/projects/demo/users/ann.json");
-    let text = player_text(&[("ui_access.text_scale", SettingValue::Float(1.5))]);
+    let text = player_text(
+        &index,
+        &[("ui_access.text_scale", SettingValue::Float(1.5))],
+    );
     write(&storage, &path, &text);
     let read_back = read(&storage, &path);
     let (parsed, kept) = parse_player_file(
@@ -240,10 +244,7 @@ fn user_profile_file_round_trips() {
     );
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
     // The profile comes in with its file: its value is its own.
-    let mut registry = match builder().freeze() {
-        Ok((registry, _)) => registry,
-        Err(error) => panic!("the registry freezes: {error}"),
-    };
+    let mut registry = registry(Vec::new());
     let prepared = prepare_source(&SourceSnapshot::default(), parsed);
     let rewritten = {
         let mut out = String::new();
@@ -278,7 +279,10 @@ fn dev_user_file_is_per_project_and_outside() {
     for (place, cascades) in places.iter().zip([2, 7]) {
         // Never under the folder of the project.
         assert_eq!(place.file().root, StorageRoot::User);
-        let text = player_text(&[("shadow.cascades", SettingValue::Unsigned(cascades))]);
+        let text = player_text(
+            &index,
+            &[("shadow.cascades", SettingValue::Unsigned(cascades))],
+        );
         write(&storage, place.file(), &text);
     }
     // A setting tried on one project does not leak onto the other.
