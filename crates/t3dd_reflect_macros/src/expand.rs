@@ -28,8 +28,8 @@ use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, Fields, Ident, Index, LitStr, Member, Type};
 
 use crate::attrs::{
-    Bound, Display, Editor, FieldAttrs, FieldDefault, TimecodeSource, Trust, TypeAttrs,
-    VariantAttrs,
+    Bound, Display, Editor, FieldAttrs, FieldDefault, LengthBound, TimecodeSource, Trust,
+    TypeAttrs, VariantAttrs,
 };
 
 /// The version of a type that does not say its own: its first.
@@ -343,14 +343,25 @@ fn field_code(
             ),
         )),
     }
-    if let Some((min, max)) = attrs.range {
+    if let Some((min, max)) = &attrs.range {
         let [min, max] = [min, max].map(|bound| match bound {
             Bound::Int(value) => quote!(#r::derive_support::Bound::Int(#value)),
             Bound::Float(value) => quote!(#r::derive_support::Bound::Float(#value)),
+            // A named bound: its value, read at compile time, made a bound by the type of its
+            // constant; finite and in order, checked with the others by `checked_range`.
+            Bound::Named { path, negative } => {
+                let value = if *negative {
+                    quote!(-#path)
+                } else {
+                    quote!(#path)
+                };
+                quote!(#r::derive_support::NamedBound(#value).bound())
+            }
         });
         let refusal = panic_text(&format!(
             "the range of {label} is refused: a field of numbers or a wrapper of one number, \
-             integer bounds within what its integer holds, the least first"
+             integer bounds within what its integer holds, finite bounds for a float, the least \
+             first"
         ));
         let r_at = reflect_crate_at(r, span);
         desc.extend(
@@ -362,7 +373,7 @@ fn field_code(
             ))),
         );
     }
-    if let Some((min, max)) = attrs.length {
+    if let Some((min, max)) = &attrs.length {
         checks.extend(check_at(
             span,
             &quote!(#r::derive_support::takes_length(
@@ -373,7 +384,30 @@ fn field_code(
                 "{label} takes no `length`: a text, a list or an optional text does, not a wrapper"
             ),
         ));
-        desc.extend(quote!(.with_length(#min, #max)));
+        let named = [min, max]
+            .iter()
+            .any(|bound| matches!(bound, LengthBound::Named(_)));
+        let [min, max] = [min, max].map(|bound| match bound {
+            LengthBound::Count(count) => quote!(#count),
+            LengthBound::Named(path) => quote!(#path),
+        });
+        if named {
+            // A named bound: in order, checked where its value is known, in the descriptor,
+            // as `checked_range` checks a range (`Self::…` reads there too).
+            let refusal = panic_text(&format!(
+                "the least length of {label} is above the greatest"
+            ));
+            let r_at = reflect_crate_at(r, span);
+            desc = quote_spanned!(span => #r_at::derive_support::checked_length(
+                #desc,
+                #min,
+                #max,
+                #refusal
+            ));
+        } else {
+            // Two numbers are in order, checked at the expansion.
+            desc.extend(quote!(.with_length(#min, #max)));
+        }
     }
     if let Some(pattern) = &attrs.pattern {
         checks.extend(check_at(

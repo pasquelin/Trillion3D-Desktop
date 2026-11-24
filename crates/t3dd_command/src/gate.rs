@@ -1192,7 +1192,7 @@ static MODULE_OFF: MessageTemplate = MessageTemplate::checked(
 pub(crate) fn internal() -> CommandError {
     CommandError::new(
         codes::INTERNAL,
-        t3dd_base::message!("a defect of the engine; a report is written to the log"),
+        t3dd_base::message!("a defect of the engine"),
     )
 }
 

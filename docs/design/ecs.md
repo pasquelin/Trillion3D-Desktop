@@ -5341,7 +5341,7 @@ statut et le bloc « Validation » ne changent pas.
 
 | # | Ce qui change | Où |
 |:--:|---------------|----|
-| 1 | les bornes de `#[reflect(range(…))]` et de `length(…)` acceptent, en plus d'un nombre écrit, le chemin d'une constante (`range(0..=COUNTER_MAX)`) : une borne partagée par plusieurs champs s'écrit une fois ; la vérification qu'une borne est finie et que `min <= max` se fait alors à la compilation par une constante (`const _`) ; écrit par `commandes-L2` dans `t3dd_reflect_macros` (exception à la propriété d'`ecs-L2b`, déjà fusionné) | §3, §14 |
+| 1 | les bornes de `#[reflect(range(…))]` et de `length(…)` acceptent, en plus d'un nombre écrit, le chemin d'une constante (`range(0..=COUNTER_MAX)`) : une borne partagée par plusieurs champs s'écrit une fois ; la vérification qu'une borne est finie et que `min <= max` se fait alors à la compilation par une constante (`const _`) ; écrit par `commandes-L2` dans `t3dd_reflect_macros` et `t3dd_reflect::derive_support` (exception à la propriété d'`ecs-L2b`, déjà fusionné) ; le code produit passe par `derive_support::NamedBound<T>`, réservé au code des macros (implémenté seulement pour les entiers de largeur fixe et les flottants), seule exception à « pas de générique dans une API publique entre crates », comme le reste de `derive_support` | §3, §14 |
 | 2 | `DetachedColumn` gagne `clear()` (vider sans un appel dynamique par ligne), écrit par `scene-L2` dans `t3dd_ecs` (exception à la propriété des lots de l'ECS, déjà fusionnés) | §4, §14 |
 ## 16. Validation
 

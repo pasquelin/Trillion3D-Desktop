@@ -386,26 +386,30 @@ pub fn envelope_schema(result: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::reflected::reflected_struct;
 
-    reflected_struct! {
-        /// A type of test with every width of integer the rule reads.
-        struct Wide = "test.wide" {
-            /// A seed: any 64-bit value.
-            seed: u64,
-            /// A count bounded under 2⁵³: a number.
-            count: u64 [.with_range(NumericRange::Unsigned { min: 0, max: 1000 })],
-            /// A small one.
-            small: u32,
-            /// A name of data.
-            label: String [.with_flags(FieldFlags::UNTRUSTED)],
-            /// A name of the engine.
-            kind: String [.with_flags(FieldFlags::TRUSTED)],
-            /// Names of data, in a list.
-            tags: Vec<String> [.with_flags(FieldFlags::UNTRUSTED)],
-            /// A text no one classified.
-            note: String,
-        }
+    /// A type of test with every width of integer the rule reads.
+    #[crate::command_result]
+    #[reflect(name = "test.wide", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    struct Wide {
+        /// A seed: any 64-bit value.
+        seed: u64,
+        /// A count bounded under 2⁵³: a number.
+        #[reflect(range(0..=1000))]
+        count: u64,
+        /// A small one.
+        small: u32,
+        /// A name of data.
+        #[reflect(untrusted)]
+        label: String,
+        /// A name of the engine.
+        #[reflect(trusted)]
+        kind: String,
+        /// Names of data, in a list.
+        #[reflect(untrusted)]
+        tags: Vec<String>,
+        /// A text no one classified.
+        note: String,
     }
 
     #[test]
