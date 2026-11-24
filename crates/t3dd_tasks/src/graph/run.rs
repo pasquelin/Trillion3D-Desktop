@@ -191,13 +191,17 @@ pub(crate) fn start(
     {
         return Err((GraphError::UnknownPort, input));
     }
-    let shape = state.body.try_borrow().ok().and_then(|body| {
-        body.as_ref()
-            .map(|body| (body.len(), body.successors(body.source()).len()))
-    });
-    let Some((nodes, roots)) = shape else {
+    // The cell of the body held, shared, for the whole start: its milestones are armed for
+    // the step it opens, and armed past it again if the start is refused after. A body that
+    // cannot be read now (an installation under way, which the contract forbids during a
+    // start) refuses the start rather than leave a milestone unarmed.
+    let Ok(cell) = state.body.try_borrow() else {
+        return Err((GraphError::Busy, input));
+    };
+    let Some(body) = cell.as_ref() else {
         return Err((GraphError::UnknownGraph, input));
     };
+    let (nodes, roots) = (body.len(), body.successors(body.source()).len());
     let run = &state.run;
     if !armed
         && run
@@ -209,22 +213,12 @@ pub(crate) fn start(
     }
     // A new mark of step: the milestones are armed for it first, then it is published — a
     // signal of an earlier run never counts, and none finds a milestone half armed (amendment
-    // 18 point 1). A body that cannot be read now (an installation under way, which the
-    // contract forbids during a start) refuses the start rather than leave a milestone
-    // unarmed.
+    // 18 point 1).
     let mark = run.step_mark.load(Ordering::Acquire).wrapping_add(1);
-    let opened = state.body.try_borrow().ok().is_some_and(|body| {
-        body.as_ref().is_some_and(|body| {
-            open_step(body.milestone_words(), &run.step_mark, mark);
-            true
-        })
-    });
-    if !opened {
-        if !armed {
-            run.busy.store(false, Ordering::Release);
-        }
-        return Err((GraphError::Busy, input));
-    }
+    open_step(body.milestone_words(), &run.step_mark, mark);
+    // Refused after the step opened: its milestones armed past it before the slot is free, so
+    // that a signal then plays nothing out of a run (amendment 19 point 7).
+    let refused = || arm_past(body.milestone_words(), &run.step_mark);
     run.remaining.store(nodes, Ordering::Relaxed);
     run.steps.store(0, Ordering::Relaxed);
     run.version_base.store(base.0, Ordering::Relaxed);
@@ -243,6 +237,7 @@ pub(crate) fn start(
     if let Some(input) = input
         && let Err(input) = state.input.push(input)
     {
+        refused();
         // A run armed keeps its slot: whoever armed it closes it (amendment 18 point 4).
         if !armed {
             run.busy.store(false, Ordering::Release);
@@ -276,6 +271,7 @@ pub(crate) fn start(
             if band.is_frame() {
                 close_frame_run(shared);
             }
+            refused();
             // A run armed keeps its slot until whoever armed it wrote its failure, its
             // generation and its close: a launch meanwhile never finds its run marked failed
             // (amendment 18 point 4).
@@ -909,11 +905,9 @@ impl<'a> Exec<'a> {
                 Some(NodeTask::Milestone)
             )
         {
-            // Ended in this step, by its signal or on the spot: armed for the next step in one
-            // store, so that a late signal of this step no longer finds it.
-            state
-                .milestone
-                .arm(run.step_mark.load(Ordering::Acquire).wrapping_add(1));
+            // Ended in this step, by its signal or on the spot: armed past it in one exchange,
+            // so that a late signal of this step no longer finds it.
+            arm_past(core::iter::once(&state.milestone), &run.step_mark);
         }
         if ran {
             run.nodes_run.fetch_add(1, Ordering::Relaxed);
@@ -2066,5 +2060,48 @@ mod tests {
             "a signal was taken out of a run"
         );
         assert_eq!(state.run.signals.load(Ordering::Acquire), 0);
+    }
+
+    /// A start refused after it opened its step (every queue full) arms its milestones past
+    /// that step before it frees its slot: a signal while a release takes the slot is
+    /// refused, counts nothing, and the release that follows is not refused for it
+    /// (amendment 19 point 7).
+    #[test]
+    fn a_signal_after_a_refused_start_plays_nothing() {
+        let (scheduler, mut me, slot) = with_milestone(4);
+        let shared = &scheduler.shared;
+        let Some(state) = shared.graphs.slot(slot.index) else {
+            panic!("no state");
+        };
+        while scheduler
+            .spawn_fixed(&NOTHING, TaskPayload::default(), Band::Frame)
+            .is_ok()
+        {}
+        let start = super::RunStart {
+            slot,
+            band: Band::Frame,
+            base: VersionBase(0),
+            input: None,
+            port: None,
+            poster: crate::participant::Poster::Outside,
+            armed: false,
+        };
+        assert!(matches!(
+            super::start(shared, start),
+            Err((crate::graph::GraphError::Task(TaskError::QueueFull), _))
+        ));
+        // The queues emptied, then the slot taken as a release takes it, while the host
+        // signals.
+        let _ = me.pump(t3dd_base::NanoDuration(1_000_000));
+        state.run.busy.store(true, Ordering::Release);
+        let signal = scheduler.signal_milestone(loaded(slot, 0));
+        state.run.busy.store(false, Ordering::Release);
+        assert_eq!(
+            signal,
+            Err(crate::graph::GraphError::MilestoneRefused),
+            "a signal was taken out of a run"
+        );
+        assert_eq!(state.run.signals.load(Ordering::Acquire), 0);
+        assert_eq!(scheduler.release_graph_slot(slot), Ok(()));
     }
 }

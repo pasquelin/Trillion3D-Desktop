@@ -25,15 +25,20 @@ use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 /// The bound of time of a test.
 pub const LIMIT: Duration = Duration::from_secs(120);
 
-/// Runs `body` on a thread of its own, and fails if it does not end within `LIMIT`.
+/// Runs `body` on a thread of its own, and fails if it does not end within `LIMIT`; failed
+/// on that thread, it fails with the same message.
 pub fn within<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
     let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || {
+    let thread = std::thread::spawn(move || {
         let _ = sender.send(body());
     });
     match receiver.recv_timeout(LIMIT) {
         Ok(value) => value,
-        Err(_) => panic!("the test did not end within {LIMIT:?}"),
+        Err(mpsc::RecvTimeoutError::Disconnected) => match thread.join() {
+            Err(payload) => std::panic::resume_unwind(payload),
+            Ok(()) => panic!("the test ended without its result"),
+        },
+        Err(mpsc::RecvTimeoutError::Timeout) => panic!("the test did not end within {LIMIT:?}"),
     }
 }
 

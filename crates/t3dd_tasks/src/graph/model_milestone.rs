@@ -478,9 +478,10 @@ struct Slot {
 }
 
 impl Slot {
-    /// A slot whose run is in flight (`busy`), or not: a body not run yet, or a run ended
-    /// early — its milestone armed past the mark as the engine arms it, or left in the step.
-    fn new(busy: bool, order: Order) -> Self {
+    /// A slot whose run is in flight (`busy`), or not; its milestone armed in the step
+    /// published, or past it (`past`) as the engine arms a body not run yet, a run ended early
+    /// and a start refused — unless armed as before (`Unarmed`).
+    fn new(busy: bool, past: bool, order: Order) -> Self {
         let slot = Self {
             run: Run::new(busy, MARK),
             milestone: MilestoneWord::new(MARK),
@@ -496,7 +497,7 @@ impl Slot {
             closed: AtomicU64::new(0),
             failure: AtomicU64::new(0),
         };
-        if !busy && order != Order::Unarmed {
+        if past && order != Order::Unarmed {
             arm_past(core::iter::once(&slot.milestone), &slot.run.step_mark);
         }
         slot
@@ -569,11 +570,19 @@ impl Slot {
 /// the host signals a graph not running (never run, or ended early by `EndRun`): no signal is
 /// ever posted out of a run, nor to a body given away.
 fn release_during_signal(order: Order) {
-    let slot = Arc::new(Slot::new(false, order));
-    let host = {
-        let slot = Arc::clone(&slot);
-        thread::spawn(move || slot.signal())
-    };
+    let slot = Arc::new(Slot::new(false, true, order));
+    let host = signal_and_play(&slot);
+    release(&slot);
+    assert!(host.join().is_ok());
+    // Posted, it would be played on a body not running, or given away.
+    assert!(
+        !slot.posted.load(Ordering::Acquire),
+        "a signal was posted out of a run"
+    );
+}
+
+/// A release, as `release` does — the slot taken by `busy`, then the body given away.
+fn release(slot: &Slot) {
     let run = &slot.run;
     if run
         .busy
@@ -583,12 +592,54 @@ fn release_during_signal(order: Order) {
         slot.give_away();
         run.busy.store(false, Ordering::Release);
     }
+}
+
+/// The host signals on a thread of its own; a worker plays the task it posted.
+fn signal_and_play(slot: &Arc<Slot>) -> thread::JoinHandle<()> {
+    let slot = Arc::clone(slot);
+    thread::spawn(move || {
+        slot.signal();
+        if slot.posted.load(Ordering::Acquire) {
+            let player = {
+                let slot = Arc::clone(&slot);
+                thread::spawn(move || slot.play())
+            };
+            assert!(player.join().is_ok());
+        }
+    })
+}
+
+/// A task that went back to a queue is played a moment later, by a worker; then no signal was
+/// played on a body given away, and every count came back to zero.
+fn settled(slot: &Slot) {
+    if slot.posted_again.load(Ordering::Acquire) {
+        slot.play();
+    }
+    assert!(!slot.lost(), "a signal was posted to a body given away");
+    assert_eq!(slot.in_flight(), 0, "a signal stays counted for ever");
+}
+
+/// A release while the host signals a graph whose milestone still waits in the step
+/// published — the state the engine had for a start refused after it opened its step, before
+/// it armed it past: the signal is taken on the slot the release holds, and the cell alone
+/// keeps it from a body given away; its task is played, its count comes back to zero.
+fn release_with_milestone_in_step(order: Order) {
+    let slot = Arc::new(Slot::new(false, false, order));
+    let host = signal_and_play(&slot);
+    release(&slot);
     assert!(host.join().is_ok());
-    // Posted, it would be played on a body not running, or given away.
-    assert!(
-        !slot.posted.load(Ordering::Acquire),
-        "a signal was posted out of a run"
-    );
+    settled(&slot);
+}
+
+#[test]
+fn graph_milestone_signal_during_release_in_step() {
+    super::model::checker().check(|| release_with_milestone_in_step(Order::Engine));
+}
+
+#[test]
+#[should_panic(expected = "a signal was posted to a body given away")]
+fn graph_milestone_signal_during_release_in_step_signals_first_is_found() {
+    super::model::checker().check(|| release_with_milestone_in_step(Order::SignalsFirst));
 }
 
 #[test]
@@ -607,7 +658,7 @@ fn graph_milestone_signal_during_release_unarmed_is_found() {
 /// plays the task of the signal: never a signal posted to a body given away, and its count
 /// always comes back to zero.
 fn install_during_signal(order: Order) {
-    let slot = Arc::new(Slot::new(true, order));
+    let slot = Arc::new(Slot::new(true, false, order));
     let closer = {
         let slot = Arc::clone(&slot);
         thread::spawn(move || {
@@ -620,31 +671,13 @@ fn install_during_signal(order: Order) {
             });
         })
     };
-    // The host signals; a worker plays the task it posted.
-    let host = {
-        let slot = Arc::clone(&slot);
-        thread::spawn(move || {
-            slot.signal();
-            if slot.posted.load(Ordering::Acquire) {
-                let player = {
-                    let slot = Arc::clone(&slot);
-                    thread::spawn(move || slot.play())
-                };
-                assert!(player.join().is_ok());
-            }
-        })
-    };
+    let host = signal_and_play(&slot);
     if !slot.run.busy.load(Ordering::Acquire) {
         slot.give_away();
     }
     assert!(closer.join().is_ok());
     assert!(host.join().is_ok());
-    // A task that went back to a queue is played a moment later, by a worker.
-    if slot.posted_again.load(Ordering::Acquire) {
-        slot.play();
-    }
-    assert!(!slot.lost(), "a signal was posted to a body given away");
-    assert_eq!(slot.in_flight(), 0, "a signal stays counted for ever");
+    settled(&slot);
 }
 
 #[test]

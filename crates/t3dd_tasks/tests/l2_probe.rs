@@ -228,14 +228,26 @@ fn rest_once(scheduler: &Scheduler) -> bool {
         scheduler.status().calibration.level.launched,
     );
     let _ = scheduler.spawn_fixed(&COUNTED, TaskPayload::default(), Band::Frame);
-    until(|| {
+    let started = Instant::now();
+    loop {
         let status = scheduler.status();
-        status.calibration.level.launched != launched
+        if status.calibration.level.launched != launched
             || (RESTED.load(Ordering::Acquire) > ran
                 && status.searching == [0, 0]
                 && status.asleep.iter().sum::<u32>() >= status.live_workers)
-    })
+        {
+            return true;
+        }
+        if started.elapsed() > REST_LIMIT {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
+
+/// How long `rest_once` waits for the workers to rest: shorter than the bound of a whole test
+/// (`LIMIT`), so that a test that waits for them fails with its own message.
+const REST_LIMIT: Duration = Duration::from_secs(30);
 
 /// `rest_once`, for an `until` that waits for something else: never what it waits for, and
 /// failed at once, with its own message, when the workers never came back to rest.
