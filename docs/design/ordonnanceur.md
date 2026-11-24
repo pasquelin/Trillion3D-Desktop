@@ -4214,6 +4214,31 @@ impl Scheduler {
 | 4 | ce que les modèles loom ont demandé : les listes de reprise tiennent, en plus du compte des jetons en attente, un compte des prises (écrit seulement quand un jeton attend) et un nouvel essai du remplissage ; la pose de l'échéance des minuteurs commence par une barrière ; la prise de la tête d'une voie est une comparaison-échange | §3.7, §3.12 |
 | 5 | interface en plus de l'esquisse : `SteppedJob::name()` (le nom du type par défaut), `Running { permille, stage }`, `TaskContext::publish_progress`, les lectures `JobStatus`, `TimerStatus`, `LaneReading`, `TimerReading`, l'erreur `LaneClosed` et `JOB_SLOTS_MAX` | §4 |
 
+**Amendement 23 (2026-11-24, validé par DEC-233)** : ce que la relecture de L4 a trouvé (zone A : travaux de fond et branchement). Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | une place de travail de commande ne manque jamais : la réserve `command_places` vaut `job.max_running` plus le nombre de participants qui peuvent jouer un pas en même temps (un travail fini ou mis de côté rend sa place au registre avant de la rendre à l'ordonnanceur) ; test avec `job.max_running = 1` et un appelant qui relance à l'événement de fin | §3.7 (amendement 21 point 3) |
+| 2 | l'annulation vise une génération : `cancel_job` range la génération annulée avec le drapeau, et seul ce travail-là la voit (jamais le travail neuf qui a repris la place) | §3.7 |
+| 3 | l'annulation atteint un travail en pause d'énergie : comparaison-échange de l'état en pause vers « en file », puis le jeton est posé ; un travail de commande joue alors son dernier pas avec l'annulation (`step_job` la voit) et rend sa place | §3.7 (amendement 21 point 9) |
+| 4 | (DEC-080) un pas qui rend `Continue` sur un worker de service ne réveille personne : le worker reprend lui-même le jeton ; une prise sur une liste de reprise vide ne coûte qu'une lecture relâchée, la barrière et la lecture ordonnée ne se paient que sur une prise réussie (le point 8 de l'amendement 21 se lit ainsi) | §3.7 |
+| 5 | un pas bloquant d'un travail du moteur ne part jamais sur un worker de frame : quand la famille de service n'a plus de worker (`task.service_workers` à 0), il va sur l'étagère de la bande `Deferred` | §3.7 |
+| 6 | la fiche du thread garde un refus de la marge de minuterie à part (`slack_refused`), distinct du refus de classe, et un `take_class` ne l'efface pas ; `JobStatus` dit pourquoi le fond est en pause (économie d'énergie, thermique, batterie) ; l'étape d'un travail s'écrit sans perte (pas de `try_borrow_mut` qui peut échouer) et se remet à vide quand une place est reprise | §3.7, §4 |
+| 7 | (DEC-080) les places de travaux sont alignées sur la ligne de cache ; la file d'une place que seul un fil touche peut être autre chose qu'une `BoundedQueue` (une file simple sans atomiques), sans allocation après la création | §3.7 |
+
+**Amendement 24 (2026-11-24, validé par DEC-233)** : ce que la relecture de L4 a trouvé (zone B : voies, minuteurs, gardien du temps). Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | l'arène d'un participant se remet à zéro après chaque `run_due` (dans `worker.rs` et `attached.rs`, écrits par L4, exception) : le départ des minuteurs n'y laisse rien, même sans frame ni changement d'étape ; test : un minuteur de 1 ms pendant 1 s sans `advance_stage`, mémoire et allocations constantes | §3.12 (amendement 21 point 12) |
+| 2 | la pose « sans réveil » du gardien qui revient (amendement 22 point 1) ne saute que le réveil d'un dormeur : après une barrière, un gardien déjà en place qui n'est pas celui qui pose est réveillé si l'échéance posée est plus proche que la sienne ; le modèle loom tient l'échéance comme une valeur et a un acteur qui arme pendant le retour du gardien | §3.12 |
+| 3 | le gardien qui revient passe son rôle avant de rejoindre une mesure des niveaux ; `hand_over_time` ne réveille personne quand un worker de service cherche déjà ; une tâche de minuteur qui réarme ne réveille personne (la place de l'appelant est connue par le contexte de la tâche, pas par une variable propre au fil) ; désarmer le dernier minuteur ne réveille que le gardien | §3.12 |
+| 4 | la génération d'une case de voie et son compte de places tiennent dans un seul mot : une reprise ou une prise de place d'une génération périmée ne touche jamais la voie réouverte ; une voie fermée pendant un vidage rend sa tête (comptée parmi les lâchés) et ne reste jamais « arrêtée » ; `open_lane` reprend l'état par la même voie | §3.7 (amendement 21 point 10) |
+| 5 | (DEC-080) les voies arrêtées sont tenues dans un masque de bits : la fermeture d'une exécution ne lit que les voies qui attendent, jamais toute la table (le point 11 de l'amendement 21 se lit ainsi) | §3.7 |
+| 6 | `end_fire` et `retime_timer` changent l'état d'une case par comparaison-échange (états `REARMED`, `CANCELLING`, `SETTING`), avec un modèle loom de ces états ; une période de 0 est refusée (`task.timer_period_invalid`) ; `task.max_lanes`, `task.max_timers` et `tolerance_fraction` sont bornés par les valeurs du §9 (2²⁰ cases au plus) | §3.12, §9 |
+| 7 | `LaneReading.dropped` compte les éléments lâchés ; un minuteur en cours de départ reste dans `timer_list` et dans le compte des armés, la case réservée de `wake_service_at` n'y est pas | §4 |
+| 8 | (zone C) l'arène d'un participant se remet aussi à zéro quand il va dormir (au repos), dans `worker.rs` et `attached.rs` : les pas de travaux et les éléments de voie qui écrivent dans `scratch()` ne la font pas grossir sans frame ; le test de zéro allocation a une phase sans `advance_stage` ni autre travail (arène initiale de 4 Kio, minuteur périodique de 1 ms, tolérance 0, environ 1 s, au moins 500 départs, 0 octet) et une phase avec pas, voies, travaux de commande (`JobRunner::spawn`, `wake_job`) et reprise après pause d'énergie | §3.12, §14 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
