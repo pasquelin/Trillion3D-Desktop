@@ -544,9 +544,12 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
       sous une charge de 30 à 47, puis 14 passages verts ;
       `l3_no_allocation::every_queue_full_during_a_run_allocates_nothing` a vu 158 octets une
       fois, sous charge, puis 15 passages verts ; `ordonnanceur-L4` part ;
-    - `commandes-L11` (état prêté et catalogue figé, lectures et essais à blanc à S2, commandes
-      préparées ; `commandes.md` amendement 25) : première moitié faite, seconde en écriture
-      après le point 14 ; `reglages-L4a` en écriture ; `reglages-L4b` attend les deux ;
+    - `commandes-L11` (état publié et catalogue figé, lectures et essais à blanc à S2,
+      commandes préparées, relevé global des appels, réveil du conducteur, échéance de S2) :
+      **fusionné** (`f5087db3`) après trois tours, cinq lectures de conformité et une dernière
+      correction relue par l'agent qui conduit ; `commandes.md` amendement 25 points 13 à 21 ;
+      `reglages-L4b` part ; à suivre : l'export d'un script fusionnera l'anneau global avec
+      celui de la piste principale (point 19) ;
     - `core-LT3` (commandes `dev.*` d'`xtask` par la macro, `cargo xtask catalog|call|help` avec
       `--arg`, `dev.check.run` et son shell déclaré, `dev.target.check` par cible,
       `dev.math_api.check` et `dev.math_usage.measure` sur les listes du mainteneur, mesure du
