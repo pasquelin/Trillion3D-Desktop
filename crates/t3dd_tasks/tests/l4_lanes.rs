@@ -1,0 +1,417 @@
+//! The lanes (docs/design/ordonnanceur.md §3.14; amendment 21 points 10 and 11; lot L4): a
+//! sequencer never runs two elements at once and keeps the order of deposit; a limiter runs
+//! at most its places; a head whose prerequisite has not ended stops the lane, which no
+//! element overtakes, and the close of that run starts it again without a wake meanwhile; a
+//! full lane refuses; a closed lane drops what waits.
+
+mod l4_common;
+mod l4_runs;
+
+use core::num::NonZeroU32;
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use l4_common::{one_level, until, within, workers};
+use l4_runs::{Released, held_run, held_run_config};
+use t3dd_tasks::{
+    AttachedRole, Band, CoreOccupancy, Counter, LaneSpec, Scheduler, TaskContext, TaskError,
+    TaskKind, TaskPayload, TaskTraits,
+};
+
+/// A lane `name` of `max` places at once and `capacity` waiting, on `band`; a count of zero
+/// is one.
+fn spec(name: &'static str, max: u32, capacity: u32, band: Band) -> LaneSpec {
+    let places = |count| NonZeroU32::new(count).unwrap_or(NonZeroU32::MIN);
+    LaneSpec {
+        name,
+        max_concurrent: places(max),
+        capacity: places(capacity),
+        band,
+    }
+}
+
+/// The elements of the sequencer: the next expected, the ones running, the faults seen.
+static SEQ_NEXT: AtomicU64 = AtomicU64::new(0);
+static SEQ_RUNNING: AtomicU32 = AtomicU32::new(0);
+static SEQ_FAULTS: AtomicU64 = AtomicU64::new(0);
+
+fn in_sequence(_ctx: &TaskContext<'_>, payload: TaskPayload) {
+    if SEQ_RUNNING.fetch_add(1, Ordering::AcqRel) != 0 {
+        SEQ_FAULTS.fetch_add(1, Ordering::AcqRel);
+    }
+    if SEQ_NEXT.load(Ordering::Acquire) != payload.0[0] {
+        SEQ_FAULTS.fetch_add(1, Ordering::AcqRel);
+    }
+    std::thread::yield_now();
+    SEQ_NEXT.fetch_add(1, Ordering::AcqRel);
+    SEQ_RUNNING.fetch_sub(1, Ordering::AcqRel);
+}
+
+static IN_SEQUENCE: TaskKind = TaskKind {
+    name: "test.in_sequence",
+    run: in_sequence,
+};
+
+/// Elements deposited in the sequencer.
+const SEQUENCE: u64 = 500;
+
+#[test]
+fn a_sequencer_never_runs_two_at_once_and_keeps_the_order() {
+    within(|| {
+        let scheduler = Scheduler::start(&workers(3, 3), &one_level(8))?;
+        let lane = scheduler.open_lane(spec("test.sequencer", 1, 1_024, Band::Deferred))?;
+        for at in 0..SEQUENCE {
+            lane.push(&IN_SEQUENCE, TaskPayload([at, 0, 0, 0]), None)?;
+        }
+        assert!(until(|| SEQ_NEXT.load(Ordering::Acquire) == SEQUENCE));
+        assert_eq!(
+            SEQ_FAULTS.load(Ordering::Acquire),
+            0,
+            "two at once, or out of order"
+        );
+        let listed = scheduler.lane_list();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, "test.sequencer");
+        assert_eq!(listed[0].waiting, 0);
+        assert_eq!(lane.close().dropped, 0);
+        assert!(until(|| scheduler.lane_list().is_empty()));
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// The elements of the limiter running now, and the most seen at once.
+static LIMIT_RUNNING: AtomicU32 = AtomicU32::new(0);
+static LIMIT_MOST: AtomicU32 = AtomicU32::new(0);
+static LIMIT_DONE: AtomicU64 = AtomicU64::new(0);
+
+fn limited(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    let now = LIMIT_RUNNING.fetch_add(1, Ordering::AcqRel) + 1;
+    LIMIT_MOST.fetch_max(now, Ordering::AcqRel);
+    // Long enough for two to meet on a loaded machine.
+    std::thread::sleep(Duration::from_millis(5));
+    LIMIT_RUNNING.fetch_sub(1, Ordering::AcqRel);
+    LIMIT_DONE.fetch_add(1, Ordering::AcqRel);
+}
+
+static LIMITED: TaskKind = TaskKind {
+    name: "test.limited",
+    run: limited,
+};
+
+#[test]
+fn a_limiter_runs_at_most_its_places() {
+    within(|| {
+        let scheduler = Scheduler::start(&workers(4, 4), &one_level(8))?;
+        let lane = scheduler.open_lane(spec("test.limiter", 2, 256, Band::Service))?;
+        for _ in 0..100 {
+            lane.push(&LIMITED, TaskPayload::default(), None)?;
+        }
+        assert!(until(|| LIMIT_DONE.load(Ordering::Acquire) == 100));
+        assert!(
+            LIMIT_MOST.load(Ordering::Acquire) == 2,
+            "not its two places at once"
+        );
+        drop(lane);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// The order in which the elements of the stopped lanes began, by their first word, per test.
+static STARTS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+/// The rank at which element 0 began, per test.
+static HEAD_RANK: [AtomicU64; 2] = [const { AtomicU64::new(u64::MAX) }; 2];
+static STOPPED_DONE: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+fn record_start(_ctx: &TaskContext<'_>, payload: TaskPayload) {
+    let test = usize::try_from(payload.0[1]).unwrap_or(0);
+    let rank = STARTS[test].fetch_add(1, Ordering::AcqRel);
+    if payload.0[0] == 0 {
+        HEAD_RANK[test].store(rank, Ordering::Release);
+    }
+    std::thread::yield_now();
+    STOPPED_DONE[test].fetch_add(1, Ordering::AcqRel);
+}
+
+static RECORD_START: TaskKind = TaskKind {
+    name: "test.record_start",
+    run: record_start,
+};
+
+/// Elements behind the head stopped.
+const BEHIND: u64 = 20;
+
+/// A lane of `max` places whose head waits for a run held open: nothing runs, the head first
+/// once the run closes, then every element.
+fn stopped_head(max: u32, test: usize) -> Result<(), TaskError> {
+    let scheduler = Scheduler::start(&held_run_config(2, 2), &one_level(6))?;
+    let mut me = scheduler
+        .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
+    let release = Arc::new(AtomicBool::new(false));
+    let _released = Released(Arc::clone(&release));
+    let ticket = held_run(&scheduler, &mut me, &release);
+    let lane = scheduler.open_lane(spec("test.stopped", max, 64, Band::Deferred))?;
+    let test_word = u64::try_from(test).unwrap_or(0);
+    lane.push(
+        &RECORD_START,
+        TaskPayload([0, test_word, 0, 0]),
+        Some(ticket),
+    )?;
+    for at in 1..=BEHIND {
+        lane.push(&RECORD_START, TaskPayload([at, test_word, 0, 0]), None)?;
+    }
+    assert!(until(|| scheduler
+        .lane_list()
+        .iter()
+        .any(|lane| lane.stopped)));
+    // Nothing started, the head included: an element that overtook it and still runs counts.
+    assert_eq!(
+        STARTS[test].load(Ordering::Acquire),
+        0,
+        "an element overtook a head stopped"
+    );
+    release.store(true, Ordering::Release);
+    assert!(until(|| me.is_done(ticket).is_some()));
+    assert!(until(
+        || STOPPED_DONE[test].load(Ordering::Acquire) == BEHIND + 1
+    ));
+    // A sequencer starts its elements in their order; with more places, the lane keeps the
+    // order in which they are taken, not the one in which they start.
+    if max == 1 {
+        assert_eq!(
+            HEAD_RANK[test].load(Ordering::Acquire),
+            0,
+            "the head did not run first"
+        );
+    }
+    drop(lane);
+    Ok(())
+}
+
+#[test]
+fn lane_never_overtakes_a_stopped_head() {
+    within(|| {
+        stopped_head(1, 0)?;
+        stopped_head(4, 1)
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+static RESUMED: AtomicU64 = AtomicU64::new(0);
+
+fn resumed(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    RESUMED.fetch_add(1, Ordering::AcqRel);
+}
+
+static RESUMED_KIND: TaskKind = TaskKind {
+    name: "test.resumed",
+    run: resumed,
+};
+
+#[test]
+fn lane_resumes_when_its_run_closes() {
+    within(|| {
+        let scheduler = Scheduler::start(&held_run_config(2, 2), &one_level(6))?;
+        let mut me = scheduler
+            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
+        let release = Arc::new(AtomicBool::new(false));
+        let _released = Released(Arc::clone(&release));
+        let ticket = held_run(&scheduler, &mut me, &release);
+        let lane = scheduler.open_lane(spec("test.resumes", 1, 8, Band::Service))?;
+        lane.push(&RESUMED_KIND, TaskPayload::default(), Some(ticket))?;
+        // Every worker but the one that holds the run goes back to sleep: then nothing wakes
+        // while the lane waits — no polling, no timer.
+        assert!(until(|| scheduler
+            .lane_list()
+            .iter()
+            .any(|lane| lane.stopped)));
+        let read = || {
+            let status = scheduler.status();
+            (
+                status.counter(Counter::WakesReceived),
+                status.counter(Counter::Sleeps),
+                status.timers.rounds,
+            )
+        };
+        let mut seen = read();
+        assert!(until(|| {
+            std::thread::sleep(Duration::from_millis(50));
+            let now = read();
+            core::mem::replace(&mut seen, now) == now
+        }));
+        let before = read();
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(RESUMED.load(Ordering::Acquire), 0);
+        assert_eq!(
+            read(),
+            before,
+            "a wake, a sleep or a timer while the lane waited"
+        );
+        release.store(true, Ordering::Release);
+        assert!(
+            until(|| RESUMED.load(Ordering::Acquire) == 1),
+            "the lane never resumed"
+        );
+        assert!(scheduler.lane_list().iter().all(|lane| !lane.stopped));
+        drop(lane);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+static NEVER: AtomicU64 = AtomicU64::new(0);
+
+fn never(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    NEVER.fetch_add(1, Ordering::AcqRel);
+}
+
+static NEVER_KIND: TaskKind = TaskKind {
+    name: "test.never",
+    run: never,
+};
+
+#[test]
+fn a_full_lane_refuses_and_a_closed_one_drops_what_waits() {
+    within(|| {
+        // One case of lanes: opening again proves the case came back.
+        let mut config = held_run_config(1, 1);
+        config.lanes.max_lanes = 1;
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        let mut me = scheduler
+            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
+        let release = Arc::new(AtomicBool::new(false));
+        let _released = Released(Arc::clone(&release));
+        let ticket = held_run(&scheduler, &mut me, &release);
+        let lane = scheduler.open_lane(spec("test.full", 1, 4, Band::Deferred))?;
+        lane.push(&NEVER_KIND, TaskPayload::default(), Some(ticket))?;
+        assert!(until(|| scheduler
+            .lane_list()
+            .iter()
+            .any(|lane| lane.stopped)));
+        for _ in 0..4 {
+            lane.push(&NEVER_KIND, TaskPayload::default(), None)?;
+        }
+        assert_eq!(
+            lane.push(&NEVER_KIND, TaskPayload::default(), None),
+            Err(TaskError::LaneFull)
+        );
+        let closed = lane.close();
+        assert_eq!(closed.dropped, 5);
+        release.store(true, Ordering::Release);
+        assert!(until(|| me.is_done(ticket).is_some()));
+        assert_eq!(NEVER.load(Ordering::Acquire), 0, "a dropped element ran");
+        // The only case is free again: a lane opens in it, and reads what was dropped.
+        let mut again = None;
+        assert!(until(|| {
+            again = scheduler
+                .open_lane(spec("test.again", 1, 4, Band::Deferred))
+                .ok();
+            again.is_some()
+        }));
+        assert_eq!(
+            scheduler.lane_list().first().map(|lane| lane.dropped),
+            Some(5)
+        );
+        drop(again);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+#[test]
+fn the_table_of_the_lanes_refuses_when_full() {
+    within(|| {
+        let mut config = workers(1, 1);
+        config.lanes.max_lanes = 2;
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        let table = spec("test.table", 1, 4, Band::Deferred);
+        let first = scheduler.open_lane(table)?;
+        let second = scheduler.open_lane(table)?;
+        assert_eq!(
+            scheduler.open_lane(table).map(drop),
+            Err(TaskError::LaneTableFull)
+        );
+        drop(first);
+        let third = scheduler.open_lane(table)?;
+        drop((second, third));
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// The elements run by the drain that gives the hand back, in their order, and what the
+/// element of the other task saw.
+static YIELDED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+static OTHER_SAW: AtomicU64 = AtomicU64::new(u64::MAX);
+/// The first element runs, and may go on.
+static FIRST_IN: AtomicBool = AtomicBool::new(false);
+static FIRST_GO: AtomicBool = AtomicBool::new(false);
+
+/// An element of the band `Service` longer than the budget of a step.
+fn long_element(_ctx: &TaskContext<'_>, payload: TaskPayload) {
+    // The first holds until the other task is posted: the test never races the lane.
+    if payload.0[0] == 0 {
+        FIRST_IN.store(true, Ordering::Release);
+        let since = std::time::Instant::now();
+        while !FIRST_GO.load(Ordering::Acquire) && since.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    std::thread::sleep(Duration::from_millis(4));
+    YIELDED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(payload.0[0]);
+}
+
+static LONG_ELEMENT: TaskKind = TaskKind {
+    name: "test.long_element",
+    run: long_element,
+};
+
+/// Elements longer than the budget of a step: the drain gives the hand back between two of
+/// them and posts itself again at the end of its shelf (amendment 21 point 10), so that a task
+/// of the same band posted meanwhile runs before the lane ends; the elements keep their order.
+#[test]
+fn a_drain_gives_the_hand_back_and_keeps_its_place() {
+    within(|| {
+        let scheduler = Scheduler::start(&workers(1, 1), &one_level(4))?;
+        const LONG: u64 = 20;
+        let lane = scheduler.open_lane(spec("test.yields", 1, 64, Band::Service))?;
+        for at in 0..LONG {
+            lane.push(&LONG_ELEMENT, TaskPayload([at, 0, 0, 0]), None)?;
+        }
+        assert!(until(|| FIRST_IN.load(Ordering::Acquire)));
+        let other = scheduler.spawn_boxed(
+            Band::Service,
+            TaskTraits::default(),
+            Box::new(|_| {
+                let seen = YIELDED.lock().unwrap_or_else(PoisonError::into_inner).len();
+                OTHER_SAW.store(u64::try_from(seen).unwrap_or(0), Ordering::Release);
+            }),
+        )?;
+        FIRST_GO.store(true, Ordering::Release);
+        assert!(until(|| scheduler.is_finished(other)));
+        let order = || {
+            YIELDED
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        };
+        assert!(until(|| order().len() == LONG as usize));
+        assert!(
+            OTHER_SAW.load(Ordering::Acquire) < LONG,
+            "the drain never gave the hand back"
+        );
+        assert_eq!(
+            order(),
+            (0..LONG).collect::<Vec<_>>(),
+            "an element left its order"
+        );
+        drop(lane);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}

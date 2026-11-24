@@ -24,13 +24,6 @@ use t3dd_tasks::{
 };
 use t3dd_topology::ThreadClass;
 
-fn counter(status: &t3dd_tasks::SchedulerStatus, which: Counter) -> u64 {
-    Counter::ALL
-        .iter()
-        .position(|counter| *counter == which)
-        .map_or(0, |at| status.counters[at])
-}
-
 /// The threads the tasks of a test ran on.
 static RAN_ON: Mutex<Vec<ThreadId>> = Mutex::new(Vec::new());
 
@@ -85,7 +78,7 @@ fn zero_worker_threads_run_everything_on_caller() {
         assert_eq!(ran.len(), 81);
         assert!(ran.iter().all(|thread| *thread == caller));
         // Not one blocking wait.
-        assert_eq!(counter(&scheduler.status(), Counter::BlockingWaits), 0);
+        assert_eq!(scheduler.status().counter(Counter::BlockingWaits), 0);
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));
@@ -147,7 +140,7 @@ fn caller_that_may_not_block_never_waits() {
                 }
             }
         }
-        assert_eq!(counter(&scheduler.status(), Counter::BlockingWaits), 0);
+        assert_eq!(scheduler.status().counter(Counter::BlockingWaits), 0);
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));
@@ -527,7 +520,7 @@ fn two_threads_that_wait_for_one_task_never_hang() {
                 .collect();
             // One waits, asleep; the other was told at once that the task has its waiter.
             let waited = until(|| {
-                counter(&scheduler.status(), Counter::BlockingWaits) >= 1
+                scheduler.status().counter(Counter::BlockingWaits) >= 1
                     && waiters.iter().any(|waiter| waiter.is_finished())
             });
             release.store(true, Ordering::Release);
@@ -646,7 +639,7 @@ fn a_burst_posted_while_an_attached_thread_waits_wakes_the_workers() {
                 me.wait_task(task)
             });
             // The waiter asleep among the sleepers of the frame, a burst of frame tasks.
-            let asleep = until(|| counter(&scheduler.status(), Counter::BlockingWaits) >= 1);
+            let asleep = until(|| scheduler.status().counter(Counter::BlockingWaits) >= 1);
             for _ in 0..BURST {
                 if scheduler
                     .spawn_fixed(&NOTE_FRAME_WORKER, TaskPayload::default(), Band::Frame)
@@ -776,7 +769,7 @@ fn hand_over_once(deadline_ns: u64) -> Result<String, TaskError> {
         });
         // The waiter asleep as the keeper, a worker of service comes and sleeps too: the
         // role is the waiter's, the worker keeps nothing.
-        let asleep = until(|| counter(&scheduler.status(), Counter::BlockingWaits) >= 1);
+        let asleep = until(|| scheduler.status().counter(Counter::BlockingWaits) >= 1);
         config.service_workers = Count::Set(1);
         let applied = scheduler.apply(config, topology).map(drop);
         let service = Family::ALL
@@ -850,9 +843,10 @@ fn a_frame_shelf_post_while_an_attached_thread_waits_reaches_the_frame_worker() 
                 )?;
                 me.wait_task(task)
             });
-            let asleep = until(|| counter(&scheduler.status(), Counter::BlockingWaits) >= 1);
-            // Between two runs, each step goes to the frame workers' shelf: the post may
-            // wake the waiter, which does not take it and passes the wake on.
+            let asleep = until(|| scheduler.status().counter(Counter::BlockingWaits) >= 1);
+            // Each step goes to the shelf of steps: the worker of service is busy, so the post
+            // wakes a worker of frame between two runs (amendment 21 point 7); a wake that
+            // reaches the waiter, which does not take it, is passed on.
             let mut all_ran = asleep;
             for _ in 0..SHELF_STEPS {
                 let Ok(step) =
@@ -875,7 +869,7 @@ fn a_frame_shelf_post_while_an_attached_thread_waits_reaches_the_frame_worker() 
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// Posts on the shelf of the frame workers, and the wakes two waiting attached threads may
+/// Posts on the shelf of steps, and the wakes two waiting attached threads may
 /// take between them for each: a handful.
 const SHELF_POSTS: u64 = 50;
 const FEW_WAKES_PER_POST: u64 = 3;
@@ -929,10 +923,10 @@ fn two_attached_waiters_never_pass_a_wake_back_and_forth() {
                     })
                 })
                 .collect();
-            let asleep = until(|| counter(&scheduler.status(), Counter::BlockingWaits) >= 2);
-            let before = counter(&scheduler.status(), Counter::BlockingWaits);
-            // Posts on the shelf of the frame workers, which the attached threads do not take;
-            // the frame worker is busy.
+            let asleep = until(|| scheduler.status().counter(Counter::BlockingWaits) >= 2);
+            let before = scheduler.status().counter(Counter::BlockingWaits);
+            // Posts on the shelf of steps, which the attached threads do not take while workers
+            // of service exist; the frame worker and the worker of service are busy.
             let mut posted = true;
             for _ in 0..SHELF_POSTS {
                 posted &= scheduler
@@ -940,7 +934,7 @@ fn two_attached_waiters_never_pass_a_wake_back_and_forth() {
                     .is_ok();
                 std::thread::sleep(Duration::from_millis(10));
             }
-            let wakes = counter(&scheduler.status(), Counter::BlockingWaits) - before;
+            let wakes = scheduler.status().counter(Counter::BlockingWaits) - before;
             release.store(true, Ordering::Release);
             let answers: Vec<_> = waiters
                 .into_iter()
@@ -985,14 +979,14 @@ fn a_deadline_set_again_wakes_no_second_worker_of_service() {
         // A worker of service becomes the keeper of a far deadline; the other sleeps.
         scheduler.wake_service_at(far(), &NEVER_DUE, TaskPayload::default());
         std::thread::sleep(Duration::from_millis(50));
-        let before = counter(&scheduler.status(), Counter::WakesReceived);
+        let before = scheduler.status().counter(Counter::WakesReceived);
         // Set again and again: only the keeper is told; it keeps the role.
         for _ in 0..REARMS {
             scheduler.wake_service_at(far(), &NEVER_DUE, TaskPayload::default());
             std::thread::sleep(Duration::from_millis(2));
         }
         std::thread::sleep(Duration::from_millis(50));
-        let woken = counter(&scheduler.status(), Counter::WakesReceived) - before;
+        let woken = scheduler.status().counter(Counter::WakesReceived) - before;
         assert!(
             woken < REARMS / 2,
             "{woken} workers woken for {REARMS} deadlines set again"
@@ -1029,9 +1023,9 @@ fn hold(
 /// Waits until `count` of `scheduler` rests for a whole window: nobody turns idle.
 fn settles(scheduler: &Scheduler, count: Counter) -> bool {
     until(|| {
-        let before = counter(&scheduler.status(), count);
+        let before = scheduler.status().counter(count);
         std::thread::sleep(Duration::from_millis(200));
-        counter(&scheduler.status(), count) == before
+        scheduler.status().counter(count) == before
     })
 }
 
@@ -1092,7 +1086,7 @@ fn an_attached_thread_sleeps_before_blocking_tasks_it_does_not_take() {
                 )?;
                 me.wait_task(long)
             });
-            let slept = until(|| counter(&scheduler.status(), Counter::BlockingWaits) >= 1);
+            let slept = until(|| scheduler.status().counter(Counter::BlockingWaits) >= 1);
             release.store(true, Ordering::Release);
             assert_eq!(waiter.join().ok(), Some(Ok(WaitReport::Done)));
             slept
@@ -1103,45 +1097,36 @@ fn an_attached_thread_sleeps_before_blocking_tasks_it_does_not_take() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
+/// A step waits on the shelf of steps — a run open, so the frame does not take it; the worker
+/// of service held — when the frame family goes to zero: the shelf stays the service's, and
+/// the step runs once the service is free, never waiting for a frame worker that is gone
+/// (amendment 21 point 7).
 #[test]
-fn a_frame_family_gone_leaves_its_shelf_to_the_attached() {
+fn a_frame_family_gone_never_leaves_a_step_waiting() {
     within(|| {
         let mut config = quiet_config();
         let topology = one_level(4);
         config.frame_workers = Count::Set(1);
         config.service_workers = Count::Set(1);
         let scheduler = Scheduler::start(&config, &topology)?;
+        scheduler.open_frame_run();
         let release = Arc::new(AtomicBool::new(false));
-        let busy = hold(&scheduler, Band::Frame, &release)?;
+        let busy = hold(&scheduler, Band::Service, &release)?;
         let frame_family = TaskTraits {
             blocking: false,
             family: Some(Family::Frame),
         };
-        let ran = std::thread::scope(|scope| {
-            let (scheduler, config, topology) = (&scheduler, &mut config, &topology);
-            let waiter = scope.spawn(move || {
-                let mut me = scheduler.attach_current_thread(
-                    AttachedRole::Participant("waiter"),
-                    CoreOccupancy::Sleeping,
-                )?;
-                me.wait_task(busy)
-            });
-            let asleep = until(|| counter(&scheduler.status(), Counter::BlockingWaits) >= 1);
-            // A step for the frame workers' shelf: the one frame worker is busy, the
-            // attached thread does not take it.
-            let step = scheduler.spawn_boxed(Band::Deferred, frame_family, Box::new(|_| {}));
-            // Whoever the post woke has gone back to sleep: nobody looks at the shelf.
-            std::thread::sleep(Duration::from_millis(100));
-            // The frame family goes to zero: the shelf is the attached thread's now, and it
-            // is told.
-            config.frame_workers = Count::Set(0);
-            let applied = scheduler.apply(config, topology).map(drop);
-            let ran = step.is_ok_and(|step| until(|| scheduler.is_finished(step)));
-            release.store(true, Ordering::Release);
-            assert!(asleep && applied.is_ok());
-            assert_eq!(waiter.join().ok(), Some(Ok(WaitReport::Done)));
-            ran
-        });
+        let step = scheduler.spawn_boxed(Band::Deferred, frame_family, Box::new(|_| {}))?;
+        std::thread::sleep(Duration::from_millis(50));
+        let waited = !scheduler.is_finished(step);
+        config.frame_workers = Count::Set(0);
+        let applied = scheduler.apply(&config, &topology).map(drop);
+        release.store(true, Ordering::Release);
+        let ran = until(|| scheduler.is_finished(step));
+        assert!(until(|| scheduler.is_finished(busy)));
+        scheduler.close_frame_run();
+        assert!(waited, "the step did not wait: nothing was proved");
+        assert!(applied.is_ok());
         assert!(ran, "the shelf waited for a frame worker that is gone");
         Ok::<(), TaskError>(())
     })
@@ -1164,11 +1149,11 @@ fn wakes_for_one_task(deadline: bool) -> Result<u64, TaskError> {
         scheduler.wake_service_at(at, &NOTE_NOTHING, TaskPayload::default());
         assert!(until(|| scheduler.status().asleep[service] >= 2));
     }
-    let before = counter(&scheduler.status(), Counter::WakesReceived);
+    let before = scheduler.status().counter(Counter::WakesReceived);
     scheduler.spawn_fixed(&NOTE_NOTHING, TaskPayload::default(), Band::Service)?;
     assert!(until(|| scheduler.status().pool_in_use == 0));
     assert!(until(|| scheduler.status().asleep[service] >= 2));
-    Ok(counter(&scheduler.status(), Counter::WakesReceived) - before)
+    Ok(scheduler.status().counter(Counter::WakesReceived) - before)
 }
 
 #[test]
@@ -1249,12 +1234,12 @@ fn a_single_frame_task_wakes_no_slow_helper() {
             .position(|family| *family == Family::Service)
             .unwrap_or(1);
         let asleep = until(|| scheduler.status().asleep[service] >= 1);
-        let before = counter(&scheduler.status(), Counter::WakesReceived);
+        let before = scheduler.status().counter(Counter::WakesReceived);
         // One task of a frame: the slow helper leaves the last task to the fast family, so
         // the post does not wake it.
         scheduler.spawn_fixed(&NOTE_NOTHING, TaskPayload::default(), Band::Frame)?;
         std::thread::sleep(Duration::from_millis(100));
-        let woken = counter(&scheduler.status(), Counter::WakesReceived) - before;
+        let woken = scheduler.status().counter(Counter::WakesReceived) - before;
         release.store(true, Ordering::Release);
         assert!(asleep, "the worker of service never slept");
         assert_eq!(woken, 0, "a slow helper woken for a task it leaves");
@@ -1300,7 +1285,7 @@ fn two_frame_tasks_wake_the_helper(own_queue: bool) -> Result<(), TaskError> {
         .position(|family| *family == Family::Service)
         .unwrap_or(1);
     let asleep = until(|| scheduler.status().asleep[service] >= 1);
-    let before = counter(&scheduler.status(), Counter::WakesReceived);
+    let before = scheduler.status().counter(Counter::WakesReceived);
     let payload = TaskPayload([u64::from(own_queue), 0, 0, 0]);
     let ran = std::thread::scope(|scope| {
         let scheduler = &scheduler;
@@ -1325,7 +1310,7 @@ fn two_frame_tasks_wake_the_helper(own_queue: bool) -> Result<(), TaskError> {
         });
         poster.join().unwrap_or(Err(TaskError::Stopping))
     })?;
-    let woken = counter(&scheduler.status(), Counter::WakesReceived) - before;
+    let woken = scheduler.status().counter(Counter::WakesReceived) - before;
     release.store(true, Ordering::Release);
     assert!(asleep, "the worker of service never slept");
     assert!(ran, "no task ran while the frame worker was busy");

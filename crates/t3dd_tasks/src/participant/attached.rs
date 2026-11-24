@@ -129,6 +129,7 @@ pub(crate) fn attach(
         occupancy,
         participant: None,
         pinned: PinState::NotAsked,
+        slack_refused: false,
     })?;
     let read_back = match class {
         Some(class) => take_class(shared, enlisted.at, class),
@@ -271,10 +272,12 @@ impl AttachedThread {
                 ran += 1;
             }
             let Some(found) = seeker.find(shared) else {
-                // At rest: its cache of the graphs drops the bodies replaced (§3.7).
+                // At rest: its cache of the graphs drops the bodies replaced (§3.7), and its
+                // arena is reset (amendment 24 point 8).
                 shared
                     .graphs
                     .at_rest(shared, place, &mut self.stage.graphs, false);
+                arena.end_stage(None);
                 return PumpReport { ran, idle: true };
             };
             run_found(shared, place, arena, &mut self.stage, found);
@@ -522,10 +525,13 @@ impl AttachedThread {
             if found {
                 continue;
             }
-            // At rest: its cache of the graphs drops the bodies replaced (§3.7).
+            // At rest: its cache of the graphs drops the bodies replaced (§3.7), and its arena
+            // is reset: without a frame, what its tasks wrote never piles up (amendment 24
+            // point 8).
             shared
                 .graphs
                 .at_rest(shared, place, &mut self.stage.graphs, false);
+            arena.end_stage(None);
             match awaited.register(shared, place) {
                 WaitFor::Finished => break Ok(WaitReport::Done),
                 WaitFor::Taken => break Err(TaskError::WaitTaken),
@@ -568,6 +574,7 @@ impl AttachedThread {
                 // It kept time: what is due runs now, whoever keeps time from here on.
                 if let Some((kind, payload)) = shared.sleep.take_due(shared.clock.now()) {
                     run_due(shared, place, arena, kind, payload);
+                    arena.end_stage(None);
                 }
                 // The role is handed over (amendment 8 point 6): a worker of service came
                 // meanwhile and a deadline is still set, the service keeps it.
@@ -652,12 +659,14 @@ fn keeps_time(shared: &Shared, occupant: Occupant) -> bool {
 }
 
 /// The work of the keeper of time, on an attached participant: the performance hint served,
-/// and what is due run. Whether something due ran.
-fn keep_time(shared: &Shared, place: usize, arena: &WorkerArena) -> bool {
+/// and what is due run — then its arena reset, frame or not (amendment 24 point 1). Whether
+/// something due ran.
+fn keep_time(shared: &Shared, place: usize, arena: &mut WorkerArena) -> bool {
     serve_perf_hint(shared);
     match shared.sleep.take_due(shared.clock.now()) {
         Some((kind, payload)) => {
             run_due(shared, place, arena, kind, payload);
+            arena.end_stage(None);
             true
         }
         None => false,

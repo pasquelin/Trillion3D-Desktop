@@ -20,6 +20,14 @@
 //! as does a keeper that leaves uncounted (amendment 11 point 1); a deadline set wakes the
 //! keeper or, with none, a sleeper. At the end, a deadline left has a keeper, or the worker
 //! is not asleep.
+//!
+//! The keeper woken at its deadline runs what is due and poses the next deadline without a
+//! wake (amendment 22 point 1): it sleeps again and keeps it, waking nobody; or it takes work
+//! and hands the role over, uncounted — unless another worker searches, which keeps it when it
+//! sleeps —, or leaves the wake to the chain, counted; or it leaves. Its pose skips the wake of
+//! a sleeper only: a keeper in place whose deadline is later is told (amendment 24 point 2).
+//! The deadline is a value: at the end, a deadline left has a keeper that sleeps until it at
+//! the latest, or was told, or the worker is not asleep.
 
 use std::sync::OnceLock;
 
@@ -66,9 +74,16 @@ struct World {
     sleepers: AtomicU32,
     /// The tasks taken, and how many are posted in all.
     taken: AtomicU32,
-    /// A deadline is set, and the keeper of time: its place plus one, 0 for none.
-    deadline: AtomicBool,
+    /// The deadline, `NO_DEADLINE` for none, and the keeper of time: its place plus one, 0
+    /// for none.
+    deadline: AtomicU32,
     keeper: AtomicU32,
+    /// The worker running what was due as the keeper: its place plus one, 0 for none.
+    returning: AtomicU32,
+    /// The keepers told a deadline changed (one bit each), and the deadline the sleeper of a
+    /// targeted scenario keeps time until.
+    told: AtomicU32,
+    keeps_until: AtomicU32,
     /// Asked to leave, by place.
     leave: Vec<AtomicBool>,
     /// The participants may start, once their threads are known.
@@ -268,14 +283,29 @@ impl World {
     }
 
     /// `become_keeper`: a worker about to park becomes the keeper of time when a deadline is
-    /// set and nobody keeps it; whether it did.
-    fn become_keeper(&self, me: u32, kind: Kind) -> bool {
-        kind == Kind::Worker
-            && self.deadline.load(Ordering::Acquire)
-            && self
+    /// set and nobody keeps it; the deadline it keeps time until.
+    fn become_keeper(&self, me: u32, kind: Kind) -> Option<u32> {
+        if kind != Kind::Worker {
+            return None;
+        }
+        if self.deadline.load(Ordering::Acquire) == NO_DEADLINE
+            || self
                 .keeper
                 .compare_exchange(0, me + 1, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
+                .is_err()
+        {
+            return None;
+        }
+        // The role taken, a barrier, the deadline read again: facing a poser — its deadline
+        // written, a barrier, the look at the keeper — one of the two sees the other.
+        fence(Ordering::SeqCst);
+        Some(self.deadline.load(Ordering::Acquire))
+    }
+
+    /// The keeper `keeper` (its place plus one) is told a deadline changed.
+    fn tell(&self, keeper: u32) {
+        self.told.fetch_or(1 << (keeper - 1), Ordering::SeqCst);
+        self.unpark(keeper - 1);
     }
 
     /// `leave_keeper`: the role given back, once woken.
@@ -288,7 +318,7 @@ impl World {
     /// `park`: the keeper of time parks until woken (the deadline is far: never timed out),
     /// then gives the role back.
     fn park(&self, me: u32, kind: Kind) {
-        let keeps = self.become_keeper(me, kind);
+        let keeps = self.become_keeper(me, kind).is_some();
         thread::park();
         if keeps {
             self.leave_keeper(me);
@@ -298,13 +328,69 @@ impl World {
     /// `Sleep::set_deadline`: the deadline written, a barrier, then the keeper told, or with
     /// none a sleeper woken.
     fn set_deadline(&self) {
-        self.deadline.store(true, Ordering::Release);
+        self.set_deadline_at(FAR);
+    }
+
+    /// `set_deadline` at `at`: the table poses the smallest of its timers.
+    fn set_deadline_at(&self, at: u32) {
+        self.deadline.fetch_min(at, Ordering::AcqRel);
         fence(Ordering::SeqCst);
         match self.keeper.load(Ordering::Acquire) {
             0 => {
                 self.wake_one();
             }
-            keeper => self.unpark(keeper - 1),
+            keeper => self.tell(keeper),
+        }
+    }
+
+    /// `Sleep::set_deadline(None)`: the deadline cleared, a barrier, then the keeper alone told
+    /// (amendment 24 point 3): nobody else has anything to keep.
+    fn clear_deadline(&self) {
+        self.deadline.store(NO_DEADLINE, Ordering::Release);
+        fence(Ordering::SeqCst);
+        let keeper = self.keeper.load(Ordering::Acquire);
+        if keeper != 0 {
+            self.tell(keeper);
+        }
+    }
+
+    /// `Sleep::set_deadline_from`: posed by the worker running what was due as the keeper, no
+    /// sleeper is woken; a keeper in place, another, is told when the deadline comes before the
+    /// one there. Posed by another, as `set_deadline`.
+    fn set_deadline_from(&self, me: u32, at: u32) {
+        if self.returning.load(Ordering::Relaxed) != me + 1 {
+            self.set_deadline_at(at);
+            return;
+        }
+        let before = self.deadline.fetch_min(at, Ordering::AcqRel);
+        if at >= before {
+            return;
+        }
+        fence(Ordering::SeqCst);
+        let keeper = self.keeper.load(Ordering::Acquire);
+        if keeper != 0 && keeper != me + 1 {
+            self.tell(keeper);
+        }
+    }
+
+    /// What was due run by the keeper `me` woken at its deadline: the next deadline posed, at
+    /// `at`.
+    fn run_due_at(&self, me: u32, at: u32) {
+        self.returning.store(me + 1, Ordering::Relaxed);
+        self.set_deadline_from(me, at);
+        self.returning.store(0, Ordering::Relaxed);
+    }
+
+    /// `hand_over_time`: a keeper that gave the role back takes work; the barrier, then a
+    /// deadline left that nobody keeps, and that no other searcher will see, goes to a worker
+    /// asleep. `counted`: it counts among the searchers itself.
+    fn hand_over_time(&self, me: u32, counted: bool) {
+        fence(Ordering::SeqCst);
+        if self.deadline.load(Ordering::Acquire) != NO_DEADLINE
+            && self.keeper.load(Ordering::Acquire) == 0
+            && self.searching.load(Ordering::SeqCst) <= u32::from(counted)
+        {
+            self.wake_worker(me);
         }
     }
 
@@ -312,7 +398,7 @@ impl World {
     /// keeping it and nobody searching, a worker asleep keeps it.
     fn keeper_leaves(&self, me: u32) {
         fence(Ordering::SeqCst);
-        if self.deadline.load(Ordering::Acquire)
+        if self.deadline.load(Ordering::Acquire) != NO_DEADLINE
             && self.keeper.load(Ordering::Acquire) == 0
             && self.searching.load(Ordering::SeqCst) == 0
         {
@@ -341,10 +427,10 @@ impl World {
             (Why::Leaving, Work::Anyone) if self.searching.load(Ordering::SeqCst) == 0 => {
                 self.wake_one();
             }
-            // Leaving with no work left, a deadline set and nobody keeping it: a worker
-            // asleep keeps it.
-            (Why::Leaving, Work::Nothing)
-                if self.deadline.load(Ordering::Acquire)
+            // Leaving — or an attached participant sleeping — with no work left, a deadline
+            // set and nobody keeping it: a worker asleep keeps it.
+            (Why::Leaving | Why::Sleeping, Work::Nothing)
+                if self.deadline.load(Ordering::Acquire) != NO_DEADLINE
                     && self.keeper.load(Ordering::Acquire) == 0
                     && self.searching.load(Ordering::SeqCst) == 0 =>
             {
@@ -436,8 +522,11 @@ fn run(scenario: &Scenario, act: impl FnOnce(&Arc<World>) -> Vec<thread::JoinHan
         searching: AtomicU32::new(0),
         sleepers: AtomicU32::new(0),
         taken: AtomicU32::new(0),
-        deadline: AtomicBool::new(false),
+        deadline: AtomicU32::new(NO_DEADLINE),
         keeper: AtomicU32::new(0),
+        returning: AtomicU32::new(0),
+        told: AtomicU32::new(0),
+        keeps_until: AtomicU32::new(NO_DEADLINE),
         leave: (0..places).map(|_| AtomicBool::new(false)).collect(),
         go: AtomicBool::new(false),
         threads: OnceLock::new(),
@@ -608,8 +697,11 @@ fn targeted_world(kinds: Vec<Kind>, asleep: u32, runs_open: u32) -> Arc<World> {
         searching: AtomicU32::new(0),
         sleepers: AtomicU32::new(asleep),
         taken: AtomicU32::new(0),
-        deadline: AtomicBool::new(false),
+        deadline: AtomicU32::new(NO_DEADLINE),
         keeper: AtomicU32::new(0),
+        returning: AtomicU32::new(0),
+        told: AtomicU32::new(0),
+        keeps_until: AtomicU32::new(NO_DEADLINE),
         leave: (0..places).map(|_| AtomicBool::new(false)).collect(),
         go: AtomicBool::new(false),
         threads: OnceLock::new(),
@@ -622,11 +714,18 @@ const LOOKING: u32 = 0;
 const PARKED: u32 = 1;
 const AWAKE: u32 = 2;
 
-/// One sleep of participant `me`, as `sleep()`: its bit, the barrier, its last look, then
-/// `park` when it sees nothing to take — the keeper of time if a deadline is set and nobody
-/// keeps it. It says where it stands; it ends only when the main thread lets it, so that
-/// nobody wakes an ended thread.
-fn sleep_once(world: &World, me: u32, stands: &AtomicU32, release: &AtomicBool) {
+/// One sleep of participant `me`, after `before` played on its own thread, as `sleep()`: its
+/// bit, the barrier, its last look, then `park` when it sees nothing to take — the keeper of
+/// time if a deadline is set and nobody keeps it. It says where it stands; it ends only when
+/// the main thread lets it, so that nobody wakes an ended thread.
+fn sleep_once(
+    world: &World,
+    me: u32,
+    stands: &AtomicU32,
+    release: &AtomicBool,
+    before: impl FnOnce(&World),
+) {
+    before(world);
     let bit = 1 << me;
     let kind = world.kinds[me as usize];
     world.sleepers.fetch_or(bit, Ordering::SeqCst);
@@ -635,10 +734,13 @@ fn sleep_once(world: &World, me: u32, stands: &AtomicU32, release: &AtomicBool) 
         stands.store(AWAKE, Ordering::SeqCst);
     } else {
         let keeps = world.become_keeper(me, kind);
+        if let Some(until) = keeps {
+            world.keeps_until.store(until, Ordering::SeqCst);
+        }
         stands.store(PARKED, Ordering::SeqCst);
         thread::park();
         stands.store(AWAKE, Ordering::SeqCst);
-        if keeps {
+        if keeps.is_some() {
             world.leave_keeper(me);
         }
     }
@@ -662,12 +764,23 @@ fn targeted(
     others: Vec<Actor>,
     main: impl FnOnce(&World),
 ) -> bool {
+    targeted_after(world, sleeper, Box::new(|_| {}), others, main)
+}
+
+/// `targeted`, the sleeper playing `before` on its own thread before it sleeps.
+fn targeted_after(
+    world: &Arc<World>,
+    sleeper: u32,
+    before: Actor,
+    others: Vec<Actor>,
+    main: impl FnOnce(&World),
+) -> bool {
     let stands = Arc::new(AtomicU32::new(LOOKING));
     let release = Arc::new(AtomicBool::new(false));
     let asleep = {
         let (world, stands, release) =
             (Arc::clone(world), Arc::clone(&stands), Arc::clone(&release));
-        thread::spawn(move || sleep_once(&world, sleeper, &stands, &release))
+        thread::spawn(move || sleep_once(&world, sleeper, &stands, &release, before))
     };
     // The sleeper's thread known before anyone may wake it.
     let places = world.kinds.len();
@@ -704,10 +817,20 @@ fn targeted(
     let time_lost = world.keeper.load(Ordering::SeqCst) == 0
         && stands.load(Ordering::SeqCst) == PARKED
         && world.sleepers.load(Ordering::SeqCst) & bit != 0
-        && world.deadline.load(Ordering::SeqCst);
+        && world.deadline.load(Ordering::SeqCst) != NO_DEADLINE;
     assert!(
         !time_lost,
         "a deadline lost: the worker is parked and nobody keeps time"
+    );
+    // The keeper parked until a later deadline than the one set, and never told: late.
+    let late = world.keeper.load(Ordering::SeqCst) == sleeper + 1
+        && stands.load(Ordering::SeqCst) == PARKED
+        && world.sleepers.load(Ordering::SeqCst) & bit != 0
+        && world.deadline.load(Ordering::SeqCst) < world.keeps_until.load(Ordering::SeqCst)
+        && world.told.load(Ordering::SeqCst) & bit == 0;
+    assert!(
+        !late,
+        "a nearer deadline not told to its keeper: it sleeps past it"
     );
     let stayed_asleep =
         stands.load(Ordering::SeqCst) == PARKED && world.sleepers.load(Ordering::SeqCst) & bit != 0;
@@ -835,7 +958,9 @@ fn deadline_scenario(start: KeeperAtStart) {
             KeeperAtStart::ArmedAsItLeavesUncounted => (false, 2, false),
             KeeperAtStart::ArmedAsItLeavesCounted => (false, 2, true),
         };
-        world.deadline.store(deadline, Ordering::SeqCst);
+        world
+            .deadline
+            .store(if deadline { FAR } else { NO_DEADLINE }, Ordering::SeqCst);
         world.keeper.store(keeper, Ordering::SeqCst);
         world.searching.store(u32::from(counted), Ordering::SeqCst);
         let leaves: Actor = match start {
@@ -884,4 +1009,306 @@ fn wake_protocol_targeted_a_deadline_left_is_kept() {
     ] {
         deadline_scenario(start);
     }
+}
+
+/// What the keeper woken at its deadline does once it ran what was due.
+#[derive(Clone, Copy)]
+enum AfterDue {
+    /// It sleeps again: it keeps the deadline it posed, and nobody else is woken.
+    Sleeps,
+    /// It takes work, uncounted: it hands the role over.
+    Works,
+    /// It takes work, counted as searching (a post woke it too): the chain of wakes.
+    WorksCounted,
+    /// It leaves, uncounted (a reduction).
+    Leaves,
+    /// It leaves, counted: the rule, then the role given back.
+    LeavesCounted,
+    /// It takes work, uncounted, while another worker searches: no wake, that one keeps time
+    /// when it sleeps (amendment 24 point 3).
+    WorksWhileAnotherSearches,
+    /// It sleeps again while another arms a later timer, which a worker going to sleep keeps:
+    /// its pose of a nearer deadline tells that keeper (amendment 24 point 2).
+    SleepsWhileAnotherArms,
+}
+
+/// The deadline the keeper poses after what was due, and the later one another arms.
+const NEAR: u32 = 20;
+const FAR: u32 = 100;
+/// No deadline, in the model.
+const NO_DEADLINE: u32 = u32::MAX;
+
+/// The scenario of the keeper that ran what was due (amendment 22 point 1). It gave the role
+/// back when it woke; the copy of the deadline was cleared when it took what was due; it poses
+/// the next one without a wake. Sleeping again, it is the sleeper of place 0 and plays its pose
+/// on its own thread first, while place 1, a worker asleep for good, must stay asleep.
+/// Otherwise it is place 1, on a thread of its own, while the worker of place 0 goes to sleep.
+fn returning_keeper_scenario(after: AfterDue) {
+    checker(TARGETED_BOUND).check(move || {
+        let counted = matches!(
+            after,
+            AfterDue::WorksCounted | AfterDue::LeavesCounted | AfterDue::WorksWhileAnotherSearches
+        );
+        let asleep = if matches!(after, AfterDue::Sleeps) {
+            1 << 1
+        } else {
+            0
+        };
+        let world = targeted_world(vec![Kind::Worker, Kind::Worker], asleep, 0);
+        world.searching.store(u32::from(counted), Ordering::SeqCst);
+        if matches!(after, AfterDue::Sleeps) {
+            let stayed_asleep = targeted_after(
+                &world,
+                0,
+                Box::new(|world: &World| world.run_due_at(0, NEAR)),
+                Vec::new(),
+                |_| {},
+            );
+            assert!(stayed_asleep, "the keeper did not sleep until its deadline");
+            assert!(
+                world.sleepers.load(Ordering::SeqCst) & (1 << 1) != 0,
+                "a second worker woken by the keeper's own pose of the deadline"
+            );
+            return;
+        }
+        let returns: Actor = Box::new(move |world: &World| {
+            world.run_due_at(1, NEAR);
+            match after {
+                AfterDue::Works | AfterDue::WorksWhileAnotherSearches => {
+                    world.hand_over_time(1, false);
+                }
+                AfterDue::WorksCounted => world.stop_searching(1, Kind::Worker, Why::Found),
+                AfterDue::Leaves => world.keeper_leaves(1),
+                AfterDue::LeavesCounted => {
+                    world.stop_searching(1, Kind::Worker, Why::Leaving);
+                    world.keeper_leaves(1);
+                }
+                // It sleeps again: the role is taken, or it takes it (not played further).
+                AfterDue::SleepsWhileAnotherArms | AfterDue::Sleeps => {}
+            }
+        });
+        match after {
+            // The worker of place 0 searched: it stops, then sleeps.
+            AfterDue::WorksWhileAnotherSearches => {
+                targeted_after(
+                    &world,
+                    0,
+                    Box::new(|world: &World| world.stop_searching(0, Kind::Worker, Why::Sleeping)),
+                    vec![returns],
+                    |_| {},
+                );
+            }
+            // Another arms a later timer as the keeper comes back.
+            AfterDue::SleepsWhileAnotherArms => {
+                targeted(&world, 0, vec![returns], |world| world.set_deadline_at(FAR));
+            }
+            _ => {
+                targeted(&world, 0, vec![returns], |_| {});
+            }
+        }
+    });
+}
+
+/// The keeper woken at its deadline poses the next one without a wake: sleeping again, it
+/// keeps it and wakes nobody; taking work or leaving, a deadline left always has a keeper, or
+/// the worker is not asleep.
+#[test]
+fn wake_protocol_targeted_the_keeper_poses_its_next_deadline_quietly() {
+    for after in [
+        AfterDue::Sleeps,
+        AfterDue::Works,
+        AfterDue::WorksCounted,
+        AfterDue::Leaves,
+        AfterDue::LeavesCounted,
+        AfterDue::WorksWhileAnotherSearches,
+        AfterDue::SleepsWhileAnotherArms,
+    ] {
+        returning_keeper_scenario(after);
+    }
+}
+
+/// The shelf of steps (amendment 21 point 7), two families: a worker of frame and a worker of
+/// service, each in the bits of its family. The frame takes the shelf between two runs, the
+/// service at any time. A post on it pushes, passes a barrier, wakes a worker of service asleep
+/// when nobody of service searches, and otherwise — between two runs — tells the frame
+/// (`notify_shelf`); the close of the last run tells the frame when the shelf holds work
+/// (`close_frame_run`). Each worker sleeps once as the engine does: its bit, a barrier, its last
+/// look, then `park`.
+struct Steps {
+    shelf: AtomicU32,
+    runs_open: AtomicU32,
+    /// The bits of the sleepers, by worker.
+    asleep: [AtomicBool; 2],
+    /// The searchers, by family of the worker.
+    searching: [AtomicU32; 2],
+    /// Where each worker stands.
+    stands: [AtomicU32; 2],
+    release: AtomicBool,
+    threads: OnceLock<[Thread; 2]>,
+}
+
+/// The places of the two workers.
+const FRAME_WORKER: usize = 0;
+const SERVICE_WORKER: usize = 1;
+
+impl Steps {
+    fn unpark(&self, worker: usize) {
+        if let Some(thread) = self.threads.get().and_then(|threads| threads.get(worker)) {
+            thread.unpark();
+        }
+    }
+
+    fn between_runs(&self) -> bool {
+        self.runs_open.load(Ordering::Acquire) == 0
+    }
+
+    /// What `worker` takes (`sleeper_work`, the shelf only).
+    fn has_work(&self, worker: usize) -> bool {
+        self.shelf.load(Ordering::Acquire) > 0 && (worker == SERVICE_WORKER || self.between_runs())
+    }
+
+    /// Takes the bit of `worker` asleep (`wake_worker`): whether it woke it.
+    fn wake(&self, worker: usize) -> bool {
+        if !self.asleep[worker].load(Ordering::SeqCst) {
+            return false;
+        }
+        self.searching[worker].fetch_add(1, Ordering::SeqCst);
+        if self.asleep[worker]
+            .compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            self.unpark(worker);
+            return true;
+        }
+        self.searching[worker].fetch_sub(1, Ordering::SeqCst);
+        false
+    }
+
+    /// `notify` of the frame: the barrier, then a wake when nobody searches.
+    fn notify_frame(&self) {
+        fence(Ordering::SeqCst);
+        if self.searching[FRAME_WORKER].load(Ordering::SeqCst) == 0 {
+            self.wake(FRAME_WORKER);
+        }
+    }
+
+    /// A post on the shelf of steps (`notify_shelf`).
+    fn post(&self) {
+        self.shelf.fetch_add(1, Ordering::AcqRel);
+        fence(Ordering::SeqCst);
+        if self.searching[SERVICE_WORKER].load(Ordering::SeqCst) == 0 && self.wake(SERVICE_WORKER) {
+            return;
+        }
+        if self.between_runs() {
+            self.notify_frame();
+        }
+    }
+
+    /// The last run closes (`close_frame_run`).
+    fn close_run(&self) {
+        self.runs_open.store(0, Ordering::Release);
+        fence(Ordering::SeqCst);
+        if self.shelf.load(Ordering::Acquire) > 0 {
+            self.notify_frame();
+        }
+    }
+
+    /// One sleep of `worker`, as `sleep_once`; it ends when the main thread lets it.
+    fn sleep_once(&self, worker: usize) {
+        self.asleep[worker].store(true, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
+        if self.has_work(worker) {
+            self.stands[worker].store(AWAKE, Ordering::SeqCst);
+        } else {
+            self.stands[worker].store(PARKED, Ordering::SeqCst);
+            thread::park();
+            self.stands[worker].store(AWAKE, Ordering::SeqCst);
+        }
+        while !self.release.load(Ordering::SeqCst) {
+            thread::park();
+        }
+    }
+
+    /// Whether `worker` stays parked, its bit still set: nobody woke it.
+    fn stayed_asleep(&self, worker: usize) -> bool {
+        self.stands[worker].load(Ordering::SeqCst) == PARKED
+            && self.asleep[worker].load(Ordering::SeqCst)
+    }
+}
+
+/// A step posted while both workers fall asleep, a run open or not, the run closing or not:
+/// a worker that takes it is awake, or saw it before it parked.
+fn shelf_of_steps(run_open: bool, closes: bool) {
+    checker(TARGETED_BOUND).check(move || {
+        let world = Arc::new(Steps {
+            shelf: AtomicU32::new(0),
+            runs_open: AtomicU32::new(u32::from(run_open)),
+            asleep: [AtomicBool::new(false), AtomicBool::new(false)],
+            searching: [AtomicU32::new(0), AtomicU32::new(0)],
+            stands: [AtomicU32::new(LOOKING), AtomicU32::new(LOOKING)],
+            release: AtomicBool::new(false),
+            threads: OnceLock::new(),
+        });
+        let workers = [FRAME_WORKER, SERVICE_WORKER].map(|worker| {
+            let world = Arc::clone(&world);
+            thread::spawn(move || world.sleep_once(worker))
+        });
+        let threads = [workers[0].thread().clone(), workers[1].thread().clone()];
+        assert!(world.threads.set(threads).is_ok());
+        let poster = {
+            let world = Arc::clone(&world);
+            thread::spawn(move || world.post())
+        };
+        if closes {
+            world.close_run();
+        }
+        assert!(poster.join().is_ok());
+        for stands in &world.stands {
+            while stands.load(Ordering::SeqCst) == LOOKING {
+                thread::yield_now();
+            }
+        }
+        // Lost: the service parked, nobody woke it, and the frame does not take the step —
+        // a run open, or the frame parked and never woken either.
+        let lost = world.stayed_asleep(SERVICE_WORKER)
+            && (!world.between_runs() || world.stayed_asleep(FRAME_WORKER));
+        assert!(
+            !lost,
+            "a step posted on the shelf of steps was left to nobody"
+        );
+        world.release.store(true, Ordering::SeqCst);
+        for (worker, handle) in workers.into_iter().enumerate() {
+            world.unpark(worker);
+            assert!(handle.join().is_ok());
+        }
+    });
+}
+
+/// The shelf of steps, a run open or not, the run closing as the step is posted: the step is
+/// taken (amendment 21 point 7).
+#[test]
+fn wake_protocol_targeted_the_shelf_of_steps_is_taken() {
+    for (run_open, closes) in [(false, false), (true, false), (true, true)] {
+        shelf_of_steps(run_open, closes);
+    }
+}
+
+/// The last timer disarmed while nobody keeps time (amendment 24 point 3): the deadline is
+/// cleared, the participant asleep stays asleep — the clear tells the keeper alone.
+#[test]
+fn wake_protocol_targeted_a_cleared_deadline_wakes_nobody() {
+    checker(TARGETED_BOUND).check(|| {
+        // Place 0, an attached participant, never keeps time; place 1, a worker, is busy.
+        let world = targeted_world(vec![Kind::Attached, Kind::Worker], 0, 0);
+        let stayed_asleep = targeted(&world, 0, Vec::new(), |world| {
+            // The sleeper fell asleep; one is posed, its poser not yet at its
+            // wake, and the last timer is disarmed at once.
+            while world.sleepers.load(Ordering::SeqCst) & 1 == 0 {
+                thread::yield_now();
+            }
+            world.deadline.store(FAR, Ordering::SeqCst);
+            world.clear_deadline();
+        });
+        assert!(stayed_asleep, "a participant woken for a deadline cleared");
+    });
 }

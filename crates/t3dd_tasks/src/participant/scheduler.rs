@@ -7,21 +7,21 @@
 
 use core::num::{NonZeroU64, NonZeroUsize};
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use t3dd_alloc::rules::arena_initial_rule;
 use t3dd_alloc::{CacheAligned, declare_account};
 use t3dd_base::{MonotonicClock, NanoDuration, Nanos};
 use t3dd_collections::BoundedQueue;
 use t3dd_topology::{
-    CpuTopology, FAST_LEVEL_MIN_CAPACITY, LevelRatioReading, Placement, SystemKind, ThreadClass,
-    WorkerPlan, WorkerRules, level_ratio_participants, placement_rule, plan_workers,
+    CpuTopology, EnergyState, FAST_LEVEL_MIN_CAPACITY, LevelRatioReading, Placement, SystemKind,
+    ThreadClass, WorkerPlan, WorkerRules, level_ratio_participants, placement_rule, plan_workers,
     worker_placement,
 };
 
 use super::attached::{AttachedRole, AttachedThread, attach};
 use super::perf_hint::{PerfHintMessage, PerfHintSession, PerfHintSink, PerfHintState};
-use super::post::{Placed, Poster, post, post_to_inbox, pour_frame_shelf};
+use super::post::{Placed, Poster, post, post_to_inbox};
 use super::take::{SleeperWork, sleeper_work};
 use super::throttle::{Throttle, ThrottleReading};
 use super::worker::spawn_worker;
@@ -34,6 +34,8 @@ use super::{
 };
 use crate::counters::Counter;
 use crate::fixed::{BoxedBody, PooledTask, Posted, TaskKind, TaskPayload, TaskPool, TaskTraits};
+use crate::job::{JobRunner, JobSpawner, JobStatus};
+use crate::lane::{Lane, LaneReading, LaneSpec};
 use crate::queue::{Band, GlobalQueues, ParticipantMask, Shelf};
 use crate::sleep::{
     Sleep, calibrate_as_pinger, notify, prewake, refresh_spin, wake_all, wake_one_after_write,
@@ -42,6 +44,7 @@ use crate::threads::{
     CoreOccupancy, DedicatedContext, DedicatedSpec, DedicatedThread, MOST_DEDICATED_THREADS,
     NativeThreads, ThreadProvider, ThreadRecord, ThreadRegistry,
 };
+use crate::timer::{TimerHandle, TimerReading, TimerSpec, TimerStatus};
 
 /// The numbers of workers applied.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -136,6 +139,17 @@ pub struct SchedulerStatus {
     pub graph_tail_handoffs: u64,
     /// The tasks waiting in the inboxes of the attached threads, every band.
     pub inbox_waiting: usize,
+    /// The background jobs (lot L4).
+    pub jobs: JobStatus,
+    /// The timers (lot L4).
+    pub timers: TimerStatus,
+}
+
+impl SchedulerStatus {
+    /// The count of `which`, summed over the participants.
+    pub fn counter(&self, which: Counter) -> u64 {
+        self.counters.get(which.index()).copied().unwrap_or(0)
+    }
 }
 
 /// What `Scheduler::apply` changed.
@@ -391,6 +405,9 @@ fn creation_rules(config: &SchedulerConfig) -> CreationRules {
         stack_bytes_dedicated: config.stack_bytes_dedicated,
         stack_bytes: [config.stack_bytes_frame, config.stack_bytes_service],
         inbox_slots: config.attached_inbox_slots,
+        service_timer_slack_us: crate::timer::bounded_timer_slack(
+            config.timers.service_timer_slack_us,
+        ),
     }
 }
 
@@ -523,6 +540,9 @@ impl Scheduler {
             usize::try_from(arena_initial_rule(topology.page_bytes())).unwrap_or(usize::MAX)
         });
         let domains = topology.domains().len().max(1);
+        // The table of the lanes first: the reserves of the jobs are sized on its bound.
+        let lanes = crate::lane::LaneTable::new(&config.lanes);
+        let lane_cases = lanes.cases();
         let shared = Arc::new(Shared {
             clock: MonotonicClock::start(),
             provider,
@@ -617,6 +637,9 @@ impl Scheduler {
                 fallback_percentile: config.spin_fallback_percentile,
             },
             graphs: crate::graph::GraphRuntime::new(&config.graph, places),
+            lanes,
+            timers: crate::timer::TimerTable::new(&config.timers),
+            jobs: crate::job::JobTable::new(&config.jobs, places, lane_cases),
         });
         tune(&shared.tunables, config, &resolved);
         refresh_budgets(&shared);
@@ -831,19 +854,12 @@ impl Scheduler {
         // the fast family helping the background).
         let work_before = Family::ALL.map(|family| sleeper_work(shared, family));
         let perf_hint_before = shared.tunables.perf_hint.load(Ordering::Acquire);
-        let frame_helped = shared
-            .tunables
-            .frame_helps_background
-            .load(Ordering::Acquire);
         tune(&shared.tunables, config, &resolved);
         if perf_hint_before != config.perf_hint {
             // `task.perf_hint` at once (amendment 7 point 3): off closes the session, on
             // reopens it, by its owner, woken for it.
             shared.perf_hint_switch.store(true, Ordering::Release);
             wake_one_after_write(shared, Family::Service, 0);
-        }
-        if frame_helped && config.frame_helps_background == FrameHelpsBackground::Never {
-            pour_frame_shelf(shared);
         }
         if topology_changed {
             shared
@@ -854,6 +870,8 @@ impl Scheduler {
         refresh_budgets(shared);
         shared.throttle.configure(shared, config.throttle);
         shared.graphs.tunables.apply(&config.graph);
+        shared.timers.apply(&config.timers);
+        crate::job::JobTable::apply(shared, &config.jobs);
         let after = resolved.counts;
         // Each family is applied, even when the other fails; a growth that fails part way
         // leaves the number of workers that run; the first error is given back.
@@ -1062,15 +1080,81 @@ impl Scheduler {
     }
 
     /// The keeper of time (§3.9): at `at`, the service worker that sleeps last wakes and
-    /// posts `kind` in the band `Service`; without workers of service, the attached
-    /// participant runs it at its pump. A nearer deadline wakes the keeper.
+    /// runs `kind` in the band `Service`; without workers of service, the attached
+    /// participant runs it at its pump. A newer setting replaces it. Through the table of the
+    /// timers, a timer of one due and no tolerance in its case of its own (amendment 21
+    /// point 13).
     pub fn wake_service_at(&self, at: Nanos, kind: &'static TaskKind, payload: TaskPayload) {
-        Sleep::set_deadline(&self.shared, Some((at, kind, payload)));
+        crate::timer::set_service_deadline(&self.shared, at, kind, payload, None);
     }
 
-    /// Clears the deadline of the keeper of time.
+    /// Clears the deadline `wake_service_at` set.
     pub fn clear_service_deadline(&self) {
-        Sleep::set_deadline(&self.shared, None);
+        crate::timer::clear_service_deadline(&self.shared, None);
+    }
+
+    /// The runner of the background jobs of the commands (amendment 21 point 2), given to
+    /// `Registry::set_runner`: it holds the registry weakly, never owns it.
+    pub fn job_runner(&self, registry: Weak<t3dd_command::Registry>) -> JobRunner {
+        JobRunner::new(Arc::clone(&self.shared), registry)
+    }
+
+    /// The job of a command `id` was cancelled (amendment 23 point 3): the facade calls it after
+    /// `Registry::cancel_job`. A job paused for energy is queued again, so that its last step
+    /// sees the cancel and gives its place back. Off the frame. Whether the runner held it.
+    pub fn command_job_cancelled(&self, id: t3dd_command::JobId) -> bool {
+        crate::job::command_job_cancelled(&self.shared, id)
+    }
+
+    /// What starts the jobs in steps of the engine (amendment 21 point 6).
+    pub fn job_spawner(&self) -> JobSpawner {
+        JobSpawner::new(Arc::clone(&self.shared))
+    }
+
+    /// The state of energy (amendment 21 point 9): at start and at each change of the facts
+    /// `power.low_power_mode` and `power.thermal_state`. The jobs of priority `Background`
+    /// pause while it asks so.
+    pub fn set_energy_state(&self, state: &EnergyState) {
+        crate::job::set_energy_state(&self.shared, state);
+    }
+
+    /// Opens a lane (§3.14): off the frame, it allocates the queue of the lane.
+    ///
+    /// # Errors
+    ///
+    /// `task.lane_table_full`, `task.stopping`.
+    pub fn open_lane(&self, spec: LaneSpec) -> Result<Lane, TaskError> {
+        crate::lane::open_lane(&self.shared, spec)
+    }
+
+    /// The lanes open (`task.lane.list`). Off the frame: it allocates.
+    pub fn lane_list(&self) -> Vec<LaneReading> {
+        crate::lane::lane_list(&self.shared)
+    }
+
+    /// Arms a timer (§3.12). Off the frame.
+    ///
+    /// # Errors
+    ///
+    /// `task.timer_table_full`, `task.stopping`.
+    pub fn arm_timer(&self, spec: TimerSpec) -> Result<TimerHandle, TaskError> {
+        crate::timer::arm_timer(&self.shared, spec, None)
+    }
+
+    /// Disarms a timer: after the return no departure begins; one that runs ends. Whether it
+    /// was armed.
+    pub fn disarm_timer(&self, timer: TimerHandle) -> bool {
+        crate::timer::disarm_timer(&self.shared, timer, None)
+    }
+
+    /// Changes the period of a timer, from its next due on. Whether it is armed.
+    pub fn retime_timer(&self, timer: TimerHandle, period: NanoDuration) -> bool {
+        crate::timer::retime_timer(&self.shared, timer, period, None)
+    }
+
+    /// The timers armed (`task.timer.list`). Off the frame: it allocates.
+    pub fn timer_list(&self) -> Vec<TimerReading> {
+        crate::timer::timer_list(&self.shared)
     }
 
     /// The clock of the scheduler.
@@ -1185,6 +1269,8 @@ impl Scheduler {
             graph_spill_growths: shared.graphs.spill_growths.load(Ordering::Relaxed),
             graph_tail_handoffs: shared.graphs.tail_handoffs.load(Ordering::Relaxed),
             inbox_waiting,
+            jobs: shared.jobs.status(),
+            timers: shared.timers.status(),
         }
     }
 

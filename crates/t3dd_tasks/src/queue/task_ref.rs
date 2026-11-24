@@ -8,7 +8,9 @@ use crate::graph::GraphWork;
 /// The bits below the form.
 const FORM_SHIFT: u32 = 62;
 
-/// The form of a task of the reserve: the low 32 bits are its slot in the reserve.
+/// The form of a task of the reserve: the low 32 bits are its slot in the reserve. Its free
+/// bits above them carry a token of L4 (amendment 21 point 4): a step of a job or a drain of
+/// a lane, never a slot of the reserve.
 const FORM_POOLED: u64 = 0;
 /// A node of a graph: a range of its blocks, or the whole node (exclusive, bound).
 const FORM_NODE: u64 = 1;
@@ -29,6 +31,41 @@ const NODE_SHIFT: u32 = HALF_WORD;
 const HALF_MASK: u64 = (1 << START_SHIFT) - 1;
 /// The bits of the start of a range.
 pub(crate) const START_SHIFT: u32 = 16;
+
+/// The bits of the kind of a token, under the form: 0 for a task of the reserve.
+const TOKEN_SHIFT: u32 = 60;
+/// The width of the kind of a token: 2 bits.
+const TOKEN_KIND_MASK: u64 = 0b11;
+/// A token of a step of a job.
+const TOKEN_JOB: u64 = 1;
+/// A token of a drain of a lane.
+const TOKEN_LANE: u64 = 2;
+/// The bits of the place of a token.
+const TOKEN_PLACE_SHIFT: u32 = 40;
+/// The width of the place of a token: 20 bits, more than the most places of jobs and lanes
+/// (§9: 65 536 places of each reserve of jobs, 4 096 lanes).
+const TOKEN_PLACE_MASK: u64 = (1 << 20) - 1;
+/// The width of the generation of a token: its low 40 bits.
+pub(crate) const TOKEN_GENERATION_MASK: u64 = (1 << TOKEN_PLACE_SHIFT) - 1;
+
+/// A token of L4 (amendment 21 point 4): not a task of the reserve, it takes no slot of it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum Token {
+    /// A step of the job of `place`, of the generation `generation` (its low 40 bits).
+    Job {
+        /// The place of the job.
+        place: u32,
+        /// Its generation, masked by `TOKEN_GENERATION_MASK`.
+        generation: u64,
+    },
+    /// A drain of the lane of `case`, of the generation `generation` (its low 40 bits).
+    Lane {
+        /// The case of the lane.
+        case: u32,
+        /// Its generation, masked by `TOKEN_GENERATION_MASK`.
+        generation: u64,
+    },
+}
 
 /// A task, as the queues carry it: an index, never a pointer.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -58,13 +95,47 @@ impl TaskRef {
         Self((FORM_POOLED << FORM_SHIFT) | u64::from(slot))
     }
 
-    /// The slot of the reserve, when the task is one of the reserve.
+    /// The slot of the reserve, when the task is one of the reserve (never a token).
     #[inline]
     pub(crate) fn pool_slot(self) -> Option<u32> {
-        if self.0 >> FORM_SHIFT == FORM_POOLED {
+        if self.0 >> HALF_WORD == 0 {
             u32::try_from(self.0 & u64::from(u32::MAX)).ok()
         } else {
             None
+        }
+    }
+
+    /// The word of `token`.
+    #[inline]
+    pub(crate) fn token(token: Token) -> Self {
+        let (kind, place, generation) = match token {
+            Token::Job { place, generation } => (TOKEN_JOB, place, generation),
+            Token::Lane { case, generation } => (TOKEN_LANE, case, generation),
+        };
+        Self(
+            (FORM_POOLED << FORM_SHIFT)
+                | (kind << TOKEN_SHIFT)
+                | ((u64::from(place) & TOKEN_PLACE_MASK) << TOKEN_PLACE_SHIFT)
+                | (generation & TOKEN_GENERATION_MASK),
+        )
+    }
+
+    /// The token, when the task is one.
+    #[inline]
+    pub(crate) fn as_token(self) -> Option<Token> {
+        if self.0 >> FORM_SHIFT != FORM_POOLED {
+            return None;
+        }
+        // Masked to its width first: the cast keeps every bit.
+        let place = ((self.0 >> TOKEN_PLACE_SHIFT) & TOKEN_PLACE_MASK) as u32;
+        let generation = self.0 & TOKEN_GENERATION_MASK;
+        match (self.0 >> TOKEN_SHIFT) & TOKEN_KIND_MASK {
+            TOKEN_JOB => Some(Token::Job { place, generation }),
+            TOKEN_LANE => Some(Token::Lane {
+                case: place,
+                generation,
+            }),
+            _ => None,
         }
     }
 
@@ -141,7 +212,7 @@ impl TaskRef {
 
 #[cfg(test)]
 mod tests {
-    use super::{FORM_SHIFT, TaskRef};
+    use super::{FORM_SHIFT, TOKEN_GENERATION_MASK, TaskRef, Token};
     use crate::graph::GraphWork;
 
     #[test]
@@ -153,6 +224,31 @@ mod tests {
             assert_eq!(TaskRef::from_bits(task.to_bits()), task);
         }
         assert_eq!(TaskRef::from_bits(1 << FORM_SHIFT).pool_slot(), None);
+    }
+
+    #[test]
+    fn a_token_is_never_a_slot_of_the_reserve() {
+        let tokens = [
+            Token::Job {
+                place: 0,
+                generation: 0,
+            },
+            Token::Job {
+                place: (1 << 20) - 1,
+                generation: TOKEN_GENERATION_MASK,
+            },
+            Token::Lane {
+                case: 4_095,
+                generation: 7,
+            },
+        ];
+        for token in tokens {
+            let word = TaskRef::token(token);
+            assert_eq!(word.pool_slot(), None);
+            assert_eq!(word.graph_work(), None);
+            assert_eq!(TaskRef::from_bits(word.to_bits()).as_token(), Some(token));
+        }
+        assert_eq!(TaskRef::pooled(9).as_token(), None);
     }
 
     #[test]

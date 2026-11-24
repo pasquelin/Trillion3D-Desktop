@@ -17,10 +17,9 @@ use super::take::{Found, has_work};
 use super::{Family, Occupant, Shared, TaskContext, lock, put_cell, take_class};
 use crate::counters::Counter;
 use crate::fixed::PooledTask;
-use crate::queue::{Band, Shelf};
+use crate::queue::{Band, Shelf, Token};
 use crate::sleep::{
-    StopSearch, calibrate_as_ponger, keeper_leaves, park, spin, stop_searching,
-    wake_one_after_write,
+    StopSearch, calibrate_as_ponger, hand_over_time, keeper_leaves, park, spin, stop_searching,
 };
 use crate::threads::{CoreOccupancy, PinState, ThreadKind, ThreadRecord, ThreadState};
 
@@ -59,6 +58,7 @@ pub(crate) fn run_pooled(
         node_rank: super::NodeRank::default(),
         version: 0,
         node,
+        job: None,
     };
     let run = move || match task {
         PooledTask::Fixed { kind, payload } => (kind.run)(&ctx, payload),
@@ -167,6 +167,20 @@ pub(crate) fn run_found(
     } else if let Some(task) = found.task.graph_work() {
         let scratch = arena.lend();
         crate::graph::run_task(shared, place, &scratch, &mut stage.graphs, task, found.band);
+    } else if let Some(token) = found.task.as_token() {
+        // A token of L4 (amendment 21 point 4): a step of a job, a drain of a lane.
+        let scratch = arena.lend();
+        match token {
+            Token::Job {
+                place: job,
+                generation,
+            } => {
+                crate::job::run_step(shared, place, found.band, &scratch, job, generation);
+            }
+            Token::Lane { case, generation } => {
+                crate::lane::run_drain(shared, place, found.band, &scratch, case, generation);
+            }
+        }
     }
     slot.state.running.store(0, Ordering::Release);
     if found.blocking {
@@ -209,6 +223,7 @@ pub(crate) fn spawn_worker(
         occupancy: CoreOccupancy::Sleeping,
         participant: Some(super::ParticipantIndex(place)),
         pinned: PinState::NotAsked,
+        slack_refused: false,
     })?;
     let slot = &shared.slots[place];
     let occupant = match family {
@@ -258,6 +273,9 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     let _ = t3dd_journal::register_current_thread();
     let mut family = start.family;
     take_class(shared, start.thread_place, shared.tunables.class_of(family));
+    if family == Family::Service {
+        take_timer_slack(shared, start.thread_place);
+    }
     // `task.pin_workers`: off, no call is made; refused, the thread runs on where the
     // system puts it, and the refusal is kept for `task.worker.list`.
     let mut pinned = start
@@ -290,13 +308,12 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
             break;
         }
         if let Some(found) = seeker.find(shared) {
-            // The keeper of time that takes work while a deadline is set hands the role over
-            // now, and only if it is not counted as searching at this moment: counted, the
-            // chain of wakes sees to it (amendment 10 point 3).
-            let hands_over = core::mem::take(&mut left_keeper)
-                && !searching
-                && family == Family::Service
-                && shared.sleep.deadline().is_some();
+            // The keeper of time that takes work hands the role over now, when a deadline is
+            // left that nobody keeps — one it posed itself without a wake, after what was due,
+            // as well — and only if it is not counted as searching at this moment: counted,
+            // the chain of wakes sees to it (amendment 10 point 3, amendment 22 point 1).
+            let hands_over =
+                core::mem::take(&mut left_keeper) && !searching && family == Family::Service;
             if searching {
                 searching = false;
                 // The last searcher found work: it wakes the next, and the rise in load
@@ -304,7 +321,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
                 stop_searching(shared, family, place, StopSearch::Found);
             }
             if hands_over {
-                wake_one_after_write(shared, Family::Service, place);
+                hand_over_time(shared, place, false);
             }
             run_found(shared, place, &mut arena, &mut stage, found);
             continue;
@@ -331,6 +348,11 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         // The measure of the ratio of the levels, when one runs and this worker has a place
         // in it it has not taken yet; a measure past its deadline is closed by who sees it.
         if let Some(epoch) = shared.throttle.place_for(shared, joined_epoch) {
+            // The keeper of time that came back hands the role over before the measure,
+            // which lasts until its own deadline (amendment 24 point 3).
+            if core::mem::take(&mut left_keeper) && family == Family::Service {
+                hand_over_time(shared, place, searching);
+            }
             joined_epoch = epoch;
             shared.throttle.join_measure(shared, epoch);
             continue;
@@ -372,10 +394,13 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
             shared.throttle.maybe_probe(shared, place);
             shared.throttle.maybe_launch(shared);
         }
-        // At rest, its cache of the graphs drops the bodies replaced (§3.7).
+        // At rest, its cache of the graphs drops the bodies replaced (§3.7), and its arena
+        // is reset: without a frame, what its tasks wrote there never piles up (amendment 24
+        // point 8).
         shared
             .graphs
             .at_rest(shared, place, &mut stage.graphs, false);
+        arena.end_stage(None);
         let rest = sleep(shared, place, family, &seeker, joined_epoch);
         searching = rest.woken;
         if rest.declined && !rest.woken {
@@ -385,18 +410,32 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
             searching = true;
         }
         // It left the role of keeper; whether it hands it over is decided when it finds work.
-        left_keeper = rest.kept_time && rest.due.is_none();
+        left_keeper = rest.kept_time;
         if let Some((kind, payload)) = rest.due {
+            // Its own pose of the next deadline wakes nobody: it sees it when it sleeps again,
+            // or hands the role over when it takes work (amendment 22 point 1).
+            shared.sleep.mark_returning_keeper(Some(place));
             run_due(shared, place, &arena, kind, payload);
+            shared.sleep.mark_returning_keeper(None);
+            // What the timers wrote in the arena goes, frame or not (amendment 24 point 1).
+            arena.end_stage(None);
         }
     }
-    // Leaving while counted as searching: by the rule, the wake goes on if work waits.
+    // Leaving while counted as searching: by the rule, the wake goes on if work waits. Not
+    // counted, a worker of service may have posted again, without a wake, the token of a job
+    // it would have taken itself (amendment 23 point 4): counted a moment, it leaves by the
+    // same rule.
+    if !searching && family == Family::Service {
+        shared.sleep.begin_search(family);
+        searching = true;
+    }
     if searching {
         stop_searching(shared, family, place, StopSearch::Leaving);
     }
     // The keeper of time that leaves — a reduction — gave the role back when it woke,
-    // counted as searching or not: the deadline left goes to a worker of service asleep
-    // (amendment 11 point 1).
+    // counted as searching or not: the deadline left — one it posed itself without a wake
+    // after what was due, as well — goes to a worker of service asleep (amendment 11 point 1,
+    // amendment 22 point 1).
     if left_keeper && family == Family::Service {
         keeper_leaves(shared, place);
     }
@@ -458,7 +497,8 @@ fn sleep(
         slot.counters.add(Counter::WakesReceived, 1);
     }
     // The role of keeper is handed over only when it takes work (the loop): a deadline set
-    // again, which wakes the keeper only, or a wake from nowhere, wakes no second worker.
+    // again, which wakes the keeper only, the next deadline it poses after what was due, or a
+    // wake from nowhere, wakes no second worker.
     Rest {
         woken,
         declined: false,
@@ -486,9 +526,38 @@ pub(crate) fn run_due(
         node_rank: super::NodeRank::default(),
         version: 0,
         node: None,
+        job: None,
     };
     (kind.run)(&ctx, payload);
 }
+
+/// A worker of service poses `task.service.timer_slack_us` on itself, when non-zero (amendment
+/// 21 point 14): under Linux and Android; elsewhere nothing is called. A refusal is written to
+/// the journal and to the record of the thread.
+fn take_timer_slack(shared: &Shared, thread_place: usize) {
+    if !cfg!(any(target_os = "linux", target_os = "android")) {
+        return;
+    }
+    let micros = lock(&shared.creation).service_timer_slack_us;
+    let Some(nanos) = core::num::NonZeroU64::new(u64::from(micros).saturating_mul(NS_PER_US))
+    else {
+        return;
+    };
+    if super::scheduler::set_current_timer_slack(Some(nanos)).is_err() {
+        shared
+            .threads
+            .update(thread_place, |record| record.slack_refused = true);
+        t3dd_journal::journal!(
+            warn,
+            "task",
+            "the timer slack of {} us asked for a worker of service was refused: it keeps the system's",
+            micros
+        );
+    }
+}
+
+/// Nanoseconds in a microsecond.
+const NS_PER_US: u64 = 1_000;
 
 /// The worker of place `place` leaves.
 fn leave(shared: &Shared, place: usize, thread_place: usize) {
@@ -794,8 +863,9 @@ mod tests {
 
     /// The keeper of time, not counted as searching, takes a long task while a deadline is
     /// set: it hands the role over, and the timer fires while the task still runs. The play
-    /// is made by hand: a phantom searcher keeps the chain of wakes from waking anyone, and
-    /// the keeper is woken directly, as a deadline set again wakes it.
+    /// is made by hand: a phantom searcher, there while the task is posted only, keeps the
+    /// post from waking anyone, and the keeper is woken directly, as a deadline set again wakes
+    /// it; nobody searches when it hands the role over.
     #[test]
     fn a_keeper_that_takes_work_hands_its_timer_over() -> Result<(), TaskError> {
         let topology = given_machine(&[("Performance", 4)])?;
@@ -826,10 +896,10 @@ mod tests {
                 KEEPER_TASK_DONE.store(true, Ordering::Release);
             }),
         )?;
+        shared.sleep.end_search(Family::Service);
         // The keeper woken directly: it takes the task, the other sleeps on.
         super::unpark_participant(shared, keeper);
         assert!(until(|| KEEPER_FIRED.load(Ordering::Acquire)));
-        shared.sleep.end_search(Family::Service);
         assert!(
             KEEPER_FIRED_DURING.load(Ordering::Acquire),
             "the timer waited for its busy keeper: the role was not handed over"

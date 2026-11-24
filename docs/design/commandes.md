@@ -4380,7 +4380,7 @@ Lot `commandes-L11` :
 | 1 | toute commande qui attend sur demande (`job.wait`, `event.read` avec `wait_ms`, et toute commande à venir qui porte une attente) est servie hors de la boucle de lecture, dans la borne `mcp.followed_jobs` ; au-delà, elle est servie tout de suite avec une attente nulle : une attente ne bloque jamais les autres requêtes ; écrit par `commandes-L4` | §3.3 |
 | 2 | `McpHost` prend `&self` et est `Send + Sync` (le serveur appelle l'hôte de plusieurs fils) ; `commandes-L6` sert les échanges HTTP de `answer_http` sans tenir de verrou pendant une attente | §4, §14 |
 | 3 | plan B : si la sortie casse, le serveur s'arrête quand l'entrée se ferme (le fil de lecture ne s'interrompt pas sans `unsafe` ; un client parti ferme les deux) | §3.3 |
-| 4 | le schéma de l'enveloppe de réponse marque `error.message` et `error.help` non fiables quand ils citent des données, comme le bloc texte MCP ; écrit par `commandes-L4` dans `t3dd_command` (exception à la propriété des lots déjà fusionnés) | §3.3, §14 |
+| 4 | le schéma de l'enveloppe de réponse marque `error.message` et `error.hint` non fiables quand ils citent des données, comme le bloc texte MCP ; écrit par `commandes-L4` dans `t3dd_command` (exception à la propriété des lots déjà fusionnés) | §3.3, §14 |
 | 5 | `t3dd_profiling` gagne `CpuZone::attach_text(&self, &str)` et `ZONE_TEXT_MAX_BYTES` (1 024 octets, coupé au dernier bord de caractère) ; profileur éteint, fonction vide prouvée par `zero_cost` | §3.3, point 6 de l'amendement 26 |
 
 **Amendement 28 (2026-11-24, validé par DEC-233)** : ce que la relecture complète de `commandes-L4` a tranché. Le statut et le bloc « Validation » ne changent pas.
@@ -4394,6 +4394,7 @@ Lot `commandes-L11` :
 | 5 | `answer_http` se coupe en trois : préparer (sous `&mut`), appeler l'hôte (sans rien tenir), finir : ce qui permet à `commandes-L6` de tenir l'amendement 27 point 2 | §4 |
 | 6 | un `requestState` renvoyé par le client ne garde que le jeton et le nom de la commande ; la réponse vient de l'hôte, qui dit l'état de la confirmation : un état forgé ne passe jamais tel quel | §3.3, DEC-210 |
 | 7 | la taille du tuyau interne et le nombre de lignes de sortie en attente sous `rmcp` sont des constantes nommées et justifiées par le protocole (pas des choix de comportement) ; la progression rendue est bornée à 1 000 ; un `tracestate` trop long est coupé par membres, pas jeté | §3.3 |
+| 8 | le test de parité de la surface MCP (`parity_mcp_schemas`, C-8) tourne à l'étape `command-parity` de `tools/check.sh` (aujourd'hui aucune étape ne le lance) : `commandes-L4` y ajoute sa ligne (exception à `tools/check.sh`) ; la parité compare aussi les indications (`annotations`) au champ `hints` du catalogue | C-8, §12 |
 
 ## 16. Validation
 
