@@ -451,6 +451,16 @@ impl Registry {
         topic_named(&self.events.topics, name)
     }
 
+    /// How many subscribers `topic` has, by its identity: one atomic read, no search by name
+    /// (a module finds its topics once by `topic`, then reads this at each of its passes).
+    /// 0 for a topic this registry does not know.
+    pub fn subscribers(&self, topic: TopicId) -> u32 {
+        self.events
+            .topics
+            .get(usize::from(topic.0))
+            .map_or(0, |state| state.subscribers.load(Ordering::Acquire))
+    }
+
     /// The topics declared.
     pub fn topic_decls(&self) -> impl Iterator<Item = (&'static TopicDecl, u32)> + '_ {
         self.events

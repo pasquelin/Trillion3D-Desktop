@@ -2770,7 +2770,7 @@ notre moteur entier tourne dans le navigateur avec WebGPU.
 | `event.read` | `topics`, `after?`, `limit?` (défaut `event.read_limit`, au plus `event.read_limit_max`), `wait_ms?` (au plus `event.read_wait_max_ms`) | événements, dernier numéro, trous signalés | `observe` | non | — |
 | `event.subscribe` / `event.unsubscribe` | `topics` / `subscription` | identifiant d'abonnement (lié à la connexion) | `control` | non | — |
 | `session.info` | — | hôte (genre, projet, version, build, sortie de la préparation : `development`, `test` ou `production`, mode, capacités), transport, portées, versions de protocole, niveau d'API, empreinte du catalogue | `observe` | non | — |
-| `session.list_calls` | `from?`, `limit?`, `track?`, `scope?` (`track` ou `global`) | appels appliqués, chacun avec sa passe | `observe` | non | — |
+| `session.list_calls` | `from?`, `limit?`, `track?` (refusé avec `scope = global`), `scope?` (`track` ou `global`) | appels appliqués, chacun avec sa passe | `observe` | non | — |
 | `session.export_script` | `from?`, `to?`, `path?` | script, ou chemin écrit | `observe` sans `path`, `persist` avec | non | — |
 | `script.validate` | `path` ou `steps` | erreurs par ligne : nom, module absent, arguments | `observe` | non | — |
 | `script.run` | `path` ou `steps`, `stop_on_error?`, `timing: recorded\|asap`, `dry_run?` | rapport : résultats, écarts aux attendus, statut | la plus forte des classes du script | selon le script | ceux des appels, `job.*` |
@@ -4360,6 +4360,28 @@ Lot `commandes-L11` :
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
 | `commandes-L11` | points 1 à 11 | dans `crates/t3dd_command` : `src/registry.rs`, `src/gate.rs`, `src/boundary.rs`, `src/jobs.rs`, `src/context.rs`, `src/decl.rs`, `src/envelope.rs`, `src/persist.rs`, les réexportations de `src/lib.rs`, `src/tests/global_service.rs` (neuf) et sa ligne dans `src/tests/mod.rs`, et, pour l'attribut, `src/derive_refusals.rs` et `tests/derive_commands.rs` ; dans `crates/t3dd_command_macros` : `src/attrs.rs`, `src/set.rs` et la table des attributs de `src/lib.rs` ; exceptions écrites à la propriété de `commandes-L1` et `commandes-L2`, déjà fusionnés | `commandes-L1`, `L2`, `L5` (fusionnés ; `commandes-L5` touchait aussi `src/lib.rs`) | `immediate_reads_published_state`, `second_state_of_a_type_refused`, `global_observe_runs_at_service_with_lent_state`, `global_dry_run_planned_at_service`, `global_order_kept_across_classes`, `prepared_answered_starts_no_job`, `prepared_job_hands_state_to_its_apply`, `prepared_apply_runs_when_its_job_fails`, `prepared_later_waits_without_a_lot_and_keeps_order`, `dry_run_job_writes_no_file`, `read_at_most_stops_past_the_limit` (sur `NativeFiles` et `MemoryStorage`) ; à la macro : `prepared_at_boundary` accepté sur une commande globale `persist` ou un travail de fond, refusé ailleurs (compilations refusées) ; avec et sans chaque option |
+
+**Amendement 26 (2026-11-24, validé par DEC-233)** : ce que l'écriture de `commandes-L4` (la surface MCP) a montré. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | en mode `search`, les outils épinglés ne portent pas d'`outputSchema` (MCP le permet) : l'appel initial reste sous 8 Kio ; un outil trouvé par la recherche porte le sien ; `mcp_search_mode_under_8k` est actif | §3.3 |
+| 2 | la confirmation par saisie (elicitation) montre le plan et le jeton de confirmation, sans confirmer elle-même : une personne confirme par `t3dd confirm` ou par l'interface (MCP n'a jamais la portée `approve`) | §3.3, DEC-210 |
+| 3 | l'extension `io.modelcontextprotocol/tasks` est servie par `commandes-L6`, avec le lien de l'hôte ; jusque-là, et pour un client qui ne la connaît pas, le repli est le ticket de travail puis `job.wait` | §3.3 |
+| 4 | `notifications/cancelled` d'un appel qui a lancé un travail envoie `job.cancel` : la connexion suit au plus `mcp.followed_jobs` travaux (réglage neuf : entier, défaut 64, bornes 1 à 4 096 ; un de plus oublie le plus ancien suivi, sans l'annuler, et le compte) ; un `job.wait` long ne bloque pas le serveur : il est servi hors de la boucle de lecture, dans la même borne | §3.3, §9.4 |
+| 5 | `rmcp` sert l'entrée-sortie standard ; HTTP (`/mcp`) est servi par le serveur à nous (`answer_http`), branché par `commandes-L6` (pas de dépendance `http` ni `http-body-util`) | §3.3, §10 |
+| 6 | le contexte de trace (`traceparent`) entre dans la zone du profileur : `t3dd_profiling` gagne une fonction qui attache un court texte à une zone ouverte, sans allocation quand le profileur est éteint (écrite par `commandes-L4`, exception) ; test `trace_context_reaches_profiler_zone` | §3.3 |
+| 7 | l'API du §4 : `McpServer::new(Box<dyn McpHost>, McpSettings)`, puis `serve_rmcp`, `serve_lines` et `answer_http` ; le trait `McpHost` (version du catalogue, catalogue, appel) remplace `CommandPort`, et `commandes-L6` l'implémente sur le lien de l'hôte ; les défauts et bornes des réglages `mcp.*` sont des constantes publiques de `t3dd_mcp`, que `commandes-L6` déclare ; un message d'erreur qui cite un texte venu de données (une ligne de fichier) est marqué non fiable comme le reste | §4, §9.4 |
+
+**Amendement 27 (2026-11-24, validé par DEC-233)** : ce que la fin de `commandes-L4` a laissé ouvert. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | toute commande qui attend sur demande (`job.wait`, `event.read` avec `wait_ms`, et toute commande à venir qui porte une attente) est servie hors de la boucle de lecture, dans la borne `mcp.followed_jobs` ; au-delà, elle est servie tout de suite avec une attente nulle : une attente ne bloque jamais les autres requêtes ; écrit par `commandes-L4` | §3.3 |
+| 2 | `McpHost` prend `&self` et est `Send + Sync` (le serveur appelle l'hôte de plusieurs fils) ; `commandes-L6` sert les échanges HTTP de `answer_http` sans tenir de verrou pendant une attente | §4, §14 |
+| 3 | plan B : si la sortie casse, le serveur s'arrête quand l'entrée se ferme (le fil de lecture ne s'interrompt pas sans `unsafe` ; un client parti ferme les deux) | §3.3 |
+| 4 | le schéma de l'enveloppe de réponse marque `error.message` et `error.help` non fiables quand ils citent des données, comme le bloc texte MCP ; écrit par `commandes-L4` dans `t3dd_command` (exception à la propriété des lots déjà fusionnés) | §3.3, §14 |
+| 5 | `t3dd_profiling` gagne `CpuZone::attach_text(&self, &str)` et `ZONE_TEXT_MAX_BYTES` (1 024 octets, coupé au dernier bord de caractère) ; profileur éteint, fonction vide prouvée par `zero_cost` | §3.3, point 6 de l'amendement 26 |
 
 ## 16. Validation
 

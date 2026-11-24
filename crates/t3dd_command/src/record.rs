@@ -21,6 +21,10 @@ use crate::registry::Registry;
 /// The identifier of the format of a script.
 pub const SCRIPT_FORMAT: &str = "t3dd.script.v1";
 
+/// The largest number of a pass of node S2 a record keeps: its last word holds it beside the
+/// stamp bit.
+const PASS_MAX: u64 = u64::MAX >> 1;
+
 /// The fixed record of one applied call: no size that varies, no reference.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct CallRecordEntry {
@@ -54,6 +58,11 @@ pub struct CallRecordEntry {
     pub stamp_seq: u32,
     /// Whether it carried a stamp.
     pub stamped: bool,
+    /// The number of the pass of node S2 that applied it, in the record of the global
+    /// commands: two passes may share a step (an engine at rest runs some without one), so
+    /// the step and the rank alone do not order that record. 0 at the boundary of a track.
+    /// Below 2^63.
+    pub pass: u64,
 }
 
 impl CallRecordEntry {
@@ -77,6 +86,7 @@ impl CallRecordEntry {
             stamp_source: envelope.stamp.map_or(0, |stamp| stamp.source.to_word()),
             stamp_seq: envelope.stamp.map_or(0, |stamp| stamp.seq),
             stamped: envelope.stamp.is_some(),
+            pass: 0,
         }
     }
 
@@ -104,7 +114,7 @@ impl FixedRecord for CallRecordEntry {
         out[5] = self.args_at;
         out[6] = (u64::from(self.player) << 32) | u64::from(self.stamp_seq);
         out[7] = self.stamp_source;
-        out[8] = u64::from(self.stamped);
+        out[8] = ((self.pass & PASS_MAX) << 1) | u64::from(self.stamped);
     }
 
     fn from_words(words: &[u64]) -> Self {
@@ -125,7 +135,8 @@ impl FixedRecord for CallRecordEntry {
             player: high(words[6]),
             stamp_seq: low(words[6]),
             stamp_source: words[7],
-            stamped: words[8] != 0,
+            stamped: words[8] & 1 != 0,
+            pass: words[8] >> 1,
         }
     }
 }
@@ -403,36 +414,61 @@ impl Registry {
     /// `limit`, read in place; the number to read after next time, and the calls the ring
     /// lost before they were read.
     pub fn calls_page(&self, track: TrackId, after: u64, limit: usize) -> CallsPage {
-        let mut page = CallsPage {
+        let Some(inbound) = self.tracks.get(usize::from(track.to_raw())) else {
+            return CallsPage::empty(after);
+        };
+        page_of(&inbound.record, after, limit)
+    }
+
+    /// The global commands applied at node S2, in their order, after the number `after` in
+    /// the global record, at most `limit`, read in place, as `calls_page` reads a track.
+    /// Empty until the frame opened the ring (`open_global_record`).
+    pub fn global_calls_page(&self, after: u64, limit: usize) -> CallsPage {
+        page_of(&self.global_record, after, limit)
+    }
+}
+
+impl CallsPage {
+    /// Nothing read: the next read starts after `after`.
+    fn empty(after: u64) -> Self {
+        Self {
             calls: Vec::new(),
             next: after,
             missed: 0,
-        };
-        let Some(inbound) = self.tracks.get(usize::from(track.to_raw())) else {
-            return page;
-        };
-        let Ok(reader) = inbound.record.lock() else {
-            return page;
-        };
-        let Some(reader) = reader.as_ref() else {
-            return page;
-        };
-        // `next` is the number of the last call given: the call the read stopped on is the
-        // first of the next page, never skipped.
-        let mut next = after;
-        let read = reader.read_after_while(after, |sequence, record| {
-            if page.calls.len() >= limit {
-                return core::ops::ControlFlow::Break(());
-            }
-            page.calls.push(record);
-            next = sequence;
-            core::ops::ControlFlow::Continue(())
-        });
-        page.next = next;
-        page.missed = read.missed;
-        page
+        }
     }
+}
 
+/// Reads a ring of the record through its reader, after `after`, at most `limit` calls.
+fn page_of(
+    reader: &std::sync::Mutex<Option<t3dd_collections::RingReader<CallRecordEntry>>>,
+    after: u64,
+    limit: usize,
+) -> CallsPage {
+    let mut page = CallsPage::empty(after);
+    let Ok(reader) = reader.lock() else {
+        return page;
+    };
+    let Some(reader) = reader.as_ref() else {
+        return page;
+    };
+    // `next` is the number of the last call given: the call the read stopped on is the first
+    // of the next page, never skipped.
+    let mut next = after;
+    let read = reader.read_after_while(after, |sequence, record| {
+        if page.calls.len() >= limit {
+            return core::ops::ControlFlow::Break(());
+        }
+        page.calls.push(record);
+        next = sequence;
+        core::ops::ControlFlow::Continue(())
+    });
+    page.next = next;
+    page.missed = read.missed;
+    page
+}
+
+impl Registry {
     /// Exports the calls of `source` on `track` as a script, with their arguments from the
     /// journal of the source; arguments lost to the turning of the journal are said, and so
     /// are the calls the ring of the record lost (the number given with the script).
@@ -808,6 +844,7 @@ mod tests {
             stamp_source: 77,
             stamp_seq: 8,
             stamped: true,
+            pass: 41,
         };
         let mut words = [0; CallRecordEntry::WORDS];
         record.to_words(&mut words);

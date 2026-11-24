@@ -116,14 +116,14 @@ pub use catalog::{
 pub use commands::{CORE_SET, JobReport, NoArgs, NoResult};
 pub use context::{
     CallSite, ControlCtx, DestroyCtx, EditCtx, ExternalCtx, JobCtx, ObserveCtx, PersistCtx,
-    PlayCtx, WorldAccess, WorldRead, with_resource, with_resource_mut,
+    PlayCtx, WorldAccess, WorldRead, published, with_resource, with_resource_mut,
 };
 pub use decl::{
     Applied, ApplyFn, AvailableFn, Capabilities, CommandDecl, CommandId, CommandRef, CommandSet,
     ControlFn, Deprecation, DestroyFn, EditFn, Effect, Entry, Example, ExternalFn, GateCheckFn,
     HandlerResult, JobFn, JobPriority, JobStep, ObserveFn, PLAY_ARGS_MAX_BYTES, PersistFn, Phase,
-    Plan, PlanFn, PlayArgs, PlayFn, PlayInput, PlayKind, Resumable, Scope, SystemSendable,
-    TopicDecl, TypedCommand, UndoKind, WhenModuleOff,
+    Plan, PlanFn, PlayArgs, PlayFn, PlayInput, PlayKind, PrepareFn, Prepared, Resumable, Scope,
+    SystemSendable, TopicDecl, TypedCommand, UndoKind, WhenModuleOff,
 };
 pub use endpoint::{CallSource, Grants};
 pub use envelope::{Envelope, RESULT_FORMAT, Status, UndoRef, WARNINGS_MAX, Warnings};
@@ -165,13 +165,15 @@ pub use record::{
     CallRecordEntry, CallsPage, LineResult, SCRIPT_FORMAT, Script, ScriptCall, ScriptCheckpoint,
     ScriptHeader, ScriptLine, ScriptRun,
 };
-pub use registry::{HostFacts, OutboundWaker, Registry, RegistryBuilder, ShippedOutput};
+pub use registry::{
+    HostFacts, OutboundWaker, Registry, RegistryBuilder, ServiceWaker, ShippedOutput,
+};
 pub use schema::{
     SCHEMA_DIALECT, SchemaStyle, envelope_schema, nested_schema, schema_of,
     unclassified_text_fields,
 };
 pub use scripts::{ExportArgs, ExportResult, ScriptReport, ScriptRunArgs, ScriptTiming};
-pub use search::{SHIPPED_SYNONYMS, SynonymError, parse_synonyms};
+pub use search::{FIELDS, Hit, SHIPPED_SYNONYMS, SearchIndex, SynonymError, parse_synonyms};
 pub use settings::{BoundaryBudget, CommandSettingsChanged, CommandSettingsValues, PersistSync};
 
 /// The macros that declare commands, topics and their types: a crate that declares commands

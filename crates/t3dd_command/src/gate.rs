@@ -512,6 +512,8 @@ impl Registry {
                 files: None,
                 invocation,
                 spawned: None,
+                dry_run: false,
+                prepared: None,
             },
             world: None,
         };
@@ -926,17 +928,24 @@ impl Registry {
         &self,
         mut envelope: Box<Envelope>,
         decl: &'static CommandDecl,
-        source: Option<&mut CallSource>,
+        mut source: Option<&mut CallSource>,
         wait_ms: u32,
     ) -> CallTicket {
-        if envelope.dry_run && (decl.phase != Phase::FrameBoundary || decl.scope == Scope::Global) {
+        // A dry run is planned at once when the call itself would run at once or as a job of
+        // its track; a global one is planned at node S2, in its rank, with what the lot lends.
+        let plan_at_once = decl.phase == Phase::Immediate
+            || (decl.phase == Phase::Background && decl.scope == Scope::Track);
+        if envelope.dry_run && plan_at_once {
             self.plan_now(&mut envelope, decl, None);
             return CallTicket::Ready(envelope);
         }
-        let to_job = decl.phase == Phase::Background
-            || matches!(decl.entry, Entry::Persist(_) | Entry::Background { .. });
+        // A prepared command does not start its job here: node S2 prepares it first, in the
+        // order of the main track, with what the lot lends.
+        let to_job = decl.prepare.is_none()
+            && (decl.phase == Phase::Background
+                || matches!(decl.entry, Entry::Persist(_) | Entry::Background { .. }));
         if to_job && !envelope.dry_run {
-            self.start_job(&mut envelope, decl, wait_ms);
+            self.start_job(&mut envelope, decl);
             // A caller that waits gets one answer: the final envelope when the job ends in
             // time, its `pending` at the deadline otherwise.
             if let (Some(job), Some(deadline), Some(source)) =
@@ -957,24 +966,63 @@ impl Registry {
             self.run_immediate(&mut envelope, decl, source);
             return CallTicket::Ready(envelope);
         }
+        let waits = decl.prepare.is_some()
+            && match (self.wait_deadline(wait_ms), source.as_deref_mut()) {
+                (Some(deadline), Some(source)) => {
+                    self.wait_for_prepared(&mut envelope, source, deadline)
+                }
+                _ => false,
+            };
         let track = if decl.scope == Scope::Global {
             MAIN_TRACK
         } else {
             envelope.track
         };
-        let Some(inbound) = self.track(track) else {
-            envelope.fail(unknown_track(track));
-            return CallTicket::Ready(envelope);
-        };
-        let invocation = envelope.invocation;
-        match inbound.inbound.push(envelope) {
-            Ok(()) => CallTicket::Queued(invocation),
-            Err(mut envelope) => {
-                self.counters.busy_refusals.fetch_add(1, Ordering::Relaxed);
-                envelope.fail(self.busy());
-                CallTicket::Ready(envelope)
+        let refused = match self.track(track) {
+            None => unknown_track(track),
+            Some(inbound) => {
+                let invocation = envelope.invocation;
+                match inbound.inbound.push(envelope) {
+                    Ok(()) => return CallTicket::Queued(invocation),
+                    Err(back) => {
+                        envelope = back;
+                        self.counters.busy_refusals.fetch_add(1, Ordering::Relaxed);
+                        self.busy()
+                    }
+                }
             }
+        };
+        // Refused at the gate: the caller hears it now, and its wait goes at once.
+        envelope.fail(refused);
+        envelope.release_prepared();
+        if waits && let Some(source) = source {
+            let invocation = envelope.invocation;
+            source
+                .waits
+                .retain(|waiting| waiting.invocation != invocation);
         }
+        CallTicket::Ready(envelope)
+    }
+
+    /// A caller waits for the final answer of a prepared command, on its invocation: no place
+    /// of job is taken here, node S2 takes one in the order of arrival when the job starts,
+    /// and the wait follows the job from then. `false` when its source holds no more waits:
+    /// the caller then hears `pending` when the job starts, then its end.
+    fn wait_for_prepared(
+        &self,
+        envelope: &mut Envelope,
+        source: &mut CallSource,
+        deadline: u64,
+    ) -> bool {
+        let wait = crate::jobs::PreparedWait::new();
+        let on = crate::jobs::WaitOn::Prepared(wait.clone());
+        if !self.register_wait(source, envelope.invocation, deadline, on) {
+            return false;
+        }
+        let mut prepared = crate::envelope::PreparedCall::new();
+        prepared.wait = Some(wait);
+        envelope.prepared = Some(Box::new(prepared));
+        true
     }
 
     /// `busy`, with the delay advised from the step of the main track.
@@ -1007,31 +1055,12 @@ impl Registry {
             envelope.fail(internal());
             return;
         };
-        let mut warnings = Warnings::default();
-        let outcome = {
-            let mut ctx = ObserveCtx {
-                site: CallSite {
-                    registry: self,
-                    track: envelope.track,
-                    tick: TickIndex(0),
-                    warnings: &mut warnings,
-                    source: None,
-                    gestures: None,
-                    steps: None,
-                    files: None,
-                    invocation: envelope.invocation,
-                    spawned: None,
-                },
-                world,
-            };
-            match decl.plan {
-                Some(plan) => plan(args.as_ref(), &mut ctx),
-                None => Ok(Plan {
-                    summary: format!("{} changes nothing", decl.name),
-                    ..Plan::default()
-                }),
-            }
-        };
+        let (outcome, warnings) = self.plan_of(
+            decl,
+            args.as_ref(),
+            (envelope.track, envelope.invocation),
+            world,
+        );
         envelope.warnings = warnings;
         match outcome {
             Ok(plan) => {
@@ -1040,6 +1069,45 @@ impl Registry {
             }
             Err(error) => envelope.fail(error),
         }
+    }
+
+    /// The plan of a dry run of `decl` with `args`, for the call `(track, invocation)`, on
+    /// `world` when it reads one; and the warnings it said.
+    pub(crate) fn plan_of(
+        &self,
+        decl: &'static CommandDecl,
+        args: &dyn Reflect,
+        (track, invocation): (TrackId, InvocationId),
+        world: Option<&dyn crate::context::WorldRead>,
+    ) -> (Result<Plan, CommandError>, Warnings) {
+        let mut warnings = Warnings::default();
+        let outcome = {
+            let mut ctx = ObserveCtx {
+                site: CallSite {
+                    registry: self,
+                    track,
+                    tick: TickIndex(0),
+                    warnings: &mut warnings,
+                    source: None,
+                    gestures: None,
+                    steps: None,
+                    files: None,
+                    invocation,
+                    spawned: None,
+                    dry_run: true,
+                    prepared: None,
+                },
+                world,
+            };
+            match decl.plan {
+                Some(plan) => plan(args, &mut ctx),
+                None => Ok(Plan {
+                    summary: format!("{} changes nothing", decl.name),
+                    ..Plan::default()
+                }),
+            }
+        };
+        (outcome, warnings)
     }
 
     /// Runs an `immediate` command on the caller's thread.
@@ -1065,6 +1133,8 @@ impl Registry {
             files: None,
             invocation: envelope.invocation,
             spawned: None,
+            dry_run: false,
+            prepared: None,
         };
         // The caller of a job the handler starts, read back when the call goes on as a job.
         let mut spawned = None;
