@@ -750,9 +750,12 @@ selected, the result says so (no crate in `crates`, no target in `targets`) and 
 succeeds. Each target is compiled on its own, so that what is refused belongs to its target.
 The result gives the `crates` selected and, in `targets`, one entry per target: the `target`,
 the `failed_step` when one failed (`check`, the compilation, or `clippy`, the analysis for
-the web), the `refused_crates`, named by their package (a build script that fails is its
-package's), and, for the analysis, the `refused_calls`, each with its file, its line and its
-lint. A step that refuses fails the command (`dev.target.step_failed`, status `1`). Cargo
+the web), the `refused_crates`, named by their package (a build script that does not compile
+is its package's), and, for the analysis, the `refused_calls`, each with its file, its line
+and its lint. A build script that compiles but fails when it runs (the C of an allocator
+without the right compiler, for instance) gives no message of the compiler: the step is
+failed, `refused_crates` stays empty, and only the text Cargo writes on standard error names
+the crate. A step that refuses fails the command (`dev.target.step_failed`, status `1`). Cargo
 gives the messages of the compiler as JSON; the command writes their text on standard error
 as they come.
 
@@ -835,8 +838,16 @@ they say on standard error as it comes, and answers one entry per step: its `nam
 command fails (`dev.check.step_failed`, status `1`) when a step fails, or when the script
 itself ends badly, stopped in the middle of a step. A step the script does not know is
 refused (status `2`), and so is a word it would take for an option or for its help (one that
-starts with `-`, or `help`): it would run no step. `tools/check.sh` stays the one list of the
-steps.
+starts with `-`, or `help`): it would run no step; a dry run refuses the same words.
+`tools/check.sh` stays the one list of the steps.
+
+The bash that runs the script is the setting `dev.check.shell`, given as the argument
+`shell`. Its default, `auto`, is the first `bash` (`bash.exe` on Windows) of the `PATH`,
+found by the tool itself and run by its whole path: Windows, left to search, would look in
+its own system folder first, where `bash.exe` is the launcher of its Linux subsystem. That
+launcher (`System32\bash.exe`, whatever the case) is refused, found or named, with a message
+that says to install Git Bash or to name its bash with `shell`. No `bash` on the `PATH` fails
+the command the same way.
 
 ## Run one ignored test: `dev.ignored_test.run`
 

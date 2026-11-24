@@ -402,20 +402,50 @@ fn a_failed_command_says_why_on_the_error_stream() -> Result<()> {
     Ok(())
 }
 
-/// The events of a call go to the error stream the process was given, one line each, and the
-/// steps are counted before they run.
+/// The events of a call go to the stream the call was given, one line each, and the stream
+/// comes back when the call ends: `run` hands its error stream on this way.
 #[test]
-fn the_events_of_a_call_go_to_the_given_error_stream() {
-    let (status, _, errors) = process(&[
-        CALL_ENTRY,
-        "dev.check.run",
-        ARGS_OPTION,
-        r#"{"steps": ["fmt"], "tail_lines": 4000000000}"#,
-    ]);
-    assert!(
-        errors.contains("dev.check.step_done step=1 steps=1 passed="),
-        "{status}: {errors}"
+fn the_events_of_a_call_go_to_the_given_error_stream() -> Result<()> {
+    let tool = tool()?;
+    let errors = Captured::default();
+    let source = call_source();
+    assert!(events::follow(&tool.registry, source.id(), Box::new(errors.clone())).is_ok());
+    events::announce(
+        &tool.registry,
+        t3dd_command::InvocationId::NONE,
+        &events::topics::STEP_DONE,
+        [1, 2, 1, 40],
     );
+    let mut back = events::stop(&tool.registry);
+    let _written = writeln!(back, "after").is_ok();
+    let written = String::from_utf8_lossy(&errors.0.borrow()).into_owned();
+    assert_eq!(
+        written,
+        "dev.check.step_done step=1 steps=2 passed=1 milliseconds=40\nafter\n"
+    );
+    Ok(())
+}
+
+/// The dry run of `dev.check.run` refuses the words the call refuses, by the same function.
+#[test]
+fn the_dry_run_refuses_what_the_call_refuses() -> Result<()> {
+    let tool = tool()?;
+    let mut source = call_source();
+    for word in ["help", "--help"] {
+        let planned = tool
+            .registry
+            .call(
+                &mut source,
+                CallRequest::json("dev.check.run", &format!(r#"{{"steps": ["{word}"]}}"#))
+                    .dry_run(),
+            )
+            .ready()
+            .ok_or_else(|| Error::Failed {
+                message: "a dry run answers at once".to_owned(),
+            })?;
+        assert_eq!(exit_status(&planned), EXIT_USAGE, "{word}");
+    }
+    Ok(())
 }
 
 /// A word the script takes for an option or its help is not a step: refused, nothing run.

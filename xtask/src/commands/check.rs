@@ -8,8 +8,9 @@
 //! test renamed would otherwise leave its step passing with nothing run.
 
 use std::collections::VecDeque;
+use std::ffi::OsStr;
 use std::io::{self, BufRead, BufReader, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -33,10 +34,19 @@ const FAILED_MARK: &str = ": FAILED";
 /// The exit status of the script for a command line it does not understand (an unknown step).
 const SCRIPT_USAGE_STATUS: i32 = 2;
 
+/// The value of the setting `dev.check.shell` that asks the tool to find the shell itself: the
+/// first [`SHELL_PROGRAM`] of the `PATH`. Its default, until the settings registry reaches the
+/// tooling (docs/design/workspace.md, amendment 14, point 10).
+pub const SHELL_AUTO: &str = "auto";
+
 /// The program that runs the script, on every system: the script is bash, and a system that
 /// does not run it by its first line (Windows) runs it through this program, as the continuous
 /// integration does.
-const SCRIPT_SHELL: &str = "bash";
+const SHELL_PROGRAM: &str = "bash";
+
+/// The folder of Windows that holds the launcher of its Linux subsystem, named `bash.exe` too:
+/// it runs the script in another system, never the bash of Git. Compared without case.
+const WINDOWS_SYSTEM_FOLDER: &str = "system32";
 
 /// What starts the line of the script that lists its default steps, between quotes.
 const DEFAULT_STEPS_LINE: &str = "default_steps=\"";
@@ -63,6 +73,9 @@ pub struct CheckRunArgs {
     pub steps: Vec<String>,
     /// The last lines of each step kept in its entry.
     pub tail_lines: u32,
+    /// The bash that runs the script (the setting `dev.check.shell`): `auto`, the first `bash`
+    /// of the `PATH`, found by the tool and run by its whole path; or the path of a program.
+    pub shell: String,
 }
 
 impl Default for CheckRunArgs {
@@ -70,6 +83,7 @@ impl Default for CheckRunArgs {
         Self {
             steps: Vec::new(),
             tail_lines: DEFAULT_TAIL_LINES,
+            shell: SHELL_AUTO.to_owned(),
         }
     }
 }
@@ -215,18 +229,24 @@ fn run_merged<T>(
     Ok((read?, status))
 }
 
-/// The steps a run of the script of the repository at `root` takes: those `asked`, or, when none
-/// is, the default steps the script lists. A word the script takes in the place of a step (an
-/// option, its help) is refused: it would run no step.
-pub fn steps_to_run(root: &Path, asked: &[String]) -> Result<Vec<String>> {
-    if let Some(word) = asked
+/// Refuses, among the steps `asked`, a word the script takes in the place of a step (an option,
+/// its help): it would run no step. The call and its dry run refuse the same words.
+pub fn refuse_script_words(asked: &[String]) -> Result<()> {
+    match asked
         .iter()
         .find(|word| word.starts_with(SCRIPT_OPTION_MARK) || *word == SCRIPT_HELP_WORD)
     {
-        return Err(Error::Usage(format!(
+        Some(word) => Err(Error::Usage(format!(
             "`{word}` is not a step of `{CHECK_SCRIPT}`: `{CHECK_SCRIPT} --help` lists them"
-        )));
+        ))),
+        None => Ok(()),
     }
+}
+
+/// The steps a run of the script of the repository at `root` takes: those `asked`, or, when none
+/// is, the default steps the script lists ([`refuse_script_words`] first).
+pub fn steps_to_run(root: &Path, asked: &[String]) -> Result<Vec<String>> {
+    refuse_script_words(asked)?;
     if !asked.is_empty() {
         return Ok(asked.to_vec());
     }
@@ -256,15 +276,78 @@ pub struct ScriptRun {
     pub succeeded: bool,
 }
 
-/// Runs the steps `steps` of the script of the repository at `root`, through [`SCRIPT_SHELL`].
+/// The program that runs the script, as the setting `shell` says: [`SHELL_AUTO`], the first
+/// [`SHELL_PROGRAM`] of `path` (the `PATH` of the tool), found here rather than by the system,
+/// whose search on Windows looks in its own folder first; or the program the setting names.
+/// The launcher of the Linux subsystem of Windows is refused.
+pub fn script_shell(shell: &str, path: Option<&OsStr>) -> Result<PathBuf> {
+    if shell.is_empty() {
+        return Err(Error::Usage(format!(
+            "`shell` is `{SHELL_AUTO}` or the path of a bash, never empty"
+        )));
+    }
+    let program = if shell == SHELL_AUTO {
+        let file_name = format!("{SHELL_PROGRAM}{}", std::env::consts::EXE_SUFFIX);
+        path.and_then(|path| program_on_path(path, &file_name))
+            .ok_or_else(|| Error::Failed {
+                message: format!(
+                    "no `{file_name}` on the PATH to run `{CHECK_SCRIPT}`: install Git Bash, or \
+                     name a bash with the setting `dev.check.shell` (the argument `shell`)"
+                ),
+            })?
+    } else {
+        PathBuf::from(shell)
+    };
+    if is_subsystem_launcher(&program) {
+        return Err(Error::Failed {
+            message: format!(
+                "`{}` is the launcher of the Linux subsystem of Windows, not a bash that runs \
+                 `{CHECK_SCRIPT}` here: install Git Bash, or name its bash with the setting \
+                 `dev.check.shell` (the argument `shell`)",
+                program.display()
+            ),
+        });
+    }
+    Ok(program)
+}
+
+/// The first file named `file_name` in the folders of `path`, in their order.
+fn program_on_path(path: &OsStr, file_name: &str) -> Option<PathBuf> {
+    std::env::split_paths(path)
+        .map(|folder| folder.join(file_name))
+        .find(|candidate| candidate.is_file())
+}
+
+/// Whether `program` is the `bash.exe` of the system folder of Windows, compared without case.
+fn is_subsystem_launcher(program: &Path) -> bool {
+    let named = |name: Option<&OsStr>, expected: &str| {
+        name.and_then(OsStr::to_str)
+            .is_some_and(|name| name.eq_ignore_ascii_case(expected))
+    };
+    named(
+        program.file_name(),
+        &format!("{SHELL_PROGRAM}{WINDOWS_EXECUTABLE}"),
+    ) && named(
+        program.parent().and_then(Path::file_name),
+        WINDOWS_SYSTEM_FOLDER,
+    )
+}
+
+/// What ends the name of a program on Windows: the launcher is looked for under this name on
+/// every system, a path written for Windows being read the same everywhere.
+const WINDOWS_EXECUTABLE: &str = ".exe";
+
+/// Runs the steps `steps` of the script of the repository at `root`, through `shell`
+/// ([`script_shell`]).
 pub fn run_steps(
     root: &Path,
+    shell: &Path,
     steps: &[String],
     tail_lines: usize,
     echo: &mut dyn Write,
     done: &mut dyn FnMut(&StepEntry),
 ) -> Result<ScriptRun> {
-    let mut command = Command::new(SCRIPT_SHELL);
+    let mut command = Command::new(shell);
     command.arg(CHECK_SCRIPT).args(steps).current_dir(root);
     let (entries, status) = run_merged(&mut command, |lines| {
         read_steps(lines, tail_lines, echo, done)
@@ -322,8 +405,8 @@ pub mod commands {
     use t3dd_command::{CommandError, ControlCtx, HandlerResult, ObserveCtx, Plan};
 
     use super::{
-        CheckRunArgs, CheckRunReport, IgnoredTestArgs, IgnoredTestReport, run_ignored_test,
-        run_steps, steps_to_run,
+        CheckRunArgs, CheckRunReport, IgnoredTestArgs, IgnoredTestReport, refuse_script_words,
+        run_ignored_test, run_steps, script_shell, steps_to_run,
     };
     use crate::commands::events::{self, topics};
     use crate::commands::{command_error, start_root};
@@ -344,7 +427,9 @@ pub mod commands {
     /// ones. Each entry: the step, whether it passed, how long it took, the end of what it
     /// wrote. Each step that ends is the event `dev.check.step_done`. Fails with
     /// `dev.check.step_failed` when a step fails or the script ends badly; a step the script
-    /// does not know, or a word it takes for an option or its help, is refused.
+    /// does not know, or a word it takes for an option or its help, is refused. The script
+    /// runs through the bash `shell` names (`auto`: the first of the `PATH`); the launcher of
+    /// the Linux subsystem of Windows is refused.
     #[command(name = "dev.check.run", effect = control, phase = immediate, scope = global,
               idempotent, errors(STEP_FAILED),
               example(args = r#"{"steps": ["fmt", "crate-graph"]}"#))]
@@ -358,23 +443,32 @@ pub mod commands {
         let root = start_root()?;
         let steps =
             steps_to_run(&root, &args.steps).map_err(|error| command_error(&error, STEP_FAILED))?;
+        let shell = script_shell(&args.shell, std::env::var_os("PATH").as_deref())
+            .map_err(|error| command_error(&error, STEP_FAILED))?;
         let total = events::word(steps.len());
         let mut rank = 0;
         let tail = usize::try_from(args.tail_lines).unwrap_or(usize::MAX);
-        let run = run_steps(&root, &steps, tail, &mut io::stderr(), &mut |step| {
-            rank += 1;
-            events::announce(
-                registry,
-                invocation,
-                &topics::STEP_DONE,
-                [
-                    rank,
-                    total,
-                    u64::from(step.passed),
-                    u64::from(step.milliseconds),
-                ],
-            );
-        })
+        let run = run_steps(
+            &root,
+            &shell,
+            &steps,
+            tail,
+            &mut io::stderr(),
+            &mut |step| {
+                rank += 1;
+                events::announce(
+                    registry,
+                    invocation,
+                    &topics::STEP_DONE,
+                    [
+                        rank,
+                        total,
+                        u64::from(step.passed),
+                        u64::from(step.milliseconds),
+                    ],
+                );
+            },
+        )
         .map_err(|error| command_error(&error, STEP_FAILED))?;
         // Every step asked ran and passed, and the script ended well.
         result.passed = run.succeeded
@@ -394,6 +488,7 @@ pub mod commands {
     /// What `dev.check.run` would do.
     #[plan]
     pub fn run_plan(args: &CheckRunArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        refuse_script_words(&args.steps).map_err(|error| command_error(&error, STEP_FAILED))?;
         Ok(Plan {
             summary: if args.steps.is_empty() {
                 "runs the default steps of tools/check.sh".to_owned()
@@ -530,6 +625,7 @@ mod tests {
         )?;
         let run = run_steps(
             root.path(),
+            &shell()?,
             &["fmt".to_owned()],
             1,
             &mut io::sink(),
@@ -538,6 +634,106 @@ mod tests {
         assert!(!run.succeeded);
         assert_eq!(run.steps.len(), 1);
         assert!(run.steps[0].passed);
+        Ok(())
+    }
+
+    /// The bash of the machine the tests run on, as `dev.check.run` finds it by default.
+    fn shell() -> Result<PathBuf> {
+        script_shell(SHELL_AUTO, std::env::var_os("PATH").as_deref())
+    }
+
+    /// A witness script of two steps, run with the largest number of lines kept: each step
+    /// ends, heard in its order, with all its lines; nothing is reserved from the number.
+    #[test]
+    fn a_witness_script_runs_its_steps_in_order() -> Result<()> {
+        let root = crate::test_support::TemporaryDirectory::create("check-witness")?;
+        root.write(
+            CHECK_SCRIPT,
+            "printf '\\n== a\\none\\n== a: passed\\n\\n== b\\ntwo\\nthree\\n== b: FAILED\\n'\n\
+             exit 1\n",
+        )?;
+        let mut heard = Vec::new();
+        let run = run_steps(
+            root.path(),
+            &shell()?,
+            &["a".to_owned(), "b".to_owned()],
+            usize::MAX,
+            &mut io::sink(),
+            &mut |step| heard.push((step.name.clone(), step.passed)),
+        )?;
+        assert_eq!(heard, [("a".to_owned(), true), ("b".to_owned(), false)]);
+        assert_eq!(run.steps[1].log_tail, "two\nthree");
+        Ok(())
+    }
+
+    /// The shell found by default is the first `bash` of the `PATH`, by its whole path, the
+    /// folders before it that hold none skipped; a shell named is taken as it is; none found
+    /// says what to do.
+    #[test]
+    fn finds_the_first_bash_of_the_path() -> Result<()> {
+        let tree = crate::test_support::TemporaryDirectory::create("check-shell")?;
+        let name = format!("{SHELL_PROGRAM}{}", std::env::consts::EXE_SUFFIX);
+        tree.write(&format!("tools/{name}"), "")?;
+        tree.write(&format!("later/{name}"), "")?;
+        tree.write("empty/.keep", "")?;
+        let path = std::env::join_paths([
+            tree.path().join("empty"),
+            tree.path().join("tools"),
+            tree.path().join("later"),
+        ])
+        .map_err(|error| Error::Failed {
+            message: error.to_string(),
+        })?;
+        assert_eq!(
+            script_shell(SHELL_AUTO, Some(&path))?,
+            tree.path().join("tools").join(&name)
+        );
+        let none =
+            std::env::join_paths([tree.path().join("empty")]).map_err(|error| Error::Failed {
+                message: error.to_string(),
+            })?;
+        assert!(
+            matches!(script_shell(SHELL_AUTO, Some(&none)), Err(Error::Failed { message }) if message.contains("Git Bash"))
+        );
+        assert_eq!(
+            script_shell("/opt/bash", Some(&none))?,
+            Path::new("/opt/bash")
+        );
+        assert!(matches!(
+            script_shell("", Some(&path)),
+            Err(Error::Usage(_))
+        ));
+        Ok(())
+    }
+
+    /// The launcher of the Linux subsystem of Windows, first on the `PATH` or named, is
+    /// refused, whatever the case of its name, and the refusal says what to do.
+    #[test]
+    fn refuses_the_launcher_of_the_linux_subsystem() -> Result<()> {
+        let tree = crate::test_support::TemporaryDirectory::create("check-wsl")?;
+        tree.write("Windows/System32/bash.exe", "")?;
+        let path = std::env::join_paths([tree.path().join("Windows").join("System32")]).map_err(
+            |error| Error::Failed {
+                message: error.to_string(),
+            },
+        )?;
+        assert_eq!(
+            program_on_path(&path, "bash.exe"),
+            Some(tree.path().join("Windows/System32/bash.exe"))
+        );
+        for launcher in [
+            tree.path().join("Windows/System32/bash.exe"),
+            PathBuf::from("C:/WINDOWS/system32/BASH.EXE"),
+        ] {
+            let refused = script_shell(&launcher.to_string_lossy(), Some(&path));
+            assert!(
+                matches!(&refused, Err(Error::Failed { message }) if message.contains("Git Bash") && message.contains("dev.check.shell")),
+                "{refused:?}"
+            );
+        }
+        assert!(!is_subsystem_launcher(Path::new(
+            "C:/Program Files/Git/bin/bash.exe"
+        )));
         Ok(())
     }
 }

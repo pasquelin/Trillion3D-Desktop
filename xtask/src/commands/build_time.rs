@@ -639,7 +639,7 @@ pub mod commands {
             lines: &mut lines,
             events: &mut events,
         };
-        let written = series::run(&asked, &start, &seat, &mut progress)
+        let written = series::run(&asked, &start, &root, &seat, &mut progress)
             .map_err(|error| command_error(&error, SERIES_FAILED))?;
         Ok(SeriesResult {
             result: series::shown_result(&written, &root),

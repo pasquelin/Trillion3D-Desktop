@@ -171,11 +171,13 @@ impl Files {
     }
 }
 
-/// Runs the series `series` of the workspace that holds `start`, on the seat `seat`; gives the
-/// file of its result. What it says goes to `progress`, and into its log.
+/// Runs the series `series` of the workspace that holds `start`, in the repository whose root
+/// is `root`, read once by the caller, on the seat `seat`; gives the file of its result. What
+/// it says goes to `progress`, and into its log.
 pub fn run(
     series: &SeriesOptions,
     start: &Path,
+    root: &Path,
     seat: &Seat,
     progress: &mut Progress<'_>,
 ) -> Result<PathBuf> {
@@ -183,11 +185,6 @@ pub fn run(
     refuse_bench_variables(seat.is_set)?;
     let settings = series.machine_settings()?;
     let machine_written = settings.written();
-    let root = process::repository_root(start).map_err(|error| {
-        Error::Usage(format!(
-            "cannot find the repository of the workspace: {error}"
-        ))
-    })?;
     // A refusal of the options exits with status 2 (`Error::exit_status`).
     let planned = super::check(&series.measure, start)?;
 
@@ -219,7 +216,7 @@ pub fn run(
             .into());
         }
     }
-    if bench_runner::in_repository(&root, &files.folder) && !all_ignored(&root, &written) {
+    if bench_runner::in_repository(root, &files.folder) && !all_ignored(root, &written) {
         return Err(refused(
             Reason::ResultsDirSeenByGit,
             format!(
@@ -233,7 +230,7 @@ pub fn run(
     }
 
     // 3 and 4. The machine, alone and quiet.
-    let session = Session::open(&root, series.trial, settings, &[], seat.lock)?;
+    let session = Session::open(root, series.trial, settings, &[], seat.lock)?;
     announce(progress, "the machine is held; waiting for it to be quiet")?;
     let settled =
         session.settle_watched(&mut |look| (progress.events)(ProgressEvent::Waiting(look)))?;
@@ -274,7 +271,7 @@ pub fn run(
         });
     let shown_folder = files
         .folder
-        .strip_prefix(&root)
+        .strip_prefix(root)
         .unwrap_or(&files.folder)
         .display()
         .to_string();
@@ -553,7 +550,8 @@ mod tests {
             lines: &mut lines,
             events: &mut events,
         };
-        run(series, workspace.path(), &seat, &mut progress)
+        let root = process::repository_root(workspace.path())?;
+        run(series, workspace.path(), &root, &seat, &mut progress)
     }
 
     fn json_of(file: &Path) -> Result<serde_json::Value> {
@@ -694,7 +692,8 @@ mod tests {
             lines: &mut lines,
             events: &mut events,
         };
-        let from_environment = run(&asked, workspace.path(), &exported, &mut progress);
+        let root = process::repository_root(workspace.path())?;
+        let from_environment = run(&asked, workspace.path(), &root, &exported, &mut progress);
         assert!(
             matches!(&from_environment, Err(Error::Usage(message)) if message.contains("argument poll_seconds")),
             "{from_environment:?}"
