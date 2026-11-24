@@ -504,19 +504,26 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
       14 à 19 : prise unique, récolte qui lit avant de verrouiller et retient, rejeu qui repose
       toutes les lectures, points sans fiche ni copie) ; la dernière correction relue par l'agent
       qui conduit ; à vérifier sous Windows : renommer un fichier tenu garde-t-il son verrou ;
-    - en écriture depuis la fusion de `commandes-L1` : `commandes-L2` (macro des commandes),
-      `ecs-L2b` (attributs `untrusted`, `trusted`, `path`, infinis, lecteur réutilisable),
-      `reglages-L3` (fichiers de réglages ; ajoute `t3dd_command`, `toml_edit`, `zmij` à son
+    - `ecs-L2b` (attributs `untrusted`, `trusted`, `path`, infinis gardés depuis une scène, lecteur
+      réutilisable sans allocation, `#[reflect(crate = "…")]`) : **fusionné** (`2ca57588`) après
+      deux tours et la conformité (`ecs.md` amendement 18) ; la dernière correction (`super` après
+      un `self` en tête du chemin) relue par l'agent qui conduit ;
+    - en écriture depuis la fusion de `commandes-L1` : `commandes-L2` (macro des commandes ; tour 1
+      fait, en correction), `reglages-L3` (fichiers de réglages ; ajoute `t3dd_command`, `toml_edit`, `zmij` à son
       manifeste, DEC-234) ; `ordonnanceur-L3` (graphe ; `ordonnanceur.md` amendement 12) ;
     - `ordonnanceur-L2` (noyau d'exécution) : **fusionné** (`c11bfd30`) après trois tours et huit
       passages de conformité ; protocole de recherche et de sommeil écrit une fois
       (`ordonnanceur.md` amendements 9 à 11), modèle loom fidèle, un scénario ciblé par mécanisme ;
       la dernière correction (une barrière à l'armement d'une échéance) relue par l'agent qui
       conduit ; `ordonnanceur-L3` (graphe) en écriture, `ordonnanceur-L4` attend `commandes-L1` ;
-    - `scene-L2` (document, identités, index) : tour 1 fait (`scene.md` amendements 10 et 11),
-      en correction ;
+    - `scene-L2` (document, identités, index) : trois tours faits (`scene.md` amendements 10 à
+      12), corrections du tour 3 en cours, puis conformité ;
   - test instable vu par `reglages-L1` : `t3dd_project::window::a_creation_of_the_same_game_running_is_refused`
-    (`project.creation_running` sur un dossier temporaire), passé à la relance ; à corriger ;
+    (`project.creation_running` sur un dossier temporaire), passé à la relance ; en correction
+    (`lot/P1-core-L8-fix`) ;
+  - tests trop lents sous forte charge (moyenne de charge 110, plusieurs `cargo` en même temps) :
+    trois tests de `t3dd_tasks` (`tests/l2_probe.rs`) dépassent leur garde de 60 s ; passés à la
+    relance ; à corriger ;
   Puis `ordonnanceur-L1` (`dc047a1`, `t3dd_topology` : lecture du processeur), après trois tours,
   la conformité (amendement 4, `core.md` 18) et `tools/check.sh` ; le code Linux, Android et
   Windows n'est pas compilé sur la machine de mesure. Le 2026-11-23, la limite hebdomadaire
