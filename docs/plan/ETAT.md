@@ -543,7 +543,9 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
       `l2_threads::a_keeper_costs_no_wake_for_a_task` a compté 2 réveils au lieu de 1 une fois,
       sous une charge de 30 à 47, puis 14 passages verts ;
       `l3_no_allocation::every_queue_full_during_a_run_allocates_nothing` a vu 158 octets une
-      fois, sous charge, puis 15 passages verts ; `ordonnanceur-L4` part ;
+      fois, sous charge, puis 15 passages verts ;
+      `t3dd_journal::the_file_of_the_journal_receives_each_record` a échoué une fois, trois
+      contrôles complets tournant ensemble, puis 3 passages verts ; `ordonnanceur-L4` part ;
     - `commandes-L11` (état publié et catalogue figé, lectures et essais à blanc à S2,
       commandes préparées, relevé global des appels, réveil du conducteur, échéance de S2) :
       **fusionné** (`f5087db3`) après trois tours, cinq lectures de conformité et une dernière
