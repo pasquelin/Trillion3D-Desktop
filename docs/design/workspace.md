@@ -2498,6 +2498,18 @@ Ce que le troisième tour de relecture de LT2b a trouvé dans la règle de l'ame
 
 Ce que le lot `web-target` des crates centrales a trouvé : le code propre au navigateur se met sous `cfg(all(target_arch = "wasm32", target_os = "unknown"))`, la condition que `core.md` donne déjà pour `MonotonicClock`, et non sous `cfg(target_family = "wasm")`, qui couvrirait aussi WASI, où l'horloge et les fichiers du système existent (`core.md` amendement 21). Le §15.18 et le commentaire de `tools/clippy-web/clippy.toml` le disent ainsi ; le commentaire est corrigé par le lot `web-target`.
 
+
+### Amendement 14 (2026-11-24, validé par DEC-233)
+
+Ce que l'écriture de LT3 (commandes `dev.*`) a précisé.
+
+1. **Classe des commandes longues.** `dev.build_time.run_series` et `dev.crate_skeleton.create` sont `persist` (§15.12) : `t3dd_command` réexporte `SpawnRefused` (exception écrite à la propriété de `commandes-L1`), et LT3 les déclare `persist` dans le même lot.
+2. **Dépendances.** `syn` (déjà au dépôt par `core-L0b`) entre dans la ligne LT3 du §15.13 : `dev.math_api.check` et `dev.math_usage.measure` lisent les signatures de `t3dd_math`. Sans `span-locations`, `dev.math_api.check` ne donne pas de numéro de ligne ; `dev.math_usage.measure` lit le texte des crates : une méthode du même nom qu'une méthode d'un autre type compte comme nommée.
+3. **Commandes et formes ajoutées.** `dev.check.run` (étapes de `tools/check.sh`, une entrée par étape, `tail_lines` défaut 20), `dev.ignored_test.run` (portage de `run_ignored_test`), `cargo xtask catalog | call <nom> --args <json> [--result-text <champ>] | help` ; `xtask/src/document.rs` (aides de lecture JSON) entre dans les fichiers de LT3. La mesure de temps de build n'a plus d'argument `output` : l'enveloppe va sur la sortie standard. Les modes s'écrivent avec un souligné dans l'argument `mode` (`no_change`, `fresh_tree`) ; le résultat `t3dd.build-time.v2` garde le tiret. `dev.build_time.measure` prend aussi `cargo_color` et `trial_timeout_seconds` ; la série, `trial` et les réglages de la machine (`load_limit_percent`, défaut `auto`, `wait_limit_seconds`, `poll_seconds`, `allow_compilers`, `compilers`, `tools`, `listed_processes`, `thermal_pressure_limit`). Les lignes de progression et les événements partagent la sortie d'erreur.
+4. **Domaines.** Les domaines réservés se lisent dans `t3dd_command::grammar` ; le réglage `dev.crate_graph.socle_domains` disparaît ; `dev.crate_graph.check` gagne la violation `domain-reserved`. `bench-runner` expose ce qu'il faut pour l'événement `dev.bench.waiting`.
+5. **Schéma du catalogue.** Le schéma `t3dd.catalog.v1` vit dans `crates/t3dd_command/schema/catalog-v1.schema.json`, écrit par LT3 (exception écrite) ; l'étape `command-parity` valide le catalogue de `cargo xtask catalog` contre lui. Sans l'option `descriptions` de la réflexion, le catalogue porte `texts: absent`.
+6. **Raccords.** LT3 met à jour les mentions des anciennes formes de commande et de `gen-squelette.sh` dans `bench/README.md`, `bench/prep-commandes-compilation/README.md`, `deny.toml`, `rust-toolchain.toml`, `docs/architecture/crates.md`, `docs/references/etude-modeles-ia.md`, `docs/regles/04-stack-imposee.md`, `docs/regles/07-conventions-rust.md`, l'en-tête de `tools/crates.tsv` et `docs/plan/plan-action.md` (exceptions écrites, texte seulement) ; `tools/gen-carte-crates.sh` reste à LT4.
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
