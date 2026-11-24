@@ -77,14 +77,60 @@ pub(crate) struct TypeAttrs {
     pub(crate) aliases: Vec<LitStr>,
     pub(crate) relation: bool,
     pub(crate) default: bool,
+    /// The path of the reflection the expansion names (`crate = "…"`), when not
+    /// `::t3dd_reflect`.
+    pub(crate) crate_path: Option<syn::Path>,
     pub(crate) editor: Editor,
     pub(crate) doc: String,
+}
+
+/// Reads `= "…"`, a path to the reflection: a crate that re-exports it, `::my_crate::reflect`.
+fn crate_path_value(meta: &ParseNestedMeta) -> syn::Result<syn::Path> {
+    let text = text_value(meta)?;
+    let refused = || {
+        syn::Error::new(
+            text.span(),
+            "`crate` names the path the reflection is reached by, as `::t3dd_reflect` or \
+             `::my_crate::reflect`: segments of identifiers joined by `::`, without generic \
+             arguments; `crate`, `self` and `Self` only first, `super` only first, after a \
+             first `self`, or after other `super`",
+        )
+    };
+    // A path parsed has one segment at least; left to refuse are generic arguments and the
+    // keywords of a path out of their place, which only the compiler would refuse, with its
+    // own words, in the code written.
+    let path: syn::Path = text.parse().map_err(|_| refused())?;
+    let mut supers = true;
+    for (at, segment) in path.segments.iter().enumerate() {
+        let ident = &segment.ident;
+        let first = at == 0 && path.leading_colon.is_none();
+        let is_super = ident == "super";
+        let out_of_place = if is_super {
+            !supers || path.leading_colon.is_some()
+        } else {
+            (ident == "crate" || ident == "self" || ident == "Self") && !first
+        };
+        // A `super` may follow the `self` that starts a path, as Rust reads it.
+        supers &= is_super || (first && ident == "self");
+        if !segment.arguments.is_none() || out_of_place {
+            return Err(refused());
+        }
+    }
+    Ok(path)
 }
 
 /// The default of a field: an expression, or the `Default` of its type (`default` alone).
 pub(crate) enum FieldDefault {
     Expr(Box<Expr>),
     OfType,
+}
+
+/// Where the text of a field comes from: `untrusted` (a document, a client, a player) or
+/// `trusted` (the engine itself). One or the other, never both.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Trust {
+    Untrusted,
+    Trusted,
 }
 
 /// What the attributes of a field say.
@@ -105,6 +151,8 @@ pub(crate) struct FieldAttrs {
     pub(crate) quantize: Option<LitStr>,
     pub(crate) text_key: bool,
     pub(crate) timecode: Option<TimecodeSource>,
+    pub(crate) trust: Option<Trust>,
+    pub(crate) path: bool,
     pub(crate) editor: Editor,
     pub(crate) doc: String,
     /// Where the first key that describes the field is written: none may stand beside
@@ -397,11 +445,14 @@ impl TypeAttrs {
                 set_flag(&mut read.relation, &meta)
             } else if meta.path.is_ident("default") {
                 set_flag(&mut read.default, &meta)
+            } else if meta.path.is_ident("crate") {
+                set_once(&mut read.crate_path, crate_path_value(&meta)?, &meta)
             } else if meta.path.is_ident("editor") {
                 editor_value(&meta, &mut read.editor, EditorPlace::Type)
             } else {
                 Err(meta.error(
-                    "a type takes `name`, `version`, `alias`, `relation`, `default` and `editor`",
+                    "a type takes `name`, `version`, `alias`, `relation`, `default`, `crate` and \
+                     `editor`",
                 ))
             }
         })?;
@@ -470,14 +521,37 @@ impl FieldAttrs {
             set_flag(&mut self.text_key, meta)
         } else if path.is_ident("timecode") {
             set_once(&mut self.timecode, timecode_value(meta)?, meta)
+        } else if path.is_ident("untrusted") {
+            self.set_trust(Trust::Untrusted, meta)
+        } else if path.is_ident("trusted") {
+            self.set_trust(Trust::Trusted, meta)
+        } else if path.is_ident("path") {
+            set_flag(&mut self.path, meta)
         } else if path.is_ident("editor") {
             editor_value(meta, &mut self.editor, EditorPlace::Field)
         } else {
             Err(meta.error(
                 "a field takes `rename`, `alias`, `skip`, `default`, `range`, `length`, `pattern`, \
                  `unit`, `color_space`, `replicate`, `saved`, `read_only`, `quantize`, \
-                 `text_key`, `timecode` and `editor`",
+                 `text_key`, `timecode`, `untrusted`, `trusted`, `path` and `editor`",
             ))
+        }
+    }
+
+    /// Sets where the text of the field comes from, once: the same key twice, or both, is
+    /// refused.
+    fn set_trust(&mut self, trust: Trust, meta: &ParseNestedMeta) -> syn::Result<()> {
+        match self.trust {
+            None => {
+                self.trust = Some(trust);
+                Ok(())
+            }
+            Some(given) if given == trust => Err(meta.error("this key is given twice")),
+            Some(_) => Err(meta.error(
+                "a text comes from a document, a client or a player (`untrusted`), or from the \
+                 engine itself (`trusted`), not both: keep `untrusted` when any part of it can \
+                 come from outside the engine",
+            )),
         }
     }
 }

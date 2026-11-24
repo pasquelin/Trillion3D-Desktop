@@ -34,7 +34,7 @@ fn holds(text: &str, part: &str) -> Result<(), String> {
 
 #[test]
 fn refusals_of_the_syntax_name_what_is_refused() -> Result<(), String> {
-    let cases: [(DeriveInput, &str); 11] = [
+    let cases: [(DeriveInput, &str); 17] = [
         (
             parse_quote! {
                 #[reflect(name = "demo.light")]
@@ -142,10 +142,195 @@ fn refusals_of_the_syntax_name_what_is_refused() -> Result<(), String> {
             },
             "a decimal is never guessed into a fraction",
         ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.report")]
+                struct Report {
+                    #[reflect(untrusted, trusted)]
+                    name: String,
+                }
+            },
+            "(`untrusted`), or from the engine itself (`trusted`), not both",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.report")]
+                struct Report {
+                    #[reflect(trusted)]
+                    #[reflect(untrusted)]
+                    name: String,
+                }
+            },
+            "keep `untrusted` when any part of it can come from outside the engine",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.report")]
+                struct Report {
+                    #[reflect(path, path)]
+                    file: String,
+                }
+            },
+            "this key is given twice",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.report")]
+                struct Report {
+                    #[reflect(untrusted, untrusted)]
+                    name: String,
+                }
+            },
+            "this key is given twice",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.report")]
+                struct Report {
+                    #[reflect(trusted)]
+                    #[reflect(trusted)]
+                    name: String,
+                }
+            },
+            "this key is given twice",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.report")]
+                struct Report {
+                    #[reflect(skip, untrusted)]
+                    cache: String,
+                }
+            },
+            "beside `skip`, only `default`",
+        ),
     ];
     for (input, expected) in &cases {
         holds(&refused(input)?, expected)?;
     }
+    Ok(())
+}
+
+#[test]
+fn the_reflection_is_named_by_the_path_the_type_gives() -> Result<(), String> {
+    // docs/design/ecs.md, amendment 18, point 6: a crate that re-exports the reflection
+    // derives through it, and the code written never names `t3dd_reflect`.
+    let inputs: [DeriveInput; 2] = [
+        parse_quote! {
+            #[reflect(name = "demo.report", crate = "::commands::__support::reflect")]
+            struct Report {
+                #[reflect(untrusted, range(0..=9), unit = "m")]
+                count: u32,
+                #[reflect(timecode(format = "25"))]
+                at: Timecode,
+                #[reflect(color_space = "linear_srgb")]
+                tint: [f32; 3],
+            }
+        },
+        parse_quote! {
+            #[reflect(name = "demo.mode", crate = "::commands::__support::reflect")]
+            enum Mode {
+                Off,
+                On(#[reflect(trusted)] String),
+            }
+        },
+    ];
+    for input in &inputs {
+        let code = written(input)?;
+        holds(&code, ":: commands :: __support :: reflect :: Reflected")?;
+        if code.contains("t3dd_reflect") {
+            return Err(format!("`t3dd_reflect` is named in: {code}"));
+        }
+    }
+    let refused_paths: [DeriveInput; 10] = [
+        parse_quote! {
+            #[reflect(name = "demo.report", crate = "")]
+            struct Report { count: u32 }
+        },
+        parse_quote! {
+            #[reflect(name = "demo.report", crate = "::commands::reflect<u8>")]
+            struct Report { count: u32 }
+        },
+        parse_quote! {
+            #[reflect(name = "demo.report", crate = "commands reflect")]
+            struct Report { count: u32 }
+        },
+        // The keywords of a path out of their place.
+        parse_quote! {
+            #[reflect(name = "demo.report", crate = "commands::crate::reflect")]
+            struct Report { count: u32 }
+        },
+        parse_quote! {
+            #[reflect(name = "demo.report", crate = "commands::self::reflect")]
+            struct Report { count: u32 }
+        },
+        parse_quote! {
+            #[reflect(name = "demo.report", crate = "commands::Self")]
+            struct Report { count: u32 }
+        },
+        parse_quote! {
+            #[reflect(name = "demo.report", crate = "commands::super::reflect")]
+            struct Report { count: u32 }
+        },
+        parse_quote! {
+            #[reflect(name = "demo.report", crate = "super::self::reflect")]
+            struct Report { count: u32 }
+        },
+        parse_quote! {
+            #[reflect(name = "demo.report", crate = "crate::super::reflect")]
+            struct Report { count: u32 }
+        },
+        parse_quote! {
+            #[reflect(name = "demo.report", crate = "::super::reflect")]
+            struct Report { count: u32 }
+        },
+    ];
+    for input in &refused_paths {
+        holds(
+            &refused(input)?,
+            "`crate` names the path the reflection is reached by",
+        )?;
+    }
+    // In their place, the same keywords are taken.
+    for path in [
+        "crate::support::reflect",
+        "self::reflect",
+        "super::super::reflect",
+        "self::super::reflect",
+        "self::super::super::reflect",
+    ] {
+        let input: DeriveInput = parse_quote! {
+            #[reflect(name = "demo.report", crate = #path)]
+            struct Report { count: u32 }
+        };
+        written(&input)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn marks_of_trust_and_paths_are_written_as_their_flags() -> Result<(), String> {
+    let input: DeriveInput = parse_quote! {
+        #[reflect(name = "demo.report")]
+        struct Report {
+            #[reflect(untrusted)]
+            object_name: String,
+            #[reflect(trusted, read_only)]
+            code: String,
+            #[reflect(path)]
+            file: String,
+            plain: String,
+        }
+    };
+    let code = written(&input)?;
+    for flag in ["UNTRUSTED", "TRUSTED", "PATH", "READ_ONLY"] {
+        holds(
+            &code,
+            &format!("with_flags (:: t3dd_reflect :: FieldFlags :: {flag})"),
+        )?;
+    }
+    // One flag each, for the three fields marked and the field read only; none for the last.
+    assert_eq!(code.matches("with_flags").count(), 4, "{code}");
     Ok(())
 }
 
