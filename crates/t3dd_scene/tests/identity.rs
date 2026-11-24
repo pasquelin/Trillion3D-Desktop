@@ -2313,6 +2313,20 @@ fn warm_lookups_and_a_copy_allocate_nothing() -> Outcome {
             &order,
         )?);
     }
+    // Values on each: one that names the level, one that names nothing.
+    let level_id = document.id(level).ok_or("the level")?;
+    for &item in &items {
+        let target = Some(document.reference_to(level_id));
+        document.set_component(
+            item,
+            &types,
+            &Crate {
+                target,
+                ..Crate::default()
+            },
+        )?;
+        document.set_component(item, &types, &Numbers::default())?;
+    }
     let reference = ObjectRef::parse("/Level/Item 3")?;
     let first = *items.first().ok_or("an item")?;
     let second = *items.get(1).ok_or("an item")?;

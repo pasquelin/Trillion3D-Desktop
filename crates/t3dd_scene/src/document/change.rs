@@ -14,6 +14,7 @@ use t3dd_reflect::Reflect;
 
 use crate::document::Document;
 use crate::document::error::DocumentError;
+use crate::document::referrers::refer_in;
 use crate::document::store::{
     DocumentKey, Link, NO, NONE, ObjectAux, ObjectRecord, ObjectSlot, TextRange, UNKNOWN, Work,
     YES, append, flag, id_text, slot_of, text_in,
@@ -128,7 +129,7 @@ impl Document {
         let range = self.store_text(name.unwrap_or_default());
         let revision = self.revision;
         if let Some(record) = self.records.get_mut(at as usize) {
-            if record.has(flag::NAMED) {
+            if record.has(flag::NAMED) && !record.has(flag::SHARED_TEXTS) {
                 self.waste.texts += record.name.len as usize;
             }
             record.name = range;
@@ -223,14 +224,14 @@ impl Document {
         match existing {
             Some(old) => {
                 // The new value takes the row of the old one: no row of another object moves.
-                self.refer(at, key, old, false);
+                self.forget(at, key);
                 self.column_mut(types, key)?.values.swap_remove(old)?;
-                self.refer(at, key, old, true);
+                self.refer(at, key, old);
             }
             None => {
                 self.column_mut(types, key)?.owners.push(at);
                 self.push_link(at, Link { key, row });
-                self.refer(at, key, row, true);
+                self.refer(at, key, row);
             }
         }
         let replaced = self.drop_extras(at, key, value.type_desc().stable_name);
@@ -360,7 +361,8 @@ impl Document {
     }
 
     /// The place right after `after` among the children of `parent_at` where the record `at`
-    /// moves: as `anchor`, the record itself left out of its siblings.
+    /// moves: as `anchor`, the record itself left out of its siblings; right after itself is
+    /// the place it holds.
     fn anchor_for_move(
         &self,
         at: u32,
@@ -369,7 +371,8 @@ impl Document {
     ) -> Result<(u32, u32), DocumentError> {
         let (before, next) = self.anchor(parent_at, after)?;
         if before == at {
-            return Err(DocumentError::OrderAnchor);
+            // Right after itself: the place it holds, between its neighbours.
+            return Ok((self.previous_sibling(at), self.next_sibling(at)));
         }
         let next = if next == at {
             self.next_sibling(at)
@@ -434,7 +437,9 @@ impl Document {
         let range = self.store_text(order);
         let revision = self.revision;
         if let Some(record) = self.records.get_mut(at as usize) {
-            self.waste.texts += record.order.len as usize;
+            if !record.has(flag::SHARED_TEXTS) {
+                self.waste.texts += record.order.len as usize;
+            }
             record.order = range;
             record.revision = revision;
         }
@@ -467,6 +472,7 @@ impl Document {
                 let before = self.sort_key(after).0;
                 let mut begin = after;
                 loop {
+                    self.step();
                     let previous = self.previous_sibling(begin);
                     if previous == NONE || self.sort_key(previous).0 != before {
                         break begin;
@@ -478,6 +484,7 @@ impl Document {
         };
         let mut walk = begin;
         while walk != NONE {
+            self.step();
             sorted.push(walk);
             if Some(walk) == after_at {
                 break;
@@ -493,6 +500,7 @@ impl Document {
             let group = document.sort_key(from).0;
             let mut at = from;
             while at != NONE && document.sort_key(at).0 == group {
+                document.step();
                 sorted.push(at);
                 at = document.next_sibling(at);
             }
@@ -580,9 +588,17 @@ impl Document {
         outcome
     }
 
+    /// Whether `count` more objects fit in the table: the free slots, and the indices never
+    /// used (`NONE` is no index). What an insertion checks before it writes.
+    pub(crate) fn has_room(&self, count: usize) -> bool {
+        let unused = (NONE as usize).saturating_sub(self.records.len());
+        self.free.len().saturating_add(unused) >= count
+    }
+
     /// Adds the object `id`, its identity free, under the record `parent_at` (`NONE`: a
     /// root) right after the record `after` (`NONE`: first), its name and its order key
-    /// already in the texts of the document and checked for that place.
+    /// already in the texts of the document and checked for that place. Refused when the
+    /// table is full.
     pub(crate) fn insert_record(
         &mut self,
         id: StableId,
@@ -591,6 +607,20 @@ impl Document {
         order: TextRange,
         after: u32,
     ) -> Result<ObjectSlot, DocumentError> {
+        if !self.has_room(1) {
+            return Err(DocumentError::Ecs(EcsError::Full));
+        }
+        Ok(self.place_record(id, parent_at, (name, order), after))
+    }
+
+    /// `insert_record`, the room already checked (`has_room`): nothing here is refused.
+    pub(crate) fn place_record(
+        &mut self,
+        id: StableId,
+        parent_at: u32,
+        (name, order): (Option<TextRange>, TextRange),
+        after: u32,
+    ) -> ObjectSlot {
         let flags = match name {
             Some(_) => flag::LIVE | flag::NAMED,
             None => flag::LIVE,
@@ -621,9 +651,6 @@ impl Document {
             }
             None => {
                 let at = to_u32(self.records.len());
-                if at == NONE {
-                    return Err(DocumentError::Ecs(EcsError::Full));
-                }
                 self.records.push(record);
                 at
             }
@@ -631,7 +658,7 @@ impl Document {
         self.index.insert(id, at);
         self.link_after(parent_at, after, at);
         self.add_descendants(parent_at, 1);
-        Ok(slot_of(at as usize, &record))
+        slot_of(at as usize, &record)
     }
 
     /// Marks the record `at` changed at the revision of the document.
@@ -732,7 +759,7 @@ impl Document {
             return Ok(false);
         };
         let row = self.links.get(found as usize).map_or(NONE, |link| link.row);
-        self.refer(at, key, row, false);
+        self.forget(at, key);
         let column = self
             .columns
             .get_mut(usize::from(key.raw()))
@@ -866,7 +893,10 @@ impl Document {
         let Some(record) = self.records.get(at as usize).copied() else {
             return;
         };
-        self.waste.texts += (record.name.len + record.order.len) as usize;
+        // A name or an order key shared with a copy, or with its source, still lives.
+        if !record.has(flag::SHARED_TEXTS) {
+            self.waste.texts += (record.name.len + record.order.len) as usize;
+        }
         if let Some(aux) = self.aux.get(record.aux as usize).copied() {
             self.waste.aux += 1;
             self.waste.syntax += usize::from(aux.syntax != NONE);
@@ -988,18 +1018,8 @@ impl Document {
                 self.check_copies(work, types, link)?;
             }
         }
-        work.new_ids.clear();
-        for &at in &work.subtree {
-            let Some(record) = self.records.get(at as usize) else {
-                continue;
-            };
-            let new = ids.next();
-            if self.index.contains_key(&new) {
-                return Err(DocumentError::IdTaken(new));
-            }
-            work.new_ids.insert(record.id, new);
-        }
-        // The keys of the copies of the sources, made for their place, before anything is added.
+        // The keys of the copies of the sources, made for their place before any identity is
+        // drawn: a copy refused for want of room leaves the source of identities as it was.
         let lower = if place.0 == NONE {
             ""
         } else {
@@ -1016,6 +1036,17 @@ impl Document {
         );
         if !fits {
             return Err(DocumentError::OrderAnchor);
+        }
+        work.new_ids.clear();
+        for &at in &work.subtree {
+            let Some(record) = self.records.get(at as usize) else {
+                continue;
+            };
+            let new = ids.next();
+            if self.index.contains_key(&new) {
+                return Err(DocumentError::IdTaken(new));
+            }
+            work.new_ids.insert(record.id, new);
         }
         work.placed.clear();
         let mut top_rank = 0_usize;
@@ -1066,7 +1097,9 @@ impl Document {
                 };
                 self.copy_component(copy_at, link, types, work)?;
             }
-            if self.copy_aux(&record, copy_at, new_id, &mut work.syntax) {
+            // Texts shared: those of its kept pieces, its name, an order key kept.
+            let aux_shared = self.copy_aux(&record, copy_at, new_id, &mut work.syntax);
+            if aux_shared || record.has(flag::NAMED) || !is_top {
                 self.waste.shared = true;
                 for shared in [at, copy_at] {
                     if let Some(record) = self.records.get_mut(shared as usize) {
@@ -1159,7 +1192,12 @@ impl Document {
         };
         holder.swap_remove(0)?;
         self.push_link(to, Link { key: link.key, row });
-        self.refer(to, link.key, row, true);
+        // With the buffers of the copy, set apart: nothing made for the call and thrown away.
+        refer_in(
+            (&self.columns, &self.references, &mut self.referrers),
+            work,
+            (to, link.key, row),
+        );
         Ok(())
     }
 
@@ -1360,12 +1398,21 @@ mod tests {
         count: u32,
         seed: u64,
     ) -> Result<(Document, IdSource, Vec<ObjectSlot>), Box<dyn std::error::Error>> {
+        named_roots(count, seed, None)
+    }
+
+    /// The same, each root named `name` when one is given.
+    fn named_roots(
+        count: u32,
+        seed: u64,
+        name: Option<&str>,
+    ) -> Result<(Document, IdSource, Vec<ObjectSlot>), Box<dyn std::error::Error>> {
         let mut document = Document::create(DocumentKey(StableId::from_parts(1, 1)));
         let mut ids = IdSource::new(SessionSeed(seed), 1)?;
         let mut roots = Vec::new();
         let mut last = None;
         for _ in 0..count {
-            let root = document.insert_object(ids.next(), None, last, None, "")?;
+            let root = document.insert_object(ids.next(), None, last, name, "")?;
             roots.push(root);
             last = Some(root);
         }
@@ -1378,9 +1425,7 @@ mod tests {
         let text = format!(
             "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\n\n[object.\"test.thing@1\"]\nlevel = \"{large}\"\n"
         );
-        let mut registry = TypeRegistry::new();
-        registry.declare(&THINGS);
-        let types = registry.freeze()?;
+        let types = things()?;
         let migrations = MigrationRegistry::new();
         let context = DocumentRead {
             types: &types,
@@ -1479,14 +1524,9 @@ mod tests {
 
     #[test]
     fn a_copy_marks_only_its_own_records() -> Result<(), Box<dyn std::error::Error>> {
-        let types = TypeRegistry::new().freeze()?;
-        let mut document = Document::create(DocumentKey(StableId::from_parts(1, 1)));
-        let mut ids = IdSource::new(SessionSeed(42), 1)?;
-        let mut last = None;
-        for _ in 0..10_000_u32 {
-            last = Some(document.insert_object(ids.next(), None, last, None, "")?);
-        }
-        let source = last.ok_or("an object")?;
+        let types = things()?;
+        let (mut document, mut ids, roots) = rooted(10_000, 42)?;
+        let source = *roots.last().ok_or("an object")?;
         let mut copies = Vec::new();
         document.copy_subtrees(&[source], None, Some(source), &types, &mut ids, &mut copies)?;
         assert_eq!(copies.len(), 1);
@@ -1496,13 +1536,10 @@ mod tests {
 
     #[test]
     fn one_wasteful_buffer_is_compacted_alone() -> Result<(), Box<dyn std::error::Error>> {
-        let mut registry = TypeRegistry::new();
-        registry.declare(&THINGS);
-        let types = registry.freeze()?;
+        let types = things()?;
         let key = types.type_by_name("test.thing")?;
-        let mut document = Document::create(DocumentKey(StableId::from_parts(1, 1)));
-        let slot =
-            document.insert_object(StableId::from_parts(1, 2), None, None, Some("Named"), "a0")?;
+        let (mut document, _, roots) = named_roots(1, 49, Some("Named"))?;
+        let slot = *roots.first().ok_or("a root")?;
         // Values set and taken away: the components die, the texts do not.
         for level in 0..100_u32 {
             document.set_component(slot, &types, &Thing { level })?;
@@ -1521,7 +1558,8 @@ mod tests {
     #[test]
     fn compacting_a_rare_buffer_walks_its_entries_only() -> Result<(), Box<dyn std::error::Error>> {
         let types = things()?;
-        let (mut document, _, roots) = rooted(50_000, 45)?;
+        // Named: their texts outweigh the block, which a compaction of the texts would walk.
+        let (mut document, _, roots) = named_roots(50_000, 45, Some("Crate"))?;
         let slot = *roots.get(25_000).ok_or("a root")?;
         // One object with a block kept for an invalid value of its type.
         let block = Replaced {
@@ -1620,6 +1658,151 @@ mod tests {
         document.remove_subtree(named, &types, &mut removed)?;
         assert_eq!(removed.dangling().count(), 1);
         assert_eq!(document.steps.get(), 1, "the one value naming it walked");
+        Ok(())
+    }
+
+    #[test]
+    fn forgetting_the_values_naming_one_object_takes_steps_in_their_count()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let types = things()?;
+        let (mut document, mut ids, roots) = rooted(2, 50)?;
+        let target = *roots.first().ok_or("a root")?;
+        let folder = *roots.get(1).ok_or("a root")?;
+        let target_id = document.id(target).ok_or("an identity")?;
+        // Twenty thousand values in one folder, all naming the same object.
+        let mut last = None;
+        for _ in 0..20_000_u32 {
+            let child = document.insert_object(ids.next(), Some(folder), last, None, "")?;
+            let handle = document.reference_to(target_id);
+            document.set_component(
+                child,
+                &types,
+                &Pointer {
+                    target: Some(handle),
+                },
+            )?;
+            last = Some(child);
+        }
+        document.steps.set(0);
+        let mut removed = crate::document::Removed::default();
+        document.remove_subtree(folder, &types, &mut removed)?;
+        assert_eq!(removed.len(), 20_001);
+        // Each value forgotten in its own links, then one compaction of each buffer: a few
+        // steps per value, never one per pair of values.
+        assert!(
+            document.steps.get() < 100_000,
+            "{} steps",
+            document.steps.get()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_removal_nothing_names_draws_no_mark_and_allocates_nothing()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let types = things()?;
+        let (mut document, mut ids, _) = rooted(0, 51)?;
+        let mut removed = crate::document::Removed::default();
+        // A folder of a thousand objects nothing names, made and removed twice: the second
+        // time, the slots, the free list and the buffers of the removal are warm.
+        let mut result = Ok(());
+        let mut counted = 0;
+        for round in 0..2 {
+            let folder = document.insert_object(ids.next(), None, None, None, "")?;
+            let mut last = None;
+            for _ in 0..1_000_u32 {
+                last = Some(document.insert_object(ids.next(), Some(folder), last, None, "")?);
+            }
+            if round == 0 {
+                document.remove_subtree(folder, &types, &mut removed)?;
+                continue;
+            }
+            counted = allocation_counter::measure(|| {
+                result = document.remove_subtree(folder, &types, &mut removed);
+            })
+            .count_total;
+        }
+        result?;
+        assert_eq!(removed.len(), 1_001);
+        assert_eq!(document.work.new_ids.len(), 0, "no identity marked");
+        assert_eq!(counted, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_renewal_takes_steps_in_the_size_of_its_run() -> Result<(), Box<dyn std::error::Error>> {
+        // Ten siblings of one key, then a thousand keyed apart: a renewal after the first
+        // renews the ten, never walks the thousand.
+        let (mut document, mut ids, roots) = rooted(10, 52)?;
+        let mut last = roots.last().copied();
+        let mut key = String::new();
+        for _ in 0..1_000_u32 {
+            document.order_key_for(None, last, &mut key)?;
+            last = Some(document.insert_object(ids.next(), None, last, None, &key)?);
+        }
+        let first = *roots.first().ok_or("a root")?;
+        document.steps.set(0);
+        assert_eq!(
+            document.order_key_for(None, Some(first), &mut key)?,
+            OrderPlacement::Renewed
+        );
+        let steps = document.steps.get();
+        assert!((10..=40).contains(&steps), "{steps} steps");
+        Ok(())
+    }
+
+    #[test]
+    fn a_copy_without_room_draws_no_identity() -> Result<(), Box<dyn std::error::Error>> {
+        let types = things()?;
+        // Two roots of one key: no key fits between them.
+        let (mut document, mut ids, roots) = rooted(2, 53)?;
+        let first = *roots.first().ok_or("a root")?;
+        let mut twin = IdSource::new(SessionSeed(53), 1)?;
+        for _ in 0..2 {
+            twin.next();
+        }
+        let mut copies = Vec::new();
+        assert_eq!(
+            document
+                .copy_subtrees(&[first], None, Some(first), &types, &mut ids, &mut copies)
+                .map_err(|error| t3dd_base::HasErrorCode::code(&error)),
+            Err(crate::document::codes::ORDER_ANCHOR_INVALID)
+        );
+        assert_eq!(
+            ids.next(),
+            twin.next(),
+            "the source of identities as it was"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_move_right_after_itself_keeps_its_place() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut document, _, roots) = rooted(3, 54)?;
+        let middle = *roots.get(1).ok_or("a root")?;
+        document.set_parent(middle, None, Some(middle))?;
+        let order: Vec<ObjectSlot> = document.children(None).collect();
+        assert_eq!(order, roots);
+        Ok(())
+    }
+
+    #[test]
+    fn a_duplicated_scene_taken_back_compacts_no_text() -> Result<(), Box<dyn std::error::Error>> {
+        let types = things()?;
+        // A scene made of names: copied whole, then the copies removed (an undo).
+        let (mut document, mut ids, roots) = named_roots(1_000, 55, Some("A rather long name"))?;
+        let last = roots.last().copied();
+        let mut copies = Vec::new();
+        document.copy_subtrees(&roots, None, last, &types, &mut ids, &mut copies)?;
+        let mut removed = crate::document::Removed::default();
+        for &copy in &copies {
+            document.remove_subtree(copy, &types, &mut removed)?;
+        }
+        assert_eq!(
+            document.work.spare_texts.capacity(),
+            0,
+            "the texts never built again"
+        );
         Ok(())
     }
 }

@@ -93,18 +93,23 @@ fn moved_entries<T: Copy>(from: &[T], range: (u32, u32), to: &mut Vec<T>) -> (u3
 
 /// Builds `to` again from the entries of `from` the live objects hold: the range of each,
 /// that `range` gives in its auxiliary record, moved there. The auxiliary records are walked,
-/// not the objects.
+/// not the objects; the turns of the walk, its steps.
 fn compact_ranges<T: Copy>(
     aux: &mut [ObjectAux],
     from: &[T],
     to: &mut Vec<T>,
     range: fn(&mut ObjectAux) -> &mut (u32, u32),
-) {
+) -> usize {
     to.clear();
-    for entry in aux.iter_mut().filter(|entry| entry.owner != NONE) {
-        let held = range(entry);
-        *held = moved_entries(from, *held, to);
+    let mut turns = 0;
+    for entry in aux.iter_mut() {
+        turns += 1;
+        if entry.owner != NONE {
+            let held = range(entry);
+            *held = moved_entries(from, *held, to);
+        }
     }
+    turns
 }
 
 /// Whether `dead` of `length` is enough to compact after a change: the dead room passes the
@@ -184,11 +189,16 @@ impl Document {
             links: old,
             ..
         } = self;
-        for record in records.iter_mut().filter(|record| record.has(flag::LIVE)) {
-            record.links = moved_entries(old, record.links, &mut links);
+        let mut turns = 0;
+        for record in records.iter_mut() {
+            turns += 1;
+            if record.has(flag::LIVE) {
+                record.links = moved_entries(old, record.links, &mut links);
+            }
         }
         self.work.spare_links = core::mem::replace(&mut self.links, links);
         self.waste.links = 0;
+        self.steps_of(turns);
     }
 
     /// The auxiliary records of the live objects, walked by their entries: each knows its
@@ -199,47 +209,51 @@ impl Document {
         let Self {
             records, aux: old, ..
         } = self;
-        for &entry in old.iter().filter(|entry| entry.owner != NONE) {
+        let mut turns = 0;
+        for &entry in old.iter() {
+            turns += 1;
+            if entry.owner == NONE {
+                continue;
+            }
             if let Some(record) = records.get_mut(entry.owner as usize) {
                 record.aux = to_u32(aux.len());
                 aux.push(entry);
             }
         }
-        let steps = old.len();
         self.work.spare_aux = core::mem::replace(&mut self.aux, aux);
         self.waste.aux = 0;
-        self.steps_of(steps);
+        self.steps_of(turns);
     }
 
     /// The kept blocks of the live objects.
     fn compact_kept(&mut self) {
         let mut kept = core::mem::take(&mut self.work.spare_kept);
-        compact_ranges(&mut self.aux, &self.kept, &mut kept, |aux| &mut aux.kept);
+        let turns = compact_ranges(&mut self.aux, &self.kept, &mut kept, |aux| &mut aux.kept);
         self.work.spare_kept = core::mem::replace(&mut self.kept, kept);
         self.waste.kept = 0;
-        self.steps_of(self.aux.len());
+        self.steps_of(turns);
     }
 
     /// The unknown fields of the live objects.
     fn compact_unknown(&mut self) {
         let mut unknown = core::mem::take(&mut self.work.spare_unknown);
-        compact_ranges(&mut self.aux, &self.unknown, &mut unknown, |aux| {
+        let turns = compact_ranges(&mut self.aux, &self.unknown, &mut unknown, |aux| {
             &mut aux.unknown
         });
         self.work.spare_unknown = core::mem::replace(&mut self.unknown, unknown);
         self.waste.unknown = 0;
-        self.steps_of(self.aux.len());
+        self.steps_of(turns);
     }
 
     /// The comments of the live objects.
     fn compact_comments(&mut self) {
         let mut comments = core::mem::take(&mut self.work.spare_comments);
-        compact_ranges(&mut self.aux, &self.comments, &mut comments, |aux| {
+        let turns = compact_ranges(&mut self.aux, &self.comments, &mut comments, |aux| {
             &mut aux.comments
         });
         self.work.spare_comments = core::mem::replace(&mut self.comments, comments);
         self.waste.comments = 0;
-        self.steps_of(self.aux.len());
+        self.steps_of(turns);
     }
 
     /// The keys and tables held by syntax of the live objects, walked by their auxiliary
@@ -253,7 +267,12 @@ impl Document {
             syntax: old,
             ..
         } = self;
-        for entry in aux.iter_mut().filter(|entry| entry.owner != NONE) {
+        let mut turns = 0;
+        for entry in aux.iter_mut() {
+            turns += 1;
+            if entry.owner == NONE {
+                continue;
+            }
             let id = records.get(entry.owner as usize).map(|record| record.id);
             if let (Some(id), Some(object)) =
                 (id, old.objects().get(entry.syntax as usize).copied())
@@ -263,10 +282,10 @@ impl Document {
         }
         self.work.spare_syntax = core::mem::replace(&mut self.syntax, syntax);
         self.waste.syntax = 0;
-        self.steps_of(self.aux.len());
+        self.steps_of(turns);
     }
 
-    /// Counts `count` steps of a walk, for the tests.
+    /// Counts `count` steps of a walk — one per turn of its loops — for the tests.
     fn steps_of(&self, count: usize) {
         for _ in 0..count {
             self.step();
@@ -289,12 +308,20 @@ impl Document {
             tail,
             ..
         } = self;
-        for record in records.iter_mut().filter(|record| record.has(flag::LIVE)) {
-            record.name = moved(old, record.name, &mut texts);
-            record.order = moved(old, record.order, &mut texts);
-            record.flags &= !flag::SHARED_TEXTS;
+        let mut turns = 0;
+        for record in records.iter_mut() {
+            turns += 1;
+            if record.has(flag::LIVE) {
+                record.name = moved(old, record.name, &mut texts);
+                record.order = moved(old, record.order, &mut texts);
+                record.flags &= !flag::SHARED_TEXTS;
+            }
         }
-        for entry in aux.iter_mut().filter(|entry| entry.owner != NONE) {
+        for entry in aux.iter_mut() {
+            turns += 1;
+            if entry.owner == NONE {
+                continue;
+            }
             let ObjectAux {
                 kept: kept_range,
                 unknown: unknown_range,
@@ -303,26 +330,32 @@ impl Document {
             } = *entry;
             entry.source_key = entry.source_key.map(|key| moved(old, key, &mut texts));
             for block in slice_mut(kept, kept_range) {
+                turns += 1;
                 *block = block.with_texts(|range| moved(old, range, &mut texts));
             }
             for field in slice_mut(unknown, unknown_range) {
+                turns += 1;
                 *field = field.with_texts(|range| moved(old, range, &mut texts));
             }
             for comment in slice_mut(comments, comments_range) {
+                turns += 1;
                 *comment = comment.with_texts(|range| moved(old, range, &mut texts));
             }
         }
         for loose in loose.iter_mut() {
+            turns += 1;
             loose.block = loose
                 .block
                 .with_texts(|range| moved(old, range, &mut texts));
         }
         for comment in tail.iter_mut() {
+            turns += 1;
             *comment = moved(old, *comment, &mut texts);
         }
         self.work.spare_texts = core::mem::replace(&mut self.texts, texts);
         self.waste.texts = 0;
         self.waste.shared = false;
+        self.steps_of(turns);
     }
 
     /// Numbers again the identities the values refer to, keeping only those a value holds.
@@ -335,7 +368,9 @@ impl Document {
         } = self;
         let mut fresh = core::mem::take(&mut work.spare_references);
         fresh.clear();
+        let mut turns = 0;
         for (index, column) in columns.iter_mut().enumerate() {
+            turns += 1;
             let Some(column) = column else {
                 continue;
             };
@@ -343,6 +378,7 @@ impl Document {
                 continue;
             }
             for row in 0..column.values.len() {
+                turns += 1;
                 if let Some(value) = column.values.row_mut(row) {
                     // A reference set from a reference: never refused.
                     let _ = references.renumber(value, &mut fresh);
@@ -350,5 +386,6 @@ impl Document {
             }
         }
         work.spare_references = core::mem::replace(references, fresh);
+        self.steps_of(turns);
     }
 }

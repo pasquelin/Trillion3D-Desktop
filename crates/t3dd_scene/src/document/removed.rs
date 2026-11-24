@@ -129,12 +129,7 @@ impl Removed {
         self.texts.clear();
         self.links.clear();
         for (_, column) in &mut self.values {
-            // Rows come out from the last: no row moves, none refused.
-            while let Some(last) = column.len().checked_sub(1) {
-                if column.swap_remove(last).is_err() {
-                    break;
-                }
-            }
+            column.clear();
         }
         self.kept.clear();
         self.unknown.clear();
@@ -243,8 +238,7 @@ impl Document {
         self.writable_at(parent_at)?;
         let place = self.anchor(parent_at, after)?;
         self.fits(place, text_in(&removed.texts, top.order), top.id)?;
-        let room = self.free.len() + (NONE as usize).saturating_sub(self.records.len() + 1);
-        if room < removed.objects.len() {
+        if !self.has_room(removed.objects.len()) {
             return Err(DocumentError::Ecs(EcsError::Full));
         }
         // The values first, each into its column: a refusal takes back those put, and nothing
@@ -264,7 +258,8 @@ impl Document {
         let top = self.restore_objects(removed, parent_at, place.0, &rows);
         self.work.subtree = rows;
         self.compact_if_wasteful();
-        top
+        // Never `None`: the objects are not empty, checked above.
+        top.ok_or(DocumentError::Stale)
     }
 
     /// Gives back to `slot` the kept blocks and unknown fields a new value took away.
@@ -447,11 +442,17 @@ impl Document {
     /// objects removed: read in the index of the references, then only the values found there
     /// walked for their fields, never the values of the document.
     fn dangling_to(&mut self, removed: &mut Removed) {
+        // Nothing names the objects removed: nothing to look for, nothing written.
+        if !removed
+            .objects
+            .iter()
+            .any(|object| self.referrers.is_named(object.id))
+        {
+            return;
+        }
         let mut referring = core::mem::take(&mut self.work.referring);
         referring.clear();
-        self.work.new_ids.clear();
         for object in &removed.objects {
-            self.work.new_ids.insert(object.id, object.id);
             let placed = &self.work.placed;
             self.referrers.each(object.id, &mut |owner, key| {
                 if !placed.contains_key(&owner) {
@@ -478,14 +479,16 @@ impl Document {
                 continue;
             };
             self.step();
-            let (references, gone) = (&self.references, &self.work.new_ids);
+            // A target removed: still an object of the document, among those taken.
+            let (references, index, placed) = (&self.references, &self.index, &self.work.placed);
             let type_name = value.type_desc().stable_name;
             let owner_id = record.id;
             each_handle_at(value, (&mut path, &mut depths), &mut |handle, field| {
                 let Some(target) = references.id_of_handle(handle) else {
                     return;
                 };
-                if gone.contains_key(&target) {
+                let gone = index.get(&target).is_some_and(|at| placed.contains_key(at));
+                if gone {
                     dangling_field(type_name, field, &mut subject);
                     let field = removed.store(&subject);
                     removed.dangling.push((owner_id, field, target));
@@ -568,15 +571,15 @@ impl Document {
     }
 
     /// Adds back the objects of `removed` under `parent_at`, the top one right after the
-    /// record `after`, their values already at `rows`: nothing here is refused. The slot of
-    /// the top one.
+    /// record `after`, their values already at `rows`, the room in the table checked: nothing
+    /// here is refused. The slot of the top one.
     fn restore_objects(
         &mut self,
         removed: &Removed,
         parent_at: u32,
         after: u32,
         rows: &[u32],
-    ) -> Result<ObjectSlot, DocumentError> {
+    ) -> Option<ObjectSlot> {
         let mut placed = core::mem::take(&mut self.work.tops);
         placed.clear();
         let mut value = 0_usize;
@@ -596,7 +599,7 @@ impl Document {
                 .name
                 .map(|name| moved(&removed.texts, name, &mut self.texts));
             let order = moved(&removed.texts, object.order, &mut self.texts);
-            let slot = self.insert_record(object.id, under, name, order, place)?;
+            let slot = self.place_record(object.id, under, (name, order), place);
             let at = slot.raw().index();
             top = top.or(Some(slot));
             placed.push(at);
@@ -611,12 +614,12 @@ impl Document {
                     column.owners.push(at);
                 }
                 self.push_link(at, Link { key: link.key, row });
-                self.refer(at, link.key, row, true);
+                self.refer(at, link.key, row);
             }
             self.restore_aux(at, object, removed);
         }
         self.work.tops = placed;
-        top.ok_or(DocumentError::Stale)
+        top
     }
 
     /// Gives the record `at` what the auxiliary record of `object` held.
