@@ -52,7 +52,7 @@ mod values;
 pub(crate) mod walk;
 mod write;
 
-pub use change::{DroppedBlock, DroppedField, Replaced};
+pub use change::{DroppedBlock, DroppedField, OrderKeys, Replaced};
 pub use composition::{
     InstanceLink, KeysReplaced, OverrideChange, OverrideSelector, OverrideTable,
 };

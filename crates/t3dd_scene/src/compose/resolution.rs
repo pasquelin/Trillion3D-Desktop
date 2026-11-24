@@ -64,6 +64,10 @@ pub struct MissingSource<'r> {
     pub hint: Option<&'r str>,
     /// The final identity of the instance, for an instance: projected empty.
     pub instance: Option<StableId>,
+    /// The final identity of the object its objects would be under: the instance, for an
+    /// instance; the parent of the roots of the document that includes it, for an inclusion
+    /// (`None` at the roots).
+    pub under: Option<StableId>,
 }
 
 /// A source missing, as stored.
@@ -73,6 +77,8 @@ pub(crate) struct MissingEntry {
     pub(crate) document: DocumentKey,
     pub(crate) hint: Option<Span>,
     pub(crate) instance: Option<StableId>,
+    /// The rank of the object its objects would be under; `NONE` at the roots.
+    pub(crate) parent: u32,
 }
 
 /// An object of a resolution.
@@ -248,7 +254,13 @@ pub struct Resolution {
     pub(crate) texts: String,
     pub(crate) missing: Vec<MissingEntry>,
     pub(crate) deferred: Vec<StableId>,
-    /// The objects of a document added under an object of a composition: their ranks.
+    /// The rank of the parent of each deferred object, `NONE` for a root.
+    pub(crate) deferred_parents: Vec<u32>,
+    /// The objects added under an object of a composition that is removed or deferred, by
+    /// final identity: they follow it.
+    pub(crate) held: Vec<StableId>,
+    /// The objects of the document resolved added under an object of a composition: their
+    /// ranks.
     pub(crate) added: Vec<u32>,
     pub(crate) remarks: Remarks,
     /// The decoded values of the overrides, one column per type.
@@ -282,6 +294,8 @@ impl Resolution {
         self.texts.clear();
         self.missing.clear();
         self.deferred.clear();
+        self.deferred_parents.clear();
+        self.held.clear();
         self.added.clear();
         self.remarks.clear();
         for column in self.values.iter_mut().flatten() {
@@ -338,6 +352,10 @@ impl Resolution {
             document: missing.document,
             hint: missing.hint.map(|span| self.text(span)),
             instance: missing.instance,
+            under: self
+                .objects
+                .get(missing.parent as usize)
+                .map(|parent| parent.id),
         })
     }
 
@@ -346,8 +364,16 @@ impl Resolution {
         &self.deferred
     }
 
-    /// The objects of a document added under an object of a composition (an object whose
-    /// parent is the derived identity of that object), by rank, in the order met.
+    /// The objects added under an object of a composition that an override removes, or that
+    /// is deferred, by final identity: not projected, they follow it (amendment 15 point 3).
+    pub fn held(&self) -> &[StableId] {
+        &self.held
+    }
+
+    /// The objects of the document resolved added under an object of a composition (an
+    /// object whose parent is the derived identity of that object), by rank, in the order
+    /// met. Those of a document included, or of a composition, are not: they are not the
+    /// document's to move.
     pub fn added(&self) -> &[u32] {
         &self.added
     }
@@ -431,19 +457,28 @@ impl Resolution {
         ids: &mut dyn EntityIds,
     ) -> Result<bool, ComposeError> {
         let (entry, document) = self.entry_and_document(index, sources)?;
-        self.write_value(entry, document, key, &mut scratch.marks, out, ids)
+        let from = Origin {
+            entry,
+            document,
+            sources,
+        };
+        self.write_value(from, key, &mut scratch.marks, out, ids)
     }
 
-    /// Writes the value of the component `key` of `entry`, whose origin lies in `document`.
+    /// Writes the value of the component `key` of the object `from`.
     fn write_value(
         &self,
-        entry: &ObjectEntry,
-        document: &Document,
+        from: Origin<'_, '_>,
         key: ComponentKey,
         marks: &mut TypeMarks,
         out: &mut dyn Reflect,
         ids: &mut dyn EntityIds,
     ) -> Result<bool, ComposeError> {
+        let Origin {
+            entry,
+            document,
+            sources,
+        } = from;
         let chain = self.chain(entry.chain);
         let applied = self.applied_range(entry.applied);
         // The value the fields apply to: the origin's, or the last one added; the fields set
@@ -461,7 +496,7 @@ impl Resolution {
                     fields_from = rank + 1;
                 }
                 OverrideKind::AddComponent => {
-                    base = Some(Some(found.row));
+                    base = Some(Some(at));
                     fields_from = rank + 1;
                 }
                 _ => {}
@@ -480,17 +515,21 @@ impl Resolution {
                         let id = document
                             .referenced(handle)
                             .ok_or(ComposeError::ReferenceUnmapped(None))?;
-                        mapped(ids, seen_through(chain, document, id))
+                        mapped(ids, self.seen_through(chain, document, id))
                     })?;
                 }
             }
-            Some(row) => {
+            Some(at) => {
+                let found = self
+                    .overrides
+                    .get(at as usize)
+                    .ok_or(ComposeError::Stale(entry.id))?;
                 let value = self
-                    .decoded(key, row)
+                    .decoded(key, found.row)
                     .ok_or(ComposeError::Stale(entry.id))?;
                 copy_value(out, value)?;
                 if holds {
-                    self.rewrite_decoded(out, chain, document, ids)?;
+                    self.rewrite_decoded(out, found, chain, sources, ids)?;
                 }
             }
         }
@@ -507,27 +546,74 @@ impl Resolution {
             let field = resolve_mut(out, &found.path)?;
             field.set_from(resolve(value, &found.path)?)?;
             if holds {
-                self.rewrite_decoded(field, chain, document, ids)?;
+                self.rewrite_decoded(field, found, chain, sources, ids)?;
             }
         }
         Ok(true)
     }
 
-    /// Rewrites the references of a part of a decoded value, numbered by the resolution.
+    /// Rewrites the references of a part of the decoded value of the override `found`,
+    /// numbered by the resolution. They are read as the document the override is written in
+    /// sees them, through the start of `chain`, the chain of its target, that leads to it:
+    /// the override of an instance is written beside the instance, the one of a variant in
+    /// the composition (amendment 15 point 2).
     fn rewrite_decoded(
         &self,
         value: &mut dyn Reflect,
+        found: &OverrideEntry,
         chain: &[StableId],
-        document: &Document,
+        sources: &dyn CompositionSources,
         ids: &mut dyn EntityIds,
     ) -> Result<(), ComposeError> {
+        let length = if found.variant {
+            found.level
+        } else {
+            found.level.saturating_sub(1)
+        };
+        let chain = chain.get(..length as usize).unwrap_or(chain);
+        // Written in the document resolved, the override names what it names: that document
+        // is not read, and may be the one a detachment changes.
+        let document = if chain.is_empty() {
+            None
+        } else {
+            let key = self
+                .documents
+                .get(found.document as usize)
+                .copied()
+                .ok_or(ComposeError::ReferenceUnmapped(None))?;
+            Some(
+                sources
+                    .document(key)
+                    .ok_or(ComposeError::DocumentNotFound(key))?,
+            )
+        };
         rewrite(value, &mut |handle| {
             let id = (handle.generation() == VALUE_REFERENCE)
                 .then(|| self.value_refs.get(handle.index() as usize).copied())
                 .flatten()
                 .ok_or(ComposeError::ReferenceUnmapped(None))?;
-            mapped(ids, seen_through(chain, document, id))
+            let id = match document {
+                Some(document) => self.seen_through(chain, document, id),
+                None => id,
+            };
+            mapped(ids, id)
         })
+    }
+
+    /// The final identity of the object `id` a value of `document` names, seen through
+    /// `chain`: an object of the same document is seen in the same instance, and so is an
+    /// object of a document it includes, projected there; any other stays itself
+    /// (amendment 14 point 6, amendment 15 point 2).
+    fn seen_through(&self, chain: &[StableId], document: &Document, id: StableId) -> StableId {
+        if chain.is_empty() {
+            return id;
+        }
+        let derived = derived_id(chain, id);
+        if document.find(id).is_some() || self.by_id.contains_key(&derived) {
+            derived
+        } else {
+            id
+        }
     }
 
     /// The fingerprint of the content of the object at `index` (docs/design/scene.md §3.17):
@@ -548,21 +634,27 @@ impl Resolution {
         self.presence(entry, document, &mut keys);
         keys.retain(|&(_, present)| present);
         keys.sort_unstable_by(|(a, _), (b, _)| types.name_of(*a).cmp(types.name_of(*b)));
-        let hashed = self.hash_object(entry, document, &keys, types, scratch);
+        let from = Origin {
+            entry,
+            document,
+            sources,
+        };
+        let hashed = self.hash_object(from, &keys, types, scratch);
         scratch.keys = keys;
         hashed
     }
 
-    /// The fingerprint of `entry`, whose origin lies in `document` and whose types are
-    /// `keys`, in their order.
+    /// The fingerprint of the object `from`, whose types are `keys`, in their order.
     fn hash_object(
         &self,
-        entry: &ObjectEntry,
-        document: &Document,
+        from: Origin<'_, '_>,
         keys: &[(ComponentKey, bool)],
         types: &FrozenTypes,
         scratch: &mut ValueScratch,
     ) -> Result<ContentHash, ComposeError> {
+        let Origin {
+            entry, document, ..
+        } = from;
         let hash = &mut scratch.hash;
         hash.tree.clear();
         hash.refs.clear();
@@ -585,19 +677,12 @@ impl Resolution {
                 numbers: &mut hash.ref_numbers,
             };
             let written = self
-                .write_value(
-                    entry,
-                    document,
-                    key,
-                    &mut scratch.marks,
-                    &mut *value,
-                    &mut refs,
-                )
+                .write_value(from, key, &mut scratch.marks, &mut *value, &mut refs)
                 .and_then(|_| {
                     hash.writer
                         .write_component(&*value, &refs, &mut hash.tree)
                         .map(|_| ())
-                        .map_err(|_| ComposeError::Stale(entry.id))
+                        .map_err(ComposeError::from)
                 });
             scratch.put_value(key, value);
             written?;
@@ -617,9 +702,32 @@ impl Resolution {
         out: &mut Vec<ComponentKey>,
     ) -> Result<(), ComposeError> {
         out.clear();
-        for index in 0..self.objects.len() {
-            let index = u32::try_from(index).unwrap_or(NONE);
-            self.each_component(index, sources, scratch, &mut |key| out.push(key))?;
+        // The objects of one document come in runs: it is looked for once per run.
+        let mut open: Option<(u32, &Document)> = None;
+        for entry in &self.objects {
+            let document = match open {
+                Some((rank, document)) if rank == entry.document => document,
+                _ => {
+                    let key = self
+                        .documents
+                        .get(entry.document as usize)
+                        .copied()
+                        .ok_or(ComposeError::Stale(entry.id))?;
+                    let document = sources
+                        .document(key)
+                        .ok_or(ComposeError::DocumentNotFound(key))?;
+                    open = Some((entry.document, document));
+                    document
+                }
+            };
+            self.presence(entry, document, &mut scratch.keys);
+            out.extend(
+                scratch
+                    .keys
+                    .iter()
+                    .filter(|&&(_, present)| present)
+                    .map(|&(key, _)| key),
+            );
         }
         out.sort_unstable();
         out.dedup();
@@ -766,14 +874,12 @@ pub(crate) fn final_id(chain: &[StableId], id: StableId) -> StableId {
     }
 }
 
-/// The final identity of the object `id` a value of `document` names, seen through `chain`:
-/// an object of the same document is seen in the same instance; any other stays itself.
-fn seen_through(chain: &[StableId], document: &Document, id: StableId) -> StableId {
-    if chain.is_empty() || document.find(id).is_none() {
-        id
-    } else {
-        derived_id(chain, id)
-    }
+/// An object of a resolution, the document its origin lies in, and the open sources.
+#[derive(Clone, Copy)]
+struct Origin<'e, 's> {
+    entry: &'e ObjectEntry,
+    document: &'s Document,
+    sources: &'s dyn CompositionSources,
 }
 
 /// Rewrites every reference to an entity `value` holds by what `map` gives for it, through

@@ -51,6 +51,12 @@ pub enum OverrideState {
     Applied,
     /// Its target is gone: kept, listed, applied again when it comes back.
     Orphaned(OrphanReason),
+    /// Its target, or an object above it, is deferred: it waits, and applies when the
+    /// target is projected. Neither applied nor orphaned.
+    Deferred,
+    /// A whole component added or removed by a stronger override replaces the field it sets:
+    /// kept, without effect while that override stays.
+    Superseded,
     /// The source of its instance is not open: kept until it is.
     SourceMissing,
     /// A change this version does not apply yet (a new parent): kept as written.

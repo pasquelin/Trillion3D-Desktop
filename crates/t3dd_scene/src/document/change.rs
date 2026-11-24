@@ -60,6 +60,40 @@ pub struct Replaced {
     comments: Vec<CommentEntry>,
 }
 
+/// Order keys to give back to their objects (`Document::restore_order_keys`): each object and
+/// its key, the texts end to end. A buffer of the caller, its capacity kept.
+#[derive(Debug, Default)]
+pub struct OrderKeys {
+    keys: Vec<(ObjectSlot, TextRange)>,
+    text: String,
+}
+
+impl OrderKeys {
+    /// Empties it, keeping its capacity.
+    pub fn clear(&mut self) {
+        self.keys.clear();
+        self.text.clear();
+    }
+
+    /// Whether it holds no key.
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+
+    /// Adds the key `key` of `slot`.
+    pub fn push(&mut self, slot: ObjectSlot, key: &str) {
+        let start = to_u32(self.text.len());
+        self.text.push_str(key);
+        self.keys.push((
+            slot,
+            TextRange {
+                start,
+                len: to_u32(key.len()),
+            },
+        ));
+    }
+}
+
 /// A block kept that a change took away.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DroppedBlock<'r> {
@@ -404,18 +438,45 @@ impl Document {
     /// file may hold outside the digits, tied, or in groups a renewal took in, and which,
     /// given back one by one, would cross one another. The siblings stay linked as they are:
     /// a renewal keeps their order, the keys of before had it. Their old keys are dead room.
-    /// All or nothing: refused before any change when an object is gone or read only.
-    pub fn restore_order_keys(&mut self, keys: &[(ObjectSlot, &str)]) -> Result<(), DocumentError> {
-        for &(slot, _) in keys {
+    /// All or nothing: refused before any change when an object is gone or read only. An
+    /// object listed twice takes the first of its keys, the one of before. `keys` is a buffer
+    /// of the caller: once warm, giving the keys back allocates nothing (amendment 15 point 6).
+    pub fn restore_order_keys(&mut self, keys: &OrderKeys) -> Result<(), DocumentError> {
+        for &(slot, _) in &keys.keys {
             self.writable(slot)?;
         }
-        for &(slot, key) in keys {
+        for &(slot, range) in keys.keys.iter().rev() {
             // Checked above: nothing between gives an object back nor takes one.
             if let Ok(at) = self.writable(slot) {
-                self.put_order(at, key);
+                self.put_order(at, text_in(&keys.text, range));
             }
         }
         self.compact_if_wasteful();
+        Ok(())
+    }
+
+    /// Gives `slot`, a root whose parent is not in the document, the parent `parent` its file
+    /// writes: what a move to the roots took away from an object written under an object the
+    /// document does not hold (an object of a composition, amendment 15 point 6). Refused for
+    /// an object under a parent of the document, or a parent the document holds
+    /// (`scene.order_anchor_invalid`).
+    pub fn set_written_parent(
+        &mut self,
+        slot: ObjectSlot,
+        parent: StableId,
+    ) -> Result<(), DocumentError> {
+        let at = self.writable(slot)?;
+        let root = self
+            .records
+            .get(at as usize)
+            .is_some_and(|record| record.parent == NONE);
+        if !root || self.index.contains_key(&parent) {
+            return Err(DocumentError::OrderAnchor);
+        }
+        if let Some(aux) = self.aux_mut(at) {
+            aux.written_parent = Some(parent);
+        }
+        self.touch(at);
         Ok(())
     }
 

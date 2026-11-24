@@ -66,6 +66,7 @@ impl CompositionGraph {
         self.index.clear();
         self.heads.clear();
         self.edges.clear();
+        self.chain.clear();
     }
 
     /// The count of documents.

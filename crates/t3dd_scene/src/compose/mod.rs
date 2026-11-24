@@ -31,10 +31,15 @@
 //!   (`Resolution::affected`).
 //! - **The detachment** (`DetachPlan`, `Detached`): the copies an instance becomes when its
 //!   link is cut, overrides applied, with identities newly drawn; applied to the document and
-//!   undone to the same bytes.
-//! - **An object added under an object of a composition** is an object of the document of
-//!   the instance whose parent is the derived identity of that object: the resolution puts it
-//!   there (amendment 14 point 4).
+//!   undone to the same bytes. It copies everything the resolution shows under the instance,
+//!   or refuses without changing anything (amendment 15 points 4 to 6).
+//! - **An object added under an object of a composition** is an object of a document whose
+//!   parent is the identity that object has seen from that document: the resolution puts it
+//!   there, wherever the document is itself instanced; under an object removed or deferred,
+//!   it follows it (amendment 14 point 4, amendment 15 point 3).
+//! - **An override that waits** for a deferred target is neither applied nor orphaned; a field
+//!   a stronger addition or removal of its component replaces is said replaced; what cannot be
+//!   read, or is not applied yet, is kept and said (amendment 15 points 3 and 7).
 
 mod catalog;
 mod detach;
@@ -62,6 +67,7 @@ use t3dd_ecs::EcsError;
 use t3dd_reflect::ReflectError;
 
 use crate::document::{DocumentError, DocumentKey};
+use crate::format::SceneError;
 
 /// The codes of the compositions.
 pub mod codes {
@@ -96,11 +102,30 @@ pub mod codes {
         /// document opened count.
         pub SETTINGS_IGNORED = "scene.settings_ignored"
     );
-
     t3dd_base::error_code!(
         /// An instance chooses a variant its composition does not declare: resolved without
         /// it, said once per instance.
         pub VARIANT_UNKNOWN = "scene.variant_unknown"
+    );
+    t3dd_base::error_code!(
+        /// Overrides of an instance kept without applying: a table or a value that cannot be
+        /// read, or a change this version does not apply (a new parent). Kept as written,
+        /// said once per instance.
+        pub OVERRIDES_NOT_APPLIED = "scene.overrides_not_applied"
+    );
+    t3dd_base::error_code!(
+        /// The object named is not an instance of the document resolved: nothing to detach.
+        pub NOT_AN_INSTANCE = "scene.not_an_instance"
+    );
+    t3dd_base::error_code!(
+        /// A detachment would cut an object of the composition that is deferred, not
+        /// projected: load it first.
+        pub DETACH_DEFERRED = "scene.detach_deferred"
+    );
+    t3dd_base::error_code!(
+        /// A detachment refused midway could not be given back whole: the document is left
+        /// changed. The two errors are named.
+        pub DETACH_REVERT_FAILED = "scene.detach_revert_failed"
     );
 
     /// Every code of the compositions.
@@ -112,6 +137,10 @@ pub mod codes {
         &CATALOG_GROWN,
         &SETTINGS_IGNORED,
         &VARIANT_UNKNOWN,
+        &OVERRIDES_NOT_APPLIED,
+        &NOT_AN_INSTANCE,
+        &DETACH_DEFERRED,
+        &DETACH_REVERT_FAILED,
     ];
 }
 
@@ -155,8 +184,24 @@ pub enum ComposeError {
     /// names one.
     ReferenceUnmapped(Option<StableId>),
     /// A detachment would lose blocks kept as they are or fields unknown to their types in
-    /// the objects of the composition, which a copy does not carry: their count.
+    /// the objects of the composition, which a copy does not carry, or overrides of the
+    /// instance kept without applying: their count.
     DetachWouldLose(u32),
+    /// A detachment would cut the deferred object of this final identity, in the composition,
+    /// with everything under it: load it first.
+    DetachDeferred(StableId),
+    /// A detachment applied without a plan, or with a plan refused.
+    NotPlanned,
+    /// A detachment refused midway, by the first error, could not be given back by the
+    /// second: the document is left changed.
+    DetachRevertFailed {
+        /// The code of the error that refused the detachment.
+        first: ErrorCode,
+        /// The code of the error that stopped its giving back.
+        revert: ErrorCode,
+    },
+    /// The canonical text of a value could not be written.
+    Scene(SceneError),
     /// A change of the document refused.
     Document(DocumentError),
     /// A value could not be written.
@@ -177,6 +222,12 @@ impl From<ReflectError> for ComposeError {
     }
 }
 
+impl From<SceneError> for ComposeError {
+    fn from(error: SceneError) -> Self {
+        Self::Scene(error)
+    }
+}
+
 impl From<EcsError> for ComposeError {
     fn from(error: EcsError) -> Self {
         Self::Ecs(error)
@@ -190,12 +241,16 @@ impl HasErrorCode for ComposeError {
             Self::DepthExceeded { .. } => codes::DEPTH_EXCEEDED,
             Self::TooManyDocuments { .. } => codes::TOO_MANY_DOCUMENTS,
             Self::DocumentNotFound(_) => crate::index::codes::DOCUMENT_NOT_FOUND,
-            Self::ObjectNotFound(_) | Self::NoSuchObject(_) | Self::NotAnInstance(_) => {
+            Self::ObjectNotFound(_) | Self::NoSuchObject(_) => {
                 crate::identity::codes::OBJECT_NOT_FOUND
             }
+            Self::NotAnInstance(_) => codes::NOT_AN_INSTANCE,
             Self::Stale(_) => crate::document::codes::OBJECT_STALE,
             Self::ReferenceUnmapped(_) => crate::format::codes::VALUE_INVALID,
-            Self::DetachWouldLose(_) => t3dd_command::codes::UNAVAILABLE,
+            Self::DetachWouldLose(_) | Self::NotPlanned => t3dd_command::codes::UNAVAILABLE,
+            Self::DetachDeferred(_) => codes::DETACH_DEFERRED,
+            Self::DetachRevertFailed { .. } => codes::DETACH_REVERT_FAILED,
+            Self::Scene(error) => error.code(),
             Self::Document(error) => error.code(),
             Self::Reflect(error) => error.code(),
             Self::Ecs(error) => error.code(),
@@ -205,6 +260,14 @@ impl HasErrorCode for ComposeError {
 
 impl fmt::Display for ComposeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The errors of other domains say their code themselves.
+        match self {
+            Self::Document(error) => return write!(f, "{error}"),
+            Self::Reflect(error) => return write!(f, "{error}"),
+            Self::Ecs(error) => return write!(f, "{error}"),
+            Self::Scene(error) => return write!(f, "{error}"),
+            _ => {}
+        }
         write!(f, "{}: ", self.code())?;
         match self {
             Self::Cycle { document, length } => write!(
@@ -243,12 +306,20 @@ impl fmt::Display for ComposeError {
             }
             Self::DetachWouldLose(count) => write!(
                 f,
-                "{count} blocks kept or unknown fields of the composition would be lost by a copy: \
-                 detach after removing them, or keep the instance"
+                "{count} blocks kept, unknown fields or overrides not applied of the composition \
+                 would be lost by a copy: detach after removing them, or keep the instance"
             ),
-            Self::Document(error) => write!(f, "{error}"),
-            Self::Reflect(error) => write!(f, "{error}"),
-            Self::Ecs(error) => write!(f, "{error}"),
+            Self::DetachDeferred(id) => write!(
+                f,
+                "{id}, in the composition, is deferred: load it first, then detach"
+            ),
+            Self::NotPlanned => f.write_str("no detachment is planned: plan it first"),
+            Self::DetachRevertFailed { first, revert } => write!(
+                f,
+                "the detachment refused by {first} could not be given back ({revert}): the \
+                 document is left changed"
+            ),
+            Self::Document(_) | Self::Reflect(_) | Self::Ecs(_) | Self::Scene(_) => Ok(()),
         }
     }
 }

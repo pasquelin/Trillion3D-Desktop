@@ -8,11 +8,15 @@
 
 use t3dd_base::{STABLE_ID_TEXT_BYTES, StableId};
 
+use crate::document::compact::WithTexts;
 use crate::document::error::DocumentError;
-use crate::document::store::{Document, DocumentKey, NONE, ObjectSlot, id_text};
+use crate::document::store::{
+    Document, DocumentKey, NONE, ObjectSlot, flag, id_text, slice, text_in,
+};
 use crate::document::syntax_copy::{
     copy_entry, copy_object, copy_object_comments, copy_table, shape_of,
 };
+use crate::document::walk::map_handles;
 use crate::format::syntax::scalars::write_text;
 use crate::format::syntax::tree::Span32;
 use crate::format::syntax::value::to_u32;
@@ -204,17 +208,34 @@ impl Document {
             let mut text = [0_u8; STABLE_ID_TEXT_BYTES];
             to.text.push_str(id_text(link.document.0, &mut text));
             to.text.push('"');
+            let mut quoted = None;
             if let Some(hint) = link.hint {
                 to.text.push_str(", path = ");
+                let from = to_u32(to.text.len());
                 write_text(hint, false, &mut to.text);
+                quoted = Some(Span32 {
+                    start: from,
+                    end: to_u32(to.text.len()),
+                });
             }
             to.text.push_str(" }");
             let value = Span32 {
                 start,
                 end: to_u32(to.text.len()),
             };
+            // The hint is kept once: inside its quotes when written without an escape.
+            let path = match (quoted, link.hint) {
+                (Some(quoted), Some(hint)) => to.decoded_of(quoted, hint),
+                _ => Span32::EMPTY,
+            };
             to.push_stored(key, value, Span32::EMPTY, ValueShape::Table);
-            to.set_instance(link.document.0, link.hint);
+            if let Some(object) = to
+                .open_object
+                .and_then(|open| to.objects.get_mut(open as usize))
+            {
+                object.instance_of = Some(link.document.0);
+                object.instance_path = path;
+            }
         }
         if let Some(variant) = variant {
             to.push_text("variant", variant);
@@ -451,5 +472,151 @@ fn selects(tree: &SourceTree, table: &Table, selector: OverrideSelector<'_>) -> 
                 })
                 && field.is_none_or(|field| table.text("field").unwrap_or_default() == field)
         }
+    }
+}
+
+/// The keys of an object a copy made from another document leaves out: those of its
+/// composition, already applied to the copy, and its key in its file of origin.
+const NOT_COPIED_KEYS: &[&str] = &["instance_of", "variant", "source_key"];
+
+impl Document {
+    /// The sibling right before `slot`, in its order.
+    pub fn sibling_before(&self, slot: ObjectSlot) -> Option<ObjectSlot> {
+        let at = self.at(slot)?;
+        self.slot_at(self.previous_sibling(at))
+    }
+
+    /// Takes away, in one writing, the keys of composition of `slot`: the document it is an
+    /// instance of, its variant, every override. Its keys of before go, whole, into
+    /// `replaced`.
+    pub fn clear_composition(
+        &mut self,
+        slot: ObjectSlot,
+        replaced: &mut KeysReplaced,
+    ) -> Result<(), DocumentError> {
+        let (at, held) = self.begin_keys(slot, INSTANCE_KEYS, replaced)?;
+        copy_tables(
+            &replaced.syntax,
+            held.as_ref(),
+            Some(OverrideSelector::All),
+            &mut self.syntax,
+        );
+        self.end_keys(at);
+        Ok(())
+    }
+
+    /// Gives `slot`, an object without keys held by syntax nor comments, what the object
+    /// `origin` of `from` holds by syntax — its tracks, its metadata, `load`, its reserved keys
+    /// and their comments — and the comments of its components, as a copy of subtrees does;
+    /// but not its keys of composition, nor its overrides, nor its key of source.
+    pub fn copy_keys_from(
+        &mut self,
+        slot: ObjectSlot,
+        from: &Document,
+        origin: ObjectSlot,
+    ) -> Result<(), DocumentError> {
+        let at = self.writable(slot)?;
+        let id = self.id(slot).ok_or(DocumentError::Stale)?;
+        if let Some(node) = from.held_keys(origin) {
+            let tree = &from.syntax;
+            let to = &mut self.syntax;
+            to.begin_object(id);
+            let tables = tree.tables(node);
+            if let Some(keys) = tables.first()
+                && keys.kind() == TableKind::ObjectKeys
+            {
+                copy_object_comments(tree, keys, to);
+                for entry in tree.entries(keys) {
+                    let key = tree.key(entry);
+                    if key != "id" && !NOT_COPIED_KEYS.contains(&key) {
+                        copy_entry(tree, entry, to);
+                    }
+                }
+            }
+            for table in tables.iter().skip(1) {
+                if table.kind() != TableKind::ObjectOverride {
+                    copy_table(tree, table, to);
+                }
+            }
+            self.end_keys(at);
+        }
+        let comments = from
+            .record(origin)
+            .and_then(|record| from.aux_of(record))
+            .map_or((0, 0), |aux| aux.comments);
+        for &entry in slice(&from.comments, comments) {
+            let entry = entry.with_texts(|range| self.store_text(text_in(&from.texts, range)));
+            self.append_comment(at, entry);
+        }
+        self.touch(at);
+        self.compact_if_wasteful();
+        Ok(())
+    }
+
+    /// Makes every value of the document that names the object `from` name `to` instead,
+    /// in place: found by the index of who refers to whom, never by a walk. The count of
+    /// values changed. All or nothing: refused before any change when one of them is read
+    /// only. Giving `to` back to `from` undoes it, as long as nothing else named `to`.
+    pub fn retarget_references(
+        &mut self,
+        from: StableId,
+        to: StableId,
+    ) -> Result<u32, DocumentError> {
+        let mut referring = core::mem::take(&mut self.work.referring);
+        referring.clear();
+        self.referrers
+            .each(from, &mut |owner, key| referring.push((owner, key)));
+        let refused = referring.iter().any(|&(owner, _)| {
+            self.records
+                .get(owner as usize)
+                .is_some_and(|record| record.has(flag::DUPLICATE))
+        });
+        if refused || referring.is_empty() {
+            self.work.referring = referring;
+            return if refused {
+                Err(DocumentError::ReadOnly)
+            } else {
+                Ok(0)
+            };
+        }
+        let target = self.references.handle_of_id(to);
+        let mut changed = 0_u32;
+        for &(owner, key) in &referring {
+            let Some(row) = self.records.get(owner as usize).and_then(|record| {
+                self.links_of(record)
+                    .iter()
+                    .find(|link| link.key == key)
+                    .map(|link| link.row)
+            }) else {
+                continue;
+            };
+            let Self {
+                columns,
+                references,
+                ..
+            } = self;
+            let Some(value) = columns
+                .get_mut(usize::from(key.raw()))
+                .and_then(Option::as_mut)
+                .and_then(|column| column.values.row_mut(row))
+            else {
+                continue;
+            };
+            let mapped = map_handles(value, &mut |handle| {
+                if references.id_of_handle(handle) == Some(from) {
+                    target
+                } else {
+                    handle
+                }
+            });
+            if mapped.is_ok() {
+                self.forget(owner, key);
+                self.refer(owner, key, row);
+                self.touch(owner);
+                changed += 1;
+            }
+        }
+        self.work.referring = referring;
+        Ok(changed)
     }
 }
