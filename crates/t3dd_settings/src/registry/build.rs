@@ -514,6 +514,7 @@ impl SettingsRegistry {
             deferred: Vec::new(),
             own: RegistrySettings::default(),
             leaving: Vec::new(),
+            pass: super::engine::Pass::default(),
         }
     }
 

@@ -280,6 +280,9 @@ pub struct SettingsRegistry {
     /// What leaves the registry outside an answer (a value read back by a check, an entry of
     /// a file refused): handed to `released_values` at the end of the next batch.
     pub(crate) leaving: Vec<SettingValue>,
+    /// The pass of settings of a service batch: open from its first entry to the end of node
+    /// S2, one version at most (`docs/design/reglages.md`, amendment 16, point 2).
+    pub(crate) pass: engine::Pass,
 }
 
 impl SettingsRegistry {

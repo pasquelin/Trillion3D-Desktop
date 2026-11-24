@@ -1,0 +1,488 @@
+//! The state the service batch of the main track lends to nodes S1 and S2
+//! (`docs/design/reglages.md`, amendment 16, points 1 to 4 and 9): the registry, owned and
+//! moved, never shared; the entries that come from no command; the output of the pass; the
+//! compiler of the profiles; the files of the player to write.
+//!
+//! The order of a service batch: S1 calls `begin_lot`, `apply_waiting` and `start_due_saves`;
+//! S2 runs the commands `setting.*`, each through `apply`, in the total order of the main
+//! track; after S2, `close_pass` gives the one version of the pass, which the code of the
+//! service batch deposits in the dated queue of each track; S3 reads `take_changed_sets`; S5
+//! calls `free_released`, off the step.
+
+use t3dd_base::{Nanos, TickIndex};
+use t3dd_command::{
+    CallRequest, CallSource, CallTicket, InvocationId, MAIN_TRACK, Registry, Status, TopicId,
+};
+
+use crate::address::{Address, UserProfileId, split_address};
+use crate::commands::declared::{FILE_SET, FileSettings};
+use crate::commands::topics::{
+    FACT_CHANGED, FILE_CHANGED, PENDING_CHANGED, PendingState, SETTING_CHANGED, Words, fact_words,
+    file_words, pending_words, setting_changed_words,
+};
+use crate::decl::{FieldIndex, Source};
+use crate::registry::publish::{PublishTarget, SettingsVersion, TrackDelta};
+use crate::registry::types::{
+    ClearWhat, ReplyOutcome, SettingTarget, SettingsBatch, SettingsEntry, SettingsReply,
+    VersionOut, WriteStatus,
+};
+use crate::registry::{ProfileCompiler, SettingsRegistry};
+
+/// The command that writes the file of the player or of one of its profiles.
+const USER_SAVE: &str = "setting.user.save";
+
+/// The field of `setting.user_save_delay_ms` in `FileSettings`.
+const USER_SAVE_DELAY_FIELD: FieldIndex = FieldIndex(4);
+
+/// Nanoseconds in a millisecond.
+const NS_PER_MS: u64 = 1_000_000;
+
+/// A file of the player to write: the file of the user (`profile` empty) or that of one user
+/// profile, `setting.user_save_delay_ms` after the last change of its values.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct UserSave {
+    /// The profile; `None` for the file of the user.
+    pub profile: Option<UserProfileId>,
+    /// When its file is due.
+    pub due: Nanos,
+    /// The count of changes of its values: a write that copied an older count leaves it due.
+    pub generation: u64,
+    /// Whether its write runs: one at a time.
+    pub writing: bool,
+}
+
+/// The topics the service emits, found once per service batch in the registry of commands:
+/// their identity there, when one has a subscriber.
+#[derive(Clone, Copy, Default)]
+struct Listened {
+    changed: Option<TopicId>,
+    pending: Option<TopicId>,
+    file: Option<TopicId>,
+    fact: Option<TopicId>,
+}
+
+/// The state lent to the service batch of the main track.
+pub struct SettingsService {
+    registry: SettingsRegistry,
+    /// The entries that come from no command: facts, reloads, bounded by
+    /// `setting.queue_capacity`.
+    batch: SettingsBatch,
+    out: VersionOut,
+    compiler: Option<ProfileCompiler>,
+    /// The local source by which the service calls `setting.user.save`.
+    saves: CallSource,
+    users: Vec<UserSave>,
+    /// The profiles the registry posed itself, taken from it at the end of each entry.
+    posed: Vec<UserProfileId>,
+    /// The events of the pass besides `setting.changed`, emitted with it at its close.
+    events: Vec<(TopicId, Words)>,
+    listened: Listened,
+    now: Nanos,
+    open: bool,
+}
+
+impl SettingsService {
+    /// The service of `registry`, frozen, with the compiler of its profiles and the source of
+    /// calls the facade gives it.
+    pub fn new(registry: SettingsRegistry, compiler: ProfileCompiler, saves: CallSource) -> Self {
+        Self {
+            registry,
+            batch: SettingsBatch::new(),
+            out: VersionOut::new(),
+            compiler: Some(compiler),
+            saves,
+            users: Vec::new(),
+            posed: Vec::new(),
+            events: Vec::new(),
+            listened: Listened::default(),
+            now: Nanos(0),
+            open: false,
+        }
+    }
+
+    /// The registry, to read: what a command that observes reads at S2.
+    pub fn registry(&self) -> &SettingsRegistry {
+        &self.registry
+    }
+
+    /// The registry, to write outside a pass entry: `track_born`, `track_removed`, `impose`
+    /// at S2.
+    pub fn registry_mut(&mut self) -> &mut SettingsRegistry {
+        &mut self.registry
+    }
+
+    /// The start of a service batch, at `now`: which topics of the domain have a subscriber.
+    pub fn begin_lot(&mut self, now: Nanos, commands: &Registry) {
+        self.now = now;
+        let mut listened = Listened::default();
+        for (decl, subscribers) in commands.topic_decls() {
+            if subscribers == 0 {
+                continue;
+            }
+            let slot = match decl.name {
+                name if name == SETTING_CHANGED.name => &mut listened.changed,
+                name if name == PENDING_CHANGED.name => &mut listened.pending,
+                name if name == FILE_CHANGED.name => &mut listened.file,
+                name if name == FACT_CHANGED.name => &mut listened.fact,
+                _ => continue,
+            };
+            *slot = commands.topic(decl.name);
+        }
+        self.listened = listened;
+    }
+
+    /// Adds an entry that comes from no command (facts, a target reloaded), applied at the next
+    /// S1. Past `setting.queue_capacity` waiting entries, the entry is given back: its sender
+    /// tries again at a later batch.
+    pub fn push(&mut self, entry: SettingsEntry) -> Result<(), SettingsEntry> {
+        let capacity = usize::try_from(self.file_settings_field(8)).unwrap_or(usize::MAX);
+        if self.batch.entries.len() >= capacity {
+            return Err(entry);
+        }
+        self.batch.push(0, entry);
+        Ok(())
+    }
+
+    /// Takes back a buffer a world applied: its former texts go to be freed off the frame.
+    pub fn give_back(&mut self, delta: TrackDelta) {
+        self.batch.give_back(delta);
+    }
+
+    /// Takes back a version whose buffers were not all handed out (no world took them).
+    pub fn give_back_version(&mut self, version: SettingsVersion) {
+        self.batch.give_back_version(version);
+    }
+
+    /// Node S1: applies the entries that wait and the facts whose wait is over, in a pass
+    /// opened for them. Their answers are in `replies`.
+    pub fn apply_waiting(&mut self) {
+        let due = self
+            .registry
+            .next_fact_due()
+            .is_some_and(|due| due <= self.now);
+        if self.batch.entries.is_empty() && !due {
+            return;
+        }
+        self.open_pass();
+        let mut entries = core::mem::take(&mut self.batch.entries);
+        for (invocation, entry) in entries.drain(..) {
+            let outcome = self.apply(invocation, entry);
+            self.out.replies.push(SettingsReply {
+                invocation,
+                outcome,
+            });
+        }
+        // The list keeps its capacity for the next batch.
+        self.batch.entries = entries;
+    }
+
+    /// Node S2: applies the entry of a command in the pass and answers it at once. A write of
+    /// the user source marks the file of its profile to write.
+    pub fn apply(&mut self, invocation: u64, entry: SettingsEntry) -> ReplyOutcome {
+        self.open_pass();
+        let user = user_target(&entry);
+        let reload = match &entry {
+            SettingsEntry::Reloaded(reloaded) => Some(reloaded.target),
+            _ => None,
+        };
+        let file = match &entry {
+            SettingsEntry::SwapSource(prepared) => Some((
+                prepared.layer,
+                prepared.snapshot.origin.as_ref().map(|origin| {
+                    let mut head = [0_u8; 8];
+                    head.copy_from_slice(&origin.content.0[..8]);
+                    head
+                }),
+            )),
+            _ => None,
+        };
+        let outcome = self.registry.apply_entry(invocation, entry, &mut self.out);
+        match &outcome {
+            ReplyOutcome::Written(Ok(written))
+                if written.status == WriteStatus::Done && !written.dry_run =>
+            {
+                if let Some(target) = written.pending {
+                    self.note(
+                        self.listened.pending,
+                        pending_words(Some(written.key), PendingState::Waiting, target, 1),
+                    );
+                }
+                if let Some(profiles) = user {
+                    self.mark_users(profiles);
+                }
+            }
+            ReplyOutcome::Cleared(Ok(cleared)) if cleared.removed > 0 => {
+                if let Some(profiles) = user {
+                    self.mark_users(profiles);
+                }
+            }
+            ReplyOutcome::Reloaded { applied } if *applied > 0 => {
+                if let Some(target) = reload {
+                    self.note(
+                        self.listened.pending,
+                        pending_words(None, PendingState::Applied, target, *applied),
+                    );
+                }
+            }
+            ReplyOutcome::Swapped(swapped) => {
+                if let Some((layer, content)) = file {
+                    self.note(
+                        self.listened.file,
+                        file_words(layer, content, swapped.changed),
+                    );
+                }
+            }
+            ReplyOutcome::Facts(facts) if facts.applied > 0 || facts.waiting > 0 => {
+                self.note(self.listened.fact, fact_words(facts.applied, facts.waiting));
+            }
+            _ => {}
+        }
+        self.take_posed();
+        outcome
+    }
+
+    /// The end of node S2: the one version of the pass, if anything changed, which the code of
+    /// the service batch deposits in the dated queue of each track; `setting.changed` and the
+    /// other events of the pass go to their subscribers. `None` when no pass is open.
+    pub fn close_pass(&mut self, commands: &Registry) -> Option<SettingsVersion> {
+        if !self.open {
+            return None;
+        }
+        self.open = false;
+        let version = self.registry.close_pass(&mut self.out);
+        self.take_posed();
+        if let Some(topic) = self.listened.changed {
+            for event in &self.out.events {
+                let track = match event.target {
+                    Some(PublishTarget::Track(track)) => track,
+                    _ => MAIN_TRACK,
+                };
+                commands.emit(
+                    topic,
+                    track,
+                    TickIndex(0),
+                    InvocationId::NONE,
+                    setting_changed_words(event),
+                );
+            }
+        }
+        for (topic, words) in self.events.drain(..) {
+            commands.emit(topic, MAIN_TRACK, TickIndex(0), InvocationId::NONE, words);
+        }
+        version
+    }
+
+    /// The answers of the entries applied by S1 since the last pass opened.
+    pub fn replies(&self) -> &[SettingsReply] {
+        &self.out.replies
+    }
+
+    /// Node S3: the ranks of the sets whose common values the pass changed: the modules'
+    /// `settings_changed`.
+    pub fn take_changed_sets(&mut self) -> &[usize] {
+        &self.out.changed_sets
+    }
+
+    /// Node S5, off the step: frees what the passes released.
+    pub fn free_released(&mut self) {
+        self.out.free_released();
+    }
+
+    /// When the service next has work without any entry: a fact that settles, a file of the
+    /// player to write.
+    pub fn next_due(&self) -> Option<Nanos> {
+        let save = self
+            .users
+            .iter()
+            .filter(|save| !save.writing)
+            .map(|save| save.due)
+            .min();
+        match (self.registry.next_fact_due(), save) {
+            (Some(fact), Some(save)) => Some(fact.min(save)),
+            (fact, save) => fact.or(save),
+        }
+    }
+
+    /// Node S1: calls `setting.user.save` for each file of the player that is due and not being
+    /// written, through the service's own source of calls. A call refused at once is tried
+    /// again `setting.user_save_delay_ms` later.
+    pub fn start_due_saves(&mut self, commands: &Registry, now: Nanos) {
+        let delay = self.save_delay();
+        for at in 0..self.users.len() {
+            let save = self.users[at];
+            if save.writing || save.due > now {
+                continue;
+            }
+            let args = match save.profile {
+                Some(profile) => format!("{{\"profile\":\"{}\"}}", profile.0.as_str()),
+                None => String::from("{}"),
+            };
+            let ticket = commands.call(&mut self.saves, CallRequest::json(USER_SAVE, &args));
+            let refused = match ticket {
+                CallTicket::Ready(envelope) => envelope.status == Status::Failed,
+                CallTicket::Queued(_) => false,
+            };
+            if let Some(held) = self.users.get_mut(at) {
+                if refused {
+                    held.due = Nanos(now.0.saturating_add(delay));
+                } else {
+                    held.writing = true;
+                }
+            }
+        }
+    }
+
+    /// The files of the player to write, and those being written.
+    pub fn user_saves(&self) -> &[UserSave] {
+        &self.users
+    }
+
+    /// The values of `profile` changed (`None`: the file of the user): its file is due
+    /// `setting.user_save_delay_ms` from now, the delay starting again at each change.
+    pub fn mark_user_changed(&mut self, profile: Option<UserProfileId>) {
+        let due = Nanos(self.now.0.saturating_add(self.save_delay()));
+        match self.users.iter_mut().find(|save| save.profile == profile) {
+            Some(save) => {
+                save.generation += 1;
+                save.due = due;
+            }
+            None => self.users.push(UserSave {
+                profile,
+                due,
+                generation: 1,
+                writing: false,
+            }),
+        }
+    }
+
+    /// The count of changes of `profile`, which the write copies with its source.
+    pub fn user_generation(&self, profile: Option<UserProfileId>) -> u64 {
+        self.users
+            .iter()
+            .find(|save| save.profile == profile)
+            .map_or(0, |save| save.generation)
+    }
+
+    /// The write of `profile` ended, made from its values at `generation`: written if nothing
+    /// changed since, due again otherwise; a write that failed leaves it due.
+    pub fn user_saved(&mut self, profile: Option<UserProfileId>, generation: u64, written: bool) {
+        let Some(at) = self.users.iter().position(|save| save.profile == profile) else {
+            return;
+        };
+        if written && self.users[at].generation == generation {
+            self.users.swap_remove(at);
+        } else if let Some(save) = self.users.get_mut(at) {
+            save.writing = false;
+        }
+    }
+
+    /// The compiler of the profiles, taken by a work on the files of the author: one at a
+    /// time; `None` while one runs.
+    pub fn take_compiler(&mut self) -> Option<ProfileCompiler> {
+        self.compiler.take()
+    }
+
+    /// The compiler given back by the pose of the work that took it.
+    pub fn give_back_compiler(&mut self, compiler: ProfileCompiler) {
+        self.compiler = Some(compiler);
+    }
+
+    /// Opens the pass of the batch, once.
+    fn open_pass(&mut self) {
+        if self.open {
+            return;
+        }
+        self.open = true;
+        self.events.clear();
+        let subscribed = self.listened.changed.is_some();
+        self.registry.open_pass(self.now, subscribed, &mut self.out);
+        // The buffers the worlds applied since come back, their capacity reused.
+        self.registry.recycle(&mut self.batch, &mut self.out);
+    }
+
+    /// Keeps an event for the close of the pass, when its topic has a subscriber.
+    fn note(&mut self, topic: Option<TopicId>, words: Words) {
+        if let Some(topic) = topic {
+            self.events.push((topic, words));
+        }
+    }
+
+    /// The profiles the registry posed itself are to be written.
+    fn take_posed(&mut self) {
+        self.registry.take_users_posed(&mut self.posed);
+        while let Some(profile) = self.posed.pop() {
+            self.mark_user_changed(Some(profile));
+        }
+    }
+
+    /// Marks the files of `profiles` to write.
+    fn mark_users(&mut self, profiles: UserTargets) {
+        match profiles {
+            UserTargets::One(profile) => self.mark_user_changed(profile),
+            UserTargets::Every => {
+                self.mark_user_changed(None);
+                for at in 0..self.registry.users.len() {
+                    if let Some(crate::registry::ContextName::User(id)) =
+                        self.registry.users.get(at).map(|context| context.name)
+                    {
+                        self.mark_user_changed(Some(id));
+                    }
+                }
+            }
+        }
+    }
+
+    /// `setting.user_save_delay_ms`, in nanoseconds.
+    fn save_delay(&self) -> u64 {
+        self.file_settings_field(USER_SAVE_DELAY_FIELD.0)
+            .saturating_mul(NS_PER_MS)
+    }
+
+    /// A field of `FileSettings` as the registry runs it; its default when the set is not
+    /// declared.
+    fn file_settings_field(&self, field: u16) -> u64 {
+        let index = FieldIndex(field);
+        self.registry
+            .current(&FILE_SET, None)
+            .map_or_else(
+                || crate::decl::SettingSetValue::read(&FileSettings::default(), index),
+                |set| set.read(index),
+            )
+            .as_unsigned()
+            .unwrap_or_default()
+    }
+}
+
+/// The files of the player an entry of the user source writes to.
+#[derive(Clone, Copy)]
+enum UserTargets {
+    /// The file of the user (`None`) or of one profile.
+    One(Option<UserProfileId>),
+    /// The file of the user and every profile: a clear by prefix or of everything.
+    Every,
+}
+
+/// The files of the player `entry` changes, when it writes or clears the user source.
+fn user_target(entry: &SettingsEntry) -> Option<UserTargets> {
+    let of_target = |target: &SettingTarget| {
+        let address = match target {
+            SettingTarget::Ref(_, address) => *address,
+            SettingTarget::Name(text) => split_address(text).ok()?.1,
+        };
+        match address {
+            Address::User(profile) => Some(UserTargets::One(Some(profile))),
+            Address::Common => Some(UserTargets::One(None)),
+            Address::Track(_) | Address::Output(_) => None,
+        }
+    };
+    match entry {
+        SettingsEntry::Write(request) if request.source == Source::User && !request.dry_run => {
+            of_target(&request.target)
+        }
+        SettingsEntry::Clear(request) if request.source == Source::User => match &request.what {
+            ClearWhat::One(target) => of_target(target),
+            ClearWhat::Prefix(_) | ClearWhat::All => Some(UserTargets::Every),
+        },
+        _ => None,
+    }
+}

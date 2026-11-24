@@ -54,11 +54,19 @@ t3dd_settings_macros = { path = "../t3dd_settings_macros" }
 t3dd_command = { path = "../t3dd_command" }
 toml_edit = { workspace = true, optional = true }
 zmij = { workspace = true }
+# The commands (lot L4a, DEC-234): the schema of the settings, written by the writer of schemas
+# of `t3dd_command`, as a JSON value.
+serde_json = { workspace = true }
 
 # For the tests only, never in what the crate ships: counts the allocations of one thread,
 # for the test that proves the settings task allocates nothing in a steady state.
 [dev-dependencies]
 allocation-counter = { workspace = true }
+# The tests of the schema (lot L4a, DEC-234): a validator of JSON Schema, to check that the
+# schema says what the validation does; and the level "texts" of the reflection, for the
+# descriptions the schema and the manual carry.
+jsonschema = { workspace = true }
+t3dd_reflect = { path = "../t3dd_reflect", features = ["descriptions"] }
 
 [lints]
 workspace = true
