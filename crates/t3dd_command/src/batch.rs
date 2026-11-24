@@ -11,7 +11,7 @@ use core::sync::atomic::Ordering;
 use std::borrow::Cow;
 
 use serde_json::Value;
-use t3dd_reflect::{FieldFlags, ValueToSerde, value_as};
+use t3dd_reflect::{ValueToSerde, value_as};
 
 use crate::codes;
 use crate::context::{CallSite, ControlCtx, DestroyCtx, EditCtx, ObserveCtx, with_resource_mut};
@@ -22,7 +22,6 @@ use crate::error::{CommandError, built};
 use crate::gate::{CallRequest, CallTicket};
 use crate::history::OpenDocuments;
 use crate::ids::{BatchId, StepGroup, StepScope};
-use crate::reflected::reflected_struct;
 use crate::registry::Registry;
 use crate::settings::LiveSettings;
 
@@ -38,75 +37,90 @@ const STEP_KEY: &str = "$step";
 /// The key of the JSON pointer of a reference.
 const POINTER_KEY: &str = "pointer";
 
-reflected_struct! {
-    /// The arguments of `command.call`.
-    pub struct CallByNameArgs = "command.call_args" {
-        /// The command to call.
-        pub name: String [.with_length(1, 64)],
-        /// Its arguments, a JSON object.
-        pub args: String,
-        /// A dry run: the plan, nothing applied.
-        pub dry_run: bool,
-        /// How long to wait for a job, in milliseconds.
-        pub wait_ms: u32,
-        /// The key of request: a call sent again with the same key answers the first result.
-        pub request_key: Option<String> [.with_length(1, 128)],
-    }
+/// The arguments of `command.call`.
+#[crate::command_args]
+#[reflect(name = "command.call_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CallByNameArgs {
+    /// The command to call.
+    #[reflect(length(1..=64))]
+    pub name: String,
+    /// Its arguments, a JSON object.
+    pub args: String,
+    /// A dry run: the plan, nothing applied.
+    pub dry_run: bool,
+    /// How long to wait for a job, in milliseconds.
+    pub wait_ms: u32,
+    /// The key of request: a call sent again with the same key answers the first result.
+    #[reflect(length(1..=128))]
+    pub request_key: Option<String>,
 }
 
-reflected_struct! {
-    /// One step of a batch.
-    pub struct BatchStep = "command.batch_step" {
-        /// The command.
-        pub name: String [.with_length(1, 64)],
-        /// Its arguments, a JSON object; a value `{"$step": n, "pointer": "/p"}` cites
-        /// the result of the step `n`, before this one.
-        pub args: String,
-    }
+/// One step of a batch.
+#[crate::command_result]
+#[reflect(name = "command.batch_step", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BatchStep {
+    /// The command.
+    #[reflect(length(1..=64))]
+    pub name: String,
+    /// Its arguments, a JSON object; a value `{"$step": n, "pointer": "/p"}` cites
+    /// the result of the step `n`, before this one.
+    pub args: String,
 }
 
-reflected_struct! {
-    /// The arguments of `command.run_batch`.
-    pub struct BatchArgs = "command.batch_args" {
-        /// The steps, in order; at most `command.batch_max_steps`.
-        pub steps: Vec<BatchStep>,
-        /// All or nothing: a failure undoes the steps already applied.
-        pub atomic: bool,
-        /// Stop at the first failure (always so when atomic).
-        pub stop_on_error: bool,
-        /// The steps whose results are given back, by number; every step when empty.
-        pub returned as "return": Vec<u32>,
-    }
+/// The arguments of `command.run_batch`.
+#[crate::command_args]
+#[reflect(name = "command.batch_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BatchArgs {
+    /// The steps, in order; at most `command.batch_max_steps`.
+    pub steps: Vec<BatchStep>,
+    /// All or nothing: a failure undoes the steps already applied.
+    pub atomic: bool,
+    /// Stop at the first failure (always so when atomic).
+    pub stop_on_error: bool,
+    /// The steps whose results are given back, by number; every step when empty.
+    #[reflect(rename = "return")]
+    pub returned: Vec<u32>,
 }
 
-reflected_struct! {
-    /// What one step of a batch did.
-    pub struct BatchStepResult = "command.batch_step_result" {
-        /// The number of the step.
-        pub step: u32,
-        /// Its command.
-        pub name: String [.with_flags(FieldFlags::TRUSTED)],
-        /// `done`, `unchanged`, `failed`, or `rolled_back`.
-        pub status: String [.with_flags(FieldFlags::TRUSTED)],
-        /// The code of its error, when failed.
-        pub error: String [.with_flags(FieldFlags::TRUSTED)],
-        /// Its result, JSON.
-        pub result: String [.with_flags(FieldFlags::UNTRUSTED)],
-    }
+/// What one step of a batch did.
+#[crate::command_result]
+#[reflect(name = "command.batch_step_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BatchStepResult {
+    /// The number of the step.
+    pub step: u32,
+    /// Its command.
+    #[reflect(trusted)]
+    pub name: String,
+    /// `done`, `unchanged`, `failed`, or `rolled_back`.
+    #[reflect(trusted)]
+    pub status: String,
+    /// The code of its error, when failed.
+    #[reflect(trusted)]
+    pub error: String,
+    /// Its result, JSON.
+    #[reflect(untrusted)]
+    pub result: String,
 }
 
-reflected_struct! {
-    /// What a batch did.
-    pub struct BatchResult = "command.batch_result" {
-        /// `done`, `partial` (a step failed, the others kept), or `rolled_back`.
-        pub status: String [.with_flags(FieldFlags::TRUSTED)],
-        /// The group of its steps: `history.undo {group}` undoes them together.
-        pub group: u64 [.with_range(crate::commands::COUNTER_RANGE)],
-        /// The steps applied.
-        pub applied: u32,
-        /// The steps asked by `return`.
-        pub steps: Vec<BatchStepResult>,
-    }
+/// What a batch did.
+#[crate::command_result]
+#[reflect(name = "command.batch_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BatchResult {
+    /// `done`, `partial` (a step failed, the others kept), or `rolled_back`.
+    #[reflect(trusted)]
+    pub status: String,
+    /// The group of its steps: `history.undo {group}` undoes them together.
+    #[reflect(range(0..=9_007_199_254_740_992))]
+    pub group: u64,
+    /// The steps applied.
+    pub applied: u32,
+    /// The steps asked by `return`.
+    pub steps: Vec<BatchStepResult>,
 }
 
 /// The arguments of a command that carries arguments of other commands, with every nested

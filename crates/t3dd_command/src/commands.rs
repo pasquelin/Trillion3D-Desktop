@@ -7,20 +7,20 @@
 
 /// The commands and topics of the foundation this crate owns.
 pub use declared::SET as CORE_SET;
-pub(crate) use declared::{COUNTER_RANGE, NODE1_READS, event_page, track_of};
 /// The results the tests of the crate read.
 #[cfg(test)]
 pub(crate) use declared::{
     CallList, EventPage, GestureList, HistoryPage, JobList, ListResult, PlayerList,
 };
 pub use declared::{JobReport, NoArgs, NoResult};
+pub(crate) use declared::{NODE1_READS, event_page, track_of};
 
 #[crate::command_set]
 mod declared {
     use core::sync::atomic::AtomicU32;
 
     use t3dd_base::{PlayerId, TrackId};
-    use t3dd_reflect::{FieldFlags, NumericRange, Reflect};
+    use t3dd_reflect::Reflect;
 
     use crate::codes;
     use crate::context::{ControlCtx, EditCtx, JobCtx, ObserveCtx, PersistCtx};
@@ -32,16 +32,8 @@ mod declared {
     use crate::ids::{DocumentId, JobId, StepNumber};
     use crate::persist::{self, StoragePath};
     use crate::play::{PlayerKnown, PlayerTable};
-    use crate::reflected::{reflected_choice, reflected_struct};
     use crate::registry::Registry;
     use crate::settings::LiveSettings;
-
-    /// The range of a counter given in arguments (an event, a step, a batch, a gesture): it
-    /// never passes 2⁵³, so it is a JSON number, as the schema says.
-    pub(crate) const COUNTER_RANGE: NumericRange = NumericRange::Unsigned {
-        min: 0,
-        max: 1 << 53,
-    };
 
     /// The track named by a number, or the main one.
     pub(crate) fn track_of(track: Option<u32>) -> TrackId {
@@ -58,62 +50,73 @@ mod declared {
         }
     }
 
-    reflected_struct! {
-        /// No argument.
-        pub struct NoArgs = "command.no_args" {}
+    /// No argument.
+    #[crate::command_args]
+    #[reflect(name = "command.no_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct NoArgs {}
+
+    /// No result beyond the status.
+    #[crate::command_result]
+    #[reflect(name = "command.no_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct NoResult {}
+
+    /// The arguments of `command.list`.
+    #[crate::command_args]
+    #[reflect(name = "command.list_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct ListArgs {
+        /// Only the commands of this domain.
+        pub domain: Option<String>,
+        /// Only the commands of this module.
+        pub module: Option<String>,
+        /// Only the commands of this class of effect.
+        pub effect: Option<String>,
+        /// Only the commands available now.
+        pub available_only: bool,
+        /// The rank to start at, from a previous page.
+        pub cursor: u32,
+        /// The size of the page; `command.list_limit` when 0, at most `command.list_limit_max`.
+        pub limit: u32,
     }
 
-    reflected_struct! {
-        /// No result beyond the status.
-        pub struct NoResult = "command.no_result" {}
+    /// One entry of the index.
+    #[crate::command_result]
+    #[reflect(name = "command.index_entry", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct IndexEntry {
+        /// The name.
+        #[reflect(trusted)]
+        pub name: String,
+        /// One line.
+        #[reflect(trusted)]
+        pub summary: String,
+        /// The class of effect.
+        #[reflect(trusted)]
+        pub effect: String,
+        /// When it is applied.
+        #[reflect(trusted)]
+        pub phase: String,
+        /// Its module; empty for the foundation.
+        #[reflect(trusted)]
+        pub module: String,
+        /// Whether it is available now.
+        pub available: bool,
+        /// Why it is not: the code and the message its call would answer.
+        #[reflect(trusted)]
+        pub reason: String,
     }
 
-    reflected_struct! {
-        /// The arguments of `command.list`.
-        pub struct ListArgs = "command.list_args" {
-            /// Only the commands of this domain.
-            pub domain: Option<String>,
-            /// Only the commands of this module.
-            pub module: Option<String>,
-            /// Only the commands of this class of effect.
-            pub effect: Option<String>,
-            /// Only the commands available now.
-            pub available_only: bool,
-            /// The rank to start at, from a previous page.
-            pub cursor: u32,
-            /// The size of the page; `command.list_limit` when 0, at most `command.list_limit_max`.
-            pub limit: u32,
-        }
-    }
-
-    reflected_struct! {
-        /// One entry of the index.
-        pub struct IndexEntry = "command.index_entry" {
-            /// The name.
-            pub name: String [.with_flags(FieldFlags::TRUSTED)],
-            /// One line.
-            pub summary: String [.with_flags(FieldFlags::TRUSTED)],
-            /// The class of effect.
-            pub effect: String [.with_flags(FieldFlags::TRUSTED)],
-            /// When it is applied.
-            pub phase: String [.with_flags(FieldFlags::TRUSTED)],
-            /// Its module; empty for the foundation.
-            pub module: String [.with_flags(FieldFlags::TRUSTED)],
-            /// Whether it is available now.
-            pub available: bool,
-            /// Why it is not: the code and the message its call would answer.
-            pub reason: String [.with_flags(FieldFlags::TRUSTED)],
-        }
-    }
-
-    reflected_struct! {
-        /// A page of the index.
-        pub struct ListResult = "command.list_result" {
-            /// The entries.
-            pub commands: Vec<IndexEntry>,
-            /// The cursor of the next page; 0 at the end.
-            pub next_cursor: u32,
-        }
+    /// A page of the index.
+    #[crate::command_result]
+    #[reflect(name = "command.list_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct ListResult {
+        /// The entries.
+        pub commands: Vec<IndexEntry>,
+        /// The cursor of the next page; 0 at the end.
+        pub next_cursor: u32,
     }
 
     /// List the commands, a page of the index: name, summary, class, phase, module, availability.
@@ -197,34 +200,40 @@ mod declared {
         Ok(Applied::Done)
     }
 
-    reflected_struct! {
-        /// The arguments of `command.search`.
-        pub struct SearchArgs = "command.search_args" {
-            /// What the command does, in common words.
-            pub query: String [.with_length(1, 1024)],
-            /// The hits at most; `command.list_limit` when 0.
-            pub limit: u32,
-        }
+    /// The arguments of `command.search`.
+    #[crate::command_args]
+    #[reflect(name = "command.search_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct SearchArgs {
+        /// What the command does, in common words.
+        #[reflect(length(1..=1024))]
+        pub query: String,
+        /// The hits at most; `command.list_limit` when 0.
+        pub limit: u32,
     }
 
-    reflected_struct! {
-        /// One hit.
-        pub struct SearchHit = "command.search_hit" {
-            /// The name.
-            pub name: String [.with_flags(FieldFlags::TRUSTED)],
-            /// One line.
-            pub summary: String [.with_flags(FieldFlags::TRUSTED)],
-            /// Its score.
-            pub score: f64,
-        }
+    /// One hit.
+    #[crate::command_result]
+    #[reflect(name = "command.search_hit", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct SearchHit {
+        /// The name.
+        #[reflect(trusted)]
+        pub name: String,
+        /// One line.
+        #[reflect(trusted)]
+        pub summary: String,
+        /// Its score.
+        pub score: f64,
     }
 
-    reflected_struct! {
-        /// The hits, best first.
-        pub struct SearchResult = "command.search_result" {
-            /// The hits.
-            pub hits: Vec<SearchHit>,
-        }
+    /// The hits, best first.
+    #[crate::command_result]
+    #[reflect(name = "command.search_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct SearchResult {
+        /// The hits.
+        pub hits: Vec<SearchHit>,
     }
 
     /// Find commands by what they do, in common English words; best first.
@@ -260,20 +269,24 @@ mod declared {
         Ok(Applied::Done)
     }
 
-    reflected_struct! {
-        /// A name of a command.
-        pub struct NameArgs = "command.name_args" {
-            /// The name.
-            pub name: String [.with_length(1, 64)],
-        }
+    /// A name of a command.
+    #[crate::command_args]
+    #[reflect(name = "command.name_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct NameArgs {
+        /// The name.
+        #[reflect(length(1..=64))]
+        pub name: String,
     }
 
-    reflected_struct! {
-        /// A text in JSON made by the registry: a description, a catalogue, a script.
-        pub struct JsonText = "command.json_text" {
-            /// The JSON.
-            pub json: String [.with_flags(FieldFlags::TRUSTED)],
-        }
+    /// A text in JSON made by the registry: a description, a catalogue, a script.
+    #[crate::command_result]
+    #[reflect(name = "command.json_text", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct JsonText {
+        /// The JSON.
+        #[reflect(trusted)]
+        pub json: String,
     }
 
     /// Describe a command: schemas, details, examples, errors, class, phase, undo.
@@ -293,40 +306,48 @@ mod declared {
         Ok(Applied::Done)
     }
 
-    reflected_choice! {
-        /// The form of the catalogue.
-        pub enum CatalogFormat = "command.catalog_format" {
-            /// The compact index.
-            Index = "index",
-            /// Every description.
-            Full = "full",
-        }
+    /// The form of the catalogue.
+    #[crate::command_result]
+    #[reflect(name = "command.catalog_format", default)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    pub enum CatalogFormat {
+        /// The compact index.
+        #[default]
+        Index,
+        /// Every description.
+        Full,
     }
 
-    reflected_struct! {
-        /// The arguments of `command.get_catalog`.
-        pub struct CatalogArgs = "command.catalog_args" {
-            /// The form.
-            pub format: CatalogFormat,
-            /// Only the fingerprint.
-            pub fingerprint_only: bool,
-        }
+    /// The arguments of `command.get_catalog`.
+    #[crate::command_args]
+    #[reflect(name = "command.catalog_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct CatalogArgs {
+        /// The form.
+        pub format: CatalogFormat,
+        /// Only the fingerprint.
+        pub fingerprint_only: bool,
     }
 
-    reflected_struct! {
-        /// The catalogue and what it is.
-        pub struct CatalogResult = "command.catalog_result" {
-            /// The fingerprint.
-            pub fingerprint: String [.with_flags(FieldFlags::TRUSTED)],
-            /// The level of API.
-            pub api_level: u32,
-            /// `present` or `absent`.
-            pub texts: String [.with_flags(FieldFlags::TRUSTED)],
-            /// The modules present.
-            pub modules: Vec<String> [.with_flags(FieldFlags::TRUSTED)],
-            /// The catalogue, JSON; empty when only the fingerprint was asked.
-            pub catalog: String [.with_flags(FieldFlags::TRUSTED)],
-        }
+    /// The catalogue and what it is.
+    #[crate::command_result]
+    #[reflect(name = "command.catalog_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct CatalogResult {
+        /// The fingerprint.
+        #[reflect(trusted)]
+        pub fingerprint: String,
+        /// The level of API.
+        pub api_level: u32,
+        /// `present` or `absent`.
+        #[reflect(trusted)]
+        pub texts: String,
+        /// The modules present.
+        #[reflect(trusted)]
+        pub modules: Vec<String>,
+        /// The catalogue, JSON; empty when only the fingerprint was asked.
+        #[reflect(trusted)]
+        pub catalog: String,
     }
 
     /// Give the catalogue, index or full, with its fingerprint and its level of texts.
@@ -357,22 +378,23 @@ mod declared {
         Ok(Applied::Done)
     }
 
-    reflected_struct! {
-        /// What `command.status` counts.
-        pub struct StatusResult = "command.status_result" {
-            /// How many times the catalogue was built: once.
-            pub catalog_builds: u64,
-            /// Calls left for a later boundary by the budget.
-            pub deferred_by_budget: u64,
-            /// Commands that passed the budget alone.
-            pub slow_commands: u64,
-            /// Calls refused with `busy`.
-            pub busy_refusals: u64,
-            /// Envelopes waiting in the outbound queue.
-            pub outbound: u64,
-            /// Confirmations waiting.
-            pub confirmations: u64,
-        }
+    /// What `command.status` counts.
+    #[crate::command_result]
+    #[reflect(name = "command.status_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct StatusResult {
+        /// How many times the catalogue was built: once.
+        pub catalog_builds: u64,
+        /// Calls left for a later boundary by the budget.
+        pub deferred_by_budget: u64,
+        /// Commands that passed the budget alone.
+        pub slow_commands: u64,
+        /// Calls refused with `busy`.
+        pub busy_refusals: u64,
+        /// Envelopes waiting in the outbound queue.
+        pub outbound: u64,
+        /// Confirmations waiting.
+        pub confirmations: u64,
     }
 
     /// Count the queues, the deferred and slow commands, the builds of the catalogue.
@@ -394,24 +416,28 @@ mod declared {
         Ok(Applied::Done)
     }
 
-    reflected_struct! {
-        /// One time base.
-        pub struct TimeBaseEntry = "command.time_base_entry" {
-            /// Its name.
-            pub name: String [.with_flags(FieldFlags::TRUSTED)],
-            /// The rate of its instants.
-            pub rate: String [.with_flags(FieldFlags::TRUSTED)],
-            /// Whether it is a source of time codes.
-            pub timecode: bool,
-        }
+    /// One time base.
+    #[crate::command_result]
+    #[reflect(name = "command.time_base_entry", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct TimeBaseEntry {
+        /// Its name.
+        #[reflect(trusted)]
+        pub name: String,
+        /// The rate of its instants.
+        #[reflect(trusted)]
+        pub rate: String,
+        /// Whether it is a source of time codes.
+        pub timecode: bool,
     }
 
-    reflected_struct! {
-        /// The time bases registered.
-        pub struct TimeBaseList = "command.time_base_list" {
-            /// The bases.
-            pub bases: Vec<TimeBaseEntry>,
-        }
+    /// The time bases registered.
+    #[crate::command_result]
+    #[reflect(name = "command.time_base_list", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct TimeBaseList {
+        /// The bases.
+        pub bases: Vec<TimeBaseEntry>,
     }
 
     /// List the time bases registered: sequences, audio clocks, sources of time codes.
@@ -437,26 +463,33 @@ mod declared {
         Ok(Applied::Done)
     }
 
-    reflected_struct! {
-        /// What the host says of itself.
-        pub struct SessionInfo = "session.info_result" {
-            /// The kind of host.
-            pub host: String [.with_flags(FieldFlags::TRUSTED)],
-            /// Its profile.
-            pub profile: String [.with_flags(FieldFlags::TRUSTED)],
-            /// The output of its preparation: `development`, `test` or `production`.
-            pub output: String [.with_flags(FieldFlags::TRUSTED)],
-            /// Its capabilities.
-            pub capabilities: Vec<String> [.with_flags(FieldFlags::TRUSTED)],
-            /// The level of API.
-            pub api_level: u32,
-            /// The fingerprint of the catalogue.
-            pub catalog: String [.with_flags(FieldFlags::TRUSTED)],
-            /// The generation of the catalogue.
-            pub generation: u64,
-            /// The conventions of the arguments.
-            pub conventions: Vec<String> [.with_flags(FieldFlags::TRUSTED)],
-        }
+    /// What the host says of itself.
+    #[crate::command_result]
+    #[reflect(name = "session.info_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct SessionInfo {
+        /// The kind of host.
+        #[reflect(trusted)]
+        pub host: String,
+        /// Its profile.
+        #[reflect(trusted)]
+        pub profile: String,
+        /// The output of its preparation: `development`, `test` or `production`.
+        #[reflect(trusted)]
+        pub output: String,
+        /// Its capabilities.
+        #[reflect(trusted)]
+        pub capabilities: Vec<String>,
+        /// The level of API.
+        pub api_level: u32,
+        /// The fingerprint of the catalogue.
+        #[reflect(trusted)]
+        pub catalog: String,
+        /// The generation of the catalogue.
+        pub generation: u64,
+        /// The conventions of the arguments.
+        #[reflect(trusted)]
+        pub conventions: Vec<String>,
     }
 
     /// The conventions of the data of the arguments, as `session.info` gives them.
@@ -487,44 +520,54 @@ mod declared {
         Ok(Applied::Done)
     }
 
-    reflected_struct! {
-        /// The arguments of `session.list_calls`.
-        pub struct CallsArgs = "session.calls_args" {
-            /// The track; the main one when absent.
-            pub track: Option<u32> [.with_range(NumericRange::Unsigned { min: 0, max: 65_535 })],
-            /// The calls after this number of the record (`next` of a previous page).
-            pub from: Option<u64> [.with_range(COUNTER_RANGE)],
-            /// The size of the page; `command.list_limit` when 0, at most `command.list_limit_max`.
-            pub limit: u32,
-        }
+    /// The arguments of `session.list_calls`.
+    #[crate::command_args]
+    #[reflect(name = "session.calls_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct CallsArgs {
+        /// The track; the main one when absent.
+        #[reflect(range(0..=65_535))]
+        pub track: Option<u32>,
+        /// The calls after this number of the record (`next` of a previous page).
+        #[reflect(range(0..=9_007_199_254_740_992))]
+        pub from: Option<u64>,
+        /// The size of the page; `command.list_limit` when 0, at most `command.list_limit_max`.
+        pub limit: u32,
     }
 
-    reflected_struct! {
-        /// One applied call.
-        pub struct CallEntry = "session.call_entry" {
-            /// Its number.
-            pub invocation: String [.with_flags(FieldFlags::TRUSTED)],
-            /// The command.
-            pub name: String [.with_flags(FieldFlags::TRUSTED)],
-            /// The step.
-            pub tick: u64,
-            /// Its rank at that step.
-            pub rank: u32,
-            /// Its status.
-            pub status: String [.with_flags(FieldFlags::TRUSTED)],
-        }
+    /// One applied call.
+    #[crate::command_result]
+    #[reflect(name = "session.call_entry", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct CallEntry {
+        /// Its number.
+        #[reflect(trusted)]
+        pub invocation: String,
+        /// The command.
+        #[reflect(trusted)]
+        pub name: String,
+        /// The step.
+        pub tick: u64,
+        /// Its rank at that step.
+        pub rank: u32,
+        /// Its status.
+        #[reflect(trusted)]
+        pub status: String,
     }
 
-    reflected_struct! {
-        /// The calls applied.
-        pub struct CallList = "session.call_list" {
-            /// The calls.
-            pub calls: Vec<CallEntry>,
-            /// The number to read after for the next page: `from` of the next call.
-            pub next: u64 [.with_range(COUNTER_RANGE)],
-            /// The calls the ring of the record lost before this page could read them.
-            pub missed: u64 [.with_range(COUNTER_RANGE)],
-        }
+    /// The calls applied.
+    #[crate::command_result]
+    #[reflect(name = "session.call_list", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct CallList {
+        /// The calls.
+        pub calls: Vec<CallEntry>,
+        /// The number to read after for the next page: `from` of the next call.
+        #[reflect(range(0..=9_007_199_254_740_992))]
+        pub next: u64,
+        /// The calls the ring of the record lost before this page could read them.
+        #[reflect(range(0..=9_007_199_254_740_992))]
+        pub missed: u64,
     }
 
     /// List the calls applied on a track, in their total order.
@@ -573,20 +616,23 @@ mod declared {
         Ok(Applied::Done)
     }
 
-    reflected_struct! {
-        /// A script, given whole.
-        pub struct ScriptArgs = "script.args" {
-            /// The script, `t3dd.script.v1`.
-            pub script: String,
-        }
+    /// A script, given whole.
+    #[crate::command_args]
+    #[reflect(name = "script.args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct ScriptArgs {
+        /// The script, `t3dd.script.v1`.
+        pub script: String,
     }
 
-    reflected_struct! {
-        /// The errors of a script, by line.
-        pub struct ScriptErrors = "script.errors" {
-            /// One line per error: its number, its code, its message.
-            pub errors: Vec<String> [.with_flags(FieldFlags::UNTRUSTED)],
-        }
+    /// The errors of a script, by line.
+    #[crate::command_result]
+    #[reflect(name = "script.errors", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct ScriptErrors {
+        /// One line per error: its number, its code, its message.
+        #[reflect(untrusted)]
+        pub errors: Vec<String>,
     }
 
     /// Check a script before running it: names, modules, arguments, by line.
@@ -610,37 +656,45 @@ mod declared {
         Ok(Applied::Done)
     }
 
-    reflected_struct! {
-        /// A job.
-        pub struct JobArgs = "job.args" {
-            /// The job, `<index>v<generation>`, or a checkpoint `<command>/<file>` to resume.
-            pub id: String [.with_length(1, 256)],
-            /// How long to wait, in milliseconds, at most `job.wait_max_ms`.
-            pub wait_ms: u32,
-        }
+    /// A job.
+    #[crate::command_args]
+    #[reflect(name = "job.args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct JobArgs {
+        /// The job, `<index>v<generation>`, or a checkpoint `<command>/<file>` to resume.
+        #[reflect(length(1..=256))]
+        pub id: String,
+        /// How long to wait, in milliseconds, at most `job.wait_max_ms`.
+        pub wait_ms: u32,
     }
 
-    reflected_struct! {
-        /// What a job is.
-        pub struct JobReport = "job.report" {
-            /// The job.
-            pub id: String [.with_flags(FieldFlags::TRUSTED)],
-            /// Its command.
-            pub command: String [.with_flags(FieldFlags::TRUSTED)],
-            /// `running`, `paused`, `finished`, `failed`, `cancelled`.
-            pub state: String [.with_flags(FieldFlags::TRUSTED)],
-            /// Its progress, in thousandths.
-            pub progress_permille: u32,
-            /// Its stage.
-            pub stage: u32,
-            /// The code of its error, when failed.
-            pub error: String [.with_flags(FieldFlags::TRUSTED)],
-            /// Its final envelope, JSON, when over.
-            pub result: String [.with_flags(FieldFlags::UNTRUSTED)],
-            /// For `job.cancel`: whether the job stopped (`false`: it had ended, or its end
-            /// was already posted).
-            pub stopped: bool,
-        }
+    /// What a job is.
+    #[crate::command_result]
+    #[reflect(name = "job.report", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct JobReport {
+        /// The job.
+        #[reflect(trusted)]
+        pub id: String,
+        /// Its command.
+        #[reflect(trusted)]
+        pub command: String,
+        /// `running`, `paused`, `finished`, `failed`, `cancelled`.
+        #[reflect(trusted)]
+        pub state: String,
+        /// Its progress, in thousandths.
+        pub progress_permille: u32,
+        /// Its stage.
+        pub stage: u32,
+        /// The code of its error, when failed.
+        #[reflect(trusted)]
+        pub error: String,
+        /// Its final envelope, JSON, when over.
+        #[reflect(untrusted)]
+        pub result: String,
+        /// For `job.cancel`: whether the job stopped (`false`: it had ended, or its end
+        /// was already posted).
+        pub stopped: bool,
     }
 
     fn job_id(text: &str) -> Result<JobId, CommandError> {
@@ -813,27 +867,30 @@ mod declared {
         plan_by_name(args)
     }
 
-    reflected_struct! {
-        /// The arguments of `job.list`.
-        pub struct JobListArgs = "job.list_args" {
-            /// The checkpoints found on the disk instead of the jobs of the process.
-            pub resumable: bool,
-            /// Only the jobs in this state (`running`, `paused`, `finishing`, `finished`,
-            /// `failed`, `cancelled`; for checkpoints, `resumable` or `stale`).
-            pub state: Option<String> [.with_length(1, 16)],
-            /// The rank to start at, from a previous page.
-            pub cursor: u32,
-        }
+    /// The arguments of `job.list`.
+    #[crate::command_args]
+    #[reflect(name = "job.list_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct JobListArgs {
+        /// The checkpoints found on the disk instead of the jobs of the process.
+        pub resumable: bool,
+        /// Only the jobs in this state (`running`, `paused`, `finishing`, `finished`,
+        /// `failed`, `cancelled`; for checkpoints, `resumable` or `stale`).
+        #[reflect(length(1..=16))]
+        pub state: Option<String>,
+        /// The rank to start at, from a previous page.
+        pub cursor: u32,
     }
 
-    reflected_struct! {
-        /// The jobs, or the checkpoints.
-        pub struct JobList = "job.list" {
-            /// One line per job or checkpoint; a page of at most `command.list_limit`.
-            pub jobs: Vec<JobReport>,
-            /// The cursor of the next page; 0 at the end.
-            pub next_cursor: u32,
-        }
+    /// The jobs, or the checkpoints.
+    #[crate::command_result]
+    #[reflect(name = "job.list", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct JobList {
+        /// One line per job or checkpoint; a page of at most `command.list_limit`.
+        pub jobs: Vec<JobReport>,
+        /// The cursor of the next page; 0 at the end.
+        pub next_cursor: u32,
     }
 
     /// List the jobs of the process, by state and page; or the checkpoints found on the disk.
@@ -888,24 +945,28 @@ mod declared {
         Ok(Applied::Done)
     }
 
-    reflected_struct! {
-        /// One topic.
-        pub struct TopicEntry = "event.topic_entry" {
-            /// Its name.
-            pub name: String [.with_flags(FieldFlags::TRUSTED)],
-            /// One line.
-            pub summary: String [.with_flags(FieldFlags::TRUSTED)],
-            /// Its subscribers.
-            pub subscribers: u32,
-        }
+    /// One topic.
+    #[crate::command_result]
+    #[reflect(name = "event.topic_entry", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct TopicEntry {
+        /// Its name.
+        #[reflect(trusted)]
+        pub name: String,
+        /// One line.
+        #[reflect(trusted)]
+        pub summary: String,
+        /// Its subscribers.
+        pub subscribers: u32,
     }
 
-    reflected_struct! {
+    /// The topics.
+    #[crate::command_result]
+    #[reflect(name = "event.topic_list", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct TopicList {
         /// The topics.
-        pub struct TopicList = "event.topic_list" {
-            /// The topics.
-            pub topics: Vec<TopicEntry>,
-        }
+        pub topics: Vec<TopicEntry>,
     }
 
     /// List the topics of events, their payloads and their subscribers.
@@ -930,49 +991,57 @@ mod declared {
         Ok(Applied::Done)
     }
 
-    reflected_struct! {
-        /// The arguments of `event.read`, `event.subscribe`, `event.unsubscribe`.
-        pub struct EventArgs = "event.args" {
-            /// The topics.
-            pub topics: Vec<String>,
-            /// The number to read after.
-            pub after: u64 [.with_range(COUNTER_RANGE)],
-            /// The events at most; `event.read_limit` when 0.
-            pub limit: u32,
-            /// Read a subscription of this connection from where it read last, instead of
-            /// `topics` after `after`.
-            pub subscription: Option<u64> [.with_range(COUNTER_RANGE)],
-            /// How long to wait for an event, in milliseconds, at most `event.read_wait_max_ms`.
-            pub wait_ms: u32,
-        }
+    /// The arguments of `event.read`, `event.subscribe`, `event.unsubscribe`.
+    #[crate::command_args]
+    #[reflect(name = "event.args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct EventArgs {
+        /// The topics.
+        pub topics: Vec<String>,
+        /// The number to read after.
+        #[reflect(range(0..=9_007_199_254_740_992))]
+        pub after: u64,
+        /// The events at most; `event.read_limit` when 0.
+        pub limit: u32,
+        /// Read a subscription of this connection from where it read last, instead of
+        /// `topics` after `after`.
+        #[reflect(range(0..=9_007_199_254_740_992))]
+        pub subscription: Option<u64>,
+        /// How long to wait for an event, in milliseconds, at most `event.read_wait_max_ms`.
+        pub wait_ms: u32,
     }
 
-    reflected_struct! {
-        /// One event.
-        pub struct EventEntry = "event.entry" {
-            /// Its global number.
-            pub seq: u64,
-            /// Its topic.
-            pub topic: String [.with_flags(FieldFlags::TRUSTED)],
-            /// Its track.
-            pub track: u32,
-            /// Its step.
-            pub tick: u64,
-            /// Its payload, as words.
-            pub payload: Vec<u64>,
-        }
+    /// One event.
+    #[crate::command_result]
+    #[reflect(name = "event.entry", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct EventEntry {
+        /// Its global number.
+        pub seq: u64,
+        /// Its topic.
+        #[reflect(trusted)]
+        pub topic: String,
+        /// Its track.
+        pub track: u32,
+        /// Its step.
+        pub tick: u64,
+        /// Its payload, as words.
+        pub payload: Vec<u64>,
     }
 
-    reflected_struct! {
-        /// What a read found.
-        pub struct EventPage = "event.page" {
-            /// The events.
-            pub events: Vec<EventEntry>,
-            /// The number to read after next time.
-            pub last: u64 [.with_range(COUNTER_RANGE)],
-            /// One line per gap: the topic and the events lost.
-            pub gaps: Vec<String> [.with_flags(FieldFlags::TRUSTED)],
-        }
+    /// What a read found.
+    #[crate::command_result]
+    #[reflect(name = "event.page", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct EventPage {
+        /// The events.
+        pub events: Vec<EventEntry>,
+        /// The number to read after next time.
+        #[reflect(range(0..=9_007_199_254_740_992))]
+        pub last: u64,
+        /// One line per gap: the topic and the events lost.
+        #[reflect(trusted)]
+        pub gaps: Vec<String>,
     }
 
     fn topics_of(
@@ -1082,20 +1151,24 @@ mod declared {
         )
     }
 
-    reflected_struct! {
-        /// A subscription.
-        pub struct SubscriptionResult = "event.subscription" {
-            /// Its number, for `event.read` and `event.unsubscribe`.
-            pub subscription: u64 [.with_range(COUNTER_RANGE)],
-        }
+    /// A subscription.
+    #[crate::command_result]
+    #[reflect(name = "event.subscription", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct SubscriptionResult {
+        /// Its number, for `event.read` and `event.unsubscribe`.
+        #[reflect(range(0..=9_007_199_254_740_992))]
+        pub subscription: u64,
     }
 
-    reflected_struct! {
-        /// The arguments of `event.unsubscribe`.
-        pub struct UnsubscribeArgs = "event.unsubscribe_args" {
-            /// The subscription.
-            pub subscription: u64 [.with_range(COUNTER_RANGE)],
-        }
+    /// The arguments of `event.unsubscribe`.
+    #[crate::command_args]
+    #[reflect(name = "event.unsubscribe_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct UnsubscribeArgs {
+        /// The subscription.
+        #[reflect(range(0..=9_007_199_254_740_992))]
+        pub subscription: u64,
     }
 
     /// Subscribe to topics: their events are kept for the readers.
@@ -1159,32 +1232,39 @@ mod declared {
         plan_by_name(args)
     }
 
-    reflected_struct! {
-        /// A token of confirmation.
-        pub struct TokenArgs = "confirmation.token_args" {
-            /// The token, hexadecimal.
-            pub token: String [.with_length(1, 32)],
-        }
+    /// A token of confirmation.
+    #[crate::command_args]
+    #[reflect(name = "confirmation.token_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct TokenArgs {
+        /// The token, hexadecimal.
+        #[reflect(length(1..=32))]
+        pub token: String,
     }
 
-    reflected_struct! {
-        /// The confirmations waiting.
-        pub struct ConfirmationList = "confirmation.list" {
-            /// The calls waiting.
-            pub confirmations: Vec<ConfirmationEntry>,
-        }
+    /// The confirmations waiting.
+    #[crate::command_result]
+    #[reflect(name = "confirmation.list", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct ConfirmationList {
+        /// The calls waiting.
+        pub confirmations: Vec<ConfirmationEntry>,
     }
 
-    reflected_struct! {
-        /// A call waiting for a person.
-        pub struct ConfirmationEntry = "confirmation.entry" {
-            /// Its token, hexadecimal.
-            pub token: String [.with_flags(FieldFlags::TRUSTED)],
-            /// Its command.
-            pub command: String [.with_flags(FieldFlags::TRUSTED)],
-            /// What it would do.
-            pub plan: String [.with_flags(FieldFlags::UNTRUSTED)],
-        }
+    /// A call waiting for a person.
+    #[crate::command_result]
+    #[reflect(name = "confirmation.entry", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct ConfirmationEntry {
+        /// Its token, hexadecimal.
+        #[reflect(trusted)]
+        pub token: String,
+        /// Its command.
+        #[reflect(trusted)]
+        pub command: String,
+        /// What it would do.
+        #[reflect(untrusted)]
+        pub plan: String,
     }
 
     /// List the confirmations that wait for a person.
@@ -1285,56 +1365,64 @@ mod declared {
         plan_by_name(args)
     }
 
-    reflected_struct! {
-        /// The arguments of `history.*`.
-        pub struct HistoryArgs = "history.args" {
-            /// The document, by its session handle.
-            pub document: String [.with_length(1, 32)],
-            /// A step: with `cascade`, undo down to it; alone, the selective path (blocked).
-            pub step: Option<u64> [.with_range(COUNTER_RANGE)],
-            /// Undo every step down to `step`.
-            pub cascade: bool,
-            /// Undo the steps of this author: blocked until the reading of the patents.
-            pub author: Option<String>,
-            /// Undo a group in every document: a batch (the `group` its result gave) or a
-            /// gesture; its kind is read in the history.
-            pub group: Option<u64> [.with_range(COUNTER_RANGE)],
-            /// `history.list`: the rank to start at, from a previous page.
-            pub cursor: u32,
-            /// `history.list`: the size of the page; `command.list_limit` when 0, at most
-            /// `command.list_limit_max`.
-            pub limit: u32,
-        }
+    /// The arguments of `history.*`.
+    #[crate::command_args]
+    #[reflect(name = "history.args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct HistoryArgs {
+        /// The document, by its session handle.
+        #[reflect(length(1..=32))]
+        pub document: String,
+        /// A step: with `cascade`, undo down to it; alone, the selective path (blocked).
+        #[reflect(range(0..=9_007_199_254_740_992))]
+        pub step: Option<u64>,
+        /// Undo every step down to `step`.
+        pub cascade: bool,
+        /// Undo the steps of this author: blocked until the reading of the patents.
+        pub author: Option<String>,
+        /// Undo a group in every document: a batch (the `group` its result gave) or a
+        /// gesture; its kind is read in the history.
+        #[reflect(range(0..=9_007_199_254_740_992))]
+        pub group: Option<u64>,
+        /// `history.list`: the rank to start at, from a previous page.
+        pub cursor: u32,
+        /// `history.list`: the size of the page; `command.list_limit` when 0, at most
+        /// `command.list_limit_max`.
+        pub limit: u32,
     }
 
-    reflected_struct! {
-        /// One step of a history.
-        pub struct StepEntry = "history.step_entry" {
-            /// Its number.
-            pub step: u64 [.with_range(COUNTER_RANGE)],
-            /// The outermost command.
-            pub command: String [.with_flags(FieldFlags::TRUSTED)],
-            /// Its revision.
-            pub revision: u64,
-            /// Its bytes.
-            pub bytes: u64,
-            /// Whether it is applied (undone otherwise, so redoable).
-            pub applied: bool,
-        }
+    /// One step of a history.
+    #[crate::command_result]
+    #[reflect(name = "history.step_entry", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct StepEntry {
+        /// Its number.
+        #[reflect(range(0..=9_007_199_254_740_992))]
+        pub step: u64,
+        /// The outermost command.
+        #[reflect(trusted)]
+        pub command: String,
+        /// Its revision.
+        pub revision: u64,
+        /// Its bytes.
+        pub bytes: u64,
+        /// Whether it is applied (undone otherwise, so redoable).
+        pub applied: bool,
     }
 
-    reflected_struct! {
-        /// The steps of a document, or what an undo did.
-        pub struct HistoryPage = "history.page" {
-            /// The steps.
-            pub steps: Vec<StepEntry>,
-            /// The revision after.
-            pub revision: u64,
-            /// The bytes set aside or put back.
-            pub bytes: u64,
-            /// `history.list`: the cursor of the next page; 0 at the end.
-            pub next_cursor: u32,
-        }
+    /// The steps of a document, or what an undo did.
+    #[crate::command_result]
+    #[reflect(name = "history.page", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct HistoryPage {
+        /// The steps.
+        pub steps: Vec<StepEntry>,
+        /// The revision after.
+        pub revision: u64,
+        /// The bytes set aside or put back.
+        pub bytes: u64,
+        /// `history.list`: the cursor of the next page; 0 at the end.
+        pub next_cursor: u32,
     }
 
     fn document_of(text: &str) -> Result<DocumentId, CommandError> {
@@ -1604,26 +1692,31 @@ mod declared {
         plan_by_name(args)
     }
 
-    reflected_struct! {
-        /// The arguments of `gesture.open` and `gesture.close`.
-        pub struct GestureArgs = "gesture.args" {
-            /// The label of the gesture (`gesture.open`).
-            pub label: String [.with_length(0, 64)],
-            /// The document (`gesture.open`).
-            pub document: Option<String>,
-            /// The gesture (`gesture.close`).
-            pub id: u64 [.with_range(COUNTER_RANGE)],
-        }
+    /// The arguments of `gesture.open` and `gesture.close`.
+    #[crate::command_args]
+    #[reflect(name = "gesture.args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct GestureArgs {
+        /// The label of the gesture (`gesture.open`).
+        #[reflect(length(0..=64))]
+        pub label: String,
+        /// The document (`gesture.open`).
+        pub document: Option<String>,
+        /// The gesture (`gesture.close`).
+        #[reflect(range(0..=9_007_199_254_740_992))]
+        pub id: u64,
     }
 
-    reflected_struct! {
-        /// The gestures open.
-        pub struct GestureList = "gesture.list" {
-            /// One line per gesture: its number, its document, its label.
-            pub gestures: Vec<String> [.with_flags(FieldFlags::UNTRUSTED)],
-            /// The gesture opened.
-            pub opened: u64,
-        }
+    /// The gestures open.
+    #[crate::command_result]
+    #[reflect(name = "gesture.list", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct GestureList {
+        /// One line per gesture: its number, its document, its label.
+        #[reflect(untrusted)]
+        pub gestures: Vec<String>,
+        /// The gesture opened.
+        pub opened: u64,
     }
 
     /// Open a gesture: the edits of its source until it closes make one step.
@@ -1724,14 +1817,17 @@ mod declared {
         );
     }
 
-    reflected_struct! {
-        /// The arguments of `gesture.list`.
-        pub struct GestureListArgs = "gesture.list_args" {
-            /// Only the gestures on this document.
-            pub document: Option<String> [.with_length(1, 32)],
-            /// The track; the main one when absent.
-            pub track: Option<u32> [.with_range(NumericRange::Unsigned { min: 0, max: 65_535 })],
-        }
+    /// The arguments of `gesture.list`.
+    #[crate::command_args]
+    #[reflect(name = "gesture.list_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct GestureListArgs {
+        /// Only the gestures on this document.
+        #[reflect(length(1..=32))]
+        pub document: Option<String>,
+        /// The track; the main one when absent.
+        #[reflect(range(0..=65_535))]
+        pub track: Option<u32>,
     }
 
     /// List the gestures open on a track: number, document, source, age, command.
@@ -1772,22 +1868,26 @@ mod declared {
         Ok(Applied::Done)
     }
 
-    reflected_struct! {
-        /// A logical path and a kept copy.
-        pub struct BackupArgs = "backup.args" {
-            /// The path, `root:relative`.
-            pub path: String [.with_length(1, 4096).with_flags(FieldFlags::PATH)],
-            /// The copy, 1 for the most recent; 0 for the most recent too.
-            pub copy: u32,
-        }
+    /// A logical path and a kept copy.
+    #[crate::command_args]
+    #[reflect(name = "backup.args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct BackupArgs {
+        /// The path, `root:relative`.
+        #[reflect(length(1..=4096), path)]
+        pub path: String,
+        /// The copy, 1 for the most recent; 0 for the most recent too.
+        pub copy: u32,
     }
 
-    reflected_struct! {
-        /// The kept copies of a path, newest first.
-        pub struct BackupList = "backup.list" {
-            /// The copies.
-            pub copies: Vec<String> [.with_flags(FieldFlags::UNTRUSTED)],
-        }
+    /// The kept copies of a path, newest first.
+    #[crate::command_result]
+    #[reflect(name = "backup.list", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct BackupList {
+        /// The copies.
+        #[reflect(untrusted)]
+        pub copies: Vec<String>,
     }
 
     fn path_of(text: &str) -> Result<StoragePath, CommandError> {
@@ -1860,22 +1960,25 @@ mod declared {
         plan_persist(args)
     }
 
-    reflected_struct! {
-        /// The arguments of `persist.pending.resume`.
-        pub struct PendingArgs = "persist.pending_args" {
-            /// The batch; every one when absent.
-            pub batch: Option<String>,
-            /// Keep the disk as it is and remove the record.
-            pub accept: bool,
-        }
+    /// The arguments of `persist.pending.resume`.
+    #[crate::command_args]
+    #[reflect(name = "persist.pending_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct PendingArgs {
+        /// The batch; every one when absent.
+        pub batch: Option<String>,
+        /// Keep the disk as it is and remove the record.
+        pub accept: bool,
     }
 
-    reflected_struct! {
-        /// The interrupted writes, or what their resume did.
-        pub struct PendingList = "persist.pending_list" {
-            /// One line per batch: its name, its files, and what was done.
-            pub writes: Vec<String> [.with_flags(FieldFlags::UNTRUSTED)],
-        }
+    /// The interrupted writes, or what their resume did.
+    #[crate::command_result]
+    #[reflect(name = "persist.pending_list", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct PendingList {
+        /// One line per batch: its name, its files, and what was done.
+        #[reflect(untrusted)]
+        pub writes: Vec<String>,
     }
 
     /// List the interrupted writes and what their resume would do.
@@ -1954,48 +2057,52 @@ mod declared {
         plan_persist(args)
     }
 
-    reflected_struct! {
-        /// The arguments of `play.*`.
-        pub struct PlayArgs = "play.args" {
-            /// The player.
-            pub player: u32,
-            /// The track; the main one when absent.
-            pub track: Option<u32> [.with_range(NumericRange::Unsigned { min: 0, max: 65_535 })],
-        }
+    /// The arguments of `play.*`.
+    #[crate::command_args]
+    #[reflect(name = "play.args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct PlayArgs {
+        /// The player.
+        pub player: u32,
+        /// The track; the main one when absent.
+        #[reflect(range(0..=65_535))]
+        pub track: Option<u32>,
     }
 
-    reflected_struct! {
-        /// One player.
-        pub struct PlayerEntry = "play.player_entry" {
-            /// Its identity.
-            pub player: u32,
-            /// Whether it plays on this machine.
-            pub local: bool,
-            /// Whether it was removed.
-            pub removed: bool,
-            /// Actions applied.
-            pub accepted: u64,
-            /// Duplicates refused.
-            pub duplicates: u64,
-            /// Numbers older than the window.
-            pub stale: u64,
-            /// Refusals by quota.
-            pub rate_limited: u64,
-            /// Late actions.
-            pub late: u64,
-        }
+    /// One player.
+    #[crate::command_result]
+    #[reflect(name = "play.player_entry", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct PlayerEntry {
+        /// Its identity.
+        pub player: u32,
+        /// Whether it plays on this machine.
+        pub local: bool,
+        /// Whether it was removed.
+        pub removed: bool,
+        /// Actions applied.
+        pub accepted: u64,
+        /// Duplicates refused.
+        pub duplicates: u64,
+        /// Numbers older than the window.
+        pub stale: u64,
+        /// Refusals by quota.
+        pub rate_limited: u64,
+        /// Late actions.
+        pub late: u64,
     }
 
-    reflected_struct! {
-        /// The players of a world, or the player bound.
-        pub struct PlayerList = "play.player_list" {
-            /// The players.
-            pub players: Vec<PlayerEntry>,
-            /// The player added or bound.
-            pub player: u32,
-            /// Whether the player bound was removed.
-            pub removed: bool,
-        }
+    /// The players of a world, or the player bound.
+    #[crate::command_result]
+    #[reflect(name = "play.player_list", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct PlayerList {
+        /// The players.
+        pub players: Vec<PlayerEntry>,
+        /// The player added or bound.
+        pub player: u32,
+        /// Whether the player bound was removed.
+        pub removed: bool,
     }
 
     /// List the players of the world of a track and their counters.
@@ -2167,13 +2274,14 @@ mod declared {
         Ok(plan)
     }
 
-    reflected_struct! {
-        /// The payload of an event of the foundation: words, read by the command its topic
-        /// names.
-        pub struct WordsPayload = "event.words_payload" {
-            /// The words.
-            pub words: Vec<u64>,
-        }
+    /// The payload of an event of the foundation: words, read by the command its topic
+    /// names.
+    #[crate::command_result]
+    #[reflect(name = "event.words_payload", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct WordsPayload {
+        /// The words.
+        pub words: Vec<u64>,
     }
 
     /// A job moved forward: its ratio and its stage.

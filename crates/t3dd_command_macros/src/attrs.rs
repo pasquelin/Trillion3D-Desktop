@@ -356,7 +356,7 @@ fn deprecated_value(meta: &ParseNestedMeta) -> syn::Result<(LitStr, LitStr)> {
     match (replaced_by, until) {
         (Some(replaced_by), Some(until)) => Ok((replaced_by, until)),
         _ => Err(meta.error(
-            "a former name says its replacement and the chantier at whose end it goes: \
+            "a former name says its replacement and the work package at whose end it goes: \
              `deprecated(replaced_by = \"…\", until = \"P3\")`",
         )),
     }

@@ -1,7 +1,7 @@
 //! Command registry: one declaration feeds the terminal, MCP and UTCP surfaces.
 //!
 //! Work package P1, lots `commandes-L1` and `commandes-L2`. Design:
-//! `docs/design/commandes.md` (§3 to §6, §9; amendments 1 to 21, §15).
+//! `docs/design/commandes.md` (§3 to §6, §9; amendments 1 to 23, §15).
 //!
 //! - **Declarations** (`CommandDecl`, `CommandSet`, `TopicDecl`): static, produced by the
 //!   macros of `t3dd_command_macros`, which this crate re-exports (`command_set`, `command`,
@@ -88,7 +88,6 @@ mod jobs;
 pub mod persist;
 mod play;
 mod record;
-mod reflected;
 mod registry;
 mod schema;
 mod scripts;
@@ -182,8 +181,8 @@ pub use t3dd_command_macros::{
 #[doc(hidden)]
 pub mod __macro_support {
     pub use crate::grammar::{
-        NAME_MAX_BYTES, NAME_MAX_SEGMENTS, NAME_MIN_SEGMENTS, SUMMARY_MAX_CHARS, has_field,
-        is_verb_segment, takes_path_at_first_level,
+        GESTURE_PHASE_FIELD, NAME_MAX_BYTES, NAME_MAX_SEGMENTS, NAME_MIN_SEGMENTS,
+        SUMMARY_MAX_CHARS, has_field, is_gesture_phase, is_verb_segment, takes_path_at_first_level,
     };
     pub use t3dd_base::{ModuleName, is_name_segment, message};
     // Whatever the derivation of the reflection names, through `#[reflect(crate = "…")]`.

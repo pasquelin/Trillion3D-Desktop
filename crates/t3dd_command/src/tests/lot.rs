@@ -337,12 +337,14 @@ fn probe_unavailable(_ctx: &ObserveCtx<'_>) -> Result<(), CommandError> {
     ))
 }
 
-reflected_struct! {
-    /// A move that names a file.
-    pub struct PathMove = "gi.path_move" {
-        /// A file.
-        pub sound: String [.with_flags(FieldFlags::PATH)],
-    }
+/// A move that names a file.
+#[crate::command_result]
+#[reflect(name = "gi.path_move", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PathMove {
+    /// A file.
+    #[reflect(path)]
+    pub sound: String,
 }
 
 fn probe_move(_raw: &dyn Reflect, _out: &mut dyn Reflect, _ctx: &mut PlayCtx<'_>) -> HandlerResult {
@@ -2584,4 +2586,161 @@ fn batch_refuses_a_command_played_at_once() -> Outcome {
         "{refused:?}"
     );
     Ok(())
+}
+
+/// The phase of a gesture, its variants in another order.
+#[crate::command_args]
+#[reflect(name = "gi.shuffled_phase", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum ShuffledPhase {
+    /// Feeds it.
+    #[default]
+    Update,
+    /// Opens it.
+    Begin,
+    /// Closes it.
+    End,
+}
+
+/// An edit whose phase of gesture is a choice in another order.
+#[crate::command_args]
+#[reflect(name = "gi.shuffled_edit_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShuffledEditArgs {
+    /// The document.
+    pub document: String,
+    /// The phase of the gesture.
+    pub phase: ShuffledPhase,
+}
+
+/// An edit whose phase of gesture is a number.
+#[crate::command_args]
+#[reflect(name = "gi.counted_edit_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CountedEditArgs {
+    /// The document.
+    pub document: String,
+    /// The phase of the gesture.
+    pub phase: u32,
+}
+
+/// A gesture command of the module `gi`, its arguments given.
+const fn gi_gesture(args: &'static t3dd_reflect::TypeDesc) -> CommandDecl {
+    CommandDecl::new(
+        "gi.set",
+        "Set a value, by a gesture.",
+        args,
+        desc!(ValueResult),
+        Entry::Edit(demo_edit),
+    )
+    .examples(ONE)
+    .plan(plan)
+    .gesture("drag")
+    .undo(crate::decl::UndoKind::Step)
+}
+
+static GI_SHUFFLED: CommandDecl = gi_gesture(desc!(ShuffledEditArgs));
+static GI_COUNTED: CommandDecl = gi_gesture(desc!(CountedEditArgs));
+static GI_IN_ORDER: CommandDecl = gi_gesture(desc!(EditArgs));
+static GI_SHUFFLED_SET: CommandSet = gi_set(&[&GI_SHUFFLED], &[]);
+static GI_COUNTED_SET: CommandSet = gi_set(&[&GI_COUNTED], &[]);
+static GI_IN_ORDER_SET: CommandSet = gi_set(&[&GI_IN_ORDER], &[]);
+
+#[test]
+fn gesture_phase_is_begin_update_end_in_order() {
+    for (set, accepted) in [
+        (&GI_SHUFFLED_SET, false),
+        (&GI_COUNTED_SET, false),
+        (&GI_IN_ORDER_SET, true),
+    ] {
+        let answer = registry_with(&settings(), host(true), |builder| {
+            builder.add_set(set).map(|_| ())
+        });
+        assert_eq!(
+            answer.err().map(|error| error.code()),
+            (!accepted).then_some(codes::DECLARATION_INVALID),
+            "{:?}",
+            set.commands.first().map(|decl| decl.args.stable_name)
+        );
+    }
+}
+
+/// A move whose file lies in a structure of its arguments.
+#[crate::command_args]
+#[reflect(name = "gi.nested_path_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NestedPathArgs {
+    /// The sound, by its file.
+    pub sound: PathMove,
+}
+
+/// Where a sound comes from.
+#[crate::command_args]
+#[reflect(name = "gi.sound_source", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum SoundSource {
+    /// None.
+    #[default]
+    Silent,
+    /// A file.
+    File {
+        /// The file.
+        #[reflect(path)]
+        file: String,
+    },
+}
+
+/// A move whose file lies in a variant of its arguments.
+#[crate::command_args]
+#[reflect(name = "gi.variant_path_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VariantPathArgs {
+    /// Where the sound comes from.
+    pub source: SoundSource,
+}
+
+/// A move whose files lie in a list of its arguments.
+#[crate::command_args]
+#[reflect(name = "gi.listed_path_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ListedPathArgs {
+    /// The sounds, each by its file.
+    pub sounds: Vec<PathMove>,
+}
+
+/// A game action of the module `gi`, its arguments given.
+const fn gi_move(args: &'static t3dd_reflect::TypeDesc) -> CommandDecl {
+    CommandDecl::new(
+        "gi.move",
+        "Play a sound.",
+        args,
+        desc!(crate::commands::NoResult),
+        Entry::Play(probe_move),
+    )
+    .examples(ONE)
+    .plan(plan)
+    .alloc_free()
+    .play_input(0)
+}
+
+static NESTED_PATH_MOVE: CommandDecl = gi_move(desc!(NestedPathArgs));
+static VARIANT_PATH_MOVE: CommandDecl = gi_move(desc!(VariantPathArgs));
+static LISTED_PATH_MOVE: CommandDecl = gi_move(desc!(ListedPathArgs));
+static NESTED_PATH_SET: CommandSet = gi_set(&[&NESTED_PATH_MOVE], &[]);
+static VARIANT_PATH_SET: CommandSet = gi_set(&[&VARIANT_PATH_MOVE], &[]);
+static LISTED_PATH_SET: CommandSet = gi_set(&[&LISTED_PATH_MOVE], &[]);
+
+#[test]
+fn play_input_path_refused_below_the_first_level() {
+    for set in [&NESTED_PATH_SET, &VARIANT_PATH_SET, &LISTED_PATH_SET] {
+        let refused = registry_with(&settings(), host(true), |builder| {
+            builder.add_set(set).map(|_| ())
+        });
+        assert_eq!(
+            refused.err().map(|error| error.code()),
+            Some(codes::PATH_IN_PLAY_INPUT),
+            "{:?}",
+            set.commands.first().map(|decl| decl.args.stable_name)
+        );
+    }
 }

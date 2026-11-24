@@ -744,6 +744,21 @@ fn check_decl(decl: &'static CommandDecl) -> Result<(), RegistrationError> {
     if decl.args.default_value.is_none() {
         return Err(invalid("its arguments have no starting value"));
     }
+    // The argument `phase` of a gesture, `begin`, `update`, `end` in this order: the ranks
+    // the boundary reads (amendment 23 point 2).
+    if decl.gesture.is_some()
+        && !decl
+            .args
+            .fields
+            .iter()
+            .find(|field| field.name == grammar::GESTURE_PHASE_FIELD)
+            .is_some_and(|field| grammar::is_gesture_phase(field.type_desc()))
+    {
+        return Err(invalid(
+            "a gesture command takes an argument `phase`, a choice of `begin`, `update` and \
+             `end`, in this order, which opens, feeds and closes its gesture",
+        ));
+    }
     if decl.result.default_value.is_none() {
         return Err(invalid("its result has no starting value"));
     }

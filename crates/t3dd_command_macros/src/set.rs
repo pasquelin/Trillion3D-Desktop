@@ -37,8 +37,6 @@ use crate::attrs::{
 const SET_STATIC: &str = "SET";
 /// What follows the name of a command's function in the name of its plan.
 const PLAN_SUFFIX: &str = "_plan";
-/// The argument a gesture command carries: `begin`, `update` or `end`.
-const GESTURE_PHASE_FIELD: &str = "phase";
 /// The crate whose attributes the set reads, written in a path (`t3dd_command::command`).
 const COMMAND_CRATE: &str = "t3dd_command";
 
@@ -1575,6 +1573,7 @@ fn command_checks(command: &Command) -> TokenStream {
         &command.description.summary,
         &format!("command `{name}`"),
     ));
+    let mut phase = TokenStream::new();
     let args_ty = &command.params.args;
     let args_desc = quote!(<#args_ty as #r::Reflected>::TYPE_DESC);
     if let Some(gesture) = &attrs.gesture {
@@ -1587,12 +1586,14 @@ fn command_checks(command: &Command) -> TokenStream {
         ));
         checks.extend(check_at(
             gesture.span(),
-            &quote!(#r::has_field(#args_desc, #GESTURE_PHASE_FIELD)),
+            &quote!(#r::has_field(#args_desc, #r::GESTURE_PHASE_FIELD)),
             &format!(
-                "the gesture command `{name}` takes the argument `{GESTURE_PHASE_FIELD}`, a choice \
-                 of `begin`, `update` and `end`, which opens, feeds and closes its step"
+                "the gesture command `{name}` takes the argument \
+                 `t3dd_command::grammar::GESTURE_PHASE_FIELD`, `phase`: a choice of `begin`, \
+                 `update` and `end`, which opens, feeds and closes its step"
             ),
         ));
+        phase = gesture_phase_check(command, gesture);
     }
     if let Some((replaced_by, _)) = &attrs.deprecated {
         checks.extend(name_checks(
@@ -1624,7 +1625,42 @@ fn command_checks(command: &Command) -> TokenStream {
             ),
         ));
     }
-    quote!(const _: () = { #checks };)
+    quote! {
+        const _: () = { #checks };
+        #phase
+    }
+}
+
+/// The check that the argument `phase` of a gesture command is a choice of `begin`, `update`
+/// and `end`, in this order (amendment 23 point 2), by `grammar::is_gesture_phase` on the type
+/// of the field. The type is read through a function that names the field, never called: a
+/// constant function cannot follow the descriptor of a field to its type. It stands in a
+/// constant of its own, so that a missing field still says the refusal of `has_field`; the
+/// field is written `phase`, the name `grammar::GESTURE_PHASE_FIELD` that `has_field` checks.
+fn gesture_phase_check(command: &Command, gesture: &LitStr) -> TokenStream {
+    let r = reflect_crate();
+    let name = &command.text;
+    let args_ty = &command.params.args;
+    let field = Ident::new("phase", gesture.span());
+    let check = check_at(
+        gesture.span(),
+        &quote!(#r::is_gesture_phase(type_of_field(|args: &#args_ty| &args.#field))),
+        &format!(
+            "the argument `phase` of the gesture command `{name}` is a choice of `begin`, \
+             `update` and `end`, in this order, without data: the boundary opens, feeds and \
+             closes the gesture by its rank"
+        ),
+    );
+    quote! {
+        const _: () = {
+            const fn type_of_field<A, T: #r::Reflected>(
+                _field: fn(&A) -> &T,
+            ) -> &'static #r::TypeDesc {
+                T::TYPE_DESC
+            }
+            #check
+        };
+    }
 }
 
 /// Writes what a set adds to its module.
@@ -1726,7 +1762,7 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
                 #c::CommandError::new(
                     #c::codes::INTERNAL,
                     #r::message!(
-                        "a value is not of the types its command declares; a report is written to the log"
+                        "a value is not of the types its command declares"
                     ),
                 )
             }

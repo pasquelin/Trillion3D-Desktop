@@ -1,8 +1,9 @@
 //! The declaration of a command (docs/design/commandes.md §3.3, §4): static, produced at
-//! compile time by the macros of `t3dd_command_macros` (or written by hand, as this crate
-//! does for its own commands). Nothing is built by reflection call by call. The class of
-//! effect is the variant of the entry: it fixes the type of the context the handler
-//! receives, so a command cannot do more than its class.
+//! compile time by the macros of `t3dd_command_macros`, which this crate uses for its own
+//! commands too (a declaration written by hand is worth one, as the tests write them).
+//! Nothing is built by reflection call by call. The class of effect is the variant of the
+//! entry: it fixes the type of the context the handler receives, so a command cannot do more
+//! than its class.
 
 use t3dd_base::{ErrorCode, ModuleName};
 use t3dd_reflect::{Reflect, Reflected, TypeDesc};
@@ -11,7 +12,6 @@ use crate::context::{
     ControlCtx, DestroyCtx, EditCtx, ExternalCtx, JobCtx, ObserveCtx, PersistCtx, PlayCtx,
 };
 use crate::error::CommandError;
-use crate::reflected::reflected_struct;
 
 /// The most bytes the arguments of a game action (`play = input`) may take: a bound of
 /// format, checked at compile time by the macro and at registration here. A rich input
@@ -269,7 +269,7 @@ pub struct Example {
 pub struct Deprecation {
     /// The name that replaces it.
     pub replaced_by: &'static str,
-    /// The chantier at whose end the alias goes.
+    /// The work package at whose end the alias goes.
     pub until: &'static str,
 }
 
@@ -373,20 +373,21 @@ impl Entry {
     }
 }
 
-reflected_struct! {
-    /// The plan of a dry run: what a call would change, without applying anything.
-    pub struct Plan = "command.plan" {
-        /// One line: what the call would do.
-        pub summary: String,
-        /// The changes, one line each: documents, state of the session, files.
-        pub changes: Vec<String>,
-        /// The bytes that would be written.
-        pub bytes_written: u64,
-        /// The bytes that would be lost.
-        pub bytes_removed: u64,
-        /// Whether a background job would start.
-        pub starts_job: bool,
-    }
+/// The plan of a dry run: what a call would change, without applying anything.
+#[crate::command_result]
+#[reflect(name = "command.plan", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Plan {
+    /// One line: what the call would do.
+    pub summary: String,
+    /// The changes, one line each: documents, state of the session, files.
+    pub changes: Vec<String>,
+    /// The bytes that would be written.
+    pub bytes_written: u64,
+    /// The bytes that would be lost.
+    pub bytes_removed: u64,
+    /// Whether a background job would start.
+    pub starts_job: bool,
 }
 
 /// The static declaration of one command.

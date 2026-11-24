@@ -459,6 +459,82 @@
 ///         }
 ///     }
 /// }
+///
+/// mod gesture_phase_not_a_choice_refused {
+///     #[t3dd_command::command_set(module = "demo")]
+///     pub mod demo {
+///         use t3dd_command::{CommandError, EditCtx, NoResult, ObserveCtx, Plan};
+///
+///         #[t3dd_command::command_args]
+///         #[reflect(name = "demo.gesture_phase", default)]
+///         #[derive(Clone, Copy, Default)]
+///         pub enum GesturePhase {
+///             Begin,
+///             #[default]
+///             Update,
+///             End,
+///         }
+///
+///         #[t3dd_command::command_args]
+///         #[reflect(name = "demo.drag_args", default)]
+///         #[derive(Clone, Default)]
+///         pub struct DragArgs {
+///             pub phase: GesturePhase,
+///             pub x: f32,
+///         }
+///
+///         /// Drag the demo: one step for the whole gesture.
+///         #[command(name = "demo.drag.run", effect = edit, undo = step, gesture = "drag",
+///                   example(args = r#"{"phase": "begin"}"#))]
+///         fn drag(_args: &DragArgs, _ctx: &mut EditCtx<'_>) -> Result<NoResult, CommandError> {
+///             Ok(NoResult::default())
+///         }
+///
+///         /// What `demo.drag.run` would change.
+///         #[plan]
+///         fn drag_plan(_args: &DragArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+///             Ok(Plan::default())
+///         }
+///     }
+/// }
+///
+/// mod gesture_phase_out_of_order_refused {
+///     #[t3dd_command::command_set(module = "demo")]
+///     pub mod demo {
+///         use t3dd_command::{CommandError, EditCtx, NoResult, ObserveCtx, Plan};
+///
+///         #[t3dd_command::command_args]
+///         #[reflect(name = "demo.gesture_phase", default)]
+///         #[derive(Clone, Copy, Default)]
+///         pub enum GesturePhase {
+///             Begin,
+///             #[default]
+///             Update,
+///             End,
+///         }
+///
+///         #[t3dd_command::command_args]
+///         #[reflect(name = "demo.drag_args", default)]
+///         #[derive(Clone, Default)]
+///         pub struct DragArgs {
+///             pub phase: GesturePhase,
+///             pub x: f32,
+///         }
+///
+///         /// Drag the demo: one step for the whole gesture.
+///         #[command(name = "demo.drag.run", effect = edit, undo = step, gesture = "drag",
+///                   example(args = r#"{"phase": "begin"}"#))]
+///         fn drag(_args: &DragArgs, _ctx: &mut EditCtx<'_>) -> Result<NoResult, CommandError> {
+///             Ok(NoResult::default())
+///         }
+///
+///         /// What `demo.drag.run` would change.
+///         #[plan]
+///         fn drag_plan(_args: &DragArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+///             Ok(Plan::default())
+///         }
+///     }
+/// }
 /// ```
 mod twins_compile {}
 
@@ -1672,6 +1748,92 @@ mod named_lifetime_refused {
     //!     #[command(name = "demo.state.get", effect = observe, example(args = "{}"))]
     //!     fn state<'a>(_args: &'a NoArgs, _ctx: &ObserveCtx<'a>) -> Result<NoResult, CommandError> {
     //!         Ok(NoResult::default())
+    //!     }
+    //! }
+    //! ```
+}
+
+mod gesture_phase_not_a_choice_refused {
+    //! A gesture command whose argument `phase` is a number: the boundary reads it by the rank
+    //! of a variant of `begin`, `update` and `end`.
+    //!
+    //! ```compile_fail,E0080
+    //! #[t3dd_command::command_set(module = "demo")]
+    //! pub mod demo {
+    //!     use t3dd_command::{CommandError, EditCtx, NoResult, ObserveCtx, Plan};
+    //!
+    //!     #[t3dd_command::command_args]
+    //!     #[reflect(name = "demo.gesture_phase", default)]
+    //!     #[derive(Clone, Copy, Default)]
+    //!     pub enum GesturePhase {
+    //!         Begin,
+    //!         #[default]
+    //!         Update,
+    //!         End,
+    //!     }
+    //!
+    //!     #[t3dd_command::command_args]
+    //!     #[reflect(name = "demo.drag_args", default)]
+    //!     #[derive(Clone, Default)]
+    //!     pub struct DragArgs {
+    //!         pub phase: u32,
+    //!         pub x: f32,
+    //!     }
+    //!
+    //!     /// Drag the demo: one step for the whole gesture.
+    //!     #[command(name = "demo.drag.run", effect = edit, undo = step, gesture = "drag",
+    //!               example(args = r#"{"phase": "begin"}"#))]
+    //!     fn drag(_args: &DragArgs, _ctx: &mut EditCtx<'_>) -> Result<NoResult, CommandError> {
+    //!         Ok(NoResult::default())
+    //!     }
+    //!
+    //!     /// What `demo.drag.run` would change.
+    //!     #[plan]
+    //!     fn drag_plan(_args: &DragArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+    //!         Ok(Plan::default())
+    //!     }
+    //! }
+    //! ```
+}
+
+mod gesture_phase_out_of_order_refused {
+    //! A gesture command whose argument `phase` is a choice in another order: `update` would
+    //! read as `begin`.
+    //!
+    //! ```compile_fail,E0080
+    //! #[t3dd_command::command_set(module = "demo")]
+    //! pub mod demo {
+    //!     use t3dd_command::{CommandError, EditCtx, NoResult, ObserveCtx, Plan};
+    //!
+    //!     #[t3dd_command::command_args]
+    //!     #[reflect(name = "demo.gesture_phase", default)]
+    //!     #[derive(Clone, Copy, Default)]
+    //!     pub enum GesturePhase {
+    //!         #[default]
+    //!         Update,
+    //!         Begin,
+    //!         End,
+    //!     }
+    //!
+    //!     #[t3dd_command::command_args]
+    //!     #[reflect(name = "demo.drag_args", default)]
+    //!     #[derive(Clone, Default)]
+    //!     pub struct DragArgs {
+    //!         pub phase: GesturePhase,
+    //!         pub x: f32,
+    //!     }
+    //!
+    //!     /// Drag the demo: one step for the whole gesture.
+    //!     #[command(name = "demo.drag.run", effect = edit, undo = step, gesture = "drag",
+    //!               example(args = r#"{"phase": "begin"}"#))]
+    //!     fn drag(_args: &DragArgs, _ctx: &mut EditCtx<'_>) -> Result<NoResult, CommandError> {
+    //!         Ok(NoResult::default())
+    //!     }
+    //!
+    //!     /// What `demo.drag.run` would change.
+    //!     #[plan]
+    //!     fn drag_plan(_args: &DragArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+    //!         Ok(Plan::default())
     //!     }
     //! }
     //! ```

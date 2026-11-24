@@ -67,7 +67,7 @@ codes! {
     FILES_IN_JOB = "command.files_in_job";
     /// A command of global scope sent by a system.
     NOT_SENDABLE_FROM_SYSTEM = "command.not_sendable_from_system";
-    /// A defect of the engine; a report is written to the log.
+    /// A defect of the engine.
     INTERNAL = "command.internal";
     /// A command other than a game action from a remote origin.
     NOT_FROM_REMOTE = "command.not_from_remote";

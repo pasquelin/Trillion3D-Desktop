@@ -207,9 +207,10 @@ fn accepted_set_writes_its_parts() -> Result<(), String> {
     lacks(&code, "# [command")?;
     lacks(&code, "# [plan]")?;
     lacks(&code, "# [event_topic")?;
-    // Not a game action.
+    // Not a game action, nor a gesture.
     lacks(&code, "PlayInput for")?;
     lacks(&code, "takes_path")?;
+    lacks(&code, "is_gesture_phase")?;
     // A key not given keeps the default of `CommandDecl::new`, written there only.
     for key in [
         "phase :",
@@ -1060,8 +1061,15 @@ fn gesture_command_names_its_phase() -> Result<(), String> {
         "gesture : :: core :: option :: Option :: Some (\"drag\")",
         "undo : :: t3dd_command :: UndoKind :: Step",
         ":: t3dd_command :: __macro_support :: is_name_segment (\"drag\")",
-        ":: t3dd_command :: __macro_support :: has_field (< StepArgs as :: t3dd_command :: __macro_support :: Reflected > :: TYPE_DESC , \"phase\")",
-        "the gesture command `demo.drag.run` takes the argument `phase`",
+        ":: t3dd_command :: __macro_support :: has_field (< StepArgs as :: t3dd_command :: __macro_support :: Reflected > :: TYPE_DESC , :: t3dd_command :: __macro_support :: GESTURE_PHASE_FIELD)",
+        "the gesture command `demo.drag.run` takes the argument \
+         `t3dd_command::grammar::GESTURE_PHASE_FIELD`, `phase`",
+        // The type of the argument, a choice of `begin`, `update`, `end` in this order, read
+        // through a function that names the field, in a constant of its own.
+        ":: t3dd_command :: __macro_support :: is_gesture_phase (type_of_field (| args : & StepArgs | & args . phase))",
+        "const fn type_of_field < A , T : :: t3dd_command :: __macro_support :: Reflected > (_field : fn (& A) -> & T ,) -> & 'static :: t3dd_command :: __macro_support :: TypeDesc { T :: TYPE_DESC }",
+        "the argument `phase` of the gesture command `demo.drag.run` is a choice of `begin`, \
+         `update` and `end`, in this order, without data",
         "the kind of gesture `drag` of the command `demo.drag.run` is outside `[a-z][a-z0-9_]*`",
     ] {
         holds(&code, part)?;
@@ -1583,7 +1591,17 @@ fn rules_are_written_once_in_t3dd_command() -> Result<(), String> {
     // The verb, the field and the bounds are asked of `t3dd_command::grammar`: no module of
     // helpers is written in the crate of the set.
     lacks(&code, "__t3dd_command_checks")?;
-    lacks(&code, "const fn")?;
+    // The one function the expansion writes is the reading of the type of `phase`, which
+    // checks nothing itself.
+    for rule in [
+        "has_field",
+        "is_verb",
+        "takes_path",
+        "is_gesture_phase",
+        "is_name_segment",
+    ] {
+        lacks(&code, &format!("const fn {rule}"))?;
+    }
     lacks(&code, "VERBS [")?;
     lacks(&code, "VERBS . len")?;
     holds(

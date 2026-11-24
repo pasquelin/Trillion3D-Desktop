@@ -4,7 +4,7 @@
 //! declaration.
 //!
 //! Work package P1, lot `commandes-L2`. Design: `docs/design/commandes.md` (§3.3, §3.3.1, §3.4,
-//! §3.6, §3.7.1, §3.9.4, §3.16, §3.18.4, §3.18.6, §4, §9.3, §14; amendments 1 to 21, §15).
+//! §3.6, §3.7.1, §3.9.4, §3.16, §3.18.4, §3.18.6, §4, §9.3, §14; amendments 1 to 23, §15).
 //!
 //! The expansion writes what a person would write by hand with the types of `t3dd_command`
 //! (as `t3dd_command` declares its own commands): a static `CommandDecl` per command, the
@@ -105,7 +105,7 @@
 //! | `admin`, `idempotent`, `alloc_free` | flags |
 //! | `destructive` | an `external` command that may lose data outside the engine |
 //! | `play = input`, `rate = <n> per second` | a game action (DEC-136), and its quota per player; the quota of the settings without `rate` |
-//! | `gesture = "drag"` | an `edit` whose argument `phase` (`begin`, `update`, `end`) opens, feeds and closes one step |
+//! | `gesture = "drag"` | an `edit` whose argument `phase`, a choice of `begin`, `update`, `end` in this order, opens, feeds and closes one step |
 //! | `priority = interactive`, `normal` or `background`; `resumable = none`, `in_process` or `checkpoint` | a background job: its band, and whether it pauses or resumes from a checkpoint |
 //! | `applied_at_boundary = path` | a background job whose end is applied at the boundary of its track: `fn(&Args, &mut Result, &mut EditCtx<'_>) -> Result<JobStep, CommandError>` |
 //! | `available = path` | a dynamic condition: `fn(&ObserveCtx<'_>) -> Result<(), CommandError>` |
@@ -138,30 +138,37 @@
 //!
 //! # Refused
 //!
-//! At the expansion, each refusal naming the command and the rule: a command without name,
-//! class, description or example; a class other than `observe` without its plan; a plan
-//! without its command; a context that is not the one of its class; a handler of another
-//! shape, generic (a named lifetime too) or `async`; a key out of its place (`gesture` off an
-//! edit, `destructive` off an external command, `rate` off a game action, `priority`,
-//! `resumable` or `applied_at_boundary` off a background job of class `edit`, `persist` or
-//! `destroy`); an edit `immediate`; a game action against one of its rules; two commands or two topics of
-//! one name in a set; two functions that would name one type (`foo_bar` and `foo__bar`), or a
-//! function whose type would be a topic alias, a topic whose static would be `SET`; a command,
-//! a plan or a topic under `#[cfg(…)]`, or a `#[cfg_attr(…)]` that poses a `cfg` on one or a
-//! mark of the set on any item of the set (any other `#[cfg_attr(…)]` passes, whatever its
-//! condition: a path, `all(…)`, `true`, `false`); an argument of the set
-//! that does not read; a topic without name or description. A refused set is written without
-//! its marks, its functions and types where they were: the compiler says the refusals, and
-//! what the set would have written is missing (`SET`, the types of the commands).
+//! At the expansion, each refusal naming the command and the rule:
+//!
+//! - a command without name, class, description or example;
+//! - a class other than `observe` without its plan; a plan without its command;
+//! - a context that is not the one of its class; a handler of another shape, generic (a named
+//!   lifetime too) or `async`;
+//! - a key out of its place: `gesture` off an edit, `destructive` off an external command,
+//!   `rate` off a game action, `priority` and `resumable` off a background job,
+//!   `applied_at_boundary` off a background job of class `edit`, `persist` or `destroy`;
+//! - an edit `immediate`; a game action against one of its rules;
+//! - two commands or two topics of one name in a set; two functions that would name one type
+//!   (`foo_bar` and `foo__bar`); a function whose type would be a topic alias; a topic whose
+//!   static would be `SET`;
+//! - a command, a plan or a topic under `#[cfg(…)]`; a `#[cfg_attr(…)]` that poses a `cfg` on
+//!   one of them; a `#[cfg_attr(…)]` that poses a mark of the set on any item of the set. Any
+//!   other `#[cfg_attr(…)]` passes, whatever its condition: a path, `all(…)`, `true`, `false`;
+//! - an argument of the set that does not read; a topic without name or description.
+//!
+//! A refused set is written without its marks, its functions and types where they were: the
+//! compiler says the refusals, and what the set would have written is missing (`SET`, the
+//! types of the commands).
 //!
 //! At compile time, by the constant functions of `t3dd_command::grammar`, its one copy of
-//! each rule: a name outside the grammar (its length, its segments, its verb), a kind of
-//! gesture of more than one segment, a summary too long, a gesture without its argument
-//! `phase`, arguments taken by value that are not `Copy`, arguments of a game action that are
-//! not `Copy`, too large, or that take a path. A type without a starting value is refused by
-//! its own attribute, `#[command_args]` or `#[command_result]`. The registry checks the rest
-//! when the set enters it: the domain of a name and its owner, its uniqueness among the sets,
-//! a path deeper in the arguments of a game action.
+//! each rule: a name outside the grammar (its length, its segments, its verb); a kind of
+//! gesture of more than one segment; a summary too long; a gesture without its argument
+//! `phase`, or whose `phase` is not a choice of `begin`, `update`, `end`, in this order;
+//! arguments taken by value that are not `Copy`; arguments of a game action that are not
+//! `Copy`, too large, or that take a path. A type without a starting value is refused by its
+//! own attribute, `#[command_args]` or `#[command_result]`. The registry checks the rest when
+//! the set enters it: the domain of a name and its owner, its uniqueness among the sets, a path
+//! deeper in the arguments of a game action, and again the `phase` of a gesture.
 //!
 //! The texts of the refusals are proven by the tests of this crate (`src/set/tests.rs`), on
 //! the expansion; the examples that must not compile, each beside a twin that does, by the

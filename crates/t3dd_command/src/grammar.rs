@@ -6,7 +6,7 @@
 //! macros of the commands make at compile time (a verb, a field, a path at the first level)
 //! are constant functions here, the one copy of each rule.
 
-use t3dd_reflect::{FieldDesc, FieldFlags, TypeDesc};
+use t3dd_reflect::{FieldDesc, FieldFlags, TypeDesc, TypeKind};
 
 /// The longest name of a command or a topic, in bytes: a contract of naming, checked by
 /// test; changing it is an amendment of the design.
@@ -199,6 +199,41 @@ pub const fn is_verb_segment(segment: &str) -> bool {
         rank += 1;
     }
     false
+}
+
+/// The argument of a gesture command that opens, feeds and closes its gesture
+/// (docs/design/commandes.md §3.18.6, amendment 23 point 2).
+pub const GESTURE_PHASE_FIELD: &str = "phase";
+
+/// The variants of the argument `phase`, in their order: their ranks are what the boundary
+/// reads.
+pub const GESTURE_PHASES: [&str; 3] = ["begin", "update", "end"];
+
+/// The rank of `update` among `GESTURE_PHASES`.
+pub const GESTURE_UPDATE: usize = 1;
+
+/// The rank of `end` among `GESTURE_PHASES`.
+pub const GESTURE_END: usize = 2;
+
+/// Whether `desc`, the type of the argument `phase` of a gesture command, is a choice of
+/// exactly the variants of `GESTURE_PHASES`, without data, in their order. A constant
+/// function: the macros of the commands check it at compile time, the registry again when a
+/// set enters it.
+pub const fn is_gesture_phase(desc: &TypeDesc) -> bool {
+    if !matches!(desc.kind, TypeKind::Enum) || desc.variants.len() != GESTURE_PHASES.len() {
+        return false;
+    }
+    let mut rank = 0;
+    while rank < GESTURE_PHASES.len() {
+        let variant = &desc.variants[rank];
+        if !variant.fields.is_empty()
+            || !t3dd_base::same_text(variant.name.as_bytes(), GESTURE_PHASES[rank].as_bytes())
+        {
+            return false;
+        }
+        rank += 1;
+    }
+    true
 }
 
 /// Whether the type of `desc` has a field named `name`: what a gesture command is checked
