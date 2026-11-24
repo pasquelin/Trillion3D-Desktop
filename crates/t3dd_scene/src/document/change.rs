@@ -7,7 +7,7 @@
 
 use core::num::NonZeroU32;
 
-use t3dd_base::{FieldPath, IdSource, RawHandle, StableId};
+use t3dd_base::{BaseError, FieldPath, IdSource, RawHandle, StableId};
 use t3dd_ecs::{ComponentKey, EcsError, FrozenTypes};
 use t3dd_reflect::Reflect;
 
@@ -19,7 +19,7 @@ use crate::document::store::{
     YES, flag, id_text, slot_of, text_in,
 };
 use crate::document::syntax_copy::copy_object;
-use crate::document::walk::{holds_entities, map_handles};
+use crate::document::walk::map_handles;
 use crate::format::KeptReason;
 use crate::format::syntax::value::to_u32;
 use crate::format::syntax::{DocumentClass, DocumentFormat, SourceTree};
@@ -27,6 +27,9 @@ use crate::identity::{OrderPlacement, is_order_key, order_key_between};
 
 /// The key a copy never keeps: it names the object of origin, not its copy.
 const SOURCE_KEY: &str = "source_key";
+
+/// The form `set_order` expects, as its refusal says it.
+const ORDER_KEY_FORM: &str = "an order key of the digits 0-9A-Za-z";
 
 /// What a new value of a component took away with the old one: the blocks of the same type
 /// kept as they were (an invalid value it corrects), and the fields unknown to the type that
@@ -122,13 +125,25 @@ impl Document {
         Ok(())
     }
 
-    /// Gives `slot` the order key `order` among its siblings; whether the key is of the digits
-    /// `0-9A-Za-z` (another is kept as it is, and said by `false`).
+    /// Gives `slot` the order key `order` among its siblings; whether the key changed. A key
+    /// outside the digits `0-9A-Za-z` is refused (one read from a file is kept, and said).
     pub fn set_order(&mut self, slot: ObjectSlot, order: &str) -> Result<bool, DocumentError> {
         let at = self.writable(slot)?;
+        if !is_order_key(order) {
+            return Err(DocumentError::Text(BaseError::TextInvalid {
+                expected: ORDER_KEY_FORM,
+            }));
+        }
+        let same = self
+            .records
+            .get(at as usize)
+            .is_some_and(|record| self.text(record.order) == order);
+        if same {
+            return Ok(false);
+        }
         self.put_order(at, order);
         self.compact_if_wasteful();
-        Ok(is_order_key(order))
+        Ok(true)
     }
 
     /// Moves `slot` under `parent` (`None`: a root). Refused when `parent` is `slot` or under
@@ -313,9 +328,9 @@ impl Document {
         if placement != OrderPlacement::Tied {
             return Ok(placement);
         }
-        let tied = next.map_or("", |(order, _)| order).to_owned();
-        let before = before.to_owned();
-        self.renew_orders(parent_at, after_at, &before, &tied, out)?;
+        if !self.renew_orders(parent_at, after_at, out)? {
+            return Ok(OrderPlacement::Tied);
+        }
         self.compact_if_wasteful();
         Ok(OrderPlacement::Renewed)
     }
@@ -374,19 +389,25 @@ impl Document {
         }
     }
 
-    /// Gives new keys to the children of `parent_at` tied at the place after `after_at` (their
-    /// keys `before` or `tied`), in their order, the key of a new child right after `after_at`
-    /// written into `out`.
+    /// Gives new keys to the children of `parent_at` around the place right after `after_at`
+    /// (`None`: first), where no key lies, in their order; the key of a new child at that place
+    /// written into `out`. The run renewed holds the siblings of the key before and of the key
+    /// after, then takes in the siblings above, key by key, until the keys fit (with no bound
+    /// above, they always do); its keys are spread by halves between its bounds, so that their
+    /// length grows as the logarithm of their count. `false`, nothing changed, when no key
+    /// fits even among all the siblings.
     fn renew_orders(
         &mut self,
         parent_at: u32,
         after_at: Option<u32>,
-        before: &str,
-        tied: &str,
         out: &mut String,
-    ) -> Result<(), DocumentError> {
-        let mut run = core::mem::take(&mut self.work.siblings);
-        run.clear();
+    ) -> Result<bool, DocumentError> {
+        let mut sorted = core::mem::take(&mut self.work.siblings);
+        let mut text = core::mem::take(&mut self.work.spread_text);
+        let mut keys = core::mem::take(&mut self.work.spread);
+        let mut spans = core::mem::take(&mut self.work.spans);
+        let mut key = core::mem::take(&mut self.work.spread_key);
+        sorted.clear();
         let records = &self.records;
         let texts = &self.texts;
         let order_of = |at: u32| {
@@ -396,46 +417,90 @@ impl Document {
                     (text_in(texts, record.order), record.id)
                 })
         };
-        // The bounds: the highest key under the run, the lowest above it.
-        let mut lower: Option<&str> = None;
-        let mut upper: Option<&str> = None;
-        let mut read_only = false;
         let mut child = match records.get(parent_at as usize) {
             Some(record) => record.first_child,
             None => self.first_root,
         };
         while let Some(record) = records.get(child as usize) {
-            let (key, _) = order_of(child);
-            if key == before || key == tied {
-                read_only |= record.has(flag::DUPLICATE);
-                run.push(child);
-            } else if key < before && lower.is_none_or(|lowest| key > lowest) {
-                lower = Some(key);
-            } else if key > tied && upper.is_none_or(|highest| key < highest) {
-                upper = Some(key);
-            }
+            sorted.push(child);
             child = record.next_sibling;
         }
-        run.sort_unstable_by(|&a, &b| order_of(a).cmp(&order_of(b)));
-        let mut previous = lower.unwrap_or_default().to_owned();
-        let upper = upper.map(str::to_owned);
-        if read_only {
-            self.work.siblings = run;
-            return Err(DocumentError::ReadOnly);
-        }
-        let mut key = String::new();
-        // The new child right after `after_at`, or first when it is not in the run.
-        let new_at = after_at
-            .and_then(|after| run.iter().position(|&at| at == after))
+        sorted.sort_unstable_by(|&a, &b| order_of(a).cmp(&order_of(b)));
+        let key_at = |rank: usize| sorted.get(rank).map_or("", |&at| order_of(at).0);
+        let count = sorted.len();
+        let place = after_at
+            .and_then(|after| sorted.iter().position(|&at| at == after))
             .map_or(0, |rank| rank + 1);
-        for rank in 0..=run.len() {
-            order_key_between(&previous, upper.as_deref(), &mut key);
-            if rank == new_at {
-                out.clear();
-                out.push_str(&key);
-            } else if let Some(&at) = run.get(if rank > new_at { rank - 1 } else { rank }) {
-                let old = self.records.get(at as usize).copied();
-                if let Some(record) = old {
+        // The run: the siblings of the key before, those of the key after.
+        let mut first = place;
+        if let Some(below) = place.checked_sub(1) {
+            let before = key_at(below);
+            while first > 0 && key_at(first - 1) == before {
+                first -= 1;
+            }
+        }
+        let mut end = place;
+        let group_end = |from: usize| {
+            let mut to = from;
+            while to < count && key_at(to) == key_at(from) {
+                to += 1;
+            }
+            to
+        };
+        if place < count {
+            end = group_end(place);
+        }
+        let fits = loop {
+            let lower = first.checked_sub(1).map_or("", key_at);
+            let upper = (end < count).then(|| key_at(end));
+            let new_keys = end - first + 1;
+            if spread(
+                lower,
+                upper,
+                new_keys,
+                (&mut text, &mut keys),
+                &mut spans,
+                &mut key,
+            ) {
+                break true;
+            }
+            if end < count {
+                // The siblings of the bound above join the run.
+                end = group_end(end);
+            } else if first > 0 {
+                first = 0;
+            } else {
+                break false;
+            }
+        };
+        let read_only = sorted
+            .get(first..end)
+            .unwrap_or_default()
+            .iter()
+            .any(|&at| {
+                records
+                    .get(at as usize)
+                    .is_some_and(|r| r.has(flag::DUPLICATE))
+            });
+        let outcome = if read_only {
+            Err(DocumentError::ReadOnly)
+        } else if fits {
+            let new_rank = place - first;
+            for rank in 0..=(end - first) {
+                let range = keys.get(rank + 1).copied().unwrap_or_default();
+                let new = text
+                    .get(range.0 as usize..range.1 as usize)
+                    .unwrap_or_default();
+                if rank == new_rank {
+                    out.clear();
+                    out.push_str(new);
+                    continue;
+                }
+                let sibling = first + if rank > new_rank { rank - 1 } else { rank };
+                let Some(&at) = sorted.get(sibling) else {
+                    continue;
+                };
+                if let Some(record) = self.records.get(at as usize).copied() {
                     let start = to_u32(self.work.renewed_text.len());
                     // The texts and the work buffers are apart: no copy of the key between.
                     self.work
@@ -444,12 +509,18 @@ impl Document {
                     let end = to_u32(self.work.renewed_text.len());
                     self.work.renewed.push((at, record.generation, start, end));
                 }
-                self.put_order(at, &key);
+                self.put_order(at, new);
             }
-            core::mem::swap(&mut previous, &mut key);
-        }
-        self.work.siblings = run;
-        Ok(())
+            Ok(true)
+        } else {
+            Ok(false)
+        };
+        self.work.siblings = sorted;
+        self.work.spread_text = text;
+        self.work.spread = keys;
+        self.work.spans = spans;
+        self.work.spread_key = key;
+        outcome
     }
 
     /// Adds the object `id`, its identity free, under the record `parent_at` (`NONE`: a
@@ -720,6 +791,23 @@ impl Document {
             self.waste.comments += (aux.comments.1 - aux.comments.0) as usize;
             self.waste.syntax += usize::from(aux.syntax != NONE);
             self.waste.texts += aux.source_key.map_or(0, |key| key.len as usize);
+            // The texts of its kept blocks, unknown fields and comments die with it.
+            let range = |(start, end): (u32, u32)| start as usize..end as usize;
+            let kept = self.kept.get(range(aux.kept)).unwrap_or_default();
+            let unknown = self.unknown.get(range(aux.unknown)).unwrap_or_default();
+            let comments = self.comments.get(range(aux.comments)).unwrap_or_default();
+            let texts = kept
+                .iter()
+                .map(|entry| entry.type_name.len + entry.text.len)
+                .chain(unknown.iter().map(|entry| entry.name.len + entry.text.len))
+                .chain(
+                    comments
+                        .iter()
+                        .map(|entry| entry.field.map_or(0, |field| field.len) + entry.text.len),
+                )
+                .map(|len| len as usize)
+                .sum::<usize>();
+            self.waste.texts += texts;
         }
         let Some(record) = self.records.get_mut(at as usize) else {
             return;
@@ -905,33 +993,15 @@ impl Document {
         work: &mut Work,
     ) -> Result<(), DocumentError> {
         let index = usize::from(link.key.raw());
-        if work.holds.len() <= index {
-            work.holds.resize(index + 1, UNKNOWN);
-        }
-        let Work {
-            new_ids,
-            holds,
-            seen,
-            columns,
-            ..
-        } = work;
         let column = self
             .columns
             .get(index)
             .and_then(Option::as_ref)
             .ok_or(DocumentError::Ecs(EcsError::NoComponent))?;
-        let desc = column.values.desc();
-        let holding = match holds.get(index).copied() {
-            Some(YES) => true,
-            Some(NO) => false,
-            _ => {
-                let found = holds_entities(desc, seen);
-                if let Some(mark) = holds.get_mut(index) {
-                    *mark = if found { YES } else { NO };
-                }
-                found
-            }
-        };
+        let holding = work.holds_entities(index, column.values.desc());
+        let Work {
+            new_ids, columns, ..
+        } = work;
         let new_ids = &*new_ids;
         let holder = scratch_column(columns, types, link.key)?;
         column.values.copy_rows_to(&[link.row], &mut **holder)?;
@@ -994,6 +1064,62 @@ impl Document {
     }
 }
 
+/// Writes `count` keys strictly between `lower` (empty: no bound) and `upper` (`None`: no
+/// bound), in increasing order, into `keys` (their ranges in `text`, the bounds first and
+/// last): the middle one first, then each half the same way. `false` when a key does not fit.
+fn spread(
+    lower: &str,
+    upper: Option<&str>,
+    count: usize,
+    (text, keys): (&mut String, &mut Vec<(u32, u32)>),
+    spans: &mut Vec<(u32, u32)>,
+    key: &mut String,
+) -> bool {
+    text.clear();
+    keys.clear();
+    spans.clear();
+    text.push_str(lower);
+    keys.push((0, to_u32(text.len())));
+    keys.resize(count + 2, (0, 0));
+    let top = to_u32(count + 1);
+    if let Some(upper) = upper {
+        let start = to_u32(text.len());
+        text.push_str(upper);
+        if let Some(last) = keys.last_mut() {
+            *last = (start, to_u32(text.len()));
+        }
+    }
+    // The range of the key `at`; `None` for the bound above when there is none.
+    let key_of = |keys: &[(u32, u32)], at: u32| -> Option<(u32, u32)> {
+        keys.get(at as usize)
+            .copied()
+            .filter(|_| at != top || upper.is_some())
+    };
+    spans.push((0, top));
+    while let Some((low, high)) = spans.pop() {
+        if high - low < 2 {
+            continue;
+        }
+        let middle = low + (high - low) / 2;
+        let below = key_of(keys, low).unwrap_or_default();
+        let above = key_of(keys, high);
+        let slice = |(start, end): (u32, u32)| text.get(start as usize..end as usize);
+        let placement =
+            order_key_between(slice(below).unwrap_or_default(), above.and_then(slice), key);
+        if placement != OrderPlacement::Between {
+            return false;
+        }
+        let start = to_u32(text.len());
+        text.push_str(key);
+        if let Some(place) = keys.get_mut(middle as usize) {
+            *place = (start, to_u32(text.len()));
+        }
+        spans.push((low, middle));
+        spans.push((middle, high));
+    }
+    true
+}
+
 /// The scratch column of the type `key` among `columns`, made at its first use.
 fn scratch_column<'w>(
     columns: &'w mut Vec<Option<Box<dyn t3dd_ecs::DetachedColumn>>>,
@@ -1040,6 +1166,49 @@ mod tests {
         }
         assert_eq!(document.name(slot), Some("Name 999"));
         assert!(document.texts.len() < 64, "{}", document.texts.len());
+        Ok(())
+    }
+
+    #[test]
+    fn a_removed_object_counts_the_texts_of_its_kept_blocks_dead()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::document::DocumentRead;
+        use crate::document::read::DocumentLimits;
+        use crate::format::{ReadReport, RecordReader};
+        use crate::migrate::MigrationRegistry;
+
+        // Four objects, each with a block of a module absent; the first one's is large.
+        let large = "x".repeat(4096);
+        let mut text = "format = \"t3dd.scene.v1\"\n".to_owned();
+        for rank in 1..=4_u32 {
+            let note = if rank == 1 { large.as_str() } else { "small" };
+            text.push_str(&format!(
+                "\n[[object]]\nid = \"1f2c4a1b7e3d5f60-{rank:016x}\"\n\n[object.\"gone.thing@1\"]\nnote = \"{note}\"\n"
+            ));
+        }
+        let types = t3dd_ecs::TypeRegistry::new().freeze()?;
+        let migrations = MigrationRegistry::new();
+        let context = DocumentRead {
+            types: &types,
+            migrations: &migrations,
+            limits: DocumentLimits {
+                source_key_max_bytes: 256,
+            },
+        };
+        let mut document = Document::new();
+        let mut report = ReadReport::new();
+        document.read(&text, &context, &mut RecordReader::new(), &mut report)?;
+        assert_eq!(document.kept.len(), 4);
+        let first = document
+            .find(StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, 1))
+            .ok_or("the first object")?;
+        document.remove_subtree(first)?;
+        // Its block is the most of the texts: dead, they are compacted away.
+        assert!(
+            document.texts.len() < large.len(),
+            "{}",
+            document.texts.len()
+        );
         Ok(())
     }
 }

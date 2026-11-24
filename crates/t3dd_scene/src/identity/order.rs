@@ -301,16 +301,6 @@ fn bytes_between(low: &str, high: Option<&str>, out: &mut String) -> OrderPlacem
         out.push(char::from(MIDDLE));
         return OrderPlacement::Between;
     };
-    // The key after without its last character, when it is longer by two or more: below it,
-    // and still above the key before.
-    if high.chars().count() >= low.chars().count() + 2
-        && let Some((last, _)) = high.char_indices().next_back()
-        && let Some(cut) = high.get(..last)
-        && cut > low
-    {
-        out.push_str(cut);
-        return OrderPlacement::Between;
-    }
     let Some(rest) = high.strip_prefix(low) else {
         // The two differ inside the key before, which is lower there: it may go on.
         out.push_str(low);
@@ -337,6 +327,16 @@ fn bytes_between(low: &str, high: Option<&str>, out: &mut String) -> OrderPlacem
         out.push(char::from(ZERO));
     }
     out.clear();
+    // Only lowest digits under the rest: the key after without its last character, when it
+    // is longer by two or more, still lies above the key before (`a`, `a00`: `a0`).
+    if high.chars().count() >= low.chars().count() + 2
+        && let Some((last, _)) = high.char_indices().next_back()
+        && let Some(cut) = high.get(..last)
+        && cut > low
+    {
+        out.push_str(cut);
+        return OrderPlacement::Between;
+    }
     out.push_str(high);
     OrderPlacement::Tied
 }

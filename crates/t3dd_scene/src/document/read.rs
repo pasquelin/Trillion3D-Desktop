@@ -6,7 +6,7 @@
 
 use t3dd_base::{ErrorCode, FieldPath, STABLE_ID_TEXT_BYTES, StableId};
 use t3dd_ecs::{ComponentKey, EcsError, FrozenTypes};
-use t3dd_reflect::{Reflect, TypeDesc, TypeKind, ValueKind, is_text_key};
+use t3dd_reflect::{Reflect, TypeDesc, ValueKind, is_text_key};
 
 use crate::document::error::codes;
 use crate::document::store::{
@@ -18,8 +18,8 @@ use crate::document::values::{Level, ValueReader};
 use crate::document::walk::{each_handle, holds_entities};
 use crate::format::codes as format_codes;
 use crate::format::syntax::read::is_a_path;
+use crate::format::syntax::value::ROOT;
 use crate::format::syntax::value::to_u32;
-use crate::format::syntax::value::{NodeKind, ROOT, ValueTree};
 use crate::format::syntax::{DocumentFormat, SourceTree};
 use crate::format::{
     CommentPlace, KeptBlock, KeptReason, ObjectHead, ReadContext, ReadReport, RecordReader,
@@ -518,43 +518,28 @@ impl Finish<'_> {
                 NONE,
             ));
             while let Some((node, level, named)) = stack.pop() {
-                match ValueReader::skip_optional(level) {
-                    Level::Value(desc, kind, items) => {
-                        if let Some(code) = refusal(kind, screen) {
-                            let refused = tree.text_of(node).is_some_and(|text| {
-                                if code == codes::LITERAL_TEXT_REFUSED {
-                                    !is_text_key(text)
-                                } else {
-                                    is_a_path(text)
-                                }
-                            });
-                            if refused {
-                                let at = tree.node(node).map_or(0, |found| found.value_start);
-                                let mut spot = kept.spot;
-                                spot.line += lines_before(block, at);
-                                self.remarks.add(code, spot, tree.key(named));
-                            }
-                            continue;
-                        }
-                        push_inner(tree, node, desc, items, named, &mut stack);
-                    }
-                    Level::Fields(fields) => {
-                        for child in tree.children(node) {
-                            let key = tree.key(child);
-                            if let Some(field) = fields.iter().find(|field| field.name == key) {
-                                stack.push((child, Level::of_field(field), child));
-                            }
-                        }
-                    }
-                    Level::Ranked(fields) => {
-                        if let [one] = fields {
-                            stack.push((node, Level::of_field(one), named));
+                let level = ValueReader::skip_optional(level);
+                if let Level::Value(_, kind, _) = level
+                    && let Some(code) = refusal(kind, screen)
+                {
+                    let refused = tree.text_of(node).is_some_and(|text| {
+                        if code == codes::LITERAL_TEXT_REFUSED {
+                            !is_text_key(text)
                         } else {
-                            for (item, field) in tree.children(node).zip(fields) {
-                                stack.push((item, Level::of_field(field), named));
-                            }
+                            is_a_path(text)
                         }
+                    });
+                    if refused {
+                        let at = tree.node(node).map_or(0, |found| found.value_start);
+                        let mut spot = kept.spot;
+                        spot.line += lines_before(block, at);
+                        self.remarks.add(code, spot, tree.key(named));
                     }
+                    continue;
+                }
+                for inner in reader.inner(node, level) {
+                    let named = if inner.keyed { inner.node } else { named };
+                    stack.push((inner.node, inner.level, named));
                 }
             }
         }
@@ -568,55 +553,6 @@ fn refusal(kind: ValueKind, screen: bool) -> Option<ErrorCode> {
         ValueKind::AssetRef => Some(format_codes::ASSET_PATH_REFUSED),
         ValueKind::TextKey if screen => Some(codes::LITERAL_TEXT_REFUSED),
         _ => None,
-    }
-}
-
-/// Pushes the values inside the composite or the list `node` of type `desc` (its items of
-/// kind `items`), each with the node of the key that names it.
-fn push_inner(
-    tree: &ValueTree,
-    node: u32,
-    desc: &'static TypeDesc,
-    items: ValueKind,
-    named: u32,
-    stack: &mut Vec<(u32, Level, u32)>,
-) {
-    match desc.kind {
-        TypeKind::Struct => {
-            for child in tree.children(node) {
-                let key = tree.key(child);
-                if let Some(field) = desc.field_rank(key).and_then(|rank| desc.fields.get(rank)) {
-                    stack.push((child, Level::of_field(field), child));
-                }
-            }
-        }
-        TypeKind::Tuple if desc.is_wrapper() => {
-            if let Some(field) = desc.fields.first() {
-                stack.push((node, Level::of_field(field), named));
-            }
-        }
-        TypeKind::Tuple => {
-            for (item, field) in tree.children(node).zip(desc.fields) {
-                stack.push((item, Level::of_field(field), named));
-            }
-        }
-        TypeKind::Enum => {
-            for child in tree.children(node) {
-                let key = tree.key(child);
-                if let Some(variant) = desc.variants.iter().find(|variant| variant.name == key) {
-                    stack.push((child, Level::of_variant(variant), child));
-                }
-            }
-        }
-        TypeKind::Opaque => {
-            if let Some(item) = desc.fields.first()
-                && tree.kind(node) == NodeKind::List
-            {
-                for child in tree.children(node) {
-                    stack.push((child, Level::Value(item.type_desc(), items, items), named));
-                }
-            }
-        }
     }
 }
 

@@ -10,8 +10,9 @@ use core::num::NonZeroU32;
 use t3dd_base::{FieldPath, RawHandle, STABLE_ID_TEXT_BYTES, StableId};
 use t3dd_collections::FastMap;
 use t3dd_ecs::{ComponentKey, DetachedColumn, EcsError, FrozenTypes};
-use t3dd_reflect::Reflect;
+use t3dd_reflect::{Reflect, TypeDesc};
 
+use crate::document::walk::holds_entities;
 use crate::format::syntax::SourceTree;
 use crate::format::{EntityIds, KeptReason, SourceSpot};
 
@@ -170,7 +171,7 @@ pub(crate) struct Work {
     /// Per type: whether its values copy (`UNKNOWN`, `YES`, `NO`).
     pub(crate) copies: Vec<u8>,
     /// The walk of the types that hold references.
-    pub(crate) seen: Vec<&'static t3dd_reflect::TypeDesc>,
+    pub(crate) seen: Vec<&'static TypeDesc>,
     /// The keys and tables of an object, copied out of the document then into it again.
     pub(crate) syntax: SourceTree,
     /// The siblings whose order keys are renewed.
@@ -179,6 +180,12 @@ pub(crate) struct Work {
     /// `renewed_text`.
     pub(crate) renewed: Vec<(u32, NonZeroU32, u32, u32)>,
     pub(crate) renewed_text: String,
+    /// The new keys of a renewal, end to end, each as a range: the bounds first and last.
+    pub(crate) spread_text: String,
+    pub(crate) spread: Vec<(u32, u32)>,
+    /// The spans of keys still to split, and a key being made.
+    pub(crate) spans: Vec<(u32, u32)>,
+    pub(crate) spread_key: String,
     /// The buffers of the last compaction, kept for the next one.
     pub(crate) spare_texts: String,
     pub(crate) spare_links: Vec<Link>,
@@ -188,6 +195,27 @@ pub(crate) struct Work {
     pub(crate) spare_comments: Vec<CommentEntry>,
     pub(crate) spare_syntax: SourceTree,
     pub(crate) spare_references: References,
+}
+
+impl Work {
+    /// Whether the values of the type numbered `index`, of descriptor `desc`, can hold a
+    /// reference to an object: found once per type, then kept.
+    pub(crate) fn holds_entities(&mut self, index: usize, desc: &'static TypeDesc) -> bool {
+        if self.holds.len() <= index {
+            self.holds.resize(index + 1, UNKNOWN);
+        }
+        match self.holds.get(index).copied() {
+            Some(YES) => true,
+            Some(NO) => false,
+            _ => {
+                let found = holds_entities(desc, &mut self.seen);
+                if let Some(mark) = self.holds.get_mut(index) {
+                    *mark = if found { YES } else { NO };
+                }
+                found
+            }
+        }
+    }
 }
 
 /// Not yet known, for a mark per type.
@@ -354,6 +382,8 @@ impl Document {
         self.references.clear();
         self.revision = 0;
         self.waste = Waste::default();
+        self.work.renewed.clear();
+        self.work.renewed_text.clear();
     }
 
     // ---- the identity of the document ----

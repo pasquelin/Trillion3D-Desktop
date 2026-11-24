@@ -11,7 +11,7 @@
 mod common;
 
 use t3dd_base::{AssetId, HasErrorCode, IdSource, RawHandle, SessionSeed, StableId};
-use t3dd_ecs::{Component, ComponentDecl, ComponentSet, FrozenTypes, Role, TypeRegistry};
+use t3dd_ecs::{Component, ComponentDecl, ComponentSet, EcsError, FrozenTypes, Role, TypeRegistry};
 use t3dd_math::WorldPosition;
 use t3dd_reflect::value_as;
 use t3dd_scene::document::{
@@ -75,6 +75,38 @@ struct Model {
     mesh: MeshRef,
 }
 
+/// A holder of a slot.
+#[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+#[reflect(name = "test.holder")]
+struct Holder {
+    slot: Slot,
+}
+
+/// A shelf: a list of optional holders, where a field unknown to a slot lies inside an
+/// optional item, one level down.
+#[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+#[reflect(name = "test.shelf")]
+struct Shelf {
+    all: Vec<Option<Holder>>,
+}
+
+/// A gallery: a list of optional meshes, an asset inside an optional item.
+#[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+#[reflect(name = "test.gallery")]
+struct Gallery {
+    meshes: Vec<Option<MeshRef>>,
+}
+
+impl Component for Shelf {
+    const DECL: &'static ComponentDecl =
+        &ComponentDecl::of_cloneable::<Shelf>().with_role(Role::Authored);
+}
+
+impl Component for Gallery {
+    const DECL: &'static ComponentDecl =
+        &ComponentDecl::of_cloneable::<Gallery>().with_role(Role::Authored);
+}
+
 /// A value that moves but is never copied: its column refuses a copy.
 #[derive(Debug, PartialEq, Default, t3dd_reflect::Reflect)]
 #[reflect(name = "test.owned")]
@@ -110,6 +142,8 @@ static TEST_TYPES: ComponentSet = ComponentSet {
         Rack::DECL,
         Model::DECL,
         Owned::DECL,
+        Shelf::DECL,
+        Gallery::DECL,
     ],
 };
 
@@ -1234,7 +1268,11 @@ fn a_copy_is_all_or_nothing() -> Outcome {
     let before = written(&document)?;
     let mut copies = Vec::new();
     let refused = document.copy_subtrees(&[top], None, &types, &mut ids, &mut copies);
-    assert!(refused.is_err(), "a value that is never copied");
+    assert_eq!(
+        refused.map_err(|error| error.code()),
+        Err(EcsError::NotCopyable.code()),
+        "a value that is never copied"
+    );
     assert!(copies.is_empty());
     assert_eq!(document.len(), 3);
     assert_eq!(document.descendants(top), Some(2));
@@ -1327,6 +1365,11 @@ fn a_loose_block_stays_in_its_place() -> Outcome {
         }
     }
     let (document, _) = open(&text)?;
+    assert_eq!(document.loose_blocks().count(), 1);
+    assert_eq!(written(&document)?, text);
+    // Before any object: written in the header, in its place.
+    let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"not an identity\"\nname = \"First\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"\nname = \"Second\"\n";
+    let (document, _) = open(text)?;
     assert_eq!(document.loose_blocks().count(), 1);
     assert_eq!(written(&document)?, text);
     Ok(())
@@ -1499,7 +1542,26 @@ fn tied_siblings_get_new_keys_in_their_order() -> Outcome {
         .find(id("1f2c4a1b7e3d5f60-0000000000000001")?)
         .ok_or("first")?;
     let mut order = String::new();
-    document.order_key_for(None, Some(first), &mut order)?;
+    assert_eq!(
+        document.order_key_for(None, Some(first), &mut order)?,
+        OrderPlacement::Renewed
+    );
+    let mut renewed: Vec<(Option<StableId>, String)> = document
+        .renewed_order_keys()
+        .map(|(slot, old)| (document.id(slot), old.to_owned()))
+        .collect();
+    renewed.sort_unstable();
+    let former = |rank: u64| -> Result<(Option<StableId>, String), t3dd_base::BaseError> {
+        Ok((
+            Some(id(&format!("1f2c4a1b7e3d5f60-{rank:016x}"))?),
+            String::new(),
+        ))
+    };
+    assert_eq!(
+        renewed,
+        vec![former(1)?, former(2)?, former(3)?],
+        "no key before"
+    );
     let new = id("1f2c4a1b7e3d5f60-00000000000000ff")?;
     document.insert_object(new, None, Some("Inserted"), &order)?;
     let (again, _) = open(&written(&document)?)?;
@@ -1610,5 +1672,154 @@ fn siblings_of_one_key_are_written_by_identity_whatever_their_order() -> Outcome
     let one = make(low, high)?;
     assert_eq!(make(high, low)?, one);
     assert!(one.find(low) < one.find(high));
+    Ok(())
+}
+
+/// The names of the objects of `text`, in the order of the file.
+fn names_in(text: &str) -> Vec<&str> {
+    text.lines()
+        .filter_map(|line| line.strip_prefix("name = "))
+        .collect()
+}
+
+/// The objects of `text`, whose names and order keys are given, opened; `name` inserted right
+/// after the object named `after`; the names in the order of the file written then read again.
+fn inserted_after(
+    objects: &[(&str, Option<&str>)],
+    after: &str,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let mut text = "format = \"t3dd.scene.v1\"\n".to_owned();
+    for (rank, (name, order)) in objects.iter().enumerate() {
+        text.push_str(&format!(
+            "\n[[object]]\nid = \"1f2c4a1b7e3d5f60-{:016x}\"\nname = \"{name}\"\n",
+            rank + 1
+        ));
+        if let Some(order) = order {
+            text.push_str(&format!("order = \"{order}\"\n"));
+        }
+    }
+    let (mut document, _) = open(&text)?;
+    let after = document
+        .slots()
+        .find(|&slot| document.name(slot) == Some(after))
+        .ok_or("the object to insert after")?;
+    let mut order = String::new();
+    let placement = document.order_key_for(None, Some(after), &mut order)?;
+    assert_ne!(placement, OrderPlacement::Tied, "a key found");
+    document.insert_object(
+        id("1f2c4a1b7e3d5f60-00000000000000ff")?,
+        None,
+        Some("New"),
+        &order,
+    )?;
+    let (again, _) = open(&written(&document)?)?;
+    let text = written(&again)?;
+    Ok(names_in(&text).into_iter().map(str::to_owned).collect())
+}
+
+#[test]
+fn a_renewal_takes_in_the_siblings_above_until_the_keys_fit() -> Outcome {
+    let names = inserted_after(
+        &[
+            ("First", None),
+            ("Second", None),
+            ("Third", None),
+            ("Fourth", Some("b0")),
+        ],
+        "First",
+    )?;
+    assert_eq!(
+        names,
+        [
+            "\"First\"",
+            "\"New\"",
+            "\"Second\"",
+            "\"Third\"",
+            "\"Fourth\""
+        ]
+    );
+    let names = inserted_after(
+        &[
+            ("A", Some("x")),
+            ("B", Some("x0")),
+            ("C", Some("x0")),
+            ("D", Some("x00")),
+        ],
+        "B",
+    )?;
+    assert_eq!(names, ["\"A\"", "\"B\"", "\"New\"", "\"C\"", "\"D\""]);
+    Ok(())
+}
+
+#[test]
+fn renewed_keys_stay_short() -> Outcome {
+    let (mut document, mut ids) = drawn(31)?;
+    for rank in 0..500_u32 {
+        document.insert_object(ids.next(), None, Some(&format!("Root {rank}")), "")?;
+    }
+    let mut order = String::new();
+    let named = |document: &Document, name: &str| {
+        document
+            .slots()
+            .find(|&slot| document.name(slot) == Some(name))
+            .ok_or("a root")
+    };
+    let last = named(&document, "Root 499")?;
+    document.order_key_for(None, Some(last), &mut order)?;
+    document.insert_object(ids.next(), None, Some("Appended"), &order)?;
+    let first = named(&document, "Root 0")?;
+    assert_eq!(
+        document.order_key_for(None, Some(first), &mut order)?,
+        OrderPlacement::Renewed
+    );
+    document.insert_object(ids.next(), None, Some("Inserted"), &order)?;
+    let longest = document
+        .slots()
+        .filter_map(|slot| document.order(slot))
+        .map(str::len)
+        .max()
+        .unwrap_or_default();
+    assert!(longest <= 6, "{longest}");
+    Ok(())
+}
+
+#[test]
+fn set_order_refuses_a_key_outside_the_digits() -> Outcome {
+    let (mut document, mut ids) = drawn(32)?;
+    let slot = document.insert_object(ids.next(), None, Some("Keyed"), "a0")?;
+    assert_eq!(
+        document
+            .set_order(slot, "a_1")
+            .map_err(|error| error.code()),
+        Err(t3dd_base::codes::TEXT_INVALID)
+    );
+    assert_eq!(document.order(slot), Some("a0"), "nothing changed");
+    assert!(!document.set_order(slot, "a0")?, "the same key");
+    assert!(document.set_order(slot, "a1")?, "a new key");
+    assert_eq!(document.order(slot), Some("a1"));
+    Ok(())
+}
+
+#[test]
+fn an_unknown_field_inside_an_optional_item_is_kept() -> Outcome {
+    let text = one_object(
+        "\n[object.\"test.shelf@1\"]\nall = [\n  { slot = { x = 1.0 } },\n  { slot = { x = 2.0, extra = 1 } },\n]\n",
+    );
+    assert_eq!(canonical(&text)?, text);
+    let (document, _) = open(&text)?;
+    assert_eq!(written(&document)?, text, "never lost");
+    Ok(())
+}
+
+#[test]
+fn an_asset_path_inside_an_optional_item_is_refused() -> Outcome {
+    let text = one_object(
+        "\n[object.\"test.gallery@1\"]\nmeshes = [\n  { asset = \"meshes/crate.mesh\" },\n]\n",
+    );
+    let (_, report) = open(&text)?;
+    assert_eq!(
+        said(&report, format_codes::ASSET_PATH_REFUSED),
+        vec!["asset"]
+    );
     Ok(())
 }

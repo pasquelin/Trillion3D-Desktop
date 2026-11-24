@@ -8,7 +8,7 @@ use t3dd_reflect::{FieldDesc, TypeDesc, TypeKind, ValueKind, VariantDesc};
 
 use crate::format::syntax::events::{DriveMode, Driver};
 use crate::format::syntax::scalars::write_key;
-use crate::format::syntax::value::{NONE, NodeKind, ROOT, ValueTree, WalkFrame};
+use crate::format::syntax::value::{Children, NodeKind, ROOT, ValueTree, WalkFrame, to_u32};
 
 /// What the walk of a value expects at a node.
 #[derive(Clone, Copy, Debug)]
@@ -17,9 +17,9 @@ pub(crate) enum Level {
     /// of its type: a key of text is a text).
     Value(&'static TypeDesc, ValueKind, ValueKind),
     /// The table of the named fields of a variant.
-    Fields(&'static [FieldDesc]),
+    Fields(&'static VariantDesc),
     /// The fields by rank of a variant: one written as that field, more as a list.
-    Ranked(&'static [FieldDesc]),
+    Ranked(&'static VariantDesc),
 }
 
 impl Level {
@@ -29,15 +29,115 @@ impl Level {
     }
 
     /// The level of the fields of the variant `variant`: by rank, or by name.
-    pub(crate) fn of_variant(variant: &VariantDesc) -> Self {
+    pub(crate) fn of_variant(variant: &'static VariantDesc) -> Self {
         if variant
             .fields
             .first()
             .is_some_and(|first| first.name == "0")
         {
-            Self::Ranked(variant.fields)
+            Self::Ranked(variant)
         } else {
-            Self::Fields(variant.fields)
+            Self::Fields(variant)
+        }
+    }
+}
+
+/// A value inside another: its node, the step that leads to it (the rank of its field, of
+/// its variant, of its item), its level, and whether its own key names it (a field, a
+/// variant) rather than being an item or the value itself.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Inner {
+    pub(crate) node: u32,
+    pub(crate) step: u32,
+    pub(crate) level: Level,
+    pub(crate) keyed: bool,
+}
+
+/// How the values inside a node are found.
+#[derive(Clone, Copy, Debug)]
+enum Shape {
+    /// None inside.
+    Nothing,
+    /// The node itself, at this level: a wrapper, one field by rank.
+    Itself(Level),
+    /// The fields of a structure, by their names or former names.
+    Struct(&'static TypeDesc),
+    /// The variant of an enumeration, by its name or former names.
+    Enum(&'static TypeDesc),
+    /// The named fields of a variant, by their names or former names.
+    Fields(&'static VariantDesc),
+    /// Items of a list, each a field by rank.
+    ByRank(&'static [FieldDesc]),
+    /// Items of a list, each of this type and kind.
+    Items(&'static TypeDesc, ValueKind),
+}
+
+/// The values inside a node, in the order of the text.
+pub(crate) struct InnerValues<'r> {
+    tree: &'r ValueTree,
+    node: u32,
+    shape: Shape,
+    children: Children<'r>,
+    rank: u32,
+}
+
+impl Iterator for InnerValues<'_> {
+    type Item = Inner;
+
+    fn next(&mut self) -> Option<Inner> {
+        if let Shape::Itself(level) = self.shape {
+            self.shape = Shape::Nothing;
+            return Some(Inner {
+                node: self.node,
+                step: 0,
+                level,
+                keyed: false,
+            });
+        }
+        loop {
+            let child = self.children.next()?;
+            let rank = self.rank;
+            self.rank += 1;
+            let key = self.tree.key(child);
+            let keyed = |step: Option<usize>, level: &dyn Fn(usize) -> Option<Level>| {
+                let step = step?;
+                Some(Inner {
+                    node: child,
+                    step: to_u32(step),
+                    level: level(step)?,
+                    keyed: true,
+                })
+            };
+            let found = match self.shape {
+                Shape::Nothing | Shape::Itself(_) => return None,
+                Shape::Struct(desc) => keyed(desc.field_rank(key), &|step| {
+                    desc.fields.get(step).map(Level::of_field)
+                }),
+                Shape::Enum(desc) => keyed(desc.variant_rank(key), &|step| {
+                    desc.variants.get(step).map(Level::of_variant)
+                }),
+                Shape::Fields(variant) => keyed(variant.field_rank(key), &|step| {
+                    variant.fields.get(step).map(Level::of_field)
+                }),
+                Shape::ByRank(fields) => {
+                    let field = fields.get(rank as usize)?;
+                    Some(Inner {
+                        node: child,
+                        step: rank,
+                        level: Level::of_field(field),
+                        keyed: false,
+                    })
+                }
+                Shape::Items(item, items) => Some(Inner {
+                    node: child,
+                    step: rank,
+                    level: Level::Value(item, items, items),
+                    keyed: false,
+                }),
+            };
+            if found.is_some() {
+                return found;
+            }
         }
     }
 }
@@ -98,72 +198,61 @@ impl ValueReader {
         self.tree.write_value(node, true, &mut self.walk, out);
     }
 
-    /// The node and the level the step `step` leads to from `node` of `level`; an optional
-    /// value takes no step (`skip_optional` first).
-    pub(crate) fn enter(&self, node: u32, level: Level, step: u32) -> Option<(u32, Level)> {
-        let step = step as usize;
-        match level {
+    /// The values inside `node` of `level`, in the order of the text; an optional value
+    /// takes no step.
+    pub(crate) fn inner(&self, node: u32, level: Level) -> InnerValues<'_> {
+        let list = self.tree.kind(node) == NodeKind::List;
+        let shape = match Self::skip_optional(level) {
             Level::Value(desc, _, items) => match desc.kind {
-                TypeKind::Struct => {
-                    let field = desc.fields.get(step)?;
-                    Some((self.tree.find(node, field.name)?, Level::of_field(field)))
-                }
+                TypeKind::Struct => Shape::Struct(desc),
                 TypeKind::Tuple if desc.is_wrapper() => {
-                    let field = desc.fields.first()?;
-                    (step == 0).then_some((node, Level::of_field(field)))
+                    desc.fields.first().map_or(Shape::Nothing, |field| {
+                        Shape::Itself(Level::of_field(field))
+                    })
                 }
-                TypeKind::Tuple => {
-                    let field = desc.fields.get(step)?;
-                    Some((self.item(node, step)?, Level::of_field(field)))
-                }
-                TypeKind::Enum => {
-                    let variant = desc.variants.get(step)?;
-                    let inner = self.tree.find(node, variant.name)?;
-                    Some((inner, Level::of_variant(variant)))
-                }
-                TypeKind::Opaque => {
-                    let item = desc.fields.first()?;
-                    let level = Level::Value(item.type_desc(), items, items);
-                    Some((self.item(node, step)?, level))
-                }
+                TypeKind::Tuple if list => Shape::ByRank(desc.fields),
+                TypeKind::Enum => Shape::Enum(desc),
+                TypeKind::Opaque if list => desc
+                    .fields
+                    .first()
+                    .map_or(Shape::Nothing, |item| Shape::Items(item.type_desc(), items)),
+                TypeKind::Tuple | TypeKind::Opaque => Shape::Nothing,
             },
-            Level::Fields(fields) => {
-                let field = fields.get(step)?;
-                Some((self.tree.find(node, field.name)?, Level::of_field(field)))
-            }
-            Level::Ranked(fields) => {
-                let field = fields.get(step)?;
-                let found = if fields.len() == 1 {
-                    (step == 0).then_some(node)?
-                } else {
-                    self.item(node, step)?
-                };
-                Some((found, Level::of_field(field)))
-            }
+            Level::Fields(variant) => Shape::Fields(variant),
+            Level::Ranked(variant) => match variant.fields {
+                [one] => Shape::Itself(Level::of_field(one)),
+                fields if list => Shape::ByRank(fields),
+                _ => Shape::Nothing,
+            },
+        };
+        InnerValues {
+            tree: &self.tree,
+            node,
+            shape,
+            children: self.tree.children(node),
+            rank: 0,
         }
     }
 
+    /// The node and the level the step `step` leads to from `node` of `level`.
+    pub(crate) fn enter(&self, node: u32, level: Level, step: u32) -> Option<(u32, Level)> {
+        self.inner(node, level)
+            .find(|inner| inner.step == step)
+            .map(|inner| (inner.node, inner.level))
+    }
+
     /// The level of the value an optional value holds, as its node: an optional value takes
-    /// no step.
+    /// no step. Told by the kind of its type: the kind of a level is that of what it holds.
     pub(crate) fn skip_optional(level: Level) -> Level {
         let mut level = level;
-        while let Level::Value(desc, ValueKind::Optional, items) = level {
+        while let Level::Value(desc, _, items) = level
+            && desc.value_kind == ValueKind::Optional
+        {
             let Some(item) = desc.fields.first() else {
                 break;
             };
             level = Level::Value(item.type_desc(), items, items);
         }
         level
-    }
-
-    /// The item `rank` of the list `node`.
-    fn item(&self, node: u32, rank: usize) -> Option<u32> {
-        if self.tree.kind(node) != NodeKind::List {
-            return None;
-        }
-        self.tree
-            .children(node)
-            .nth(rank)
-            .filter(|&item| item != NONE)
     }
 }

@@ -2,7 +2,7 @@
 
 use core::fmt;
 
-use t3dd_base::{ErrorCode, HasErrorCode, StableId};
+use t3dd_base::{BaseError, ErrorCode, HasErrorCode, StableId};
 use t3dd_ecs::EcsError;
 
 /// The codes of the document: what its reading says (each goes out by its channel,
@@ -62,6 +62,9 @@ pub enum DocumentError {
     Cycle,
     /// A refusal of the world's types or columns, with its own code.
     Ecs(EcsError),
+    /// A text of a form the document refuses (an order key outside its digits), with its own
+    /// code.
+    Text(BaseError),
 }
 
 impl From<EcsError> for DocumentError {
@@ -78,6 +81,7 @@ impl HasErrorCode for DocumentError {
             Self::ReadOnly => codes::READ_ONLY,
             Self::Cycle => codes::HIERARCHY_CYCLE,
             Self::Ecs(error) => error.code(),
+            Self::Text(error) => error.code(),
         }
     }
 }
@@ -93,6 +97,7 @@ impl fmt::Display for DocumentError {
             }
             Self::Cycle => f.write_str("the object would become its own ancestor"),
             Self::Ecs(error) => write!(f, "{error}"),
+            Self::Text(error) => write!(f, "{error}"),
         }
     }
 }

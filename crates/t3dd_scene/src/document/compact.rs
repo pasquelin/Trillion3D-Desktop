@@ -8,11 +8,11 @@
 
 use crate::document::Document;
 use crate::document::store::{
-    CommentEntry, KeptEntry, LooseBlock, NO, NONE, ObjectAux, TextRange, UNKNOWN, UnknownEntry,
-    Waste, YES, flag, slice, text_in,
+    CommentEntry, KeptEntry, LooseBlock, NONE, ObjectAux, TextRange, UnknownEntry, Waste, flag,
+    slice, text_in,
 };
 use crate::document::syntax_copy::copy_object;
-use crate::document::walk::{holds_entities, map_handles};
+use crate::document::walk::map_handles;
 use crate::format::syntax::value::to_u32;
 
 /// Copies the text `range` of `from` to the end of `to`; its range there.
@@ -175,22 +175,7 @@ impl Document {
             let Some(column) = column else {
                 continue;
             };
-            if work.holds.len() <= index {
-                work.holds.resize(index + 1, UNKNOWN);
-            }
-            let holds = work.holds.get_mut(index);
-            let known = holds.as_ref().map_or(UNKNOWN, |mark| **mark);
-            let yes = match known {
-                UNKNOWN => {
-                    let yes = holds_entities(column.values.desc(), &mut work.seen);
-                    if let Some(mark) = holds {
-                        *mark = if yes { YES } else { NO };
-                    }
-                    yes
-                }
-                mark => mark == YES,
-            };
-            if !yes {
+            if !work.holds_entities(index, column.values.desc()) {
                 continue;
             }
             for row in 0..column.values.len() {
