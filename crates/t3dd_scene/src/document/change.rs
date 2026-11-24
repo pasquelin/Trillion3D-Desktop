@@ -31,6 +31,17 @@ const SOURCE_KEY: &str = "source_key";
 /// The form `set_order` expects, as its refusal says it.
 const ORDER_KEY_FORM: &str = "an order key of the digits 0-9A-Za-z";
 
+/// Refuses an order key outside the digits `0-9A-Za-z`.
+fn order_key_checked(order: &str) -> Result<(), DocumentError> {
+    if is_order_key(order) {
+        Ok(())
+    } else {
+        Err(DocumentError::Text(BaseError::TextInvalid {
+            expected: ORDER_KEY_FORM,
+        }))
+    }
+}
+
 /// What a new value of a component took away with the old one: the blocks of the same type
 /// kept as they were (an invalid value it corrects), and the fields unknown to the type that
 /// lay inside the old value. The step of the edition gives them back on undo.
@@ -132,11 +143,7 @@ impl Document {
     /// outside the digits `0-9A-Za-z` is refused (one read from a file is kept, and said).
     pub fn set_order(&mut self, slot: ObjectSlot, order: &str) -> Result<bool, DocumentError> {
         let at = self.writable(slot)?;
-        if !is_order_key(order) {
-            return Err(DocumentError::Text(BaseError::TextInvalid {
-                expected: ORDER_KEY_FORM,
-            }));
-        }
+        order_key_checked(order)?;
         let same = self
             .records
             .get(at as usize)
@@ -159,13 +166,8 @@ impl Document {
         parent: Option<ObjectSlot>,
         order: &str,
     ) -> Result<(), DocumentError> {
-        if !is_order_key(order) {
-            return Err(DocumentError::Text(BaseError::TextInvalid {
-                expected: ORDER_KEY_FORM,
-            }));
-        }
+        order_key_checked(order)?;
         let (at, parent_at) = self.movable(slot, parent)?;
-        self.unlink(at);
         self.put_order(at, order);
         self.relink(at, parent_at);
         self.compact_if_wasteful();
@@ -181,7 +183,6 @@ impl Document {
         parent: Option<ObjectSlot>,
     ) -> Result<(), DocumentError> {
         let (at, parent_at) = self.movable(slot, parent)?;
-        self.unlink(at);
         self.relink(at, parent_at);
         Ok(())
     }
@@ -379,9 +380,10 @@ impl Document {
         Ok((at, parent_at))
     }
 
-    /// Puts the record `at`, taken out of its siblings, under `parent_at` in its place; the
-    /// counts of descendants of the old and the new ancestors follow.
+    /// Takes the record `at` out of its siblings and puts it under `parent_at` in its place;
+    /// the counts of descendants of the old and the new ancestors follow.
     fn relink(&mut self, at: u32, parent_at: u32) {
+        self.unlink(at);
         let (old, size) = self
             .records
             .get(at as usize)

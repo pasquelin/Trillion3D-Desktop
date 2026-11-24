@@ -394,6 +394,7 @@ impl Finish<'_> {
     /// its parent kept as written and said.
     fn hierarchy(&mut self, document: &mut Document) {
         let count = to_u32(document.records.len());
+        let mut subject = String::new();
         for at in 0..count {
             let Some(written) = self.parents.get(at as usize).copied().flatten() else {
                 continue;
@@ -412,8 +413,12 @@ impl Finish<'_> {
                     match found {
                         None => {
                             // The field and the identity it names.
-                            let mut subject = String::from("parent ");
-                            subject.push_str(id_text(written, &mut text));
+                            dangling_subject(
+                                "parent",
+                                "",
+                                id_text(written, &mut text),
+                                &mut subject,
+                            );
                             self.remarks
                                 .add(codes::REFERENCE_DANGLING, self.spot(at), &subject);
                         }
