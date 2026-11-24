@@ -514,8 +514,14 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
       réflexion nommées par une constante) : **fusionné** (`aaa2c421`) après trois tours, la
       conformité et la relecture de ses corrections (`commandes.md` amendements 20 à 23,
       `ecs.md` amendement 19) ; `reglages-L4` peut partir ;
-    - en écriture depuis la fusion de `commandes-L1` : `reglages-L3` (fichiers de réglages ; ajoute `t3dd_command`, `toml_edit`, `zmij` à son
-      manifeste, DEC-234) ; `ordonnanceur-L3` (graphe ; `ordonnanceur.md` amendement 12) ;
+    - `reglages-L3` (fichiers de réglages : fichier du joueur, fichiers d'auteur, fusion à trois
+      voies, migration, stockage ; `t3dd_command`, `toml_edit`, `zmij` au manifeste, DEC-234) :
+      **fusionné** (`a0daeef2`) après trois tours (les corrections du troisième non relues par un
+      quatrième), la conformité et ses 12 corrections (`7e6c2c0a`) ; `reglages.md` amendements 13
+      à 15 ; `reglages-L4` part ;
+    - en écriture : `ordonnanceur-L3` (graphe ; `ordonnanceur.md` amendements 12 à 19), `core-LT3`
+      (tour 3), `commandes-L5` (conformité), `scene-L3` (relecture à lancer) ; DEC-235 : les lots
+      de bancs passent après tous les lots du moteur, seuls `ecs-L9` et `frame-L8` avant la porte ;
     - `ordonnanceur-L2` (noyau d'exécution) : **fusionné** (`c11bfd30`) après trois tours et huit
       passages de conformité ; protocole de recherche et de sommeil écrit une fois
       (`ordonnanceur.md` amendements 9 à 11), modèle loom fidèle, un scénario ciblé par mécanisme ;
