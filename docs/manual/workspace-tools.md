@@ -844,10 +844,20 @@ starts with `-`, or `help`): it would run no step; a dry run refuses the same wo
 The bash that runs the script is the setting `dev.check.shell`, given as the argument
 `shell`. Its default, `auto`, is the first `bash` (`bash.exe` on Windows) of the `PATH`,
 found by the tool itself and run by its whole path: Windows, left to search, would look in
-its own system folder first, where `bash.exe` is the launcher of its Linux subsystem. That
-launcher (`System32\bash.exe`, whatever the case) is refused, found or named, with a message
-that says to install Git Bash or to name its bash with `shell`. No `bash` on the `PATH` fails
-the command the same way.
+its own system folder first, where `bash.exe` is the launcher of its Linux subsystem. A name
+without a folder (`bash`) is looked for on the `PATH` the same way; a path is taken as it is.
+
+That launcher (`System32\bash`, its name read without its extension, whatever the case) is
+never run:
+
+- met on the `PATH`, it is skipped for the bash after it;
+- when it is the only one, or no `bash` is on the `PATH`, the command is refused (status `3`,
+  `command.unavailable`, `details.reason` = `shell_missing`), with a message that says
+  whether it saw the launcher, and to install Git Bash or to name its bash with `shell`;
+- named by its path, it is refused as an argument (status `2`), as an empty `shell` is.
+
+A problem of the shell is never `dev.check.step_failed`: no step ran. A dry run refuses the
+same arguments, the `PATH` left aside.
 
 ## Run one ignored test: `dev.ignored_test.run`
 

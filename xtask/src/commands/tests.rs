@@ -401,8 +401,10 @@ fn a_failed_command_says_why_on_the_error_stream() -> Result<()> {
     Ok(())
 }
 
-/// The events of a call go to the stream the call was given, one line each, and the stream
-/// comes back when the call ends: `run` hands its error stream on this way.
+/// What follows the events of a call (`events::follow`, `announce`, `stop`, which `Tool::call`
+/// uses) writes each event as one line on the stream it is given, and gives that stream back
+/// when it stops. No command announces an event without real work (a build, the checks, the
+/// projects of `bench/`), so the call itself is not run here.
 #[test]
 fn the_events_of_a_call_go_to_the_given_error_stream() -> Result<()> {
     let tool = tool()?;
@@ -436,6 +438,16 @@ fn the_dry_run_refuses_what_the_call_refuses() -> Result<()> {
             &format!(r#"{{"steps": ["{word}"]}}"#),
         )?;
         assert_eq!(exit_status(&planned), EXIT_USAGE, "{word}");
+    }
+    // The shell is read as the call reads it, the `PATH` left aside: an empty value, or the
+    // launcher of the Linux subsystem of Windows named, is refused.
+    for shell in ["", "C:/Windows/System32/bash.exe"] {
+        let planned = dry_run(
+            &tool,
+            "dev.check.run",
+            &format!(r#"{{"shell": "{shell}"}}"#),
+        )?;
+        assert_eq!(exit_status(&planned), EXIT_USAGE, "{shell}");
     }
     Ok(())
 }

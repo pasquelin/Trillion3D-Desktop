@@ -172,6 +172,14 @@ pub enum Error {
         /// The variables that name its C compiler and its archiver.
         variables: [String; 2],
     },
+    /// No bash to run `tools/check.sh` on the `PATH`, but, when `launcher_seen`, the launcher
+    /// of the Linux subsystem of Windows, which is never taken for one.
+    ShellMissing {
+        /// The file name looked for.
+        file_name: String,
+        /// Whether the launcher was on the `PATH`.
+        launcher_seen: bool,
+    },
     /// The command refuses to run; the message ends with the reason.
     Refused {
         /// What refuses, and why.
@@ -273,6 +281,9 @@ pub const TARGET_MISSING: &str = "target_missing";
 /// The reason of a phone target whose C compiler or archiver is not named.
 pub const C_COMPILER_MISSING: &str = "c_compiler_missing";
 
+/// The reason of a run of the checks with no bash to run them.
+pub const SHELL_MISSING: &str = "shell_missing";
+
 impl Error {
     /// How a command answers this error: invalid for what the arguments ask and cannot be
     /// ([`Error::refuses_the_options`]), for a measure alone as for a series; refused, with
@@ -297,6 +308,9 @@ impl Error {
             },
             Self::KitCompilerMissing { .. } => Answer::Refused {
                 reason: C_COMPILER_MISSING,
+            },
+            Self::ShellMissing { .. } => Answer::Refused {
+                reason: SHELL_MISSING,
             },
             _ => Answer::Failed,
         }
@@ -472,6 +486,21 @@ impl fmt::Display for Error {
                  {archiver} to the clang and the llvm-ar of the Android kit \
                  (toolchains/llvm/prebuilt/<host>/bin/, the clang named \
                  {target}<API level>-clang); the CI sets them from the kit of its runner"
+            ),
+            Self::ShellMissing {
+                file_name,
+                launcher_seen,
+            } => write!(
+                formatter,
+                "no `{file_name}` on the PATH runs `tools/check.sh`{} ({SHELL_MISSING}): install \
+                 Git Bash, or name its bash with the setting `dev.check.shell` (the argument \
+                 `shell`)",
+                if *launcher_seen {
+                    " but the launcher of the Linux subsystem of Windows, which is never taken \
+                     for one"
+                } else {
+                    ""
+                }
             ),
             Self::Refused { message } => write!(formatter, "refused: {message}"),
             Self::Failed { message } => write!(formatter, "{message}"),

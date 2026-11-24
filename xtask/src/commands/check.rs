@@ -45,12 +45,9 @@ pub const SHELL_AUTO: &str = "auto";
 const SHELL_PROGRAM: &str = "bash";
 
 /// The folder of Windows that holds the launcher of its Linux subsystem, named `bash.exe` too:
-/// it runs the script in another system, never the bash of Git. Compared without case.
+/// it runs the script in another system, never the bash of Git. Compared without case, as the
+/// name of the launcher is, without its extension.
 const WINDOWS_SYSTEM_FOLDER: &str = "system32";
-
-/// What ends the name of a program on Windows: the launcher is looked for under this name on
-/// every system, a path written for Windows being read the same everywhere.
-const WINDOWS_EXECUTABLE: &str = ".exe";
 
 /// What starts the line of the script that lists its default steps, between quotes.
 const DEFAULT_STEPS_LINE: &str = "default_steps=\"";
@@ -78,7 +75,8 @@ pub struct CheckRunArgs {
     /// The last lines of each step kept in its entry.
     pub tail_lines: u32,
     /// The bash that runs the script (the setting `dev.check.shell`): `auto`, the first `bash`
-    /// of the `PATH`, found by the tool and run by its whole path; or the path of a program.
+    /// of the `PATH`, found by the tool and run by its whole path; a name without a folder,
+    /// looked for the same way; or the path of a program.
     pub shell: String,
 }
 
@@ -280,61 +278,96 @@ pub struct ScriptRun {
     pub succeeded: bool,
 }
 
-/// The program that runs the script, as the setting `shell` says: [`SHELL_AUTO`], the first
-/// [`SHELL_PROGRAM`] of `path` (the `PATH` of the tool), found here rather than by the system,
-/// whose search on Windows looks in its own folder first; or the program the setting names.
-/// The launcher of the Linux subsystem of Windows is refused.
-pub fn script_shell(shell: &str, path: Option<&OsStr>) -> Result<PathBuf> {
+/// What the setting `shell` names, read without the `PATH`.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ShellSetting {
+    /// A program to look for in the folders of the `PATH`, by this file name: [`SHELL_AUTO`]
+    /// (the [`SHELL_PROGRAM`] of the system), or a name without a folder.
+    Search(String),
+    /// A program named by its path.
+    Path(PathBuf),
+}
+
+/// Reads the setting `shell` and refuses, before anything runs, what it cannot be: an empty
+/// value, or the launcher of the Linux subsystem of Windows named by its path. The call and its
+/// dry run read it so; only the call then looks at the `PATH` ([`script_shell`]).
+pub fn shell_setting(shell: &str) -> Result<ShellSetting> {
     if shell.is_empty() {
         return Err(Error::Usage(format!(
-            "`shell` is `{SHELL_AUTO}` or the path of a bash, never empty"
+            "`shell` is `{SHELL_AUTO}`, the name of a bash, or its path; never empty"
         )));
     }
-    let program = if shell == SHELL_AUTO {
-        let file_name = format!("{SHELL_PROGRAM}{}", std::env::consts::EXE_SUFFIX);
-        path.and_then(|path| program_on_path(path, &file_name))
-            .ok_or_else(|| Error::Failed {
-                message: format!(
-                    "no `{file_name}` on the PATH to run `{CHECK_SCRIPT}`: install Git Bash, or \
-                     name a bash with the setting `dev.check.shell` (the argument `shell`)"
-                ),
-            })?
-    } else {
-        PathBuf::from(shell)
-    };
-    if is_subsystem_launcher(&program) {
-        return Err(Error::Failed {
-            message: format!(
-                "`{}` is the launcher of the Linux subsystem of Windows, not a bash that runs \
-                 `{CHECK_SCRIPT}` here: install Git Bash, or name its bash with the setting \
-                 `dev.check.shell` (the argument `shell`)",
-                program.display()
-            ),
-        });
+    if shell == SHELL_AUTO {
+        return Ok(ShellSetting::Search(format!(
+            "{SHELL_PROGRAM}{}",
+            std::env::consts::EXE_SUFFIX
+        )));
     }
-    Ok(program)
+    if !shell.contains(std::path::is_separator) {
+        // A name without a folder is looked for as `auto` is: Windows, left to search, would
+        // look in its own folder first.
+        let named = Path::new(shell);
+        return Ok(ShellSetting::Search(if named.extension().is_some() {
+            shell.to_owned()
+        } else {
+            format!("{shell}{}", std::env::consts::EXE_SUFFIX)
+        }));
+    }
+    let program = PathBuf::from(shell);
+    if is_subsystem_launcher(&program) {
+        return Err(Error::Usage(format!(
+            "`{shell}` is the launcher of the Linux subsystem of Windows, not a bash that runs \
+             `{CHECK_SCRIPT}` here: install Git Bash, or name its bash with the setting \
+             `dev.check.shell` (the argument `shell`)"
+        )));
+    }
+    Ok(ShellSetting::Path(program))
 }
 
-/// The first file named `file_name` in the folders of `path`, in their order.
-fn program_on_path(path: &OsStr, file_name: &str) -> Option<PathBuf> {
+/// The program that runs the script, as the setting `shell` says ([`shell_setting`]): a program
+/// named by its path, or the first program of its name in the folders of `path` (the `PATH` of
+/// the tool), found here rather than by the system and run by its whole path. The launcher of
+/// the Linux subsystem of Windows is skipped in that search; no other program found is a
+/// refusal (`shell_missing`), which says whether the launcher was seen.
+pub fn script_shell(shell: &str, path: Option<&OsStr>) -> Result<PathBuf> {
+    match shell_setting(shell)? {
+        ShellSetting::Path(program) => Ok(program),
+        ShellSetting::Search(file_name) => {
+            let found = path
+                .map(|path| programs_on_path(path, &file_name))
+                .unwrap_or_default();
+            let launcher_seen = found.iter().any(|program| is_subsystem_launcher(program));
+            found
+                .into_iter()
+                .find(|program| !is_subsystem_launcher(program))
+                .ok_or(Error::ShellMissing {
+                    file_name,
+                    launcher_seen,
+                })
+        }
+    }
+}
+
+/// Every file named `file_name` in the folders of `path`, in their order.
+fn programs_on_path(path: &OsStr, file_name: &str) -> Vec<PathBuf> {
     std::env::split_paths(path)
         .map(|folder| folder.join(file_name))
-        .find(|candidate| candidate.is_file())
+        .filter(|candidate| candidate.is_file())
+        .collect()
 }
 
-/// Whether `program` is the `bash.exe` of the system folder of Windows, compared without case.
+/// Whether `program` is the `bash` of the system folder of Windows: its name without its
+/// extension and its folder, both compared without case.
 fn is_subsystem_launcher(program: &Path) -> bool {
     let named = |name: Option<&OsStr>, expected: &str| {
         name.and_then(OsStr::to_str)
             .is_some_and(|name| name.eq_ignore_ascii_case(expected))
     };
-    named(
-        program.file_name(),
-        &format!("{SHELL_PROGRAM}{WINDOWS_EXECUTABLE}"),
-    ) && named(
-        program.parent().and_then(Path::file_name),
-        WINDOWS_SYSTEM_FOLDER,
-    )
+    named(program.file_stem(), SHELL_PROGRAM)
+        && named(
+            program.parent().and_then(Path::file_name),
+            WINDOWS_SYSTEM_FOLDER,
+        )
 }
 
 /// Runs the steps `steps` of the script of the repository at `root`, through `shell`
@@ -406,7 +439,7 @@ pub mod commands {
 
     use super::{
         CheckRunArgs, CheckRunReport, IgnoredTestArgs, IgnoredTestReport, refuse_script_words,
-        run_ignored_test, run_steps, script_shell, steps_to_run,
+        run_ignored_test, run_steps, script_shell, shell_setting, steps_to_run,
     };
     use crate::commands::events::{self, topics};
     use crate::commands::{command_error, start_root};
@@ -429,7 +462,8 @@ pub mod commands {
     /// `dev.check.step_failed` when a step fails or the script ends badly; a step the script
     /// does not know, or a word it takes for an option or its help, is refused. The script
     /// runs through the bash `shell` names (`auto`: the first of the `PATH`); the launcher of
-    /// the Linux subsystem of Windows is refused.
+    /// the Linux subsystem of Windows is skipped on the `PATH` and refused when named. No bash
+    /// found is a refusal (`shell_missing`), never a step that failed.
     #[command(name = "dev.check.run", effect = control, phase = immediate, scope = global,
               idempotent, errors(STEP_FAILED),
               example(args = r#"{"steps": ["fmt", "crate-graph"]}"#))]
@@ -489,6 +523,7 @@ pub mod commands {
     #[plan]
     pub fn run_plan(args: &CheckRunArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         refuse_script_words(&args.steps).map_err(|error| command_error(&error, STEP_FAILED))?;
+        shell_setting(&args.shell).map_err(|error| command_error(&error, STEP_FAILED))?;
         Ok(Plan {
             summary: if args.steps.is_empty() {
                 "runs the default steps of tools/check.sh".to_owned()
@@ -666,35 +701,38 @@ mod tests {
         Ok(())
     }
 
+    /// A `PATH` of the folders `folders`, in their order.
+    fn path_of(folders: &[PathBuf]) -> Result<std::ffi::OsString> {
+        std::env::join_paths(folders).map_err(|error| Error::Failed {
+            message: error.to_string(),
+        })
+    }
+
+    /// The file name of the bash of this system, as `auto` looks for it.
+    fn bash_name() -> String {
+        format!("{SHELL_PROGRAM}{}", std::env::consts::EXE_SUFFIX)
+    }
+
     /// The shell found by default is the first `bash` of the `PATH`, by its whole path, the
-    /// folders before it that hold none skipped; a shell named is taken as it is; none found
-    /// says what to do.
+    /// folders before it that hold none skipped; a name without a folder is looked for the
+    /// same way; a path is taken as it is; an empty value is refused as an argument.
     #[test]
     fn finds_the_first_bash_of_the_path() -> Result<()> {
         let tree = crate::test_support::TemporaryDirectory::create("check-shell")?;
-        let name = format!("{SHELL_PROGRAM}{}", std::env::consts::EXE_SUFFIX);
+        let name = bash_name();
         tree.write(&format!("tools/{name}"), "")?;
         tree.write(&format!("later/{name}"), "")?;
         tree.write("empty/.keep", "")?;
-        let path = std::env::join_paths([
+        let path = path_of(&[
             tree.path().join("empty"),
             tree.path().join("tools"),
             tree.path().join("later"),
-        ])
-        .map_err(|error| Error::Failed {
-            message: error.to_string(),
-        })?;
+        ])?;
+        let first = tree.path().join("tools").join(&name);
+        assert_eq!(script_shell(SHELL_AUTO, Some(&path))?, first);
+        assert_eq!(script_shell(SHELL_PROGRAM, Some(&path))?, first);
         assert_eq!(
-            script_shell(SHELL_AUTO, Some(&path))?,
-            tree.path().join("tools").join(&name)
-        );
-        // A `PATH` of one folder is that folder.
-        let none = tree.path().join("empty");
-        assert!(
-            matches!(script_shell(SHELL_AUTO, Some(none.as_os_str())), Err(Error::Failed { message }) if message.contains("Git Bash"))
-        );
-        assert_eq!(
-            script_shell("/opt/bash", Some(none.as_os_str()))?,
+            script_shell("/opt/bash", Some(&path))?,
             Path::new("/opt/bash")
         );
         assert!(matches!(
@@ -704,29 +742,82 @@ mod tests {
         Ok(())
     }
 
-    /// The launcher of the Linux subsystem of Windows, first on the `PATH` or named, is
-    /// refused, whatever the case of its name, and the refusal says what to do.
+    /// The launcher of the Linux subsystem of Windows met in the search is skipped for the
+    /// bash after it, for `auto` as for a name without a folder; alone, it leaves no bash, a
+    /// refusal that says it was seen; named by its path, with its extension or without, in any
+    /// case, it is refused as an argument. The bash of Git is not taken for it.
     #[test]
-    fn refuses_the_launcher_of_the_linux_subsystem() -> Result<()> {
+    fn skips_the_launcher_of_the_linux_subsystem() -> Result<()> {
         let tree = crate::test_support::TemporaryDirectory::create("check-wsl")?;
-        tree.write("Windows/System32/bash.exe", "")?;
-        // A `PATH` of one folder is that folder.
-        let path = tree.path().join("Windows").join("System32");
-        let found = path.join("bash.exe");
-        assert_eq!(
-            program_on_path(path.as_os_str(), "bash.exe"),
-            Some(found.clone())
+        let name = bash_name();
+        tree.write(&format!("Windows/System32/{name}"), "")?;
+        tree.write(&format!("Git/bin/{name}"), "")?;
+        let system = tree.path().join("Windows").join("System32");
+        let git = tree.path().join("Git").join("bin").join(&name);
+        let path = path_of(&[system.clone(), tree.path().join("Git").join("bin")])?;
+        assert_eq!(script_shell(SHELL_AUTO, Some(&path))?, git);
+        assert_eq!(script_shell(SHELL_PROGRAM, Some(&path))?, git);
+        // A `PATH` of one folder is that folder: the launcher alone.
+        let alone = script_shell(SHELL_AUTO, Some(system.as_os_str()));
+        assert!(
+            matches!(
+                &alone,
+                Err(error @ Error::ShellMissing {
+                    launcher_seen: true,
+                    ..
+                }) if error.to_string().contains("Git Bash")
+                    && error.to_string().contains("dev.check.shell")
+            ),
+            "{alone:?}"
         );
-        for launcher in [found, PathBuf::from("C:/WINDOWS/system32/BASH.EXE")] {
-            let refused = script_shell(&launcher.to_string_lossy(), Some(path.as_os_str()));
+        for launcher in [
+            system.join(&name),
+            PathBuf::from("C:/WINDOWS/system32/BASH.EXE"),
+            PathBuf::from("C:/Windows/System32/bash"),
+        ] {
+            let refused = shell_setting(&launcher.to_string_lossy());
             assert!(
-                matches!(&refused, Err(Error::Failed { message }) if message.contains("Git Bash") && message.contains("dev.check.shell")),
+                matches!(&refused, Err(Error::Usage(message)) if message.contains("Git Bash") && message.contains("dev.check.shell")),
                 "{refused:?}"
             );
         }
         assert!(!is_subsystem_launcher(Path::new(
             "C:/Program Files/Git/bin/bash.exe"
         )));
+        Ok(())
+    }
+
+    /// A problem of the shell is never a step that failed: an empty value or the launcher
+    /// named are arguments refused (status 2), no bash found is a refusal (status 3) with its
+    /// reason.
+    #[test]
+    fn a_problem_of_the_shell_is_not_a_step_that_failed() -> Result<()> {
+        let tree = crate::test_support::TemporaryDirectory::create("check-no-bash")?;
+        tree.write("empty/.keep", "")?;
+        let empty = tree.path().join("empty");
+        let code =
+            |error: &Error| crate::commands::command_error(error, commands::STEP_FAILED).code();
+        for refused in [
+            shell_setting(""),
+            shell_setting("C:/Windows/System32/bash.exe"),
+        ] {
+            match refused {
+                Err(error) => assert_eq!(code(&error), t3dd_command::codes::INVALID_ARGUMENTS),
+                Ok(setting) => panic!("refused, not {setting:?}"),
+            }
+        }
+        match script_shell(SHELL_AUTO, Some(empty.as_os_str())) {
+            Err(error) => {
+                assert_eq!(code(&error), t3dd_command::codes::UNAVAILABLE);
+                assert_eq!(
+                    error.answer(),
+                    crate::error::Answer::Refused {
+                        reason: crate::error::SHELL_MISSING
+                    }
+                );
+            }
+            Ok(program) => panic!("no bash there, not {}", program.display()),
+        }
         Ok(())
     }
 }
