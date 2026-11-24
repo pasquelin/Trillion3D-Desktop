@@ -362,10 +362,11 @@ fn open_lock_file(lock_path: &Path) -> Result<Opening, ClaimError> {
         Ok(file) => Ok(Opening::Open(file)),
         Err(error) => {
             let code = error.raw_os_error();
-            let refused = io_failed("create", lock_path, &error);
             if code.is_some_and(|code| REMOVAL_REFUSALS.contains(&code)) {
-                Ok(Opening::Removing(None))
-            } else if code.is_some_and(|code| REMOVAL_DENIALS.contains(&code)) {
+                return Ok(Opening::Removing(None));
+            }
+            let refused = io_failed("create", lock_path, &error);
+            if code.is_some_and(|code| REMOVAL_DENIALS.contains(&code)) {
                 Ok(Opening::Removing(Some(refused)))
             } else {
                 Err(ClaimError::Unwritable(refused))
