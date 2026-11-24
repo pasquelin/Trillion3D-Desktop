@@ -190,30 +190,15 @@ pub const fn is_verb_segment(segment: &str) -> bool {
     let mut rank = 0;
     while rank < VERBS.len() {
         let verb = VERBS[rank].as_bytes();
-        if starts_with(segment, verb)
-            && (segment.len() == verb.len()
-                || (segment.len() > verb.len() + 1 && segment[verb.len()] == b'_'))
-        {
-            return true;
+        if segment.len() >= verb.len() {
+            let (head, object) = segment.split_at(verb.len());
+            if t3dd_base::same_text(head, verb) && matches!(object, [] | [b'_', _, ..]) {
+                return true;
+            }
         }
         rank += 1;
     }
     false
-}
-
-/// Whether `text` starts with `prefix`.
-const fn starts_with(text: &[u8], prefix: &[u8]) -> bool {
-    if text.len() < prefix.len() {
-        return false;
-    }
-    let mut at = 0;
-    while at < prefix.len() {
-        if text[at] != prefix[at] {
-            return false;
-        }
-        at += 1;
-    }
-    true
 }
 
 /// Whether the type of `desc` has a field named `name`: what a gesture command is checked

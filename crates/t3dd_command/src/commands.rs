@@ -7,7 +7,7 @@
 
 /// The commands and topics of the foundation this crate owns.
 pub use declared::SET as CORE_SET;
-pub(crate) use declared::{COUNTER_RANGE, NODE1_READS, event_page, track_of};
+pub(crate) use declared::{CONFIRMATIONS, COUNTER_RANGE, NODE1_READS, event_page, track_of};
 /// The results the tests of the crate read.
 #[cfg(test)]
 pub(crate) use declared::{
@@ -2322,9 +2322,8 @@ mod declared {
         Ok(false)
     }
 
-    // The gate and the batch know `command.call`, `command.run_batch` and the confirmations
-    // by the names of `batch.rs`: the declarations above carry the same, or the crate does not
-    // build.
+    // The gate and the batch know `command.call` and `command.run_batch` by the names of
+    // `batch.rs`: the declarations above carry the same, or the crate does not build.
     const _: () = assert!(
         t3dd_base::same_text(
             CallByNameUnwrappedCommand::REF.name.as_bytes(),
@@ -2332,19 +2331,19 @@ mod declared {
         ) && t3dd_base::same_text(
             ApplyBatchCommand::REF.name.as_bytes(),
             crate::batch::RUN_BATCH.as_bytes(),
-        ) && t3dd_base::same_text(
-            ConfirmationApproveCommand::REF.name.as_bytes(),
-            crate::batch::CONFIRMATIONS[0].as_bytes(),
-        ) && t3dd_base::same_text(
-            ConfirmationRejectCommand::REF.name.as_bytes(),
-            crate::batch::CONFIRMATIONS[1].as_bytes(),
         ),
-        "the names of command.call, command.run_batch and the confirmations differ from those \
-         of batch.rs",
+        "the names of command.call and command.run_batch differ from those of batch.rs",
     );
 
     /// The names of the reads that node 1 plays, not node 2: they read the history, which node 1
     /// holds. Taken from their declarations, written once.
     pub(crate) const NODE1_READS: [&str; 2] =
         [HistoryListCommand::REF.name, HistoryGetCommand::REF.name];
+
+    /// The commands a batch never holds: a person answers them, one by one, by their source.
+    /// Taken from their declarations, written once.
+    pub(crate) const CONFIRMATIONS: [&str; 2] = [
+        ConfirmationApproveCommand::REF.name,
+        ConfirmationRejectCommand::REF.name,
+    ];
 }

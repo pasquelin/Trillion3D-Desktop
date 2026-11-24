@@ -32,10 +32,6 @@ pub const CALL_BY_NAME: &str = "command.call";
 /// The name of the batch.
 pub const RUN_BATCH: &str = "command.run_batch";
 
-/// The commands a batch never holds: a person answers them, one by one, by their source.
-/// Checked at compile time against their declarations (`commands.rs`).
-pub(crate) const CONFIRMATIONS: [&str; 2] = ["confirmation.approve", "confirmation.reject"];
-
 /// The key of a reference to the result of an earlier step.
 const STEP_KEY: &str = "$step";
 
@@ -311,7 +307,7 @@ fn check_step(
         Entry::External(_) | Entry::Persist(_) | Entry::Background { .. } | Entry::Play(_) => false,
     };
     if !allowed
-        || CONFIRMATIONS.contains(&decl.name)
+        || crate::commands::CONFIRMATIONS.contains(&decl.name)
         || decl.scope != Scope::Track
         || decl.phase != Phase::FrameBoundary
         || decl.play == PlayKind::Input

@@ -1,8 +1,9 @@
 //! The refusals of the macros of `t3dd_command_macros` at compile time
 //! (`docs/design/commandes.md` §14, lot L2; amendments 20 and 21): each an example of
 //! documentation that must not compile, in a module named after its test. Read only by the
-//! tests of the documentation (`cfg(doctest)`). They live here, and not in `t3dd_command_macros`, because
-//! they need the registry, which that crate may not depend on: the registry depends on it.
+//! tests of the documentation (`cfg(doctest)`). They live here, and not in
+//! `t3dd_command_macros`, because they need the registry, which that crate may not depend on:
+//! the registry depends on it.
 //!
 //! A refusal of the expansion has no error code, so an example that does not compile proves
 //! its refusal only beside a twin that compiles: `twins_compile` holds, in a module named
