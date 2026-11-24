@@ -15,6 +15,22 @@
 
 ## Où on en est
 
+**Arrêt du 2026-11-24 : limite hebdomadaire du modèle `opus` atteinte, levée le 2026-11-29 à
+18 h (heure de Paris).** Trois agents se sont arrêtés au milieu de leur travail, gardé dans
+leur arbre ; on les reprend par un message (même agent), jamais par un agent neuf :
+
+| Lot | Où il en est | Reprise |
+|-----|--------------|---------|
+| `frame-L2` | corrections du tour 3 (dernier) en cours, non committées (`fr-f2/corrections-tour-3.md`) | l'implémenteur finit, puis la conformité |
+| `commandes-L4` | relecture du tour 2 en cours : `simplify` fait sur le code et les tests, non committé ; `code-review` des deux diffs pas lancé (`fr-c4/t2-*.diff`) | le relecteur reprend à l'étape 3 |
+| `commandes-L10` | table de synonymes en écriture, non committée, sur `lot/P1-commandes-L10` | l'implémenteur finit, puis la relecture complète |
+| `ecs-L4` | corrections du tour 2 committées (`3c5e683d`) ; tour 3 (dernier) prêt (`fr-e4/t3-*.diff`) | lancer le relecteur du tour 3 |
+| `reglages-L4b` | amendement 17 écrit (`6cf9c62e`), sauf le retrait avec copie gardée, à faire avec les corrections ; relecture complète prête en cinq zones (`fr-r4b/zone-*.diff`) | lancer la relecture |
+| `scene-L8` | écrit (`70ab9597`), écarts consignés (`scene.md` amendement 17) | relecture complète à préparer |
+
+Les dossiers `fr-*` sont dans le scratchpad de la session ; ils se perdent si la machine
+redémarre : dans ce cas, réécrire les diffs depuis les commits ci-dessus.
+
 **P0 est terminé et accepté : le mainteneur a donné son accord sur le rapport le
 2026-11-17 (DEC-091), la porte STOP-P0 est franchie. P1 est lancé.** Étape atteinte de P1
 (`docs/plan/P1-coeur.md`, « Déroulé ») : **l'étape 5, le code. Les huit designs portent
