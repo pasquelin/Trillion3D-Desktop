@@ -18,6 +18,7 @@ use crate::compose::links::LinkKind;
 use crate::compose::overrides::{
     NONE, OverrideEntry, OverrideKind, OverrideState, OverrideView, Span,
 };
+use crate::document::values::{Level, ValueReader};
 use crate::document::walk::{each_handle_at, holds_entities, map_handles};
 use crate::document::{Document, DocumentKey, ObjectSlot};
 use crate::format::syntax::scalars::write_key;
@@ -158,6 +159,8 @@ pub struct ValueScratch {
     /// The types of an object, and whether each is there.
     keys: Vec<(ComponentKey, bool)>,
     hash: HashBuffers,
+    /// The reader of values an override written again is walked with.
+    reader: ValueReader,
 }
 
 impl ValueScratch {
@@ -272,6 +275,9 @@ pub struct Resolution {
     /// The documents it reads: the one resolved first, then each source and inclusion.
     pub(crate) documents: Vec<DocumentKey>,
     pub(crate) document_index: FastMap<StableId, u32>,
+    /// The documents the document resolved includes, and those they include, each once,
+    /// open: their roots walked or not.
+    pub(crate) included: Vec<DocumentKey>,
     pub(crate) objects: Vec<ObjectEntry>,
     pub(crate) chains: Vec<StableId>,
     pub(crate) overrides: Vec<OverrideEntry>,
@@ -324,6 +330,7 @@ impl Resolution {
     /// (`forget_decoded` forgets them).
     pub fn clear(&mut self) {
         self.documents.clear();
+        self.included.clear();
         self.document_index.clear();
         self.objects.clear();
         self.chains.clear();
@@ -357,7 +364,7 @@ impl Resolution {
     /// Keeps, of the decoded values, only those of the texts the last decoding used: the rows
     /// of the others taken out in place — the last row of a column moved into each, nothing
     /// copied —, the references numbered again, the texts renumbered; no text is read again
-    /// and, once warm, nothing allocated (amendment 16 point 2, the review's F6). `false`
+    /// and, once warm, nothing allocated (amendment 16 points 2 and 12). `false`
     /// when a row is out of its column: the caller forgets them all.
     pub(crate) fn compact_decoded(&mut self) -> bool {
         let Self {
@@ -375,6 +382,7 @@ impl Resolution {
             refs,
             numbers,
             seen,
+            holds,
             ..
         } = decoded;
         // Where the rows of each column start in `row_entries`, which gives by row the entry
@@ -437,8 +445,22 @@ impl Resolution {
         // The references of the rows kept, numbered again: only in the types that hold any.
         refs.clear();
         numbers.clear();
-        for column in values.iter_mut().flatten() {
-            if column.is_empty() || !holds_entities(column.desc(), seen) {
+        if holds.len() < values.len() {
+            holds.resize(values.len(), 0);
+        }
+        for (column, known) in values.iter_mut().zip(holds.iter_mut()) {
+            let Some(column) = column.as_mut() else {
+                continue;
+            };
+            // Whether the type can hold a reference: walked once per type (1: no, 2: yes).
+            if *known == 0 {
+                *known = if holds_entities(column.desc(), seen) {
+                    2
+                } else {
+                    1
+                };
+            }
+            if column.is_empty() || *known != 2 {
                 continue;
             }
             for row in 0..column.len() {
@@ -477,12 +499,15 @@ impl Resolution {
     pub(crate) fn forget_decoded_types(&mut self) {
         self.forget_decoded();
         self.values.clear();
+        self.decoded.holds.clear();
     }
 
     /// Writes into `out` the canonical text of the value of the override at `at` — the field
-    /// it sets, or the table it adds — from its decoded value, each identity it names given
-    /// by `rename`: what an override rewritten says (amendment 16 point 12). `false` when the
-    /// value cannot be written so: the field lies in a list, or a value is not writable.
+    /// it sets, through structures and tuples, or the table it adds — from its decoded value,
+    /// each identity it names given by `rename`: what an override rewritten says (amendment
+    /// 16 points 12 and 13). `false` when the value cannot be written so: no value decoded,
+    /// or a field the canonical text does not give apart (a structure written as a table of
+    /// its own).
     pub(crate) fn override_text(
         &self,
         at: u32,
@@ -557,22 +582,31 @@ impl Resolution {
             out.push_str(" }");
             return Ok(true);
         }
-        let mut path = self.text(found.field).split('.');
-        let Some(text) = path
+        // The field by the ranks of its path: the first names an entry of the block, the
+        // others are walked in its value by the one reader of values, tuples included.
+        let mut steps = found.path.steps();
+        let Some(field) = steps
             .next()
-            .and_then(|first| tree.entry(table, first))
-            .map(|entry| tree.value(entry))
+            .and_then(|first| value.type_desc().fields.get(first as usize))
         else {
             return Ok(false);
         };
-        let mut text = text;
-        for name in path {
-            let Some(inner) = inline_field(text, name) else {
+        let Some(text) = tree.entry(table, field.name).map(|entry| tree.value(entry)) else {
+            return Ok(false);
+        };
+        let reader = &mut scratch.reader;
+        let Some(mut node) = reader.read_value(text) else {
+            return Ok(false);
+        };
+        let mut level = Level::of_field(field);
+        for step in steps {
+            let Some((inner, inner_level)) = reader.enter(node, level, step) else {
                 return Ok(false);
             };
-            text = inner;
+            node = inner;
+            level = inner_level;
         }
-        out.push_str(text);
+        reader.write(node, out);
         Ok(true)
     }
 
@@ -1272,6 +1306,8 @@ pub(crate) struct DecodedTexts {
     refs: Vec<StableId>,
     numbers: FastMap<StableId, u32>,
     seen: Vec<&'static TypeDesc>,
+    /// By rank of type, whether its values can hold a reference: 0 not known yet, 1 no, 2 yes.
+    holds: Vec<u8>,
 }
 
 impl DecodedTexts {
@@ -1332,9 +1368,12 @@ impl DecodedTexts {
     }
 }
 
+/// The decimal digits of the largest `u64`, the widest `usize`.
+const U64_DIGITS: usize = 20;
+
 /// Pushes the decimal digits of `length` onto `out`.
 fn push_length(length: usize, out: &mut String) {
-    let mut digits = [0_u8; 20];
+    let mut digits = [0_u8; U64_DIGITS];
     let mut at = digits.len();
     let mut rest = length;
     loop {
@@ -1351,55 +1390,6 @@ fn push_length(length: usize, out: &mut String) {
     for &digit in digits.get(at..).unwrap_or_default() {
         out.push(char::from(digit));
     }
-}
-
-/// The canonical text of the field `name` of the inline table `table` (`{ a = 1, b = "x" }`),
-/// as the writer writes it.
-fn inline_field<'t>(table: &'t str, name: &str) -> Option<&'t str> {
-    let inner = table.strip_prefix('{')?.strip_suffix('}')?;
-    let mut rest = inner;
-    loop {
-        rest = rest.trim_start_matches([' ', ',', '\n']);
-        if rest.is_empty() {
-            return None;
-        }
-        let (key, after) = rest.split_once(" = ")?;
-        let end = value_end(after);
-        let value = after.get(..end)?;
-        if key.trim_matches('"') == name {
-            return Some(value);
-        }
-        rest = after.get(end..)?;
-    }
-}
-
-/// The length of the value that starts `text`, up to a `,` or the end of the table at its
-/// own depth, past its quoted texts.
-fn value_end(text: &str) -> usize {
-    let mut depth = 0_u32;
-    let mut quote = None;
-    let mut escaped = false;
-    for (at, byte) in text.bytes().enumerate() {
-        match quote {
-            Some(open) => {
-                if escaped {
-                    escaped = false;
-                } else if byte == b'\\' && open == b'"' {
-                    escaped = true;
-                } else if byte == open {
-                    quote = None;
-                }
-            }
-            None => match byte {
-                b'"' | b'\'' => quote = Some(byte),
-                b'[' | b'{' => depth += 1,
-                b']' | b'}' if depth > 0 => depth -= 1,
-                b',' if depth == 0 => return at,
-                _ => {}
-            },
-        }
-    }
-    text.trim_end().len()
 }
 
 /// An object of a resolution, the document its origin lies in, and the open sources.

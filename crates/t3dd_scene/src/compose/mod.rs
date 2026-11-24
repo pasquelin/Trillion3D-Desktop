@@ -145,8 +145,9 @@ pub mod codes {
         pub DETACH_INCLUDED_REFERENCE = "scene.detach_included_reference"
     );
     t3dd_base::error_code!(
-        /// A detachment took away the orphaned overrides of the instance with its link: their
-        /// count and their targets; the undo gives them back (amendment 16 point 7).
+        /// A detachment took away the overrides of the instance that did not apply, orphaned
+        /// or replaced, with its link: their count and their targets; the undo gives them
+        /// back (amendment 16 points 7 and 12).
         pub DETACH_DROPPED_OVERRIDES = "scene.detach_dropped_overrides"
     );
 
@@ -233,6 +234,9 @@ pub enum ComposeError {
     /// The override of the instance `0`, which names an object copied, cannot be written
     /// again for the copy: the detachment is refused.
     OverrideUnwritable(StableId),
+    /// A track of the instance `0`, or of an instance copied, targets no object copied: the
+    /// detachment cannot give it a copy, and is refused.
+    TrackUnwritable(StableId),
     /// A detachment applied without a plan, or with a plan refused.
     NotPlanned,
     /// A detachment refused midway, by the first error, could not be given back by the
@@ -295,7 +299,9 @@ impl HasErrorCode for ComposeError {
             Self::DetachHeld(_) => codes::DETACH_HELD,
             Self::DetachForeignChild(_) => codes::DETACH_FOREIGN_CHILD,
             Self::DetachIncludedReference { .. } => codes::DETACH_INCLUDED_REFERENCE,
-            Self::OverrideUnwritable(_) => crate::format::codes::VALUE_UNWRITABLE,
+            Self::OverrideUnwritable(_) | Self::TrackUnwritable(_) => {
+                crate::format::codes::VALUE_UNWRITABLE
+            }
             Self::DetachRevertFailed { .. } => codes::DETACH_REVERT_FAILED,
             Self::Scene(error) => error.code(),
             Self::Document(error) => error.code(),
@@ -379,6 +385,11 @@ impl fmt::Display for ComposeError {
                 f,
                 "an override of {owner} names an object copied and cannot be written again for \
                  its copy: the detachment is refused"
+            ),
+            Self::TrackUnwritable(owner) => write!(
+                f,
+                "a track of {owner} targets no object the detachment copies: retarget or remove \
+                 it first"
             ),
             Self::NotPlanned => f.write_str("no detachment is planned: plan it first"),
             Self::DetachRevertFailed { first, revert } => write!(

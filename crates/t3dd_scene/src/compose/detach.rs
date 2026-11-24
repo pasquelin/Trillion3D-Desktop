@@ -20,10 +20,11 @@ use t3dd_collections::{FastMap, FastSet};
 use t3dd_ecs::{ComponentKey, FrozenTypes};
 
 use crate::compose::ComposeError;
-use crate::compose::overrides::{NONE, OverrideKind, OverrideState};
+
+use crate::compose::overrides::{NONE, OverrideKind, OverrideState, target_id};
 use crate::compose::resolution::{AddedEntry, CompositionSources, Resolution, ValueScratch};
 use crate::document::{
-    Document, DocumentKey, KeysReplaced, ObjectSlot, OrderKeys, OverrideChange, Removed, Replaced,
+    Document, DocumentKey, KeysReplaced, ObjectSlot, OrderKeys, OverrideEdit, Removed, Replaced,
 };
 use crate::format::EntityIds;
 use crate::format::syntax::value::to_u32;
@@ -56,8 +57,8 @@ pub struct DetachPlan {
     /// the projected ones by rank.
     added_ids: FastSet<StableId>,
     added_ranks: FastSet<u32>,
-    /// The documents included by the document resolved, by rank in the resolution.
-    included: Vec<u32>,
+    /// The generation of the resolution the plan was made from: `apply` refuses another.
+    generation: u64,
     /// The overrides of other instances of the document whose values name objects copied,
     /// by rank in the resolution: given to the copies.
     retexts: Vec<u32>,
@@ -101,6 +102,7 @@ impl DetachPlan {
         self.retexts.clear();
         self.added_ids.clear();
         self.added_ranks.clear();
+        self.generation = 0;
     }
 
     fn plan_copies(
@@ -261,6 +263,7 @@ impl DetachPlan {
             .saturating_add(u32::try_from(unread).unwrap_or(u32::MAX));
         self.refuse_included_references(resolution, sources)?;
         self.instance = Some(instance);
+        self.generation = resolution.generation;
         Ok(())
     }
 
@@ -289,7 +292,9 @@ impl DetachPlan {
 
     /// Refuses a detachment when a document the document resolved includes names an object
     /// copied, by a value of its own or by an override: that file is not the one the
-    /// detachment writes, and its reference would hang (amendment 16 point 12).
+    /// detachment writes, and its reference would hang (amendment 16 point 12). Every
+    /// inclusion is looked at, from the headers, even one whose roots were never walked; the
+    /// object named is the first of the copies, in their order (amendment 16 point 13).
     fn refuse_included_references(
         &mut self,
         resolution: &Resolution,
@@ -323,25 +328,18 @@ impl DetachPlan {
                 return Err(ComposeError::DetachIncludedReference { document, object });
             }
         }
-        // The values of the objects of an inclusion: by the index each document keeps.
-        self.included.clear();
-        self.included.extend(
-            resolution
-                .objects
-                .iter()
-                .filter(|object| object.document != 0 && object.chain.0 == object.chain.1)
-                .map(|object| object.document),
-        );
-        self.included.sort_unstable();
-        self.included.dedup();
-        for &rank in &self.included {
-            let Some(key) = resolution.documents.get(rank as usize).copied() else {
-                continue;
-            };
+        // The values of each document included, walked or not: by the index each document
+        // keeps, the copies in their order.
+        for &key in &resolution.included {
             let Some(document) = sources.document(key) else {
                 continue;
             };
-            if let Some(&object) = self.copies.keys().find(|&&id| document.refers_to(id)) {
+            let named = self
+                .entries
+                .iter()
+                .filter_map(|entry| resolution.object(entry.object).map(|object| object.id()))
+                .find(|&id| document.refers_to(id));
+            if let Some(object) = named {
                 return Err(ComposeError::DetachIncludedReference {
                     document: key,
                     object,
@@ -431,6 +429,14 @@ pub struct Detached {
     /// before: the first `retexted` of the list; and the buffers of these writings.
     retexted_keys: Vec<(StableId, KeysReplaced)>,
     retexted: usize,
+    /// The keys of the instance before its tracks were given the copies, and whether they
+    /// were; the buffers of these writings: the keys of a copy's tracks (the copies go with
+    /// the undo), a chain and the identities of a target.
+    track_keys: KeysReplaced,
+    tracks_taken: bool,
+    copy_track_keys: KeysReplaced,
+    chain: Vec<StableId>,
+    ids: Vec<StableId>,
     /// The values written again for one instance, end to end, and for each its override
     /// and its range there; the value being written.
     text: String,
@@ -473,6 +479,8 @@ impl Detached {
         self.instance = None;
         self.keys.clear();
         self.keys_taken = false;
+        self.track_keys.clear();
+        self.tracks_taken = false;
         self.tops.clear();
         self.moved.clear();
         self.moved_text.clear();
@@ -521,6 +529,10 @@ impl Detached {
         if self.keys_taken {
             document.restore_keys(slot, &self.keys)?;
             self.keys_taken = false;
+        }
+        if self.tracks_taken {
+            document.restore_keys(slot, &self.track_keys)?;
+            self.tracks_taken = false;
         }
         while self.retexted > 0 {
             if let Some((owner, keys)) = self.retexted_keys.get(self.retexted - 1) {
@@ -617,6 +629,10 @@ impl DetachPlan {
     ) -> Result<(), ComposeError> {
         undo.clear();
         let instance = self.instance.ok_or(ComposeError::NotPlanned)?;
+        // Its ranks are those of the resolution it was made from (amendment 16 point 13).
+        if from.resolution.generation != self.generation {
+            return Err(ComposeError::Stale(instance));
+        }
         if self.kept > 0 {
             return Err(ComposeError::DetachWouldLose(self.kept));
         }
@@ -677,6 +693,7 @@ impl DetachPlan {
             self.retext(from, document, scratch, ranks, undo)?;
             rest = after;
         }
+        self.retarget_tracks(from.resolution, document, (instance, slot), undo)?;
         document.clear_composition(slot, &mut undo.keys)?;
         undo.keys_taken = true;
         Ok(())
@@ -749,6 +766,79 @@ impl DetachPlan {
         Ok(())
     }
 
+    /// Makes the tracks of the instance, and those its copies of nested instances took from
+    /// their origins, target the copies of the objects they target: in their places, the
+    /// keys of the instance of before kept for the undo. Refused (`TrackUnwritable`) when a
+    /// target names no object copied (amendment 16 point 13).
+    fn retarget_tracks(
+        &self,
+        resolution: &Resolution,
+        document: &mut Document,
+        (instance, slot): (StableId, ObjectSlot),
+        undo: &mut Detached,
+    ) -> Result<(), ComposeError> {
+        for entry in &self.entries {
+            let Some(object) = resolution.objects.get(entry.object as usize) else {
+                continue;
+            };
+            if !object.instance {
+                continue;
+            }
+            let copy = document
+                .find(entry.id)
+                .ok_or(ComposeError::ObjectNotFound(entry.id))?;
+            // The copies go with the undo: their keys of before need no keeping.
+            self.retarget_tracks_of(resolution, document, (copy, entry.object), undo, false)?;
+        }
+        let rank = resolution
+            .find(instance)
+            .ok_or(ComposeError::ObjectNotFound(instance))?;
+        self.retarget_tracks_of(resolution, document, (slot, rank), undo, true)
+    }
+
+    /// Makes the tracks of `slot`, of the object at `rank` of the resolution, an instance,
+    /// target the copies; its keys of before kept for the undo when `kept`.
+    fn retarget_tracks_of(
+        &self,
+        resolution: &Resolution,
+        document: &mut Document,
+        (slot, rank): (ObjectSlot, u32),
+        undo: &mut Detached,
+        kept: bool,
+    ) -> Result<(), ComposeError> {
+        let Some(object) = resolution.objects.get(rank as usize) else {
+            return Ok(());
+        };
+        // The chain of its composition: its own, then itself.
+        undo.chain.clear();
+        undo.chain.extend_from_slice(resolution.chain(object.chain));
+        undo.chain.push(object.origin_id);
+        let Detached {
+            chain,
+            ids,
+            track_keys,
+            copy_track_keys,
+            tracks_taken,
+            ..
+        } = undo;
+        let mut copy_of = |target: &str| {
+            target_id(chain, target, ids).and_then(|id| self.copies.get(&id).copied())
+        };
+        let mut unwritable = false;
+        document.track_targets(slot, &mut |target| {
+            unwritable |= target.is_some_and(|target| copy_of(target).is_none());
+        });
+        if unwritable {
+            return Err(ComposeError::TrackUnwritable(object.id));
+        }
+        let replaced = if kept { track_keys } else { copy_track_keys };
+        let changed = document.retarget_tracks(slot, &mut copy_of, replaced)?;
+        if kept {
+            *tracks_taken = changed;
+        }
+        Ok(())
+    }
+
     /// Gives the overrides at `ranks` of the resolution, all of one other instance of the
     /// document, the copies of the objects they name: each value written again from its
     /// decoded value, each in its place, in one writing; the keys of the instance of before
@@ -804,21 +894,20 @@ impl DetachPlan {
         };
         kept.0 = owner;
         // The overrides come in their order: one look at the next span each.
-        let mut next = 0;
-        let mut change = |rank: usize| {
-            let &(table, (start, end), add) = spans.get(next)?;
-            if table as usize != rank {
-                return None;
-            }
-            next += 1;
+        // The spans come in the order of their tables: found by halves, the same answer
+        // each time it is asked.
+        let change = &mut |rank: usize| {
+            let rank = u32::try_from(rank).ok()?;
+            let at = spans.binary_search_by_key(&rank, |span| span.0).ok()?;
+            let &(_, (start, end), add) = spans.get(at)?;
             let value = text.get(start as usize..end as usize)?;
             Some(if add {
-                OverrideChange::Add(value)
+                OverrideEdit::Add(value)
             } else {
-                OverrideChange::Value(value)
+                OverrideEdit::Value(value)
             })
         };
-        document.rewrite_overrides(slot, &mut change, &mut kept.1)?;
+        document.rewrite_overrides(slot, change, &mut kept.1)?;
         *retexted += 1;
         Ok(())
     }

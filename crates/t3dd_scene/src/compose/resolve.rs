@@ -11,6 +11,7 @@ use core::fmt::Write as _;
 use t3dd_base::{ErrorCode, StableId};
 use t3dd_collections::{FastMap, FastSet};
 use t3dd_ecs::{ComponentKey, FrozenTypes};
+use t3dd_reflect::TypeDesc;
 
 use crate::compose::ComposeError;
 use crate::compose::codes;
@@ -19,11 +20,13 @@ use crate::compose::links::LinkKind;
 use crate::compose::overrides::{
     DecodeSink, FieldProbe, Followed, NONE, OrphanReason, OverrideEntry, OverrideKind,
     OverrideState, Span, field_path, migrated_field, read_override, target_id, write_decode_item,
+    written_field,
 };
 use crate::compose::resolution::{
     AddedEntry, CompositionSources, Decoded, HeldPlace, MissingEntry, NumberedIds, ObjectEntry,
     Resolution, final_id,
 };
+use crate::document::walk::holds_entities;
 use crate::document::{Document, DocumentKey, ObjectSlot, OverrideTable};
 use crate::format::syntax::read::{VERSION_SEPARATOR, component_key};
 use crate::format::syntax::{DocumentClass, DocumentFormat, LoadMode};
@@ -178,6 +181,14 @@ pub struct Resolver {
     misses: Vec<u32>,
     /// By override, the entry of the decoded values kept for its text, `NONE` for none.
     slots: Vec<u32>,
+    /// The overrides not applied decoded for a detachment's plan, each with its state, and
+    /// by rank of type whether its values can hold a reference (0: not known yet, 1: no,
+    /// 2: yes), with the buffer of that walk.
+    unapplied: Vec<(u32, OverrideState)>,
+    holds: Vec<u8>,
+    seen: Vec<&'static TypeDesc>,
+    /// A field as a block writes it (`written_field`).
+    written: String,
     /// What follows a field through the migration steps, and the name it gives.
     probe: FieldProbe,
     field: String,
@@ -301,9 +312,11 @@ impl Resolver {
             // reader, which keeps a value per rank of type.
             out.forget_decoded_types();
             self.reader = RecordReader::new();
+            self.holds.clear();
             out.decoded.made_with = Some(made_with);
         }
         out.decoded.epoch = out.decoded.epoch.wrapping_add(1);
+        self.decode_unapplied(context, out);
         // First the texts are looked for and counted; then, compacted if need be, their
         // values given: no override keeps the row of a value moved since.
         if self.mark_decoded(out, context.limits.decoded_keep_ratio) {
@@ -337,11 +350,25 @@ impl Resolver {
                 let Some(entry) = out.overrides.get(rank as usize) else {
                     continue;
                 };
+                // A field through a tuple of one field: written as the format writes it.
+                let component = out.text(entry.component);
+                let mut field = out.text(entry.field);
+                let current = component_key(component).and_then(|(name, version)| {
+                    let key = context.types.type_by_name(name).ok()?;
+                    let desc = context.types.decl(key).ok()?.desc;
+                    (desc.version == version).then_some(desc)
+                });
+                if entry.kind == OverrideKind::Field
+                    && let Some(desc) = current
+                    && written_field(desc, field, &mut self.written)
+                {
+                    field = &self.written;
+                }
                 write_decode_item(
                     rank as usize,
                     entry.kind,
-                    out.text(entry.component),
-                    out.text(entry.field),
+                    component,
+                    field,
                     out.text(entry.value),
                     &mut self.text,
                 );
@@ -399,6 +426,16 @@ impl Resolver {
                 state: entry.state,
                 epoch,
             });
+        }
+        // The overrides not applied, decoded for a plan: their states given back, their
+        // values kept only when read whole.
+        for &(at, state) in &self.unapplied {
+            if let Some(found) = out.overrides.get_mut(at as usize) {
+                if found.state != OverrideState::Applied {
+                    found.key = None;
+                }
+                found.state = state;
+            }
         }
         // What names a type without a value: a component removed.
         for at in 0..out.overrides.len() {
@@ -477,6 +514,63 @@ impl Resolver {
     /// type the build has: a field written with an older version is followed through the
     /// migration steps of its type (amendment 15 point 9); a field the type lacks orphans it,
     /// and a value not read leaves it unreadable.
+    /// Marks to decode, as if applied, the overrides of the document resolved and of its
+    /// inclusions that do not apply — their target missing or removed, their source missing
+    /// — and whose type can hold a reference: a detachment's plan reads what they name
+    /// (amendment 16 point 13). Their states are kept in `unapplied` and given back after.
+    fn decode_unapplied(&mut self, context: &ResolveContext<'_>, out: &mut Resolution) {
+        self.unapplied.clear();
+        for at in 0..out.overrides.len() {
+            let Some(entry) = out.overrides.get(at).copied() else {
+                continue;
+            };
+            let waiting = matches!(
+                entry.state,
+                OverrideState::Orphaned(OrphanReason::TargetMissing | OrphanReason::TargetRemoved)
+                    | OverrideState::SourceMissing
+            );
+            let decodable = matches!(entry.kind, OverrideKind::Field | OverrideKind::AddComponent);
+            let top = out
+                .objects
+                .get(entry.owner as usize)
+                .is_some_and(|owner| owner.chain.0 == owner.chain.1);
+            if !waiting || !decodable || entry.variant || !top {
+                continue;
+            }
+            let name = type_name(out.text(entry.component));
+            let Ok(key) = context.types.type_by_name(name) else {
+                continue;
+            };
+            if !self.holds_references(context.types, key) {
+                continue;
+            }
+            self.unapplied.push((to_index(at), entry.state));
+            if let Some(found) = out.overrides.get_mut(at) {
+                found.state = OverrideState::Applied;
+            }
+        }
+    }
+
+    /// Whether the values of the type `key` can hold a reference: walked once per type.
+    fn holds_references(&mut self, types: &FrozenTypes, key: ComponentKey) -> bool {
+        let index = usize::from(key.raw());
+        if self.holds.len() <= index {
+            self.holds.resize(index + 1, 0);
+        }
+        match self.holds.get(index) {
+            Some(1) => return false,
+            Some(2) => return true,
+            _ => {}
+        }
+        let holds = types
+            .decl(key)
+            .is_ok_and(|decl| holds_entities(decl.desc, &mut self.seen));
+        if let Some(known) = self.holds.get_mut(index) {
+            *known = if holds { 2 } else { 1 };
+        }
+        holds
+    }
+
     fn settle_decoded(&mut self, context: &ResolveContext<'_>, out: &mut Resolution, at: usize) {
         let Some(entry) = out.overrides.get(at).copied() else {
             return;
@@ -1301,6 +1395,11 @@ impl<'a> Walk<'_, 'a> {
             return Ok(());
         };
         let index = self.document_index(key, document);
+        if scope.chain.0 == scope.chain.1 {
+            // Included by the document resolved, or by one of its inclusions: what a
+            // detachment's plan looks at, walked or not (amendment 16 point 13).
+            self.out.included.push(key);
+        }
         self.resolver.scopes.push(Scope {
             document: index,
             parent: at,
@@ -1521,7 +1620,9 @@ fn waiting_key(chain: &[StableId], depth: usize, origin: StableId, id: StableId)
 }
 
 /// A list of documents in the room of `spare`, a buffer kept empty between two walks: the
-/// same room, no allocation once it has grown.
+/// same room, no allocation once it has grown. It counts on `collect` taking the room of an
+/// emptied vector of items of the same size and alignment in place, which the standard
+/// library does without promising it: the tests of allocation of a warm resolution watch it.
 fn lend_documents<'a>(spare: &mut Vec<&'static ()>) -> Vec<&'a Document> {
     core::mem::take(spare)
         .into_iter()

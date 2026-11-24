@@ -85,6 +85,10 @@ pub enum DocumentError {
     /// `base.text_invalid`: a text of a form the document refuses (an order key outside its
     /// digits).
     Text(BaseError),
+    /// `scene.value_unwritable`: a writing the document cannot make — an override rewritten
+    /// into a removal, a value whose reference cannot be given another object; nothing is
+    /// changed.
+    Unwritable,
 }
 
 impl From<EcsError> for DocumentError {
@@ -105,6 +109,7 @@ impl HasErrorCode for DocumentError {
             Self::ParentHeldByDocument(_) => codes::PARENT_HELD_BY_DOCUMENT,
             Self::Ecs(error) => error.code(),
             Self::Text(error) => error.code(),
+            Self::Unwritable => crate::format::codes::VALUE_UNWRITABLE,
         }
     }
 }
@@ -130,6 +135,10 @@ impl fmt::Display for DocumentError {
             ),
             Self::Ecs(error) => write!(f, "{error}"),
             Self::Text(error) => write!(f, "{error}"),
+            Self::Unwritable => f.write_str(
+                "the document cannot make that writing: an override rewritten into a removal, \
+                 or a reference its value cannot take; nothing was changed",
+            ),
         }
     }
 }

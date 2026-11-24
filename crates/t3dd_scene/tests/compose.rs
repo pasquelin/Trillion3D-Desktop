@@ -19,7 +19,7 @@ use t3dd_scene::compose::{
 };
 use t3dd_scene::document::{
     Document, DocumentError, DocumentKey, DocumentLimits, DocumentRead, DocumentWriter,
-    InstanceLink, KeysReplaced, OverrideChange, OverrideSelector, Removed, Replaced,
+    InstanceLink, KeysReplaced, OverrideAddress, OverrideEdit, Removed, Replaced,
 };
 use t3dd_scene::format::syntax::LoadMode;
 use t3dd_scene::format::{EntityIds, ReadReport, RecordReader};
@@ -88,9 +88,32 @@ impl Component for Link {
         &ComponentDecl::of_cloneable::<Link>().with_role(Role::Authored);
 }
 
+/// A reference in a tuple of one field: the format writes it as that field alone.
+#[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+#[reflect(name = "test.held")]
+struct Held(Option<RawHandle>);
+
+/// A reference held in a tuple, in a component of its own.
+#[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+#[reflect(name = "test.held_link")]
+struct HeldLink {
+    held: Held,
+}
+
+impl Component for HeldLink {
+    const DECL: &'static ComponentDecl =
+        &ComponentDecl::of_cloneable::<HeldLink>().with_role(Role::Authored);
+}
+
 static TEST_TYPES: ComponentSet = ComponentSet {
     module: "test",
-    components: &[Crate::DECL, Placement::DECL, Hinge::DECL, Link::DECL],
+    components: &[
+        Crate::DECL,
+        Placement::DECL,
+        Hinge::DECL,
+        Link::DECL,
+        HeldLink::DECL,
+    ],
 };
 
 /// A type of a module that starts before the one of the tests.
@@ -112,10 +135,10 @@ static EARLY_TYPES: ComponentSet = ComponentSet {
     components: &[EarlyThing::DECL],
 };
 
-/// The crate, the link and the placement, in the module that starts after it.
+/// The crate, the placement and the links, in the module that starts after it.
 static LATE_TYPES: ComponentSet = ComponentSet {
     module: "test",
-    components: &[Crate::DECL, Placement::DECL, Link::DECL],
+    components: &[Crate::DECL, Placement::DECL, Link::DECL, HeldLink::DECL],
 };
 
 /// The component types of the tests, frozen.
@@ -1361,7 +1384,7 @@ fn the_document_reads_and_writes_the_keys_of_composition() -> Outcome {
         "bbbb000000000000-0000000000000020/aaaa000000000000-0000000000000011",
         Some("test.crate@2"),
         Some("label"),
-        OverrideChange::Value("\"bent\""),
+        OverrideEdit::Value("\"bent\""),
         &mut replaced,
     )?;
     let mut again = KeysReplaced::default();
@@ -1370,7 +1393,7 @@ fn the_document_reads_and_writes_the_keys_of_composition() -> Outcome {
         "bbbb000000000000-0000000000000020/aaaa000000000000-0000000000000011",
         Some("test.crate@2"),
         Some("label"),
-        OverrideChange::Value("\"straight\""),
+        OverrideEdit::Value("\"straight\""),
         &mut again,
     )?;
     assert_eq!(room.overrides(shelf).count(), 2, "set again in its place");
@@ -1388,7 +1411,7 @@ fn the_document_reads_and_writes_the_keys_of_composition() -> Outcome {
     let mut removed = KeysReplaced::default();
     room.remove_override(
         shelf,
-        OverrideSelector::Matching {
+        OverrideAddress::Matching {
             target: "bbbb000000000000-0000000000000020/aaaa000000000000-0000000000000011",
             component: None,
             field: None,
@@ -1396,7 +1419,7 @@ fn the_document_reads_and_writes_the_keys_of_composition() -> Outcome {
         &mut removed,
     )?;
     assert_eq!(removed.removed(), 1);
-    room.remove_override(shelf, OverrideSelector::All, &mut removed)?;
+    room.remove_override(shelf, OverrideAddress::All, &mut removed)?;
     assert_eq!(removed.removed(), 1);
     assert_eq!(room.overrides(shelf).count(), 0);
     room.restore_keys(shelf, &replaced)?;
@@ -1407,7 +1430,7 @@ fn the_document_reads_and_writes_the_keys_of_composition() -> Outcome {
         "bbbb000000000000-0000000000000020/aaaa000000000000-0000000000000011",
         Some("test.crate@2"),
         None,
-        OverrideChange::Remove,
+        OverrideEdit::Remove,
         &mut replaced,
     )?;
     let set = written(&room)?;
@@ -1423,7 +1446,7 @@ fn the_document_reads_and_writes_the_keys_of_composition() -> Outcome {
         "bbbb000000000000-0000000000000020/aaaa000000000000-0000000000000011",
         None,
         None,
-        OverrideChange::Remove,
+        OverrideEdit::Remove,
         &mut replaced,
     )?;
     assert!(written(&room)?.contains("remove = true"));
@@ -1432,7 +1455,7 @@ fn the_document_reads_and_writes_the_keys_of_composition() -> Outcome {
     // A removal of nothing changes nothing, and giving it back neither.
     room.remove_override(
         shelf,
-        OverrideSelector::Matching {
+        OverrideAddress::Matching {
             target: "nothing",
             component: None,
             field: None,
@@ -1482,11 +1505,11 @@ fn writing_the_keys_allocates_nothing_once_warm() -> Outcome {
             "aaaa000000000000-0000000000000010",
             Some("test.crate@2"),
             Some("mass"),
-            OverrideChange::Value("3.0"),
+            OverrideEdit::Value("3.0"),
             replaced,
         )?;
         room.restore_keys(shelf, replaced)?;
-        room.remove_override(shelf, OverrideSelector::All, replaced)?;
+        room.remove_override(shelf, OverrideAddress::All, replaced)?;
         room.restore_keys(shelf, replaced)
     };
     for _ in 0..64 {
@@ -2331,7 +2354,7 @@ fn an_override_changed_is_decoded_again() -> Outcome {
             "bbbb000000000000-0000000000000020/aaaa000000000000-0000000000000010",
             Some("test.crate@2"),
             Some("label"),
-            OverrideChange::Value("\"hall\""),
+            OverrideEdit::Value("\"hall\""),
             &mut KeysReplaced::default(),
         )?;
     }
@@ -3907,6 +3930,234 @@ fn a_warm_compaction_allocates_nothing() -> Outcome {
     assert!(
         counts.iter().all(|&(_, counted)| Some(counted) == first),
         "{counts:?}"
+    );
+    Ok(())
+}
+
+// ---- the conformity review of L3 (amendment 16 point 13) ----
+
+/// A track the copies take over: one written on the room's shelf, one its shelf board holds
+/// in the shelf document.
+const SHELF_BOARD_TRACK: &str = "\n[[object.track]]\ntarget = \"aaaa000000000000-0000000000000010\"\ncomponent = \"test.crate@2\"\nfield = \"mass\"\ncurve = { kind = \"linear\", rate = \"30000/1001\", keys = [{ t = 0, v = 0.0 }, { t = 1001, v = 1.0 }] }\n";
+
+/// The tracks of the instance, and those of an instance copied, that target objects of the
+/// composition target the copies after a detachment, and the objects again once undone.
+#[test]
+fn a_detachment_gives_the_tracks_to_the_copies() -> Outcome {
+    let shelf = id(0x9e10, 0x10);
+    let nail_seen = derived_id(&[shelf, shelf_board()], nail());
+    let board_seen = derived_id(&[shelf, shelf_board()], board());
+    let shelf_source = format!("{SHELF}{SHELF_BOARD_TRACK}");
+    let room = room_with_a_door("").replacen(
+        "instance_of = { document = \"bbbb000000000000-0000000000000001\" }\n",
+        "instance_of = { document = \"bbbb000000000000-0000000000000001\" }\n\n[[object.track]]\ntarget = \"bbbb000000000000-0000000000000020/aaaa000000000000-0000000000000011\"\ncomponent = \"test.crate@2\"\nfield = \"mass\"\ncurve = { kind = \"linear\", rate = \"30000/1001\", keys = [{ t = 0, v = 0.0 }, { t = 1001, v = 1.0 }] }\n",
+        1,
+    );
+    let mut detaching = Detaching::new(&[BOARD, &shelf_source], &room, &[])?;
+    let before = written(&detaching.document)?;
+    let plan = detaching.plan(shelf)?;
+    let nail_copy = plan.new_id(nail_seen).ok_or("the nail copied")?;
+    let board_copy = plan.new_id(board_seen).ok_or("the board copied")?;
+    let shelf_board_copy = plan
+        .new_id(derived_id(&[shelf], shelf_board()))
+        .ok_or("the shelf board copied")?;
+    let mut undo = Detached::new();
+    detaching.apply(&plan, &mut undo)?;
+    let document = &detaching.document;
+    let targets_of = |id: StableId| -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        let slot = document.find(id).ok_or("an object")?;
+        let mut targets = Vec::new();
+        document.track_targets(slot, &mut |target| {
+            targets.push(target.unwrap_or_default().to_owned());
+        });
+        Ok(targets)
+    };
+    assert_eq!(targets_of(shelf)?, vec![nail_copy.to_string()]);
+    assert_eq!(targets_of(shelf_board_copy)?, vec![board_copy.to_string()]);
+    let detached = written(&detaching.document)?;
+    for copy in [nail_copy, board_copy] {
+        assert!(
+            detached.contains(&format!("target = \"{copy}\"")),
+            "{detached}"
+        );
+    }
+    undo.revert(&mut detaching.document, &detaching.open.types)?;
+    assert_eq!(written(&detaching.document)?, before);
+    Ok(())
+}
+
+/// A track of the instance whose target names no object copied refuses the detachment,
+/// nothing changed.
+#[test]
+fn a_track_that_targets_nothing_copied_refuses_the_detachment() -> Outcome {
+    let holder = id(0x9e60, 0x10);
+    let room = holding_a_board(
+        0x9e60,
+        "\n[[object.track]]\ntarget = \"aaaa000000000000-0000000000000099\"\ncomponent = \"test.crate@2\"\nfield = \"mass\"\ncurve = { kind = \"linear\", rate = \"30000/1001\", keys = [{ t = 0, v = 0.0 }, { t = 1001, v = 1.0 }] }\n",
+    );
+    let mut detaching = Detaching::new(&[BOARD], &room, &[])?;
+    let before = written(&detaching.document)?;
+    let plan = detaching.plan(holder)?;
+    let mut undo = Detached::new();
+    let refused = detaching.apply(&plan, &mut undo);
+    assert_eq!(refused, Err(ComposeError::TrackUnwritable(holder)));
+    assert_eq!(
+        refused.map_err(|error| error.code()),
+        Err(t3dd_scene::format::codes::VALUE_UNWRITABLE)
+    );
+    assert_eq!(written(&detaching.document)?, before);
+    Ok(())
+}
+
+/// An orphaned override of another instance that names an object copied is decoded for the
+/// plan and names the copy after the detachment.
+#[test]
+fn an_orphaned_override_that_names_a_copy_follows_it() -> Outcome {
+    let shelf = id(0x9e10, 0x10);
+    let nail_seen = derived_id(&[shelf, shelf_board()], nail());
+    let room = room_with_a_door(&format!(
+        "\n[[object.override]]\ntarget = \"aaaa000000000000-0000000000000099\"\ncomponent = \"test.crate@2\"\nfield = \"target\"\nvalue = \"{nail_seen}\"\n"
+    ));
+    let mut detaching = Detaching::new(&[BOARD, SHELF], &room, &[])?;
+    let states: Vec<OverrideState> = detaching
+        .resolution
+        .overrides()
+        .filter(|view| view.owner == id(0x9e10, 0x11))
+        .map(|view| view.state)
+        .collect();
+    assert_eq!(
+        states,
+        vec![OverrideState::Orphaned(OrphanReason::TargetMissing)],
+        "still orphaned"
+    );
+    let before = written(&detaching.document)?;
+    let plan = detaching.plan(shelf)?;
+    let nail_copy = plan.new_id(nail_seen).ok_or("the nail copied")?;
+    let mut undo = Detached::new();
+    detaching.apply(&plan, &mut undo)?;
+    assert_eq!(
+        door_overrides(&detaching.document)?,
+        vec![("target".to_owned(), format!("\"{nail_copy}\""))]
+    );
+    undo.revert(&mut detaching.document, &detaching.open.types)?;
+    assert_eq!(written(&detaching.document)?, before);
+    Ok(())
+}
+
+/// An override of a field through a tuple (`held.0`) applies, and names the copy after the
+/// detachment: written again by the reflection and the one reader of values.
+#[test]
+fn an_override_through_a_tuple_follows_the_copy() -> Outcome {
+    let shelf = id(0x9e10, 0x10);
+    let nail_seen = derived_id(&[shelf, shelf_board()], nail());
+    let board_seen = derived_id(&[shelf, shelf_board()], board());
+    let room = room_with_a_door(&format!(
+        "\n[[object.override]]\ntarget = \"aaaa000000000000-0000000000000010\"\ncomponent = \"test.held_link@1\"\nadd = {{ held = \"{board_seen}\" }}\n\n[[object.override]]\ntarget = \"aaaa000000000000-0000000000000010\"\ncomponent = \"test.held_link@1\"\nfield = \"held.0\"\nvalue = \"{nail_seen}\"\n"
+    ));
+    let mut detaching = Detaching::new(&[BOARD, SHELF], &room, &[])?;
+    let states: Vec<OverrideState> = detaching
+        .resolution
+        .overrides()
+        .filter(|view| view.owner == id(0x9e10, 0x11))
+        .map(|view| view.state)
+        .collect();
+    assert_eq!(states, vec![OverrideState::Applied; 2]);
+    let door_board = derived_id(&[id(0x9e10, 0x11)], board());
+    let mut handles = Handles::default();
+    let index = detaching.resolution.find(door_board).ok_or("the board")?;
+    let mut link = HeldLink::default();
+    assert!(detaching.resolution.write_component(
+        index,
+        detaching.open.key::<HeldLink>()?,
+        &detaching.open,
+        &mut ValueScratch::new(),
+        &mut link,
+        &mut handles,
+    )?);
+    assert_eq!(handles.id(link.held.0), Some(nail_seen), "applied");
+    let before = written(&detaching.document)?;
+    let plan = detaching.plan(shelf)?;
+    let nail_copy = plan.new_id(nail_seen).ok_or("the nail copied")?;
+    let board_copy = plan.new_id(board_seen).ok_or("the board copied")?;
+    let mut undo = Detached::new();
+    detaching.apply(&plan, &mut undo)?;
+    assert_eq!(
+        door_overrides(&detaching.document)?,
+        vec![
+            (String::new(), format!("{{ held = \"{board_copy}\" }}")),
+            ("held.0".to_owned(), format!("\"{nail_copy}\"")),
+        ]
+    );
+    undo.revert(&mut detaching.document, &detaching.open.types)?;
+    assert_eq!(written(&detaching.document)?, before);
+    Ok(())
+}
+
+/// A plan is applied only with the resolution it was made from: another refuses it, stale.
+#[test]
+fn a_plan_of_another_resolution_is_refused() -> Outcome {
+    let holder = id(0x9e70, 0x10);
+    let mut detaching = Detaching::new(&[BOARD], &holding_a_board(0x9e70, ""), &[])?;
+    let before = written(&detaching.document)?;
+    let plan = detaching.plan(holder)?;
+    detaching.resolution = detaching.open.resolve(BOARD_KEY)?;
+    let mut undo = Detached::new();
+    assert_eq!(
+        detaching.apply(&plan, &mut undo),
+        Err(ComposeError::Stale(holder))
+    );
+    assert_eq!(written(&detaching.document)?, before);
+    Ok(())
+}
+
+/// `rewrite_overrides` gives values, never a removal: refused, nothing changed.
+#[test]
+fn rewriting_an_override_into_a_removal_is_refused() -> Outcome {
+    let room = room_with_a_door(
+        "\n[[object.override]]\ntarget = \"aaaa000000000000-0000000000000010\"\ncomponent = \"test.crate@2\"\nfield = \"label\"\nvalue = \"door\"\n",
+    );
+    let mut detaching = Detaching::new(&[BOARD, SHELF], &room, &[])?;
+    let before = written(&detaching.document)?;
+    let door = detaching
+        .document
+        .find(id(0x9e10, 0x11))
+        .ok_or("the door")?;
+    let refused = detaching.document.rewrite_overrides(
+        door,
+        &mut |_| Some(OverrideEdit::Remove),
+        &mut KeysReplaced::default(),
+    );
+    assert_eq!(refused, Err(DocumentError::Unwritable));
+    assert_eq!(written(&detaching.document)?, before);
+    Ok(())
+}
+
+/// A document included whose roots are all deferred, never walked, still refuses a
+/// detachment when it names an object copied.
+#[test]
+fn an_inclusion_never_walked_still_refuses_a_detachment() -> Outcome {
+    let holder = id(0x9e80, 0x10);
+    let nail_seen = derived_id(&[holder], nail());
+    let room = holding_a_board(0x9e80, "").replacen(
+        "\n[[object]]",
+        "\n[[include]]\ndocument = \"9e81000000000000-0000000000000001\"\n\n[[object]]",
+        1,
+    );
+    let layer = format!(
+        "format = \"t3dd.scene.v1\"\nid = \"9e81000000000000-0000000000000001\"\n\n[[object]]\nid = \"9e81000000000000-0000000000000010\"\nname = \"Door\"\norder = \"a0\"\nload = \"deferred\"\n\n[object.\"test.crate@2\"]\nlabel = \"door\"\nmass = 1.0\ntarget = \"{nail_seen}\"\n"
+    );
+    let detaching = Detaching::new(&[BOARD, &layer], &room, &[])?;
+    assert_eq!(
+        detaching.resolution.find(id(0x9e81_0000_0000_0000, 0x10)),
+        None,
+        "never walked"
+    );
+    assert_eq!(
+        detaching.plan(holder).map(drop),
+        Err(ComposeError::DetachIncludedReference {
+            document: DocumentKey(id(0x9e81_0000_0000_0000, 1)),
+            object: nail_seen
+        })
     );
     Ok(())
 }

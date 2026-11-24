@@ -190,6 +190,37 @@ pub(crate) fn target_id(
     last.map(|origin| derived_id(scratch, origin))
 }
 
+/// The field `field` (names separated by `.`) of a value of `desc` as a block writes it,
+/// into `out`: a step into a tuple of one field takes no name, the format writing that field
+/// alone (amendment 14 point 4, amendment 16 point 13). `false`, `out` to be ignored, when
+/// nothing changes or a name is not the type's.
+pub(crate) fn written_field(desc: &'static TypeDesc, field: &str, out: &mut String) -> bool {
+    out.clear();
+    let mut current = desc;
+    let mut changed = false;
+    for name in field.split('.') {
+        if !matches!(current.kind, TypeKind::Struct | TypeKind::Tuple) {
+            return false;
+        }
+        let Some(found) = current
+            .field_rank(name)
+            .and_then(|rank| current.fields.get(rank))
+        else {
+            return false;
+        };
+        if current.is_wrapper() {
+            changed = true;
+        } else {
+            if !out.is_empty() {
+                out.push('.');
+            }
+            out.push_str(name);
+        }
+        current = found.type_desc();
+    }
+    changed && !out.is_empty()
+}
+
 /// The path, by ranks, of the field `field` (names separated by `.`) in a value of `desc`:
 /// through the fields of structures and tuples; `None` for a name the type does not have, or
 /// a path through anything else.
@@ -343,9 +374,11 @@ pub(crate) struct FieldProbe {
 /// separated by `.`) an override wrote at the version `from`, with the value `value`, into
 /// `out` (emptied first) (amendment 15 point 9). The field, alone in a block, goes through the
 /// steps of the type, as the reader takes a block; what the steps add to a block that holds
-/// nothing is set apart; what is left is the field, where the steps put it. `false` when it is
-/// not followed: a step refuses, a step of an object needs the other blocks, or the steps
-/// take the field away.
+/// nothing is set apart; what is left is the field, where the steps put it. Three outcomes:
+/// `Found`, its name in `out`; `Gone`, a step took the field away or set it aside, and the
+/// override is orphaned whatever the type has of that name now; `Unknown`, it is not
+/// followed — a step refuses, a step of an object needs the other blocks, the path is lost
+/// — and the name written stays.
 pub(crate) fn migrated_field(
     migrations: &MigrationRegistry,
     type_name: &str,

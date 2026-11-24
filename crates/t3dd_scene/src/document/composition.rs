@@ -6,7 +6,8 @@
 //! and the document writes the same bytes again. Written by the lot scene-L3 (exception to the
 //! ownership of scene-L2, amendment 14).
 
-use t3dd_base::{STABLE_ID_TEXT_BYTES, StableId};
+use t3dd_base::{RawHandle, STABLE_ID_TEXT_BYTES, StableId};
+use t3dd_ecs::ComponentKey;
 
 use crate::document::compact::WithTexts;
 use crate::document::error::DocumentError;
@@ -14,7 +15,8 @@ use crate::document::store::{
     Document, DocumentKey, NONE, ObjectSlot, flag, id_text, slice, text_in,
 };
 use crate::document::syntax_copy::{
-    copy_entry, copy_object, copy_object_comments, copy_table, copy_table_replacing, shape_of,
+    Replacement, copy_entry, copy_object, copy_object_comments, copy_table, copy_table_replacing,
+    shape_of,
 };
 use crate::document::walk::map_handles;
 use crate::format::syntax::scalars::write_text;
@@ -60,7 +62,7 @@ impl<'d> OverrideTable<'d> {
 
 /// What an override changes, as `set_override` writes it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum OverrideChange<'a> {
+pub enum OverrideEdit<'a> {
     /// A field: the canonical TOML text of its new value (`value`).
     Value(&'a str),
     /// A component added: the canonical TOML text of its table (`add`).
@@ -71,7 +73,7 @@ pub enum OverrideChange<'a> {
 
 /// Which overrides `remove_override` takes away.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum OverrideSelector<'a> {
+pub enum OverrideAddress<'a> {
     /// Every override of the object.
     All,
     /// Those of this target, and of this component and field when given.
@@ -254,12 +256,12 @@ impl Document {
         target: &str,
         component: Option<&str>,
         field: Option<&str>,
-        change: OverrideChange<'_>,
+        change: OverrideEdit<'_>,
         replaced: &mut KeysReplaced,
     ) -> Result<(), DocumentError> {
         let (at, held) = self.begin_keys(slot, &[], replaced)?;
         let to = &mut self.syntax;
-        let selector = OverrideSelector::Matching {
+        let selector = OverrideAddress::Matching {
             target,
             component: Some(component.unwrap_or_default()),
             field: Some(field.unwrap_or_default()),
@@ -274,9 +276,9 @@ impl Document {
             to.push_text("field", field);
         }
         match change {
-            OverrideChange::Value(value) => to.push_entry("value", value, shape_of(value)),
-            OverrideChange::Add(table) => to.push_entry("add", table, ValueShape::Table),
-            OverrideChange::Remove => to.push_entry("remove", "true", ValueShape::Boolean),
+            OverrideEdit::Value(value) => to.push_entry("value", value, shape_of(value)),
+            OverrideEdit::Add(table) => to.push_entry("add", table, ValueShape::Table),
+            OverrideEdit::Remove => to.push_entry("remove", "true", ValueShape::Boolean),
         }
         self.end_keys(at);
         Ok(())
@@ -287,7 +289,7 @@ impl Document {
     pub fn remove_override(
         &mut self,
         slot: ObjectSlot,
-        selector: OverrideSelector<'_>,
+        selector: OverrideAddress<'_>,
         replaced: &mut KeysReplaced,
     ) -> Result<(), DocumentError> {
         let removed = self.held_keys(slot).map_or(0, |node| {
@@ -422,7 +424,7 @@ fn begin_from(
 fn copy_tables(
     old: &SourceTree,
     held: Option<&ObjectNode>,
-    skip: Option<OverrideSelector<'_>>,
+    skip: Option<OverrideAddress<'_>>,
     to: &mut SourceTree,
 ) {
     let Some(held) = held else {
@@ -454,13 +456,13 @@ fn override_tables<'t>(
 }
 
 /// Whether `selector` names the override `table` of `tree`.
-fn selects(tree: &SourceTree, table: &Table, selector: OverrideSelector<'_>) -> bool {
+fn selects(tree: &SourceTree, table: &Table, selector: OverrideAddress<'_>) -> bool {
     if table.kind() != TableKind::ObjectOverride {
         return false;
     }
     match selector {
-        OverrideSelector::All => true,
-        OverrideSelector::Matching {
+        OverrideAddress::All => true,
+        OverrideAddress::Matching {
             target,
             component,
             field,
@@ -488,15 +490,21 @@ impl Document {
 
     /// Gives overrides of `slot` new values, each in its place, in one writing: `change`
     /// says, by the rank of an override among those of `slot` (canonical order), its new
-    /// value, or `None` to keep it. Their other keys and their comments stay; two overrides of
-    /// the same target, component and field stay two (amendment 16 point 12). Its keys of
-    /// before go, whole, into `replaced`.
+    /// value (`Value` or `Add`), or `None` to keep it. Their other keys and their comments
+    /// stay; two overrides of the same target, component and field stay two (amendment 16
+    /// point 12). `Remove` is no new value: refused (`Unwritable`), nothing changed
+    /// (amendment 16 point 13). Its keys of before go, whole, into `replaced`.
     pub fn rewrite_overrides<'c>(
         &mut self,
         slot: ObjectSlot,
-        change: &mut dyn FnMut(usize) -> Option<OverrideChange<'c>>,
+        change: &mut dyn FnMut(usize) -> Option<OverrideEdit<'c>>,
         replaced: &mut KeysReplaced,
     ) -> Result<(), DocumentError> {
+        // The changes asked for, seen first: a removal refuses the whole writing.
+        let count = override_tables(&self.syntax, self.held_keys(slot)).count();
+        if (0..count).any(|rank| change(rank) == Some(OverrideEdit::Remove)) {
+            return Err(DocumentError::Unwritable);
+        }
         let (at, held) = self.begin_keys(slot, &[], replaced)?;
         if let Some(held) = held {
             let old = &replaced.syntax;
@@ -508,13 +516,15 @@ impl Document {
                     continue;
                 }
                 match change(rank) {
-                    Some(OverrideChange::Value(value)) => {
-                        copy_table_replacing(old, table, ("value", value, shape_of(value)), to);
+                    Some(OverrideEdit::Value(value)) => {
+                        let value = Replacement::Value(value, shape_of(value));
+                        copy_table_replacing(old, table, ("value", value), to);
                     }
-                    Some(OverrideChange::Add(value)) => {
-                        copy_table_replacing(old, table, ("add", value, ValueShape::Table), to);
+                    Some(OverrideEdit::Add(value)) => {
+                        let value = Replacement::Value(value, ValueShape::Table);
+                        copy_table_replacing(old, table, ("add", value), to);
                     }
-                    Some(OverrideChange::Remove) | None => copy_table(old, table, to),
+                    Some(OverrideEdit::Remove) | None => copy_table(old, table, to),
                 }
                 rank += 1;
             }
@@ -523,12 +533,67 @@ impl Document {
         Ok(())
     }
 
+    /// The targets of the tracks of `slot`, in order (`None` for a track of the object
+    /// itself), into `each`.
+    pub fn track_targets(&self, slot: ObjectSlot, each: &mut dyn FnMut(Option<&str>)) {
+        let Some(node) = self.held_keys(slot) else {
+            return;
+        };
+        let tree = &self.syntax;
+        for table in tree.tables(node).iter().skip(1) {
+            if table.kind() == TableKind::Track {
+                each(
+                    tree.entry(table, "target")
+                        .and_then(|entry| tree.text(entry)),
+                );
+            }
+        }
+    }
+
+    /// Makes the tracks of `slot` whose target `retarget` gives another identity target that
+    /// identity, each in its place, in one writing; their other keys, their curves and their
+    /// comments stay (amendment 16 point 13). Nothing is written when no target changes:
+    /// `false`. Its keys of before go, whole, into `replaced`.
+    pub fn retarget_tracks(
+        &mut self,
+        slot: ObjectSlot,
+        retarget: &mut dyn FnMut(&str) -> Option<StableId>,
+        replaced: &mut KeysReplaced,
+    ) -> Result<bool, DocumentError> {
+        let mut changes = false;
+        self.track_targets(slot, &mut |target| {
+            changes |= target.and_then(&mut *retarget).is_some();
+        });
+        if !changes {
+            return Ok(false);
+        }
+        let (at, held) = self.begin_keys(slot, &[], replaced)?;
+        if let Some(held) = held {
+            let old = &replaced.syntax;
+            let to = &mut self.syntax;
+            for table in old.tables(&held).iter().skip(1) {
+                let target = (table.kind() == TableKind::Track)
+                    .then(|| old.entry(table, "target").and_then(|entry| old.text(entry)))
+                    .flatten();
+                match target.and_then(&mut *retarget) {
+                    Some(id) => {
+                        // The text of the identity, written in place: no allocation.
+                        let mut text = [0_u8; STABLE_ID_TEXT_BYTES];
+                        let target = Replacement::Text(id_text(id, &mut text));
+                        copy_table_replacing(old, table, ("target", target), to);
+                    }
+                    None => copy_table(old, table, to),
+                }
+            }
+        }
+        self.end_keys(at);
+        Ok(true)
+    }
+
     /// Whether a value of the document names the object `id`: found by the index of who
-    /// refers to whom, never by a walk.
+    /// refers to whom, never by a walk, and the first found enough.
     pub fn refers_to(&self, id: StableId) -> bool {
-        let mut found = false;
-        self.referrers.each(id, &mut |_, _| found = true);
-        found
+        self.referrers.names(id)
     }
 
     /// Takes away, in one writing, the keys of composition of `slot`: the document it is an
@@ -543,7 +608,7 @@ impl Document {
         copy_tables(
             &replaced.syntax,
             held.as_ref(),
-            Some(OverrideSelector::All),
+            Some(OverrideAddress::All),
             &mut self.syntax,
         );
         self.end_keys(at);
@@ -601,7 +666,9 @@ impl Document {
     /// Makes every value of the document that names the object `from` name `to` instead,
     /// in place: found by the index of who refers to whom, never by a walk. The count of
     /// values changed. All or nothing: refused before any change when one of them is read
-    /// only. Giving `to` back to `from` undoes it, as long as nothing else named `to`.
+    /// only; when a value cannot take `to` (`Unwritable`), the values changed already name
+    /// `from` again (amendment 16 point 13). Giving `to` back to `from` undoes it, as long as
+    /// nothing else named `to`.
     pub fn retarget_references(
         &mut self,
         from: StableId,
@@ -625,43 +692,75 @@ impl Document {
             };
         }
         let target = self.references.handle_of_id(to);
+        let source = self.references.handle_of_id(from);
+        // Each value given `to`; on a refusal, those given already take `from` back.
+        let mut failed = None;
+        for (done, &(owner, key)) in referring.iter().enumerate() {
+            if !self.map_reference(owner, key, (from, target)) {
+                failed = Some(done);
+                break;
+            }
+        }
+        if let Some(failed) = failed {
+            for &(owner, key) in referring.iter().take(failed + 1) {
+                self.map_reference(owner, key, (to, source));
+            }
+            self.work.referring = referring;
+            return Err(DocumentError::Unwritable);
+        }
         let mut changed = 0_u32;
         for &(owner, key) in &referring {
-            let Some(row) = self.records.get(owner as usize).and_then(|record| {
-                self.links_of(record)
-                    .iter()
-                    .find(|link| link.key == key)
-                    .map(|link| link.row)
-            }) else {
+            let Some(row) = self.reference_row(owner, key) else {
                 continue;
             };
-            let Self {
-                columns,
-                references,
-                ..
-            } = self;
-            let Some(value) = columns
-                .get_mut(usize::from(key.raw()))
-                .and_then(Option::as_mut)
-                .and_then(|column| column.values.row_mut(row))
-            else {
-                continue;
-            };
-            let mapped = map_handles(value, &mut |handle| {
-                if references.id_of_handle(handle) == Some(from) {
-                    target
-                } else {
-                    handle
-                }
-            });
-            if mapped.is_ok() {
-                self.forget(owner, key);
-                self.refer(owner, key, row);
-                self.touch(owner);
-                changed += 1;
-            }
+            self.forget(owner, key);
+            self.refer(owner, key, row);
+            self.touch(owner);
+            changed += 1;
         }
         self.work.referring = referring;
         Ok(changed)
+    }
+
+    /// The row of the value of type `key` of the object at `owner`.
+    fn reference_row(&self, owner: u32, key: ComponentKey) -> Option<u32> {
+        let record = self.records.get(owner as usize)?;
+        self.links_of(record)
+            .iter()
+            .find(|link| link.key == key)
+            .map(|link| link.row)
+    }
+
+    /// Makes the value of type `key` of the object at `owner` name `to` (a handle) where it
+    /// names `from`; whether it took it. A value gone takes nothing and refuses nothing.
+    fn map_reference(
+        &mut self,
+        owner: u32,
+        key: ComponentKey,
+        (from, to): (StableId, RawHandle),
+    ) -> bool {
+        let Some(row) = self.reference_row(owner, key) else {
+            return true;
+        };
+        let Self {
+            columns,
+            references,
+            ..
+        } = self;
+        let Some(value) = columns
+            .get_mut(usize::from(key.raw()))
+            .and_then(Option::as_mut)
+            .and_then(|column| column.values.row_mut(row))
+        else {
+            return true;
+        };
+        map_handles(value, &mut |handle| {
+            if references.id_of_handle(handle) == Some(from) {
+                to
+            } else {
+                handle
+            }
+        })
+        .is_ok()
     }
 }

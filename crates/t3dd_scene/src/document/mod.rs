@@ -48,14 +48,12 @@ mod siblings;
 mod splice;
 mod store;
 mod syntax_copy;
-mod values;
+pub(crate) mod values;
 pub(crate) mod walk;
 mod write;
 
 pub use change::{DroppedBlock, DroppedField, OrderKeys, Replaced};
-pub use composition::{
-    InstanceLink, KeysReplaced, OverrideChange, OverrideSelector, OverrideTable,
-};
+pub use composition::{InstanceLink, KeysReplaced, OverrideAddress, OverrideEdit, OverrideTable};
 pub use error::{DocumentError, codes};
 pub use read::{DocumentLimits, DocumentRead};
 pub use removed::{DanglingReference, Removed};
