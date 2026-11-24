@@ -23,8 +23,10 @@
 //! - **The changes** (`Document::insert_object`, `set_component`, `copy_subtrees`…) are what
 //!   the editions apply, one object at a time. A copy is all or nothing. Nothing taken away
 //!   is lost: a removal writes all it took into a `Removed` its caller keeps (given back,
-//!   all or nothing, by `restore_subtree`), a replaced value hands back the kept blocks and
-//!   unknown fields it dropped (`Replaced`, given back by `restore_component`).
+//!   all or nothing, by `restore_subtree`); a replaced value writes the kept blocks and
+//!   unknown fields it dropped, a component removed its unknown fields and comments, into a
+//!   `Replaced` its caller keeps (given back by `restore_component`); the order keys a
+//!   renewal replaced come back by `restore_order_keys`.
 //! - **The buffers stay bounded** (`Document::compact`): each buffer a change leaves mostly
 //!   dead — texts, links, kept pieces, references — is rebuilt as soon as its dead room
 //!   outweighs its live room, alone, walking its own entries; before a save, each one with

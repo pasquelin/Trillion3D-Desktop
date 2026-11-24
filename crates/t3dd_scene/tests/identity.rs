@@ -17,7 +17,7 @@ use t3dd_math::WorldPosition;
 use t3dd_reflect::value_as;
 use t3dd_scene::document::{
     Document, DocumentError, DocumentKey, DocumentLimits, DocumentRead, DocumentWriter, ObjectSlot,
-    Removed, codes,
+    Removed, Replaced, codes,
 };
 use t3dd_scene::format::syntax::{SourceTree, read_source_tree, write_source_tree};
 use t3dd_scene::format::{KeptReason, ReadReport, RecordReader, codes as format_codes};
@@ -427,6 +427,7 @@ scale = [1.0, 1.0, 1.0]
             rotation: [0.0, 0.0, 0.0, 1.0],
             scale: [1.0, 1.0, 1.0],
         },
+        &mut Replaced::default(),
     )?;
     let expected = text.replacen(
         "position = [0.0, 0.0, 0.0]",
@@ -572,6 +573,7 @@ fn unknown_field_round_trips() -> Outcome {
             count: 1,
             ..Crate::default()
         },
+        &mut Replaced::default(),
     )?;
     assert_eq!(
         written(&document)?,
@@ -635,6 +637,7 @@ fn scene_from_seed(seed: u64) -> Result<String, Box<dyn std::error::Error>> {
             target,
             ..Crate::default()
         },
+        &mut Replaced::default(),
     )?;
     let mut copies = Vec::new();
     document.copy_subtrees(
@@ -742,9 +745,9 @@ fn a_copy_points_to_its_own_copies() -> Outcome {
             })
         };
     let to_child = pointing(&mut document, child)?;
-    document.set_component(top, &types, &to_child)?;
+    document.set_component(top, &types, &to_child, &mut Replaced::default())?;
     let to_outside = pointing(&mut document, outside)?;
-    document.set_component(child, &types, &to_outside)?;
+    document.set_component(child, &types, &to_outside, &mut Replaced::default())?;
     let mut copies = Vec::new();
     document.copy_subtrees(
         &[top, child],
@@ -942,6 +945,7 @@ fn asset_ref_round_trips() -> Outcome {
             spawn_step: 0,
             particles: 0,
         },
+        &mut Replaced::default(),
     )?;
     let changed = written(&document)?;
     assert!(changed.contains("effect = \"0123456789abcdeffedcba9876543210\""));
@@ -1025,6 +1029,7 @@ fn far_position_round_trips() -> Outcome {
             rotation: [0.0, 0.0, 0.0, 1.0],
             scale: [1.0, 1.0, 1.0],
         },
+        &mut Replaced::default(),
     )?;
     document.set_component(
         slot,
@@ -1033,6 +1038,7 @@ fn far_position_round_trips() -> Outcome {
             points: vec![WorldPosition::from_array(position)],
             ..Path::default()
         },
+        &mut Replaced::default(),
     )?;
     let text = written(&document)?;
     let (again, _) = open(&text)?;
@@ -1320,8 +1326,13 @@ fn a_copy_is_all_or_nothing() -> Outcome {
     let top = put(&mut document, ids.next(), None, Some("Top"), "a0")?;
     let first = put(&mut document, ids.next(), Some(top), Some("First"), "a0")?;
     let second = put(&mut document, ids.next(), Some(top), Some("Second"), "a1")?;
-    document.set_component(first, &types, &Crate::default())?;
-    document.set_component(second, &types, &Owned { level: 3 })?;
+    document.set_component(first, &types, &Crate::default(), &mut Replaced::default())?;
+    document.set_component(
+        second,
+        &types,
+        &Owned { level: 3 },
+        &mut Replaced::default(),
+    )?;
     let before = written(&document)?;
     let mut copies = Vec::new();
     let refused = document.copy_subtrees(
@@ -1389,6 +1400,7 @@ fn a_corrected_invalid_value_does_not_come_back() -> Outcome {
             count: 1,
             ..Crate::default()
         },
+        &mut Replaced::default(),
     )?;
     let corrected = written(&document)?;
     assert_eq!(corrected, text.replace("\"heavy\"", "2.0"));
@@ -1419,6 +1431,7 @@ fn a_replaced_value_drops_the_unknown_fields_inside_it() -> Outcome {
         &Rack {
             all: vec![Slot { x: 2.0 }],
         },
+        &mut Replaced::default(),
     )?;
     assert_eq!(
         written(&document)?,
@@ -2105,9 +2118,9 @@ fn dangling_references_follow_the_edits() -> Outcome {
         };
     // Named X, then Y: X removed leaves nothing dangling, Y removed does.
     let to_x = pointing(&mut document, x)?;
-    document.set_component(holder, &types, &to_x)?;
+    document.set_component(holder, &types, &to_x, &mut Replaced::default())?;
     let to_y = pointing(&mut document, y)?;
-    document.set_component(holder, &types, &to_y)?;
+    document.set_component(holder, &types, &to_y, &mut Replaced::default())?;
     assert_eq!(remove(&mut document, x, &types)?.dangling().count(), 0);
     let removed = remove(&mut document, y, &types)?;
     let dangling: Vec<(Option<StableId>, String)> = removed
@@ -2219,18 +2232,20 @@ fn replacing_then_restoring_a_component_gives_the_same_bytes() -> Outcome {
         .and_then(|value| value_as::<Rack>(value))
         .cloned()
         .ok_or("the rack")?;
-    let replaced = document.set_component(slot, &types, &Rack::default())?;
-    assert_eq!(replaced.fields.len(), 1);
-    document.set_component(slot, &types, &old)?;
+    let mut replaced = Replaced::default();
+    document.set_component(slot, &types, &Rack::default(), &mut replaced)?;
+    assert_eq!(replaced.fields().count(), 1);
+    document.set_component(slot, &types, &old, &mut Replaced::default())?;
     document.restore_component(slot, &replaced)?;
     assert_eq!(written(&document)?, text, "the unknown field given back");
     // A value kept as it was, invalid.
     let text = one_object("\n[object.\"test.rack@1\"]\nall = \"none\"\n");
     let (mut document, _) = open(&text)?;
     let slot = object(&document, 0x2a)?;
-    let replaced = document.set_component(slot, &types, &Rack::default())?;
-    assert_eq!(replaced.blocks.len(), 1);
-    document.remove_component(slot, key)?;
+    let mut replaced = Replaced::default();
+    document.set_component(slot, &types, &Rack::default(), &mut replaced)?;
+    assert_eq!(replaced.blocks().count(), 1);
+    document.remove_component(slot, key, &mut Replaced::default())?;
     document.restore_component(slot, &replaced)?;
     assert_eq!(written(&document)?, text, "the kept block given back");
     Ok(())
@@ -2241,8 +2256,9 @@ fn a_kept_block_is_removed_by_its_name_and_given_back() -> Outcome {
     let (mut document, _) = open(WAREHOUSE)?;
     let before = written(&document)?;
     let slot = object(&document, 0x2a)?;
-    let replaced = document.remove_kept_blocks(slot, "audio.emitter")?;
-    assert_eq!(replaced.blocks.len(), 1);
+    let mut replaced = Replaced::default();
+    document.remove_kept_blocks(slot, "audio.emitter", &mut replaced)?;
+    assert_eq!(replaced.blocks().count(), 1);
     assert!(!written(&document)?.contains("audio.emitter"));
     document.restore_component(slot, &replaced)?;
     assert_eq!(written(&document)?, before);
@@ -2324,8 +2340,9 @@ fn warm_lookups_and_a_copy_allocate_nothing() -> Outcome {
                 target,
                 ..Crate::default()
             },
+            &mut Replaced::default(),
         )?;
-        document.set_component(item, &types, &Numbers::default())?;
+        document.set_component(item, &types, &Numbers::default(), &mut Replaced::default())?;
     }
     let reference = ObjectRef::parse("/Level/Item 3")?;
     let first = *items.first().ok_or("an item")?;
@@ -2436,5 +2453,207 @@ fn an_identity_taken_is_refused_as_a_conflict() -> Outcome {
         Err(t3dd_command::codes::ID_CONFLICT),
         "an error of a change, not the warning of an opening"
     );
+    Ok(())
+}
+
+// ---- the keys of order given back, the places refused, the components taken away ----
+
+/// The order keys a renewal replaced: each sibling and its key of before.
+type KeysBefore = Vec<(ObjectSlot, String)>;
+
+/// Undoes the insertion of `inserted`, which renewed the keys `renewed` gave: the object
+/// removed, then the keys of before given back in one call.
+fn undo_insertion(
+    document: &mut Document,
+    inserted: ObjectSlot,
+    renewed: &KeysBefore,
+    types: &FrozenTypes,
+) -> Outcome {
+    drop(remove(document, inserted, types)?);
+    let keys: Vec<(ObjectSlot, &str)> = renewed
+        .iter()
+        .map(|(slot, key)| (*slot, key.as_str()))
+        .collect();
+    document.restore_order_keys(&keys)?;
+    Ok(())
+}
+
+/// Inserts an object right after `after`, its key made by a renewal; the keys of before.
+fn inserted_with_renewal(
+    document: &mut Document,
+    after: ObjectSlot,
+) -> Result<(ObjectSlot, KeysBefore), Box<dyn std::error::Error>> {
+    let mut order = String::new();
+    assert_eq!(
+        document.order_key_for(None, Some(after), &mut order)?,
+        OrderPlacement::Renewed
+    );
+    let renewed: KeysBefore = document
+        .renewed_order_keys()
+        .map(|(slot, key)| (slot, key.to_owned()))
+        .collect();
+    let inserted = document.insert_object(
+        id("1f2c4a1b7e3d5f60-00000000000000ff")?,
+        None,
+        Some(after),
+        Some("Inserted"),
+        &order,
+    )?;
+    Ok((inserted, renewed))
+}
+
+#[test]
+fn an_insertion_among_tied_keys_outside_the_digits_is_undone_to_the_same_bytes() -> Outcome {
+    let types = types(true)?;
+    let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\nname = \"A\"\norder = \"a_1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"\nname = \"B\"\norder = \"a_1\"\n";
+    let (mut document, _) = open(text)?;
+    let before = written(&document)?;
+    let first = object(&document, 1)?;
+    let (inserted, renewed) = inserted_with_renewal(&mut document, first)?;
+    assert!(!renewed.is_empty());
+    assert_ne!(written(&document)?, before, "keys renewed");
+    undo_insertion(&mut document, inserted, &renewed, &types)?;
+    assert_eq!(written(&document)?, before, "the same bytes");
+    Ok(())
+}
+
+#[test]
+fn an_insertion_that_took_in_a_group_above_is_undone_to_the_same_bytes() -> Outcome {
+    let types = types(true)?;
+    let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\nname = \"A\"\norder = \"x\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"\nname = \"B\"\norder = \"x0\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000003\"\nname = \"C\"\norder = \"x0\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000004\"\nname = \"D\"\norder = \"x00\"\n";
+    let (mut document, _) = open(text)?;
+    let before = written(&document)?;
+    let b = object(&document, 2)?;
+    let (inserted, renewed) = inserted_with_renewal(&mut document, b)?;
+    let d = object(&document, 4)?;
+    assert!(
+        renewed.iter().any(|(slot, _)| *slot == d),
+        "the group above taken in"
+    );
+    undo_insertion(&mut document, inserted, &renewed, &types)?;
+    assert_eq!(written(&document)?, before, "the same bytes");
+    Ok(())
+}
+
+#[test]
+fn a_key_that_does_not_sort_at_its_place_is_refused_and_changes_nothing() -> Outcome {
+    let types = types(true)?;
+    let (mut document, mut ids) = drawn(40)?;
+    let a0 = put(&mut document, ids.next(), None, Some("A0"), "a0")?;
+    let a1 = put(&mut document, ids.next(), None, Some("A1"), "a1")?;
+    let a2 = put(&mut document, ids.next(), None, Some("A2"), "a2")?;
+    let kid = put(&mut document, ids.next(), Some(a1), Some("Kid"), "a9")?;
+    let before = written(&document)?;
+    let count = document.len();
+    let refused = |outcome: Result<(), DocumentError>| outcome.map_err(|error| error.code());
+    // A key past its next sibling.
+    assert_eq!(
+        refused(document.set_order(a1, "a3").map(drop)),
+        Err(codes::ORDER_ANCHOR_INVALID)
+    );
+    assert_eq!(document.order(a1), Some("a1"));
+    // A new object whose key sorts after the sibling it would come before.
+    let new_id = ids.next();
+    assert_eq!(
+        refused(
+            document
+                .insert_object(new_id, None, Some(a0), Some("New"), "a5")
+                .map(drop)
+        ),
+        Err(codes::ORDER_ANCHOR_INVALID)
+    );
+    assert_eq!(document.len(), count, "no object added");
+    assert_eq!(document.find(new_id), None, "no identity taken");
+    // A move keeping a key that sorts after the sibling it would come before.
+    assert_eq!(
+        refused(document.set_parent(kid, None, Some(a0))),
+        Err(codes::ORDER_ANCHOR_INVALID)
+    );
+    assert_eq!(document.parent(kid), Some(a1));
+    assert_eq!(written(&document)?, before, "the same bytes");
+    // A subtree given back at a place its key does not fit.
+    let removed = remove(&mut document, a1, &types)?;
+    let without = written(&document)?;
+    assert_eq!(
+        refused(
+            document
+                .restore_subtree(&removed, Some(a2), &types)
+                .map(drop)
+        ),
+        Err(codes::ORDER_ANCHOR_INVALID)
+    );
+    assert_eq!(written(&document)?, without, "the same bytes");
+    // At its own place, it comes back.
+    document.restore_subtree(&removed, Some(a0), &types)?;
+    assert_eq!(written(&document)?, before);
+    Ok(())
+}
+
+#[test]
+fn a_replaced_value_into_a_buffer_used_again_allocates_nothing() -> Outcome {
+    let types = types(true)?;
+    let text = one_object("\n[object.\"test.rack@1\"]\nall = [\n  { x = 1.0, extra = 1 },\n]\n");
+    let (mut document, _) = open(&text)?;
+    let slot = object(&document, 0x2a)?;
+    let old = Rack {
+        all: vec![Slot { x: 1.0 }],
+    };
+    let empty = Rack::default();
+    let (mut replaced, mut back) = (Replaced::default(), Replaced::default());
+    // Replaced, then given back, several times: the buffers of the document and of the
+    // buffer warm, the last replacement is counted.
+    let mut counted = 0;
+    for round in 0..8 {
+        let mut outcome = Ok(());
+        let measured = allocation_counter::measure(|| {
+            outcome = document.set_component(slot, &types, &empty, &mut replaced);
+        })
+        .count_total;
+        outcome?;
+        assert_eq!(replaced.fields().count(), 1, "the unknown field taken away");
+        counted = measured;
+        if round < 7 {
+            document.set_component(slot, &types, &old, &mut back)?;
+            document.restore_component(slot, &replaced)?;
+        }
+    }
+    assert_eq!(counted, 0);
+    Ok(())
+}
+
+#[test]
+fn a_component_removed_takes_its_unknown_fields_and_comments_and_gives_them_back() -> Outcome {
+    let types = types(true)?;
+    let (mut document, _) = open(WAREHOUSE)?;
+    let before = written(&document)?;
+    let slot = object(&document, 0x2a)?;
+    let key = types.key_of::<Crate>().ok_or("the key of a crate")?;
+    let old = document
+        .component(slot, key)
+        .and_then(|value| value_as::<Crate>(value))
+        .cloned()
+        .ok_or("the crate")?;
+    let mut replaced = Replaced::default();
+    assert!(document.remove_component(slot, key, &mut replaced)?);
+    assert_eq!(
+        replaced.fields().count(),
+        1,
+        "the unknown field of the block"
+    );
+    assert!(replaced.comment_count() > 0, "its comments");
+    // Another crate in its place has none of them.
+    document.set_component(slot, &types, &Crate::default(), &mut Replaced::default())?;
+    let other = written(&document)?;
+    assert!(!other.contains("kilograms"), "{other}");
+    assert!(!other.contains("color"), "{other}");
+    // The undo: the value of before — its reference taken again, the numbers of the document
+    // change at a compaction — then what went with it.
+    let old = Crate {
+        target: Some(document.reference_to(id("1f2c4a1b7e3d5f60-000000000000002b")?)),
+        ..old
+    };
+    document.set_component(slot, &types, &old, &mut Replaced::default())?;
+    document.restore_component(slot, &replaced)?;
+    assert_eq!(written(&document)?, before, "the same bytes");
     Ok(())
 }

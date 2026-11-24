@@ -12,7 +12,7 @@ use t3dd_base::StableId;
 use t3dd_ecs::{ComponentKey, DetachedColumn, EcsError, FrozenTypes};
 
 use crate::document::change::Replaced;
-use crate::document::compact::{copied_entries, moved};
+use crate::document::compact::{WithTexts, copied_entries, moved};
 use crate::document::error::DocumentError;
 use crate::document::read::dangling_field;
 use crate::document::store::{
@@ -262,31 +262,26 @@ impl Document {
         top.ok_or(DocumentError::Stale)
     }
 
-    /// Gives back to `slot` the kept blocks and unknown fields a new value took away.
+    /// Gives back to `slot` what a change of a component took away into `replaced`: kept
+    /// blocks, unknown fields, comments.
     pub fn restore_component(
         &mut self,
         slot: ObjectSlot,
         replaced: &Replaced,
     ) -> Result<(), DocumentError> {
         let at = self.writable(slot)?;
-        for block in &replaced.blocks {
-            let entry = KeptEntry {
-                reason: block.reason,
-                type_name: self.store_text(&block.type_name),
-                version: block.version,
-                text: self.store_text(&block.text),
-                spot: block.spot,
-            };
+        let from = replaced.texts();
+        for &entry in replaced.kept() {
+            let entry = entry.with_texts(|range| self.store_text(text_in(from, range)));
             self.append_kept(at, entry);
         }
-        for field in &replaced.fields {
-            let entry = UnknownEntry {
-                key: field.key,
-                path: field.path,
-                name: self.store_text(&field.name),
-                text: self.store_text(&field.text),
-            };
+        for &entry in replaced.unknown() {
+            let entry = entry.with_texts(|range| self.store_text(text_in(from, range)));
             self.append_unknown(at, entry);
+        }
+        for &entry in replaced.comments() {
+            let entry = entry.with_texts(|range| self.store_text(text_in(from, range)));
+            self.append_comment(at, entry);
         }
         self.touch(at);
         self.compact_if_wasteful();
@@ -294,20 +289,22 @@ impl Document {
     }
 
     /// Takes off `slot` the blocks kept of the stable type name `type_name` (a type retired,
-    /// a module the project no longer takes), and gives them back for the undo.
+    /// a module the project no longer takes) into `replaced` (emptied first, its capacity
+    /// kept), for the undo.
     pub fn remove_kept_blocks(
         &mut self,
         slot: ObjectSlot,
         type_name: &str,
-    ) -> Result<Replaced, DocumentError> {
+        replaced: &mut Replaced,
+    ) -> Result<(), DocumentError> {
+        replaced.clear();
         let at = self.writable(slot)?;
-        let mut replaced = Replaced::default();
-        self.drop_kept(at, type_name, &mut replaced);
-        if !replaced.blocks.is_empty() {
+        self.drop_kept(at, type_name, replaced);
+        if !replaced.is_empty() {
             self.touch(at);
             self.compact_if_wasteful();
         }
-        Ok(replaced)
+        Ok(())
     }
 
     // ---- inside ----
@@ -549,8 +546,10 @@ impl Document {
                 .get_mut(usize::from(link.key.raw()))
                 .and_then(Option::as_mut)
             {
-                // The row just put, the last one: no row moves, none refused.
-                let _ = column.values.swap_remove(row);
+                // The row just put, the last one of its column, taken back last first: always
+                // in the column, so never refused, and no other row moves.
+                let taken = column.values.swap_remove(row);
+                debug_assert!(taken.is_ok(), "the last row put is in its column");
             }
         }
         // The columns made go, and what was learned of their types with them.
@@ -687,6 +686,17 @@ impl Document {
         let range = append(&mut self.unknown, range, entry, &mut self.waste.unknown);
         if let Some(aux) = self.aux_mut(at) {
             aux.unknown = range;
+        }
+    }
+
+    /// Adds `entry` to the comments of the record `at`.
+    fn append_comment(&mut self, at: u32, entry: CommentEntry) {
+        let Some(range) = self.aux_mut(at).map(|aux| aux.comments) else {
+            return;
+        };
+        let range = append(&mut self.comments, range, entry, &mut self.waste.comments);
+        if let Some(aux) = self.aux_mut(at) {
+            aux.comments = range;
         }
     }
 }

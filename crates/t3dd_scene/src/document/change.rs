@@ -13,11 +13,12 @@ use t3dd_ecs::{ComponentKey, EcsError, FrozenTypes};
 use t3dd_reflect::Reflect;
 
 use crate::document::Document;
+use crate::document::compact::{WithTexts, moved};
 use crate::document::error::DocumentError;
 use crate::document::referrers::refer_in;
 use crate::document::store::{
-    DocumentKey, Link, NO, NONE, ObjectAux, ObjectRecord, ObjectSlot, TextRange, UNKNOWN, Work,
-    YES, append, flag, id_text, slot_of, text_in,
+    CommentEntry, DocumentKey, KeptEntry, Link, NO, NONE, ObjectAux, ObjectRecord, ObjectSlot,
+    TextRange, UNKNOWN, UnknownEntry, Work, YES, append, flag, id_text, slot_of, text_in,
 };
 use crate::document::syntax_copy::copy_object;
 use crate::document::walk::map_handles;
@@ -43,43 +44,105 @@ fn order_key_checked(order: &str) -> Result<(), DocumentError> {
     }
 }
 
-/// What a new value of a component took away with the old one: the blocks of the same type
-/// kept as they were (an invalid value it corrects), and the fields unknown to the type that
-/// lay inside the old value. The step of the edition gives them back on undo.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// What a change of a component took away with it, to give back by
+/// `Document::restore_component`: the blocks of its type kept as they were (an invalid value a
+/// new one corrects, or blocks removed by their name), the fields unknown to the type that lay
+/// inside the old value and, when the component itself goes (`remove_component`), every
+/// unknown field and comment of its block. Filled into a buffer the caller gives, emptied
+/// first, its capacity kept: once warm, a change writes into it without allocating. The step
+/// of an undo owns it.
+#[derive(Debug, Default)]
 pub struct Replaced {
-    /// The blocks kept of the same stable type name.
-    pub blocks: Vec<DroppedBlock>,
-    /// The unknown fields inside the old value.
-    pub fields: Vec<DroppedField>,
+    /// Every text, end to end.
+    texts: String,
+    kept: Vec<KeptEntry>,
+    unknown: Vec<UnknownEntry>,
+    comments: Vec<CommentEntry>,
 }
 
-/// A block kept that a new value took away.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DroppedBlock {
+/// A block kept that a change took away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DroppedBlock<'r> {
     /// Why it was kept.
     pub reason: KeptReason,
     /// Its stable type name.
-    pub type_name: String,
+    pub type_name: &'r str,
     /// Its version.
     pub version: u32,
     /// Its text, as the file had it.
-    pub text: String,
+    pub text: &'r str,
     /// Where it started in its file.
     pub spot: SourceSpot,
 }
 
-/// An unknown field inside a value that a new value took away.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DroppedField {
+/// A field unknown to its type that a change took away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DroppedField<'r> {
     /// Its type.
     pub key: ComponentKey,
-    /// Where it lay in the value.
+    /// Where it lay in the value; empty for a field of the block itself.
     pub path: FieldPath,
     /// Its name.
-    pub name: String,
+    pub name: &'r str,
     /// Its value, as written.
-    pub text: String,
+    pub text: &'r str,
+}
+
+impl Replaced {
+    /// Empties it, keeping the capacity of its buffers.
+    pub fn clear(&mut self) {
+        self.texts.clear();
+        self.kept.clear();
+        self.unknown.clear();
+        self.comments.clear();
+    }
+
+    /// Whether nothing was taken away.
+    pub fn is_empty(&self) -> bool {
+        self.kept.is_empty() && self.unknown.is_empty() && self.comments.is_empty()
+    }
+
+    /// The blocks kept taken away, in their order.
+    pub fn blocks(&self) -> impl Iterator<Item = DroppedBlock<'_>> + '_ {
+        self.kept.iter().map(|entry| DroppedBlock {
+            reason: entry.reason,
+            type_name: text_in(&self.texts, entry.type_name),
+            version: entry.version,
+            text: text_in(&self.texts, entry.text),
+            spot: entry.spot,
+        })
+    }
+
+    /// The unknown fields taken away, in their order.
+    pub fn fields(&self) -> impl Iterator<Item = DroppedField<'_>> + '_ {
+        self.unknown.iter().map(|entry| DroppedField {
+            key: entry.key,
+            path: entry.path,
+            name: text_in(&self.texts, entry.name),
+            text: text_in(&self.texts, entry.text),
+        })
+    }
+
+    /// The count of comments taken away with a component.
+    pub fn comment_count(&self) -> usize {
+        self.comments.len()
+    }
+
+    pub(crate) fn texts(&self) -> &str {
+        &self.texts
+    }
+
+    pub(crate) fn kept(&self) -> &[KeptEntry] {
+        &self.kept
+    }
+
+    pub(crate) fn unknown(&self) -> &[UnknownEntry] {
+        &self.unknown
+    }
+
+    pub(crate) fn comments(&self) -> &[CommentEntry] {
+        &self.comments
+    }
 }
 
 impl Document {
@@ -207,13 +270,16 @@ impl Document {
 
     /// Gives `slot` the component `value`, of a type of `types`: added, or in place of the one
     /// it has. Its bounds are checked. The blocks of the same type kept as they were, and the
-    /// unknown fields that lay inside the old value, are taken away and given back.
+    /// unknown fields that lay inside the old value, are taken away into `replaced` (emptied
+    /// first, its capacity kept).
     pub fn set_component(
         &mut self,
         slot: ObjectSlot,
         types: &FrozenTypes,
         value: &dyn Reflect,
-    ) -> Result<Replaced, DocumentError> {
+        replaced: &mut Replaced,
+    ) -> Result<(), DocumentError> {
+        replaced.clear();
         let at = self.writable(slot)?;
         let key = types.type_by_name(value.type_desc().stable_name)?;
         let existing = self
@@ -235,21 +301,27 @@ impl Document {
                 self.refer(at, key, row);
             }
         }
-        let replaced = self.drop_extras(at, key, value.type_desc().stable_name);
+        self.drop_kept(at, value.type_desc().stable_name, replaced);
+        self.drop_unknown(at, key, Within::Value, replaced);
         self.touch(at);
         self.compact_if_wasteful();
-        Ok(replaced)
+        Ok(())
     }
 
-    /// Takes the component `key` off `slot`; whether it had one.
+    /// Takes the component `key` off `slot`, with the unknown fields and the comments of its
+    /// block, into `replaced` (emptied first, its capacity kept); whether it had one.
     pub fn remove_component(
         &mut self,
         slot: ObjectSlot,
         key: ComponentKey,
+        replaced: &mut Replaced,
     ) -> Result<bool, DocumentError> {
+        replaced.clear();
         let at = self.writable(slot)?;
         let removed = self.drop_component(at, key)?;
         if removed {
+            self.drop_unknown(at, key, Within::Block, replaced);
+            self.drop_comments(at, key, replaced);
             self.touch(at);
             self.compact_if_wasteful();
         }
@@ -324,6 +396,27 @@ impl Document {
         }
         self.compact_if_wasteful();
         Ok(OrderPlacement::Renewed)
+    }
+
+    /// Gives each sibling of `keys` back the order key it had, in one call: the undo of a
+    /// renewal (the keys `renewed_order_keys` gave), or of the keys an edit wrote. No key is
+    /// checked, neither its digits nor its neighbours: these are the keys of before, which a
+    /// file may hold outside the digits, tied, or in groups a renewal took in, and which,
+    /// given back one by one, would cross one another. The siblings stay linked as they are:
+    /// a renewal keeps their order, the keys of before had it. Their old keys are dead room.
+    /// All or nothing: refused before any change when an object is gone or read only.
+    pub fn restore_order_keys(&mut self, keys: &[(ObjectSlot, &str)]) -> Result<(), DocumentError> {
+        for &(slot, _) in keys {
+            self.writable(slot)?;
+        }
+        for &(slot, key) in keys {
+            // Checked above: nothing between gives an object back nor takes one.
+            if let Ok(at) = self.writable(slot) {
+                self.put_order(at, key);
+            }
+        }
+        self.compact_if_wasteful();
+        Ok(())
     }
 
     /// The order keys the last `order_key_for` replaced: each sibling and its former key.
@@ -797,15 +890,6 @@ impl Document {
         Ok(true)
     }
 
-    /// Takes off the record `at` the blocks kept of the stable type name `name`, and the
-    /// unknown fields of `key` that lay inside its value; gives them back.
-    fn drop_extras(&mut self, at: u32, key: ComponentKey, name: &str) -> Replaced {
-        let mut replaced = Replaced::default();
-        self.drop_kept(at, name, &mut replaced);
-        self.drop_unknown(at, key, &mut replaced);
-        replaced
-    }
-
     /// Whether the texts of the kept blocks, unknown fields and comments of the record `at` are
     /// shared with a copy, or with the source of one: they still live when it lets them go.
     fn shares_texts(&self, at: u32) -> bool {
@@ -819,74 +903,75 @@ impl Document {
     pub(crate) fn drop_kept(&mut self, at: u32, name: &str, replaced: &mut Replaced) {
         let shared = self.shares_texts(at);
         let aux_at = self.records.get(at as usize).map_or(NONE, |r| r.aux);
-        let Some((start, mut end)) = self.aux.get(aux_at as usize).map(|aux| aux.kept) else {
+        let Some(range) = self.aux.get(aux_at as usize).map(|aux| aux.kept) else {
             return;
         };
-        let mut index = start;
-        while index < end {
-            let Some(entry) = self.kept.get(index as usize).copied() else {
-                break;
-            };
-            if self.text(entry.type_name) != name {
-                index += 1;
-                continue;
-            }
-            replaced.blocks.push(DroppedBlock {
-                reason: entry.reason,
-                type_name: self.text(entry.type_name).to_owned(),
-                version: entry.version,
-                text: self.text(entry.text).to_owned(),
-                spot: entry.spot,
-            });
-            // Texts shared with a copy, or with the source of one, still live.
-            if !shared {
-                self.waste.texts += (entry.type_name.len + entry.text.len) as usize;
-            }
-            self.waste.kept += 1;
-            if let Some(rest) = self.kept.get_mut(index as usize..end as usize) {
-                rest.rotate_left(1);
-            }
-            end -= 1;
-        }
+        let texts = self.texts.as_str();
+        let (end, taken) = take_entries(
+            (&mut self.kept, range),
+            texts,
+            |entry| text_in(texts, entry.type_name) == name,
+            (&mut replaced.kept, &mut replaced.texts),
+        );
+        self.waste.kept += (range.1 - end) as usize;
+        self.dead_texts(shared, taken);
         if let Some(aux) = self.aux.get_mut(aux_at as usize) {
             aux.kept.1 = end;
         }
     }
 
-    /// Takes off the record `at` the unknown fields of `key` that lay inside its value, into
-    /// `replaced`.
-    fn drop_unknown(&mut self, at: u32, key: ComponentKey, replaced: &mut Replaced) {
+    /// Takes off the record `at` the unknown fields of `key` — those inside its value, or
+    /// every one of its block — into `replaced`.
+    fn drop_unknown(
+        &mut self,
+        at: u32,
+        key: ComponentKey,
+        within: Within,
+        replaced: &mut Replaced,
+    ) {
         let shared = self.shares_texts(at);
         let aux_at = self.records.get(at as usize).map_or(NONE, |r| r.aux);
-        let Some((start, mut end)) = self.aux.get(aux_at as usize).map(|aux| aux.unknown) else {
+        let Some(range) = self.aux.get(aux_at as usize).map(|aux| aux.unknown) else {
             return;
         };
-        let mut index = start;
-        while index < end {
-            let Some(entry) = self.unknown.get(index as usize).copied() else {
-                break;
-            };
-            if entry.key != key || entry.path.is_empty() {
-                index += 1;
-                continue;
-            }
-            replaced.fields.push(DroppedField {
-                key: entry.key,
-                path: entry.path,
-                name: self.text(entry.name).to_owned(),
-                text: self.text(entry.text).to_owned(),
-            });
-            if !shared {
-                self.waste.texts += (entry.name.len + entry.text.len) as usize;
-            }
-            self.waste.unknown += 1;
-            if let Some(rest) = self.unknown.get_mut(index as usize..end as usize) {
-                rest.rotate_left(1);
-            }
-            end -= 1;
-        }
+        let (end, taken) = take_entries(
+            (&mut self.unknown, range),
+            &self.texts,
+            |entry| entry.key == key && (within == Within::Block || !entry.path.is_empty()),
+            (&mut replaced.unknown, &mut replaced.texts),
+        );
+        self.waste.unknown += (range.1 - end) as usize;
+        self.dead_texts(shared, taken);
         if let Some(aux) = self.aux.get_mut(aux_at as usize) {
             aux.unknown.1 = end;
+        }
+    }
+
+    /// Takes off the record `at` the comments of the block of `key`, into `replaced`.
+    fn drop_comments(&mut self, at: u32, key: ComponentKey, replaced: &mut Replaced) {
+        let shared = self.shares_texts(at);
+        let aux_at = self.records.get(at as usize).map_or(NONE, |r| r.aux);
+        let Some(range) = self.aux.get(aux_at as usize).map(|aux| aux.comments) else {
+            return;
+        };
+        let (end, taken) = take_entries(
+            (&mut self.comments, range),
+            &self.texts,
+            |entry| entry.key == key,
+            (&mut replaced.comments, &mut replaced.texts),
+        );
+        self.waste.comments += (range.1 - end) as usize;
+        self.dead_texts(shared, taken);
+        if let Some(aux) = self.aux.get_mut(aux_at as usize) {
+            aux.comments.1 = end;
+        }
+    }
+
+    /// Counts `length` bytes of texts taken away dead, unless they are shared with a copy, or
+    /// with the source of one: then they still live.
+    fn dead_texts(&mut self, shared: bool, length: usize) {
+        if !shared {
+            self.waste.texts += length;
         }
     }
 
@@ -1357,6 +1442,46 @@ fn scratch_column<'w>(
         .ok_or(DocumentError::Ecs(EcsError::UnknownType))
 }
 
+/// Which unknown fields of a component a change takes away.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Within {
+    /// Those inside its value: a new value of the type keeps the fields of the block itself.
+    Value,
+    /// Every one of its block: the component goes.
+    Block,
+}
+
+/// Moves out of `range` of `entries` those `take` picks, in their order, to the end of `out`,
+/// their texts copied from `texts` to the end of `out_texts`; the others close up at the start
+/// of the range, in their order. One pass: the new end of the range, and the length of the
+/// texts taken.
+fn take_entries<T: WithTexts>(
+    (entries, (start, end)): (&mut [T], (u32, u32)),
+    texts: &str,
+    take: impl Fn(&T) -> bool,
+    (out, out_texts): (&mut Vec<T>, &mut String),
+) -> (u32, usize) {
+    let mut left = start;
+    let mut taken = 0;
+    for index in start..end {
+        let Some(entry) = entries.get(index as usize).copied() else {
+            continue;
+        };
+        if take(&entry) {
+            out.push(entry.with_texts(|range| {
+                taken += range.len as usize;
+                moved(texts, range, out_texts)
+            }));
+        } else {
+            if let Some(place) = entries.get_mut(left as usize) {
+                *place = entry;
+            }
+            left += 1;
+        }
+    }
+    (left, taken)
+}
+
 /// Appends a copy of the entries `range` of `list` to it; the range of the copy.
 fn copy_within<T: Clone>(list: &mut Vec<T>, (start, end): (u32, u32)) -> (u32, u32) {
     let from = to_u32(list.len());
@@ -1482,8 +1607,9 @@ pub(crate) mod tests {
     fn a_copy_given_a_new_value_leaves_the_texts_it_shared_alive()
     -> Result<(), Box<dyn std::error::Error>> {
         let (mut document, types, copy) = copied()?;
-        let replaced = document.set_component(copy, &types, &Thing { level: 1 })?;
-        assert_eq!(replaced.blocks.len(), 1, "the kept block taken away");
+        let mut replaced = Replaced::default();
+        document.set_component(copy, &types, &Thing { level: 1 }, &mut replaced)?;
+        assert_eq!(replaced.blocks().count(), 1, "the kept block taken away");
         assert_eq!(document.waste.kept, 1, "no compaction");
         Ok(())
     }
@@ -1586,8 +1712,8 @@ pub(crate) mod tests {
         let slot = *roots.first().ok_or("a root")?;
         // Values set and taken away: the components die, the texts do not.
         for level in 0..100_u32 {
-            document.set_component(slot, &types, &Thing { level })?;
-            document.remove_component(slot, key)?;
+            document.set_component(slot, &types, &Thing { level }, &mut Replaced::default())?;
+            document.remove_component(slot, key, &mut Replaced::default())?;
         }
         assert!(document.links.len() < 8, "{}", document.links.len());
         // A compaction of the texts would have left their old buffer as its spare.
@@ -1606,21 +1732,26 @@ pub(crate) mod tests {
         let (mut document, _, roots) = named_roots(50_000, 45, Some("Crate"))?;
         let slot = *roots.get(25_000).ok_or("a root")?;
         // One object with a block kept for an invalid value of its type.
-        let block = Replaced {
-            blocks: vec![DroppedBlock {
-                reason: KeptReason::ValueInvalid,
-                type_name: "test.thing".to_owned(),
-                version: 1,
-                text: "[object.\"test.thing@1\"]\nlevel = \"none\"\n".to_owned(),
-                spot: SourceSpot::default(),
-            }],
-            fields: Vec::new(),
-        };
+        let mut block = Replaced::default();
+        block
+            .texts
+            .push_str("test.thing[object.\"test.thing@1\"]\nlevel = \"none\"\n");
+        block.kept.push(KeptEntry {
+            reason: KeptReason::ValueInvalid,
+            type_name: TextRange { start: 0, len: 10 },
+            version: 1,
+            text: TextRange {
+                start: 10,
+                len: to_u32(block.texts.len()) - 10,
+            },
+            spot: SourceSpot::default(),
+        });
         document.restore_component(slot, &block)?;
         document.steps.set(0);
         // The value corrected: the block dies, the buffer of the kept blocks is compacted.
-        let replaced = document.set_component(slot, &types, &Thing { level: 1 })?;
-        assert_eq!(replaced.blocks.len(), 1);
+        let mut replaced = Replaced::default();
+        document.set_component(slot, &types, &Thing { level: 1 }, &mut replaced)?;
+        assert_eq!(replaced.blocks().count(), 1);
         assert_eq!(document.kept.len(), 0, "compacted");
         assert!(document.steps.get() < 8, "{} steps", document.steps.get());
         Ok(())
@@ -1631,7 +1762,7 @@ pub(crate) mod tests {
         let types = things()?;
         let (mut document, _, roots) = rooted(8, 46)?;
         for (level, &root) in (0..).zip(&roots) {
-            document.set_component(root, &types, &Thing { level })?;
+            document.set_component(root, &types, &Thing { level }, &mut Replaced::default())?;
         }
         let slot = *roots.first().ok_or("a root")?;
         document.set_name(slot, Some("Renamed"))?;
@@ -1668,6 +1799,7 @@ pub(crate) mod tests {
                 &Pointer {
                     target: Some(target),
                 },
+                &mut Replaced::default(),
             )?;
         }
         assert!(
@@ -1695,6 +1827,7 @@ pub(crate) mod tests {
                 &Pointer {
                     target: Some(handle),
                 },
+                &mut Replaced::default(),
             )?;
         }
         document.steps.set(0);
@@ -1724,6 +1857,7 @@ pub(crate) mod tests {
                 &Pointer {
                     target: Some(handle),
                 },
+                &mut Replaced::default(),
             )?;
             last = Some(child);
         }
@@ -1768,6 +1902,7 @@ pub(crate) mod tests {
                 &Pointer {
                     target: Some(handle),
                 },
+                &mut Replaced::default(),
             )?;
             if round == 0 {
                 document.remove_subtree(folder, &types, &mut removed)?;

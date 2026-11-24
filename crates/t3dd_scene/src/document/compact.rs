@@ -19,9 +19,9 @@ use crate::document::syntax_copy::copy_object;
 use crate::format::syntax::value::to_u32;
 
 /// How much the dead room of a buffer must outweigh: compacted when the dead room times this
-/// factor passes the whole length, that is, when the dead room passes the live room. A format
-/// constant of the design (§9), not a setting: below 2 the buffers would be rebuilt while most
-/// of them is alive.
+/// factor passes the whole length, that is, when the dead room passes the live room. A rule of
+/// the design (§9), not a setting: with it the memory of a document stays at most twice its
+/// content, and a compaction costs at most what it gives back.
 pub(crate) const COMPACT_DEAD_FACTOR: usize = 2;
 
 /// Copies the text `range` of `from` to the end of `to`; its range there.
@@ -380,8 +380,10 @@ impl Document {
             for row in 0..column.values.len() {
                 turns += 1;
                 if let Some(value) = column.values.row_mut(row) {
-                    // A reference set from a reference: never refused.
-                    let _ = references.renumber(value, &mut fresh);
+                    // Each reference is set from a reference, a value of its own type: the
+                    // only refusal of a renumbering, a value of another type, cannot happen.
+                    let renumbered = references.renumber(value, &mut fresh);
+                    debug_assert!(renumbered.is_ok(), "a reference set from a reference");
                 }
             }
         }
