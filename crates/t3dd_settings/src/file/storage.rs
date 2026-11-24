@@ -95,13 +95,7 @@ pub fn read_settings_text(
         Err(error) if error.not_found => return Ok(None),
         Err(error) => return Err(SettingsFileError::Storage(error)),
     };
-    if let Some(error) = limits.too_big(bytes.len()) {
-        return Err(if newer_format_in(&bytes) {
-            SettingsFileError::VersionTooNew
-        } else {
-            SettingsFileError::Invalid(error)
-        });
-    }
+    limits.check_size(&bytes)?;
     let content = ContentHash::of(&bytes);
     match String::from_utf8(bytes) {
         Ok(text) => Ok(Some(SettingsText { text, content })),

@@ -106,13 +106,7 @@ pub fn migrate_player_file(
     let slice = |span: TextSpan| text.get(span.start..span.end).unwrap_or("");
     // A text that cannot be read may still say a newer engine wrote it: then it is never
     // migrated. Looked for only there; a text read gives its format by its root.
-    if let Some(error) = limits.too_big(text.len()) {
-        return Err(if newer_format_in(text.as_bytes()) {
-            SettingsFileError::VersionTooNew
-        } else {
-            SettingsFileError::Invalid(error)
-        });
-    }
+    limits.check_size(text.as_bytes())?;
     let document = json::parse(text, limits.max_depth).map_err(|error| {
         if newer_format_in(text.as_bytes()) {
             return SettingsFileError::VersionTooNew;

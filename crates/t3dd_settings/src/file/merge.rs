@@ -304,20 +304,17 @@ fn section_at<'d>(
     let mut inline = false;
     for (rank, part) in path.iter().enumerate() {
         if !at.contains_key(part) {
-            let pattern = pattern?;
-            let fresh = match item_at(pattern, &path[..rank], part) {
-                _ if inline => Item::Value(Value::InlineTable(InlineTable::new())),
-                Some(Item::Value(Value::InlineTable(_))) => {
-                    Item::Value(Value::InlineTable(InlineTable::new()))
-                }
-                written => {
-                    let mut fresh = Table::new();
-                    fresh.set_implicit(match written {
-                        Some(Item::Table(table)) => table.is_implicit(),
-                        _ => rank + 1 < path.len(),
-                    });
-                    Item::Table(fresh)
-                }
+            let written = item_at(pattern?, &path[..rank], part);
+            let fresh = if inline || written.is_some_and(Item::is_inline_table) {
+                Item::Value(Value::InlineTable(InlineTable::new()))
+            } else {
+                let mut fresh = Table::new();
+                fresh.set_implicit(
+                    written
+                        .and_then(Item::as_table)
+                        .map_or(rank + 1 < path.len(), Table::is_implicit),
+                );
+                Item::Table(fresh)
             };
             at.insert(part, fresh);
         }

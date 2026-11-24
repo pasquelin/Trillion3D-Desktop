@@ -202,6 +202,16 @@ impl FileLimits {
             .into_boxed_str(),
         })
     }
+
+    /// Refuses `text` when it is past `max_bytes`; a text of a newer engine stays known as
+    /// such, whatever its size, so that it is never written over.
+    fn check_size(&self, text: &[u8]) -> Result<(), SettingsFileError> {
+        match self.too_big(text.len()) {
+            None => Ok(()),
+            Some(_) if newer_format_in(text) => Err(SettingsFileError::VersionTooNew),
+            Some(error) => Err(SettingsFileError::Invalid(error)),
+        }
+    }
 }
 
 /// `text` without its byte-order mark: positions count from after it, as an editor shows

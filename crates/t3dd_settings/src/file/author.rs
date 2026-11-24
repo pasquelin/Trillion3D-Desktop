@@ -1407,24 +1407,30 @@ fn rename_selectors(
         .filter_map(|(name, item)| Some((selectors.key(name)?.clone(), item.clone())))
         .collect();
     selectors.clear();
-    for (key, item) in &entries {
+    let mut entries = entries.into_iter();
+    while let Some((key, item)) = entries.next() {
         let Some(current) = renamed(key.get()) else {
-            selectors.entry_format(key).or_insert(item.clone());
+            selectors.entry_format(&key).or_insert(item);
             continue;
         };
         let entry = RenamedEntry {
             from: Box::from(key.get()),
             to: Box::from(current),
         };
+        // A table of the current name, never renamed itself, is in `selectors` once passed,
+        // still in `entries` before.
         let taken = selectors.contains_key(current)
-            || entries.iter().any(|(held, _)| held.get() == current);
+            || entries
+                .as_slice()
+                .iter()
+                .any(|(held, _)| held.get() == current);
         if taken {
             report.left_unrenamed.push(entry);
-            selectors.entry_format(key).or_insert(item.clone());
+            selectors.entry_format(&key).or_insert(item);
         } else {
             report.renamed.push(entry);
             let fresh = Key::new(current).with_leaf_decor(key.leaf_decor().clone());
-            selectors.entry_format(&fresh).or_insert(item.clone());
+            selectors.entry_format(&fresh).or_insert(item);
         }
     }
 }

@@ -29,15 +29,19 @@ fn bytes(max_bytes: usize) -> FileLimits {
     }
 }
 
+/// Limits of four levels, the size by default.
+fn shallow() -> FileLimits {
+    FileLimits {
+        max_depth: 4,
+        ..FileLimits::default()
+    }
+}
+
 #[test]
 fn a_newer_file_stays_newer_on_every_path_that_cannot_read_it() {
     let index = index();
-    let shallow = FileLimits {
-        max_depth: 4,
-        ..FileLimits::default()
-    };
     for (text, limits) in [
-        (NEWER_DEEP, shallow),
+        (NEWER_DEEP, shallow()),
         (NEWER_UNREADABLE, FileLimits::default()),
         (NEWER_DEEP, bytes(NEWER_DEEP.len() - 1)),
     ] {
@@ -120,11 +124,7 @@ fn the_size_of_a_file_is_bounded_to_the_byte() {
 fn a_migration_past_the_limits_is_refused() {
     let index = index();
     let deep = "{\"format\": \"t3dd.settings.v1\", \"meta\": [[[[[1]]]]]}";
-    let shallow = FileLimits {
-        max_depth: 4,
-        ..FileLimits::default()
-    };
-    let refused = migrate_player_file(deep, &index, &shallow);
+    let refused = migrate_player_file(deep, &index, &shallow());
     assert!(
         matches!(&refused, Err(SettingsFileError::Invalid(error)) if error.code == codes::FILE_INVALID),
         "{refused:?}"
