@@ -174,6 +174,8 @@ pub struct ConductorStatus {
     pub waits: u64,
     /// The lots that found every slot of their track in a lot.
     pub slot_blocked: u64,
+    /// The graphs of service a lot bound that the scheduler refused to install.
+    pub service_graphs_refused: u64,
 }
 
 /// The request to stop a conductor's loop, from any thread.
@@ -961,7 +963,13 @@ impl FrameConductor {
         if sim.clock.mode() == ClockMode::Lockstep {
             entry.lockstep_done = true;
         }
-        match core::mem::take(&mut lot.sleep) {
+        let sleep = core::mem::take(&mut lot.sleep);
+        // A track paused meanwhile stays paused: only an awake track falls asleep.
+        match if sim.state == TrackState::Awake {
+            sleep
+        } else {
+            SleepRequest::Awake
+        } {
             SleepRequest::Awake => {}
             SleepRequest::Indefinitely => {
                 sim.state = TrackState::Asleep {
@@ -1023,9 +1031,12 @@ impl FrameConductor {
             return;
         };
         entry.flight = None;
-        if let Some(graph) = graph {
-            // Between two lots of the track: no run of its graph of service is in flight.
-            let _ = scheduler.install_graph(entry.slots.service, graph);
+        if let Some(graph) = graph
+            && scheduler.install_graph(entry.slots.service, graph).is_err()
+        {
+            // Between two lots of the track no run of its graph of service is in flight; a
+            // refusal (a thread's inbox too small) keeps the graph before, and is counted.
+            self.status.service_graphs_refused += 1;
         }
         entry.carrier = Some(back.input);
         if failed {
@@ -1339,6 +1350,12 @@ impl FrameConductor {
         report: &mut CycleReport,
     ) {
         let is_main = self.main_track == Some(track);
+        let home = self
+            .entry(track)
+            .is_some_and(|entry| entry.flight.is_none() && entry.carrier.is_some());
+        if !home {
+            return;
+        }
         let bundle = services.take(track, demand);
         let main = if is_main {
             self.prepare_main_load(track)
@@ -1394,6 +1411,8 @@ impl FrameConductor {
                 self.status.run_refused[LotKind::Service.rank()] += 1;
                 let mut input = refused.input;
                 if let Some(lot) = input.as_any_mut().downcast_mut::<TrackLot>() {
+                    // Retried at the next cycle: the lot still waits.
+                    lot.wants_service = true;
                     if let Some(bundle) = lot.service.bundle.take() {
                         services.give_back(bundle);
                     }
@@ -1630,8 +1649,10 @@ impl FrameConductor {
             .filter(|(_, track)| track.clock.mode() == ClockMode::Lockstep)
             .count();
         if lockstep_tracks > 0 && self.lockstep == LockstepPhase::Steps {
+            // A track that does not play (paused, asleep) holds no image back.
             let all_done = self.tracks.iter().all(|(id, track)| {
                 track.clock.mode() != ClockMode::Lockstep
+                    || track.state != TrackState::Awake
                     || self
                         .entry(id)
                         .is_some_and(|entry| entry.lockstep_done && entry.flight.is_none())
