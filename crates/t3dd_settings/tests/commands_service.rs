@@ -673,7 +673,6 @@ fn project_path(relative: &str) -> t3dd_command::StoragePath {
 
 /// `text` written at `path` of `storage`.
 fn put(storage: &t3dd_command::MemoryStorage, path: &t3dd_command::StoragePath, text: &str) {
-    use t3dd_command::StorageBackend as _;
     if let Err(error) = storage.write(path, text.as_bytes()) {
         panic!("{}: {error:?}", path.to_text());
     }
