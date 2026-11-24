@@ -1,1 +1,1183 @@
+//! The background jobs (§3.13; amendment 21 points 2 to 9): the jobs of the commands, which
+//! `Registry::step_job` moves forward, and the jobs in steps of the engine (`SteppedJob`). Each
+//! lives in a place of a fixed reserve made at start, and each step is a token — never a task
+//! of the reserve of tasks: nothing allocates per step, per wake or per resume, nothing takes a
+//! lock. A job of a command never runs on a frame worker; a step of a job of the engine goes to
+//! the shelf of steps, taken by the frame workers between two runs and by the service family
+//! at any time. A token a full shelf refuses waits in the list of resumes of that shelf, taken
+//! back by the next take there. Only the jobs of priority `Background` give way to energy.
 
+use core::num::NonZeroUsize;
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
+
+use atomic_refcell::AtomicRefCell;
+use t3dd_alloc::{CacheAligned, TaskScratch};
+use t3dd_base::{HasErrorCode, NanoDuration};
+use t3dd_collections::BoundedQueue;
+use t3dd_command::{
+    BackgroundRunner, CommandError, JobPoll, JobPriority, JobStep, JobTask, Registry, SpawnRefused,
+};
+use t3dd_topology::{EnergyState, ThermalLevel};
+
+use crate::atomics::{AtomicWord, Atomics, CountingWord, Hardware};
+use crate::participant::{Count, Family, NodeRank, Shared, TaskContext, TaskError, notify_shelf};
+use crate::queue::{Band, Shelf, TOKEN_GENERATION_MASK, TaskRef, Token};
+
+/// `JOB_SLOTS_PER_PARTICIPANT` (§9, amendment 21 point 15): the places of the jobs in steps,
+/// per possible participant — a job in steps is a piece of parallel work: sixteen per
+/// participant keep each core busy with room to spare...
+pub const JOB_SLOTS_PER_PARTICIPANT: u32 = 16;
+/// ...and at least `JOB_SLOTS_MIN`.
+pub const JOB_SLOTS_MIN: u32 = 256;
+/// The most places of each reserve of jobs: the bound of `task.job_slots` and of
+/// `job.max_running`.
+pub const JOB_SLOTS_MAX: u32 = 65_536;
+
+/// The settings of the jobs (§9, amendment 21 point 15).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct JobConfig {
+    /// `task.job_slots`: the places of the jobs in steps of the engine.
+    pub job_slots: Count,
+    /// The places of the jobs of the commands: `job.max_running` of `commandes.md`, which the
+    /// facade passes — not a setting of this crate.
+    pub command_places: u32,
+    /// `task.step_overruns_before_demotion`.
+    pub step_overruns_before_demotion: u32,
+    /// `task.background.respect_energy`.
+    pub respect_energy: bool,
+    /// `task.background.pause_at_thermal`.
+    pub pause_at_thermal: ThermalLevel,
+}
+
+impl Default for JobConfig {
+    fn default() -> Self {
+        Self {
+            job_slots: Count::Auto,
+            command_places: t3dd_command::settings::defaults::JOB_MAX_RUNNING,
+            step_overruns_before_demotion: 3,
+            respect_energy: true,
+            pause_at_thermal: ThermalLevel::Hot,
+        }
+    }
+}
+
+/// A job in steps of the engine (§3.13): each call does a piece and answers `Continue` or
+/// `Done`; it resumes from a cursor in its own data, owns what it reads and writes, never
+/// waits, reads `TaskContext::should_yield` often and `is_cancelled` between two steps.
+pub trait SteppedJob: Send + 'static {
+    /// One step.
+    fn step(&mut self, ctx: &TaskContext<'_>) -> JobStep;
+
+    /// Its name, which a step that overruns its budget is counted under.
+    fn name(&self) -> &'static str {
+        core::any::type_name::<Self>()
+    }
+}
+
+/// What a job in steps declares of itself.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct JobTraits {
+    /// Its priority: `Background` gives way to energy.
+    pub priority: JobPriority,
+    /// It blocks in the system: taken by the service family only, at most
+    /// `task.service.max_blocking` at once.
+    pub blocking: bool,
+}
+
+/// A job in steps, posted: its place and generation.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct JobHandle {
+    place: u32,
+    generation: u64,
+}
+
+/// What a job in steps is now.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum SteppedJobState {
+    /// It runs, or waits for its next step.
+    Running {
+        /// Its progress, in thousandths.
+        permille: u32,
+        /// The stage it published last, if any.
+        stage: Option<&'static str>,
+    },
+    /// It ended. A handle whose place served another job twice since reads `Finished`.
+    Finished,
+    /// It was cancelled before it ended.
+    Cancelled,
+}
+
+/// What the jobs did, for `task.status`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct JobStatus {
+    /// The places of the jobs of the commands, and of the jobs in steps.
+    pub command_places: u32,
+    /// The places of the jobs in steps.
+    pub stepped_places: u32,
+    /// The places that hold a job now.
+    pub in_use: u32,
+    /// The jobs paused for energy now.
+    pub paused: u32,
+    /// Whether the jobs of priority `Background` are paused for energy.
+    pub background_paused: bool,
+    /// The tokens a full shelf refused, kept in its list of resumes (`task.overflowed`).
+    pub overflowed: u64,
+    /// The jobs of the commands dropped because their registry was gone.
+    pub registry_gone: u64,
+    /// The steps longer than their budget (`task.step_overran`).
+    pub step_overruns: u64,
+    /// The jobs in steps sent to the service family for their overruns.
+    pub demotions: u64,
+    /// The name of the last job whose step overran.
+    pub last_overran: Option<&'static str>,
+}
+
+/// The bits of the phase in the word of a place.
+const PHASE_BITS: u32 = 3;
+/// The mask of the phase.
+const PHASE_MASK: u64 = (1 << PHASE_BITS) - 1;
+/// A place free.
+const FREE: u64 = 0;
+/// A place whose token is posted, or kept in a list of resumes.
+const QUEUED: u64 = 1;
+/// A place whose step runs.
+const RUNNING: u64 = 2;
+/// A place paused for energy, in the list of the pauses.
+const PAUSED: u64 = 3;
+
+/// The word of generation `generation` in `phase`.
+#[inline]
+const fn word(generation: u64, phase: u64) -> u64 {
+    (generation << PHASE_BITS) | phase
+}
+
+/// The generation of `word`.
+#[inline]
+const fn generation_of(word: u64) -> u64 {
+    word >> PHASE_BITS
+}
+
+/// The phase of `word`.
+#[inline]
+const fn phase_of(word: u64) -> u64 {
+    word & PHASE_MASK
+}
+
+/// The priorities, by their stored value.
+const PRIORITIES: [JobPriority; 3] = [
+    JobPriority::Interactive,
+    JobPriority::Normal,
+    JobPriority::Background,
+];
+
+/// The stored value of `priority`.
+fn priority_code(priority: JobPriority) -> u8 {
+    let at = PRIORITIES
+        .iter()
+        .position(|known| *known == priority)
+        .unwrap_or(1);
+    u8::try_from(at).unwrap_or(1)
+}
+
+/// The priority of a stored value.
+fn priority_of(code: u8) -> JobPriority {
+    PRIORITIES
+        .get(usize::from(code))
+        .copied()
+        .unwrap_or(JobPriority::Normal)
+}
+
+/// The thermal levels, by their stored value; 0 is an absent fact.
+const THERMAL: [ThermalLevel; 4] = [
+    ThermalLevel::Cool,
+    ThermalLevel::Warm,
+    ThermalLevel::Hot,
+    ThermalLevel::Overheat,
+];
+
+/// The stored value of a thermal level, plus one; 0: absent.
+fn thermal_code(level: Option<ThermalLevel>) -> u8 {
+    level
+        .and_then(|level| THERMAL.iter().position(|known| *known == level))
+        .and_then(|at| u8::try_from(at + 1).ok())
+        .unwrap_or(0)
+}
+
+/// The thermal level of a stored value.
+fn thermal_of(code: u8) -> Option<ThermalLevel> {
+    THERMAL.get(usize::from(code.checked_sub(1)?)).copied()
+}
+
+/// A job, as its place holds it between two steps.
+enum Work {
+    /// A job of a command, with the registry that moves it forward.
+    Command {
+        task: JobTask,
+        registry: Weak<Registry>,
+    },
+    /// A job in steps of the engine.
+    Stepped(Box<dyn SteppedJob>),
+}
+
+/// One place of a reserve of jobs.
+struct JobPlace {
+    /// Its generation and its phase.
+    word: AtomicU64,
+    /// The job, in a queue of one place: moved between threads, never shared.
+    work: BoundedQueue<Work>,
+    /// Cancelled (a job in steps).
+    cancel: AtomicBool,
+    /// Its first step began.
+    started: AtomicBool,
+    /// Its progress, in thousandths.
+    permille: AtomicU32,
+    /// The stage it published last.
+    stage: AtomicRefCell<Option<&'static str>>,
+    /// Its overruns in a row.
+    overruns: AtomicU32,
+    /// Sent to the service family until its end.
+    demoted: AtomicBool,
+    /// Its priority, by `priority_code`.
+    priority: AtomicU8,
+    /// It blocks in the system (read at its spawn).
+    blocking: AtomicBool,
+    /// The last job that ended here: its generation, shifted, and whether it was cancelled.
+    ended: AtomicU64,
+}
+
+impl JobPlace {
+    fn new() -> Self {
+        Self {
+            word: AtomicU64::new(word(1, FREE)),
+            work: BoundedQueue::new(NonZeroUsize::MIN),
+            cancel: AtomicBool::new(false),
+            started: AtomicBool::new(false),
+            permille: AtomicU32::new(0),
+            stage: AtomicRefCell::new(None),
+            overruns: AtomicU32::new(0),
+            demoted: AtomicBool::new(false),
+            priority: AtomicU8::new(priority_code(JobPriority::Normal)),
+            blocking: AtomicBool::new(false),
+            ended: AtomicU64::new(0),
+        }
+    }
+}
+
+/// The background shelves that have a list of resumes (amendment 21 point 8): the bands
+/// `Service` and `Deferred`, the shelf of steps, the two shelves of blocking tasks.
+const RESUMED_SHELVES: usize = 5;
+
+/// The place of the list of resumes of `shelf`, for a background shelf: a shelf of a frame
+/// has none, and costs one comparison here.
+#[inline]
+fn resume_index(shelf: Shelf) -> Option<usize> {
+    match shelf {
+        Shelf::Band(Band::Urgent | Band::Frame) => None,
+        Shelf::Band(Band::Service) => Some(0),
+        Shelf::Band(Band::Deferred) => Some(1),
+        Shelf::DeferredForFrame => Some(2),
+        Shelf::Blocking(Band::Deferred) => Some(4),
+        Shelf::Blocking(_) => Some(3),
+    }
+}
+
+/// A shelf and its list of resumes, as the protocol of the resumes moves them: the engine's
+/// over the global shelves, the model checker's over its counters.
+pub(crate) trait OverflowShelf {
+    /// Posts `token` on the shelf; full, it comes back.
+    fn push_shelf(&self, token: u64) -> Result<(), u64>;
+    /// Takes the oldest token of the shelf.
+    fn pop_shelf(&self) -> Option<u64>;
+    /// Keeps `token` in the list: never full, a place or a lane being there once at most.
+    fn push_list(&self, token: u64);
+    /// Takes the oldest token of the list.
+    fn pop_list(&self) -> Option<u64>;
+}
+
+/// The counts of the protocol of the resumes of one shelf.
+pub(crate) struct ResumeCounts<A: Atomics> {
+    /// The tokens kept in the list.
+    pub(crate) pending: A::U32,
+    /// The takes on the shelf: a refill that found the shelf full tries again when one came
+    /// meanwhile.
+    pub(crate) takes: A::U32,
+}
+
+impl<A: Atomics> ResumeCounts<A> {
+    pub(crate) fn new() -> Self {
+        Self {
+            pending: A::U32::new(0),
+            takes: A::U32::new(0),
+        }
+    }
+}
+
+/// A token the shelf refused (amendment 21 point 8): kept in the list, counted in `pending`,
+/// then — after a barrier — moved back if a take made room meanwhile. Facing a take — its pop,
+/// a barrier, then the look at `pending` — one of the two always sees the other: a token is
+/// never left in a list over an empty shelf. Whether a token went on the shelf.
+pub(crate) fn overflow<A: Atomics>(
+    counts: &ResumeCounts<A>,
+    shelf: &impl OverflowShelf,
+    token: u64,
+) -> bool {
+    shelf.push_list(token);
+    counts.pending.fetch_add(1, Ordering::SeqCst);
+    A::fence(Ordering::SeqCst);
+    refill(counts, shelf)
+}
+
+/// Moves one token of the list onto the shelf, when one waits and the shelf has room: one
+/// look at `pending` when the list is empty. A token taken out while the shelf was still full
+/// goes back to the list, and — after a barrier — is tried again when a take came meanwhile:
+/// that take may have looked at the list while this one held its token. Whether one moved.
+pub(crate) fn refill<A: Atomics>(counts: &ResumeCounts<A>, shelf: &impl OverflowShelf) -> bool {
+    loop {
+        if counts.pending.load(Ordering::SeqCst) == 0 {
+            return false;
+        }
+        let seen = counts.takes.load(Ordering::SeqCst);
+        let Some(token) = shelf.pop_list() else {
+            return false;
+        };
+        match shelf.push_shelf(token) {
+            Ok(()) => {
+                counts.pending.fetch_sub(1, Ordering::SeqCst);
+                return true;
+            }
+            Err(token) => {
+                shelf.push_list(token);
+                A::fence(Ordering::SeqCst);
+                if counts.takes.load(Ordering::SeqCst) == seen {
+                    // Still full, no take since: the take that comes next makes room.
+                    return false;
+                }
+            }
+        }
+    }
+}
+
+/// A take on a shelf that has a list of resumes: the pop, a barrier, then the look at
+/// `pending`; only when a token waits is the take counted — no shared write in the common
+/// case —, a barrier, and one token of the list moved back onto the room it made. The second
+/// barrier faces the one of a refill that put a token back: either it sees the take counted
+/// and tries again, or this refill sees the token back.
+pub(crate) fn take_resumed<A: Atomics>(
+    counts: &ResumeCounts<A>,
+    shelf: &impl OverflowShelf,
+) -> Option<u64> {
+    let taken = shelf.pop_shelf();
+    A::fence(Ordering::SeqCst);
+    if counts.pending.load(Ordering::SeqCst) == 0 {
+        return taken;
+    }
+    if taken.is_some() {
+        counts.takes.fetch_add(1, Ordering::SeqCst);
+        A::fence(Ordering::SeqCst);
+    }
+    refill(counts, shelf);
+    taken.or_else(|| shelf.pop_shelf())
+}
+
+/// A place paused for energy (amendment 21 point 9): inscribed, a barrier, then the flag
+/// read again; lowered meanwhile, the list is emptied here. Facing the lift — the flag
+/// lowered, a barrier, the list emptied — no place is ever left in the list.
+pub(crate) fn pause_place<A: Atomics>(
+    paused: &A::Bool,
+    inscribe: impl FnOnce(),
+    resume: impl FnOnce(),
+) {
+    inscribe();
+    A::fence(Ordering::SeqCst);
+    if !paused.load(Ordering::SeqCst) {
+        resume();
+    }
+}
+
+/// The pause lifted: the flag lowered, a barrier, then every place of the list resumed.
+pub(crate) fn lift_pause<A: Atomics>(paused: &A::Bool, resume: impl FnOnce()) {
+    paused.store(false, Ordering::SeqCst);
+    A::fence(Ordering::SeqCst);
+    resume();
+}
+
+/// One background shelf of the engine and its list.
+struct EngineShelf<'a> {
+    shared: &'a Shared,
+    shelf: Shelf,
+    list: &'a BoundedQueue<u64>,
+}
+
+impl OverflowShelf for EngineShelf<'_> {
+    fn push_shelf(&self, token: u64) -> Result<(), u64> {
+        self.shared
+            .globals
+            .push(self.shelf, TaskRef::from_bits(token))
+            .map_err(TaskRef::to_bits)
+    }
+
+    fn pop_shelf(&self) -> Option<u64> {
+        self.shared.globals.pop(self.shelf).map(TaskRef::to_bits)
+    }
+
+    fn push_list(&self, token: u64) {
+        let kept = self.list.push(token).is_ok();
+        debug_assert!(kept, "a list of resumes holds a place per job and lane");
+    }
+
+    fn pop_list(&self) -> Option<u64> {
+        self.list.pop()
+    }
+}
+
+/// The lists of resumes of the background shelves.
+pub(crate) struct Resumes {
+    lists: [BoundedQueue<u64>; RESUMED_SHELVES],
+    counts: [CacheAligned<ResumeCounts<Hardware>>; RESUMED_SHELVES],
+}
+
+impl Resumes {
+    fn new(capacity: usize) -> Self {
+        let capacity = NonZeroUsize::new(capacity).unwrap_or(NonZeroUsize::MIN);
+        Self {
+            lists: core::array::from_fn(|_| BoundedQueue::new(capacity)),
+            counts: core::array::from_fn(|_| CacheAligned(ResumeCounts::new())),
+        }
+    }
+}
+
+/// The reserves of the jobs, the pause for energy and the lists of resumes.
+pub(crate) struct JobTable {
+    /// The places of the jobs of the commands, then those of the jobs in steps.
+    places: Box<[JobPlace]>,
+    /// The places of the jobs of the commands.
+    command_places: u32,
+    free_command: BoundedQueue<u32>,
+    free_stepped: BoundedQueue<u32>,
+    /// The places paused for energy.
+    paused: BoundedQueue<u32>,
+    /// Whether the jobs of priority `Background` are paused.
+    pause: AtomicBool,
+    /// The fact `power.low_power_mode`: 0 absent, 1 off, 2 on.
+    low_power: AtomicU8,
+    /// The fact `power.thermal_state`, by `thermal_code`.
+    thermal: AtomicU8,
+    respect_energy: AtomicBool,
+    pause_at_thermal: AtomicU8,
+    overruns_before_demotion: AtomicU32,
+    /// The lists of resumes.
+    resumes: Resumes,
+    overflowed: AtomicU64,
+    registry_gone: AtomicU64,
+    step_overruns: AtomicU64,
+    demotions: AtomicU64,
+    last_overran: AtomicRefCell<Option<&'static str>>,
+}
+
+/// A list of the free places of `range`, all in it.
+fn free_places(range: core::ops::Range<u32>) -> BoundedQueue<u32> {
+    let count = usize::try_from(range.end.saturating_sub(range.start)).unwrap_or(1);
+    let free = BoundedQueue::new(NonZeroUsize::new(count).unwrap_or(NonZeroUsize::MIN));
+    for place in range {
+        // The queue holds a place per place: none is refused.
+        let _ = free.push(place);
+    }
+    free
+}
+
+impl JobTable {
+    /// The reserves of `config`, for `participants` possible participants and `lanes` lanes.
+    /// Off the frame: at start.
+    pub(crate) fn new(config: &JobConfig, participants: usize, lanes: u32) -> Self {
+        let participants = u32::try_from(participants).unwrap_or(u32::MAX);
+        let stepped = match config.job_slots {
+            Count::Auto => participants
+                .saturating_mul(JOB_SLOTS_PER_PARTICIPANT)
+                .max(JOB_SLOTS_MIN),
+            Count::Set(slots) => slots,
+        }
+        .clamp(1, JOB_SLOTS_MAX);
+        let command = config.command_places.clamp(1, JOB_SLOTS_MAX);
+        let total = command + stepped;
+        Self {
+            places: (0..total).map(|_| JobPlace::new()).collect(),
+            command_places: command,
+            free_command: free_places(0..command),
+            free_stepped: free_places(command..total),
+            paused: BoundedQueue::new(
+                NonZeroUsize::new(total as usize).unwrap_or(NonZeroUsize::MIN),
+            ),
+            pause: AtomicBool::new(false),
+            low_power: AtomicU8::new(0),
+            thermal: AtomicU8::new(0),
+            respect_energy: AtomicBool::new(config.respect_energy),
+            pause_at_thermal: AtomicU8::new(thermal_code(Some(config.pause_at_thermal))),
+            overruns_before_demotion: AtomicU32::new(config.step_overruns_before_demotion),
+            resumes: Resumes::new(total as usize + lanes as usize),
+            overflowed: AtomicU64::new(0),
+            registry_gone: AtomicU64::new(0),
+            step_overruns: AtomicU64::new(0),
+            demotions: AtomicU64::new(0),
+            last_overran: AtomicRefCell::new(None),
+        }
+    }
+
+    /// The settings that move while it runs (`Scheduler::apply`).
+    pub(crate) fn apply(shared: &Shared, config: &JobConfig) {
+        let table = &shared.jobs;
+        table
+            .respect_energy
+            .store(config.respect_energy, Ordering::Relaxed);
+        table.pause_at_thermal.store(
+            thermal_code(Some(config.pause_at_thermal)),
+            Ordering::Relaxed,
+        );
+        table
+            .overruns_before_demotion
+            .store(config.step_overruns_before_demotion, Ordering::Relaxed);
+        refresh_pause(shared);
+    }
+
+    #[inline]
+    fn place(&self, place: u32) -> Option<&JobPlace> {
+        self.places.get(usize::try_from(place).ok()?)
+    }
+
+    /// Whether the job in steps of `place` was cancelled: one relaxed read.
+    #[inline]
+    pub(crate) fn is_cancelled(&self, place: u32) -> bool {
+        self.place(place)
+            .is_some_and(|place| place.cancel.load(Ordering::Relaxed))
+    }
+
+    /// The progress of the job of `place`.
+    #[inline]
+    pub(crate) fn publish_progress(&self, place: u32, ratio: f32, stage: &'static str) {
+        if let Some(place) = self.place(place) {
+            let permille = (ratio.clamp(0.0, 1.0) * PERMILLE_DONE).round();
+            // In [0, 1000] once clamped: the conversion keeps it.
+            place.permille.store(permille as u32, Ordering::Relaxed);
+            if let Ok(mut held) = place.stage.try_borrow_mut() {
+                *held = Some(stage);
+            }
+        }
+    }
+
+    /// What the jobs did, for `task.status`.
+    pub(crate) fn status(&self) -> JobStatus {
+        let total = u32::try_from(self.places.len()).unwrap_or(u32::MAX);
+        let free = self.free_command.len() + self.free_stepped.len();
+        JobStatus {
+            command_places: self.command_places,
+            stepped_places: total - self.command_places,
+            in_use: total.saturating_sub(u32::try_from(free).unwrap_or(u32::MAX)),
+            paused: u32::try_from(self.paused.len()).unwrap_or(u32::MAX),
+            background_paused: self.pause.load(Ordering::Acquire),
+            overflowed: self.overflowed.load(Ordering::Relaxed),
+            registry_gone: self.registry_gone.load(Ordering::Relaxed),
+            step_overruns: self.step_overruns.load(Ordering::Relaxed),
+            demotions: self.demotions.load(Ordering::Relaxed),
+            last_overran: self.last_overran.try_borrow().ok().and_then(|name| *name),
+        }
+    }
+}
+
+/// A thousandth of the whole, the progress of a job done.
+const PERMILLE_DONE: f32 = 1000.0;
+
+/// Whether the energy asks the jobs of priority `Background` to pause, by the facts and the
+/// settings: an absent fact pauses nothing.
+fn pause_wanted(table: &JobTable) -> bool {
+    if !table.respect_energy.load(Ordering::Relaxed) {
+        return false;
+    }
+    let low_power = table.low_power.load(Ordering::Relaxed) == LOW_POWER_ON;
+    let hot = match (
+        thermal_of(table.thermal.load(Ordering::Relaxed)),
+        thermal_of(table.pause_at_thermal.load(Ordering::Relaxed)),
+    ) {
+        (Some(level), Some(threshold)) => level >= threshold,
+        _ => false,
+    };
+    low_power || hot
+}
+
+/// The fact `power.low_power_mode` on.
+const LOW_POWER_ON: u8 = 2;
+/// The fact `power.low_power_mode` off.
+const LOW_POWER_OFF: u8 = 1;
+
+/// Computes the flag of the pause again; lowered, every place paused is resumed.
+fn refresh_pause(shared: &Shared) {
+    let table = &shared.jobs;
+    if pause_wanted(table) {
+        table.pause.store(true, Ordering::SeqCst);
+    } else if table.pause.load(Ordering::SeqCst) {
+        lift_pause::<Hardware>(&table.pause, || resume_paused(shared));
+    }
+}
+
+/// The state of energy (amendment 21 point 9): at start and at each change of `power.*`.
+pub(crate) fn set_energy_state(shared: &Shared, state: &EnergyState) {
+    let table = &shared.jobs;
+    let low_power = match state.low_power {
+        None => 0,
+        Some(false) => LOW_POWER_OFF,
+        Some(true) => LOW_POWER_ON,
+    };
+    table.low_power.store(low_power, Ordering::Relaxed);
+    table
+        .thermal
+        .store(thermal_code(state.thermal), Ordering::Relaxed);
+    refresh_pause(shared);
+}
+
+/// Every place of the list of the pauses posted again.
+fn resume_paused(shared: &Shared) {
+    let table = &shared.jobs;
+    while let Some(place) = table.paused.pop() {
+        let Some(held) = table.place(place) else {
+            continue;
+        };
+        let now = held.word.load(Ordering::Acquire);
+        if phase_of(now) == PAUSED
+            && held
+                .word
+                .compare_exchange(
+                    now,
+                    word(generation_of(now), QUEUED),
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_ok()
+        {
+            post_token(shared, place, generation_of(now));
+        }
+    }
+}
+
+/// Posts `token` on `shelf`, a background shelf; refused, it waits in the list of resumes of
+/// that shelf. Then who serves the shelf is told.
+pub(crate) fn post_background(shared: &Shared, shelf: Shelf, token: TaskRef, start: usize) {
+    if shared.globals.push(shelf, token).is_err()
+        && let Some(at) = resume_index(shelf)
+    {
+        shared.jobs.overflowed.fetch_add(1, Ordering::Relaxed);
+        let engine = EngineShelf {
+            shared,
+            shelf,
+            list: &shared.jobs.resumes.lists[at],
+        };
+        overflow(&shared.jobs.resumes.counts[at], &engine, token.to_bits());
+    }
+    notify_shelf(shared, shelf, start, false);
+}
+
+/// A take on a global shelf: for a background shelf, one token of its list of resumes moved
+/// back onto the room it made. A shelf of a frame gains no read.
+#[inline]
+pub(crate) fn take_shelf(shared: &Shared, shelf: Shelf) -> Option<TaskRef> {
+    let Some(at) = resume_index(shelf) else {
+        return shared.globals.pop(shelf);
+    };
+    let engine = EngineShelf {
+        shared,
+        shelf,
+        list: &shared.jobs.resumes.lists[at],
+    };
+    take_resumed(&shared.jobs.resumes.counts[at], &engine).map(TaskRef::from_bits)
+}
+
+/// The shelf of the next step of the job of `place`.
+fn shelf_of_place(shared: &Shared, held: &JobPlace, command: bool) -> Shelf {
+    let service = shared.family_size(Family::Service) > 0;
+    let blocking = held.blocking.load(Ordering::Relaxed) && service;
+    if command {
+        // A job of a command never runs on a frame worker (amendment 21 point 5).
+        let band = match priority_of(held.priority.load(Ordering::Relaxed)) {
+            JobPriority::Interactive => Band::Service,
+            JobPriority::Normal | JobPriority::Background => Band::Deferred,
+        };
+        if blocking {
+            Shelf::Blocking(band)
+        } else {
+            Shelf::Band(band)
+        }
+    } else if blocking {
+        Shelf::Blocking(Band::Deferred)
+    } else if held.demoted.load(Ordering::Relaxed) {
+        Shelf::Band(Band::Deferred)
+    } else {
+        // The shelf of steps: the frame workers between two runs, the service always
+        // (amendment 21 point 7).
+        Shelf::DeferredForFrame
+    }
+}
+
+/// Posts the token of the next step of the job of `place`, of generation `generation`.
+fn post_token(shared: &Shared, place: u32, generation: u64) {
+    let Some(held) = shared.jobs.place(place) else {
+        return;
+    };
+    let command = place < shared.jobs.command_places;
+    let shelf = shelf_of_place(shared, held, command);
+    let token = TaskRef::token(Token::Job {
+        place,
+        generation: generation & TOKEN_GENERATION_MASK,
+    });
+    post_background(shared, shelf, token, place as usize);
+}
+
+/// Takes a free place of `free` and gives it the traits of its job; the reserve full, `None`.
+fn claim(
+    shared: &Shared,
+    free: &BoundedQueue<u32>,
+    priority: JobPriority,
+    blocking: bool,
+) -> Option<(u32, u64)> {
+    let place = free.pop()?;
+    let held = shared.jobs.place(place)?;
+    let generation = generation_of(held.word.load(Ordering::Acquire));
+    held.cancel.store(false, Ordering::Relaxed);
+    held.started.store(false, Ordering::Relaxed);
+    held.permille.store(0, Ordering::Relaxed);
+    if let Ok(mut stage) = held.stage.try_borrow_mut() {
+        *stage = None;
+    }
+    held.overruns.store(0, Ordering::Relaxed);
+    held.demoted.store(false, Ordering::Relaxed);
+    held.priority
+        .store(priority_code(priority), Ordering::Relaxed);
+    held.blocking.store(blocking, Ordering::Relaxed);
+    Some((place, generation))
+}
+
+/// Puts `work` in the place `claim` gave, then posts its first step. Refused — never, a free
+/// place's queue being empty — the place goes back free and the work comes back.
+fn start(shared: &Shared, place: u32, generation: u64, work: Work) -> Option<Work> {
+    let Some(held) = shared.jobs.place(place) else {
+        return Some(work);
+    };
+    if let Err(work) = held.work.push(work) {
+        end(shared, place, false);
+        return Some(work);
+    }
+    held.word.store(word(generation, QUEUED), Ordering::Release);
+    post_token(shared, place, generation);
+    None
+}
+
+/// Ends the job of `place`: its place is free again, its end kept for its handle.
+fn end(shared: &Shared, place: u32, cancelled: bool) {
+    let table = &shared.jobs;
+    let Some(held) = table.place(place) else {
+        return;
+    };
+    let generation = generation_of(held.word.load(Ordering::Acquire));
+    held.ended
+        .store((generation << 1) | u64::from(cancelled), Ordering::Release);
+    held.word
+        .store(word(generation + 1, FREE), Ordering::Release);
+    let free = if place < table.command_places {
+        &table.free_command
+    } else {
+        &table.free_stepped
+    };
+    // The place came out of its free list: there is room for it.
+    let _ = free.push(place);
+}
+
+/// Counts a step of `name` that ran `spent`, against the budget of a step: whether it
+/// overran.
+fn count_step(shared: &Shared, name: &'static str, spent: NanoDuration) -> bool {
+    let budget = NanoDuration(shared.tunables.step_budget_ns.load(Ordering::Relaxed));
+    if spent <= budget {
+        return false;
+    }
+    let table = &shared.jobs;
+    table.step_overruns.fetch_add(1, Ordering::Relaxed);
+    if let Ok(mut last) = table.last_overran.try_borrow_mut() {
+        *last = Some(name);
+    }
+    true
+}
+
+/// Runs the step of the job of `place` whose token is `generation`, on participant
+/// `participant`, in `band`, with the arena lent as `scratch`.
+pub(crate) fn run_step(
+    shared: &Shared,
+    participant: usize,
+    band: Band,
+    scratch: &TaskScratch<'_>,
+    place: u32,
+    generation: u64,
+) {
+    let table = &shared.jobs;
+    let Some(held) = table.place(place) else {
+        return;
+    };
+    let now = held.word.load(Ordering::Acquire);
+    if phase_of(now) != QUEUED || generation_of(now) & TOKEN_GENERATION_MASK != generation {
+        return;
+    }
+    let generation = generation_of(now);
+    let background = priority_of(held.priority.load(Ordering::Relaxed)) == JobPriority::Background;
+    if background && !held.cancel.load(Ordering::Relaxed) && table.pause.load(Ordering::SeqCst) {
+        // Paused for energy: not run, not posted again until the pause is lifted.
+        held.word.store(word(generation, PAUSED), Ordering::Release);
+        pause_place::<Hardware>(
+            &table.pause,
+            || {
+                let kept = table.paused.push(place).is_ok();
+                debug_assert!(kept, "the list of the pauses holds every place");
+            },
+            || resume_paused(shared),
+        );
+        return;
+    }
+    held.word
+        .store(word(generation, RUNNING), Ordering::Release);
+    let Some(work) = held.work.pop() else {
+        end(shared, place, false);
+        return;
+    };
+    match work {
+        Work::Command { task, registry } => {
+            let Some(owner) = registry.upgrade() else {
+                // The registry is gone: the job goes with it.
+                table.registry_gone.fetch_add(1, Ordering::Relaxed);
+                drop(task);
+                end(shared, place, false);
+                return;
+            };
+            let name = task.command();
+            let started = shared.clock.now();
+            let poll = owner.step_job(task);
+            drop(owner);
+            count_step(shared, name, shared.clock.now().saturating_since(started));
+            match poll {
+                JobPoll::Continue(task) => {
+                    // The place held it: its one place is free again.
+                    let _ = held.work.push(Work::Command { task, registry });
+                    requeue(shared, held, place, generation);
+                }
+                // Parked, the registry keeps it and gives it back to `spawn` at its wake.
+                JobPoll::Done | JobPoll::Parked => end(shared, place, false),
+            }
+        }
+        Work::Stepped(mut job) => {
+            let cancelled = held.cancel.load(Ordering::Relaxed);
+            if cancelled && !held.started.load(Ordering::Relaxed) {
+                // Never begun: taken out without running.
+                drop(job);
+                end(shared, place, true);
+                return;
+            }
+            held.started.store(true, Ordering::Relaxed);
+            let started = shared.clock.now();
+            let ctx = TaskContext {
+                shared,
+                participant,
+                band,
+                scratch,
+                pooled: None,
+                started: Some(started),
+                node_rank: NodeRank::default(),
+                version: 0,
+                node: None,
+                job: Some(place),
+            };
+            let step = job.step(&ctx);
+            let name = job.name();
+            let overran = count_step(shared, name, shared.clock.now().saturating_since(started));
+            demote_on_overruns(shared, held, name, overran);
+            match step {
+                JobStep::Continue => {
+                    let _ = held.work.push(Work::Stepped(job));
+                    requeue(shared, held, place, generation);
+                }
+                JobStep::Done => {
+                    drop(job);
+                    end(shared, place, held.cancel.load(Ordering::Relaxed));
+                }
+            }
+        }
+    }
+}
+
+/// Counts an overrun of a job in steps in a row; past `task.step_overruns_before_demotion`,
+/// the job goes to the service family until its end, written to the journal.
+fn demote_on_overruns(shared: &Shared, held: &JobPlace, name: &'static str, overran: bool) {
+    if !overran {
+        held.overruns.store(0, Ordering::Relaxed);
+        return;
+    }
+    let row = held.overruns.load(Ordering::Relaxed) + 1;
+    held.overruns.store(row, Ordering::Relaxed);
+    let most = shared.jobs.overruns_before_demotion.load(Ordering::Relaxed);
+    if row >= most && !held.demoted.swap(true, Ordering::Relaxed) {
+        shared.jobs.demotions.fetch_add(1, Ordering::Relaxed);
+        t3dd_journal::journal!(
+            warn,
+            "task",
+            "the job in steps {} overran its step {} times in a row: the service family alone takes it until its end",
+            name,
+            row
+        );
+    }
+}
+
+/// The place of a job whose step answered `Continue`: queued again, its token posted at the
+/// end of its shelf (each job has its turn).
+fn requeue(shared: &Shared, held: &JobPlace, place: u32, generation: u64) {
+    held.word.store(word(generation, QUEUED), Ordering::Release);
+    post_token(shared, place, generation);
+}
+
+/// The runner of the jobs of the commands (amendment 21 point 2): it holds the shared state of
+/// the scheduler and a weak reference to the registry, which owns the runner.
+pub struct JobRunner {
+    shared: Arc<Shared>,
+    registry: Weak<Registry>,
+}
+
+impl JobRunner {
+    /// The runner over `shared`, for `registry`.
+    pub(crate) fn new(shared: Arc<Shared>, registry: Weak<Registry>) -> Self {
+        Self { shared, registry }
+    }
+}
+
+impl BackgroundRunner for JobRunner {
+    fn spawn(&self, job: JobTask) -> Result<(), Box<SpawnRefused>> {
+        let shared = &self.shared;
+        let refuse = |task: JobTask, error: TaskError| {
+            Box::new(SpawnRefused {
+                task,
+                error: CommandError::new(
+                    error.code(),
+                    t3dd_base::message!(
+                        "the scheduler refused the job: its reserve is full or it stops"
+                    ),
+                ),
+            })
+        };
+        if shared.stopping.load(Ordering::Acquire) {
+            return Err(refuse(job, TaskError::Stopping));
+        }
+        let priority = job.priority();
+        // A job whose storage answers at once reads or writes on its thread: blocking.
+        let blocking = self
+            .registry
+            .upgrade()
+            .is_some_and(|registry| registry.storage().answers_at_once());
+        let Some((place, generation)) =
+            claim(shared, &shared.jobs.free_command, priority, blocking)
+        else {
+            return Err(refuse(job, TaskError::JobTableFull));
+        };
+        let work = Work::Command {
+            task: job,
+            registry: Weak::clone(&self.registry),
+        };
+        if let Some(Work::Command { task, .. }) = start(shared, place, generation, work) {
+            return Err(refuse(task, TaskError::JobTableFull));
+        }
+        Ok(())
+    }
+}
+
+/// What starts the jobs in steps of the engine (amendment 21 point 6): clonable, it holds the
+/// shared state of the scheduler.
+#[derive(Clone)]
+pub struct JobSpawner {
+    shared: Arc<Shared>,
+}
+
+impl JobSpawner {
+    /// The spawner over `shared`.
+    pub(crate) fn new(shared: Arc<Shared>) -> Self {
+        Self { shared }
+    }
+
+    /// Starts `job`: a place of the reserve, then its first step posted. The box is made by
+    /// the caller, off the frame; nothing else allocates.
+    ///
+    /// # Errors
+    ///
+    /// `task.job_table_full`, `task.blocking_without_worker`, `task.stopping`.
+    pub fn spawn_job(
+        &self,
+        job: Box<dyn SteppedJob>,
+        traits: JobTraits,
+    ) -> Result<JobHandle, TaskError> {
+        let shared = &self.shared;
+        if shared.stopping.load(Ordering::Acquire) {
+            return Err(TaskError::Stopping);
+        }
+        if traits.blocking && shared.family_size(Family::Service) == 0 {
+            return Err(TaskError::BlockingWithoutWorker);
+        }
+        let (place, generation) = claim(
+            shared,
+            &shared.jobs.free_stepped,
+            traits.priority,
+            traits.blocking,
+        )
+        .ok_or(TaskError::JobTableFull)?;
+        if start(shared, place, generation, Work::Stepped(job)).is_some() {
+            return Err(TaskError::JobTableFull);
+        }
+        Ok(JobHandle { place, generation })
+    }
+
+    /// Cancels the job of `handle`: it reads so by `TaskContext::is_cancelled` between two
+    /// steps; a job never begun is taken out without running. Whether it was still there.
+    pub fn cancel_job(&self, handle: JobHandle) -> bool {
+        let Some(held) = self.shared.jobs.place(handle.place) else {
+            return false;
+        };
+        let now = held.word.load(Ordering::Acquire);
+        if generation_of(now) != handle.generation || phase_of(now) == FREE {
+            return false;
+        }
+        held.cancel.store(true, Ordering::Relaxed);
+        true
+    }
+
+    /// What the job of `handle` is now.
+    pub fn job_state(&self, handle: JobHandle) -> SteppedJobState {
+        let Some(held) = self.shared.jobs.place(handle.place) else {
+            return SteppedJobState::Finished;
+        };
+        let now = held.word.load(Ordering::Acquire);
+        if generation_of(now) == handle.generation && phase_of(now) != FREE {
+            return SteppedJobState::Running {
+                permille: held.permille.load(Ordering::Relaxed),
+                stage: held.stage.try_borrow().ok().and_then(|stage| *stage),
+            };
+        }
+        let ended = held.ended.load(Ordering::Acquire);
+        if ended >> 1 == handle.generation && ended & 1 == 1 {
+            SteppedJobState::Cancelled
+        } else {
+            SteppedJobState::Finished
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use loom::sync::Arc;
+    use loom::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use loom::thread;
+
+    use super::{OverflowShelf, ResumeCounts, lift_pause, overflow, pause_place, take_resumed};
+    use crate::atomics::Explored;
+
+    /// The depth of the models.
+    fn checker() -> loom::model::Builder {
+        let mut model = loom::model::Builder::new();
+        model.preemption_bound = Some(model.preemption_bound.map_or(2, |asked| asked.min(3)));
+        model
+    }
+
+    /// A shelf of one place and its list, as counters of the model checker.
+    struct ModelShelf {
+        shelf: AtomicU32,
+        list: AtomicU32,
+    }
+
+    impl OverflowShelf for ModelShelf {
+        fn push_shelf(&self, token: u64) -> Result<(), u64> {
+            self.shelf
+                .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+                .map(drop)
+                .map_err(|_| token)
+        }
+
+        fn pop_shelf(&self) -> Option<u64> {
+            self.shelf
+                .compare_exchange(1, 0, Ordering::SeqCst, Ordering::SeqCst)
+                .ok()
+                .map(u64::from)
+        }
+
+        fn push_list(&self, _token: u64) {
+            self.list.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn pop_list(&self) -> Option<u64> {
+            self.list
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |held| {
+                    held.checked_sub(1)
+                })
+                .ok()
+                .map(u64::from)
+        }
+    }
+
+    /// A token refused by a full shelf while a take empties it: once both are done, the token
+    /// is on the shelf or taken, never left in the list over an empty shelf.
+    #[test]
+    fn job_resume_list_races_a_take() {
+        checker().check(|| {
+            let shelf = Arc::new(ModelShelf {
+                shelf: AtomicU32::new(1),
+                list: AtomicU32::new(0),
+            });
+            let counts = Arc::new(ResumeCounts::<Explored>::new());
+            let taker = {
+                let (shelf, counts) = (Arc::clone(&shelf), Arc::clone(&counts));
+                thread::spawn(move || take_resumed(counts.as_ref(), shelf.as_ref()).is_some())
+            };
+            if shelf.push_shelf(2).is_err() {
+                overflow(counts.as_ref(), shelf.as_ref(), 2);
+            }
+            let took = taker.join().unwrap_or(false);
+            let left_in_list = shelf.list.load(Ordering::SeqCst);
+            let on_shelf = shelf.shelf.load(Ordering::SeqCst);
+            assert!(took, "the take found the shelf empty");
+            assert!(
+                left_in_list == 0 || on_shelf == 1,
+                "a token left in the list over an empty shelf"
+            );
+        });
+    }
+
+    /// A place paused while the pause is lifted: once both are done, no place is left in the
+    /// list of the pauses with the flag down.
+    #[test]
+    fn job_pause_races_its_lift() {
+        checker().check(|| {
+            let paused = Arc::new(AtomicBool::new(true));
+            let list = Arc::new(AtomicU32::new(0));
+            let resume = |list: &AtomicU32| {
+                while list
+                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |held| {
+                        held.checked_sub(1)
+                    })
+                    .is_ok()
+                {}
+            };
+            let lifter = {
+                let (paused, list) = (Arc::clone(&paused), Arc::clone(&list));
+                thread::spawn(move || lift_pause::<Explored>(&paused, || resume(&list)))
+            };
+            pause_place::<Explored>(
+                &paused,
+                || {
+                    list.fetch_add(1, Ordering::SeqCst);
+                },
+                || resume(&list),
+            );
+            assert!(lifter.join().is_ok());
+            assert_eq!(
+                list.load(Ordering::SeqCst),
+                0,
+                "a place stays paused after the lift"
+            );
+        });
+    }
+}

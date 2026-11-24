@@ -1,0 +1,360 @@
+//! The timers (docs/design/ordonnanceur.md §3.12, §3.23 point 5; amendment 21 points 12 and
+//! 13; lot L4): no wake without a timer; timers whose windows overlap leave together, so fewer
+//! rounds than with no tolerance, each in its order and never before its due; a periodic
+//! timer keeps its phase; a disarmed timer no longer leaves; `wake_service_at` goes through
+//! the table; a full table refuses.
+
+mod l4_common;
+
+use core::sync::atomic::{AtomicU64, Ordering};
+use core::time::Duration;
+use std::sync::{Mutex, PoisonError};
+
+use l4_common::{one_level, until, within, workers};
+use t3dd_base::{ModuleName, MonotonicClock, NanoDuration, Nanos};
+use t3dd_tasks::{Counter, Scheduler, TaskContext, TaskError, TaskKind, TaskPayload, TimerSpec};
+
+/// The sum of `counter` over the participants.
+fn counter(scheduler: &Scheduler, counter: Counter) -> u64 {
+    let at = Counter::ALL
+        .iter()
+        .position(|known| *known == counter)
+        .unwrap_or(0);
+    scheduler.status().counters[at]
+}
+
+/// Milliseconds in nanoseconds.
+const MS: u64 = 1_000_000;
+
+#[test]
+fn no_timer_costs_no_wake() {
+    within(|| {
+        let scheduler = Scheduler::start(&workers(2, 2), &one_level(4))?;
+        std::thread::sleep(Duration::from_millis(100));
+        let before = counter(&scheduler, Counter::WakesReceived);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(counter(&scheduler, Counter::WakesReceived), before);
+        assert_eq!(scheduler.status().timers.armed, 0);
+        assert!(scheduler.timer_list().is_empty());
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// The clock of the scheduler of each test (each clock has its origin), by test.
+static CLOCKS: [Mutex<Option<MonotonicClock>>; 2] = [const { Mutex::new(None) }; 2];
+
+/// The clock of test `at`, now.
+fn now_of(at: usize) -> u64 {
+    CLOCKS[at]
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .map_or(0, |clock| clock.now().0)
+}
+
+/// Keeps the clock of `scheduler` for test `at`.
+fn keep_clock(at: usize, scheduler: &Scheduler) -> MonotonicClock {
+    let clock = scheduler.clock();
+    *CLOCKS[at].lock().unwrap_or_else(PoisonError::into_inner) = Some(clock);
+    clock
+}
+
+/// What a timer saw when it left: its number, the instant, and the round's order.
+static LEFT: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+
+fn note_left(_ctx: &TaskContext<'_>, payload: TaskPayload) {
+    let now = now_of(0);
+    LEFT.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push((payload.0[0], now));
+}
+
+static NOTE_LEFT: TaskKind = TaskKind {
+    name: "test.note_left",
+    run: note_left,
+};
+
+/// Six timers of near periods.
+const PERIODS_MS: [u64; 6] = [40, 41, 42, 43, 44, 45];
+/// How long they run.
+const RUN_FOR: Duration = Duration::from_millis(1_200);
+/// A margin for a wake late on a loaded machine: the system's lateness, not the table's.
+const LATE: u64 = 250 * MS;
+
+/// Arms the six timers with `fraction` of tolerance for `RUN_FOR`: the rounds they cost, and
+/// whether each left in its window — never before its due, never after its window but by a
+/// lateness of the system — in the order of its dues.
+fn six_timers(fraction: f64) -> Result<(u64, bool), TaskError> {
+    let mut config = workers(1, 2);
+    config.timers.tolerance_fraction = fraction;
+    let scheduler = Scheduler::start(&config, &one_level(4))?;
+    let clock = keep_clock(0, &scheduler);
+    LEFT.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    let start = clock.now().0 + 20 * MS;
+    let mut handles = Vec::new();
+    for (at, period) in PERIODS_MS.iter().enumerate() {
+        handles.push(scheduler.arm_timer(TimerSpec {
+            name: "test.six",
+            module: ModuleName("test"),
+            kind: &NOTE_LEFT,
+            payload: TaskPayload([u64::try_from(at).unwrap_or(0), 0, 0, 0]),
+            first_due: Nanos(start + period * MS),
+            period: Some(NanoDuration(period * MS)),
+            tolerance_ns: None,
+        })?);
+    }
+    assert_eq!(scheduler.timer_list().len(), PERIODS_MS.len());
+    std::thread::sleep(RUN_FOR);
+    for handle in handles {
+        assert!(scheduler.disarm_timer(handle));
+    }
+    let status = scheduler.status().timers;
+    let left = LEFT.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let mut fired = [0_u64; PERIODS_MS.len()];
+    // A machine so loaded that a round came a whole period late skipped periods: the due of
+    // each departure is then not its count of departures, and only the lower bound holds.
+    let exact = status.skipped_periods == 0;
+    let mut in_window = true;
+    for (timer, now) in left {
+        let at = usize::try_from(timer).unwrap_or(0);
+        let period = PERIODS_MS[at] * MS;
+        fired[at] += 1;
+        let due = start + period * fired[at];
+        let tolerance = (t3dd_base::noise::real(period) * fraction) as u64;
+        in_window &= now >= due && (!exact || now <= due + tolerance + LATE);
+    }
+    assert!(
+        fired.iter().all(|count| *count > 0),
+        "a timer never left: {fired:?}"
+    );
+    Ok((status.rounds, in_window))
+}
+
+#[test]
+fn timers_coalesce_within_tolerance() {
+    within(|| {
+        let (alone, alone_in_window) = six_timers(0.0)?;
+        let (together, together_in_window) = six_timers(1.0 / 8.0)?;
+        assert!(
+            alone_in_window && together_in_window,
+            "a timer left out of its window"
+        );
+        assert!(
+            together < alone,
+            "{together} rounds with a tolerance of 1/8, {alone} without: nothing coalesced"
+        );
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// The instants a one-shot timer left at, and its due.
+static ONE_SHOT: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+fn one_shot(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    let now = now_of(1);
+    ONE_SHOT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(now);
+}
+
+static ONE_SHOT_KIND: TaskKind = TaskKind {
+    name: "test.one_shot",
+    run: one_shot,
+};
+
+#[test]
+fn timer_never_fires_before_due_nor_after_window() {
+    within(|| {
+        let scheduler = Scheduler::start(&workers(1, 2), &one_level(4))?;
+        let clock = keep_clock(1, &scheduler);
+        // A wide window and a narrow one that overlaps it: both leave together, at the end
+        // of the narrow one, after both dues.
+        let wide_due = clock.now().0 + 30 * MS;
+        let narrow_due = wide_due + 10 * MS;
+        let wide = scheduler.arm_timer(TimerSpec {
+            name: "test.wide",
+            module: ModuleName("test"),
+            kind: &ONE_SHOT_KIND,
+            payload: TaskPayload::default(),
+            first_due: Nanos(wide_due),
+            period: None,
+            tolerance_ns: Some(200 * MS),
+        })?;
+        scheduler.arm_timer(TimerSpec {
+            name: "test.narrow",
+            module: ModuleName("test"),
+            kind: &ONE_SHOT_KIND,
+            payload: TaskPayload::default(),
+            first_due: Nanos(narrow_due),
+            period: None,
+            tolerance_ns: Some(5 * MS),
+        })?;
+        assert!(until(|| ONE_SHOT
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+            == 2));
+        let left = ONE_SHOT
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        assert!(
+            left.iter().all(|now| *now >= narrow_due),
+            "a timer left before its due"
+        );
+        assert!(
+            left.iter().all(|now| *now <= narrow_due + 5 * MS + LATE),
+            "a timer left after its window: {left:?}"
+        );
+        assert_eq!(
+            scheduler.status().timers.rounds,
+            1,
+            "the two windows did not leave together"
+        );
+        // A one-shot timer leaves once and frees its case.
+        assert!(!scheduler.disarm_timer(wide));
+        assert!(until(|| scheduler.status().timers.armed == 0));
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+static PERIODIC: AtomicU64 = AtomicU64::new(0);
+
+fn periodic(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    PERIODIC.fetch_add(1, Ordering::AcqRel);
+}
+
+static PERIODIC_KIND: TaskKind = TaskKind {
+    name: "test.periodic",
+    run: periodic,
+};
+
+#[test]
+fn a_disarmed_timer_no_longer_leaves_and_a_retimed_one_follows() {
+    within(|| {
+        let scheduler = Scheduler::start(&workers(1, 1), &one_level(4))?;
+        let now = scheduler.clock().now().0;
+        let handle = scheduler.arm_timer(TimerSpec {
+            name: "test.periodic",
+            module: ModuleName("test"),
+            kind: &PERIODIC_KIND,
+            payload: TaskPayload::default(),
+            first_due: Nanos(now + 10 * MS),
+            period: Some(NanoDuration(10 * MS)),
+            tolerance_ns: None,
+        })?;
+        assert!(until(|| PERIODIC.load(Ordering::Acquire) >= 3));
+        // Retimed to a long period: from its next due on, it leaves rarely.
+        assert!(scheduler.retime_timer(handle, NanoDuration(10_000 * MS)));
+        std::thread::sleep(Duration::from_millis(50));
+        let after_retime = PERIODIC.load(Ordering::Acquire);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(PERIODIC.load(Ordering::Acquire) <= after_retime + 1);
+        assert!(scheduler.disarm_timer(handle));
+        let disarmed = PERIODIC.load(Ordering::Acquire);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            PERIODIC.load(Ordering::Acquire),
+            disarmed,
+            "a disarmed timer left"
+        );
+        assert!(!scheduler.disarm_timer(handle));
+        assert!(!scheduler.retime_timer(handle, NanoDuration(MS)));
+        assert_eq!(scheduler.status().timers.armed, 0);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+static DEADLINE_RAN: AtomicU64 = AtomicU64::new(0);
+
+fn deadline_ran(_ctx: &TaskContext<'_>, payload: TaskPayload) {
+    DEADLINE_RAN.fetch_add(payload.0[0], Ordering::AcqRel);
+}
+
+static DEADLINE_KIND: TaskKind = TaskKind {
+    name: "test.deadline",
+    run: deadline_ran,
+};
+
+#[test]
+fn wake_service_at_goes_through_the_table() {
+    within(|| {
+        let scheduler = Scheduler::start(&workers(1, 2), &one_level(4))?;
+        let now = scheduler.clock().now().0;
+        scheduler.wake_service_at(
+            Nanos(now + 10_000 * MS),
+            &DEADLINE_KIND,
+            TaskPayload([1, 0, 0, 0]),
+        );
+        let listed = scheduler.timer_list();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].task, "test.deadline");
+        // A newer setting replaces it: only the last one runs.
+        scheduler.wake_service_at(
+            Nanos(now + 20 * MS),
+            &DEADLINE_KIND,
+            TaskPayload([10, 0, 0, 0]),
+        );
+        assert_eq!(scheduler.timer_list().len(), 1);
+        assert!(until(|| DEADLINE_RAN.load(Ordering::Acquire) == 10));
+        assert!(until(|| scheduler.timer_list().is_empty()));
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(
+            DEADLINE_RAN.load(Ordering::Acquire),
+            10,
+            "a replaced deadline ran"
+        );
+        // Cleared, it never runs.
+        scheduler.wake_service_at(
+            Nanos(scheduler.clock().now().0 + 30 * MS),
+            &DEADLINE_KIND,
+            TaskPayload([100, 0, 0, 0]),
+        );
+        scheduler.clear_service_deadline();
+        std::thread::sleep(Duration::from_millis(80));
+        assert_eq!(
+            DEADLINE_RAN.load(Ordering::Acquire),
+            10,
+            "a cleared deadline ran"
+        );
+        assert_eq!(scheduler.status().timers.fired, 1);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+#[test]
+fn the_table_of_the_timers_refuses_when_full() {
+    within(|| {
+        let mut config = workers(1, 1);
+        config.timers.max_timers = 2;
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        let far = Nanos(scheduler.clock().now().0 + 60_000 * MS);
+        let spec = TimerSpec {
+            name: "test.full",
+            module: ModuleName("test"),
+            kind: &PERIODIC_KIND,
+            payload: TaskPayload::default(),
+            first_due: far,
+            period: None,
+            tolerance_ns: None,
+        };
+        let first = scheduler.arm_timer(spec)?;
+        scheduler.arm_timer(spec)?;
+        assert_eq!(
+            scheduler.arm_timer(spec).map(drop),
+            Err(TaskError::TimerTableFull)
+        );
+        // The case of `wake_service_at` is its own: still free.
+        scheduler.wake_service_at(far, &PERIODIC_KIND, TaskPayload::default());
+        assert_eq!(scheduler.timer_list().len(), 3);
+        assert!(scheduler.disarm_timer(first));
+        scheduler.arm_timer(spec)?;
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}

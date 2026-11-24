@@ -3,11 +3,13 @@
 //! attached thread), the global shelf, then steals; it stops at the first task found. An
 //! empty band is told by one read per word of its mask, never by walking the queues. The
 //! thief starts from a random place, steals in its domain first when it knows it, and
-//! leaves the last batches of a frame to the fast family when the slow one helps.
+//! leaves the last batches of a frame to the fast family when the slow one helps. The shelf of
+//! steps is taken by the frame workers between two runs and by the service family at any
+//! time (amendment 21 point 7); a take on a background shelf takes back a token its list of
+//! resumes kept (point 8).
 
 use core::sync::atomic::Ordering;
 
-use super::post::frame_shelf_orphaned;
 use super::{Family, Occupant, Shared};
 use crate::counters::Counter;
 use crate::queue::{Band, Shelf, Stolen, TaskRef, Within};
@@ -67,7 +69,6 @@ impl Seeker {
     pub(crate) fn find(&mut self, shared: &Shared) -> Option<Found> {
         let service_helps = shared.tunables.service_helps.load(Ordering::Relaxed);
         let no_service = || shared.family_size(Family::Service) == 0;
-        let no_frame = || shared.family_size(Family::Frame) == 0;
         match self.occupant {
             Occupant::FrameWorker => self
                 .band(shared, Band::Urgent, false)
@@ -92,27 +93,21 @@ impl Seeker {
                     .or_else(|| self.blocking(shared, Band::Service))
                     .or_else(|| self.band(shared, Band::Deferred, false))
                     .or_else(|| self.blocking(shared, Band::Deferred))
-                    .or_else(|| self.orphaned(shared))
+                    .or_else(|| self.shelf(shared, Shelf::DeferredForFrame))
             }
             Occupant::AttachedParticipant => self
                 .band(shared, Band::Urgent, false)
                 .or_else(|| self.band(shared, Band::Frame, false))
                 .or_else(|| {
                     if no_service() {
+                        // Without workers of service, it serves their bands and the shelf of
+                        // steps.
                         self.band(shared, Band::Service, false)
                             .or_else(|| self.band(shared, Band::Deferred, false))
+                            .or_else(|| self.shelf(shared, Shelf::DeferredForFrame))
                     } else {
                         self.inbox(shared, Band::Service)
                             .or_else(|| self.inbox(shared, Band::Deferred))
-                    }
-                })
-                .or_else(|| {
-                    if no_frame() && between_runs(shared) {
-                        self.shelf(shared, Shelf::DeferredForFrame)
-                    } else if no_service() {
-                        self.orphaned(shared)
-                    } else {
-                        None
                     }
                 }),
             Occupant::AttachedMain => Band::ALL.iter().find_map(|band| self.inbox(shared, *band)),
@@ -144,7 +139,7 @@ impl Seeker {
         }
         let shelf = Shelf::Band(band);
         if (!tail || shared.globals.len(shelf) > 1)
-            && let Some(task) = shared.globals.pop(shelf)
+            && let Some(task) = crate::job::take_shelf(shared, shelf)
         {
             return Some(found(task));
         }
@@ -167,21 +162,11 @@ impl Seeker {
     /// A global shelf alone.
     #[inline]
     fn shelf(&self, shared: &Shared, shelf: Shelf) -> Option<Found> {
-        shared.globals.pop(shelf).map(|task| Found {
+        crate::job::take_shelf(shared, shelf).map(|task| Found {
             task,
             band: shelf.band(),
             blocking: false,
         })
-    }
-
-    /// The shelf of the frame workers, when the frame never helps: the service serves it.
-    #[inline]
-    fn orphaned(&self, shared: &Shared) -> Option<Found> {
-        if frame_shelf_orphaned(shared) {
-            self.shelf(shared, Shelf::DeferredForFrame)
-        } else {
-            None
-        }
     }
 
     /// A blocking task of `band`, when a place of blocking task is free.
@@ -198,7 +183,7 @@ impl Seeker {
                 (running < most).then_some(running + 1)
             })
             .ok()?;
-        match shared.globals.pop(shelf) {
+        match crate::job::take_shelf(shared, shelf) {
             Some(task) => Some(Found {
                 task,
                 band,
@@ -364,12 +349,11 @@ pub(crate) enum SleeperWork {
     /// None.
     Nothing,
     /// Work any sleeper of the family takes — a worker as an attached participant serving
-    /// it: the bands, the tasks of a frame the service helps with, the shelf of the frame
-    /// family without frame workers, the shelf left to the service when the frame never
-    /// helps.
+    /// it: the bands, the tasks of a frame the service helps with, the shelf of steps when
+    /// the service family has no worker.
     Anyone,
-    /// Work only the workers of the family take: the shelf of the frame workers, between two
-    /// runs, when the frame family has workers.
+    /// Work only the workers of the family take: the shelf of steps (between two runs for the
+    /// frame family) when the family has workers; the blocking tasks.
     WorkersOnly,
 }
 
@@ -380,12 +364,13 @@ pub(crate) fn sleeper_work(shared: &Shared, family: Family) -> SleeperWork {
             if band_has(shared, Band::Urgent) || band_has(shared, Band::Frame) {
                 return SleeperWork::Anyone;
             }
-            if between_runs(shared) && shared.globals.len(Shelf::DeferredForFrame) > 0 {
-                return if shared.family_size(Family::Frame) > 0 {
-                    SleeperWork::WorkersOnly
-                } else {
-                    SleeperWork::Anyone
-                };
+            // The shelf of steps is the frame workers' between two runs; without them, the
+            // service's (amendment 21 point 7).
+            if between_runs(shared)
+                && shared.family_size(Family::Frame) > 0
+                && shared.globals.len(Shelf::DeferredForFrame) > 0
+            {
+                return SleeperWork::WorkersOnly;
             }
             SleeperWork::Nothing
         }
@@ -395,9 +380,17 @@ pub(crate) fn sleeper_work(shared: &Shared, family: Family) -> SleeperWork {
             if service_helps_with_frame(shared)
                 || band_has(shared, Band::Service)
                 || band_has(shared, Band::Deferred)
-                || frame_shelf_orphaned(shared)
             {
                 return SleeperWork::Anyone;
+            }
+            // The shelf of steps, at any time (amendment 21 point 7): the workers of service
+            // take it; without them, an attached participant.
+            if shared.globals.len(Shelf::DeferredForFrame) > 0 {
+                return if shared.family_size(Family::Service) > 0 {
+                    SleeperWork::WorkersOnly
+                } else {
+                    SleeperWork::Anyone
+                };
             }
             // Blocking tasks: only the workers of service take them, while a place of
             // blocking task is free (amendment 10 point 2).

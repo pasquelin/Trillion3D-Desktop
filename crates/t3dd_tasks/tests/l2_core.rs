@@ -457,7 +457,7 @@ fn a_family_shrunk_then_grown_at_once_keeps_its_workers() {
 }
 
 #[test]
-fn the_frame_shelf_goes_to_service_when_the_frame_stops_helping() {
+fn the_shelf_of_steps_is_taken_by_the_service_while_a_run_is_open() {
     within(|| {
         let mut config = quiet_config();
         let topology = one_level(4);
@@ -468,21 +468,27 @@ fn the_frame_shelf_goes_to_service_when_the_frame_stops_helping() {
             blocking: false,
             family: Some(Family::Frame),
         };
-        // A run is open: the background of the frame family waits on the frame's shelf.
+        // A run is open: the frame workers leave the shelf of steps, the service takes it at
+        // any time (amendment 21 point 7), whether the frame helps the background or not.
         scheduler.open_frame_run();
-        let mut handles = Vec::new();
-        for _ in 0..8 {
-            handles.push(scheduler.spawn_boxed(Band::Deferred, frame_family, Box::new(|_| {}))?);
+        for helps in [
+            FrameHelpsBackground::BetweenRuns,
+            FrameHelpsBackground::Never,
+        ] {
+            config.frame_helps_background = helps;
+            scheduler.apply(&config, &topology)?;
+            let mut handles = Vec::new();
+            for _ in 0..8 {
+                handles.push(scheduler.spawn_boxed(
+                    Band::Deferred,
+                    frame_family,
+                    Box::new(|_| {}),
+                )?);
+            }
+            assert!(until(|| handles
+                .iter()
+                .all(|handle| scheduler.is_finished(*handle))));
         }
-        std::thread::sleep(core::time::Duration::from_millis(30));
-        assert!(handles.iter().all(|handle| !scheduler.is_finished(*handle)));
-        // The frame stops helping: the shelf is poured into the background of service,
-        // which runs it while the run is still open.
-        config.frame_helps_background = FrameHelpsBackground::Never;
-        scheduler.apply(&config, &topology)?;
-        assert!(until(|| handles
-            .iter()
-            .all(|handle| scheduler.is_finished(*handle))));
         scheduler.close_frame_run();
         Ok::<(), TaskError>(())
     })

@@ -11,7 +11,7 @@ use super::{Family, Occupant, Shared, TaskError, unpark_participant};
 use crate::counters::Counter;
 use crate::fixed::{PooledTask, Posted, TaskTraits};
 use crate::queue::{Band, Shelf, TaskRef};
-use crate::sleep::notify;
+use crate::sleep::{notify, wake_worker};
 
 /// Who posts.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -76,55 +76,28 @@ pub(crate) fn notify_shelf(shared: &Shared, shelf: Shelf, start: usize, in_queue
             }
         }
         Shelf::DeferredForFrame => {
-            // The task pushed, then the look at the runs: a barrier between, as the close of
-            // the last run has between its write and its look (amendment 10 point 5).
+            // The shelf of steps (amendment 21 point 7): a worker of service if one sleeps —
+            // it delays no step —, otherwise, between two runs, a worker of frame. The task
+            // pushed, then the looks at the sleepers and at the runs: a barrier between, as a
+            // sleeper has between its bit and its last look, and the close of the last run
+            // between its write and its look (amendment 10 point 5).
             core::sync::atomic::fence(Ordering::SeqCst);
+            if shared.family_size(Family::Service) == 0 {
+                // Without workers of service, an attached participant takes it.
+                notify(shared, Family::Service, start);
+            } else if shared.sleep.searching(Family::Service) == 0
+                && wake_worker(shared, Family::Service, start)
+            {
+                return;
+            }
             if super::take::between_runs(shared) {
                 notify(shared, Family::Frame, start);
-            } else if frame_shelf_orphaned(shared) {
-                // The frame never helps: the service serves the shelf.
-                notify(shared, Family::Service, start);
             }
         }
         Shelf::Band(Band::Service | Band::Deferred) | Shelf::Blocking(_) => {
             notify(shared, Family::Service, start);
         }
     }
-}
-
-/// `task.frame_helps_background` turned to `never` (amendment 7 point 5): the shelf kept
-/// for the frame workers is poured into the background of service, and the service woken.
-/// What the background of service cannot hold stays on the shelf, which the service then
-/// serves after its own background.
-pub(crate) fn pour_frame_shelf(shared: &Shared) {
-    'pour: while let Some(mut task) = shared.globals.pop(Shelf::DeferredForFrame) {
-        // Off the frame: the task in hand goes to one of the two queues, whichever accepts
-        // it first; never dropped.
-        loop {
-            match shared.globals.push(Shelf::Band(Band::Deferred), task) {
-                Ok(()) => continue 'pour,
-                Err(back) => task = back,
-            }
-            match shared.globals.push(Shelf::DeferredForFrame, task) {
-                // The background of service is full: the rest stays on the shelf.
-                Ok(()) => break 'pour,
-                Err(back) => task = back,
-            }
-            std::thread::yield_now();
-        }
-    }
-    notify_shelf(shared, Shelf::Band(Band::Deferred), 0, false);
-}
-
-/// Whether the shelf of the frame workers is left to the service: the frame never helps,
-/// and work waits on it.
-#[inline]
-pub(crate) fn frame_shelf_orphaned(shared: &Shared) -> bool {
-    !shared
-        .tunables
-        .frame_helps_background
-        .load(Ordering::Relaxed)
-        && shared.globals.len(Shelf::DeferredForFrame) > 0
 }
 
 /// Where a reference of a task went (`route`).
@@ -326,8 +299,8 @@ mod tests {
     use crate::participant::Family;
     use crate::queue::{Band, Shelf};
 
-    /// Background work of the frame family waits for the frame workers between two runs,
-    /// unless the frame never helps: then it goes to the background of service.
+    /// Steps of the frame family go to the shelf of steps, unless the frame never helps: then
+    /// to the background of service.
     #[test]
     fn background_of_the_frame_family_follows_frame_helps_background() {
         let frame_family = TaskTraits {

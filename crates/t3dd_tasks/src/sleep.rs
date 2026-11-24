@@ -979,18 +979,18 @@ mod rule_tests {
         Ok(())
     }
 
-    /// Without frame workers the attached participants take the shelf of the frame family
-    /// between two runs: one that leaves, the last searcher, wakes another asleep.
+    /// Without workers of service the attached participants take the shelf of steps
+    /// (amendment 21 point 7): one that leaves, the last searcher, wakes another asleep.
     #[test]
-    fn leaving_wakes_an_attached_for_the_shelf_without_frame_workers() -> Result<(), TaskError> {
+    fn leaving_wakes_an_attached_for_the_shelf_without_service_workers() -> Result<(), TaskError> {
         let scheduler = by_hand()?;
         let shared = &scheduler.shared;
-        shared.tunables.wanted[Family::Frame.index()].store(0, Ordering::Relaxed);
+        shared.tunables.wanted[Family::Service.index()].store(0, Ordering::Relaxed);
         waiting_on(shared, Shelf::DeferredForFrame)?;
-        let sleepers = &shared.sleep.sleepers[Family::Frame.index()];
+        let sleepers = &shared.sleep.sleepers[Family::Service.index()];
         sleepers.insert(5, Ordering::SeqCst);
-        shared.sleep.begin_search(Family::Frame);
-        stop_searching(shared, Family::Frame, 4, StopSearch::Leaving);
+        shared.sleep.begin_search(Family::Service);
+        stop_searching(shared, Family::Service, 4, StopSearch::Leaving);
         assert!(
             !sleepers.remove(5, Ordering::SeqCst),
             "the attached participant woken"
@@ -998,10 +998,11 @@ mod rule_tests {
         Ok(())
     }
 
-    /// The frame never helping, the service serves the shelf left to it: a worker of service
-    /// that leaves, the last searcher, wakes another asleep.
+    /// The frame never helping, the service serves the shelf of steps, as it always does
+    /// (amendment 21 point 7): a worker of service that leaves, the last searcher, wakes
+    /// another asleep.
     #[test]
-    fn leaving_wakes_the_service_for_the_orphaned_shelf() -> Result<(), TaskError> {
+    fn leaving_wakes_the_service_for_the_shelf_of_steps() -> Result<(), TaskError> {
         let scheduler = by_hand()?;
         let shared = &scheduler.shared;
         shared

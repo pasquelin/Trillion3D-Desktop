@@ -33,6 +33,8 @@ pub struct TaskContext<'t> {
     pub(crate) version: u64,
     /// The node of a graph the task runs for (lot L3).
     pub(crate) node: Option<crate::graph::NodeOfTask<'t>>,
+    /// The place of the job in steps whose step runs (lot L4, amendment 21 point 1).
+    pub(crate) job: Option<u32>,
 }
 
 impl<'t> TaskContext<'t> {
@@ -76,6 +78,19 @@ impl<'t> TaskContext<'t> {
             || self
                 .node
                 .is_some_and(|node| crate::graph::run_failed(self.shared, node.slot))
+            || self
+                .job
+                .is_some_and(|place| self.shared.jobs.is_cancelled(place))
+    }
+
+    /// Publishes the progress of the job in steps this task is a step of (§3.13): a ratio from
+    /// 0 to 1 and the name of its stage, read by `JobSpawner::job_state`. Outside a job, it
+    /// does nothing. Two relaxed writes, never a wait.
+    #[inline]
+    pub fn publish_progress(&self, ratio: f32, stage: &'static str) {
+        if let Some(place) = self.job {
+            self.shared.jobs.publish_progress(place, ratio, stage);
+        }
     }
 
     /// Posts a child of the node this task runs for (§3.7, nesting): counted in the node,

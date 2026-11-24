@@ -43,7 +43,7 @@ pub use scheduler::{
 pub use throttle::{Hysteresis, ThrottleReading};
 
 pub(crate) use perf_hint::{PerfHintMessage, PerfHintSession};
-pub(crate) use post::{Inboxed, Poster, Route, post, post_ref, push_to_inbox};
+pub(crate) use post::{Inboxed, Poster, Route, notify_shelf, post, post_ref, push_to_inbox};
 pub(crate) use scheduler::close_frame_run;
 pub(crate) use take::Seeker;
 pub(crate) use take::{SleeperWork, sleeper_work};
@@ -256,6 +256,8 @@ pub(crate) struct CreationRules {
     pub(crate) stack_bytes: [usize; 2],
     /// `task.attached_inbox_slots`.
     pub(crate) inbox_slots: u32,
+    /// `task.service.timer_slack_us` (lot L4, amendment 21 point 14).
+    pub(crate) service_timer_slack_us: u32,
 }
 
 /// The rules the start reads.
@@ -515,6 +517,12 @@ pub(crate) struct Shared {
     pub(crate) clock_resolution: NanoDuration,
     /// The graphs and the ports of end (lot L3, amendment 12 point 1).
     pub(crate) graphs: crate::graph::GraphRuntime,
+    /// The lanes (lot L4, amendment 21 point 1).
+    pub(crate) lanes: crate::lane::LaneTable,
+    /// The timers (lot L4).
+    pub(crate) timers: crate::timer::TimerTable,
+    /// The background jobs (lot L4).
+    pub(crate) jobs: crate::job::JobTable,
 }
 
 impl Shared {

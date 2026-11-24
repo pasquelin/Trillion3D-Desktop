@@ -17,7 +17,7 @@ use super::take::{Found, has_work};
 use super::{Family, Occupant, Shared, TaskContext, lock, put_cell, take_class};
 use crate::counters::Counter;
 use crate::fixed::PooledTask;
-use crate::queue::{Band, Shelf};
+use crate::queue::{Band, Shelf, Token};
 use crate::sleep::{
     StopSearch, calibrate_as_ponger, keeper_leaves, park, spin, stop_searching,
     wake_one_after_write,
@@ -59,6 +59,7 @@ pub(crate) fn run_pooled(
         node_rank: super::NodeRank::default(),
         version: 0,
         node,
+        job: None,
     };
     let run = move || match task {
         PooledTask::Fixed { kind, payload } => (kind.run)(&ctx, payload),
@@ -167,6 +168,20 @@ pub(crate) fn run_found(
     } else if let Some(task) = found.task.graph_work() {
         let scratch = arena.lend();
         crate::graph::run_task(shared, place, &scratch, &mut stage.graphs, task, found.band);
+    } else if let Some(token) = found.task.as_token() {
+        // A token of L4 (amendment 21 point 4): a step of a job, a drain of a lane.
+        let scratch = arena.lend();
+        match token {
+            Token::Job {
+                place: job,
+                generation,
+            } => {
+                crate::job::run_step(shared, place, found.band, &scratch, job, generation);
+            }
+            Token::Lane { case, generation } => {
+                crate::lane::run_drain(shared, place, found.band, &scratch, case, generation);
+            }
+        }
     }
     slot.state.running.store(0, Ordering::Release);
     if found.blocking {
@@ -258,6 +273,9 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     let _ = t3dd_journal::register_current_thread();
     let mut family = start.family;
     take_class(shared, start.thread_place, shared.tunables.class_of(family));
+    if family == Family::Service {
+        take_timer_slack(shared, start.thread_place);
+    }
     // `task.pin_workers`: off, no call is made; refused, the thread runs on where the
     // system puts it, and the refusal is kept for `task.worker.list`.
     let mut pinned = start
@@ -486,9 +504,38 @@ pub(crate) fn run_due(
         node_rank: super::NodeRank::default(),
         version: 0,
         node: None,
+        job: None,
     };
     (kind.run)(&ctx, payload);
 }
+
+/// A worker of service poses `task.service.timer_slack_us` on itself, when non-zero (amendment
+/// 21 point 14): under Linux and Android; elsewhere nothing is called. A refusal is written to
+/// the journal and to the record of the thread.
+fn take_timer_slack(shared: &Shared, thread_place: usize) {
+    let micros = lock(&shared.creation).service_timer_slack_us;
+    let Some(nanos) = core::num::NonZeroU64::new(u64::from(micros).saturating_mul(NS_PER_US))
+    else {
+        return;
+    };
+    if !cfg!(any(target_os = "linux", target_os = "android")) {
+        return;
+    }
+    if super::scheduler::set_current_timer_slack(Some(nanos)).is_err() {
+        shared
+            .threads
+            .update(thread_place, |record| record.state = ThreadState::Refused);
+        t3dd_journal::journal!(
+            warn,
+            "task",
+            "the timer slack of {} us asked for a worker of service was refused: it keeps the system's",
+            micros
+        );
+    }
+}
+
+/// Nanoseconds in a microsecond.
+const NS_PER_US: u64 = 1_000;
 
 /// The worker of place `place` leaves.
 fn leave(shared: &Shared, place: usize, thread_place: usize) {

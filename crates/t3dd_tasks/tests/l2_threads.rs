@@ -851,8 +851,9 @@ fn a_frame_shelf_post_while_an_attached_thread_waits_reaches_the_frame_worker() 
                 me.wait_task(task)
             });
             let asleep = until(|| counter(&scheduler.status(), Counter::BlockingWaits) >= 1);
-            // Between two runs, each step goes to the frame workers' shelf: the post may
-            // wake the waiter, which does not take it and passes the wake on.
+            // Each step goes to the shelf of steps: the worker of service is busy, so the post
+            // wakes a worker of frame between two runs (amendment 21 point 7); a wake that
+            // reaches the waiter, which does not take it, is passed on.
             let mut all_ran = asleep;
             for _ in 0..SHELF_STEPS {
                 let Ok(step) =
@@ -931,8 +932,8 @@ fn two_attached_waiters_never_pass_a_wake_back_and_forth() {
                 .collect();
             let asleep = until(|| counter(&scheduler.status(), Counter::BlockingWaits) >= 2);
             let before = counter(&scheduler.status(), Counter::BlockingWaits);
-            // Posts on the shelf of the frame workers, which the attached threads do not take;
-            // the frame worker is busy.
+            // Posts on the shelf of steps, which the attached threads do not take while workers
+            // of service exist; the frame worker and the worker of service are busy.
             let mut posted = true;
             for _ in 0..SHELF_POSTS {
                 posted &= scheduler
@@ -1104,7 +1105,7 @@ fn an_attached_thread_sleeps_before_blocking_tasks_it_does_not_take() {
 }
 
 #[test]
-fn a_frame_family_gone_leaves_its_shelf_to_the_attached() {
+fn a_frame_family_gone_never_leaves_a_step_waiting() {
     within(|| {
         let mut config = quiet_config();
         let topology = one_level(4);
@@ -1127,13 +1128,13 @@ fn a_frame_family_gone_leaves_its_shelf_to_the_attached() {
                 me.wait_task(busy)
             });
             let asleep = until(|| counter(&scheduler.status(), Counter::BlockingWaits) >= 1);
-            // A step for the frame workers' shelf: the one frame worker is busy, the
-            // attached thread does not take it.
+            // A step for the shelf of steps: the one frame worker is busy, the attached thread
+            // does not take it; the worker of service takes it at any time (amendment 21
+            // point 7).
             let step = scheduler.spawn_boxed(Band::Deferred, frame_family, Box::new(|_| {}));
-            // Whoever the post woke has gone back to sleep: nobody looks at the shelf.
             std::thread::sleep(Duration::from_millis(100));
-            // The frame family goes to zero: the shelf is the attached thread's now, and it
-            // is told.
+            // The frame family goes to zero: the shelf stays the service's; the step never
+            // waits for a frame worker that is gone.
             config.frame_workers = Count::Set(0);
             let applied = scheduler.apply(config, topology).map(drop);
             let ran = step.is_ok_and(|step| until(|| scheduler.is_finished(step)));

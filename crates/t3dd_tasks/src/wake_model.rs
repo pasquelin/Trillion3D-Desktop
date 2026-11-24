@@ -885,3 +885,169 @@ fn wake_protocol_targeted_a_deadline_left_is_kept() {
         deadline_scenario(start);
     }
 }
+
+/// The shelf of steps (amendment 21 point 7), two families: a worker of frame and a worker of
+/// service, each in the bits of its family. The frame takes the shelf between two runs, the
+/// service at any time. A post on it pushes, passes a barrier, wakes a worker of service asleep
+/// when nobody of service searches, and otherwise — between two runs — tells the frame
+/// (`notify_shelf`); the close of the last run tells the frame when the shelf holds work
+/// (`close_frame_run`). Each worker sleeps once as the engine does: its bit, a barrier, its last
+/// look, then `park`.
+struct Steps {
+    shelf: AtomicU32,
+    runs_open: AtomicU32,
+    /// The bits of the sleepers, by worker.
+    asleep: [AtomicBool; 2],
+    /// The searchers, by family of the worker.
+    searching: [AtomicU32; 2],
+    /// Where each worker stands.
+    stands: [AtomicU32; 2],
+    release: AtomicBool,
+    threads: OnceLock<[Thread; 2]>,
+}
+
+/// The places of the two workers.
+const FRAME_WORKER: usize = 0;
+const SERVICE_WORKER: usize = 1;
+
+impl Steps {
+    fn unpark(&self, worker: usize) {
+        if let Some(thread) = self.threads.get().and_then(|threads| threads.get(worker)) {
+            thread.unpark();
+        }
+    }
+
+    fn between_runs(&self) -> bool {
+        self.runs_open.load(Ordering::Acquire) == 0
+    }
+
+    /// What `worker` takes (`sleeper_work`, the shelf only).
+    fn has_work(&self, worker: usize) -> bool {
+        self.shelf.load(Ordering::Acquire) > 0 && (worker == SERVICE_WORKER || self.between_runs())
+    }
+
+    /// Takes the bit of `worker` asleep (`wake_worker`): whether it woke it.
+    fn wake(&self, worker: usize) -> bool {
+        if !self.asleep[worker].load(Ordering::SeqCst) {
+            return false;
+        }
+        self.searching[worker].fetch_add(1, Ordering::SeqCst);
+        if self.asleep[worker]
+            .compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            self.unpark(worker);
+            return true;
+        }
+        self.searching[worker].fetch_sub(1, Ordering::SeqCst);
+        false
+    }
+
+    /// `notify` of the frame: the barrier, then a wake when nobody searches.
+    fn notify_frame(&self) {
+        fence(Ordering::SeqCst);
+        if self.searching[FRAME_WORKER].load(Ordering::SeqCst) == 0 {
+            self.wake(FRAME_WORKER);
+        }
+    }
+
+    /// A post on the shelf of steps (`notify_shelf`).
+    fn post(&self) {
+        self.shelf.fetch_add(1, Ordering::AcqRel);
+        fence(Ordering::SeqCst);
+        if self.searching[SERVICE_WORKER].load(Ordering::SeqCst) == 0 && self.wake(SERVICE_WORKER) {
+            return;
+        }
+        if self.between_runs() {
+            self.notify_frame();
+        }
+    }
+
+    /// The last run closes (`close_frame_run`).
+    fn close_run(&self) {
+        self.runs_open.store(0, Ordering::Release);
+        fence(Ordering::SeqCst);
+        if self.shelf.load(Ordering::Acquire) > 0 {
+            self.notify_frame();
+        }
+    }
+
+    /// One sleep of `worker`, as `sleep_once`; it ends when the main thread lets it.
+    fn sleep_once(&self, worker: usize) {
+        self.asleep[worker].store(true, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
+        if self.has_work(worker) {
+            self.stands[worker].store(AWAKE, Ordering::SeqCst);
+        } else {
+            self.stands[worker].store(PARKED, Ordering::SeqCst);
+            thread::park();
+            self.stands[worker].store(AWAKE, Ordering::SeqCst);
+        }
+        while !self.release.load(Ordering::SeqCst) {
+            thread::park();
+        }
+    }
+
+    /// Whether `worker` stays parked, its bit still set: nobody woke it.
+    fn stayed_asleep(&self, worker: usize) -> bool {
+        self.stands[worker].load(Ordering::SeqCst) == PARKED
+            && self.asleep[worker].load(Ordering::SeqCst)
+    }
+}
+
+/// A step posted while both workers fall asleep, a run open or not, the run closing or not:
+/// a worker that takes it is awake, or saw it before it parked.
+fn shelf_of_steps(run_open: bool, closes: bool) {
+    checker(TARGETED_BOUND).check(move || {
+        let world = Arc::new(Steps {
+            shelf: AtomicU32::new(0),
+            runs_open: AtomicU32::new(u32::from(run_open)),
+            asleep: [AtomicBool::new(false), AtomicBool::new(false)],
+            searching: [AtomicU32::new(0), AtomicU32::new(0)],
+            stands: [AtomicU32::new(LOOKING), AtomicU32::new(LOOKING)],
+            release: AtomicBool::new(false),
+            threads: OnceLock::new(),
+        });
+        let workers = [FRAME_WORKER, SERVICE_WORKER].map(|worker| {
+            let world = Arc::clone(&world);
+            thread::spawn(move || world.sleep_once(worker))
+        });
+        let threads = [workers[0].thread().clone(), workers[1].thread().clone()];
+        assert!(world.threads.set(threads).is_ok());
+        let poster = {
+            let world = Arc::clone(&world);
+            thread::spawn(move || world.post())
+        };
+        if closes {
+            world.close_run();
+        }
+        assert!(poster.join().is_ok());
+        for stands in &world.stands {
+            while stands.load(Ordering::SeqCst) == LOOKING {
+                thread::yield_now();
+            }
+        }
+        // Lost: the service parked, nobody woke it, and the frame does not take the step —
+        // a run open, or the frame parked and never woken either.
+        let lost = world.stayed_asleep(SERVICE_WORKER)
+            && (!world.between_runs() || world.stayed_asleep(FRAME_WORKER));
+        assert!(
+            !lost,
+            "a step posted on the shelf of steps was left to nobody"
+        );
+        world.release.store(true, Ordering::SeqCst);
+        for (worker, handle) in workers.into_iter().enumerate() {
+            world.unpark(worker);
+            assert!(handle.join().is_ok());
+        }
+    });
+}
+
+/// The shelf of steps, a run open or not, the run closing as the step is posted: the step is
+/// taken (amendment 21 point 7).
+#[test]
+fn wake_protocol_targeted_the_shelf_of_steps_is_taken() {
+    for (run_open, closes) in [(false, false), (true, false), (true, true)] {
+        shelf_of_steps(run_open, closes);
+    }
+}

@@ -57,6 +57,23 @@ pub mod codes {
         /// Another thread already waits for this task: one waiter per task.
         pub WAIT_TAKEN = "task.wait_taken"
     );
+    t3dd_base::error_code!(
+        /// The queue of a lane is full (lot L4): the poster keeps its element.
+        pub LANE_FULL = "task.lane_full"
+    );
+    t3dd_base::error_code!(
+        /// Every case of the table of the lanes is taken (`task.max_lanes`).
+        pub LANE_TABLE_FULL = "task.lane_table_full"
+    );
+    t3dd_base::error_code!(
+        /// Every case of the table of the timers is taken (`task.max_timers`).
+        pub TIMER_TABLE_FULL = "task.timer_table_full"
+    );
+    t3dd_base::error_code!(
+        /// Every place of the reserve of the jobs is taken (`task.job_slots`, or the places of
+        /// the jobs of the commands).
+        pub JOB_TABLE_FULL = "task.job_table_full"
+    );
 
     /// Every code this module declares.
     pub static ALL: &[&ErrorCode] = &[
@@ -71,6 +88,10 @@ pub mod codes {
         &UNSUPPORTED_ON_PLATFORM,
         &WAIT_ON_WORKER,
         &WAIT_TAKEN,
+        &LANE_FULL,
+        &LANE_TABLE_FULL,
+        &TIMER_TABLE_FULL,
+        &JOB_TABLE_FULL,
     ];
 }
 
@@ -112,6 +133,14 @@ pub enum TaskError {
     WaitOnWorker,
     /// `task.wait_taken`.
     WaitTaken,
+    /// `task.lane_full`.
+    LaneFull,
+    /// `task.lane_table_full`.
+    LaneTableFull,
+    /// `task.timer_table_full`.
+    TimerTableFull,
+    /// `task.job_table_full`.
+    JobTableFull,
     /// The tags of memory are all taken (`memory.accounts_full`): the arenas of the
     /// participants have none.
     AccountsFull,
@@ -134,6 +163,10 @@ impl HasErrorCode for TaskError {
             Self::UnsupportedOnPlatform { .. } => codes::UNSUPPORTED_ON_PLATFORM,
             Self::WaitOnWorker => codes::WAIT_ON_WORKER,
             Self::WaitTaken => codes::WAIT_TAKEN,
+            Self::LaneFull => codes::LANE_FULL,
+            Self::LaneTableFull => codes::LANE_TABLE_FULL,
+            Self::TimerTableFull => codes::TIMER_TABLE_FULL,
+            Self::JobTableFull => codes::JOB_TABLE_FULL,
             Self::AccountsFull => t3dd_alloc::codes::ACCOUNTS_FULL,
             Self::Topology(error) => error.code(),
         }
@@ -179,6 +212,18 @@ impl fmt::Display for TaskError {
             ),
             Self::WaitTaken => f.write_str(
                 "another thread already waits for this task: one waiter per task; ask `is_finished` instead",
+            ),
+            Self::LaneFull => f.write_str(
+                "the queue of the lane is full (its capacity): keep the element and push it again",
+            ),
+            Self::LaneTableFull => f.write_str(
+                "every case of the table of the lanes is taken (`task.max_lanes`): close a lane first",
+            ),
+            Self::TimerTableFull => f.write_str(
+                "every case of the table of the timers is taken (`task.max_timers`): disarm a timer first",
+            ),
+            Self::JobTableFull => f.write_str(
+                "every place of the reserve of the jobs is taken (`task.job_slots`, or `job.max_running` for the jobs of the commands): start it again once one ends",
             ),
             Self::Topology(error) => fmt::Display::fmt(error, f),
         }
