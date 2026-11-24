@@ -303,11 +303,12 @@ fn call_for(name: &str, endpoints: &UtcpEndpoints) -> Result<Call, Uncovered> {
         }
         Some(http) if asked.contains(Template::Http) => Ok(Call::Http(http)),
         _ if asked.contains(Template::Cli) => Ok(Call::Cli),
-        http => {
-            // HTTP off, and a template over HTTP asked for that would call it once on.
+        _ => {
+            // A template over HTTP asked for that would call it reaches here only with HTTP
+            // off: with HTTP on, the arms above take it.
             let over_http = asked.contains(Template::Http)
                 || (name == STREAMED_COMMAND && asked.contains(Template::Sse));
-            Err(if http.is_none() && over_http {
+            Err(if over_http {
                 Uncovered::HttpOff
             } else {
                 Uncovered::NotAsked
