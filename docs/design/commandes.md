@@ -4394,6 +4394,7 @@ Lot `commandes-L11` :
 | 5 | `answer_http` se coupe en trois : préparer (sous `&mut`), appeler l'hôte (sans rien tenir), finir : ce qui permet à `commandes-L6` de tenir l'amendement 27 point 2 | §4 |
 | 6 | un `requestState` renvoyé par le client ne garde que le jeton et le nom de la commande ; la réponse vient de l'hôte, qui dit l'état de la confirmation : un état forgé ne passe jamais tel quel | §3.3, DEC-210 |
 | 7 | la taille du tuyau interne et le nombre de lignes de sortie en attente sous `rmcp` sont des constantes nommées et justifiées par le protocole (pas des choix de comportement) ; la progression rendue est bornée à 1 000 ; un `tracestate` trop long est coupé par membres, pas jeté | §3.3 |
+| 8 | le test de parité de la surface MCP (`parity_mcp_schemas`, C-8) tourne à l'étape `command-parity` de `tools/check.sh` (aujourd'hui aucune étape ne le lance) : `commandes-L4` y ajoute sa ligne (exception à `tools/check.sh`) ; la parité compare aussi les indications (`annotations`) au champ `hints` du catalogue | C-8, §12 |
 
 ## 16. Validation
 
