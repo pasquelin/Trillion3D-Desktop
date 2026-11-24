@@ -5382,6 +5382,7 @@ statut et le bloc « Validation » ne changent pas.
 | 7 | le nombre de blocs utilisés d'un archétype est tenu à jour (compteur et sommes partielles par groupe), jamais recompté à chaque appel ; `Query::get` emprunte la table des entités et les dispositions une fois, à l'ouverture de la requête, pas à chaque appel (DEC-080) | §3.7, §6 |
 | 8 | un bloc vidé puis repris remet ses marques à zéro ; une version n'est montée qu'après la dernière opération qui peut échouer (`Busy` ne marque rien) ; ce que `trim` rend du journal est compté dans `ecs.log` | §3.6, §3.10 |
 | 9 | les tests portent les noms du §12 (`rebase_loses_nothing`, `tracked_write_marks_only_changes`) ; le mot « bilan » ne reste ni dans le code ni dans un message : `written_in` dit « the step's write summary » | §12 |
+| 10 | ce que les corrections d'`ecs-L4` ont précisé : hors d'un pas, une exécution (`QueryRun`, `block_mut`) ne marque qu'à la version de la frontière (plage `[E, E+1)`) ; un pas vide est refusé par `open_step` ; `World::query` refuse un `since` après la version courante ; les faits et règles de la machine de test sont communs aux tests de L3 et de L4 (`tests/common/machine.rs`, exception aux fichiers de L3) | §3.9, §4, §14 |
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
