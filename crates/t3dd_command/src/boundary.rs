@@ -1419,17 +1419,13 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         } else if decl.prepare.is_some() {
             // What an end applied gave back goes first to the commands that waited for it,
             // oldest first, before a newer one.
-            if pass.retry_due {
-                pass.retry_later();
-            }
+            pass.retry_later();
             pass.prepare(envelope, decl);
         } else {
             pass.run(envelope, decl);
         }
     }
-    if pass.retry_due {
-        pass.retry_later();
-    }
+    pass.retry_later();
     let ServicePass {
         mut report, woke, ..
     } = pass;
@@ -1525,20 +1521,20 @@ impl ServicePass<'_> {
         self.out(envelope);
     }
 
-    /// Prepares again, in their order of arrival, the commands that wait.
+    /// Prepares again, in their order of arrival, the commands that wait, when an end applied
+    /// gave something back since the last time (`retry_due`); otherwise nothing.
     fn retry_later(&mut self) {
-        self.retry_due = false;
+        if !core::mem::take(&mut self.retry_due) {
+            return;
+        }
         let registry = self.registry;
         for _ in 0..registry.later.len() {
-            let Some(mut envelope) = registry.later.pop() else {
+            let Some(envelope) = registry.later.pop() else {
                 break;
             };
             match envelope.command.and_then(|id| registry.decl(id)) {
                 Some(decl) => self.prepare(envelope, decl),
-                None => {
-                    envelope.fail(crate::gate::internal());
-                    self.out(envelope);
-                }
+                None => self.lost(envelope),
             }
         }
     }
@@ -1609,7 +1605,7 @@ impl ServicePass<'_> {
         envelope.result = Some(result);
         match outcome {
             Ok(crate::decl::Prepared::Later) => {
-                // Waits for the next pass, or the next end applied: no lot made to run.
+                // Waits for an end applied that gives back what it waits for: no lot made to run.
                 if let Err(mut back) = registry.later.push(envelope) {
                     back.fail(registry.busy());
                     self.out(back);
@@ -1645,28 +1641,27 @@ impl ServicePass<'_> {
     ) {
         let registry = self.registry;
         let mut place = None;
-        let mut waited = false;
         if let Some(prepared) = envelope.prepared.as_mut() {
             prepared.handed = Some(state);
             place = prepared.place.take();
-            waited = prepared.waited;
             // The real call starts a job: its plan says so, whatever the job writes.
             if let Some(plan) = prepared.plan.as_deref_mut() {
                 plan.starts_job = true;
             }
         }
+        // A place taken at the gate: a caller waits on it for the final answer.
+        let waited = place.is_some();
         match place {
-            // The place its waiting caller waits on.
             Some(place) => registry.start_job_in(&mut envelope, decl, place),
             None => registry.start_job(&mut envelope, decl, 0),
         }
         if envelope.status != Status::Failed {
             if waited {
-                // Its caller waits for the final answer, which the end of the job gives.
+                // The end of the job gives the answer its caller waits for: no `pending`.
                 self.applied(&envelope);
-                return;
+            } else {
+                self.out(envelope);
             }
-            self.out(envelope);
             return;
         }
         if let Some(prepared) = envelope.prepared.as_mut() {

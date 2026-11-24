@@ -179,10 +179,9 @@ pub(crate) struct PreparedCall {
     /// plan once the step is over, never twice for a step run again.
     pub(crate) staged: Vec<crate::persist::WrittenFile>,
     /// A caller waits for its final answer (`wait_ms`): the place of its job, taken at the gate
-    /// and waited on there, until node S2 starts the job in it or gives it back.
+    /// and waited on there, until node S2 starts the job in it (its `pending` then not sent)
+    /// or gives it back.
     pub(crate) place: Option<crate::jobs::ReservedPlace>,
-    /// A caller waits for its final answer: the `pending` of its job is not sent.
-    pub(crate) waited: bool,
 }
 
 impl PreparedCall {
@@ -194,7 +193,6 @@ impl PreparedCall {
             plan: None,
             staged: Vec::new(),
             place: None,
-            waited: false,
         }
     }
 

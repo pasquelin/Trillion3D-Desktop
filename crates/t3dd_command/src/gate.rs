@@ -1011,7 +1011,6 @@ impl Registry {
         }
         let mut prepared = crate::envelope::PreparedCall::new();
         prepared.place = Some(place);
-        prepared.waited = true;
         envelope.prepared = Some(Box::new(prepared));
     }
 

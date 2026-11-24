@@ -200,8 +200,9 @@ pub struct Registry {
     pub(crate) outbound: BoundedQueue<Box<Envelope>>,
     pub(crate) global_queue: BoundedQueue<Box<Envelope>>,
     /// The prepared commands that wait for what a job holds (`Prepared::Later`), in their
-    /// order of arrival: read by node S2 only, at the head of each pass and after each end
-    /// applied there; bounded by the capacity of the global queue. They make no lot run.
+    /// order of arrival: read by node S2 only, once an end applied there gave back what a
+    /// preparation took (before the next prepared command of the pass, or at its end);
+    /// bounded by the capacity of the global queue. They make no lot run.
     pub(crate) later: BoundedQueue<Box<Envelope>>,
     /// The ends of global jobs applied in several slices, going on at the next pass of node
     /// S2: a place per job of the table, so that one is never lost to a full global queue.
