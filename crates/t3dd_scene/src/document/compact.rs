@@ -8,7 +8,10 @@
 //! place; the old one is kept for the next compaction.
 
 use crate::document::Document;
-use crate::document::store::{ObjectAux, TextRange, Waste, flag, slice, text_in};
+use crate::document::store::{
+    CommentEntry, KeptEntry, ObjectAux, ObjectRecord, TextRange, UnknownEntry, Waste, flag, slice,
+    text_in,
+};
 use crate::document::syntax_copy::copy_object;
 use crate::document::walk::map_handles;
 use crate::format::syntax::value::to_u32;
@@ -20,7 +23,7 @@ use crate::format::syntax::value::to_u32;
 pub(crate) const COMPACT_DEAD_FACTOR: usize = 2;
 
 /// Copies the text `range` of `from` to the end of `to`; its range there.
-fn moved(from: &str, range: TextRange, to: &mut String) -> TextRange {
+pub(crate) fn moved(from: &str, range: TextRange, to: &mut String) -> TextRange {
     let at = to_u32(to.len());
     to.push_str(text_in(from, range));
     TextRange {
@@ -29,11 +32,79 @@ fn moved(from: &str, range: TextRange, to: &mut String) -> TextRange {
     }
 }
 
+/// An entry whose texts live in a text buffer.
+pub(crate) trait WithTexts: Copy {
+    /// The entry, each of its texts replaced by what `map` makes of it.
+    fn with_texts(self, map: impl FnMut(TextRange) -> TextRange) -> Self;
+}
+
+impl WithTexts for KeptEntry {
+    fn with_texts(self, mut map: impl FnMut(TextRange) -> TextRange) -> Self {
+        Self {
+            type_name: map(self.type_name),
+            text: map(self.text),
+            ..self
+        }
+    }
+}
+
+impl WithTexts for UnknownEntry {
+    fn with_texts(self, mut map: impl FnMut(TextRange) -> TextRange) -> Self {
+        Self {
+            name: map(self.name),
+            text: map(self.text),
+            ..self
+        }
+    }
+}
+
+impl WithTexts for CommentEntry {
+    fn with_texts(self, mut map: impl FnMut(TextRange) -> TextRange) -> Self {
+        Self {
+            field: self.field.map(&mut map),
+            text: map(self.text),
+            ..self
+        }
+    }
+}
+
+/// Appends to `to` the entries of `from`, their texts copied from `from_texts` to the end of
+/// `to_texts`; the range they take there.
+pub(crate) fn copied_entries<T: WithTexts>(
+    (from, from_texts): (&[T], &str),
+    (to, to_texts): (&mut Vec<T>, &mut String),
+) -> (u32, u32) {
+    let first = to_u32(to.len());
+    to.extend(
+        from.iter()
+            .map(|entry| entry.with_texts(|range| moved(from_texts, range, to_texts))),
+    );
+    (first, to_u32(to.len()))
+}
+
 /// Appends to `to` the entries of `range` of `from`; the range they take there.
 fn moved_entries<T: Copy>(from: &[T], range: (u32, u32), to: &mut Vec<T>) -> (u32, u32) {
     let first = to_u32(to.len());
     to.extend_from_slice(slice(from, range));
     (first, to_u32(to.len()))
+}
+
+/// Builds `to` again from the entries of `from` the live objects hold: the range of each,
+/// that `range` gives in its auxiliary record, moved there.
+fn compact_ranges<T: Copy>(
+    records: &[ObjectRecord],
+    aux: &mut [ObjectAux],
+    from: &[T],
+    to: &mut Vec<T>,
+    range: fn(&mut ObjectAux) -> &mut (u32, u32),
+) {
+    to.clear();
+    for record in records.iter().filter(|record| record.has(flag::LIVE)) {
+        if let Some(entry) = aux.get_mut(record.aux as usize) {
+            let held = range(entry);
+            *held = moved_entries(from, *held, to);
+        }
+    }
 }
 
 /// Whether `dead` of `length` is enough to compact.
@@ -89,7 +160,6 @@ impl Document {
         self.compact_comments();
         self.compact_syntax();
         self.compact_texts();
-        self.waste = Waste::default();
     }
 
     /// The components of the live objects, each range of them again; and the identities the
@@ -130,18 +200,10 @@ impl Document {
     /// The kept blocks of the live objects.
     fn compact_kept(&mut self) {
         let mut kept = core::mem::take(&mut self.work.spare_kept);
-        kept.clear();
-        let Self {
-            records,
-            aux,
-            kept: old,
-            ..
-        } = self;
-        for record in records.iter().filter(|record| record.has(flag::LIVE)) {
-            if let Some(entry) = aux.get_mut(record.aux as usize) {
-                entry.kept = moved_entries(old, entry.kept, &mut kept);
-            }
-        }
+        let from = &self.kept;
+        compact_ranges(&self.records, &mut self.aux, from, &mut kept, |aux| {
+            &mut aux.kept
+        });
         self.work.spare_kept = core::mem::replace(&mut self.kept, kept);
         self.waste.kept = 0;
     }
@@ -149,18 +211,10 @@ impl Document {
     /// The unknown fields of the live objects.
     fn compact_unknown(&mut self) {
         let mut unknown = core::mem::take(&mut self.work.spare_unknown);
-        unknown.clear();
-        let Self {
-            records,
-            aux,
-            unknown: old,
-            ..
-        } = self;
-        for record in records.iter().filter(|record| record.has(flag::LIVE)) {
-            if let Some(entry) = aux.get_mut(record.aux as usize) {
-                entry.unknown = moved_entries(old, entry.unknown, &mut unknown);
-            }
-        }
+        let from = &self.unknown;
+        compact_ranges(&self.records, &mut self.aux, from, &mut unknown, |aux| {
+            &mut aux.unknown
+        });
         self.work.spare_unknown = core::mem::replace(&mut self.unknown, unknown);
         self.waste.unknown = 0;
     }
@@ -168,18 +222,10 @@ impl Document {
     /// The comments of the live objects.
     fn compact_comments(&mut self) {
         let mut comments = core::mem::take(&mut self.work.spare_comments);
-        comments.clear();
-        let Self {
-            records,
-            aux,
-            comments: old,
-            ..
-        } = self;
-        for record in records.iter().filter(|record| record.has(flag::LIVE)) {
-            if let Some(entry) = aux.get_mut(record.aux as usize) {
-                entry.comments = moved_entries(old, entry.comments, &mut comments);
-            }
-        }
+        let from = &self.comments;
+        compact_ranges(&self.records, &mut self.aux, from, &mut comments, |aux| {
+            &mut aux.comments
+        });
         self.work.spare_comments = core::mem::replace(&mut self.comments, comments);
         self.waste.comments = 0;
     }
@@ -236,21 +282,19 @@ impl Document {
             } = *entry;
             entry.source_key = entry.source_key.map(|key| moved(old, key, &mut texts));
             for block in slice_mut(kept, kept_range) {
-                block.type_name = moved(old, block.type_name, &mut texts);
-                block.text = moved(old, block.text, &mut texts);
+                *block = block.with_texts(|range| moved(old, range, &mut texts));
             }
             for field in slice_mut(unknown, unknown_range) {
-                field.name = moved(old, field.name, &mut texts);
-                field.text = moved(old, field.text, &mut texts);
+                *field = field.with_texts(|range| moved(old, range, &mut texts));
             }
             for comment in slice_mut(comments, comments_range) {
-                comment.field = comment.field.map(|field| moved(old, field, &mut texts));
-                comment.text = moved(old, comment.text, &mut texts);
+                *comment = comment.with_texts(|range| moved(old, range, &mut texts));
             }
         }
         for loose in loose.iter_mut() {
-            loose.block.type_name = moved(old, loose.block.type_name, &mut texts);
-            loose.block.text = moved(old, loose.block.text, &mut texts);
+            loose.block = loose
+                .block
+                .with_texts(|range| moved(old, range, &mut texts));
         }
         for comment in tail.iter_mut() {
             *comment = moved(old, *comment, &mut texts);

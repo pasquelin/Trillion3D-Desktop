@@ -12,6 +12,7 @@ use t3dd_base::{RawHandle, StableId};
 use t3dd_ecs::{ComponentKey, DetachedColumn, EcsError, FrozenTypes};
 
 use crate::document::change::Replaced;
+use crate::document::compact::{copied_entries, moved};
 use crate::document::error::DocumentError;
 use crate::document::store::{
     CommentEntry, Document, KeptEntry, Link, NONE, ObjectAux, ObjectSlot, References, TextRange,
@@ -272,7 +273,10 @@ impl Document {
         subtree: &[u32],
         types: &FrozenTypes,
     ) -> Result<Removed, DocumentError> {
-        let mut removed = Removed::default();
+        let mut removed = Removed {
+            objects: Vec::with_capacity(subtree.len()),
+            ..Removed::default()
+        };
         let top = subtree.first().copied().unwrap_or(NONE);
         let parent = self.records.get(top as usize).map_or(NONE, |r| r.parent);
         removed.parent = self.records.get(parent as usize).map(|record| record.id);
@@ -372,44 +376,26 @@ impl Document {
         object: &mut RemovedObject,
         removed: &mut Removed,
     ) {
-        let start = to_u32(removed.kept.len());
-        for entry in slice(&self.kept, aux.kept) {
-            let type_name = removed.store(self.text(entry.type_name));
-            let text = removed.store(self.text(entry.text));
-            removed.kept.push(KeptEntry {
-                type_name,
-                text,
-                ..*entry
-            });
-        }
-        object.kept = (start, to_u32(removed.kept.len()));
-        let start = to_u32(removed.unknown.len());
-        for entry in slice(&self.unknown, aux.unknown) {
-            let name = removed.store(self.text(entry.name));
-            let text = removed.store(self.text(entry.text));
-            removed.unknown.push(UnknownEntry {
-                name,
-                text,
-                ..*entry
-            });
-        }
-        object.unknown = (start, to_u32(removed.unknown.len()));
-        let start = to_u32(removed.comments.len());
-        for entry in slice(&self.comments, aux.comments) {
-            let field = entry.field.map(|field| removed.store(self.text(field)));
-            let text = removed.store(self.text(entry.text));
-            removed.comments.push(CommentEntry {
-                field,
-                text,
-                ..*entry
-            });
-        }
-        object.comments = (start, to_u32(removed.comments.len()));
+        let from = self.texts.as_str();
+        object.kept = copied_entries(
+            (slice(&self.kept, aux.kept), from),
+            (&mut removed.kept, &mut removed.texts),
+        );
+        object.unknown = copied_entries(
+            (slice(&self.unknown, aux.unknown), from),
+            (&mut removed.unknown, &mut removed.texts),
+        );
+        object.comments = copied_entries(
+            (slice(&self.comments, aux.comments), from),
+            (&mut removed.comments, &mut removed.texts),
+        );
         if let Some(held) = self.syntax.objects().get(aux.syntax as usize).copied() {
             object.syntax = copy_object(&self.syntax, &held, id, &[], &mut removed.syntax);
         }
         object.written_parent = aux.written_parent;
-        object.source_key = aux.source_key.map(|key| removed.store(self.text(key)));
+        object.source_key = aux
+            .source_key
+            .map(|key| moved(from, key, &mut removed.texts));
     }
 
     /// Writes into `removed` the references the objects left in the document hold to the
@@ -567,41 +553,19 @@ impl Document {
         if empty {
             return;
         }
-        let start = to_u32(self.kept.len());
-        for entry in slice(&removed.kept, object.kept) {
-            let type_name = self.store_text(removed.text(entry.type_name));
-            let text = self.store_text(removed.text(entry.text));
-            self.kept.push(KeptEntry {
-                type_name,
-                text,
-                ..*entry
-            });
-        }
-        let kept = (start, to_u32(self.kept.len()));
-        let start = to_u32(self.unknown.len());
-        for entry in slice(&removed.unknown, object.unknown) {
-            let name = self.store_text(removed.text(entry.name));
-            let text = self.store_text(removed.text(entry.text));
-            self.unknown.push(UnknownEntry {
-                name,
-                text,
-                ..*entry
-            });
-        }
-        let unknown = (start, to_u32(self.unknown.len()));
-        let start = to_u32(self.comments.len());
-        for entry in slice(&removed.comments, object.comments) {
-            let field = entry
-                .field
-                .map(|field| self.store_text(removed.text(field)));
-            let text = self.store_text(removed.text(entry.text));
-            self.comments.push(CommentEntry {
-                field,
-                text,
-                ..*entry
-            });
-        }
-        let comments = (start, to_u32(self.comments.len()));
+        let from = removed.texts.as_str();
+        let kept = copied_entries(
+            (slice(&removed.kept, object.kept), from),
+            (&mut self.kept, &mut self.texts),
+        );
+        let unknown = copied_entries(
+            (slice(&removed.unknown, object.unknown), from),
+            (&mut self.unknown, &mut self.texts),
+        );
+        let comments = copied_entries(
+            (slice(&removed.comments, object.comments), from),
+            (&mut self.comments, &mut self.texts),
+        );
         let syntax = match removed
             .syntax
             .objects()
@@ -613,7 +577,7 @@ impl Document {
         };
         let source_key = object
             .source_key
-            .map(|key| self.store_text(removed.text(key)));
+            .map(|key| moved(from, key, &mut self.texts));
         if let Some(aux) = self.aux_mut(at) {
             *aux = ObjectAux {
                 syntax,
