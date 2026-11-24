@@ -1425,7 +1425,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         woke,
         rank: 0,
         retry_due: registry.retry_carried.swap(false, Ordering::AcqRel),
-        retry_skip: registry.retry_done.swap(0, Ordering::AcqRel),
+        retry_left: registry.retry_left.swap(0, Ordering::AcqRel),
         record,
         deadline,
         number: registry.service_passes.fetch_add(1, Ordering::Relaxed) + 1,
@@ -1433,7 +1433,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         left,
     };
     // A retry the last deadline cut goes on first: it takes the first element of the pass.
-    pass.retry_later();
+    pass.retry_due_ones();
     // The ends applied in several slices go on first, each once per pass.
     let mut left = registry.poses.len();
     while left > 0 {
@@ -1481,8 +1481,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
             // What an end applied gave back goes first to the commands that waited for it,
             // oldest first, before a newer one; so do the starts held for room.
             pass.restart_held();
-            pass.retry_later();
-            if pass.retry_due {
+            if pass.retry_due_ones() {
                 // The deadline cut the retry: the newer one waits at the head, after it.
                 pass.left[LEFT_GLOBAL].taken -= 1;
                 pass.left[LEFT_GLOBAL].left = Some(left + 1);
@@ -1495,14 +1494,14 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         }
     }
     pass.restart_held();
-    pass.retry_later();
+    pass.retry_due_ones();
     pass.count_left();
     // A retry the deadline cut goes on at the next pass, from where it stopped.
     registry
         .retry_carried
         .store(pass.retry_due, Ordering::Release);
-    registry.retry_done.store(
-        if pass.retry_due { pass.retry_skip } else { 0 },
+    registry.retry_left.store(
+        if pass.retry_due { pass.retry_left } else { 0 },
         Ordering::Release,
     );
     let ServicePass {
@@ -1573,9 +1572,9 @@ struct ServicePass<'w> {
     /// pass left that for this one): the commands that wait are prepared again, once, before
     /// the next prepared command of the queue or at the end of the pass.
     retry_due: bool,
-    /// How many commands at the head of `later` this retry prepared again already, before
-    /// a deadline cut it: passed over, not prepared again.
-    retry_skip: usize,
+    /// How many commands at the head of `later` a retry the deadline cut has still to
+    /// prepare again; 0 for a retry of the whole list.
+    retry_left: usize,
     /// The record of the global commands.
     record: &'w mut SequencedRing<CallRecordEntry>,
     /// The end of the budget of the lot.
@@ -1698,40 +1697,44 @@ impl ServicePass<'_> {
         if decl.prepare.is_some() {
             // Something given back: every command that waits is due again, from the first.
             self.retry_due = true;
-            self.retry_skip = 0;
+            self.retry_left = 0;
         }
         self.out(envelope);
     }
 
     /// Prepares again, in their order of arrival, the commands that wait for what a job
-    /// holds, when an end applied gave something back since the last time (`retry_due`);
-    /// otherwise nothing. Each counts as an element: past the deadline, the retry stops, and
-    /// the next pass goes on from the first command it did not prepare again, those it did
-    /// passed over (`retry_skip`), their order kept.
-    fn retry_later(&mut self) {
+    /// holds, as long as they are due (`retry_due`: an end applied gave something back,
+    /// before or during the retry); otherwise nothing. Whether the deadline cut it.
+    fn retry_due_ones(&mut self) -> bool {
+        while self.retry_due {
+            if self.retry_later() {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// One retry of the commands that wait: each counts as an element. Whether the deadline
+    /// cut it: those not prepared again stay at the head of `later`, their number kept
+    /// (`retry_left`), and the next pass goes on from there; those prepared again and still
+    /// waiting went behind them, so that the list is back in its order of arrival once the
+    /// retry is over. An end applied during it that gives something back makes them all due
+    /// again, from the first: only then are those not reached put behind.
+    fn retry_later(&mut self) -> bool {
         if !core::mem::take(&mut self.retry_due) {
-            return;
+            return false;
         }
         let registry = self.registry;
         let count = registry.later.len();
-        // Those this retry prepared again before a deadline cut it: behind, not again.
-        let skip = core::mem::take(&mut self.retry_skip).min(count);
-        self.rotate_later(skip);
-        let rest = count - skip;
-        for done in 0..rest {
+        let todo = match core::mem::take(&mut self.retry_left) {
+            0 => count,
+            left => left.min(count),
+        };
+        for done in 0..todo {
             if !self.may_begin() {
-                // Those not prepared again go behind those that were: the list keeps its
-                // order of arrival, and the next pass begins where this one stopped. An end
-                // applied meanwhile that gave something back makes them all due again.
-                let left = rest - done;
-                self.rotate_later(left);
-                self.retry_skip = if self.retry_due {
-                    0
-                } else {
-                    registry.later.len().saturating_sub(left)
-                };
                 self.retry_due = true;
-                return;
+                self.retry_left = todo - done;
+                return true;
             }
             let Some(envelope) = registry.later.pop() else {
                 break;
@@ -1740,7 +1743,13 @@ impl ServicePass<'_> {
                 Some(decl) => self.prepare(envelope, decl),
                 None => self.lost(envelope),
             }
+            if self.retry_due {
+                // Due again from the first: those not reached go behind, in their order.
+                self.rotate_later(todo - done - 1);
+                return false;
+            }
         }
+        false
     }
 
     /// Moves the first `count` commands of `later` behind the others, in their order.

@@ -6,7 +6,7 @@
 
 use core::any::{Any, TypeId};
 use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 use t3dd_base::{HostKind, HostProfile, KnownModule, MonotonicClock, SessionSeed, TrackId};
@@ -223,9 +223,9 @@ pub struct Registry {
     /// The preparations due again, not played before the deadline of the last pass: played
     /// at the next.
     pub(crate) retry_carried: AtomicBool,
-    /// How many commands at the head of `later` the retry the deadline cut prepared again
-    /// already: the next pass passes over them and goes on from the first after.
-    pub(crate) retry_done: core::sync::atomic::AtomicUsize,
+    /// How many commands at the head of `later` the retry the deadline cut has still to
+    /// prepare again: the next pass goes on from there, nothing turned.
+    pub(crate) retry_left: AtomicUsize,
     /// A newer prepared command held back at the head of the global queue by a retry the
     /// deadline cut: taken first at the next pass, after the retry. One place.
     pub(crate) global_front: BoundedQueue<Box<Envelope>>,
@@ -236,7 +236,7 @@ pub struct Registry {
     /// starts held), how many of the elements at its head were counted already in
     /// `deferred_by_budget`: an element left over several passes is counted once. Read and
     /// written by node S2 only.
-    pub(crate) left_counted: [core::sync::atomic::AtomicUsize; 3],
+    pub(crate) left_counted: [AtomicUsize; 3],
     /// What wakes the conductor when global work comes (`set_service_waker`): none by
     /// default.
     pub(crate) service_waker: OnceLock<Box<dyn ServiceWaker>>,
@@ -248,7 +248,7 @@ pub struct Registry {
     /// it, never lost.
     pub(crate) overflow: std::sync::Mutex<std::collections::VecDeque<Box<Envelope>>>,
     /// How many envelopes wait in `overflow`: the endpoint takes its lock only then.
-    pub(crate) overflowed: core::sync::atomic::AtomicUsize,
+    pub(crate) overflowed: AtomicUsize,
     /// Jobs asleep until a step of the main track: woken by its boundary.
     pub(crate) sleepers: BoundedQueue<(crate::ids::JobId, TrackId, u64)>,
     /// The jobs the runner refused to take again, waiting for the service to end them:
@@ -605,7 +605,7 @@ impl RegistryBuilder {
             room_wanted: AtomicBool::new(false),
             room_made: AtomicBool::new(false),
             retry_carried: AtomicBool::new(false),
-            retry_done: core::sync::atomic::AtomicUsize::new(0),
+            retry_left: AtomicUsize::new(0),
             global_front: BoundedQueue::new(NonZeroUsize::MIN),
             service_passes: AtomicU64::new(0),
             left_counted: Default::default(),
@@ -615,7 +615,7 @@ impl RegistryBuilder {
             sleepers: BoundedQueue::new(capacity(self.settings.job_max_running)),
             refused: BoundedQueue::new(capacity(self.settings.job_max_running)),
             overflow: std::sync::Mutex::new(std::collections::VecDeque::new()),
-            overflowed: core::sync::atomic::AtomicUsize::new(0),
+            overflowed: AtomicUsize::new(0),
             waker: OnceLock::new(),
             runner: OnceLock::new(),
             storage,

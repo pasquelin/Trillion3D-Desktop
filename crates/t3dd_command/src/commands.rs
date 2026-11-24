@@ -546,7 +546,8 @@ mod declared {
     pub struct CallsArgs {
         /// The record read: a track's, or the global commands'.
         pub scope: CallsScope,
-        /// The track; the main one when absent. Not read for the global commands.
+        /// The track; the main one when absent. Refused with the global record
+        /// (`scope = global`).
         #[reflect(range(0..=65_535))]
         pub track: Option<u32>,
         /// The calls after this number of the record (`next` of a previous page).

@@ -390,6 +390,8 @@ struct ToolSlot {
     slices: u32,
     /// The values of `gi.import` whose end applied played its first slice.
     imported: Vec<i64>,
+    /// Until when, on the clock of the registry, the preparation of `SLOW_TO_PREPARE` lasts.
+    slow_until: u64,
     /// The count of the states `gi.save_as` hands on, dropped: one per host test.
     witnesses: &'static core::sync::atomic::AtomicUsize,
 }
@@ -409,10 +411,14 @@ const WRITES_NOTHING: i64 = 100;
 const ANSWERS_PENDING: i64 = 11;
 /// The value whose preparation always waits: what it needs never comes.
 const WAITS_ALWAYS: i64 = 13;
-/// The value whose preparation takes long, and then waits.
+/// The value whose preparation lasts until past the deadline a test wrote (`slow_until`),
+/// and then waits.
 const SLOW_TO_PREPARE: i64 = 17;
-/// How long it takes, in milliseconds: past any deadline a test gives a pass.
-const SLOW_PREPARE_MS: u64 = 100;
+/// The budget a test gives the pass that the slow preparation outlasts, in nanoseconds: wide,
+/// so that a busy machine still begins the retry before it ends.
+const SLOW_PASS_BUDGET_NS: u64 = 500_000_000;
+/// How often the slow preparation looks at the clock.
+const SLOW_POLL: std::time::Duration = std::time::Duration::from_millis(1);
 
 /// What a preparation hands on: the tool it took (none in a dry run), and the value.
 struct Handed {
@@ -448,14 +454,21 @@ fn gi_write_prepare(
     if value == WARNS {
         ctx.site().warn(codes::DUPLICATE);
     }
+    if value == SLOW_TO_PREPARE {
+        let until = ctx.with_module_state::<ToolSlot, _>(|slot| {
+            slot.prepares.push(value);
+            slot.slow_until
+        })?;
+        // Past the deadline of its pass: the retry is cut after it.
+        while ctx.site().registry().clock.now().0 <= until {
+            std::thread::sleep(SLOW_POLL);
+        }
+        return Ok(Prepared::Later);
+    }
     let dry_run = ctx.site().dry_run();
     let taken = ctx.with_module_state::<ToolSlot, _>(|slot| {
         slot.prepares.push(value);
         if value == WAITS_ALWAYS {
-            return None;
-        }
-        if value == SLOW_TO_PREPARE {
-            std::thread::sleep(std::time::Duration::from_millis(SLOW_PREPARE_MS));
             return None;
         }
         if dry_run {
@@ -783,6 +796,7 @@ impl Prepared3 {
             prepares: Vec::new(),
             slices: 0,
             imported: Vec::new(),
+            slow_until: 0,
             witnesses,
         }));
         let mut source = interface();
@@ -2201,7 +2215,11 @@ fn newer_prepared_command_waits_for_a_retry_the_deadline_cut() -> Outcome {
     host.runner.run_once(&host.registry);
     let newer = host.save(3, false)?;
     host.main.step(&host.registry);
-    let deadline = t3dd_base::Nanos(host.registry.clock.now().0 + SLOW_PREPARE_MS * 500_000);
+    let deadline = t3dd_base::Nanos(host.registry.clock.now().0 + SLOW_PASS_BUDGET_NS);
+    host.lent
+        .resource::<ToolSlot>()
+        .ok_or("the tool slot")?
+        .slow_until = deadline.0;
     crate::boundary::apply_global_writes(
         &host.registry,
         crate::boundary::GlobalInput {
@@ -2225,10 +2243,61 @@ fn newer_prepared_command_waits_for_a_retry_the_deadline_cut() -> Outcome {
         host.prepares()?,
         [1, SLOW_TO_PREPARE, 2, SLOW_TO_PREPARE, 2, 3]
     );
+    // Waiting at the head over two passes, the newer one is counted once.
+    assert_eq!(deferred(&host.registry), 1);
     let out = drain(&host.registry);
     assert_eq!(answer_of(&out, waiting)?.status, Status::Pending);
     assert!(answer_of(&out, newer).is_err());
     assert!(!host.registry.global_work());
+    Ok(())
+}
+
+#[test]
+fn retry_due_again_is_no_cut() -> Outcome {
+    let mut host = Prepared3::with(
+        &settings_with(|values| values.outbound_capacity = 1),
+        false,
+        &WITNESSES_UNCOUNTED,
+    )?;
+    // Every job refused: an end applied in the retry itself gives the tool back again.
+    host.registry.set_runner(Box::new(RefusingRunner));
+    // The holder's job waits for room for its `pending`, the tool with it; a caller that
+    // follows its job waits for the tool.
+    fill_the_place_out(&host)?;
+    host.save(1, false)?;
+    let request = CallRequest::json("gi.save", "{\"value\":2}").wait(60_000);
+    let follower = queued(host.registry.call(&mut host.source, request))?;
+    host.lot();
+    assert_eq!(
+        (host.registry.held_starts.len(), host.registry.later.len()),
+        (1, 1)
+    );
+    // Room made, and a newer prepared command, with budget: the holder starts, is refused,
+    // gives the tool back; the follower takes it, is refused, gives it back during the retry.
+    host.registry.take_outbound().ok_or("the filler")?;
+    let newer = host.save(3, false)?;
+    let report = host.lot();
+    // No cut: the newer one is prepared in the same pass, nothing left by the budget.
+    assert_eq!(report.deferred_by_budget, 0);
+    assert_eq!(deferred(&host.registry), 0);
+    assert!(host.registry.global_front.is_empty());
+    assert_eq!(host.prepares()?, [1, 2, 2, 3]);
+    // Each applied in this pass: the follower with its failure, the newer one at its start.
+    let pass = host.registry.global_calls_page(0, usize::MAX).calls;
+    let last_pass = pass.last().map_or(0, |entry| entry.pass);
+    let applied: Vec<_> = pass
+        .iter()
+        .filter(|entry| entry.pass == last_pass)
+        .map(|entry| (entry.invocation(), entry.status))
+        .collect();
+    assert!(
+        applied.contains(&(follower, Status::Failed as u8)),
+        "{applied:?}"
+    );
+    assert!(
+        applied.contains(&(newer, Status::Pending as u8)),
+        "{applied:?}"
+    );
     Ok(())
 }
 
