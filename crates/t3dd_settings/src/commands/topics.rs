@@ -39,7 +39,8 @@ pub static SETTING_CHANGED: TopicDecl = TopicDecl {
     payload: PAYLOAD,
 };
 
-/// A value began or ended to wait for the reload of its target: `{name, target, state}`.
+/// A value began or ended to wait for the reload of its target: `{name, target, state}`, the
+/// target being the context that waits, and the moment it waits for.
 pub static PENDING_CHANGED: TopicDecl = TopicDecl {
     name: "setting.pending.changed",
     summary: "A value began or ended to wait for its target to reload.",
@@ -249,60 +250,83 @@ pub(crate) enum PendingState {
     Ended = 1,
 }
 
-/// The words of `setting.pending.changed`: the setting (none when a reload ends the wait of
-/// several), the state, the kind of the target, the count of values, and the world, output
-/// or profile that waits (`EventTarget::word`, 0 for the common value or a reload).
+/// The words of `setting.pending.changed`: the setting, the state, the moment its value waits
+/// for, and the world, output or profile that waits (`EventTarget::word`, 0 for the common
+/// value). An end by a reload is said once per value, with its context, as every other end.
 pub(crate) fn pending_words(
-    (key, place): (Option<SettingKey>, u64),
+    (key, place): (SettingKey, u64),
     state: PendingState,
     target: ReloadTarget,
-    count: u32,
 ) -> Words {
-    let target = match target {
-        ReloadTarget::Resource(_) => 0,
-        ReloadTarget::Scene => 1,
-        ReloadTarget::Module => 2,
-        ReloadTarget::Host => 3,
-    };
     [
-        key.map_or(u64::MAX, |key| u64::from(key.0)),
+        u64::from(key.0),
         state as u64,
-        target,
-        u64::from(count),
+        WaitMoment::of(target) as u64,
+        0,
         place,
         0,
     ]
 }
 
+/// The moment a value waits for, as `setting.pending.changed` says it: the resource named is
+/// read again by the command that lists the waits.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WaitMoment {
+    /// A resource is loaded again.
+    Resource = 0,
+    /// The scene is loaded again.
+    Scene = 1,
+    /// The module is loaded again.
+    Module = 2,
+    /// The program restarts.
+    Program = 3,
+}
+
+impl WaitMoment {
+    /// The moment of `target`.
+    fn of(target: ReloadTarget) -> Self {
+        match target {
+            ReloadTarget::Resource(_) => Self::Resource,
+            ReloadTarget::Scene => Self::Scene,
+            ReloadTarget::Module => Self::Module,
+            ReloadTarget::Host => Self::Program,
+        }
+    }
+}
+
 /// `setting.pending.changed`, read back from its words.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct PendingChangedEvent {
-    /// The setting; `None` when a reload ends the wait of several.
-    pub key: Option<SettingKey>,
+    /// The setting.
+    pub key: SettingKey,
     /// Whether the wait ended (`false`: it began).
     pub ended: bool,
-    /// The count of values: 1 for one setting, those a reload applies otherwise.
-    pub count: u32,
-    /// The world, output or profile that waits; `None` for the common value or a reload.
+    /// The moment the value waits for.
+    pub moment: WaitMoment,
+    /// The world, output or profile that waits; `None` for the common value.
     pub target: Option<EventTarget>,
 }
 
 impl PendingChangedEvent {
     /// The event of `words`; `None` for words of another topic.
     pub fn from_words(words: &[u64]) -> Option<Self> {
-        let [key, state, _, count, place, _] = *words else {
+        let [key, state, moment, _, place, _] = *words else {
             return None;
         };
         Some(Self {
-            key: (key != u64::MAX)
-                .then(|| u32::try_from(key).ok().map(SettingKey))
-                .flatten(),
+            key: SettingKey(u32::try_from(key).ok()?),
             ended: match state {
                 0 => false,
                 1 => true,
                 _ => return None,
             },
-            count: u32::try_from(count).ok()?,
+            moment: match moment {
+                0 => WaitMoment::Resource,
+                1 => WaitMoment::Scene,
+                2 => WaitMoment::Module,
+                3 => WaitMoment::Program,
+                _ => return None,
+            },
             target: EventTarget::of_word(place),
         })
     }

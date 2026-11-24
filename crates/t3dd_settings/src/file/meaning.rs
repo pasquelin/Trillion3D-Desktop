@@ -128,13 +128,15 @@ impl<'i> ValueReader<'i> {
         SettingKind::of_field(field)
     }
 
-    /// The refusal of the value just read for the setting per key `key`, declared by `decl`
-    /// in `set` and holding `kind`, when it lies out of the bounds of its list, at `span`;
-    /// `None` within them.
+    /// The refusal of the value just read at `slot` for the setting per key `key`, declared by
+    /// `decl` in `set` and holding `kind`, when it lies out of the bounds of its list, at
+    /// `span`; `None` within them. Only the value read is checked, against the bounds the list
+    /// gives each of its items: a key refused before never refuses this one, and reading N keys
+    /// costs N checks.
     fn keyed_bounds(
         &mut self,
         (set, key, decl): (&'static SettingSetDecl, SettingKey, &'static SettingDecl),
-        kind: Option<SettingKind>,
+        (slot, kind): (usize, Option<SettingKind>),
         span: TextSpan,
         item: &'static TypeDesc,
     ) -> Option<ValueError> {
@@ -144,7 +146,7 @@ impl<'i> ValueReader<'i> {
         for rank in decl.path {
             list = list.field(usize::try_from(*rank).ok()?)?;
         }
-        let error = t3dd_reflect::check_bounds(field, list).err()?;
+        let error = t3dd_reflect::check_bounds(field, list.field(slot)?).err()?;
         Some(value_error(
             &ReadError {
                 error,
@@ -267,11 +269,14 @@ impl<'i> ValueReader<'i> {
             return None;
         }
         // The bounds of a setting per key lie on its list of keys, never on the item read
-        // alone: the list is checked whole, the other keys at their defaults.
-        if slot.is_some()
-            && let Some(error) = self.keyed_bounds((set, key, decl), kind, span, root_desc)
+        // alone: the value read is checked against them, and put back to its default when
+        // refused, so that nothing of it stays in the set of the reading.
+        if let Some(at) = slot
+            && let Some(error) =
+                self.keyed_bounds((set, key, decl), (at as usize, kind), span, root_desc)
         {
             errors.push(error);
+            self.start_from_default(set, field, slot);
             return None;
         }
         let target = self.set_of(set)?;

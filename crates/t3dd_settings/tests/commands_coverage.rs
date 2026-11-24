@@ -107,8 +107,12 @@ fn declaration_lacks(registry: &SettingsRegistry, key: SettingKey) -> Vec<&'stat
     {
         lacks.push("a group of one segment, or `group = none`");
     }
-    // A setting fixed by the build is in no file: it has no source to write.
+    // A setting fixed by the build is in no file: it has no source to write, and must say
+    // none; any other has one at least.
     let built = matches!(decl.takes_effect, TakesEffect::Build { .. });
+    if built && decl.sources.has_writable_source() {
+        lacks.push("no source: it is fixed by the build");
+    }
     if !built && !decl.sources.has_writable_source() {
         lacks.push("a source besides its default");
     }

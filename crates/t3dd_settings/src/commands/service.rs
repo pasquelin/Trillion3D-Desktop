@@ -193,10 +193,6 @@ impl SettingsService {
     pub fn apply(&mut self, invocation: u64, entry: SettingsEntry) -> ReplyOutcome {
         self.open_pass();
         let user = user_target(&entry);
-        let reload = match &entry {
-            SettingsEntry::Reloaded(reloaded) => Some(reloaded.target),
-            _ => None,
-        };
         let file = match &entry {
             SettingsEntry::SwapSource(prepared) => Some((
                 prepared.layer,
@@ -223,14 +219,6 @@ impl SettingsService {
             ReplyOutcome::Cleared(Ok(cleared)) if cleared.removed > 0 => {
                 if let Some(profiles) = user {
                     self.mark_users(profiles);
-                }
-            }
-            ReplyOutcome::Reloaded { applied } if *applied > 0 => {
-                if let Some(target) = reload {
-                    self.note(
-                        self.listened.pending,
-                        pending_words((None, 0), PendingState::Ended, target, *applied),
-                    );
                 }
             }
             ReplyOutcome::Swapped(swapped) => {
@@ -458,7 +446,7 @@ impl SettingsService {
                 PendingState::Ended
             };
             let word = place_word(&mut self.last_place, place);
-            self.note(topic, pending_words((Some(key), word), state, target, 1));
+            self.note(topic, pending_words((key, word), state, target));
         }
         self.waits.clear();
     }

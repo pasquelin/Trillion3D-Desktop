@@ -144,8 +144,8 @@ const fn bounded_u32(name: &'static str, min: u64, max: u64, unit: Unit) -> Fiel
 
 const REGISTRY_FIELDS: &[FieldDesc] = &[
     FieldDesc::of::<bool>("author_files").with_texts(&FieldTexts::documented(
-        "Whether this build reads and edits the files of the author, in TOML. Off in a shipped \
-         game, which reads only its cooked table and the file of the player.",
+        "Whether this build reads and edits the author's TOML files. Off in a shipped game, \
+         which reads only its prepared table and the player's file.",
     )),
     bounded_u32("max_text_bytes", 16, 1_048_576, Unit::Byte).with_texts(&FieldTexts::documented(
         "The longest text a setting holds; a longer text is data, not a setting.",
@@ -160,8 +160,8 @@ const REGISTRY_FIELDS: &[FieldDesc] = &[
     ),
     FieldDesc::of::<ProfileLimitPolicy>("profile_limit_policy").with_texts(
         &FieldTexts::documented(
-            "What happens to a value of a profile beyond a limit of the device: brought to the \
-             limit with a warning, or refused.",
+            "What happens to a profile value beyond a device limit: brought to the limit with a \
+             warning, or refused.",
         ),
     ),
     bounded_u32(
@@ -180,8 +180,8 @@ const REGISTRY_FIELDS: &[FieldDesc] = &[
     ),
     bounded_u32("fact_settle_ms", 0, 60_000, Unit::Millisecond).with_texts(
         &FieldTexts::documented(
-            "How long a fact that gives means back must stay before it applies; a fact that \
-             takes means applies at once.",
+            "How long a fact that gives back resources (more cores, more memory) must hold \
+             before it applies; a fact that takes resources away applies at once.",
         ),
     ),
     bounded_u32(
@@ -191,12 +191,12 @@ const REGISTRY_FIELDS: &[FieldDesc] = &[
         Unit::Count("count(fields)"),
     )
     .with_texts(&FieldTexts::documented(
-        "The fields of a version a buffer of one world holds without growing.",
+        "How many changed fields the buffer of one world holds without growing.",
     )),
     bounded_u32("freeze_warn_ms", 1, 60_000, Unit::Millisecond).with_texts(
         &FieldTexts::documented(
-            "Past this time, the journal names the slow steps of the freeze of the registry. A \
-             threshold of warning, not a budget.",
+            "Past this time, the journal names the slow steps of building the settings registry. \
+             A warning threshold, not a budget.",
         ),
     ),
     FieldDesc::of::<bool>("event_values").with_texts(&FieldTexts::documented(
@@ -370,7 +370,10 @@ const REGISTRY_SETTINGS: &[SettingDecl] = &[
         ..registry_setting(
             "setting.author_files",
             &[0],
-            DefaultOrigin::Measure("bench/resultats/P1/prep-reglages-formats.json"),
+            DefaultOrigin::Measure(
+                "reading the author's TOML files against reading the prepared table \
+                 (bench/resultats/P1/prep-reglages-formats.json)",
+            ),
         )
     },
     SettingDecl {

@@ -33,7 +33,7 @@ pub use declared::{
 pub use service::{SettingsService, UserSave};
 pub use topics::{
     EventTarget, FACT_CHANGED, FILE_CHANGED, PENDING_CHANGED, PendingChangedEvent, SETTING_CHANGED,
-    SettingChangedEvent, SettingEventWords, TOPICS,
+    SettingChangedEvent, SettingEventWords, TOPICS, WaitMoment,
 };
 pub use work::{
     FileMerge, FileMigration, SCHEMA_PATH, SchemaFile, merge_files, migrate_file, schema_file,

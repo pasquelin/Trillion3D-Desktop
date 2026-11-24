@@ -60,7 +60,7 @@
 //! | `default = derived(rule, reads = ["fact", "domain.setting", "family.*"])` | a pure rule on the facts and on other settings, `fn(&FactView) -> SettingValue`; the `Default` of the set holds the rule's value on a machine that tells nothing, or the `Default` of the field's type when the rule gives a value of another kind (the type implements `Default`) |
 //! | `machine = none` | the right value does not depend on the machine (DEC-105) |
 //! | `origin = "<kind>: <text>"` | `measure`, `trillion3d`, `standard`, `fact`, `reasoning` or `to_measure`, required |
-//! | `sources = "project, platform, scene, user, session"` | the sources that may give a value, one at least, required |
+//! | `sources = "project, platform, scene, user, session"` | the sources that may give a value, one at least, required; none for a setting fixed by the build (`takes_effect = build(…)`), which no file sets |
 //! | `writer = player` or `writer = author` | who may change it in a shipped game, required |
 //! | `scope = global`, `track`, `output` or `user` | one value for what; `global` when not said |
 //! | `simulation` | the value changes the result of the simulation: `scope = track` (DEC-136) |
@@ -82,7 +82,7 @@
 //! # Refused
 //!
 //! At the expansion, each refusal naming the setting and the rule: a field without
-//! description, default, origin, sources or writer; a fixed default without `machine = none`
+//! description, default, origin, sources (but one fixed by the build) or writer; a fixed default without `machine = none`
 //! (DEC-105); the source `scene` without `scope = track`, or with `scope = user`; `simulation`
 //! without `scope = track` (DEC-136); a setting `debug.*` marked `simulation` (DEC-144); a
 //! setting `editor.*` with the sources `project`, `platform` or `scene`

@@ -449,9 +449,15 @@ fn annotate(
     if let DefaultRule::Derived { reads, .. } = decl.default {
         map.insert("x-t3dd-default-reads".to_owned(), json!(reads));
     }
+    // Why the default is what it is, for a person, and the kind of its origin, for a tool:
+    // never a path of a document of work, which the project of the author has not.
     map.insert(
         "x-t3dd-default-origin".to_owned(),
-        Value::from(origin_text(decl.origin)),
+        Value::from(origin_phrase(decl.origin)),
+    );
+    map.insert(
+        "x-t3dd-default-origin-kind".to_owned(),
+        Value::from(origin_kind(decl.origin)),
     );
     map.insert(
         "x-t3dd-machine".to_owned(),
@@ -529,17 +535,16 @@ fn annotate(
     }
 }
 
-/// The text of the origin of a default, as a declaration writes it.
-fn origin_text(origin: DefaultOrigin) -> String {
-    let (kind, text) = match origin {
-        DefaultOrigin::Measure(text) => ("measure", text),
-        DefaultOrigin::Trillion3d(text) => ("trillion3d", text),
-        DefaultOrigin::Standard(text) => ("standard", text),
-        DefaultOrigin::Fact(text) => ("fact", text),
-        DefaultOrigin::Reasoning(text) => ("reasoning", text),
-        DefaultOrigin::ToMeasure(text) => ("to_measure", text),
-    };
-    format!("{kind}: {text}")
+/// The kind of the origin of a default, as a declaration writes it.
+fn origin_kind(origin: DefaultOrigin) -> &'static str {
+    match origin {
+        DefaultOrigin::Measure(_) => "measure",
+        DefaultOrigin::Trillion3d(_) => "trillion3d",
+        DefaultOrigin::Standard(_) => "standard",
+        DefaultOrigin::Fact(_) => "fact",
+        DefaultOrigin::Reasoning(_) => "reasoning",
+        DefaultOrigin::ToMeasure(_) => "to_measure",
+    }
 }
 
 /// The moment a value takes effect, as the schema says it.
@@ -714,7 +719,7 @@ pub fn settings_manual(catalog: &SettingsCatalog) -> String {
             notes.push_str(&format!(
                 "- `{name}`: {} Why this default: {}\n",
                 description.split_whitespace().collect::<Vec<_>>().join(" "),
-                origin_phrase(text("x-t3dd-default-origin"))
+                text("x-t3dd-default-origin")
             ));
         }
         out.push('\n');
@@ -797,14 +802,14 @@ fn unit_text(unit: &str) -> &str {
     }
 }
 
-/// Why a default is what it is, for a person, from the origin the declaration gives. A default
-/// still to be measured, measured, or taken from the web engine says so without naming the
-/// work behind it; the other origins are an explanation already, but never a path of a
-/// document of work, which a person has not.
-fn origin_phrase(origin: &str) -> String {
-    let (kind, text) = origin.split_once(": ").unwrap_or(("", origin));
+/// Why a default is what it is, for a person, from the origin the declaration gives: the one
+/// text the schema and the manual give. A default still to be measured, or taken from the web
+/// engine, says so without naming the work behind it; a measure says what was measured; the
+/// other origins are an explanation already. Never a path of a document of work, which a
+/// person has not: a part in brackets that names one goes, and a text left with one gives way
+/// to a sentence of its kind.
+fn origin_phrase(origin: DefaultOrigin) -> String {
     let sentence = |text: &str| {
-        let text = text.trim();
         if text.ends_with('.') {
             String::from(text)
         } else {
@@ -812,26 +817,47 @@ fn origin_phrase(origin: &str) -> String {
         }
     };
     let said = |text: &str, otherwise: &str| {
-        if names_work(text) || text.trim().is_empty() {
-            String::from(otherwise)
-        } else {
-            sentence(text)
-        }
+        without_work(text).map_or_else(|| String::from(otherwise), |text| sentence(&text))
     };
-    match kind {
-        "to_measure" => String::from("a first choice, to be measured."),
-        "measure" => String::from("the value the benchmarks of the engine found best."),
-        "trillion3d" => String::from("chosen from the experience of the web engine."),
-        "fact" => match text.split_once(": ") {
-            Some((fact, why)) if !names_work(why) => {
-                format!("it follows the machine (`{fact}`): {}", sentence(why))
-            }
-            Some((fact, _)) => format!("it follows the machine (`{fact}`)."),
+    match origin {
+        DefaultOrigin::ToMeasure(_) => String::from("a first choice, to be measured."),
+        DefaultOrigin::Measure(text) => match without_work(text) {
+            Some(what) => format!("measured, {}", sentence(&what)),
+            None => String::from("the value the benchmarks of the engine found best."),
+        },
+        DefaultOrigin::Trillion3d(_) => {
+            String::from("chosen from the experience of the web engine.")
+        }
+        DefaultOrigin::Fact(text) => match text.split_once(": ") {
+            Some((fact, why)) => match without_work(why) {
+                Some(why) => format!("it follows the machine (`{fact}`): {}", sentence(&why)),
+                None => format!("it follows the machine (`{fact}`)."),
+            },
             None => format!("it follows the machine (`{}`).", text.trim()),
         },
-        "standard" => said(text, "a standard value."),
-        _ => said(text, "a reasoned choice."),
+        DefaultOrigin::Standard(text) => said(text, "a standard value."),
+        DefaultOrigin::Reasoning(text) => said(text, "a reasoned choice."),
     }
+}
+
+/// `text` without its parts in brackets that name a document of work, trimmed; `None` when
+/// nothing is left, or when what is left still names one.
+fn without_work(text: &str) -> Option<String> {
+    let mut kept = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('(') {
+        let Some(close) = rest[open..].find(')').map(|close| open + close) else {
+            break;
+        };
+        kept.push_str(&rest[..open]);
+        if !names_work(&rest[open..=close]) {
+            kept.push_str(&rest[open..=close]);
+        }
+        rest = &rest[close + 1..];
+    }
+    kept.push_str(rest);
+    let kept = kept.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!kept.is_empty() && !names_work(&kept)).then_some(kept)
 }
 
 /// Whether `text` names a document of work: a path of the repository or of a file.

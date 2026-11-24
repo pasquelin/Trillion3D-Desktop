@@ -62,9 +62,10 @@ pub(crate) struct Pass {
     /// `setting.pending.changed`. Kept until taken, from one pass to the next: the end of a
     /// wait said outside a pass (a context removed) is not lost.
     waits: Vec<Wait>,
-    /// The count of the changes of common values, over every pass: a copy of a context that
-    /// saw the same count holds every common value already.
-    common_changes: u64,
+    /// The furthest position of `touched` a context caught up to in the pass: a common value
+    /// changed again before it moves to the end of the list, so that the contexts caught up
+    /// past it take it again, and nothing else.
+    caught_max: usize,
     /// Whether the last write posed an entry its source did not hold (a new entry, or a new
     /// value): the file of the player then has something new to write.
     entry_changed: bool,
@@ -85,6 +86,11 @@ fn follows_rule(position: Position) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether the value listed at `listed` belongs to the context `gone`.
+fn of_gone(listed: &Option<(SettingKey, Ctx)>, gone: Ctx) -> bool {
+    matches!(listed, Some((_, ctx)) if *ctx == gone)
 }
 
 /// What becomes of the wait of a value whose effective value changed: the decision of
@@ -139,7 +145,10 @@ impl SettingsRegistry {
                 outcome,
             });
         }
-        self.close_pass(out)
+        let version = self.close_pass(out);
+        // Without the service, nobody takes the waits: they go with the batch.
+        self.pass.waits.clear();
+        version
     }
 
     /// Opens the pass of a service batch, at `now`, `subscribed` when `setting.changed` has a
@@ -442,24 +451,30 @@ impl SettingsRegistry {
                 expected: plan.kind,
             })?
             .clone_set();
-        // The copy of a context, as `check_value` reads it: with the common values of the pass.
+        // The copy of a context, as `check_value` reads it: with the common values the pass
+        // listed since the context caught up; nothing when it is up to date.
         let scope = match ctx {
             Ctx::Track(_) => Some(Scope::Track),
             Ctx::Output(_) => Some(Scope::Output),
             Ctx::User(_) => Some(Scope::User),
             Ctx::Common => None,
         };
-        let in_context = self
+        let since = self
             .context(ctx)
-            .is_some_and(|context| context.references.iter().any(|(held, _)| *held == plan.set));
-        if let Some(scope) = scope.filter(|_| in_context && !self.touched.is_empty()) {
+            .filter(|context| context.references.iter().any(|(held, _)| *held == plan.set))
+            .and_then(|context| self.touched.get(context.caught..))
+            .filter(|since| !since.is_empty());
+        if let (Some(scope), Some(since)) = (scope, since) {
             let mut leaving = Vec::new();
+            let mut copies = [(plan.set, copy)];
             catch_up(
-                &mut *copy,
-                (plan.set, scope),
-                (&self.touched, &self.settings, &self.pending, &self.common),
+                &mut copies,
+                scope,
+                (since, &self.settings, &self.pending, &self.common),
                 &mut leaving,
             );
+            let [(_, caught)] = copies;
+            copy = caught;
         }
         check_on_reference(&mut *copy, &plan, value, (true, check)).0
     }
@@ -1613,6 +1628,11 @@ impl SettingsRegistry {
                     .is_none_or(|wanted| track.is_none_or(|id| id == wanted));
             if matches {
                 let pending = self.pending.swap_remove(at);
+                // The end of this wait, with the context that waited.
+                let place = self.target_of(pending.ctx);
+                self.pass
+                    .waits
+                    .push((pending.key, place, false, pending.target));
                 self.touch(pending.key, pending.ctx);
                 release(pending.running, out);
                 applied += 1;
@@ -1918,31 +1938,36 @@ impl SettingsRegistry {
     /// The running value of `key` in `ctx` changed: it is written into the reference of its
     /// set at once, so that what reads the state in the pass (a write that checks its
     /// combination, a world born in the pass) sees it, and `key` is listed among the values to
-    /// publish, once. Listed already before a context born since, it moves after that birth:
-    /// its former entry empties, and every context takes it once.
+    /// publish, once. Listed already before a context born since, or, for a common value,
+    /// before the position a context caught up to, it moves to the end: its former entry
+    /// empties, and every context takes it once.
     fn touch(&mut self, key: SettingKey, ctx: Ctx) {
         self.settle_reference(key, ctx);
-        if self.ctx_for(key, ctx) == Ctx::Common {
-            self.pass.common_changes += 1;
-        }
+        let common = self.ctx_for(key, ctx) == Ctx::Common;
+        let end = self.touched.len();
+        // Moved past this position: a context born after it, or caught up past it.
+        let born_at = self.pass.born.last().map_or(0, |&(_, before)| before);
+        let past = if common {
+            born_at.max(self.pass.caught_max)
+        } else {
+            born_at
+        };
         let Some(held) = self.resolved_at_mut(key, ctx) else {
             return;
         };
-        if !held.touched {
-            held.touched = true;
-            self.touched.push(Some((key, ctx)));
-            return;
-        }
-        let Some(&(_, born_at)) = self.pass.born.last() else {
-            return;
-        };
-        let listed = self
-            .touched
-            .get(..born_at)
-            .and_then(|before| before.iter().rposition(|entry| *entry == Some((key, ctx))));
-        if let Some(at) = listed {
-            self.touched[at] = None;
-            self.touched.push(Some((key, ctx)));
+        match held.listed {
+            None => {
+                held.listed = u32::try_from(end).ok();
+                self.touched.push(Some((key, ctx)));
+            }
+            Some(at) if (at as usize) < past => {
+                held.listed = u32::try_from(end).ok();
+                if let Some(entry) = self.touched.get_mut(at as usize) {
+                    *entry = None;
+                }
+                self.touched.push(Some((key, ctx)));
+            }
+            Some(_) => {}
         }
     }
 
@@ -2001,10 +2026,11 @@ impl SettingsRegistry {
 
     /// Writes into the copies the context `ctx` holds the common values the pass changed
     /// since they last caught up: a check in the context sees the earlier entries of the pass,
-    /// as a check on the common reference does. Nothing when no common value changed since:
-    /// a run of writes in a context catches up once.
+    /// as a check on the common reference does. Only what was listed since is read: a run of
+    /// writes in a context catches up once, and writes alternated with common changes catch up
+    /// each change once.
     fn catch_up_copy(&mut self, ctx: Ctx) {
-        let changes = self.pass.common_changes;
+        let end = self.touched.len();
         let Self {
             touched,
             settings,
@@ -2014,6 +2040,7 @@ impl SettingsRegistry {
             outputs,
             users,
             leaving,
+            pass,
             ..
         } = self;
         let (contexts, scope, at) = match ctx {
@@ -2025,18 +2052,18 @@ impl SettingsRegistry {
         let Some(context) = contexts.get_mut(at) else {
             return;
         };
-        if context.seen == changes {
+        if context.caught >= end {
             return;
         }
-        context.seen = changes;
-        for (set, copy) in &mut context.references {
-            catch_up(
-                &mut **copy,
-                (*set, scope),
-                (touched, settings, pending, common),
-                leaving,
-            );
-        }
+        let since = touched.get(context.caught..).unwrap_or_default();
+        catch_up(
+            &mut context.references,
+            scope,
+            (since, settings, pending, common),
+            leaving,
+        );
+        context.caught = end;
+        pass.caught_max = pass.caught_max.max(end);
     }
 
     /// Whether the context `ctx` was born in the pass after the value listed at `entry` was
@@ -2071,7 +2098,7 @@ impl SettingsRegistry {
                 continue;
             };
             if let Some(held) = self.resolved_at_mut(key, ctx) {
-                held.touched = false;
+                held.listed = None;
             }
             self.publish_one(key, ctx, (number, entry), &mut deltas, out);
         }
@@ -2089,15 +2116,15 @@ impl SettingsRegistry {
                 );
             }
         }
-        let changes = self.pass.common_changes;
+        self.pass.caught_max = 0;
         for context in self
             .tracks
             .iter_mut()
             .chain(self.outputs.iter_mut())
             .chain(self.users.iter_mut())
         {
-            // Every copy holds every common value of the pass now.
-            context.seen = changes;
+            // Every copy holds every common value of the pass now; the list starts again.
+            context.caught = 0;
             if let Some(at) = context.delta.take()
                 && let Some(tick) = context.apply_at.take()
                 && let Some(delta) = deltas.get_mut(at)
@@ -2167,7 +2194,7 @@ impl SettingsRegistry {
                             continue;
                         }
                         if copies {
-                            self.copy_common(make(at), (set, field, key_slot), &value);
+                            self.copy_common(make(at), (set, field, key_slot), &value, entry);
                         }
                         self.push_delta(
                             make(at),
@@ -2191,16 +2218,16 @@ impl SettingsRegistry {
         }
     }
 
-    /// Writes `value`, the running common value of a field of `set` the pass changed, into the
-    /// copy the context `ctx` holds of the set, if it holds one: once per pass, at its
-    /// publication (`publish_one`).
+    /// Writes `value`, the running common value of a field of `set` the pass listed at `entry`,
+    /// into the copy the context `ctx` holds of the set, if it holds one: once per pass, at
+    /// its publication (`publish_one`), unless the context caught up past it already.
     fn copy_common(
         &mut self,
         ctx: Ctx,
         (set, field, key_slot): (usize, FieldIndex, Option<u32>),
         value: &SettingValue,
+        entry: usize,
     ) {
-        let changes = self.pass.common_changes;
         let Self {
             tracks,
             outputs,
@@ -2214,9 +2241,9 @@ impl SettingsRegistry {
             Ctx::User(at) => users.get_mut(at),
             Ctx::Common => None,
         };
-        // A context that caught up with every common change holds the value already.
+        // A context that caught up past the entry holds the value already.
         if let Some((_, copy)) = context
-            .filter(|context| context.seen != changes)
+            .filter(|context| context.caught <= entry)
             .and_then(|context| context.references.iter_mut().find(|(held, _)| *held == set))
         {
             let written = put_at(&mut **copy, field, key_slot, value, leaving);
@@ -2477,7 +2504,7 @@ impl SettingsRegistry {
             references,
             delta: None,
             // Its copies are made from the common references: they hold every common value.
-            seen: self.pass.common_changes,
+            caught: self.touched.len(),
         };
         let ctx = match scope {
             Scope::Track => {
@@ -2564,19 +2591,48 @@ impl SettingsRegistry {
             }
             self.work = work.into();
         }
-        // A context born in the pass keeps the count of the values listed before its birth,
-        // less those of the context gone.
-        let of_gone =
-            |listed: &Option<(SettingKey, Ctx)>| matches!(listed, Some((_, ctx)) if *ctx == gone);
-        for (_, before) in &mut self.pass.born {
-            let gone_before = self.touched.get(..*before).map_or(0, |listed| {
-                listed.iter().filter(|entry| of_gone(entry)).count()
-            });
-            *before -= gone_before;
+        // The positions kept in the list of the values the pass changed (a birth, what a
+        // context caught up to) lose the entries of the context gone placed before them.
+        let any_gone = self.touched.iter().any(|listed| of_gone(listed, gone));
+        if any_gone {
+            self.forget_listed(gone);
         }
-        self.touched.retain(|listed| !of_gone(listed));
         for (_, ctx) in self.touched.iter_mut().flatten() {
             *ctx = shift(*ctx);
+        }
+    }
+
+    /// Takes the values listed by the context `gone` out of the list of the values the pass
+    /// changed: the positions kept (a birth, what a context caught up to) and those of the
+    /// values listed after them move down.
+    fn forget_listed(&mut self, gone: Ctx) {
+        let touched = &self.touched;
+        let moved = |position: usize| {
+            position
+                - touched.get(..position).map_or(0, |before| {
+                    before.iter().filter(|entry| of_gone(entry, gone)).count()
+                })
+        };
+        for (_, before) in &mut self.pass.born {
+            *before = moved(*before);
+        }
+        self.pass.caught_max = moved(self.pass.caught_max);
+        for context in self
+            .tracks
+            .iter_mut()
+            .chain(self.outputs.iter_mut())
+            .chain(self.users.iter_mut())
+        {
+            context.caught = moved(context.caught);
+        }
+        self.touched.retain(|listed| !of_gone(listed, gone));
+        // Each value listed keeps its position.
+        for at in 0..self.touched.len() {
+            if let Some((key, ctx)) = self.touched[at]
+                && let Some(held) = self.resolved_at_mut(key, ctx)
+            {
+                held.listed = u32::try_from(at).ok();
+            }
         }
     }
 
@@ -2661,8 +2717,8 @@ struct ValuePlan {
 type SetCheckFn =
     fn(&dyn crate::decl::SettingSetValue) -> Result<(), crate::decl::CombinationError>;
 
-/// What `catch_up` reads of the registry: the values the pass touched, the settings, the
-/// values that wait, the common values.
+/// What `catch_up` reads of the registry: the values the pass listed since the copies caught
+/// up, the settings, the values that wait, the common values.
 type PassState<'a> = (
     &'a [Option<(SettingKey, Ctx)>],
     &'a [crate::registry::SettingInfo],
@@ -2670,28 +2726,31 @@ type PassState<'a> = (
     &'a [Resolved],
 );
 
-/// Writes into `copy`, the copy a context of `scope` holds of `set`, the running common
-/// values of the fields of `set` of another scope the pass touched. The former texts and
-/// lists go to `leaving`.
+/// Writes into `copies`, the copies a context of `scope` holds, the running common values of
+/// the fields of another scope listed in `since`: one walk, each value to the copy of its set.
+/// The former texts and lists go to `leaving`.
 fn catch_up(
-    copy: &mut dyn crate::decl::SettingSetValue,
-    (set, scope): (usize, Scope),
-    (touched, settings, pending, common): PassState<'_>,
+    copies: &mut [(usize, Box<dyn crate::decl::SettingSetValue>)],
+    scope: Scope,
+    (since, settings, pending, common): PassState<'_>,
     leaving: &mut Vec<SettingValue>,
 ) {
-    for &(key, _) in touched
+    for &(key, _) in since
         .iter()
         .flatten()
         .filter(|(_, ctx)| *ctx == Ctx::Common)
     {
         let Some(info) = settings
             .get(key.index())
-            .filter(|info| info.set == set && info.decl.scope != scope)
+            .filter(|info| info.decl.scope != scope)
         else {
             continue;
         };
+        let Some((_, copy)) = copies.iter_mut().find(|(held, _)| *held == info.set) else {
+            continue;
+        };
         if let Some(value) = running_of(pending, key, Ctx::Common, common.get(key.index())) {
-            let written = put_at(copy, info.field, info.key_slot, value, leaving);
+            let written = put_at(&mut **copy, info.field, info.key_slot, value, leaving);
             debug_assert!(written.is_ok(), "a running value fits its field");
         }
     }

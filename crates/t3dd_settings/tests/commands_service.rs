@@ -12,7 +12,7 @@ use t3dd_command::{
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::{
     EventTarget, PENDING_CHANGED, PendingChangedEvent, SETTING_CHANGED, SettingChangedEvent,
-    SettingsService, TOPICS, declare_sets,
+    SettingsService, TOPICS, WaitMoment, declare_sets,
 };
 use t3dd_settings::{
     Address, ClearRequest, ClearWhat, EntryValue, FactSet, FactValue, FactView, FieldBits,
@@ -20,6 +20,7 @@ use t3dd_settings::{
     SettingValue, Settings, SettingsBuilder, SettingsEntry, SettingsRegistry, SettingsVersion,
     Source, UserProfileId, VersionOut, WriteRequest, WriteStatus,
 };
+use t3dd_settings::{FileLayer, FileOrigin, ParsedSettingsFile, SourceSnapshot, prepare_source};
 
 /// The scale of the texts the platform asks for, 1 when it says nothing.
 fn scale_rule(view: &FactView<'_>) -> SettingValue {
@@ -76,6 +77,12 @@ pub struct DemoSettings {
               sources = "project, scene, session", writer = author,
               takes_effect = reload(scene, reason = "the scene is built with it"))]
     pub detail: u32,
+
+    /// A subtitle.
+    #[reflect(length(1..=64))]
+    #[setting(default = String::from("sub"), machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = author)]
+    pub subtitle: String,
 }
 
 /// The settings of the files as `registry` runs them: the delay of the player's file, the
@@ -171,7 +178,7 @@ fn key(registry: &SettingsRegistry, name: &str) -> t3dd_settings::SettingKey {
 fn applied(version: &mut SettingsVersion, target: PublishTarget) -> Option<(usize, DemoSettings)> {
     let mut delta = version.take_delta(target)?;
     let mut copy = DemoSettings::default();
-    let mut changed = FieldBits::for_fields(7);
+    let mut changed = FieldBits::for_fields(8);
     for run in 0..delta.set_count() {
         assert!(delta.apply_set(run, &mut copy, &mut changed).is_ok());
     }
@@ -1422,10 +1429,6 @@ fn player_file_waits_its_delay_and_its_generation() {
 
 #[test]
 fn file_topic_says_what_was_read() {
-    use t3dd_settings::{
-        FileLayer, FileOrigin, ParsedSettingsFile, SourceSnapshot, prepare_source,
-    };
-
     let registry = registry(FactSet::new());
     let index = registry.decl_index().clone();
     let (mut service, commands) = service_of(registry);
@@ -1666,30 +1669,30 @@ fn each_context_ends_its_own_wait() {
     write_detail(&mut service, "a", 1, 3);
     service.begin_lot(Nanos(4), &commands);
     service.registry_mut().track_removed(track(2));
+    // A pass opens before the close: the end of the wait is not lost with it.
+    let _ = service.apply(
+        2,
+        write(demo_ref(0), Address::Common, SettingValue::Unsigned(9)),
+    );
     let _ = service.close_pass(&commands);
     let world = |raw| Some(EventTarget::of(PublishTarget::Track(track(raw))));
-    let states: Vec<(Option<t3dd_settings::SettingKey>, bool, Option<EventTarget>)> =
-        waits_of(&commands)
-            .iter()
-            .map(|event| (event.key, event.ended, event.target))
-            .collect();
+    let states: Vec<(t3dd_settings::SettingKey, bool, Option<EventTarget>)> = waits_of(&commands)
+        .iter()
+        .map(|event| (event.key, event.ended, event.target))
+        .collect();
     assert_eq!(
         states,
         [
-            (Some(detail), false, world(1)),
-            (Some(detail), false, world(2)),
-            (Some(detail), true, world(1)),
-            (Some(detail), true, world(2)),
+            (detail, false, world(1)),
+            (detail, false, world(2)),
+            (detail, true, world(1)),
+            (detail, true, world(2)),
         ]
     );
 }
 
 #[test]
 fn follow_off_poses_an_auto_of_the_project() {
-    use t3dd_settings::{
-        FileLayer, FileOrigin, ParsedSettingsFile, SourceSnapshot, prepare_source,
-    };
-
     let mut registry =
         registry(FactSet::new().with("platform.a11y.text_scale", FactValue::Float(1.25)));
     let scale = key(&registry, "demo.text_scale");
@@ -1788,4 +1791,172 @@ fn same_user_entry_is_not_saved_again() {
         "{:?}",
         service.user_saves()
     );
+}
+
+/// What a pass allocates that writes the fields of `order`, in that order: a common text (the
+/// title 5, the subtitle 7) or the scale of a profile (3); warmed first with the same order.
+fn ordered_writes(order: &[u16]) -> u64 {
+    let mut registry = registry(FactSet::new());
+    registry.user_born(profile("player"), None);
+    let mut out = VersionOut::new();
+    let pass = |registry: &mut SettingsRegistry, round: usize, out: &mut VersionOut| {
+        let mut entries: Vec<SettingsEntry> = order
+            .iter()
+            .enumerate()
+            .map(|(at, field)| {
+                if *field == 3 {
+                    write(
+                        demo_ref(3),
+                        Address::User(profile("player")),
+                        SettingValue::Float(if (round + at).is_multiple_of(2) {
+                            1.0
+                        } else {
+                            2.0
+                        }),
+                    )
+                } else {
+                    write(
+                        demo_ref(*field),
+                        Address::Common,
+                        SettingValue::Text(format!("text {round}").into_boxed_str()),
+                    )
+                }
+            })
+            .collect();
+        let counted = allocation_counter::measure(|| {
+            registry.open_pass(Nanos(1), false, out);
+            for entry in entries.drain(..) {
+                let _ = registry.apply_entry(1, entry, out);
+            }
+            let _ = registry.close_pass(out);
+        });
+        out.free_released();
+        counted.count_total
+    };
+    for round in 0..3 {
+        pass(&mut registry, round, &mut out);
+    }
+    pass(&mut registry, 3, &mut out)
+}
+
+#[test]
+fn alternating_writes_catch_up_only_what_is_new() {
+    // The title, the subtitle and the profile's scale, in two orders: when the writes in the
+    // profile come between, the copy catches up only with what changed since.
+    let between = ordered_writes(&[5, 3, 7, 3]);
+    let after = ordered_writes(&[5, 7, 3, 3]);
+    assert_eq!(between, after, "between: {between}, after: {after}");
+}
+
+#[test]
+fn reload_end_names_its_world() {
+    let mut registry = registry(FactSet::new());
+    registry.track_born(track(1), Some(world_name("a")), None);
+    registry.track_born(track(2), Some(world_name("b")), None);
+    let detail = key(&registry, "demo.detail");
+    let (mut service, commands) = service_of(registry);
+    service.begin_lot(Nanos(1), &commands);
+    for world in ["a", "b"] {
+        let _ = service.apply(
+            1,
+            SettingsEntry::Write(write_named(
+                &format!("demo.detail@{world}"),
+                SettingValue::Unsigned(3),
+                Source::Session,
+            )),
+        );
+    }
+    let _ = service.close_pass(&commands);
+    // The scene of world a reloads: its wait ends, and the end names it.
+    let reloaded = SettingsEntry::Reloaded(t3dd_settings::Reloaded {
+        target: t3dd_settings::ReloadTarget::Scene,
+        module: None,
+        track: Some(track(1)),
+    });
+    assert!(service.push(reloaded).is_ok());
+    service.begin_lot(Nanos(2), &commands);
+    service.apply_waiting();
+    let _ = service.close_pass(&commands);
+    let ends: Vec<(t3dd_settings::SettingKey, Option<EventTarget>, WaitMoment)> =
+        waits_of(&commands)
+            .iter()
+            .filter(|event| event.ended)
+            .map(|event| (event.key, event.target, event.moment))
+            .collect();
+    assert_eq!(
+        ends,
+        [(
+            detail,
+            Some(EventTarget::of(PublishTarget::Track(track(1)))),
+            WaitMoment::Scene
+        )]
+    );
+}
+
+#[test]
+fn batch_without_service_keeps_no_wait() {
+    let mut registry = registry(FactSet::new());
+    registry.track_born(track(1), Some(world_name("a")), None);
+    let (mut service, commands) = service_of(registry);
+    // A batch applied straight on the registry, as a host without the service does: nobody
+    // takes its waits, which go with it.
+    let mut batch = t3dd_settings::SettingsBatch::new();
+    batch.push(
+        1,
+        SettingsEntry::Write(write_named(
+            "demo.detail@a",
+            SettingValue::Unsigned(3),
+            Source::Session,
+        )),
+    );
+    let mut out = VersionOut::new();
+    let _ = service.registry_mut().apply_batch(&mut batch, &mut out);
+    service.begin_lot(Nanos(1), &commands);
+    let _ = service.close_pass(&commands);
+    assert!(waits_of(&commands).is_empty());
+}
+
+/// What a dry run of the scale of a profile allocates, after a pass that changed the title
+/// (`title`) or not, the profile's copy caught up by a write.
+fn tried_after(title: bool) -> u64 {
+    let mut registry = registry(FactSet::new());
+    registry.user_born(profile("player"), None);
+    let mut out = VersionOut::new();
+    registry.open_pass(Nanos(1), false, &mut out);
+    if title {
+        let _ = registry.apply_entry(
+            1,
+            write(
+                demo_ref(5),
+                Address::Common,
+                SettingValue::Text(Box::from("new title")),
+            ),
+            &mut out,
+        );
+    }
+    let _ = registry.apply_entry(
+        2,
+        write(
+            demo_ref(3),
+            Address::User(profile("player")),
+            SettingValue::Float(2.0),
+        ),
+        &mut out,
+    );
+    let request = write_named(
+        "demo.text_scale@user:player",
+        SettingValue::Float(3.0),
+        Source::Session,
+    );
+    let counted = allocation_counter::measure(|| {
+        let tried = registry.try_write(&request);
+        assert!(tried.is_ok());
+    });
+    let _ = registry.close_pass(&mut out);
+    counted.count_total
+}
+
+#[test]
+fn dry_run_in_a_caught_up_context_catches_up_nothing() {
+    assert_eq!(tried_after(true), tried_after(false));
 }

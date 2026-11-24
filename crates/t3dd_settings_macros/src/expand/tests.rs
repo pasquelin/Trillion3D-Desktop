@@ -969,3 +969,26 @@ fn one_segment_names_are_checked_whole() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn setting_of_the_build_needs_no_source() -> Result<(), String> {
+    // Fixed by the build, it is in no file: no source, and none written.
+    let built = one_setting(quote::quote! {
+        default = 4, machine = none, origin = "reasoning: a choice", writer = author,
+        takes_effect = build(reason = "the cascades are compiled in")
+    });
+    let code = written(&built)?;
+    holds(
+        &code,
+        "sources : :: t3dd_settings :: SourceSet :: of (& [])",
+    )?;
+    // Any other setting without a source is refused: it would be a constant.
+    let constant = one_setting(quote::quote! {
+        default = 4, machine = none, origin = "reasoning: a choice", writer = author
+    });
+    holds(
+        &refused(&constant)?,
+        "the setting `shadow.cascades` admits no source besides its default: it would be a \
+         constant",
+    )
+}

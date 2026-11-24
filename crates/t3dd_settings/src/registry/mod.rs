@@ -65,8 +65,8 @@ pub(crate) struct Resolved {
     pub(crate) derived_clamped: bool,
     /// Waiting in the work list.
     queued: bool,
-    /// Listed among the values to publish.
-    touched: bool,
+    /// Its position among the values the pass changed, to publish; `None` when not listed.
+    listed: Option<u32>,
     /// How many times its value changed, wrapping: a write tells whether it changed the
     /// value without keeping a copy of it.
     pub(crate) changes: u32,
@@ -80,7 +80,7 @@ impl Resolved {
             clamped: false,
             derived_clamped: false,
             queued: false,
-            touched: false,
+            listed: None,
             changes: 0,
         }
     }
@@ -173,9 +173,10 @@ pub(crate) struct Context {
     pub(crate) references: Vec<(usize, Box<dyn SettingSetValue>)>,
     /// Its buffer in the version being built.
     pub(crate) delta: Option<usize>,
-    /// The count of common changes of the passes its copies hold (`Pass::common_changes`):
-    /// equal, they hold every common value, and a check in the context catches up nothing.
-    pub(crate) seen: u64,
+    /// The position of the list of the values the pass changed (`touched`) its copies caught
+    /// up to: they hold every common value listed before it, and a check in the context
+    /// catches up only what was listed since.
+    pub(crate) caught: usize,
 }
 
 impl Context {

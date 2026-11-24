@@ -11,9 +11,9 @@ use t3dd_reflect::Reflect;
 use t3dd_settings::commands::{SettingsCatalog, declare_sets};
 use t3dd_settings::file::{FORMAT, FileLimits, parse_player_file};
 use t3dd_settings::{
-    FactView, FileLayer, FileOrigin, KeyedSetting, Lookup, ScalarKind, SettingChoice, SettingKey,
-    SettingList, SettingTarget, SettingValue, Settings, SettingsBuilder, SettingsRegistry, Shape,
-    Source, SourceSnapshot, WriteRequest, prepare_source,
+    FactView, FileLayer, FileOrigin, KeyedSetting, Lookup, SettingChoice, SettingKey, SettingList,
+    SettingTarget, SettingValue, Settings, SettingsBuilder, SettingsRegistry, Source,
+    SourceSnapshot, WriteRequest, prepare_source,
 };
 
 /// How a test edge is drawn.
@@ -46,7 +46,7 @@ pub struct ProbeSettings {
 
     /// A count.
     #[reflect(range(1..=64), unit = "count(items)")]
-    #[setting(default = 8, machine = none, origin = "reasoning: a test",
+    #[setting(default = 8, machine = none, origin = "reasoning: see docs/notes/count.md",
               sources = "project, session", writer = author)]
     pub count: u32,
 
@@ -119,9 +119,8 @@ pub struct ProbeSettings {
               sources = "project, session", writer = author, selects = free("probe_extra"))]
     pub extra: bool,
 
-    /// A switch fixed by the build.
-    #[setting(default = false, machine = none, origin = "reasoning: a test",
-              sources = "project", writer = author,
+    /// A switch fixed by the build: no file sets it.
+    #[setting(default = false, machine = none, origin = "reasoning: a test", writer = author,
               takes_effect = build(reason = "a test of the build"))]
     pub fixed: bool,
 
@@ -273,15 +272,7 @@ fn validation_accepts(
             );
         }
         Place::Limit => {
-            let text = format!(
-                "format = \"{FORMAT}\"\n\n[limits]\n{quoted} = {{ min = {} }}\n",
-                toml_text(value)?
-            );
-            let platform = match NameKey::new("probe") {
-                Ok(platform) => platform,
-                Err(error) => panic!("probe is a key: {error:?}"),
-            };
-            let parsed = project_file(&text, origin(FileLayer::Platform(platform)), registry)?;
+            let parsed = limits_file(registry, &[(name, toml_text(value)?)])?;
             return Some(parsed.errors.is_empty() && parsed.limits.len() == 1);
         }
         Place::Values => {}
@@ -329,6 +320,31 @@ fn validation_accepts(
         dry_run: true,
     };
     Some(registry.try_write(&request).is_ok())
+}
+
+/// A platform file whose `[limits]` give each `(name, least value)` of `limits`, read; `None` in
+/// a build without the files of the author.
+fn limits_file(
+    registry: &SettingsRegistry,
+    limits: &[(&str, String)],
+) -> Option<t3dd_settings::ParsedSettingsFile> {
+    let mut text = format!("format = \"{FORMAT}\"\n\n[limits]\n");
+    for (name, least) in limits {
+        text.push_str(&format!("{} = {{ min = {least} }}\n", Value::from(*name)));
+    }
+    let platform = match NameKey::new("probe") {
+        Ok(platform) => platform,
+        Err(error) => panic!("probe is a key: {error:?}"),
+    };
+    project_file(
+        &text,
+        FileOrigin {
+            layer: FileLayer::Platform(platform),
+            path: Box::from("settings/platforms/probe.toml"),
+            content: ContentHash::of(text.as_bytes()),
+        },
+        registry,
+    )
 }
 
 /// A file of the author read, when this build reads the files of the author.
@@ -505,14 +521,14 @@ fn schema_matches_validation() {
         };
         // Every setting of the registry, never the list the schema gives: a setting the schema
         // forgot is compared all the same. The free profile of the probe sets any setting of
-        // the project; a limit bounds a number.
+        // the project; every setting is tried in a limit, which only a number takes.
         let index = registry.decl_index();
         let mut compiler = registry.profile_compiler();
         let mut wrong = Vec::new();
         let mut compared = [0_usize; 3];
         let mut members = 0_usize;
         for key in (0..index.len()).filter_map(|at| u32::try_from(at).ok().map(SettingKey)) {
-            let (Some(decl), Some(kind)) = (index.decl(key), registry.kind(key)) else {
+            let Some(decl) = index.decl(key) else {
                 continue;
             };
             let name = index.name(key);
@@ -523,17 +539,12 @@ fn schema_matches_validation() {
             let selector = decl.selects.is_some();
             let member = !selector && decl.sources.contains(Source::Project);
             members += usize::from(member);
-            let numeric = kind.shape == Shape::One
-                && matches!(
-                    kind.scalar,
-                    ScalarKind::Int { .. } | ScalarKind::Float { .. }
-                );
             let mut values = Vec::new();
             samples(setting, caps, &mut values);
             let places = [
                 (Place::Values, true),
                 (Place::Profile, probe && member),
-                (Place::Limit, numeric),
+                (Place::Limit, true),
             ];
             for (rank, (place, there)) in places.into_iter().enumerate() {
                 if !there {
@@ -557,6 +568,7 @@ fn schema_matches_validation() {
             }
         }
         assert!(members > 0);
+        assert_eq!(probe, defs.contains_key("profile:probe.extra"));
         assert!(compared[0] > 100, "{compared:?} values compared");
         if probe && cfg!(feature = "author-files") {
             assert!(
@@ -702,8 +714,14 @@ fn toml_as_json(text: &str) -> Option<Value> {
 
 /// The files of settings of the repository, read: those git follows under a folder
 /// `settings/` (the files of a project), `.toml` or `.json`, whose root names the format. A
-/// file that is not TOML or JSON is no file of settings: left aside, never a panic.
-fn shipped_files(folder: &std::path::Path, out: &mut Vec<(String, Value)>) {
+/// file there that cannot be read, or that is no TOML or JSON, fails the test, named. A file of
+/// a project is checked against the schema of this registry: a name of a module this registry
+/// does not hold is taken out, and said; the project's own schema checks it.
+fn shipped_files(
+    folder: &std::path::Path,
+    index: &t3dd_settings::DeclIndex,
+    out: &mut Vec<(String, Value)>,
+) {
     let listed = std::process::Command::new("git")
         .arg("-C")
         .arg(folder)
@@ -725,24 +743,72 @@ fn shipped_files(folder: &std::path::Path, out: &mut Vec<(String, Value)>) {
         .filter(|path| !path.is_empty())
     {
         let path = folder.join(String::from_utf8_lossy(path).as_ref());
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
+        let shown = path.display().to_string();
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) => panic!("{shown}: a file of settings that cannot be read: {error}"),
         };
         let json = path
             .extension()
             .is_some_and(|extension| extension == "json");
         let document = if json {
-            serde_json::from_str::<Value>(&text).ok()
+            match serde_json::from_str::<Value>(&text) {
+                Ok(document) => document,
+                Err(error) => panic!("{shown}: no JSON: {error}"),
+            }
+        } else if cfg!(feature = "author-files") {
+            match shipped_author_file(&text) {
+                Some(document) => document,
+                None => panic!("{shown}: no TOML"),
+            }
         } else {
-            shipped_author_file(&text)
+            // Without the files of the author, a TOML file is not read.
+            continue;
         };
-        // A file of settings names its format at its root.
-        if let Some(document) = document
-            && document.get("format") == Some(&json!(FORMAT))
-        {
-            out.push((path.display().to_string(), document));
+        if document.get("format") != Some(&json!(FORMAT)) {
+            continue;
+        }
+        out.push((shown.clone(), known_names_only(document, index, &shown)));
+    }
+}
+
+/// `document` without the names `index` does not know, each said on the error output.
+fn known_names_only(mut document: Value, index: &t3dd_settings::DeclIndex, shown: &str) -> Value {
+    let known = |name: &str| matches!(index.lookup(name), Lookup::Found { .. });
+    let keep = |table: &mut serde_json::Map<String, Value>| {
+        table.retain(|name, _| {
+            let kept = known(name);
+            if !kept {
+                eprintln!("{shown}: `{name}` left aside: its module is not in this registry");
+            }
+            kept
+        });
+    };
+    for section in ["values", "select", "limits"] {
+        if let Some(Value::Object(table)) = document.get_mut(section) {
+            keep(table);
         }
     }
+    if let Some(Value::Object(selectors)) = document.get_mut("profiles") {
+        for profiles in selectors.values_mut() {
+            if let Value::Object(profiles) = profiles {
+                for profile in profiles.values_mut() {
+                    if let Value::Object(profile) = profile {
+                        let extends = profile.remove("extends");
+                        let after = profile.remove("after");
+                        keep(profile);
+                        if let Some(extends) = extends {
+                            profile.insert(String::from("extends"), extends);
+                        }
+                        if let Some(after) = after {
+                            profile.insert(String::from("after"), after);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    document
 }
 
 /// A new file of the author the engine writes, with its directive: a value of each form,
@@ -865,7 +931,7 @@ fn schema_file_validates_all_shipped_files() {
         Err(error) => panic!("the file of the player is JSON: {error}"),
     }
     // Every file of settings the repository ships.
-    shipped_files(&repository(), &mut written);
+    shipped_files(&repository(), registry.decl_index(), &mut written);
     for (what, document) in &written {
         let errors: Vec<String> = validator
             .iter_errors(document)
@@ -1047,32 +1113,77 @@ fn schema_has_its_domains_and_selectors() {
 }
 
 /// A value per key out of its bounds in `[limits]` is refused at the reading, at its place,
-/// as the schema refuses it.
+/// as the schema refuses it; the key after it is read as it is, and a limit on a setting that
+/// is not a number is refused.
 #[cfg(feature = "author-files")]
 #[test]
 fn limit_of_a_key_is_bounded_at_the_reading() {
     let registry = registry(HostProfile::Development, true);
-    let text = format!("format = \"{FORMAT}\"\n\n[limits]\n\"probe.level.sun\" = {{ min = 7 }}\n");
-    let platform = match NameKey::new("probe") {
-        Ok(platform) => platform,
-        Err(error) => panic!("probe is a key: {error:?}"),
+    let Some(parsed) = limits_file(
+        &registry,
+        &[
+            ("probe.level.sun", String::from("7")),
+            ("probe.level.spot", String::from("2")),
+            ("probe.enabled", String::from("true")),
+        ],
+    ) else {
+        panic!("this build reads the files of the author");
     };
-    let parsed = t3dd_settings::file::parse_settings_file(
+    let refused: Vec<(t3dd_base::ErrorCode, u32)> = parsed
+        .errors
+        .iter()
+        .map(|error| (error.code, error.at.line))
+        .collect();
+    assert_eq!(
+        refused,
+        [
+            (t3dd_settings::codes::OUT_OF_RANGE, 4),
+            (t3dd_settings::codes::WRONG_TYPE, 6)
+        ]
+    );
+    let index = registry.decl_index();
+    let kept: Vec<&str> = parsed
+        .limits
+        .iter()
+        .map(|limit| index.name(limit.key))
+        .collect();
+    assert_eq!(kept, ["probe.level.spot"]);
+}
+
+/// In the file of the player too, a value per key refused leaves the keys after it read.
+#[test]
+fn key_refused_keeps_the_keys_after_it() {
+    let registry = registry(HostProfile::Development, true);
+    let text = json!({
+        "format": FORMAT,
+        "values": {"probe.level.sun": 9, "probe.level.spot": 3}
+    })
+    .to_string();
+    let (parsed, _) = parse_player_file(
         &text,
         FileOrigin {
-            layer: FileLayer::Platform(platform),
-            path: Box::from("settings/platforms/probe.toml"),
+            layer: FileLayer::Session,
+            path: Box::from("session.json"),
             content: ContentHash::of(text.as_bytes()),
         },
         registry.decl_index(),
         registry.registry_settings(),
+        &FileLimits::default(),
     );
-    assert!(parsed.limits.is_empty());
-    let [error] = parsed.errors.as_slice() else {
-        panic!("one error: {:?}", parsed.errors);
-    };
-    assert_eq!(error.code, t3dd_settings::codes::OUT_OF_RANGE);
-    assert_eq!(error.at.line, 4);
+    assert_eq!(parsed.errors.len(), 1, "{:?}", parsed.errors);
+    let index = registry.decl_index();
+    let kept: Vec<(&str, &t3dd_settings::EntryValue)> = parsed
+        .values
+        .iter()
+        .map(|entry| (index.name(entry.key), &entry.value))
+        .collect();
+    assert_eq!(
+        kept,
+        [(
+            "probe.level.spot",
+            &t3dd_settings::EntryValue::Value(SettingValue::Unsigned(3))
+        )]
+    );
 }
 
 /// The page of the manual names no document of work: a default taken from the web engine, or
@@ -1085,5 +1196,40 @@ fn manual_names_no_document_of_work() {
         !page.contains("docs/") && !page.contains("bench/"),
         "a path in the manual:\n{page}"
     );
-    assert!(page.contains("`probe.distance`: A distance. Why this default: chosen from the experience of the web engine."));
+    // Nor does the schema, written into the project of the author.
+    let full = String::from_utf8_lossy(&catalog.schema().full);
+    assert!(
+        !full.contains("docs/") && !full.contains("bench/"),
+        "a path in the schema"
+    );
+    assert!(page.contains(
+        "`probe.distance`: A distance. Why this default: chosen from the experience of the web \
+         engine."
+    ));
+    // A reason that names a document of work gives way to a sentence for a person.
+    assert!(
+        page.contains("`probe.count`: A count. Why this default: a reasoned choice."),
+        "{page}"
+    );
+}
+
+/// A file of a project names settings of its own modules: those this registry does not hold are
+/// left aside, the others checked.
+#[test]
+fn shipped_file_is_checked_on_the_names_of_this_registry() {
+    let registry = registry(HostProfile::Development, true);
+    let document = json!({
+        "format": FORMAT,
+        "values": {"frame.output.rate_hz": 60, "probe.count": 12},
+        "profiles": {"probe_extra": {"probe_extra": {"frame.output.rate_hz": 30, "extends": "base"}}}
+    });
+    let kept = known_names_only(document, registry.decl_index(), "settings/project.toml");
+    assert_eq!(
+        kept,
+        json!({
+            "format": FORMAT,
+            "values": {"probe.count": 12},
+            "profiles": {"probe_extra": {"probe_extra": {"extends": "base"}}}
+        })
+    );
 }
