@@ -3799,6 +3799,7 @@ crate partagée, et la règle 7 de `prep-scene-formats` l'a retenue. Rien d'autr
 | 21 | précise le point 8 : `Removed` a aussi `parent()`, `after()` et `clear()` ; `Replaced` prend la forme de `Removed` (rempli dans un tampon donné par l'appelant, sans allocation en régime établi) et porte aussi les champs inconnus et commentaires d'un composant retiré par `remove_component` | §4, §6 |
 | 22 | précise le point 12 : une remise vérifie les types en posant les valeurs puis en les reprenant au premier refus (rien d'écrit ne reste) ; les identités numérotées pendant l'essai partent au compactage suivant | §4 |
 | 23 | précise le point 6 : une valeur refusée par sa colonne est gardée en texte canonique (pas toujours le texte d'origine octet pour octet) | §6 |
+| 24 | précise le point 8, surface livrée par la conformité finale : `Document::restore_order_keys(&[(ObjectSlot, &str)])` (tout ou rien, sans contrôle des clés ; les liens ne bougent pas, un renouvellement n'ayant pas changé leur ordre) ; `set_component(slot, types, value, &mut Replaced)`, `remove_component(slot, key, &mut Replaced) -> bool`, `remove_kept_blocks(slot, type_name, &mut Replaced)` ; `Replaced` a des champs privés et `clear`, `is_empty`, `blocks()`, `fields()`, `comment_count()` ; `DroppedBlock<'r>` et `DroppedField<'r>` sont des vues sur ses textes | §4 |
 
 ## 16. Validation
 

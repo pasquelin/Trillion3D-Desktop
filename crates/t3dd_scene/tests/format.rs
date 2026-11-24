@@ -1377,8 +1377,9 @@ mod meaning {
         Ok(())
     }
 
-    /// Finite values only: the reader of values of the reflection refuses an infinity in a
-    /// field (its bounds), where the syntax keeps it (`floats_of_64_bits_round_trip_to_the_bit`).
+    /// Finite values here; an infinity in a field of a component is kept as well, read and
+    /// written again (`infinities_in_a_component_round_trip` in the tests of the document), and
+    /// the syntax keeps it too (`floats_of_64_bits_round_trip_to_the_bit`).
     #[test]
     fn floats_of_32_and_64_bits_round_trip_to_the_bit() -> Outcome {
         let values = [

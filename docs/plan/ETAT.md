@@ -521,8 +521,10 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
       (`ordonnanceur.md` amendements 9 à 11), modèle loom fidèle, un scénario ciblé par mécanisme ;
       la dernière correction (une barrière à l'armement d'une échéance) relue par l'agent qui
       conduit ; `ordonnanceur-L3` (graphe) en écriture, `ordonnanceur-L4` attend `commandes-L1` ;
-    - `scene-L2` (document, identités, index) : trois tours faits (`scene.md` amendements 10 à
-      12), corrections du tour 3 en cours, puis conformité ;
+    - `scene-L2` (document, identités, clés d'ordre, index, retrait et remise sans perte, index
+      inverse des références) : **fusionné** (`0553921f`) après trois tours, une conformité, trois
+      tours sur ses corrections et une conformité finale (`scene.md` amendements 10 à 13, le 13 en
+      24 points ; `ecs.md` amendement 19 point 2) ; `scene-L3` (compositions) en écriture ;
   - `core-L8-fix` : **fusionné** (`614e9d39`) après trois tours et la conformité. Le test
     `a_creation_of_the_same_game_running_is_refused` est rendu déterministe (sous macOS, un
     programme lancé au même instant héritait un moment du fichier verrou fermé sans être
