@@ -1,0 +1,806 @@
+//! The document in memory (docs/design/scene.md §6): a dense table of object records indexed by
+//! a generational slot, an index from identity to object, one typed column per type of
+//! component, and, for the few objects that have them, what the code does not know (kept
+//! blocks, unknown fields), comments, and the keys and tables the document does not read
+//! (overrides, tracks, metadata, reserved keys), held by syntax. No `Rc` nor `Arc`: objects
+//! name each other by slot and by identity; every text lives in one buffer.
+
+use core::num::NonZeroU32;
+
+use t3dd_base::{FieldPath, RawHandle, STABLE_ID_TEXT_BYTES, StableId};
+use t3dd_collections::FastMap;
+use t3dd_command::Revision;
+use t3dd_ecs::{ComponentKey, DetachedColumn, EcsError, FrozenTypes};
+use t3dd_reflect::{Reflect, ReflectError, TypeDesc};
+
+use crate::document::referrers::Referrers;
+use crate::document::walk::{holds_entities, map_handles};
+use crate::format::syntax::SourceTree;
+use crate::format::syntax::value::to_u32;
+use crate::format::{EntityIds, KeptReason, SourceSpot};
+
+/// No index: the end of a list, an absent parent, an object without auxiliary record.
+pub(crate) const NONE: u32 = u32::MAX;
+
+t3dd_base::define_handle! {
+    /// The slot of an object in its document, for the time the document is open: an index
+    /// and a generation, never valid again once the object is removed.
+    pub struct ObjectSlot;
+}
+
+/// The persistent identity of a document, written in its header (`id`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub struct DocumentKey(pub StableId);
+
+/// A range of the text buffer of the document.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct TextRange {
+    pub(crate) start: u32,
+    pub(crate) len: u32,
+}
+
+/// The flags of an object.
+pub(crate) mod flag {
+    /// The slot holds an object.
+    pub(crate) const LIVE: u32 = 1;
+    /// The object has a name.
+    pub(crate) const NAMED: u32 = 1 << 1;
+    /// Its identity is twice in the document: read only.
+    pub(crate) const DUPLICATE: u32 = 1 << 2;
+    /// The slot reached its last generation: never given again.
+    pub(crate) const RETIRED: u32 = 1 << 3;
+    /// The texts of its kept blocks, unknown fields and comments may be shared with a copy,
+    /// or with its source: they live while the other does, and are no dead room when it goes.
+    /// Set by a copy that shares them, cleared by the compaction, which gives each its own.
+    pub(crate) const SHARED_TEXTS: u32 = 1 << 4;
+    /// Its name may be shared with a copy, or with its source, the same way. Cleared too when
+    /// it takes a new name.
+    pub(crate) const SHARED_NAME: u32 = 1 << 5;
+    /// Its order key may be shared with a copy, or with its source (the copy of an object
+    /// under a source keeps its key), the same way. Cleared too when it takes a new key.
+    pub(crate) const SHARED_ORDER: u32 = 1 << 6;
+    /// Every mark of a shared text: what the compaction clears.
+    pub(crate) const SHARED: u32 = SHARED_TEXTS | SHARED_NAME | SHARED_ORDER;
+}
+
+/// One object: eighty bytes (its identity aligned on sixteen), its values in the columns.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ObjectRecord {
+    pub(crate) id: StableId,
+    /// The revision of the document at its last change.
+    pub(crate) revision: u64,
+    pub(crate) name: TextRange,
+    /// Its order key among its siblings; empty when absent.
+    pub(crate) order: TextRange,
+    /// Its parent in the hierarchy, as projected; `NONE` for a root.
+    pub(crate) parent: u32,
+    /// Its children, linked both ways in their order (`siblings`): the first child, the next
+    /// and the previous sibling — the first child's previous is the last child.
+    pub(crate) first_child: u32,
+    pub(crate) next_sibling: u32,
+    pub(crate) prev_sibling: u32,
+    /// The count of objects under it, at any depth: an edit is estimated without a walk.
+    pub(crate) descendants: u32,
+    /// Its components: a range of `Document::links`.
+    pub(crate) links: (u32, u32),
+    /// Its auxiliary record, `NONE` for most objects.
+    pub(crate) aux: u32,
+    pub(crate) generation: NonZeroU32,
+    pub(crate) flags: u32,
+}
+
+impl ObjectRecord {
+    pub(crate) fn has(&self, flag: u32) -> bool {
+        self.flags & flag != 0
+    }
+}
+
+/// A component of an object: its type and its row in the column of the type.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Link {
+    pub(crate) key: ComponentKey,
+    pub(crate) row: u32,
+}
+
+/// The values of one type of component: a typed column and the object of each row.
+pub(crate) struct Column {
+    pub(crate) values: Box<dyn DetachedColumn>,
+    pub(crate) owners: Vec<u32>,
+}
+
+/// What few objects have.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ObjectAux {
+    /// Its object; `NONE` once the object is removed and the entry emptied: a compaction of
+    /// the rare buffers walks these entries, never every object.
+    pub(crate) owner: u32,
+    /// Its keys and tables by syntax, in `Document::syntax`; `NONE` when the record says all.
+    pub(crate) syntax: u32,
+    /// The parent its file writes, when the hierarchy holds another (absent from the
+    /// document, or a cycle broken): written back as read.
+    pub(crate) written_parent: Option<StableId>,
+    pub(crate) kept: (u32, u32),
+    pub(crate) unknown: (u32, u32),
+    pub(crate) comments: (u32, u32),
+    /// Its key in its file of origin.
+    pub(crate) source_key: Option<TextRange>,
+}
+
+impl ObjectAux {
+    pub(crate) const EMPTY: Self = Self {
+        owner: NONE,
+        syntax: NONE,
+        written_parent: None,
+        kept: (0, 0),
+        unknown: (0, 0),
+        comments: (0, 0),
+        source_key: None,
+    };
+}
+
+/// A block kept as it is.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct KeptEntry {
+    pub(crate) reason: KeptReason,
+    pub(crate) type_name: TextRange,
+    pub(crate) version: u32,
+    pub(crate) text: TextRange,
+    pub(crate) spot: SourceSpot,
+}
+
+/// A block kept outside any object (an object whose keys cannot be read), and the object it
+/// followed in its file: written back after it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LooseBlock {
+    pub(crate) block: KeptEntry,
+    /// The object before it in the file; `None` before every object.
+    pub(crate) after: Option<StableId>,
+}
+
+/// The room of the buffers no live object uses any more, by buffer: what the compaction
+/// gives back once it passes the room in use.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Waste {
+    pub(crate) texts: usize,
+    pub(crate) links: usize,
+    pub(crate) aux: usize,
+    pub(crate) kept: usize,
+    pub(crate) unknown: usize,
+    pub(crate) comments: usize,
+    pub(crate) syntax: usize,
+    /// Whether a copy shares texts with its source: the texts are then compacted at a save
+    /// even without a dead room counted.
+    pub(crate) shared: bool,
+}
+
+/// The buffers of the changes and the lookups of a document, their capacity kept from one to
+/// the next: a second change of the same size allocates nothing.
+#[derive(Default)]
+pub(crate) struct Work {
+    /// The records of a subtree, parents first.
+    pub(crate) subtree: Vec<u32>,
+    /// The sources of a copy that no other source holds.
+    pub(crate) tops: Vec<u32>,
+    /// The marks of a copy, by record: only the records of the copy have one.
+    pub(crate) marks: FastMap<u32, u8>,
+    /// The copy of each record copied.
+    pub(crate) placed: FastMap<u32, u32>,
+    /// The new identity of each object copied.
+    pub(crate) new_ids: FastMap<StableId, StableId>,
+    /// The numbers taken among siblings, for a free name.
+    pub(crate) taken: Vec<bool>,
+    /// One value of each type, copied out of its column then into it again.
+    pub(crate) columns: Vec<Option<Box<dyn DetachedColumn>>>,
+    /// Per type: whether its values hold references (`UNKNOWN`, `YES`, `NO`).
+    pub(crate) holds: Vec<u8>,
+    /// Per type: whether its values copy (`UNKNOWN`, `YES`, `NO`).
+    pub(crate) copies: Vec<u8>,
+    /// The walk of the types that hold references.
+    pub(crate) seen: Vec<&'static TypeDesc>,
+    /// The keys and tables of an object, copied out of the document then into it again.
+    pub(crate) syntax: SourceTree,
+    /// The siblings whose order keys are renewed.
+    pub(crate) siblings: Vec<u32>,
+    /// The path of a field, its depths, and a subject, for the walks of the references.
+    pub(crate) walk_path: String,
+    pub(crate) walk_depths: Vec<usize>,
+    pub(crate) walk_subject: String,
+    /// The values that name an object being removed: their object and their type.
+    pub(crate) referring: Vec<(u32, ComponentKey)>,
+    /// The order keys a renewal replaced: the record, its generation, the old key in
+    /// `renewed_text`.
+    pub(crate) renewed: Vec<(u32, NonZeroU32, u32, u32)>,
+    pub(crate) renewed_text: String,
+    /// The new keys of a renewal, end to end, each as a range: the bounds first and last.
+    pub(crate) spread_text: String,
+    pub(crate) spread: Vec<(u32, u32)>,
+    /// The spans of keys still to split, and a key being made.
+    pub(crate) spans: Vec<(u32, u32)>,
+    pub(crate) spread_key: String,
+    /// The buffers of the last compaction, kept for the next one.
+    pub(crate) spare_texts: String,
+    pub(crate) spare_links: Vec<Link>,
+    pub(crate) spare_aux: Vec<ObjectAux>,
+    pub(crate) spare_kept: Vec<KeptEntry>,
+    pub(crate) spare_unknown: Vec<UnknownEntry>,
+    pub(crate) spare_comments: Vec<CommentEntry>,
+    pub(crate) spare_syntax: SourceTree,
+    pub(crate) spare_references: References,
+}
+
+impl Work {
+    /// Whether the values of the type numbered `index`, of descriptor `desc`, can hold a
+    /// reference to an object: found once per type, then kept.
+    pub(crate) fn holds_entities(&mut self, index: usize, desc: &'static TypeDesc) -> bool {
+        if self.holds.len() <= index {
+            self.holds.resize(index + 1, UNKNOWN);
+        }
+        match self.holds.get(index).copied() {
+            Some(YES) => true,
+            Some(NO) => false,
+            _ => {
+                let found = holds_entities(desc, &mut self.seen);
+                if let Some(mark) = self.holds.get_mut(index) {
+                    *mark = if found { YES } else { NO };
+                }
+                found
+            }
+        }
+    }
+}
+
+/// Not yet known, for a mark per type.
+pub(crate) const UNKNOWN: u8 = 0;
+/// Yes, for a mark per type.
+pub(crate) const YES: u8 = 1;
+/// No, for a mark per type.
+pub(crate) const NO: u8 = 2;
+
+/// A field a type does not know, kept with its text.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct UnknownEntry {
+    pub(crate) key: ComponentKey,
+    pub(crate) path: FieldPath,
+    pub(crate) name: TextRange,
+    pub(crate) text: TextRange,
+}
+
+/// A comment of a component.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CommentEntry {
+    pub(crate) key: ComponentKey,
+    /// The field it is on; `None` for the header of the block.
+    pub(crate) field: Option<TextRange>,
+    pub(crate) trailing: bool,
+    pub(crate) text: TextRange,
+}
+
+/// The identities the values of the document refer to, by number: a reference to an entity
+/// in a value is the number of the identity it names, so that the value holds whatever the
+/// world, and keeps the identity of an object that is not in the document.
+#[derive(Default)]
+pub(crate) struct References {
+    pub(crate) ids: Vec<StableId>,
+    pub(crate) numbers: FastMap<StableId, u32>,
+}
+
+/// The generation of a reference: the only one.
+const REFERENCE_GENERATION: NonZeroU32 = NonZeroU32::MIN;
+
+impl References {
+    pub(crate) fn clear(&mut self) {
+        self.ids.clear();
+        self.numbers.clear();
+    }
+
+    /// The reference to `id`, numbered at its first use.
+    pub(crate) fn handle_of_id(&mut self, id: StableId) -> RawHandle {
+        let next = u32::try_from(self.ids.len()).unwrap_or(u32::MAX);
+        let number = *self.numbers.entry(id).or_insert(next);
+        if number == next {
+            self.ids.push(id);
+        }
+        RawHandle::new(number, REFERENCE_GENERATION)
+    }
+
+    /// The identity a reference names.
+    pub(crate) fn id_of_handle(&self, handle: RawHandle) -> Option<StableId> {
+        if handle.generation() != REFERENCE_GENERATION {
+            return None;
+        }
+        self.ids.get(usize::try_from(handle.index()).ok()?).copied()
+    }
+
+    /// Gives each reference `value` holds the number `to` has for the identity it names here;
+    /// a reference this table does not know stays as it is.
+    pub(crate) fn renumber(
+        &self,
+        value: &mut dyn Reflect,
+        to: &mut References,
+    ) -> Result<(), ReflectError> {
+        map_handles(value, &mut |handle| {
+            self.id_of_handle(handle)
+                .map_or(handle, |id| to.handle_of_id(id))
+        })
+    }
+}
+
+impl EntityIds for References {
+    fn handle_of(&mut self, id: StableId) -> Option<RawHandle> {
+        Some(self.handle_of_id(id))
+    }
+
+    fn id_of(&self, handle: RawHandle) -> Option<StableId> {
+        self.id_of_handle(handle)
+    }
+}
+
+/// A scene document in memory.
+pub struct Document {
+    /// The header as read: format, identity, settings, inclusions, variants, and the comments
+    /// after the header of a file without objects.
+    pub(crate) head: SourceTree,
+    pub(crate) records: Vec<ObjectRecord>,
+    pub(crate) free: Vec<u32>,
+    /// Identity to record; the first of two objects of the same identity.
+    pub(crate) index: FastMap<StableId, u32>,
+    pub(crate) first_root: u32,
+    pub(crate) links: Vec<Link>,
+    /// By the number of the type (`ComponentKey::raw`).
+    pub(crate) columns: Vec<Option<Column>>,
+    pub(crate) aux: Vec<ObjectAux>,
+    pub(crate) kept: Vec<KeptEntry>,
+    pub(crate) unknown: Vec<UnknownEntry>,
+    pub(crate) comments: Vec<CommentEntry>,
+    /// Names, order keys, source keys, kept blocks, unknown fields, comments.
+    pub(crate) texts: String,
+    /// The objects whose keys or tables the record does not say, by syntax.
+    pub(crate) syntax: SourceTree,
+    /// Blocks kept outside any object: an object whose keys cannot be read.
+    pub(crate) loose: Vec<LooseBlock>,
+    /// The comments that end the file.
+    pub(crate) tail: Vec<TextRange>,
+    pub(crate) references: References,
+    /// For each identity a value names, the values that name it.
+    pub(crate) referrers: Referrers,
+    pub(crate) revision: u64,
+    /// The room no live object uses any more.
+    pub(crate) waste: Waste,
+    /// The buffers of the changes and the lookups.
+    pub(crate) work: Work,
+    /// The steps of the walks that the tests count: siblings walked, entries of a buffer
+    /// compacted, values walked for the references of a removal.
+    #[cfg(test)]
+    pub(crate) steps: core::cell::Cell<u64>,
+}
+
+impl Default for Document {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Document {
+    /// An empty document, without header: what a reading fills.
+    pub fn new() -> Self {
+        Self {
+            head: SourceTree::new(),
+            records: Vec::new(),
+            free: Vec::new(),
+            index: FastMap::default(),
+            first_root: NONE,
+            links: Vec::new(),
+            columns: Vec::new(),
+            aux: Vec::new(),
+            kept: Vec::new(),
+            unknown: Vec::new(),
+            comments: Vec::new(),
+            texts: String::new(),
+            syntax: SourceTree::new(),
+            loose: Vec::new(),
+            tail: Vec::new(),
+            references: References::default(),
+            referrers: Referrers::default(),
+            revision: 0,
+            waste: Waste::default(),
+            work: Work::default(),
+            #[cfg(test)]
+            steps: core::cell::Cell::new(0),
+        }
+    }
+
+    /// Counts one step of a walk, for the tests.
+    #[inline]
+    pub(crate) fn step(&self) {
+        #[cfg(test)]
+        self.steps.set(self.steps.get() + 1);
+    }
+
+    /// Empties the document, keeping the capacity of its buffers. The columns go with their
+    /// values, and what is known of their types: the next reading makes them again from the
+    /// types it is given, which may be others (a module reloaded).
+    pub fn clear(&mut self) {
+        self.head.clear();
+        self.records.clear();
+        self.free.clear();
+        self.index.clear();
+        self.first_root = NONE;
+        self.links.clear();
+        self.columns.clear();
+        self.work.holds.clear();
+        self.work.copies.clear();
+        self.work.columns.clear();
+        self.aux.clear();
+        self.kept.clear();
+        self.unknown.clear();
+        self.comments.clear();
+        self.texts.clear();
+        self.syntax.clear();
+        self.loose.clear();
+        self.tail.clear();
+        self.references.clear();
+        self.referrers.clear();
+        self.revision = 0;
+        self.waste = Waste::default();
+        self.work.renewed.clear();
+        self.work.renewed_text.clear();
+    }
+
+    // ---- the identity of the document ----
+
+    /// The identity of the document, from its header.
+    pub fn key(&self) -> Option<DocumentKey> {
+        self.head
+            .head_text("id")
+            .and_then(|text| StableId::parse(text).ok())
+            .map(DocumentKey)
+    }
+
+    /// The decoded text of the header key `key` (`purpose`, `thumbnail`…).
+    pub fn head_text(&self, key: &str) -> Option<&str> {
+        self.head.head_text(key)
+    }
+
+    /// The header, by syntax.
+    pub fn head(&self) -> &SourceTree {
+        &self.head
+    }
+
+    /// The revision of the document: the change it is at.
+    pub fn revision(&self) -> Revision {
+        Revision(self.revision)
+    }
+
+    /// Moves the document to its next revision, which the next changes carry.
+    pub fn advance_revision(&mut self) -> Revision {
+        self.revision += 1;
+        Revision(self.revision)
+    }
+
+    // ---- objects ----
+
+    /// The count of objects.
+    pub fn len(&self) -> usize {
+        self.records.len() - self.free.len()
+    }
+
+    /// Whether the document holds no object.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The slots of the objects, in the order of their slots.
+    pub fn slots(&self) -> impl Iterator<Item = ObjectSlot> + '_ {
+        self.records
+            .iter()
+            .enumerate()
+            .filter(|(_, record)| record.has(flag::LIVE))
+            .map(|(at, record)| slot_of(at, record))
+    }
+
+    /// The object of identity `id`: the first, when the identity is there twice.
+    pub fn find(&self, id: StableId) -> Option<ObjectSlot> {
+        let at = *self.index.get(&id)?;
+        self.records
+            .get(at as usize)
+            .map(|record| slot_of(at as usize, record))
+    }
+
+    /// The record of `slot`, when it is still an object.
+    pub(crate) fn record(&self, slot: ObjectSlot) -> Option<&ObjectRecord> {
+        let raw = slot.raw();
+        self.records
+            .get(raw.index() as usize)
+            .filter(|record| record.has(flag::LIVE) && record.generation == raw.generation())
+    }
+
+    /// The index of the record of `slot`, when it is still an object.
+    pub(crate) fn at(&self, slot: ObjectSlot) -> Option<u32> {
+        self.record(slot).map(|_| slot.raw().index())
+    }
+
+    /// The slot of the record at `at`.
+    pub(crate) fn slot_at(&self, at: u32) -> Option<ObjectSlot> {
+        self.records
+            .get(at as usize)
+            .filter(|record| record.has(flag::LIVE))
+            .map(|record| slot_of(at as usize, record))
+    }
+
+    /// The identity of `slot`.
+    pub fn id(&self, slot: ObjectSlot) -> Option<StableId> {
+        self.record(slot).map(|record| record.id)
+    }
+
+    /// The name of `slot`, when it has one.
+    pub fn name(&self, slot: ObjectSlot) -> Option<&str> {
+        self.record(slot)
+            .filter(|record| record.has(flag::NAMED))
+            .map(|record| self.text(record.name))
+    }
+
+    /// The order key of `slot` among its siblings; empty when absent.
+    pub fn order(&self, slot: ObjectSlot) -> Option<&str> {
+        self.record(slot).map(|record| self.text(record.order))
+    }
+
+    /// The parent of `slot` in the hierarchy; `None` for a root (an object whose parent is
+    /// absent from the document is a root).
+    pub fn parent(&self, slot: ObjectSlot) -> Option<ObjectSlot> {
+        let record = self.record(slot)?;
+        self.slot_at(record.parent)
+    }
+
+    /// The parent `slot` names in its file: its parent in the hierarchy, or an identity the
+    /// document does not hold.
+    pub fn written_parent(&self, slot: ObjectSlot) -> Option<StableId> {
+        let record = self.record(slot)?;
+        match self.aux_of(record).and_then(|aux| aux.written_parent) {
+            Some(id) => Some(id),
+            None => self
+                .records
+                .get(record.parent as usize)
+                .map(|parent| parent.id),
+        }
+    }
+
+    /// The children of `slot` (`None`: the roots), in their order: by order key, then by
+    /// identity.
+    pub fn children(&self, slot: Option<ObjectSlot>) -> Children<'_> {
+        let first = match slot {
+            Some(slot) => self.record(slot).map_or(NONE, |record| record.first_child),
+            None => self.first_root,
+        };
+        Children {
+            document: self,
+            next: first,
+        }
+    }
+
+    /// The count of objects under `slot`, at any depth.
+    pub fn descendants(&self, slot: ObjectSlot) -> Option<u32> {
+        self.record(slot).map(|record| record.descendants)
+    }
+
+    /// The revision of the document at the last change of `slot`.
+    pub fn object_revision(&self, slot: ObjectSlot) -> Option<Revision> {
+        self.record(slot).map(|record| Revision(record.revision))
+    }
+
+    /// Whether `slot` is read only: its identity is twice in the document.
+    pub fn is_read_only(&self, slot: ObjectSlot) -> bool {
+        self.record(slot)
+            .is_some_and(|record| record.has(flag::DUPLICATE))
+    }
+
+    /// The key of `slot` in its file of origin.
+    pub fn source_key(&self, slot: ObjectSlot) -> Option<&str> {
+        let record = self.record(slot)?;
+        let key = self.aux_of(record)?.source_key?;
+        Some(self.text(key))
+    }
+
+    // ---- components ----
+
+    /// The types of the components of `slot`, in the order they came.
+    pub fn component_keys(&self, slot: ObjectSlot) -> impl Iterator<Item = ComponentKey> + '_ {
+        self.record(slot)
+            .map(|record| self.links_of(record))
+            .unwrap_or_default()
+            .iter()
+            .map(|link| link.key)
+    }
+
+    /// The value of the component `key` of `slot`.
+    pub fn component(&self, slot: ObjectSlot, key: ComponentKey) -> Option<&dyn Reflect> {
+        let record = self.record(slot)?;
+        let link = self.links_of(record).iter().find(|link| link.key == key)?;
+        self.column(key)?.values.row(link.row)
+    }
+
+    /// The blocks of `slot` kept as they are: why, their stable type name, their text.
+    pub fn kept_blocks(
+        &self,
+        slot: ObjectSlot,
+    ) -> impl Iterator<Item = (KeptReason, &str, &str)> + '_ {
+        let range = self
+            .record(slot)
+            .and_then(|record| self.aux_of(record))
+            .map_or((0, 0), |aux| aux.kept);
+        slice(&self.kept, range)
+            .iter()
+            .map(|kept| (kept.reason, self.text(kept.type_name), self.text(kept.text)))
+    }
+
+    /// The fields of the component `key` of `slot` its type does not know: their names and
+    /// their texts.
+    pub fn unknown_fields(
+        &self,
+        slot: ObjectSlot,
+        key: ComponentKey,
+    ) -> impl Iterator<Item = (&str, &str)> + '_ {
+        let range = self
+            .record(slot)
+            .and_then(|record| self.aux_of(record))
+            .map_or((0, 0), |aux| aux.unknown);
+        slice(&self.unknown, range)
+            .iter()
+            .filter(move |unknown| unknown.key == key)
+            .map(|unknown| (self.text(unknown.name), self.text(unknown.text)))
+    }
+
+    /// The blocks kept outside any object, in the order they came: objects whose keys cannot
+    /// be read.
+    pub fn loose_blocks(&self) -> impl Iterator<Item = (KeptReason, &str)> + '_ {
+        self.loose
+            .iter()
+            .map(|loose| (loose.block.reason, self.text(loose.block.text)))
+    }
+
+    // ---- references ----
+
+    /// The reference a value holds to the object `id`, in or out of the document.
+    pub fn reference_to(&mut self, id: StableId) -> RawHandle {
+        self.references.handle_of_id(id)
+    }
+
+    /// The identity a reference of a value names.
+    pub fn referenced(&self, handle: RawHandle) -> Option<StableId> {
+        self.references.id_of_handle(handle)
+    }
+
+    // ---- inside ----
+
+    pub(crate) fn text(&self, range: TextRange) -> &str {
+        text_in(&self.texts, range)
+    }
+
+    pub(crate) fn store_text(&mut self, text: &str) -> TextRange {
+        let start = u32::try_from(self.texts.len()).unwrap_or(u32::MAX);
+        self.texts.push_str(text);
+        TextRange {
+            start,
+            len: u32::try_from(text.len()).unwrap_or(u32::MAX),
+        }
+    }
+
+    pub(crate) fn links_of(&self, record: &ObjectRecord) -> &[Link] {
+        slice(&self.links, record.links)
+    }
+
+    pub(crate) fn aux_of(&self, record: &ObjectRecord) -> Option<&ObjectAux> {
+        self.aux.get(record.aux as usize)
+    }
+
+    /// The auxiliary record of the record at `at`, made when it has none.
+    pub(crate) fn aux_mut(&mut self, at: u32) -> Option<&mut ObjectAux> {
+        let record = self.records.get_mut(at as usize)?;
+        if record.aux == NONE {
+            record.aux = u32::try_from(self.aux.len()).unwrap_or(NONE);
+            self.aux.push(ObjectAux {
+                owner: at,
+                ..ObjectAux::EMPTY
+            });
+        }
+        self.aux.get_mut(record.aux as usize)
+    }
+
+    pub(crate) fn column(&self, key: ComponentKey) -> Option<&Column> {
+        self.columns
+            .get(usize::from(key.raw()))
+            .and_then(Option::as_ref)
+    }
+
+    /// The column of `key`, made at its first value.
+    pub(crate) fn column_mut(
+        &mut self,
+        types: &FrozenTypes,
+        key: ComponentKey,
+    ) -> Result<&mut Column, EcsError> {
+        let index = usize::from(key.raw());
+        if self.columns.len() <= index {
+            self.columns.resize_with(index + 1, || None);
+        }
+        let slot = self.columns.get_mut(index).ok_or(EcsError::UnknownType)?;
+        if slot.is_none() {
+            *slot = Some(Column {
+                values: types.decl(key)?.detached(),
+                owners: Vec::new(),
+            });
+        }
+        slot.as_mut().ok_or(EcsError::UnknownType)
+    }
+}
+
+/// The text `range` of the buffer `texts`.
+pub(crate) fn text_in(texts: &str, range: TextRange) -> &str {
+    let start = range.start as usize;
+    texts
+        .get(start..start + range.len as usize)
+        .unwrap_or_default()
+}
+
+/// The entries of `range` of `list`.
+pub(crate) fn slice<T>(list: &[T], (start, end): (u32, u32)) -> &[T] {
+    list.get(start as usize..end as usize).unwrap_or_default()
+}
+
+/// The entries of `range` of `list`, to write.
+pub(crate) fn slice_mut<T>(list: &mut [T], (start, end): (u32, u32)) -> &mut [T] {
+    list.get_mut(start as usize..end as usize)
+        .unwrap_or_default()
+}
+
+/// Writes the text of `id` into a buffer.
+pub(crate) fn id_text(id: StableId, out: &mut [u8; STABLE_ID_TEXT_BYTES]) -> &str {
+    id.write_text(out);
+    core::str::from_utf8(out).unwrap_or_default()
+}
+
+/// The slot of the record at `at`.
+pub(crate) fn slot_of(at: usize, record: &ObjectRecord) -> ObjectSlot {
+    ObjectSlot::from_raw(RawHandle::new(
+        u32::try_from(at).unwrap_or(NONE),
+        record.generation,
+    ))
+}
+
+/// The children of an object, or the roots.
+pub struct Children<'d> {
+    document: &'d Document,
+    next: u32,
+}
+
+impl Iterator for Children<'_> {
+    type Item = ObjectSlot;
+
+    fn next(&mut self) -> Option<ObjectSlot> {
+        let at = self.next;
+        let record = self.document.records.get(at as usize)?;
+        self.next = record.next_sibling;
+        Some(slot_of(at as usize, record))
+    }
+}
+
+/// Adds `item` at the end of the range `range` of `list`: in place when the range ends the
+/// list, otherwise after a copy of the range at its end, the old one dead (counted in
+/// `waste`). The new range.
+pub(crate) fn append<T: Copy>(
+    list: &mut Vec<T>,
+    (start, end): (u32, u32),
+    item: T,
+    waste: &mut usize,
+) -> (u32, u32) {
+    let (start, end) = if end == to_u32(list.len()) {
+        (start, end)
+    } else {
+        *waste += (end - start) as usize;
+        let from = to_u32(list.len());
+        if start < end && end as usize <= list.len() {
+            list.extend_from_within(start as usize..end as usize);
+        }
+        (from, to_u32(list.len()))
+    };
+    list.push(item);
+    (start, end + 1)
+}

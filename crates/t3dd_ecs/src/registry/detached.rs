@@ -27,6 +27,9 @@ pub trait DetachedColumn: Any + Send + Sync {
     fn row_mut(&mut self, row: u32) -> Option<&mut dyn Reflect>;
     /// Removes `row`, the last row taking its place.
     fn swap_remove(&mut self, row: u32) -> Result<(), EcsError>;
+    /// Removes every row in one call, keeping the capacity: a column used again is emptied
+    /// without a call per row.
+    fn clear(&mut self);
     /// Appends a copy of each of `rows`, in order, to `dest`, a column of the same type.
     /// `NotCopyable` when the type is not `Clone`; nothing is copied on a refusal.
     fn copy_rows_to(&self, rows: &[u32], dest: &mut dyn DetachedColumn) -> Result<(), EcsError>;
@@ -94,6 +97,10 @@ impl<T: Reflected> DetachedColumn for DetachedVec<T> {
         Ok(())
     }
 
+    fn clear(&mut self) {
+        self.rows.clear();
+    }
+
     fn copy_rows_to(&self, rows: &[u32], dest: &mut dyn DetachedColumn) -> Result<(), EcsError> {
         let clone_row = self.clone_row.ok_or(EcsError::NotCopyable)?;
         let dest = (dest as &mut dyn Any)
@@ -141,5 +148,38 @@ pub(crate) fn value_from_source<T: Reflected>(source: BundleValue<'_>) -> Result
             .and_then(Option::take)
             .ok_or(EcsError::WrongType),
         BundleValue::Reflected(value) => made_from_reflected::<T>(value),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A value of one number.
+    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.level")]
+    struct Level {
+        value: u32,
+    }
+
+    #[test]
+    fn a_column_cleared_keeps_no_row_and_its_room() -> Result<(), EcsError> {
+        let mut column = detached_cloned_for::<Level>();
+        for value in 0..100_u32 {
+            column.push_reflected(&Level { value })?;
+        }
+        column.clear();
+        assert!(column.is_empty());
+        assert!(column.row(0).is_none());
+        // Its room kept: filled again, it allocates nothing.
+        let counted = allocation_counter::measure(|| {
+            for value in 0..100_u32 {
+                let _ = column.push_reflected(&Level { value });
+            }
+        })
+        .count_total;
+        assert_eq!(column.len(), 100);
+        assert_eq!(counted, 0);
+        Ok(())
     }
 }

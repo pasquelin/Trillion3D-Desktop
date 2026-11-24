@@ -2249,6 +2249,13 @@ impl RecordReader {
             }
         };
         if last {
+            // The tables that end the file follow the last object, as its last comments do.
+            if let Err(error) = flush.trailer() {
+                let spot = error.spot().unwrap_or_default();
+                report
+                    .remarks
+                    .add(codes::PARSE_FAILED, spot, TRAILER_TABLES_LOST);
+            }
             let tail = self.syntax.values.tail_comments();
             self.object_tree.tail =
                 copy_comment_list(&self.syntax.values, tail, &mut self.object_tree);
@@ -2418,6 +2425,10 @@ fn object_text(values: &ValueTree, item: u32, walk: &mut Vec<WalkFrame>, out: &m
 /// What an object written inline and kept says when its comments cannot follow it.
 const INLINE_COMMENTS_LOST: &str = "the comments of an object written inline in the header are \
     not kept with it: write it as an `[[object]]` block to keep them";
+
+/// What a file says when the tables that end it (`[[merge_conflict]]`) are not tables.
+const TRAILER_TABLES_LOST: &str = "the tables that end the file, `[[merge_conflict]]`, are not \
+    tables: they are not kept";
 
 /// The length of the delimiter of a long string, `"""` or `'''`.
 const LONG_DELIMITER_BYTES: usize = 3;
