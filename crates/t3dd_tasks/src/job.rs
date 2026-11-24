@@ -46,7 +46,7 @@ pub const PAUSE_AT_THERMAL_LEAST: ThermalLevel = ThermalLevel::Warm;
 /// The settings of the jobs held to their bounds of §9, a value outside written to the
 /// journal (amendment 24 point 13).
 fn bounded(config: &JobConfig) -> JobConfig {
-    let mut held = *config;
+    let mut held = bounded_live(config);
     if let Count::Set(slots) = config.job_slots {
         let kept = slots.clamp(JOB_SLOTS_LEAST, JOB_SLOTS_MAX);
         if kept != slots {
@@ -62,6 +62,14 @@ fn bounded(config: &JobConfig) -> JobConfig {
         }
         held.job_slots = Count::Set(kept);
     }
+    held
+}
+
+/// The settings of the jobs that move while it runs held to their bounds of §9, a value outside
+/// written to the journal (amendment 24 point 14): `task.job_slots`, read at start only, is
+/// left as given.
+fn bounded_live(config: &JobConfig) -> JobConfig {
+    let mut held = *config;
     let overruns = config.step_overruns_before_demotion;
     held.step_overruns_before_demotion = overruns.clamp(STEP_OVERRUNS_LEAST, STEP_OVERRUNS_MOST);
     if held.step_overruns_before_demotion != overruns {
@@ -79,7 +87,9 @@ fn bounded(config: &JobConfig) -> JobConfig {
         t3dd_journal::journal!(
             warn,
             "task",
-            "task.background.pause_at_thermal = cool is not warm, hot nor overheat: warm kept"
+            "task.background.pause_at_thermal = {} is below its least level: {} kept",
+            config.pause_at_thermal.name(),
+            PAUSE_AT_THERMAL_LEAST.name()
         );
         held.pause_at_thermal = PAUSE_AT_THERMAL_LEAST;
     }
@@ -621,9 +631,10 @@ impl JobTable {
             Count::Auto => participants
                 .saturating_mul(JOB_SLOTS_PER_PARTICIPANT)
                 .max(JOB_SLOTS_MIN),
+            // Held to its bounds by `bounded`.
             Count::Set(slots) => slots,
         }
-        .clamp(1, JOB_SLOTS_MAX);
+        .min(JOB_SLOTS_MAX);
         // A job of a command that ends, or is parked, gives its place back to the registry
         // before the place of this reserve: each participant that may play a step at once
         // holds one more (amendment 23 point 1).
@@ -658,7 +669,7 @@ impl JobTable {
 
     /// The settings that move while it runs (`Scheduler::apply`).
     pub(crate) fn apply(shared: &Shared, config: &JobConfig) {
-        let config = &bounded(config);
+        let config = &bounded_live(config);
         let table = &shared.jobs;
         table
             .respect_energy
@@ -1162,11 +1173,12 @@ impl JobRunner {
 /// What a refusal of `JobRunner::spawn` says: one message per cause (amendment 24 point 13).
 fn refusal(error: &TaskError) -> CommandError {
     let message = match error {
-        TaskError::Stopping => {
-            t3dd_base::message!("the scheduler refused the job: it stops")
-        }
-        _ => t3dd_base::message!(
+        TaskError::JobTableFull => t3dd_base::message!(
             "the scheduler refused the job: the reserve of the jobs of the commands is full"
+        ),
+        _ => t3dd_base::message!(
+            "the scheduler refused the job: {reason}",
+            reason = error.to_string()
         ),
     };
     CommandError::new(error.code(), message)
@@ -1530,7 +1542,7 @@ mod bound_tests {
     fn a_refused_job_says_its_cause() {
         let stops = refusal(&TaskError::Stopping).to_string();
         let full = refusal(&TaskError::JobTableFull).to_string();
-        assert!(stops.contains("it stops"), "{stops}");
+        assert!(stops.contains(&TaskError::Stopping.to_string()), "{stops}");
         assert!(full.contains("is full"), "{full}");
         assert_ne!(stops, full);
     }

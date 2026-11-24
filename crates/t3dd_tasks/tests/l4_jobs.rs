@@ -782,7 +782,7 @@ fn a_job_in_steps_ends_on_one_core() {
 fn cancels_during_a_long_pause_never_fill_the_list_of_the_pauses() {
     within(|| {
         let mut config = workers(1, 1);
-        config.jobs.job_slots = Count::Set(4);
+        config.jobs.job_slots = Count::Set(t3dd_tasks::JOB_SLOTS_LEAST);
         config.jobs.command_places = 1;
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         let spawner = scheduler.job_spawner();
@@ -887,6 +887,49 @@ fn the_largest_number_of_lanes_starts() {
         config.lanes.max_lanes = u32::MAX;
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         assert!(scheduler.status().jobs.stepped_places > 0);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// The messages of the channel `task` of the journal that hold a text.
+struct Holding<'a> {
+    text: &'a str,
+    found: bool,
+}
+
+impl t3dd_journal::JournalSink for Holding<'_> {
+    fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
+        let mut message = String::new();
+        if entry.write_message(&mut message).is_ok() && message.contains(self.text) {
+            self.found = true;
+        }
+    }
+
+    fn gap(&mut self, _: &t3dd_journal::JournalGap) {}
+}
+
+/// A setting brought back within its bounds says so in the journal (amendment 24 point 13).
+#[test]
+fn a_setting_brought_back_to_its_bounds_is_written_to_the_journal() {
+    within(|| {
+        let mut config = workers(1, 1);
+        config.jobs.job_slots = Count::Set(2);
+        let _scheduler = Scheduler::start(&config, &one_level(4))?;
+        let filter = t3dd_journal::JournalFilter {
+            channel: Some("task"),
+            ..t3dd_journal::JournalFilter::ALL
+        };
+        let written = until(|| {
+            let _ = t3dd_journal::drain();
+            let mut holding = Holding {
+                text: "task.job_slots = 2 is out of 16 to 65536: 16 kept",
+                found: false,
+            };
+            let _ = t3dd_journal::read_after(0, &filter, &mut holding);
+            holding.found
+        });
+        assert!(written, "the bound was kept without a word in the journal");
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));

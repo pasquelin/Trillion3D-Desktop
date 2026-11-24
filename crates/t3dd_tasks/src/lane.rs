@@ -452,22 +452,45 @@ pub(crate) fn drain<A: Atomics, O: LaneOps>(words: &LaneWords<'_, A>, ops: &O) -
 /// of the case read again — whatever its generation: the bit is the case's, and a lane opened
 /// again in it since may have stopped — and the bit put back if it is (amendment 24 points 12
 /// and 13). Either a new stop sets its bit after this clears it, or this read sees that stop.
-pub(crate) fn clear_stop_bit<A: Atomics>(words: &LaneWords<'_, A>, ops: &impl LaneOps) {
+/// Whether the bit was put back: a stop seen again, which its caller looks at as one found in
+/// the mask (amendment 24 point 14).
+pub(crate) fn clear_stop_bit<A: Atomics>(words: &LaneWords<'_, A>, ops: &impl LaneOps) -> bool {
     ops.note_stopped(false);
     A::fence(Ordering::SeqCst);
     if places_of(words.stopped.load(Ordering::SeqCst)) == STOPPED_HEAD {
         ops.note_stopped(true);
+        return true;
     }
+    false
 }
 
-/// A bit of the mask seen for the lane of `words` that is not stopped: cleared by the one rule
-/// of the bit (`clear_stop_bit`). Whether it was such a bit.
-pub(crate) fn forget_stale_bit<A: Atomics>(words: &LaneWords<'_, A>, ops: &impl LaneOps) -> bool {
-    if words.is_stopped() {
+/// One visit of a close of a run to a lane found in the mask of the lanes that wait
+/// (amendment 24 point 14). A bit left for a lane not stopped is cleared — on the `first`
+/// visit only. A lane stopped whose condition is closed goes on: resumed, its drain posted.
+/// Whether to look again, the generation of the case read again: the bit was put back for a
+/// stop seen anew, which nobody else may look at — a close that walked the mask meanwhile did
+/// not see it. Before the look at the condition, a barrier: facing a close — its run written
+/// closed, a barrier, its walk of the mask — either the close sees the bit, or this look sees
+/// the run closed.
+pub(crate) fn visit_stopped<A: Atomics>(
+    words: &LaneWords<'_, A>,
+    ops: &impl LaneOps,
+    first: bool,
+) -> bool {
+    if !words.is_stopped() {
+        return first && clear_stop_bit(words, ops);
+    }
+    A::fence(Ordering::SeqCst);
+    if !ops.head_closed() {
         return false;
     }
-    clear_stop_bit(words, ops);
-    true
+    match resume_looking(words, ops) {
+        Some(put_back) => {
+            start_drain(words, ops);
+            put_back
+        }
+        None => false,
+    }
 }
 
 /// A head stopped goes on: the one exchange that wins — on the stop of this generation only —
@@ -476,6 +499,11 @@ pub(crate) fn forget_stale_bit<A: Atomics>(words: &LaneWords<'_, A>, ops: &impl 
 /// (amendment 24 point 11). All in sequential consistency: either the new stop sets its bit
 /// after this clears it, or this read sees the new stop.
 pub(crate) fn resume_stopped<A: Atomics>(words: &LaneWords<'_, A>, ops: &impl LaneOps) -> bool {
+    resume_looking(words, ops).is_some()
+}
+
+/// `resume_stopped`, saying when it won whether the bit was put back for a new stop.
+fn resume_looking<A: Atomics>(words: &LaneWords<'_, A>, ops: &impl LaneOps) -> Option<bool> {
     if words
         .stopped
         .compare_exchange(
@@ -486,11 +514,11 @@ pub(crate) fn resume_stopped<A: Atomics>(words: &LaneWords<'_, A>, ops: &impl La
         )
         .is_err()
     {
-        return false;
+        return None;
     }
-    clear_stop_bit(words, ops);
+    let put_back = clear_stop_bit(words, ops);
     words.waiting.fetch_sub(1, Ordering::SeqCst);
-    true
+    Some(put_back)
 }
 
 /// A lane, owned by its module: closed when dropped.
@@ -700,36 +728,26 @@ pub(crate) fn runs_closed(shared: &Shared) {
             let Some(case) = table.cases.get(index) else {
                 return true;
             };
-            let generation = case.word.load(Ordering::Acquire) >> PHASE_BITS;
-            let words = case.words(&table.waiting, generation);
-            let bit = EngineLane {
-                shared,
-                case,
-                index: u32::try_from(index).unwrap_or(u32::MAX),
-                generation,
-                queue: None,
-                ctx: None,
-            };
-            // A bit left for a lane no longer stopped (amendment 24 points 12 and 13).
-            if forget_stale_bit(&words, &bit) {
-                return true;
+            // The case visited until no stop seen anew is left to nobody (amendment 24 points
+            // 12 to 14), the generation read again at each look.
+            let mut first = true;
+            loop {
+                let generation = case.word.load(Ordering::Acquire) >> PHASE_BITS;
+                let words = case.words(&table.waiting, generation);
+                let queue = case.queue.try_borrow().ok();
+                let lane = EngineLane {
+                    shared,
+                    case,
+                    index: u32::try_from(index).unwrap_or(u32::MAX),
+                    generation,
+                    queue: queue.as_ref().and_then(|queue| queue.as_ref()),
+                    ctx: None,
+                };
+                if !visit_stopped(&words, &lane, first) {
+                    return true;
+                }
+                first = false;
             }
-            if !crate::graph::run_closed(shared, head_ticket(case)) {
-                return true;
-            }
-            let queue = case.queue.try_borrow().ok();
-            let lane = EngineLane {
-                shared,
-                case,
-                index: u32::try_from(index).unwrap_or(u32::MAX),
-                generation,
-                queue: queue.as_ref().and_then(|queue| queue.as_ref()),
-                ctx: None,
-            };
-            if resume_stopped(&words, &lane) {
-                start_drain(&words, &lane);
-            }
-            true
         });
 }
 
@@ -949,8 +967,8 @@ mod tests {
     use loom::thread;
 
     use super::{
-        DrainEnd, LaneOps, LaneWords, RUNNING_HEAD, STOPPED_HEAD, drain, forget_stale_bit,
-        give_place_back, leave_place, places_word, resume_stopped, start_drain,
+        DrainEnd, LaneOps, LaneWords, RUNNING_HEAD, STOPPED_HEAD, drain, give_place_back,
+        leave_place, places_word, resume_stopped, start_drain, visit_stopped,
     };
     use crate::atomics::{Explored, checker};
 
@@ -1112,8 +1130,17 @@ mod tests {
         if lane.waiting.load(Ordering::SeqCst) == 0 {
             return;
         }
-        if lane.words().is_stopped() && resume_stopped(&lane.words(), lane) {
-            start_drain(&lane.words(), lane);
+        // The walk of the mask: the bit read once.
+        if lane.marked.load(Ordering::SeqCst) {
+            visit(lane);
+        }
+    }
+
+    /// The visits of `runs_closed` to the lane (generation 1), until none is to be made again.
+    fn visit(lane: &ModelLane) {
+        let mut first = true;
+        while visit_stopped(&lane.words(), lane, first) {
+            first = false;
         }
     }
 
@@ -1320,27 +1347,60 @@ mod tests {
     #[test]
     fn lane_stale_bit_never_takes_the_bit_of_the_new_lane() {
         checker().check(|| {
-            let lane = Arc::new(ModelLane::new(1, &[], false));
-            // Generation 1, not stopped, its bit left set.
+            // Generation 1, not stopped, its bit left set; an element whose run is open.
+            let lane = Arc::new(ModelLane::new(1, &[0], false));
             lane.marked.store(true, Ordering::SeqCst);
-            let visit = {
+            let visitor = {
                 let lane = Arc::clone(&lane);
-                thread::spawn(move || forget_stale_bit(&lane.words_of(1), lane.as_ref()))
+                thread::spawn(move || visit_stopped(&lane.words_of(1), lane.as_ref(), true))
             };
-            // Closed, opened again in generation 2, which stops: its stop, a barrier, its bit.
+            // Closed, opened again in generation 2, whose drain stops on its head.
             lane.stopped
                 .swap(places_word(2, RUNNING_HEAD), Ordering::SeqCst);
-            lane.stopped
-                .store(places_word(2, STOPPED_HEAD), Ordering::SeqCst);
-            loom::sync::atomic::fence(Ordering::SeqCst);
-            lane.note_stopped(true);
-            lane.waiting.fetch_add(1, Ordering::SeqCst);
-            assert!(visit.join().is_ok());
+            lane.active.swap(places_word(2, 0), Ordering::SeqCst);
+            assert!(start_drain(&lane.words_of(2), lane.as_ref()));
+            lane.posted.fetch_sub(1, Ordering::SeqCst);
+            assert!(matches!(
+                drain(&lane.words_of(2), lane.as_ref()),
+                DrainEnd::Left(_)
+            ));
+            assert!(visitor.join().is_ok());
             assert!(
                 lane.marked.load(Ordering::SeqCst),
                 "the bit of the lane opened again was taken away"
             );
             assert_eq!(lane.waiting.load(Ordering::SeqCst), 1);
+        });
+    }
+
+    /// A visit of a bit left for a lane no longer stopped, as the lane stops on a run which then
+    /// closes and walks the mask (amendment 24 point 14): a lane whose condition closed never
+    /// stays stopped.
+    #[test]
+    fn lane_stale_visit_never_hides_a_stop_from_its_close() {
+        checker().check(|| {
+            // Not stopped, its bit left set; an element whose run is open.
+            let lane = Arc::new(ModelLane::new(1, &[0], false));
+            lane.marked.store(true, Ordering::SeqCst);
+            let visitor = {
+                let lane = Arc::clone(&lane);
+                thread::spawn(move || visit(&lane))
+            };
+            let closer = {
+                let lane = Arc::clone(&lane);
+                thread::spawn(move || close_run(&lane))
+            };
+            // The drain stops on the head, its run still open — or runs it, closed already.
+            if start_drain(&lane.words(), lane.as_ref()) {
+                lane.posted.fetch_sub(1, Ordering::SeqCst);
+                drain(&lane.words(), lane.as_ref());
+            }
+            assert!(visitor.join().is_ok() && closer.join().is_ok());
+            lane.drain_posted();
+            assert!(
+                !lane.words().is_stopped(),
+                "a lane stays stopped although its condition closed"
+            );
         });
     }
 }

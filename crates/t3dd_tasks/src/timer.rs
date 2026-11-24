@@ -125,6 +125,8 @@ pub const MAX_TIMERS_MOST: u32 = 1_024;
 /// The largest tolerance of a timer, a part of its period (§9:
 /// `task.timer.tolerance_fraction`, 0 to 1/2).
 pub const TOLERANCE_FRACTION_MOST: f64 = 0.5;
+/// The largest `task.service.timer_slack_us` (§9: 0 to 100 000).
+pub const TIMER_SLACK_US_MOST: u32 = 100_000;
 
 /// The words of a case the protocol moves. Over the atomics `A`: the hardware's in the
 /// engine, the model checker's in its models. Every change of phase is a compare-and-swap
@@ -561,9 +563,6 @@ impl TimerTable {
         }
     }
 }
-
-/// The largest `task.service.timer_slack_us` (§9: 0 to 100 000).
-pub const TIMER_SLACK_US_MOST: u32 = 100_000;
 
 /// `task.service.timer_slack_us` held to its bounds of §9, written to the journal outside
 /// (amendment 24 point 13).
