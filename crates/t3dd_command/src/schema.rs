@@ -34,7 +34,7 @@ pub struct SchemaStyle {
 
 /// The schema of `desc`.
 pub fn schema_of(desc: &'static TypeDesc, style: SchemaStyle) -> Value {
-    let mut schema = Writer { style }.type_schema(desc, None, FieldFlags::NONE, 0);
+    let mut schema = Writer { style }.type_schema(desc, None, FieldFlags::NONE, None, 0);
     if let Value::Object(map) = &mut schema {
         map.insert("$schema".to_owned(), Value::from(SCHEMA_DIALECT));
     }
@@ -125,12 +125,28 @@ struct Writer {
     style: SchemaStyle,
 }
 
+/// The range a value wrapped by a field takes from it: those of the wrappers around the field
+/// (`outer`) and the field's own, intersected. The item of an optional value or of a list, and
+/// the field a wrapper holds, are read within it (the reader of the reflection checks them so).
+fn entering(
+    outer: Option<NumericRange>,
+    field: Option<&'static FieldDesc>,
+) -> Option<NumericRange> {
+    match (outer, field.and_then(|field| field.range)) {
+        (Some(outer), Some(own)) => Some(outer.intersect(own)),
+        (outer, own) => outer.or(own),
+    }
+}
+
 impl Writer {
+    /// The schema of a value of `desc`, held by `field` when there is one; `outer`: the range
+    /// of the wrappers around it (`entering`), which bounds its numbers as its own range does.
     fn type_schema(
         &self,
         desc: &'static TypeDesc,
         field: Option<&'static FieldDesc>,
         carried: FieldFlags,
+        outer: Option<NumericRange>,
         depth: usize,
     ) -> Value {
         if depth > SCHEMA_DEPTH_MAX {
@@ -138,14 +154,15 @@ impl Writer {
         }
         let kind = field.map_or(desc.value_kind, |field| field.value_kind);
         let trust = trust_of(field.map_or(carried, |field| field.flags.union(carried)));
+        let wrapped = entering(outer, field);
         let mut schema = match kind {
             ValueKind::Composite | ValueKind::Relation | ValueKind::TimecodeFormat => {
-                self.composite(desc, trust, depth)
+                self.composite(desc, trust, wrapped, depth)
             }
             ValueKind::List { fixed } => {
                 let item = desc.item().map_or_else(
                     || json!({}),
-                    |item| self.field_schema(item, trust, depth + 1, true),
+                    |item| self.field_schema(item, trust, wrapped, depth + 1, true),
                 );
                 let mut list = Map::new();
                 list.insert("type".to_owned(), Value::from("array"));
@@ -159,11 +176,11 @@ impl Writer {
             ValueKind::Optional => {
                 let inner = desc.item().map_or_else(
                     || json!({}),
-                    |item| self.field_schema(item, trust, depth + 1, true),
+                    |item| self.field_schema(item, trust, wrapped, depth + 1, true),
                 );
                 json!({"anyOf": [inner, {"type": "null"}]})
             }
-            scalar => Self::scalar(scalar, field, trust),
+            scalar => Self::scalar(scalar, field, trust, outer),
         };
         if let (Value::Object(map), Some(field)) = (&mut schema, field) {
             self.annotate(map, field);
@@ -177,10 +194,11 @@ impl Writer {
         &self,
         field: &'static FieldDesc,
         carried: FieldFlags,
+        outer: Option<NumericRange>,
         depth: usize,
         item: bool,
     ) -> Value {
-        let mut schema = self.type_schema(field.type_desc(), Some(field), carried, depth);
+        let mut schema = self.type_schema(field.type_desc(), Some(field), carried, outer, depth);
         if let Value::Object(map) = &mut schema
             && !item
             && let Some(length) = field.length
@@ -196,12 +214,20 @@ impl Writer {
         schema
     }
 
-    fn composite(&self, desc: &'static TypeDesc, trust: FieldFlags, depth: usize) -> Value {
+    /// The schema of a composite; `wrapped`: the range its wrapped field is read within, when
+    /// it is a wrapper.
+    fn composite(
+        &self,
+        desc: &'static TypeDesc,
+        trust: FieldFlags,
+        wrapped: Option<NumericRange>,
+        depth: usize,
+    ) -> Value {
         match desc.kind {
             TypeKind::Struct => self.object(desc.fields, depth),
             TypeKind::Tuple if desc.is_wrapper() => desc.fields.first().map_or_else(
                 || json!({}),
-                |field| self.field_schema(field, trust, depth + 1, false),
+                |field| self.field_schema(field, trust, wrapped, depth + 1, false),
             ),
             TypeKind::Tuple => self.tuple(desc.fields, depth),
             TypeKind::Enum => {
@@ -215,7 +241,9 @@ impl Writer {
                     let body = if variant.is_wrapper() {
                         variant.fields.first().map_or_else(
                             || json!({}),
-                            |field| self.field_schema(field, FieldFlags::NONE, depth + 1, false),
+                            |field| {
+                                self.field_schema(field, FieldFlags::NONE, None, depth + 1, false)
+                            },
                         )
                     } else if variant.kind == TypeKind::Tuple {
                         self.tuple(variant.fields, depth)
@@ -245,7 +273,7 @@ impl Writer {
     fn tuple(&self, fields: &'static [FieldDesc], depth: usize) -> Value {
         let items: Vec<Value> = fields
             .iter()
-            .map(|field| self.field_schema(field, FieldFlags::NONE, depth + 1, false))
+            .map(|field| self.field_schema(field, FieldFlags::NONE, None, depth + 1, false))
             .collect();
         json!({"type": "array", "prefixItems": items, "items": false})
     }
@@ -255,14 +283,23 @@ impl Writer {
         for field in fields {
             properties.insert(
                 field.name.to_owned(),
-                self.field_schema(field, FieldFlags::NONE, depth + 1, false),
+                self.field_schema(field, FieldFlags::NONE, None, depth + 1, false),
             );
         }
         json!({"type": "object", "properties": properties, "additionalProperties": false})
     }
 
-    fn scalar(kind: ValueKind, field: Option<&'static FieldDesc>, trust: FieldFlags) -> Value {
-        let range = field.and_then(|field| field.range);
+    /// The schema of a scalar held by `field`, within the range `outer` of its wrappers: the
+    /// reader checks a number against both, and writes a 64-bit integer as a number when
+    /// either keeps it within ±2⁵³.
+    fn scalar(
+        kind: ValueKind,
+        field: Option<&'static FieldDesc>,
+        trust: FieldFlags,
+        outer: Option<NumericRange>,
+    ) -> Value {
+        let own = field.and_then(|field| field.range);
+        let range = entering(outer, field);
         let mut map = Map::new();
         match kind {
             ValueKind::Bool => {
@@ -270,7 +307,10 @@ impl Writer {
             }
             ValueKind::Int { bits, signed } => {
                 let wide = bits >= WIDE_BITS
-                    && !range.is_some_and(NumericRange::within_exact_json_integers);
+                    && ![outer, own]
+                        .into_iter()
+                        .flatten()
+                        .any(NumericRange::within_exact_json_integers);
                 if wide {
                     map.insert("type".to_owned(), Value::from("string"));
                     let pattern = if signed {
@@ -344,9 +384,20 @@ fn insert_bounds(map: &mut Map<String, Value>, bounds: NumericRange) {
     map.insert("maximum".to_owned(), max);
 }
 
+/// `schema` made ready to nest in another schema: without its `$schema`, which JSON Schema
+/// 2020-12 admits only at the root of a schema resource (Core, §8.1.1).
+pub fn nested_schema(mut schema: Value) -> Value {
+    if let Value::Object(map) = &mut schema {
+        map.remove("$schema");
+    }
+    schema
+}
+
 /// The schema of the envelope `t3dd.result.v1` around a result schema: what MCP gives as
-/// `outputSchema`, so that `structuredContent` conforms to it even when failed.
+/// `outputSchema`, so that `structuredContent` conforms to it even when failed. The result
+/// schema nests without its `$schema`; the envelope carries the dialect at its root.
 pub fn envelope_schema(result: Value) -> Value {
+    let result = nested_schema(result);
     json!({
         "$schema": SCHEMA_DIALECT,
         "type": "object",
@@ -410,6 +461,108 @@ mod tests {
         tags: Vec<String>,
         /// A text no one classified.
         note: String,
+    }
+
+    /// A type of test whose bounds are on fields that wrap the number.
+    #[crate::command_args]
+    #[reflect(name = "test.wrapped_bounds", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    struct WrappedBounds {
+        /// An optional step, bounded under 2⁵³: a number, as the reader reads it.
+        #[reflect(range(0..=1000))]
+        step: Option<u64>,
+        /// Steps, each bounded under 2⁵³.
+        #[reflect(range(0..=1000))]
+        steps: Vec<u64>,
+        /// An optional seed: any 64-bit value, a text.
+        seed: Option<u64>,
+    }
+
+    /// Whether `schema` holds `$schema` anywhere below its root.
+    fn nests_dialect(schema: &Value) -> bool {
+        let below = |value: &Value| match value {
+            Value::Object(map) => map.contains_key("$schema") || nests_dialect(value),
+            Value::Array(_) => nests_dialect(value),
+            _ => false,
+        };
+        match schema {
+            Value::Object(map) => map.values().any(below),
+            Value::Array(items) => items.iter().any(below),
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn wrapped_values_keep_the_bounds_of_their_field() {
+        let schema = schema_of(
+            <WrappedBounds as t3dd_reflect::Reflected>::TYPE_DESC,
+            SchemaStyle { texts: false },
+        );
+        let properties = &schema["properties"];
+        let step = &properties["step"]["anyOf"][0];
+        assert_eq!(step["type"], "integer", "{schema}");
+        assert_eq!(
+            (step["minimum"].clone(), step["maximum"].clone()),
+            (0.into(), 1000.into())
+        );
+        assert_eq!(properties["step"]["anyOf"][1]["type"], "null");
+        let item = &properties["steps"]["items"];
+        assert_eq!(item["type"], "integer", "{schema}");
+        assert_eq!(item["maximum"], 1000);
+        assert_eq!(properties["seed"]["anyOf"][0]["type"], "string");
+        assert_eq!(properties["seed"]["anyOf"][0]["x-t3dd-int"], "u64");
+        // What the schema says is what the reader reads.
+        let desc = <WrappedBounds as t3dd_reflect::Reflected>::TYPE_DESC;
+        let validator = jsonschema::validator_for(&schema).map_err(|error| error.to_string());
+        for (text, accepted) in [
+            (
+                r#"{"step": 1, "steps": [2, 3], "seed": "18446744073709551615"}"#,
+                true,
+            ),
+            (r#"{"step": null}"#, true),
+            (r#"{"step": 1001}"#, false),
+            (r#"{"step": "1"}"#, false),
+            (r#"{"steps": [1001]}"#, false),
+        ] {
+            let value: Value = serde_json::from_str(text).unwrap_or_default();
+            assert_eq!(
+                validator
+                    .as_ref()
+                    .map(|validator| validator.is_valid(&value)),
+                Ok(accepted),
+                "{text}"
+            );
+            assert_eq!(reads(desc, text), accepted, "reader: {text}");
+        }
+    }
+
+    /// Whether the reader of the gate reads `text` as a value of `desc`.
+    fn reads(desc: &'static TypeDesc, text: &str) -> bool {
+        use serde::de::DeserializeSeed;
+        let Some(make) = desc.default_value else {
+            return false;
+        };
+        let mut target = make();
+        let mut deserializer = serde_json::Deserializer::from_str(text);
+        let mut seed = t3dd_reflect::ReflectSeed::new(
+            target.as_mut(),
+            t3dd_reflect::UnknownFields::Refuse,
+            t3dd_reflect::NameRule::LookupOnly,
+        );
+        (&mut seed).deserialize(&mut deserializer).is_ok() && deserializer.end().is_ok()
+    }
+
+    #[test]
+    fn nested_schemas_carry_no_dialect() {
+        let result = schema_of(
+            <Wide as t3dd_reflect::Reflected>::TYPE_DESC,
+            SchemaStyle { texts: false },
+        );
+        assert_eq!(result["$schema"], SCHEMA_DIALECT);
+        let envelope = envelope_schema(result);
+        assert_eq!(envelope["$schema"], SCHEMA_DIALECT);
+        assert!(!nests_dialect(&envelope), "{envelope}");
+        assert!(nested_schema(envelope).get("$schema").is_none());
     }
 
     #[test]

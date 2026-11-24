@@ -32,6 +32,79 @@ fn schemas_validate_examples() -> Outcome {
 }
 
 #[test]
+fn every_example_validates_against_its_published_schema() -> Outcome {
+    let registry = registry()?;
+    let mut checked = 0;
+    for decl in registry.decls() {
+        let described: serde_json::Value = serde_json::from_slice(registry.describe(decl.name)?)?;
+        let validator = jsonschema::validator_for(&described["input_schema"])
+            .map_err(|error| format!("{}: {error}", decl.name))?;
+        for example in decl.examples {
+            let args: serde_json::Value = serde_json::from_str(example.args)?;
+            let faults: Vec<String> = validator
+                .iter_errors(&args)
+                .map(|error| format!("{error} at {}", error.instance_path()))
+                .collect();
+            assert!(
+                faults.is_empty(),
+                "{}: {}: {faults:?}",
+                decl.name,
+                example.args
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked >= registry.len());
+    // The optional step of `history.get`, bounded under 2⁵³, is a number, as the gate reads it.
+    let described: serde_json::Value = serde_json::from_slice(registry.describe("history.get")?)?;
+    let step = &described["input_schema"]["properties"]["step"]["anyOf"][0];
+    assert_eq!(step["type"], "integer", "{step}");
+    let validator =
+        jsonschema::validator_for(&described["input_schema"]).map_err(|error| error.to_string())?;
+    assert!(validator.is_valid(&serde_json::json!({"document": "0v1", "step": 1})));
+    Ok(())
+}
+
+#[test]
+fn nested_schemas_carry_no_dialect() -> Outcome {
+    /// Every `$schema` of `value` but at its root (when `root`), by its path.
+    fn dialects(value: &serde_json::Value, path: &str, root: bool, out: &mut Vec<String>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                if !root && map.contains_key("$schema") {
+                    out.push(path.to_owned());
+                }
+                for (key, inner) in map {
+                    dialects(inner, &format!("{path}/{key}"), false, out);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for (rank, inner) in items.iter().enumerate() {
+                    dialects(inner, &format!("{path}/{rank}"), false, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let registry = registry()?;
+    for decl in registry.decls() {
+        let described: serde_json::Value = serde_json::from_slice(registry.describe(decl.name)?)?;
+        for field in ["input_schema", "result_schema"] {
+            let mut found = Vec::new();
+            dialects(&described[field], "", true, &mut found);
+            assert!(found.is_empty(), "{} {field}: {found:?}", decl.name);
+        }
+    }
+    let openapi: serde_json::Value = serde_json::from_slice(&crate::catalog::catalog_to_openapi(
+        &registry.catalog().full,
+    )?)?;
+    let mut found = Vec::new();
+    dialects(&openapi, "", false, &mut found);
+    assert!(found.is_empty(), "{found:?}");
+    Ok(())
+}
+
+#[test]
 fn catalog_says_its_texts_and_fingerprint() -> Outcome {
     let registry = registry()?;
     let full: serde_json::Value = serde_json::from_slice(&registry.catalog().full)?;
