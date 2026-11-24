@@ -3787,6 +3787,9 @@ crate partagée, et la règle 7 de `prep-scene-formats` l'a retenue. Rien d'autr
 | 10 | précise le point 7 (DEC-080) : chaque entrée des tampons annexes connaît son objet, une entrée morte est vidée au retrait ; compacter un tampon parcourt ses entrées, jamais tous les objets ; la sauvegarde ne compacte que les tampons qui ont de la place morte ; la table des références a son propre compte de place morte | §6 |
 | 11 | (DEC-080) un index inverse des références (identité visée → valeurs qui la tiennent), construit à la lecture et tenu à jour par chaque écriture, donne les références laissées pendantes par un retrait sans parcourir le document | §6, §9 |
 | 12 | `restore_subtree` et `restore_component` sont tout ou rien : tout ce qui peut échouer (place, types, poignées) se vérifie avant la première écriture | §4 |
+| 13 | précise le point 1 (DEC-080) : toute opération qui place un objet reçoit sa place explicitement — `insert_object`, `set_parent`, `copy_subtrees` et `restore_subtree` prennent le frère d'après (`after`, ou rien pour la tête), comme `order_key_for` ; aucune place n'est gardée en mémoire cachée d'un appel à l'autre ; aucune opération d'édition ne cherche sa place en parcourant les frères (seule la lecture d'un fichier trie, une fois) | §4, §6 |
+| 14 | un retrait n'alloue rien en régime établi : `remove_subtree` remplit un `Removed` donné par l'appelant, dont les tampons gardent leur capacité (l'historique de L5 les recycle) ; le budget d'allocation d'un pas ne change pas | §4, §6 |
+| 15 | code ajouté au §9 : `scene.order_anchor_invalid`, pour un `after` vivant qui n'est pas enfant du `parent` donné (au lieu de `scene.object_stale`, réservé à un objet retiré) | §4, §9 |
 
 ## 16. Validation
 
