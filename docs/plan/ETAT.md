@@ -17,7 +17,9 @@
 
 **Arrêt du 2026-11-24 : limite hebdomadaire du modèle `opus` atteinte, levée le 2026-11-29 à
 18 h (heure de Paris).** Trois agents se sont arrêtés au milieu de leur travail, gardé dans
-leur arbre ; on les reprend par un message (même agent), jamais par un agent neuf :
+leur arbre ; on les reprend par un message (même agent), jamais par un agent neuf. Le
+mainteneur a choisi d'attendre la reprise : aucun code n'est écrit ni relu sur un autre modèle
+d'ici là (DEC-084 inchangée) :
 
 | Lot | Où il en est | Reprise |
 |-----|--------------|---------|
