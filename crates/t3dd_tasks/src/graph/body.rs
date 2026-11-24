@@ -205,9 +205,15 @@ pub(crate) fn accept_signal<A: Atomics>(
     step_mark: &A::U32,
     milestone: &MilestoneWord<A>,
 ) -> Option<u32> {
-    signals.fetch_add(1, Ordering::AcqRel);
+    // The host writes `signals`, then reads `busy`; a release or an installation writes
+    // `busy` (or reads it after `close_run` wrote it), then reads `signals`: written then read
+    // across, each pair must see the other's write, which only `SeqCst` on every access gives —
+    // with acquire and release, both could read the old value, and a signal be taken on a slot
+    // given back (amendment 19 point 3). The model checker does not model `SeqCst` fully: no
+    // model of `loom` proves this order.
+    signals.fetch_add(1, Ordering::SeqCst);
     let mark = step_mark.load(Ordering::Acquire);
-    if busy.load(Ordering::Acquire) && milestone.take_signal(mark) {
+    if busy.load(Ordering::SeqCst) && milestone.take_signal(mark) {
         Some(mark)
     } else {
         signals.fetch_sub(1, Ordering::AcqRel);

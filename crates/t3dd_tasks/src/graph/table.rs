@@ -491,17 +491,19 @@ impl GraphRuntime {
     /// generation moves so that old tickets and handles read it gone. Off the frame.
     pub(crate) fn release(&self, shared: &Shared, slot: GraphSlot) -> Result<(), GraphError> {
         let state = self.reserved(slot)?;
+        // `busy` written, then `signals` read, both `SeqCst`: a signal that read the slot
+        // free is counted here (amendment 19 point 3, see `accept_signal`); no model of `loom` proves it.
         if state
             .run
             .busy
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_err()
         {
             return Err(GraphError::Busy);
         }
         // A reader that holds the cell (a reading of the nodes), or a signal of a milestone
         // still to be played: nothing is given back by half.
-        if state.run.signals.load(Ordering::Acquire) != 0 {
+        if state.run.signals.load(Ordering::SeqCst) != 0 {
             state.run.busy.store(false, Ordering::Release);
             return Err(GraphError::Busy);
         }
@@ -538,9 +540,10 @@ impl GraphRuntime {
             Err(error) => return Err((error, body)),
         };
         // A run in flight, or a signal of a milestone still to be played: it would read the
-        // new body (amendment 18 point 2).
-        if state.run.busy.load(Ordering::Acquire) || state.run.signals.load(Ordering::Acquire) != 0
-        {
+        // new body (amendment 18 point 2). `busy` read after `close_run` wrote it, then
+        // `signals`, both `SeqCst`: a signal that still read the run in flight is counted here (amendment 19
+        // point 3, see `accept_signal`); no model of `loom` proves it.
+        if state.run.busy.load(Ordering::SeqCst) || state.run.signals.load(Ordering::SeqCst) != 0 {
             return Err((GraphError::Busy, body));
         }
         let Ok(mut cell) = state.body.try_borrow_mut() else {

@@ -1616,7 +1616,9 @@ impl<'a> RunWords<'a> {
 pub(super) fn close_run<A: Atomics>(run: &RunWords<'_, A>) -> u64 {
     let closing = run.generation.fetch_add(1, Ordering::SeqCst) + 1;
     let after = run.after.swap(0, Ordering::SeqCst);
-    run.busy.store(false, Ordering::Release);
+    // `SeqCst`, as the reads of `busy` and `signals` by a signal, an installation and a
+    // release (amendment 19 point 3, see `accept_signal`); no model of `loom` proves it.
+    run.busy.store(false, Ordering::SeqCst);
     run.closed.fetch_max(closing, Ordering::SeqCst);
     after
 }
