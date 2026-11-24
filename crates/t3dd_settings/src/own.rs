@@ -5,8 +5,8 @@
 //! resolution.
 
 use t3dd_reflect::{
-    FieldDesc, NumericRange, Reflect, ReflectError, Reflected, TypeDesc, Unit, ValueKind,
-    ValueVisitor, VariantDesc, boxed_default, copy_value, value_as, visit_composite,
+    FieldDesc, FieldTexts, NumericRange, Reflect, ReflectError, Reflected, TypeDesc, Unit,
+    ValueKind, ValueVisitor, VariantDesc, boxed_default, copy_value, value_as, visit_composite,
 };
 
 use crate::decl::{
@@ -143,27 +143,65 @@ const fn bounded_u32(name: &'static str, min: u64, max: u64, unit: Unit) -> Fiel
 }
 
 const REGISTRY_FIELDS: &[FieldDesc] = &[
-    FieldDesc::of::<bool>("author_files"),
-    bounded_u32("max_text_bytes", 16, 1_048_576, Unit::Byte),
-    bounded_u32("max_list_items", 1, 1_048_576, Unit::Count("count(items)")),
-    bounded_u32("max_profile_depth", 1, 64, Unit::Count("count(profiles)")),
-    FieldDesc::of::<ProfileLimitPolicy>("profile_limit_policy"),
+    FieldDesc::of::<bool>("author_files").with_texts(&FieldTexts::documented(
+        "Whether this build reads and edits the files of the author, in TOML. Off in a shipped \
+         game, which reads only its cooked table and the file of the player.",
+    )),
+    bounded_u32("max_text_bytes", 16, 1_048_576, Unit::Byte).with_texts(&FieldTexts::documented(
+        "The longest text a setting holds; a longer text is data, not a setting.",
+    )),
+    bounded_u32("max_list_items", 1, 1_048_576, Unit::Count("count(items)")).with_texts(
+        &FieldTexts::documented(
+            "The longest list a setting holds; a longer list is data, not a setting.",
+        ),
+    ),
+    bounded_u32("max_profile_depth", 1, 64, Unit::Count("count(profiles)")).with_texts(
+        &FieldTexts::documented("The longest chain of parents of a profile."),
+    ),
+    FieldDesc::of::<ProfileLimitPolicy>("profile_limit_policy").with_texts(
+        &FieldTexts::documented(
+            "What happens to a value of a profile beyond a limit of the device: brought to the \
+             limit with a warning, or refused.",
+        ),
+    ),
     bounded_u32(
         "suggestions",
         0,
         crate::index::SUGGESTIONS_MAX as u64,
         Unit::Count("count(names)"),
+    )
+    .with_texts(&FieldTexts::documented(
+        "How many names close to an unknown name an answer proposes, at most.",
+    )),
+    bounded_u32("suggestion_max_distance", 0, 8, Unit::Count("count(edits)")).with_texts(
+        &FieldTexts::documented(
+            "How many edits of one letter still make a name a typo of another.",
+        ),
     ),
-    bounded_u32("suggestion_max_distance", 0, 8, Unit::Count("count(edits)")),
-    bounded_u32("fact_settle_ms", 0, 60_000, Unit::Millisecond),
+    bounded_u32("fact_settle_ms", 0, 60_000, Unit::Millisecond).with_texts(
+        &FieldTexts::documented(
+            "How long a fact that gives means back must stay before it applies; a fact that \
+             takes means applies at once.",
+        ),
+    ),
     bounded_u32(
         "delta_capacity",
         64,
         1_048_576,
         Unit::Count("count(fields)"),
+    )
+    .with_texts(&FieldTexts::documented(
+        "The fields of a version a buffer of one world holds without growing.",
+    )),
+    bounded_u32("freeze_warn_ms", 1, 60_000, Unit::Millisecond).with_texts(
+        &FieldTexts::documented(
+            "Past this time, the journal names the slow steps of the freeze of the registry. A \
+             threshold of warning, not a budget.",
+        ),
     ),
-    bounded_u32("freeze_warn_ms", 1, 60_000, Unit::Millisecond),
-    FieldDesc::of::<bool>("event_values"),
+    FieldDesc::of::<bool>("event_values").with_texts(&FieldTexts::documented(
+        "Whether `setting.changed` carries the former and the new value of a scalar.",
+    )),
 ];
 
 impl Reflected for RegistrySettings {
