@@ -164,49 +164,34 @@ const fn phase_of(word: u64) -> u64 {
     word & PHASE_MASK
 }
 
-/// The priorities, by their stored value.
-const PRIORITIES: [JobPriority; 3] = [
-    JobPriority::Interactive,
-    JobPriority::Normal,
-    JobPriority::Background,
-];
-
 /// The stored value of `priority`.
-fn priority_code(priority: JobPriority) -> u8 {
-    let at = PRIORITIES
-        .iter()
-        .position(|known| *known == priority)
-        .unwrap_or(1);
-    u8::try_from(at).unwrap_or(1)
+const fn priority_code(priority: JobPriority) -> u8 {
+    match priority {
+        JobPriority::Interactive => 0,
+        JobPriority::Normal => 1,
+        JobPriority::Background => 2,
+    }
 }
 
 /// The priority of a stored value.
-fn priority_of(code: u8) -> JobPriority {
-    PRIORITIES
-        .get(usize::from(code))
-        .copied()
-        .unwrap_or(JobPriority::Normal)
+const fn priority_of(code: u8) -> JobPriority {
+    match code {
+        0 => JobPriority::Interactive,
+        2 => JobPriority::Background,
+        _ => JobPriority::Normal,
+    }
 }
 
-/// The thermal levels, by their stored value; 0 is an absent fact.
-const THERMAL: [ThermalLevel; 4] = [
-    ThermalLevel::Cool,
-    ThermalLevel::Warm,
-    ThermalLevel::Hot,
-    ThermalLevel::Overheat,
-];
-
-/// The stored value of a thermal level, plus one; 0: absent.
-fn thermal_code(level: Option<ThermalLevel>) -> u8 {
-    level
-        .and_then(|level| THERMAL.iter().position(|known| *known == level))
-        .and_then(|at| u8::try_from(at + 1).ok())
-        .unwrap_or(0)
-}
-
-/// The thermal level of a stored value.
-fn thermal_of(code: u8) -> Option<ThermalLevel> {
-    THERMAL.get(usize::from(code.checked_sub(1)?)).copied()
+/// The stored value of a thermal level: 0 for an absent fact, then one per level in their
+/// order, so that two stored values compare as their levels do.
+const fn thermal_code(level: Option<ThermalLevel>) -> u8 {
+    match level {
+        None => 0,
+        Some(ThermalLevel::Cool) => 1,
+        Some(ThermalLevel::Warm) => 2,
+        Some(ThermalLevel::Hot) => 3,
+        Some(ThermalLevel::Overheat) => 4,
+    }
 }
 
 /// A job, as its place holds it between two steps.
@@ -593,13 +578,9 @@ fn pause_wanted(table: &JobTable) -> bool {
         return false;
     }
     let low_power = table.low_power.load(Ordering::Relaxed) == LOW_POWER_ON;
-    let hot = match (
-        thermal_of(table.thermal.load(Ordering::Relaxed)),
-        thermal_of(table.pause_at_thermal.load(Ordering::Relaxed)),
-    ) {
-        (Some(level), Some(threshold)) => level >= threshold,
-        _ => false,
-    };
+    // The stored values compare as their levels; 0, an absent fact, is never hot.
+    let thermal = table.thermal.load(Ordering::Relaxed);
+    let hot = thermal != 0 && thermal >= table.pause_at_thermal.load(Ordering::Relaxed);
     low_power || hot
 }
 
@@ -763,8 +744,7 @@ fn start(shared: &Shared, place: u32, generation: u64, work: Work) -> Option<Wor
         end(shared, place, false);
         return Some(work);
     }
-    held.word.store(word(generation, QUEUED), Ordering::Release);
-    post_token(shared, place, generation);
+    requeue(shared, held, place, generation);
     None
 }
 
@@ -928,8 +908,8 @@ fn demote_on_overruns(shared: &Shared, held: &JobPlace, name: &'static str, over
     }
 }
 
-/// The place of a job whose step answered `Continue`: queued again, its token posted at the
-/// end of its shelf (each job has its turn).
+/// The place of a job just started, or whose step answered `Continue`: queued, its token
+/// posted at the end of its shelf (each job has its turn).
 fn requeue(shared: &Shared, held: &JobPlace, place: u32, generation: u64) {
     held.word.store(word(generation, QUEUED), Ordering::Release);
     post_token(shared, place, generation);

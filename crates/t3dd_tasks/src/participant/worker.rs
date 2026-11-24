@@ -517,14 +517,14 @@ pub(crate) fn run_due(
 /// 21 point 14): under Linux and Android; elsewhere nothing is called. A refusal is written to
 /// the journal and to the record of the thread.
 fn take_timer_slack(shared: &Shared, thread_place: usize) {
+    if !cfg!(any(target_os = "linux", target_os = "android")) {
+        return;
+    }
     let micros = lock(&shared.creation).service_timer_slack_us;
     let Some(nanos) = core::num::NonZeroU64::new(u64::from(micros).saturating_mul(NS_PER_US))
     else {
         return;
     };
-    if !cfg!(any(target_os = "linux", target_os = "android")) {
-        return;
-    }
     if super::scheduler::set_current_timer_slack(Some(nanos)).is_err() {
         shared
             .threads
