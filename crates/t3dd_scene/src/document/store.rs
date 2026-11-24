@@ -11,10 +11,10 @@ use t3dd_base::{FieldPath, RawHandle, STABLE_ID_TEXT_BYTES, StableId};
 use t3dd_collections::FastMap;
 use t3dd_command::Revision;
 use t3dd_ecs::{ComponentKey, DetachedColumn, EcsError, FrozenTypes};
-use t3dd_reflect::{Reflect, TypeDesc};
+use t3dd_reflect::{Reflect, ReflectError, TypeDesc};
 
 use crate::document::referrers::Referrers;
-use crate::document::walk::holds_entities;
+use crate::document::walk::{holds_entities, map_handles};
 use crate::format::syntax::SourceTree;
 use crate::format::syntax::value::to_u32;
 use crate::format::{EntityIds, KeptReason, SourceSpot};
@@ -160,8 +160,6 @@ pub(crate) struct Waste {
     pub(crate) unknown: usize,
     pub(crate) comments: usize,
     pub(crate) syntax: usize,
-    /// Identities no value refers to any more.
-    pub(crate) references: usize,
     /// Whether a copy shares texts with its source: the texts are then compacted at a save
     /// even without a dead room counted.
     pub(crate) shared: bool,
@@ -303,6 +301,19 @@ impl References {
             return None;
         }
         self.ids.get(usize::try_from(handle.index()).ok()?).copied()
+    }
+
+    /// Gives each reference `value` holds the number `to` has for the identity it names here;
+    /// a reference this table does not know stays as it is.
+    pub(crate) fn renumber(
+        &self,
+        value: &mut dyn Reflect,
+        to: &mut References,
+    ) -> Result<(), ReflectError> {
+        map_handles(value, &mut |handle| {
+            self.id_of_handle(handle)
+                .map_or(handle, |id| to.handle_of_id(id))
+        })
     }
 }
 

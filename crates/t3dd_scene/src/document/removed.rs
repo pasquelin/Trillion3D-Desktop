@@ -8,7 +8,7 @@
 
 use core::fmt;
 
-use t3dd_base::{RawHandle, StableId};
+use t3dd_base::StableId;
 use t3dd_ecs::{ComponentKey, DetachedColumn, EcsError, FrozenTypes};
 
 use crate::document::change::Replaced;
@@ -20,7 +20,7 @@ use crate::document::store::{
     UNKNOWN, UnknownEntry, append, flag, slice, text_in,
 };
 use crate::document::syntax_copy::copy_object;
-use crate::document::walk::{each_handle_at, map_handles};
+use crate::document::walk::each_handle_at;
 use crate::format::syntax::SourceTree;
 use crate::format::syntax::value::to_u32;
 
@@ -405,12 +405,9 @@ impl Document {
             .ok_or(DocumentError::Ecs(EcsError::NoComponent))?;
         let row = column.push_reflected(value)?;
         if holding && let Some(copy) = column.row_mut(row) {
-            let (from, to) = (&self.references, references);
-            map_handles(copy, &mut |handle: RawHandle| {
-                from.id_of_handle(handle)
-                    .map_or(handle, |id| to.handle_of_id(id))
-            })
-            .map_err(|error| DocumentError::Ecs(EcsError::Reflect(error)))?;
+            self.references
+                .renumber(copy, references)
+                .map_err(|error| DocumentError::Ecs(EcsError::Reflect(error)))?;
         }
         removed.links.push(Link { key: link.key, row });
         Ok(())
@@ -527,20 +524,17 @@ impl Document {
             let desc = column.values.desc();
             let row = column.values.push_reflected(value)?;
             rows.push(row);
-            if self.work.holds_entities(index, desc) {
-                let (from, to) = (&removed.references, &mut self.references);
-                if let Some(value) = self
+            if self.work.holds_entities(index, desc)
+                && let Some(value) = self
                     .columns
                     .get_mut(index)
                     .and_then(Option::as_mut)
                     .and_then(|column| column.values.row_mut(row))
-                {
-                    map_handles(value, &mut |handle: RawHandle| {
-                        from.id_of_handle(handle)
-                            .map_or(handle, |id| to.handle_of_id(id))
-                    })
+            {
+                removed
+                    .references
+                    .renumber(value, &mut self.references)
                     .map_err(|error| DocumentError::Ecs(EcsError::Reflect(error)))?;
-                }
             }
         }
         Ok(())
@@ -556,9 +550,7 @@ impl Document {
                 .and_then(Option::as_mut)
             {
                 // The row just put, the last one: no row moves, none refused.
-                if column.values.swap_remove(row).is_err() {
-                    continue;
-                }
+                let _ = column.values.swap_remove(row);
             }
         }
         // The columns made go, and what was learned of their types with them.

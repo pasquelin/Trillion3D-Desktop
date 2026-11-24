@@ -47,11 +47,20 @@ impl Referrers {
         self.free = NONE;
     }
 
+    /// The count of identities some value names.
+    pub(crate) fn named(&self) -> usize {
+        self.heads.len()
+    }
+
     /// The value of type `key` of the object `owner` names `target`, once more.
     pub(crate) fn add(&mut self, target: StableId, owner: u32, key: ComponentKey) {
-        let next = self.heads.get(&target).copied().unwrap_or(NONE);
-        let link = Referrer { owner, key, next };
-        let at = match self.links.get_mut(self.free as usize) {
+        let head = self.heads.entry(target).or_insert(NONE);
+        let link = Referrer {
+            owner,
+            key,
+            next: *head,
+        };
+        *head = match self.links.get_mut(self.free as usize) {
             Some(free) => {
                 let at = self.free;
                 self.free = free.next;
@@ -63,14 +72,12 @@ impl Referrers {
                 to_u32(self.links.len() - 1)
             }
         };
-        self.heads.insert(target, at);
     }
 
-    /// The value of type `key` of the object `owner` names `target` once less; whether no
-    /// value names it any more.
-    pub(crate) fn remove(&mut self, target: StableId, owner: u32, key: ComponentKey) -> bool {
+    /// The value of type `key` of the object `owner` names `target` once less.
+    pub(crate) fn remove(&mut self, target: StableId, owner: u32, key: ComponentKey) {
         let Some(&head) = self.heads.get(&target) else {
-            return true;
+            return;
         };
         let mut previous = NONE;
         let mut at = head;
@@ -95,7 +102,6 @@ impl Referrers {
             previous = at;
             at = link.next;
         }
-        !self.heads.contains_key(&target)
     }
 
     /// Calls `each` with the object and the type of every value that names `target`.
@@ -128,7 +134,6 @@ impl Document {
             columns,
             references,
             referrers,
-            waste,
             work,
             ..
         } = self;
@@ -146,9 +151,8 @@ impl Document {
             };
             if add {
                 referrers.add(target, owner, key);
-            } else if referrers.remove(target, owner, key) {
-                // Named by no value: its number is dead room of the references.
-                waste.references += 1;
+            } else {
+                referrers.remove(target, owner, key);
             }
         });
     }

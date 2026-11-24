@@ -16,7 +16,6 @@ use crate::document::store::{
     slice_mut, text_in,
 };
 use crate::document::syntax_copy::copy_object;
-use crate::document::walk::map_handles;
 use crate::format::syntax::value::to_u32;
 
 /// How much the dead room of a buffer must outweigh: compacted when the dead room times this
@@ -94,66 +93,36 @@ fn moved_entries<T: Copy>(from: &[T], range: (u32, u32), to: &mut Vec<T>) -> (u3
 
 /// Builds `to` again from the entries of `from` the live objects hold: the range of each,
 /// that `range` gives in its auxiliary record, moved there. The auxiliary records are walked,
-/// not the objects; the count of them is the count of steps.
+/// not the objects.
 fn compact_ranges<T: Copy>(
     aux: &mut [ObjectAux],
     from: &[T],
     to: &mut Vec<T>,
     range: fn(&mut ObjectAux) -> &mut (u32, u32),
-) -> u64 {
+) {
     to.clear();
-    let mut steps = 0;
     for entry in aux.iter_mut().filter(|entry| entry.owner != NONE) {
-        steps += 1;
         let held = range(entry);
         *held = moved_entries(from, *held, to);
     }
-    steps
 }
 
-/// Whether `dead` of `length` is enough to compact.
+/// Whether `dead` of `length` is enough to compact after a change: the dead room passes the
+/// live room.
 fn over(dead: usize, length: usize) -> bool {
     dead > 0 && dead.saturating_mul(COMPACT_DEAD_FACTOR) > length
+}
+
+/// Whether `dead` is enough to compact before a saving: any.
+fn any(dead: usize, _length: usize) -> bool {
+    dead > 0
 }
 
 impl Document {
     /// Builds again each buffer whose dead room passes its live room: called after each
     /// change. A buffer mostly alive is not touched.
     pub(crate) fn compact_if_wasteful(&mut self) {
-        let Waste {
-            texts,
-            links,
-            aux,
-            kept,
-            unknown,
-            comments,
-            syntax,
-            ..
-        } = self.waste;
-        if over(links, self.links.len()) {
-            self.compact_links();
-        }
-        if over(aux, self.aux.len()) {
-            self.compact_aux();
-        }
-        if over(kept, self.kept.len()) {
-            self.compact_kept();
-        }
-        if over(unknown, self.unknown.len()) {
-            self.compact_unknown();
-        }
-        if over(comments, self.comments.len()) {
-            self.compact_comments();
-        }
-        if over(syntax, self.syntax.objects().len()) {
-            self.compact_syntax();
-        }
-        if over(texts, self.texts.len()) {
-            self.compact_texts();
-        }
-        if over(self.waste.references, self.references.ids.len()) {
-            self.compact_references();
-        }
+        self.compact_due(over, false);
     }
 
     /// Builds again every buffer of the document that has dead room: texts (and those a copy
@@ -162,29 +131,46 @@ impl Document {
     /// dead room is left as it is. The saving calls it before taking its snapshot. A reference
     /// given by `reference_to` is valid until the next change of the document.
     pub fn compact(&mut self) {
-        let waste = self.waste;
-        if waste.links > 0 {
+        self.compact_due(any, self.waste.shared);
+    }
+
+    /// Builds again each buffer whose dead room `due` finds enough of its length; the texts
+    /// also when `texts` says so.
+    fn compact_due(&mut self, due: fn(usize, usize) -> bool, texts: bool) {
+        let Waste {
+            texts: dead_texts,
+            links,
+            aux,
+            kept,
+            unknown,
+            comments,
+            syntax,
+            ..
+        } = self.waste;
+        if due(links, self.links.len()) {
             self.compact_links();
         }
-        if waste.aux > 0 {
+        if due(aux, self.aux.len()) {
             self.compact_aux();
         }
-        if waste.kept > 0 {
+        if due(kept, self.kept.len()) {
             self.compact_kept();
         }
-        if waste.unknown > 0 {
+        if due(unknown, self.unknown.len()) {
             self.compact_unknown();
         }
-        if waste.comments > 0 {
+        if due(comments, self.comments.len()) {
             self.compact_comments();
         }
-        if waste.syntax > 0 {
+        if due(syntax, self.syntax.objects().len()) {
             self.compact_syntax();
         }
-        if waste.texts > 0 || waste.shared {
+        if texts || due(dead_texts, self.texts.len()) {
             self.compact_texts();
         }
-        if waste.references > 0 {
+        // The identities no value names any more: the index of the references knows them.
+        let numbered = self.references.ids.len();
+        if due(numbered.saturating_sub(self.referrers.named()), numbered) {
             self.compact_references();
         }
     }
@@ -222,38 +208,38 @@ impl Document {
         let steps = old.len();
         self.work.spare_aux = core::mem::replace(&mut self.aux, aux);
         self.waste.aux = 0;
-        self.steps_of(steps as u64);
+        self.steps_of(steps);
     }
 
     /// The kept blocks of the live objects.
     fn compact_kept(&mut self) {
         let mut kept = core::mem::take(&mut self.work.spare_kept);
-        let steps = compact_ranges(&mut self.aux, &self.kept, &mut kept, |aux| &mut aux.kept);
+        compact_ranges(&mut self.aux, &self.kept, &mut kept, |aux| &mut aux.kept);
         self.work.spare_kept = core::mem::replace(&mut self.kept, kept);
         self.waste.kept = 0;
-        self.steps_of(steps);
+        self.steps_of(self.aux.len());
     }
 
     /// The unknown fields of the live objects.
     fn compact_unknown(&mut self) {
         let mut unknown = core::mem::take(&mut self.work.spare_unknown);
-        let steps = compact_ranges(&mut self.aux, &self.unknown, &mut unknown, |aux| {
+        compact_ranges(&mut self.aux, &self.unknown, &mut unknown, |aux| {
             &mut aux.unknown
         });
         self.work.spare_unknown = core::mem::replace(&mut self.unknown, unknown);
         self.waste.unknown = 0;
-        self.steps_of(steps);
+        self.steps_of(self.aux.len());
     }
 
     /// The comments of the live objects.
     fn compact_comments(&mut self) {
         let mut comments = core::mem::take(&mut self.work.spare_comments);
-        let steps = compact_ranges(&mut self.aux, &self.comments, &mut comments, |aux| {
+        compact_ranges(&mut self.aux, &self.comments, &mut comments, |aux| {
             &mut aux.comments
         });
         self.work.spare_comments = core::mem::replace(&mut self.comments, comments);
         self.waste.comments = 0;
-        self.steps_of(steps);
+        self.steps_of(self.aux.len());
     }
 
     /// The keys and tables held by syntax of the live objects, walked by their auxiliary
@@ -275,14 +261,13 @@ impl Document {
                 entry.syntax = copy_object(old, &object, id, &[], &mut syntax);
             }
         }
-        let steps = aux.len();
         self.work.spare_syntax = core::mem::replace(&mut self.syntax, syntax);
         self.waste.syntax = 0;
-        self.steps_of(steps as u64);
+        self.steps_of(self.aux.len());
     }
 
     /// Counts `count` steps of a walk, for the tests.
-    fn steps_of(&self, count: u64) {
+    fn steps_of(&self, count: usize) {
         for _ in 0..count {
             self.step();
         }
@@ -360,15 +345,10 @@ impl Document {
             for row in 0..column.values.len() {
                 if let Some(value) = column.values.row_mut(row) {
                     // A reference set from a reference: never refused.
-                    let _ = map_handles(value, &mut |handle| {
-                        references
-                            .id_of_handle(handle)
-                            .map_or(handle, |id| fresh.handle_of_id(id))
-                    });
+                    let _ = references.renumber(value, &mut fresh);
                 }
             }
         }
         work.spare_references = core::mem::replace(references, fresh);
-        self.waste.references = 0;
     }
 }
