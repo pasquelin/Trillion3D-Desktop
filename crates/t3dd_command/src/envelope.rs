@@ -160,8 +160,9 @@ pub struct Envelope {
     /// Its arguments in the journal of its source.
     pub(crate) args_ref: ArgsRef,
     /// A global command prepared at node S2: what its preparation handed on, the issue of
-    /// its job, the plan of its dry run. Travels with the call, never in its result.
-    pub(crate) prepared: Option<PreparedCall>,
+    /// its job, the plan of its dry run. Travels with the call, never in its result; boxed,
+    /// so that a call not prepared carries one empty word.
+    pub(crate) prepared: Option<Box<PreparedCall>>,
 }
 
 /// What a prepared command carries from its preparation to its job, then to the end applied

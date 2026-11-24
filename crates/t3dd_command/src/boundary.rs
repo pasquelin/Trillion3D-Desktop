@@ -859,7 +859,7 @@ fn apply_job_end(
             invocation: envelope.invocation,
             spawned: None,
             dry_run: envelope.dry_run,
-            prepared: envelope.prepared.as_mut(),
+            prepared: envelope.prepared.as_deref_mut(),
         },
         world,
         steps,
@@ -1357,9 +1357,6 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         waiting,
         ids,
     } = input;
-    // The ends of global jobs not over at this pass go on at the next one: each envelope
-    // of the queue is taken once per pass.
-    let report = BoundaryReport::default();
     let mut woke = false;
     // The jobs whose operation of storage ended go on: a service of the lot, never a frame.
     registry.service_storage();
@@ -1379,12 +1376,14 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         tick,
         waiting,
         ids,
-        report,
+        report: BoundaryReport::default(),
         woke,
         rank: 0,
     };
     // The prepared commands that wait go first, in their order of arrival.
     pass.retry_later();
+    // The ends of global jobs not over at this pass go on at the next one: each envelope
+    // of the queue is taken once per pass.
     let mut left = registry.global_queue.len();
     while left > 0 {
         left -= 1;
@@ -1479,13 +1478,12 @@ impl ServicePass<'_> {
     fn retry_later(&mut self) {
         let registry = self.registry;
         for _ in 0..registry.later.len() {
-            let Some(envelope) = registry.later.pop() else {
+            let Some(mut envelope) = registry.later.pop() else {
                 break;
             };
             match envelope.command.and_then(|id| registry.decl(id)) {
                 Some(decl) => self.prepare(envelope, decl),
                 None => {
-                    let mut envelope = envelope;
                     envelope.fail(crate::gate::internal());
                     self.out(envelope);
                 }
@@ -1509,7 +1507,7 @@ impl ServicePass<'_> {
         };
         let prepared = envelope
             .prepared
-            .get_or_insert_with(crate::envelope::PreparedCall::new);
+            .get_or_insert_with(|| Box::new(crate::envelope::PreparedCall::new()));
         // The plan of a dry run, once: its `#[plan]` on what the lot lends, before anything.
         if envelope.dry_run && prepared.plan.is_none() {
             let (planned, warnings) = registry.plan_of(
@@ -1549,7 +1547,7 @@ impl ServicePass<'_> {
                     invocation: envelope.invocation,
                     spawned: None,
                     dry_run: envelope.dry_run,
-                    prepared: envelope.prepared.as_mut(),
+                    prepared: envelope.prepared.as_deref_mut(),
                 },
                 world: Some(&mut *self.lent),
             },
@@ -1566,9 +1564,6 @@ impl ServicePass<'_> {
                 }
             }
             Ok(crate::decl::Prepared::Answered(applied)) => {
-                if let Some(prepared) = envelope.prepared.as_mut() {
-                    prepared.handed = None;
-                }
                 finish(&mut envelope, Ok(applied));
                 envelope.settle_dry_run();
                 self.out(envelope);

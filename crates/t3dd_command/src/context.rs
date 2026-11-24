@@ -101,6 +101,19 @@ pub(crate) fn no_world() -> CommandError {
     )
 }
 
+/// What a write of `files` answers in a dry run, nothing touched: the files go to the plan
+/// of the prepared command, staged until the step is over.
+fn planned_write(
+    prepared: Option<&mut crate::envelope::PreparedCall>,
+    files: &[FileWrite<'_>],
+) -> WrittenFiles {
+    let planned = WrittenFiles::planned(files);
+    if let Some(prepared) = prepared {
+        prepared.staged.extend(planned.files.iter().cloned());
+    }
+    planned
+}
+
 /// The world of a context that may have none, or the error that says so.
 fn world_or_refuse<'s>(
     world: &'s mut Option<&mut dyn WorldAccess>,
@@ -385,11 +398,7 @@ impl<'a> PersistCtx<'a> {
         let registry = self.site.registry;
         if self.site.dry_run {
             // A dry run writes nothing: what it would write goes to its plan.
-            let planned = WrittenFiles::planned(files);
-            if let Some(prepared) = self.site.prepared.as_deref_mut() {
-                prepared.staged.extend(planned.files.iter().cloned());
-            }
-            return Ok(planned);
+            return Ok(planned_write(self.site.prepared.as_deref_mut(), files));
         }
         let written = registry.replace_files(&mut self.site.files()?, files)?;
         if !written.resumed.is_empty() {
@@ -599,11 +608,7 @@ impl JobCtx<'_> {
     /// answer says what would be written (`WrittenFiles::dry_run`), and so does the plan.
     pub fn replace_files(&mut self, files: &[FileWrite<'_>]) -> Result<WrittenFiles, CommandError> {
         if self.dry_run() {
-            let planned = WrittenFiles::planned(files);
-            if let Some(prepared) = self.prepared.as_deref_mut() {
-                prepared.staged.extend(planned.files.iter().cloned());
-            }
-            return Ok(planned);
+            return Ok(planned_write(self.prepared.as_deref_mut(), files));
         }
         let registry = self.registry;
         let written = registry.replace_files(&mut self.files(), files)?;

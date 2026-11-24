@@ -781,13 +781,6 @@ fn dry_run_refusal(path: &StoragePath) -> StorageError {
     )
 }
 
-/// The first bytes of a read, at most `max_bytes + 1`.
-fn bounded(max_bytes: usize) -> u64 {
-    u64::try_from(max_bytes)
-        .unwrap_or(u64::MAX)
-        .saturating_add(1)
-}
-
 /// An answer of the wrong kind: a defect of the backend.
 fn unexpected(path: &StoragePath, answer: &StorageAnswer) -> StorageError {
     StorageError::failed(
@@ -1938,7 +1931,7 @@ impl MemoryStorage {
         match op {
             StorageOp::Read(path) => self.read(path).map(StorageAnswer::Bytes),
             StorageOp::ReadAtMost { path, max_bytes } => self.read(path).map(|mut bytes| {
-                bytes.truncate(usize::try_from(bounded(max_bytes)).unwrap_or(usize::MAX));
+                bytes.truncate(max_bytes.saturating_add(1));
                 StorageAnswer::Bytes(bytes)
             }),
             StorageOp::Write { path, bytes, .. } => {
@@ -2450,7 +2443,10 @@ mod native {
             let real = self.path(path)?;
             let file = File::open(&real).map_err(|failure| error(&real, &failure))?;
             let mut bytes = Vec::new();
-            file.take(super::bounded(max_bytes))
+            let bound = u64::try_from(max_bytes)
+                .unwrap_or(u64::MAX)
+                .saturating_add(1);
+            file.take(bound)
                 .read_to_end(&mut bytes)
                 .map_err(|failure| error(&real, &failure))?;
             Ok(bytes)

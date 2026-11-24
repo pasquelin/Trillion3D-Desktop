@@ -913,20 +913,19 @@ impl Registry {
             envelope.status = Status::Failed;
             envelope.job = None;
             envelope.error = Some(error);
+            let JobTask {
+                envelope: mut back,
+                control,
+                ..
+            } = task;
             if decl.prepare.is_some() {
                 // What the preparation handed on comes back with the call: its end applied
                 // gives back what the preparation took.
-                let JobTask {
-                    envelope: mut back,
-                    control,
-                    ..
-                } = task;
                 envelope.args = back.args.take();
                 envelope.result = back.result.take();
                 envelope.prepared = back.prepared.take();
-                return Err(control.resumed_state);
             }
-            return Err(task.control.resumed_state);
+            return Err(control.resumed_state);
         }
         Ok(())
     }
@@ -1076,7 +1075,7 @@ impl Registry {
                     registry: self,
                     control: &mut task.control,
                     warnings,
-                    prepared: task.envelope.prepared.as_mut(),
+                    prepared: task.envelope.prepared.as_deref_mut(),
                 };
                 return run(args, result, &mut ctx);
             }
@@ -1093,7 +1092,7 @@ impl Registry {
                     invocation,
                     spawned: task.envelope.spawned.take(),
                     dry_run: task.envelope.dry_run,
-                    prepared: task.envelope.prepared.as_mut(),
+                    prepared: task.envelope.prepared.as_deref_mut(),
                 };
                 // What the handler keeps of the job it starts (its place, a refusal) is read
                 // back for the next run of the call.
