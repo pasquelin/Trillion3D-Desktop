@@ -37,16 +37,6 @@ pub(crate) fn holds_entities(root: &'static TypeDesc, seen: &mut Vec<&'static Ty
     false
 }
 
-/// Calls `each` with the reference `value` is, a value of the kind of a reference: no field,
-/// so the buffers of the path stay empty and allocate nothing. A value with fields goes
-/// through `each_handle_at`, with buffers kept by its caller.
-fn each_handle(value: &dyn Reflect, each: &mut dyn FnMut(RawHandle)) {
-    let (mut path, mut depths) = (String::new(), Vec::new());
-    each_handle_at(value, (&mut path, &mut depths), &mut |handle, _| {
-        each(handle)
-    });
-}
-
 /// Calls `each` with every reference to an entity `value` holds and the path of its field
 /// (`target`, `slots.target`; the items of a list share the path of the list), written into
 /// `path`, a buffer kept by the caller, with `depths`.
@@ -67,8 +57,12 @@ pub(crate) fn map_handles(
 ) -> Result<(), ReflectError> {
     let desc = value.type_desc();
     if desc.value_kind == ValueKind::EntityHandle {
+        // A reference has no field: the buffers of the path stay empty and allocate nothing.
+        let (mut path, mut depths) = (String::new(), Vec::new());
         let mut found = None;
-        each_handle(value, &mut |handle| found = Some(handle));
+        each_handle_at(value, (&mut path, &mut depths), &mut |handle, _| {
+            found = Some(handle);
+        });
         if let Some(handle) = found {
             value.set_from(&map(handle))?;
         }

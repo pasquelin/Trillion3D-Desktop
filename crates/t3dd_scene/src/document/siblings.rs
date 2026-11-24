@@ -145,20 +145,6 @@ impl Document {
         self.link_after(parent, after, at);
     }
 
-    /// The child of `parent` a new record of key `order` and identity `id` goes right after,
-    /// sought from the last child backwards: the copy of an object under a copied parent,
-    /// which comes after the copies of its elder siblings — the last, as identities are drawn
-    /// in order; a walk only among siblings of its very key.
-    pub(crate) fn last_place(&self, parent: u32, order: &str, id: StableId) -> u32 {
-        let key = (order, id);
-        let mut after = self.last_child_of(parent);
-        while after != NONE && key < self.sort_key(after) {
-            self.step();
-            after = self.previous_sibling(after);
-        }
-        after
-    }
-
     /// The place right after `after` (`None`: first) among the children of `parent_at`: the
     /// record of `after` (`NONE` for first) and of the sibling after it. Refused when `after`
     /// is gone (`scene.object_stale`), or is not a child of that parent

@@ -149,17 +149,10 @@ impl Document {
     pub fn set_order(&mut self, slot: ObjectSlot, order: &str) -> Result<bool, DocumentError> {
         let at = self.writable(slot)?;
         order_key_checked(order)?;
-        let same = self
-            .records
-            .get(at as usize)
-            .is_some_and(|record| self.text(record.order) == order);
-        if same {
+        let (current, id) = self.sort_key(at);
+        if current == order {
             return Ok(false);
         }
-        let id = self
-            .records
-            .get(at as usize)
-            .map_or(StableId::from_bits(0), |r| r.id);
         self.fits(
             (self.previous_sibling(at), self.next_sibling(at)),
             order,
@@ -183,10 +176,7 @@ impl Document {
         let (at, parent_at) = self.movable(slot, parent)?;
         order_key_checked(order)?;
         let place = self.anchor_for_move(at, parent_at, after)?;
-        let id = self
-            .records
-            .get(at as usize)
-            .map_or(StableId::from_bits(0), |r| r.id);
+        let id = self.sort_key(at).1;
         self.fits(place, order, id)?;
         self.put_order(at, order);
         self.relink(at, parent_at, place.0);
@@ -316,13 +306,10 @@ impl Document {
             Some(parent) => self.at(parent).ok_or(DocumentError::Stale)?,
             None => NONE,
         };
-        let after_at = match after {
-            Some(after) => Some(self.at(after).ok_or(DocumentError::Stale)?),
-            None => None,
-        };
         // The sibling after `after` is the next in the order: no walk. A sibling of another
         // parent anchors nothing.
-        let (_, next) = self.anchor(parent_at, after)?;
+        let (after_at, next) = self.anchor(parent_at, after)?;
+        let after_at = (after_at != NONE).then_some(after_at);
         let before = after_at.map_or("", |after| self.sort_key(after).0);
         let next_key = (next != NONE).then(|| self.sort_key(next).0);
         let placement = order_key_between(before, next_key, out);
@@ -1062,9 +1049,10 @@ impl Document {
                     .unwrap_or_default();
                 (self.store_text(key), after_top)
             } else {
-                // After the copies of its elder siblings: last.
-                let order = text_in(&self.texts, record.order);
-                (record.order, self.last_place(under, order, new_id))
+                // After the copies of its elder siblings: last, as `restore_objects` puts them.
+                // The subtree lists siblings in their order, and their copies keep their keys
+                // with identities drawn in increasing order: each one sorts after the last.
+                (record.order, self.last_child_of(under))
             };
             let copy = self.insert_record(new_id, under, name, order, after)?;
             let copy_at = copy.raw().index();
