@@ -84,7 +84,7 @@ fn settings_coverage() {
                 let name = index.name(key);
                 let mut lacks = Vec::new();
                 let leaf = registry_leaf(&registry, key);
-                let kind = registry_kind(&registry, key);
+                let kind = leaf.map(kind_of);
                 let numeric = matches!(
                     kind.map(|kind| kind.scalar),
                     Some(ScalarKind::Int { .. } | ScalarKind::Float { .. })
@@ -156,7 +156,7 @@ fn settings_coverage() {
     to_measure.dedup();
     measured_without_machine.sort();
     measured_without_machine.dedup();
-    // The report the report of a work package copies.
+    // The report that the report of each work package copies.
     println!("settings checked: {checked}");
     println!("to measure:\n  {}", to_measure.join("\n  "));
     println!(
@@ -188,12 +188,8 @@ fn registry_leaf(
     leaf
 }
 
-/// The kind of `key`.
-fn registry_kind(
-    registry: &t3dd_settings::SettingsRegistry,
-    key: t3dd_settings::SettingKey,
-) -> Option<t3dd_settings::SettingKind> {
-    let leaf = registry_leaf(registry, key)?;
+/// The kind of the field `leaf`.
+fn kind_of(leaf: &t3dd_reflect::FieldDesc) -> t3dd_settings::SettingKind {
     let desc = leaf.type_desc();
     let scalar = |desc: &t3dd_reflect::TypeDesc| match desc.value_kind {
         t3dd_reflect::ValueKind::Bool => Some(ScalarKind::Bool),
@@ -212,8 +208,8 @@ fn registry_kind(
         ),
         _ => (scalar(desc), Shape::One),
     };
-    Some(t3dd_settings::SettingKind {
+    t3dd_settings::SettingKind {
         scalar: scalar.unwrap_or(ScalarKind::Text),
         shape,
-    })
+    }
 }

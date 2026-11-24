@@ -450,33 +450,32 @@ fn try_write_matches_write() {
     let _ = registry.close_pass(&mut out);
 }
 
-/// Sets `setting.user.follow_platform` in the session, for every profile.
-fn follow(registry: &mut SettingsRegistry, on: bool, address: &str) {
+/// Applies `entry` alone in a pass: its answer, and the output of the pass.
+fn alone(registry: &mut SettingsRegistry, entry: SettingsEntry) -> (ReplyOutcome, VersionOut) {
     let mut out = VersionOut::new();
+    registry.open_pass(Nanos(1), true, &mut out);
+    let reply = registry.apply_entry(0, entry, &mut out);
+    let _ = registry.close_pass(&mut out);
+    (reply, out)
+}
+
+/// Sets `setting.user.follow_platform` in the session, for every profile or at `address`.
+fn follow(registry: &mut SettingsRegistry, on: bool, address: &str) -> VersionOut {
     let name = format!("setting.user.follow_platform{address}");
-    let ReplyOutcome::Written(written) = registry.apply_entry(
-        0,
+    let (reply, out) = alone(
+        registry,
         SettingsEntry::Write(write_named(&name, SettingValue::Bool(on), Source::Session)),
-        &mut out,
-    ) else {
+    );
+    let ReplyOutcome::Written(written) = reply else {
         panic!("a write");
     };
     assert!(written.is_ok(), "{written:?}");
-    let _ = registry.close_pass(&mut out);
+    out
 }
 
 /// The facts of a platform that asks for texts at `scale`.
 fn platform(scale: f64) -> SettingsEntry {
     SettingsEntry::Facts(FactSet::new().with("platform.a11y.text_scale", FactValue::Float(scale)))
-}
-
-/// Applies `entry` alone in a pass.
-fn alone(registry: &mut SettingsRegistry, entry: SettingsEntry) -> VersionOut {
-    let mut out = VersionOut::new();
-    registry.open_pass(Nanos(1), true, &mut out);
-    let _ = registry.apply_entry(0, entry, &mut out);
-    let _ = registry.close_pass(&mut out);
-    out
 }
 
 #[test]
@@ -526,18 +525,7 @@ fn follow_platform_off_poses_current_values() {
         Some(Source::Declared)
     );
     // Off for this profile: its value of the moment is posed in it, nothing changes.
-    let mut out = VersionOut::new();
-    registry.open_pass(Nanos(1), true, &mut out);
-    let _ = registry.apply_entry(
-        0,
-        SettingsEntry::Write(write_named(
-            "setting.user.follow_platform@user:player",
-            SettingValue::Bool(false),
-            Source::Session,
-        )),
-        &mut out,
-    );
-    let _ = registry.close_pass(&mut out);
+    let out = follow(&mut registry, false, "@user:player");
     assert_eq!(
         registry.effective(scale, person),
         Some(&SettingValue::Float(1.25))

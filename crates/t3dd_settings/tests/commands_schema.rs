@@ -138,6 +138,14 @@ fn registry(profile: HostProfile, probe: bool) -> SettingsRegistry {
     }
 }
 
+/// The key of `name`, declared.
+fn key(index: &t3dd_settings::DeclIndex, name: &str) -> t3dd_settings::SettingKey {
+    match index.lookup(name) {
+        Lookup::Found { key, .. } => key,
+        other => panic!("{name}: {other:?}"),
+    }
+}
+
 /// The full schema of `catalog`, parsed.
 fn schema(catalog: &SettingsCatalog) -> Value {
     match serde_json::from_slice(&catalog.schema().full) {
@@ -387,14 +395,12 @@ fn schema_matches_validation() {
             Ok(validator) => validator,
             Err(error) => panic!("the schema is a schema: {error}"),
         };
-        let defs = schema
-            .get("$defs")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
+        let Some(defs) = schema.get("$defs").and_then(Value::as_object) else {
+            panic!("the schema has its definitions");
+        };
         let mut wrong = Vec::new();
         let mut compared = 0_usize;
-        for (name, setting) in &defs {
+        for (name, setting) in defs {
             if name.starts_with("profile:") {
                 continue;
             }
@@ -544,9 +550,9 @@ fn toml_as_json(text: &str) -> Value {
     }
 }
 
-/// The files of settings of the repository: every `.toml` and `.json` whose root names the
-/// format, outside the folders of builds.
-fn shipped_files(folder: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+/// The files of settings of the repository, with their text: every `.toml` and `.json` whose
+/// root names the format, outside the folders of builds.
+fn shipped_files(folder: &std::path::Path, out: &mut Vec<(std::path::PathBuf, String)>) {
     let Ok(entries) = std::fs::read_dir(folder) else {
         return;
     };
@@ -561,16 +567,17 @@ fn shipped_files(folder: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
             continue;
         }
         let toml = name.ends_with(".toml") && name != "Cargo.toml";
-        if (toml || name.ends_with(".json"))
-            && std::fs::read_to_string(&path).is_ok_and(|text| {
-                text.lines().any(|line| {
-                    let line = line.trim_start();
-                    (line.starts_with("format") || line.starts_with("\"format\""))
-                        && line.contains(FORMAT)
-                })
-            })
-        {
-            out.push(path);
+        if !toml && !name.ends_with(".json") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        if text.lines().any(|line| {
+            let line = line.trim_start();
+            (line.starts_with("format") || line.starts_with("\"format\"")) && line.contains(FORMAT)
+        }) {
+            out.push((path, text));
         }
     }
 }
@@ -582,10 +589,6 @@ fn written_author_file(index: &t3dd_settings::DeclIndex) -> Option<(String, Valu
     use t3dd_settings::file::{FileEdit, FileSection, new_settings_file};
     use t3dd_settings::{ConditionTest, EntryValue, FactValue};
 
-    let key = |name: &str| match index.lookup(name) {
-        Lookup::Found { key, .. } => key,
-        other => panic!("{name}: {other:?}"),
-    };
     let values = [
         ("probe.count", SettingValue::Unsigned(12)),
         ("probe.distance", SettingValue::Float(2.5)),
@@ -601,17 +604,17 @@ fn written_author_file(index: &t3dd_settings::DeclIndex) -> Option<(String, Valu
         .iter()
         .map(|(name, value)| FileEdit::Set {
             section: FileSection::Values,
-            key: key(name),
+            key: key(index, name),
             value: EntryValue::Value(value.clone()),
         })
         .collect();
     edits.push(FileEdit::Set {
         section: FileSection::Values,
-        key: key("probe.workers"),
+        key: key(index, "probe.workers"),
         value: EntryValue::Auto,
     });
     edits.push(FileEdit::SetLimit {
-        key: key("probe.count"),
+        key: key(index, "probe.count"),
         min: Some(SettingValue::Unsigned(2)),
         max: Some(SettingValue::Unsigned(32)),
     });
@@ -659,10 +662,6 @@ fn schema_file_validates_all_shipped_files() {
         Err(error) => panic!("the schema is a schema: {error}"),
     };
     let index = registry.decl_index();
-    let key = |name: &str| match index.lookup(name) {
-        Lookup::Found { key, .. } => key,
-        other => panic!("{name}: {other:?}"),
-    };
     // The files the engine writes: a file of the author, a file of the player.
     let mut written: Vec<(String, Value)> = written_author_file(index).into_iter().collect();
     let mut entries: Vec<_> = [
@@ -672,7 +671,7 @@ fn schema_file_validates_all_shipped_files() {
     .iter()
     .map(|(name, value)| {
         (
-            key(name),
+            key(index, name),
             SourceEntry {
                 value: EntryValue::Value(value.clone()),
                 origin: ValueOrigin::Code,
@@ -702,10 +701,7 @@ fn schema_file_validates_all_shipped_files() {
     // Every file of settings the repository ships.
     let mut shipped = Vec::new();
     shipped_files(&repository(), &mut shipped);
-    for path in shipped {
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
-        };
+    for (path, text) in shipped {
         let document = if path
             .extension()
             .is_some_and(|extension| extension == "toml")
@@ -746,15 +742,15 @@ fn development_settings_absent_from_production() {
     assert!(schema(&catalog)["$defs"].get(note).is_some());
     let shipped = registry(HostProfile::ShippedGame, true);
     assert!(matches!(shipped.decl_index().lookup(note), Lookup::Unknown));
-    let catalog = SettingsCatalog::freeze(&shipped);
-    assert!(schema(&catalog)["$defs"].get(note).is_none());
+    let shipped = schema(&SettingsCatalog::freeze(&shipped));
+    assert!(shipped["$defs"].get(note).is_none());
     assert!(
-        schema(&catalog)["properties"]["values"]["properties"]
+        shipped["properties"]["values"]["properties"]
             .get(note)
             .is_none()
     );
     // The other settings of the set are there.
-    assert!(schema(&catalog)["$defs"].get("probe.count").is_some());
+    assert!(shipped["$defs"].get("probe.count").is_some());
 }
 
 #[test]
