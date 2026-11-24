@@ -27,6 +27,7 @@ use crate::envelope::{CallKind, Envelope, Status, Warnings};
 use crate::error::{CommandError, built};
 use crate::events::CoreTopic;
 use crate::gate::finish;
+use crate::grammar;
 use crate::history::StepSink;
 use crate::ids::{CallOrigin, DocumentId, GestureId, SourceId, StepGroup, StepScope};
 use crate::play::{Admission, DateKind, PlayLimits, PlayStamp, PlayerTable, StampTarget};
@@ -1043,10 +1044,10 @@ fn gesture_group(
     let source = envelope.invocation.source;
     let phase = decl.gesture.map(|_| {
         decl.args
-            .field_rank("phase")
+            .field_rank(grammar::GESTURE_PHASE_FIELD)
             .and_then(|rank| args.field(rank))
             .and_then(Reflect::variant_rank)
-            .unwrap_or(GESTURE_UPDATE)
+            .unwrap_or(grammar::GESTURE_UPDATE)
     });
     // The gesture the call names, or the one its source opened by `gesture.open` on the
     // document the call edits (or on every document): the edit joins it, one step. The
@@ -1075,7 +1076,7 @@ fn gesture_group(
     if let Some((id, on)) = joined {
         // The gesture of its own the call ends closes, and says it, whether the call joined
         // it by its group or joined another.
-        if phase == Some(GESTURE_END)
+        if phase == Some(grammar::GESTURE_END)
             && let Some(implicit) = commands.gestures.of(source, decl.name).map(|open| open.id)
         {
             close_gesture(registry, commands, implicit, envelope, tick);
@@ -1107,7 +1108,7 @@ fn gesture_group(
                 )
             })?,
     };
-    if phase == GESTURE_END {
+    if phase == grammar::GESTURE_END {
         close_gesture(registry, commands, id, envelope, tick);
     }
     Ok((StepGroup::Gesture(id), None))
@@ -1144,12 +1145,6 @@ fn group_gesture(group: StepGroup) -> Option<GestureId> {
 pub(crate) const GESTURE_CLOSED: u64 = 0;
 /// The reason of `gesture.closed`: past `gesture.max_duration_ms`.
 pub(crate) const GESTURE_EXPIRED: u64 = 1;
-
-/// The rank of the variant `update` of the argument `phase` of a command of gesture; `begin`
-/// (rank 0) acts as it.
-const GESTURE_UPDATE: usize = 1;
-/// The rank of the variant `end`.
-const GESTURE_END: usize = 2;
 
 /// Writes the fixed record of an applied call in the ring of its track.
 fn record_call(

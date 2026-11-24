@@ -46,6 +46,7 @@ Beside `name`, `version` and `alias(…)`, the type takes:
 |-----------|--------|
 | `relation` | the type is the payload of a link between two entities |
 | `default` | its starting value is its `Default`, checked (see below) |
+| `crate = "::path"` | the path the derived code names the reflection by, `::t3dd_reflect` when not said: a crate that re-exports the reflection passes it, so that your crate depends on that crate alone |
 | `editor(title = "…", category = "…", display = "…", hidden)` | how the editor lists and shows it: its title, the category of the menu that adds a component, its form of display |
 
 ## Fields
@@ -60,14 +61,26 @@ Beside `name`, `version` and `alias(…)`, the type takes:
 | `text_key` | the text is a key that localisation resolves, never shown as is |
 | `timecode(format = "24000/1001", drop_frame = false)` or `timecode(format_field = "…")` | where the format of a time code comes from; a time code without it does not compile, nor does a rate of zero, or dropped frame numbers at a rate other than 30000/1001 and 60000/1001 |
 | `read_only` | never written by a command or by the inspector |
+| `untrusted` | the text comes from a document, a client or a player: never copied into a description an agent reads; on a list or an optional text, it marks each text |
+| `trusted` | the text is written by the engine itself, safe to show; a text is `untrusted` or `trusted`, never both |
+| `path` | the text is a file path: a game action that takes one is refused |
 | `replicate = true`, `quantize = "net.position"` | sent over the network, with the setting that sets its precision |
 | `saved = false` | not written to scenes and saves |
 | `skip` | not described at all; beside it, only `default` |
 | `default = expr`, `default` | the starting value of the field (see below) |
 | `editor(title, category, group, order, display, hidden, multi_edit)` | how the editor shows it |
 
+A bound of `range` or `length` is a number, or the name of a constant (`range(0..=COUNT_MAX)`;
+for a length, a constant `u32`): a bound shared by several fields is written once, and
+checked when the crate compiles, like a number written.
+
 `display` is one of `color`, `angle`, `length`, `slider`, `hidden`. References to entities,
 links and stable identities are never edited across several selected objects.
+
+A float field without a `range` reads `inf` and `-inf` from a scene and keeps them in the
+world; a `range`, whose bounds are always finite, refuses them; `nan` is always refused, and
+so is an infinity in a position in the world. A command, which speaks JSON, can neither give
+nor return an infinity.
 
 The `editor(…)` attributes, like the documentation, belong to the level "texts": a build
 without the `descriptions` option of `t3dd_reflect` keeps none of them, and its exported

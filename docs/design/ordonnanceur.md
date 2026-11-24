@@ -4038,6 +4038,76 @@ change pas : elle n'a pas de cible, chaque crate choisit la sienne ; seul son co
 | 4 | `NodeId` est le rang d'un nœud dans son graphe compilé (`NodeRank`, un `u32`) ; `SuspendedSystem.step` est un `u64` opaque donné par le propriétaire de l'entrée à chaque exécution (`t3dd_frame` y met son numéro de pas) : `t3dd_tasks` ne connaît pas `TickIndex` | §4 |
 | 5 | `AccessSet` porte des `AccessKey(u32)` opaques définies dans `t3dd_tasks` ; l'ECS donne à chaque clé du monde (`ecs.md` §3.4) son numéro : la couche du dessous ne voit pas celle du dessus | §3.7, §4 |
 
+**Amendement 13 (2026-11-24, validé par DEC-233)** : ce que l'écriture de L3 a précisé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | les erreurs de compilation, de liaison et d'installation d'un graphe ont leur type, `GraphError` (pas `TaskError`) ; codes ajoutés à la liste fermée et au §9 : `task.graph_unknown_node`, `task.graph_too_large` (au-delà de 65 534 nœuds ou 65 535 blocs), `task.output_out_of_range`, `task.bound_thread_gone` (un nœud lié à un thread parti avant de l'exécuter : le lot échoue proprement) | §4, §9 |
+| 2 | `install_graph` rend `InstallRefused` avec le graphe (pour le réessayer) ; `signal_milestone` rend un résultat ; `RunInput::step_mark()` (0 par défaut) est le pas opaque de l'amendement 12 point 4 ; une contrainte d'ordre désigne un nœud par sa place dans la liste ; `SuspendedSystem` porte aussi le nom du système et l'emplacement de son graphe | §4 |
+| 3 | l'entrée d'une exécution vit, pendant un lot, dans une file d'une seule place : un nœud exclusif la retire puis la remet (une prise et un rendu atomiques, sans demander que l'entrée soit `Sync`) | §3.8 |
+| 4 | après l'installation d'un graphe, chaque worker endormi est réveillé une fois pour vider son cache, afin que l'ancien graphe soit libéré ; jamais en régime établi | §3.7 |
+| 5 | `Scheduler::suspended_systems()` et `resume_system()` sont à L3 ; la commande `task.system.resume` et ses sujets restent à L5 | §3.24, §14 |
+
+**Amendement 14 (2026-11-24, validé par DEC-233)** : ce que le tour 1 de la relecture de L3 a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | « son poseur la prend » (§3.20) ne vaut que pour un poseur worker : une tâche de graphe posée par un thread attaché prévient toujours, car il peut quitter `pump` ou `wait` en laissant sa file | §3.20 |
+| 2 | la panique est attrapée aussi autour d'une tâche enfant (à toute profondeur) et autour du `plan()` d'un nœud de système, et traitée comme celle d'un lot : l'unité du nœud est comptée, l'entrée revient toujours | §3.24 |
+| 3 | une tâche enfant porte le nœud de son parent, à toute profondeur : un petit-enfant est compté dans le nœud, qui ne finit qu'après lui | §3.7 |
+| 4 | chaque participant, attachés compris, dit son cache propre (« au repos ») aussi au départ d'une exécution qu'il lance, pas seulement dans `pump`, `wait` et à son départ | §3.7 |
+| 5 | code ajouté à la liste fermée et au §9 : `task.output_needs_growth` (un manque de place de `BlockOutput`, distinct de `task.output_busy`) ; la pose dans une boîte de réception distingue « pleine » de « thread parti » (`task.inbox_full`, `task.bound_thread_gone`) | §3.18, §4, §9 |
+| 6 | l'issue d'un nœud exclusif (`RepeatStep`, `EndRun`, comme `Continue` et `Finish`) s'applique à sa dernière unité, quand ses enfants ont fini | §3.7 |
+| 7 | `signal_milestone` est refusé hors d'une exécution en vol, et un jalon ne compte qu'un signal par pas | §3.7, §4 |
+| 8 | la pile des nœuds finis d'un participant grandit au repos (`at_rest`), jamais pendant une image : la table tient le plus grand nombre de nœuds installé ; le cache des graphes est réservé à la création du participant, suit le nombre de graphes vivants (agrandi au repos) et remonte en tête l'entrée qui sert ; le défaut de `task.graph_cache_entries` est « le nombre de graphes vivants » | §3.7, §9 |
+| 9 | une exécution lancée sans port (`run_graph`) qui échoue le dit à son attente : `wait` et `is_done` rendent l'issue (`Done`, `Ended`, `Failed`) | §4 |
+| 10 | quand toutes les files sont pleines, un départ ou une suite se fait par une boucle, jamais par un appel récursif ; le retrait d'un graphe qu'un lecteur tient rend `Busy` | §3.7 |
+
+**Amendement 15 (2026-11-24, validé par DEC-233)** : ce que les corrections du tour 1 de L3 ont précisé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | remplace la première moitié de l'amendement 14 point 8 : la pile des nœuds finis est chaînée à travers les nœuds eux-mêmes (un lien par nœud) ; elle n'alloue jamais, et la table n'a plus à tenir le plus grand nombre de nœuds | §3.7 |
+| 2 | code ajouté à la liste fermée et au §9 : `task.milestone_refused` (un jalon signalé hors d'une exécution en vol, ou deux fois dans un pas) | §4, §9 |
+| 3 | précise l'amendement 14 point 9 : `wait(ticket)` rend `RunWait { Finished(RunOutcome), NotYet }` et `is_done` rend `Option<RunOutcome>` ; l'issue est gardée jusqu'à la fin de l'exécution suivante du même graphe (au-delà, l'attente voit `Done`) ; une attente ne rend la main qu'après la libération de l'emplacement de l'exécution, si bien qu'une exécution lancée aussitôt n'est jamais refusée `task.graph_busy` | §4 |
+| 4 | précise l'amendement 14 point 2 : l'entrée remise à un port de fin (`CompletionPort::finish`) qui panique part avec lui ; le worker survit et le défaut est écrit au journal | §3.24 |
+| 5 | précise l'amendement 5 point 8 : un worker de la famille lente qui prendrait le dernier lot d'un nœud de frame le rend à l'étagère globale pour la famille rapide, seulement s'il existe un worker de frame ; un nœud compte ses blocs pas encore pris | §3.7 |
+
+**Amendement 16 (2026-11-24, validé par DEC-233)** : ce que le tour 2 de la relecture de L3 a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | précise l'amendement 15 point 3 : le compteur des exécutions closes n'avance que par `fetch_max` ; `wait` et `is_done` savent qu'une exécution est finie par ce seul compteur ; l'issue se lit sans que le worker qui l'écrit attende jamais un lecteur (deux places alternées selon la génération, ou un compteur de séquence) : aucun verrou qui tourne sur le chemin d'une image | §4 |
+| 2 | précise l'amendement 14 point 7 : un signal de jalon porte le pas de son exécution, et un signal périmé est jeté ; un signal dont la pose est refusée ne compte pas ; `EndRun` remet à zéro les nœuds qui n'ont pas fini | §3.7, §4 |
+| 3 | la liste d'attente des départs et suites quand toutes les files sont pleines est réservée à la création du participant et agrandie au repos ; pleine, la tâche reste en main et se repose après la suivante : jamais d'allocation pendant une image | §3.7 |
+| 4 | précise l'amendement 15 point 5 : un worker lent ne rend le dernier lot d'un nœud que si un worker de frame dort ou cherche ; sinon il l'exécute (pas de va-et-vient) | §3.7 |
+| 5 | remplace la seconde moitié de l'amendement 14 point 8 : le cache des graphes d'un participant est indexé par numéro d'emplacement (version et corps par case), agrandi au repos avec la table : une lecture par tâche, sans parcours ; le réglage `task.graph_cache_entries` est retiré du §9 et de `GraphConfig` | §3.7, §9 |
+| 6 | un départ armé (`run_graph_after`) dont la pose échoue reprend aussi la suite armée après lui, par une boucle : aucune exécution armée n'est laissée occupée | §3.7 |
+| 7 | une tâche fixée par la réserve (`spawn_fixed_to`) vers un thread parti rend `task.bound_thread_gone`, comme un nœud lié | §4 |
+| 8 | `GraphError::ExclusiveUnordered` et son code, que plus rien ne produit (amendement 14), sortent de l'interface et de la liste fermée ; `AccessSet::conflicts` sort s'il n'a pas d'appelant | §4, §9 |
+| 9 | une panique pendant la liaison (`bind`) est écrite au journal avec son message, puis rendue `task.bind_failed` ; la recherche d'un nœud du cycle se fait en temps linéaire (un prédécesseur retenu par nœud) | §3.8 |
+
+**Amendement 17 (2026-11-24, validé par DEC-233)** : ce que les corrections du tour 2 de L3 ont trouvé et précisé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | (défaut de L2 trouvé sous forte charge) le démarrage de l'ordonnanceur n'attend que les workers de frame, jamais ceux de service, qu'une machine chargée peut laisser sans cœur ; l'étalonnage de l'attente active se fait entre deux workers de frame (avec moins de deux, il n'a pas lieu et le défaut du réglage s'applique) ; le thread de démarrage lit lui-même la mesure des niveaux de cœurs et la clôt à l'échéance, au plus tard une fenêtre de mesure plus tard : aucun worker ne la clôt pendant cette lecture | §3.4, §3.5 |
+| 2 | précise l'amendement 16 point 3 : la liste d'attente des files pleines, réservée à la création du participant et agrandie au repos, grandit encore si elle est pleine pendant une image (aucun worker ne viderait les files sinon) ; cette allocation est comptée et se voit dans les compteurs | §3.7 |
+| 3 | complète l'amendement 12 : pour les points 10 et 14, L3 touche aussi `participant/error.rs` (`TaskError::BoundThreadGone`, `task.bound_thread_gone` pour `spawn_fixed_to`), `throttle.rs`, `scheduler.rs`, `worker.rs`, `participant/mod.rs` et `tests/l2_probe.rs` ; les modèles loom du compteur des exécutions closes et de l'issue vivent dans `src/graph/model_close.rs` | §14 |
+
+**Amendement 18 (2026-11-24, validé par DEC-233)** : ce que le tour 3 de la relecture de L3 a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | remplace le mécanisme de l'amendement 16 point 2 : « signalé » est un bit du mot du jalon, à côté de la marque de pas ; un signal le pose par un échange atomique qui vérifie la marque dans le même mot, un refus de pose l'enlève de la même façon ; `start` arme les jalons avant de publier la marque ; aucune fenêtre où un signal jeté compte pour un autre pas | §3.7, §4 |
+| 2 | un emplacement compte ses signaux de jalon en vol ; `install` et `release` rendent `Busy` tant qu'il n'est pas à zéro : un signal en retard n'est jamais lu avec un autre corps | §3.7 |
+| 3 | précise l'amendement 16 point 1 : l'issue d'une exécution est gardée en mots atomiques, relue avec la génération avant et après (compteur de séquence) : elle ne se perd plus quand un lecteur ancien tient une place | §4 |
+| 4 | un départ armé refusé ne rend son emplacement occupé qu'après avoir écrit l'échec, la génération et la clôture | §3.7 |
+| 5 | précise l'amendement 16 point 4 : un dernier lot rendu par un worker lent porte une marque ; celui qui le reprend l'exécute | §3.7 |
+| 6 | précise l'amendement 17 point 2 : les compteurs de croissance de la liste d'attente et des derniers lots rendus sont visibles dans `task.status` | §4, §9 |
+| 7 | le cache d'un participant ne dépasse jamais `MOST_GRAPHS` cases ; le repos ne parcourt le cache que si une installation a eu lieu depuis | §3.7 |
+| 8 | (ce que les corrections ont précisé) le mot d'un jalon tient la marque du pas, le bit « signal pris » et les unités restantes ; l'armement d'un jalon se fait par un échange atomique (jamais une simple écriture), pour qu'il s'ordonne avec les échanges concurrents ; l'issue d'une exécution garde les noms des nœuds et les codes par leur numéro dans la table des noms ; un code d'utilisateur hors des listes fermées est numéroté sur le chemin d'une exécution en échec, sous le verrou de cette table (jamais en régime établi) ; L3 touche aussi `participant/scheduler.rs` (`graph_spill_growths`, `graph_tail_handoffs` de `SchedulerStatus`) et `participant/throttle.rs` ; les modèles loom du jalon vivent dans `src/graph/model_milestone.rs` | §3.7, §4, §14 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.

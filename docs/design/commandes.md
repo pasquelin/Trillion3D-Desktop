@@ -4237,6 +4237,42 @@ le bloc « Validation » ne changent pas.
 | 1 | une écriture sans copie gardée porte **un seul fichier**, et n'a **ni fiche dans `pending/` ni empreinte ancienne** : temporaire écrit (et synchronisé selon `persist.sync`), renommé, dossier synchronisé selon `persist.sync`. Coupée, elle laisse soit le point neuf, soit l'ancien et un temporaire orphelin, retiré par l'écriture suivante du même point ou par la récolte (jamais le temporaire d'un autre point : un autre travail de la même commande peut écrire le sien). `keeps_copies: false` avec plus d'un fichier est refusé. Remplace l'amendement 18 point 1 : la reprise sans copie disparaît, faute de fiche. Le dossier d'un point est listé une fois par point | §3.4, §3.6 |
 | 2 | précise l'amendement 17 point 2 : un registre retient aussi pour sa vie les jetons dont le verrou a été trouvé tenu (un registre vivant) et les dossiers gardés parce qu'ils tiennent un autre fichier (`Kept`) ; un essai de verrou ou un effacement qui échoue n'est pas retenu, la récolte suivante réessaie ; son ménage ne les revisite plus, son gel suivant si ; un jeton retenu tient dans un entier de 128 bits, pas dans un texte | §3.4 |
 
+**Amendement 20 (2026-11-24, validé par DEC-233)** : ce que l'écriture de `commandes-L2` (macros) a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | précise l'amendement 4 points 1 et 12 : `commandes-L2` possède aussi, dans `t3dd_command`, la ligne `t3dd_command_macros` du manifeste et de `public-deps`, la ligne de réexportation des macros et `#[cfg(doctest)] mod derive_refusals;` de `lib.rs`, `src/derive_refusals.rs`, `tests/derive_commands.rs` (les tests de la macro vivent là : le graphe refuse un cycle, comme pour `t3dd_settings`), `extern crate self as t3dd_command;` et `src/commands.rs` (les commandes du socle réécrites par les macros) | §14 |
+| 2 | précise l'amendement 3 : le code produit ne nomme que `::t3dd_command` ; ce dont il a besoin dans `t3dd_reflect` et `t3dd_base` passe par un module caché de `t3dd_command` (`#[doc(hidden)] pub mod __macro_support`) : une crate qui déclare des commandes ne dépend que de `t3dd_command` | §4 |
+| 3 | formes retenues : un gestionnaire prend ses arguments par `&` (par valeur s'ils sont `Copy`) ; il rend son résultat (« fait ») ou l'écrit sur place et rend « rien à faire » ou « en attente » (un travail de fond prend toujours cette forme) ; `errors(...)` prend les chemins des codes `error_code!` ; le résumé est le premier paragraphe du `///` ; le plan d'une commande `x` est `x_plan` ; un sujet s'écrit `#[event_topic(name = "…")] pub type X = Charge;` ; une action de jeu écrit `alloc_free` ; le type d'une commande a la visibilité de sa fonction ; un plan est permis sur une commande `observe` | §3.2, §4 |
+| 4 | `SystemSendable` n'est écrit que pour ce que `run_sent` joue : une commande `control` de portée `track` et une action de jeu | §4 |
+| 5 | un chemin dans les arguments d'une action de jeu est refusé à la compilation sur les champs et variantes du premier niveau, plus profond par le registre à l'inscription (L1) | §3.2 |
+| 6 | le type qui nomme une commande est `<Fonction>Command` (`SessionInfoCommand`) : le nom de la fonction seul tomberait sur ses types de résultat | §4 |
+
+**Amendement 21 (2026-11-24, validé par DEC-233)** : ce que le tour 1 de la relecture de `commandes-L2` a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | `applied_at_boundary` (un travail de fond qui modifie un document à la frontière, §3.7.1) n'est permis qu'aux classes `edit`, `persist` et `destroy` ; la macro et `check_decl` le refusent ailleurs | §3.7.1, §4 |
+| 2 | deux sujets du même nom sont refusés, dans un ensemble par la macro et entre ensembles par le registre ; le résumé d'un sujet suit `SUMMARY_MAX_CHARS` comme celui d'une commande | §3.2, §4 |
+| 3 | la grammaire d'un verbe, la recherche d'un champ et d'un chemin au premier niveau, et le nombre minimum de segments d'un nom vivent dans `t3dd_command::grammar` en `const fn` ; la macro les appelle par `__macro_support`, sans en écrire de copie dans la crate qui déclare | §3.2 |
+| 4 | une marque `#[cfg(…)]` posée sur une commande est refusée avec un message (la macro ne la recopie pas sur ce qu'elle écrit) ; deux noms de fonction qui donneraient le même `<Fonction>Command` sont refusés avec un message | §3.2 |
+
+
+**Amendement 22 (2026-11-24, validé par DEC-233)** : ce que le tour 2 de la relecture de `commandes-L2` a précisé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | précise l'amendement 21 point 4 : `#[cfg(…)]` est refusé sur une commande, un plan ou un sujet ; un `#[cfg_attr(…)]` n'est refusé que s'il pose un `cfg` sur un élément marqué ou une marque de l'ensemble ; tout autre `cfg_attr` passe | §3.2 |
+| 2 | la déclaration d'une commande est un static sans nom global, écrit dans la valeur de `TypedCommand::DECL` : son adresse l'identifie, et aucun nom de l'expansion ne peut rencontrer ceux de l'auteur (les noms propres à l'expansion commencent par `__t3dd` / `__T3dd`) ; une fonction dont `<Fonction>Command` serait l'alias d'un sujet est refusée | §3.2 |
+| 3 | une durée de vie nommée dans la signature d'une commande ou d'un plan est refusée, avec un message qui dit d'écrire `'_` | §3.2 |
+
+**Amendement 23 (2026-11-24, validé par DEC-233)** : ce que la conformité de `commandes-L2` a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | complète l'amendement 20 point 1 : pour les amendements 20 et 21, `commandes-L2` touche aussi, dans `t3dd_command`, `src/grammar.rs`, `src/registry.rs`, `src/batch.rs`, `src/scripts.rs`, `src/tests/lot.rs`, et dans `src/lib.rs` le module `__macro_support` et l'en-tête ; pour la conformité (types du socle passés à la macro, phase d'un geste, messages), aussi `src/decl.rs`, `src/schema.rs`, `src/tests/mod.rs`, `src/gate.rs`, `src/codes.rs` et `src/boundary.rs` ; `src/reflected.rs` disparaît | §14 |
+| 2 | l'argument `phase` d'une commande « geste » est un choix dont les variantes sont exactement `begin`, `update`, `end`, dans cet ordre : vérifié par une `const fn` de `grammar` que la macro appelle et que `check_decl` refait à l'inscription ; le nom du champ est écrit une fois, dans `grammar` | §3.18.6 |
+| 3 | formes que la macro accepte ou refuse, consignées : une commande `observe` peut prendre `&mut ObserveCtx<'_>` ; `untrusted` et `trusted` sont refusés sur des arguments ; une commande `control` qui tourne en fond n'est pas `SystemSendable` ; le static d'un sujet porte le nom de son alias en majuscules ; `#[command_set]` sans `module` est réservé au socle et à l'outil ; `__macro_support` ré-exporte toute la réflexion (`pub use t3dd_reflect::*`) | §3.2 |
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.

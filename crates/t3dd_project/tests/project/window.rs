@@ -701,29 +701,38 @@ fn a_creation_of_the_same_game_running_is_refused() -> Outcome {
     let settings = t3dd_project::VcsSettings::default();
     let git = t3dd_project::GitProgram::new(&settings);
     // Another creation holds the place of the copy beside the game.
-    let held = std::fs::File::create(fixture.directory.path().join(".busy.t3dd-creating.lock"))?;
+    let lock = fixture.directory.path().join(".busy.t3dd-creating.lock");
+    let held = std::fs::File::create(&lock)?;
     held.try_lock()?;
+    // On Unix, a child process started at any moment, by this creation or by any other
+    // thread of the process, holds a copy of its open file, and of its lock, until the child
+    // starts its own program: a while that a loaded machine stretches. One lives on here.
+    // Windows gives no open file to the programs it starts.
+    #[cfg(unix)]
+    let child_copy = held.try_clone()?;
     let refused = fixture
         .new_project("busy", Some(&["scene"]), Some(false))
         .create(&settings, &git, &mut DiskWriter::default())
         .err()
         .ok_or("another creation is running")?;
     assert_eq!(refused.code, codes::CREATION_RUNNING);
+    // The other creation ends as a creation ends on Unix: its lock file removed, then let go.
+    // The copy still locks the file removed, never the place. On Windows the order does not
+    // matter here: `held` shares its removal.
+    std::fs::remove_file(&lock)?;
     drop(held);
-    // A copy left by a creation that stopped short is removed.
+    // A copy left by a creation that stopped short is removed; its lock file, which the
+    // system let go when it stopped, is taken again.
     let left = fixture.directory.path().join(".busy.t3dd-creating");
     std::fs::create_dir_all(left.join("old"))?;
+    std::fs::File::create(&lock)?;
     fixture
         .new_project("busy", Some(&["scene"]), Some(false))
         .create(&settings, &git, &mut DiskWriter::default())?;
+    #[cfg(unix)]
+    drop(child_copy);
     assert!(!left.exists());
-    assert!(
-        !fixture
-            .directory
-            .path()
-            .join(".busy.t3dd-creating.lock")
-            .exists()
-    );
+    assert!(!lock.exists());
     Ok(())
 }
 

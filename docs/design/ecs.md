@@ -5324,6 +5324,25 @@ statut et le bloc « Validation » ne changent pas.
 | 2 | le lecteur de valeurs est réutilisable : ses piles se gardent d'une valeur à l'autre (`clear` sans rendre la mémoire) ; un chargement n'alloue plus par composant (DEC-080) | §3.7, §4 |
 | 3 | les deux points sont écrits par `ecs-L2b`, qui part dès la fusion de `commandes-L1` | §14 |
 
+**Amendement 18 (2026-11-23, validé par DEC-233)** : ce que l'écriture d'`ecs-L2b` a précisé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | entrent dans les fichiers d'`ecs-L2b` : `crates/t3dd_reflect/src/desc.rs` (la table `FieldFlags::WORDS`), une ligne de `lib.rs` (l'export de `ReaderStacks`), `crates/t3dd_reflect/tests/derive/catalog.rs` (les huit mots attendus) et `docs/manual/reflection.md` (les clés `untrusted`, `trusted`, `path` et la lecture des infinis) | §14 |
+| 2 | `ReaderStacks` et `ReflectReader::reusing(cible, inconnus, noms, &mut piles)` entrent au §4 ; `ReflectReader::new` reste | §4 |
+| 3 | `untrusted`, `trusted` et `path` ne contrôlent pas le genre du champ (la marque passe à l'élément d'une liste, d'une option, d'une enveloppe) ; seuls `untrusted` avec `trusted`, une marque donnée deux fois et une marque à côté de `skip` sont refusés | §3.14 |
+| 4 | une plage posée sur un champ flottant refuse un infini qu'elle ne contient pas ; une position dans le monde reste finie ; l'écriture par chemin et la sortie JSON refusent un infini (amendement 3) | §3.7 |
+| 5 | une valeur venue d'une scène garde ses infinis jusque dans le monde : `insert_reflected` vérifie les bornes en mode « infini gardé » (la plage s'applique, un infini hors plage est refusé) ; l'écriture par chemin et la sortie JSON gardent leur refus. La règle d'un infini face à une plage vit à un seul endroit, `Ranges::check_infinity` de `bounds.rs`, que le lecteur appelle ; `bounds.rs` et `crates/t3dd_ecs/src/registry/frozen.rs` (l'appel de l'insertion) entrent dans les fichiers d'`ecs-L2b` | §3.7, §14 |
+| 6 | `#[derive(Reflect)]` accepte `#[reflect(crate = "chemin")]` : le code produit nomme ce chemin au lieu de `::t3dd_reflect` ; les macros des commandes le passent (`t3dd_command::__macro_support`), et une crate qui déclare ses types d'arguments ne dépend que de `t3dd_command` (`commandes.md` amendement 20 point 2). Écrit par `ecs-L2b` | §3.14, §14 |
+| 7 | entrent au §4 `check_bounds_keeping_infinities(field, value)` (la vérification des bornes de l'insertion venue d'une scène) et son export dans `lib.rs` ; entrent dans les fichiers d'`ecs-L2b` `crates/t3dd_reflect/src/reader.rs`, `tests/reflection/allocation.rs`, `tests/reflection/refusals.rs` et `TypeDesc::same_type` de `desc.rs` (l'adresse et la forme comparées avant le nom) | §4, §14 |
+
+
+**Amendement 19 (2026-11-24, validé par DEC-233)** : ce que la conformité de `commandes-L2` demande à la réflexion. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | les bornes de `#[reflect(range(…))]` et de `length(…)` acceptent, en plus d'un nombre écrit, le chemin d'une constante (`range(0..=COUNTER_MAX)`) : une borne partagée par plusieurs champs s'écrit une fois ; la vérification qu'une borne est finie et que `min <= max` se fait alors à la compilation par une constante (`const _`) ; écrit par `commandes-L2` dans `t3dd_reflect_macros` et `t3dd_reflect::derive_support` (exception à la propriété d'`ecs-L2b`, déjà fusionné) ; le code produit passe par `derive_support::NamedBound<T>`, réservé au code des macros (implémenté seulement pour les entiers de largeur fixe et les flottants), seule exception à « pas de générique dans une API publique entre crates », comme le reste de `derive_support` | §3, §14 |
+| 2 | `DetachedColumn` gagne `clear()` (vider sans un appel dynamique par ligne), écrit par `scene-L2` dans `t3dd_ecs` (exception à la propriété des lots de l'ECS, déjà fusionnés) | §4, §14 |
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.

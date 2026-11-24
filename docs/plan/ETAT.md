@@ -499,19 +499,41 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
     - `frame-L1` (temps et pistes) : **fusionné** après trois tours et la conformité (`frame.md`
       amendements 4 à 6) ; à `frame-L6` : déclarer les réglages et cibles de l'horloge, et le test
       d'une valeur relevée qui attend le rechargement de l'anneau ;
-    - `commandes-L1` : trois tours, huit passages de conformité ; des courses entre processus
-      revenaient sur les points de reprise : les points appartiennent à un processus (`commandes.md`
-      amendements 14 à 19 : prise unique, récolte, rejeu, points sans fiche ni copie), neuvième
-      passage de conformité en cours ;
+    - `commandes-L1` : **fusionné** (`c521b4bf`) après trois tours et neuf passages de
+      conformité ; les points de reprise appartiennent à un processus (`commandes.md` amendements
+      14 à 19 : prise unique, récolte qui lit avant de verrouiller et retient, rejeu qui repose
+      toutes les lectures, points sans fiche ni copie) ; la dernière correction relue par l'agent
+      qui conduit ; à vérifier sous Windows : renommer un fichier tenu garde-t-il son verrou ;
+    - `ecs-L2b` (attributs `untrusted`, `trusted`, `path`, infinis gardés depuis une scène, lecteur
+      réutilisable sans allocation, `#[reflect(crate = "…")]`) : **fusionné** (`2ca57588`) après
+      deux tours et la conformité (`ecs.md` amendement 18) ; la dernière correction (`super` après
+      un `self` en tête du chemin) relue par l'agent qui conduit ;
+    - `commandes-L2` (macros `#[command_set]`, `#[command_args]`, `#[command_result]`,
+      `#[event_topic]` ; les 44 commandes du socle déclarées par la macro, identiques au
+      caractère près ; grammaire en `const fn` ; `phase` d'un geste vérifiée ; bornes de la
+      réflexion nommées par une constante) : **fusionné** (`aaa2c421`) après trois tours, la
+      conformité et la relecture de ses corrections (`commandes.md` amendements 20 à 23,
+      `ecs.md` amendement 19) ; `reglages-L4` peut partir ;
+    - en écriture depuis la fusion de `commandes-L1` : `reglages-L3` (fichiers de réglages ; ajoute `t3dd_command`, `toml_edit`, `zmij` à son
+      manifeste, DEC-234) ; `ordonnanceur-L3` (graphe ; `ordonnanceur.md` amendement 12) ;
     - `ordonnanceur-L2` (noyau d'exécution) : **fusionné** (`c11bfd30`) après trois tours et huit
       passages de conformité ; protocole de recherche et de sommeil écrit une fois
       (`ordonnanceur.md` amendements 9 à 11), modèle loom fidèle, un scénario ciblé par mécanisme ;
       la dernière correction (une barrière à l'armement d'une échéance) relue par l'agent qui
       conduit ; `ordonnanceur-L3` (graphe) en écriture, `ordonnanceur-L4` attend `commandes-L1` ;
-    - `scene-L2` (document, identités, index) : tour 1 fait (`scene.md` amendements 10 et 11),
-      en correction ;
-  - test instable vu par `reglages-L1` : `t3dd_project::window::a_creation_of_the_same_game_running_is_refused`
-    (`project.creation_running` sur un dossier temporaire), passé à la relance ; à corriger ;
+    - `scene-L2` (document, identités, index) : trois tours faits (`scene.md` amendements 10 à
+      12), corrections du tour 3 en cours, puis conformité ;
+  - `core-L8-fix` : **fusionné** (`614e9d39`) après trois tours et la conformité. Le test
+    `a_creation_of_the_same_game_running_is_refused` est rendu déterministe (sous macOS, un
+    programme lancé au même instant héritait un moment du fichier verrou fermé sans être
+    effacé) ; une faille rare du moteur corrigée (`core.md` amendement 23) : une création
+    vérifie que le chemin désigne toujours son fichier verrou et recommence sinon ; un volume
+    qui ne verrouille pas envoie la copie à l'écart ; Windows (partage, accès refusé) relu sur
+    la doc de std, **pas compilé sur la machine** : la CI Windows de la fin du chantier sera son
+    premier passage ;
+  - tests de `t3dd_tasks` (`tests/l2_probe.rs`) trop lents sous forte charge : un défaut du
+    moteur (le démarrage attendait des workers de service sans cœur), corrigé dans
+    `ordonnanceur-L3` (amendement 17), pas encore fusionné ;
   Puis `ordonnanceur-L1` (`dc047a1`, `t3dd_topology` : lecture du processeur), après trois tours,
   la conformité (amendement 4, `core.md` 18) et `tools/check.sh` ; le code Linux, Android et
   Windows n'est pas compilé sur la machine de mesure. Le 2026-11-23, la limite hebdomadaire
