@@ -4273,6 +4273,21 @@ le bloc « Validation » ne changent pas.
 | 1 | complète l'amendement 20 point 1 : pour les amendements 20 et 21, `commandes-L2` touche aussi, dans `t3dd_command`, `src/grammar.rs`, `src/registry.rs`, `src/batch.rs`, `src/scripts.rs`, `src/tests/lot.rs`, et dans `src/lib.rs` le module `__macro_support` et l'en-tête ; pour la conformité (types du socle passés à la macro, phase d'un geste, messages), aussi `src/decl.rs`, `src/schema.rs`, `src/tests/mod.rs`, `src/gate.rs`, `src/codes.rs` et `src/boundary.rs` ; `src/reflected.rs` disparaît | §14 |
 | 2 | l'argument `phase` d'une commande « geste » est un choix dont les variantes sont exactement `begin`, `update`, `end`, dans cet ordre : vérifié par une `const fn` de `grammar` que la macro appelle et que `check_decl` refait à l'inscription ; le nom du champ est écrit une fois, dans `grammar` | §3.18.6 |
 | 3 | formes que la macro accepte ou refuse, consignées : une commande `observe` peut prendre `&mut ObserveCtx<'_>` ; `untrusted` et `trusted` sont refusés sur des arguments ; une commande `control` qui tourne en fond n'est pas `SystemSendable` ; le static d'un sujet porte le nom de son alias en majuscules ; `#[command_set]` sans `module` est réservé au socle et à l'outil ; `__macro_support` ré-exporte toute la réflexion (`pub use t3dd_reflect::*`) | §3.2 |
+
+**Amendement 24 (2026-11-24, validé par DEC-233)** : ce que l'écriture de `commandes-L5` (UTCP) a précisé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | `utcp_manual(catalogue: &[u8], endpoints: &UtcpEndpoints) -> Result<UtcpManual, CommandError>` : comme `catalog_to_openapi`, elle lit les octets du catalogue complet (`CatalogSnapshot` n'existe pas) ; `UtcpEndpoints` porte le choix des gabarits | §4 |
+| 2 | un outil UTCP n'a qu'un gabarit : `sse` pour `event.read` si demandé et HTTP allumé, sinon `http` si demandé et allumé, sinon `cli`, sinon refus (`command.unavailable`, indication `http.enable`) ; chaque gabarit porte `allowed_communication_protocols` (les protocoles du manuel) ; la page de manuel de L6 dit qu'un client qui lit le manuel par HTTP doit aussi les nommer dans sa configuration | §3.12.3 |
+| 3 | sous `cli`, `args` est un texte JSON (`contentMediaType: application/json`, schéma dans `contentSchema`), parce que le client de référence passe chaque argument par sa forme texte ; sous `http` et `sse`, `args` est un objet ; `dry_run` passe en paramètre de requête `true`/`false`, que la route de L6 lit | §3.12.3 |
+| 4 | le flux `sse` utilise la même route `POST /v1/commands/event.read` (corps : les arguments) ; L6 sert un flux quand la requête porte `Accept: text/event-stream` ; ce que porte chaque événement se fixe avec L6 | §3.12.3, §3.13 |
+| 5 | le jeton HTTP vient de la variable `T3DD_TOKEN`, envoyée en `Authorization: Bearer …` (comme la forme OpenAPI) ; L6 le vérifie et le documente | §3.12.3, §3.13 |
+| 6 | `average_response_size` n'est pas écrit tant que rien ne la mesure (champ facultatif en UTCP) ; `manual_version` vaut « <niveau d'API>.0.0 » | §3.12.3 |
+| 7 | `utcp.get_manual` et `utcp.export_manual` (§9.1) sont déclarées par `commandes-L6`, qui tient l'état de l'outil et les réglages `utcp.*`, et appellent `utcp_manual` | §9.1, §14 |
+| 8 | une commande du socle ou de l'outil porte l'étiquette de module `core` dans toutes les surfaces (UTCP comme OpenAPI) | §3.12 |
+| 9 | le programme du gabarit `cli` est `t3dd` par défaut ; un autre n'est admis que d'un seul mot simple (lettres, chiffres, `_ . / -`) | §3.12.3 |
+| 10 | (défaut de L1) le schéma publié d'une valeur optionnelle bornée garde la borne de son champ sur la valeur intérieure (`history.get`, `step` : un nombre, comme la porte le lit) ; un schéma imbriqué ne porte jamais `$schema` ; corrigés par `commandes-L5` dans `crates/t3dd_command/src/schema.rs` (exception à la propriété de L1, déjà fusionné) | §3.12, §14 |
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
