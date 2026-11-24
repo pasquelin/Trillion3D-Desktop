@@ -13,59 +13,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::error::{Error, Result};
 use crate::json::{Shape, Value};
 use crate::process;
-
-/// Environment variables that change what a build does or how long it takes. Those that
-/// are set are written in the result, so that a run can be replayed in the same
-/// conditions. The list holds what Cargo and the compiler read, what selects the system
-/// linker and its libraries, what selects the C compiler of a build script, and what
-/// shares the jobs of a build with another build tool. `CI` is there because Cargo turns
-/// incremental compilation off by default when it is set (Cargo 1.99): a build timed with
-/// it is not the build a developer types. A measure that comes to rely on another
-/// variable adds it here.
-const RECORDED_VARIABLES: [&str; 21] = [
-    "AR",
-    "CARGO_ENCODED_RUSTFLAGS",
-    CARGO_HOME_VARIABLE,
-    "CARGO_INCREMENTAL",
-    "CARGO_LOG",
-    "CARGO_MAKEFLAGS",
-    "CC",
-    "CFLAGS",
-    "CI",
-    "CXX",
-    "CXXFLAGS",
-    "DEVELOPER_DIR",
-    "MACOSX_DEPLOYMENT_TARGET",
-    "MAKEFLAGS",
-    "RUSTC",
-    "RUSTC_BOOTSTRAP",
-    "RUSTC_WORKSPACE_WRAPPER",
-    "RUSTC_WRAPPER",
-    "RUSTFLAGS",
-    "RUSTUP_TOOLCHAIN",
-    "SDKROOT",
-];
-
-/// Prefixes of the families of variables recorded like the ones above: every setting of
-/// the `build` table of Cargo (its compiler, its wrappers, its jobs, its directories), the
-/// overrides of a profile, the settings of one target (its linker, its compiler flags),
-/// and the features of Cargo that are not stable yet.
-const RECORDED_VARIABLE_PREFIXES: [&str; 4] = [
-    "CARGO_BUILD_",
-    "CARGO_PROFILE_",
-    "CARGO_TARGET_",
-    "CARGO_UNSTABLE_",
-];
-
-/// Directory, in the workspace root and in each directory above it, where Cargo looks
-/// for configuration. In the home directory, it is also the default home of Cargo.
-const CONFIGURATION_DIRECTORY: &str = ".cargo";
-
-/// The names Cargo accepts for a configuration file.
-const CONFIGURATION_FILES: [&str; 2] = ["config.toml", "config"];
-
-/// Variable that names the home of Cargo, where its user-wide configuration lives.
-const CARGO_HOME_VARIABLE: &str = "CARGO_HOME";
+use crate::workspace::{
+    CARGO_CONFIGURATION_DIRECTORY, CARGO_HOME_VARIABLE, CargoConfigurationPlace,
+    cargo_configuration_files, cargo_home, default_cargo_home,
+};
 
 /// What stands for the home of Cargo in a result, whose place on the machine is not
 /// part of it.
@@ -112,7 +63,7 @@ impl Provenance {
             .map_err(|_| Error::ClockBeforeEpoch)?;
         let repository = Repository::of(root)?;
         Ok(Self {
-            date: utc_date(elapsed.as_secs()),
+            date: bench_runner::rfc3339_utc(elapsed.as_secs()),
             tree_changes: tree_changes(root)?
                 .into_iter()
                 .map(|path| TreeChange::of(&repository.top, path))
@@ -125,8 +76,19 @@ impl Provenance {
         })
     }
 
-    /// The members the provenance adds to the result of a measure, in order.
-    pub fn to_json(&self) -> [(&'static str, Value); 7] {
+    /// The target Cargo builds for when given none, as the compiler names it.
+    pub fn host(&self) -> Option<&str> {
+        self.toolchain.host.as_deref()
+    }
+
+    /// The first line of the version of the system's linker.
+    pub fn system_linker(&self) -> Option<&str> {
+        self.toolchain.system_linker.as_deref()
+    }
+
+    /// The members the provenance adds to the result of a measure, in order, with the
+    /// linker the build links with.
+    pub fn to_json(&self, linker: &Linker) -> [(&'static str, Value); 7] {
         let environment = Value::object(
             self.environment
                 .iter()
@@ -145,7 +107,7 @@ impl Provenance {
                 Value::Array(self.tree_changes.iter().map(TreeChange::to_json).collect()),
             ),
             ("machine", self.machine.to_json()),
-            ("toolchain", self.toolchain.to_json()),
+            ("toolchain", self.toolchain.to_json(linker)),
             ("environment", environment),
             ("cargo_configuration_files", Value::Array(files)),
         ]
@@ -651,6 +613,18 @@ pub fn thermal_state() -> Option<Vec<String>> {
     platform::thermal_state()
 }
 
+/// The linker a build links with, as a result writes it: the one Cargo gives the compiler, or
+/// the system's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Linker {
+    /// The first line of its version; `None` when it does not say.
+    pub version: Option<String>,
+    /// The program, as the compiler receives it (`-C linker=`); `None` for the system's.
+    pub program: Option<String>,
+    /// Where it comes from: `system`, or the place that names it.
+    pub source: String,
+}
+
 /// The toolchain that builds the workspace.
 #[derive(Debug)]
 struct Toolchain {
@@ -659,7 +633,7 @@ struct Toolchain {
     host: Option<String>,
     code_generator: Option<String>,
     /// The first line of the version of the system's linker.
-    linker: Option<String>,
+    system_linker: Option<String>,
     /// The first line of the version of the system's C compiler, which builds the C and
     /// C++ of build scripts.
     c_compiler: Option<String>,
@@ -686,12 +660,13 @@ impl Toolchain {
             compiler: first_text_line(&compiler),
             host: field("host:"),
             code_generator: field("LLVM version:"),
-            linker: hidden(linker),
+            system_linker: hidden(linker),
             c_compiler: hidden(c_compiler),
         })
     }
 
-    fn to_json(&self) -> Value {
+    /// The toolchain as a result writes it, with the linker the build links with.
+    fn to_json(&self, linker: &Linker) -> Value {
         Value::object([
             ("cargo", Value::string(self.cargo.as_str())),
             ("compiler", Value::optional_string(self.compiler.as_deref())),
@@ -700,7 +675,12 @@ impl Toolchain {
                 "llvm",
                 Value::optional_string(self.code_generator.as_deref()),
             ),
-            ("linker", Value::optional_string(self.linker.as_deref())),
+            ("linker", Value::optional_string(linker.version.as_deref())),
+            (
+                "linker_program",
+                Value::optional_string(linker.program.as_deref()),
+            ),
+            ("linker_source", Value::string(linker.source.as_str())),
             (
                 "c_compiler",
                 Value::optional_string(self.c_compiler.as_deref()),
@@ -788,25 +768,13 @@ pub fn without_home(text: &str, home: Option<&Path>) -> String {
     written
 }
 
+/// Whether the variable `name` is written in a result when it is set: a variable that changes
+/// what a build does or how long it takes, or situates it, as the lists shared with the
+/// benches name them (`bench_runner::BUILD_VARIABLE_GROUPS` and its families of prefixes).
+/// `CI` is among them because Cargo turns incremental compilation off by default when it is
+/// set: a build timed with it is not the build a developer types.
 fn is_recorded(name: &str) -> bool {
-    RECORDED_VARIABLES.contains(&name)
-        || RECORDED_VARIABLE_PREFIXES
-            .iter()
-            .any(|prefix| name.starts_with(prefix))
-}
-
-/// The home of Cargo: the directory its variable names, or the configuration directory
-/// of the home directory.
-fn cargo_home() -> Option<PathBuf> {
-    env::var_os(CARGO_HOME_VARIABLE)
-        .map(PathBuf::from)
-        .or_else(|| env::home_dir().as_deref().map(default_cargo_home))
-}
-
-/// Where Cargo makes its home when its variable is not set: the configuration directory
-/// of the home directory `home`.
-fn default_cargo_home(home: &Path) -> PathBuf {
-    home.join(CONFIGURATION_DIRECTORY)
+    bench_runner::is_build_variable(name)
 }
 
 /// A configuration file Cargo reads for a build of the workspace.
@@ -851,31 +819,20 @@ fn configuration_files(
     repository: &Repository,
 ) -> Result<Vec<ConfigurationFile>> {
     // Each file found, with its label.
-    let mut found: Vec<(String, PathBuf)> = Vec::new();
-    let mut list = |directory: &Path, prefix: &str| {
-        for name in CONFIGURATION_FILES {
-            let file = directory.join(name);
-            if file.is_file() {
-                found.push((format!("{prefix}/{name}"), file));
-            }
-        }
-    };
-    let mut home_is_above = false;
-    for (depth, directory) in root.ancestors().enumerate() {
-        let directory = directory.join(CONFIGURATION_DIRECTORY);
-        if cargo_home == Some(directory.as_path()) {
-            home_is_above = true;
-            list(&directory, CARGO_HOME_LABEL);
-        } else {
-            list(
-                &directory,
-                &format!("{}{CONFIGURATION_DIRECTORY}", "../".repeat(depth)),
-            );
-        }
-    }
-    if let Some(home) = cargo_home.filter(|_| !home_is_above) {
-        list(home, CARGO_HOME_LABEL);
-    }
+    let found: Vec<(String, PathBuf)> = cargo_configuration_files(root, cargo_home)
+        .into_iter()
+        .map(|file| {
+            let label = match file.place {
+                CargoConfigurationPlace::CargoHome => format!("{CARGO_HOME_LABEL}/{}", file.name),
+                CargoConfigurationPlace::Above(depth) => format!(
+                    "{}{CARGO_CONFIGURATION_DIRECTORY}/{}",
+                    "../".repeat(depth),
+                    file.name
+                ),
+            };
+            (label, file.path)
+        })
+        .collect();
 
     // Where each file lies in the working tree, if it does: each file is resolved, and
     // compared with the resolved top of the tree. Then one question to git for all of them.
@@ -906,102 +863,43 @@ fn configuration_files(
         .collect()
 }
 
-/// Seconds in a day.
-const SECONDS_PER_DAY: u64 = 86_400;
-
-/// Seconds in an hour.
-const SECONDS_PER_HOUR: u64 = 3_600;
-
-/// Seconds in a minute.
-const SECONDS_PER_MINUTE: u64 = 60;
-
-/// The UTC date and time, in ISO 8601, of a number of seconds counted from 1970.
-fn utc_date(seconds: u64) -> String {
-    let (year, month, day) = calendar_date(seconds / SECONDS_PER_DAY);
-    let second_of_day = seconds % SECONDS_PER_DAY;
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        second_of_day / SECONDS_PER_HOUR,
-        second_of_day % SECONDS_PER_HOUR / SECONDS_PER_MINUTE,
-        second_of_day % SECONDS_PER_MINUTE
-    )
-}
-
-/// The year, month and day, in the Gregorian calendar, of a day counted from 1970-01-01.
-///
-/// The calendar repeats every 400 years. Days are counted from a 1 March, so that the
-/// leap day ends a year instead of cutting it: within such a year the months follow a
-/// regular pattern of 153 days every five months.
-fn calendar_date(days: u64) -> (u64, u64, u64) {
-    /// Days from 0000-03-01 to 1970-01-01.
-    const DAYS_BEFORE_1970: u64 = 719_468;
-    const DAYS_PER_400_YEARS: u64 = 146_097;
-    const DAYS_PER_100_YEARS: u64 = 36_524;
-    const DAYS_PER_4_YEARS: u64 = 1_461;
-    const DAYS_PER_YEAR: u64 = 365;
-    const DAYS_PER_5_MONTHS: u64 = 153;
-    const MONTHS_PER_YEAR: u64 = 12;
-    /// Months from March, where the count starts, to the end of the calendar year.
-    const MONTHS_FROM_MARCH_TO_DECEMBER: u64 = 10;
-
-    let day = days + DAYS_BEFORE_1970;
-    let cycle = day / DAYS_PER_400_YEARS;
-    let day_of_cycle = day % DAYS_PER_400_YEARS;
-    let year_of_cycle = (day_of_cycle - day_of_cycle / (DAYS_PER_4_YEARS - 1)
-        + day_of_cycle / DAYS_PER_100_YEARS
-        - day_of_cycle / (DAYS_PER_400_YEARS - 1))
-        / DAYS_PER_YEAR;
-    let day_of_year =
-        day_of_cycle - (DAYS_PER_YEAR * year_of_cycle + year_of_cycle / 4 - year_of_cycle / 100);
-    // Counted from March: 0 is March, 11 is February.
-    let month_from_march = (5 * day_of_year + 2) / DAYS_PER_5_MONTHS;
-    let day_of_month = day_of_year - (DAYS_PER_5_MONTHS * month_from_march + 2) / 5 + 1;
-    let (month, year_started) = if month_from_march < MONTHS_FROM_MARCH_TO_DECEMBER {
-        (month_from_march + 3, 0)
-    } else {
-        (month_from_march + 3 - MONTHS_PER_YEAR, 1)
-    };
-    (
-        year_of_cycle + cycle * 400 + year_started,
-        month,
-        day_of_month,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_support::{self, TemporaryDirectory};
 
     #[test]
-    fn writes_dates_across_leap_years_and_centuries() {
-        assert_eq!(utc_date(0), "1970-01-01T00:00:00Z");
-        assert_eq!(utc_date(86_399), "1970-01-01T23:59:59Z");
-        assert_eq!(utc_date(951_782_400), "2000-02-29T00:00:00Z");
-        assert_eq!(utc_date(1_709_251_199), "2024-02-29T23:59:59Z");
-        assert_eq!(utc_date(1_735_689_600), "2025-01-01T00:00:00Z");
-        assert_eq!(utc_date(1_794_873_599), "2026-11-16T23:59:59Z");
-        assert_eq!(utc_date(4_102_444_800), "2100-01-01T00:00:00Z");
-        // 2100 is not a leap year: 1 March follows 28 February.
-        assert_eq!(utc_date(4_107_542_400), "2100-03-01T00:00:00Z");
-    }
-
-    #[test]
     fn records_only_the_variables_that_weigh_on_a_build() {
+        // The variables the tool has recorded since its first measures, every one still.
         for recorded in [
+            "AR",
+            "CARGO_ENCODED_RUSTFLAGS",
+            "CARGO_HOME",
+            "CARGO_INCREMENTAL",
+            "CARGO_LOG",
+            "CARGO_MAKEFLAGS",
+            "CC",
+            "CFLAGS",
+            "CI",
+            "CXX",
+            "CXXFLAGS",
+            "DEVELOPER_DIR",
+            "MACOSX_DEPLOYMENT_TARGET",
+            "MAKEFLAGS",
+            "RUSTC",
+            "RUSTC_BOOTSTRAP",
+            "RUSTC_WORKSPACE_WRAPPER",
+            "RUSTC_WRAPPER",
             "RUSTFLAGS",
+            "RUSTUP_TOOLCHAIN",
+            "SDKROOT",
             "CARGO_PROFILE_DEV_OPT_LEVEL",
             "CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER",
             "CARGO_BUILD_RUSTC",
             "CARGO_BUILD_INCREMENTAL",
             "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
             "CARGO_BUILD_DEP_INFO_BASEDIR",
-            "CARGO_HOME",
-            "RUSTC_BOOTSTRAP",
-            "CARGO_LOG",
-            "CARGO_MAKEFLAGS",
-            "MAKEFLAGS",
-            "CI",
+            "CARGO_UNSTABLE_BUILD_STD",
         ] {
             assert!(is_recorded(recorded), "{recorded}");
         }
@@ -1128,7 +1026,12 @@ mod tests {
         );
         assert!(provenance.toolchain.cargo.starts_with("cargo "));
         assert!(provenance.toolchain.host.is_some());
-        let json = Value::object(provenance.to_json());
+        let linker = Linker {
+            version: None,
+            program: None,
+            source: "system".to_owned(),
+        };
+        let json = Value::object(provenance.to_json(&linker));
         for member in [
             "date",
             "commit",

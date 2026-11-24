@@ -1,24 +1,30 @@
 //! Workspace tooling, run as `cargo xtask <command>`.
 //!
 //! - `build-time` measures how long the workspace takes to build: from an empty build
-//!   directory, after a one-line change in a leaf crate, and when nothing changed.
-//! - `crate-graph` verifies that the crates form layers, that nothing depends in a
-//!   circle, and that the workspace takes no crate from a path where no member lives.
+//!   directory, after a one-line change in a leaf crate, when nothing changed, and the first
+//!   build of a working tree just made; `build-time series` runs one measure alone on a
+//!   quiet machine and writes it with the conditions it ran in.
+//! - `bench-check` checks the projects of `bench/`, outside the workspace.
+//! - `crate-graph` verifies the rules the crates keep between them: layers without
+//!   cycles, nothing taken from a path where no member lives, what the manifests declare
+//!   about modules, features tied to platforms, refused and reserved dependencies, the
+//!   citation of the shared dependencies, the graph of each game, a single stable compiler.
+//! - `features-list` prints the features permitted on a system; `target-check` compiles
+//!   crates for the phone and web targets.
 //!
-//! Every command runs from a terminal without interaction. The measures and the check
+//! Every command runs from a terminal without interaction. The measures and the checks
 //! answer in JSON on standard output, the help in text. Progress and errors go to
-//! standard error. The exit statuses are those
-//! `error.rs` declares, which the help lists.
+//! standard error. The exit statuses are those `error.rs` declares, which the help lists.
 //!
-//! The tool has no dependency. It is a member of the workspace, though not a default one:
-//! a plain `cargo build`, the build it times, leaves it out. But whatever it depended on
-//! would enter the lock file of the workspace, be downloaded with it, and be compiled by
-//! every build of the whole workspace, the continuous integration's included.
+//! The tool is a member of the workspace, though not a default one: a plain
+//! `cargo build`, the build it times, leaves it out.
 
+mod bench_projects;
 mod build_time;
 mod cli;
 mod crate_graph;
 mod error;
+mod features;
 mod json;
 mod process;
 mod provenance;
@@ -31,9 +37,10 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use crate::build_time::series::{self, Seat};
 use crate::cli::Invocation;
+use crate::crate_graph::Settings;
 use crate::error::{EXIT_FAILURE, Error, Result};
-use crate::workspace::Workspace;
 
 fn main() -> ExitCode {
     match run() {
@@ -64,14 +71,19 @@ fn run() -> Result<ExitCode> {
             print(&cli::usage())?;
             Ok(ExitCode::SUCCESS)
         }
+        Invocation::FeaturesList { platform } => {
+            features::list_features(&current_directory()?, &platform)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Invocation::TargetCheck { web } => {
+            features::check_targets(&current_directory()?, web)?;
+            Ok(ExitCode::SUCCESS)
+        }
         Invocation::CrateGraph => {
-            let report = crate_graph::verify(&Workspace::load(&current_directory()?)?)?;
-            print(&report.to_json().to_pretty_string())?;
-            let mut stderr = io::stderr().lock();
-            for violation in &report.violations {
-                writeln!(stderr, "crate-graph: {violation}")
-                    .map_err(Error::io("write", "standard error"))?;
-            }
+            // The settings of the check take their defaults until the settings registry
+            // reaches the tooling (docs/design/workspace.md, §15.4 and §15.12).
+            let report = crate_graph::verify_at(&current_directory()?, &Settings::default())?;
+            report.print()?;
             Ok(if report.violations.is_empty() {
                 ExitCode::SUCCESS
             } else {
@@ -85,6 +97,37 @@ fn run() -> Result<ExitCode> {
                 &mut io::stdout(),
                 &mut io::stderr(),
             )?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Invocation::Series(options) => {
+            let start = current_directory()?;
+            let lock = bench_runner::machine_lock();
+            let written = series::run(
+                &options,
+                &start,
+                &Seat {
+                    lock: &lock,
+                    cargo: &process::cargo_program(),
+                    is_set: &|name| std::env::var_os(name).is_some(),
+                },
+                &mut io::stderr(),
+            )?;
+            // The answer names the result written, from the root of the repository or with
+            // its personal paths hidden; the log lies beside it.
+            let root = process::repository_root(&start)?;
+            let answer = json::Value::object([(
+                "result",
+                json::Value::string(series::shown_result(&written, &root)),
+            )]);
+            print(&answer.to_pretty_string())?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Invocation::BenchCheck { projects } => {
+            let start = current_directory()?;
+            let root = process::repository_root(&start)?;
+            let report = bench_projects::check(&root, &start, &projects, &mut io::stderr())?;
+            print(&report.to_json().to_pretty_string())?;
+            report.outcome()?;
             Ok(ExitCode::SUCCESS)
         }
     }

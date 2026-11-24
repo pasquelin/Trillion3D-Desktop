@@ -1,6 +1,6 @@
 [package]
 name = "t3dd_alloc"
-description = "Global allocator, per-frame arenas, typed pools, allocation-counting test allocator."
+description = "Global allocator, per-task arenas, typed pools, allocation-counting test allocator."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,63 @@ publish.workspace = true
 chantier = "P1"
 couche = 0
 design = "docs/design/core.md"
+# A central crate of the web export (workspace.md §15.18): compiled for wasm32-unknown-unknown.
+web-target = true
+
+# The engine's memory (docs/design/core.md): one engine dependency, the
+# foundation types; the arena of a task (`bumpalo`); the resident memory of the process
+# (`memory-stats`); the large blocks taken straight from the system (`memmap2`, through
+# its safe anonymous mapping only) and their typed view (`bytemuck`).
+[dependencies]
+t3dd_base = { path = "../t3dd_base" }
+bumpalo = { workspace = true }
+memory-stats = { workspace = true }
+memmap2 = { workspace = true }
+bytemuck = { workspace = true }
+# Tests only, behind the `counting` option: the allocator that counts every allocation of
+# the process, around mimalloc.
+cap = { workspace = true, optional = true }
+
+# The global allocator of every target but WebAssembly, where the target's own allocator
+# serves. Version 2 through the `mimalloc-v2` option below.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+mimalloc = { workspace = true }
+
+# The readings of the machine, per system: the Apple systems the crate supports (not
+# watchOS, where `sysctl` does not build its interface) read the kernel keys...
+[target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dependencies]
+sysctl = { workspace = true }
+
+# ...Linux, Android and Windows read the page, the physical and available memory and the
+# control group limit through safe libraries...
+[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "windows"))'.dependencies]
+page_size = { workspace = true }
+sysinfo = { workspace = true }
+
+# ...and, on x86-64 among them, the cache line through the identification instruction
+# (on 32-bit x86 the library offers it only with SSE; the line is then the fallback).
+[target.'cfg(all(target_arch = "x86_64", any(target_os = "linux", target_os = "android", target_os = "windows")))'.dependencies]
+raw-cpuid = { workspace = true }
+
+# For the tests only, never in what the crate ships: counts the allocations of one thread,
+# for the tests that prove the hot paths allocate nothing.
+[dev-dependencies]
+allocation-counter = { workspace = true }
+
+[features]
+# The allocator that counts every allocation of the process, for the blocking test of
+# criterion C-2: `install_counting_allocator!` and `AllocationWindow`. Builds on every
+# system.
+counting = ["dep:cap"]
+# Version 2 of mimalloc instead of version 3: the value `mimalloc_v2` of the setting
+# `memory.allocator`, turned on by the generated module list of a game. One allocator per
+# process: with this option, every mimalloc of the process is version 2. Builds on every
+# system.
+mimalloc-v2 = ["mimalloc/v2"]
+
+[[test]]
+name = "counting_allocator"
+required-features = ["counting"]
 
 [lints]
 workspace = true

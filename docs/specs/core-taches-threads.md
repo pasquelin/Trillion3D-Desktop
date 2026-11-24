@@ -5,7 +5,7 @@
 | **Chantier** | P1 |
 | **Statut** | BROUILLON |
 | **Version UE lue** | 5.8 |
-| **Date** | 2026-11-16 |
+| **Date** | 2026-11-16 ; compléments du 2026-11-17 (6.7, 6.9, 14, 15, 16) |
 | **Modules UE parcourus** | Core (tâches, HAL, conteneurs sans verrou), Launch (démarrage des pools, lecture ciblée) |
 | **Design associé** | `docs/design/ordonnanceur.md` |
 
@@ -311,15 +311,26 @@ chaud) ; chaque thread du pool dort sur un événement.
   pool d'arrière-plan et le pool I/O leurs niveaux propres. Elles sont appliquées par l'interface de
   planification des threads POSIX, en conservant la politique courante du thread. Le réglage de la
   priorité du thread **appelant** (utilisé pour le thread de jeu au démarrage) **n'est pas
-  implémenté sur macOS** : l'appel est un no-op générique, donc le thread de jeu garde la priorité
-  par défaut du système, quelle que soit la valeur demandée (par défaut « normale » sur Apple). Sur
-  Windows, jeu, rendu et RHI demandent tous « au-dessus de la normale ».
+  implémenté sur macOS** : l'appel est un no-op générique, quelle que soit la valeur demandée.
+  Le thread de jeu n'en reste pourtant pas à la priorité par défaut : sur macOS il tourne sur un
+  thread dédié, séparé du thread principal de l'application (choix fixé à la compilation), et ce
+  thread se donne lui-même, à son démarrage, la priorité 45 par l'interface POSIX, en gardant sa
+  politique de planification courante (c'est la valeur du niveau « le plus haut » de la liste
+  ci-dessus). Sur Windows, jeu, rendu et RHI demandent tous « au-dessus de la normale ».
   L'effet réel de ces valeurs sur le planificateur d'Apple Silicon est du comportement de
-  l'OS, non lisible dans le source du moteur [à vérifier par mesure sur la machine de référence].
+  l'OS, non lisible dans le source du moteur [à mesurer sur la machine de référence]. La lecture
+  des en-têtes de macOS ajoute un fait (voir 6.9) : demander une priorité par cette interface
+  POSIX met le thread **définitivement hors** du système de classes de qualité de service. Les
+  workers d'Unreal, qui passent par elle, n'ont donc aucune classe de qualité de service, et le
+  thread de jeu non plus, puisqu'il se donne lui aussi une priorité par cette interface
+  [déduit de l'en-tête et de la lecture ci-dessus].
 - **Cœurs (lu)** : le comptage s'obtient par la requête du système sur les cœurs physiques ; sur
   Apple Silicon, sans multithreading simultané, physiques et logiques sont égaux et le total mêle
-  cœurs de performance et d'efficacité [constat d'après le code ; la valeur renvoyée par l'OS est à
-  vérifier par mesure]. Un recensement de tous les fichiers de la couche plateforme, du module
+  cœurs de performance et d'efficacité [constat d'après le code ; la valeur renvoyée par l'OS
+  est constatée sur la machine de référence : 12 cœurs physiques et 12 logiques, soit 8 de
+  performance et 4 d'efficacité mêlés, voir 6.9]. Sur cette machine, le calcul du nombre de
+  workers lu plus haut donne donc 4 pour un jeu (onze cœurs, plafonnés à 4), sans égard au type
+  de cœur. Un recensement de tous les fichiers de la couche plateforme, du module
   Core, de Launch et des programmes ne trouve **aucune** lecture de niveaux de performance
   (cœurs P/E), **aucune** classe de qualité de service et **aucun** état thermique ou de mode
   basse consommation sur macOS (ces deux derniers n'existent que pour iOS, hors cible). La limite de
@@ -331,7 +342,8 @@ chaud) ; chaque thread du pool dort sur un événement.
   n'est appelé que si le masque diffère de « aucune contrainte », donc jamais par défaut, y compris
   pour les workers. L'interface plus récente d'affinité par groupe de processeurs retourne « non
   pris en charge » sur macOS. La garantie réelle sur Apple Silicon, où le placement est décidé
-  par l'OS, reste à mesurer [à vérifier par mesure]. Sur iOS (hors cible), des masques par nombre de
+  par l'OS, reste à mesurer [à mesurer] ; l'en-tête de la plateforme dit seulement que c'est
+  une indication (voir 6.9). Sur iOS (hors cible), des masques par nombre de
   cœurs existent, ce qui confirme que le moteur sait en poser quand il le veut.
 - Sous Windows : prise en compte des groupes de processeurs ; les workers au-delà du premier groupe
   ne sont pas épinglés ; priorité des threads de rendu, RHI et jeu au-dessus de la normale. Sous
@@ -348,7 +360,7 @@ chaud) ; chaque thread du pool dort sur un événement.
   explicitement par les lanceurs ; il ne sonde que si le réglage est changé en cours de route ou
   fixé par configuration. Quand le sondage est actif, il se réveille à la période choisie pour
   interroger sa file, et le moteur le réveille de force avant le dessin d'une scène. Aucun fichier
-  de configuration du moteur lu ne fixe ce réglage. Conclusion tirée de la lecture de l'enregistrement des réglages de console, du chargement de configuration et de l'initialisation des deux variables ; un chemin de démarrage hors du source lu n'est pas exclu [à vérifier]. Le thread RHI est créé avec 512 Ko de pile.
+  de configuration du moteur lu ne fixe ce réglage. Conclusion tirée de la lecture de l'enregistrement des réglages de console, du chargement de configuration et de l'initialisation des deux variables. Le chemin de démarrage a été relu le 2026-11-17 : le rappel n'est appelé que par la modification d'un réglage ; aucun fichier de configuration, de profil ou de plugin livré avec le moteur ne fixe ce réglage ; aucun autre chemin ne l'appelle. Reste seulement une configuration ou une ligne de commande propre à un projet, hors du source livré : le constat vaut pour un moteur non configuré. Le thread RHI est créé avec 512 Ko de pile.
 
 ### 6.8 Primitives de synchronisation et files sans verrou
 
@@ -387,6 +399,140 @@ chaud) ; chaque thread du pool dort sur un événement.
   retournent à une pile globale, la mémoire n'est jamais rendue ; un bloc libéré par un autre thread
   que son allocateur change de cache.
 - Les attentes sur verrou désactivent explicitement la sur-souscription.
+
+### 6.9 Fait de plateforme : topologie et placement sur la machine de référence (macOS, Apple Silicon)
+
+Cette section ne décrit pas Unreal, qui n'utilise rien de ce qui suit sur macOS (TSK-F6) : c'est
+un **fait de plateforme**, lu dans le SDK de macOS installé sur la machine (macOS 27.0) et
+constaté sur la machine de référence (MacBook Pro M2 Max). Chaque fait dit sa source :
+**en-tête** (commentaire de documentation du SDK), **manuel** (page de manuel installée),
+**constaté** (réponse de la machine à une lecture sans privilège, compte ordinaire),
+**non établi**. Aucun programme de charge ni de mesure n'a été lancé ; seules des lectures ont
+été faites.
+
+**Topologie.**
+
+| Fait | Valeur | Source |
+|------|--------|--------|
+| Niveaux de cœurs | 2 | constaté ; la clé est décrite en en-tête |
+| Niveau 0, nommé « Performance » | 8 cœurs (physiques = logiques : pas de multithreading simultané) ; cache de niveau 1 de 192 Kio pour les instructions et 128 Kio pour les données ; cache de niveau 2 de 16 Mio ; 4 cœurs se partagent un cache de niveau 2, donc deux groupes de 4 | constaté |
+| Niveau 1, nommé « Efficiency » | 4 cœurs ; niveau 1 : 128 Kio d'instructions, 64 Kio de données ; niveau 2 de 4 Mio partagé par les 4, donc un seul groupe | constaté |
+| Cache de niveau 3 | **aucun cache de niveau 3 annoncé par le système** : les clés de niveau 3 répondent vide. La clé qui dit quels niveaux partagent un même cache de niveau 2 est absente, ce qui, d'après l'en-tête, veut dire qu'aucun niveau n'en partage avec un autre. Un éventuel cache placé ailleurs dans la puce n'est pas décrit par ces clés : non établi | constaté ; en-tête |
+| Ordre des niveaux | le niveau 0 est toujours le plus performant ; les niveaux se numérotent de 0 au nombre de niveaux moins 1 | en-tête |
+| Cœurs « disponibles » et « maximum » | l'en-tête distingue les cœurs disponibles dans le mode de gestion d'énergie courant et le maximum possible depuis le démarrage ; ici les deux valent 8 et 4 | en-tête ; constaté |
+| Total des cœurs | 12, par les clés non qualifiées (processeurs, physiques, logiques, actifs) : elles mêlent les deux niveaux | constaté |
+| Ligne de cache ; page | 128 octets ; 16 384 octets | constaté (la ligne de cache est décrite en en-tête) |
+| Clés de cache **non qualifiées** | elles donnent les valeurs du niveau d'**efficacité** (64 Kio, 128 Kio, 4 Mio), pas celles du niveau de performance : piège de lecture | constaté ; la raison n'est pas documentée |
+| Numérotation des cœurs, vue du firmware | cœurs 0 à 3 : type efficacité, un groupe ; cœurs 4 à 7 : type performance, premier groupe ; cœurs 8 à 11 : type performance, second groupe | constaté, par lecture de l'arbre de description matérielle (outil `ioreg`), sans privilège ; **interface non documentée en en-tête** : sa stabilité d'une version à l'autre est non établie |
+| Numéro du cœur courant d'un thread | une fonction POSIX le donne, dans l'intervalle de 0 au nombre de processeurs ; la valeur peut être périmée dès son retour | en-tête |
+| Nom de l'ordonnanceur du noyau ; cœurs recommandés | le noyau se déclare de type « edge » ; un masque de cœurs recommandés vaut 4095 (douze bits, tous recommandés) | constaté ; **aucune documentation lue** : sens et usage non établis |
+
+Tout ce tableau se lit sans privilège ; les clés par niveau et les clés non qualifiées sont toutes
+décrites en en-tête, et le manuel de l'outil d'interrogation ne les liste pas (manuel).
+
+**Classes de qualité de service.** Cinq classes demandables, plus « non spécifiée » (en-tête) :
+
+| Classe | Valeur | Ce que l'en-tête en dit |
+|--------|--------|-------------------------|
+| interactive pour l'utilisateur | 0x21 | travail critique pour l'interaction (boucle d'événements, dessin, animation) ; demande presque toute la bande passante CPU et d'entrées-sorties même en cas de contention ; « pas économe en énergie pour de grosses tâches » ; usage à limiter |
+| initiée par l'utilisateur | 0x19 | en dessous de la précédente, au-dessus du reste ; opérations assez courtes pour que l'utilisateur attende ; pas économe non plus |
+| défaut | 0x15 | classe d'un thread créé sans attribut de classe ; « pas faite pour classer un travail », seulement pour propager ou restaurer |
+| utilitaire | 0x11 | l'utilisateur n'attend pas le résultat sur-le-champ ; à exécuter de façon économe en énergie et en chaleur |
+| arrière-plan | 0x09 | travail que l'utilisateur ignore ; en dessous de tout ; manière la plus économe |
+
+- **Ce que chaque classe promet (en-tête).** Une classe fixe une priorité maximale de
+  planification pour sa bande, plus des caractéristiques de latence de minuteur, de débit CPU,
+  de débit d'entrées-sorties et de réseau. Toutes reçoivent des ressources au mieux ; la
+  dégradation n'apparaît qu'en cas de contention, proportionnellement à la classe. Les classes
+  « utilisateur » visent le débit maximal ; les autres visent l'efficacité énergétique et
+  thermique **même sans contention**. Une classe ne permet pas de dépasser les limites posées
+  au processus entier.
+- **Sur quels cœurs un thread de chaque classe peut tourner : non établi.** Aucun en-tête et aucune
+  page de manuel lus ne le dit ; ils ne parlent même pas de cœurs d'efficacité. Que l'arrière-plan
+  reste sur les cœurs d'efficacité et que les classes hautes préfèrent ceux de performance est une
+  idée courante, **non lue ici** [à mesurer : voir la liste en fin de section].
+- **Priorité relative** dans la classe : un décalage négatif de 0 à −15 par rapport au maximum de la
+  classe, propre au processus (en-tête).
+- **Où la poser** : sur le thread courant, ou **dans les attributs de création** d'un thread (il
+  naît alors dans sa classe) ; la classe demandée se relit sur n'importe quel thread (en-tête).
+- **Exclusion avec l'interface POSIX de priorité** (en-tête) : appeler la fixation de politique et
+  de priorité POSIX sur un thread, jugée « incompatible » avec les classes, **annule** la classe ;
+  le thread est alors **définitivement sorti** du système de classes, et toute demande de classe
+  ultérieure échoue avec une erreur de permission. C'est l'un ou l'autre, par thread.
+- **Élévation contre l'inversion de priorité** (en-tête) : on peut élever **temporairement** un
+  autre thread à la classe et à la priorité d'un travail en attente qui dépend de lui ; il tourne
+  alors au maximum de ses demandes et des élévations en cours ; l'élévation n'est visible dans
+  aucune lecture de la classe ; oublier de la terminer laisse le thread élevé **définitivement** et
+  fuit la ressource. Cela touche Q-6.
+- **Au-dessus du thread** : l'outil de politique de tâche (manuel) montre que le système borne aussi
+  un processus entier (plafonds utilitaire, arrière-plan, maintenance ; paliers de débit et de
+  latence). L'interface de bas niveau offre deux politiques de thread de paliers de latence et de
+  débit ; l'en-tête de la politique de tâche définit six paliers, numérotés de 0 à 5 pour chacune
+  des deux, et en fixe un par défaut au lancement (le palier 3). Ce que l'en-tête **ne documente
+  pas** est le sens de chaque palier en temps : non établi.
+- **Temps réel** : une politique de contrainte de temps existe (période, durée de calcul, échéance,
+  en unités de temps absolu), décrite en en-tête pour des
+  threads à échéance temps réel. Sur quels cœurs elle place : non établi.
+- **Groupes de travail** (en-tête) : un thread peut **rejoindre** un groupe pour que le système
+  sache qu'il coopère à une charge ; rejoindre et quitter sont sûrs en temps réel. Un type
+  « parallèle » existe, ainsi qu'une fonction qui donne **la recommandation du système pour le
+  nombre maximal de threads** d'une charge, selon le matériel et le groupe, sans tenir compte de la
+  charge courante. La valeur renvoyée sur la machine de référence n'a pas été lue (il faudrait un
+  programme) : non établie. Les groupes « à intervalle » ne sont admis, pour l'instant, que pour
+  l'audio (en-tête). L'effet d'un groupe sur le placement : non établi.
+
+**Épinglage strict : aucun n'est exposé.**
+- L'unique réglage d'affinité de thread est une **étiquette** : les threads qui la partagent sont
+  placés pour **partager un cache de niveau 2 si possible** ; l'en-tête le qualifie d'**expérimental**
+  et d'indication au planificateur. Ce n'est pas un ensemble de cœurs (en-tête).
+- Aucune interface de masque ou d'ensemble de cœurs par thread n'apparaît dans les en-têtes du SDK
+  (recherche des noms usuels : seules des occurrences sans rapport, de traçage, et l'affectation
+  ci-dessous).
+- Les ensembles de processeurs : l'affectation d'un **processeur** à un ensemble existe encore dans
+  les définitions de l'interface du noyau, sous un commentaire qui dit que toute cette famille sera
+  « probablement retirée ». L'affectation d'un **thread** à un ensemble (et sa lecture) est, elle,
+  marquée « retirée du noyau » dans les mêmes définitions : le côté serveur du noyau la saute,
+  bien que l'en-tête des actions sur threads en déclare encore la fonction. Ni l'une ni l'autre ne
+  se considère (en-tête).
+- Un épinglage qui existerait sans être documenté ne se découvre pas par la lecture, et rien n'a
+  été essayé : **non établi** au sens strict, mais rien de documenté ne l'offre. Le design doit
+  supposer qu'un thread peut migrer.
+- Sur cette machine, l'étiquette aurait pour sens de grouper des threads dans un même groupe de
+  4 cœurs de performance (un même cache de niveau 2 de 16 Mio) ; son effet réel sur Apple Silicon
+  est [à mesurer].
+
+**Ce que cette lecture établit sur l'orientation du placement par les classes de qualité de service**
+(règle T-CPU-4 de `docs/regles/03-techniques-de-pointe.md`) : les classes sont le **seul levier documenté** qui distingue le
+travail critique du travail d'arrière-plan, et l'épinglage strict est bien absent des interfaces
+documentées. Mais elles déclarent une **intention** (priorité, latence, énergie), jamais un cœur :
+aucune documentation lue ne lie une classe à un type de cœur. Le design peut donc exprimer « ce
+travail est critique pour la latence » ou « ce travail est de l'arrière-plan », pas « sur ce
+cœur ». L'étiquette d'affinité est le second levier, plus faible. La formule de la règle est donc à
+nuancer : le placement n'est pas piloté, il est **influencé** ; la part de l'influence est à mesurer.
+
+**Ce que cela impose ou permet au design** (sans solution) :
+- Le moteur connaît la topologie par niveau, et sa variation selon le mode d'énergie : les clés
+  documentées l'offrent (niveaux, cœurs par niveau, caches, partage de cache de niveau 2). Le total des cœurs mêle les niveaux et ne suffit pas à dimensionner ;
+  les tailles de cache à utiliser sont celles **du niveau** du cœur concerné, pas des clés non
+  qualifiées. Il faut prévoir un seul niveau (autres plateformes, machines homogènes).
+- Un thread qui reçoit une priorité POSIX perd sa classe : le choix est à faire **par rôle de
+  thread** (EX-6, EX-13), et la classe est posée avant toute priorité POSIX.
+- Vérifier l'application (EX-13) est possible : la classe se relit, et le cœur courant donne un
+  échantillon de placement, périmé dès qu'il est lu.
+- Les cœurs d'efficacité forment un groupe à part : caches de données de 64 Kio, un L2 de 4 Mio qui
+  n'est pas celui des cœurs de performance. Une tâche volée par un worker d'efficacité s'exécute dans
+  ces conditions ; le coût d'un transfert de travail entre les trois groupes (deux de performance,
+  un d'efficacité) est à mesurer.
+
+**À mesurer sur la machine de référence** (par le design et ses bancs, pas par cette lecture) :
+(1) le cœur courant relevé pour des threads de chaque classe, en charge légère puis pleine, avec et
+sans priorité relative ; (2) l'effet de l'étiquette d'affinité sur le groupe de cœurs occupé ;
+(3) la valeur de la recommandation du nombre de threads d'un groupe de travail ; (4) l'effet du mode
+basse consommation sur le nombre de cœurs « disponibles » ; (5) le comportement d'un thread resté à
+la classe par défaut, ou sorti du système de classes par une priorité POSIX ; (6) le coût d'un
+réveil sur un cœur d'efficacité comparé à un cœur de performance ; (7) la stabilité de la
+numérotation du firmware d'une version de macOS à l'autre ; (8) si le numéro rendu par la fonction
+qui donne le cœur courant suit la numérotation de l'arbre matériel : rien ne l'établit.
 
 ## 7. Mémoire
 
@@ -466,7 +612,7 @@ chaud) ; chaque thread du pool dort sur un événement.
 - **CL-14 Vol biaisé.** Le parcours de vol commence toujours à la même file : la file du thread de
   jeu est visitée en premier à chaque recherche infructueuse, ce qui concentre les voleurs sur elle.
 - **CL-15 Priorité du thread de jeu sur macOS.** La demande de priorité faite pour le thread appelant
-  est sans effet ; un réglage de configuration ne change donc rien à ce thread sur cette plateforme.
+  est sans effet ; un réglage de configuration ne change donc rien à ce thread sur cette plateforme. Le thread de jeu a cependant déjà reçu à son démarrage, de lui-même, une priorité POSIX fixe (6.7).
 - **CL-16 Rotation d'attente sur ARM.** La durée de la rotation avant sommeil est un nombre
   d'instructions d'indication, pas un temps : elle varie avec la fréquence et le type de cœur
   (efficacité ou performance) qui exécute le worker.
@@ -613,7 +759,8 @@ s'ajoutent que si la tâche déclare un identifiant ; leur coût dépend de la c
 - **Q-3** Quel mécanisme d'attente remplace la sur-souscription : continuations, attente
   coopérative, rétraction seule ? Quel plafond d'attente bloquante tolérer ?
 - **Q-4** Comment répartir les classes de cœurs Apple (performance, efficacité) entre les familles
-  de workers, et comment l'exprimer à l'OS puisque l'affinité y est de peu d'effet ?
+  de workers, et comment l'exprimer à l'OS puisque l'affinité n'y est qu'une étiquette expérimentale
+  et que les classes de qualité de service déclarent une intention sans nommer de cœur (6.9) ?
 - **Q-5** Quelle politique de réveil minimise le coût d'un lancement depuis le thread de jeu sans
   laisser de cœur inactif ?
 - **Q-6** Quelle politique d'héritage ou d'élévation de priorité contre l'inversion ?
@@ -626,10 +773,16 @@ s'ajoutent que si la tâche déclare un identifiant ; leur coût dépend de la c
   comment la borner en mémoire par worker sur une machine où la ligne de cache fait 128 octets ?
 - **Q-11** L'attente d'un worker avant sommeil doit-elle se mesurer en temps plutôt qu'en nombre
   d'instructions, et faut-il la désactiver sur les cœurs d'efficacité ?
-- **Q-12** Comment obtenir la distinction P/E sur macOS (interface d'OS à identifier hors de ce
-  périmètre de lecture) et quelle politique d'attribution des rôles aux classes de cœurs ?
+- **Q-12** Quelle politique d'attribution des rôles aux niveaux de cœurs, sachant que la distinction
+  P/E se lit par les clés par niveau du système (6.9), que le numéro de cœur d'un thread se lit
+  mais que sa correspondance avec un type passe par une interface non documentée, que rien
+  n'établit que ce numéro suive la numérotation de l'arbre matériel [à mesurer], et que rien
+  n'assure qu'un thread reste sur son cœur ?
 - **Q-13** Faut-il un chemin de séquencement (séquenceur) distinct de l'ordonnanceur, ou une propriété
   des tâches ordinaires ?
+- **Q-14** Chaque rôle de thread choisit-il une classe de qualité de service ou une priorité POSIX,
+  jamais les deux (6.9) ? Comment vérifier au démarrage que la demande a été prise, sachant qu'une
+  priorité POSIX antérieure rend la classe définitivement refusée ?
 
 ## 15. Limites de cette spec
 
@@ -641,15 +794,10 @@ s'ajoutent que si la tâche déclare un identifiant ; leur coût dépend de la c
   cœurs, verrou récursif, événement), origine et réglage du nombre de workers sur Mac, Windows et
   Linux, démarrage des pools, configuration de threads, création des threads de rendu et RHI
   (survol).
-- **Point tranché par lecture (réveil du thread de rendu)** : le sondage à 1 ms n'est pas actif par défaut (voir 6.7 et TSK-F16) ; seule une modification du réglage l'active ; seul un chemin de démarrage non lu pourrait contredire ce constat [à vérifier].
-- **À lire hors d'Unreal avant le design `ordonnanceur.md`** : la détection des cœurs performance et
-  efficacité et les classes de qualité de service de macOS ne se lisent pas dans Unreal, qui ne les
-  utilise pas sur macOS (c'est le constat TSK-F6). Elles sont à lire dans la documentation d'Apple.
-- **Hors d'atteinte du source** (comportement de l'OS, à mesurer sur la machine de référence) :
-  l'effet réel des valeurs de priorité POSIX et de l'étiquette d'affinité sur le planificateur
-  d'Apple Silicon ; la valeur exacte du nombre de cœurs physiques et logiques renvoyée par l'OS sur
-  une machine à cœurs P et E ; la façon dont l'OS place un thread sans classe de qualité de service.
-  Ces trois points sont des questions de mesure pour le chantier d'implémentation, pas de lecture.
+- **Point tranché par lecture (réveil du thread de rendu)** : le sondage à 1 ms n'est pas actif par défaut (voir 6.7 et TSK-F16) ; seule une modification du réglage l'active. Le chemin de démarrage a été relu (2026-11-17) sans en trouver d'autre : ne reste qu'une configuration propre à un projet, hors du source livré.
+- **Point tranché par lecture (accès distant)** : l'accès à distance n'est pas dans le socle (Core). Il existe un module d'extension de contrôle à distance, non chargé par défaut (serveur désactivé au démarrage), qui expose par HTTP et WebSocket des propriétés et des fonctions d'objets, et qui peut exécuter une commande de console seulement si un réglage de sécurité, éteint par défaut, l'autorise ; un second module, réservé à l'éditeur sous Windows, exécute des commandes de console envoyées par un outil externe : il est **chargé par défaut**, mais son canal (un tube nommé) est éteint tant qu'un réglage de console ou une option de ligne de commande ne l'ouvre pas. Aucune route ni aucun schéma ne vise l'ordonnanceur : on le règle par ces seuls canaux de console (voir 16). Lu en survol des routes et des réglages de sécurité, pas en détail [à vérifier hors Core pour le détail des routes].
+- **Lu hors d'Unreal (2026-11-17)** : la topologie des cœurs, les classes de qualité de service et l'affinité de macOS se lisent dans le SDK et sur la machine, pas dans Unreal, qui ne les utilise pas sur macOS (TSK-F6). Le résultat est en 6.9, avec sa source pour chaque fait. Sources : en-têtes du SDK de macOS (classes de qualité de service, politique de threads, groupes de travail, clés d'interrogation du système), pages de manuel de la politique de priorité POSIX et de l'outil de politique de tâche, réponses de la machine.
+- **Hors d'atteinte de la lecture** (comportement de l'OS, **à mesurer** sur la machine de référence ; la liste précise est en fin de 6.9) : sur quels cœurs un thread de chaque classe tourne ; l'effet réel des valeurs de priorité POSIX et de l'étiquette d'affinité sur Apple Silicon ; la recommandation du système pour le nombre de threads d'un groupe de travail ; le sens du nom d'ordonnanceur du noyau et du masque de cœurs recommandés ; la stabilité de la numérotation des cœurs vue du firmware ; la valeur des paliers de latence et de débit d'un thread ; la façon dont l'OS place un thread resté à la classe par défaut. Ce sont des questions de mesure pour le design et ses bancs, pas de lecture.
 - **Non lu** : le thread de rendu et le thread RHI eux-mêmes (boucle, cycle de vie) — ils relèvent
   de `core-boucle-de-frame` et `render-graph` ; l'audio ; la création des threads Linux et Windows
   au-delà de la formule de comptage ; les tests unitaires de l'ordonnanceur ; l'algorithme
@@ -691,9 +839,13 @@ réglages ; tout le reste est du code C++ appelé depuis le moteur.
 | Liste des workers, taille des files, nombre de tâches en cours | lecture | statistiques de thread, compteurs de profilage CSV | partiel | Pas d'interrogation structurée ; la sur-souscription est un compteur CSV |
 | Traces par tâche, relations, attentes | lecture | outil de traces (Unreal Insights), trace en direct | partiel | Nécessite un outil graphique pour l'analyse ; l'enregistrement se pilote par ligne de commande |
 | Événement « limite de sur-souscription atteinte » | événement | code (délégué) | non | Aucun relais vers un client distant |
-| Nombre de cœurs, topologie | lecture | journal de démarrage | partiel | Une ligne de journal, pas de requête |
+| Nombre de cœurs, topologie | lecture | journal de démarrage | partiel | Une ligne de journal, pas de requête. Sur macOS, la plateforme offre elle-même la lecture par niveau (6.9), qu'Unreal n'exploite pas |
 | État d'un séquenceur / d'un pool (travaux en file) | lecture | code seulement | non | |
 
 Ce qui n'est accessible que par du code : soumission, attente, annulation, séquenceurs, événements,
 tailles de files, topologie. Ce qui n'est pilotable que par la console : les réglages, sans schéma
-ni découverte. Aucun accès par API distante n'a été lu dans ce périmètre [à vérifier hors Core].
+ni découverte. Un accès par API distante existe hors du socle, dans un module d'extension non chargé par défaut
+(voir 15) : il atteint les réglages et commandes de console, sous un réglage de sécurité éteint par
+défaut, mais aucune route ne vise l'ordonnanceur ; le détail des routes n'a pas été lu [à vérifier hors Core].
+Un second module, chargé par défaut mais réservé à l'éditeur sous Windows, accepte des commandes de
+console par un canal éteint par défaut (voir 15).

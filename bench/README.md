@@ -1,7 +1,36 @@
 # Bancs
 
-Chaque chiffre publié par le projet vient d'un banc de ce dossier. Aucun banc n'existe
-encore : chaque chantier crée les siens.
+Chaque chiffre publié par le projet vient d'un banc de ce dossier. Chaque chantier crée les
+siens.
+
+## Bancs existants
+
+Le banc de temps de build de P0 (`temps-de-build/`, outillage `xtask`), et quinze bancs
+préparatoires de P1, chacun avec sa fiche (`README.md`) et la demande qui l'a voulu
+(`docs/plan/P1-bancs-preparatoires/`) :
+
+| Banc | Design qu'il informe | Résultat |
+|------|----------------------|----------|
+| `prep-maths` | `core.md` | `resultats/P1/prep-maths.json`, `prep-maths-rotation.json` |
+| `prep-memoire` | `core.md` | `resultats/P1/prep-memoire.json` |
+| `prep-ecs` | `ecs.md` | `resultats/P1/prep-ecs.json` |
+| `prep-ordonnanceur` | `ordonnanceur.md` | `resultats/P1/prep-ordonnanceur.json`, `prep-ordonnanceur-basse-consommation.json` |
+| `prep-frame-attente` | `frame.md` | `resultats/P1/prep-frame-attente.json` |
+| `prep-commandes-compilation` | `commandes.md` | `resultats/P1/prep-commandes-compilation.json` |
+| `prep-commandes-mcp-liste` | `commandes.md` | `resultats/P1/prep-commandes-mcp-liste.json` |
+| `prep-commandes-reveil` | `commandes.md` | `resultats/P1/prep-commandes-reveil.json` |
+| `prep-commandes-socket` | `commandes.md` | `resultats/P1/prep-commandes-socket.json` |
+| `prep-commandes-recherche` | `commandes.md` | `resultats/P1/prep-commandes-recherche.json` (écrit, pas encore mesuré) |
+| `prep-reglages-formats` | `reglages.md` | `resultats/P1/prep-reglages-formats.json` |
+| `prep-reglages-lecture` | `reglages.md` | pas encore mesuré ; sera `resultats/P1/prep-reglages-lecture.json` |
+| `prep-scene-formats` | `scene.md` | `resultats/P1/prep-scene-formats.json` |
+| `prep-temps-rationnel` | `core.md`, lu aussi par `frame.md` | écrit, pas encore mesuré (`resultats/P1/prep-temps-rationnel.json` à venir) |
+| `prep-pistes` | `scene.md` | écrit, pas encore mesuré (`resultats/P1/prep-pistes.json` à venir) |
+
+Deux bibliothèques les servent, sans rien mesurer : `shared/`, la partie « machine » de tout
+banc, et `prep-commandes-common/`, ce que les bancs de `commandes.md` partagent (les quatre
+premiers en entier ; `prep-commandes-recherche` y prend le build de son programme mesuré, ses
+lancements et ses statistiques).
 
 ## Règles
 
@@ -15,9 +44,32 @@ Détail : `docs/regles/05-criteres-chiffres.md` et `docs/regles/08-machine-de-re
   les métriques.
 - **Un seul banc à la fois** sur la machine, et rien d'autre : ni compilation, ni Unreal
   ouvert, sauf quand c'est lui qu'on mesure.
+  Les bancs préparatoires de P1 se mesurent même si d'autres travaux tournent sur la
+  machine (DEC-103) : leur résultat et leur fiche le disent, charge relevée à l'appui.
+- **Aucun commit dans l'arbre mesuré pendant une mesure**, même de documents : un banc
+  refuse son résultat quand le commit change pendant qu'il tourne (DEC-124).
 - Profil release au niveau de CPU de la machine ; médiane de plusieurs exécutions ;
   échauffement exclu.
 - Les sorties brutes volumineuses vont dans `bench/resultats/brut/`, ignoré par git.
+- La partie « machine » d'un banc (verrou, refus, attente d'une machine calme, conditions
+  avant et après, un seul JSON) est écrite une fois, dans `bench/shared/` : un nouveau
+  banc s'en sert au lieu de la refaire (sa fiche dit comment).
+- Les projets Cargo de `bench/` sont hors du workspace (sauf `bench/shared`, membre du
+  workspace depuis le lot `core-LT2`, que les étapes du workspace contrôlent) : aucune étape
+  par défaut de `tools/check.sh` ne les voit. L'étape nommée `tools/check.sh bench` les
+  contrôle (format, lints déclarés et appliqués, tests, licences) ; depuis `core-LT2`, elle
+  appelle `cargo xtask bench-check`, écrit en Rust (`docs/manual/workspace-tools.md`,
+  « Check the benches »), qui a remplacé la fonction bash d'avant. Un membre d'un workspace
+  de `bench/` (les 17 feuilles de `prep-commandes-compilation/leaves`) est contrôlé avec son
+  workspace, pas une seconde fois seul. L'étape ne tourne jamais en CI : seule la machine
+  de mesure a la bibliothèque de Trillion3D que lisent les boucles. Les avertissements y
+  sont refusés dans le code du projet, pas dans ses dépendances par chemin hors du dépôt.
+  Le format est contrôlé pour tous les projets. Un projet qui n'a pas son lien vers la
+  bibliothèque de Trillion3D est dit « NOT VERIFIED » pour le reste ; tout autre échec à
+  lire ses dépendances fait échouer l'étape.
+- Le banc de temps de build se lance par `cargo xtask build-time series` depuis
+  `core-LT2` ; le script bash `bench/temps-de-build/measure.sh` de P0, qui le lançait
+  avant, est retiré (`bench/temps-de-build/README.md`).
 
 ## Bancs prévus
 

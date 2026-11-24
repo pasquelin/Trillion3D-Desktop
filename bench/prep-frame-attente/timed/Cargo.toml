@@ -1,0 +1,72 @@
+# The timed program of the preparatory bench `prep-frame-attente` (README.md of the bench):
+# the waits, the wakes, the sleeping process and the memory passes. Built by the bench's
+# command (`bench/prep-frame-attente/`) and run by it, one part at a time; launched alone, it
+# is not a measure. Its usage is at the head of src/main.rs.
+#
+# A project of its own, outside the engine's workspace (its own `[workspace]` table): its
+# dependencies enter neither the engine's Cargo.lock nor its crate checks.
+
+[package]
+name = "prep-frame-attente-timed"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace]
+
+[dependencies]
+# W4: the state of the art of a sleep that spins its last part (demand, « Candidates »).
+spin_sleep = "=1.3.3"
+# The CPU time of a thread (part A) and of the process (part C).
+cpu-time = "=1.0.0"
+serde_json = "=1.0.154"
+# The one noise rule of the bench (DEC-103), shared with its command: the drift of part A and
+# the threads of part D read it. Nothing else of the machine side is used here.
+bench-runner = { path = "../../shared" }
+# The classes of the waiting threads of part A, posed through its safe interface (the version
+# of DEC-108 and of the benches prep-ordonnanceur and prep-ecs).
+gdt-cpus = { version = "=0.2606.1", default-features = false }
+
+# The class of a thread read back (`NSThread`), on macOS only: the system of the measuring
+# machine; elsewhere the class is posed and not read.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSThread", "NSObjCRuntime"] }
+objc2 = { version = "=0.6.5", default-features = false, features = ["std"] }
+
+# The release profile of the engine (root Cargo.toml, T-BUILD-1), restated: the profiles of
+# the root do not apply to a project outside the workspace. Built without instrumentation
+# (DEC-094): no profiler client is a dependency.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+# The lints of the engine's workspace (root Cargo.toml), restated.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+# A dependency declared in [dependencies] or [build-dependencies] and never used is
+# refused when Cargo compiles every non-test target of this project (check, build,
+# clippy, test, or run without a target filter): the bench step of tools/check.sh
+# (clippy --all-targets) does, and so does the bench command (a full build --release). A
+# command that selects its targets (--lib, --bin) does not lint [dependencies], nor do
+# doc, fmt, tree or metadata; Cargo never checks [dev-dependencies]. In the workspace,
+# tools/check.sh refuses it through CARGO_BUILD_WARNINGS=deny.
+[lints.cargo]
+unused_dependencies = "deny"

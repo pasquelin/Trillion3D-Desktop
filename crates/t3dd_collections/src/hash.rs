@@ -1,0 +1,220 @@
+//! The hash tables of the engine.
+//!
+//! Two hashes, each where it is the better one. Where the engine chooses its keys (handles,
+//! names, identifiers), `FastHash`, the fastest measured on lookups, without a seed. Where
+//! another chooses them (the texts of a request, the names read from a project or a scene
+//! file, the table of interned names), `SeededHash`, whose seed comes from the system's
+//! entropy, drawn once by the facade at start: keys chosen to collide cannot then be
+//! prepared in advance. A table facing an attacker who can try and time requests over the
+//! network takes the standard library's `RandomState`, which resists that too, at a higher
+//! cost; those tables live off the frame.
+//!
+//! Both tables are the same open-addressing table, with the values inside it: their indices
+//! are not stable (a growth moves every entry). Where stable indices matter, a pool and its
+//! handles serve. A table accepts an arena as well: the allocator is the last parameter of
+//! `hashbrown::HashMap`, built with `with_hasher_in`.
+
+use core::fmt;
+use core::hash::{BuildHasher, Hasher};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use foldhash::SharedSeed;
+use foldhash::fast::{FoldHasher, SeedableRandomState};
+
+/// The hash of the tables whose keys the engine chooses: fast, without a seed.
+pub type FastHash = rustc_hash::FxBuildHasher;
+
+/// A table whose keys the engine chooses: handles, interned names, identifiers.
+pub type FastMap<K, V> = hashbrown::HashMap<K, V, FastHash>;
+
+/// A set whose keys the engine chooses.
+pub type FastSet<K> = hashbrown::HashSet<K, FastHash>;
+
+/// A table whose keys come from outside the process: texts of a request from a local tool,
+/// names read from a file.
+pub type SeededMap<K, V> = hashbrown::HashMap<K, V, SeededHash>;
+
+/// A set whose keys come from outside the process.
+pub type SeededSet<K> = hashbrown::HashSet<K, SeededHash>;
+
+/// The seed installed by the facade, shared by every seeded table created afterwards.
+static INSTALLED_SEED: OnceLock<InstalledSeed> = OnceLock::new();
+
+/// Counts the seeded tables created after the seed was installed, so that each gets its own
+/// per-table seed.
+static SEEDED_TABLES: AtomicU64 = AtomicU64::new(0);
+
+/// The step between the per-table seeds of two tables created one after the other: the odd
+/// constant closest to 2^64 divided by the golden ratio, so that the steps never repeat
+/// before 2^64 tables. An invariant of the derivation, not a behaviour.
+const TABLE_SEED_STEP: u64 = 0x9e37_79b9_7f4a_7c15;
+
+/// The seed drawn by the facade, in the two forms the hash takes.
+struct InstalledSeed {
+    /// The secret shared by every table.
+    shared: SharedSeed,
+    /// The first per-table seed.
+    first_table: u64,
+}
+
+/// Installs the seed of the seeded tables: once, by the facade, at the first step of the
+/// start, from the system's entropy, before any module declares anything. The first call
+/// wins; a later one changes nothing, so that two tables of the process never disagree on
+/// their secret. A seeded table created before it (a test, a tool without the facade) takes
+/// the hash's own seed, drawn from the addresses of the process.
+pub fn install_hash_seed(seed: u64) {
+    let _first_call_wins = INSTALLED_SEED.set(InstalledSeed {
+        shared: SharedSeed::from_u64(seed),
+        first_table: seed.rotate_left(TABLE_SEED_ROTATION),
+    });
+}
+
+/// Rotation of the installed seed into the first per-table seed, so that the per-table and
+/// the shared parts are not the same word. Any rotation but zero would do: an invariant of
+/// the derivation.
+const TABLE_SEED_ROTATION: u32 = 32;
+
+/// Whether `install_hash_seed` was called.
+pub fn hash_seed_installed() -> bool {
+    INSTALLED_SEED.get().is_some()
+}
+
+/// The hash of the tables whose keys come from outside the process: `foldhash` with the
+/// seed the facade installed (`install_hash_seed`), and a seed of its own per table. Its
+/// debug form never shows the seed.
+#[derive(Clone)]
+pub struct SeededHash {
+    state: SeedableRandomState,
+}
+
+impl SeededHash {
+    /// The hash of a new table: the installed seed if there is one, the hash's own random
+    /// seed otherwise.
+    pub fn new() -> Self {
+        let state = match INSTALLED_SEED.get() {
+            Some(installed) => {
+                let rank = SEEDED_TABLES.fetch_add(1, Ordering::Relaxed);
+                let per_table = installed
+                    .first_table
+                    .wrapping_add(rank.wrapping_mul(TABLE_SEED_STEP));
+                SeedableRandomState::with_seed(per_table, &installed.shared)
+            }
+            None => SeedableRandomState::random(),
+        };
+        Self { state }
+    }
+}
+
+impl fmt::Debug for SeededHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SeededHash").finish_non_exhaustive()
+    }
+}
+
+impl Default for SeededHash {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl BuildHasher for SeededHash {
+    type Hasher = SeededHasher;
+
+    #[inline]
+    fn build_hasher(&self) -> SeededHasher {
+        SeededHasher(self.state.build_hasher())
+    }
+}
+
+/// The hasher of a seeded table: the library's, under our name.
+#[derive(Clone)]
+pub struct SeededHasher(FoldHasher<'static>);
+
+impl Hasher for SeededHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0.finish()
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        self.0.write(bytes);
+    }
+
+    #[inline]
+    fn write_u8(&mut self, value: u8) {
+        self.0.write_u8(value);
+    }
+
+    #[inline]
+    fn write_u16(&mut self, value: u16) {
+        self.0.write_u16(value);
+    }
+
+    #[inline]
+    fn write_u32(&mut self, value: u32) {
+        self.0.write_u32(value);
+    }
+
+    #[inline]
+    fn write_u64(&mut self, value: u64) {
+        self.0.write_u64(value);
+    }
+
+    #[inline]
+    fn write_u128(&mut self, value: u128) {
+        self.0.write_u128(value);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, value: usize) {
+        self.0.write_usize(value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::hash::BuildHasher;
+
+    use super::{FastMap, FastSet, SeededHash, SeededMap, SeededSet};
+
+    #[test]
+    fn tables_store_and_find() {
+        let mut fast: FastMap<u64, &str> = FastMap::default();
+        let mut seeded: SeededMap<String, u32> = SeededMap::default();
+        for at in 0..1000_u32 {
+            fast.insert(u64::from(at), "value");
+            seeded.insert(format!("key{at}"), at);
+        }
+        assert_eq!(fast.len(), 1000);
+        assert_eq!(seeded.get("key999"), Some(&999));
+        assert_eq!(seeded.get("key1000"), None);
+        let fast_set: FastSet<u32> = (0..10).collect();
+        let seeded_set: SeededSet<u32> = (0..10).collect();
+        assert!(fast_set.contains(&9) && seeded_set.contains(&9));
+    }
+
+    #[test]
+    fn one_seeded_hash_is_stable_and_two_tables_differ() {
+        let first = SeededHash::new();
+        let second = SeededHash::new();
+        let key = "player.speed";
+        assert_eq!(first.hash_one(key), first.clone().hash_one(key));
+        // Two tables have two per-table seeds: the same key lands apart with near
+        // certainty (one chance in 2^64 of a tie).
+        assert_ne!(first.hash_one(key), second.hash_one(key));
+    }
+
+    #[test]
+    fn a_table_lives_in_an_arena() {
+        let arena = bumpalo::Bump::new();
+        let mut table: hashbrown::HashMap<u32, u32, super::FastHash, &bumpalo::Bump> =
+            hashbrown::HashMap::with_hasher_in(super::FastHash::default(), &arena);
+        for at in 0..100 {
+            table.insert(at, at * 2);
+        }
+        assert_eq!(table.get(&50), Some(&100));
+        assert!(arena.allocated_bytes() > 0);
+    }
+}

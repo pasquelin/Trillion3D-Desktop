@@ -128,8 +128,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS: the reference platform (Metal). Linux and Windows: the Vulkan and
-        # Direct3D 12 paths are compiled, not measured (DEC-047).
+        # macOS: the measuring machine's platform (Metal). Linux and Windows: the Vulkan and
+        # Direct3D 12 paths are compiled and validated, not measured (DEC-148 (5)).
         os: &systems [macos-latest, ubuntu-latest, windows-latest]
     steps:
       - *checkout
@@ -137,12 +137,12 @@ jobs:
       - *cache
       - name: Clippy
         run: tools/check.sh clippy
-      # Every feature on: today, the `instrumentation` feature of t3dd_profiling, relayed
-      # by the example, which compiles the profiler client (C++, built by its crate) and
-      # the code that feeds it. A feature off by default is otherwise never compiled nor
-      # tested here; deny.toml reads the graph the same way. Today that feature compiles
-      # on the three systems; the day a feature is tied to one platform, these steps take
-      # a list of features per system instead (see tools/check.sh).
+      # Every feature permitted on the system of the job on: every feature, but those a
+      # manifest ties to other systems (DEC-117), as `cargo xtask features-list` reads
+      # them. Today none is tied to one: the features of t3dd_profiling, relayed by the
+      # example, compile the profiler client (C++, built by its crate) on the three systems.
+      # A feature off by default is otherwise never compiled nor tested here; deny.toml
+      # reads the graph with every feature, whatever the system.
       - name: Clippy, all features
         run: tools/check.sh clippy-all-features
       - name: Tests
@@ -157,6 +157,85 @@ jobs:
           TRACY_NO_INVARIANT_CHECK: "1"
       - name: Documentation
         run: tools/check.sh doc
+      # With every feature on, the profiler records on demand: this step lints and tests
+      # its full recording, through the `instrumentation` feature of the example, which
+      # turns on the profiler's and runs the example's test of the exchange with a profiler
+      # (docs/design/workspace.md, §15.9).
+      - name: Profiler, full recording
+        run: tools/check.sh profiling-full
+        env:
+          # As for the tests with every feature: the virtual machines of GitHub may hide
+          # the invariant time-stamp counter the profiler client checks at start-up.
+          TRACY_NO_INVARIANT_CHECK: "1"
+
+  # The targets the machines of the jobs above do not run: the crates of the foundation
+  # compiled for an iOS and an Android target (DEC-142, DEC-153), the crates marked
+  # `web-target = true` compiled and analysed for the web (DEC-211, DEC-215). The targets
+  # are installed here: the tooling does not install them. A compilation, no link; but a
+  # build script of the foundation compiles C: t3dd_collections depends on t3dd_alloc,
+  # whose allocator, mimalloc, is written in C. macOS runs the phone targets: for iOS, the
+  # kit of Apple compiles it; for Android, the kit of Android the runner holds, named by
+  # the step below.
+  targets:
+    name: Targets (${{ matrix.step }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: *build-timeout
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - step: web-target
+            os: ubuntu-latest
+            targets: wasm32-unknown-unknown
+          - step: mobile-targets
+            os: macos-latest
+            targets: aarch64-apple-ios aarch64-linux-android
+    steps:
+      - *checkout
+      - *toolchain
+      - *cache
+      - name: Install the targets
+        run: rustup target add ${{ matrix.targets }}
+      # The C compiler and the archiver of the Android kit already on the runner, for the
+      # build scripts that compile C for `aarch64-linux-android` (the `cc` library they call
+      # reads CC_<target> and AR_<target>). Their paths are read here, from the variable
+      # GitHub sets to the kit (ANDROID_NDK_LATEST_HOME, else ANDROID_NDK_HOME), by the
+      # layout of the kit: toolchains/llvm/prebuilt/<host>/bin, one host per kit. Without
+      # them, `cargo xtask target-check socle` refuses and names both variables.
+      - name: C compiler of the Android kit
+        if: matrix.step == 'mobile-targets'
+        env:
+          # The Android API level the C is compiled for: the lowest the kits of Android
+          # support (21, Android 5.0), which the Rust target supports too. This job checks
+          # that the foundation compiles, it builds no application: the lowest Android
+          # version an exported game supports is chosen by the design of the application,
+          # not here.
+          ANDROID_API_LEVEL: "21"
+        run: |
+          kit="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          if [ -z "$kit" ]; then
+              echo "no Android kit on the runner: ANDROID_NDK_LATEST_HOME and ANDROID_NDK_HOME are unset" >&2
+              exit 1
+          fi
+          set -- "$kit"/toolchains/llvm/prebuilt/*/bin
+          if [ "$#" -ne 1 ] || [ ! -d "$1" ]; then
+              echo "not one folder of tools in the Android kit: $*" >&2
+              exit 1
+          fi
+          compiler="$1/aarch64-linux-android${ANDROID_API_LEVEL}-clang"
+          archiver="$1/llvm-ar"
+          for tool in "$compiler" "$archiver"; do
+              if [ ! -x "$tool" ]; then
+                  echo "missing in the Android kit: $tool" >&2
+                  exit 1
+              fi
+          done
+          {
+              echo "CC_aarch64_linux_android=$compiler"
+              echo "AR_aarch64_linux_android=$archiver"
+          } >> "$GITHUB_ENV"
+      - name: Compile for the targets
+        run: tools/check.sh ${{ matrix.step }}
 
   release:
     name: Release profile (${{ matrix.os }})

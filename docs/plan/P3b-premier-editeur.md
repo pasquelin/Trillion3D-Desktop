@@ -9,6 +9,19 @@
 | **Porte** | **STOP-design** après chaque design. |
 | **Dépend de** | P3 validé ; s'appuie sur P1 (ECS, réflexion, document de scène, commandes, réglages), P2 (device partagé, fenêtre, entrées), P3 (renderer) |
 
+## Études d'entrée obligatoires (DEC-150)
+
+Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+
+| Étude | Ce qu'elle impose à ce chantier |
+|-------|--------------------------------|
+| `etude-matieres-eclairage.md` | aperçu de matière et import OpenPBR (T-RND-21) |
+| `etude-ombres.md` | visualisations des pages, cases et cascades d'ombre (T-RND-29) |
+| `etude-physique.md` | affichage de débogage physique (formes, contacts, îlots, « endormi ») dans la vue 3D, pause et pas à pas (T-PHY-16) |
+| `etude-interface-jeu.md` | chantier principal de l'étude : design `interface-de-jeu.md` d'après sa §3, texte à deux chemins, Taffy, Parley, accessibilité d'origine, et les bancs `prep-ui-*` avant la porte (T-UI-1 à T-UI-7, T-UI-9 à T-UI-11 ; DEC-191, DEC-192) |
+| `etude-effets-visuels.md` | aperçu d'effets et scène d'essai, outil d'auteur à modules et graphe de valeurs compilé hors image (T-EFX-23 ; DEC-202) |
+| `etude-editeur.md` | architecture à deux processus et fenêtres détachables, viewport, manipulateurs écrits par nous et sélection par tampon de visibilité, inspecteur multi-objets, historique avec fusion des gestes, test de parité des commandes, extension Rust de confiance ; brevets des manipulateurs lus avant le design (T-EDI-1 à T-EDI-11 ; DEC-207, DEC-210) |
+
 ## Pourquoi ce chantier
 
 Décision du mainteneur (DEC-063). Dans le plan d'origine, l'éditeur arrivait au dixième

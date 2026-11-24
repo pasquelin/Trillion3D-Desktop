@@ -9,6 +9,26 @@
 | **Porte** | **STOP-design** après chaque design. |
 | **Dépend de** | P2 validé |
 
+## Études d'entrée obligatoires (DEC-150)
+
+Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+
+| Étude | Ce qu'elle impose à ce chantier |
+|-------|--------------------------------|
+| `etude-gpu-shaders.md` | mesh shaders mesurés contre le calcul indirect, fusion de passes sur GPU à tuiles (T-GPU-8, T-GPU-10 à T-GPU-12) |
+| `etude-affichage-latence.md` | le rendu reste linéaire et flottant jusqu'à la passe de sortie (T-LAT-12) |
+| `etude-matieres-eclairage.md` | OpenPBR, visibility buffer de 64 bits avec plan B, scène GPU persistante, grille de lumières unique sans réservoir, LTC, décalques à grappes, banc de calibration (T-RND-1, T-RND-3, T-RND-4, T-RND-20 à T-RND-28) |
+| `etude-ombres.md` | compteur de version des ombres et interface de visibilité réservés dès P3, niveaux d'ombre par palier (T-RND-29, T-RND-40) |
+| `etude-image-temporelle.md` | agrandisseur à nous en deux étages, contrat unique, vitesse universelle et masques, scène immobile, résolution dynamique (T-RND-41 à T-RND-44, T-RND-49, T-RND-50) |
+| `etude-brevets-rendu.md` | listes de lumières déterministes puis un tirage par pixel, aucune règle de rejet d'historique par moyenne et écart-type (T-NON-2, T-NON-5) |
+| `etude-animation.md` | une passe de skinning pour toutes les passes, vecteurs de mouvement par os (T-ANI-11) |
+| `etude-usages-hors-jeu.md` | passes d'identifiants et AOV écrites depuis le visibility buffer, stéréo multivue et fovéation, caméra physique, projection hors axe (T-FILM-9, T-FILM-12, T-XR-3, T-XR-4, T-PV-1 ; DEC-182) |
+| `etude-interface-jeu.md` | passe d'interface instanciée après la mise à l'échelle, shader de courbes de glyphes réservé (T-UI-4, T-UI-5 ; DEC-191) |
+| `etude-audio.md` | scène de rayons partagée avec l'acoustique (T-AUD-8) |
+| `etude-monde-ouvert.md` | matrices en double et rendu relatif à la caméra, ombres lointaines par décalage de cellule (T-MON-2 ; DEC-154) |
+| `etude-effets-visuels.md` | volume de froxels unique et grille de lumières lisible par les effets, décalques à grappes sur un seul niveau de grille (jamais de subdivision hiérarchique), passes de distorsion et de translucidité où les effets écrivent (T-EFX-5, T-EFX-9, T-EFX-16 ; DEC-199, DEC-202) |
+| `etude-export-web.md` | chemin 2 : peu de commandes d'API, passes fusionnées, dessin indirect de niveau 1 qui suffit à tout le rendu à l'export ; chemin 1 : rien (T-WEB-14 ; DEC-215) |
+
 ## Designs et crates
 
 | Design | Contenu | Crates |

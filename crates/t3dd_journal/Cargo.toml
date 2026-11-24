@@ -1,0 +1,41 @@
+[package]
+name = "t3dd_journal"
+description = "Engine log, written without allocation or contention."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : tools/check-conformite.sh refuse tout code dans cette
+# crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P1"
+couche = 0
+design = "docs/design/core.md"
+kind = "socle"
+# A central crate of the web export (workspace.md §15.18): compiled for wasm32-unknown-unknown.
+web-target = true
+# t3dd_base is public: a record's values are encoded arguments (`EncodeArg`), its instant
+# a `Nanos` of the `MonotonicClock` the facade gives, its subject a handle and a step.
+public-deps = ["t3dd_base"]
+
+# The engine's log (docs/design/core.md §3.5): the ring of each writing thread and the
+# numbered history come from the engine's containers (`SpscRing`, `SequencedRing`), the
+# text of a name from its table of names; the alignment on the cache line (`CacheAligned`)
+# from the engine's memory. The list of rings and the table of sites only grow, and are read
+# without a lock (`boxcar`).
+[dependencies]
+t3dd_base = { path = "../t3dd_base" }
+t3dd_alloc = { path = "../t3dd_alloc" }
+t3dd_collections = { path = "../t3dd_collections" }
+boxcar = { workspace = true }
+
+# For the tests only, never in what the crate ships: counts the allocations of one thread,
+# for the test that proves a write allocates nothing; explores the interleavings of the mark
+# a writer and the service exchange on a ring.
+[dev-dependencies]
+allocation-counter = { workspace = true }
+loom = { workspace = true }
+
+[lints]
+workspace = true

@@ -310,6 +310,7 @@ Constats de lecture, pas mesures. Les nombres sont des valeurs par défaut lues.
   - `[à vérifier]` comportement exact du cache du registre en cas de lecteur partagé en réseau.
   - `[à vérifier]` coût mesuré du démarrage d'un registre de plusieurs centaines de milliers d'assets (aucune mesure faite).
   - `[à vérifier]` exposition réelle des fonctions de registre par script externe (Python) et par commande : seules les fonctions annotées pour les plans graphiques ont été constatées.
+- **Renvoi pour le design de la scène (P1)** : la relecture d'un document par une version plus ancienne (versions par domaine, refus d'un document trop récent, renommages déclarés, conservation ou perte des données inconnues), les compositions réutilisables et leurs surcharges, et les identités à travers renommage, déplacement, copie et fusion sont lues dans `core-modele-objet.md`, sections 4.7 à 4.9. Aucune des incertitudes ci-dessus ne touche une décision des designs `scene.md` ou `ecs.md` (elles concernent le cook, le cache et l'éditeur : P4 et P8) ; elles restent donc marquées. Le cas limite CL-17 (versions de sérialisation) et le défaut `AST-F6` (identité liée au chemin) se lisent avec ces sections.
 - **Dépend d'autres specs** : chargement runtime des conteneurs ; formats de textures et de maillages côté rendu ; compilation de shaders ; modèle d'objet (réflexion, ramasse-miettes) ; éditeur (interactions, annuler/rétablir) ; pilotage et automatisation (console, API distante).
 
 ## 16. Actions et états pilotables

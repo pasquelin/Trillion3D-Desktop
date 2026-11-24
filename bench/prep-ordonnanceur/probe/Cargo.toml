@@ -1,0 +1,79 @@
+# The measured program of the preparatory bench `prep-ordonnanceur`, built once at the
+# level of the measuring machine by the bench's command (`bench/prep-ordonnanceur/`,
+# README.md there), then launched once per part. Launched alone, it runs one part: its
+# usage is at the head of src/main.rs.
+#
+# A project of its own, outside the engine's workspace (its own `[workspace]` table): the
+# libraries measured enter neither the engine's Cargo.lock nor its crate checks. macOS only:
+# the measuring machine is the only one the demand measures.
+
+[package]
+name = "prep-ordonnanceur-probe"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace]
+
+# The versions of the demand (docs/plan/P1-bancs-preparatoires/ordonnanceur.md), pinned.
+[dependencies]
+gdt-cpus = { version = "=0.2606.1", default-features = false }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSThread", "NSObjCRuntime", "NSProcessInfo"] }
+objc2 = { version = "=0.6.5", default-features = false, features = ["std"] }
+sysctl = "=0.7.1"
+rayon-core = "=1.13.0"
+chili = "=0.2.1"
+crossbeam-deque = "=0.8.8"
+crossbeam-queue = "=0.3.14"
+crossbeam-utils = "=0.8.23"
+stats_alloc = "=0.1.10"
+serde_json = "=1.0.154"
+# The step of the clock, read the one way every bench shares (its parts publish it, the noise
+# rule of the command reads it), and the common noise rule, which the speed probe reads to keep
+# the ratio of the levels of cores it measures. Nothing else of the machine side is used here.
+bench-runner = { path = "../../shared" }
+# The second pass of the demand (« Seconde passe (2026-11-18) »): two more task libraries for
+# part D, and a work-stealing queue of fixed capacity for C4 and C5. `bevy_tasks` with the option
+# that gives it threads of its own (`multi_threaded`), nothing else.
+forte = "=1.0.0-beta.2"
+bevy_tasks = { version = "=0.20.1", default-features = false, features = ["multi_threaded"] }
+st3 = "=0.4.1"
+
+# The release profile of the engine (root Cargo.toml, T-BUILD-1), restated: the profiles of
+# the root do not apply to a project outside the workspace. The bench's command gives it
+# again by `--config`.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+# The lints of the engine's workspace (root Cargo.toml), restated.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+# A dependency declared in [dependencies] or [build-dependencies] and never used is
+# refused when Cargo compiles every non-test target of this project (check, build,
+# clippy, test, or run without a target filter): the bench step of tools/check.sh
+# (clippy --all-targets) does, and so does the bench command's build of it (cargo build,
+# no filter). A command that selects its targets (--lib, --bin) does not lint
+# [dependencies], nor do doc, fmt, tree or metadata; Cargo never checks
+# [dev-dependencies]. In the workspace, tools/check.sh refuses it through
+# CARGO_BUILD_WARNINGS=deny.
+[lints.cargo]
+unused_dependencies = "deny"

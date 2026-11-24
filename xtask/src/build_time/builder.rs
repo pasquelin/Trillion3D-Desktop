@@ -5,11 +5,13 @@ use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use super::Options;
-use super::layout::{Layout, remove_if_present, text_of};
+use super::layout::{Layout, Tree, remove_if_present, text_of};
+use super::{Options, TRIAL_STEP};
 use crate::error::{Error, FailureOutput, Result};
 use crate::json::{self, Shape, Value};
 use crate::process;
@@ -22,6 +24,47 @@ const BUILD_DIRECTORY_KEY: &str = "build.build-dir";
 /// What asks Cargo to print, as JSON, what a build produced, and to leave the messages
 /// of the compiler on the error stream, where the log keeps them readable.
 const MESSAGE_FORMAT: &str = "--message-format=json-render-diagnostics";
+
+/// What asks Cargo to write, in the log of the build, each command of the compiler it runs:
+/// the priming build, untimed, tells from them the linker the compiler receives.
+const VERBOSE: &str = "--verbose";
+
+/// The option of Cargo that sets the color of what it writes: the measure sets it, and refuses
+/// it among the arguments of the measured build.
+pub(crate) const COLOR_OPTION: &str = "--color";
+
+/// The long option of Cargo that silences its log, which the measure reads (the packages a
+/// build compiles, the commands of the compiler).
+const QUIET_LONG: &str = "--quiet";
+/// The same option, short: alone (`-q`) or among other short options (`-vq`).
+const QUIET_SHORT: char = 'q';
+/// The short options of `cargo build` that take a value, which may follow them in the same
+/// word (`-pquiche`): what follows one in a word is its value, not other options.
+const VALUED_SHORT_OPTIONS: &str = "pFjZC";
+
+/// Whether the argument of Cargo `argument` silences its log: `--quiet`, or a word of short
+/// options that holds `q` (`-q`, `-vq`) before any option that takes a value. Refused among the
+/// arguments of the measured build.
+pub(crate) fn silences_cargo(argument: &str) -> bool {
+    if argument == QUIET_LONG {
+        return true;
+    }
+    let Some(short) = argument
+        .strip_prefix('-')
+        .filter(|rest| !rest.starts_with('-'))
+    else {
+        return false;
+    };
+    for option in short.chars() {
+        if option == QUIET_SHORT {
+            return true;
+        }
+        if VALUED_SHORT_OPTIONS.contains(option) {
+            return false;
+        }
+    }
+    false
+}
 
 /// The message Cargo prints for each unit it produced.
 const ARTIFACT_MESSAGE: &str = "compiler-artifact";
@@ -54,6 +97,9 @@ const MESSAGES: Shape<'static> = Shape::of("a message printed by `cargo build`")
 /// Name of the log of the build that lists the units of a measure.
 const PRIMING_STEP: &str = "priming";
 
+/// The extension of what a build wrote on its error stream.
+const LOG_EXTENSION: &str = "log";
+
 /// Number of lines of its log that the error of a failed build shows. The whole log stays
 /// on disk, and the error names it.
 const FAILED_BUILD_LOG_LINES: usize = 20;
@@ -68,19 +114,26 @@ pub(super) struct Builder<'a> {
     pub(super) layout: &'a Layout,
     /// What the measure is asked to do.
     pub(super) options: &'a Options,
+    /// The Cargo that runs the builds.
+    pub(super) cargo: &'a OsStr,
 }
 
 impl Builder<'_> {
     /// The measured command: the build of the copy, run from the workspace root and
-    /// reading nothing, with the profile of the measure, its own target directory, and the
-    /// directory of intermediate files pinned to it.
+    /// reading nothing, with the profile of the measure, its own target directory, the
+    /// directory of intermediate files pinned to it, and the color of the measure.
     fn command(&self) -> Result<Command> {
-        let target = text_of(&self.layout.target)?;
-        let mut command = process::cargo();
+        self.command_in(&self.layout.main_tree())
+    }
+
+    /// The measured command, for the copy of the workspace `tree`.
+    fn command_in(&self, tree: &Tree) -> Result<Command> {
+        let target = text_of(&tree.target)?;
+        let mut command = Command::new(self.cargo);
         command
             .args(["build", "--profile", &self.options.profile])
             .arg("--manifest-path")
-            .arg(&self.layout.manifest)
+            .arg(&tree.manifest)
             .current_dir(self.layout.root())
             .stdin(Stdio::null())
             .args(["--target-dir", target])
@@ -88,6 +141,7 @@ impl Builder<'_> {
                 "--config",
                 &format!("{BUILD_DIRECTORY_KEY}={}", json::quote(target)),
             ])
+            .args([COLOR_OPTION, self.options.cargo_color.name()])
             .args(&self.options.cargo_arguments);
         Ok(command)
     }
@@ -96,38 +150,46 @@ impl Builder<'_> {
     /// the Cargo that started it, whose place on the machine is not part of a result. The
     /// home directory `home` is written as a label in each word, before the word is quoted.
     pub(super) fn command_line(&self, home: Option<&Path>) -> Result<String> {
-        let command = self.command()?;
+        self.command_line_in(&self.layout.main_tree(), home)
+    }
+
+    /// [`Builder::command_line`], for the copy of the workspace `tree`.
+    pub(super) fn command_line_in(&self, tree: &Tree, home: Option<&Path>) -> Result<String> {
+        let command = self.command_in(tree)?;
         let words: Vec<String> = command
             .get_args()
             .map(|word| without_home(&word.to_string_lossy(), home))
             .collect();
-        Ok(process::command_line(
-            process::CARGO_PROGRAM.as_ref(),
-            words.iter().map(OsStr::new),
-        ))
+        Ok(process::replay_line(&words))
     }
 
     fn log(&self, step: &str, extension: &str) -> Result<(PathBuf, File)> {
-        let path = self
-            .layout
-            .path(&self.layout.logs)
-            .join(format!("{step}.{extension}"));
+        let path = self.log_path(step, extension);
         let file = File::create(&path).map_err(Error::io("create", &path))?;
         Ok((path, file))
     }
 
     /// Runs `command` to its end, its error stream sent to the log of `step`, and returns
-    /// how long it ran.
+    /// how long it ran. With a `limit`, a command that runs longer is stopped, with what it
+    /// started, and gives no figure.
     ///
     /// The clock is read right before the command starts and right after it ends. The
-    /// tool sleeps in between: it reads nothing from the command while it runs.
-    fn run(&self, step: &str, mut command: Command) -> Result<Duration> {
-        let (log_path, log) = self.log(step, "log")?;
+    /// tool sleeps in between: it reads nothing from the command while it runs, and the
+    /// watch of the limit, when there is one, sleeps on its own thread until the limit.
+    fn run(&self, step: &str, mut command: Command, limit: Option<Duration>) -> Result<Duration> {
+        let (log_path, log) = self.log(step, LOG_EXTENSION)?;
         command.stderr(Stdio::from(log));
         let start = Instant::now();
-        let status = command.status();
+        let child = command.spawn();
+        let waited = child.and_then(|child| wait_within(child, limit));
         let elapsed = start.elapsed();
-        let status = status.map_err(process::spawn_error(&command))?;
+        let (status, stopped) = waited.map_err(process::spawn_error(&command))?;
+        if stopped {
+            return Err(Error::TrialTimedOut {
+                build: step.replace('-', " "),
+                seconds: limit.map_or(0, |limit| limit.as_secs()),
+            });
+        }
         if !status.success() {
             // The log explains the failure; when it cannot be read, its path and the
             // status still do.
@@ -144,27 +206,52 @@ impl Builder<'_> {
         Ok(elapsed)
     }
 
-    /// Runs the measured command, under the log of `step`, and returns how long it took.
-    pub(super) fn timed_build(&self, step: &str) -> Result<Duration> {
-        let mut command = self.command()?;
+    /// Runs the measured command of the trial `index` in the copy `tree`, under its log, and
+    /// returns how long it took; past the longest time of a trial, it is stopped.
+    pub(super) fn timed_build(&self, index: usize, tree: &Tree) -> Result<Duration> {
+        let mut command = self.command_in(tree)?;
         command.stdout(Stdio::null());
-        self.run(step, command)
+        let limit = self
+            .options
+            .trial_timeout
+            .map(|seconds| Duration::from_secs(seconds.get()));
+        self.run(&trial_step(index), command, limit)
     }
 
     /// Runs the measured command, under the log of `step`, without timing it.
     pub(super) fn build(&self, step: &str) -> Result<()> {
-        self.timed_build(step).map(|_| ())
+        let mut command = self.command()?;
+        command.stdout(Stdio::null());
+        self.run(step, command, None).map(|_| ())
+    }
+
+    /// The file of the step `step` with `extension`, among the logs of the measure.
+    fn log_path(&self, step: &str, extension: &str) -> PathBuf {
+        self.layout
+            .path(&self.layout.logs)
+            .join(format!("{step}.{extension}"))
+    }
+
+    /// The log the timed build of the trial `index` wrote.
+    pub(super) fn trial_log(&self, index: usize) -> PathBuf {
+        self.log_path(&trial_step(index), LOG_EXTENSION)
     }
 
     /// Builds without timing, asking Cargo what it produced: the units of the build,
-    /// each with its files. A build that produced nothing is refused: a measure of it
-    /// would time nothing.
-    pub(super) fn priming_build(&self) -> Result<Vec<Unit>> {
+    /// each with its files, and the log of the build, which holds every command of the
+    /// compiler. A build that produced nothing is refused: a measure of it would time
+    /// nothing.
+    pub(super) fn priming_build(&self) -> Result<(Vec<Unit>, String)> {
         let (messages_path, messages) = self.log(PRIMING_STEP, "json")?;
         let mut command = self.command()?;
-        command.arg(MESSAGE_FORMAT).stdout(Stdio::from(messages));
-        self.run(PRIMING_STEP, command)?;
+        command
+            .arg(MESSAGE_FORMAT)
+            .arg(VERBOSE)
+            .stdout(Stdio::from(messages));
+        self.run(PRIMING_STEP, command, None)?;
         let text = fs::read_to_string(&messages_path).map_err(Error::io("read", &messages_path))?;
+        let log_path = self.log_path(PRIMING_STEP, LOG_EXTENSION);
+        let log = fs::read_to_string(&log_path).map_err(Error::io("read", &log_path))?;
         let units = units_of(&text)?;
         if units.is_empty() {
             return Err(super::unexpected(
@@ -175,13 +262,98 @@ impl Builder<'_> {
                 ),
             ));
         }
-        Ok(units)
+        Ok((units, log))
     }
 
     /// Empties the target directory of the measure.
     pub(super) fn empty_target(&self) -> Result<()> {
         remove_if_present(&self.layout.path(&self.layout.target))
     }
+}
+
+/// The name of the step of the timed build of the trial `index`: its log is `trial-<index>`.
+fn trial_step(index: usize) -> String {
+    format!("{TRIAL_STEP}-{index}")
+}
+
+/// Stops the process `id` and every process it started, at any depth (the compilers Cargo
+/// runs). The build stays in the group of processes of the tool, so that Ctrl-C and a stop of
+/// the tool reach it too; its tree is read from the list of processes instead. Each process
+/// read is frozen first, and the tree read again until it holds no new one (a frozen process
+/// starts no other), then all are stopped at once.
+#[cfg(unix)]
+fn stop(id: u32) {
+    let mut frozen = BTreeSet::new();
+    // A list that cannot be read leaves the tree as far as it was read.
+    while let Ok(tree) = bench_runner::process_tree(id) {
+        let new: Vec<u32> = tree.into_iter().filter(|pid| frozen.insert(*pid)).collect();
+        if new.is_empty() {
+            break;
+        }
+        signal(FREEZE_SIGNAL, &new);
+    }
+    frozen.insert(id);
+    signal(STOP_SIGNAL, &frozen.into_iter().collect::<Vec<_>>());
+}
+
+/// The signal that freezes a process, which it cannot ignore.
+#[cfg(unix)]
+const FREEZE_SIGNAL: &str = "-STOP";
+
+/// The signal that ends a process, frozen or not, which it cannot ignore.
+#[cfg(unix)]
+const STOP_SIGNAL: &str = "-KILL";
+
+/// Sends `signal` to the processes `ids`.
+#[cfg(unix)]
+fn signal(signal: &str, ids: &[u32]) {
+    // A process that cannot be signalled has ended: what it ran is over.
+    let _ = Command::new("kill")
+        .arg(signal)
+        .arg("--")
+        .args(ids.iter().map(u32::to_string))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// Stops the process `id` and the processes it started.
+#[cfg(windows)]
+fn stop(id: u32) {
+    // A process that cannot be stopped has ended: its build is over.
+    let _ = Command::new("taskkill")
+        .args(["/F", "/T", "/PID", &id.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// No tool stops a process from outside on this system: the limit is not kept.
+#[cfg(not(any(unix, windows)))]
+fn stop(_id: u32) {}
+
+/// Waits for `child` to end; with a `limit`, stops it once the limit is past. Gives its
+/// status, and whether it was stopped.
+fn wait_within(mut child: Child, limit: Option<Duration>) -> io::Result<(ExitStatus, bool)> {
+    let Some(limit) = limit else {
+        return child.wait().map(|status| (status, false));
+    };
+    let id = child.id();
+    let (ended, ending) = mpsc::channel::<()>();
+    let watch = thread::spawn(move || match ending.recv_timeout(limit) {
+        Err(RecvTimeoutError::Timeout) => {
+            stop(id);
+            true
+        }
+        Ok(()) | Err(RecvTimeoutError::Disconnected) => false,
+    });
+    let status = child.wait();
+    // The watch is told the build ended; it may have stopped it just before.
+    let _ = ended.send(());
+    let stopped = watch.join().unwrap_or(false);
+    status.map(|status| (status, stopped))
 }
 
 /// The last `count` lines of a file, read from its end: a long log is not loaded whole.
@@ -219,6 +391,8 @@ pub(super) struct Unit {
     /// machine that builds and for the target, or with two sets of features: units are
     /// told apart by their index.
     pub(super) label: String,
+    /// The name of its package, as Cargo names it when it compiles it.
+    pub(super) package: String,
     /// The manifest of its package.
     pub(super) manifest: PathBuf,
     /// Whether it is a build script.
@@ -232,6 +406,7 @@ pub(super) struct Unit {
 pub(super) fn unit_of_file(file: PathBuf) -> Unit {
     Unit {
         label: file.to_string_lossy().into_owned(),
+        package: String::new(),
         manifest: PathBuf::new(),
         build_script: false,
         files: vec![file],
@@ -261,10 +436,10 @@ fn units_of(messages: &str) -> Result<Vec<Unit>> {
             .and_then(|profile| profile.get("test"))
             == Some(&Value::Bool(true));
         let build_script = kinds.contains(&BUILD_SCRIPT_KIND);
+        let package_name =
+            package_name(package).ok_or_else(|| MESSAGES.error("package name in `package_id`"))?;
         let label = if build_script {
             // Every build script is named alike: its package names it instead.
-            let package_name = package_name(package)
-                .ok_or_else(|| MESSAGES.error("package name in `package_id`"))?;
             label(package, package_name, &[BUILD_SCRIPT_QUALIFIER])
         } else {
             let mut qualifiers: Vec<&str> = Vec::new();
@@ -282,6 +457,7 @@ fn units_of(messages: &str) -> Result<Vec<Unit>> {
         };
         units.push(Unit {
             label,
+            package: package_name.to_owned(),
             manifest,
             build_script,
             files,
@@ -474,6 +650,136 @@ mod tests {
         "\n",
     );
 
+    /// The group of processes of `pid`, as `ps` gives it.
+    #[cfg(unix)]
+    fn group_of(pid: u32) -> Option<String> {
+        let out = Command::new("ps")
+            .args(["-o", "pgid=", "-p", &pid.to_string()])
+            .output()
+            .ok()?;
+        let text = String::from_utf8(out.stdout).ok()?;
+        Some(text.trim().to_owned()).filter(|group| !group.is_empty())
+    }
+
+    /// Whether the process `pid` still exists, waited a little for: a process stopped is
+    /// gone once its new parent has collected it.
+    #[cfg(unix)]
+    fn still_alive(pid: &str) -> bool {
+        let alive = || {
+            Command::new("kill")
+                .args(["-0", pid])
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+        };
+        for _ in 0..50 {
+            if !alive() {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        alive()
+    }
+
+    /// What `run` gives with a builder of the workspace of the tests, its directory of logs
+    /// made, for a test that runs commands through it.
+    fn builder_in<T>(
+        directory: &TemporaryDirectory,
+        options: &Options,
+        run: impl FnOnce(&Builder<'_>) -> T,
+    ) -> Result<T> {
+        let workspace = crate::build_time::fixture::described(directory)?;
+        let layout = Layout::locate(&workspace, directory.path(), options)?;
+        layout.claim()?;
+        let builder = Builder {
+            layout: &layout,
+            options,
+            cargo: OsStr::new(process::CARGO_PROGRAM),
+        };
+        Ok(run(&builder))
+    }
+
+    /// A build that starts a process of its own and outlives its limit, run as the measure
+    /// runs a timed build: it stays in the group of the tool (Ctrl-C reaches it), and stopping
+    /// it at the limit stops what it started.
+    #[test]
+    #[cfg(unix)]
+    fn a_build_past_its_limit_is_stopped_with_what_it_started() -> Result<()> {
+        let directory = TemporaryDirectory::create("stop-tree")?;
+        let group_file = directory.path().join("group");
+        let child_file = directory.path().join("child");
+        let options = crate::build_time::fixture::options(crate::build_time::Measure::Cold);
+        let outcome = builder_in(&directory, &options, |builder| {
+            // A stand-in for Cargo: says its group, starts a long child, says its number, and
+            // waits for it.
+            let mut command = Command::new("sh");
+            command
+                .arg("-c")
+                .arg(
+                    "ps -o pgid= -p $$ > \"$1\"; sleep 600 & echo $! > \"$2.part\"; \
+                     mv \"$2.part\" \"$2\"; wait",
+                )
+                .arg("stand-in")
+                .arg(&group_file)
+                .arg(&child_file)
+                .stdin(Stdio::null());
+            builder.run("trial-1", command, Some(Duration::from_secs(2)))
+        })?;
+        assert!(
+            matches!(outcome, Err(Error::TrialTimedOut { .. })),
+            "{outcome:?}"
+        );
+        // In the group of the tool: Ctrl-C, sent to the group, reaches it.
+        let group = fs::read_to_string(&group_file).map_err(Error::io("read", &group_file))?;
+        assert_eq!(Some(group.trim().to_owned()), group_of(std::process::id()));
+        let grandchild = fs::read_to_string(&child_file).map_err(Error::io("read", &child_file))?;
+        let grandchild = grandchild.trim();
+        assert!(!grandchild.is_empty(), "the stand-in said its child");
+        assert!(
+            !still_alive(grandchild),
+            "the child of the stand-in ({grandchild}) still runs"
+        );
+        Ok(())
+    }
+
+    /// The measured command, written to be run again: a path under the system's temporary
+    /// folder through its variable, as the command that replays the measure writes it.
+    #[test]
+    fn the_measured_command_writes_the_temporary_folder_by_its_variable() -> Result<()> {
+        let directory = TemporaryDirectory::create("measured-command")?;
+        let elsewhere = TemporaryDirectory::create("measured-command-builds")?;
+        let mut options = crate::build_time::fixture::options(crate::build_time::Measure::Cold);
+        options.build_directory = Some(elsewhere.path().join("b"));
+        let line = builder_in(&directory, &options, |builder| builder.command_line(None))??;
+        assert!(line.starts_with("cargo build "), "{line}");
+        assert!(line.contains("\"${TMPDIR"), "{line}");
+        assert!(
+            !bench_runner::hide_personal(&line).contains("<temp>"),
+            "{line}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn tells_an_argument_that_silences_cargo() {
+        for silencing in ["-q", "--quiet", "-vq", "-qv", "-rvq"] {
+            assert!(silences_cargo(silencing), "{silencing}");
+        }
+        // A `q` in the value of a short option, a long option, or no option at all.
+        for kept in [
+            "-pquiche",
+            "-vpquiche",
+            "-Fquick",
+            "--quick",
+            "-v",
+            "q",
+            "-",
+            "--",
+        ] {
+            assert!(!silences_cargo(kept), "{kept}");
+        }
+    }
+
     /// One message of a unit, for the tests of labels.
     fn artifact(package: &str, name: &str, kind: &str, test: bool) -> String {
         format!(
@@ -634,6 +940,7 @@ mod tests {
         );
         let unit = |manifest: PathBuf| Unit {
             label: String::new(),
+            package: String::new(),
             manifest,
             build_script: false,
             files: Vec::new(),
@@ -671,6 +978,7 @@ mod tests {
         directory.write("second.rlib", "one")?;
         let unit = |label: &str, files: &[&str]| Unit {
             label: label.to_owned(),
+            package: label.to_owned(),
             manifest: PathBuf::new(),
             build_script: false,
             files: files

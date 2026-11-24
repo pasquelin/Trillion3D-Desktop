@@ -13,7 +13,10 @@
 - **Nos noms, partout.** Crates, fichiers, modules, types, fonctions, variables,
   commandes, formats, messages : rien ne porte un nom venu d'Unreal, même adapté ou
   traduit, et rien dans le code ne fait référence à Unreal, pas même un commentaire
-  (règle n°1, DEC-018). Un nom dit ce que la chose fait.
+  (règle n°1, DEC-018). Un nom dit ce que la chose fait. Seule exception : l'outil de
+  conformité (`tools/check-conformite.sh`), qui doit nommer ce qu'il cherche — ses motifs
+  de recherche, ses messages, et les commentaires qui expliquent un motif (confirmé par
+  le mainteneur, DEC-119).
 - Les termes génériques du métier sont permis : ils n'appartiennent à personne.
 - **Rien en dur.** Aucun nombre littéral nu sur une valeur de comportement, de qualité, de
   coût ou de limite : c'est un réglage déclaré, avec un défaut (règle n°4). Les rares
@@ -24,6 +27,7 @@
 | Règle | Sert |
 |-------|------|
 | Petites crates, une responsabilité chacune. Préfixe `t3dd_`. | D14 |
+| Chaque fonctionnalité du moteur est un module que le projet choisit (DEC-101). Non choisi : il n'est ni compilé dans le jeu livré, ni chargé. Choisi mais éteint pendant le jeu : il ne coûte rien — aucun système ordonnancé, aucune mémoire, aucune ressource GPU. Le socle (ce dont tout dépend) est la seule partie toujours présente ; `core.md` dit ce qui en fait partie. Un nouveau projet part d'un jeu de modules actifs par défaut : son auteur retire, il n'a pas tout à activer. | D14, D16 |
 | Dépendances acycliques, en couches (`docs/architecture/crates.md`). Une crate ne dépend que de crates de sa couche ou d'une couche inférieure, sans cycle. | D14 |
 | Pas de génériques dans les API publiques entre crates, sauf justification dans le design. Préférer types concrets, traits objets aux frontières froides, fonctions non génériques qui délèguent. | D14 |
 | Les macros procédurales vivent dans des crates `*_macros` séparées et légères. | D14, D5 |
@@ -31,16 +35,18 @@
 | Versions de dépendances uniquement dans `[workspace.dependencies]`. | stack |
 | Les maths viennent de `t3dd_math`, et de là seulement : aucune autre crate ne dépend d'une bibliothèque de maths ni de SIMD portable (`glam`, `wide`) (DEC-072). De même, chaque besoin commun a une seule crate du socle qui le porte ; on ne le réécrit pas ailleurs. | D14 |
 | Chaque crate déclare son chantier et son design dans `[package.metadata.t3dd]`. | règle n°1 |
+| Aucune de nos crates n'a de script de build, sauf justification écrite dans son design (DEC-094). Le contrôle automatique entre dans `cargo xtask crate-graph` en P1. | D5, D14 |
+| Toute feature Cargo compile sur macOS, Linux et Windows, sauf celle marquée explicitement « propre à une plateforme » dans son manifeste et dans son design ; la CI et `tools/check.sh` ne l'activent que sur sa plateforme (DEC-117). Un SDK propre à une plateforme s'isole par un `cfg` de plateforme (DEC-099). | D14 |
 
 ## Données et mémoire
 
 | Règle | Sert |
 |-------|------|
-| Pas de `Rc` ni d'`Arc` dans les données de jeu. Les références entre entités sont des handles générationnels. | D1 |
+| Pas de `Rc` ni d'`Arc` dans les données de jeu. Les références entre entités sont des handles générationnels. Seule exception, pour l'infrastructure d'un monde et non pour ses données (DEC-115) : une possession partagée est admise si elle est unique par monde, prise hors d'une image, et visible par commande. | D1 |
 | Composants en SoA, `Copy` quand c'est possible, sans pointeur vers d'autres composants. | D1, T-CPU-1 |
 | Aucune allocation dans un système chaud. Mémoire temporaire : aréna de frame. Mémoire durable : pool ou capacité réservée au chargement. | D4, C-2 |
 | Tout système chaud a un test d'allocation qui échoue à la première allocation. | C-2 |
-| Données partagées entre threads alignées pour éviter le faux partage (128 octets sur la machine de référence). | T-CPU-1 |
+| Données partagées entre threads alignées pour éviter le faux partage (128 octets sur la machine de mesure). | T-CPU-1 |
 | Changements structurels de l'ECS différés et appliqués en lot aux points de synchronisation. | T-CPU-8 |
 
 ## Concurrence
@@ -48,9 +54,10 @@
 | Règle | Sert |
 |-------|------|
 | Un système déclare ses accès en lecture et en écriture ; l'ordonnanceur en déduit le parallélisme. Parallèle par défaut. | D2 |
-| Pas de mutex sur le chemin d'une frame. Échanges entre threads par files sans verrou. | T-CPU-5 |
+| Pas de mutex sur le chemin d'une frame. Échanges entre threads par files sans verrou. Seule exception (DEC-093) : dans un build instrumenté, les verrous que prend le client du profileur. | T-CPU-5 |
 | Aucune attente bloquante dans une frame : ni I/O, ni compilation, ni lecture GPU. | D13, T-LAT-6 |
-| Pas de thread créé hors de l'ordonnanceur du moteur, sauf threads dédiés listés dans un design validé. Les bibliothèques tierces utilisent l'ordonnanceur du moteur. | D2 |
+| Pas de thread créé hors de l'ordonnanceur du moteur, sauf threads dédiés listés dans un design validé. Les bibliothèques tierces utilisent l'ordonnanceur du moteur. Exception (DEC-093) : dans un build instrumenté, le client du profileur et ses threads ; et les threads de travail de l'exemple de P0, écrit avant l'ordonnanceur. | D2 |
+| Les exceptions de l'instrumentation ne valent que pour un build instrumenté : jamais pour un build publié, ni pour un build qui produit un chiffre publié (DEC-093). | D2, T-CPU-5 |
 
 ## Travail inutile
 
@@ -139,7 +146,7 @@ l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-front
 | Règle | Sert |
 |-------|------|
 | Pas de `unwrap` ni d'`expect` sur un chemin d'exécution du moteur, sauf invariant démontré et commenté. Les erreurs remontent par `Result` avec des types d'erreur précis. | PIL-6 |
-| En release, `panic = "abort"`. Un panic est un bug, pas un mécanisme de contrôle. | T-BUILD-1 |
+| En release, `panic = "abort"` pour les outils, les bancs et le profil web ; le code de jeu livré est compilé avec la récupération de panique active et la panique est attrapée à la frontière de chaque système, qui est suspendu et signalé (DEC-204). Hors de cette frontière, un panic est un bug, pas un mécanisme de contrôle : les erreurs restent des valeurs. | T-BUILD-1 (amendée), T-JEU-8, T-WEB-2 |
 
 ## Instrumentation
 
@@ -148,6 +155,7 @@ l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-front
 | Chaque système, chaque passe de rendu, chaque tâche longue ouvre une zone Tracy. | brief |
 | Les compteurs exigés par les critères (allocations par frame, compilations de pipeline) sont exposés par commande. | C-2, C-3 |
 | L'instrumentation coûte zéro quand elle est désactivée à la compilation. | — |
+| Un chiffre d'exécution publié se mesure sur un build sans instrumentation (DEC-094). | `05-criteres-chiffres.md` |
 
 ## Tests, exemples, bancs
 

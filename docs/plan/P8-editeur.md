@@ -9,6 +9,25 @@
 | **Porte** | **STOP-design** après chaque design. |
 | **Dépend de** | P7 validé ; s'appuie sur P3b (premier éditeur, socle d'interface), P1 (commandes, réglages, réflexion, scène), P4 (assets), P7 (code de jeu, application) |
 
+## Études d'entrée obligatoires (DEC-150)
+
+Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+
+| Étude | Ce qu'elle impose à ce chantier |
+|-------|--------------------------------|
+| `etude-pnj-navigation.md` | panneaux et superpositions d'IA, test par scénarios (T-IA-10) |
+| `etude-assets-streaming.md` | navigateur d'assets, état du cache, commandes `cook.*` et `asset.*` |
+| `etude-matieres-eclairage.md` | éditeur de matière, peigne de cheveux |
+| `etude-physique.md` | panneau physique de l'éditeur, enregistrement et rejeu (T-PHY-16) |
+| `etude-animation.md` | panneaux de coût et de motion matching, outils de débogage d'animation (T-ANI-16) |
+| `etude-usages-hors-jeu.md` | panneaux du séquenceur, de la file de rendu et des configurateurs, branchés sur les chantiers P6e et P11 (DEC-182) |
+| `etude-audio.md` | éditeur de mixage, auditeur « pourquoi inaudible », rayons visibles, sonie (T-AUD-11, T-AUD-12 ; DEC-186) |
+| `etude-monde-ouvert.md` | panneau de monde, cook par cellule en fond, zones de travail signalées sans verrou (DEC-208), aperçu par graine, outils de terrain (T-MON-20) |
+| `etude-interface-jeu.md` | Vello en module pour les panneaux vectoriels de l'éditeur (T-UI-6) |
+| `etude-effets-visuels.md` | aperçu d'effets, enregistrement de graine, outil d'auteur à modules et graphe de valeurs (T-EFX-23 ; DEC-202) |
+| `etude-code-de-jeu.md` | panneau d'état du rechargement et de ses erreurs, éditeurs de graphes de dialogue et de quêtes, éditeur de cartes d'entrées, minuteries et services interrogeables par commande (T-JEU-24, T-JEU-27 ; DEC-205) |
+| `etude-editeur.md` | chantier principal de l'étude : Jouer en processus enfant à image partagée, session en direct par un hôte qui ordonne les commandes sans verrou de région, extensions Rust et WebAssembly sur une interface versionnée, graphes et courbes en un composant, index d'assets, blockout, panneaux d'IA en lecture seule par défaut ; brevets d'édition collaborative lus avant le design (T-EDI-1 à T-EDI-25 ; DEC-207 à DEC-210) |
+
 ## Ce que DEC-063 change
 
 Le brief plaçait tout l'éditeur ici. Le mainteneur l'a fait naître en P3b : la vue 3D,
@@ -82,7 +101,9 @@ annuler, lancer un Play, récupérer une capture, le tout par commandes, sans fe
 Tout ce que l'interface permet existe comme commande. P3b a livré les scènes, les
 entités, les propriétés, les transactions, les vues et la disposition. P8 ajoute :
 
-- Play : lancer, arrêter, mettre en pause, avancer d'un pas, lire l'état du process ;
+- Play : lancer, arrêter, mettre en pause, avancer d'un pas, ralentir ou accélérer, lire l'état
+  du process ; jouer par commande (entrées et actions de jeu injectées, état de la partie lu,
+  partie enregistrée et rejouée) pour qu'une IA teste, ajuste et corrige (PIL-13, DEC-132) ;
 - graphe de matière : créer, relier, modifier, supprimer un nœud ; compiler ; lire les
   erreurs ;
 - éditeurs spécialisés : ouvrir un asset dans son éditeur, lire et écrire ce qu'il édite ;

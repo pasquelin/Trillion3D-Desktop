@@ -1,25 +1,67 @@
 # État du projet
 
 > À lire avant toute action. À mettre à jour à la fin de chaque étape, par un seul agent à
-> la fois. Dernière mise à jour : 2026-11-17 (P0 : les quatre lots fusionnés dans
-> `develop` ; design `workspace.md` écrit, statut BROUILLON ; rapport de chantier déposé ; branche `develop` pour le développement, `main` pour la CI, DEC-089 ;
-> en l'absence du mainteneur, pas de question, DEC-090 ; relecture complète de chaque livraison, DEC-078 ; agent conducteur autonome, DEC-079 ;
-> performances prioritaires dans la relecture, DEC-080 ; interface de l'éditeur reprise de
-> l'éditeur web, DEC-081 ; lot suivant lancé pendant la relecture du précédent, DEC-082 ;
-> `unsafe` seulement si l'on ne peut pas faire autrement, après recherche sur le web,
-> DEC-083 ; second questionnaire : modèles des sous-agents, push de `main`, inscription
-> des crates-frontière, design amendé bloquant, confirmations, DEC-084 à DEC-088).
+> la fois. Dernière mise à jour : 2026-11-19 (**P1 : les huit designs sont VALIDÉS par le
+> mainteneur (DEC-225), sans attendre leurs bancs (DEC-223, DEC-224) ; le code de P1 démarre
+> après la série de mesures de nuit, lancée par l'agent ; la conduite se fait dans Claude Code, et l'agent
+> qui conduit lance lui-même la relecture complète** ; **P0 accepté par le mainteneur, porte
+> STOP-P0 franchie, DEC-091** ; branche `develop` pour le développement, `main` pour la CI,
+> DEC-089 ; en l'absence du mainteneur, pas de question, DEC-090 ; relecture complète de
+> chaque livraison, DEC-078 ; agent conducteur autonome, DEC-079 ; performances prioritaires
+> dans la relecture, DEC-080 ; `unsafe` seulement si l'on ne peut pas faire autrement, après
+> recherche sur le web, DEC-083 ; modèles des sous-agents, DEC-084 ; tout gain compte, plus
+> de seuil entre deux options mesurées, DEC-130 ; rien ne traîne sur la machine, DEC-131 ;
+> la machine du mainteneur n'est pas une référence, DEC-148).
 
 ## Où on en est
 
-**P0 est lancé par le mainteneur, le 2026-11-16. Ses quatre lots sont fusionnés dans
-`develop` : le profilage, l'outillage, la CI et les mesures. Le design
-`docs/design/workspace.md` est écrit (statut BROUILLON). Reste, avant la porte STOP-P0 :
-une CI verte sur `main`. `develop` est fusionnée dans `main` (commit `4f6499e`) et le
-rapport `docs/rapports/RAPPORT-P0.md` est déposé ; **le premier passage de la CI a échoué**
-(exécution 44011310719 : un test de `xtask`, sur les trois systèmes) ; sa correction, le
-lot `lot/P0-test-couleur`, est relue et fusionnée dans `develop` (commit `044d406`), et
-`develop` repart dans `main` pour un second passage.**
+**P0 est terminé et accepté : le mainteneur a donné son accord sur le rapport le
+2026-11-17 (DEC-091), la porte STOP-P0 est franchie. P1 est lancé.** Étape atteinte de P1
+(`docs/plan/P1-coeur.md`, « Déroulé ») : **l'étape 5, le code. Les huit designs portent
+`Statut : VALIDÉ` depuis le 2026-11-19 (DEC-225)** : le mainteneur les a validés sans attendre
+leurs bancs (DEC-223, qui remplace l'ordre de DEC-107). Chaque point qui attend une mesure porte
+« à trancher par la mesure », avec son défaut, son banc et sa règle ; les huit dernières
+questions sont tranchées (DEC-224). Présentation : `docs/plan/P1-designs-en-mots-simples.md`. **Aucun design ne porte `Statut : VALIDÉ`.** `scene.md`, que
+DEC-125 disait validé le 2026-11-17, repasse devant lui (DEC-219) : l'accord portait sur le
+commit `5c8df84`, son bloc « Validation » n'a jamais été rempli, et trois passes
+d'amendement l'ont changé depuis ; il sera représenté avec ses nouveaux bancs
+(`prep-scene-fusion`, `prep-pistes`). Aucun code de P1 avant qu'un design porte
+`Statut : VALIDÉ`. Ce qui continue sans attendre : les bancs préparatoires (`bench/`, hors
+des crates), leurs mesures, et les amendements des designs par leurs architectes.
+
+**Conduite.** Elle se fait dans Claude Code. L'agent qui conduit lance lui-même la
+relecture complète de chaque livraison, dans l'arbre du lot, puis la conformité (commits
+`74d5c95` et `aa8f3ea`, « full review, conformity ») ; DEC-121, qui renvoyait cette
+relecture au mainteneur tant que la conduite se faisait dans OpenCode, n'a plus d'objet, et
+`docs/plan/REPRISE-P1.md` ne décrit plus la conduite en cours.
+
+Où en est P1, le 2026-11-19 :
+
+| Étape | État |
+|-------|------|
+| 1. Relire les specs | faites et committées : `core-memoire-conteneurs`, `core-boucle-de-frame`, `core-taches-threads` (topologie et qualité de service de macOS, relues sur la machine), `pilotage-et-automatisation` (profils nommés, couches de configuration, bornes), `modules-et-build`, `reseau`, `monde` ; `core-modele-objet` (versions d'un document, compositions, identités stables, pour `scene.md`). Le brief de P1 est corrigé là où il disait plus que les specs. **Relecture de conformité des sept premières : écarts corrigés et committés**. Elle avait trouvé des passages qui rapportaient des commentaires du source d'Unreal, trois listes de membres traduites une à une, trois affirmations fausses (précision des réels simples, retour de la mémoire au système, vue d'éditeur) et des exigences qui imposaient un mécanisme ; la sous-section sur la topologie de macOS, recontrôlée sur la machine, tenait. Les architectes au travail en ont été prévenus ; quatre phrases du brief sont corrigées. **Relecture de conformité de `core-modele-objet` : écarts corrigés et committés** : commentaires et identifiants traduits retirés, deux affirmations fausses rectifiées (un domaine de version inconnu est fatal pour le descripteur d'un Actor du monde partitionné, et ce descripteur n'est pas un fichier ; la préparation asynchrone de l'état physique est éteinte par défaut), exigences ramenées à des garanties. **Second contrôle de conformité des huit specs : fait, écarts corrigés et committés**. Il avait encore trouvé des phrases reprises de commentaires, et des faits faux ou trop forts : la scène de physique n'est pas décalée en bloc quand l'origine du monde se déplace ; l'ordre des seize sources d'un réglage ; le thread de jeu sur Mac se donne une priorité et sort des classes de qualité de service ; la composition de l'en-tête d'un objet ; la clé des surcharges d'une instance de niveau. Ce qui reste incertain est marqué `[à vérifier]` dans chaque spec, avec ce qui le lèverait, et se remet aux architectes. L'historique local qui portait les versions fautives a été nettoyé avant d'être poussé, à la demande du mainteneur (DEC-104) : les specs n'y paraissent que dans leur état final. |
+| 2. Rédiger les designs | **Faite : les sept designs sont écrits, committés et `SOUMIS`**, sans plus aucun brouillon. Amendés depuis le 2026-11-17 : les réponses du mainteneur (DEC-107 à DEC-121) ; première passe (`7f7faa4` : tout est multijoueur par défaut, DEC-136, DEC-137, DEC-147, DEC-168, DEC-169) ; seconde passe (`502b202` : vocabulaire commun du temps, de la couleur et de l'identité dans `t3dd_base`, horloges extérieures, mode image par image, familles de systèmes, tables par plateforme, conflits de fusion gardés) ; troisième passe (`920ae5c` : les études audio, interface, grands mondes, effets, code de jeu, éditeur et export web, DEC-195 à DEC-218) ; les mesures d'`ordonnanceur.md` (`7ccf976`) ; la lecture de chaque règle de banc par DEC-130 (`d1f8ce1`). **Passe de cohérence du 2026-11-19** (quatrième passe) : `fbc4886` (ordonnanceur, frame, ecs : lot de service dans la bande « image », au moins six nœuds exclusifs par pas, qui clôt un pas interrompu, Q-S2 et question 7 sur les vrais chiffres, vol sans seuil de 5 %, rapport des niveaux de cœurs dérivé d'une règle mesurée au démarrage), `2fac2a7` (core, commandes, reglages, scene, workspace : types d'hôte dans `t3dd_base`, plus de cycle de dépendance, domaines de commandes au singulier `setting.*` et `task.*`, sockets de domaine Unix sous Windows avec TCP en repli, `ryu` pour les `f32` de scène), `7875b83` (les trois designs de l'ordonnanceur suivent les domaines au singulier : 328 noms), `11d31d1` (accords entre designs, `P1-lots.md` et `ETAT.md` alignés) ; règles et consignes alignées sur les décisions déjà prises (`36d5a81`, contre-relecture `d776eb5`). **La relecture de conformité de ces amendements est faite** : deux contre-relectures, puis une dernière lecture « prêt » (commits `67ce740`, `40f6081`, `1dfc499`). Trois sujets les traversent : DEC-105 et DEC-148 (rien ne suppose la machine), DEC-142 (aucune fonction absente parce que la machine de mesure ne la porte pas), DEC-130 (tout gain compte). Détail des choix : les designs, §13 |
+| 3. Conformité de chaque design | **faite pour les sept** (cinq sous-agents au plus à la fois, DEC-106). Chaque design a été relu par un agent de conformité qui n'en avait rien écrit, rendu « à reprendre », corrigé par son architecte, puis **relu une seconde fois sur ses corrections**. Premières lectures : un nom d'exemple venu d'Unreal et la mémoire permise au processus (`core.md`), des actions sans commande (`commandes.md`, `ecs.md`, `reglages.md`, `scene.md`), des noms repris d'une autre bibliothèque (`ecs.md`), une réallocation dans la fenêtre du test de zéro allocation (`frame.md`), des classes de threads que la bibliothèque n'offre pas sous Linux et Windows (`ordonnanceur.md`), un enregistrement interrompu ni détecté ni testé (`scene.md`). Secondes lectures et suivantes : `core.md` et `reglages.md` prêts ; `commandes.md` §3.4.1 (la copie de secours commune) repris trois fois — dossiers synchronisés avant le premier renommage, réserve dans un dossier de données et non un cache, jamais zéro copie, reprise qui n'exige une copie que pour les fichiers déjà renommés — et confirmé prêt à la quatrième lecture ; le mécanisme des graphes, écrit à trois (`ordonnanceur.md`, `frame.md`, `ecs.md`), repris jusqu'à une seule suite : un graphe est compilé hors de la frame, lié dans le lot de service où ses nœuds prennent leur part du stockage, puis installé ; une piste naît avec ses deux graphes ; un changement de modules attend ses graphes ; tout nœud d'un module absent a un plan nul. Les demandes de bancs préparatoires sont versionnées dans `docs/plan/P1-bancs-preparatoires/`. Ce qui n'a pas été relu après sa dernière retouche est listé dans « En attente du mainteneur » |
+| 4. STOP-design | **atteinte le 2026-11-17** : les sept designs portent `SOUMIS`, leur bloc « Validation » est vide. **Le mainteneur a répondu aux 41 questions** (DEC-108 à DEC-116) **et valide chaque design après ses bancs préparatoires** (DEC-107). Aujourd'hui aucun design n'est validé : `scene.md` repasse devant lui avec ses nouveaux bancs (DEC-219). Chaque design lui est représenté avec ses résultats (`bench/resultats/P1/`) quand ses bancs sont mesurés et que son architecte a amendé les `[à mesurer]`. `ecs.md` attend le second tour de `prep-ecs` (DEC-128) ; `core.md` attend les compléments de `prep-memoire` (DEC-129) ; `frame.md`, `commandes.md` et `ordonnanceur.md` attendent leurs remesures (voir « En attente du mainteneur ») |
+| Bancs préparatoires | **Les treize bancs écrits sont fusionnés dans `develop` et mesurés** : treize résultats dans `bench/resultats/P1/` (`prep-maths`, `prep-maths-rotation`, `prep-scene-formats` ; `prep-memoire`, `prep-ecs`, `prep-reglages-formats`, `prep-commandes-mcp-liste`, `prep-commandes-compilation` versés par `304f318` ; `prep-commandes-socket`, `prep-commandes-reveil`, `prep-frame-attente` par `838186d`, les deux derniers publiés « pas au repos » (DEC-103) ; `prep-ordonnanceur` et `prep-ordonnanceur-basse-consommation` par `6312072`). **Les cinq lots de correction des bancs sont fusionnés le 2026-11-19**, chacun après sa relecture complète, sa conformité et les contrôles (comptes rendus dans `.claude/worktrees/comptes-rendus/`) :
+- `lot/P1-bancs-ecs-memoire-bruit` (`9bface5`) : prep-ecs et prep-memoire sur la règle du bruit commune ;
+- `lot/P1-bancs-scene-maths-reglages` (`7a9cf41`) : seuils DEC-130 retirés, règle 3 de la scène selon `b769cd3`, `speedup_of_the_rule` ;
+- `lot/P1-bancs-frame-cpu` (`88394dc`) : niveau de CPU lu sur la machine (`bench_runner::machine_cpu`, `CpuLevel` ; les extensions de `native` font foi, l'écart à son nom est ajouté au build), DEC-148 ;
+- `lot/P1-bancs-commandes-dec130` (`d3264fc`) : règles (a) et (b) par DEC-130, niveau des quatre bancs de commandes lu sur la machine, `<temp>` dans deux résultats ;
+- `lot/P1-ordonnanceur-rapport-niveaux` (`29bf5cf`) : le rapport entre niveaux mesuré par la boucle de la sonde, bloquée sans lui (DEC-142), comparé en `calm` à un étalonnage saturé long.
+
+Puis `lot/P1-bancs-nettoyage-commun` (`b7f9e29`) : la règle du bruit, le pas d'horloge et les contrôles du niveau de CPU écrits une fois dans `bench_runner` ; les règles publiées qui citaient la règle du bruit prennent son texte commun ; le nom d'un programme, jamais son chemin, dans les relevés de charge ; `twice_the_larger_iqr` devient `noise_threshold` dans prep-ordonnanceur. Aucun verdict ni seuil ne change ; seuls des textes publiés changent, chacun dit dans sa fiche.
+
+**Bancs neufs écrits (pas mesurés)** : `prep-reglages-lecture` (`bf7aa95`, T-REG-5), `prep-temps-rationnel` (`6125e64`, `core.md` §3.13 ; le défaut de l'inverse `index_at` qu'il publiait est corrigé dans le design, `6cf53b3`), `prep-pistes` (`002c127`, `scene.md` ; parties GPU et WebAssembly écrites et bloquées) et `prep-commandes-recherche` (`cd6f691`, `commandes.md`). Chacun : trois tours de relecture complète, conformité, puis une relecture ciblée ou une conformité finale (comptes rendus dans `.claude/worktrees/comptes-rendus/`). **Plus aucun nouveau banc avant la validation (DEC-223).**
+
+**Fusionnés, à mesurer à la prochaine nuit** (arbre `mesures-p1` à `b7f9e29`, série `nuit`) : le second tour de `prep-ecs` (DEC-128), les parties A et D de `prep-frame-attente`, la remesure de `prep-commandes-reveil`, la forme A de `prep-commandes-socket`, la seconde passe de `prep-ordonnanceur` (C4, C5, D2nd), puis la commande 6 (`calm`, avec la nouvelle sonde) et les commandes 7 et 8 (bridées, basse consommation). Les deux compléments de `prep-memoire` (`30de245`, DEC-129), quand on voudra. **Pas encore écrits** : les bancs neufs et la plupart des compléments des 22 lignes de `docs/plan/P1-lots.md` §1.8 (`prep-image-par-image`, les neuf bancs de `ecs.md`, `prep-scene-fusion`, `prep-pistes`, `prep-commandes-recherche`, `prep-monde-cle`, `prep-panne-systeme`, `prep-durable-plateforme`…) : leurs fiches sont écrites, aucun dossier ne les porte dans `bench/`. Un seul banc à la fois sur la machine |
+| À part | DEC-098 : `tools/check-conformite.sh` traduit en anglais, **fusionné dans `develop`** (commit `2c570ad`). Puis le lot `lot/P1-conformity-script-fixes`, **fusionné dans `develop`** le 2026-11-17 (commit `3bd8267`, dernier commit du lot `869db8a`) : le contrôle environ trois fois plus rapide (mesure de l'auteur, machine occupée), `cfg_attr(…, allow(` vu, filtre de la section 2 ancré, « ok » par section, « lumen » dans un nom de fichier, extensions comptées en toute casse, lints du workspace hérités par chaque manifeste (paquet écrit sous toute forme), masquage des chemins de `measure.sh` pris à la lettre. Trois tours de relecture complète, le troisième sans bloquant ; **les dernières retouches (`869db8a`) n'ont pas été relues par un tour de plus** (204 cas d'essai rejoués, contrôles passés). Conformité : conforme avec remarques ; documents raccordés à la fusion. **Non corrigé** : un `#[expect(…)]` sans `reason` n'est pas refusé (laissé au lot LT). Puis le lot `lot/P1-conformity-quoted-names`, conduit par le mainteneur depuis Claude Code et **fusionné dans `develop`** (commit `c08076b`, parti de `58b3481` ; commits `aa6bfc5`, `3cb7095`, `78d163a`, `8692ebf`, `04eb7b7`) : le contrôle refuse un nom de table ou de clé entre guillemets qui compte (régression de `869db8a`). Trois tours de relecture complète, conformité avec remarques traitées ; **`04eb7b7` n'a pas été relu par un tour de plus** |
+
+Ce que P0 laisse : ses quatre lots et un lot de correction dans `develop` et dans `main`,
+CI verte (exécution 44014129258) ; le design `docs/design/workspace.md`, statut
+SOUMIS (amendement 1 pour le lot d'outillage LT, en attente du mainteneur) ; le rapport `docs/rapports/RAPPORT-P0.md`, dont le bloc « Validation » reste
+à remplir par le mainteneur. Les neuf questions du design de P0 sont tranchées (DEC-092
+à DEC-100) ; ce qu'elles laissent à faire est plus bas.
 
 **Le développement se fait sur la branche `develop` depuis le 2026-11-17 (DEC-089).**
 `main` est la branche de la CI : elle n'avance qu'à la fin d'un chantier, juste avant la
@@ -69,10 +111,10 @@ la seconde. Aucun écart plus petit ne se lit, et aucun choix ne repose sur un t
 Un seul gain du lot dépasse le bruit : les crates des scripts de build compilées sans
 optimisation (−29 % sur le build à froid de l'exemple).
 
-Choix sortis des mesures : éditeur de liens d'Apple, rien à configurer (`lld` ne lit pas le
-SDK de macOS 27) ; pas de Cranelift (nightly, plancher de CPU refusé, gain à froid non
+Choix sortis des mesures : éditeur de liens d'Apple, rien à configurer (`lld` ne lisait pas le
+SDK de macOS 27 en 1.99.1 ; en 1.100.0, un programme d'essai lie, `bench/resultats/P1/lieurs-1.100.txt`, gain à chiffrer en P1 ; ce fichier est un essai, pas une mesure : à retirer selon DEC-131, par le mainteneur) ; pas de Cranelift (nightly, plancher de CPU refusé, gain à froid non
 établi, perte en incrémental sur la charge du moteur) ; aucune liaison dynamique activée ;
-profil dev inchangé sauf les crates des scripts de build ; toolchain épinglée à 1.99.1 ;
+profil dev inchangé sauf les crates des scripts de build ; toolchain épinglée à 1.99.1 en P0, à 1.100.0 depuis P1 (DEC-118) ;
 seul le plancher `apple-m1` activé. Détail, commandes et commits :
 `bench/temps-de-build/README.md` et
 `docs/design/workspace.md`, §3.5.
@@ -163,8 +205,8 @@ et `cargo test` sur le build instrumenté, sans quoi il n'est jamais compilé ni
 | Porte | État | Ouverte par |
 |-------|------|-------------|
 | Lancement de P0 | **franchie** le 2026-11-16 | le mainteneur |
-| STOP-P0 | fermée | l'accord du mainteneur sur `docs/rapports/RAPPORT-P0.md` |
-| STOP-design P1 | fermée | sept designs à produire |
+| STOP-P0 | **franchie** le 2026-11-17 | le mainteneur, par sa réponse au questionnaire (DEC-091) |
+| STOP-design P1 | **franchie** le 2026-11-19 : les huit designs portent `Statut : VALIDÉ` | le mainteneur, par questionnaire (DEC-225) |
 | toutes les suivantes | fermées | — |
 
 ## Chantiers
@@ -173,21 +215,28 @@ Légende : `—` pas commencé · `B` brouillon · `S` soumis · `V` validé · 
 
 | # | Chantier | Specs | Références Trillion3D | Designs | Validation designs | Code | Mesures | Rapport | Validation chantier |
 |:---:|----------|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| P0 | Squelette | B (1) | — | 1, BROUILLON (`workspace.md`) | sans objet (DEC-013) | les 4 lots fusionnés dans `develop` | C-1 publié (`bench/resultats/P0/`) | déposé (`RAPPORT-P0.md`) | — |
-| P1 | Cœur | B (5) | 2 | — (0/7) | — | — | — | — | — |
+| P0 | Squelette | B (1) | — | 1, SOUMIS (`workspace.md`, dont l'amendement 1 attend le mainteneur) | sans objet (DEC-013) | les 4 lots fusionnés dans `develop` | C-1 publié (`bench/resultats/P0/`) | déposé (`RAPPORT-P0.md`) | accord du mainteneur le 2026-11-17 (DEC-091) |
+| P1 | Cœur | B (11 en entrée, dont 8 relues et corrigées pour P1 : étape 1 faite) | 2 | S (7/7 soumis le 2026-11-17, relus deux fois par la conformité et corrigés, amendés trois fois depuis ; `scene.md` repasse devant le mainteneur, DEC-219) | aucun validé | — | 13 bancs préparatoires mesurés | — | — |
 | P2 | Couche GPU et présentation | B (4) | — | — (0/4) | — | — | — | — | — |
 | P3 | Renderer et niveaux de rendu | B (3) | 3 | — (0/4) | — | — | — | — | — |
 | P3b | Premier éditeur | B (2), lecture à compléter | 2 | — (0/2) | — | — | — | — | — |
-| P3c | Image complète | — (1 à écrire) | 2 | — (0/3) | — | — | — | — | — |
+| P3c | Image complète | — (1 à écrire, plus l'étude `etude-rendu.md`) | 2 | — (0/4) | — | — | — | — | — |
+| P3d | Personnages (DEC-159) | — (études d'entrée) | 2 | — (0/2) | — | — | — | — | — |
 | P4 | Assets | B (2) | 2 | — (0/2) | — | — | — | — | — |
 | P5 | Physique | B (1) | — | — (0/1) | — | — | — | — | — |
 | P6 | Monde | B (1) | 1 | — (0/1) | — | — | — | — | — |
-| P6b | Animation, audio, interface des jeux | B (2) | 2 | — (0/2) | — | — | — | — | — |
-| P7 | Code de jeu et application native | B (1) | 1 | — (0/2) | — | — | — | — | — |
+| P6c | Terrain et végétation (DEC-139) | — (1 à écrire) | 1 | — (0/2) | — | — | — | — | — |
+| P6b | Animation, particules, audio, interface des jeux | B (2), plus 1 à écrire (particules) | 3 | — (0/3) | — | — | — | — | — |
+| P6d | PNJ, navigation et foules (DEC-170) | — (étude d'entrée) | 4 | — (0/4) | — | — | — | — | — |
+| P6e | Séquenceur et film (DEC-182) | — (étude d'entrée) | — | — (0/3) | — | — | — | — | — |
+| P7 | Code de jeu et application native | B (1) | 1 | — (0/3) | — | — | — | — | — |
 | P8 | Éditeur complet et mode Play | B (1, partagée avec P3b) | 2 | — (0/2) | — | — | — | — | — |
-| P8b | Export web | sans objet | 1 | — (0/1) | — | — | — | — | — |
+| P8b | Export web | sans objet | 2 | — (0/2) | — | — | — | — | — |
 | P9 | Réseau | B (1) | — | — (0/1) | — | — | — | — | — |
+| P9b | Serveur de simulation et protocole | étude à écrire | — | — (0/1) | — | — | — | — | — |
+| P9c | Production virtuelle et grappes synchronisées (DEC-182) | — (étude d'entrée) | — | — (0/3) | — | — | — | — | — |
 | P10 | Rendu avancé | B (4) | 3 | — (0/4) | — | — | — | — | — |
+| P11 | Configurateurs, jumeaux numériques et revue (DEC-182) | — (étude d'entrée) | — | — (0/3) | — | — | — | — | — |
 
 Les 27 specs sont au statut BROUILLON : rédigées par des agents lecteurs, passées au
 contrôle automatique, **relues trois fois par des agents le 2026-11-16** (deux fois face
@@ -203,7 +252,7 @@ notions ; elles ne fixent aucun plafond (DEC-057) et leurs noms n'engagent pas l
 |-------|----------|----------|
 | Specs d'Unreal | un peu plus de 200 affirmations, dans le source d'Unreal 5.8 : cinq à huit par spec, les défauts graves et les chiffres d'abord | 6 fausses, une quinzaine imprécises : toutes corrigées, avec les défauts et les exigences qui s'appuyaient dessus. Aucun extrait de code ni nom de fichier d'Unreal ; les termes internes relevés sont remplacés par des descriptions neutres. |
 | Études de Trillion3D | environ 75 affirmations, dans le source de Trillion3D | 1 fausse, quelques imprécises : corrigées. Exigences reformulées en propositions ; ce qui vient d'Unreal est signalé dans chaque étude ; les limites du web sont devenues des règles de l'export. |
-| Stack imposée | résolue en entier hors du workspace : 820 paquets | aucune licence GPL ou LGPL imposée ; trois dépendances tiraient une licence refusée par DEC-061 : `rs-utcp` (écartée), `quinn` (option coupée), `kira` (en suspens, O-17) |
+| Stack imposée | résolue en entier hors du workspace : 820 paquets | aucune licence GPL ou LGPL imposée ; trois dépendances tiraient une licence refusée par DEC-061 : `rs-utcp` (écartée), `quinn` (option coupée), `kira` (écartée depuis, DEC-185 : le mélangeur est écrit sur `cpal`) |
 | Outillage | compilation, format, lints, tests, conformité, générateurs | tout passe ; les générateurs ne produisent aucun écart |
 
 ### Ce que la troisième revue a établi et corrigé
@@ -274,18 +323,18 @@ Manques trouvés par la troisième revue, annoncés depuis en section 15 des spe
 
 ## Designs
 
-Trente-sept designs à produire.
+Soixante designs : les trente-sept d'avant, plus deux en P3d, quatre en P6d, trois en P6e, trois en P9c et trois en P11, plus `lumiere-indirecte.md` (P3c), `terrain.md` et `vegetation.md` (P6c), `particules.md` (P6b), `modeles-ia.md` (P8c), `serveurs.md` (P9b) `mecaniques-de-jeu.md` (P7) et `export-web-webgpu.md` (P8b, DEC-215).
 
 | Design | Chantier | Statut | Crates qu'il débloque |
 |--------|:---:|:---:|-----------------------|
-| `workspace.md` | P0 | — | `t3dd_profiling` (dispensée de la porte, DEC-013) |
-| `core.md` | P1 | — | `t3dd_base`, `t3dd_math`, `t3dd_alloc`, `t3dd_engine` |
-| `ordonnanceur.md` | P1 | — | `t3dd_topology`, `t3dd_tasks` |
-| `ecs.md` | P1 | — | `t3dd_ecs`, `t3dd_ecs_macros`, `t3dd_reflect`, `t3dd_reflect_macros` |
-| `scene.md` | P1 | — | `t3dd_scene` |
-| `frame.md` | P1 | — | `t3dd_frame` |
-| `commandes.md` | P1 | — | `t3dd_command`, `t3dd_command_macros`, `t3dd_cli`, `t3dd_mcp`, `t3dd_utcp` |
-| `reglages.md` | P1 | — | `t3dd_settings` |
+| `workspace.md` | P0 | S (amendement 1) | `t3dd_profiling` (dispensée de la porte, DEC-013) |
+| `core.md` | P1 | S | `t3dd_base`, `t3dd_math`, `t3dd_alloc`, `t3dd_engine` ; demandées par le design : `t3dd_collections`, `t3dd_journal`, `t3dd_module`, `t3dd_project` |
+| `ordonnanceur.md` | P1 | S | `t3dd_topology`, `t3dd_tasks` |
+| `ecs.md` | P1 | S | `t3dd_ecs`, `t3dd_ecs_macros`, `t3dd_reflect`, `t3dd_reflect_macros` |
+| `scene.md` | P1 | S (repasse devant le mainteneur, DEC-219) | `t3dd_scene` |
+| `frame.md` | P1 | S | `t3dd_frame` |
+| `commandes.md` | P1 | S | `t3dd_command`, `t3dd_command_macros`, `t3dd_cli`, `t3dd_mcp`, `t3dd_utcp` ; demandée par le design : `t3dd_link` |
+| `reglages.md` | P1 | S | `t3dd_settings` ; demandée par le design : `t3dd_settings_macros` (`reglages-L2`) |
 | `gpu.md` | P2 | — | `t3dd_gpu`, `t3dd_gpu_metal`, `t3dd_gpu_vulkan`, `t3dd_gpu_d3d12` |
 | `render-graph.md` | P2 | — | `t3dd_render_graph` |
 | `shaders-et-pipelines.md` | P2 | — | `t3dd_shader` |
@@ -297,27 +346,50 @@ Trente-sept designs à produire.
 | `interface-de-jeu.md` | P3b | — | `t3dd_ui` |
 | `editeur.md` | P3b | — | `t3dd_editor` |
 | `ombres.md` | P3c | — | `t3dd_shadows` |
+| `lumiere-indirecte.md` | P3c | — | `t3dd_indirect` (DEC-138) |
 | `ciel-et-atmosphere.md` | P3c | — | `t3dd_sky` |
 | `image-finale.md` | P3c | — | `t3dd_final_image` |
+| `peau-et-yeux.md` | P3d | — | `t3dd_skin` (DEC-159) |
+| `cheveux-et-tissu.md` | P3d | — | `t3dd_hair` (DEC-159) |
 | `assets.md` | P4 | — | `t3dd_asset`, `t3dd_import`, `t3dd_cook` |
 | `io-et-streaming.md` | P4 | — | `t3dd_io`, `t3dd_streaming` |
 | `physique.md` | P5 | — | `t3dd_physics` |
 | `monde.md` | P6 | — | `t3dd_world` |
+| `terrain.md` | P6c | — | `t3dd_terrain` (DEC-139) |
+| `vegetation.md` | P6c | — | `t3dd_vegetation` (DEC-139) |
 | `animation.md` | P6b | — | `t3dd_animation` |
 | `audio.md` | P6b | — | `t3dd_audio` |
+| `particules.md` | P6b | — | `t3dd_particles` (DEC-139) |
+| `navigation.md` | P6d | — | `t3dd_nav` (DEC-170) |
+| `foules-et-detail-ia.md` | P6d | — | `t3dd_crowd` (DEC-170) |
+| `decision-et-perception.md` | P6d | — | `t3dd_ai` (DEC-170) |
+| `pnj-langage.md` | P6d | — | `t3dd_npc_language` (DEC-170 ; code après P8c) |
+| `sequenceur.md` | P6e | — | `t3dd_sequencer` (DEC-182) |
+| `rendu-film.md` | P6e | — | `t3dd_film` (DEC-182) |
+| `sorties-et-couleur.md` | P6e | — | `t3dd_film_output` (DEC-182) |
 | `code-de-jeu.md` | P7 | — | `t3dd_game`, `t3dd_hot_reload`, `t3dd_wasm_host` |
 | `application-native.md` | P7 | — | `t3dd_bundle` |
+| `mecaniques-de-jeu.md` | P7 | — | une crate par mécanique, à fixer par le design (DEC-205) |
 | `editeur-complet.md` | P8 | — | `t3dd_editor_tools` |
 | `mode-play.md` | P8 | — | `t3dd_editor_protocol`, `t3dd_player` |
 | `export-web.md` | P8b | — | `t3dd_export_web` |
+| `export-web-webgpu.md` | P8b | — | `t3dd_export_webgpu` |
+| `modeles-ia.md` | P8c | — | à fixer par le design |
 | `reseau.md` | P9 | — | `t3dd_net`, `t3dd_replication` |
+| `serveurs.md` | P9b | — | à fixer par le design (serveur de simulation, protocole avec Trillion3D Server, DEC-137) |
+| `grappes.md` | P9c | — | `t3dd_cluster` (DEC-182) |
+| `suivi-et-temps.md` | P9c | — | `t3dd_tracking` (DEC-182) |
+| `video-professionnelle.md` | P9c | — | `t3dd_video_io` (DEC-182) |
 | `geometrie-virtualisee.md` | P10 | — | `t3dd_virtual_geometry` |
 | `ombres-virtuelles.md` | P10 | — | `t3dd_virtual_shadows` |
 | `illumination-globale.md` | P10 | — | `t3dd_gi` |
 | `texturing-virtuel.md` | P10 | — | `t3dd_virtual_texture` |
+| `configurateurs.md` | P11 | — | `t3dd_configurator` (DEC-182) |
+| `jumeaux-numeriques.md` | P11 | — | `t3dd_twin` (DEC-182) |
+| `revue-et-maquettes.md` | P11 | — | `t3dd_review` (DEC-182) |
 
 Chaque crate a un chantier et un design : le contrôle de conformité refuse tout code
-dans une crate dont le design n'est pas validé. Soixante-deux crates, toutes vides.
+dans une crate dont le design n'est pas validé. Soixante-deux crates, toutes vides (`tools/crates.tsv`). Les designs en demandent vingt-six de plus, qui s'y ajouteront quand leur design sera rédigé ou validé : six demandées par les designs de P1 (`t3dd_collections`, `t3dd_journal`, `t3dd_module`, `t3dd_project`, `t3dd_link`, `t3dd_settings_macros` par `reglages-L2`) et vingt par les chantiers suivants (`t3dd_indirect`, `t3dd_particles`, `t3dd_terrain`, `t3dd_vegetation`, `t3dd_skin`, `t3dd_hair`, `t3dd_nav`, `t3dd_crowd`, `t3dd_ai`, `t3dd_npc_language`, `t3dd_sequencer`, `t3dd_film`, `t3dd_film_output`, `t3dd_export_webgpu`, `t3dd_cluster`, `t3dd_tracking`, `t3dd_video_io`, `t3dd_configurator`, `t3dd_twin`, `t3dd_review`).
 
 ## Critères
 
@@ -357,73 +429,226 @@ Relevées le 2026-11-16 sur la machine de référence, après la relecture de co
 
 ## En attente du mainteneur
 
-Rien ici ne bloque P0 : l'agent qui conduit le chantier committe, fusionne, pousse
-`develop` et enchaîne les lots jusqu'à STOP-P0 (DEC-079, DEC-085, DEC-089). Le mainteneur
-s'est absenté dans la nuit du 2026-11-17, jusqu'au matin : aucune question ne lui est posée d'ici là, les
-choix faits sont listés plus bas (DEC-090). Les lectures et les choix
-d'agent qui attendaient ont été tranchés par le second questionnaire du 2026-11-16
-(DEC-084 à DEC-088). Une question nouvelle lui est posée par un questionnaire (DEC-088).
+Le 2026-11-19, le mainteneur a pris quatre décisions (DEC-219 à DEC-222). Ce qui suit ne
+bloque pas les bancs préparatoires ; ce qui bloque un design ou un lot est dit avec lui.
+Toute question nouvelle lui est posée par un questionnaire (DEC-088).
 
-- Quand il le veut, le lot 1 étant fusionné : ouvrir `tracy-profiler`, lancer l'exemple
+- Remplir le bloc « Validation » de `docs/rapports/RAPPORT-P0.md` : son accord est donné
+  et consigné (DEC-091), mais un agent n'écrit pas dans ce bloc.
+- Les 27 choix faits en son absence : relus le 2026-11-17, 25 gardés, deux changés (règle
+  des features écrite, DEC-117 ; passage à Rust 1.100, DEC-118).
+- Quand il le veut : ouvrir `tracy-profiler`, lancer l'exemple
   (`cargo run -p p0-profilage --profile profiling --features instrumentation --
   --wait-for-profiler-ms 20000`), connecter le profileur, et constater que les zones et
   le marqueur de frame s'affichent. La marche à suivre, avec ce qu'on doit voir, est
-  dans `docs/manual/profiling.md`. Tracy 0.14.1 est installé (voir le journal) ; un
-  agent a prouvé la connexion par des captures sans fenêtre, il ne juge pas de
-  l'affichage.
-- À la porte de P0, **quatre exceptions demandées pour les seuls builds instrumentés**
-  (`docs/design/workspace.md`, §5 et §13). `07-conventions-rust.md` n'admet un thread hors
-  de l'ordonnanceur que « listé dans un design validé », et ne prévoit aucune exception à
-  « pas de mutex sur le chemin d'une frame » ; le design de P0 n'a pas de porte de design
-  (DEC-013), donc rien n'est acquis : les trois threads que crée le client Tracy ; ses
-  verrous sur le chemin d'une frame (un par marque de fin de frame, quatre par zone GPU,
-  coût en temps non mesuré en P0) ; le client hors de l'ordonnanceur ; les threads de
-  travail de l'exemple. Recommandation : les admettre pour les builds instrumentés, jamais
-  dans un build publié ni dans un banc qui publie un chiffre.
-- À la porte de P0, **deux règles proposées par le design**, qu'un agent ne peut pas
-  écrire seul : les chiffres publiés d'allocations (C-2) et de comparaison (C-10) viennent
-  toujours de builds sans instrumentation ; aucune de nos crates n'a de script de build
-  sans justification dans son design (EX-12, BLD-F9).
-- À la porte de P0, relevé par les mesures du lot 3 : **l'exécutable `release` garde 68
-  chemins de fichiers sources**, dont 3 sous le dossier personnel de qui l'a construit
-  (`bench/resultats/P0/symboles-release-profiling.txt`). Aucun symbole du moteur n'y
-  reste, mais DEC-067 (code livré non lisible) n'est pas entièrement tenu, et le nom de
-  l'utilisateur partirait avec un build livré. Le profil `release` est imposé : la
-  correction (remplacer les préfixes de chemins au build, ou l'option `trim-paths`
-  annoncée stable en Rust 1.101) est à décider, pour le design `application-native.md` (P7).
-- À la porte de P0 : la décision DEC-045 sur la version expérimentale, sur les chiffres du
-  lot 3. Sur le squelette, elle ne gagne rien qui se lise : ni seule, ni avec le frontal
-  parallèle, ni avec Cranelift (−9 % à froid sur la configuration finale, dans le bruit ;
-  une perte en incrémental sur la charge du moteur, sur une seule paire de séries ; et il
-  refuse le plancher de CPU). Le canal stable est le défaut en vigueur, pas une décision
-  prise. Et la sélection du niveau de CPU au lancement, renvoyée à P7 (écart à T-BUILD-2).
-- À la porte de P0, relevé par la conformité du lot 3 : **la commande du banc est un
-  script bash** (`bench/temps-de-build/measure.sh` : verrou, attente d'une machine calme,
-  relevé des conditions), alors que DEC-010 dit que les outils s'écrivent en Rust. Il y a
-  un précédent, `tools/check.sh`. Ses conditions et ses réglages ne sortent qu'en texte, à
-  côté du JSON de l'outil (PIL-6, REG-10). Recommandation : porter cette logique dans
-  `cargo xtask build-time` en P1, quand le registre de commandes et de réglages existe ;
-  d'ici là, l'admettre comme l'est `tools/check.sh`.
-- À la porte de P0, deux points relevés par la conformité du lot 4 : `tools/check-conformite.sh`
-  est écrit en français depuis la préparation (identifiants, commentaires, messages), ce
-  que `07-conventions-rust.md` ne permet pas pour du code, et son en-tête dit encore
-  « autorisées par le mainteneur » (dépassé par DEC-086) : le traduire en un commit dédié,
-  ou l'admettre ; et l'option de compilation qui isole un SDK propriétaire
-  (`04-stack-imposee.md`) : une feature Cargo, ou un `cfg` de plateforme ?
-- Pour le brief de P1, relevé par la conformité du lot de correction : l'outil de mesure
-  laisse la couleur de ses builds à l'environnement. Quand elle est forcée
-  (`CARGO_TERM_COLOR=always`, le cas de la CI), le message d'erreur d'un build qui échoue
-  reprend les dernières lignes du journal avec leurs séquences de couleur. Imposer la
-  couleur des builds mesurés toucherait l'outil qui chronomètre : à trancher au design,
-  avant de reprendre les mesures en P1.
+  dans `docs/manual/profiling.md`.
+- **Code de P1, le 2026-11-20 au soir** : `core-L2` (`ac28f96`, `t3dd_math`) et `core-L3`
+  (`2273346`, `t3dd_alloc`) sont fusionnés et poussés. Chacun a passé trois tours de
+  relecture complète, la conformité et `tools/check.sh`. Amendements faits sans question
+  (DEC-233) : `core.md` 6 à 10 et `workspace.md` 6 et 7. Puis `core-LT2` (`7d6bcb3`, bancs
+  en Rust : `bench-runner`, mesure du temps de build en séries, un seul jeu de statuts de
+  sortie) est fusionné et poussé, après trois tours, la conformité et `tools/check.sh`. Puis
+  `core-L4` (`71aa1f7`, `t3dd_collections`), de même, avec `core.md` amendements 11 et 12 et
+  `workspace.md` amendement 8. Puis `core-LT2b` (outillage : compilateur C d'Android en CI,
+  `bench-runner` portable, pression thermique lue sous Linux et Android), de même, avec
+  `workspace.md` amendements 9 à 12. Puis `core-L5` (`0ae89fa`, `t3dd_journal`), de même, avec
+  `core.md` amendements 13 et 16 et `frame.md` amendement 1 ; la façade (L7) devra appliquer
+  les réglages du journal avant de créer les fils du moteur. Puis `ordonnanceur-L0` (`4051b3f`,
+  manifestes de `t3dd_topology` et `t3dd_tasks`), propre dès le premier tour, conformité et
+  `tools/check.sh` passés. Règle née de ce lot : DEC-234 (un lot n'écrit dans un manifeste
+  que les dépendances que son code emploie ; `ordonnanceur.md` amendement 2, `frame.md`
+  amendement 2). Puis `frame-L0` (`003c4be`, `t3dd_frame` déclaré : options et modules), un
+  tour, conformité et `tools/check.sh` passés ; `frame.md` amendement 3 donne l'armement du
+  réveil au repos à frame-L5. Puis `core-L8` (`414d981`, `t3dd_project` : création d'un projet,
+  liste des modules, marque de build, git), après trois tours, la conformité (amendement 17)
+  et `tools/check.sh` ; amendements `core.md` 14 (points 1 à 23) et 17. Les corrections du
+  tour 3 et de la conformité n'ont pas eu de tour de plus.
+  Puis `ecs-L1` (`f92a8ea`, `t3dd_reflect` : la réflexion), après trois tours, la conformité
+  (amendement 5) et `tools/check.sh` ; amendements `ecs.md` 2 à 5, `core.md` 15. En cours :
+  - état au 2026-11-23, en relecture complète (amendements `ecs.md` 9 à 12, `commandes.md` 5
+    et 6, `reglages.md` 4 et 5, `ordonnanceur.md` 5, `core.md` 20) :
+    - `ecs-L2` (dérivation `#[derive(Reflect)]`) : **fusionné** après trois tours et la
+      conformité (amendements `ecs.md` 9, 13, 14 ; `core.md` 20) ; la seconde passe `ecs-L2b`
+      (attributs `untrusted`, `trusted`, `path`, mots des drapeaux du catalogue) part dès la
+      fusion de `commandes-L1` ;
+    - `ecs-L3` (le monde) : **fusionné** après trois tours et la conformité (amendements
+      `ecs.md` 11, 12, 15, 16) ; à `ecs-L6` : prendre le compteur d'emprunt des dispositions une
+      fois par nœud (T-ECS-1), non une fois par tâche (amendement 15) ;
+    - `web-target` (crates centrales pour le navigateur ; `core.md` amendement 21) : **fusionné**
+      après deux tours et la conformité (trois mineurs corrigés) ; à trancher en P8b : avant
+      toute source donnée par l'hôte, la date (1970) est marquée `given` comme une vraie date ;
+      `tools/check.sh web-target` demande la cible web sur le compilateur épinglé ;
+    - `scene-L1` (format et migration) : **fusionné** (`9533ad84`) après trois tours et trois
+      passages de conformité (`scene.md` amendements 5 à 9) ; la dernière correction (quelques
+      lignes, `rename`) relue par l'agent qui conduit ; `ecs-L2b` écrira les infinis et le lecteur
+      de valeurs réutilisable (`ecs.md` amendement 17) ; le test qui relit `inf` dans un composant
+      va au premier lot de la scène fusionné après `ecs-L2b` ;
+    - `scene-L0` (squelette de `t3dd_scene`) : **fusionné** après un tour propre et la
+      conformité (`scene.md` amendements 3 et 4) ; clippy passe avec et sans `engine` (lancé à
+      la main) ; `scene-L1` (format et migration) en écriture ; à faire par le prochain lot d'outillage
+      (`core-LT`) : une étape de `tools/check.sh` qui construit `t3dd_scene` sans `engine` ;
+      `scene-L1` et `scene-L8` ferment derrière `engine` leurs sous-modules qui ont besoin du
+      moteur ;
+    - `reglages-L1` (`t3dd_settings`) : **fusionné** après trois tours et deux passages de
+      conformité (amendements `reglages.md` 3 à 10, `core.md` 22) ; `SettingsRegistry::schema`
+      reste à écrire ; `reglages-L2` (macros) : **fusionné** (`cab93966`) après trois
+      tours et la conformité (`reglages.md` amendements 11 et 12) ; les tests des refus, ajoutés
+      après la conformité, relus par l'agent qui conduit ; `reglages-L3`, `L4`, `commandes-L2` et
+      `core-LT3` attendent `commandes-L1` ; `scene-L2` (document,
+      identités, index) en écriture ;
+    - `frame-L1` (temps et pistes) : **fusionné** après trois tours et la conformité (`frame.md`
+      amendements 4 à 6) ; à `frame-L6` : déclarer les réglages et cibles de l'horloge, et le test
+      d'une valeur relevée qui attend le rechargement de l'anneau ;
+    - `commandes-L1` : **fusionné** (`c521b4bf`) après trois tours et neuf passages de
+      conformité ; les points de reprise appartiennent à un processus (`commandes.md` amendements
+      14 à 19 : prise unique, récolte qui lit avant de verrouiller et retient, rejeu qui repose
+      toutes les lectures, points sans fiche ni copie) ; la dernière correction relue par l'agent
+      qui conduit ; à vérifier sous Windows : renommer un fichier tenu garde-t-il son verrou ;
+    - `ecs-L2b` (attributs `untrusted`, `trusted`, `path`, infinis gardés depuis une scène, lecteur
+      réutilisable sans allocation, `#[reflect(crate = "…")]`) : **fusionné** (`2ca57588`) après
+      deux tours et la conformité (`ecs.md` amendement 18) ; la dernière correction (`super` après
+      un `self` en tête du chemin) relue par l'agent qui conduit ;
+    - `commandes-L2` (macros `#[command_set]`, `#[command_args]`, `#[command_result]`,
+      `#[event_topic]` ; les 44 commandes du socle déclarées par la macro, identiques au
+      caractère près ; grammaire en `const fn` ; `phase` d'un geste vérifiée ; bornes de la
+      réflexion nommées par une constante) : **fusionné** (`aaa2c421`) après trois tours, la
+      conformité et la relecture de ses corrections (`commandes.md` amendements 20 à 23,
+      `ecs.md` amendement 19) ; `reglages-L4` peut partir ;
+    - en écriture depuis la fusion de `commandes-L1` : `reglages-L3` (fichiers de réglages ; ajoute `t3dd_command`, `toml_edit`, `zmij` à son
+      manifeste, DEC-234) ; `ordonnanceur-L3` (graphe ; `ordonnanceur.md` amendement 12) ;
+    - `ordonnanceur-L2` (noyau d'exécution) : **fusionné** (`c11bfd30`) après trois tours et huit
+      passages de conformité ; protocole de recherche et de sommeil écrit une fois
+      (`ordonnanceur.md` amendements 9 à 11), modèle loom fidèle, un scénario ciblé par mécanisme ;
+      la dernière correction (une barrière à l'armement d'une échéance) relue par l'agent qui
+      conduit ; `ordonnanceur-L3` (graphe) en écriture, `ordonnanceur-L4` attend `commandes-L1` ;
+    - `scene-L2` (document, identités, index) : trois tours faits (`scene.md` amendements 10 à
+      12), corrections du tour 3 en cours, puis conformité ;
+  - `core-L8-fix` : **fusionné** (`614e9d39`) après trois tours et la conformité. Le test
+    `a_creation_of_the_same_game_running_is_refused` est rendu déterministe (sous macOS, un
+    programme lancé au même instant héritait un moment du fichier verrou fermé sans être
+    effacé) ; une faille rare du moteur corrigée (`core.md` amendement 23) : une création
+    vérifie que le chemin désigne toujours son fichier verrou et recommence sinon ; un volume
+    qui ne verrouille pas envoie la copie à l'écart ; Windows (partage, accès refusé) relu sur
+    la doc de std, **pas compilé sur la machine** : la CI Windows de la fin du chantier sera son
+    premier passage ;
+  - tests de `t3dd_tasks` (`tests/l2_probe.rs`) trop lents sous forte charge : un défaut du
+    moteur (le démarrage attendait des workers de service sans cœur), corrigé dans
+    `ordonnanceur-L3` (amendement 17), pas encore fusionné ;
+  Puis `ordonnanceur-L1` (`dc047a1`, `t3dd_topology` : lecture du processeur), après trois tours,
+  la conformité (amendement 4, `core.md` 18) et `tools/check.sh` ; le code Linux, Android et
+  Windows n'est pas compilé sur la machine de mesure. Le 2026-11-23, la limite hebdomadaire
+  d'`opus` a coupé les agents ; l'agent qui conduit a fini une correction de quatre lignes et le
+  règlement d'un conflit, relus ensuite par un agent `opus`. Au lot LT suivant : `bench-runner`
+  et `bench/prep-ordonnanceur` prennent `t3dd_base::noise` (règle du bruit, quartiles, `real`).
+  Reports écrits : test du code machine des maths à `core-L9` (amendement 7) ; gain du min et
+  du max sans NaN sur x86 à la remesure de L9.
+  Report de `core-LT2` (`workspace.md` amendement 7, point 4) : la partie « machine » de
+  `bench-runner` (verrou dans `/tmp`, date par le programme `date`, pression thermique lue sous
+  macOS seulement) : faite par `core-LT2b`, sauf la liste des processus et la charge hors
+  macOS (`ps`), reportées à une passe LT suivante par `sysinfo` (`workspace.md` amendement 10).
+- **Code de P1, le 2026-11-20** : quatre lots fusionnés et poussés. `core-L0` (`efc21dd`) et
+  `core-L0b` (`be3cfe8`) sont les clés des dépendances. `core-LT1` (`c9e3821`) est l'outillage :
+  graphe des crates, features de plateforme, `target-check`, profileur à la demande.
+  `core-L1` (`7645c7b`) est `t3dd_base`. Chacun a passé trois tours de relecture complète, la
+  conformité et `tools/check.sh` ; le test d'horloge entre fils passe aussi en release.
+  Amendements validés : `core.md` 4 et 5 (DEC-229, DEC-230), `workspace.md` 3 à 5 (DEC-229,
+  DEC-231, DEC-232). En cours :
+  - `core-L2` (`t3dd_math`, rebasé pour compiler) ;
+  - `core-L3` (`t3dd_alloc`) ;
+  - `core-LT2` (bancs en Rust).
+  Les étapes `web-target` et `mobile-targets` ne contrôlent rien tant qu'aucune crate ne porte
+  `kind = "socle"` ni `web-target = true`. Une étape de tests en release est demandée au lot LT
+  suivant.
+- **Code de P1, le 2026-11-19 au soir** : la série de nuit tourne (lancée par l'agent à
+  20 h 14, arbre `mesures-p1`) ; aucun cargo pendant ce temps. Cinq lots sont écrits sans
+  compilation, chacun sur sa branche : `core-L0` (relu, conformité : fusionnable),
+  `core-L0b` (relu, conformité : fusionnable ; puis `libm`, `kira` et `joltc-sys` retirés),
+  `core-L1` (`t3dd_base`, avec les erreurs de l'amendement 2), `core-L2` (`t3dd_math`, sur
+  `libm`), `core-LT1` (contrôle du graphe des crates). Après la série : résolution et
+  `cargo deny` dans un projet d'essai, `tools/check.sh`, relecture complète des trois derniers,
+  puis fusions dans l'ordre L0, L0b, L1, LT1, L2. Amendements nés des lots : DEC-226, DEC-227.
+- **Porte STOP-design de P1 : franchie le 2026-11-19** (DEC-225, les huit designs validés).
+  Les points « à trancher par la mesure » gardent leur défaut jusqu'à leur mesure ; une mesure
+  qui donne tort au défaut se reporte par amendement. Deux budgets des commandes sont manqués
+  aujourd'hui (5 µs pour le réveil, 100 µs pour la latence ; mesures chargées : 11,8 µs et 123 à
+  311 µs) : s'ils le restent au calme, ils reviennent au mainteneur avec la mesure.
+- **Ce qui attend la mesure de cette nuit** (2026-11-19 ; seuls `prep-commandes-reveil` et
+  `prep-ordonnanceur` sont mesurés, commandes 5 à 7 puis la 8 au matin) : la question 7 de
+  l'ordonnanceur (la lecture de « quatre pas dans le bruit » contre la règle commune,
+  `ordonnanceur.md`), le budget de 5 µs du côté du réveilleur (`prep-commandes-reveil`, fiche
+  de `commandes.md`) et la forme de la socket de l'hôte (`prep-commandes-socket`, dont la
+  forme A attend sa correction).
+- Lectures des architectes à confirmer à la représentation de leur design (report des
+  réponses, 2026-11-17) : « ajuster module par module » (DEC-113) = changer la marque d'un
+  module dans le projet, et non une option par préparation (`core.md` §3.2,
+  `commandes.md` §3.2.3) ; la marque à trois valeurs `all`, `test`, `development`, conçue
+  pour servir DEC-113 ; le stockage de l'ECS : un tour d'amélioration de notre rangement,
+  puis `hecs` pris s'il reste plus rapide au-delà du bruit sur une opération courante, sans
+  seuil de 10 % ni de 25 % (DEC-128 lue avec DEC-130, qui amende DEC-114), notre stockage
+  gardé sinon (`ecs.md` §10) ; le contrôle des valeurs en dur bloquant dès son
+  entrée, sans période d'avertissement (`reglages.md` §3.15) ; le nom du module de lumière
+  indirecte laissé à `illumination-globale.md`, et un projet créé avant P10 qui ne l'a pas
+  (`core.md` §3.2) ; les fondus de l'interpolation laissés en pas, donc deux fois plus courts
+  à 120 (`frame.md`) ; la durée de rattrapage de 67 ms, reprise de Trillion3D, d'origine non
+  établie (`frame.md` §9).
+- **Mode basse consommation** : pendant la partie E de `prep-ordonnanceur`, il le bascule
+  lui-même quand l'agent le lui demande.
+- Tout est relu : les amendements de la passe de cohérence du 2026-11-19 (`fbc4886`,
+  `2fac2a7`, `7875b83`, `11d31d1`, puis `67ce740`, `40f6081`, `1dfc499` après deux
+  contre-relectures) ont reçu une dernière lecture « prêt ». La lecture de conformité courte qui suivait le report des réponses du
+  mainteneur a été faite (`154fa75`) : les retouches plus anciennes sont relues.
+- Points ouverts, écrits, à régler dans les lots : le lot L0 de `core.md` remplace, et ne
+  redéclare pas, les clés que le `Cargo.toml` racine porte déjà (`serde`, `clap`, `rmcp`,
+  options contraires au §10 de `commandes.md`), et retire `schemars`
+  (tranché : hors du moteur, voir plus haut) ; `commandes.md` n'offre pas encore de quoi réserver la table
+  d'attente d'une piste (repli écrit dans `frame.md` §13) ; `examples/p1-simulation` appartient à `core-L7`, qui crée vides les fichiers des autres lots
+  (`docs/plan/P1-lots.md`) ; le vidage des modules au
+  nœud S5 se fait dans un nœud exclusif.
+- Choix faits par l'agent qui conduit pendant l'accord des designs, à relire à la porte :
+  une seule copie de secours, au socle (`commandes.md` §3.4.1), que les réglages et la
+  scène emploient ; `scene.changes.clear` est la seule commande `destroy` de P1, sous
+  confirmation, et `history.clear` se récupère ; aucune commande de P1 ne déplace ni ne
+  renomme les fichiers d'un document (renvoyé à P4 avec la suppression) ; un seul lecteur
+  de valeurs par la réflexion ; `xtask/**` et `tools/check.sh` à un seul lot d'outillage ;
+  les noms repris d'une autre bibliothèque ou trop proches d'Unreal remplacés par les
+  nôtres (table au §13 d'`ecs.md`) ; le graphe de service d'une piste installé par le
+  conducteur entre deux lots ; les essais compilés des architectes cités comme essais,
+  jamais comme mesures. Choix d'architectes consignés au §13 de leur design : angles en
+  degrés et unité déclarée par champ pour les arguments de commande ; toute écriture de
+  fichier garde la version précédente.
 - À la porte de chaque chantier : relire les crates-frontière que l'agent a inscrites
   (DEC-086) ; le rapport les cite, avec leur dossier. Aucune pour l'instant.
 - Plus tard : la mesure d'écart et la mesure de stabilité de l'image (O-18), à la porte
   de `image-finale.md` ; la référence, le rendu hors temps réel d'Unreal, s'essaie en P2.
 - Dans Trillion3D : terminer la correction et le renommage de ce qu'il tient d'Unreal,
   puis le signaler pour que les études soient remises à jour (T3D-11).
-- Plus tard : la question O-3, à trancher en arrivant à P6b ; la question O-17 (audio),
-  à la porte du design `audio.md`.
+- À retirer par le mainteneur (DEC-131) : `bench/resultats/P1/lieurs-1.100.txt`, un essai de
+  liaison avec Rust 1.100.0, pas une mesure.
+- Le dossier de build de 456 Mo (`bench/prep-commandes-mcp-liste/timed/target/`), entré dans
+  l'historique poussé de `develop` par la fusion `4979a19` (commit `a4bdae5`, retiré par
+  `ba26104`), reste dans l'historique : le dépôt est privé, on ne réécrit pas un historique
+  poussé (DEC-220).
+
+Ce que les décisions des 2026-11-17 et 2026-11-18 laissent à faire, sans attendre le mainteneur :
+
+| Décision | À faire | Où |
+|----------|---------|----|
+| DEC-098 | traduire `tools/check-conformite.sh` en anglais, dans un commit qui ne fait que cela, relu comme une livraison de code | **fait**, fusionné le 2026-11-17 (commit `2c570ad` ; deux commits : la traduction, puis les retouches de la relecture complète) |
+| DEC-094, DEC-100 | le contrôle « pas de script de build » dans `crate-graph` ; la commande du banc portée en Rust | lot d'outillage de P1, après amendement de `docs/design/workspace.md` |
+| lot `P1-prep-maths` | l'étape `bench` de `tools/check.sh`, écrite en avance, revient au lot LT ; `bench/shared` (`bench-runner` : état de la machine, verrou, attente du calme, conditions, masquage) recouvre le portage de `measure.sh` en Rust (DEC-100) : LT s'appuie sur lui ou l'absorbe ; `bench_projects` entre dans ce portage | lot d'outillage LT de `core.md` |
+| DEC-097 | remesurer la version expérimentale du compilateur avec du vrai code | rapport de P1 |
+| lot `P1-conformity-script-fixes` | reportés au contrôle de conformité : un `Cargo.toml` ou un `.cargo/config` dont le nom ne diffère que par la casse ; `lumens_gi` et ses voisins ; `include!` et `#[path]` vers un fichier non `.rs` ; les liens symboliques non lus ; le nom d'une crate (`name = "…"`, `tools/crates.tsv`) jamais passé au contrôle des noms ; les étapes de shader `mesh` et `task` ; la liste des langages généraux (`py`, `js`…) ; le contrôle des chemins locaux ; le nom de composant venu d'Unreal trouvé dans `core.md`, à ajouter à la liste du script. Puis, de sa conformité : refuser un `#[expect(…)]` sans `reason` (règle de `07-conventions-rust.md`), ou activer le lint `clippy::allow_attributes_without_reason` ; accepter `lints = { workspace = true }` et `lints.workspace = true` à la racine d'un manifeste ; étendre la liste des langages refusés aux langages de script courants, ou renommer le contrôle ; corriger le commentaire du statut 5 de `measure.sh` ; un seul jeu de statuts de sortie au portage en Rust. Puis, du lot `P1-conformity-quoted-names` : un workspace déclaré seulement par `[workspace.lints]` ou par une clé `workspace…` à la racine ; un en-tête écrit dans un texte sur plusieurs lignes ; une marque d'ordre des octets (BOM) en tête de manifeste. `tools/check-conformite.sh` (hors de sa section « Licences ») entre dans les fichiers du lot LT, dans `core.md` §14. Des bancs de P1 : les listes de variables qui changent un build, recopiées de `prep-maths` dans chaque banc avec un test d'égalité, à mettre en commun dans `bench/shared` ; le contrôle refuse le suffixe `_unchecked` même sur une fonction sûre d'une bibliothèque (`toml_parser::Raw::new_unchecked`), et prend le type `&'static mut` pour un `static mut` (contourné par un alias dans `prep-ecs`), à trancher. Du lot `P1-toolchain-1-100` : exiger `[lints.cargo] unused_dependencies = "deny"` dans les manifestes des bancs hors du workspace ; contrôler que chaque entrée de `[workspace.dependencies]` est citée par un design (le lint `unused_workspace_dependencies` est coupé) | lot d'outillage LT de `core.md` |
+| DEC-117, DEC-108 | le contrôle « une feature compile partout, sauf celle marquée propre à une plateforme » ; le contrôle des valeurs en dur, bloquant (`reglages.md` Q5) | lot d'outillage LT |
+| DEC-118 | Rust 1.100 : **fait**, lot fusionné (`51d4770`) ; l'outil de mesure n'a rien eu à changer ; reste : les chiffres de C-1 refaits | jamais pendant une mesure |
+| DEC-122 (remplace DEC-109) | rien n'est versé de la bibliothèque de maths de Trillion3D ; ses méthodes qui gagnent hors du bruit sont réécrites dans `t3dd_math` ; l'égalité au bit près avec le web passe à l'export | `core.md` §3.11 ; `export-web.md` (P8b) |
+| DEC-110, DEC-113, DEC-116 | exigences pour les designs à venir : la fenêtre des modules (`editeur.md`, P3b) ; les sorties « test » et « production » (`application-native.md`, P7) ; la cadence adaptée au web (`export-web.md`, P8b) | briefs de P3b, P7, P8b, à l'ouverture de leur chantier |
+| DEC-105 | chaque design de P1 dit ce que ses règles donnent sur une très petite et une très grosse machine ; aucun défaut dépendant du matériel n'est un nombre mesuré ici ; `reglages.md` propose le moyen de le faire tenir par la macro et par C-9 | secondes et troisièmes passes des designs de P1 faites ; à vérifier par la conformité de leurs amendements, en cours |
+| DEC-095, DEC-096 | chemins de sources du build livré ; sélection du niveau de CPU au lancement | design `application-native.md`, en P7 |
+| DEC-128 (lue avec DEC-130, qui amende DEC-114) | mesurer le second tour de `prep-ecs` (`cf32d12`), à un moment calme si possible ; `hecs` est pris sans revenir au mainteneur s'il est plus rapide au-delà du bruit sur une opération courante, sauf si une combinaison garde les gains des deux ; la taille des paquets, l'écriture suivie, la forme des marques et la forme B des vérifications se remesurent au même tour | `ecs.md` §10 et §13 ; `docs/plan/P1-bancs-preparatoires/ecs.md` |
+| DEC-129 | mesurer les deux compléments de `prep-memoire` (`30de245` : mimalloc 2 contre 3 au calme, délai de purge à zéro puis « coup de pouce ») ; corriger les retards de notre pool « à plat » face à `slotmap` (lecture de gros objets, numéro périmé) et les comparer par un banc, lu avec DEC-130 | `core.md` §6.7 ; `docs/plan/P1-bancs-preparatoires/core.md` |
+| DEC-130 | toutes les règles de bancs se lisent sans seuil relatif : l'option plus rapide au-delà du bruit de DEC-103 l'emporte, l'écart dans le bruit garde l'option en place et se remesure ; quand chaque option gagne sur un point, on les combine. Fait pour les designs et les fiches (`d1f8ce1`) et pour `prep-ordonnanceur` (`74d5c95`) ; `prep-ecs`, `prep-frame-attente` (A et D) et `prep-commandes-socket` (forme A) attendent leurs corrections : seuils retirés, règle de bruit commune, niveau de CPU lu sur la machine | fiches de `docs/plan/P1-bancs-preparatoires/` ; `bench/shared` (règle de bruit commune, `aa8f3ea`) |
+| DEC-142 | chaque technique qui dépend du matériel a tous ses chemins écrits, choisis au démarrage d'après les capacités lues (jamais d'après un nom de machine), compilés et validés à chaque contrôle ; une fonction que le matériel ne porte pas est bloquée et visible, jamais retirée | chaque design et chaque lot de P1, puis tous les chantiers ; à vérifier par la conformité |
+| DEC-148 | aucune plateforme n'est le cas général : la machine de mesure du moment ne sert qu'à mesurer, tout se lit sur le matériel au démarrage ; les trois backends graphiques s'implémentent en P2, Vulkan et D3D12 vérifiés en CI par des pilotes logiciels, l'interface des consoles écrite en P2 | chaque design (une colonne par plateforme) ; `gpu.md`, en P2 |
 
 ## Choix faits en l'absence du mainteneur
 
@@ -452,7 +677,7 @@ d'agent qui attendaient ont été tranchés par le second questionnaire du 2026-
 | 2026-11-17 | Les crates `cc`, `shlex` et `find-msvc-tools`, qui ne servent qu'aux scripts de build, passent à `opt-level = 0` en dev. C'est le seul changement de valeur du lot 3. | Mesure : −29 % sur le build à froid de l'exemple (`bench/resultats/P0/variantes/exemple-cold-cc-o0.json` contre `exemple-cold-temoin-2.json`). |
 | 2026-11-17 | Éditeur de liens d'Apple par défaut ; pas de Cranelift ; aucune liaison dynamique activée ; `debug = "line-tables-only"` gardé. | Mesures du lot 3 (`bench/temps-de-build/README.md`) : `lld` ne lit pas le SDK de macOS 27 ; Cranelift demande la nightly (DEC-045), refuse le plancher `apple-m1` et ne gagne rien en incrémental ; les autres écarts sont dans le bruit. Pratique des autres moteurs en Rust sous macOS : éditeur de liens du système. |
 | 2026-11-17 | Le mécanisme de sélection du niveau de CPU au lancement n'est pas livré en P0 : seul le plancher `apple-m1` est activé, et la recette d'un build au niveau de la machine est écrite. Recommandation du lot 3, à trancher en P7 : sur Apple, un seul exécutable au plancher et des noyaux choisis à l'exécution ; sur x86-64, un exécutable par niveau et un lanceur. | Brief P0, tâche 5 : « décrire le mécanisme de sélection ». Vérifié sur la machine : la détection à l'exécution répond juste sous macOS. C'est un écart à T-BUILD-2, déclaré dans le design. |
-| 2026-11-17 | La toolchain est épinglée à 1.99.1, la version de la machine de référence, et non à la stable du jour (1.100.0, sortie le 2026-11-12). | Brief P0, tâche 6. Cargo 1.100 change la disposition de son dossier de build, et les tests de l'outil de mesure n'ont tourné qu'avec 1.99 ; l'épinglage avance quand ils passent avec la nouvelle disposition, et les chiffres se refont alors. |
+| 2026-11-17 | **Remplacé par DEC-118 (1.100.0).** La toolchain est épinglée à 1.99.1, la version de la machine de référence, et non à la stable du jour (1.100.0, sortie le 2026-11-12). | Brief P0, tâche 6. Cargo 1.100 change la disposition de son dossier de build, et les tests de l'outil de mesure n'ont tourné qu'avec 1.99 ; l'épinglage avance quand ils passent avec la nouvelle disposition, et les chiffres se refont alors. |
 | 2026-11-17 | Pas de cache de build partagé entre arbres de travail pour l'instant. | Mesure du lot 3 : le premier build d'un arbre neuf coûte moins d'une seconde pour le moteur, quatre pour l'exemple. La question se repose en P1 et se tranche avant P2, à l'arrivée des grosses dépendances. |
 | 2026-11-17 | Le verrou « un seul banc à la fois sur la machine » est tenu par la commande du banc (`bench/temps-de-build/measure.sh`), qui refuse aussi de partir quand un compilateur ou une mesure tourne, attend une machine calme et relève les conditions. Ses seuils sont des réglages : charge totale 400 %, attente 600 s. L'outil `cargo xtask build-time`, lancé directement, ne tient que le verrou de son dossier de build. | `bench/README.md` : un seul banc à la fois ; relecture complète du lot 3. La limite de 400 % est un raisonnement (quatre cœurs sur douze), pas une mesure. |
 | 2026-11-17 | Les séries publiées ont été reprises après la correction du script du banc au second tour de relecture, qui changeait la règle d'attente : elles sortent de sa version `2f6a5f7`, lancée sur le commit `25c918e`. Elles n'ont **pas** été reprises après les trois retouches suivantes du script : le nettoyage du troisième tour (`e5d4741`), le verrou pour toute la machine, le refus quand l'outil de mesure tourne et la lecture des réglages (`46754db`), puis l'en-tête seul (`b9888dc`). Les variantes, qui portent les choix du lot, sortent elles des premières versions du protocole (sans attente, puis attente sur le seul processus le plus occupé) et n'ont pas été reprises non plus. | `docs/agents/mesures.md` : « un chiffre sorti d'un banc corrigé depuis ne se publie pas ». Deux comparaisons avec un faux `cargo`, pour une série lancée seule avec les réglages par défaut : le relecteur du troisième tour entre la version `2f6a5f7` et le nettoyage ; l'implémenteur entre la version `2f6a5f7` et la version finale, sur les trois mesures (statut, sorties, relevé, journal, commande reçue par `cargo`) : aucune différence. Aucune des 75 séries n'en chevauche une autre. Limites : la boucle d'attente n'a pas été comparée sous une charge au-dessus de la limite, et les scripts de comparaison ne sont pas versionnés. Pour les variantes : l'outil qui chronomètre n'a pas changé, et chaque variante a tourné à côté de son témoin. La règle prise à la lettre demande une reprise : une commande par série, si le mainteneur la veut (fiche du banc, « La règle et le choix »). |
@@ -496,3 +721,49 @@ d'agent qui attendaient ont été tranchés par le second questionnaire du 2026-
 | 2026-11-17 | Lot 3 de P0 fusionné dans `develop` (commit `f6f4eeb`). Relecture complète en trois tours, plafond atteint : 19 corrections, puis 16 (dont neuf défauts de la commande du banc, après quoi les dix séries concernées ont été reprises), puis 10 ; conformité sans écart bloquant, six corrections et sept remarques reprises. Contrôles repassés sur `develop` par `tools/check.sh`. C-1 : 0,110 s sur le squelette. Design `docs/design/workspace.md` en quatre passes, statut BROUILLON. |
 | 2026-11-17 | Rapport `docs/rapports/RAPPORT-P0.md` déposé. `develop` fusionnée dans `main` (commit `4f6499e`) et `main` poussée. CI de fin de chantier, exécution 44011310719 : **échec**. Neuf jobs sur douze passent (format ; conformité, licences et graphe ; avis de sécurité ; profil release et outil de mesure de bout en bout sur macOS, Ubuntu et Windows). Les trois jobs « lints, tests, documentation » échouent à l'étape des tests, sur un seul test de `xtask` : il cherche un texte nu dans le journal du build mesuré, alors que la CI active la couleur de Cargo (`CARGO_TERM_COLOR=always`), ce que les contrôles locaux ne font pas. Reproduit sur la machine de référence avec cette variable ; le reste de la suite y passe. |
 | 2026-11-17 | Lot de correction `lot/P0-test-couleur` fusionné dans `develop` (commit `044d406`) : le test de la mesure à froid de `xtask` passe `--color never` au build qu'il lit. Relecture complète en un tour (le nettoyage ramène la correction de 72 lignes à trois ; aucun défaut réel), conformité sans écart. `tools/check.sh` repasse en entier sur `develop`, puis ses tests et sa documentation avec `CARGO_TERM_COLOR=always`. L'outil de mesure est inchangé. |
+| 2026-11-17 | `develop` fusionnée une seconde fois dans `main` (commit `c544f6e`), `main` poussée. CI de fin de chantier, second passage (exécution 44014129258) : **elle passe**, douze jobs sur douze, sur macOS, Ubuntu et Windows ; le build instrumenté y est testé et la documentation construite sous Linux et Windows pour la première fois. Résultat écrit dans le rapport. **Arrêt à la porte STOP-P0** : le rapport, le design (BROUILLON) et les choix faits en l'absence du mainteneur l'attendent. |
+| 2026-11-17 | Retour du mainteneur. Questionnaire à la porte STOP-P0 : accord sur le rapport de P0 et lancement de P1 (DEC-091) ; les séries de C-1 ne sont pas reprises (DEC-092). P1 démarre par la relecture de ses specs. |
+| 2026-11-17 | Second et troisième questionnaires au mainteneur : les huit autres questions du design de P0 sont tranchées (DEC-093 à DEC-100). Exceptions de l'instrumentation admises pour les builds instrumentés ; deux règles écrites (chiffres publiés sans instrumentation, pas de script de build sans justification) ; chemins de sources et niveau de CPU renvoyés à P7 ; canal stable, version expérimentale remesurée en P1 ; `tools/check-conformite.sh` à traduire ; SDK de plateforme isolé par `cfg`, toute feature compile partout ; commande du banc à porter en Rust en P1. Règles, briefs de P1 et de P7 mis à jour. |
+| 2026-11-17 | Décision du mainteneur, sur sa propre question : chaque fonctionnalité du moteur est un module que le projet choisit ; non choisi, il n'est pas dans le jeu livré ; choisi mais éteint, il ne coûte rien (DEC-101). Règle écrite (`07-conventions-rust.md`, `AGENTS.md`), gabarit de design complété, briefs de P1 et de P7 mis à jour ; les architectes de `core.md` et de `commandes.md`, déjà au travail, en sont prévenus. Dernière spec relue et committée (`core-modele-objet`, pour `scene.md`). |
+| 2026-11-17 | Relecture de conformité des sept specs amendées pour P1 : à reprendre. Des commentaires du source d'Unreal rapportés, même reformulés ; trois listes de membres traduites dans l'ordre du code ; trois affirmations fausses ; des exigences qui tranchent une question. `tools/check-conformite.sh` ne voit rien de cela : il passe. Corrections renvoyées aux lecteurs, architectes prévenus, brief corrigé. Les commits fautifs sont locaux ; l'historique n'est pas réécrit, la correction vient par-dessus. |
+| 2026-11-17 | Designs `core.md` et `commandes.md` : premiers brouillons (BROUILLON), committés. `core.md` : le jeu dépend des modules qu'il choisit et les passe à la façade, par une liste générée et versionnée ; une durée de vie, un type pour la mémoire ; aucune crate-frontière demandée ; trois crates proposées. `commandes.md` : l'hôte ne parle qu'un fil interne sur une socket locale, MCP, UTCP et le terminal vivent dans le programme `t3dd` ; une déclaration par commande, la classe d'effet fixe le contexte ; commandes appliquées aux frontières de frame, rejouables ; une crate proposée, `schemars` non retenue pour nos crates. Relus par l'agent qui conduit et renvoyés à leurs architectes (douze points et l'accord entre les deux designs ; `tokio` dans l'hôte). Six bancs préparatoires demandés ; `prep-maths` lancé. Spec `core-modele-objet` corrigée après sa conformité ; second contrôle de conformité des huit specs lancé. |
+| 2026-11-17 | Décision du mainteneur (DEC-102) : une bibliothèque se choisit sur ce qu'elle sait faire, sa vitesse et la liberté d'en changer, pas sur la vitesse seule ; règles, gabarit et brief de P1 mis à jour. `core.md` et `commandes.md` : seconde passe committée (douze points repris, accord entre les deux designs, DEC-102 ; l'arène par tâche compilée dans un projet d'essai ; trois formes côté hôte à mesurer pour le point d'entrée). Second contrôle de conformité des huit specs : corrections committées. DEC-098 : script traduit, relecture complète en un tour sans défaut dû à la traduction ; retouches de texte renvoyées à l'implémenteur ; les défauts que le script avait déjà (lenteur, attributs d'échappement non vus, filtre non ancré) partent dans un lot suivant. Les quatre designs suivants sont lancés en parallèle. |
+| 2026-11-17 | Banc `bench/prep-maths/` écrit (branche `lot/P1-prep-maths`) avec la partie « machine » commune aux bancs en Rust (`bench/shared/`) ; essai à blanc passé, aucune mesure. Relecture complète lancée, en trois zones. Décision du mainteneur (DEC-103) : les bancs préparatoires de P1 se mesurent dès qu'ils sont prêts, même si d'autres sessions travaillent sur la machine ; chaque résultat le dit, charge relevée à l'appui, et un écart dans la dispersion ne tranche rien. |
+| 2026-11-17 | Lot `lot/P1-conformity-script-en` fusionné dans `develop` (commit `2c570ad`, DEC-098) : relecture complète en un tour, aucun défaut dû à la traduction, comportement inchangé prouvé par 88 cas rejoués ; conformité : conforme avec remarques ; contrôles passés sur le commit de fusion. Avant le push, l'historique local de `develop` a été nettoyé à la demande du mainteneur (DEC-104) : 27 commits deviennent 17, les specs n'y paraissent que dans leur état final, contenu final identique. Design `reglages.md` : premier brouillon committé (six sources dans un ordre fixe, profils choisis par sélecteur, lecture d'un réglage au prix d'une lecture de champ, trois moments de prise d'effet ; une crate demandée, `t3dd_settings_macros` ; un banc préparatoire demandé, `prep-reglages-formats`). |
+| 2026-11-17 | `develop` poussé (`d09dc89`), historique nettoyé (DEC-104), lot DEC-098 compris ; copie de secours locale supprimée. Design `frame.md` : premier brouillon committé (un conducteur qui ne bloque jamais et des données qui changent de propriétaire ; temps de simulation en entiers, indépendant de l'affichage ; la simulation s'endort quand rien ne change ; il tranche le point ouvert entre `core.md` et `commandes.md` : les arguments d'une commande envoyée par un système vivent dans un tampon par système ; un banc préparatoire demandé, `prep-frame-attente`). |
+| 2026-11-17 | Banc `prep-maths` : premier tour de relecture complète, en trois zones (six relecteurs). Défauts réels renvoyés à l'auteur, avant toute mesure : une candidate désavantagée par des appels indirects et par des constantes reconstruites dans la boucle, des formes qui ne font pas le même travail, des entrées de tailles différentes, des quaternions non unitaires en double précision qui faussaient l'exactitude publiée, une alternance qui ne changeait jamais de voisin, une comparaison Q-M1 entre précisions différentes, des variantes mesurées à des minutes d'écart, le dépôt voisin de Trillion3D écrit par `git status`, l'environnement de build non filtré ; plus le réglage qui applique DEC-103. Lot `lot/P1-conformity-script-fixes` lancé (vitesse, puis corrections de comportement). Design `ordonnanceur.md` : premier brouillon committé (notre propre boucle de workers, zéro allocation par tâche, essai à l'appui ; pas de portée : emprunts vérifiés à l'exécution ; 8 workers de frame et 4 de service, classe de qualité de service posée et relue par des bibliothèques à interface sûre ; aucune crate-frontière ; un banc préparatoire demandé, `prep-ordonnanceur`). Une autre session du mainteneur a déposé un audit de P0 dans `docs/audits/` (non suivi par git) : l'agent qui conduit P1 n'y touche pas. |
+| 2026-11-17 | Demande du mainteneur en lisant le brouillon de `ordonnanceur.md` : le nombre de cœurs doit être dynamique, on ne connaît pas les machines (DEC-105). Le brouillon comptait déjà les cœurs au démarrage, mais gardait un plafond tiré des puces Apple, ne suivait pas un changement en marche sans y être invité, et sa règle laissait sans emploi la plupart des cœurs d'une machine à deux cœurs rapides et huit lents, ou à trois niveaux. Design `ecs.md` : premier brouillon committé (`c10b979` : un magasin par type de composant, en Rust sûr ; détection de changement à trois niveaux sans passe périodique ; changements différés dans un ordre fixé sans clé fournie ; aucune crate-frontière). Architecte de `scene.md` lancé. |
+| 2026-11-17 | Relecture par l'agent qui conduit de `ordonnanceur.md`, `ecs.md`, `frame.md` et `reglages.md` ; contestations renvoyées, secondes passes lancées, troisième passe pour `core.md` et `commandes.md`. Trouvé à la jonction de trois designs : aucun ne disait comment une tâche obtient l'accès exclusif au monde sans que le conducteur bloque ; direction donnée (lot possédé, possession partagée du stockage prise à la construction des nœuds, nœud exclusif dans le graphe), essai compilé demandé. Autres points renvoyés : le travail de fond n'avait presque pas de cœurs (un seul worker sur une machine à un niveau, quatre cœurs lents pendant un écran de chargement ici) ; la boucle vectorisée marquait tout un bloc comme changé pour ceux qui la suivent ; un pas de retard ajouté à tout ce qui est simulé, et une interpolation de chaque objet à chaque image sur le processeur ; un registre de réglages écrit par plusieurs frontières en même temps ; des défauts calculés « à 60 Hz ». |
+| 2026-11-17 | Audit de P0 d'une autre session (`docs/audits/AUDIT-P0.md`, non committé) lu à la demande du mainteneur ; ses deux défauts rejoués et confirmés : le contrôle de conformité ne voit pas un `allow` placé dans un `cfg_attr` ; le masquage des chemins de `bench/temps-de-build/measure.sh` casse sur un `#` (conditions vides, mesure continuée) et masque trop sur un `.`. Troisième brèche trouvée en vérifiant : rien ne contrôle qu'une crate hérite des lints du workspace (toutes le font aujourd'hui). Les trois corrections sont ajoutées au lot `lot/P1-conformity-script-fixes`, en cours. |
+| 2026-11-17 | Secondes passes rendues et committées : `ordonnanceur.md` (`7a8bf74` : le nombre de workers est une règle jouée sur 22 machines simulées, d'un cœur à 128, conteneurs compris ; il suit le matériel en marche ; les workers de frame prennent le travail de fond quand aucune étape ne tourne ; la forme commune du monde pendant un pas — entrée possédée, nœuds exclusifs, pas réarmés — prouvée par un essai compilé de 1 400 pas, qui a aussi fait trouver et corriger une course), `reglages.md` (`89b2829` : un réglage dit s'il dépend du matériel, sinon il ne compile pas ; treize machines synthétiques pour C-9 ; un registre à un seul écrivain pour plusieurs mondes), `frame.md` (`55080b6` : plus de pas de retard ajouté, l'interpolation suit l'écran quel qu'il soit, l'interpolation du rendu sur la carte graphique, un lot de service à la place du travail chez le conducteur), `ecs.md` (`dca7ceb` : même monde quels que soient la taille des blocs et le nombre de workers, marquage des seules lignes réellement modifiées sur le chemin vectorisé, placement global affine, version par type). Troisièmes passes : `core.md` (`428e254` : plus de limite fixe de threads au journal, 0,1 réveil par seconde au repos au lieu de 11), `commandes.md` (`1125d30` : la frontière en nœuds du graphe, plusieurs pistes sans verrou, `serde_json` piloté par la réflexion). Design `scene.md` : premier brouillon committé (`26b08a8` : seul celui qui édite paie le document ; TOML 1.1 en forme canonique ; valeurs gravées ; identités par graine de session ; un seul mécanisme de composition, aucune surcharge perdue ; annulation d'un pas précis ; module au choix), relu et contesté. Tour d'accord final lancé entre les sept architectes. |
+| 2026-11-17 | Banc `prep-maths` : corrections du premier tour rendues par l'auteur (cinq commits sur `lot/P1-prep-maths`, essai à blanc passé, aucune mesure). Second tour de relecture complète lancé sur les seules corrections, en trois zones : nettoyage fait, recherche de défauts en cours. Zone commune (`bench/shared`, `tools/check.sh`) : la garantie « un seul banc à la fois » ne tenait pas face au banc de P0 (sous Unix, `cargo run` laisse sa place au programme lancé : plus aucun `cargo` à voir pendant la mesure) ; un outil vu après la mesure n'écartait pas le résultat ; l'étape `bench` passait quand les dépendances d'un projet ne se lisaient pas, quelle qu'en soit la raison. À corriger par l'auteur avant toute mesure. |
+| 2026-11-17 | Tour d'accord final des sept designs, rendu et committé design par design (BROUILLON). Tranché par l'agent qui conduit quand deux designs écrits en même temps disaient deux choses : « le pas a-t-il écrit ? » se lit par les versions de type du monde (`ecs.md`), pas par un compteur ; le lecteur de valeurs unique est un lecteur à événements sans `serde` dans `t3dd_reflect`, les adaptateurs `serde` ne servant qu'au JSON des commandes, et les réglages comme la scène ne tirent plus `serde` ; le nœud de projection de scène du lot de service ne reçoit aucune session prêtée, l'état d'une scène vit dans le monde de sa piste. Prouvé par un nouvel essai compilé de l'ordonnanceur (`chain-essai`, indicatif, machine chargée) : un pas se termine tôt à un nœud exclusif et les nœuds prêts s'enchaînent sur le même worker sans réveil. `scene.md`, seconde passe : un document a un seul écrivain (la frontière ou le nœud de projection de sa piste d'édition), ajouter un champ ne demande plus de version, `sync_all` sous macOS fait une vidange complète du disque (lu dans le source de la bibliothèque standard) |
+| 2026-11-17 | DEC-106, demande du mainteneur : jamais plus de cinq sous-agents en même temps. Écrit dans `docs/agents/README.md` et `CLAUDE.md` ; appliqué aussitôt (les contrôles de conformité des sept designs partent par vagues). Le mainteneur demande aussi l'arrêt à la fin de P1 : c'est la porte du chantier, inchangée. Banc `prep-maths` : second tour de relecture trié sur ses trois zones, corrections renvoyées à l'auteur en une fois (une candidate lisait 6 % d'octets en plus à cause d'un bourrage, des quaternions `f32` non unitaires se mêlaient à l'erreur publiée, le profil de compilation n'était pas épinglé, « un seul banc à la fois » ne tenait pas face au banc de P0) ; aucune mesure lancée |
+| 2026-11-17 | Relecture de conformité des sept designs, un agent par design, cinq sous-agents au plus à la fois : tous rendus « à reprendre », tous corrigés par leur architecte et recommittés (BROUILLON). Bloquants trouvés et levés : des actions sans commande dans `reglages.md`, `commandes.md`, `ecs.md` et `scene.md` (règle n°3) ; un nom de composant venu d'Unreal dans un exemple de `core.md`, déjà en ligne depuis le premier brouillon. Tranché par l'agent qui conduit : les noms repris tels quels d'une autre bibliothèque dans `ecs.md` prennent des noms à nous ; les essais compilés ne sont cités que comme preuve de faisabilité, jamais comme mesure, et leurs sources n'entrent pas dans le dépôt ; `xtask/**` et `tools/check.sh` ont un seul propriétaire, le lot d'outillage de `core.md` ; les demandes de bancs préparatoires entrent dans `docs/plan/P1-bancs-preparatoires/` ; à la naissance d'une piste, c'est le nœud des commandes globales qui fait résoudre ses réglages ; une seule copie de secours au socle pour toute écriture de fichier. Tour de clôture lancé, le dernier |
+| 2026-11-17 | Lot `lot/P1-conformity-script-fixes` livré (trois commits, base `d09dc89`) : le contrôle de conformité environ trois fois plus rapide (mesure de l'auteur, machine occupée), ses brèches fermées, et les trois défauts de l'audit de P0 corrigés (`allow` dans un `cfg_attr`, lints du workspace hérités par chaque manifeste, masquage des chemins de `measure.sh`). Non fait, reporté au lot d'outillage : le contrôle des chemins locaux, qui se déclencherait sur des données d'essai de `xtask`. Relecture complète en cours (nettoyage fait, recherche de défauts lancée) ; le mainteneur veut relancer un audit après sa fusion, à faire sur `develop`. Banc `prep-maths` : corrections du second tour rendues (`c022207`, `67ee291`, contrôles passés, essai à blanc seulement) ; troisième et dernier tour ouvert sur les seules corrections, nettoyage des trois zones fait |
+| 2026-11-17 | **Porte STOP-design de P1 atteinte : les sept designs passent à `SOUMIS`.** Avant cela, seconde lecture de conformité de chaque design sur ses corrections, puis une troisième et une quatrième sur les deux passages qui bougeaient encore : la copie de secours commune (`commandes.md` §3.4.1, reprise trois fois, confirmée prête) et le mécanisme des graphes (`ordonnanceur.md`, `frame.md`, `ecs.md`, ramené à une seule suite : compilé, lié, installé). Noms encore changés : `SystemNeed`, `write_queued_now`, `ValueToSerde`, `ParentLink`. La dernière lecture rendait « prêt à soumettre » avec quatre points ; trois sont corrigés sans nouvelle lecture (identité d'un monde réservée avant lui, plan nul pour tout nœud d'un module absent, tests rattachés au bon lot), le quatrième est devenu la forme retenue (le vidage des modules dans un nœud exclusif). Ce qui n'a pas été relu après sa dernière retouche, les points ouverts et l'état des mesures préparatoires (aucune faite) sont dans « En attente du mainteneur ». Présentation en mots simples : `docs/plan/P1-designs-en-mots-simples.md`. L'agent s'arrête sur les designs ; les bancs préparatoires et le lot de correction du script de conformité continuent |
+| 2026-11-17 | Réponses du mainteneur, par questionnaire, aux 41 questions des sept designs, aux lectures à confirmer et aux 27 choix faits en son absence : DEC-107 à DEC-119. Il valide chaque design après ses bancs préparatoires. Écarts au conseil : la bibliothèque de maths de Trillion3D versée dans le dépôt si elle gagne ; une fenêtre de l'éditeur pour choisir les modules ; aucun temps de compilation promis avant mesure ; la lumière indirecte active par défaut ; deux sorties « test » et « production » du jeu livré ; une bibliothèque éprouvée pour le stockage de l'ECS au-delà de 10 % de retard ; 120 pas par seconde, cadence adaptée à l'export web. Règles écrites : possession partagée d'infrastructure, features propres à une plateforme, l'outil de conformité seul à nommer Unreal. Audit de P0 de l'autre session supprimé à sa demande. |
+| 2026-11-17 | Conduite de P1 reprise dans OpenCode (`docs/plan/REPRISE-P1.md`), session principale sur Opus 5.5. Deux réponses du mainteneur : les sous-agents de code tournent sur Opus 5.5 (DEC-120) ; la relecture complète, qui ne tourne que dans Claude Code, y est lancée par le mainteneur sur un texte que l'agent lui donne (DEC-121). Lot `lot/P1-prep-maths` fusionné dans `develop` (commit `ecb70d1`) avec les phrases de documentation de sa conformité (`d02b84a`) ; `tools/check.sh` et `tools/check.sh bench` passent sur le commit du lot et sur celui de la fusion, dans des arbres propres ; `develop` poussée (`94137df`). Les architectes reportent les réponses dans les sept designs ; le lot `lot/P1-conformity-script-fixes` finit ses dernières retouches. |
+| 2026-11-17 | Lot `lot/P1-conformity-script-fixes` fusionné dans `develop` (commit `3bd8267`) : dernières retouches finies par un implémenteur (`869db8a`, 204 cas rejoués, non relues par un tour de plus), conformité conforme avec remarques, `tools/check.sh` passé dans l'arbre du lot et sur la fusion d'essai. Trois documents raccordés à la fusion (`04-stack-imposee.md`, la fiche du banc de temps de build, `workspace.md` §3.4) ; le reste des remarques part au lot LT. Le mainteneur peut relancer son audit sur `develop`. |
+| 2026-11-17 | Banc `prep-maths` mesuré, seul sur la machine (commit `0d8b7af`, toolchain 1.99.1, machine au repos d'après le résultat ; le message du commit `1cf20c2` qui verse le résultat dit le contraire, à tort). Lancés ensuite : l'architecte de `core.md` sur ces résultats ; le lot `lot/P1-toolchain-1-100` (DEC-118) ; l'écriture des bancs `prep-ecs`, `prep-scene-formats` et `prep-memoire`, chacun dans son arbre de travail, sans vraie mesure. |
+| 2026-11-17 | Décision du mainteneur sur les résultats de `prep-maths` (DEC-122, remplace DEC-109) : la performance avant tout, la forme la plus rapide mesurée calcul par calcul ; la bibliothèque de Trillion3D n'est pas versée, seules ses méthodes qui gagnent hors du bruit sont réécrites sous nos noms ; le code d'origine Sun n'entre pas ; l'égalité avec le web se traite à l'export. `core.md` amendé en conséquence. |
+| 2026-11-17 | Questionnaire sur les maths (DEC-123) : `wide` partout où il gagne hors du bruit, le seuil de 1,5 fois tombe ; une rotation par paquets avec `wide` s'ajoute au banc des maths et se mesure. |
+| 2026-11-17 | Lot `lot/P1-conformity-quoted-names` fusionné dans `develop` par le mainteneur depuis Claude Code (commit `c08076b`) : le contrôle de conformité refuse un nom entre guillemets qui compte, régression de `869db8a`. Ses limites écrites partent au lot LT, qui reçoit aussi `tools/check-conformite.sh` (`core.md` §14). |
+| 2026-11-17 | Tous les bancs préparatoires de P1 sont écrits, chacun dans sa branche, essai à blanc seulement : `prep-memoire`, `prep-ecs`, `prep-scene-formats`, `prep-frame-attente`, `prep-reglages-formats`, `prep-ordonnanceur`, les quatre de `commandes.md`, et la rotation `wide` de `prep-maths`. Les auteurs des demandes ont tranché les écarts relevés par les auteurs des bancs. Le passage à Rust 1.100 est livré sur sa branche. Tous attendent leur relecture complète dans Claude Code. `.gitignore` ignore les dossiers de build sous `bench/`. |
+| 2026-11-17 | Lot `lot/P1-toolchain-1-100` fusionné dans `develop` (commit `51d4770`) : Rust 1.100.0 (DEC-118) ; l'outil de mesure du temps de build n'a rien eu à changer ; `lld` lie avec le SDK de macOS 27 en 1.100.0 (essai, pas une mesure). Relecture complète dans Claude Code en trois tours (corrections du tour 3 non relues par un quatrième), conformité conforme avec remarques traitées (`112182c`), `tools/check.sh build-time-tool` et `tools/check.sh bench` passés avec 1.100.0. Les relectures complètes de `prep-ecs` et `prep-memoire` sont interrompues par la limite hebdomadaire d'Opus du mainteneur (retour le 19 novembre à 6 h). |
+| 2026-11-17 | Rotation `wide` de `prep-maths` fusionnée (`7cc865a`) et mesurée (`prep-maths-rotation.json`, Rust 1.100.0, machine au repos) : `wide` gagne hors du bruit aux quatre tailles ; `core.md` amendé. Banc `prep-scene-formats` fusionné (`1fcf34c`), contrôles passés sur la fusion, `develop` poussée ; sa mesure est lancée, seule sur la machine (65 à 90 min estimées). |
+| 2026-11-17 | Pendant les relectures des bancs dans Claude Code, sans mesure de plus (choix du mainteneur) : `docs/design/workspace.md` amendé pour le lot d'outillage LT (six passes, neuf questions A1 à A9), relu par la conformité et corrigé, statut SOUMIS ; `docs/plan/P1-lots.md` écrit (aujourd'hui 67 lots, 73 lancements, 20 vagues, après les secondes et troisièmes passes) ; ses 41 incohérences entre les découpages en lots des designs fermées par leurs architectes (aucune boucle, un propriétaire par fichier, un seul auteur de `[workspace.dependencies]` : `core-L0` puis `core-L0b`, l'exemple à `core-L7`, les bancs du socle à `core-L9`, les réglages de `commandes.md` déclarés par la façade) ; seconde lecture de conformité courte des huit designs et de leurs demandes de bancs, corrections faites (`154fa75`). Le code ne démarre vraiment qu'une fois les sept designs validés : `core-L0b` et `commandes-L1` les attendent tous. |
+| 2026-11-17 | Banc `prep-scene-formats` mesuré (commit `6515a8d`, Rust 1.100.0, machine au repos, 74 min de mesure). Le banc a refusé son résultat : l'agent qui conduit avait committé des documents sur `develop` pendant la mesure. Seuls 13 documents avaient changé, rien de ce que le banc construit ou lit : publié sous le commit de départ, avec la preuve, sur décision du mainteneur (DEC-124). Règle écrite dans `bench/README.md` : aucun commit dans l'arbre mesuré pendant une mesure. |
+| 2026-11-17 | Design `scene.md` représenté au mainteneur avec les résultats de `prep-scene-formats` (relus par une conformité courte : une trentaine de chiffres vérifiés dans le fichier) ; quatre questions nées de la mesure, conseil suivi ; le mainteneur donne son accord (DEC-125) sur le commit `5c8df84` ; son bloc « Validation » n'a pourtant jamais été rempli, et DEC-219 (2026-11-19) fait repasser `scene.md` devant lui. Aucun design de P1 n'est validé ; le code part avec les autres, quand les sept le seront. |
+| 2026-11-18 | Bancs préparatoires fusionnés dans `develop`, chacun après trois tours de relecture complète (Claude Code), la conformité et Rust 1.100.0 : `prep-memoire` (`791ab55`), `prep-ecs` (`0e4bac1`), `prep-ordonnanceur` (`7c2aa74`), `prep-frame-attente` (`e3b31d6`), `prep-reglages-formats` (`b7a746b`), les quatre de `commandes.md` (`4979a19`). Cette dernière fusion fait entrer dans l'historique poussé de `develop` un dossier de build de 456 Mo (`a4bdae5`, retiré par `ba26104`) : il y reste (DEC-220). |
+| 2026-11-18 | Lots d'audit des bancs fusionnés : `audit-memoire` (`98148ba`), `audit-ordonnanceur` (`a829528`), `audit-frame` (`32c9ed9`), `audit-commandes` (`ae25946`), `audit-reglages` (`51bdf39`), `audit-ecs` (`ed2dc4d`, avant le second tour de `prep-ecs`) ; deux chiffres du design de la scène corrigés (`d3aea84`). |
+| 2026-11-18 | Résultats versés dans `bench/resultats/P1/` : cinq bancs mesurés sur `4979a19` (`304f318`), `prep-commandes-socket`, `prep-commandes-reveil` et `prep-frame-attente` sur `51bdf39` (`838186d`, les deux derniers « pas au repos », DEC-103), `prep-ordonnanceur` et son E2 (`6312072`). |
+| 2026-11-18 | Second tour de `prep-ecs` fusionné (`cf32d12`, DEC-128 lue avec DEC-130) et compléments de `prep-memoire` fusionnés (`30de245`, DEC-129) : écrits et relus, pas encore mesurés. |
+| 2026-11-18 | Décisions du mainteneur DEC-126 à DEC-218 (table des décisions) : tout gain compte, plus de seuil de 10 % (DEC-130) ; rien ne traîne sur la machine (DEC-131) ; tout est multijoueur par défaut (DEC-136, DEC-137) ; la machine du mainteneur n'est pas une référence (DEC-148) ; passe de recherche sur tout le plan (DEC-150), dont les études de `docs/references/etude-*.md` (28 fichiers aujourd'hui) tirent les décisions DEC-151 à DEC-218 ; vingt-trois chantiers (P3d, P6c, P6d, P6e, P9b, P9c, P11 ajoutés) et soixante designs. |
+| 2026-11-18 | Trois passes d'amendement des designs de P1 : multijoueur par défaut (`7f7faa4`), vocabulaire commun du temps et de l'identité (`502b202`), études audio, interface, grands mondes, effets, code de jeu, éditeur et export web (`920ae5c`) ; puis les mesures d'`ordonnanceur.md` (`7ccf976`) et la lecture des règles de bancs par DEC-130 (`d1f8ce1`). |
+| 2026-11-19 | Banc `prep-ordonnanceur`, seconde passe, fusionné dans `develop` (`74d5c95`, puis `004cc32` pour un test de la sonde qui dépendait de l'horloge murale) et poussé, après trois tours de relecture complète et deux tours de conformité sur ses corrections. Chaque verdict suit DEC-130, sans seuil relatif (10 % de Q-S1, 3 % de Q-S2, 20 % de Q-S4, la marge de 10 % de Q-S5 retirés) ; la sonde de bridage reprend les réglages du design ; la remesure `calm` prend des tranches de 2 000 µs pour la partie A et 1 000 µs pour Aservice (`A_SERVICE_SLICE_US`, nouveau réglage, 200 µs ailleurs), dont les threads de frame ne commencent plus de tranche qui déborde l'image et publient la part calculée. À porter à l'architecte après la mesure au calme : la lecture de la question 7 (quatre pas dans le bruit) contre la règle commune (moins de 1,5 pas) ; la sonde muette sous `-b` posé après le départ, contraire au design (§3.25 point 3) dans un essai chargé ; une part calculée d'Aservice bien sous 0,5 dans les essais chargés (réveils en retard, à vérifier au calme). Arbre de mesure `mesures-p1` déplacé sur `004cc32` pour la série de nuit. |
+| 2026-11-19 | Fusion `aa8f3ea` : `lot/P1-remesures`, les variantes de remesure de `prep-frame-attente`, `prep-commandes-reveil` et `prep-commandes-socket` (relecture complète, conformité) ; règle de bruit commune dans `bench/shared`. Écrites, pas encore mesurées. |
+| 2026-11-19 | Relecture de cohérence du plan et quatre décisions du mainteneur : `scene.md` repasse devant lui (DEC-219) ; le dossier de build de 456 Mo reste dans l'historique (DEC-220) ; flottants de la scène : `ryu` pour les `f32` de scène, `zmij` ailleurs (DEC-221) ; mise d'accord de `AGENTS.md` et de `.claude/commands` avec DEC-140, DEC-164 et DEC-084 (DEC-222). Plan, état, décisions, risques et briefs de P1 remis à jour ; `docs/plan/P1-designs-en-mots-simples.md` marqué périmé. La nuit du 2026-11-19, seuls `prep-commandes-reveil` et `prep-ordonnanceur` sont mesurés (commandes 5 à 7, puis la 8 au matin) ; `prep-ecs` (second tour), `prep-frame-attente` (A et D) et `prep-commandes-socket` (forme A) attendent leurs corrections : seuils retirés par DEC-130, règle de bruit commune, niveau de CPU lu sur la machine. |
+| 2026-11-19 | Passe de cohérence des designs de P1 (quatrième passe), faite par leurs architectes : `fbc4886` (`ordonnanceur.md`, `frame.md`, `ecs.md`), `2fac2a7` (`core.md`, `commandes.md`, `reglages.md`, `scene.md`, `workspace.md`), `7875b83` (domaines `task.*` et `setting.*` au singulier dans les trois premiers), `11d31d1` (accords entre designs, `P1-lots.md` et `ETAT.md`). Règles, consignes des agents et gabarits alignés sur les décisions déjà prises : `36d5a81`, puis sa contre-relecture `d776eb5`. La relecture de conformité de ces amendements est faite : deux contre-relectures, puis une dernière lecture « prêt » (`67ce740`, `40f6081`, `1dfc499` ; le repli chiffré du rapport entre niveaux retiré, la sonde bloquée sans mesure, DEC-142). |
+| 2026-11-19 | Cinq lots de correction des bancs fusionnés dans `develop` et poussés, chacun après sa relecture complète, sa conformité et les contrôles : `9bface5` (ecs et memoire, règle du bruit commune), `7a9cf41` (scene, maths, reglages : seuils DEC-130 retirés, règle 3 selon `b769cd3`), `88394dc` (niveau de CPU lu sur la machine, `CpuLevel`, `native` et son écart, DEC-148), `d3264fc` (commandes : règles (a) et (b) par DEC-130, niveau lu), `29bf5cf` (ordonnanceur : rapport entre niveaux mesuré par la sonde, comparé en `calm` à un étalonnage long, bloqué sans lui, DEC-142). Points laissés aux architectes et au lot de nettoyage notés pour la suite (retrait des boucles interrompues absent de §3.25 et de reglages.md, points ouverts DEC-148 de la coupure en deux groupes, 4,8 % contre 4,7 % dans `scene.md`, doublons de `bench/shared`). L'arbre de mesure est à `29bf5cf` pour la série de nuit complète. |
+| 2026-11-19 | Lot `lot/P1-bancs-nettoyage-commun` fusionné dans `develop` (`b7f9e29`) et poussé : deux tours de relecture complète, puis trois conformités (un majeur à chaque fois : la règle du bruit encore réécrite à la main dans quatre textes publiés, puis une fiche qui en promettait trop), une relecture ciblée, contrôles passés. Aucun verdict ni seuil ne change. L'arbre de mesure passe à `b7f9e29` pour la série de nuit. |

@@ -1,0 +1,542 @@
+# La partie « machine » des bancs — `bench-runner`
+
+Ce que tout banc qui tourne seul sur la machine de mesure doit faire, écrit une fois, en
+Rust (DEC-100). Une bibliothèque, pas un banc : elle ne mesure rien. Elle sert aussi la
+série de l'outil de temps de build (`cargo xtask build-time series`,
+`docs/design/workspace.md` §15.5), qui en prend les pièces au lieu de les réécrire.
+
+**Membre du workspace** depuis le lot `core-LT2` de P1 : hors des couches, comme `xtask`
+(`[package.metadata.t3dd]`, `kind = "tool"`), pas membre par défaut (`cargo build`, que
+mesure C-1, ne la construit pas). Ses lints et sa version de `serde_json` sont ceux du
+workspace ; ses tests passent avec ceux du workspace (`tools/check.sh`). Les projets de
+`bench/`, hors du workspace, la prennent toujours par son chemin : Cargo lit les champs
+qu'elle hérite dans son workspace à elle, ce que vérifie un build `--locked` de chaque banc
+(`cargo xtask bench-check`). Depuis ce lot, seul le lot d'outillage LT écrit ici ; un banc
+qui a besoin d'y changer quelque chose le lui demande.
+
+## Comment un banc s'en sert
+
+1. Son projet dépend d'elle par chemin : `bench-runner = { path = "../shared" }`.
+2. Son programme implémente le trait `Bench` (nom, fichier de résultat par défaut, commande
+   de lancement, dossier de son manifeste, noms des programmes qu'il mesure, `settings`,
+   `build`, `run`) et appelle `bench_runner::main(&mut mon_banc)`.
+3. Il se lance depuis la racine du dépôt :
+   `cargo run --manifest-path bench/<nom>/Cargo.toml --target-dir target/bench/<nom> -- [--trial] [--output <fichier>]`.
+
+Exemple complet : `bench/prep-maths/src/main.rs`.
+
+Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux autres :
+
+- **Le nom du résultat d'une variante** (`VariantOutput`, `src/variant.rs`). `main` demande le
+  fichier de résultat après les réglages, sous une durée de vie `'static`. Un banc dont le nom
+  dépend de ses réglages garde un `static OUTPUT: VariantOutput = VariantOutput::new("<nom
+  publié>")`, le nomme une fois dans `settings` (`OUTPUT.name(&parties)`) et le rend dans
+  `default_output` (`OUTPUT.get()`). Sans partie, le nom publié ; sinon chaque partie suit le
+  nom publié après un tiret (`variant_name`) : une remesure ne prend jamais le nom d'un
+  résultat publié. Servent : `prep-frame-attente`, `prep-commandes-reveil`,
+  `prep-commandes-socket`, `prep-reglages-lecture`, `prep-temps-rationnel` (ses parties et ses
+  réglages de couverture), `prep-pistes`, `prep-commandes-recherche`.
+- **La règle du bruit** (`src/noise.rs`, DEC-103). Deux valeurs, chacune avec son écart
+  interquartile, ne se départagent qu'au-delà de `NOISE_IQRS` (2) fois le plus grand des deux
+  écarts. Une seule définition (`rule`, privée), sous deux noms, selon ce que le banc compare :
+  - **deux médianes** (`noise_gap`) : en plus, jamais quand les deux écarts sont nuls et que
+    les médianes s'écartent de moins de 1,5 pas de l'horloge (`ONE_STEP_FACTOR`, le facteur du
+    pas, public) : « below the clock's resolution », le pas donné par le banc. Les lectures sont
+    des nanosecondes entières et le pas un réel (41,67 ns) : deux médianes à un seul pas l'une
+    de l'autre s'écartent de 41, 42 ou 43 ns, et un écart de moins de 1,5 pas compte pour un pas
+    au plus ; à deux pas (83 ns), l'écart se lit ;
+  - **deux moyennes** (`noise_gap_of_means`) : pas de cas de l'horloge. Pourquoi, par DEC-103 :
+    la règle ne tait un écart que là où la mesure ne peut pas le voir. Une médiane est une
+    lecture, en pas entiers : sous un pas, elle ne voit rien. Une moyenne de beaucoup de
+    lectures tombe entre les pas, juste à une petite part d'un pas (environ 1 % pour les
+    moyennes de 10⁵ appels de `prep-frame-attente`, Q-W4) : un écart de 42 à 62 ns, et même
+    sous un pas, s'y mesure. Le taire comme sous l'horloge cacherait une option plus rapide
+    au-delà du bruit (DEC-130) ; le borner à un pas (`écart <= pas`) en cacherait encore
+    jusqu'à un pas. Seuls les écarts interquartiles décident donc.
+
+  Servent, la commande et le programme mesuré d'un banc : `prep-frame-attente` (et son
+  programme `timed/`), `prep-commandes-reveil` (ses séries de contrôle), `noise_verdict` et
+  `noise_gap_of` de `bench/prep-commandes-common/`, sans le pas de l'horloge, par lesquels passent
+  `prep-commandes-mcp-liste`, `prep-commandes-socket` et `prep-commandes-compilation`,
+  `prep-ordonnanceur` (`src/rules.rs` : médianes et moyennes, le pas que publie chaque partie,
+  ramené à l'unité de ses chiffres ; et sa sonde, `probe/src/throttle.rs` : les médianes des
+  durées de ses deux groupes, avec le pas), `prep-ecs` (`src/stats.rs` : médianes d'échantillons
+  par unité, le pas divisé par les passes d'un échantillon et les unités d'une passe),
+  `prep-memoire` (`src/main.rs` : médianes, la résolution de chaque grandeur pour pas ; aucun pas
+  pour une part de l'empreinte), `prep-reglages-lecture` (`src/rules.rs` : médianes des durées de
+  passe, le pas que lit chaque lancement), `prep-temps-rationnel` (`src/rules.rs` : les médianes du
+  temps par appel, le pas de l'horloge divisé par les appels d'un échantillon), `prep-pistes`
+  (`src/rules.rs` : médianes en ns par courbe, le pas divisé par les passes d'un échantillon et les
+  courbes d'une passe, le plus grossier des deux cas), `prep-commandes-recherche` (`src/main.rs`,
+  `synonyms_cost` : les médianes des recherches sans et avec synonymes, le pas que publie son
+  programme mesuré), et, entre deux médianes sans pas de l'horloge, `prep-maths` (`src/main.rs`),
+  `prep-reglages-formats` (`src/summary.rs`) et `prep-scene-formats` (`src/summary.rs`).
+
+  Reste propre à un banc, déclarée comme telle : la variante de `compare_long` de la sonde de
+  `prep-ordonnanceur` (`probe/src/throttle.rs`), qui n'appelle pas `noise_gap` (les rapports
+  seuls, avec une marge pour l'horloge appliquée même quand les écarts ne sont pas nuls) ; elle lit
+  les facteurs communs (`NOISE_IQRS`, `ONE_STEP_FACTOR`) et le seuil commun (`noise_threshold`).
+  `Gap::words` écrit le verdict : les deux cas qui ne départagent rien ont les mots de la règle,
+  le banc nomme la valeur plus basse.
+
+  Les mots de la règle sont écrits là aussi, une fois pour tous les bancs :
+  - **les deux verdicts qui ne départagent rien**, `IN_THE_NOISE` (« in the noise ») et
+    `BELOW_THE_CLOCK` (« below the clock's resolution »), ceux de `Gap::words`, pour un banc
+    qui les compte ou les compare : `prep-ecs` (`src/stats.rs`, les comptes de Q-ECS1),
+    `prep-frame-attente` (`src/rules.rs`, Q-W4), `prep-commandes-compilation` (sa lecture
+    « in the noise »), `prep-ordonnanceur` (`src/rules.rs` : le cas de l'horloge en mots, la
+    lecture de Q-S2, le choix de la file entre durées, sans pas de l'horloge, où ce qui ne se
+    départage pas est toujours « in the noise »). Les phrases de `prep-ordonnanceur` qui
+    commencent par ces mots et disent ensuite la règle de repli (« in the noise: fallback, … »)
+    sont des phrases à lui : elles restent écrites dans le banc ;
+  - **le seuil** publié à côté d'un verdict (`noise_threshold(iqr_a, iqr_b)`, `NOISE_IQRS` fois
+    le plus grand des deux écarts), celui que la règle lit : `prep-maths`, `prep-memoire`,
+    `prep-reglages-formats`, `prep-scene-formats`, `prep-ordonnanceur` (`noise_threshold`,
+    nommé `twice_the_larger_iqr` avant le 2026-11-19), `prep-temps-rationnel` (`src/rules.rs`, à
+    côté de chaque cas de la règle 2), `prep-pistes` ;
+  - **le texte de la règle** que le résultat écrit (`noise_rule`), ses facteurs lus ici :
+    `noise_rule_text()` entre deux médianes sans pas de l'horloge (« DEC-103, the noise rule of
+    bench_runner between two medians (noise_gap), no step of the clock given: a gap is read only
+    past 2 times the larger interquartile range of the two; otherwise: in the noise ») :
+    `prep-maths`, `prep-reglages-formats`, `prep-scene-formats`, tel quel ;
+    `noise_rule_text_with_the_clock()` avec le pas (le même début, « the step of the clock
+    given », puis « ; both ranges zero and the gap under 1.5 steps of the clock: below the
+    clock's resolution ») : `prep-ecs`, `prep-memoire`, `prep-frame-attente`,
+    `prep-ordonnanceur`, `prep-reglages-lecture`, `prep-temps-rationnel`, `prep-pistes` et les
+    quatre premiers bancs de `commandes.md` (`noise_rule` de `bench/prep-commandes-common/`),
+    chacun suivi de ce qui est à lui (l'unité de son pas, la lecture des moyennes), et
+    `prep-commandes-recherche` (la règle de `synonyms_cost`, suivie de « for information: no
+    choice rests on it »). Quatre règles de décision publiées prennent aussi ce texte commun,
+    entre parenthèses, au lieu de redire la règle : la lecture des séries de contrôle de
+    `prep-commandes-reveil` (`rules.control_dec_130`) et celle des classes de
+    `prep-frame-attente` (`class_rule`), avec le pas ; la règle (b) de `prep-commandes-socket` et la
+    règle de `schemars` de `prep-commandes-compilation`, sans le pas. D'autres rappels, propres à
+    leur banc, redisent la règle avec leurs mots, mais lisent son facteur dans `NOISE_IQRS`, qui
+    ne peut donc pas dériver : la règle du Q-ECS1 de `prep-ecs` (`src/stats.rs`), la note de Q-W4
+    de `prep-frame-attente` (`src/rules.rs`), cinq règles de `prep-ordonnanceur` (`src/rules.rs` :
+    `dec_130_queue_rule`, `dec_130_calibration_rule`, `dec_130_bar_rule`, et les lectures de
+    Q-S1 et de Q-S2) et la variante `compare_long` de sa sonde
+    (`probe/src/throttle.rs`, qui lit aussi `ONE_STEP_FACTOR`). La règle du rapport des niveaux de
+    cette sonde (`probe/src/throttle.rs`, `read_level_ratio`) nomme la règle commune sans en
+    redire le facteur.
+
+  Les textes écrits avant ce partage (le 2026-11-19) différaient d'un banc à l'autre ; les
+  résultats versés les gardent, la prochaine mesure écrit le texte commun.
+- **Le pas de l'horloge** (`clock_step_ns`, `src/clock.rs`) : l'horloge (`Instant`) lue
+  d'affilée jusqu'à ce qu'elle ait changé autant de fois que le banc le demande, puis la moyenne
+  des changements d'un seul pas (au plus 1,5 fois le plus petit, `ONE_STEP_FACTOR`) : un réel.
+  Une horloge de 24 MHz lue en nanosecondes change de 41 ou 42 ns, son pas est 41,67 ns ; le plus
+  petit changement, 41, ferait juger au-delà du bruit deux médianes séparées d'un seul pas. La
+  règle du bruit le lit. Sur une horloge plus fine que sa lecture, aucune lecture d'affilée ne la
+  voit changer d'un seul pas : la fonction rend alors l'intervalle entre deux lectures
+  distinctes, le plus petit écart qu'un banc puisse voir ; elle se lit sur chaque machine, rien
+  n'est supposé (DEC-148). Une seule façon de le mesurer : `prep-frame-attente` (parties A, B et
+  D), le programme mesuré commun des bancs de `commandes.md` (`prep-commandes-common/probe`,
+  `describe.clock_resolution_ns`), la sonde de `prep-ordonnanceur` (`probe/src/stats.rs`,
+  `clock_step.step_ns`), la commande de `prep-ecs` (`result.clock_step_ns`), le programme
+  mesuré de `prep-memoire` (`kernels/`, `compiled.clock_step_mean_ns`), celui de
+  `prep-reglages-lecture` (`timed/`, `result.clock_step_ns` de chaque lancement), celui de
+  `prep-temps-rationnel` (`timed/`, `clock_step_ns` de T1 et de T3) et celui de `prep-pistes`
+  (`timed/`, `evaluate.clock_step_ns`).
+
+  Le nombre de changements lus par défaut est `DEFAULT_CLOCK_STEP_CHANGES` (1 000) : assez pour
+  voir bien des fois les deux lectures d'un pas qui n'est pas un nombre entier de nanosecondes
+  (41 et 42 ns pour 41,67), dont la moyenne est le pas ; la lecture dure au moins 1 000 pas
+  (environ 42 µs pour un pas de 41,67 ns), une fois, hors de ce qui est mesuré. Il décrit
+  l'horloge, pas la mesure : ce n'est pas un réglage. Le prennent : `prep-ecs`, le programme
+  mesuré de `prep-memoire` (`kernels/`), celui de `prep-temps-rationnel` (`timed/`), celui des
+  bancs de `commandes.md` (`prep-commandes-common/probe`, qui dépend de cette bibliothèque),
+  celui de `prep-pistes` (`timed/`), `prep-frame-attente` (défaut de son réglage
+  `T3DD_PREP_FRAME_TICK_CHANGES`) et `prep-reglages-lecture` (défaut de
+  `T3DD_PREP_REGLAGES_LECTURE_CLOCK_CHANGES`). La sonde de `prep-ordonnanceur` en lit 10 000, son
+  propre choix, pour une moyenne au centième de nanoseconde.
+- **Les listes de variables, communes avec `xtask`** (`src/variables.rs`), une seule fois
+  dans le dépôt : les variables qui changent un build (`BUILD_CHANGING_VARIABLES`, et les
+  familles de `BUILD_VARIABLE_PREFIXES`), celles qui le situent
+  (`BUILD_SITUATING_VARIABLES`), celles des outils C d'un script de build
+  (`C_BUILD_VARIABLES`), du partage des tâches avec un autre outil de build
+  (`JOB_SHARING_VARIABLES`) et du journal de Cargo (`BUILD_LOG_VARIABLES`) ; aucun nom
+  dans deux groupes (test `every_build_variable_is_in_one_list_only`). `xtask` enregistre
+  dans un résultat toute variable de ces groupes qui est posée (`is_build_variable`) ; un
+  banc refuse celles qui changent son build (`changes_a_build`) et enregistre celles qui le
+  situent (`situates_a_build`), par `build_environment` (l'environnement du processus, lu
+  par `sort_environment`), une seule fois ici ; chaque banc n'y ajoute que son message de
+  refus, et ses propres tests de variables pour `prep-memoire` : les refusées
+  et les enregistrées sortent triées par nom, quel que soit l'ordre que donne le shell (les
+  variables `T3DD_*` d'un résultat aussi). Ce qu'un
+  banc qui ne construit que du Rust écarte volontairement est une liste à part, avec sa
+  raison : `LEFT_OUT_BY_RUST_ONLY_BENCHES` (pas de C à construire, aucun outil de build à
+  côté de Cargo, et le journal de Cargo ne compile rien d'autre) ; `prep-memoire`, qui
+  construit des allocateurs en C, refuse en plus `C_BUILD_VARIABLES` et enregistre
+  `JOB_SHARING_VARIABLES`. Aussi : les variables qui pointeraient git ailleurs
+  (`GIT_REDIRECTING_VARIABLES`) et la ponctuation qu'un shell prend telle quelle
+  (`SHELL_PLAIN_PUNCTUATION`). Les copies qui vivaient dans chaque banc et leurs tests
+  d'égalité (`the_variable_lists_follow_xtask`, `the_lists_shared_with_xtask_are_the_same`)
+  sont retirés.
+- **La limite de charge** (`src/load_limit.rs`) : une règle sur les niveaux de cœurs lus
+  sur la machine, jamais un nombre d'une machine (DEC-105, DEC-148). La charge que les
+  autres programmes peuvent prendre sans toucher aux cœurs du niveau le plus rapide :
+  100 % (un cœur) par cœur logique de tous les niveaux sauf le plus rapide ; sur une
+  machine d'un seul niveau, ou dont le système ne donne pas les niveaux, 100 %.
+  `load_limit_rule` l'écrit ; `machine_core_levels` lit les niveaux (`sysctl
+  hw.nperflevels` et `hw.perflevel<n>.logicalcpu` sur les systèmes d'Apple ; sous Linux,
+  des seuls cœurs en ligne (un cœur dont `online` vaut 0 est laissé de côté, sans faire
+  échouer la lecture) : le type de chaque cœur quand le système le donne
+  (`/sys/devices/cpu_core/cpus` et `/sys/devices/cpu_atom/cpus`, les puces hybrides
+  d'Intel), sinon la capacité de chaque cœur, `cpu_capacity`, sinon sa fréquence la plus
+  haute, les valeurs à `SAME_LEVEL_PERCENT` (10 %) près de la plus haute d'un niveau
+  comptées dans ce niveau : quelques cœurs préférés qui montent un peu plus haut que les
+  autres ne coupent plus un niveau en deux ; sous Windows et ailleurs, les niveaux ne sont
+  pas lus : un seul niveau, donc 100 %). Des tests lisent un
+  dossier `/sys` fait à la main, sur tous les systèmes. Ce que la règle donne : 400 % sur la machine de mesure du moment (8
+  cœurs de performance, 4 d'efficacité), 100 % sur un seul niveau de 16 cœurs, 1 600 % sur
+  une puce hybride de 8 cœurs de performance à deux fils et 16 d'efficacité. Le test
+  `load_limit_rule_on_synthetic_machines` la joue sur les machines synthétiques des
+  réglages. La même règle sert les bancs et la série de `xtask` ; le résultat écrit la
+  limite en vigueur (`settings.load_limit_percent`), le réglage (`load_limit_setting` :
+  `auto` ou le nombre donné) et les niveaux lus (`core_levels`).
+- **Les pièces de la partie « machine »**, pour un appelant qui chronomètre lui-même
+  (`Session`, `MachineSettings`) : `Session::open` prend le verrou et fait les refus,
+  `settle` attend le calme et refait les refus, `finish` relève les conditions d'après et
+  rend l'enveloppe, que `Finished::write` écrit sans jamais écraser un fichier.
+  `MachineSettings::written` redonne chaque réglage comme sa variable le relirait (la série
+  les écrit tous dans sa commande de rejeu) ; `shell_word` écrit un mot de commande pour un
+  shell sans qu'aucun masque de `hide_personal` n'y reste nu (le dossier temporaire par sa
+  variable, un mot qui tient le dossier personnel ou le nom d'utilisateur entre
+  guillemets) ; `process_tree` donne un processus et tous ceux qu'il a lancés (la série
+  arrête ainsi un essai trop long avec ses compilateurs) ; `Stop::told` ajoute une note à
+  un arrêt, avant la raison qui finit un refus. `main`
+  s'en sert autour d'un banc ; la série de `xtask` autour de ses builds.
+- **Les réglages en vigueur, pour le banc** : `SETTINGS` donne chaque réglage de la partie
+  « machine » avec sa variable, sa clé `dev.bench.*` et son défaut, écrit une seule fois ;
+  le contexte d'un lancement porte les réglages lus (`Context::settings`). Un banc qui juge
+  une partie de son lancement « au repos » la juge par eux (`prep-ordonnanceur`, ses
+  démarrages calmes : `load_limit_percent`, `thermal_pressure_limit`), jamais par une copie ;
+  `prep-memoire` prend dans `SETTINGS` les réglages qu'il refuse pour ses compléments, et
+  leurs défauts. Les copies et les tests qui lisaient le texte de cette bibliothèque sont
+  retirés avec elles.
+- **Le niveau de CPU de la machine** (`machine_cpu`, `CpuLevel`, `src/cpu.rs`), lu sur elle
+  et jamais supposé (DEC-148). `machine_cpu(dossier)` lance le compilateur dans le dossier
+  donné, pour que la toolchain soit celle du banc, et rend un `CpuLevel`. Les quatre lectures
+  qui ne dépendent pas du nom du niveau partent ensemble ; celle au nom lu suit.
+  - `version`, le texte de `rustc -vV` : un banc l'écrit comme sa toolchain au lieu de
+    relancer le compilateur ;
+  - `host`, la cible pour laquelle Cargo construit sans `--target` (ligne `host:` de ce
+    texte) ;
+  - `level`, le nom que le compilateur donne à `native` (`rustc --print target-cpus`,
+    « (currently … ) ») : `apple-m2` sur le M2 Max de la mesure actuelle ;
+  - `features`, les extensions de `native` lui-même (`rustc --print cfg -C target-cpu=native`),
+    triées : celles que le compilateur détecte sur la machine et qu'il nomme (`--print cfg`
+    ne liste pas les extensions instables, les `amx-*` par exemple). **Elles font foi** : `native`
+    n'est pas seulement son nom (une machine virtuelle qui masque une extension, une extension
+    coupée par le microprogramme, une puce hybride), et un build au nom seul pourrait recevoir
+    une instruction que la machine n'a pas, ou rester sous son niveau réel ;
+  - `arch` et `level_features`, l'architecture et les extensions du nom seul (lignes
+    `target_arch` et `target_feature` de `rustc --print cfg -C target-cpu=<nom>`), triées, lues
+    par `at_level(dossier, nom)`, la seule lecture d'un niveau par son nom : celle du niveau de
+    la machine, et celle d'un niveau donné à un banc (`Level` de `bench/prep-commandes-common/`,
+    le test du plancher de `prep-frame-attente`) ;
+  - `default_features`, les extensions du niveau par défaut du compilateur (`rustc --print
+    cfg`, sans `target-cpu`), triées. Ce niveau est égal aujourd'hui au plancher de
+    `.cargo/config.toml` pour cette cible (`apple-m1` pour `aarch64-apple-darwin`), par
+    coïncidence : il n'est pas lu dans ce fichier. Un test,
+    `the_floor_of_the_repository_is_the_compiler_s_default` (dans
+    `bench/prep-frame-attente/src/main.rs`), garde cette coïncidence.
+
+  `feature_gap()` rend l'écart entre `native` et son nom : `+extension` pour ce que `native`
+  ajoute, `-extension` pour ce qu'il retire, triés par extension ; vide le plus souvent (vide sur
+  le M2 Max de la mesure actuelle). `target_feature_flag()` l'écrit en drapeau du compilateur,
+  `target-feature=<écart>` (les extensions jointes par des virgules), aucun quand l'écart est
+  vide : la seule écriture de l'écart, celle de `rustflags_config()` et de
+  `prep-commandes-compilation`, qui compose sa propre liste de drapeaux.
+  `rustflags_config()` rend l'argument `--config` qui construit pour cet hôte avec les
+  extensions de `native` : `target."<hôte>".rustflags=["-C","target-cpu=<nom>"]`, suivi, s'il
+  y a un écart, de `"-C","target-feature=<écart>"`. Le build a ainsi les extensions de
+  `native` que le compilateur nomme, par une ligne écrite qui ne dit pas `native` et se rejoue
+  telle quelle ; le test `the_level_of_this_machine_is_read` le vérifie sur la machine, par
+  `rustc --print cfg -C target-cpu=<nom> -C target-feature=<écart>` comparé à `features`, sans
+  rien compiler. La clé est
+  celle de l'hôte lu, entre guillemets pour rester une seule clé, jamais une cible écrite dans
+  un banc. Un test
+  (`cargo_takes_the_config_as_written`) vérifie seulement que Cargo accepte cette forme de
+  `--config` ; que le niveau agisse, c'est le contrôle du build du banc qui le vérifie, à chaque
+  lancement. `differing_from_default(noms)` rend, parmi les extensions nommées, celles que
+  `native` pose autrement que le défaut : un build contrôlé extension par extension ne prouve
+  que le niveau a agi que par elles. `written(lu_dans)` rend ce que le résultat en écrit : les
+  parties (dont `level_target_features` et `feature_gap`), la commande qui a lu chacune
+  (`native_features_read_with` pour les extensions de `native`, `level_features_read_with`
+  pour celles du nom), et le
+  dossier où elles ont été lues, tel que le banc le nomme (`read_in`).
+  `check_described(décrit)` compare à `arch` et à `features` (celles de `native`) ce que le
+  programme mesuré dit avoir reçu (`target_arch`, et `target_features` : chaque extension qu'il
+  décrit, présente ou non) : la même architecture ; chaque extension décrite présente si et
+  seulement si `native` l'a ; l'une d'elles au moins présente, car une liste qui ne vérifie rien
+  est refusée (sur une autre architecture, un niveau jamais appliqué passerait). C'est la partie
+  commune du contrôle du build ; chaque banc y ajoute la sienne : `prep-frame-attente` et
+  `prep-temps-rationnel`, pas d'assertions de débogage ; `prep-pistes`, pas d'assertions de débogage ; `prep-reglages-lecture`, pas d'assertions de débogage, puis une
+  ligne de cache lue au départ qui tient dans l'alignement que le programme mesuré dit donner à
+  ses sources (`lines_hold`, comme `prep-memoire`) ; `bench/prep-commandes-common/`, pas
+  d'assertions de débogage et le compte des allocations tel que demandé. Ses messages : « built
+  for the architecture <lue ou none>, not <arch> of the host <hôte> » ; « the program describes
+  no target features » ;
+  « these features are not as the level <nom> with its gap [<écart>] sets them: <extensions> » ;
+  « none of the features the program describes (<extensions>) is on at the level <nom> with its
+  gap: the check would check nothing; describe one of this architecture ». Sert
+  aujourd'hui : `prep-frame-attente`, `prep-reglages-lecture`, `prep-temps-rationnel`, `prep-pistes`, et les quatre bancs de
+  `commandes.md` par `bench/prep-commandes-common/` (`Level`, qui y ajoute le réglage
+  `T3DD_PREP_COMMANDES_CPU` : un niveau donné, sur l'hôte lu, avec ses propres extensions lues
+  par `at_level`, sans écart).
+
+## Le dossier de travail hors du dépôt
+
+Un banc qui écrit hors du dépôt (des builds, des fichiers de mesure) prend son dossier d'un
+réglage et passe par ce qui suit, la seule source de ce garde et de ce nettoyage pour les
+bancs qui s'en servent (`prep-reglages-formats`, `prep-scene-formats`) :
+
+- `given_folder(réglage)` lit le dossier donné : le texte du réglage, ou le dossier temporaire
+  du système quand il n'est pas posé, rendu absolu contre le dossier courant.
+- `bench_folder(racine, réglage, donné, nom)` rend le dossier propre du banc, `<donné>/<nom>`,
+  résolu par `resolved` et refusé par `in_repository` s'il est dans le dépôt : c'est ce
+  dossier-là qui est contrôlé, celui que le banc crée et où il travaille (un lien de ce nom
+  posé dans le dossier donné pourrait mener dans le dépôt).
+- `RunFolder::make(dossier du banc, nom, banc, restes)` crée le dossier du banc, y efface ce
+  que `restes` désigne (les dossiers de lancement d'un lancement interrompu, selon la règle
+  du banc), puis y crée le dossier de lancement. Il est tenu dès le début : quelle que soit
+  l'étape qui échoue, ce qui a été créé est effacé quand il est lâché. Lâché (`Drop`), il
+  efface le dossier de lancement, puis les dossiers que la création a faits
+  (`Resolved::remove_made`), dossier du banc compris s'il en est : **jamais un dossier du
+  banc qui existait avant** (effacer la cible d'un lien de ce nom casserait le lien, et le
+  refus d'un lien cassé bloquerait les lancements suivants).
+
+- `resolved(chemin)` donne le dossier tel que le système le résoudra une fois ses dossiers
+  manquants créés : composant par composant depuis la racine, un dossier existant sous sa
+  forme canonique (liens suivis), un dossier manquant ajouté tel quel, `..` le parent de ce
+  qui est déjà résolu. Elle **refuse un `..` qui suit un dossier manquant** : créer le chemin
+  créerait ce dossier en passant et l'y laisserait (`<dépôt>/nouveau/../../dehors` laisserait
+  `nouveau` vide dans le dépôt ; `<dehors>/manquant/../../<dépôt>` arriverait dans le dépôt).
+  Un composant qui est là mais ne se résout pas (un lien qui ne mène nulle part, un fichier
+  traversé, un dossier illisible) est **refusé tout de suite, avec sa vraie erreur** : seul
+  un composant absent, sans rien à ce nom, est un dossier à créer.
+  Les dossiers créés sont donc toujours les derniers composants du chemin rendu, que le banc
+  garde comme son dossier. Elle rend une valeur `Resolved` : le dossier (`folder`) et le
+  premier de ses dossiers qui n'existait pas encore (`first_missing`, absent quand le dossier
+  existait), c'est-à-dire celui à partir duquel la création du dossier crée tout ce qui est
+  dessous.
+- `Resolved::remove_made()`, à la fin du lancement, efface ces dossiers créés, du plus profond
+  à `first_missing`, **tant qu'ils sont vides** (un dossier qui contient quelque chose reste,
+  et ceux du dessus avec lui), **jamais un dossier qui existait avant** ; un dossier déjà
+  effacé est passé ; elle rend le nombre de dossiers effacés. `RunFolder` l'appelle : un
+  dossier de travail donné qui n'existait pas ne reste pas vide sur la machine (DEC-131).
+- `in_repository(racine, résolu)` dit si ce chemin est dans le dépôt : sa forme canonique
+  commence par celle de la racine, **ou** l'un des dossiers existants qu'il traverse est le
+  dossier de la racine, comparé par son identité (périphérique et numéro d'inode, sans
+  `unsafe`). Une forme canonique ne ramène pas les deux noms d'un même dossier que macOS
+  donne au volume des données (`/System/Volumes/Data/Users/…` est `/Users/…`) ; l'identité,
+  si. Hors Unix, seule la forme canonique est comparée.
+
+Les tests tiennent les cas d'un dossier manquant suivi de `..`, d'un lien, et, sur une
+machine qui a ce second nom, le dépôt atteint par `/System/Volumes/Data` (lu à l'exécution,
+aucun chemin de machine écrit dans le dépôt). `prep-reglages-formats` et `prep-scene-formats`
+s'en servent.
+
+## Ce qu'elle fait, dans l'ordre
+
+1. Lit la ligne de commande (`--trial`, `--output <fichier>` ; `--output` sans fichier est
+   une erreur d'usage), ses réglages (dont les niveaux de cœurs de la machine, quand la
+   limite de charge est la règle) puis ceux du banc (`Bench::settings`) : un réglage
+   incompris arrête tout (sortie 2) avant le verrou et le moindre build.
+2. Trouve la racine du dépôt **depuis le manifeste du banc**, pas depuis le dossier courant :
+   lancée depuis ailleurs, la commande mesure quand même la copie qu'elle nomme.
+3. Normalise le chemin de sortie (`..` et `.` retirés) ; refuse un fichier qui existe déjà,
+   et un essai écrit sous `bench/resultats/` ailleurs que dans `brut/`. Sans `--output`,
+   une mesure écrit dans le fichier par défaut du banc, un essai dans
+   `bench/resultats/brut/<banc>/<date>/trial.json`.
+4. Prend les verrous de la machine (voir « Un seul banc à la fois »).
+5. Refuse si un autre banc tourne (`T3DD_BENCH_TOOLS`, l'outil de temps de build `xtask`
+   par défaut), si un des programmes que le banc mesure tourne déjà (`Bench::programs` :
+   un programme laissé par un lancement interrompu, par exemple après un arrêt forcé de la
+   commande), si un compilateur ou Cargo tourne (`T3DD_BENCH_COMPILERS`, sauf ceux qui ont
+   lancé le banc, et sauf `T3DD_BENCH_ALLOW_COMPILERS=1`), ou si l'arbre de travail a des
+   changements ; lit le commit (`HEAD`) à ce moment.
+6. Appelle `build` du banc, fait une pause (`T3DD_BENCH_COOLDOWN_SECONDS`) pour que la puce
+   refroidisse, attend une machine calme (la charge totale des autres programmes, somme des
+   `%cpu` de `ps`, sous une limite, au plus une attente maximale), puis refait les refus du
+   point 5.
+7. Relève les conditions, appelle `run`, relève les conditions à nouveau. Le banc peut
+   relever les conditions entre ses parties (`Context::machine.conditions()`).
+8. Relit le commit et l'arbre, et regarde les programmes du point 5 : si le commit a
+   changé, si l'arbre est devenu sale (hors essai), ou si un autre banc ou un programme
+   mesuré tourne à la fin, le résultat est rangé en échec dans le dossier brut
+   (`failed.json`), jamais à la place du résultat (`integrity_problems`).
+9. Écrit un seul JSON, **sans jamais écraser un fichier** apparu entre-temps
+   (`create_new`) : son format (`t3dd.bench-run.v1`), banc, essai ou non, **`machine_at_rest`** et ses raisons, ce que le système ne donne pas (`not_read`), date, commit,
+   changements de l'arbre, commande, variables `T3DD_*` posées, machine et OS, réglages,
+   programmes mesurés, attente, conditions avant et après, compilateurs vus avant et
+   après, durées, et le résultat du banc. Le dossier temporaire du système (`$TMPDIR`) y
+   est écrit `<temp>`, comme dans les messages du terminal (sous ses deux noms : tel que le
+   système le donne et sous sa forme canonique, `/var/folders/…` et `/private/var/folders/…`
+   sur macOS, là où il est un dossier entier, ni le début ni la fin d'un nom plus long), le
+   dossier personnel `<home>`, le nom d'utilisateur `<user>` ; les programmes des relevés de
+   charge, par leur nom seul (voir « Les conditions relevées »). Une ligne d'avertissement le
+   dit sur la sortie d'erreur quand la machine n'était pas au repos.
+   Si le fichier ne peut pas être écrit, une copie est tentée dans le dossier brut
+   (`unwritten.json`) ; le message d'erreur dit si elle a été écrite ou si le résultat est
+   perdu.
+
+La commande écrite dans le résultat (`command`) se lance depuis la racine du dépôt, dans un
+shell POSIX (sh, bash, zsh : elle emploie `"$HOME"`, `${…:-…}` et `$(…)`) : le fichier de
+sortie y est écrit relatif à la racine quand il est dessous, à partir de
+`"$HOME"` quand il est sous le dossier personnel (masqué dans le résultat, la ligne reste
+exécutable), à partir de `"${TMPDIR:-…}"` quand il est sous le dossier temporaire du système
+(masqué `<temp>` dans le résultat ; quand `TMPDIR` n'est pas posé, la ligne prend le dossier
+que le système prend alors : `$(getconf DARWIN_USER_TEMP_DIR)` sur macOS, `/tmp` ailleurs),
+absolu sinon. Un chemin absolu qui contient le nom d'utilisateur reste masqué (`<user>`) :
+le masquage passe avant le rejeu. Rien n'est jamais écrasé : rejouée
+telle quelle après une mesure écrite, la commande est refusée (le résultat existe déjà,
+sortie 3). Pour la rejouer, donner un autre `--output`, ou déplacer d'abord le résultat
+existant.
+
+Les conditions relevées : charge par `ps`, moyennes de charge sur 1, 5 et 15 minutes
+(`sysctl -n vm.loadavg`), pression thermique (voir ci-dessous ; `pmset -g therm` est gardé,
+mais ne dit rien sur cette machine), alimentation (`pmset -g batt`), mode d'énergie
+(`pmset -g`), les programmes les plus actifs, les compilateurs qui tournent
+(`compilers_running`), les autres bancs et les programmes mesurés qui tournent
+(`benches_or_measured_programs_running` : un programme mesuré qui tourne n'est pas
+forcément un autre banc).
+
+**La pression thermique** (`src/thermal.rs`, DEC-148) se lit là où le système la donne,
+jamais supposée :
+
+- **macOS** : le niveau que publie le système (`notifyutil -g
+  com.apple.system.thermalpressurelevel`), de 0 (nominale) à 4. Rien ne change sur macOS :
+  une lecture qui échoue ne donne pas de niveau, et la machine n'est pas au repos.
+- **Linux et Android** : chaque zone de `/sys/class/thermal/thermal_zone<n>` que le
+  système refroidit. **Une zone est retenue dès qu'un appareil de refroidissement est rattaché à
+  l'un de ses points de déclenchement `passive`** (`trip_point_<k>_type`) : un fichier
+  `cdev<m>_trip_point` de la zone, en lecture seule, contient ce numéro `k` (il vaut `-1`
+  quand rien n'est rattaché ; Linux, `Documentation/driver-api/thermal/sysfs-api.rst`). Sa
+  température (`temp`) est alors comparée au **plus bas de ses points `passive`, rattaché
+  ou non** (`trip_point_<k>_temp`, en millièmes de degré), là où le système commence à
+  ralentir la machine pour la refroidir : sur les puces ARM pilotées par le régulateur de
+  puissance du noyau, le premier point `passive` met le régulateur en route et n'a pas
+  d'appareil rattaché ; le suivant en a un. Une zone qui atteint son point met la machine sous pression :
+  niveau 1 (le premier au-dessus de « nominale » sur l'échelle du réglage) ; aucune : 0.
+  Une zone sans aucun rattachement ne refroidit rien : ses points sont des seuils d'alerte,
+  comme ceux des zones `x86_pkg_temp` des processeurs Intel (que `thermald` règle),
+  `int340x` ou `iwlwifi` ; elle est laissée
+  de côté. `acpitz` et les zones de l'arbre matériel (ARM, Android, Chromebook, Snapdragon)
+  rattachent les leurs ; leurs points sont souvent inscriptibles, ce qui ne dit donc rien.
+  Un point sous le zéro absolu (Linux y écrit un point qu'il n'a pas) n'est pas lu. Chaque
+  zone retenue est écrite dans `thermal_zones`, avec sa température ou « temperature not
+  read ». Des zones sont retenues, mais aucune température ne se lit : la lecture **a
+  échoué**, comme une lecture ratée sous macOS ; la machine n'est pas au repos (« the
+  thermal pressure … could not be read »).
+- **Windows et tout autre système**, et Linux ou Android sans aucune zone retenue :
+  **non lue**.
+
+Une pression non lue **ne compte pas comme « pas au repos »** : les conditions disent
+pourquoi (`thermal_pressure_unread`, avec le système : « not read on windows: … »), le
+résultat le redit dans `not_read`, une ligne le dit sur la sortie d'erreur, et le
+lancement continue. Chaque relevé dit aussi comment il a lu la pression
+(`thermal_pressure_read_with`). Des tests lisent un dossier `/sys` fait à la main, sur
+tous les systèmes.
+
+Un relevé de charge ne garde que le **nom** d'un programme, jamais le chemin de son exécutable :
+aucun chemin de la machine n'entre dans un fichier versé (`/Applications/…`,
+`/opt/homebrew/Cellar/<version>/…`, un dossier personnel) ; DEC-103 demande seulement de relever
+les processus actifs. Les programmes les plus actifs s'écrivent `<%cpu> <nom>`, le nom étant
+celui du paquet d'application `.app` le plus proche qui contient le programme (`Safari.app` ; le
+paquet dit ce qu'est le programme, son exécutable peut porter un nom générique, `Electron`),
+sinon le dernier élément du chemin (`WindowServer`). Les compilateurs, les autres bancs et les
+programmes mesurés qui tournent s'écrivent `<numéro> <nom>`, le nom par lequel ils sont
+reconnus : le dernier élément du chemin, jamais le paquet (`clang`, pas `Xcode.app`), dans le
+résultat comme dans les messages de refus. Le test `a_program_is_named_without_its_path` le
+tient. Les résultats versés avant ce changement (le 2026-11-19), dans `bench/resultats/P1/`, gardent les
+chemins des programmes qu'ils ont relevés ; ils ne sont pas réécrits, la prochaine mesure les
+écrit sans.
+
+`machine_at_rest` n'est vrai que si la charge était sous la limite au départ, qu'aucun
+compilateur ni Cargo n'a été vu avant ni après, que la charge d'après est sous la limite,
+et que la pression thermique n'a pas dépassé `T3DD_BENCH_THERMAL_PRESSURE_LIMIT` (0,
+nominale, par défaut) avant et après, lue les deux fois, ou dite non lue par un système qui
+ne la donne pas ; un essai n'est jamais au repos.
+
+La date du résultat (`date_utc`) et celle du dossier brut d'un lancement s'écrivent en
+Rust, par une seule fonction (`rfc3339_utc`, `src/date.rs`) : en UTC, au format RFC 3339 à
+la seconde (`2026-11-20T01:30:00Z`) ; le nom du dossier est la même date sans ses
+séparateurs (`20261120T013000Z`). Aucun programme n'est lancé pour la lire (le programme
+`date` n'existe pas sous Windows). L'outil de temps de build écrit la date de ses mesures par
+la même fonction.
+
+Les sorties brutes d'un lancement vont dans `bench/resultats/brut/<banc>/<date>/`, ignoré
+par git (`Context::raw`).
+
+## Un seul banc à la fois
+
+- **Entre bancs de cette bibliothèque, et avec la série de `xtask`** : un fichier,
+  `t3dd-bench.flock` dans le dossier temporaire que donne le système (`machine_lock()`, par
+  `std::env::temp_dir()` : `TMPDIR` sous macOS et Linux, le dossier temporaire de
+  l'utilisateur sous Windows), le même sur tous les systèmes, verrouillé par
+  le système (`std::fs::File::try_lock`, stable depuis Rust 1.89). Deux lancements
+  s'excluent quand ils voient le même dossier temporaire : ceux d'un même utilisateur,
+  `TMPDIR` laissé tel que le système le pose. Le système le rend à la
+  fin du processus, quelle qu'elle soit (Ctrl-C ou arrêt forcé compris) : aucun verrou
+  laissé par un mort. Le numéro du processus qui le tient est écrit à côté, dans
+  `t3dd-bench.flock.pid`, pour le message de refus : sous Windows, un fichier verrouillé
+  ne se lit pas par une autre poignée. À la fin normale d'un lancement, ce fichier est
+  retiré quand le verrou est rendu, tant que le verrou est encore tenu. Après un Ctrl-C ou
+  un arrêt forcé, il reste jusqu'au lancement suivant, qui le réécrit dès qu'il prend le
+  verrou ; il n'est lu que pour le message d'un refus, et un refus dans l'instant qui suit la
+  prise du verrou peut encore lire l'ancien numéro. Le chemin du verrou n'est pas un réglage : deux bancs réglés sur des chemins différents
+  ne s'excluraient plus. Seuls les tests en prennent un autre, à eux, pour ne jamais tenir
+  la machine.
+
+## Essai à blanc (`--trial`)
+
+Il prouve qu'un banc tourne ; ce n'est pas une mesure. Il ne fait ni pause ni attente,
+accepte un arbre modifié et un compilateur en cours (son résultat liste les changements de
+l'arbre et les compilateurs vus), écrit `"trial": true`, et refuse d'écrire sous
+`bench/resultats/` ailleurs que dans `brut/` (sortie 3, `trial_in_results`) ; sans `--output`, il écrit `trial.json` dans
+le dossier brut de son lancement. Un autre banc ou un programme mesuré qui tourne le fait
+refuser aussi.
+
+## Réglages
+
+| Variable | Défaut | Rôle |
+|----------|--------|------|
+| `T3DD_BENCH_LOAD_LIMIT_PERCENT` | `auto` | charge des autres programmes sous laquelle la mesure part, en % d'un cœur ; `auto` : la règle des niveaux de cœurs (400 % sur la machine de mesure du moment) ; un nombre donné : au moins 1 |
+| `T3DD_BENCH_WAIT_LIMIT_SECONDS` | 600 | attente maximale ; passée, la mesure part et son résultat dit pourquoi la machine n'était pas au repos |
+| `T3DD_BENCH_POLL_SECONDS` | 10 | pause entre deux lectures de la charge ; au moins 1 |
+| `T3DD_BENCH_COOLDOWN_SECONDS` | 60 | pause après les builds, avant l'attente |
+| `T3DD_BENCH_ALLOW_COMPILERS` | 0 | 1 : un compilateur ou Cargo qui tourne n'arrête pas la mesure (DEC-103) ; toute autre valeur est refusée |
+| `T3DD_BENCH_COMPILERS` | `rustc,cargo,clippy-driver` | programmes qui arrêtent une mesure, sauf si permis |
+| `T3DD_BENCH_TOOLS` | `xtask` | programmes qui arrêtent toujours un lancement : un autre banc |
+| `T3DD_BENCH_LISTED_PROCESSES` | 7 | programmes les plus actifs écrits dans les conditions |
+| `T3DD_BENCH_THERMAL_PRESSURE_LIMIT` | 0 | plus haut niveau de pression thermique (0 nominal ; sous macOS `com.apple.system.thermalpressurelevel`, 0 à 4 ; sous Linux 1 quand une zone dont un point `passive` a un appareil de refroidissement rattaché atteint le plus bas de ses points `passive`) qu'une machine au repos peut montrer avant et après le lancement ; une lecture ratée (sous macOS, ou sous Linux quand aucune température d'une telle zone ne se lit) n'est jamais au repos ; une pression que le système ne donne pas (Windows, Linux sans telle zone) est dite non lue, et ne compte pas |
+
+Ce sont les mêmes réglages que `dev.bench.*` de l'outillage (`SETTINGS` : la variable et la
+clé de chacun), avec les mêmes défauts ; la série de `xtask` les reçoit par ses options
+(`--load-limit-percent`, `--wait-limit-seconds`…, `docs/manual/workspace-tools.md`), sauf
+la pause, qu'elle ne fait pas : aucun build ne précède son attente. L'attente et la pause
+reprennent les défauts du script de P0, retiré. Pour mesurer tout de suite sur une machine
+chargée : `T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0` ; le résultat dit
+alors `"machine_at_rest": false` et pourquoi.
+
+Codes de sortie, le seul jeu de l'outillage : 0 mesuré ; 1 le banc a échoué, ou son
+résultat est rangé en échec ; 2 ligne de commande ou réglage incompris ; 3 refusé, la
+raison en fin de message (`machine_locked`, `compiler_running`, `tree_changed`,
+`result_exists`, `trial_in_results`, `results_dir_seen_by_git`, `load_unreadable`, et
+`build_directory_in_use` pour une mesure du temps de build :
+`Reason`, une énumération dont la liste `Reason::ALL` s'écrit avec elle, par construction). Une charge
+illisible est un refus (3), plus un statut à part.
+
+## Ce qu'elle reprend du banc de P0
+
+Les principes du script du banc de temps de build de P0 (`measure.sh`, retiré par le lot
+`core-LT2` : sa logique est la série de `xtask`, qui s'appuie sur cette bibliothèque),
+réécrits en Rust, pas son code : les refus (compilateur, arbre modifié), la lecture de la
+charge par `ps` en locale C, l'attente avec limite, le relevé des conditions avant et
+après, le masquage du dossier personnel. Ce qui diffère : le verrou est un verrou du
+système (le script prenait un dossier, qui restait après un arrêt forcé ; ce dossier, que
+la bibliothèque tenait pour l'exclure, n'existe plus) ; le résultat va dans
+`bench/resultats/`.

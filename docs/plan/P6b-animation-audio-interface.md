@@ -2,14 +2,34 @@
 
 | | |
 |---|---|
-| **But** | Des personnages animés, du son et une interface de jeu, pour que le premier vrai jeu d'exemple (P7) ait les trois. |
-| **Specs d'entrée** | `animation.md`, `audio.md` ; pour les lots d'interface : `interface-en-jeu.md` |
-| **Références Trillion3D** | `trillion3d-interface.md` (§8, interface en jeu), `trillion3d-export-web.md` (son, séquenceur, ce que le web accepte) |
-| **Designs à produire** | `animation.md`, `audio.md` ; `interface-de-jeu.md` est validé depuis P3b : ce chantier en livre les lots propres aux jeux |
+| **But** | Des personnages animés, des particules, du son et une interface de jeu, pour que le premier vrai jeu d'exemple (P7) ait le tout. |
+| **Specs d'entrée** | `animation.md`, `audio.md` ; `particules.md` — **à écrire** au début du chantier (DEC-139) ; pour les lots d'interface : `interface-en-jeu.md` |
+| **Références Trillion3D** | `trillion3d-particules.md` (entrée du design `particules.md`), `trillion3d-interface.md` (§8, interface en jeu), `trillion3d-export-web.md` (son, séquenceur, ce que le web accepte) |
+| **Designs à produire** | `animation.md`, `audio.md`, `particules.md` ; `interface-de-jeu.md` est validé depuis P3b : ce chantier en livre les lots propres aux jeux |
 | **Porte** | **STOP-design** après chaque design. |
-| **Dépend de** | P6 validé ; s'appuie sur P1 (ECS, tâches, réglages), P3 (rendu), P3b (socle d'interface, éditeur), P4 (assets), P5 (physique, pour le ragdoll) |
+| **Dépend de** | P6c validé ; s'appuie sur P1 (ECS, tâches, réglages), P3 (rendu), P3b (socle d'interface, éditeur), P4 (assets), P5 (physique, pour le ragdoll, les collisions et les forces des particules), P6 (monde), P6c (terrain, vent et végétation) |
+
+## Études d'entrée obligatoires (DEC-150)
+
+Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+
+| Étude | Ce qu'elle impose à ce chantier |
+|-------|--------------------------------|
+| `etude-matieres-eclairage.md` | simulation des cheveux et animation de l'œil (T-RND-23, T-RND-24) |
+| `etude-ombres.md` | ombres des PNJ nombreux et des cheveux (T-RND-38) |
+| `etude-pnj-navigation.md` | interface d'intentions IA vers animation, continuum héros-foule, sauts à cible, graphe de zones partagé avec l'audio (T-IA-7) |
+| `etude-assets-streaming.md` | décodeur audio sous licence admise, sans exception à DEC-061 (T-NON-9) |
+| `etude-animation.md` | chantier principal de l'étude : `animation.md` à trois étages (autorité, héros, foule), codec de clips, évaluation par lots, motion matching, cinématique inverse, visages, déformation, skinning GPU, classes A et B ; bases de mouvement libres seulement ; brevets de l'animation relus avant le design (T-ANI-1 à T-ANI-16, T-NON-16 à T-NON-18 ; DEC-178 à DEC-180) |
+| `etude-physique.md` | ragdoll actif, tissu, cheveux, débris et fluides d'effet sur GPU (T-PHY-9, T-PHY-15) |
+| `etude-audio.md` | chantier principal de l'étude : `audio.md` complet (mélangeur sur `cpal`, rappel et fond, commandes datées, Opus, spatial hybride, propagation, voix et niveaux de détail, mixage en données), bancs B-AUD, dossier d'`unsafe` de la priorité temps réel (T-AUD-1 à T-AUD-18, T-NON-22 à T-NON-24 ; DEC-185 à DEC-187) |
+| `etude-interface-jeu.md` | lots propres aux jeux : panneaux du monde à trois modes, liaison HUD par abonnements, lecteur d'écran intégré console, sous-titres, contrôles XAG (T-UI-7, T-UI-8, T-UI-11 ; DEC-192) |
+| `etude-effets-visuels.md` | chantier principal de l'étude pour les effets : la future spec `particules.md` (DEC-139) et son design partent de cette étude (moteur de particules GPU et processeur, événements, contrat de collision, éclairage par la grille partagée, fumée en grille 3D creuse allouée par le GPU, décalques UV sur personnages, rubans, météo, outil d'auteur, budget en ms, brevets évités jusqu'à l'avis du conseil) et les bancs `prep-particules-*`, `prep-fumee-grille`, `prep-decalques` avant le design (T-EFX-1 à T-EFX-29 ; DEC-199 à DEC-202) |
+| `etude-code-de-jeu.md` | intentions et cartes d'entrées, accessibilité des entrées (plancher XAG 107), événements de présentation à clé stable, aucune dépendance de dialogue à un langage embarqué (T-JEU-11, T-JEU-12, T-JEU-23 ; DEC-205, DEC-206) |
+| `etude-export-web.md` | chemin 2 : audio sur AudioWorklet de 128, tampon circulaire, manette par interrogation avant la simulation, vibration détectée ; chemin 1 : demandes à Trillion3D, arbre d'interface converti en éléments de page (T-WEB-17, T-UI-12 ; DEC-215) |
 
 ## Pourquoi ce chantier
+
+DEC-139 y ajoute les particules (troisième design, `particules.md`), que DEC-051 laissait sans chantier. Le chantier P6c (terrain et végétation) passe avant lui.
 
 Le brief ne donnait aucun chantier à ces trois sujets, alors qu'il en citait deux
 (skinning en compute, thread audio à faible latence). Le mainteneur l'a placé ici
@@ -19,7 +39,8 @@ Le brief ne donnait aucun chantier à ces trois sujets, alors qu'il en citait de
 
 | Design | Contenu | Crate |
 |--------|---------|-------|
-| `animation.md` | Squelettes, clips et leur compression, évaluation de pose en parallèle, mélange, machines d'état décrites en données, événements d'animation, cinématique inverse, reciblage entre squelettes, animation procédurale, ragdoll couplé à la physique, visages, skinning calculé sur GPU, vecteurs de mouvement | `t3dd_animation` |
+| `animation.md` | Squelettes, clips et leur compression, évaluation de pose en parallèle, mélange, machines d'état décrites en données, événements d'animation, cinématique inverse, reciblage entre squelettes, animation procédurale, ragdoll couplé à la physique, inerte et actif (DEC-133), avec pour défauts les réglages du ragdoll de Trillion3D au moment du chantier et un banc qui rejoue les mêmes scènes dans les deux moteurs (DEC-134), visages, skinning calculé sur GPU, vecteurs de mouvement, niveaux de détail des personnages animés (DEC-138 : ce que la géométrie virtualisée de P10 ne prend pas ; maillages simplifiés au cook de P4, réduction du nombre d'os et de la fréquence d'évaluation avec la distance, sans saut visible). Le squelette et les poids de peau automatiques partent d'un algorithme ; un modèle de P8c ne le remplace qu'à la mesure (DEC-135) | `t3dd_animation` |
+| `particules.md` (DEC-139) | Émetteurs et simulation des particules sur GPU, rendu en peu de lots (billboards, maillages, rubans), tri et transparence raccordés à `image-finale.md` (P3c), collisions et forces (physique de P5, vent de P6c), éclairage par la lumière de P3c, événements vers le son et le jeu, budgets par niveau de rendu ; ce que le web accepte à l'export. Entrée : l'étude `docs/references/trillion3d-particules.md` ; la spec d'Unreal `particules.md` est à écrire au début du chantier | `t3dd_particles` |
 | `audio.md` | Lecture de sons et de musiques, mixage par bus, spatialisation 3D, streaming des fichiers longs, thread dédié à faible latence, contrat entre le jeu et l'audio | `t3dd_audio` |
 | `interface-de-jeu.md` (validé en P3b) | Les lots propres aux jeux, que P3b a laissés : menus et HUD d'un jeu, liaison avec le code de jeu, interface placée dans le monde, modèle convertible vers le web à l'export. Si ces lots demandent de modifier le design, c'est par amendement validé. | `t3dd_ui` |
 
@@ -28,7 +49,7 @@ Le brief ne donnait aucun chantier à ces trois sujets, alors qu'il en citait de
 | Sujet | Périmètre | Décision |
 |-------|-----------|----------|
 | Audio | **Essentiel** : lecture, mixage par bus, son spatialisé en 3D, streaming, thread dédié à faible latence, en Rust (avec kira selon DEC-023 : ce choix est remis en jeu par DEC-064, voir plus bas). Pas d'acoustique calculée depuis la géométrie, pas de moteur audio propriétaire. | DEC-023 |
-| Animation | **Complet et avancé** : squelettes, skinning GPU, mélange, machines d'état en données, événements, cinématique inverse, reciblage, animation procédurale, ragdoll, visages. | DEC-024 |
+| Animation | **Complet et avancé** : squelettes, skinning GPU, mélange, machines d'état en données, événements, cinématique inverse, reciblage, animation procédurale, ragdoll inerte et actif (équilibre, réflexes, se relever, viser, s'accrocher, réaction aux chocs et aux balles), visages. | DEC-024, DEC-133, DEC-134 |
 | Interface en jeu | **Le plus performant et le moins gourmand sur un ordinateur.** Le web ne contraint pas ce choix : la conversion se fait à l'export. | DEC-025 |
 
 ### Audio : kira ou mixage maison (DEC-064, question O-17)
@@ -87,7 +108,7 @@ Le premier éditeur existe depuis P3b : ce chantier y livre son panneau. Ici : l
 | D4 | Zéro allocation par personnage, par voix et par élément d'interface dans une frame. |
 | D7 | Le skinning est calculé sur GPU ; aucun draw call par personnage ; l'interface tient en quelques lots. |
 | D15 | Le son suit l'événement de jeu avec un retard mesuré et court ; le rendu audio n'attend jamais le jeu. |
-| D16 | Personnage hors champ ou immobile, silence, interface immobile : coût quasi nul dans les trois cas. |
+| D16 | Personnage hors champ ou immobile, émetteur éteint ou invisible, silence, interface immobile : coût quasi nul dans les cas. |
 | D13 | Le décodage et le streaming audio ne bloquent ni le jeu ni le rendu audio. |
 | D9 | Les enchaînements d'animations et les interfaces se décrivent en données et en Rust, sans langage interprété. |
 
@@ -103,19 +124,21 @@ Le brief classe T-RND-12 et T-LAT-7 en SHOULD. Ils deviennent le cœur de ce cha
 
 | Critère | Banc | Remarque |
 |---------|------|----------|
-| Coût par personnage animé | `bench/animation-foule` | CPU et GPU, en fonction du nombre de personnages ; chiffre publié |
+| Coût par personnage animé | `bench/animation-foule` | CPU et GPU, en fonction du nombre de personnages ; chiffre publié ; avec et sans niveaux de détail |
+| Coût par particule | `bench/particules` | temps GPU et CPU en fonction du nombre de particules et d'émetteurs, simulation et rendu séparés ; émetteur immobile ou invisible à coût nul ; chiffre publié, par niveau de rendu |
 | Retard événement → son | `bench/audio-latence` | de la commande de jeu à l'échantillon remis au périphérique ; chiffre publié |
 | C-5 interface immobile | `bench/interface-au-repos` | banc de P3b, remesuré avec une interface de jeu |
 | Coût d'un changement local d'interface | `bench/interface-charge` | banc de P3b, remesuré avec des valeurs liées au jeu |
 | C-1, C-2, C-6, C-8, C-9 | — | toujours mesurés |
 
-Exemple : `examples/p6b-personnage` — un personnage animé qui marche, des sons
+Exemple : `examples/p6b-personnage` — un personnage animé qui marche, des particules, des sons
 spatialisés, un menu et un HUD, le tout piloté par commandes.
 
 ## Surface de commande minimale
 
 - animation : lister les squelettes et les clips, jouer un clip, lire l'état d'une
   machine d'état, forcer une transition, lire la pose d'un os ;
+- particules : lister les émetteurs, les lancer, les arrêter, lire le nombre de particules vivantes et le coût, régler un émetteur ;
 - audio : jouer et arrêter un son, lire les voix actives, régler un bus, lire le retard
   mesuré, lister les périphériques ;
 - interface : lire l'arbre d'éléments, modifier un élément, simuler une entrée sur un
@@ -176,23 +199,23 @@ changement local ne doit recalculer que lui.
 
 ## Hors périmètre
 
-Particules, navigation et IA, séquenceur, terrain, végétation : toujours sans chantier
-(question O-3). Trillion3D est étudié d'abord (DEC-051) ; **le mainteneur décide de leur
-place en arrivant à ce chantier**, études en main.
+Navigation et IA : chantier P6d, juste après celui-ci (question O-3, tranchée par DEC-170) ; séquenceur : toujours sans chantier. Les particules sont
+ici (DEC-139), le terrain et la végétation en P6c. **Le mainteneur décide de la place du
+séquenceur en arrivant à ce chantier**, études en main.
 
 ## Déroulé
 
-1. Relire les specs et les références ; lever les `[à vérifier]` décisifs. La spec
+1. Écrire la spec `particules.md` (lecture d'Unreal, selon le gabarit) ; relire les specs et les références ; lever les `[à vérifier]` décisifs. La spec
    `animation.md` n'a lu qu'en surface la cinématique inverse, le reciblage et les
    visages, que DEC-024 demande : sa section 15 dit quoi compléter.
-2. Rédiger les deux designs, relecture de conformité, **STOP-design** pour chacun.
+2. Rédiger les trois designs, relecture de conformité, **STOP-design** pour chacun.
 3. Après validation : implémenter par lots, mesurer.
 4. `docs/rapports/RAPPORT-P6b.md`, puis **STOP-chantier**.
 
 ## Terminé quand
 
-- [ ] Les deux designs portent `Statut : VALIDÉ` ; l'audio est tranché (O-17).
+- [ ] Les trois designs portent `Statut : VALIDÉ` ; l'audio est tranché (O-17).
 - [ ] Les lots de jeu de l'interface sont livrés.
-- [ ] Les quatre bancs publient leurs chiffres ; l'interface immobile est remesurée.
+- [ ] Les cinq bancs publient leurs chiffres ; l'interface immobile est remesurée.
 - [ ] L'exemple tourne et se pilote par commandes.
 - [ ] Le rapport est déposé.

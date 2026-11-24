@@ -1,0 +1,4235 @@
+{
+  "bench": "prep-ordonnanceur",
+  "bench_settings": {
+    "build_environment": {
+      "CARGO_HOME": "<home>/.cargo",
+      "RUSTUP_TOOLCHAIN": "1.100.0-aarch64-apple-darwin"
+    },
+    "effective": {
+      "T3DD_PREP_ORDONNANCEUR_A5_BRIDLES": "background,utility",
+      "T3DD_PREP_ORDONNANCEUR_A_CALIBRATION_MS": "5000",
+      "T3DD_PREP_ORDONNANCEUR_A_CHUNK": "256",
+      "T3DD_PREP_ORDONNANCEUR_A_INTERRUPT_FACTOR": "2",
+      "T3DD_PREP_ORDONNANCEUR_A_KERNEL": "auto",
+      "T3DD_PREP_ORDONNANCEUR_A_LEAST_SEPARATION": "1.5",
+      "T3DD_PREP_ORDONNANCEUR_A_MEASURE_MS": "10000",
+      "T3DD_PREP_ORDONNANCEUR_A_MIX_FRAME_THREADS": "8",
+      "T3DD_PREP_ORDONNANCEUR_A_MIX_SERVICE_THREADS": "4",
+      "T3DD_PREP_ORDONNANCEUR_A_MODES": "none,interactive,interactive-4,user-initiated,default,utility,background,round-robin-47",
+      "T3DD_PREP_ORDONNANCEUR_A_PAUSE_MS": "1000",
+      "T3DD_PREP_ORDONNANCEUR_A_SATURATION_THREADS": "12",
+      "T3DD_PREP_ORDONNANCEUR_A_SLICE_US": "200",
+      "T3DD_PREP_ORDONNANCEUR_A_THREADS": "1,4,8,12,16",
+      "T3DD_PREP_ORDONNANCEUR_A_WARMUP_MS": "2000",
+      "T3DD_PREP_ORDONNANCEUR_B4_FALLBACK_PERCENTILE": "10",
+      "T3DD_PREP_ORDONNANCEUR_B4_LOAD_LIMIT_S": "600",
+      "T3DD_PREP_ORDONNANCEUR_B4_LOAD_SETTLE_MS": "1000",
+      "T3DD_PREP_ORDONNANCEUR_B4_LOAD_THREADS": "12",
+      "T3DD_PREP_ORDONNANCEUR_B4_ROUND_TRIPS": "200,400",
+      "T3DD_PREP_ORDONNANCEUR_B4_SPREAD_FACTOR": "4",
+      "T3DD_PREP_ORDONNANCEUR_B4_STARTS": "30",
+      "T3DD_PREP_ORDONNANCEUR_B_BURST_ROUNDS": "5000",
+      "T3DD_PREP_ORDONNANCEUR_B_BURST_SIZES": "1,2,4,7",
+      "T3DD_PREP_ORDONNANCEUR_B_BURST_SLEEP_US": "1000",
+      "T3DD_PREP_ORDONNANCEUR_B_BURST_WARMUP_ROUNDS": "100",
+      "T3DD_PREP_ORDONNANCEUR_B_PAIRS": "frame-frame,frame-service,service-frame",
+      "T3DD_PREP_ORDONNANCEUR_B_PRIMITIVES": "std-park,parker,spin",
+      "T3DD_PREP_ORDONNANCEUR_B_SLEEPS_US": "50,1000,16000,200000",
+      "T3DD_PREP_ORDONNANCEUR_B_WAKER_SPIN_US": "1000",
+      "T3DD_PREP_ORDONNANCEUR_B_WAKES": "100000,20000,1250,100",
+      "T3DD_PREP_ORDONNANCEUR_B_WARMUP_WAKES": "100,100,10,5",
+      "T3DD_PREP_ORDONNANCEUR_C_CAPACITY": "1024",
+      "T3DD_PREP_ORDONNANCEUR_C_CONSUMERS": "8",
+      "T3DD_PREP_ORDONNANCEUR_C_FRAMES": "10000",
+      "T3DD_PREP_ORDONNANCEUR_C_ITEMS": "1200000",
+      "T3DD_PREP_ORDONNANCEUR_C_PACKET_ITEMS": "1000",
+      "T3DD_PREP_ORDONNANCEUR_C_PACKET_OPS": "1000",
+      "T3DD_PREP_ORDONNANCEUR_C_PACKET_ROOM": "1024",
+      "T3DD_PREP_ORDONNANCEUR_C_PRODUCERS": "1,4,12",
+      "T3DD_PREP_ORDONNANCEUR_C_SIZES": "32,64,200,1000",
+      "T3DD_PREP_ORDONNANCEUR_C_STEALERS": "7",
+      "T3DD_PREP_ORDONNANCEUR_C_WARMUP_FRAMES": "100",
+      "T3DD_PREP_ORDONNANCEUR_D_CANDIDATES": "sequential,rayon-core,rayon-core-scope,chili",
+      "T3DD_PREP_ORDONNANCEUR_D_CHUNKS": "1024",
+      "T3DD_PREP_ORDONNANCEUR_D_FRAMES": "1000",
+      "T3DD_PREP_ORDONNANCEUR_D_LOADS": "D1,D2,D3,D4",
+      "T3DD_PREP_ORDONNANCEUR_D_PAUSE_MS": "8",
+      "T3DD_PREP_ORDONNANCEUR_D_POSE_PASSES": "100",
+      "T3DD_PREP_ORDONNANCEUR_D_SETTLE_MS": "100",
+      "T3DD_PREP_ORDONNANCEUR_D_SHAPE": "256,16,1,8,25",
+      "T3DD_PREP_ORDONNANCEUR_D_THREADS": "1,2,4,8,12",
+      "T3DD_PREP_ORDONNANCEUR_D_WARMUP_FRAMES": "100",
+      "T3DD_PREP_ORDONNANCEUR_E2_A_THREADS": "8",
+      "T3DD_PREP_ORDONNANCEUR_E2_MAIN_RESULT": "<temp>/mesures/resultats/prep-ordonnanceur.json",
+      "T3DD_PREP_ORDONNANCEUR_E_BATCH_READS": "100",
+      "T3DD_PREP_ORDONNANCEUR_E_READS": "1000,10",
+      "T3DD_PREP_ORDONNANCEUR_FRAME_RATE": "120",
+      "T3DD_PREP_ORDONNANCEUR_F_REPEATS": "5",
+      "T3DD_PREP_ORDONNANCEUR_ORDER_SEED": "1795038325898145000",
+      "T3DD_PREP_ORDONNANCEUR_PARTS": "E2",
+      "T3DD_PREP_ORDONNANCEUR_PAUSE_BETWEEN_PARTS_S": "10",
+      "T3DD_PREP_ORDONNANCEUR_SPIN_FRACTION_DENOMINATOR": "256"
+    },
+    "given": {
+      "T3DD_PREP_ORDONNANCEUR_E2_MAIN_RESULT": "<temp>/mesures/resultats/prep-ordonnanceur.json",
+      "T3DD_PREP_ORDONNANCEUR_PARTS": "E2"
+    }
+  },
+  "command": "T3DD_PREP_ORDONNANCEUR_PARTS=E2 cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --",
+  "commit": "51bdf39d766c43b3efd22ffcb25472ad7f087a15",
+  "compiler_or_cargo_running": {
+    "after": [],
+    "before": []
+  },
+  "conditions": {
+    "after": {
+      "benches_or_measured_programs_running": [],
+      "busiest_processes": [
+        "172.5 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine",
+        "96.0 node",
+        "21.4 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/157.0.8103.79/Helpers/Google Chrome Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome Helper (Aperitif Renderer)",
+        "10.0 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer",
+        "9.7 /Applications/Warp.app/Contents/MacOS/stable",
+        "7.7 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/157.0.8103.79/Helpers/Google Chrome Helper (Aperitif).app/Contents/MacOS/Google Chrome Helper (Aperitif)",
+        "5.4 /usr/sbin/coreaudiod"
+      ],
+      "compilers_running": [],
+      "energy_mode": [
+        " powermode            1"
+      ],
+      "load_averages_1_5_15_minutes": [
+        10.45,
+        7.01,
+        8.59
+      ],
+      "load_percent": 347,
+      "power": [
+        "Now drawing from 'Battery Power'",
+        " -InternalBattery-0 (id=22610019)\t78%; discharging; 3:16 remaining present: true"
+      ],
+      "thermal": [
+        "Note: No thermal warning level has been recorded",
+        "Note: No performance warning level has been recorded",
+        "Note: No CPU power status has been recorded"
+      ],
+      "thermal_pressure_level": 0
+    },
+    "before": {
+      "benches_or_measured_programs_running": [],
+      "busiest_processes": [
+        "25.4 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/157.0.8103.79/Helpers/Google Chrome Helper (Aperitif).app/Contents/MacOS/Google Chrome Helper (Aperitif)",
+        "24.7 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/157.0.8103.79/Helpers/Google Chrome Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome Helper (Aperitif Renderer)",
+        "21.1 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer",
+        "20.1 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine",
+        "14.2 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/157.0.8103.79/Helpers/Google Chrome Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome Helper (Aperitif Renderer)",
+        "9.2 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/157.0.8103.79/Helpers/Google Chrome Helper (Aperitif).app/Contents/MacOS/Google Chrome Helper (Aperitif)",
+        "7.2 /usr/sbin/coreaudiod"
+      ],
+      "compilers_running": [],
+      "energy_mode": [
+        " powermode            1"
+      ],
+      "load_averages_1_5_15_minutes": [
+        2.99,
+        5.05,
+        8.27
+      ],
+      "load_percent": 157,
+      "power": [
+        "Now drawing from 'Battery Power'",
+        " -InternalBattery-0 (id=22610019)\t80%; discharging; 3:31 remaining present: true"
+      ],
+      "thermal": [
+        "Note: No thermal warning level has been recorded",
+        "Note: No performance warning level has been recorded",
+        "Note: No CPU power status has been recorded"
+      ],
+      "thermal_pressure_level": 0
+    }
+  },
+  "date_utc": "2026-11-18T21:46:26Z",
+  "environment": {
+    "T3DD_BENCH_ALLOW_COMPILERS": "1",
+    "T3DD_PREP_ORDONNANCEUR_E2_MAIN_RESULT": "<temp>/mesures/resultats/prep-ordonnanceur.json",
+    "T3DD_PREP_ORDONNANCEUR_PARTS": "E2"
+  },
+  "integrity_problems": [],
+  "lock": null,
+  "machine": {
+    "chip": "Apple M2 Max",
+    "efficiency_cores": "4",
+    "memory_bytes": "103079215104",
+    "model": "Mac14,6",
+    "os": {
+      "build": "26A428",
+      "name": "macOS",
+      "version": "27.0"
+    },
+    "performance_cores": "8"
+  },
+  "machine_at_rest": true,
+  "measured_programs": [
+    "prep-ordonnanceur-probe",
+    "prep-ordonnanceur-weight"
+  ],
+  "not_at_rest_because": [],
+  "result": {
+    "energy": {
+      "at_build": {
+        "active_processors": 12,
+        "class_of_the_main_thread": "interactive",
+        "low_power_mode": true,
+        "processors": 12,
+        "thermal_state": "nominal"
+      },
+      "at_end": {
+        "active_processors": 12,
+        "class_of_the_main_thread": "interactive",
+        "low_power_mode": true,
+        "processors": 12,
+        "thermal_state": "nominal"
+      },
+      "at_start": {
+        "active_processors": 12,
+        "class_of_the_main_thread": "interactive",
+        "low_power_mode": true,
+        "processors": 12,
+        "thermal_state": "nominal"
+      }
+    },
+    "noise_rule": "a gap that does not exceed twice the larger interquartile range of the two series compared is in the noise; the design then applies the question's fallback",
+    "parts": {
+      "E2": {
+        "conditions_before": {
+          "benches_or_measured_programs_running": [],
+          "busiest_processes": [
+            "25.4 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/157.0.8103.79/Helpers/Google Chrome Helper (Aperitif).app/Contents/MacOS/Google Chrome Helper (Aperitif)",
+            "24.7 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/157.0.8103.79/Helpers/Google Chrome Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome Helper (Aperitif Renderer)",
+            "20.1 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine",
+            "18.5 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer",
+            "14.2 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/157.0.8103.79/Helpers/Google Chrome Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome Helper (Aperitif Renderer)",
+            "10.1 /Applications/Warp.app/Contents/MacOS/stable",
+            "9.2 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/157.0.8103.79/Helpers/Google Chrome Helper (Aperitif).app/Contents/MacOS/Google Chrome Helper (Aperitif)"
+          ],
+          "compilers_running": [],
+          "energy_mode": [
+            " powermode            1"
+          ],
+          "load_averages_1_5_15_minutes": [
+            2.99,
+            5.05,
+            8.27
+          ],
+          "load_percent": 162,
+          "power": [
+            "Now drawing from 'Battery Power'",
+            " -InternalBattery-0 (id=22610019)\t80%; discharging; 3:31 remaining present: true"
+          ],
+          "thermal": [
+            "Note: No thermal warning level has been recorded",
+            "Note: No performance warning level has been recorded",
+            "Note: No CPU power status has been recorded"
+          ],
+          "thermal_pressure_level": 0
+        },
+        "result": {
+          "main_result": "<temp>/mesures/resultats/prep-ordonnanceur.json",
+          "main_result_commit": "51bdf39d766c43b3efd22ffcb25472ad7f087a15",
+          "main_result_found": true,
+          "main_values": {
+            "available_parallelism": 12,
+            "energy": {
+              "active_processors": 12,
+              "class_of_the_main_thread": "interactive",
+              "low_power_mode": false,
+              "processors": 12,
+              "thermal_state": "nominal"
+            },
+            "gdt_cpus": {
+              "efficiency_cores": 4,
+              "hybrid": true,
+              "logical_cores": 12,
+              "performance_cores": 8,
+              "physical_cores": 12
+            },
+            "hw.activecpu": "12",
+            "hw.cachelinesize": "128",
+            "hw.ncpu": "12",
+            "hw.nperflevels": "2",
+            "hw.perflevel0.cpusperl2": "4",
+            "hw.perflevel0.l1dcachesize": "131072",
+            "hw.perflevel0.l2cachesize": "16777216",
+            "hw.perflevel0.logicalcpu": "8",
+            "hw.perflevel0.logicalcpu_max": "8",
+            "hw.perflevel0.name": "Performance",
+            "hw.perflevel0.physicalcpu": "8",
+            "hw.perflevel0.physicalcpu_max": "8",
+            "hw.perflevel1.cpusperl2": "4",
+            "hw.perflevel1.l1dcachesize": "65536",
+            "hw.perflevel1.l2cachesize": "4194304",
+            "hw.perflevel1.logicalcpu": "4",
+            "hw.perflevel1.logicalcpu_max": "4",
+            "hw.perflevel1.name": "Efficiency",
+            "hw.perflevel1.physicalcpu": "4",
+            "hw.perflevel1.physicalcpu_max": "4"
+          },
+          "placement": {
+            "calibration": {
+              "operative": true,
+              "why": null
+            },
+            "calibrations": [
+              {
+                "figures": {
+                  "efficiency_reference": {
+                    "class_asked": "background",
+                    "class_read": [
+                      "background",
+                      "background"
+                    ],
+                    "iterations_per_second": {
+                      "count": 24916,
+                      "iqr": 7833136.832351208,
+                      "max": 420856964.3972517,
+                      "mean": 412951770.6261306,
+                      "min": 30540075.327641156,
+                      "p10": 399473537.2711682,
+                      "p50": 418705308.613657,
+                      "p90": 420594257.1785268,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 412322605.7384488,
+                      "q3": 420155742.5708
+                    }
+                  },
+                  "performance_reference": {
+                    "class_asked": "interactive",
+                    "class_read": [
+                      "interactive",
+                      "interactive"
+                    ],
+                    "iterations_per_second": {
+                      "count": 24929,
+                      "iqr": 11749825.436408997,
+                      "max": 420856964.3972517,
+                      "mean": 410302682.3506772,
+                      "min": 78945251.39664805,
+                      "p10": 390930978.8677604,
+                      "p50": 417951880.0145787,
+                      "p90": 420594257.1785268,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 408320000.0,
+                      "q3": 420069825.436409
+                    }
+                  },
+                  "pose_failures": 0
+                },
+                "kernel": "throughput",
+                "least_separation": 1.5,
+                "method": "lone threads (the demand's)",
+                "operative": false,
+                "separation": 0.99820057547975
+              },
+              {
+                "figures": {
+                  "classes_read_at_end": [
+                    "interactive",
+                    "interactive",
+                    "interactive",
+                    "interactive",
+                    "interactive",
+                    "interactive",
+                    "interactive",
+                    "interactive",
+                    "interactive",
+                    "interactive",
+                    "interactive",
+                    "interactive"
+                  ],
+                  "efficiency_reference": {
+                    "iterations_per_second": {
+                      "count": 80256,
+                      "iqr": 4711350.020230904,
+                      "max": 217802174.56090596,
+                      "mean": 117474128.6832405,
+                      "min": 644498.6002296027,
+                      "p10": 95740781.8337818,
+                      "p50": 125205240.17467248,
+                      "p90": 125257124.5980868,
+                      "p99": 152175776.98870137,
+                      "p999": 211842844.52069128,
+                      "q1": 120520139.54963526,
+                      "q3": 125231489.56986617
+                    }
+                  },
+                  "performance_reference": {
+                    "iterations_per_second": {
+                      "count": 190535,
+                      "iqr": 1190437.1513550878,
+                      "max": 420856964.3972517,
+                      "mean": 418440460.1658344,
+                      "min": 218242731.2248235,
+                      "p10": 417601604.3180899,
+                      "p50": 420243791.69431734,
+                      "p90": 420682490.2101814,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 419403820.02717173,
+                      "q3": 420594257.1785268
+                    }
+                  },
+                  "pose_failures": 0,
+                  "slower_group_share_of_slices": 0.29637617202935107,
+                  "threads": 12
+                },
+                "kernel": "throughput",
+                "least_separation": 1.5,
+                "method": "saturated",
+                "operative": true,
+                "separation": 3.356439324009441
+              }
+            ],
+            "chain": {
+              "addend": 1e-6,
+              "multiplier": 0.999999,
+              "start": 0.5
+            },
+            "classification_rule": "a slice is classed by the nearer of the two reference speeds (absolute difference); a slice longer than interrupt_factor times the asked duration is interrupted and not classed",
+            "kernel_used": "throughput",
+            "method_operative": true,
+            "mix_order": [],
+            "order": "the series of the modes in the order they ran (drawn from the seed), then the mixes in the order asked, each with its frame-alone run (beside) before or after it, the side drawn once per mix from a sequence of its own derived from the seed",
+            "order_seed": 1795038325898145000,
+            "process_class_of_main_thread": "interactive",
+            "references": [
+              {
+                "efficiency_iterations_per_second": 125205240.17467248,
+                "performance_iterations_per_second": 420243791.69431734,
+                "source": "this run's calibration"
+              },
+              {
+                "efficiency_iterations_per_second": 124919709.41030608,
+                "performance_iterations_per_second": 503165235.783876,
+                "source": "given by the bench's command"
+              }
+            ],
+            "runs": [
+              {
+                "mode": "utility",
+                "per_thread": [
+                  {
+                    "class_asked": "utility",
+                    "class_read_at_end": "utility",
+                    "class_read_at_start": "utility",
+                    "classification": [
+                      {
+                        "apparent_migrations": 112,
+                        "classed_slices": 49846,
+                        "performance_share": 0.9977731412751274,
+                        "performance_slices": 49735,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 150,
+                        "classed_slices": 49846,
+                        "performance_share": 0.9971913493560164,
+                        "performance_slices": 49706,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 10,
+                    "iterations_per_second": {
+                      "count": 49856,
+                      "iqr": 2207887.5219343305,
+                      "max": 420856964.3972517,
+                      "mean": 417014487.8979133,
+                      "min": 1359091.579413066,
+                      "p10": 413857107.929966,
+                      "p50": 420069825.436409,
+                      "p90": 420682490.2101814,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418386369.6565925,
+                      "q3": 420594257.1785268
+                    },
+                    "posed": {
+                      "applied": "Lowest QoS Utility",
+                      "asked": "utility",
+                      "degraded": false,
+                      "level": "Lowest"
+                    },
+                    "role": "thread",
+                    "slices": 49856,
+                    "slices_per_second": 4985.6
+                  },
+                  {
+                    "class_asked": "utility",
+                    "class_read_at_end": "utility",
+                    "class_read_at_start": "utility",
+                    "classification": [
+                      {
+                        "apparent_migrations": 2474,
+                        "classed_slices": 49247,
+                        "performance_share": 0.90364895323573,
+                        "performance_slices": 44502,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 3368,
+                        "classed_slices": 49247,
+                        "performance_share": 0.8843990496883058,
+                        "performance_slices": 43554,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 100,
+                    "iterations_per_second": {
+                      "count": 49347,
+                      "iqr": 8099183.070179045,
+                      "max": 420856964.3972517,
+                      "mean": 384425064.88550353,
+                      "min": 534725.8485639687,
+                      "p10": 277623528.518635,
+                      "p50": 419840000.0,
+                      "p90": 420682490.2101814,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 412408977.5561097,
+                      "q3": 420508160.6262888
+                    },
+                    "posed": {
+                      "applied": "Lowest QoS Utility",
+                      "asked": "utility",
+                      "degraded": false,
+                      "level": "Lowest"
+                    },
+                    "role": "thread",
+                    "slices": 49347,
+                    "slices_per_second": 4934.7
+                  },
+                  {
+                    "class_asked": "utility",
+                    "class_read_at_end": "utility",
+                    "class_read_at_start": "utility",
+                    "classification": [
+                      {
+                        "apparent_migrations": 2419,
+                        "classed_slices": 49188,
+                        "performance_share": 0.9056477189558428,
+                        "performance_slices": 44547,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 3353,
+                        "classed_slices": 49188,
+                        "performance_share": 0.8866186874847524,
+                        "performance_slices": 43611,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 108,
+                    "iterations_per_second": {
+                      "count": 49296,
+                      "iqr": 7670903.022390485,
+                      "max": 420856964.3972517,
+                      "mean": 384998523.1878547,
+                      "min": 660361.1349957008,
+                      "p10": 282112051.5778229,
+                      "p50": 419840000.0,
+                      "p90": 420682490.2101814,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 412837257.6038983,
+                      "q3": 420508160.6262888
+                    },
+                    "posed": {
+                      "applied": "Lowest QoS Utility",
+                      "asked": "utility",
+                      "degraded": false,
+                      "level": "Lowest"
+                    },
+                    "role": "thread",
+                    "slices": 49296,
+                    "slices_per_second": 4929.6
+                  },
+                  {
+                    "class_asked": "utility",
+                    "class_read_at_end": "utility",
+                    "class_read_at_start": "utility",
+                    "classification": [
+                      {
+                        "apparent_migrations": 2314,
+                        "classed_slices": 49233,
+                        "performance_share": 0.911664940182398,
+                        "performance_slices": 44884,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 3266,
+                        "classed_slices": 49233,
+                        "performance_share": 0.8923689395324275,
+                        "performance_slices": 43934,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 95,
+                    "iterations_per_second": {
+                      "count": 49328,
+                      "iqr": 6735699.562125683,
+                      "max": 420856964.3972517,
+                      "mean": 386938452.7128236,
+                      "min": 133405.7337367467,
+                      "p10": 296465939.51335484,
+                      "p50": 419840000.0,
+                      "p90": 420682490.2101814,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 413772461.0641631,
+                      "q3": 420508160.6262888
+                    },
+                    "posed": {
+                      "applied": "Lowest QoS Utility",
+                      "asked": "utility",
+                      "degraded": false,
+                      "level": "Lowest"
+                    },
+                    "role": "thread",
+                    "slices": 49328,
+                    "slices_per_second": 4932.8
+                  },
+                  {
+                    "class_asked": "utility",
+                    "class_read_at_end": "utility",
+                    "class_read_at_start": "utility",
+                    "classification": [
+                      {
+                        "apparent_migrations": 2440,
+                        "classed_slices": 49226,
+                        "performance_share": 0.9061065290700036,
+                        "performance_slices": 44604,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 3446,
+                        "classed_slices": 49226,
+                        "performance_share": 0.8863811806768781,
+                        "performance_slices": 43633,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 94,
+                    "iterations_per_second": {
+                      "count": 49320,
+                      "iqr": 8014832.813618839,
+                      "max": 420856964.3972517,
+                      "mean": 385015334.421784,
+                      "min": 211105.11880435335,
+                      "p10": 283920362.62816256,
+                      "p50": 419840000.0,
+                      "p90": 420682490.2101814,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 412493327.81266993,
+                      "q3": 420508160.6262888
+                    },
+                    "posed": {
+                      "applied": "Lowest QoS Utility",
+                      "asked": "utility",
+                      "degraded": false,
+                      "level": "Lowest"
+                    },
+                    "role": "thread",
+                    "slices": 49320,
+                    "slices_per_second": 4932.0
+                  },
+                  {
+                    "class_asked": "utility",
+                    "class_read_at_end": "utility",
+                    "class_read_at_start": "utility",
+                    "classification": [
+                      {
+                        "apparent_migrations": 2410,
+                        "classed_slices": 49283,
+                        "performance_share": 0.9001684150721344,
+                        "performance_slices": 44363,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 3306,
+                        "classed_slices": 49283,
+                        "performance_share": 0.8808514092080434,
+                        "performance_slices": 43411,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 70,
+                    "iterations_per_second": {
+                      "count": 49353,
+                      "iqr": 7497691.514165401,
+                      "max": 420856964.3972517,
+                      "mean": 383714111.9097069,
+                      "min": 688866.4648503195,
+                      "p10": 269730825.8120949,
+                      "p50": 419840000.0,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 413010469.11212337,
+                      "q3": 420508160.6262888
+                    },
+                    "posed": {
+                      "applied": "Lowest QoS Utility",
+                      "asked": "utility",
+                      "degraded": false,
+                      "level": "Lowest"
+                    },
+                    "role": "thread",
+                    "slices": 49353,
+                    "slices_per_second": 4935.3
+                  },
+                  {
+                    "class_asked": "utility",
+                    "class_read_at_end": "utility",
+                    "class_read_at_start": "utility",
+                    "classification": [
+                      {
+                        "apparent_migrations": 2385,
+                        "classed_slices": 49276,
+                        "performance_share": 0.906729442324864,
+                        "performance_slices": 44680,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 3289,
+                        "classed_slices": 49276,
+                        "performance_share": 0.888891143761669,
+                        "performance_slices": 43801,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 99,
+                    "iterations_per_second": {
+                      "count": 49375,
+                      "iqr": 6822375.090129197,
+                      "max": 420856964.3972517,
+                      "mean": 385823328.4839106,
+                      "min": 480993.75313538406,
+                      "p10": 287604303.3829807,
+                      "p50": 419840000.0,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 413685785.5361596,
+                      "q3": 420508160.6262888
+                    },
+                    "posed": {
+                      "applied": "Lowest QoS Utility",
+                      "asked": "utility",
+                      "degraded": false,
+                      "level": "Lowest"
+                    },
+                    "role": "thread",
+                    "slices": 49375,
+                    "slices_per_second": 4937.5
+                  },
+                  {
+                    "class_asked": "utility",
+                    "class_read_at_end": "utility",
+                    "class_read_at_start": "utility",
+                    "classification": [
+                      {
+                        "apparent_migrations": 2352,
+                        "classed_slices": 49261,
+                        "performance_share": 0.9120399504679156,
+                        "performance_slices": 44928,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 3270,
+                        "classed_slices": 49261,
+                        "performance_share": 0.8934451188567021,
+                        "performance_slices": 44012,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 91,
+                    "iterations_per_second": {
+                      "count": 49352,
+                      "iqr": 6651052.696322739,
+                      "max": 420856964.3972517,
+                      "mean": 387239736.57689744,
+                      "min": 772054.0558472539,
+                      "p10": 296968561.0068133,
+                      "p50": 419840000.0,
+                      "p90": 420682490.2101814,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 413857107.929966,
+                      "q3": 420508160.6262888
+                    },
+                    "posed": {
+                      "applied": "Lowest QoS Utility",
+                      "asked": "utility",
+                      "degraded": false,
+                      "level": "Lowest"
+                    },
+                    "role": "thread",
+                    "slices": 49352,
+                    "slices_per_second": 4935.2
+                  }
+                ],
+                "pose_failures": 0,
+                "roles": {
+                  "thread": {
+                    "classes_read_at_end": [
+                      "utility",
+                      "utility",
+                      "utility",
+                      "utility",
+                      "utility",
+                      "utility",
+                      "utility",
+                      "utility"
+                    ],
+                    "classes_read_at_start": [
+                      "utility",
+                      "utility",
+                      "utility",
+                      "utility",
+                      "utility",
+                      "utility",
+                      "utility",
+                      "utility"
+                    ],
+                    "classification": [
+                      {
+                        "classed_slices": 394560,
+                        "performance_share": 0.9180935725871856,
+                        "pooled_median_is_performance": true,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "classed_slices": 394560,
+                        "performance_share": 0.9014142335766424,
+                        "pooled_median_is_performance": true,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "least_slices_per_second": 4929.6,
+                    "pooled_iterations_per_second": {
+                      "count": 395227,
+                      "iqr": 5960198.030765891,
+                      "max": 420856964.3972517,
+                      "mean": 389432317.0288069,
+                      "min": 133405.7337367467,
+                      "p10": 313703611.45703614,
+                      "p50": 419840000.0,
+                      "p90": 420682490.2101814,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 414547962.5955229,
+                      "q3": 420508160.6262888
+                    },
+                    "pose_failures": 0,
+                    "thread_p10_iterations_per_second": {
+                      "count": 8,
+                      "iqr": 15601674.073693514,
+                      "max": 413857107.929966,
+                      "mean": 301035335.0462288,
+                      "min": 269730825.8120949,
+                      "p10": 275255717.70667297,
+                      "p50": 285762333.0055716,
+                      "p90": 332035125.08375907,
+                      "p99": 405674909.64534533,
+                      "p999": 413038888.101504,
+                      "q1": 280989920.81302595,
+                      "q3": 296591594.88671947
+                    },
+                    "thread_p50_iterations_per_second": {
+                      "count": 8,
+                      "iqr": 0.0,
+                      "max": 420069825.436409,
+                      "mean": 419868728.1795511,
+                      "min": 419840000.0,
+                      "p10": 419840000.0,
+                      "p50": 419840000.0,
+                      "p90": 419908947.6309227,
+                      "p99": 420053737.6558603,
+                      "p999": 420068216.65835416,
+                      "q1": 419840000.0,
+                      "q3": 419840000.0
+                    },
+                    "threads": 8
+                  }
+                },
+                "threads": 8
+              },
+              {
+                "mode": "default",
+                "per_thread": [
+                  {
+                    "class_asked": "default",
+                    "class_read_at_end": "default",
+                    "class_read_at_start": "default",
+                    "classification": [
+                      {
+                        "apparent_migrations": 402,
+                        "classed_slices": 49169,
+                        "performance_share": 0.9630254835363744,
+                        "performance_slices": 47351,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 518,
+                        "classed_slices": 49169,
+                        "performance_share": 0.9611137098578372,
+                        "performance_slices": 47257,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 38,
+                    "iterations_per_second": {
+                      "count": 49207,
+                      "iqr": 1888948.564869821,
+                      "max": 420856964.3972517,
+                      "mean": 407291896.35547066,
+                      "min": 674061.6185134447,
+                      "p10": 414373997.71191055,
+                      "p50": 420157838.5497211,
+                      "p90": 420682490.2101814,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418705308.613657,
+                      "q3": 420594257.1785268
+                    },
+                    "posed": {
+                      "applied": "BelowNormal QoS Default",
+                      "asked": "default",
+                      "degraded": false,
+                      "level": "BelowNormal"
+                    },
+                    "role": "thread",
+                    "slices": 49207,
+                    "slices_per_second": 4920.7
+                  },
+                  {
+                    "class_asked": "default",
+                    "class_read_at_end": "default",
+                    "class_read_at_start": "default",
+                    "classification": [
+                      {
+                        "apparent_migrations": 372,
+                        "classed_slices": 49056,
+                        "performance_share": 0.959923352902805,
+                        "performance_slices": 47090,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 516,
+                        "classed_slices": 49056,
+                        "performance_share": 0.9577625570776256,
+                        "performance_slices": 46984,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 42,
+                    "iterations_per_second": {
+                      "count": 49098,
+                      "iqr": 2034257.1785268188,
+                      "max": 420856964.3972517,
+                      "mean": 406306007.1662568,
+                      "min": 54377.16648402169,
+                      "p10": 414003157.1804095,
+                      "p50": 420157838.5497211,
+                      "p90": 420682490.2101814,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418560000.0,
+                      "q3": 420594257.1785268
+                    },
+                    "posed": {
+                      "applied": "BelowNormal QoS Default",
+                      "asked": "default",
+                      "degraded": false,
+                      "level": "BelowNormal"
+                    },
+                    "role": "thread",
+                    "slices": 49098,
+                    "slices_per_second": 4909.8
+                  },
+                  {
+                    "class_asked": "default",
+                    "class_read_at_end": "default",
+                    "class_read_at_start": "default",
+                    "classification": [
+                      {
+                        "apparent_migrations": 374,
+                        "classed_slices": 48944,
+                        "performance_share": 0.9560313828048382,
+                        "performance_slices": 46792,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 488,
+                        "classed_slices": 48944,
+                        "performance_share": 0.9539065053939196,
+                        "performance_slices": 46688,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 46,
+                    "iterations_per_second": {
+                      "count": 48990,
+                      "iqr": 2034257.1785268188,
+                      "max": 420856964.3972517,
+                      "mean": 405032499.0452242,
+                      "min": 232910.6520555957,
+                      "p10": 413599146.31349045,
+                      "p50": 420155742.5708,
+                      "p90": 420682490.2101814,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418560000.0,
+                      "q3": 420594257.1785268
+                    },
+                    "posed": {
+                      "applied": "BelowNormal QoS Default",
+                      "asked": "default",
+                      "degraded": false,
+                      "level": "BelowNormal"
+                    },
+                    "role": "thread",
+                    "slices": 48990,
+                    "slices_per_second": 4899.0
+                  },
+                  {
+                    "class_asked": "default",
+                    "class_read_at_end": "default",
+                    "class_read_at_start": "default",
+                    "classification": [
+                      {
+                        "apparent_migrations": 406,
+                        "classed_slices": 49166,
+                        "performance_share": 0.9479314973762356,
+                        "performance_slices": 46606,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 532,
+                        "classed_slices": 49166,
+                        "performance_share": 0.9457755359394704,
+                        "performance_slices": 46500,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 29,
+                    "iterations_per_second": {
+                      "count": 49195,
+                      "iqr": 2207887.5219343305,
+                      "max": 420856964.3972517,
+                      "mean": 402734199.63000065,
+                      "min": 512812.6454438971,
+                      "p10": 412322605.7384488,
+                      "p50": 420155742.5708,
+                      "p90": 420682490.2101814,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418386369.6565925,
+                      "q3": 420594257.1785268
+                    },
+                    "posed": {
+                      "applied": "BelowNormal QoS Default",
+                      "asked": "default",
+                      "degraded": false,
+                      "level": "BelowNormal"
+                    },
+                    "role": "thread",
+                    "slices": 49195,
+                    "slices_per_second": 4919.5
+                  },
+                  {
+                    "class_asked": "default",
+                    "class_read_at_end": "default",
+                    "class_read_at_start": "default",
+                    "classification": [
+                      {
+                        "apparent_migrations": 418,
+                        "classed_slices": 49096,
+                        "performance_share": 0.9582247026234316,
+                        "performance_slices": 47045,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 544,
+                        "classed_slices": 49096,
+                        "performance_share": 0.9561064037803488,
+                        "performance_slices": 46941,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 50,
+                    "iterations_per_second": {
+                      "count": 49146,
+                      "iqr": 2122136.3239063025,
+                      "max": 420856964.3972517,
+                      "mean": 405488042.8374362,
+                      "min": 448598.1308411215,
+                      "p10": 413095065.62020713,
+                      "p50": 420155742.5708,
+                      "p90": 420682490.2101814,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418472120.8546205,
+                      "q3": 420594257.1785268
+                    },
+                    "posed": {
+                      "applied": "BelowNormal QoS Default",
+                      "asked": "default",
+                      "degraded": false,
+                      "level": "BelowNormal"
+                    },
+                    "role": "thread",
+                    "slices": 49146,
+                    "slices_per_second": 4914.6
+                  },
+                  {
+                    "class_asked": "default",
+                    "class_read_at_end": "default",
+                    "class_read_at_start": "default",
+                    "classification": [
+                      {
+                        "apparent_migrations": 446,
+                        "classed_slices": 49123,
+                        "performance_share": 0.9574537385745984,
+                        "performance_slices": 47033,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 574,
+                        "classed_slices": 49123,
+                        "performance_share": 0.9551126763430572,
+                        "performance_slices": 46918,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 24,
+                    "iterations_per_second": {
+                      "count": 49147,
+                      "iqr": 2120044.392148018,
+                      "max": 420856964.3972517,
+                      "mean": 405567354.756311,
+                      "min": 238970.9541121025,
+                      "p10": 413440000.0,
+                      "p50": 420155742.5708,
+                      "p90": 420682490.2101814,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418474212.7863788,
+                      "q3": 420594257.1785268
+                    },
+                    "posed": {
+                      "applied": "BelowNormal QoS Default",
+                      "asked": "default",
+                      "degraded": false,
+                      "level": "BelowNormal"
+                    },
+                    "role": "thread",
+                    "slices": 49147,
+                    "slices_per_second": 4914.7
+                  },
+                  {
+                    "class_asked": "default",
+                    "class_read_at_end": "default",
+                    "class_read_at_start": "default",
+                    "classification": [
+                      {
+                        "apparent_migrations": 394,
+                        "classed_slices": 49166,
+                        "performance_share": 0.959809624537282,
+                        "performance_slices": 47190,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 510,
+                        "classed_slices": 49166,
+                        "performance_share": 0.9577960379123784,
+                        "performance_slices": 47091,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 34,
+                    "iterations_per_second": {
+                      "count": 49200,
+                      "iqr": 2120044.392148018,
+                      "max": 420856964.3972517,
+                      "mean": 406091277.3458277,
+                      "min": 100632.14115279829,
+                      "p10": 413353195.828876,
+                      "p50": 420155742.5708,
+                      "p90": 420682490.2101814,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418474212.7863788,
+                      "q3": 420594257.1785268
+                    },
+                    "posed": {
+                      "applied": "BelowNormal QoS Default",
+                      "asked": "default",
+                      "degraded": false,
+                      "level": "BelowNormal"
+                    },
+                    "role": "thread",
+                    "slices": 49200,
+                    "slices_per_second": 4920.0
+                  },
+                  {
+                    "class_asked": "default",
+                    "class_read_at_end": "default",
+                    "class_read_at_start": "default",
+                    "classification": [
+                      {
+                        "apparent_migrations": 360,
+                        "classed_slices": 49092,
+                        "performance_share": 0.9598101523669844,
+                        "performance_slices": 47119,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 472,
+                        "classed_slices": 49092,
+                        "performance_share": 0.9577731605964313,
+                        "performance_slices": 47019,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 29,
+                    "iterations_per_second": {
+                      "count": 49121,
+                      "iqr": 1886860.686038971,
+                      "max": 420856964.3972517,
+                      "mean": 406628743.5906084,
+                      "min": 234536.0574452097,
+                      "p10": 414634999.8250358,
+                      "p50": 420157838.5497211,
+                      "p90": 420682490.2101814,
+                      "p99": 420770760.26897675,
+                      "p999": 420770760.26897675,
+                      "q1": 418707396.49248785,
+                      "q3": 420594257.1785268
+                    },
+                    "posed": {
+                      "applied": "BelowNormal QoS Default",
+                      "asked": "default",
+                      "degraded": false,
+                      "level": "BelowNormal"
+                    },
+                    "role": "thread",
+                    "slices": 49121,
+                    "slices_per_second": 4912.1
+                  }
+                ],
+                "pose_failures": 0,
+                "roles": {
+                  "thread": {
+                    "classes_read_at_end": [
+                      "default",
+                      "default",
+                      "default",
+                      "default",
+                      "default",
+                      "default",
+                      "default",
+                      "default"
+                    ],
+                    "classes_read_at_start": [
+                      "default",
+                      "default",
+                      "default",
+                      "default",
+                      "default",
+                      "default",
+                      "default",
+                      "default"
+                    ],
+                    "classification": [
+                      {
+                        "classed_slices": 392812,
+                        "performance_share": 0.9577762390151012,
+                        "pooled_median_is_performance": true,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "classed_slices": 392812,
+                        "performance_share": 0.9556683604370538,
+                        "pooled_median_is_performance": true,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "least_slices_per_second": 4899.0,
+                    "pooled_iterations_per_second": {
+                      "count": 393104,
+                      "iqr": 2034257.1785268188,
+                      "max": 420856964.3972517,
+                      "mean": 405642555.8119455,
+                      "min": 54377.16648402169,
+                      "p10": 413685785.5361596,
+                      "p50": 420157838.5497211,
+                      "p90": 420682490.2101814,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418560000.0,
+                      "q3": 420594257.1785268
+                    },
+                    "pose_failures": 0,
+                    "thread_p10_iterations_per_second": {
+                      "count": 8,
+                      "iqr": 807204.0365760326,
+                      "max": 414634999.8250358,
+                      "mean": 413602771.0272973,
+                      "min": 412322605.7384488,
+                      "p10": 412863327.6556797,
+                      "p50": 413519573.1567452,
+                      "p90": 414452298.34584814,
+                      "p99": 414616729.6771171,
+                      "p999": 414633172.810244,
+                      "q1": 413288663.2767087,
+                      "q3": 414095867.3132847
+                    },
+                    "thread_p50_iterations_per_second": {
+                      "count": 8,
+                      "iqr": 2095.9789211153984,
+                      "max": 420157838.5497211,
+                      "mean": 420156528.5628955,
+                      "min": 420155742.5708,
+                      "p10": 420155742.5708,
+                      "p50": 420155742.5708,
+                      "p90": 420157838.5497211,
+                      "p99": 420157838.5497211,
+                      "p999": 420157838.5497211,
+                      "q1": 420155742.5708,
+                      "q3": 420157838.5497211
+                    },
+                    "threads": 8
+                  }
+                },
+                "threads": 8
+              },
+              {
+                "mode": "interactive-4",
+                "per_thread": [
+                  {
+                    "class_asked": "interactive-4",
+                    "class_read_at_end": "interactive",
+                    "class_read_at_start": "interactive",
+                    "classification": [
+                      {
+                        "apparent_migrations": 708,
+                        "classed_slices": 49447,
+                        "performance_share": 0.9497239468521852,
+                        "performance_slices": 46961,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 862,
+                        "classed_slices": 49447,
+                        "performance_share": 0.9461645802576496,
+                        "performance_slices": 46785,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 62,
+                    "iterations_per_second": {
+                      "count": 49509,
+                      "iqr": 2380911.3065578938,
+                      "max": 420856964.3972517,
+                      "mean": 402683951.1402665,
+                      "min": 488083.8894184938,
+                      "p10": 412324250.57957655,
+                      "p50": 419840000.0,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418125149.8441621,
+                      "q3": 420506061.15071994
+                    },
+                    "posed": {
+                      "applied": "AboveNormal QoS UserInteractive",
+                      "asked": "interactive-4",
+                      "degraded": false,
+                      "level": "AboveNormal"
+                    },
+                    "role": "thread",
+                    "slices": 49509,
+                    "slices_per_second": 4950.9
+                  },
+                  {
+                    "class_asked": "interactive-4",
+                    "class_read_at_end": "interactive",
+                    "class_read_at_start": "interactive",
+                    "classification": [
+                      {
+                        "apparent_migrations": 742,
+                        "classed_slices": 49357,
+                        "performance_share": 0.958688737159876,
+                        "performance_slices": 47318,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 908,
+                        "classed_slices": 49357,
+                        "performance_share": 0.9550013169357944,
+                        "performance_slices": 47136,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 50,
+                    "iterations_per_second": {
+                      "count": 49407,
+                      "iqr": 2468607.9671993256,
+                      "max": 420856964.3972517,
+                      "mean": 405197549.77071,
+                      "min": 88801.53654408701,
+                      "p10": 411388646.2882096,
+                      "p50": 419840000.0,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418037453.1835206,
+                      "q3": 420506061.15071994
+                    },
+                    "posed": {
+                      "applied": "AboveNormal QoS UserInteractive",
+                      "asked": "interactive-4",
+                      "degraded": false,
+                      "level": "AboveNormal"
+                    },
+                    "role": "thread",
+                    "slices": 49407,
+                    "slices_per_second": 4940.7
+                  },
+                  {
+                    "class_asked": "interactive-4",
+                    "class_read_at_end": "interactive",
+                    "class_read_at_start": "interactive",
+                    "classification": [
+                      {
+                        "apparent_migrations": 683,
+                        "classed_slices": 49589,
+                        "performance_share": 0.9516021698360524,
+                        "performance_slices": 47189,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 869,
+                        "classed_slices": 49589,
+                        "performance_share": 0.9479723325737562,
+                        "performance_slices": 47009,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 44,
+                    "iterations_per_second": {
+                      "count": 49633,
+                      "iqr": 2380911.3065578938,
+                      "max": 420856964.3972517,
+                      "mean": 403318929.3741483,
+                      "min": 85482.03645925724,
+                      "p10": 412408977.5561097,
+                      "p50": 419840000.0,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418125149.8441621,
+                      "q3": 420506061.15071994
+                    },
+                    "posed": {
+                      "applied": "AboveNormal QoS UserInteractive",
+                      "asked": "interactive-4",
+                      "degraded": false,
+                      "level": "AboveNormal"
+                    },
+                    "role": "thread",
+                    "slices": 49633,
+                    "slices_per_second": 4963.3
+                  },
+                  {
+                    "class_asked": "interactive-4",
+                    "class_read_at_end": "interactive",
+                    "class_read_at_start": "interactive",
+                    "classification": [
+                      {
+                        "apparent_migrations": 784,
+                        "classed_slices": 49501,
+                        "performance_share": 0.9436779054968588,
+                        "performance_slices": 46713,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 968,
+                        "classed_slices": 49501,
+                        "performance_share": 0.9398193975879277,
+                        "performance_slices": 46522,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 46,
+                    "iterations_per_second": {
+                      "count": 49547,
+                      "iqr": 2556267.8489405513,
+                      "max": 420856964.3972517,
+                      "mean": 400660762.3525348,
+                      "min": 920978.339620756,
+                      "p10": 406363404.93079025,
+                      "p50": 419840000.0,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 417949793.3017794,
+                      "q3": 420506061.15071994
+                    },
+                    "posed": {
+                      "applied": "AboveNormal QoS UserInteractive",
+                      "asked": "interactive-4",
+                      "degraded": false,
+                      "level": "AboveNormal"
+                    },
+                    "role": "thread",
+                    "slices": 49547,
+                    "slices_per_second": 4954.7
+                  },
+                  {
+                    "class_asked": "interactive-4",
+                    "class_read_at_end": "interactive",
+                    "class_read_at_start": "interactive",
+                    "classification": [
+                      {
+                        "apparent_migrations": 660,
+                        "classed_slices": 49580,
+                        "performance_share": 0.9587938684953612,
+                        "performance_slices": 47537,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 834,
+                        "classed_slices": 49580,
+                        "performance_share": 0.955183541750706,
+                        "performance_slices": 47358,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 38,
+                    "iterations_per_second": {
+                      "count": 49618,
+                      "iqr": 2380911.3065578938,
+                      "max": 420856964.3972517,
+                      "mean": 405469681.64920616,
+                      "min": 4614742.49376358,
+                      "p10": 412839318.79115885,
+                      "p50": 419840000.0,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418125149.8441621,
+                      "q3": 420506061.15071994
+                    },
+                    "posed": {
+                      "applied": "AboveNormal QoS UserInteractive",
+                      "asked": "interactive-4",
+                      "degraded": false,
+                      "level": "AboveNormal"
+                    },
+                    "role": "thread",
+                    "slices": 49618,
+                    "slices_per_second": 4961.8
+                  },
+                  {
+                    "class_asked": "interactive-4",
+                    "class_read_at_end": "interactive",
+                    "class_read_at_start": "interactive",
+                    "classification": [
+                      {
+                        "apparent_migrations": 732,
+                        "classed_slices": 49577,
+                        "performance_share": 0.95267967000827,
+                        "performance_slices": 47231,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 958,
+                        "classed_slices": 49577,
+                        "performance_share": 0.9489481009339008,
+                        "performance_slices": 47046,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 44,
+                    "iterations_per_second": {
+                      "count": 49621,
+                      "iqr": 2556267.8489405513,
+                      "max": 420856964.3972517,
+                      "mean": 403089389.4632727,
+                      "min": 256372.325866394,
+                      "p10": 407301745.6359102,
+                      "p50": 419840000.0,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 417949793.3017794,
+                      "q3": 420506061.15071994
+                    },
+                    "posed": {
+                      "applied": "AboveNormal QoS UserInteractive",
+                      "asked": "interactive-4",
+                      "degraded": false,
+                      "level": "AboveNormal"
+                    },
+                    "role": "thread",
+                    "slices": 49621,
+                    "slices_per_second": 4962.1
+                  },
+                  {
+                    "class_asked": "interactive-4",
+                    "class_read_at_end": "interactive",
+                    "class_read_at_start": "interactive",
+                    "classification": [
+                      {
+                        "apparent_migrations": 716,
+                        "classed_slices": 49368,
+                        "performance_share": 0.9540998217468806,
+                        "performance_slices": 47102,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 832,
+                        "classed_slices": 49368,
+                        "performance_share": 0.9508183438664722,
+                        "performance_slices": 46940,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 56,
+                    "iterations_per_second": {
+                      "count": 49424,
+                      "iqr": 2468607.9671993256,
+                      "max": 420856964.3972517,
+                      "mean": 403823410.95012,
+                      "min": 278380.2669329019,
+                      "p10": 411474894.30098885,
+                      "p50": 419840000.0,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418037453.1835206,
+                      "q3": 420506061.15071994
+                    },
+                    "posed": {
+                      "applied": "AboveNormal QoS UserInteractive",
+                      "asked": "interactive-4",
+                      "degraded": false,
+                      "level": "AboveNormal"
+                    },
+                    "role": "thread",
+                    "slices": 49424,
+                    "slices_per_second": 4942.4
+                  },
+                  {
+                    "class_asked": "interactive-4",
+                    "class_read_at_end": "interactive",
+                    "class_read_at_start": "interactive",
+                    "classification": [
+                      {
+                        "apparent_migrations": 724,
+                        "classed_slices": 49511,
+                        "performance_share": 0.9507382197895418,
+                        "performance_slices": 47072,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 904,
+                        "classed_slices": 49511,
+                        "performance_share": 0.9469612813314212,
+                        "performance_slices": 46885,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 50,
+                    "iterations_per_second": {
+                      "count": 49561,
+                      "iqr": 2380911.3065578938,
+                      "max": 420856964.3972517,
+                      "mean": 403150536.01822776,
+                      "min": 710201.4395142025,
+                      "p10": 413008406.2155048,
+                      "p50": 419840000.0,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418125149.8441621,
+                      "q3": 420506061.15071994
+                    },
+                    "posed": {
+                      "applied": "AboveNormal QoS UserInteractive",
+                      "asked": "interactive-4",
+                      "degraded": false,
+                      "level": "AboveNormal"
+                    },
+                    "role": "thread",
+                    "slices": 49561,
+                    "slices_per_second": 4956.1
+                  }
+                ],
+                "pose_failures": 0,
+                "roles": {
+                  "thread": {
+                    "classes_read_at_end": [
+                      "interactive",
+                      "interactive",
+                      "interactive",
+                      "interactive",
+                      "interactive",
+                      "interactive",
+                      "interactive",
+                      "interactive"
+                    ],
+                    "classes_read_at_start": [
+                      "interactive",
+                      "interactive",
+                      "interactive",
+                      "interactive",
+                      "interactive",
+                      "interactive",
+                      "interactive",
+                      "interactive"
+                    ],
+                    "classification": [
+                      {
+                        "classed_slices": 395930,
+                        "performance_share": 0.9524991791478292,
+                        "pooled_median_is_performance": true,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "classed_slices": 395930,
+                        "performance_share": 0.9488571212082944,
+                        "pooled_median_is_performance": true,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "least_slices_per_second": 4940.7,
+                    "pooled_iterations_per_second": {
+                      "count": 396320,
+                      "iqr": 2468607.9671993256,
+                      "max": 420856964.3972517,
+                      "mean": 403423868.41365486,
+                      "min": 85482.03645925724,
+                      "p10": 411132169.5760599,
+                      "p50": 419840000.0,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418037453.1835206,
+                      "q3": 420506061.15071994
+                    },
+                    "pose_failures": 0,
+                    "thread_p10_iterations_per_second": {
+                      "count": 8,
+                      "iqr": 2149641.7397372127,
+                      "max": 413008406.2155048,
+                      "mean": 410888705.5372811,
+                      "min": 406363404.93079025,
+                      "p10": 407020243.4243742,
+                      "p50": 411899572.4402827,
+                      "p90": 412890045.01846266,
+                      "p99": 412996570.0958006,
+                      "p999": 413007222.6035344,
+                      "q1": 410366921.1251348,
+                      "q3": 412516562.864872
+                    },
+                    "thread_p50_iterations_per_second": {
+                      "count": 8,
+                      "iqr": 0.0,
+                      "max": 419840000.0,
+                      "mean": 419840000.0,
+                      "min": 419840000.0,
+                      "p10": 419840000.0,
+                      "p50": 419840000.0,
+                      "p90": 419840000.0,
+                      "p99": 419840000.0,
+                      "p999": 419840000.0,
+                      "q1": 419840000.0,
+                      "q3": 419840000.0
+                    },
+                    "threads": 8
+                  }
+                },
+                "threads": 8
+              },
+              {
+                "mode": "background",
+                "per_thread": [
+                  {
+                    "class_asked": "background",
+                    "class_read_at_end": "background",
+                    "class_read_at_start": "background",
+                    "classification": [
+                      {
+                        "apparent_migrations": 72,
+                        "classed_slices": 49622,
+                        "performance_share": 0.9987908588932328,
+                        "performance_slices": 49562,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 106,
+                        "classed_slices": 49622,
+                        "performance_share": 0.9982870500987464,
+                        "performance_slices": 49537,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 12,
+                    "iterations_per_second": {
+                      "count": 49634,
+                      "iqr": 2901692.6271779537,
+                      "max": 420856964.3972517,
+                      "mean": 417014289.9054545,
+                      "min": 29991.031100142776,
+                      "p10": 412073464.5724398,
+                      "p50": 419751852.1110567,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 417516209.4763093,
+                      "q3": 420417902.1034872
+                    },
+                    "posed": {
+                      "applied": "Background QoS Background",
+                      "asked": "background",
+                      "degraded": false,
+                      "level": "Background"
+                    },
+                    "role": "thread",
+                    "slices": 49634,
+                    "slices_per_second": 4963.4
+                  },
+                  {
+                    "class_asked": "background",
+                    "class_read_at_end": "background",
+                    "class_read_at_start": "background",
+                    "classification": [
+                      {
+                        "apparent_migrations": 1,
+                        "classed_slices": 21668,
+                        "performance_share": 0.00046151006091932806,
+                        "performance_slices": 10,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 1,
+                        "classed_slices": 21668,
+                        "performance_share": 0.00046151006091932806,
+                        "performance_slices": 10,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 2646,
+                    "iterations_per_second": {
+                      "count": 24314,
+                      "iqr": 50483248.40305498,
+                      "max": 420506061.15071994,
+                      "mean": 74311323.90053444,
+                      "min": 16177.403837088084,
+                      "p10": 11139235.99482349,
+                      "p50": 82553394.5645921,
+                      "p90": 120339553.20817168,
+                      "p99": 125257124.5980868,
+                      "p999": 125568963.93081445,
+                      "q1": 50905828.34331904,
+                      "q3": 101389076.74637404
+                    },
+                    "posed": {
+                      "applied": "Background QoS Background",
+                      "asked": "background",
+                      "degraded": false,
+                      "level": "Background"
+                    },
+                    "role": "thread",
+                    "slices": 24314,
+                    "slices_per_second": 2431.4
+                  },
+                  {
+                    "class_asked": "background",
+                    "class_read_at_end": "background",
+                    "class_read_at_start": "background",
+                    "classification": [
+                      {
+                        "apparent_migrations": 0,
+                        "classed_slices": 21704,
+                        "performance_share": 0.0,
+                        "performance_slices": 0,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 0,
+                        "classed_slices": 21704,
+                        "performance_share": 0.0,
+                        "performance_slices": 0,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 2659,
+                    "iterations_per_second": {
+                      "count": 24363,
+                      "iqr": 51338942.18190504,
+                      "max": 131938490.81475388,
+                      "mean": 74002006.83545367,
+                      "min": 3211.7110224868447,
+                      "p10": 10307499.440967638,
+                      "p50": 81868831.98001249,
+                      "p90": 122116770.1863354,
+                      "p99": 125257124.5980868,
+                      "p999": 125440000.0,
+                      "q1": 49717897.293422885,
+                      "q3": 101056839.47532792
+                    },
+                    "posed": {
+                      "applied": "Background QoS Background",
+                      "asked": "background",
+                      "degraded": false,
+                      "level": "Background"
+                    },
+                    "role": "thread",
+                    "slices": 24363,
+                    "slices_per_second": 2436.3
+                  },
+                  {
+                    "class_asked": "background",
+                    "class_read_at_end": "background",
+                    "class_read_at_start": "background",
+                    "classification": [
+                      {
+                        "apparent_migrations": 0,
+                        "classed_slices": 21677,
+                        "performance_share": 0.0,
+                        "performance_slices": 0,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 0,
+                        "classed_slices": 21677,
+                        "performance_share": 0.0,
+                        "performance_slices": 0,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 2635,
+                    "iterations_per_second": {
+                      "count": 24312,
+                      "iqr": 52670789.48924083,
+                      "max": 126403990.02493766,
+                      "mean": 74092615.29470447,
+                      "min": 67746.51793483208,
+                      "p10": 10410382.660083586,
+                      "p50": 81911400.20595676,
+                      "p90": 121861784.31814791,
+                      "p99": 125257124.5980868,
+                      "p999": 125482895.99060369,
+                      "q1": 49628063.325407915,
+                      "q3": 102298852.81464876
+                    },
+                    "posed": {
+                      "applied": "Background QoS Background",
+                      "asked": "background",
+                      "degraded": false,
+                      "level": "Background"
+                    },
+                    "role": "thread",
+                    "slices": 24312,
+                    "slices_per_second": 2431.2
+                  },
+                  {
+                    "class_asked": "background",
+                    "class_read_at_end": "background",
+                    "class_read_at_start": "background",
+                    "classification": [
+                      {
+                        "apparent_migrations": 0,
+                        "classed_slices": 21736,
+                        "performance_share": 0.0,
+                        "performance_slices": 0,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 0,
+                        "classed_slices": 21736,
+                        "performance_share": 0.0,
+                        "performance_slices": 0,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 2635,
+                    "iterations_per_second": {
+                      "count": 24371,
+                      "iqr": 51877945.20196241,
+                      "max": 126482844.66625078,
+                      "mean": 74444157.1973152,
+                      "min": 6495.188365727261,
+                      "p10": 10685187.658608254,
+                      "p50": 82802959.80772197,
+                      "p90": 122319775.4285373,
+                      "p99": 125257124.5980868,
+                      "p999": 125465346.53465348,
+                      "q1": 51435807.54455119,
+                      "q3": 103313752.7465136
+                    },
+                    "posed": {
+                      "applied": "Background QoS Background",
+                      "asked": "background",
+                      "degraded": false,
+                      "level": "Background"
+                    },
+                    "role": "thread",
+                    "slices": 24371,
+                    "slices_per_second": 2437.1
+                  },
+                  {
+                    "class_asked": "background",
+                    "class_read_at_end": "background",
+                    "class_read_at_start": "background",
+                    "classification": [
+                      {
+                        "apparent_migrations": 0,
+                        "classed_slices": 21716,
+                        "performance_share": 0.0,
+                        "performance_slices": 0,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 0,
+                        "classed_slices": 21716,
+                        "performance_share": 0.0,
+                        "performance_slices": 0,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 2645,
+                    "iterations_per_second": {
+                      "count": 24361,
+                      "iqr": 52275303.69713681,
+                      "max": 137153742.3605048,
+                      "mean": 74388108.70276235,
+                      "min": 65325.57013784461,
+                      "p10": 10761336.535578268,
+                      "p50": 82803371.84884404,
+                      "p90": 122319166.62104252,
+                      "p99": 125257124.5980868,
+                      "p999": 125543034.05572756,
+                      "q1": 50739734.23302399,
+                      "q3": 103015037.9301608
+                    },
+                    "posed": {
+                      "applied": "Background QoS Background",
+                      "asked": "background",
+                      "degraded": false,
+                      "level": "Background"
+                    },
+                    "role": "thread",
+                    "slices": 24361,
+                    "slices_per_second": 2436.1
+                  },
+                  {
+                    "class_asked": "background",
+                    "class_read_at_end": "background",
+                    "class_read_at_start": "background",
+                    "classification": [
+                      {
+                        "apparent_migrations": 0,
+                        "classed_slices": 21784,
+                        "performance_share": 0.0,
+                        "performance_slices": 0,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 0,
+                        "classed_slices": 21784,
+                        "performance_share": 0.0,
+                        "performance_slices": 0,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 2666,
+                    "iterations_per_second": {
+                      "count": 24450,
+                      "iqr": 53580688.26811742,
+                      "max": 130939788.95096214,
+                      "mean": 74112641.84873107,
+                      "min": 49114.283373683145,
+                      "p10": 10625465.388227925,
+                      "p50": 81911400.20595676,
+                      "p90": 122065820.97410274,
+                      "p99": 125257124.5980868,
+                      "p999": 125491438.81401084,
+                      "q1": 48670025.68950445,
+                      "q3": 102250713.95762189
+                    },
+                    "posed": {
+                      "applied": "Background QoS Background",
+                      "asked": "background",
+                      "degraded": false,
+                      "level": "Background"
+                    },
+                    "role": "thread",
+                    "slices": 24450,
+                    "slices_per_second": 2445.0
+                  },
+                  {
+                    "class_asked": "background",
+                    "class_read_at_end": "background",
+                    "class_read_at_start": "background",
+                    "classification": [
+                      {
+                        "apparent_migrations": 0,
+                        "classed_slices": 21698,
+                        "performance_share": 0.0,
+                        "performance_slices": 0,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 0,
+                        "classed_slices": 21698,
+                        "performance_share": 0.0,
+                        "performance_slices": 0,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 2666,
+                    "iterations_per_second": {
+                      "count": 24364,
+                      "iqr": 50519368.0522476,
+                      "max": 133482309.12476724,
+                      "mean": 73912258.74400158,
+                      "min": 3087.4433918460136,
+                      "p10": 10253996.37704758,
+                      "p50": 81512437.81094527,
+                      "p90": 120537881.5114614,
+                      "p99": 125257124.5980868,
+                      "p999": 125465346.53465348,
+                      "q1": 50495576.40551633,
+                      "q3": 101014944.45776393
+                    },
+                    "posed": {
+                      "applied": "Background QoS Background",
+                      "asked": "background",
+                      "degraded": false,
+                      "level": "Background"
+                    },
+                    "role": "thread",
+                    "slices": 24364,
+                    "slices_per_second": 2436.4
+                  }
+                ],
+                "pose_failures": 0,
+                "roles": {
+                  "thread": {
+                    "classes_read_at_end": [
+                      "background",
+                      "background",
+                      "background",
+                      "background",
+                      "background",
+                      "background",
+                      "background",
+                      "background"
+                    ],
+                    "classes_read_at_start": [
+                      "background",
+                      "background",
+                      "background",
+                      "background",
+                      "background",
+                      "background",
+                      "background",
+                      "background"
+                    ],
+                    "classification": [
+                      {
+                        "classed_slices": 201605,
+                        "performance_share": 0.24588675876094343,
+                        "pooled_median_is_performance": false,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "classed_slices": 201605,
+                        "performance_share": 0.2457627538999529,
+                        "pooled_median_is_performance": false,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "least_slices_per_second": 2431.2,
+                    "pooled_iterations_per_second": {
+                      "count": 220169,
+                      "iqr": 59331317.083665326,
+                      "max": 420856964.3972517,
+                      "mean": 151467477.19465876,
+                      "min": 3087.4433918460136,
+                      "p10": 28482156.42554,
+                      "p50": 90521534.72249892,
+                      "p90": 419896003.15081537,
+                      "p99": 420682490.2101814,
+                      "p999": 420770760.26897675,
+                      "q1": 65873923.09100716,
+                      "q3": 125205240.17467248
+                    },
+                    "pose_failures": 0,
+                    "thread_p10_iterations_per_second": {
+                      "count": 8,
+                      "iqr": 471149.5450849738,
+                      "max": 412073464.5724398,
+                      "mean": 60782071.07847206,
+                      "min": 10253996.37704758,
+                      "p10": 10291448.52179162,
+                      "p50": 10655326.523418088,
+                      "p90": 131419504.56810828,
+                      "p99": 384008068.5720065,
+                      "p999": 409266924.9723966,
+                      "q1": 10384661.8553046,
+                      "q3": 10855811.400389573
+                    },
+                    "thread_p50_iterations_per_second": {
+                      "count": 8,
+                      "iqr": 902304.6685318052,
+                      "max": 419751852.1110567,
+                      "mean": 124389456.06688575,
+                      "min": 81512437.81094527,
+                      "p10": 81761913.72929233,
+                      "p50": 82232397.38527443,
+                      "p90": 183887915.92750776,
+                      "p99": 396165458.4927017,
+                      "p999": 417393212.7492213,
+                      "q1": 81900758.14947069,
+                      "q3": 82803062.81800249
+                    },
+                    "threads": 8
+                  }
+                },
+                "threads": 8
+              },
+              {
+                "mode": "user-initiated",
+                "per_thread": [
+                  {
+                    "class_asked": "user-initiated",
+                    "class_read_at_end": "user-initiated",
+                    "class_read_at_start": "user-initiated",
+                    "classification": [
+                      {
+                        "apparent_migrations": 282,
+                        "classed_slices": 49689,
+                        "performance_share": 0.9778623035279438,
+                        "performance_slices": 48589,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 368,
+                        "classed_slices": 49689,
+                        "performance_share": 0.9764132906679548,
+                        "performance_slices": 48517,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 14,
+                    "iterations_per_second": {
+                      "count": 49703,
+                      "iqr": 2380911.3065578938,
+                      "max": 420856964.3972517,
+                      "mean": 411274247.1466629,
+                      "min": 1933899.9055712936,
+                      "p10": 414545890.7258951,
+                      "p50": 419840000.0,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418125149.8441621,
+                      "q3": 420506061.15071994
+                    },
+                    "posed": {
+                      "applied": "Normal QoS UserInitiated",
+                      "asked": "user-initiated",
+                      "degraded": false,
+                      "level": "Normal"
+                    },
+                    "role": "thread",
+                    "slices": 49703,
+                    "slices_per_second": 4970.3
+                  },
+                  {
+                    "class_asked": "user-initiated",
+                    "class_read_at_end": "user-initiated",
+                    "class_read_at_start": "user-initiated",
+                    "classification": [
+                      {
+                        "apparent_migrations": 218,
+                        "classed_slices": 49768,
+                        "performance_share": 0.9792235974923644,
+                        "performance_slices": 48734,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 282,
+                        "classed_slices": 49768,
+                        "performance_share": 0.977937630606012,
+                        "performance_slices": 48670,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 23,
+                    "iterations_per_second": {
+                      "count": 49791,
+                      "iqr": 2121790.9696962833,
+                      "max": 420856964.3972517,
+                      "mean": 412321186.2953264,
+                      "min": 2096032.685009682,
+                      "p10": 416000000.0,
+                      "p50": 419896003.15081537,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418386369.6565925,
+                      "q3": 420508160.6262888
+                    },
+                    "posed": {
+                      "applied": "Normal QoS UserInitiated",
+                      "asked": "user-initiated",
+                      "degraded": false,
+                      "level": "Normal"
+                    },
+                    "role": "thread",
+                    "slices": 49791,
+                    "slices_per_second": 4979.1
+                  },
+                  {
+                    "class_asked": "user-initiated",
+                    "class_read_at_end": "user-initiated",
+                    "class_read_at_start": "user-initiated",
+                    "classification": [
+                      {
+                        "apparent_migrations": 290,
+                        "classed_slices": 49769,
+                        "performance_share": 0.969639735578372,
+                        "performance_slices": 48258,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 416,
+                        "classed_slices": 49769,
+                        "performance_share": 0.9677911953223894,
+                        "performance_slices": 48166,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 15,
+                    "iterations_per_second": {
+                      "count": 49784,
+                      "iqr": 2293177.8438646197,
+                      "max": 420856964.3972517,
+                      "mean": 409052509.26591337,
+                      "min": 1472253.7856828142,
+                      "p10": 414877755.6709102,
+                      "p50": 419893909.7834323,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418212883.3068553,
+                      "q3": 420506061.15071994
+                    },
+                    "posed": {
+                      "applied": "Normal QoS UserInitiated",
+                      "asked": "user-initiated",
+                      "degraded": false,
+                      "level": "Normal"
+                    },
+                    "role": "thread",
+                    "slices": 49784,
+                    "slices_per_second": 4978.4
+                  },
+                  {
+                    "class_asked": "user-initiated",
+                    "class_read_at_end": "user-initiated",
+                    "class_read_at_start": "user-initiated",
+                    "classification": [
+                      {
+                        "apparent_migrations": 188,
+                        "classed_slices": 49688,
+                        "performance_share": 0.9823096119787472,
+                        "performance_slices": 48809,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 284,
+                        "classed_slices": 49688,
+                        "performance_share": 0.9809209467074546,
+                        "performance_slices": 48740,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 15,
+                    "iterations_per_second": {
+                      "count": 49703,
+                      "iqr": 2207497.7528436184,
+                      "max": 420856964.3972517,
+                      "mean": 412916231.62163734,
+                      "min": 58853.95712397264,
+                      "p10": 415652929.8036139,
+                      "p50": 419893909.7834323,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418298563.3978763,
+                      "q3": 420506061.15071994
+                    },
+                    "posed": {
+                      "applied": "Normal QoS UserInitiated",
+                      "asked": "user-initiated",
+                      "degraded": false,
+                      "level": "Normal"
+                    },
+                    "role": "thread",
+                    "slices": 49703,
+                    "slices_per_second": 4970.3
+                  },
+                  {
+                    "class_asked": "user-initiated",
+                    "class_read_at_end": "user-initiated",
+                    "class_read_at_start": "user-initiated",
+                    "classification": [
+                      {
+                        "apparent_migrations": 290,
+                        "classed_slices": 49794,
+                        "performance_share": 0.9780093987227376,
+                        "performance_slices": 48699,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 412,
+                        "classed_slices": 49794,
+                        "performance_share": 0.9763023657468772,
+                        "performance_slices": 48614,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 12,
+                    "iterations_per_second": {
+                      "count": 49806,
+                      "iqr": 2295267.1636990905,
+                      "max": 420856964.3972517,
+                      "mean": 411323792.97514,
+                      "min": 2128898.128898129,
+                      "p10": 414545890.7258951,
+                      "p50": 419840000.0,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418210793.9870209,
+                      "q3": 420506061.15071994
+                    },
+                    "posed": {
+                      "applied": "Normal QoS UserInitiated",
+                      "asked": "user-initiated",
+                      "degraded": false,
+                      "level": "Normal"
+                    },
+                    "role": "thread",
+                    "slices": 49806,
+                    "slices_per_second": 4980.6
+                  },
+                  {
+                    "class_asked": "user-initiated",
+                    "class_read_at_end": "user-initiated",
+                    "class_read_at_start": "user-initiated",
+                    "classification": [
+                      {
+                        "apparent_migrations": 230,
+                        "classed_slices": 49767,
+                        "performance_share": 0.9741193963871642,
+                        "performance_slices": 48479,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 284,
+                        "classed_slices": 49767,
+                        "performance_share": 0.9729338718427872,
+                        "performance_slices": 48420,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 23,
+                    "iterations_per_second": {
+                      "count": 49790,
+                      "iqr": 2119691.4941274524,
+                      "max": 420856964.3972517,
+                      "mean": 410743103.93304074,
+                      "min": 477352.7804867134,
+                      "p10": 415740162.3985009,
+                      "p50": 419896003.15081537,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418386369.6565925,
+                      "q3": 420506061.15071994
+                    },
+                    "posed": {
+                      "applied": "Normal QoS UserInitiated",
+                      "asked": "user-initiated",
+                      "degraded": false,
+                      "level": "Normal"
+                    },
+                    "role": "thread",
+                    "slices": 49790,
+                    "slices_per_second": 4979.0
+                  },
+                  {
+                    "class_asked": "user-initiated",
+                    "class_read_at_end": "user-initiated",
+                    "class_read_at_start": "user-initiated",
+                    "classification": [
+                      {
+                        "apparent_migrations": 276,
+                        "classed_slices": 49815,
+                        "performance_share": 0.977536886479976,
+                        "performance_slices": 48696,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 372,
+                        "classed_slices": 49815,
+                        "performance_share": 0.9758907959449964,
+                        "performance_slices": 48614,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 8,
+                    "iterations_per_second": {
+                      "count": 49823,
+                      "iqr": 2121782.5477331877,
+                      "max": 420856964.3972517,
+                      "mean": 411533774.7598222,
+                      "min": 4203880.773124328,
+                      "p10": 415308511.32863784,
+                      "p50": 419896003.15081537,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418384278.6029867,
+                      "q3": 420506061.15071994
+                    },
+                    "posed": {
+                      "applied": "Normal QoS UserInitiated",
+                      "asked": "user-initiated",
+                      "degraded": false,
+                      "level": "Normal"
+                    },
+                    "role": "thread",
+                    "slices": 49823,
+                    "slices_per_second": 4982.3
+                  },
+                  {
+                    "class_asked": "user-initiated",
+                    "class_read_at_end": "user-initiated",
+                    "class_read_at_start": "user-initiated",
+                    "classification": [
+                      {
+                        "apparent_migrations": 242,
+                        "classed_slices": 49828,
+                        "performance_share": 0.9734486634021032,
+                        "performance_slices": 48505,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 340,
+                        "classed_slices": 49828,
+                        "performance_share": 0.9719033475154532,
+                        "performance_slices": 48428,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 14,
+                    "iterations_per_second": {
+                      "count": 49842,
+                      "iqr": 2295267.1636990905,
+                      "max": 420856964.3972517,
+                      "mean": 409732807.6918874,
+                      "min": 790174.6718151486,
+                      "p10": 414028572.2842853,
+                      "p50": 419840000.0,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418210793.9870209,
+                      "q3": 420506061.15071994
+                    },
+                    "posed": {
+                      "applied": "Normal QoS UserInitiated",
+                      "asked": "user-initiated",
+                      "degraded": false,
+                      "level": "Normal"
+                    },
+                    "role": "thread",
+                    "slices": 49842,
+                    "slices_per_second": 4984.2
+                  }
+                ],
+                "pose_failures": 0,
+                "roles": {
+                  "thread": {
+                    "classes_read_at_end": [
+                      "user-initiated",
+                      "user-initiated",
+                      "user-initiated",
+                      "user-initiated",
+                      "user-initiated",
+                      "user-initiated",
+                      "user-initiated",
+                      "user-initiated"
+                    ],
+                    "classes_read_at_start": [
+                      "user-initiated",
+                      "user-initiated",
+                      "user-initiated",
+                      "user-initiated",
+                      "user-initiated",
+                      "user-initiated",
+                      "user-initiated",
+                      "user-initiated"
+                    ],
+                    "classification": [
+                      {
+                        "classed_slices": 398118,
+                        "performance_share": 0.9765170125440196,
+                        "pooled_median_is_performance": true,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "classed_slices": 398118,
+                        "performance_share": 0.9750099216815116,
+                        "pooled_median_is_performance": true,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "least_slices_per_second": 4970.3,
+                    "pooled_iterations_per_second": {
+                      "count": 398242,
+                      "iqr": 2207497.7528436184,
+                      "max": 420856964.3972517,
+                      "mean": 411111674.5928119,
+                      "min": 58853.95712397264,
+                      "p10": 415221459.76294446,
+                      "p50": 419893909.7834323,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418298563.3978763,
+                      "q3": 420506061.15071994
+                    },
+                    "pose_failures": 0,
+                    "thread_p10_iterations_per_second": {
+                      "count": 8,
+                      "iqr": 1128847.2264406085,
+                      "max": 416000000.0,
+                      "mean": 415087464.1172173,
+                      "min": 414028572.2842853,
+                      "p10": 414390695.1934121,
+                      "p50": 415093133.499774,
+                      "p90": 415818113.67895067,
+                      "p99": 415981811.36789507,
+                      "p999": 415998181.1367895,
+                      "q1": 414545890.7258951,
+                      "q3": 415674737.9523357
+                    },
+                    "thread_p50_iterations_per_second": {
+                      "count": 8,
+                      "iqr": 56003.1508153677,
+                      "max": 419896003.15081537,
+                      "mean": 419874478.6274139,
+                      "min": 419840000.0,
+                      "p10": 419840000.0,
+                      "p50": 419893909.7834323,
+                      "p90": 419896003.15081537,
+                      "p99": 419896003.15081537,
+                      "p999": 419896003.15081537,
+                      "q1": 419840000.0,
+                      "q3": 419896003.15081537
+                    },
+                    "threads": 8
+                  }
+                },
+                "threads": 8
+              },
+              {
+                "mode": "none",
+                "per_thread": [
+                  {
+                    "class_asked": "none",
+                    "class_read_at_end": "default",
+                    "class_read_at_start": "default",
+                    "classification": [
+                      {
+                        "apparent_migrations": 227,
+                        "classed_slices": 49675,
+                        "performance_share": 0.9708102667337696,
+                        "performance_slices": 48225,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 281,
+                        "classed_slices": 49675,
+                        "performance_share": 0.969723200805234,
+                        "performance_slices": 48171,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 37,
+                    "iterations_per_second": {
+                      "count": 49712,
+                      "iqr": 2207497.7528436184,
+                      "max": 420856964.3972517,
+                      "mean": 409432571.7226946,
+                      "min": 736425.746134484,
+                      "p10": 415480649.1885143,
+                      "p50": 419840000.0,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418298563.3978763,
+                      "q3": 420506061.15071994
+                    },
+                    "posed": {
+                      "asked": "none",
+                      "posed": "nothing"
+                    },
+                    "role": "thread",
+                    "slices": 49712,
+                    "slices_per_second": 4971.2
+                  },
+                  {
+                    "class_asked": "none",
+                    "class_read_at_end": "default",
+                    "class_read_at_start": "default",
+                    "classification": [
+                      {
+                        "apparent_migrations": 234,
+                        "classed_slices": 49664,
+                        "performance_share": 0.9644209085051546,
+                        "performance_slices": 47897,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 298,
+                        "classed_slices": 49664,
+                        "performance_share": 0.9632731958762888,
+                        "performance_slices": 47840,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 23,
+                    "iterations_per_second": {
+                      "count": 49687,
+                      "iqr": 2468607.9671993256,
+                      "max": 420856964.3972517,
+                      "mean": 407328579.2336964,
+                      "min": 803341.6025274049,
+                      "p10": 414373997.71191055,
+                      "p50": 419751852.1110567,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418037453.1835206,
+                      "q3": 420506061.15071994
+                    },
+                    "posed": {
+                      "asked": "none",
+                      "posed": "nothing"
+                    },
+                    "role": "thread",
+                    "slices": 49687,
+                    "slices_per_second": 4968.7
+                  },
+                  {
+                    "class_asked": "none",
+                    "class_read_at_end": "default",
+                    "class_read_at_start": "default",
+                    "classification": [
+                      {
+                        "apparent_migrations": 198,
+                        "classed_slices": 49735,
+                        "performance_share": 0.9659595858047652,
+                        "performance_slices": 48042,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 254,
+                        "classed_slices": 49735,
+                        "performance_share": 0.964954257565095,
+                        "performance_slices": 47992,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 21,
+                    "iterations_per_second": {
+                      "count": 49756,
+                      "iqr": 2296939.2980003357,
+                      "max": 420856964.3972517,
+                      "mean": 407941332.9466765,
+                      "min": 1352494.6809674865,
+                      "p10": 414634999.8250358,
+                      "p50": 419751852.1110567,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418123061.4008361,
+                      "q3": 420420000.6988365
+                    },
+                    "posed": {
+                      "asked": "none",
+                      "posed": "nothing"
+                    },
+                    "role": "thread",
+                    "slices": 49756,
+                    "slices_per_second": 4975.6
+                  },
+                  {
+                    "class_asked": "none",
+                    "class_read_at_end": "default",
+                    "class_read_at_start": "default",
+                    "classification": [
+                      {
+                        "apparent_migrations": 244,
+                        "classed_slices": 49739,
+                        "performance_share": 0.9646353967711454,
+                        "performance_slices": 47980,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 312,
+                        "classed_slices": 49739,
+                        "performance_share": 0.9635095196927964,
+                        "performance_slices": 47924,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 22,
+                    "iterations_per_second": {
+                      "count": 49761,
+                      "iqr": 2294850.854674399,
+                      "max": 420856964.3972517,
+                      "mean": 407608741.75817627,
+                      "min": 401910.01454568864,
+                      "p10": 414790884.57147413,
+                      "p50": 419751852.1110567,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418125149.8441621,
+                      "q3": 420420000.6988365
+                    },
+                    "posed": {
+                      "asked": "none",
+                      "posed": "nothing"
+                    },
+                    "role": "thread",
+                    "slices": 49761,
+                    "slices_per_second": 4976.1
+                  },
+                  {
+                    "class_asked": "none",
+                    "class_read_at_end": "default",
+                    "class_read_at_start": "default",
+                    "classification": [
+                      {
+                        "apparent_migrations": 276,
+                        "classed_slices": 49621,
+                        "performance_share": 0.9660829084460208,
+                        "performance_slices": 47938,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 336,
+                        "classed_slices": 49621,
+                        "performance_share": 0.9648737429717256,
+                        "performance_slices": 47878,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 28,
+                    "iterations_per_second": {
+                      "count": 49649,
+                      "iqr": 2382999.7498838305,
+                      "max": 420856964.3972517,
+                      "mean": 408054640.0402481,
+                      "min": 309503.26137046673,
+                      "p10": 414875686.8885321,
+                      "p50": 419751852.1110567,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418123061.4008361,
+                      "q3": 420506061.15071994
+                    },
+                    "posed": {
+                      "asked": "none",
+                      "posed": "nothing"
+                    },
+                    "role": "thread",
+                    "slices": 49649,
+                    "slices_per_second": 4964.9
+                  },
+                  {
+                    "class_asked": "none",
+                    "class_read_at_end": "default",
+                    "class_read_at_start": "default",
+                    "classification": [
+                      {
+                        "apparent_migrations": 204,
+                        "classed_slices": 49694,
+                        "performance_share": 0.9758723387129232,
+                        "performance_slices": 48495,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 246,
+                        "classed_slices": 49694,
+                        "performance_share": 0.974785688413088,
+                        "performance_slices": 48441,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 21,
+                    "iterations_per_second": {
+                      "count": 49715,
+                      "iqr": 2293177.8438646197,
+                      "max": 420856964.3972517,
+                      "mean": 411191732.8843539,
+                      "min": 683977.6237789096,
+                      "p10": 415652929.8036139,
+                      "p50": 419753950.44015974,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418212883.3068553,
+                      "q3": 420506061.15071994
+                    },
+                    "posed": {
+                      "asked": "none",
+                      "posed": "nothing"
+                    },
+                    "role": "thread",
+                    "slices": 49715,
+                    "slices_per_second": 4971.5
+                  },
+                  {
+                    "class_asked": "none",
+                    "class_read_at_end": "default",
+                    "class_read_at_start": "default",
+                    "classification": [
+                      {
+                        "apparent_migrations": 220,
+                        "classed_slices": 49588,
+                        "performance_share": 0.967552633701702,
+                        "performance_slices": 47979,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 276,
+                        "classed_slices": 49588,
+                        "performance_share": 0.966443494393805,
+                        "performance_slices": 47924,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 31,
+                    "iterations_per_second": {
+                      "count": 49619,
+                      "iqr": 2295267.1636990905,
+                      "max": 420856964.3972517,
+                      "mean": 408515960.93059903,
+                      "min": 630273.9722172982,
+                      "p10": 415134444.6828363,
+                      "p50": 419753950.44015974,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418210793.9870209,
+                      "q3": 420506061.15071994
+                    },
+                    "posed": {
+                      "asked": "none",
+                      "posed": "nothing"
+                    },
+                    "role": "thread",
+                    "slices": 49619,
+                    "slices_per_second": 4961.9
+                  },
+                  {
+                    "class_asked": "none",
+                    "class_read_at_end": "default",
+                    "class_read_at_start": "default",
+                    "classification": [
+                      {
+                        "apparent_migrations": 248,
+                        "classed_slices": 49740,
+                        "performance_share": 0.9667269802975472,
+                        "performance_slices": 48085,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 296,
+                        "classed_slices": 49740,
+                        "performance_share": 0.9656011258544432,
+                        "performance_slices": 48029,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 25,
+                    "iterations_per_second": {
+                      "count": 49765,
+                      "iqr": 2382999.7498838305,
+                      "max": 420856964.3972517,
+                      "mean": 408199576.8554334,
+                      "min": 1215470.250314296,
+                      "p10": 414790884.57147413,
+                      "p50": 419751852.1110567,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418123061.4008361,
+                      "q3": 420506061.15071994
+                    },
+                    "posed": {
+                      "asked": "none",
+                      "posed": "nothing"
+                    },
+                    "role": "thread",
+                    "slices": 49765,
+                    "slices_per_second": 4976.5
+                  }
+                ],
+                "pose_failures": 0,
+                "roles": {
+                  "thread": {
+                    "classes_read_at_end": [
+                      "default",
+                      "default",
+                      "default",
+                      "default",
+                      "default",
+                      "default",
+                      "default",
+                      "default"
+                    ],
+                    "classes_read_at_start": [
+                      "default",
+                      "default",
+                      "default",
+                      "default",
+                      "default",
+                      "default",
+                      "default",
+                      "default"
+                    ],
+                    "classification": [
+                      {
+                        "classed_slices": 397456,
+                        "performance_share": 0.967757437301236,
+                        "pooled_median_is_performance": true,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "classed_slices": 397456,
+                        "performance_share": 0.9666453645183366,
+                        "pooled_median_is_performance": true,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "least_slices_per_second": 4961.9,
+                    "pooled_iterations_per_second": {
+                      "count": 397664,
+                      "iqr": 2380911.3065578938,
+                      "max": 420856964.3972517,
+                      "mean": 408534093.8937357,
+                      "min": 309503.26137046673,
+                      "p10": 415047466.06538,
+                      "p50": 419751852.1110567,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418125149.8441621,
+                      "q3": 420506061.15071994
+                    },
+                    "pose_failures": 0,
+                    "thread_p10_iterations_per_second": {
+                      "count": 8,
+                      "iqr": 469082.4243912697,
+                      "max": 415652929.8036139,
+                      "mean": 414966809.65542394,
+                      "min": 414373997.71191055,
+                      "p10": 414556699.1910983,
+                      "p50": 414833285.7300031,
+                      "p90": 415532333.37304425,
+                      "p99": 415640870.160557,
+                      "p999": 415651723.83930826,
+                      "q1": 414751913.38486457,
+                      "q3": 415220995.80925584
+                    },
+                    "thread_p50_iterations_per_second": {
+                      "count": 8,
+                      "iqr": 2098.329103052616,
+                      "max": 419840000.0,
+                      "mean": 419763395.1794504,
+                      "min": 419751852.1110567,
+                      "p10": 419751852.1110567,
+                      "p50": 419751852.1110567,
+                      "p90": 419779765.3081118,
+                      "p99": 419833976.5308112,
+                      "p999": 419839397.6530811,
+                      "q1": 419751852.1110567,
+                      "q3": 419753950.44015974
+                    },
+                    "threads": 8
+                  }
+                },
+                "threads": 8
+              },
+              {
+                "mode": "interactive",
+                "per_thread": [
+                  {
+                    "class_asked": "interactive",
+                    "class_read_at_end": "interactive",
+                    "class_read_at_start": "interactive",
+                    "classification": [
+                      {
+                        "apparent_migrations": 408,
+                        "classed_slices": 48294,
+                        "performance_share": 0.87913612457034,
+                        "performance_slices": 42457,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 426,
+                        "classed_slices": 48294,
+                        "performance_share": 0.8785563424027829,
+                        "performance_slices": 42429,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 180,
+                    "iterations_per_second": {
+                      "count": 48474,
+                      "iqr": 2382547.5153158307,
+                      "max": 420856964.3972517,
+                      "mean": 381437276.0966218,
+                      "min": 174565.2915103989,
+                      "p10": 125230864.45635788,
+                      "p50": 419753950.44015974,
+                      "p90": 420594257.1785268,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418037453.1835206,
+                      "q3": 420420000.6988365
+                    },
+                    "posed": {
+                      "applied": "Highest QoS UserInteractive",
+                      "asked": "interactive",
+                      "degraded": false,
+                      "level": "Highest"
+                    },
+                    "role": "thread",
+                    "slices": 48474,
+                    "slices_per_second": 4847.4
+                  },
+                  {
+                    "class_asked": "interactive",
+                    "class_read_at_end": "interactive",
+                    "class_read_at_start": "interactive",
+                    "classification": [
+                      {
+                        "apparent_migrations": 456,
+                        "classed_slices": 47995,
+                        "performance_share": 0.8657360141681425,
+                        "performance_slices": 41551,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 472,
+                        "classed_slices": 47995,
+                        "performance_share": 0.864944265027607,
+                        "performance_slices": 41513,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 205,
+                    "iterations_per_second": {
+                      "count": 48200,
+                      "iqr": 2555744.6850993037,
+                      "max": 420856964.3972517,
+                      "mean": 376942959.94118696,
+                      "min": 149133.7821645847,
+                      "p10": 125205240.17467248,
+                      "p50": 419751852.1110567,
+                      "p90": 420594257.1785268,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 417864256.01373714,
+                      "q3": 420420000.6988365
+                    },
+                    "posed": {
+                      "applied": "Highest QoS UserInteractive",
+                      "asked": "interactive",
+                      "degraded": false,
+                      "level": "Highest"
+                    },
+                    "role": "thread",
+                    "slices": 48200,
+                    "slices_per_second": 4820.0
+                  },
+                  {
+                    "class_asked": "interactive",
+                    "class_read_at_end": "interactive",
+                    "class_read_at_start": "interactive",
+                    "classification": [
+                      {
+                        "apparent_migrations": 395,
+                        "classed_slices": 48348,
+                        "performance_share": 0.8679779928849177,
+                        "performance_slices": 41965,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 425,
+                        "classed_slices": 48348,
+                        "performance_share": 0.8667783569123853,
+                        "performance_slices": 41907,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 187,
+                    "iterations_per_second": {
+                      "count": 48535,
+                      "iqr": 2555744.6850993037,
+                      "max": 420856964.3972517,
+                      "mean": 377850802.2807989,
+                      "min": 202606.4368381556,
+                      "p10": 125205240.17467248,
+                      "p50": 419751852.1110567,
+                      "p90": 420594257.1785268,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 417864256.01373714,
+                      "q3": 420420000.6988365
+                    },
+                    "posed": {
+                      "applied": "Highest QoS UserInteractive",
+                      "asked": "interactive",
+                      "degraded": false,
+                      "level": "Highest"
+                    },
+                    "role": "thread",
+                    "slices": 48535,
+                    "slices_per_second": 4853.5
+                  },
+                  {
+                    "class_asked": "interactive",
+                    "class_read_at_end": "interactive",
+                    "class_read_at_start": "interactive",
+                    "classification": [
+                      {
+                        "apparent_migrations": 396,
+                        "classed_slices": 48521,
+                        "performance_share": 0.8746316028111539,
+                        "performance_slices": 42438,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 422,
+                        "classed_slices": 48521,
+                        "performance_share": 0.8733125863028379,
+                        "performance_slices": 42374,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 169,
+                    "iterations_per_second": {
+                      "count": 48690,
+                      "iqr": 2470207.3970570564,
+                      "max": 420856964.3972517,
+                      "mean": 380061556.079575,
+                      "min": 162936.24695024927,
+                      "p10": 125230864.45635788,
+                      "p50": 419751852.1110567,
+                      "p90": 420594257.1785268,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 417949793.3017794,
+                      "q3": 420420000.6988365
+                    },
+                    "posed": {
+                      "applied": "Highest QoS UserInteractive",
+                      "asked": "interactive",
+                      "degraded": false,
+                      "level": "Highest"
+                    },
+                    "role": "thread",
+                    "slices": 48690,
+                    "slices_per_second": 4869.0
+                  },
+                  {
+                    "class_asked": "interactive",
+                    "class_read_at_end": "interactive",
+                    "class_read_at_start": "interactive",
+                    "classification": [
+                      {
+                        "apparent_migrations": 420,
+                        "classed_slices": 48377,
+                        "performance_share": 0.8749405709324679,
+                        "performance_slices": 42327,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 450,
+                        "classed_slices": 48377,
+                        "performance_share": 0.8736382991917647,
+                        "performance_slices": 42264,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 200,
+                    "iterations_per_second": {
+                      "count": 48577,
+                      "iqr": 2468120.684257686,
+                      "max": 420856964.3972517,
+                      "mean": 379858766.5979905,
+                      "min": 80841.39896461957,
+                      "p10": 125230864.45635788,
+                      "p50": 419753950.44015974,
+                      "p90": 420594257.1785268,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 417951880.0145787,
+                      "q3": 420420000.6988365
+                    },
+                    "posed": {
+                      "applied": "Highest QoS UserInteractive",
+                      "asked": "interactive",
+                      "degraded": false,
+                      "level": "Highest"
+                    },
+                    "role": "thread",
+                    "slices": 48577,
+                    "slices_per_second": 4857.7
+                  },
+                  {
+                    "class_asked": "interactive",
+                    "class_read_at_end": "interactive",
+                    "class_read_at_start": "interactive",
+                    "classification": [
+                      {
+                        "apparent_migrations": 476,
+                        "classed_slices": 47906,
+                        "performance_share": 0.8655074520936835,
+                        "performance_slices": 41463,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 498,
+                        "classed_slices": 47906,
+                        "performance_share": 0.8641297541017826,
+                        "performance_slices": 41397,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 207,
+                    "iterations_per_second": {
+                      "count": 48113,
+                      "iqr": 2555744.6850993037,
+                      "max": 420856964.3972517,
+                      "mean": 376894242.6814459,
+                      "min": 106496.53844649838,
+                      "p10": 125205240.17467248,
+                      "p50": 419751852.1110567,
+                      "p90": 420594257.1785268,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 417864256.01373714,
+                      "q3": 420420000.6988365
+                    },
+                    "posed": {
+                      "applied": "Highest QoS UserInteractive",
+                      "asked": "interactive",
+                      "degraded": false,
+                      "level": "Highest"
+                    },
+                    "role": "thread",
+                    "slices": 48113,
+                    "slices_per_second": 4811.3
+                  },
+                  {
+                    "class_asked": "interactive",
+                    "class_read_at_end": "interactive",
+                    "class_read_at_start": "interactive",
+                    "classification": [
+                      {
+                        "apparent_migrations": 450,
+                        "classed_slices": 48344,
+                        "performance_share": 0.859755088532186,
+                        "performance_slices": 41564,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 476,
+                        "classed_slices": 48344,
+                        "performance_share": 0.8585346682111534,
+                        "performance_slices": 41505,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 189,
+                    "iterations_per_second": {
+                      "count": 48533,
+                      "iqr": 2643331.9527353644,
+                      "max": 420856964.3972517,
+                      "mean": 375433471.4705408,
+                      "min": 172190.0318786975,
+                      "p10": 125205240.17467248,
+                      "p50": 419751852.1110567,
+                      "p90": 420594257.1785268,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 417776668.7461011,
+                      "q3": 420420000.6988365
+                    },
+                    "posed": {
+                      "applied": "Highest QoS UserInteractive",
+                      "asked": "interactive",
+                      "degraded": false,
+                      "level": "Highest"
+                    },
+                    "role": "thread",
+                    "slices": 48533,
+                    "slices_per_second": 4853.3
+                  },
+                  {
+                    "class_asked": "interactive",
+                    "class_read_at_end": "interactive",
+                    "class_read_at_start": "interactive",
+                    "classification": [
+                      {
+                        "apparent_migrations": 431,
+                        "classed_slices": 48459,
+                        "performance_share": 0.8816318950040241,
+                        "performance_slices": 42723,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 461,
+                        "classed_slices": 48459,
+                        "performance_share": 0.8803730989083555,
+                        "performance_slices": 42662,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 163,
+                    "iterations_per_second": {
+                      "count": 48622,
+                      "iqr": 2382547.5153158307,
+                      "max": 420856964.3972517,
+                      "mean": 382194030.849409,
+                      "min": 158552.80923371922,
+                      "p10": 125231489.56986617,
+                      "p50": 419753950.44015974,
+                      "p90": 420594257.1785268,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418037453.1835206,
+                      "q3": 420420000.6988365
+                    },
+                    "posed": {
+                      "applied": "Highest QoS UserInteractive",
+                      "asked": "interactive",
+                      "degraded": false,
+                      "level": "Highest"
+                    },
+                    "role": "thread",
+                    "slices": 48622,
+                    "slices_per_second": 4862.2
+                  }
+                ],
+                "pose_failures": 0,
+                "roles": {
+                  "thread": {
+                    "classes_read_at_end": [
+                      "interactive",
+                      "interactive",
+                      "interactive",
+                      "interactive",
+                      "interactive",
+                      "interactive",
+                      "interactive",
+                      "interactive"
+                    ],
+                    "classes_read_at_start": [
+                      "interactive",
+                      "interactive",
+                      "interactive",
+                      "interactive",
+                      "interactive",
+                      "interactive",
+                      "interactive",
+                      "interactive"
+                    ],
+                    "classification": [
+                      {
+                        "classed_slices": 386244,
+                        "performance_share": 0.8711798759333478,
+                        "pooled_median_is_performance": true,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "classed_slices": 386244,
+                        "performance_share": 0.8700484667722994,
+                        "pooled_median_is_performance": true,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "least_slices_per_second": 4811.3,
+                    "pooled_iterations_per_second": {
+                      "count": 387744,
+                      "iqr": 2470207.3970570564,
+                      "max": 420856964.3972517,
+                      "mean": 378838846.9891096,
+                      "min": 80841.39896461957,
+                      "p10": 125205240.17467248,
+                      "p50": 419751852.1110567,
+                      "p90": 420594257.1785268,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 417949793.3017794,
+                      "q3": 420420000.6988365
+                    },
+                    "pose_failures": 0,
+                    "thread_p10_iterations_per_second": {
+                      "count": 8,
+                      "iqr": 25624.28168539703,
+                      "max": 125231489.56986617,
+                      "mean": 125218130.4547037,
+                      "min": 125205240.17467248,
+                      "p10": 125205240.17467248,
+                      "p50": 125218052.3155152,
+                      "p90": 125231051.99041036,
+                      "p99": 125231445.81192058,
+                      "p999": 125231485.1940716,
+                      "q1": 125205240.17467248,
+                      "q3": 125230864.45635788
+                    },
+                    "thread_p50_iterations_per_second": {
+                      "count": 8,
+                      "iqr": 2098.329103052616,
+                      "max": 419753950.44015974,
+                      "mean": 419752638.9844704,
+                      "min": 419751852.1110567,
+                      "p10": 419751852.1110567,
+                      "p50": 419751852.1110567,
+                      "p90": 419753950.44015974,
+                      "p99": 419753950.44015974,
+                      "p999": 419753950.44015974,
+                      "q1": 419751852.1110567,
+                      "q3": 419753950.44015974
+                    },
+                    "threads": 8
+                  }
+                },
+                "threads": 8
+              },
+              {
+                "mode": "round-robin-47",
+                "per_thread": [
+                  {
+                    "class_asked": "round-robin-47",
+                    "class_read_at_end": "default",
+                    "class_read_at_start": "default",
+                    "classification": [
+                      {
+                        "apparent_migrations": 58,
+                        "classed_slices": 49757,
+                        "performance_share": 0.9953574371445224,
+                        "performance_slices": 49526,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 68,
+                        "classed_slices": 49757,
+                        "performance_share": 0.9950358743493378,
+                        "performance_slices": 49510,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 14,
+                    "iterations_per_second": {
+                      "count": 49771,
+                      "iqr": 1627387.706274927,
+                      "max": 420856964.3972517,
+                      "mean": 417856303.51111096,
+                      "min": 673714.1841590157,
+                      "p10": 417280000.0,
+                      "p50": 419981849.18869865,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418878673.444445,
+                      "q3": 420506061.15071994
+                    },
+                    "posed": {
+                      "applied": "TimeCritical [Realtime] SCHED_RR 47",
+                      "asked": "round-robin-47",
+                      "degraded": false,
+                      "level": "TimeCritical"
+                    },
+                    "role": "thread",
+                    "slices": 49771,
+                    "slices_per_second": 4977.1
+                  },
+                  {
+                    "class_asked": "round-robin-47",
+                    "class_read_at_end": "default",
+                    "class_read_at_start": "default",
+                    "classification": [
+                      {
+                        "apparent_migrations": 68,
+                        "classed_slices": 49615,
+                        "performance_share": 0.9927844401894588,
+                        "performance_slices": 49257,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 70,
+                        "classed_slices": 49615,
+                        "performance_share": 0.9927038194094528,
+                        "performance_slices": 49253,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 21,
+                    "iterations_per_second": {
+                      "count": 49636,
+                      "iqr": 1627387.706274927,
+                      "max": 420856964.3972517,
+                      "mean": 417084382.2330751,
+                      "min": 224947.76115468497,
+                      "p10": 417280000.0,
+                      "p50": 419981849.18869865,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418878673.444445,
+                      "q3": 420506061.15071994
+                    },
+                    "posed": {
+                      "applied": "TimeCritical [Realtime] SCHED_RR 47",
+                      "asked": "round-robin-47",
+                      "degraded": false,
+                      "level": "TimeCritical"
+                    },
+                    "role": "thread",
+                    "slices": 49636,
+                    "slices_per_second": 4963.6
+                  },
+                  {
+                    "class_asked": "round-robin-47",
+                    "class_read_at_end": "default",
+                    "class_read_at_start": "default",
+                    "classification": [
+                      {
+                        "apparent_migrations": 46,
+                        "classed_slices": 49587,
+                        "performance_share": 0.9947768568374776,
+                        "performance_slices": 49328,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 58,
+                        "classed_slices": 49587,
+                        "performance_share": 0.994615524230141,
+                        "performance_slices": 49320,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 26,
+                    "iterations_per_second": {
+                      "count": 49613,
+                      "iqr": 1625298.0981104374,
+                      "max": 420856964.3972517,
+                      "mean": 417630508.2278151,
+                      "min": 527675.4007640001,
+                      "p10": 417280000.0,
+                      "p50": 419981849.18869865,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418880763.0526095,
+                      "q3": 420506061.15071994
+                    },
+                    "posed": {
+                      "applied": "TimeCritical [Realtime] SCHED_RR 47",
+                      "asked": "round-robin-47",
+                      "degraded": false,
+                      "level": "TimeCritical"
+                    },
+                    "role": "thread",
+                    "slices": 49613,
+                    "slices_per_second": 4961.3
+                  },
+                  {
+                    "class_asked": "round-robin-47",
+                    "class_read_at_end": "default",
+                    "class_read_at_start": "default",
+                    "classification": [
+                      {
+                        "apparent_migrations": 24,
+                        "classed_slices": 49807,
+                        "performance_share": 0.9956431826851648,
+                        "performance_slices": 49590,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 30,
+                        "classed_slices": 49807,
+                        "performance_share": 0.9955227176902846,
+                        "performance_slices": 49584,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 9,
+                    "iterations_per_second": {
+                      "count": 49816,
+                      "iqr": 1627387.706274927,
+                      "max": 420856964.3972517,
+                      "mean": 418030382.8692512,
+                      "min": 2629565.353706565,
+                      "p10": 417343443.8611448,
+                      "p50": 419981849.18869865,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418878673.444445,
+                      "q3": 420506061.15071994
+                    },
+                    "posed": {
+                      "applied": "TimeCritical [Realtime] SCHED_RR 47",
+                      "asked": "round-robin-47",
+                      "degraded": false,
+                      "level": "TimeCritical"
+                    },
+                    "role": "thread",
+                    "slices": 49816,
+                    "slices_per_second": 4981.6
+                  },
+                  {
+                    "class_asked": "round-robin-47",
+                    "class_read_at_end": "default",
+                    "class_read_at_start": "default",
+                    "classification": [
+                      {
+                        "apparent_migrations": 34,
+                        "classed_slices": 49733,
+                        "performance_share": 0.9976675446886372,
+                        "performance_slices": 49617,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 36,
+                        "classed_slices": 49733,
+                        "performance_share": 0.9975670078217682,
+                        "performance_slices": 49612,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 14,
+                    "iterations_per_second": {
+                      "count": 49747,
+                      "iqr": 1627387.706274927,
+                      "max": 420856964.3972517,
+                      "mean": 418549670.55208105,
+                      "min": 225815.93648926783,
+                      "p10": 417280000.0,
+                      "p50": 419981849.18869865,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418878673.444445,
+                      "q3": 420506061.15071994
+                    },
+                    "posed": {
+                      "applied": "TimeCritical [Realtime] SCHED_RR 47",
+                      "asked": "round-robin-47",
+                      "degraded": false,
+                      "level": "TimeCritical"
+                    },
+                    "role": "thread",
+                    "slices": 49747,
+                    "slices_per_second": 4974.7
+                  },
+                  {
+                    "class_asked": "round-robin-47",
+                    "class_read_at_end": "default",
+                    "class_read_at_start": "default",
+                    "classification": [
+                      {
+                        "apparent_migrations": 48,
+                        "classed_slices": 49646,
+                        "performance_share": 0.9942190710228416,
+                        "performance_slices": 49359,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 54,
+                        "classed_slices": 49646,
+                        "performance_share": 0.9940579301454296,
+                        "performance_slices": 49351,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 24,
+                    "iterations_per_second": {
+                      "count": 49670,
+                      "iqr": 1713043.6943608522,
+                      "max": 420856964.3972517,
+                      "mean": 417464248.1328201,
+                      "min": 653815.7494679234,
+                      "p10": 417280000.0,
+                      "p50": 419981849.18869865,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418793017.4563591,
+                      "q3": 420506061.15071994
+                    },
+                    "posed": {
+                      "applied": "TimeCritical [Realtime] SCHED_RR 47",
+                      "asked": "round-robin-47",
+                      "degraded": false,
+                      "level": "TimeCritical"
+                    },
+                    "role": "thread",
+                    "slices": 49670,
+                    "slices_per_second": 4967.0
+                  },
+                  {
+                    "class_asked": "round-robin-47",
+                    "class_read_at_end": "default",
+                    "class_read_at_start": "default",
+                    "classification": [
+                      {
+                        "apparent_migrations": 16,
+                        "classed_slices": 49781,
+                        "performance_share": 0.999276832526466,
+                        "performance_slices": 49745,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 22,
+                        "classed_slices": 49781,
+                        "performance_share": 0.999196480584962,
+                        "performance_slices": 49741,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 11,
+                    "iterations_per_second": {
+                      "count": 49792,
+                      "iqr": 1627387.706274927,
+                      "max": 420856964.3972517,
+                      "mean": 419041617.1770892,
+                      "min": 1816150.1317390455,
+                      "p10": 417280000.0,
+                      "p50": 419981849.18869865,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418878673.444445,
+                      "q3": 420506061.15071994
+                    },
+                    "posed": {
+                      "applied": "TimeCritical [Realtime] SCHED_RR 47",
+                      "asked": "round-robin-47",
+                      "degraded": false,
+                      "level": "TimeCritical"
+                    },
+                    "role": "thread",
+                    "slices": 49792,
+                    "slices_per_second": 4979.2
+                  },
+                  {
+                    "class_asked": "round-robin-47",
+                    "class_read_at_end": "default",
+                    "class_read_at_start": "default",
+                    "classification": [
+                      {
+                        "apparent_migrations": 40,
+                        "classed_slices": 49692,
+                        "performance_share": 0.9970216533848508,
+                        "performance_slices": 49544,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "apparent_migrations": 42,
+                        "classed_slices": 49692,
+                        "performance_share": 0.9969411575303871,
+                        "performance_slices": 49540,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "interrupted_slices": 17,
+                    "iterations_per_second": {
+                      "count": 49709,
+                      "iqr": 1627387.706274927,
+                      "max": 420856964.3972517,
+                      "mean": 418366706.6043739,
+                      "min": 1865004.8911857875,
+                      "p10": 417280000.0,
+                      "p50": 419981849.18869865,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418878673.444445,
+                      "q3": 420506061.15071994
+                    },
+                    "posed": {
+                      "applied": "TimeCritical [Realtime] SCHED_RR 47",
+                      "asked": "round-robin-47",
+                      "degraded": false,
+                      "level": "TimeCritical"
+                    },
+                    "role": "thread",
+                    "slices": 49709,
+                    "slices_per_second": 4970.9
+                  }
+                ],
+                "pose_failures": 0,
+                "roles": {
+                  "thread": {
+                    "classes_read_at_end": [
+                      "default",
+                      "default",
+                      "default",
+                      "default",
+                      "default",
+                      "default",
+                      "default",
+                      "default"
+                    ],
+                    "classes_read_at_start": [
+                      "default",
+                      "default",
+                      "default",
+                      "default",
+                      "default",
+                      "default",
+                      "default",
+                      "default"
+                    ],
+                    "classification": [
+                      {
+                        "classed_slices": 397618,
+                        "performance_share": 0.9958452585144536,
+                        "pooled_median_is_performance": true,
+                        "references": "this run's calibration"
+                      },
+                      {
+                        "classed_slices": 397618,
+                        "performance_share": 0.9957069347967143,
+                        "pooled_median_is_performance": true,
+                        "references": "given by the bench's command"
+                      }
+                    ],
+                    "least_slices_per_second": 4961.3,
+                    "pooled_iterations_per_second": {
+                      "count": 397754,
+                      "iqr": 1627387.706274927,
+                      "max": 420856964.3972517,
+                      "mean": 418003542.1983536,
+                      "min": 224947.76115468497,
+                      "p10": 417280000.0,
+                      "p50": 419981849.18869865,
+                      "p90": 420680388.9935018,
+                      "p99": 420768658.1704277,
+                      "p999": 420770760.26897675,
+                      "q1": 418878673.444445,
+                      "q3": 420506061.15071994
+                    },
+                    "pose_failures": 0,
+                    "thread_p10_iterations_per_second": {
+                      "count": 8,
+                      "iqr": 0.0,
+                      "max": 417343443.8611448,
+                      "mean": 417287930.4826431,
+                      "min": 417280000.0,
+                      "p10": 417280000.0,
+                      "p50": 417280000.0,
+                      "p90": 417299033.15834343,
+                      "p99": 417339002.79086465,
+                      "p999": 417342999.7541168,
+                      "q1": 417280000.0,
+                      "q3": 417280000.0
+                    },
+                    "thread_p50_iterations_per_second": {
+                      "count": 8,
+                      "iqr": 0.0,
+                      "max": 419981849.18869865,
+                      "mean": 419981849.1886987,
+                      "min": 419981849.18869865,
+                      "p10": 419981849.18869865,
+                      "p50": 419981849.18869865,
+                      "p90": 419981849.18869865,
+                      "p99": 419981849.18869865,
+                      "p999": 419981849.18869865,
+                      "q1": 419981849.18869865,
+                      "q3": 419981849.18869865
+                    },
+                    "threads": 8
+                  }
+                },
+                "threads": 8
+              }
+            ],
+            "throughput_lanes": 64
+          },
+          "topology": {
+            "costs": null,
+            "full_reread_reads": {
+              "and": [
+                "thermal state",
+                "low power mode"
+              ],
+              "keys": [
+                "hw.perflevel0.logicalcpu",
+                "hw.perflevel1.logicalcpu"
+              ]
+            },
+            "levels": 2,
+            "timed_in_batches": "class_read_back, thermal_state, low_power_mode and active_processor_count: one pair of reads of the clock around reads_per_timing reads, the time divided by it; their centiles are those of means",
+            "timed_keys": "the keys of the reread (full_reread, sysctl_perflevel0_logicalcpu) named and opened before the timed reads, those of the start-up (sysctl_all_level_keys) named before and opened in them (sysctl::Ctl::new); each read by value, which in sysctl 0.7.1 makes three system calls and about five allocations per key",
+            "values": {
+              "available_parallelism": 12,
+              "energy": {
+                "active_processors": 12,
+                "class_of_the_main_thread": "interactive",
+                "low_power_mode": true,
+                "processors": 12,
+                "thermal_state": "nominal"
+              },
+              "gdt_cpus": {
+                "efficiency_cores": 4,
+                "hybrid": true,
+                "logical_cores": 12,
+                "performance_cores": 8,
+                "physical_cores": 12
+              },
+              "hw.activecpu": "12",
+              "hw.cachelinesize": "128",
+              "hw.ncpu": "12",
+              "hw.nperflevels": "2",
+              "hw.perflevel0.cpusperl2": "4",
+              "hw.perflevel0.l1dcachesize": "131072",
+              "hw.perflevel0.l2cachesize": "16777216",
+              "hw.perflevel0.logicalcpu": "8",
+              "hw.perflevel0.logicalcpu_max": "8",
+              "hw.perflevel0.name": "Performance",
+              "hw.perflevel0.physicalcpu": "8",
+              "hw.perflevel0.physicalcpu_max": "8",
+              "hw.perflevel1.cpusperl2": "4",
+              "hw.perflevel1.l1dcachesize": "65536",
+              "hw.perflevel1.l2cachesize": "4194304",
+              "hw.perflevel1.logicalcpu": "4",
+              "hw.perflevel1.logicalcpu_max": "4",
+              "hw.perflevel1.name": "Efficiency",
+              "hw.perflevel1.physicalcpu": "4",
+              "hw.perflevel1.physicalcpu_max": "4"
+            }
+          }
+        },
+        "seconds": 128.216192666
+      }
+    },
+    "probe_build": "(cd bench/prep-ordonnanceur/probe && cargo build --release --locked --target-dir ../../../target/bench/prep-ordonnanceur-probe --config 'target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu=apple-m2\"]' --config profile.release.opt-level=3 --config 'profile.release.lto=\"fat\"' --config profile.release.codegen-units=1 --config 'profile.release.panic=\"abort\"' --config profile.release.debug-assertions=false --config profile.release.overflow-checks=false --config profile.release.incremental=false)",
+    "resolved_versions": {
+      "probe": [
+        {
+          "license": "MIT OR Apache-2.0",
+          "name": "chili",
+          "version": "0.2.1"
+        },
+        {
+          "license": "MIT OR Apache-2.0",
+          "name": "crossbeam-deque",
+          "version": "0.8.8"
+        },
+        {
+          "license": "MIT OR Apache-2.0",
+          "name": "crossbeam-epoch",
+          "version": "0.9.21"
+        },
+        {
+          "license": "MIT OR Apache-2.0",
+          "name": "crossbeam-queue",
+          "version": "0.3.14"
+        },
+        {
+          "license": "MIT OR Apache-2.0",
+          "name": "crossbeam-utils",
+          "version": "0.8.23"
+        },
+        {
+          "license": "MIT OR Apache-2.0",
+          "name": "gdt-cpus",
+          "version": "0.2606.1"
+        },
+        {
+          "license": "MIT OR Apache-2.0",
+          "name": "libc",
+          "version": "0.2.191"
+        },
+        {
+          "license": "MIT OR Apache-2.0",
+          "name": "rayon-core",
+          "version": "1.13.0"
+        },
+        {
+          "license": "MIT OR Apache-2.0",
+          "name": "serde_json",
+          "version": "1.0.154"
+        },
+        {
+          "license": "MIT",
+          "name": "objc2",
+          "version": "0.6.5"
+        },
+        {
+          "license": "MIT",
+          "name": "objc2-foundation",
+          "version": "0.3.2"
+        },
+        {
+          "license": "MIT",
+          "name": "stats_alloc",
+          "version": "0.1.10"
+        },
+        {
+          "license": "MIT",
+          "name": "sysctl",
+          "version": "0.7.1"
+        }
+      ]
+    },
+    "toolchain": {
+      "cargo": "cargo 1.100.0 (3acc79c0c 2026-11-05)",
+      "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: aarch64-apple-darwin\nrelease: 1.100.0\nLLVM version: 23.1.5"
+    },
+    "verdicts": {
+      "E2_low_power_mode": {
+        "active_processors": {
+          "low_power": 12,
+          "main": 12
+        },
+        "compared": [
+          {
+            "key": "hw.perflevel0.logicalcpu",
+            "low_power": "8",
+            "main": "8"
+          },
+          {
+            "key": "hw.perflevel0.logicalcpu_max",
+            "low_power": "8",
+            "main": "8"
+          },
+          {
+            "key": "hw.perflevel1.logicalcpu",
+            "low_power": "4",
+            "main": "4"
+          }
+        ],
+        "low_power_mode_read": true,
+        "verdict": "the low power mode does not change the number of cores available: the design says so, and the reread keeps the thermal state for the log"
+      },
+      "Q-S10_bridled_process": {
+        "verdict": "not measured",
+        "why": "A5 did not run"
+      },
+      "Q-S1_frame_class": {
+        "verdict": "not measured",
+        "why": "part A did not run"
+      },
+      "Q-S2_service_class": {
+        "verdict": "not measured",
+        "why": "part A did not run"
+      },
+      "Q-S3_spin_before_sleep": {
+        "verdict": "not measured",
+        "why": "part B did not run"
+      },
+      "Q-S4_wake_policy": {
+        "verdict": "not measured",
+        "why": "part B has no burst of 7 sleepers"
+      },
+      "Q-S5_queues": {
+        "verdict": "not measured",
+        "why": "part C did not run"
+      },
+      "Q-S6_speed_bar": {
+        "verdict": "not measured",
+        "why": "part D did not run"
+      },
+      "Q-S7_reread_interval": {
+        "verdict": "not measured",
+        "why": "part E did not run"
+      },
+      "Q-S8_weight": {
+        "verdict": "not measured",
+        "why": "part F did not run"
+      },
+      "Q-S9_calibration": {
+        "verdict": "not measured",
+        "why": "B4 did not run"
+      }
+    }
+  },
+  "seconds": {
+    "build_cooldown_and_wait": 60.466131,
+    "run": 128.289091416
+  },
+  "settings": {
+    "allow_compilers": true,
+    "compilers": [
+      "rustc",
+      "cargo",
+      "clippy-driver"
+    ],
+    "cooldown_seconds": 60,
+    "listed_processes": 7,
+    "load_limit_percent": 400,
+    "poll_seconds": 10,
+    "thermal_pressure_limit": 0,
+    "tools": [
+      "xtask"
+    ],
+    "wait_limit_seconds": 600
+  },
+  "tree_changes": {
+    "end": [],
+    "start": []
+  },
+  "trial": false,
+  "wait": {
+    "load_percent_at_start": 161,
+    "quiet": true,
+    "waited_seconds": 0
+  }
+}

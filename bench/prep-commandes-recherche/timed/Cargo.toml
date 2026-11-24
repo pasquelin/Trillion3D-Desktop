@@ -1,0 +1,60 @@
+# The measured program of the preparatory bench `prep-commandes-recherche` (README.md of the
+# bench): it times the searches of the intentions in the synthetic catalogue, by the same
+# ranking as the bench's command (`../ranking`), and gives the fingerprint of their results.
+# Built in release, at the CPU level of the machine, by the bench's command.
+#
+# A project of its own, outside the engine's workspace (its own `[workspace]` table).
+
+[package]
+name = "prep-commandes-recherche-timed"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace]
+
+[dependencies]
+prep-commandes-recherche-ranking = { path = "../ranking" }
+prep-commandes-probe = { path = "../../prep-commandes-common/probe" }
+# `float_roundtrip`: without it, serde_json may read a decimal number one unit in the last place
+# away from the value written (a `k1` or a `b` of 17 digits), and the fingerprint of the results
+# would refuse the run wrongly.
+serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }
+
+# The release profile of the engine (root Cargo.toml, T-BUILD-1), restated: the profiles of
+# the root do not apply to a project outside the workspace. The bench's command gives it
+# again by `--config`.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+# The lints of the engine's workspace (root Cargo.toml), restated.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+# A dependency declared in [dependencies] or [build-dependencies] and never used is
+# refused when Cargo compiles every non-test target of this project (check, build,
+# clippy, test, or run without a target filter): the bench step of tools/check.sh
+# (clippy --all-targets) does, and so does the bench command (a full build --release). A
+# command that selects its targets (--lib, --bin) does not lint [dependencies], nor do
+# doc, fmt, tree or metadata; Cargo never checks [dev-dependencies]. In the workspace,
+# tools/check.sh refuses it through CARGO_BUILD_WARNINGS=deny.
+[lints.cargo]
+unused_dependencies = "deny"

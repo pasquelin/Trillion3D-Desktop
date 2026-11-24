@@ -8,11 +8,33 @@
 | **Porte** | **STOP-design** après chaque design. |
 | **Dépend de** | P1 validé |
 
+## Études d'entrée obligatoires (DEC-150)
+
+Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+
+| Étude | Ce qu'elle impose à ce chantier |
+|-------|--------------------------------|
+| `etude-gpu-shaders.md` | modèle de liaison unique, graphe compilé et gardé, pilotage par le GPU en trois niveaux, pipelines en morceaux, second GPU dans l'API, débogage en trois étages (T-GPU-9 à T-GPU-17, DEC-155 à DEC-158) |
+| `etude-affichage-latence.md` | pilote de rythme, attente du système, entrée sur fil dédié, plafond de fréquence variable, HDR par profil, interface de mode basse latence, reprojection de rotation, images rendues contre affichées (T-LAT-8 à T-LAT-16) |
+| `etude-brevets-rendu.md` | rotation seule et module de génération d'images éteint, sans décalage de position avant avis (T-LAT-14, T-NON-4, T-NON-8) |
+| `etude-image-temporelle.md` | capacités de multiplication matricielle et point d'accroche de la génération d'images (T-RND-45) |
+| `etude-assets-streaming.md` | capacités d'éparse, de retour d'échantillonnage, de file de copie, interface de lecture de fichiers de la plateforme (T-IO-8, T-IO-9) |
+| `etude-p1-ordonnanceur-frame.md` | attente précise propre à Windows, mode `follow_sim` (T-CPU-17, T-CPU-21) |
+| `etude-physique.md` | détection des capacités de calcul GPU avec les deux chemins par effet, et module de tâches de calcul partagé avec la physique d'effets (T-PHY-9 ; DEC-174) |
+| `etude-animation.md` | file de calcul de fond à priorité et tampons persistants par plages pour le skinning et les foules (T-ANI-11) |
+| `etude-usages-hors-jeu.md` | module `xr` (OpenXR et chemin visionOS, « vues » au pluriel, boucle de pose pilotée par l'horloge extérieure), entrées de suivi de caméra, reprojection de rotation seule, regard et mains jamais journalisés ; brevets du rendu fovéal relus avant le design (T-XR-1 à T-XR-7, T-NON-21 ; DEC-182, DEC-184) |
+| `etude-audio.md` | répartiteur : travaux audio à version GPU déclarée en fond, chemins à mémoire unifiée et séparée (T-AUD-9 ; DEC-173) |
+| `etude-interface-jeu.md` | lecture des réglages système d'accessibilité, manette, tactile, saisie de texte, HDR et blanc de papier pour l'interface (T-UI-7, T-UI-9) |
+| `etude-effets-visuels.md` | dessin indirect et lancement indirect portés partout, arguments écrits par le GPU, horodatages GPU par effet, tri stable par indice de naissance, calcul de fond à basse priorité, table des chemins par effet (T-EFX-1, T-EFX-24, T-EFX-28, T-EFX-29 ; DEC-201, DEC-202) |
+| `etude-code-de-jeu.md` | interfaces d'entrée par plateforme derrière la couche d'intentions, échantillon d'entrée lu au dernier instant, licences des bibliothèques de manettes lues contre `deny.toml` (T-JEU-11, T-JEU-13, T-NON-47, T-NON-51 ; DEC-206) |
+| `etude-editeur.md` | surface de présentation par fenêtre à rythme propre, export et import de surfaces partagées entre processus sur Metal, D3D12 et Vulkan, lecture du tampon d'identifiants, recompilation de shaders en fond (T-EDI-1, T-EDI-6, T-EDI-7, T-EDI-11 ; DEC-207) |
+| `etude-export-web.md` | chemin 2 : réalisation WebGPU de la couche d'accès, limites demandées à l'ouverture, liaison bornée, une seule file, familles de pipelines par capacité, Slang vers WGSL validé par deux validateurs, refus nommé d'un shader à rayons, à mesh ou à tessellation ; chemin 1 : rien à écrire, Trillion3D fait le rendu (T-WEB-12 à T-WEB-14, T-NON-65 ; DEC-215) |
+
 ## Designs et crates
 
 | Design | Contenu | Crates |
 |--------|---------|--------|
-| `gpu.md` | API GPU bindless, modèle de threads, durée de vie des ressources, files multiples, lectures asynchrones, diagnostic ; les trois backends sont conçus, Metal est implémenté | `t3dd_gpu`, `t3dd_gpu_metal`, `t3dd_gpu_vulkan`, `t3dd_gpu_d3d12` |
+| `gpu.md` | API GPU bindless, modèle de threads, durée de vie des ressources, files multiples, lectures asynchrones, diagnostic ; les trois backends sont conçus et implémentés (DEC-148) | `t3dd_gpu`, `t3dd_gpu_metal`, `t3dd_gpu_vulkan`, `t3dd_gpu_d3d12` |
 | `render-graph.md` | Déclaration des passes, barrières automatiques, aliasing des ressources transitoires, ordonnancement du calcul asynchrone, enregistrement parallèle, graphe inchangé quand rien ne change | `t3dd_render_graph` |
 | `shaders-et-pipelines.md` | Deux langages de shader au choix, Slang et Rust, derrière une même forme intermédiaire ; ubershaders et spécialisation tardive, compilation de tous les pipelines au chargement, cache sur disque, compteur de compilations | `t3dd_shader` |
 | `presentation.md` | Fenêtrage, entrées brutes lues au plus tard, late latching, frames en vol, limiteur de FPS, marqueurs de latence | `t3dd_platform`, `t3dd_input`, `t3dd_present` |
@@ -67,8 +89,10 @@ P2 est du Rust sûr.
 |-------------------------------|---------------------------------|
 | T-GPU-1, T-GPU-2, T-GPU-3, T-GPU-4, T-GPU-5, T-LAT-1, T-LAT-2, T-LAT-3, T-LAT-4, T-LAT-5, T-LAT-6 | T-GPU-6, T-GPU-7, T-GPU-8 (architecture à tuiles des GPU Apple, DEC-070) |
 
-Statut sur la machine de référence : Metal est mesuré ; Vulkan, D3D12, Reflex et
-Anti-Lag 2 sont conçus sans être mesurés (DEC-047 et DEC-048). T-LAT-5 n'a pas
+Statut sur la machine de mesure du moment : Metal est mesuré. Vulkan et D3D12 sont
+implémentés et vérifiés en CI par des pilotes logiciels (Vulkan sous Linux, D3D12 sous
+Windows), mesurés dès qu'une machine adaptée existe (DEC-148) ; Reflex et Anti-Lag 2 sont
+conçus sans être mesurés (DEC-047 et DEC-048). T-LAT-5 n'a pas
 d'équivalent Apple : la latence se mesure par les marqueurs du moteur.
 
 ## Critères mesurés
@@ -113,7 +137,8 @@ Un agent de mesures écrit les fiches des bancs `cmp-objets-dynamiques` et
 - render graph : lire le graphe compilé, les passes, les ressources, les durées de vie ;
 - mesure : lire les temps CPU et GPU par passe, les marqueurs de latence ;
 - capture : enregistrer l'image d'une frame dans un fichier ;
-- entrées : injecter un événement d'entrée, pour les tests et les agents.
+- entrées : injecter un événement d'entrée (touche, souris, manette, toucher) par le même chemin
+  que l'entrée réelle, pour les tests et les agents ; une IA doit pouvoir jouer (PIL-13, DEC-132).
 
 ## Machine de référence
 
@@ -172,8 +197,9 @@ Un agent de mesures écrit les fiches des bancs `cmp-objets-dynamiques` et
 1. Relire les quatre specs ; lever les `[à vérifier]` qui pèsent sur un choix.
 2. Vérifier dans la documentation Apple à jour chaque point marqué `[à vérifier en P2]`
    dans `docs/regles/03-techniques-de-pointe.md` et `08-machine-de-reference.md`.
-3. Rédiger les quatre designs. `gpu.md` conçoit l'API pour les trois backends, même si
-   seul Metal est implémenté.
+3. Rédiger les quatre designs. `gpu.md` conçoit l'API pour les trois backends et les
+   implémente tous les trois (DEC-148), plus l'interface que remplira un backend de
+   console ; il prévoit plusieurs GPU et la mémoire séparée d'une carte graphique.
 4. Relecture de conformité, puis **STOP-design** pour chacun.
 5. Après validation : implémenter par lots, mesurer, rédiger
    `docs/rapports/RAPPORT-P2.md`, puis **STOP-chantier**.

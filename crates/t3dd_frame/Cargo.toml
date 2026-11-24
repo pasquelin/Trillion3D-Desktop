@@ -1,6 +1,6 @@
 [package]
 name = "t3dd_frame"
-description = "Frame pipelining, fixed timestep and transform interpolation."
+description = "The frame loop: conductor, fixed-step simulation tracks, per-step publication and interpolation, sleep at rest."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,41 @@ publish.workspace = true
 chantier = "P1"
 couche = 1
 design = "docs/design/frame.md"
+# Always present: without the frame loop no host advances (docs/design/frame.md §3.2).
+kind = "socle"
+# A central crate of the web export (workspace.md §15.18): compiled for wasm32-unknown-unknown.
+web-target = true
+# t3dd_base is public: steps, tracks, rates and real instants are its types, and so is the
+# error of the loop. t3dd_collections through the name of a track and the tracks of a group.
+# t3dd_ecs through the worlds a group checks before it resumes. t3dd_settings through the
+# versions of the settings a dated queue holds.
+public-deps = ["t3dd_base", "t3dd_collections", "t3dd_ecs", "t3dd_settings"]
+
+# The two options of the crate for multiplayer (docs/design/frame.md §3.2, §3.15; DEC-136),
+# off by default: a solo game does not take them, and without them their code is not
+# compiled.
+[features]
+# Paired tracks in one process: the authority and its mirror.
+paired-tracks = []
+# The resimulation graph, the log of actions, the keys and ledger of emitted effects, rewind.
+# It turns on the photo of a step and going back in the world (frame.md amendment 2).
+rollback = ["t3dd_ecs/rollback"]
+
+# Time and tracks (frame-L1): the foundation types, the containers (interned names, the
+# tracks of a group), the world a group checks, and the versions of the settings a dated
+# queue holds. Each later lot adds what it uses (DEC-234).
+[dependencies]
+t3dd_base = { path = "../t3dd_base" }
+t3dd_collections = { path = "../t3dd_collections" }
+t3dd_ecs = { path = "../t3dd_ecs" }
+t3dd_settings = { path = "../t3dd_settings" }
+
+# For the tests only, never in what the crate ships: counts the allocations of one thread,
+# for the tests that prove the paths of a frame allocate nothing; the reflection of the set
+# of settings a test declares by hand.
+[dev-dependencies]
+allocation-counter = { workspace = true }
+t3dd_reflect = { path = "../t3dd_reflect" }
 
 [lints]
 workspace = true

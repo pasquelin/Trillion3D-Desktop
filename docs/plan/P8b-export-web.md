@@ -2,11 +2,29 @@
 
 | | |
 |---|---|
-| **But** | Un projet Trillion3D Desktop s'exporte en jeu jouable dans un navigateur, par Trillion3D. |
+| **But** | Un projet Trillion3D Desktop s'exporte en jeu jouable dans un navigateur, par Trillion3D (chemin principal) ; plus tard, notre moteur tourne aussi lui-même dans le navigateur avec WebGPU (second chemin, DEC-215). |
 | **Entrée** | `docs/references/trillion3d-export-web.md` (24 exigences, 21 questions). Aucune spec d'Unreal : la référence est Trillion3D. |
-| **Design à produire** | `export-web.md` |
+| **Designs à produire** | `export-web.md` (par Trillion3D), puis `export-web-webgpu.md` (notre moteur dans le navigateur, DEC-215) |
 | **Porte** | **STOP-design**. |
 | **Dépend de** | P8 validé ; s'appuie sur P4 (assets sources), P6 (monde), P6b (animation, audio, interface), P7 (code de jeu, application native) |
+
+## Études d'entrée obligatoires (DEC-150)
+
+Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+
+| Étude | Ce qu'elle impose à ce chantier |
+|-------|--------------------------------|
+| `etude-affichage-latence.md` | l'heure d'affichage n'est pas demandable au navigateur, qui cadence |
+| `etude-assets-streaming.md` | format de texture universel pour le web seulement (T-IO-7) |
+| `etude-matieres-eclairage.md` | chaque matière ramenée à ce que Trillion3D sait faire |
+| `etude-ombres.md` | palier d'export : atlas et cascades, pas de rayons |
+| `etude-pnj-navigation.md` | plafond propre à l'export du nombre de PNJ et de l'évitement sur CPU |
+| `etude-usages-hors-jeu.md` | réalité augmentée sur téléphone : ce que l'export peut offrir sur le web et ce qu'il bloque (T-XR-8 ; DEC-182) |
+| `etude-audio.md` | `AudioWorklet` (bloc de 128), spatial Web, limites des fils partagés (T-AUD-3) |
+| `etude-interface-jeu.md` | l'arbre d'interface devient éléments de page avec ARIA ; polices, emoji, texte tracé (T-UI-12) |
+| `etude-code-de-jeu.md` | frontière d'API entre le jeu et le moteur en descripteurs de données, rechargement d'un module WebAssembly, même interface de mods des deux côtés (T-JEU-3, T-JEU-10 ; DEC-203) |
+| `etude-editeur.md` | l'éditeur dans le navigateur n'est pas prévu avant P8b : la question y est rouverte ; interface d'extension WebAssembly commune à l'export (T-NON-61, T-EDI-18 ; DEC-210, DEC-209) |
+| `etude-export-web.md` | deux chemins (DEC-215) : chemin 1, `export-web.md`, liste des demandes à Trillion3D (T-WEB-21), table de correspondance, rapport (T-WEB-19) ; chemin 2, `export-web-webgpu.md`, tout le reste : deux binaires, compilateur de nuit isolé, serveur d'en-têtes, WebGPU par capacités, Slang vers WGSL, textures universelles, cache, navigateurs garantis ; analyse statique et profil web (T-WEB-1 à T-WEB-21, T-NON-62 à T-NON-73 ; DEC-211 à DEC-215) |
 
 ## Ce que le mainteneur a décidé
 
@@ -27,11 +45,12 @@
 La place de ce chantier, après l'éditeur, est un choix de préparation (DEC-032). Le
 mainteneur peut l'avancer ou le reculer.
 
-## Design et crate
+## Designs et crates
 
 | Design | Contenu | Crate |
 |--------|---------|-------|
 | `export-web.md` | Sous-ensemble exportable, formats pivots, conversion du document de scène vers le document de niveau de Trillion3D, des assets, des matériaux, de l'interface et de la logique de jeu ; **table de correspondance** entre nos commandes, nos types et nos réglages et ceux de Trillion3D ; rapport de ce qu'un export perd ; lancement du jeu exporté | `t3dd_export_web` |
+| `export-web-webgpu.md` | Second chemin (DEC-215) : notre moteur compilé en WebAssembly, rendu par WebGPU ; deux binaires (DEC-211), compilateur de nuit isolé (DEC-212), navigateurs garantis (DEC-213), textures universelles (DEC-214) ; ce qui est bloqué et visible faute de capacité du navigateur (DEC-142) | `t3dd_export_webgpu` |
 
 ## Ce que l'étude de Trillion3D a établi
 

@@ -23,7 +23,7 @@ Avant d'agir, lis aussi `docs/plan/ETAT.md` : il dit où en est le projet.
 
 | # | Règle | Détail |
 |---|-------|--------|
-| 1 | **Lire, spécifier, concevoir — jamais traduire, jamais pareil.** Chaque système suit : lecture → spec → design → **STOP** → code → mesures → rapport. | `docs/regles/01-lire-specifier-concevoir.md` |
+| 1 | **Lire, spécifier, concevoir — jamais traduire, jamais pareil.** Chaque système suit : étude de recherche (DEC-140) → lecture → spec → design → **STOP** → code → mesures → rapport. | `docs/regles/01-lire-specifier-concevoir.md` |
 | 2 | **Toujours mieux qu'Unreal, dans tous les cas.** Chaque design traite les seize défauts D1–D16, applique les techniques les plus récentes, et dit par quelle mesure il fait mieux. Unreal est le minimum : plus d'images par seconde, pour une image plus belle. | `docs/regles/02-defauts-a-eviter.md`, `03-techniques-de-pointe.md`, `05-criteres-chiffres.md` |
 | 3 | **Tout est pilotable.** Toute action du moteur se joue depuis un terminal, par MCP et par UTCP. | `docs/regles/09-tout-pilotable.md` |
 | 4 | **Tout est réglable.** Rien n'est en dur : toute valeur a un défaut et se modifie. | `docs/regles/10-tout-reglable.md` |
@@ -68,7 +68,7 @@ Unreal n'est cité que là où il est étudié ou comparé : les specs, les rapp
 fiches de bancs, les règles et le plan ; dans un design, seulement pour dire ce qu'il
 évite ou dépasse ; dans une étude de Trillion3D, seulement pour signaler ce qui en vient.
 Les chemins de son source vivent dans `.ue-ref/`, ignoré par git. Le lire est permis à
-tout agent ; le lancer sur la machine de référence aussi, quand la lecture ne suffit pas
+tout agent ; le lancer sur la machine de mesure aussi, quand la lecture ne suffit pas
 à comprendre un fonctionnement d'ensemble (DEC-068).
 
 Trillion3D se lit aussi, et ne se modifie jamais depuis ce dépôt. Rien n'oblige à
@@ -89,7 +89,7 @@ ce que la chose fait. Les termes génériques du métier restent permis.
 | Le brief d'origine | `docs/00-brief.md` |
 | Où en est le projet | `docs/plan/ETAT.md` |
 | Le plan et la ligne de conduite | `docs/plan/plan-action.md` |
-| Le brief d'un chantier | `docs/plan/P#-….md` (P0 à P10, plus P3b, P3c, P6b et P8b) |
+| Le brief d'un chantier | `docs/plan/P#-….md` (P0 à P10, plus P3b, P3c, P3d, P6b, P6c, P6d, P6e, P8b, P8c, P9b, P9c et P11) |
 | Les décisions et les questions ouvertes | `docs/plan/decisions.md` |
 | Les risques | `docs/plan/risques.md` |
 | Les règles | `docs/regles/` |
@@ -101,12 +101,13 @@ ce que la chose fait. Les termes génériques du métier restent permis.
 | L'architecture Rust, système par système | `docs/design/` |
 | Les rapports de chantier | `docs/rapports/` |
 | Le découpage en crates | `docs/architecture/crates.md` |
-| La machine de référence | `docs/regles/08-machine-de-reference.md` |
+| La machine de mesure | `docs/regles/08-machine-de-reference.md` |
 
 ## Rôles
 
 | Rôle | Écrit |
 |------|-------|
+| recherche | études de l'état de l'art, sur internet (DEC-140) |
 | lecteur-spec | specs, études de Trillion3D |
 | architecte | designs |
 | implémenteur | code et tests d'un lot validé |
@@ -142,6 +143,12 @@ lance, jamais l'auteur.
 Les performances y sont prioritaires (DEC-080) : un défaut de performance relevé se
 corrige avant de rendre, il ne part pas dans une note.
 
+Rien ne traîne sur la machine, dont le disque est limité (DEC-131) : le code mort se
+retire à chaque livraison ; un résultat de banc remplacé, un résultat d'essai et les
+sorties brutes d'un résultat versé s'effacent ; les journaux, diffs et fichiers d'essai
+d'une étape s'effacent à sa fin ; un lot fusionné perd son arbre de travail, ses
+dossiers de build (`target/`) et sa branche locale (déjà dans `develop`).
+
 Un lot relu — relecture complète, conformité, contrôles — est fusionné dans `develop` par
 l'agent qui conduit le chantier, sans attendre de demande (DEC-079), puis `develop` est
 poussé (DEC-085, DEC-089). `main` est la branche de la CI : à la fin de chaque chantier,
@@ -165,6 +172,9 @@ Détail : `docs/regles/07-conventions-rust.md`.
 - Rien n'est recalculé quand rien ne change.
 - Toute action est une commande enregistrée.
 - Rien en dur : toute valeur de comportement est un réglage déclaré, avec un défaut.
+- Chaque fonctionnalité est un module que le projet choisit (DEC-101) : non choisi, il
+  n'est pas dans le jeu livré ; choisi mais éteint, il ne coûte rien. Un nouveau projet
+  part d'un jeu de modules actifs par défaut.
 - Du Rust propre : aucun `unsafe`, rien qui contourne le compilateur. Seule exception :
   les crates-frontière inscrites dans `tools/frontieres-autorisees.txt`.
   `unsafe` n'y est admis que si l'on ne peut pas faire autrement, justifié par écrit,
@@ -173,11 +183,21 @@ Détail : `docs/regles/07-conventions-rust.md`.
 - Code, identifiants et commentaires en anglais. Documentation de développement en
   français, provisoire ; documentation d'utilisation en anglais, dans `docs/manual/`.
 
-## Machine de référence
+## Machine de mesure
 
-MacBook Pro M2 Max, macOS, Metal. Seule la famille Apple est exécutable : Vulkan, D3D12,
-DLSS, Reflex, DirectStorage et io_uring sont conçus sans être mesurés. Tout chiffre publié
-vient d'un banc de `bench/`, avec la machine, la commande et le commit.
+**Règle d'or (DEC-148) : la machine du mainteneur n'est pas une référence.** Le moteur vise
+toutes les plateformes à égalité — Windows, Xbox, Linux, Android, macOS, iOS, PlayStation —
+et tous les matériels : GPU séparé ou intégré, plusieurs GPU, ARM ou x86-64, peu ou
+beaucoup de cœurs. Aucun design ne prend Apple pour cas général ni ne suppose un trait de
+la machine (mémoire unifiée, taille de page, nombre de cœurs…) : tout se lit au démarrage.
+Aucune fonction n'est absente parce qu'une machine ne la porte pas : elle est écrite, et
+bloquée seulement là où le matériel manque (DEC-142).
+
+La machine de mesure du moment est un MacBook Pro M2 Max (macOS, Metal) : c'est là que
+tournent les bancs. Ce qu'elle n'exécute pas (Vulkan, D3D12, DLSS, Reflex,
+DirectStorage, io_uring…) est conçu sans être mesuré, jusqu'à une machine qui le mesure.
+Tout chiffre publié vient d'un banc de `bench/`, avec la machine, la commande et le
+commit ; un chiffre d'une plateforme ne vaut pas pour une autre.
 
 ## Ne jamais
 
@@ -194,6 +214,8 @@ vient d'un banc de `bench/`, avec la machine, la commande et le commit.
   chantier, ou sans le dossier fait (DEC-086).
 - Modifier Trillion3D depuis ce dépôt.
 - Publier un chiffre non reproductible, ou présenter comme mesuré ce qui ne l'est pas.
+- Laisser sur la machine du code mort, une mesure périmée, un journal, un essai ou un
+  dossier de build qui ne sert plus (DEC-131).
 - Rendre une livraison de code sans sa relecture complète, ou relire soi-même le code
   qu'on a écrit (DEC-078).
 - Committer ailleurs que sur la branche de son lot, dans son arbre de travail (DEC-062).

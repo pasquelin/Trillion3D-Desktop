@@ -1,0 +1,16 @@
+# D: schemars alone (derive, std, preserve_order).
+# A leaf of `prep-commandes-compilation` (README.md of the bench), a member of the
+# workspace of the leaves.
+
+[package]
+name = "leaf-d-schemars"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[dependencies]
+schemars = { version = "=1.2.3", default-features = false, features = ["derive", "std", "preserve_order"] }
+
+[lints]
+workspace = true

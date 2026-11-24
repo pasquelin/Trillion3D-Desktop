@@ -2,18 +2,40 @@
 
 | | |
 |---|---|
-| **But** | Cook incrémental adressé par contenu, formats lisibles sans désérialisation, I/O natives asynchrones, streaming par priorité, rechargement à chaud. |
+| **But** | Cook incrémental adressé par contenu, génération automatique de niveaux de détail et simplification des triangles par un simplificateur à nous, formats lisibles sans désérialisation, I/O natives asynchrones, streaming par priorité, rechargement à chaud. |
 | **Specs d'entrée** | `assets-registre-et-cook.md`, `assets-chargement-et-streaming.md` |
 | **Références Trillion3D** | `trillion3d-geometrie-et-lod.md` (compilateur, format, cache, pages), `trillion3d-export-web.md` (formats que le web accepte) |
 | **Designs à produire** | `assets.md`, `io-et-streaming.md` |
 | **Porte** | **STOP-design** après chaque design. |
-| **Dépend de** | P3c validé ; s'appuie sur P1 (document de scène), P3 (rendu), P3b (éditeur) |
+| **Dépend de** | P3d validé ; s'appuie sur P1 (document de scène), P3 (rendu), P3b (éditeur) |
+
+## Études d'entrée obligatoires (DEC-150)
+
+Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+
+| Étude | Ce qu'elle impose à ce chantier |
+|-------|--------------------------------|
+| `etude-assets-streaming.md` | identité, cuisson hermétique, cache d'équipe, conteneur à blocs de 64 Kio, textures natives avec RDO, interface de lecture unique, gestionnaire de résidence, texture virtuelle à deux chemins, rétroaction, rechargement à chaud (T-IO-3 à T-IO-11, DEC-167) |
+| `etude-p1-commandes-reglages-scene.md` | choix du format cuit sur mesures (T-DOC-7, DEC-154) |
+| `etude-matieres-eclairage.md` | cuisson des brins de cheveux, cartes dérivées, tables de matière, décalques cuits |
+| `etude-ombres.md` | invalidation des ombres par flux de maillages |
+| `etude-pnj-navigation.md` | cuisson des tuiles de navigation avec le cuit du monde, lecture asynchrone des tuiles (T-IA-4) |
+| `etude-physique.md` | cuisson des formes (enveloppes convexes, maillages à arbre précalculé), des graphes de support de destruction et des carreaux de collision du terrain (T-PHY-3, T-PHY-13) |
+| `etude-animation.md` | cuisson du codec de clips, des os correctifs, des visèmes et des contacts de pied ; reciblage au cook (T-ANI-1, T-ANI-6, T-ANI-8, T-ANI-13) |
+| `etude-usages-hors-jeu.md` | import glTF, USD, STEP et IFC, tessellation NURBS depuis la source exacte conservée, métadonnées de BIM, 3D Tiles ; licences contre `deny.toml` (T-CAO-1 à T-CAO-6, T-NON-20 ; DEC-182, DEC-183) |
+| `etude-audio.md` | transcodage Opus au cook, segments audio dans le conteneur, sondes acoustiques cuites, paramètres modaux, matériaux acoustiques (T-AUD-5, T-AUD-8) |
+| `etude-interface-jeu.md` | polices, icônes, courbes de glyphes cuites, tables de messages de localisation (T-UI-3, T-UI-10) |
+| `etude-monde-ouvert.md` | paquet par cellule, descripteurs légers en mémoire projetée, clé de contenu des règles de génération, cuisson des tuiles de hauteur et de navigation, format des écarts de sauvegarde, décodeur 3D Tiles (T-MON-6, T-MON-7, T-MON-15, T-MON-18) |
+| `etude-effets-visuels.md` | cuisson des flipbooks à textures de mouvement et cartes de lumière, des explosions héros précalculées et des décalques cuits dans la texture virtuelle (T-EFX-11, T-EFX-13, T-EFX-16 ; DEC-202) |
+| `etude-code-de-jeu.md` | rechargement par poignées des données de jeu (cartes d'entrées, définitions d'objets, graphes de dialogue et de quêtes), interface de stockage de sauvegarde par plateforme derrière un format d'octets unique (T-JEU-1, T-JEU-19 ; DEC-203, DEC-205) |
+| `etude-editeur.md` | index persistant incrémental lu sur instantané, cache d'import partagé par empreinte, vignettes en fond, projet utilisable avant la fin de l'indexation (T-EDI-10 ; DEC-210) |
+| `etude-export-web.md` | les deux chemins : cuisson d'un jeu de textures universel (Basis) en plus du natif, manifeste lisible sans système de fichiers ; chemin 2 : unités adressées par contenu, cache reconstruisible ; brevets de chargement en flux lus par le conseil avant le design (T-WEB-5, T-WEB-15, T-WEB-16, T-NON-69, T-NON-71 ; DEC-214, DEC-215) |
 
 ## Designs et crates
 
 | Design | Contenu | Crates |
 |--------|---------|--------|
-| `assets.md` | Identité des assets, formats runtime, import, cook incrémental adressé par contenu, graphe de dépendances, rechargement à chaud | `t3dd_asset`, `t3dd_import`, `t3dd_cook` |
+| `assets.md` | Identité des assets, formats runtime, import, cook incrémental adressé par contenu, graphe de dépendances, rechargement à chaud, génération des niveaux de détail et simplification des triangles au cook | `t3dd_asset`, `t3dd_import`, `t3dd_cook` |
 | `io-et-streaming.md` | I/O asynchrones natives, décompression, chargement sans blocage, streaming par distance et visibilité, budgets mémoire | `t3dd_io`, `t3dd_streaming` |
 
 ## Notions tirées de Trillion3D (DEC-057)
@@ -29,6 +51,25 @@ Ce compilateur sert surtout à l'export web (P8b) : c'est lui qui prépare les a
 jeu exporté (T3D-14), et l'export le lance comme un programme séparé (DEC-077). Pour
 qu'il ait de quoi travailler, le cook conserve les sources triangulées : la géométrie
 préparée pour Trillion3D Desktop ne s'importe pas telle quelle dans Trillion3D.
+
+## Niveaux de détail et simplification au cook (DEC-138, DEC-071)
+
+Le cook produit, pour chaque maillage, ses **niveaux de détail classiques** : génération
+automatique d'une chaîne de maillages de plus en plus simples, et simplification des
+triangles par **un simplificateur à nous**. Celui que Trillion3D tient d'Unreal ne se reprend
+pas (DEC-071) : `assets.md` en conçoit un, avec ses attributs (normales, coordonnées de
+texture, os et poids de peau), ses arêtes verrouillées, son erreur mesurée en pixels, et le
+dit par la mesure (qualité à nombre de triangles égal, durée du cook). Il sert :
+
+- aux objets que la géométrie virtualisée de P10 ne prend pas : personnages animés (P6b),
+  transparence, feuillage (P6c) ; la hiérarchie de clusters de P10 s'appuie sur le même
+  simplificateur ;
+- aux appareils et aux niveaux de rendu sans géométrie virtualisée, dont l'export web ;
+- au HLOD du monde (P6), qui regroupe et simplifie des cellules entières.
+
+Le cook est incrémental : changer le réglage du simplificateur ne recuit que les maillages
+touchés. Chaque seuil (erreur par niveau, nombre de niveaux, distances) est un réglage avec
+un défaut (règle n°4), et la chaîne produite se lit sans désérialisation.
 
 ## Dans l'éditeur (DEC-063)
 

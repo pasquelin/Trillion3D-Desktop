@@ -1,0 +1,339 @@
+//! The speed probe against a bridled process (docs/design/ordonnanceur.md §3.25 point 3):
+//! a loop of integers without memory, timed by the monotonic clock; its length derived from
+//! the resolution of the clock; its reference, the best duration seen; the factor past which
+//! a probe is slow, strictly above the ratio of the levels of cores. This crate gives the
+//! loop and the rules; the scheduler runs the probe on a frame worker about to sleep, and
+//! keeps the hysteresis (lot L2).
+
+use core::hint::black_box;
+use core::time::Duration;
+
+use t3dd_base::noise::real;
+use t3dd_base::{MonotonicClock, NanoDuration, Nanos};
+
+use crate::topology::CpuTopology;
+
+/// The multiplier of the loop: one step of a linear congruential sequence (the constants of
+/// Knuth's MMIX). The loop's definition, not a setting: each step depends on the one before,
+/// so that it times the speed of one core and no memory.
+const LOOP_MULTIPLIER: u64 = 6_364_136_223_846_793_005;
+/// The increment of the loop.
+const LOOP_INCREMENT: u64 = 1_442_695_040_888_963_407;
+
+/// The pieces a run of the loop is cut in, to read the clock between them and stop past the
+/// cut: part of the probe's definition (the bench's), not a setting. A run reads the clock
+/// at most this many times, plus once at its start.
+pub const PROBE_PIECES: u32 = 16;
+
+/// The runs timed at each length tried while the length is calibrated, the median of which
+/// must reach the duration asked: an odd count, so that the median is a duration measured;
+/// five keep one interruption from deciding, at five runs of a loop of microseconds.
+pub const CALIBRATION_RUNS: usize = 5;
+
+/// Nanoseconds in a second, to turn a duration in nanoseconds into one the standard library
+/// reads.
+const NS_PER_SECOND: f64 = 1_000_000_000.0;
+
+/// The clock a probe reads: the monotonic clock of the engine, or, in a test, a clock that
+/// turns the iterations done into time (a speed, a slowdown injected, a resolution).
+pub trait ProbeClock {
+    /// The instant after `iterations_done` iterations of the run being timed.
+    fn read(&self, iterations_done: u64) -> Nanos;
+}
+
+impl ProbeClock for MonotonicClock {
+    #[inline]
+    fn read(&self, _iterations_done: u64) -> Nanos {
+        self.now()
+    }
+}
+
+/// One run of the loop.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct ProbeRun {
+    /// The iterations asked.
+    pub iterations: u32,
+    /// The iterations done: fewer when the run stopped past its cut.
+    pub iterations_done: u32,
+    /// How long it ran: at least the cut when it stopped there.
+    pub duration: NanoDuration,
+}
+
+impl ProbeRun {
+    /// Whether the run did every iteration asked.
+    pub fn is_whole(&self) -> bool {
+        self.iterations_done >= self.iterations
+    }
+}
+
+/// `steps` dependent steps of the loop from `value`.
+#[inline]
+fn integer_loop(mut value: u64, steps: u64) -> u64 {
+    for _ in 0..steps {
+        value = value
+            .wrapping_mul(LOOP_MULTIPLIER)
+            .wrapping_add(LOOP_INCREMENT);
+    }
+    value
+}
+
+/// Runs the loop of `iterations` steps, timed by `clock`, cut in `PROBE_PIECES` pieces; when
+/// `cut` is given, it stops as soon as it lasts past it (under a bridle, a probe costs no
+/// more than its threshold). No memory, no allocation, no lock: it times the core it runs on.
+pub fn run_probe_loop(
+    iterations: u32,
+    clock: &dyn ProbeClock,
+    cut: Option<NanoDuration>,
+) -> ProbeRun {
+    let total = u64::from(iterations);
+    // Rounded up: at most `PROBE_PIECES` pieces, so the clock is read at most once more.
+    let piece = total.div_ceil(u64::from(PROBE_PIECES)).max(1);
+    let started = clock.read(0);
+    let mut value = black_box(LOOP_INCREMENT);
+    let mut done: u64 = 0;
+    let mut duration = NanoDuration(0);
+    while done < total {
+        let steps = piece.min(total - done);
+        value = black_box(integer_loop(black_box(value), steps));
+        done += steps;
+        duration = clock.read(done).saturating_since(started);
+        if cut.is_some_and(|cut| duration > cut) {
+            break;
+        }
+    }
+    black_box(value);
+    ProbeRun {
+        iterations,
+        iterations_done: u32::try_from(done).unwrap_or(iterations),
+        duration,
+    }
+}
+
+/// How long the loop is made: at least `min_resolution_multiple` steps of the clock
+/// (`task.throttle.min_resolution_multiple`), from `least_iterations` doubled as needed, at
+/// most `most_iterations` (the bounds of `task.throttle.probe_iterations`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct ProbeLengthRule {
+    /// The steps of the clock a run must last at least.
+    pub min_resolution_multiple: u32,
+    /// The length tried first.
+    pub least_iterations: u32,
+    /// The declared ceiling: past it, the probe is blocked.
+    pub most_iterations: u32,
+}
+
+/// The length the calibration chose, and the best duration it saw at that length: the
+/// first reference of the probe.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct ProbeLength {
+    /// The iterations of a run.
+    pub iterations: u32,
+    /// The best duration of a run seen at that length.
+    pub reference: NanoDuration,
+}
+
+/// Why the probe does not run, said by `task.topology.get`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ProbeBlocked {
+    /// The clock is too coarse: even the declared ceiling of iterations does not last
+    /// `min_resolution_multiple` steps of it (the browser).
+    ClockTooCoarse,
+    /// No ratio of the levels of cores is known (neither measured nor posed by the
+    /// project): no factor can tell a bridle from a slow core.
+    LevelRatioUnmeasured,
+}
+
+impl ProbeBlocked {
+    /// The name of the reason.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::ClockTooCoarse => "clock_too_coarse",
+            Self::LevelRatioUnmeasured => "level_ratio_unmeasured",
+        }
+    }
+}
+
+/// The derived length of the loop (`probe_length_rule`, reads `clock.resolution_ns`): the
+/// length is doubled from `least_iterations` until the median of `CALIBRATION_RUNS` runs
+/// lasts at least `min_resolution_multiple` times `resolution`; the ceiling reached without
+/// it, the probe is blocked. Off the frame, at start.
+///
+/// # Errors
+///
+/// `ProbeBlocked::ClockTooCoarse` when even `most_iterations` does not last long enough.
+pub fn calibrate_probe_length(
+    clock: &dyn ProbeClock,
+    resolution: NanoDuration,
+    rule: &ProbeLengthRule,
+) -> Result<ProbeLength, ProbeBlocked> {
+    let wanted = resolution
+        .0
+        .saturating_mul(u64::from(rule.min_resolution_multiple));
+    let most = rule.most_iterations.max(1);
+    let mut iterations = rule.least_iterations.clamp(1, most);
+    loop {
+        let mut durations = [NanoDuration(0); CALIBRATION_RUNS];
+        for slot in &mut durations {
+            *slot = run_probe_loop(iterations, clock, None).duration;
+        }
+        durations.sort_unstable();
+        let median = durations[CALIBRATION_RUNS / 2];
+        if median.0 >= wanted {
+            return Ok(ProbeLength {
+                iterations,
+                reference: durations[0].max(NanoDuration(1)),
+            });
+        }
+        if iterations >= most {
+            return Err(ProbeBlocked::ClockTooCoarse);
+        }
+        iterations = iterations.saturating_mul(2).min(most);
+    }
+}
+
+/// What one probe says, against the reference.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ProbeVerdict {
+    /// Its duration over the best seen.
+    pub ratio: f64,
+    /// Whether it ran slower than the factor (a run stopped at its cut always does).
+    pub slower_than_factor: bool,
+}
+
+/// The reference of the probe: the best duration of a whole run seen since the start,
+/// which never goes back up. Its own calibration, unrelated to that of the spinning.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct ProbeReference {
+    iterations: u32,
+    best: NanoDuration,
+}
+
+impl ProbeReference {
+    /// The reference the calibration gave.
+    pub fn new(length: ProbeLength) -> Self {
+        Self {
+            iterations: length.iterations,
+            best: length.reference.max(NanoDuration(1)),
+        }
+    }
+
+    /// The iterations of a run.
+    pub fn iterations(&self) -> u32 {
+        self.iterations
+    }
+
+    /// The best duration seen.
+    pub fn best(&self) -> NanoDuration {
+        self.best
+    }
+
+    /// The cut of a run under `factor`: `factor` times the best duration, plus a
+    /// nanosecond, so that a run is cut only once it is past the factor.
+    pub fn cut(&self, factor: f64) -> NanoDuration {
+        let nanos = real(self.best.0) * factor;
+        let duration = Duration::try_from_secs_f64(nanos / NS_PER_SECOND).unwrap_or(Duration::MAX);
+        NanoDuration(
+            u64::try_from(duration.as_nanos())
+                .unwrap_or(u64::MAX)
+                .saturating_add(1),
+        )
+    }
+
+    /// Judges `run` against the best seen, then keeps it when it is a whole run faster
+    /// than the best.
+    pub fn judge(&mut self, run: &ProbeRun, factor: f64) -> ProbeVerdict {
+        let ratio = real(run.duration.0) / real(self.best.0);
+        let verdict = ProbeVerdict {
+            ratio,
+            slower_than_factor: !run.is_whole() || ratio > factor,
+        };
+        if run.is_whole() && run.iterations == self.iterations && run.duration < self.best {
+            self.best = run.duration.max(NanoDuration(1));
+        }
+        verdict
+    }
+}
+
+/// The ratio of the fastest level of cores to the slowest the process may use
+/// (`level_ratio_rule`, reads `cpu.levels` and `cpu.level_ratio`): only the levels with a
+/// permitted core count (a process kept to the fast cores never runs on the slow ones);
+/// 1 when one level is in use; the ratio of their capacities where the system gives them;
+/// elsewhere the ratio measured at start (`measured`, the fact `cpu.level_ratio`), absent
+/// when it is.
+pub fn level_ratio_rule(topology: &CpuTopology, measured: Option<f64>) -> Option<f64> {
+    if topology.levels_in_use() <= 1 {
+        return Some(1.0);
+    }
+    if topology.capacities_given() {
+        // The levels are ordered from the fastest (a topology refuses any other order).
+        let mut capacities = topology.used_levels().filter_map(|level| level.capacity);
+        let fastest = capacities.next()?;
+        let slowest = capacities.last().unwrap_or(fastest);
+        return Some(f64::from(fastest) / f64::from(slowest));
+    }
+    measured.filter(|ratio| ratio.is_finite() && *ratio >= 1.0)
+}
+
+/// The factor past which a probe is slow (`throttle_factor_rule`): the ratio of the levels
+/// times one plus `margin`, strictly above the ratio, so that a sound thread on the slowest
+/// core is never taken for a bridled one; absent with the ratio.
+pub fn throttle_factor_rule(level_ratio: Option<f64>, margin: f64) -> Option<f64> {
+    level_ratio.map(|ratio| ratio * (1.0 + margin))
+}
+
+/// The distinct, lower threshold of return (`throttle_release_rule`): half the way from 1
+/// to the factor; absent with the factor.
+pub fn release_factor_rule(slowdown_factor: Option<f64>) -> Option<f64> {
+    slowdown_factor.map(|factor| f64::midpoint(1.0, factor))
+}
+
+/// The factor the probe judges with: blocked, and said, when there is none.
+///
+/// # Errors
+///
+/// `ProbeBlocked::LevelRatioUnmeasured` when no ratio of the levels is known.
+pub fn probe_threshold(slowdown_factor: Option<f64>) -> Result<f64, ProbeBlocked> {
+    slowdown_factor.ok_or(ProbeBlocked::LevelRatioUnmeasured)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_loop_runs_whole_without_a_cut() {
+        let clock = MonotonicClock::start();
+        let run = run_probe_loop(1_000, &clock, None);
+        assert!(run.is_whole());
+        assert_eq!(run.iterations_done, 1_000);
+        let tiny = run_probe_loop(3, &clock, None);
+        assert_eq!(tiny.iterations_done, 3);
+    }
+
+    #[test]
+    fn the_rules_derive_the_factor_from_the_ratio() {
+        assert_eq!(throttle_factor_rule(Some(2.0), 0.25), Some(2.5));
+        assert_eq!(throttle_factor_rule(None, 0.25), None);
+        assert_eq!(release_factor_rule(Some(2.5)), Some(1.75));
+        assert_eq!(
+            probe_threshold(None),
+            Err(ProbeBlocked::LevelRatioUnmeasured)
+        );
+        assert_eq!(probe_threshold(Some(1.25)), Ok(1.25));
+        assert_eq!(ProbeBlocked::ClockTooCoarse.name(), "clock_too_coarse");
+    }
+
+    #[test]
+    fn the_cut_rounds_up() {
+        let reference = ProbeReference::new(ProbeLength {
+            iterations: 10,
+            reference: NanoDuration(1_000),
+        });
+        let cut = reference.cut(1.5);
+        assert!(
+            cut > NanoDuration(1_500) && cut <= NanoDuration(1_502),
+            "{cut:?}"
+        );
+        assert_eq!(reference.iterations(), 10);
+    }
+}

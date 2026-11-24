@@ -39,9 +39,10 @@
 
 ## Non couvert
 
-Systèmes d'Unreal qu'aucune spec ne lit, faute de chantier (question O-3) : particules
-(Niagara), navigation et IA, séquenceur, terrain, végétation, localisation, plateformes
-en ligne.
+Systèmes d'Unreal qu'aucune spec ne lit encore. Particules (Niagara), terrain et végétation
+ont désormais leur chantier (DEC-139 : P6b, P6c) : leur spec s'écrit au début de ce chantier.
+Sans chantier : séquenceur (la question O-3 est tranchée par DEC-170 : navigation et IA ont leur chantier, P6d) ; et localisation, plateformes en
+ligne.
 
 P8b (export web) n'a pas de spec d'Unreal : sa référence est Trillion3D.
 

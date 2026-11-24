@@ -1,7 +1,8 @@
 # Stack imposée
 
 > Autorité : `docs/00-brief.md`, amendé par les décisions DEC-005, DEC-010, DEC-019,
-> DEC-023, DEC-026, DEC-027, DEC-040, DEC-061, DEC-064 et DEC-072 (`docs/plan/decisions.md`).
+> DEC-023, DEC-026, DEC-027, DEC-040, DEC-061, DEC-064, DEC-072, DEC-102, DEC-122, DEC-123,
+> DEC-153, DEC-175 et DEC-185 (`docs/plan/decisions.md`).
 > Tout écart demande une **justification chiffrée** dans un doc de design.
 
 ## Langage
@@ -15,9 +16,14 @@ moteur (DEC-010).
 - Aucun C++ dans les projets, ni côté moteur ni côté jeu.
 - Les shaders s'écrivent en Slang ou en Rust, au choix, par un réglage (DEC-026). Slang
   est le seul langage admis en dehors de Rust, et celui des shaders du moteur (DEC-031).
-- Les bibliothèques tierces imposées par le brief restent ce qu'elles sont (Jolt,
-  meshoptimizer, Slang, mimalloc, Tracy sont écrits en C ou C++) : on les utilise par
-  bindings, on n'écrit pas de C++ nous-mêmes.
+- Les bibliothèques tierces imposées par le brief restent ce qu'elles sont (meshoptimizer,
+  Slang, mimalloc, Tracy sont écrits en C ou C++) : on les utilise par bindings, on n'écrit pas de C++ nous-mêmes.
+- Les scripts de lancement du dépôt sont en bash : `tools/check.sh` et
+  `tools/check-conformite.sh` (DEC-100). `tools/check.sh` reste un lanceur, sans logique
+  nouvelle, et la conformité passe en Rust (DEC-224). La logique du banc de temps de build est portée dans
+  `cargo xtask` en P1 (lot `core-LT2` : `cargo xtask build-time series`), et
+  `bench/temps-de-build/measure.sh` est retiré ; l'étape `bench` de `tools/check.sh` appelle
+  `cargo xtask bench-check`. Aucun autre outil ne s'écrit hors de Rust.
 
 ## Dépendances imposées
 
@@ -27,7 +33,7 @@ sont centralisées dans le `Cargo.toml` racine (`[workspace.dependencies]`).
 
 | Domaine | Imposé par le brief | Crate (version relevée) | Licence relevée | Chantier |
 |---------|---------------------|-------------------------|-----------------|:---:|
-| Maths | glam | `glam` 0.34, derrière la crate commune `t3dd_math` : aucune autre crate n'en dépend directement (DEC-072). La bibliothèque de maths de Trillion3D est candidate à ses côtés : `core.md` mesure les deux et dit laquelle sert où | MIT OR Apache-2.0 pour glam ; la bibliothèque de Trillion3D est le code du mainteneur (DEC-038) | P1 |
+| Maths | glam | `glam` 0.34, derrière la crate commune `t3dd_math` : aucune autre crate n'en dépend directement (DEC-072). Le cœur prend, calcul par calcul, la forme la plus rapide mesurée : glam en général, `wide` où il gagne hors du bruit (DEC-122, DEC-123) ; la bibliothèque de maths de Trillion3D n'est pas versée, ses méthodes qui gagnent sont réécrites chez nous (DEC-122) | MIT OR Apache-2.0 pour glam | P1 |
 | Fenêtrage | winit | `winit` 0.30 (ligne stable ; 0.31 en bêta à cette date) | Apache-2.0 | P2 |
 | Manettes | gilrs | `gilrs` 0.11 | Apache-2.0 / MIT | P2 |
 | Entrées brutes | natives par OS si winit ne suffit pas | à trancher en P2 | — | P2 |
@@ -40,13 +46,13 @@ sont centralisées dans le `Cargo.toml` racine (`[workspace.dependencies]`).
 | Géométrie | meshoptimizer | `meshopt` 0.7 | MIT OR Apache-2.0 | P3 |
 | Textures | KTX2 + Basis Universal | `ktx2` 0.5, `basis-universal` 0.3 | Apache-2.0 ; MIT OR Apache-2.0 | P4 |
 | Import | gltf | `gltf` 1.4 | MIT OR Apache-2.0 | P4 |
-| Physique | Jolt via bindings, sur l'ordonnanceur du moteur | `joltc-sys` 0.3 (Jolt 5.0) ou bindings maison, à trancher en P5 | MIT OR Apache-2.0 | P5 |
-| Audio | kira ; le mainteneur écarte FMOD et Wwise pour la première version (DEC-023) | `kira` 0.12 — **en suspens** : elle dépend obligatoirement de `triple_buffer`, sous MPL-2.0, refusée par DEC-061. `audio.md` instruit deux voies, une exception nommée ou un mixage écrit sur `cpal`, et le mainteneur tranche (DEC-064, O-17) | MIT OR Apache-2.0 pour kira ; MPL-2.0 dans ses dépendances | P6b |
+| Physique | Jolt via bindings, sur l'ordonnanceur du moteur | **non imposé** : le moteur physique se choisit par le banc `prep-physique-moteurs` avant le design de P5 (Rapier, Box3D, Jolt, PhysX, sur nos scènes), la voie en Rust sûr d'abord ; une voie hors Rust passe par une crate-frontière après la recherche de DEC-083 ; les ponts Rust actuels de Jolt ne sont pas repris ; écrire le nôtre reste ouvert si tous perdent (DEC-175) | selon le moteur retenu, liste blanche de `deny.toml` | P5 |
+| Audio | kira ; le mainteneur écarte FMOD et Wwise pour la première version (DEC-023) | **mélangeur écrit par nous sur `cpal`, sans son option `realtime`** (DEC-185, qui tranche DEC-064) : kira et Firewheel tirent `triple_buffer` (MPL-2.0) et `cpal` `realtime` tire `audio_thread_priority` (MPL-2.0), refusées par DEC-061 ; on reprend leurs idées, pas leur code ; files sans attente `rtrb` entre le jeu et le fil audio | MIT OR Apache-2.0 (`cpal`, `rtrb`) | P6b |
 | Interface en jeu | aucune dépendance imposée : système à nous (DEC-025, DEC-030) | — | — | P3b |
 | Sérialisation runtime | rkyv | `rkyv` 0.8 | MIT | P1, P4 |
 | Sérialisation outils et configs | serde | `serde` 1 | MIT OR Apache-2.0 | P0 |
 | Code de jeu isolé | wasmtime | `wasmtime` 50 (ligne stable ; 51 en version candidate à cette date) | Apache-2.0 WITH LLVM-exception | P7 |
-| Allocateur global | mimalloc | `mimalloc` 0.1 | MIT | P1 |
+| Allocateur global | mimalloc | `mimalloc` 0.1 (à la dernière 3.x, DEC-154) ; sur téléphone et tablette, le jeu livré prend l'allocateur du système (DEC-153), choix par cible, réglable | MIT | P1 |
 | Arènas | bumpalo | `bumpalo` 3 | MIT OR Apache-2.0 | P1 |
 | SIMD | `core::arch` / wide | `wide` 1 | Zlib OR Apache-2.0 OR MIT | P1 |
 | Profilage | Tracy, CPU et GPU, dès le premier commit | `tracy-client` 0.19 | MIT / Apache-2.0 | P0 |
@@ -80,7 +86,7 @@ choisir dans `export-web.md`.
 
 À confirmer dans `docs/design/commandes.md`.
 
-### Les maths : une crate commune, deux candidates (DEC-072)
+### Les maths : une crate commune, la forme la plus rapide mesurée (DEC-072, DEC-122)
 
 Toutes les maths du moteur passent par `t3dd_math` : vecteurs, matrices, quaternions,
 positions du monde en `f64`, volumes englobants, rayons, courbes de couleur, suites à
@@ -88,20 +94,23 @@ graine. Les autres crates ne dépendent d'aucune bibliothèque de maths : ainsi 
 de ce qu'il y a dessous se fait une fois, par la mesure, et se change sans toucher au
 reste.
 
-| Candidate | Ce qui est établi | Indiquée pour |
-|-----------|------------------------------------------|---------------|
-| `glam` | imposée par le brief ; types `f32` et `f64` ; voies SIMD, dont NEON d'après sa documentation `[à vérifier dans core.md]` | les boucles chaudes du natif, à confirmer par la mesure |
-| la bibliothèque de maths de Trillion3D | lue dans son source le 2026-11-16 : écrite pour donner les mêmes résultats au bit près que ses jumeaux du moteur web et sur tout hôte ; calcul scalaire, surtout en `f64` ; aucune voie SIMD en natif ; aucun `unsafe` ; aucun banc de vitesse | ce qui exige l'identité des résultats : préparation des assets, export web ; ailleurs si la mesure la donne gagnante |
+| Forme | Ce qui est établi | Retenue pour |
+|-------|------------------------------------------|---------------|
+| `glam` | imposée par le brief ; types `f32` et `f64` ; voies SIMD | le cas général (DEC-122) |
+| `wide` | lots de calcul par paquets | toute série où il est plus rapide que glam hors du bruit de DEC-103, même sous 1,5 fois (DEC-123) ; nos types cachent la forme par paquets au reste du moteur |
+| nos méthodes, réécrites d'après la bibliothèque de maths de Trillion3D | la bibliothèque n'est pas versée dans le dépôt (DEC-122) ; sous nos noms et sur nos types, seulement pour les calculs où elle gagne hors du bruit (rotation d'un vecteur, rayon contre boîte, champ de la caméra, normalisation) ; rien de ce qu'elle tient d'Unreal n'entre (DEC-071) | ces calculs ; `ultraviolet` reste écarté ; `scalar::acos` et `scalar::trig` n'entrent pas |
 
-`core.md` les fait mesurer sur la machine de référence, boucle chaude par boucle chaude,
+L'égalité au bit près des résultats avec le moteur web n'est pas un critère du cœur : elle
+se traite à l'export (DEC-122 (4)).
+
+Le choix se fait calcul par calcul, sur les trois critères de DEC-102 (« Ajouter ou changer une dépendance »,
+point 5) : ce que chaque candidate sait faire face à ce dont le moteur aura besoin, sa
+vitesse, et la liberté d'en changer. Pour la vitesse,
+`core.md` les fait mesurer sur la machine de mesure, boucle chaude par boucle chaude,
 par un banc préparatoire (`03-techniques-de-pointe.md`, « Mesurer avant la porte ») : il
-compare deux bibliothèques, sans code du moteur. Le design écrit laquelle sert où. Le
+compare les formes, sans code du moteur. Le design écrit laquelle sert où. Le
 SIMD portable (`wide`) passe lui aussi par `t3dd_math` : les lots de calcul vectorisés y
-vivent (T-CPU-2). Reprendre la bibliothèque de Trillion3D n'est pas un écart à la
-stack : le mainteneur l'a proposée. S'en servir ne dispense pas de la mesure. Un point
-pratique pour `core.md` : la licence que son manifeste déclare n'est pas dans la liste
-blanche de `deny.toml`, et le contrôle des licences la refuserait telle quelle ; le
-design dit comment le mainteneur, qui en est l'auteur, la met à disposition du moteur.
+vivent (T-CPU-2). Un gain, même petit, compte dès qu'il sort du bruit (DEC-130).
 
 ## Licences admises (DEC-061)
 
@@ -115,7 +124,7 @@ aucune licence GPL ou LGPL imposée. Trois dépendances tirent une licence refus
 | Dépendance | Ce qui tire la licence refusée | Traitement |
 |------------|--------------------------------|------------|
 | `rs-utcp` | un interpréteur de script, obligatoire, et l'une de ses dépendances (MPL-2.0) | écartée ; le manuel UTCP est généré directement |
-| `kira` | `triple_buffer`, obligatoire (MPL-2.0) ; ses décodeurs et l'option temps réel de sa couche de sortie, facultatifs (MPL-2.0) | en suspens : O-17, tranché en P6b |
+| `kira` | `triple_buffer`, obligatoire (MPL-2.0) ; ses décodeurs et l'option temps réel de sa couche de sortie, facultatifs (MPL-2.0) | écartée : le mélangeur est écrit par nous sur `cpal`, sans son option `realtime` ; on reprend les idées, pas le code (DEC-185) |
 | `quinn` | son option `platform-verifier`, active par défaut (CDLA-Permissive-2.0) | gardée, option coupée |
 
 Chaque design refait ce contrôle pour ses dépendances, sur les versions du moment : une
@@ -141,7 +150,7 @@ résolution change avec le temps.
 
 | Interdit | Vérification |
 |----------|--------------|
-| Toute dépendance GPL, LGPL, MPL ou CDLA, directe ou transitive : toute licence absente de la liste blanche (DEC-061) | `cargo deny check bans licenses sources` (étape `deny` de `tools/check.sh`) et la section 7 de `tools/check-conformite.sh`, configuration `deny.toml`, avant chaque fusion de lot et en CI |
+| Toute dépendance GPL, LGPL, MPL ou CDLA, directe ou transitive : toute licence absente de la liste blanche (DEC-061) | `cargo deny check bans licenses sources` (étape `deny` de `tools/check.sh`) et la section « Licences » de `tools/check-conformite.sh`, configuration `deny.toml`, avant chaque fusion de lot et en CI |
 | Tout code repris d'Unreal | règle n°1, relecture de conformité, `tools/check-conformite.sh` |
 | C++ ou script visuel dans les projets | `tools/check-conformite.sh` refuse les fichiers C et C++ dans le dépôt |
 | Tout nom venu d'Unreal dans le moteur | `tools/check-conformite.sh`, contrôle du vocabulaire |
@@ -155,12 +164,27 @@ résolution change avec le temps.
 3. La version est ajoutée dans `[workspace.dependencies]` du `Cargo.toml` racine ; les
    crates l'héritent avec `workspace = true`. Aucune version n'est écrite dans une crate.
 4. Un écart à la stack imposée (remplacer une crate imposée, s'en passer) exige des
-   chiffres : mesure comparée, sur la machine de référence, dans le design.
+   chiffres : mesure comparée, sur la machine de mesure, dans le design.
+5. Un choix entre plusieurs candidates se fait sur trois critères, pas sur la vitesse
+   seule (DEC-102) :
+   - **capable** : le design dresse la liste de ce dont le moteur aura besoin, chantiers à
+     venir compris, et dit pour chaque candidate ce qu'elle offre, ce qui lui manque et ce
+     que coûterait de le compléter. Une candidate qui ne couvre pas un besoin ne gagne pas
+     sur sa seule vitesse ;
+   - **rapide** : la mesure comparée, sur la machine de mesure ;
+   - **réversible** : le reste du moteur ne dépend que de notre interface. Le design dit ce
+     que changer de bibliothèque toucherait, et comment cela se contrôle.
+   Quand aucune candidate ne gagne partout, on ne tranche pas par un compromis : chacune
+   sert là où elle est la meilleure, derrière la même interface, et ce qui manque s'écrit
+   chez nous.
 
 ## SDK propriétaires
 
 DLSS, XeSS, Reflex, Anti-Lag 2, DirectStorage, Aftermath, FMOD et Wwise ont leurs propres
 licences. Aucune n'est GPL, mais chacune pose des conditions de redistribution : le design
-qui en intègre une cite sa licence et isole le SDK derrière une option de compilation.
-Aucun de ces SDK n'est utilisable sur la machine de référence, à l'exception des
+qui en intègre une cite sa licence et isole le SDK par un `cfg` de plateforme, pas par
+une feature Cargo : toute feature compile sur les trois systèmes, sauf celle marquée
+explicitement « propre à une plateforme » (DEC-099, DEC-117). Il dit aussi
+comment le code compile sur une machine qui n'a pas le SDK.
+Aucun de ces SDK n'est utilisable sur la machine de mesure, à l'exception des
 frameworks Apple (MetalFX, Metal IO), fournis par le système.

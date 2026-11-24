@@ -1,0 +1,32 @@
+//! The syntax of the format, without world, reflection nor module: the cutting into blocks,
+//! the reading of each block into a tree of TOML values, the syntax tree of a file (header,
+//! objects by identity, blocks by type, fields by key, comments), its canonical writer, and
+//! the scan of the types a file names. It compiles without the option `engine`: the merge
+//! driver of the tool `t3dd` links it on a machine where no game is built
+//! (docs/design/scene.md §3.19).
+
+mod cell;
+mod class;
+mod cut;
+pub(crate) mod events;
+pub(crate) mod position;
+pub(crate) mod read;
+pub(crate) mod scalars;
+mod scan;
+pub(crate) mod tree;
+pub(crate) mod value;
+mod write;
+
+pub use cell::{CellBase, CellFingerprint};
+pub use class::{DocumentClass, DocumentFormat};
+#[cfg(feature = "engine")]
+pub(crate) use cut::cut_header;
+pub use cut::{Blocks, cut_blocks};
+pub use events::SyntaxEvent;
+pub use read::{
+    KNOWN_CURVE_EDGES, KNOWN_CURVE_KINDS, RESERVED_HEAD_KEYS, RESERVED_INSTANCE_KEYS, SyntaxReader,
+    read_source_tree,
+};
+pub use scan::{TypesUsed, scan_types};
+pub use tree::{Entry, LoadMode, ObjectNode, SourceTree, Table, TableKind, ValueShape};
+pub use write::{TreeWriter, shard_of, write_source_tree};

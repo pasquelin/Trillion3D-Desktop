@@ -4,9 +4,25 @@
 |---|---|
 | **But** | Écrire un jeu entièrement en Rust avec le moteur, itérer vite grâce au rechargement à chaud, isoler le code de jeu quand il le faut, et produire l'application native du jeu par une seule commande. |
 | **Spec d'entrée** | `script-et-code-de-jeu.md` ; à connaître : `modules-et-build.md` |
-| **Designs à produire** | `code-de-jeu.md`, `application-native.md` |
+| **Designs à produire** | `code-de-jeu.md`, `application-native.md`, `mecaniques-de-jeu.md` (DEC-205) |
 | **Porte** | **STOP-design** après chaque design. |
-| **Dépend de** | P6b validé ; s'appuie sur P0 (itération) et P1 (ECS, réflexion, commandes) |
+| **Dépend de** | P6e validé (qui suit P6d) ; s'appuie sur P0 (itération), P1 (ECS, réflexion, commandes) et P6e (points d'accroche du séquenceur) |
+
+## Études d'entrée obligatoires (DEC-150)
+
+Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+
+| Étude | Ce qu'elle impose à ce chantier |
+|-------|--------------------------------|
+| `etude-pnj-navigation.md` | points d'accroche de l'IA dans l'interface de code de jeu : ordres, source de répliques, objets intelligents ; P7 dépend de P6d |
+| `etude-assets-streaming.md` | rechargement à chaud par poignées et permutation à la frontière d'image (T-IO-11) |
+| `etude-physique.md` | interface de code de jeu pour la physique : événements, requêtes en lots, commandes de corps (T-PHY-10) |
+| `etude-usages-hors-jeu.md` | réalité augmentée sur téléphone : module `ar` par plateforme derrière une interface commune (T-XR-8 ; DEC-182) |
+| `etude-audio.md` | jouer par événement nommé, jamais par fichier (T-AUD-12) |
+| `etude-interface-jeu.md` | liaisons typées de l'interface au code de jeu, sans script (T-UI-1) |
+| `etude-code-de-jeu.md` | chantier principal de l'étude : trois couches d'itération (données partout, code natif sur poste par correctif binaire avec bibliothèque dynamique en secours, mods en WebAssembly seulement), jeu livré statique sans rechargeur, dossier d'`unsafe` seulement après `prep-recharge-code`, noms stables et pas de migration de `scene.md` au rechargement, panique attrapée par système, couche d'intentions et accessibilité XAG 107, caméra à ressort amorti sans zone double, sauvegarde atomique en fond, capacités et événements sans clés de prédiction, dialogues et quêtes en données sans script, test par rejeu ; brevets lus par le conseil avant les designs ; troisième design `mecaniques-de-jeu.md` (T-JEU-1 à T-JEU-27, T-NON-42 à T-NON-51 ; DEC-203 à DEC-206) |
+| `etude-editeur.md` | interface WebAssembly des extensions de l'éditeur alignée sur celle des mods (T-EDI-18 ; DEC-209, DEC-203) |
+| `etude-export-web.md` | les deux chemins : le jeu est un `.wasm` séparé chargeable à la demande, sans fil nécessaire, sous le profil web `panic = "abort"`, frontière d'API en descripteurs, mêmes interfaces de mods ; chemin 1 : liste des demandes à Trillion3D (chargeur de module, appels au moteur) (T-WEB-1 à T-WEB-4, T-WEB-11, T-WEB-21 ; DEC-212, DEC-215) |
 
 ## Ce que DEC-010 change
 
@@ -25,11 +41,26 @@ design tranche entre natif rechargé à chaud, WASM, ou les deux selon le contex
 La spec n'est donc pas lue pour reproduire Blueprint, mais pour inventorier les besoins
 qu'il couvre et que l'approche tout-Rust doit couvrir autrement.
 
+## Reçu de P0
+
+Deux décisions du mainteneur à la porte de P0, que `application-native.md` porte :
+
+- **Les chemins de fichiers sources du build livré (DEC-095).** L'exécutable `release` de
+  P0 garde 68 chemins de fichiers sources, dont 3 sous le dossier personnel de qui l'a
+  construit (`bench/resultats/P0/symboles-release-profiling.txt`) : DEC-067 n'est pas
+  entièrement tenue. La commande de livraison remplace les préfixes de chemins, ou le
+  profil prend l'option `trim-paths` de Cargo si elle est stable.
+- **La sélection du niveau de CPU au lancement (DEC-096, T-BUILD-2).** P0 n'active que le
+  plancher `apple-m1`. Piste de départ : sur Apple, un seul exécutable au plancher et des
+  noyaux de calcul choisis à l'exécution ; sur x86-64, un exécutable par niveau et un
+  lanceur (`bench/temps-de-build/README.md`, « Niveaux de CPU »).
+
 ## Designs et crates
 
 | Design | Contenu | Crates |
 |--------|---------|--------|
 | `code-de-jeu.md` | API de jeu, structure et gabarit d'un projet de jeu, rechargement à chaud du code Rust avec migration d'état, isolation du code de jeu, composition de données sans logique (prefabs), actions étalées dans le temps, débogage | `t3dd_game`, `t3dd_hot_reload`, `t3dd_wasm_host` |
+| `mecaniques-de-jeu.md` | Mécaniques courantes fournies comme systèmes, sur le modèle de DEC-190 (le moteur fournit les systèmes, le jeu écrit les comportements, des exemples sont livrés éteints) : entrées et accessibilité, caméra, contrôleur de jeu, inventaire, sauvegarde, dialogues et quêtes, capacités et effets de jeu, événements ; test de jeu par rejeu. Modules **allumés par défaut** dans un nouveau projet : entrées, caméra de base, sauvegarde. Modules **éteints par défaut**, proposés par le moteur quand une scène en a besoin : inventaire, dialogues, quêtes, capacités. La sauvegarde et les entrées peuvent avoir leur propre design si elles grossissent. Les brevets relevés (rechargement à chaud, sauvegarde, caméra) sont lus par le conseil avant ces designs (DEC-206) | une crate par mécanique, noms `t3dd_` fixés par le design |
 | `application-native.md` | Ce qu'est un jeu livré, la commande qui le produit (compiler, cuire les assets, préparer le cache de pipelines, retirer les symboles, assembler, signer), les cibles, le lancement, les réglages d'un jeu livré | `t3dd_bundle` |
 
 ## Construire et lancer un jeu (DEC-020, DEC-021)
@@ -57,6 +88,7 @@ script, ni code intermédiaire interprété : seulement du code machine. `applic
 | Noms et descriptions des commandes et des réglages | ceux que le jeu laisse ouverts au joueur ; le reste est fermé ou retiré |
 | Chemins de la machine de build, messages de diagnostic | retirés ou neutralisés |
 | Assets | cuits, dans leurs formats d'exécution ; les sources ne sont pas livrées |
+| Modules du moteur | seulement ceux que le projet a choisis (DEC-101) : un module non choisi n'est ni compilé dans l'exécutable, ni livré avec ses données ; la taille du jeu avec et sans chaque module se publie (`bench/build-application`) |
 
 Le design dit ce que cela change à la taille et au démarrage, et comment l'auteur
 retrouve une pile lisible à partir d'un rapport de crash. Le moteur lui-même reste en
@@ -163,13 +195,13 @@ les commandes, pas par un langage visuel.
 ## Déroulé
 
 1. Relire les deux specs ; lever les `[à vérifier]` décisifs.
-2. Rédiger les deux designs, relecture de conformité, **STOP-design** pour chacun.
+2. Rédiger les trois designs, relecture de conformité, **STOP-design** pour chacun.
 3. Après validation : implémenter par lots, mesurer.
 4. `docs/rapports/RAPPORT-P7.md`, puis **STOP-chantier**.
 
 ## Terminé quand
 
-- [ ] Les deux designs portent `Statut : VALIDÉ`.
+- [ ] Les trois designs portent `Statut : VALIDÉ`.
 - [ ] Une commande produit l'application macOS du jeu d'exemple ; elle démarre ; durée, taille et démarrage sont publiés.
 - [ ] L'exécutable livré ne contient ni symboles ni chemins de la machine de build, test à l'appui.
 - [ ] La demande d'ajout à Trillion3D est rédigée et remise au mainteneur.

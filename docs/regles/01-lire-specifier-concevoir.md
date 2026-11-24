@@ -1,7 +1,8 @@
 # Règle n°1 — Lire, spécifier, puis concevoir (jamais traduire)
 
 > Autorité : `docs/00-brief.md`. Ce fichier précise la règle et la rend vérifiable.
-> En cas de contradiction, le brief l'emporte.
+> En cas de contradiction, le brief l'emporte, sauf sur une décision du mainteneur qui
+> l'amende : la décision l'emporte (`docs/plan/decisions.md`, en-tête du brief).
 
 ## 1. Principe
 
@@ -30,10 +31,13 @@ objectif ; « pareil » n'est pas recevable.
 
 ## 2. Le cycle, étape par étape
 
-Chaque sous-système passe par ces cinq étapes, dans cet ordre, sans en sauter.
+Chaque sous-système passe par ces étapes, dans cet ordre, sans en sauter. Une étude de
+recherche sur internet (étape 0, DEC-140) précède la lecture des specs de chaque chantier ;
+elle n'est pas une porte.
 
 | # | Étape | Produit | Qui | Porte de sortie |
 |---|-------|---------|-----|-----------------|
+| 0 | Étudier l'état de l'art sur internet (DEC-140) | `docs/references/etude-<sujet>.md`, datée et sourcée | recherche | — |
 | 1 | Lire les fichiers UE concernés | trace locale `.ue-ref/lecture/<systeme>.md` | lecteur-spec | — |
 | 2 | Spécifier | `docs/specs/<systeme>.md` | lecteur-spec | relecture de conformité |
 | 3 | Concevoir | `docs/design/<systeme>.md` | architecte | relecture de conformité |
@@ -127,7 +131,7 @@ Lire donne des obligations :
 
 **Lancer Unreal est permis aussi (DEC-068).** Quand la lecture du source ne suffit pas à
 saisir un fonctionnement d'ensemble, un agent peut ouvrir et exécuter Unreal sur la
-machine de référence pour l'observer. Les quatre obligations ci-dessus valent de la même
+machine de mesure pour l'observer. Les quatre obligations ci-dessus valent de la même
 façon : on observe, on referme, on ne fait jamais pareil, on n'emprunte aucun nom, et ce
 qu'on a appris va dans la spec. Modalités : `docs/regles/06-methode-lecture-ue.md`.
 

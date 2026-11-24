@@ -6,17 +6,25 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use crate::build_time::{IGNORE_FILE, IGNORE_TEXT};
-use crate::cli::{ALLOW_DEPENDENTS_OPTION, BUILD_DIR_OPTION, MODIFIED_CRATE_OPTION};
+use crate::cli::{
+    ALLOW_DEPENDENTS_OPTION, BUILD_DIR_OPTION, MODIFIED_CRATE_OPTION, TRIAL_TIMEOUT_OPTION,
+};
 use crate::json;
 
 /// Result of an operation of the tool.
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Exit status of a command that ran and failed, or that found a violation.
-pub const EXIT_FAILURE: u8 = 1;
+/// Exit status of a command that ran and failed, or that found a violation. The statuses are
+/// the one set of the tooling, shared with the benches (`bench_runner`).
+pub const EXIT_FAILURE: u8 = bench_runner::EXIT_FAILED;
 
 /// Exit status of a command line the tool does not understand.
-pub const EXIT_USAGE: u8 = 2;
+pub const EXIT_USAGE: u8 = bench_runner::EXIT_USAGE;
+
+/// Exit status of a command that refuses to run: the machine is held, a compiler runs, the
+/// tree has changes, a result exists, a folder of results is one git sees, the load cannot be
+/// read. The message ends with the reason (`bench_runner::Reason`).
+pub const EXIT_REFUSED: u8 = bench_runner::EXIT_REFUSED;
 
 /// Everything that can make a command of the tool fail.
 #[derive(Debug)]
@@ -144,6 +152,71 @@ pub enum Error {
     },
     /// The system clock is set before 1970: no date can be written in the result.
     ClockBeforeEpoch,
+    /// No design holds the section the citations of the dependencies are read from: the
+    /// heading looked for no longer matches the designs.
+    NoCitationSource {
+        /// The directory of the designs.
+        directory: PathBuf,
+        /// The heading looked for.
+        heading: String,
+    },
+    /// A target a compilation is asked for is not installed for the compiler of the
+    /// workspace. The tooling does not install it; only the continuous integration does.
+    TargetMissing {
+        /// The target.
+        target: String,
+    },
+    /// A target that takes the C compiler and the archiver of its kit, without both named by
+    /// their variables: a build script that compiles C would fail for want of them.
+    KitCompilerMissing {
+        /// The target.
+        target: String,
+        /// The variables that name its C compiler and its archiver.
+        variables: [String; 2],
+    },
+    /// A step of `target-check` failed: the compilation, or the analysis for the web.
+    TargetStepFailed {
+        /// The step, as the command of Cargo it runs.
+        step: &'static str,
+        /// The failure of that command.
+        failure: Box<Error>,
+    },
+    /// The command refuses to run; the message ends with the reason.
+    Refused {
+        /// What refuses, and why.
+        message: String,
+    },
+    /// The machine side of a series failed, or set its result aside.
+    Failed {
+        /// What failed.
+        message: String,
+    },
+    /// A timed build ran past the longest time a trial may take, and was stopped: it gives
+    /// no figure.
+    TrialTimedOut {
+        /// The build concerned: "trial 2".
+        build: String,
+        /// The longest time, in seconds.
+        seconds: u64,
+    },
+    /// A check of the projects of `bench/` found projects that fail.
+    BenchProjectsFailed {
+        /// The projects that failed, each with what failed.
+        failed: Vec<String>,
+    },
+}
+
+impl From<bench_runner::Stop> for Error {
+    fn from(stop: bench_runner::Stop) -> Self {
+        let message = stop.message().to_owned();
+        match stop {
+            bench_runner::Stop::Usage(_) => Self::Usage(message),
+            bench_runner::Stop::Refused(_) | bench_runner::Stop::Load(_) => {
+                Self::Refused { message }
+            }
+            bench_runner::Stop::Failed(_) => Self::Failed { message },
+        }
+    }
 }
 
 /// What a command that failed left to explain its failure.
@@ -186,12 +259,40 @@ impl fmt::Display for FailureOutput {
 }
 
 impl Error {
-    /// The exit status that reports this error to the calling shell.
+    /// The exit status that reports this error to the calling shell: the one set of statuses
+    /// of the tooling. 2 for what the options ask and cannot be ([`Error::refuses_the_options`]),
+    /// for a measure alone as for a series; 3 for a refusal whose reason ends the message (a
+    /// lock held among them); 1 for a failure.
     pub fn exit_code(&self) -> ExitCode {
-        match self {
-            Self::Usage(_) => ExitCode::from(EXIT_USAGE),
-            _ => ExitCode::from(EXIT_FAILURE),
+        ExitCode::from(self.exit_status())
+    }
+
+    /// [`Error::exit_code`], as a number.
+    pub fn exit_status(&self) -> u8 {
+        if self.refuses_the_options() {
+            return EXIT_USAGE;
         }
+        match self {
+            Self::Refused { .. } | Self::BuildDirectoryInUse { .. } => EXIT_REFUSED,
+            _ => EXIT_FAILURE,
+        }
+    }
+
+    /// Whether this error refuses what the options of a measure ask, before anything runs: a
+    /// crate to modify that cannot be, a build directory that cannot be the measure's, an
+    /// option not understood. It exits with status 2, as an option not understood.
+    pub fn refuses_the_options(&self) -> bool {
+        matches!(
+            self,
+            Self::Usage(_)
+                | Self::UnknownCrate { .. }
+                | Self::NotALeaf { .. }
+                | Self::NotADefaultMember { .. }
+                | Self::NoModifiableTarget { .. }
+                | Self::ForeignDirectory { .. }
+                | Self::BuildDirectoryHoldsSources { .. }
+                | Self::BuildDirectoryNotIgnored { .. }
+        )
     }
 
     /// Wraps a file-system error with what was being done, and on which path.
@@ -273,8 +374,9 @@ impl fmt::Display for Error {
             Self::BuildDirectoryInUse { lock } => write!(
                 formatter,
                 "another measure is running in the same build directory: it holds `{}`. Wait \
-                 for it to end, or choose another {BUILD_DIR_OPTION}",
-                lock.display()
+                 for it to end, or choose another {BUILD_DIR_OPTION} ({})",
+                lock.display(),
+                bench_runner::Reason::BuildDirectoryInUse.name()
             ),
             Self::BuildDirectoryNotIgnored { directory, file } => write!(
                 formatter,
@@ -311,6 +413,49 @@ impl fmt::Display for Error {
                 )
             }
             Self::ClockBeforeEpoch => write!(formatter, "the system clock is set before 1970"),
+            Self::NoCitationSource { directory, heading } => write!(
+                formatter,
+                "no design of `{}` has the section `{heading}`, where the dependencies a \
+                 design cites are read: if the designs were translated, the heading the check \
+                 looks for changes with them",
+                directory.display()
+            ),
+            Self::TargetMissing { target } => write!(
+                formatter,
+                "the target `{target}` is not installed for the compiler of the workspace \
+                 (target_missing): it is not installed by the tooling; only the CI installs it, \
+                 with `rustup target add {target}`"
+            ),
+            Self::KitCompilerMissing {
+                target,
+                variables: [compiler, archiver],
+            } => write!(
+                formatter,
+                "the C compiler or the archiver of the target `{target}` is not named \
+                 (c_compiler_missing): a build script of the foundation compiles C for it, with \
+                 the compiler and the archiver of the target's kit. Set {compiler} and \
+                 {archiver} to the clang and the llvm-ar of the Android kit \
+                 (toolchains/llvm/prebuilt/<host>/bin/, the clang named \
+                 {target}<API level>-clang); the CI sets them from the kit of its runner"
+            ),
+            Self::TargetStepFailed { step, failure } => {
+                write!(
+                    formatter,
+                    "the step `{step}` refused the selection: {failure}"
+                )
+            }
+            Self::Refused { message } => write!(formatter, "refused: {message}"),
+            Self::Failed { message } => write!(formatter, "{message}"),
+            Self::TrialTimedOut { build, seconds } => write!(
+                formatter,
+                "the {build} ran past {seconds} s and was stopped: a build stopped gives no \
+                 figure. Give more time with {TRIAL_TIMEOUT_OPTION}, or 0 for none"
+            ),
+            Self::BenchProjectsFailed { failed } => write!(
+                formatter,
+                "the checks of bench/ failed for: {}",
+                failed.join(", ")
+            ),
         }
     }
 }
@@ -320,6 +465,7 @@ impl std::error::Error for Error {
         match self {
             Self::Io { source, .. } | Self::Spawn { source, .. } => Some(source),
             Self::Json { source, .. } => Some(source),
+            Self::TargetStepFailed { failure, .. } => Some(failure.as_ref()),
             _ => None,
         }
     }

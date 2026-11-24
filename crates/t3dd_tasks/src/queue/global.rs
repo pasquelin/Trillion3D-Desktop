@@ -1,0 +1,128 @@
+//! The global queues (§3.6): what the threads that do not participate post, and what
+//! overflows a local queue. A `BoundedQueue` of t3dd_collections each, of a capacity fixed
+//! at start; full, a post is refused or run on the spot, by the rule of the poster and the
+//! band, never lost and never waited for.
+//!
+//! One queue per band, and three more shelves that keep apart what only one family may
+//! take: the background work that frame workers take between two runs (§3.13), and the
+//! blocking tasks of the two service bands, taken by the service family only and capped by
+//! `task.service.max_blocking` (§3.10): a worker that may not take a task never pops it,
+//! so nothing is ever put back.
+
+use core::num::NonZeroUsize;
+
+use t3dd_collections::BoundedQueue;
+
+use super::band::Band;
+use super::task_ref::TaskRef;
+
+/// A global shelf.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum Shelf {
+    /// The queue of a band.
+    Band(Band),
+    /// Background work for the frame workers, between two runs (`TaskTraits::family` =
+    /// `Some(Family::Frame)`).
+    DeferredForFrame,
+    /// A blocking task of the band `Service` or `Deferred`.
+    Blocking(Band),
+}
+
+impl Shelf {
+    /// The shelves.
+    const COUNT: usize = Band::COUNT + 3;
+
+    /// Its place.
+    #[inline]
+    fn index(self) -> usize {
+        match self {
+            Self::Band(band) => band.index(),
+            Self::DeferredForFrame => Band::COUNT,
+            Self::Blocking(Band::Deferred) => Band::COUNT + 2,
+            Self::Blocking(_) => Band::COUNT + 1,
+        }
+    }
+
+    /// The band its tasks run in.
+    #[inline]
+    pub(crate) fn band(self) -> Band {
+        match self {
+            Self::Band(band) => band,
+            Self::DeferredForFrame | Self::Blocking(Band::Deferred) => Band::Deferred,
+            Self::Blocking(_) => Band::Service,
+        }
+    }
+}
+
+/// The global shelves.
+pub(crate) struct GlobalQueues {
+    shelves: [BoundedQueue<u64>; Shelf::COUNT],
+}
+
+impl GlobalQueues {
+    /// Shelves of `slots` slots each, all reserved now.
+    pub(crate) fn new(slots: NonZeroUsize) -> Self {
+        Self {
+            shelves: core::array::from_fn(|_| BoundedQueue::new(slots)),
+        }
+    }
+
+    /// Posts `task` on `shelf`; full, the task comes back.
+    #[inline]
+    pub(crate) fn push(&self, shelf: Shelf, task: TaskRef) -> Result<(), TaskRef> {
+        self.shelves[shelf.index()]
+            .push(task.to_bits())
+            .map_err(TaskRef::from_bits)
+    }
+
+    /// Takes the oldest task of `shelf`.
+    #[inline]
+    pub(crate) fn pop(&self, shelf: Shelf) -> Option<TaskRef> {
+        self.shelves[shelf.index()].pop().map(TaskRef::from_bits)
+    }
+
+    /// The tasks `shelf` holds now.
+    #[inline]
+    pub(crate) fn len(&self, shelf: Shelf) -> usize {
+        self.shelves[shelf.index()].len()
+    }
+
+    /// The slots of each shelf.
+    pub(crate) fn capacity(&self) -> usize {
+        self.shelves[0].capacity()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::num::NonZeroUsize;
+
+    use super::{Band, GlobalQueues, Shelf, TaskRef};
+
+    #[test]
+    fn shelves_are_apart_and_bounded() {
+        let queues = GlobalQueues::new(NonZeroUsize::MIN);
+        assert_eq!(queues.capacity(), 1);
+        let shelves = [
+            Shelf::Band(Band::Urgent),
+            Shelf::Band(Band::Frame),
+            Shelf::Band(Band::Service),
+            Shelf::Band(Band::Deferred),
+            Shelf::DeferredForFrame,
+            Shelf::Blocking(Band::Service),
+            Shelf::Blocking(Band::Deferred),
+        ];
+        for (at, shelf) in shelves.iter().enumerate() {
+            let slot = u32::try_from(at).unwrap_or(0);
+            assert_eq!(queues.push(*shelf, TaskRef::pooled(slot)), Ok(()));
+            assert!(queues.push(*shelf, TaskRef::pooled(99)).is_err());
+            assert_eq!(queues.len(*shelf), 1);
+        }
+        for (at, shelf) in shelves.iter().enumerate() {
+            let slot = u32::try_from(at).unwrap_or(0);
+            assert_eq!(queues.pop(*shelf), Some(TaskRef::pooled(slot)));
+        }
+        assert_eq!(Shelf::Blocking(Band::Service).band(), Band::Service);
+        assert_eq!(Shelf::DeferredForFrame.band(), Band::Deferred);
+    }
+}

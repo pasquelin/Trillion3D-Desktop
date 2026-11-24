@@ -39,29 +39,39 @@ Douze principes. Ils tranchent quand un cas n'est pas prévu.
 
 ## Les chantiers
 
-Quinze chantiers. Les numéros P0 à P10 sont ceux du brief ; P3b, P3c, P6b et P8b ont été
-ajoutés par le mainteneur (DEC-063, DEC-065, DEC-022, DEC-020).
+Vingt-trois chantiers. Les numéros P0 à P10 sont ceux du brief ; P3b, P3c, P3d, P6b, P6c, P6d, P6e, P8b, P8c, P9b, P9c et P11 ont été
+ajoutés par le mainteneur (DEC-063, DEC-065, DEC-159, DEC-022, DEC-139, DEC-170, DEC-182, DEC-020, DEC-135, DEC-137).
 
 | # | Chantier | Specs d'entrée | Designs à valider | Critères propres | Brief |
 |:---:|----------|:---:|:---:|------------------|-------|
 | P0 | Squelette du workspace | 1 | 1 (remis avec le rapport) | C-1 | `P0-squelette.md` |
-| P1 | Cœur : mémoire, ordonnanceur, ECS, document de scène, frame, commandes, réglages | 5 | 7 | C-2, C-4, C-5 (CPU), C-8, C-9 | `P1-coeur.md` |
+| P1 | Cœur : mémoire, ordonnanceur, ECS, document de scène, frame, commandes, réglages | 11 (dont 8 relues pour P1) | 7 | C-2, C-4, C-5 (CPU), C-8, C-9 | `P1-coeur.md` |
 | P2 | Couche GPU, render graph, pipelines, présentation | 4 | 4 | C-3, C-5 (GPU), C-6, C-7 | `P2-gpu-et-presentation.md` |
 | P3 | Renderer piloté par le GPU, niveaux de rendu | 3 | 4 | C-S1, CMP-1, CMP-2, C-10 | `P3-renderer.md` |
 | P3b | Premier éditeur : socle d'interface, vue 3D, arbre de scène, inspecteur, annulation | 2 | 2 | C-5 (interface, éditeur), coût de l'éditeur sur la vue 3D | `P3b-premier-editeur.md` |
-| P3c | Image complète : ombres, ciel et atmosphère, transparence, post-traitement | 1, à écrire | 3 | C-S1, CMP-1, CMP-2, C-10 et C-11 sur image complète | `P3c-image-complete.md` |
+| P3c | Image complète : ombres, lumière indirecte sans rayons matériels, ciel et atmosphère, transparence, post-traitement | 1, à écrire, plus l'étude `etude-rendu.md` | 4 | C-S1, CMP-1, CMP-2, C-10 et C-11 sur image complète | `P3c-image-complete.md` |
+| P3d | Personnages : peau, cheveux et fourrure, yeux, tissu (DEC-159) | aucune spec d'Unreal ; études `etude-matieres-eclairage.md`, `etude-brevets-rendu.md`, `etude-ombres.md` | 2 | peau, cheveux, calibration, C-11 sur un visage | `P3d-personnages.md` |
 | P4 | Pipeline d'assets | 2 | 2 | C-S2, CMP-3 (premier volet), C-10 | `P4-assets.md` |
 | P5 | Physique | 1 | 1 | C-4, CMP-1, C-10 | `P5-physique.md` |
 | P6 | Monde | 1 | 1 | CMP-3, C-10, C-11 | `P6-monde.md` |
-| P6b | Animation, audio, interface des jeux | 2 | 2, plus les lots de jeu de l'interface | coût par personnage, retard du son, C-5 (interface) | `P6b-animation-audio-interface.md` |
-| P7 | Code de jeu en Rust, application native | 1 | 2 | délai d'itération, durée de build, démarrage | `P7-code-de-jeu.md` |
+| P6c | Terrain et végétation | 1, à écrire | 2 | coût du terrain et de la végétation, streaming, CMP-3, C-10, C-11 | `P6c-terrain-vegetation.md` |
+| P6b | Animation, particules, audio, interface des jeux | 2, plus 1 à écrire (particules) | 3, plus les lots de jeu de l'interface | coût par personnage, retard du son, C-5 (interface) | `P6b-animation-audio-interface.md` |
+| P6d | Personnages non joueurs, navigation et foules (DEC-170) | aucune spec d'Unreal ; étude `etude-pnj-navigation.md` | 4 | PNJ sous le budget de temps d'IA, `foule-120` | `P6d-pnj-navigation-foules.md` |
+| P6e | Séquenceur et film : séquenceur, caméras de cinéma, rendu image par image, file de rendu et export, passes de composition, couleurs (DEC-182) | aucune spec d'Unreal ; étude `etude-usages-hors-jeu.md` | 3 | temps rationnel, image par image sans saut, export | `P6e-sequenceur-et-film.md` |
+| P7 | Code de jeu en Rust, application native | 1 | 3 | délai d'itération, durée de build, démarrage | `P7-code-de-jeu.md` |
 | P8 | Éditeur complet et mode Play | 1, plus celle du pilotage | 2 | C-5 (éditeur), survie au crash | `P8-editeur.md` |
-| P8b | Export web par Trillion3D | référence Trillion3D | 1 | le jeu exporté démarre, couverture de l'export | `P8b-export-web.md` |
+| P8b | Export web par Trillion3D, puis notre moteur dans le navigateur (DEC-215) | référence Trillion3D ; `etude-export-web.md` | 2 | le jeu exporté démarre, couverture de l'export | `P8b-export-web.md` |
+| P8c | Modèles d'IA de l'éditeur | étude d'une application tierce (aucune spec d'Unreal) | 1 | banc de préparation du moteur d'inférence, impact sur la vue 3D | `P8c-modeles-ia.md` |
 | P9 | Réseau | 1 | 1 | coût serveur, bande passante | `P9-reseau.md` |
+| P9b | Serveur de simulation et protocole des services en ligne (les services eux-mêmes : projet Trillion3D Server, DEC-137) | étude `etude-multijoueur.md` | 1 | joueurs par canal, passage d'un canal à l'autre | `P9b-serveurs.md` |
+| P9c | Production virtuelle et grappes synchronisées : murs LED, suivi de caméra, code temporel, genlock, vidéo professionnelle, incrustation (DEC-182) | aucune spec d'Unreal ; étude `etude-usages-hors-jeu.md` | 3 | écart de synchro entre nœuds, retard du suivi de caméra | `P9c-production-virtuelle.md` |
 | P10 | Rendu avancé | 4 | 4 | CMP-2, C-5, C-10, C-11 | `P10-rendu-avance.md` |
+| P11 | Configurateurs, jumeaux numériques et revue : variantes, données en direct, revue en réalité virtuelle, grandes maquettes (DEC-182) | aucune spec d'Unreal ; étude `etude-usages-hors-jeu.md` | 3 | maquette de 10⁷ pièces, bascule de variante | `P11-configurateurs-jumeaux.md` |
 
-Trente-sept designs en tout. Chacun a sa porte STOP, sauf `workspace.md`, écrit pendant
-P0, qui n'a pas de design à valider avant le code (DEC-013).
+Soixante designs en tout (trente-neuf, plus `lumiere-indirecte.md` en P3c, `particules.md` en P6b, les deux designs de P6c, les deux de P3d, les quatre de P6d, les trois de P6e, `mecaniques-de-jeu.md` en P7, `export-web-webgpu.md` en P8b, les trois de P9c et les trois de P11). Chacun a sa porte STOP, sauf `workspace.md`, écrit pendant
+P0 : le code de P0 n'avait pas de design à valider avant lui (DEC-013), mais son amendement 1
+(le lot d'outillage LT de P1) a sa porte : il ne part qu'une fois cet amendement validé par
+le mainteneur (`docs/plan/P1-lots.md`, §6).
 
 **L'éditeur grandit avec le moteur (DEC-063).** P3b livre un premier éditeur dès que le
 renderer existe. À partir de P3c, chaque design dit ce que son système montre dans
@@ -71,7 +81,7 @@ l'éditeur : son panneau, ses outils, ses lignes d'inspecteur. P8 achève l'édi
 ## Dépendances
 
 ```
-P0 ─► P1 ─► P2 ─► P3 ─► P3b ─► P3c ─► P4 ─► P5 ─► P6 ─► P6b ─► P7 ─► P8 ─► P8b ─► P9 ─► P10
+P0 ─► P1 ─► P2 ─► P3 ─► P3b ─► P3c ─► P3d ─► P4 ─► P5 ─► P6 ─► P6c ─► P6b ─► P6d ─► P6e ─► P7 ─► P8 ─► P8b ─► P8c ─► P9 ─► P9b ─► P9c ─► P10 ─► P11
 ```
 
 | Chantier | S'appuie en plus sur |
@@ -79,14 +89,23 @@ P0 ─► P1 ─► P2 ─► P3 ─► P3b ─► P3c ─► P4 ─► P5 ─�
 | tous | P1 : ECS, document de scène, tâches, commandes, réglages |
 | P3b | P1 (réflexion, scène, commandes), P2 (device partagé, fenêtre, entrées), P3 (rendu) |
 | P3c | P3 (renderer, éclairage, niveaux de rendu) |
+| P3d | P3 (visibility buffer, éclairage), P3c (ombres, transparence, image finale) |
+| P6d | P5 (requêtes de scène), P6 (cellules), P6c (terrain), P6b (animation, audio), P1 (budget, photo du monde) |
+| P6e | P1 (temps rationnel, code temporel, image par image, pistes), P3 (passes d'identifiants et AOV), P3c (accumulation, couleurs), P4 (conteneur, import et export), P6b (animation, audio, particules, caméra), P9b (ferme de calcul) |
 | tous, à partir de P3c | P3b : chaque système livre son panneau d'éditeur |
 | P5 | P1 : ordonnanceur, pas fixe |
 | P6 | P1 (`f64` prévu), P3, P4 |
-| P6b | P3 (rendu), P3b (interface), P4 (assets), P5 (ragdoll) |
-| P7 | P0 (itération), P1, P4 (cook) |
+| P6c | P3 (rendu), P3c (ombres, lumière indirecte, ciel), P4 (cook, streaming, niveaux de détail), P6 (partition du monde, `f64`) |
+| P6b | P3 (rendu), P3b (interface), P4 (assets), P5 (ragdoll, collisions des particules), P6c (vent, sol) |
+| P7 | P0 (itération), P1, P4 (cook), P6e (points d'accroche du séquenceur : lancer, arrêter et lire une séquence) |
 | P8 | P3b (premier éditeur), P7 (code de jeu, application) |
 | P8b | P4, P6, P6b, P7 |
+| P8c | P1 (commandes, réglages), P3b (panneau), P4 (entrées/sorties), P6b (animation) |
+| P9 | P1 (multijoueur par défaut, DEC-136), P5 (retour en arrière) |
+| P9b | P1 (modules, commandes, réglages), P7 (programme livré), P9 (transport, réplication) |
+| P9c | P1 (temps rationnel, code temporel, horloge extérieure), P2 (présentation, synchronisation, entrées), P3 (plusieurs vues, projection hors axe), P3c (couleurs, incrustation), P6e (séquences, couleurs), P9 (transport), P9b (serveurs sans fenêtre) |
 | P10 | P3 (meshlets, visibility buffer), P3c (ombres, ciel), P4 |
+| P11 | P1 (variantes, charge à la demande), P2 (module `xr`), P3 (stéréo multivue), P4 (import CAO et BIM), P6 (grandes maquettes), P6e (export), P8 (panneaux), P9 (revue à plusieurs), P10 |
 
 L'ordre est séquentiel : jamais deux chantiers enchaînés sans validation. À l'intérieur
 d'un chantier, en revanche, beaucoup se parallélise.
@@ -96,12 +115,17 @@ Ce qu'un chantier doit préparer pour un chantier ultérieur :
 | En | On prépare | Pour |
 |----|------------|------|
 | P0 | l'API des zones GPU de Tracy ; le contrat de rechargement à chaud | P2 ; P7 |
-| P1 | réplication et positions `f64` dans l'ECS ; les registres de commandes et de réglages ; le document de scène ; le socle commun, dont les maths (`t3dd_math`) | P9, P6 ; tous ; P3b, P4 ; tous |
+| P1 | le multijoueur par défaut (DEC-136 : solo en serveur et client locaux, commandes datées et attribuées, photo du monde et retour en arrière) ; réplication et positions `f64` dans l'ECS ; les registres de commandes et de réglages ; le document de scène ; le socle commun, dont les maths (`t3dd_math`) | P9, P9b ; P9, P6 ; tous ; P3b, P4 ; tous |
 | P2 | l'API de la couche GPU pour trois backends ; le build d'Unreal, les scènes de comparaison, les chiffres d'Unreal à dépasser, et l'essai de son rendu hors temps réel, qui sert d'image de référence à partir de P3c (DEC-075) | P3, P3c |
 | P3 | le format de meshlet et le contenu du visibility buffer ; les niveaux de rendu ; le dessin en peu de lots dont l'interface se sert ; la place des ombres, du ciel et de la transparence dans la frame | P10 ; tous les chantiers de rendu ; P3b ; P3c |
 | P3b | un modèle d'interface convertible vers le web ; les points d'accroche des panneaux des chantiers suivants ; le point de raccord de ses polices et de ses images au pipeline d'assets | P8b ; P3c à P8 ; P4 |
-| P3c | le raccord entre les ombres classiques et les ombres virtuelles | P10 |
-| P4 | la conservation des sources triangulées, dont l'export a besoin | P8b |
+| P3c | le raccord entre les ombres classiques et les ombres virtuelles ; le raccord entre la lumière indirecte sans rayons et le niveau à rayons | P10 |
+| P3d | le contrat de matière des personnages et les tables de noyaux, que P4 cuit | P4 |
+| P6d | les points d'accroche de l'IA (ordres, répliques, objets intelligents) | P7 |
+| P6e | les points d'accroche du séquenceur (lancer, arrêter, lire une séquence ; événements et commandes datés) et la file de rendu reprenable | P7 ; P9b (ferme de calcul), P11 |
+| P9c | l'horloge commune, les sources de temps extérieures et les modules vidéo chargés à l'exécution | P10, P11 |
+| P4 | la conservation des sources triangulées, dont l'export a besoin ; le simplificateur et les niveaux de détail du cook | P8b ; P6b, P6c, P10 |
+| P6c | le raccord du terrain au texturing virtuel, et du feuillage à la géométrie virtualisée | P10 |
 | P5 | le déterminisme et le retour en arrière | P9 |
 
 ## Le déroulé d'un chantier
@@ -150,25 +174,30 @@ La préparation a livré, sans une ligne de logique :
 | Le workspace : 62 crates vides, profils, stack, CI, licences | `Cargo.toml`, `crates/`, `.github/`, `deny.toml` |
 | Le contrôle de conformité et les générateurs | `tools/` |
 
-Aucun design n'existe : `docs/design/` attend les architectes.
+Huit designs existent dans `docs/design/` : `workspace.md` (P0, amendé pour LT) et les sept de
+P1, tous `SOUMIS` ; les cinquante-deux autres sont à écrire, chacun à l'ouverture de son chantier.
 
 ## Prochaines actions
 
-Le mainteneur a tranché toutes les questions de démarrage et confirmé les choix de
-préparation. Le premier commit est fait, le dépôt privé existe. Il reste, dans l'ordre :
+Au 2026-11-19. Le mainteneur a tranché les questions de démarrage ; P0 est accepté (DEC-091).
+Il reste, dans l'ordre :
 
-1. **Lancer P0** : `docs/plan/P0-squelette.md`. Quatre lots, l'un après l'autre (table
-   « Ordre et fichiers » du brief). Fin : `RAPPORT-P0.md`, puis STOP.
-2. **Lancer les designs de P1** : `docs/plan/P1-coeur.md`. Commencer par `core.md`,
-   `commandes.md` et `reglages.md`. Fin : sept designs soumis, puis STOP. C'est la porte
-   que le brief désigne comme première tâche.
-3. Après validation : implémentation de P1 par lots, mesures, `RAPPORT-P1.md`, STOP.
+1. **P0** : fait. `RAPPORT-P0.md` accepté le 2026-11-17, porte STOP-P0 franchie.
+2. **P1, designs** (`docs/plan/P1-coeur.md`) : les sept designs sont `SOUMIS`, amendés trois
+   fois depuis. Le mainteneur valide chaque design après ses bancs préparatoires (DEC-107) ;
+   `scene.md` repasse devant lui (DEC-219). Les bancs préparatoires encore à mesurer ou à
+   remesurer sont listés dans `docs/plan/ETAT.md` et `docs/plan/P1-lots.md` §1.8.
+3. **P1, code** : après les validations, implémentation par lots (`docs/plan/P1-lots.md` :
+   67 lots, 20 vagues), mesures, `RAPPORT-P1.md`, STOP.
 4. Pendant P2 : un agent prépare les scènes de comparaison avec Unreal, que le
    mainteneur lance (DEC-050).
-5. Au début de P3b : compléter la lecture des specs `interface-en-jeu` et `editeur`
-   (leur section 15 dit quoi). Au début de P3c : écrire la spec `ombres-ciel-et-image`.
-6. En arrivant à P6b : décider de la place des particules, de la navigation, du
-   séquenceur, du terrain et de la végétation (O-3), et trancher l'audio (O-17).
+5. Au début de chaque chantier : l'étude de recherche (DEC-140), puis la relecture des specs.
+   Au début de P3b : compléter la lecture des specs `interface-en-jeu` et `editeur`
+   (leur section 15 dit quoi). Au début de P3c : lire l'étude `etude-rendu.md` et écrire la spec `ombres-ciel-et-image`. Au début de P6c : écrire la spec `terrain-et-vegetation` ; au début de P6b : celle des particules.
+6. La place de la navigation et de l'IA est décidée : chantier P6d, et celle du séquenceur :
+   chantier P6e (O-3 tranchée par DEC-170 et DEC-182) ; particules, terrain et végétation
+   sont placés par DEC-139 ; l'audio est tranché (DEC-185 : mélangeur écrit par nous sur `cpal`,
+   O-17 fermée).
 
 ## Ce que ce plan ne dit pas
 

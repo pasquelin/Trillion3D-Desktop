@@ -1,10 +1,16 @@
 //! Measures how long the workspace takes to build.
 //!
-//! Three measures, each one command:
+//! Four measures, each one command:
 //!
 //! - **cold**: a build that starts from an empty build directory;
 //! - **incremental**: a build after one line changed in a leaf crate;
-//! - **no-change**: a build when nothing changed.
+//! - **no-change**: a build when nothing changed;
+//! - **fresh-tree**: the first build of a working tree just made, at a path of its own, after
+//!   an untimed preparation its seed chooses: nothing, a build directory cloned from a tree
+//!   already built, or a compiler wrapper whose cache a first build filled.
+//!
+//! A series (`series`) runs one measure alone on a quiet machine, and writes its result with
+//! the conditions it ran in.
 //!
 //! Each runs a number of timed trials and reports their median, their extremes and every
 //! trial, with what makes the measure replayable: the machine, the command and the commit.
@@ -40,18 +46,24 @@
 mod builder;
 #[cfg(test)]
 mod fixture;
+mod fresh;
 mod layout;
+mod linker;
 mod probe;
 mod result;
+pub mod series;
 
 use std::collections::BTreeSet;
 use std::env;
+use std::ffi::OsStr;
 use std::fmt;
 use std::io::Write;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 
 use self::builder::{Builder, Unit, Watch};
+pub(crate) use self::builder::{COLOR_OPTION, silences_cargo};
+pub use self::fresh::Seed;
 pub(crate) use self::layout::{IGNORE_FILE, IGNORE_TEXT};
 use self::layout::{Layout, Output};
 use self::probe::{Modification, Probe};
@@ -59,6 +71,7 @@ use self::result::{Compiled, Outcome, ResultDocument, Trial, Trials};
 use crate::cli::{BUILD_TIME_COMMAND, MODIFIED_CRATE_OPTION};
 use crate::error::{Error, Result};
 use crate::json::Value;
+use crate::process;
 use crate::provenance::{self, Provenance};
 use crate::workspace::Workspace;
 
@@ -82,6 +95,16 @@ pub const DEFAULT_MODIFIED_CRATE: &str = "t3dd_engine";
 /// `--build-dir` says otherwise.
 pub const DEFAULT_BUILD_SUBDIRECTORY: &str = "xtask/build-time";
 
+/// The color Cargo writes the timed builds in, unless `--cargo-color` says otherwise:
+/// `never`, what a build without a terminal sees. The color of the environment (the CI sets
+/// `CARGO_TERM_COLOR=always`) then never changes what is timed.
+pub const DEFAULT_CARGO_COLOR: CargoColor = CargoColor::Never;
+
+/// The longest time a timed build may take, in seconds, unless `--trial-timeout-seconds`
+/// says otherwise: 0, none. A build stopped gives no figure, and the CI has the limits of its
+/// own jobs.
+pub const DEFAULT_TRIAL_TIMEOUT_SECONDS: u64 = 0;
+
 /// What names a timed build: its log is `trial-<number>`, its messages say `trial
 /// <number>`.
 const TRIAL_STEP: &str = "trial";
@@ -89,7 +112,7 @@ const TRIAL_STEP: &str = "trial";
 /// Name of the log of the untimed build that adds the probe function.
 const PROBE_STEP: &str = "probe";
 
-/// One of the three measures.
+/// One of the four measures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Measure {
     /// A build that starts from an empty build directory.
@@ -98,11 +121,18 @@ pub enum Measure {
     Incremental,
     /// A build when nothing changed.
     NoChange,
+    /// The first build of a working tree just made, at a path of its own.
+    FreshTree,
 }
 
 impl Measure {
     /// Every measure, in the order the help lists them.
-    pub const ALL: [Self; 3] = [Self::Cold, Self::Incremental, Self::NoChange];
+    pub const ALL: [Self; 4] = [
+        Self::Cold,
+        Self::Incremental,
+        Self::NoChange,
+        Self::FreshTree,
+    ];
 
     /// The name of the measure: on the command line, in the result and on disk.
     pub fn name(self) -> &'static str {
@@ -110,6 +140,32 @@ impl Measure {
             Self::Cold => "cold",
             Self::Incremental => "incremental",
             Self::NoChange => "no-change",
+            Self::FreshTree => "fresh-tree",
+        }
+    }
+}
+
+/// The color Cargo writes a timed build in (`--color`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CargoColor {
+    /// Never: what a build without a terminal sees.
+    Never,
+    /// Always.
+    Always,
+    /// As the terminal and the environment say.
+    Auto,
+}
+
+impl CargoColor {
+    /// Every color, in the order the help lists them.
+    pub const ALL: [Self; 3] = [Self::Never, Self::Always, Self::Auto];
+
+    /// The name of the color, as Cargo takes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Never => "never",
+            Self::Always => "always",
+            Self::Auto => "auto",
         }
     }
 }
@@ -133,6 +189,12 @@ pub struct Options {
     pub keep_build_directory: bool,
     /// Where the result is written; `None` to write it on `answer`.
     pub output: Option<PathBuf>,
+    /// The color Cargo writes the timed builds in.
+    pub cargo_color: CargoColor,
+    /// The longest time a timed build may take; `None` for no limit.
+    pub trial_timeout: Option<NonZeroU64>,
+    /// What prepares each tree of the measure `fresh-tree`, untimed.
+    pub seed: Seed,
     /// More arguments for the measured `cargo build`.
     pub cargo_arguments: Vec<String>,
 }
@@ -152,14 +214,86 @@ pub fn run(
     answer: &mut dyn Write,
     progress: &mut dyn Write,
 ) -> Result<Value> {
-    let workspace = Workspace::load(start)?;
-    let protocol = Protocol::plan(&workspace, options)?;
-    let layout = Layout::locate(&workspace, start, options)?;
-    let output = options
-        .output
-        .as_deref()
-        .map(|path| layout.locate_output(start, path))
-        .transpose()?;
+    run_with(options, start, &process::cargo_program(), answer, progress)
+}
+
+/// What a measure will do, read from its options before anything is written: everything that
+/// can refuse it from them alone is checked here ([`check`]); [`run_planned`] runs it.
+pub struct Planned {
+    workspace: Workspace,
+    protocol: Protocol,
+    layout: Layout,
+    output: Option<Output>,
+}
+
+impl Planned {
+    /// The workspace that holds `start`, what the measure does, where it works, the seed of
+    /// `fresh-tree`, and where its result goes; relative paths are relative to `start`.
+    fn read(options: &Options, start: &Path) -> Result<Self> {
+        let workspace = Workspace::load(start)?;
+        let protocol = Protocol::plan(&workspace, options)?;
+        let layout = Layout::plan(&workspace, start, options)?;
+        if let Protocol::FreshTree = protocol {
+            options.seed.check(
+                &options.cargo_arguments,
+                &|name| env::var_os(name).is_some(),
+                &layout.resolved_measure_directories(),
+            )?;
+        }
+        let output = options
+            .output
+            .as_deref()
+            .map(|path| layout.locate_output(start, path))
+            .transpose()?;
+        Ok(Self {
+            workspace,
+            protocol,
+            layout,
+            output,
+        })
+    }
+}
+
+/// Refuses, before anything is written or held, a measure its options do not allow: the
+/// checks [`run`] makes first, for a caller that runs it later (a series, before it holds the
+/// machine). Gives the measure planned, which [`run_planned`] runs: it is read once.
+pub fn check(options: &Options, start: &Path) -> Result<Planned> {
+    Planned::read(options, start)
+}
+
+/// [`run`], the measured builds run by the Cargo `cargo`.
+pub fn run_with(
+    options: &Options,
+    start: &Path,
+    cargo: &OsStr,
+    answer: &mut dyn Write,
+    progress: &mut dyn Write,
+) -> Result<Value> {
+    run_planned(
+        Planned::read(options, start)?,
+        options,
+        cargo,
+        answer,
+        progress,
+    )
+}
+
+/// Runs the measure `planned`, which [`check`] read from `options`: the measured builds run by
+/// the Cargo `cargo`. The result goes where [`run`] says.
+pub fn run_planned(
+    planned: Planned,
+    options: &Options,
+    cargo: &OsStr,
+    answer: &mut dyn Write,
+    progress: &mut dyn Write,
+) -> Result<Value> {
+    let Planned {
+        workspace,
+        protocol,
+        layout,
+        output,
+    } = planned;
+    layout.prepare()?;
     // Held to the end of the run: another run on the same build directory is refused.
     let _lock = layout.lock()?;
     // Read before the measure writes anything: the result describes the tree as found.
@@ -175,15 +309,24 @@ pub fn run(
     let builder = Builder {
         layout: &layout,
         options,
+        cargo,
     };
     let home = env::home_dir();
     let measured = measure(&builder, &workspace, &protocol, progress).and_then(|outcome| {
+        let linker = linker::effective(
+            outcome.named_linker.clone(),
+            options,
+            provenance.host(),
+            provenance.system_linker(),
+            &|name| env::var(name).ok(),
+        );
         ResultDocument {
             builder: &builder,
             workspace: &workspace,
             provenance: &provenance,
             modification: protocol.modification(),
             outcome: &outcome,
+            linker: &linker,
             home: home.as_deref(),
         }
         .to_json()
@@ -285,6 +428,9 @@ enum Protocol {
     NoChange,
     /// Each trial changes a crate, then times a build.
     Incremental(Modification),
+    /// Each trial makes a working tree at a path of its own, prepares it as its seed says,
+    /// then times its first build.
+    FreshTree,
 }
 
 impl Protocol {
@@ -293,13 +439,15 @@ impl Protocol {
             Measure::Cold => Self::Cold,
             Measure::NoChange => Self::NoChange,
             Measure::Incremental => Self::Incremental(Modification::plan(workspace, options)?),
+            // Its seed is checked once its directories are known (`Planned::read`).
+            Measure::FreshTree => Self::FreshTree,
         })
     }
 
     fn modification(&self) -> Option<&Modification> {
         match self {
             Self::Incremental(modification) => Some(modification),
-            Self::Cold | Self::NoChange => None,
+            Self::Cold | Self::NoChange | Self::FreshTree => None,
         }
     }
 }
@@ -319,18 +467,26 @@ fn measure(
         format_args!("copied {copied} files to {}", layout.snapshot.display()),
     )?;
     announce(progress, format_args!("priming build (not timed)"))?;
-    let units = builder.priming_build()?;
+    // Of the log, which holds every command of the compiler, only the linker is kept.
+    let (units, named_linker) = builder
+        .priming_build()
+        .map(|(units, log)| (units, linker::named_linker(&log)))?;
     let owners = builder::members_of_units(&units, &layout.path(&layout.snapshot), workspace)?;
     let built: BTreeSet<usize> = owners.iter().flatten().copied().collect();
-    let mut watch = Watch::start(&units);
     // The thermal state, read outside the clock, before the trials and after them.
     let thermal_before = provenance::thermal_state();
+    // The files of the units are watched only by the measures that tell from them what a
+    // trial rebuilt: `fresh-tree` reads its logs, and its trees are elsewhere.
     let (trials, dependents_built) = match protocol {
         Protocol::Cold => (
-            cold(builder, units.len(), &mut watch, progress)?,
+            cold(builder, units.len(), &mut Watch::start(&units), progress)?,
             Vec::new(),
         ),
-        Protocol::NoChange => (no_change(builder, &mut watch, progress)?, Vec::new()),
+        Protocol::NoChange => (
+            no_change(builder, &mut Watch::start(&units), progress)?,
+            Vec::new(),
+        ),
+        Protocol::FreshTree => (fresh::trials(builder, &units, progress)?, Vec::new()),
         Protocol::Incremental(modification) => {
             // A dependent the build does not cover is never rebuilt: it is not published.
             let dependents_built = modification
@@ -339,6 +495,7 @@ fn measure(
                 .copied()
                 .filter(|dependent| built.contains(dependent))
                 .collect();
+            let mut watch = Watch::start(&units);
             let trials = incremental(builder, modification, &units, &owners, &mut watch, progress)?;
             (trials, dependents_built)
         }
@@ -350,6 +507,7 @@ fn measure(
         units: units.len(),
         members_built: built.len(),
         dependents_built,
+        named_linker,
     })
 }
 
@@ -367,16 +525,26 @@ fn run_trials<'w>(
     let count = builder.options.trials;
     Trials::run(count, |index| {
         prepare(index, &mut *watch)?;
-        let duration = builder.timed_build(&format!("{TRIAL_STEP}-{index}"))?;
+        let duration = builder.timed_build(index, &builder.layout.main_tree())?;
         let rebuilt = watch.rebuilt_since_last_look();
         let compiled = check(&format!("{TRIAL_STEP} {index}"), &*watch, &rebuilt)?;
-        let (seconds, milliseconds) = (duration.as_secs(), duration.subsec_millis());
-        announce(
-            progress,
-            format_args!("{TRIAL_STEP} {index}/{count}: {seconds}.{milliseconds:03} s"),
-        )?;
+        announce_trial(progress, index, count, duration)?;
         Ok(Trial { duration, compiled })
     })
+}
+
+/// Says the figure of the trial `index` of `count`, once it passed its check.
+fn announce_trial(
+    progress: &mut dyn Write,
+    index: usize,
+    count: NonZeroUsize,
+    duration: std::time::Duration,
+) -> Result<()> {
+    let (seconds, milliseconds) = (duration.as_secs(), duration.subsec_millis());
+    announce(
+        progress,
+        format_args!("{TRIAL_STEP} {index}/{count}: {seconds}.{milliseconds:03} s"),
+    )
 }
 
 /// The cold measure: each trial empties the target directory, then times a build that
@@ -661,12 +829,30 @@ mod tests {
         let directory = fixture("cold")?;
         let mut options = two_trials(Measure::Cold);
         options.keep_build_directory = true;
-        // The log read below is plain text wherever the test runs: on the command line,
-        // the color setting wins over the one the environment may ask for.
-        options.cargo_arguments = vec!["--color".to_owned(), "never".to_owned()];
+        // The log read below is plain text wherever the test runs: the measure gives the
+        // timed builds its color (`never` by default), which wins over the one the
+        // environment may ask for.
         let result = measure(&directory, &options)?;
 
-        assert_eq!(text(&result, "format"), "t3dd.build-time.v1");
+        assert_eq!(text(&result, "format"), "t3dd.build-time.v2");
+        assert_eq!(
+            parameter(&result, "cargo_color"),
+            Some(&Value::string("never"))
+        );
+        assert_eq!(
+            parameter(&result, "trial_timeout_seconds"),
+            Some(&Value::count(0))
+        );
+        // The linker: none of the fixture's configuration names one, the system's.
+        let toolchain = result.get("toolchain");
+        assert_eq!(
+            toolchain.and_then(|toolchain| toolchain.get("linker_source")),
+            Some(&Value::string("system"))
+        );
+        assert_eq!(
+            toolchain.and_then(|toolchain| toolchain.get("linker_program")),
+            Some(&Value::Null)
+        );
         assert_eq!(text(&result, "measure"), "cold");
         assert_eq!(
             text(&result, "commit"),
@@ -740,8 +926,9 @@ mod tests {
         assert_eq!(
             text(&result, "command"),
             format!(
-                "cargo xtask build-time no-change --trials=2 --profile=dev {}",
-                process::quote(&format!(
+                "cargo xtask build-time no-change --trials=2 --profile=dev --cargo-color=never \
+                 --trial-timeout-seconds=0 {}",
+                bench_runner::quote(&format!(
                     "--build-dir={}",
                     native("target/xtask/build-time")
                 )),
@@ -752,10 +939,11 @@ mod tests {
         assert_eq!(
             text(&result, "measured_command"),
             format!(
-                "cargo build --profile dev --manifest-path {} --target-dir {} --config {}",
-                process::quote(&manifest),
-                process::quote(&target),
-                process::quote(&format!("build.build-dir={}", json::quote(&target)))
+                "cargo build --profile dev --manifest-path {} --target-dir {} --config {} --color \
+                 never",
+                bench_runner::quote(&manifest),
+                bench_runner::quote(&target),
+                bench_runner::quote(&format!("build.build-dir={}", json::quote(&target)))
             )
         );
 
@@ -823,8 +1011,9 @@ mod tests {
             text(&result, "command"),
             format!(
                 "cargo xtask build-time incremental --trials=2 --profile=dev \
-                 --modified-crate=leaf {} --keep-build-dir",
-                process::quote(&format!(
+                 --modified-crate=leaf --cargo-color=never --trial-timeout-seconds=0 {} \
+                 --keep-build-dir",
+                bench_runner::quote(&format!(
                     "--build-dir={}",
                     native("target/xtask/build-time")
                 ))
@@ -868,13 +1057,18 @@ mod tests {
     #[test]
     fn counts_as_dependents_only_the_members_the_build_compiles() -> Result<()> {
         let directory = fixture("dependents-built")?;
-        // `tool`, which a plain build leaves out, depends on `leaf`.
+        // `tool`, which a plain build leaves out, depends on `leaf`, and uses it: since
+        // Cargo 1.100, a dependency left unused is a warning, refused where warnings are.
         directory.write(
             "tool/Cargo.toml",
             &test_support::package_manifest(
                 "tool",
                 "[dependencies]\nleaf = { path = \"../crates/leaf\" }\n",
             ),
+        )?;
+        directory.write(
+            "tool/src/lib.rs",
+            "//! Tool.\n\n/// Three.\npub fn three() -> u32 {\n    leaf::two() + 1\n}\n",
         )?;
         test_support::commit(&directory)?;
 
@@ -918,9 +1112,11 @@ mod tests {
         let configuration = home.path().join("x.toml").to_string_lossy().into_owned();
         options.cargo_arguments = vec!["--config".to_owned(), configuration];
         let layout = Layout::locate(&workspace, directory.path(), &options)?;
+        let cargo = process::cargo_program();
         let builder = Builder {
             layout: &layout,
             options: &options,
+            cargo: &cargo,
         };
         let outcome = Outcome {
             thermal_state: [None, None],
@@ -933,6 +1129,14 @@ mod tests {
             units: 1,
             members_built: 1,
             dependents_built: Vec::new(),
+            named_linker: None,
+        };
+        // A linker of the home directory, which names it in its version too.
+        let linker_program = home.path().join("bin/ld").to_string_lossy().into_owned();
+        let linker = provenance::Linker {
+            version: Some(format!("{linker_program} 1.0")),
+            program: Some(linker_program),
+            source: "RUSTFLAGS".to_owned(),
         };
         let result = ResultDocument {
             builder: &builder,
@@ -940,6 +1144,7 @@ mod tests {
             provenance: &Provenance::collect(layout.root())?,
             modification: None,
             outcome: &outcome,
+            linker: &linker,
             home: Some(home.path()),
         }
         .to_json()?;
@@ -948,13 +1153,14 @@ mod tests {
             shown(result.get("parameters")),
             shown(result.get("command")),
             shown(result.get("measured_command")),
+            shown(result.get("toolchain")),
         ] {
             let part = part.unwrap_or_default();
             assert!(!part.is_empty());
             assert!(!part.contains(&home_text), "{part}");
         }
         // Pasted as it is, the replay command keeps the labelled directory one word.
-        let words = test_support::shell_words(text(&result, "command"));
+        let words = process::shell_words(text(&result, "command"));
         assert!(
             words.contains(&format!(
                 "--build-dir={}{}b",
@@ -1178,6 +1384,145 @@ mod tests {
         ));
         assert_eq!(String::from_utf8_lossy(&answer), result.to_pretty_string());
         assert!(!directory.path().join("gone").exists());
+        Ok(())
+    }
+
+    /// The packages each trial compiled, as a result of `fresh-tree` writes them.
+    fn compiled_packages(result: &Value) -> Vec<Option<Vec<&str>>> {
+        of_trials(result, "compiled_packages")
+            .into_iter()
+            .map(|packages| {
+                Some(
+                    packages?
+                        .as_array()?
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn fresh_tree_measure_builds_a_new_tree_at_each_trial() -> Result<()> {
+        let directory = fixture("fresh-tree")?;
+        let options = two_trials(Measure::FreshTree);
+        let result = measure(&directory, &options)?;
+        assert_eq!(text(&result, "measure"), "fresh-tree");
+        assert_eq!(parameter(&result, "seed"), Some(&Value::string("none")));
+        // With no seed, each trial compiles every package of the build.
+        assert_eq!(
+            compiled_packages(&result),
+            [
+                Some(vec!["app", "base", "leaf"]),
+                Some(vec!["app", "base", "leaf"])
+            ]
+        );
+        assert!(text(&result, "command").contains("--seed=none"));
+        // The command timed names the tree of the first trial; the result says where the
+        // others are.
+        let measured = text(&result, "measured_command");
+        assert!(
+            measured.contains(&native("fresh-tree/fresh/1/workspace/Cargo.toml")),
+            "{measured}"
+        );
+        let trees = result.get("measured_command_tree");
+        let tree = |key: &str| trees.map(|trees| text(trees, key)).unwrap_or_default();
+        assert_eq!(
+            tree("workspace"),
+            native("target/xtask/build-time/fresh-tree/fresh/<n>/workspace")
+        );
+        assert_eq!(
+            tree("target"),
+            native("target/xtask/build-time/fresh-tree/fresh/<n>/target")
+        );
+        // The trees of the trials are gone with the directory of the measure.
+        assert!(
+            !directory
+                .path()
+                .join("target/xtask/build-time/fresh-tree")
+                .exists()
+        );
+
+        // A tree seeded with the build directory of a tree already built.
+        let mut cold = options_with_kept(Measure::Cold);
+        cold.trials = NonZeroUsize::MIN;
+        measure(&directory, &cold)?;
+        let built = directory.path().join("target/xtask/build-time/cold/target");
+        let mut seeded = two_trials(Measure::FreshTree);
+        seeded.seed = Seed::Clone(built.clone());
+        seeded.keep_build_directory = true;
+        let result = measure(&directory, &seeded)?;
+        let written = format!("clone:{}", built.display());
+        assert_eq!(parameter(&result, "seed"), Some(&Value::string(written)));
+        // Each trial had its own path, kept here.
+        for trial in ["1", "2"] {
+            let tree = directory
+                .path()
+                .join("target/xtask/build-time/fresh-tree/fresh")
+                .join(trial);
+            assert!(tree.join("workspace/Cargo.toml").is_file(), "{trial}");
+            assert!(tree.join("target").is_dir(), "{trial}");
+        }
+
+        // A build directory that holds the measure's own: the measure would delete it, and
+        // copy its trees into themselves. Refused before anything is built.
+        let mut holding = two_trials(Measure::FreshTree);
+        holding.seed = Seed::Clone(directory.path().join("target"));
+        assert!(matches!(
+            measure(&directory, &holding),
+            Err(Error::Usage(message)) if message.contains("directory of the measure")
+        ));
+
+        // A wrapper that nothing gives is refused before anything is built.
+        let mut wrapped = two_trials(Measure::FreshTree);
+        wrapped.seed = Seed::Wrapper;
+        assert!(matches!(
+            measure(&directory, &wrapped),
+            Err(Error::Usage(_))
+        ));
+        Ok(())
+    }
+
+    /// The options of a measure of the fixture whose directory stays when it ends.
+    fn options_with_kept(kind: Measure) -> Options {
+        let mut options = options(kind);
+        options.keep_build_directory = true;
+        options
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_trial_past_its_longest_time_is_stopped_and_gives_no_figure() -> Result<()> {
+        let directory = fixture("timeout")?;
+        // The build script of `base` returns at once the first time it runs, for the priming
+        // build, then sleeps far past the limit: the cold trial runs it again.
+        let marker = directory.path().join("base-built-once");
+        directory.write(
+            "crates/base/build.rs",
+            &format!(
+                "fn main() {{\n    let marker = std::path::Path::new({marker:?});\n    \
+                 if marker.exists() {{\n        \
+                 std::thread::sleep(std::time::Duration::from_secs(120));\n    }} else {{\n        \
+                 let _ = std::fs::write(marker, \"\");\n    }}\n}}\n"
+            ),
+        )?;
+        test_support::commit(&directory)?;
+        let mut options = options(Measure::Cold);
+        options.trial_timeout = NonZeroU64::new(1);
+        let started = std::time::Instant::now();
+        match measure(&directory, &options) {
+            Err(Error::TrialTimedOut { build, seconds }) => {
+                assert_eq!((build.as_str(), seconds), ("trial 1", 1));
+            }
+            other => panic!("expected a trial stopped, got {other:?}"),
+        }
+        // Stopped, with what it started: the measure did not wait for the build script.
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(60),
+            "{:?}",
+            started.elapsed()
+        );
         Ok(())
     }
 }

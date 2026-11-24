@@ -5,7 +5,7 @@
 | **Chantier** | P1 |
 | **Statut** | BROUILLON |
 | **Version UE lue** | 5.8 |
-| **Date** | 2026-11-16 |
+| **Date** | 2026-11-17 |
 | **Modules UE parcourus** | Core (mémoire plateforme, allocateurs, conteneurs, table des noms internés) ; comptages de usage dans Engine, Renderer, RenderCore |
 | **Design associé** | `docs/design/core.md` |
 
@@ -72,7 +72,7 @@ Flux D — chemin « rien ne change ». Quatre opérations de tableau se disting
 | entrée | demande de taille « quantifiée » | conteneurs | à chaque croissance | permet d'utiliser toute la classe |
 | sortie | pointeur ou échec fatal (mémoire insuffisante) | appelants | | variantes « essayer » qui retournent nul |
 | sortie | taille réelle d'un bloc | conteneurs, outils | moyenne | |
-| entrée | demande de « trim » (vider caches) | événement de pression mémoire, chargement | rare | par thread ou global |
+| entrée | demande de « trim » (vider caches) | changement de niveau (via le moteur), fin d'une purge du ramasse-miettes, appel explicite ; sur Mac, jamais la pression mémoire de l'OS | rare | par thread ou global |
 | entrée | prise en main / rendu des caches d'un thread | ordonnanceur de tâches | à chaque réveil/sommeil de worker | contrat avec `core-taches-threads` |
 | sortie | statistiques de l'allocateur | outils, CSV | périodique hors finale | |
 | entrée | étiquette de portée | tout code | haute | hors finale |
@@ -81,7 +81,9 @@ Flux D — chemin « rien ne change ». Quatre opérations de tableau se disting
 
 ## 6. Modèle d'exécution
 
-Allocateur général : thread-safe en interne ; l'allocation sans verrou n'est vraie que si le cache du thread est actif. Un thread qui n'a pas de cache (thread tiers, pendant l'initialisation) passe par le verrou de table à chaque appel. Les caches sont enregistrés dans une liste globale protégée par un verrou. Un « trim » incrémente une époque ; chaque thread vide son cache quand il constate la nouvelle époque, ou un thread unique les vide tous (réglable). Le cache d'un thread endormi peut être rendu à la demande.
+Allocateur général : thread-safe en interne ; l'allocation sans verrou n'est vraie que si le cache du thread est actif. Un thread qui n'a pas de cache (thread tiers, pendant l'initialisation) passe par le verrou de table à chaque appel. Les caches sont enregistrés dans une liste globale protégée par un verrou. Un « trim » incrémente une époque ; chaque thread vide son cache quand il constate la nouvelle époque, ou un thread unique les vide tous (réglable ; sur bureau, ce second chemin est sauté, voir le paragraphe suivant). Le cache d'un thread endormi peut être rendu à la demande.
+
+Qui déclenche un « trim », et ce qu'il fait réellement (lu). Il y a deux appels distincts. (1) Le trim de l'allocateur : il diffuse d'abord un message « libérez ce que vous pouvez » aux modules abonnés du socle (la réserve de pages de la pile mémoire, le cache du répartiteur d'entrées-sorties…), puis demande à l'allocateur de vider ses caches ; sur les allocateurs à classes de taille, cela incrémente l'époque, et sur bureau seuls les threads nommés vident leur cache tout de suite ; les threads de tâches et d'arrière-plan ne sont pas visités par cette diffusion et ne vident le leur qu'à leur prochain endormissement, quand ils constatent la nouvelle époque. Un thread qui ne s'endort jamais ne vide donc jamais son cache. (2) Le trim du moteur, appelé entre deux niveaux : il force un ramasse-miettes complet, vide les files du rendu et du RHI, puis ne fait que diffuser le message aux abonnés, sans appeler le trim de l'allocateur lui-même. Ce dernier est appelé par le ramasse-miettes, à la fin d'une purge incrémentale (un tick supplémentaire après la fin de la destruction des objets) et à la fin d'une purge complète. En pratique, sur Mac, le vidage des caches (caches de threads, lots du recycleur, réserve de pages de la pile mémoire, message aux abonnés) n'a lieu qu'en fin de purge du ramasse-miettes (environ une fois par minute en jeu) et aux changements de niveau ; rien ne le déclenche sur pression mémoire de l'OS. Cela ne concerne pas le rendu des blocs au système, qui n'attend pas le trim (voir la fin du paragraphe). Lors d'un manque de mémoire fatal, le chemin générique (celui de Mac) journalise, diffuse un message « mémoire insuffisante » distinct, puis termine le processus ; seule la variante iOS diffuse d'abord le message de libération. Avec la troisième génération, un bloc de classe dont tous les éléments sont revenus au pool est rendu à l'OS dans la foulée, sans attendre le trim (tant que ses éléments libres restent dans un cache de thread ou dans le recycleur global, le bloc est gardé), et chaque grande allocation (plus de 128 Ko) repart directement à l'OS à sa libération : le trim ne vide alors que les caches de threads et les lots du recycleur.
 
 Pile mémoire : propriété exclusive du thread qui la possède (accès par stockage local au thread). Les marques sont emboîtées strictement (ordre LIFO, vérifié par assertion). Une pile ne se partage pas.
 
@@ -143,7 +145,7 @@ Chaînes : tableau dynamique de caractères sur 16 bits (sur Mac, le caractère 
 
 ## 9. Cas limites et pièges
 
-- CL-1 Pression mémoire. Sur Mac, les trois niveaux de pression OS ne mettent à jour qu'une variable d'état lue dans les statistiques ; rien dans le chemin Mac lu ne vide les caches en réaction. Le « trim » existe (appel explicite ou abonnement à un événement du socle émis ailleurs) ; il vide les caches de threads, ce qui provoque ensuite une rafale de verrous quand tous les threads se remplissent.
+- CL-1 Pression mémoire. Sur Mac, les trois niveaux de pression OS ne mettent à jour qu'une variable d'état lue dans les statistiques ; rien dans le chemin Mac lu ne vide les caches en réaction (recherche faite dans le socle, le moteur et le lanceur : aucun abonné). Le « trim » existe mais ses déclencheurs sont ceux décrits en section 6 : fin de cycle du ramasse-miettes, changement de niveau, appel explicite. Il ne fait que vider les caches (la mémoire déjà entièrement libre repart à l'OS sans l'attendre), ce qui provoque ensuite une rafale de verrous quand tous les threads se remplissent. Un thread de tâche qui ne s'endort pas garde son cache.
 - CL-2 Pages de 16 Ko. La troisième génération annonce 16 Ko comme page maximale supportée sans perte excessive ; l'Apple Silicon est à ce seuil exact. Un bloc de classe de 16 octets tient dans une page de 4 Ko sans perte sur x86 mais le plus petit bloc commitable fait 16 Ko ici, donc les classes rares coûtent une page de 16 Ko chacune dès la première allocation.
 - CL-3 Decommit « réutilisable » sur Apple : la mémoire rendue reste comptée tant que l'OS ne la récupère pas ; un suivi par résidence surestime.
 - CL-4 Rétrécissement par défaut. Seuls le retrait d'éléments et la réduction de taille appliquent des seuils : la capacité est ramenée à la taille si la marge atteint 16 Ko ou si moins des deux tiers sont utilisés, et seulement si la marge dépasse 64 éléments (ou si le tableau devient vide). La remise à zéro qui conserve la capacité ne libère rien ; le vidage libère sans condition, sans seuil. Le piège dépend donc de l'opération employée : un tableau réutilisé à chaque frame par vidage est libéré puis réalloué à chaque frame ; par remise à zéro il garde sa capacité ; par retraits d'éléments il n'est libéré que si sa taille oscille au-delà des seuils. Les variantes « sans rétrécir » des retraits existent mais ne sont pas le défaut.
@@ -189,7 +191,7 @@ Constats de lecture, pas mesures.
 
 | Id | Défaut | Mécanisme en cause | Conséquence | Réf. D1–D16 | Gravité |
 |----|--------|--------------------|-------------|:---:|:---:|
-| MEM-F1 | Allocateur général par défaut, y compris pour les données de frame hors rendu | chaque conteneur alloue à la demande via un appel virtuel et un chronomètre ; l'allocateur linéaire de frame et les piles existent, mais l'usage est un choix de type conteneur par conteneur : fait dans le rendu (environ 560 usages), pas imposé ailleurs (le moteur, hors rendu, compte plus de 600 allocateurs en ligne et plus de 1 500 réservations explicites, signe de nombreux tableaux de tas) | allocations de frame sur le chemin chaud du jeu, bruit de verrous et de caches froids | D4 | haute |
+| MEM-F1 | Allocateur général par défaut, y compris pour les données de frame hors rendu | chaque conteneur alloue à la demande via un appel virtuel et un chronomètre ; l'allocateur linéaire de frame et les piles existent, mais l'usage est un choix de type conteneur par conteneur : fait dans le rendu (environ 530 occurrences dans le module de rendu et 95 dans le noyau de rendu), peu ailleurs : environ 140 occurrences dans le module moteur (animation, réplication réseau, tick du monde), une vingtaine dans le moteur physique, une trentaine dans l'interface et le réseau ; le moteur, hors rendu, compte plus de 600 allocateurs en ligne et plus de 1 500 réservations explicites, et plusieurs milliers de déclarations de tableau à tas (décomptes de texte, pas d'exécution) | allocations de frame sur le chemin chaud du jeu, bruit de verrous et de caches froids | D4 | haute |
 | MEM-F2 | Rétrécissement automatique par défaut des retraits, et vidage qui libère sans condition | les retraits d'éléments appliquent par défaut des seuils de marge ; le vidage rend toujours la mémoire ; seule la remise à zéro à capacité conservée ne libère rien, et rien n'avertit de la différence entre les trois ; le piège ne se produit que si le code emploie l'opération qui libère | un tableau réutilisé à chaque frame peut cycler libérer/réallouer selon l'opération employée | D4 | moyenne |
 | MEM-F3 | Libération croisée par lots sous verrou de classe | un thread qui libère beaucoup de blocs d'un autre thread finit par prendre le verrou de table | contention en rafale après trim ou chargement | D2 | moyenne |
 | MEM-F4 | Trois à quatre générations d'allocateur coexistantes, choix par option de build et ligne de commande | chaque génération a ses limites (taille de page, autorisations Apple) ; un des chemins se replie sur le système | comportement et coût différents selon la configuration, difficile à raisonner | hors liste | moyenne |
@@ -201,7 +203,7 @@ Constats de lecture, pas mesures.
 | MEM-F11 | Grandes allocations sans cache sur Mac | la troisième génération active, sur Mac, une réservation et un commit dédiés par allocation de plus de 128 Ko, avec libération immédiate à l'OS, et un verrou global pour les métadonnées | appels système et zéro-remplissage par frame dès que des tableaux de frame franchissent ce seuil | D4 | haute |
 | MEM-F12 | Nœud alloué par élément dans les files sans verrou | files multi-producteurs et listes de pointeurs allouent un nœud par message ; les maillons de piles viennent d'un tableau global plafonné et jamais rendu | chaque message sur le chemin chaud est une allocation et un transfert de bloc entre caches de threads | D4 | moyenne |
 | MEM-F13 | Ensemble et table associative à chaînage avec surcoût par élément | 8 octets de chaînage par élément, table de têtes séparée, éléments dispersés, trous après suppressions ; la variante compacte qui corrige une partie du problème est désactivée par défaut | défauts de cache par maillon de chaîne, mémoire gaspillée | hors liste | moyenne |
-| MEM-F14 | Pression mémoire de l'OS lue mais non exploitée sur Mac | les trois sources de notification ne mettent à jour qu'une variable d'état | pas de vidage de caches ni de réduction d'usage avant le seuil critique de l'OS ; hors du socle, un éventuel abonné est supposé | hors liste | basse |
+| MEM-F14 | Pression mémoire de l'OS lue mais non exploitée sur Mac | les trois sources de notification ne mettent à jour qu'une variable d'état | pas de vidage de caches ni de réduction d'usage avant le seuil critique de l'OS (les blocs entièrement libres, eux, repartent à l'OS sans attendre) ; aucun abonné trouvé dans le socle, le moteur ni le lanceur | hors liste | basse |
 | MEM-F10 | Index de 32 bits signés dans les conteneurs | capacités plafonnées à 2 milliards d'éléments, débordement géré par saturation | limite arbitraire, tests partout | hors liste | basse |
 
 ## 12. Comportements discutables à ne pas reproduire
@@ -271,9 +273,9 @@ Reste hors d'atteinte ou partiel :
 - l'allocateur dédié aux ressources GPU et les outils de détection de fuite, de débordement et de double libération ;
 - l'ordre de tri des noms à suffixe numérique (CL-11) ;
 - les fonctions de hachage des entiers et des chaînes (seule celle des pointeurs a été lue) ;
-- les cheminements qui déclenchent un « trim » dans le moteur (événement émis hors du socle) `[à vérifier]` ;
+- les cheminements qui déclenchent un « trim » : levé par la lecture (section 6). Reste hors lecture : les abonnés du message de libération situés hors du socle et du moteur (modules de jeu, de rendu, d'entrées-sorties) ; ce qu'ils libèrent n'a pas été inventorié ;
 - le comportement des allocateurs de pages de grande taille hors Mac ;
-- le contenu exact des nombreux usages d'allocateurs de frame dans le jeu hors rendu (le décompte vient d'un comptage, pas d'une trace d'exécution) ;
+- le contenu exact des usages d'allocateurs de frame hors rendu : le décompte par module vient d'un comptage de texte (rendu : environ 530 et 95 ; moteur : environ 140 ; physique, interface, réseau : quelques dizaines), pas d'une trace d'exécution ;
 - le nombre de classes de la troisième génération a été recalculé d'après les constantes (77 sur Mac, 52 là où un cache de pages prend les grosses allocations) ; les opérations de tableau qui rendent ou gardent la mémoire ont été relues sur leurs définitions (remise à zéro, vidage, retraits) ;
 - les types mathématiques (grande précision, SIMD) et l'allocateur de test ne sont pas couverts par cette spec, alors que le brief `docs/plan/P1-coeur.md` les confie au design `core.md` : ils se conçoivent sans lecture d'Unreal ;
 - toute mesure : les coûts restent des constats de lecture.
@@ -289,7 +291,7 @@ Reste hors d'atteinte ou partiel :
 | Déléguer les libérations OS hors thread critique | réglage | console | oui | |
 | Journaliser les grandes allocations au-dessus d'un seuil | réglage | console | oui | |
 | Suivi léger de classe de taille | réglage | console | oui | |
-| Vider les caches (trim) | action | événement interne, éventuellement outils | partiel | pas d'action directe nommée dans ce qui a été lu `[à vérifier]` |
+| Vider les caches (trim) | action | partiel, indirect : par la commande de console du ramasse-miettes (qui fait par défaut une purge complète, terminée par le trim de l'allocateur) ou par un changement de niveau lancé à la console | partiel | aucune commande de console dédiée au trim ni réglage qui le déclenche trouvé dans le socle, le moteur et le lanceur ; l'éditeur n'a pas été parcouru |
 | Purgatoire, empoisonnement, test d'obsolescence de blocs | réglage / action | console | oui | débogage |
 | Tests de débordement (allocateur à garde) | action | console | oui | |
 | Statistiques de l'allocateur (octets par classe, caches, pages OS) | lecture | console (dump), export CSV, outils de profil | oui | formats texte non structurés |
@@ -306,4 +308,4 @@ Reste hors d'atteinte ou partiel :
 | Occupation des files et listes sans verrou | lecture | code seulement | non | aucun compteur lisible |
 | Réservation de très grandes pages | réglage | option de compilation | non | désactivé par défaut |
 
-Trous à ne pas reproduire : états de plateforme et de pression mémoire lisibles uniquement par code ; statistiques d'allocateur en texte libre, non structurées ; réglages de caches souvent figés à la compilation ; aucune action « trim » ou « décommit » directement appelable (aucune trouvée dans la lecture `[à vérifier]`) ; réglage de l'allocateur impossible à chaud.
+Trous à ne pas reproduire : états de plateforme et de pression mémoire lisibles uniquement par code ; statistiques d'allocateur en texte libre, non structurées ; réglages de caches souvent figés à la compilation ; aucune action « trim » ou « décommit » dédiée appelable depuis un terminal (seul le chemin indirect par le ramasse-miettes ou un changement de niveau existe ; aucune action dédiée trouvée dans le socle, le moteur et le lanceur) ; réglage de l'allocateur impossible à chaud.

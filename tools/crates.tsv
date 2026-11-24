@@ -2,24 +2,28 @@
 # Colonnes séparées par des tabulations : nom, chantier, couche, design, type (lib|macro), description (anglais).
 # Découpage provisoire (DEC-015) : chaque design peut l'amender.
 t3dd_profiling	P0	0	docs/design/workspace.md	lib	Tracy CPU and GPU instrumentation wrappers.
-t3dd_base	P1	0	docs/design/core.md	lib	Foundation types: generational handles, ids, time, errors and the log.
+t3dd_base	P1	0	docs/design/core.md	lib	Foundation types: handles, ids, time, errors, module names and hosts.
 t3dd_math	P1	0	docs/design/core.md	lib	Common maths for every crate: vectors, matrices, quaternions, 64-bit world positions, bounding volumes, rays, colour curves and seeded sequences.
-t3dd_alloc	P1	0	docs/design/core.md	lib	Global allocator, per-frame arenas, typed pools, allocation-counting test allocator.
+t3dd_alloc	P1	0	docs/design/core.md	lib	Global allocator, per-task arenas, typed pools, allocation-counting test allocator.
+t3dd_collections	P1	0	docs/design/core.md	lib	Engine containers: hash maps, interned names, queues and rings, small containers and content hashes.
+t3dd_journal	P1	0	docs/design/core.md	lib	Engine log, written without allocation or contention.
 t3dd_topology	P1	0	docs/design/ordonnanceur.md	lib	CPU topology detection and placement of critical threads.
 t3dd_tasks	P1	1	docs/design/ordonnanceur.md	lib	Work-stealing task scheduler and per-frame dependency graph.
 t3dd_ecs	P1	1	docs/design/ecs.md	lib	Archetype ECS with SoA storage, change detection and deferred structural commands.
 t3dd_ecs_macros	P1	1	docs/design/ecs.md	macro	Derive macros for t3dd_ecs.
-t3dd_reflect	P1	1	docs/design/ecs.md	lib	Compile-time reflection metadata, emitted only where tools need it.
+t3dd_reflect	P1	1	docs/design/ecs.md	lib	Compile-time type descriptors and the one value reader and writer, in every build, the shipped game included; editor texts only with the descriptions option.
 t3dd_reflect_macros	P1	1	docs/design/ecs.md	macro	Derive macros for t3dd_reflect.
-t3dd_frame	P1	1	docs/design/frame.md	lib	Frame pipelining, fixed timestep and transform interpolation.
+t3dd_frame	P1	1	docs/design/frame.md	lib	The frame loop: conductor, fixed-step simulation tracks, per-step publication and interpolation, sleep at rest.
 t3dd_command	P1	1	docs/design/commandes.md	lib	Command registry: one declaration feeds the terminal, MCP and UTCP surfaces.
 t3dd_command_macros	P1	1	docs/design/commandes.md	macro	Derive macros for t3dd_command.
 t3dd_settings	P1	1	docs/design/reglages.md	lib	Settings registry: every tunable value is declared once with a default, bounds and a scope.
+t3dd_settings_macros	P1	1	docs/design/reglages.md	macro	Derive macros for t3dd_settings.
 t3dd_scene	P1	1	docs/design/scene.md	lib	Scene document: the editable source of truth, serialized through reflection and projected into the ECS.
 t3dd_cli	P1	5	docs/design/commandes.md	lib	Terminal front end generated from the command registry.
 t3dd_mcp	P1	5	docs/design/commandes.md	lib	MCP server generated from the command registry.
 t3dd_utcp	P1	5	docs/design/commandes.md	lib	UTCP manual generated from the command registry.
 t3dd_engine	P1	5	docs/design/core.md	lib	Engine facade assembling the runtime crates.
+t3dd_project	P1	5	docs/design/core.md	lib	Tooling for a game project: module list, catalogue and presence proofs; never linked into a host.
 t3dd_platform	P2	2	docs/design/presentation.md	lib	Windowing and OS event pump.
 t3dd_input	P2	2	docs/design/presentation.md	lib	Raw input, gamepads and late input sampling.
 t3dd_gpu	P2	2	docs/design/gpu.md	lib	Thin bindless GPU abstraction: types and backend interface.

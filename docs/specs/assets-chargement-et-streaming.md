@@ -294,6 +294,7 @@ Constats de lecture, pas mesures.
 - Le gestionnaire expérimental d'assets enregistrés sans composant est seulement mentionné.
 - Le tri par offset de la file de lecture, au-delà de la priorité, n'a été que survolé `[à vérifier]`.
 - L'affinité du thread de chargement et du répartiteur sur Apple n'est pas relevée `[à vérifier]`.
+- Renvoi pour le design de la scène (P1) : le chargement d'un niveau sans bloquer la frame (étapes d'ajout au monde, budgets de temps et de nombre d'objets, collecte au retrait) est lu dans `core-modele-objet.md`, section 4.10 ; le format de propriétés étiqueté et ses règles de relecture, section 4.7. Aucune des incertitudes ci-dessus (Oodle, tri par offset, affinité des threads sur Apple) ne touche une décision de `scene.md` ou de `ecs.md` : elles relèvent du streaming et de l'E/S (P4) et restent marquées.
 - Aucune mesure : toutes les valeurs de coût sont des constats de lecture ; les valeurs par défaut citées sont celles du code et de la configuration de base lus.
 
 ## 16. Actions et états pilotables

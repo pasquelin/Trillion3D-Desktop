@@ -3,11 +3,31 @@
 | | |
 |---|---|
 | **But** | Mémoire, ordonnanceur conscient de la topologie, ECS en SoA, document de scène, pipelining de frames, pas fixe, et le socle de commande. Tout le reste du moteur s'appuie dessus. |
-| **Specs d'entrée** | `core.md` (chapeau), `core-memoire-conteneurs.md`, `core-taches-threads.md`, `core-boucle-de-frame.md`, `core-modele-objet.md`, `pilotage-et-automatisation.md` ; à connaître pour `scene.md` : `assets-registre-et-cook.md`, `assets-chargement-et-streaming.md` ; pour `ecs.md` (D12) : `reseau.md`, `monde.md` |
+| **Specs d'entrée** | `core.md` (chapeau), `core-memoire-conteneurs.md`, `core-taches-threads.md`, `core-boucle-de-frame.md`, `core-modele-objet.md`, `pilotage-et-automatisation.md` ; à connaître pour `scene.md` : `assets-registre-et-cook.md`, `assets-chargement-et-streaming.md` ; pour `ecs.md` (D12) : `reseau.md`, `monde.md` ; reçu de P0 : `modules-et-build.md` et le design `docs/design/workspace.md` (voir « Reçu de P0 ») |
 | **Références Trillion3D** | `trillion3d-actions-et-mcp.md` (pour `commandes.md` et `scene.md`), `trillion3d-niveaux-de-rendu.md` (pour `reglages.md`) |
 | **Designs à produire** | `core.md`, `ordonnanceur.md`, `ecs.md`, `scene.md`, `frame.md`, `commandes.md`, `reglages.md` |
 | **Porte** | **STOP-design** après chaque design. Aucun code avant `Statut : VALIDÉ`. Le brief demande explicitement de soumettre le design de P1 avant toute implémentation. |
 | **Dépend de** | P0 validé |
+
+## Études d'entrée obligatoires (DEC-150)
+
+Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+
+| Étude | Ce qu'elle impose à ce chantier |
+|-------|--------------------------------|
+| `etude-p1-socle-memoire.md` | allocateur par cible, gros blocs rendus au système, pré-chauffage, option `deterministic`, bancs B1 à B7 (T-CPU-9 à T-CPU-16, T-BUILD-4) |
+| `etude-p1-ordonnanceur-frame.md` | attente précise par plateforme, domaines de cache, cale de conseil de performance, crochets de l'horloge de présentation, mode `follow_sim` (T-CPU-17 à T-CPU-24, T-LAT-8) |
+| `etude-p1-ecs.md` | relations, opérations en masse, `group_by`, `World::extract`, déterminisme entre architectures (T-ECS-1 à T-ECS-10, DEC-151) |
+| `etude-p1-commandes-reglages-scene.md` | texte « non fiable », serveur MCP derrière un trait, fusion de scènes, fichiers d'or, lecture des réglages sans coût (T-PIL-4 à T-PIL-9, T-REG-4, T-REG-5, T-DOC-5 à T-DOC-8, DEC-152) |
+| `etude-assets-streaming.md` | l'identité d'asset indépendante du chemin, à trancher avec P4 (T-IO-3, DEC-145) |
+| `etude-affichage-latence.md` | les crochets de l'horloge de présentation et des marqueurs de latence (T-LAT-8, T-LAT-13) |
+| `etude-audio.md` | file sans attente un-à-un au socle, classe de fil temps réel déclarée, commande datée en échantillons, horloge audio comme source extérieure, réglages audio par plateforme (T-AUD-2 à T-AUD-4 ; DEC-185) |
+| `etude-interface-jeu.md` | arbre d'interface en relation de première classe, suivi de changement par composant, étape « interface » à budget et hors de la photo, espace `ui.*`, portée de réglages « utilisateur », modules `ui*` (T-UI-1, T-UI-2, T-UI-7, T-UI-9 ; DEC-192) |
+| `etude-monde-ouvert.md` | clé de cellule entière, origine de lot « cellule déterministe » qui ne monte pas le plancher, générateur aléatoire à compteur identique entre architectures, conversion `f64` vers relatif caméra unique dans `t3dd_math`, identités d'objets générés (T-MON-1, T-MON-5, T-MON-7 ; DEC-195, DEC-196) |
+| `etude-effets-visuels.md` | graine d'effet par hachage (graine, indice de naissance) à un seul endroit du socle, pas de temps fixe d'effet avec accumulateur et horloge d'effet (pause, échelle, saut) dans la boucle, effet = entité avec graine, aucune particule dans l'ECS ni dans la sauvegarde (T-EFX-2, T-EFX-25 ; DEC-202) |
+| `etude-code-de-jeu.md` | demandes de l'étude aux designs de P1 : nom stable d'un type jamais `TypeId`, photo de rechargement par le chemin « tout le bloc », sérialisation en mémoire et pas de migration communs au fichier et au rechargement, sauvegarde de partie comme seconde classe de document de `persist`, `stop` qui rend tout et `declare` rejouable, échange du code dans le lot de service entre deux pas, commandes retirées puis reposées au rechargement, panique attrapée par système dans l'ordonnanceur (T-JEU-4 à T-JEU-6, T-JEU-8, T-JEU-17, T-JEU-25 ; DEC-203, DEC-204) |
+| `etude-editeur.md` | auteur dans le contexte de commande, classe de commandes « geste », entrées d'annulation par différences, niveau d'accès par classe d'effet, hôte distant qui peut refuser une commande, drapeaux de réflexion pour l'édition multiple, présence jamais écrite dans un document (T-EDI-3, T-EDI-4, T-EDI-5, T-EDI-12 ; DEC-208, DEC-210) |
+| `etude-export-web.md` | pour les deux chemins : analyse statique `wasm32-unknown-unknown` et profil web `panic = "abort"`, ordonnanceur à zéro fil de travail, boucle de frame appelée par l'hôte, interface de stockage, budgets de mémoire, aucun blocage du fil principal ; chemin 2 seul : réserve de Workers (T-WEB-1 à T-WEB-7, T-NON-62 à T-NON-64 ; DEC-215) |
 
 ## Designs et crates
 
@@ -24,6 +44,32 @@
 Ordre conseillé : `core.md` et `commandes.md` d'abord (les autres en dépendent), puis
 `ordonnanceur.md`, `ecs.md`, `frame.md`, et `scene.md` après `ecs.md`. Les designs peuvent
 être rédigés en parallèle ; ils sont validés un par un.
+
+## Reçu de P0
+
+Ce que le rapport de P0 demande d'inscrire ici (`docs/rapports/RAPPORT-P0.md`, section 9 ;
+accord du mainteneur, DEC-091). Chaque point nomme le design de P1 qui le porte.
+
+| Reçu de P0 | Design de P1 |
+|------------|--------------|
+| Prendre en entrée la spec `docs/specs/modules-et-build.md` et le design `docs/design/workspace.md` | tous, d'abord `core.md` |
+| L'ordre de démarrage tiré du graphe de crates et l'arrêt inverse (EX-4, `BLD-F10`) ; l'hôte, la phase et les plateformes déclarés par données (EX-3) ; les dépendances publiques et privées (EX-2) | `core.md` (façade du moteur) |
+| La première mesure « socle » et les seuils du build à froid, du socle et du « sans changement » (EX-10) | `core.md`, section des mesures ; rapport de P1 |
+| Une charge de mesure qui relie un exécutable du moteur : C-1 ne voit pas l'éditeur de liens aujourd'hui | rapport de P1, avec l'exemple `p1-simulation` |
+| C-1 refait avec du vrai code, sur une machine au repos (DEC-092) | rapport de P1 |
+| La décision du cache de build partagé entre arbres de travail, chiffres à l'appui, avant P2 (EX-11) | rapport de P1 |
+| La version expérimentale du compilateur remesurée avec du vrai code : le mainteneur redécide sur ces chiffres (DEC-097) | rapport de P1 |
+| `tools/check-conformite.sh` traduit en anglais, dans un commit qui ne fait que cela (DEC-098) | un lot à part, relu comme toute livraison de code ; il n'attend aucun design |
+| Les exceptions de l'instrumentation sont admises pour les builds instrumentés (DEC-093) : `ordonnanceur.md` et `frame.md` les prennent comme un fait, et disent ce que le client du profileur devient avec l'ordonnanceur | `ordonnanceur.md`, `frame.md` |
+| Les mesures à refaire avec du code : éditeur de liens, Cranelift, liaison dynamique des crates du moteur, profil dev (dont le niveau des crates de macros), frontal parallèle, gain d'exécution de `apple-m2`, coût d'un build `profiling` | rapport de P1 |
+| L'outillage de P0 (`cargo xtask build-time`, `crate-graph`, les contrôles) et l'état de l'instrumentation exposés par commande ; ses options passées au registre de réglages ; la logique de la commande du banc (`bench/temps-de-build/measure.sh`) portée en Rust dans `cargo xtask` (DEC-100) | `commandes.md`, `reglages.md` ; amendement de `docs/design/workspace.md`, lot d'outillage de P1 |
+| Le contrôle « aucune de nos crates n'a de script de build sans justification dans son design » (règle écrite, DEC-094) | `core.md`, puis `crate-graph` |
+| La clé `paths` de la configuration de Cargo, que `crate-graph` ne voit pas | amendement de `docs/design/workspace.md`, lot d'outillage de P1 |
+| Dans un résultat de mesure, le champ `toolchain.linker` ne reflète pas un éditeur de liens passé par `-C linker=` ; la couleur des builds mesurés est laissée à l'environnement | amendement de `docs/design/workspace.md`, lot d'outillage de P1 ; les mesures se reprennent après |
+| Une option « enregistrer seulement quand un profileur est connecté » pour un build instrumenté | `core.md` ou amendement de `docs/design/workspace.md` |
+
+Plus loin, hors de P1 : le coût des verrous du client Tracy avec de vraies zones GPU (P2) ;
+la sélection du niveau de CPU et les chemins de sources du build livré (P7).
 
 ## Le socle commun : tout a une place (DEC-072)
 
@@ -50,7 +96,37 @@ calcule en scalaire, surtout en `f64`, sans voie SIMD en natif, et sans `unsafe`
 (`docs/regles/04-stack-imposee.md`, « Les maths »). `core.md` mesure les deux sur la
 machine de référence, boucle chaude par boucle chaude, et écrit laquelle sert où. Le
 résultat attendu n'est pas un compromis : le plus rapide là où la vitesse compte, le plus
-exact là où l'identité des résultats compte.
+exact là où l'identité des résultats compte. La vitesse ne suffit pas (DEC-102) : `core.md`
+dresse d'abord ce dont le moteur aura besoin en maths, chantiers à venir compris, et ce
+que chaque candidate offre ou non ; et il garde le choix réversible — le reste du moteur
+ne voit que l'interface de `t3dd_math`, et le design dit ce qu'un changement de
+bibliothèque toucherait.
+
+## Des modules que le projet choisit (DEC-101)
+
+Décision du mainteneur au lancement de P1 : chaque fonctionnalité du moteur est un module ;
+un projet choisit ses modules ; ce qu'il ne choisit pas n'est pas dans le jeu livré ; ce
+qu'il choisit mais éteint pendant le jeu ne coûte rien. Son exemple : un projet sans
+lumière indirecte ne l'embarque pas. Son complément : « il y a des modules actifs par
+défaut, pour ne pas avoir à tout activer à chaque nouveau projet ; on doit être
+intelligent ».
+
+Ce que les designs de P1 doivent établir, parce que tout le reste du moteur s'y pliera :
+
+| Design | Ce qu'il établit |
+|--------|------------------|
+| `core.md` | ce qui est le socle, toujours présent, et ce qui est un module au choix ; comment un projet déclare ses modules, par des données (EX-3) ; le jeu de modules actifs par défaut dans un nouveau projet, d'où l'auteur retire au lieu de tout activer ; comment le moteur aide — il dit quels modules pris ne servent à rien dans le projet, et lequel manque quand une scène en a besoin ; comment la façade du moteur n'assemble que les modules choisis, sans dépendre de ceux qui ne le sont pas ; l'ordre de démarrage tiré du graphe des modules présents (EX-4) ; le contrôle automatique qui prouve qu'un module non choisi n'est pas dans l'exécutable |
+| `ordonnanceur.md`, `frame.md`, `ecs.md` | un module éteint pendant le jeu n'a aucun système ordonnancé, ne prend aucune mémoire et ne fait aucun travail (D16) ; l'allumer et l'éteindre se fait par commande, sans redémarrer quand c'est possible, et le design dit quand ce ne l'est pas |
+| `commandes.md`, `reglages.md` | les commandes et les réglages d'un module absent n'existent pas dans le registre, et l'appelant reçoit une raison lisible ; ceux d'un module éteint existent et disent qu'il est éteint ; la liste des modules, leur état et ce qui les a allumés ou éteints se lisent par commande |
+| `scene.md` | ce que devient un document de scène qui nomme les composants d'un module que le projet n'a pas : rien n'est perdu en silence |
+
+Mesures : la taille d'un jeu livré avec et sans un module se publie en P7
+(`bench/build-application`) ; en P1, l'exemple `p1-simulation` montre qu'un module non
+choisi n'est pas lié, et qu'un module éteint ne coûte rien (C-5, scène immobile).
+
+Le moteur web de Trillion3D a des modules qu'on éteint
+(`docs/references/trillion3d-niveaux-de-rendu.md`, « Modules ») : une notion à connaître,
+pas un mécanisme à reprendre.
 
 ## Le document de scène (DEC-066)
 
@@ -148,7 +224,7 @@ coûte.
 |---------|------|----------|
 | C-1 build incrémental | outillage de P0 | première mesure avec du vrai code |
 | C-2 zéro allocation | `bench/alloc-frame` | test bloquant, pas seulement banc |
-| C-4 scaling 1→8 cœurs | `bench/ecs-scaling` | sur les 8 cœurs performance |
+| C-4 scaling 1→8 cœurs | `bench/ecs-scaling` | sur les cœurs performance de la machine de mesure du moment (8 sur le M2 Max) : le banc lit leur nombre sur la machine, il ne le suppose pas (DEC-105, DEC-148) |
 | C-5 scène immobile, côté CPU | `bench/scene-immobile-cpu` | seuil proposé dans `frame.md` |
 | C-8 couverture de commande | test de parité | 100 % |
 | C-9 couverture des réglages | test dédié | 100 % : chaque réglage a un défaut, des bornes, une description, et se lit et s'écrit par les trois surfaces |
@@ -170,28 +246,53 @@ document de scène, lancée, pilotée et interrogée entièrement par commandes.
   workers ;
 - commandes : lister les commandes, obtenir leur schéma, s'abonner aux événements.
 
-## Machine de référence
+## Machine de mesure du moment
 
-- 8 cœurs performance et 4 cœurs efficacité : décider ce que font les cœurs efficacité.
-- macOS n'expose pas d'épinglage strict des threads sur Apple Silicon : le placement
-  passe par les classes de qualité de service `[à vérifier]`.
+Faits de la machine de mesure (un MacBook Pro M2 Max), relus sur elle le 2026-11-17
+(`docs/specs/core-taches-threads.md`, 6.9, où chaque fait porte sa source : en-tête du SDK,
+page de manuel, ou constaté). Ce sont des faits de cette machine, pas des hypothèses du
+moteur : les designs les lisent au démarrage et ne supposent aucune machine (DEC-105), le
+moteur visant toutes les plateformes et tous les matériels à égalité (DEC-148) :
+
+- 8 cœurs performance et 4 cœurs efficacité : dire, par règle lue sur la machine, ce que font les cœurs d'un niveau plus économe (DEC-105).
+  Les cœurs performance forment deux groupes de 4 qui partagent chacun un cache L2 de
+  16 Mio ; les 4 cœurs efficacité partagent un L2 de 4 Mio ; le système n'annonce aucun
+  cache de niveau 3.
+- Les valeurs de cache se lisent par niveau de cœurs : les clés non qualifiées du système
+  donnent celles du niveau efficacité, et les nombres de cœurs non qualifiés mêlent les
+  deux niveaux.
+- macOS n'expose aucun épinglage strict des threads sur Apple Silicon (lu dans les
+  en-têtes et les manuels, pas essayé) : un thread peut migrer. Les classes de qualité de
+  service sont le seul levier documenté ; elles déclarent une intention (priorité,
+  latence, énergie), jamais un cœur. Leur effet sur le choix des cœurs performance ou
+  efficacité n'est écrit nulle part : il se mesure (sept mesures listées dans la spec).
+- Fixer la priorité d'un thread par l'interface POSIX lui retire sa classe de qualité de
+  service pour de bon : c'est l'un ou l'autre, par thread.
 - Ligne de cache de 128 octets ; pages de 16 Kio ; grandes pages probablement
-  indisponibles.
+  indisponibles (non relu).
 
 ## Points d'attention tirés des specs
 
 Constats de lecture d'Unreal que le design doit dépasser, pas contourner.
 
 **Mémoire**
-- Hors du rendu, l'allocateur global sert toutes les durées de vie, y compris les données
-  qui ne vivent qu'une frame. Le rendu, lui, utilise déjà un allocateur linéaire de frame :
-  c'est la barre à dépasser.
+- L'allocateur général est le défaut pour toutes les durées de vie, y compris les données
+  qui ne vivent qu'une frame. Des allocateurs de frame existent, concentrés dans le rendu
+  (de l'ordre de 600 usages comptés dans le texte) et plus rares ailleurs (de l'ordre de
+  140 dans le module du moteur : animation, réplication, mise à jour du monde), face à
+  plusieurs milliers de tableaux alloués sur le tas. La barre à dépasser est celle du
+  rendu : une durée de vie de frame qui a son allocateur partout, pas par endroits.
 - Le sort d'un tableau réutilisé à chaque frame dépend de l'opération employée : la
   remise à zéro qui garde la capacité ne libère rien, le vidage libère tout sans
-  condition, et seuls les retraits d'éléments appliquent les seuils de rétrécissement.
+  condition, et seuls les retraits d'éléments et la réduction de taille appliquent les
+  seuils de rétrécissement.
   Rien n'empêche de choisir la mauvaise.
 - Sur Mac, une grande allocation est un couple d'appels système, sans cache.
 - Le suivi mémoire par étiquette est absent des versions finales.
+- Un bloc de mémoire entièrement libre retourne au système tout de suite. Mais le vidage
+  des caches de mémoire (ceux des threads, ceux du recyclage) n'a lieu qu'à la fin d'une
+  purge du ramasse-miettes et aux changements de niveau ; rien ne réagit à la pression
+  mémoire du système, et aucune commande ne le déclenche.
 
 **Tâches**
 - Les threads nommés ont leurs propres files, en dehors de l'ordonnanceur : deux mondes
@@ -216,12 +317,18 @@ Constats de lecture d'Unreal que le design doit dépasser, pas contourner.
   fonction de tick.
 - Unreal recouvre déjà ses étages : par défaut le jeu a une frame d'avance sur le rendu,
   et le rendu sur la soumission au GPU. `frame.md` ne peut donc pas présenter le
-  recouvrement comme son gain. Ce qui est à dépasser : une profondeur fixe liée par des
-  jalons d'attente en fin de frame, des attentes qui se répercutent sur le pas de temps,
-  une simulation dont la cadence suit celle du rendu, une latence d'entrée de plusieurs
-  frames, pas de pas fixe par défaut pour le gameplay (il existe en option globale, et la
+  recouvrement comme son gain. Ce qui est à dépasser : des étages liés par des jalons
+  d'attente bloquants en fin de frame (la profondeur, elle, se règle), des attentes qui
+  se répercutent sur le pas de temps, une simulation dont la cadence suit celle du rendu,
+  une latence d'entrée de plus d'une frame d'après la lecture (elle n'est pas mesurée),
+  pas de pas fixe par défaut pour le gameplay (il existe en option globale, et la
   physique peut tourner à pas fixe à part). Le gain se montre sur C-6 et C-7.
-- Scène immobile : tout est quand même simulé, dessiné et synchronisé.
+- Scène immobile : tout ce qui est actif est simulé, dessiné et synchronisé à chaque
+  frame. Seul l'éditeur a des vues redessinées à la demande ; le jeu n'a rien d'équivalent.
+- Le marquage du ramasse-miettes n'est pas étalé par défaut : il se fait d'un bloc dans
+  une frame, environ une fois par minute en jeu ; seule la destruction est étalée. C'est
+  un pic de frame périodique, que `frame.md` et `core.md` n'ont pas le droit d'avoir.
+- Deux échéances égales n'ont pas d'ordre garanti (minuteries, mises à jour à intervalle).
 - Bien fait chez Unreal, donc barre à dépasser : les mises à jour de fin de frame ne traitent déjà que les composants
   modifiés.
 
@@ -232,6 +339,21 @@ Constats de lecture d'Unreal que le design doit dépasser, pas contourner.
 - Bien fait chez Unreal, donc barre à dépasser : les références faibles par index et numéro de série sont déjà des
   identifiants générationnels.
 - Unreal contourne son propre modèle objet avec Mass pour le volume : c'est un aveu utile.
+
+**Réseau et monde, pour `ecs.md` (D12)**
+- L'origine déplacée change la position stockée de tout objet à chaque déplacement de
+  l'origine : `ecs.md` tranche entre une position absolue en `f64` et une position
+  relative à une origine, et dit ce que le réseau en reçoit (les machines d'une même
+  partie partagent un repère d'origine zéro).
+- La détection de ce qui a changé dans un objet répliqué se fait par marquage explicite ou
+  par sondage, avec un masque par membre. La détection de changement de l'ECS doit
+  servir aussi la réplication, sans second mécanisme (`docs/specs/reseau.md`, flux 6,
+  EX-22 à EX-28).
+
+**Modules, pour `core.md`**
+- Unreal n'a aucun graphe d'ordre de démarrage : neuf phases jouées, à gros grain, et dans une
+  phase l'ordre vient de l'écriture d'un descripteur ou d'une table de hachage. Un module
+  qui a besoin d'un autre le charge lui-même (`docs/specs/modules-et-build.md`, §4.2).
 
 ## Déroulé
 
@@ -247,14 +369,21 @@ Constats de lecture d'Unreal que le design doit dépasser, pas contourner.
    évités », les techniques, la surface de commande, les alternatives rejetées, le
    découpage en lots.
 3. **Relecture de conformité** de chaque design.
-4. **STOP-design.** Statut `SOUMIS`, mise à jour de `ETAT.md`, arrêt.
-5. Après validation : **implémenter par lots**, un agent par lot, sans fichier partagé.
+4. **STOP-design.** Statut `SOUMIS`, mise à jour de `ETAT.md`, arrêt. Le mainteneur
+   répond aux questions des designs, puis valide chaque design **après ses bancs
+   préparatoires** (DEC-107) : bancs écrits, relus, mesurés un à un ; `[à mesurer]`
+   amendés par l'architecte ; design représenté avec ses résultats.
+5. Après validation : **implémenter par lots**, un agent par lot, sans fichier partagé. Le
+   code ne démarre pas partout dès la validation d'un design : `core-L0b` et `commandes-L1`
+   attendent les sept validations, et tout lot qui en dépend aussi (`docs/plan/P1-lots.md`,
+   §2.1, « Ce que chaque validation ouvre »).
 6. **Mesurer** : bancs, tests d'allocation, test de parité.
 7. **Rapport** `docs/rapports/RAPPORT-P1.md`, puis **STOP-chantier**.
 
 ## Terminé quand
 
-- [ ] Les sept designs portent `Statut : VALIDÉ`.
+- [ ] Les sept designs portent `Statut : VALIDÉ`, et l'amendement 1 de `docs/design/workspace.md`
+  (le lot d'outillage LT) est validé par le mainteneur.
 - [ ] Une scène s'enregistre, se recharge et redonne le même monde, test à l'appui.
 - [ ] C-2 et C-8 sont tenus par des tests bloquants ; C-4 et C-5 sont mesurés.
 - [ ] L'exemple tourne sans fenêtre et se pilote par commandes.

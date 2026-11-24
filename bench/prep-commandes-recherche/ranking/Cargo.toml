@@ -1,0 +1,43 @@
+# The ranking of the preparatory bench `prep-commandes-recherche` (README.md of the bench):
+# the reference loop of BM25 over a catalogue of commands, the words of a text, the
+# expansion of a query by a table of synonyms, and the fingerprint the bench writes. One
+# copy, read by the bench's command (the ranks) and by its measured program (the times): the
+# search that is timed is the search that is ranked.
+#
+# Standard library only. A project of its own, outside the engine's workspace (its own
+# `[workspace]` table).
+
+[package]
+name = "prep-commandes-recherche-ranking"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace]
+
+[dependencies]
+
+# The lints of the engine's workspace (root Cargo.toml), restated.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+# A dependency declared in [dependencies] or [build-dependencies] and never used is
+# refused when Cargo compiles every non-test target of this project (check, build,
+# clippy, test, or run without a target filter): the bench step of tools/check.sh
+# (clippy --all-targets) does. Cargo never checks [dev-dependencies].
+[lints.cargo]
+unused_dependencies = "deny"

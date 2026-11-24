@@ -57,6 +57,11 @@ déguisée, ni un design creux. C'est pour cela que tu relis.
 | Le système est-il dans l'éditeur ? | à partir de P3c, la section « Dans l'éditeur » manque ou ne dit ni le panneau, ni la crate, ni le lot ; une action du panneau n'a pas de commande |
 | Les seize défauts sont-ils traités ? | une ligne manque, un « oui » n'a pas de vérification, un « non » n'est pas justifié |
 | Les défauts locaux des specs ont-ils une réponse ? | un `<SYS>-F#` de gravité haute est ignoré |
+| Les études verrouillées sont-elles suivies ? | un design ignore une étude verrouillée de `docs/references/` : une recommandation retenue de `03-techniques-de-pointe.md` manque ou est contredite sans décision (DEC-150) |
+| Une machine est-elle prise pour la règle ? | Apple, la mémoire unifiée, une taille de page, une ligne de cache ou un nombre de cœurs est pris pour cas général ; un trait de la machine de mesure est supposé au lieu d'être lu au démarrage (DEC-148, DEC-105) |
+| La table des chemins est-elle là ? | un système qui dépend du matériel n'a pas sa table de chemins par capacité (une colonne par plateforme), ou un chemin est remis à plus tard parce qu'il ne s'exécute pas ici (DEC-142, DEC-148) |
+| Module au choix ou socle ? | le design ne dit pas si son système est un module au choix ou une partie du socle, s'il est actif par défaut, ce qu'il coûte éteint et ce qu'il pèse (DEC-101) |
+| Un seuil relatif est-il réintroduit ? | une règle de banc garde l'option en place sous un seuil relatif (10 %, 25 %) au lieu du bruit de DEC-103 ; les budgets absolus restent permis (DEC-130) |
 | Les exigences et questions des specs sont-elles reprises ? | un `EX-#` ou un `Q-#` n'a ni réponse ni renvoi |
 | Les techniques MUST sont-elles appliquées ? | une technique MUST du chantier manque sans être déclarée en écart |
 | La surface de commande est-elle complète ? | une action ou un état n'a pas de commande |
@@ -71,7 +76,7 @@ déguisée, ni un design creux. C'est pour cela que tu relis.
 
 | Question | Écart si… |
 |----------|-----------|
-| Le design est-il validé ? | le code précède la validation ; l'en-tête du design porte `AMENDÉ` sans nouvelle validation (le contrôle automatique le signale par un avertissement, il ne bloque pas) ; hors P0, que DEC-013 dispense |
+| Le design est-il validé ? | le code précède la validation ; l'en-tête du design porte `AMENDÉ` sans nouvelle validation (le contrôle automatique le refuse, DEC-087) ; hors P0, que DEC-013 dispense |
 | La livraison a-t-elle eu sa relecture complète ? | le code t'est confié sans le compte rendu de sa relecture complète ; des corrections de cette relecture ne sont pas committées sur la branche du lot ; l'auteur du code a fait la relecture lui-même (DEC-078) |
 | Le lot est-il sur sa branche ? | un commit ou une fusion de l'implémenteur sur `develop` ou sur `main` ; une fusion faite avant la relecture complète, la conformité ou les contrôles (DEC-079, DEC-089) ; un push fait par un autre que l'agent qui conduit le chantier, d'autre chose que `develop` (ou de `main` ailleurs qu'à la fin d'un chantier), d'une branche de lot, ou en force (DEC-085, DEC-089) ; `docs/plan/ETAT.md` modifié dans un arbre de lot (DEC-062) |
 | Le code suit-il le design ? | types publics, frontières ou dépendances diffèrent sans amendement validé |

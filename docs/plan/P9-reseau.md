@@ -8,6 +8,37 @@
 | **Porte** | **STOP-design**. |
 | **Dépend de** | P8b validé ; s'appuie sur P1 (ECS prévu pour la réplication), P5 (déterminisme), P6 (zones) |
 
+## Études d'entrée obligatoires (DEC-150)
+
+Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+
+| Étude | Ce qu'elle impose à ce chantier |
+|-------|--------------------------------|
+| `etude-p1-ecs.md` | `World::extract`, photo du monde, déterminisme entre architectures (T-ECS-5, T-ECS-6, T-ECS-8) |
+| `etude-p1-socle-memoire.md` | option `deterministic` pour le rejeu et le réseau (T-CPU-13) |
+| `etude-pnj-navigation.md` | réplication des PNJ proches un par un, foule ambiante par graine, pertinence sur l'index de cases (T-IA-8) |
+| `etude-physique.md` | retour en arrière limité aux îlots touchés, réplication des événements de destruction (T-PHY-6, T-PHY-13) |
+| `etude-animation.md` | réplication de la classe A d'état d'animation, foule par graine (T-ANI-14) |
+| `etude-usages-hors-jeu.md` | regard et mains jamais répliqués sans accord explicite (T-XR-6 ; DEC-184) |
+| `etude-audio.md` | événements de présentation à clé stable, aucun effet du son sur l'état de jeu, module audio absent du serveur dédié (T-AUD-14) |
+| `etude-monde-ouvert.md` | pertinence par clé de cellule, chargement daté, sauvegarde par écart côté serveur, « un serveur, des cellules » (T-MON-5, T-MON-15, T-MON-16 ; DEC-195, DEC-198) |
+| `etude-effets-visuels.md` | seuls les événements d'effet voyagent (type, temps daté, position, graine), jamais des particules ; aucune autorité des effets (T-EFX-27 ; DEC-202) |
+| `etude-code-de-jeu.md` | commandes d'intention et événements d'autorité sont ceux du réseau, capacités et inventaire sans clés de prédiction (resimulation du moteur), sauvegarde côté serveur au même format (T-JEU-11, T-JEU-17, T-JEU-21 ; DEC-205, DEC-137) |
+| `etude-export-web.md` | transport en interface, WebTransport d'abord, WebSocket en repli ; un navigateur est toujours client, jamais hôte (DEC-168) ; certificat par empreinte ; chemin 2 le réalise, chemin 1 : demande à Trillion3D (T-WEB-18, T-NON-66 ; DEC-215) |
+
+## Multijoueur par défaut (DEC-136)
+
+Une partie solo est une partie en réseau dont le réseau est éteint : un seul monde qui fait
+foi. Quand un joueur héberge, ou pour tester le multijoueur en local, un serveur qui fait foi
+et un client tournent dans le même processus, sans transport entre eux. La logique de jeu est la même
+en solo, sur un serveur et chez un client ; un jeu qui ne choisit pas le module réseau ne
+l'embarque pas, sans changer sa logique. P1 pose avant P9 le monde solo qui fait foi, le serveur et le client locaux, les
+commandes datées du pas et attribuées à un joueur, la photo du monde par pas et le retour en
+arrière, l'application d'un pas tout entière ou pas du tout, et le refus d'une écriture hors
+de l'autorité. Ce chantier y branche le transport, la pertinence, la priorité, la compression
+et la mesure, sans second mécanisme (D12). Le calcul identique sur toutes les machines reste
+une option du projet.
+
 ## Design et crates
 
 | Design | Contenu | Crates |
@@ -54,12 +85,14 @@ licences de toute la chaîne, ou retient un transport UDP à nous.
 Les mesures se font en local, sur la machine de référence, avec latence et perte
 simulées.
 
+Jouer entre plusieurs ordinateurs ne demande aucun serveur externe (DEC-168) : un joueur héberge sur sa machine (rôle `host`), les autres le rejoignent (rôle `join`) sur le réseau local, par découverte automatique ou par adresse, ou en connexion directe par internet. Le projet serveur P9b n'est requis que pour les serveurs dédiés. Ce chantier pose aussi le chargement daté d'un niveau, appliqué au même pas dans tous les mondes, qui sert à un joueur qui rejoint une partie en cours (DEC-169) ; P1 ne charge un niveau que dans une paire en pause.
+
 Exemple : `examples/p9-reseau` — un serveur et deux clients sans fenêtre, lancés et
 observés par commandes.
 
 ## Surface de commande minimale
 
-- session : héberger, rejoindre, quitter ; lister les connexions ;
+- session : héberger, rejoindre, quitter ; lister les connexions ; découvrir les parties du réseau local ;
 - réplication : lire ce qui est répliqué vers qui, les priorités, les zones d'intérêt ;
 - conditions réseau : simuler latence, gigue, perte ;
 - prédiction : lire les corrections appliquées, leur ampleur, leur fréquence ;

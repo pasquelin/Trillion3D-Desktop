@@ -1,0 +1,208 @@
+//! The errors of the core of the scheduler, each with its stable code of the domain `task`
+//! (§4, a closed list; lot L5 lists the whole domain). Small and `Copy`: an error never
+//! allocates.
+
+use core::fmt;
+
+use t3dd_base::{ErrorCode, HasErrorCode};
+use t3dd_topology::TopologyError;
+
+/// The codes the core of the scheduler gives; t3dd_topology declares
+/// `task.topology_invalid` and `task.class_refused`.
+pub mod codes {
+    use t3dd_base::ErrorCode;
+
+    t3dd_base::error_code!(
+        /// The reserve of tasks of fixed payload is full: the poster keeps the task.
+        pub POOL_FULL = "task.pool_full"
+    );
+    t3dd_base::error_code!(
+        /// The inbox of an attached thread is full: the poster keeps the task.
+        pub INBOX_FULL = "task.inbox_full"
+    );
+    t3dd_base::error_code!(
+        /// The global queue of the band is full: refused to the poster, never run on the
+        /// spot by a thread that does not serve the band.
+        pub QUEUE_FULL = "task.queue_full"
+    );
+    t3dd_base::error_code!(
+        /// A blocking task posted in a band of a frame.
+        pub BLOCKING_IN_FRAME_BAND = "task.blocking_in_frame_band"
+    );
+    t3dd_base::error_code!(
+        /// A blocking task where no worker of service exists (zero threads).
+        pub BLOCKING_WITHOUT_WORKER = "task.blocking_without_worker"
+    );
+    t3dd_base::error_code!(
+        /// The provider of threads could not start one.
+        pub THREAD_SPAWN_FAILED = "task.thread_spawn_failed"
+    );
+    t3dd_base::error_code!(
+        /// More threads than the scheduler keeps places for.
+        pub TOO_MANY_THREADS = "task.too_many_threads"
+    );
+    t3dd_base::error_code!(
+        /// The scheduler is stopping.
+        pub STOPPING = "task.stopping"
+    );
+    t3dd_base::error_code!(
+        /// What was asked does not exist on this platform.
+        pub UNSUPPORTED_ON_PLATFORM = "task.unsupported_on_platform"
+    );
+    t3dd_base::error_code!(
+        /// A wait from a worker, or from a task.
+        pub WAIT_ON_WORKER = "task.wait_on_worker"
+    );
+    t3dd_base::error_code!(
+        /// Another thread already waits for this task: one waiter per task.
+        pub WAIT_TAKEN = "task.wait_taken"
+    );
+
+    /// Every code this module declares.
+    pub static ALL: &[&ErrorCode] = &[
+        &POOL_FULL,
+        &INBOX_FULL,
+        &QUEUE_FULL,
+        &BLOCKING_IN_FRAME_BAND,
+        &BLOCKING_WITHOUT_WORKER,
+        &THREAD_SPAWN_FAILED,
+        &TOO_MANY_THREADS,
+        &STOPPING,
+        &UNSUPPORTED_ON_PLATFORM,
+        &WAIT_ON_WORKER,
+        &WAIT_TAKEN,
+    ];
+}
+
+/// What the scheduler refused.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum TaskError {
+    /// `task.pool_full`.
+    PoolFull,
+    /// `task.inbox_full`.
+    InboxFull,
+    /// `task.queue_full`.
+    QueueFull,
+    /// `task.blocking_in_frame_band`.
+    BlockingInFrameBand,
+    /// `task.blocking_without_worker`.
+    BlockingWithoutWorker,
+    /// `task.thread_spawn_failed`, with what the provider said.
+    ThreadSpawnFailed {
+        /// Why.
+        reason: &'static str,
+    },
+    /// `task.too_many_threads`: which places are all taken.
+    TooManyThreads {
+        /// The kind of place.
+        places: &'static str,
+    },
+    /// `task.stopping`.
+    Stopping,
+    /// `task.unsupported_on_platform`, with what.
+    UnsupportedOnPlatform {
+        /// What is missing.
+        what: &'static str,
+    },
+    /// `task.wait_on_worker`.
+    WaitOnWorker,
+    /// `task.wait_taken`.
+    WaitTaken,
+    /// The tags of memory are all taken (`memory.accounts_full`): the arenas of the
+    /// participants have none.
+    AccountsFull,
+    /// An error of the topology (`task.topology_invalid`, `task.class_refused`).
+    Topology(TopologyError),
+}
+
+impl HasErrorCode for TaskError {
+    fn code(&self) -> ErrorCode {
+        match self {
+            Self::PoolFull => codes::POOL_FULL,
+            Self::InboxFull => codes::INBOX_FULL,
+            Self::QueueFull => codes::QUEUE_FULL,
+            Self::BlockingInFrameBand => codes::BLOCKING_IN_FRAME_BAND,
+            Self::BlockingWithoutWorker => codes::BLOCKING_WITHOUT_WORKER,
+            Self::ThreadSpawnFailed { .. } => codes::THREAD_SPAWN_FAILED,
+            Self::TooManyThreads { .. } => codes::TOO_MANY_THREADS,
+            Self::Stopping => codes::STOPPING,
+            Self::UnsupportedOnPlatform { .. } => codes::UNSUPPORTED_ON_PLATFORM,
+            Self::WaitOnWorker => codes::WAIT_ON_WORKER,
+            Self::WaitTaken => codes::WAIT_TAKEN,
+            Self::AccountsFull => t3dd_alloc::codes::ACCOUNTS_FULL,
+            Self::Topology(error) => error.code(),
+        }
+    }
+}
+
+impl fmt::Display for TaskError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::PoolFull => f.write_str(
+                "the reserve of tasks is full (`task.fixed_task_slots`): keep the task and post it again at the next cycle",
+            ),
+            Self::InboxFull => f.write_str(
+                "the inbox of the attached thread is full (`task.attached_inbox_slots`): keep the task and post it again",
+            ),
+            Self::QueueFull => f.write_str(
+                "the global queue of the band is full (`task.global_queue_slots`): keep the task and post it again at the next cycle",
+            ),
+            Self::BlockingInFrameBand => f.write_str(
+                "a blocking task runs only in the bands `service` and `deferred`, never in a band of a frame",
+            ),
+            Self::BlockingWithoutWorker => f.write_str(
+                "a blocking task needs a worker of service, and there is none: where there is no thread, there is no synchronous input or output either",
+            ),
+            Self::ThreadSpawnFailed { reason } => {
+                write!(f, "the provider of threads could not start one: {reason}")
+            }
+            Self::TooManyThreads { places } => {
+                write!(f, "every place for {places} is taken")
+            }
+            Self::Stopping => f.write_str("the scheduler is stopping"),
+            Self::UnsupportedOnPlatform { what } => {
+                write!(f, "{what} does not exist on this platform")
+            }
+            Self::WaitOnWorker => f.write_str(
+                "a worker never waits: declare a dependency, a child or a milestone instead",
+            ),
+            Self::AccountsFull => f.write_str(
+                "every tag of memory is taken: the arenas of the participants have none",
+            ),
+            Self::WaitTaken => f.write_str(
+                "another thread already waits for this task: one waiter per task; ask `is_finished` instead",
+            ),
+            Self::Topology(error) => fmt::Display::fmt(error, f),
+        }
+    }
+}
+
+impl std::error::Error for TaskError {}
+
+impl From<TopologyError> for TaskError {
+    fn from(error: TopologyError) -> Self {
+        Self::Topology(error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::HasErrorCode;
+
+    use super::{TaskError, codes};
+
+    #[test]
+    fn codes_are_distinct_and_in_the_domain_task() {
+        for (at, code) in codes::ALL.iter().enumerate() {
+            assert_eq!(code.domain(), "task");
+            assert!(codes::ALL[at + 1..].iter().all(|other| other != code));
+        }
+        assert_eq!(TaskError::QueueFull.code(), codes::QUEUE_FULL);
+        assert!(
+            TaskError::BlockingWithoutWorker
+                .to_string()
+                .contains("no thread")
+        );
+    }
+}

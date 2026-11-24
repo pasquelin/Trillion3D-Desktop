@@ -1,6 +1,13 @@
-# Machine de référence
+# Machine de mesure
 
 > Résout `<MACHINE_REF>` du brief. Décision du mainteneur du 2026-11-16 (DEC-001).
+>
+> **Règle d'or (DEC-148, 2026-11-18) : cette machine n'est pas une référence.** Elle est la
+> machine de mesure du moment : les bancs y tournent, rien d'autre. Le moteur vise toutes
+> les plateformes et tous les matériels à égalité ; aucun design ne prend ses traits
+> (Apple, Metal, mémoire unifiée, pages de 16 Kio, 8 + 4 cœurs, un seul GPU) pour cas
+> général. Les tables ci-dessous disent ce qui se **mesure** ici, pas ce que le moteur
+> **vise**. Chaque nouvelle machine du mainteneur devient une machine de mesure de plus.
 
 ## Fiche
 
@@ -17,7 +24,7 @@
 | **API graphique** | Metal ; le système annonce Metal 4 |
 | **Ligne de cache** | 128 octets |
 | **Page mémoire** | 16 Kio |
-| **Outils** | Xcode 27.2 ; Rust stable 1.99.1 (`aarch64-apple-darwin`) ; Tracy 0.14.1, protocole 82 : interface (`tracy-profiler`), capture sans fenêtre (`tracy-capture`), export CSV (`tracy-csvexport`) |
+| **Outils** | Xcode 27.2 ; Rust stable 1.100.0 (`aarch64-apple-darwin`, DEC-118 ; 1.99.1 en P0) ; Tracy 0.14.1, protocole 82 : interface (`tracy-profiler`), capture sans fenêtre (`tracy-capture`), export CSV (`tracy-csvexport`) |
 
 Tracy est compilé depuis sa source, à la version que `tracy-client` embarque : l'interface
 et le programme instrumenté ne se connectent que s'ils parlent le même protocole. Quand
@@ -46,8 +53,10 @@ Apple est exécutable. Conséquences, à connaître avant tout design :
 
 ### Non mesurable ici
 
-Ces éléments restent dus par le brief pour leur plateforme. Ils sont **conçus** dans les
-designs, mais ni exécutés ni mesurés tant qu'aucune machine adaptée n'existe (DEC-047, DEC-048).
+Ces éléments restent dus par le brief pour leur plateforme. Ils sont **écrits** et compilés,
+validés en CI (par des pilotes logiciels quand ils existent), **bloqués et visibles** sans
+le matériel, et mesurés dès qu'une machine qui les porte existe (DEC-142, DEC-148 (5), qui
+remplace DEC-047) ; les rapports les écrivent « conçu sans être mesuré » d'ici là (DEC-048).
 
 | Élément du brief | Raison |
 |------------------|--------|
@@ -69,11 +78,11 @@ le design du chantier indiqué, documentation Apple à jour à l'appui.
 | Intention du brief | Sur cette machine | À confirmer en |
 |--------------------|-------------------|:---:|
 | Affinité des threads critiques | pas d'épinglage strict sur Apple Silicon ; classes de qualité de service, groupes de travail temps réel pour l'audio | P1 |
-| Un worker par cœur physique | 8 workers sur les cœurs performance ; rôle des 4 cœurs efficacité à décider | P1 |
+| Un worker par cœur physique | le nombre de workers se lit sur la machine et suit ses changements (DEC-105) ; ici, les 8 cœurs performance servent l'image, les 4 cœurs efficacité le travail de fond (DEC-108) | P1 |
 | Grandes pages | pages de 16 Kio, pas de grandes pages exposées | P1 |
 | Plusieurs files GPU avec timelines | plusieurs files de commandes sur un device, événements partagés | P2 |
 | Mode Mailbox | pas de mode nommé ainsi ; synchronisation d'affichage désactivable, lien d'affichage Metal | P2 |
-| Marqueurs Reflex | marqueurs du moteur + horodatage de présentation, capteur externe si disponible | P2 |
+| Marqueurs Reflex | marqueurs du moteur seuls + horodatage de présentation ; pas de capteur sur l'écran, la latence se publie comme latence mesurée par le moteur (DEC-157) | P2 |
 | Cache de pipelines sur disque | archives binaires de pipelines Metal | P2 |
 | RenderDoc | débogueur Metal de Xcode, Instruments | P2 |
 | Liaison rapide en dev (mold) | éditeur de liens Apple récent ou lld ; à mesurer | P0 |
@@ -130,4 +139,4 @@ transpose pas à une plateforme où le backend d'Unreal est complet.
 ## Si une seconde machine arrive
 
 Ajouter sa fiche ici, basculer les lignes concernées de « non mesurable » vers
-« mesurable », et revoir DEC-047 et DEC-048. Les rapports publient alors une colonne par machine.
+« mesurable » (DEC-148 (5), qui remplace DEC-047 ; DEC-048). Les rapports publient alors une colonne par machine.

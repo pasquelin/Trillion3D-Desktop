@@ -12,7 +12,7 @@ use super::{DEFAULT_BUILD_SUBDIRECTORY, Options};
 use crate::cli::{BUILD_DIR_OPTION, BUILD_TIME_COMMAND, OUTPUT_OPTION, TOOL_ALIAS};
 use crate::error::{Error, Result};
 use crate::process;
-use crate::workspace::Workspace;
+use crate::workspace::{MANIFEST, Workspace, repository_files};
 
 /// File that marks a directory as created by a measure. Only a directory that holds it,
 /// or an empty one, is ever taken over. It is written first and deleted last.
@@ -54,24 +54,48 @@ const TARGET_DIRECTORY: &str = "target";
 /// Directory, in the directory of a measure, of what each build printed.
 const LOG_DIRECTORY: &str = "logs";
 
-/// Root manifest of a workspace.
-const ROOT_MANIFEST: &str = "Cargo.toml";
+/// Directory, in the directory of a measure, of the working trees the measure `fresh-tree`
+/// makes, one a trial, each at a path of its own.
+const FRESH_DIRECTORY: &str = "fresh";
 
-/// The git command that lists, NUL-separated, every file git tracks or would track: what
-/// a copy of the workspace holds.
-const LIST_WORKSPACE_FILES: [&str; 5] = [
-    "ls-files",
-    "--cached",
-    "--others",
-    "--exclude-standard",
-    "-z",
-];
+/// What stands for the number of a trial in the path of its tree, as a result writes it.
+const TRIAL_NUMBER_PLACEHOLDER: &str = "<n>";
+
+/// A copy of the workspace a build builds: its directory, its root manifest, and where its
+/// build puts its files. Paths in the form results write them, like those of [`Layout`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Tree {
+    /// The copy of the workspace.
+    pub(super) workspace: PathBuf,
+    /// Its root manifest.
+    pub(super) manifest: PathBuf,
+    /// Where its builds put their files.
+    pub(super) target: PathBuf,
+}
+
+impl Tree {
+    /// The tree whose copy is `workspace` and whose builds go to `target`.
+    fn of(workspace: PathBuf, target: PathBuf) -> Self {
+        Self {
+            manifest: workspace.join(MANIFEST),
+            workspace,
+            target,
+        }
+    }
+}
 
 /// The text of a path, which results and command lines carry as text.
 pub(super) fn text_of(path: &Path) -> Result<&str> {
     path.to_str().ok_or_else(|| Error::NotUtf8 {
         origin: format!("the path `{}`", path.display()),
     })
+}
+
+/// The name under which the directory `directory` is deleted: renamed first, at once.
+fn deleting(directory: &Path) -> PathBuf {
+    let mut path = directory.as_os_str().to_owned();
+    path.push(DELETION_SUFFIX);
+    path.into()
 }
 
 /// `path` resolved: the longest part of it that exists, with symbolic links and `..`
@@ -284,55 +308,78 @@ pub(super) struct Layout {
     pub(super) measure: PathBuf,
     /// The copy of the workspace.
     pub(super) snapshot: PathBuf,
-    /// The root manifest of the copy.
-    pub(super) manifest: PathBuf,
     /// Where the measured builds put their files.
     pub(super) target: PathBuf,
     /// What each build printed.
     pub(super) logs: PathBuf,
+    /// Whether the build directory was absent or empty when the measure was planned: it then
+    /// receives the ignore file.
+    new_build_directory: bool,
 }
 
 impl Layout {
     /// Decides where the measure works, and makes the build directory exist, ignored by
-    /// git.
-    ///
-    /// A directory the tool creates, or finds empty, receives the ignore file. Any other
-    /// one is checked: in a git work tree, it is refused when git tracks or lists files
-    /// there, or does not ignore what a measure writes there.
+    /// git: [`Layout::plan`], then [`Layout::prepare`].
+    #[cfg(test)]
     pub(super) fn locate(workspace: &Workspace, start: &Path, options: &Options) -> Result<Self> {
+        let layout = Self::plan(workspace, start, options)?;
+        layout.prepare()?;
+        Ok(layout)
+    }
+
+    /// Decides where the measure works, writing nothing: what can refuse the build
+    /// directory is checked here. One that exists and is neither empty nor a measure's own is
+    /// checked: in a git work tree, it is refused when git tracks or lists files there, or
+    /// does not ignore what a measure writes there.
+    pub(super) fn plan(workspace: &Workspace, start: &Path, options: &Options) -> Result<Self> {
         let root = workspace.root.clone();
         let resolved_root = fs::canonicalize(&root).map_err(Error::io("resolve", &root))?;
         let given = match &options.build_directory {
             Some(directory) => start.join(directory),
             None => workspace.target_directory.join(DEFAULT_BUILD_SUBDIRECTORY),
         };
-        let fresh = matches!(Occupant::of(&given)?, Occupant::Absent | Occupant::Empty);
-        fs::create_dir_all(&given).map_err(Error::io("create directory", &given))?;
-        let resolved_build = fs::canonicalize(&given).map_err(Error::io("resolve", &given))?;
+        let not_text = |path: &Path| {
+            Error::Usage(format!(
+                "{BUILD_DIR_OPTION} `{}` is not text: a result writes it, as text",
+                path.display()
+            ))
+        };
+        if given.to_str().is_none() {
+            return Err(not_text(&given));
+        }
+        // A file where the directory, or one above it, would be: an option to correct.
+        if let Some(file) = given
+            .ancestors()
+            .find(|path| path.exists())
+            .filter(|path| !path.is_dir())
+        {
+            return Err(Error::Usage(format!(
+                "{BUILD_DIR_OPTION} `{}` goes through a file, `{}`: name a directory",
+                given.display(),
+                file.display()
+            )));
+        }
+        let new_build_directory =
+            matches!(Occupant::of(&given)?, Occupant::Absent | Occupant::Empty);
+        let resolved_build = resolve(&given).map_err(|reason| {
+            Error::Usage(format!("{BUILD_DIR_OPTION} `{}` {reason}", given.display()))
+        })?;
         let build = shown(&resolved_root, &given, &resolved_build);
         if build.as_os_str().is_empty() {
             return Err(Error::Usage(format!(
                 "{BUILD_DIR_OPTION} cannot be the workspace root: name a directory of its own"
             )));
         }
-        text_of(&build)?;
-        if fresh {
-            let ignore = resolved_build.join(IGNORE_FILE);
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&ignore)
-                .map_err(Error::io("create", &ignore))?;
-            file.write_all(IGNORE_TEXT.as_bytes())
-                .map_err(Error::io("write", &ignore))?;
-        } else {
+        if build.to_str().is_none() {
+            return Err(not_text(&build));
+        }
+        if !new_build_directory {
             check_existing(&resolved_build, &build, options)?;
         }
 
         let measure = build.join(options.measure.name());
         let snapshot = measure.join(SNAPSHOT_DIRECTORY);
         Ok(Self {
-            manifest: snapshot.join(ROOT_MANIFEST),
             target: measure.join(TARGET_DIRECTORY),
             logs: measure.join(LOG_DIRECTORY),
             snapshot,
@@ -341,7 +388,39 @@ impl Layout {
             root,
             resolved_root,
             resolved_build,
+            new_build_directory,
         })
+    }
+
+    /// Makes the build directory [`Layout::plan`] chose exist. A directory the tool creates,
+    /// or finds empty, receives the ignore file.
+    pub(super) fn prepare(&self) -> Result<()> {
+        let directory = &self.resolved_build;
+        fs::create_dir_all(directory).map_err(Error::io("create directory", directory))?;
+        if self.new_build_directory {
+            let ignore = directory.join(IGNORE_FILE);
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&ignore)
+                .map_err(Error::io("create", &ignore))?;
+            file.write_all(IGNORE_TEXT.as_bytes())
+                .map_err(Error::io("write", &ignore))?;
+        }
+        Ok(())
+    }
+
+    /// The directory of the measure and the name it takes while it is deleted, resolved as
+    /// the system will resolve them: what a run deletes when it starts.
+    pub(super) fn resolved_measure_directories(&self) -> [PathBuf; 2] {
+        let resolved = |path: PathBuf| fs::canonicalize(&path).unwrap_or(path);
+        let measure = self.resolved_build.join(
+            self.measure
+                .file_name()
+                .unwrap_or_else(|| self.measure.as_os_str()),
+        );
+        let deleted = deleting(&measure);
+        [resolved(measure), resolved(deleted)]
     }
 
     /// The workspace root, as Cargo names it.
@@ -352,6 +431,32 @@ impl Layout {
     /// The place on disk of a path of the layout.
     pub(super) fn path(&self, relative: &Path) -> PathBuf {
         self.root.join(relative)
+    }
+
+    /// The copy of the workspace every measure but `fresh-tree` builds, and its target.
+    pub(super) fn main_tree(&self) -> Tree {
+        Tree::of(self.snapshot.clone(), self.target.clone())
+    }
+
+    /// The working tree of the trial `index` of the measure `fresh-tree`: a path of its own,
+    /// never one a trial before it built.
+    pub(super) fn fresh_tree(&self, index: usize) -> Tree {
+        self.fresh_tree_named(&index.to_string())
+    }
+
+    /// The working tree of the trial `<n>`, as a result says where each trial builds.
+    pub(super) fn fresh_tree_pattern(&self) -> Tree {
+        self.fresh_tree_named(TRIAL_NUMBER_PLACEHOLDER)
+    }
+
+    fn fresh_tree_named(&self, trial: &str) -> Tree {
+        let trial = self.measure.join(FRESH_DIRECTORY).join(trial);
+        Tree::of(trial.join(SNAPSHOT_DIRECTORY), trial.join(TARGET_DIRECTORY))
+    }
+
+    /// The directory of the trial whose tree is `tree`, which [`Layout::fresh_tree`] made.
+    pub(super) fn trial_directory(&self, tree: &Tree) -> PathBuf {
+        self.path(tree.workspace.parent().unwrap_or(&tree.workspace))
     }
 
     /// Where the result goes, checked before anything is built: a result that cannot be
@@ -410,9 +515,7 @@ impl Layout {
 
     /// The name under which the directory of the measure is deleted.
     fn deletion_path(&self) -> PathBuf {
-        let mut path = self.path(&self.measure).into_os_string();
-        path.push(DELETION_SUFFIX);
-        path.into()
+        deleting(&self.path(&self.measure))
     }
 
     /// Makes the directory of the measure exist and hold nothing but its marker and the
@@ -458,7 +561,8 @@ impl Layout {
     /// logs, which say why it failed.
     pub(super) fn discard_builds(&self) -> Result<()> {
         remove_if_present(&self.path(&self.snapshot))?;
-        remove_if_present(&self.path(&self.target))
+        remove_if_present(&self.path(&self.target))?;
+        remove_if_present(&self.path(&self.measure.join(FRESH_DIRECTORY)))
     }
 
     /// Copies the workspace into the directory of the measure: every file git tracks or
@@ -469,7 +573,7 @@ impl Layout {
     /// wrote. The copy is what the measure builds and modifies; the working tree is only
     /// read.
     pub(super) fn snapshot(&self) -> Result<usize> {
-        let listing = process::capture(process::git(&self.root).args(LIST_WORKSPACE_FILES))?;
+        let listing = repository_files(&self.root)?;
         let destination_root = self.path(&self.snapshot);
         let mut created = BTreeSet::new();
         let mut copied = 0;
@@ -511,21 +615,52 @@ mod tests {
     use crate::build_time::fixture::{described, fixture, options};
     use crate::test_support::{self, TemporaryDirectory};
 
+    /// A build directory that is a file, or under one, or not text, is an option to correct
+    /// (status 2), refused before anything is written.
+    #[test]
+    fn refuses_a_build_directory_that_is_a_file_or_not_text() -> Result<()> {
+        let directory = TemporaryDirectory::create("layout-file")?;
+        directory.write("a-file", "")?;
+        let workspace = described(&directory)?;
+        for given in ["a-file", "a-file/below"] {
+            let mut options = options(Measure::Cold);
+            options.build_directory = Some(PathBuf::from(given));
+            let planned = Layout::plan(&workspace, directory.path(), &options);
+            assert!(
+                matches!(&planned, Err(Error::Usage(message)) if message.contains("goes through a file")),
+                "{given}: {planned:?}"
+            );
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt as _;
+            let mut options = options(Measure::Cold);
+            options.build_directory =
+                Some(PathBuf::from(std::ffi::OsStr::from_bytes(b"not-text-\xff")));
+            let planned = Layout::plan(&workspace, directory.path(), &options);
+            assert!(
+                matches!(&planned, Err(Error::Usage(message)) if message.contains("is not text")),
+                "{planned:?}"
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn places_a_measure_under_the_target_directory_by_default() -> Result<()> {
         let directory = TemporaryDirectory::create("layout-default")?;
-        let layout = Layout::locate(
-            &described(&directory)?,
-            directory.path(),
-            &options(Measure::Cold),
-        )?;
+        let workspace = described(&directory)?;
+        // Planned, nothing is written yet: the directory comes with the preparation.
+        let layout = Layout::plan(&workspace, directory.path(), &options(Measure::Cold))?;
+        assert!(!directory.path().join("target").exists());
+        layout.prepare()?;
         assert_eq!(
             layout.build,
             Path::new("target").join(DEFAULT_BUILD_SUBDIRECTORY)
         );
         assert_eq!(layout.measure, layout.build.join("cold"));
         assert_eq!(
-            layout.manifest,
+            layout.main_tree().manifest,
             layout.measure.join("workspace").join("Cargo.toml")
         );
         assert_eq!(layout.target, layout.measure.join("target"));
@@ -714,8 +849,16 @@ mod tests {
         )?;
         let held = layout.lock()?;
         match layout.lock() {
-            Err(Error::BuildDirectoryInUse { lock }) => {
-                assert!(lock.ends_with(LOCK_FILE), "{}", lock.display());
+            Err(error @ Error::BuildDirectoryInUse { .. }) => {
+                if let Error::BuildDirectoryInUse { lock } = &error {
+                    assert!(lock.ends_with(LOCK_FILE), "{}", lock.display());
+                }
+                // A refusal (3), its reason at the end of the message.
+                assert_eq!(error.exit_status(), crate::error::EXIT_REFUSED);
+                assert!(
+                    error.to_string().ends_with("(build_directory_in_use)"),
+                    "{error}"
+                );
             }
             other => panic!("expected the lock to be held, got {other:?}"),
         }

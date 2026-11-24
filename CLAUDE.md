@@ -13,6 +13,7 @@ Définis dans `.claude/agents/`. Chacun renvoie à son brief dans `docs/agents/`
 
 | Sous-agent | Rôle | Modèle |
 |------------|------|--------|
+| `recherche` | recherche et développement : l'état de l'art d'un sujet sur internet, une étude sourcée (DEC-140) | `sonnet` |
 | `lecteur-spec` | lit Unreal et écrit une spec ; lit Trillion3D et écrit une étude | `sonnet` |
 | `architecte` | écrit un design, que tu relis et contestes avant la porte | `opus` |
 | `implementeur` | code un lot d'un design validé | `opus` |
@@ -40,12 +41,13 @@ Définies dans `.claude/commands/`.
 | Commande | Effet |
 |----------|-------|
 | `/etat` | résume l'état du projet et la prochaine action possible |
-| `/chantier P#` | déroule l'étape suivante du chantier (P0 à P10, P3b, P3c, P6b, P8b), jusqu'à la prochaine porte |
+| `/chantier P#` | déroule l'étape suivante du chantier (P0 à P10, P3b, P3c, P3d, P6b, P6c, P6d, P6e, P8b, P8c, P9b, P9c, P11), jusqu'à la prochaine porte |
 | `/spec <systeme>` | relit ou complète une spec |
 | `/design <systeme>` | rédige un design |
 | `/implementer <design> <lot>` | implémente un lot d'un design validé |
 | `/mesurer P#` | lance les bancs et rédige le rapport |
 | `/conformite [fichier]` | contrôle de conformité |
+| `/recherche <sujet>` | étude de recherche et développement sur internet : l'état de l'art d'un sujet |
 
 `/full-review`, la relecture complète d'une livraison (DEC-078), n'est pas dans ce dépôt :
 c'est un skill du poste du mainteneur (`~/.claude/skills/full-review/`). S'il manque sur
@@ -58,6 +60,8 @@ la machine, dis-le et arrête-toi : une relecture « à la main » ne le remplac
 - Le source Unreal se lit, il ne se modifie pas ; son chemin est dans `.ue-ref/chemins.md`.
 - Trillion3D se lit, il ne se modifie pas ; son chemin est dans le même fichier.
 - Un seul banc à la fois sur la machine.
+- Jamais plus de cinq sous-agents en même temps (DEC-106) : tu comptes ceux qui tournent
+  avant d'en lancer ou d'en réveiller un ; au-delà de cinq, le suivant attend.
 - Tu conduis le chantier en autonomie (DEC-079) : tu committes sur `develop` ce qui s'y écrit
   (règles, plan, état, designs, rapports), tu fusionnes un lot dans `develop` dès qu'il a
   passé sa relecture complète, la conformité et les contrôles, puis tu lances le lot

@@ -44,9 +44,11 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 | Crate | Chantier | Design | Rôle |
 |-------|:---:|--------|------|
 | `t3dd_profiling` | P0 | `workspace.md` | Tracy CPU and GPU instrumentation wrappers. |
-| `t3dd_base` | P1 | `core.md` | Foundation types: generational handles, ids, time, errors and the log. |
+| `t3dd_base` | P1 | `core.md` | Foundation types: handles, ids, time, errors, module names and hosts. |
 | `t3dd_math` | P1 | `core.md` | Common maths for every crate: vectors, matrices, quaternions, 64-bit world positions, bounding volumes, rays, colour curves and seeded sequences. |
-| `t3dd_alloc` | P1 | `core.md` | Global allocator, per-frame arenas, typed pools, allocation-counting test allocator. |
+| `t3dd_alloc` | P1 | `core.md` | Global allocator, per-task arenas, typed pools, allocation-counting test allocator. |
+| `t3dd_collections` | P1 | `core.md` | Engine containers: hash maps, interned names, queues and rings, small containers and content hashes. |
+| `t3dd_journal` | P1 | `core.md` | Engine log, written without allocation or contention. |
 | `t3dd_topology` | P1 | `ordonnanceur.md` | CPU topology detection and placement of critical threads. |
 
 ### Couche 1 — Cœur
@@ -56,12 +58,13 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 | `t3dd_tasks` | P1 | `ordonnanceur.md` | Work-stealing task scheduler and per-frame dependency graph. |
 | `t3dd_ecs` | P1 | `ecs.md` | Archetype ECS with SoA storage, change detection and deferred structural commands. |
 | `t3dd_ecs_macros` | P1 | `ecs.md` | Derive macros for t3dd_ecs. |
-| `t3dd_reflect` | P1 | `ecs.md` | Compile-time reflection metadata, emitted only where tools need it. |
+| `t3dd_reflect` | P1 | `ecs.md` | Compile-time type descriptors and the one value reader and writer, in every build, the shipped game included; editor texts only with the descriptions option. |
 | `t3dd_reflect_macros` | P1 | `ecs.md` | Derive macros for t3dd_reflect. |
-| `t3dd_frame` | P1 | `frame.md` | Frame pipelining, fixed timestep and transform interpolation. |
+| `t3dd_frame` | P1 | `frame.md` | The frame loop: conductor, fixed-step simulation tracks, per-step publication and interpolation, sleep at rest. |
 | `t3dd_command` | P1 | `commandes.md` | Command registry: one declaration feeds the terminal, MCP and UTCP surfaces. |
 | `t3dd_command_macros` | P1 | `commandes.md` | Derive macros for t3dd_command. |
 | `t3dd_settings` | P1 | `reglages.md` | Settings registry: every tunable value is declared once with a default, bounds and a scope. |
+| `t3dd_settings_macros` | P1 | `reglages.md` | Derive macros for t3dd_settings. |
 | `t3dd_scene` | P1 | `scene.md` | Scene document: the editable source of truth, serialized through reflection and projected into the ECS. |
 
 ### Couche 2 — Plateforme et GPU
@@ -122,6 +125,7 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 | `t3dd_mcp` | P1 | `commandes.md` | MCP server generated from the command registry. |
 | `t3dd_utcp` | P1 | `commandes.md` | UTCP manual generated from the command registry. |
 | `t3dd_engine` | P1 | `core.md` | Engine facade assembling the runtime crates. |
+| `t3dd_project` | P1 | `core.md` | Tooling for a game project: module list, catalogue and presence proofs; never linked into a host. |
 | `t3dd_editor` | P3b | `editeur.md` | First editor built on t3dd_ui: 3D view, scene tree, inspector, undo, on-demand redraw, every action a command. |
 | `t3dd_import` | P4 | `assets.md` | Source asset import. |
 | `t3dd_cook` | P4 | `assets.md` | Incremental content-addressed cook and hot asset reload. |
@@ -135,12 +139,12 @@ Les rôles sont les descriptions des manifestes, en anglais comme le code.
 
 ## Par chantier
 
-62 crates.
+66 crates.
 
 | Chantier | Crates |
 |:---:|--------|
 | P0 | `t3dd_profiling` |
-| P1 | `t3dd_base`, `t3dd_math`, `t3dd_alloc`, `t3dd_topology`, `t3dd_tasks`, `t3dd_ecs`, `t3dd_ecs_macros`, `t3dd_reflect`, `t3dd_reflect_macros`, `t3dd_frame`, `t3dd_command`, `t3dd_command_macros`, `t3dd_settings`, `t3dd_scene`, `t3dd_cli`, `t3dd_mcp`, `t3dd_utcp`, `t3dd_engine` |
+| P1 | `t3dd_base`, `t3dd_math`, `t3dd_alloc`, `t3dd_collections`, `t3dd_journal`, `t3dd_topology`, `t3dd_tasks`, `t3dd_ecs`, `t3dd_ecs_macros`, `t3dd_reflect`, `t3dd_reflect_macros`, `t3dd_frame`, `t3dd_command`, `t3dd_command_macros`, `t3dd_settings`, `t3dd_settings_macros`, `t3dd_scene`, `t3dd_cli`, `t3dd_mcp`, `t3dd_utcp`, `t3dd_engine`, `t3dd_project` |
 | P2 | `t3dd_platform`, `t3dd_input`, `t3dd_gpu`, `t3dd_gpu_metal`, `t3dd_gpu_vulkan`, `t3dd_gpu_d3d12`, `t3dd_shader`, `t3dd_render_graph`, `t3dd_present` |
 | P3 | `t3dd_geometry`, `t3dd_renderer`, `t3dd_material`, `t3dd_lighting`, `t3dd_upscale`, `t3dd_render_levels` |
 | P3b | `t3dd_ui`, `t3dd_editor` |

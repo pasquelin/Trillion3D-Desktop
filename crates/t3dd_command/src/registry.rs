@@ -1,0 +1,1135 @@
+//! The registry (docs/design/commandes.md §3.2, §4): what the modules present in the project
+//! put in it at their step `declare`, frozen before the first frame, with its catalogue
+//! cached once. The directory of every module of the engine lets it answer `module_absent`
+//! without linking an absent module. Switching a module on or off changes only the state the
+//! gate reads, never the catalogue.
+
+use core::num::NonZeroUsize;
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::OnceLock;
+
+use t3dd_base::{HostKind, HostProfile, KnownModule, MonotonicClock, SessionSeed, TrackId};
+use t3dd_collections::{BoundedQueue, ContentHash, FastMap, FastSet};
+
+use crate::catalog::{self, Catalog, CatalogEntry};
+use crate::codes;
+use crate::decl::{
+    Capabilities, CommandDecl, CommandId, CommandRef, CommandSet, Effect, Entry, PlayKind, Scope,
+};
+use crate::envelope::Envelope;
+use crate::error::{CommandError, RegistrationError, built, refused};
+use crate::events::EventHub;
+use crate::gate::Confirmations;
+use crate::grammar::{
+    self, ceded_owner, check_command_name, check_topic_name, domain_of, is_core_domain,
+    is_tool_domain, reserved_owner,
+};
+use crate::jobs::{BackgroundRunner, JobTable};
+use crate::persist::{MemoryStorage, StorageBackend};
+use crate::play::{PlayLimits, PublishedPlayers, TimeBase, TimeBaseName};
+use crate::search::SearchIndex;
+use crate::settings::{CommandSettingsChanged, CommandSettingsValues, LiveSettings};
+
+/// Which output of the preparation of a shipped game this host is (DEC-113).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ShippedOutput {
+    /// A build of development.
+    Development,
+    /// The output "test": `link` present, off at launch, the texts kept.
+    Test,
+    /// The output "production": no `link`, no texts.
+    Production,
+}
+
+impl ShippedOutput {
+    /// The text form.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Development => "development",
+            Self::Test => "test",
+            Self::Production => "production",
+        }
+    }
+}
+
+/// What the host tells the registry when it builds it: its kind and profile, the output of
+/// its preparation, its capabilities, whether its calling thread may wait (false on the main
+/// thread of a browser; injected, never read from the settings here), the seed of the
+/// session, and the rate of steps of its tracks.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct HostFacts {
+    /// The kind of host.
+    pub kind: HostKind,
+    /// Its profile.
+    pub profile: HostProfile,
+    /// The output of its preparation.
+    pub output: ShippedOutput,
+    /// What it can do (no window, no GPU in a headless host).
+    pub capabilities: Capabilities,
+    /// The fact `host.caller_may_wait`: when false, every bounded wait is a null wait.
+    pub caller_may_wait: bool,
+    /// The seed of the identities created by commands (`id.session_seed`).
+    pub session_seed: SessionSeed,
+    /// The steps per second of a new track (`frame.sim.rate_hz`).
+    pub steps_per_second: u32,
+    /// The fingerprint of the project the host runs: a checkpoint of another project's
+    /// state never resumes.
+    pub project_fingerprint: u64,
+}
+
+/// Who owns a domain.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum DomainOwner {
+    /// The foundation or the tool.
+    Core,
+    /// A module present, by its rank.
+    Module(u16),
+}
+
+/// A module present in the registry, and whether it is on.
+pub(crate) struct ModuleState {
+    pub(crate) name: &'static str,
+    pub(crate) on: AtomicBool,
+}
+
+/// One command of the frozen registry.
+pub(crate) struct Command {
+    pub(crate) decl: &'static CommandDecl,
+    pub(crate) module: Option<u16>,
+    /// The generation of the catalogue it appeared in.
+    pub(crate) generation: u64,
+}
+
+/// The table of the tracks: a lock-free table that only grows, indexed by the number of the
+/// track; each segment is twice the previous one. Written when a track is born, in the
+/// service lot; read by the producers of calls without a lock.
+pub(crate) struct TrackSlots<T> {
+    segments: [OnceLock<Box<[OnceLock<T>]>>; TRACK_SEGMENTS],
+}
+
+/// The segments of the table of tracks: enough for every number of a `TrackId` (16 bits).
+const TRACK_SEGMENTS: usize = 17;
+
+impl<T> TrackSlots<T> {
+    fn new() -> Self {
+        Self {
+            segments: core::array::from_fn(|_| OnceLock::new()),
+        }
+    }
+
+    fn locate(index: usize) -> (usize, usize) {
+        let position = index + 1;
+        let segment = usize::try_from(usize::BITS - 1 - position.leading_zeros()).unwrap_or(0);
+        (segment, position - (1 << segment))
+    }
+
+    pub(crate) fn get(&self, index: usize) -> Option<&T> {
+        let (segment, offset) = Self::locate(index);
+        self.segments.get(segment)?.get()?.get(offset)?.get()
+    }
+
+    /// Every slot written, in the order of the numbers.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &T> {
+        self.segments
+            .iter()
+            .filter_map(OnceLock::get)
+            .flat_map(|slots| slots.iter().filter_map(OnceLock::get))
+    }
+
+    pub(crate) fn get_or_init(&self, index: usize, init: impl FnOnce() -> T) -> Option<&T> {
+        let (segment, offset) = Self::locate(index);
+        let slots = self
+            .segments
+            .get(segment)?
+            .get_or_init(|| (0..1_usize << segment).map(|_| OnceLock::new()).collect());
+        Some(slots.get(offset)?.get_or_init(init))
+    }
+}
+
+/// What the producers of calls reach of a track: its inbound queue, and the players it
+/// publishes.
+pub(crate) struct TrackInbound {
+    pub(crate) inbound: BoundedQueue<Box<Envelope>>,
+    pub(crate) open: AtomicBool,
+    pub(crate) players: PublishedPlayers,
+    pub(crate) gestures: crate::boundary::PublishedGestures,
+    pub(crate) next_tick: AtomicU64,
+    /// The bytes of the histories the track holds, published by its node S5: the process
+    /// total is their sum (`history.max_total_bytes`).
+    pub(crate) history_bytes: AtomicU64,
+    /// The reader of the record of the track, set at each opening; read by the commands
+    /// of the session, never by a frame.
+    pub(crate) record:
+        std::sync::Mutex<Option<t3dd_collections::RingReader<crate::record::CallRecordEntry>>>,
+}
+
+/// Counters of the registry, read by `command.status`.
+#[derive(Default)]
+pub(crate) struct Counters {
+    pub(crate) catalog_builds: AtomicU64,
+    pub(crate) deferred_by_budget: AtomicU64,
+    pub(crate) slow_commands: AtomicU64,
+    pub(crate) busy_refusals: AtomicU64,
+    /// Jobs the runner refused to take again: they stay running, never ended.
+    pub(crate) lost_jobs: AtomicU64,
+    /// The groups drawn, batches and gestures alike: one number names one group.
+    pub(crate) groups: AtomicU64,
+    /// The replays of scripts drawn: the number of the next run.
+    pub(crate) script_runs: AtomicU32,
+    /// The invocations given to jobs started where no caller's source is at hand.
+    pub(crate) job_invocations: AtomicU32,
+}
+
+/// The registry, frozen; its catalogue built once.
+///
+/// Its end does inputs and outputs: its folder of checkpoints, when it holds none, is
+/// erased with its lock file, at once, on the thread that drops it. The host drops it off a
+/// frame (at its own end, or when it replaces it), never on the thread of a frame.
+pub struct Registry {
+    pub(crate) commands: Box<[Command]>,
+    pub(crate) by_name: FastMap<&'static str, CommandId>,
+    pub(crate) modules: Box<[ModuleState]>,
+    pub(crate) directory: &'static [KnownModule],
+    pub(crate) catalog: Catalog,
+    pub(crate) search: SearchIndex,
+    pub(crate) live: LiveSettings,
+    pub(crate) host: HostFacts,
+    pub(crate) generation: u64,
+    pub(crate) tracks: TrackSlots<TrackInbound>,
+    pub(crate) outbound: BoundedQueue<Box<Envelope>>,
+    pub(crate) global_queue: BoundedQueue<Box<Envelope>>,
+    /// The envelopes delivered off the frame while the outbound queue was full: read after
+    /// it, never lost.
+    pub(crate) overflow: std::sync::Mutex<std::collections::VecDeque<Box<Envelope>>>,
+    /// How many envelopes wait in `overflow`: the endpoint takes its lock only then.
+    pub(crate) overflowed: core::sync::atomic::AtomicUsize,
+    /// Jobs asleep until a step of the main track: woken by its boundary.
+    pub(crate) sleepers: BoundedQueue<(crate::ids::JobId, TrackId, u64)>,
+    /// The jobs the runner refused to take again, waiting for the service to end them:
+    /// a place per job.
+    pub(crate) refused: BoundedQueue<Box<crate::jobs::SpawnRefused>>,
+    pub(crate) waker: OnceLock<Box<dyn OutboundWaker>>,
+    pub(crate) runner: OnceLock<Box<dyn BackgroundRunner>>,
+    pub(crate) storage: Box<dyn StorageBackend>,
+    pub(crate) time_bases: Box<[Box<dyn TimeBase>]>,
+    pub(crate) jobs: JobTable,
+    /// The token of the folder of its checkpoints, drawn at the freeze: its own.
+    pub(crate) checkpoint_token: String,
+    /// Its folders of checkpoints, their locks, the checkpoints its resumes read: touched
+    /// by jobs and callers, never by a frame.
+    pub(crate) checkpoint_folders: std::sync::Mutex<crate::jobs::CheckpointFolders>,
+    pub(crate) events: EventHub,
+    pub(crate) confirmations: Confirmations,
+    pub(crate) counters: Counters,
+    pub(crate) scripts: crate::scripts::ScriptInboxes,
+    /// The one source of identities of the session: each track takes a range of it at its
+    /// birth (§3.8.4).
+    pub(crate) session_ids: std::sync::Mutex<t3dd_base::IdSource>,
+    /// The reads node 1 plays, by number.
+    pub(crate) node1_reads: [Option<CommandId>; 2],
+    /// The commands by the address of their declaration: a command sent by a system is
+    /// found without hashing its name.
+    pub(crate) by_decl: FastMap<usize, CommandId>,
+    pub(crate) clock: MonotonicClock,
+    pub(crate) error_codes: Box<[t3dd_base::ErrorCode]>,
+    /// The rank of each code in `error_codes`, made at the freeze: one lookup, at a
+    /// boundary too.
+    pub(crate) code_ranks: FastMap<t3dd_base::ErrorCode, u32>,
+}
+
+/// The only thing the frame calls to tell the endpoint that envelopes wait: implemented by
+/// the entry point with the form kept (§3.1.1); lock-free, never allocates.
+pub trait OutboundWaker: Send + Sync {
+    /// Wakes the endpoint.
+    fn wake(&self);
+}
+
+/// Builds a registry: each module present adds its set at its step `declare`, then the
+/// facade freezes it before the first frame.
+pub struct RegistryBuilder {
+    directory: &'static [KnownModule],
+    settings: CommandSettingsValues,
+    host: HostFacts,
+    sets: Vec<&'static CommandSet>,
+    /// The names of the commands of `sets`: a name declared twice is refused at once.
+    names: FastSet<&'static str>,
+    /// The names of the topics of `sets`: a topic declared twice is refused at once.
+    topics: FastSet<&'static str>,
+    time_bases: Vec<Box<dyn TimeBase>>,
+    storage: Option<Box<dyn StorageBackend>>,
+    /// The registry this one replaces: its generation, and each name with its own.
+    previous: Option<(u64, Vec<(&'static str, u64)>)>,
+}
+
+impl RegistryBuilder {
+    /// A builder with the directory of every module of the engine, the values of the
+    /// settings of this crate, and the facts of the host.
+    pub fn new(
+        directory: &'static [KnownModule],
+        settings: &CommandSettingsValues,
+        host: HostFacts,
+    ) -> Self {
+        Self {
+            directory,
+            settings: settings.clone(),
+            host,
+            sets: Vec::new(),
+            names: FastSet::default(),
+            topics: FastSet::default(),
+            time_bases: Vec::new(),
+            storage: None,
+            previous: None,
+        }
+    }
+
+    /// The storage every file goes through; `MemoryStorage` when none is given.
+    pub fn with_storage(&mut self, storage: Box<dyn StorageBackend>) -> &mut Self {
+        self.storage = Some(storage);
+        self
+    }
+
+    /// The registry this one replaces (a reload): the commands new since it are of a new
+    /// generation, and a connection that saw the old one asks a person before calling them.
+    pub fn after(&mut self, previous: &Registry) -> &mut Self {
+        self.previous = Some((
+            previous.generation,
+            previous
+                .commands
+                .iter()
+                .map(|command| (command.decl.name, command.generation))
+                .collect(),
+        ));
+        self
+    }
+
+    /// Registers a time base (a sequence, an audio clock, a source of time codes).
+    pub fn add_time_base(&mut self, base: Box<dyn TimeBase>) -> Result<(), RegistrationError> {
+        let name = base.name();
+        if self.time_bases.iter().any(|known| known.name() == name) {
+            return Err(refused(
+                codes::NAME_DUPLICATE,
+                format!("the time base {} is registered twice", name.0),
+            ));
+        }
+        self.time_bases.push(base);
+        Ok(())
+    }
+
+    /// Adds the commands and topics of one module, or of the foundation, checking each
+    /// declaration against the rules of the registry.
+    pub fn add_set(&mut self, set: &'static CommandSet) -> Result<(), RegistrationError> {
+        let module = set.module.map(|module| module.0);
+        let extra = module
+            .and_then(|module| self.directory.iter().find(|known| known.name.0 == module))
+            .map_or(&[][..], |known| known.extra_domains);
+        if let Some(module) = module {
+            for domain in extra {
+                if reserved_owner(domain) != Some(module) {
+                    return Err(reserved(domain, module));
+                }
+            }
+        }
+        let mut names = FastSet::default();
+        for decl in set.commands {
+            check_name(decl.name, module, extra, self.host.kind)?;
+            check_decl(decl)?;
+            if self.names.contains(decl.name) || !names.insert(decl.name) {
+                return Err(refused(
+                    codes::NAME_DUPLICATE,
+                    format!("the command {} is declared twice", decl.name),
+                ));
+            }
+        }
+        let mut topics = FastSet::default();
+        for topic in set.topics {
+            check_topic_name(topic.name).map_err(|fault| {
+                refused(
+                    codes::NAME_INVALID,
+                    format!("the topic {}: {}", topic.name, fault.reason()),
+                )
+            })?;
+            check_owner(topic.name, module, extra, self.host.kind)?;
+            check_summary("topic", topic.name, topic.summary)?;
+            if self.topics.contains(topic.name) || !topics.insert(topic.name) {
+                return Err(refused(
+                    codes::NAME_DUPLICATE,
+                    format!("the topic {} is declared twice", topic.name),
+                ));
+            }
+        }
+        self.names.extend(names);
+        self.topics.extend(topics);
+        self.sets.push(set);
+        Ok(())
+    }
+
+    /// Freezes the registry: names sorted, domains owned once, catalogue and search index
+    /// built once.
+    pub fn freeze(self) -> Result<Registry, RegistrationError> {
+        let mut modules: Vec<ModuleState> = Vec::new();
+        let mut domains: FastMap<&'static str, DomainOwner> = FastMap::default();
+        let mut entries: Vec<(&'static CommandDecl, Option<u16>)> = Vec::new();
+        for set in &self.sets {
+            let owner = match set.module {
+                Some(module) => {
+                    let rank = match modules.iter().position(|known| known.name == module.0) {
+                        Some(rank) => rank,
+                        None => {
+                            modules.push(ModuleState {
+                                name: module.0,
+                                on: AtomicBool::new(true),
+                            });
+                            modules.len() - 1
+                        }
+                    };
+                    let rank = u16::try_from(rank).map_err(|_| {
+                        refused(codes::LIMIT_EXCEEDED, "more than 65 536 modules".to_owned())
+                    })?;
+                    DomainOwner::Module(rank)
+                }
+                None => DomainOwner::Core,
+            };
+            for decl in set.commands {
+                let domain = if ceded_owner(decl.name).is_some() {
+                    ""
+                } else {
+                    domain_of(decl.name)
+                };
+                if !domain.is_empty() {
+                    match domains.get(domain) {
+                        Some(known) if *known != owner => {
+                            return Err(refused(
+                                codes::DOMAIN_TAKEN,
+                                format!("the domain {domain} belongs to another module"),
+                            ));
+                        }
+                        _ => {
+                            domains.insert(domain, owner);
+                        }
+                    }
+                }
+                entries.push((
+                    decl,
+                    match owner {
+                        DomainOwner::Module(rank) => Some(rank),
+                        DomainOwner::Core => None,
+                    },
+                ));
+            }
+        }
+        entries.sort_by_key(|(decl, _)| decl.name);
+        let generation = self
+            .previous
+            .as_ref()
+            .map_or(1, |(generation, _)| generation + 1);
+        let commands: Box<[Command]> = entries
+            .iter()
+            .map(|(decl, module)| Command {
+                decl,
+                module: *module,
+                // A name already known keeps the generation it had; a new one takes this.
+                generation: self
+                    .previous
+                    .as_ref()
+                    .and_then(|(_, names)| {
+                        names
+                            .iter()
+                            .find(|(name, _)| *name == decl.name)
+                            .map(|(_, kept)| *kept)
+                    })
+                    .unwrap_or(generation),
+            })
+            .collect();
+        let mut by_name: FastMap<&'static str, CommandId> = FastMap::default();
+        for (rank, command) in commands.iter().enumerate() {
+            let id = CommandId(u32::try_from(rank).map_err(|_| {
+                refused(
+                    codes::LIMIT_EXCEEDED,
+                    "more commands than a rank holds".to_owned(),
+                )
+            })?);
+            by_name.insert(command.decl.name, id);
+        }
+        let module_names: Vec<&str> = modules.iter().map(|module| module.name).collect();
+        let catalog_entries: Vec<CatalogEntry<'_>> = commands
+            .iter()
+            .map(|command| CatalogEntry {
+                decl: command.decl,
+                module: command
+                    .module
+                    .and_then(|rank| modules.get(usize::from(rank)))
+                    .map(|module| module.name),
+            })
+            .collect();
+        let catalog = catalog::build(&catalog_entries, &module_names);
+        let documents: Vec<[&str; 4]> = commands
+            .iter()
+            .map(|command| {
+                let decl = command.decl;
+                [
+                    decl.name,
+                    decl.summary,
+                    decl.details,
+                    decl.examples.first().map_or("", |example| example.args),
+                ]
+            })
+            .collect();
+        let search = SearchIndex::build(&documents, &self.settings.search);
+        let mut error_codes: Vec<t3dd_base::ErrorCode> =
+            codes::ALL.iter().map(|code| **code).collect();
+        for command in &commands {
+            for code in command.decl.errors {
+                if !error_codes.contains(code) {
+                    error_codes.push(**code);
+                }
+            }
+        }
+        let outbound_capacity = capacity(self.settings.outbound_capacity);
+        let job_slots = self
+            .settings
+            .job_max_running
+            .saturating_add(self.settings.job_finished_kept);
+        let node1_reads = crate::commands::NODE1_READS.map(|name| by_name.get(name).copied());
+        let by_decl = commands
+            .iter()
+            .enumerate()
+            .filter_map(|(rank, command)| {
+                Some((decl_key(command.decl), CommandId(u32::try_from(rank).ok()?)))
+            })
+            .collect();
+        let storage: Box<dyn StorageBackend> = self
+            .storage
+            .unwrap_or_else(|| Box::new(MemoryStorage::new()));
+        // The folder of its checkpoints, its lock created held now, before any job.
+        let checkpoint_token = format!("{:032x}", crate::persist::fresh_token());
+        let checkpoint_folders = std::sync::Mutex::new(crate::jobs::CheckpointFolders::at_freeze(
+            storage.as_ref(),
+            &checkpoint_token,
+        ));
+        let registry = Registry {
+            commands,
+            by_name,
+            modules: modules.into_boxed_slice(),
+            directory: self.directory,
+            catalog,
+            search,
+            live: LiveSettings::new(&self.settings),
+            host: self.host,
+            generation,
+            tracks: TrackSlots::new(),
+            outbound: BoundedQueue::new(outbound_capacity),
+            global_queue: BoundedQueue::new(capacity(self.settings.inbound_capacity)),
+            sleepers: BoundedQueue::new(capacity(self.settings.job_max_running)),
+            refused: BoundedQueue::new(capacity(self.settings.job_max_running)),
+            overflow: std::sync::Mutex::new(std::collections::VecDeque::new()),
+            overflowed: core::sync::atomic::AtomicUsize::new(0),
+            waker: OnceLock::new(),
+            runner: OnceLock::new(),
+            storage,
+            time_bases: self.time_bases.into_boxed_slice(),
+            jobs: JobTable::new(job_slots),
+            checkpoint_token,
+            checkpoint_folders,
+            events: EventHub::new(self.sets.iter().flat_map(|set| set.topics.iter().copied())),
+            confirmations: Confirmations::new(self.settings.confirmation_max_pending),
+            counters: Counters::default(),
+            scripts: crate::scripts::ScriptInboxes::default(),
+            session_ids: std::sync::Mutex::new(
+                t3dd_base::IdSource::new(self.host.session_seed, 0)
+                    .map_err(|error| refused(codes::DECLARATION_INVALID, error.to_string()))?,
+            ),
+            node1_reads,
+            by_decl,
+            clock: MonotonicClock::start(),
+            code_ranks: error_codes
+                .iter()
+                .enumerate()
+                .filter_map(|(rank, code)| Some((*code, u32::try_from(rank).ok()?)))
+                .collect(),
+            error_codes: error_codes.into_boxed_slice(),
+        };
+        registry
+            .counters
+            .catalog_builds
+            .fetch_add(1, Ordering::Relaxed);
+        // What registries gone left with nothing to resume, harvested before any job.
+        registry.harvest_at_freeze();
+        Ok(registry)
+    }
+}
+
+impl Drop for Registry {
+    /// Its folder of checkpoints, when it holds none, goes with it: inputs and outputs, at
+    /// once, on the thread that drops it, never the thread of a frame.
+    fn drop(&mut self) {
+        self.close_checkpoint_folder();
+    }
+}
+
+/// The ranks of identities each track takes from the source of the session at its birth:
+/// a bound of structure (a track does not create 2⁴⁰ objects), not of behaviour.
+const TRACK_ID_RANGE: u64 = 1 << 40;
+
+/// The key of a declaration: its address, the same for its life.
+pub(crate) fn decl_key(decl: &'static CommandDecl) -> usize {
+    core::ptr::from_ref(decl).addr()
+}
+
+impl Registry {
+    /// The range of identities of a track born now: taken from the source of the session,
+    /// in the order the tracks are born.
+    pub(crate) fn track_ids(&self) -> Option<t3dd_base::IdSource> {
+        let mut ids = self.session_ids.lock().ok()?;
+        (ids.remaining() >= TRACK_ID_RANGE).then(|| ids.split(TRACK_ID_RANGE))
+    }
+
+    /// The command of a declaration, by its address.
+    pub(crate) fn find_decl(&self, decl: &'static CommandDecl) -> Option<CommandId> {
+        self.by_decl.get(&decl_key(decl)).copied()
+    }
+}
+
+/// A capacity of at least one.
+pub(crate) fn capacity(count: u32) -> NonZeroUsize {
+    NonZeroUsize::new(usize::try_from(count).unwrap_or(1)).unwrap_or(NonZeroUsize::MIN)
+}
+
+/// The refusal of a reserved domain taken by another module.
+fn reserved(domain: &str, module: &str) -> RegistrationError {
+    let owner = reserved_owner(domain).unwrap_or("none");
+    refused(
+        codes::DOMAIN_RESERVED,
+        format!("the domain {domain} is reserved to the module {owner}; {module} may not take it"),
+    )
+}
+
+/// Checks the grammar and the owner of a command's name.
+fn check_name(
+    name: &'static str,
+    module: Option<&'static str>,
+    extra: &[&str],
+    host: HostKind,
+) -> Result<(), RegistrationError> {
+    check_command_name(name).map_err(|fault| {
+        let code = match fault {
+            grammar::NameFault::Verb => codes::VERB_UNKNOWN,
+            _ => codes::NAME_INVALID,
+        };
+        refused(code, format!("the command {name}: {}", fault.reason()))
+    })?;
+    check_owner(name, module, extra, host)
+}
+
+/// Checks that `module` (the foundation when `None`) may declare a name of this domain.
+fn check_owner(
+    name: &'static str,
+    module: Option<&'static str>,
+    extra: &[&str],
+    host: HostKind,
+) -> Result<(), RegistrationError> {
+    let domain = domain_of(name);
+    if let Some((subdomain, owner)) = ceded_owner(name) {
+        return if module == Some(owner) {
+            Ok(())
+        } else {
+            Err(refused(
+                codes::SUBDOMAIN_CEDED,
+                format!("the subdomain {subdomain} is ceded to the module {owner}"),
+            ))
+        };
+    }
+    match module {
+        None => {
+            let allowed =
+                is_core_domain(domain) || (host == HostKind::Tool && is_tool_domain(domain));
+            if allowed {
+                Ok(())
+            } else {
+                Err(refused(
+                    codes::DOMAIN_TAKEN,
+                    format!("the foundation declares only its domains, not {domain}"),
+                ))
+            }
+        }
+        Some(module) => {
+            if is_core_domain(domain) || is_tool_domain(domain) {
+                let code = if domain == "world" && module == "world" {
+                    codes::DOMAIN_RESERVED
+                } else {
+                    codes::DOMAIN_TAKEN
+                };
+                return Err(refused(
+                    code,
+                    format!(
+                        "the domain {domain} belongs to the foundation; the module {module} may not take it"
+                    ),
+                ));
+            }
+            if let Some(owner) = reserved_owner(domain) {
+                if owner != module {
+                    return Err(reserved(domain, module));
+                }
+                return Ok(());
+            }
+            if domain == module || extra.contains(&domain) {
+                Ok(())
+            } else {
+                Err(refused(
+                    codes::DOMAIN_TAKEN,
+                    format!("the module {module} declares the domain of its name, not {domain}"),
+                ))
+            }
+        }
+    }
+}
+
+/// Checks the summary of the `what` (a command or a topic) `name` against its bound.
+fn check_summary(what: &str, name: &str, summary: &str) -> Result<(), RegistrationError> {
+    if summary.is_empty() || summary.chars().count() > grammar::SUMMARY_MAX_CHARS {
+        return Err(refused(
+            codes::DECLARATION_INVALID,
+            format!(
+                "the {what} {name}: its summary is one line of 1 to {} characters",
+                grammar::SUMMARY_MAX_CHARS
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Checks a declaration against the rules of the registry.
+fn check_decl(decl: &'static CommandDecl) -> Result<(), RegistrationError> {
+    let invalid = |reason: &str| {
+        refused(
+            codes::DECLARATION_INVALID,
+            format!("the command {}: {reason}", decl.name),
+        )
+    };
+    check_summary("command", decl.name, decl.summary)?;
+    if !decl.details.is_empty() && decl.details == decl.summary {
+        return Err(invalid("its details say more than its summary"));
+    }
+    if decl.destructive && decl.effect() != crate::decl::Effect::External {
+        return Err(invalid(
+            "only an external command is declared destructive; a destroy command always is",
+        ));
+    }
+    if matches!(decl.entry, crate::decl::Entry::Edit(_))
+        && decl.phase == crate::decl::Phase::Immediate
+    {
+        return Err(invalid(
+            "an edit is applied at the boundary of its track, which holds the documents",
+        ));
+    }
+    if decl.apply.is_some() {
+        match decl.entry {
+            Entry::Background {
+                effect: Effect::Edit | Effect::Persist | Effect::Destroy,
+                ..
+            } => {}
+            Entry::Background { .. } => {
+                return Err(invalid(
+                    "the end applied at the boundary changes a document: the job is of class \
+                     edit, persist or destroy",
+                ));
+            }
+            _ => {
+                return Err(invalid(
+                    "the end applied at a boundary or in the service lot is the end of a \
+                     background job",
+                ));
+            }
+        }
+    }
+    if decl.args.default_value.is_none() {
+        return Err(invalid("its arguments have no starting value"));
+    }
+    // The argument `phase` of a gesture, `begin`, `update`, `end` in this order: the ranks
+    // the boundary reads (amendment 23 point 2).
+    if decl.gesture.is_some()
+        && !decl
+            .args
+            .fields
+            .iter()
+            .find(|field| field.name == grammar::GESTURE_PHASE_FIELD)
+            .is_some_and(|field| grammar::is_gesture_phase(field.type_desc()))
+    {
+        return Err(invalid(
+            "a gesture command takes an argument `phase`, a choice of `begin`, `update` and \
+             `end`, in this order, which opens, feeds and closes its gesture",
+        ));
+    }
+    if decl.result.default_value.is_none() {
+        return Err(invalid("its result has no starting value"));
+    }
+    if decl.effect() != Effect::Observe && decl.plan.is_none() {
+        return Err(invalid(
+            "a command that changes something has a plan for its dry run",
+        ));
+    }
+    let is_play = matches!(decl.entry, Entry::Play(_));
+    if is_play != (decl.play == PlayKind::Input) {
+        return Err(invalid(
+            "a game action has the entry of a game action, and only it",
+        ));
+    }
+    if decl.play == PlayKind::Input {
+        if decl.scope != Scope::Track
+            || decl.phase != crate::decl::Phase::FrameBoundary
+            || !decl.alloc_free
+            || decl.undo != crate::decl::UndoKind::None
+        {
+            return Err(invalid(
+                "a game action is of scope track, applied at the boundary, allocation-free and never undone",
+            ));
+        }
+        if has_path_argument(decl.args, 0) {
+            return Err(refused(
+                codes::PATH_IN_PLAY_INPUT,
+                format!(
+                    "the game action {} takes a path; a sound plays by a named event, never by a path",
+                    decl.name
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The deepest the search for a path goes into nested types: a recursive type stops there.
+const PATH_SEARCH_DEPTH_MAX: usize = 32;
+
+/// Whether the arguments take a path: a field flagged `FieldFlags::PATH`, at any depth
+/// (in a nested structure, a variant, an item of a list or an optional value).
+fn has_path_argument(desc: &'static t3dd_reflect::TypeDesc, depth: usize) -> bool {
+    if depth > PATH_SEARCH_DEPTH_MAX {
+        return false;
+    }
+    // The first level, by the rule the macros of the commands check at compile time.
+    if grammar::takes_path_at_first_level(desc) {
+        return true;
+    }
+    let deeper =
+        |field: &'static t3dd_reflect::FieldDesc| has_path_argument(field.type_desc(), depth + 1);
+    desc.fields.iter().any(deeper)
+        || desc
+            .variants
+            .iter()
+            .any(|variant| variant.fields.iter().any(deeper))
+        || desc
+            .item()
+            .is_some_and(|item| item.flags.contains(t3dd_reflect::FieldFlags::PATH) || deeper(item))
+}
+
+impl Registry {
+    /// The command of `name`.
+    pub fn find(&self, name: &str) -> Option<CommandId> {
+        self.by_name.get(name).copied()
+    }
+
+    /// The declaration of a command.
+    pub fn decl(&self, id: CommandId) -> Option<&'static CommandDecl> {
+        self.commands.get(id.index()).map(|command| command.decl)
+    }
+
+    /// Resolves a reference of the interface by name, at this generation:
+    /// `command.ref_dangling` when its command is gone.
+    pub fn resolve(&self, reference: &CommandRef) -> Result<CommandId, CommandError> {
+        self.find(reference.name).ok_or_else(|| {
+            CommandError::built(
+                codes::REF_DANGLING,
+                &crate::error::BUILT,
+                format!(
+                    "the reference to {} names no command of this catalogue",
+                    reference.name
+                ),
+                vec![(
+                    "name",
+                    t3dd_base::BuiltDetail::Text(reference.name.to_owned()),
+                )],
+            )
+        })
+    }
+
+    /// The number of commands.
+    pub fn len(&self) -> usize {
+        self.commands.len()
+    }
+
+    /// Whether the registry holds no command.
+    pub fn is_empty(&self) -> bool {
+        self.commands.is_empty()
+    }
+
+    /// The declarations, in the order of their names.
+    pub fn decls(&self) -> impl Iterator<Item = &'static CommandDecl> + '_ {
+        self.commands.iter().map(|command| command.decl)
+    }
+
+    /// The module of a command, by name.
+    pub fn module_of(&self, id: CommandId) -> Option<&'static str> {
+        self.module_state(id).map(|module| module.name)
+    }
+
+    /// The module of a command and its state, when it belongs to one.
+    pub(crate) fn module_state(&self, id: CommandId) -> Option<&ModuleState> {
+        let rank = self.commands.get(id.index())?.module?;
+        self.modules.get(usize::from(rank))
+    }
+
+    /// The catalogue, as bytes built once.
+    pub fn catalog(&self) -> &Catalog {
+        &self.catalog
+    }
+
+    /// The description of `name`: bytes already made.
+    pub fn describe(&self, name: &str) -> Result<&[u8], CommandError> {
+        let id = self.find(name).ok_or_else(|| self.unknown(name))?;
+        self.catalog
+            .describe
+            .get(id.index())
+            .map(Vec::as_slice)
+            .ok_or_else(|| self.unknown(name))
+    }
+
+    /// The fingerprint of the catalogue.
+    pub fn fingerprint(&self) -> ContentHash {
+        self.catalog.fingerprint
+    }
+
+    /// The generation of the catalogue: one more at each reload.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// The facts of the host.
+    pub fn host(&self) -> &HostFacts {
+        &self.host
+    }
+
+    /// How many times the catalogue was built: once, after the freeze.
+    pub fn catalog_builds(&self) -> u64 {
+        self.counters.catalog_builds.load(Ordering::Relaxed)
+    }
+
+    /// Switches a module present on or off: only the state the gate reads changes.
+    pub fn set_module_on(&self, module: &str, on: bool) -> bool {
+        match self.modules.iter().find(|state| state.name == module) {
+            Some(state) => {
+                state.on.store(on, Ordering::Release);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Whether a module present is on.
+    pub fn module_on(&self, module: &str) -> Option<bool> {
+        self.modules
+            .iter()
+            .find(|state| state.name == module)
+            .map(|state| state.on.load(Ordering::Acquire))
+    }
+
+    /// The modules present, in the order they entered.
+    pub fn modules(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.modules.iter().map(|module| module.name)
+    }
+
+    /// Applies a new version of the settings of this crate, from node S3 of the service lot:
+    /// atomic words and cells of paths, never an allocation. The path fields refused
+    /// (`PathRefusal`: too long, or not text), which keep their value: the declaration
+    /// refuses them at their write (`PathRefusal::check`), this says one that passed it.
+    pub fn apply_settings(
+        &self,
+        values: &CommandSettingsValues,
+        changed: &CommandSettingsChanged,
+    ) -> CommandSettingsChanged {
+        self.live.apply(values, *changed)
+    }
+
+    /// Installs the waker of the endpoint, once.
+    pub fn set_waker(&self, waker: Box<dyn OutboundWaker>) -> bool {
+        self.waker.set(waker).is_ok()
+    }
+
+    /// Installs the runner of background jobs, once (the facade, over the scheduler).
+    pub fn set_runner(&self, runner: Box<dyn BackgroundRunner>) -> bool {
+        self.runner.set(runner).is_ok()
+    }
+
+    /// The storage every file goes through.
+    pub fn storage(&self) -> &dyn StorageBackend {
+        self.storage.as_ref()
+    }
+
+    /// The time base registered under `name`.
+    pub fn time_base(
+        &self,
+        name: TimeBaseName,
+    ) -> Option<(crate::play::TimeBaseIndex, &dyn TimeBase)> {
+        self.time_bases
+            .iter()
+            .enumerate()
+            .find(|(_, base)| base.name() == name)
+            .and_then(|(rank, base)| {
+                u16::try_from(rank)
+                    .ok()
+                    .map(|rank| (crate::play::TimeBaseIndex(rank), base.as_ref()))
+            })
+    }
+
+    /// The registered time bases.
+    pub fn time_bases(&self) -> impl Iterator<Item = &dyn TimeBase> + '_ {
+        self.time_bases.iter().map(|base| base.as_ref())
+    }
+
+    /// The inbound side of a track, when it is open.
+    pub(crate) fn track(&self, track: TrackId) -> Option<&TrackInbound> {
+        self.tracks
+            .get(usize::from(track.to_raw()))
+            .filter(|inbound| inbound.open.load(Ordering::Acquire))
+    }
+
+    /// Opens the inbound side of a track, when it is born.
+    pub(crate) fn open_inbound(
+        &self,
+        track: TrackId,
+        limits: &PlayLimits,
+    ) -> Option<&TrackInbound> {
+        let inbound_capacity = LiveSettings::get(&self.live.inbound_capacity);
+        let inbound = self
+            .tracks
+            .get_or_init(usize::from(track.to_raw()), || TrackInbound {
+                inbound: BoundedQueue::new(capacity(inbound_capacity)),
+                open: AtomicBool::new(false),
+                players: PublishedPlayers::new(limits.max_players),
+                gestures: crate::boundary::PublishedGestures::new(),
+                next_tick: AtomicU64::new(0),
+                record: std::sync::Mutex::new(None),
+                history_bytes: AtomicU64::new(0),
+            })?;
+        inbound.open.store(true, Ordering::Release);
+        Some(inbound)
+    }
+
+    /// The error of an unknown name: `module_absent` when a module of the directory owns
+    /// its domain, `unknown_command` with the near names otherwise.
+    pub(crate) fn unknown(&self, name: &str) -> CommandError {
+        let domain = domain_of(name);
+        let absent = self
+            .directory
+            .iter()
+            .find(|known| known.name.0 == domain || known.extra_domains.contains(&domain));
+        if let Some(known) = absent
+            && self.module_on(known.name.0).is_none()
+        {
+            return CommandError::built(
+                codes::MODULE_ABSENT,
+                &MODULE_ABSENT,
+                format!(
+                    "the commands {domain}.* come from the module {module}, which this project does not take; add it to the modules of the project, then rebuild",
+                    module = known.name.0
+                ),
+                vec![(
+                    "module",
+                    t3dd_base::BuiltDetail::Text(known.name.0.to_owned()),
+                )],
+            );
+        }
+        let near = self.near_names(name);
+        CommandError::built(
+            codes::UNKNOWN_COMMAND,
+            &UNKNOWN_COMMAND,
+            format!("no command is named {name}"),
+            vec![("suggestions", t3dd_base::BuiltDetail::Texts(near))],
+        )
+    }
+
+    /// The names nearest to `name`, at most `command.suggestions`.
+    fn near_names(&self, name: &str) -> Vec<String> {
+        let wanted = usize::try_from(LiveSettings::get(&self.live.suggestions)).unwrap_or(0);
+        let mut scored: Vec<(usize, &str)> = self
+            .commands
+            .iter()
+            .map(|command| (edit_distance(name, command.decl.name), command.decl.name))
+            .collect();
+        scored.sort();
+        scored
+            .into_iter()
+            .take(wanted)
+            .map(|(_, name)| name.to_owned())
+            .collect()
+    }
+
+    /// The rank of an error code in the closed list of this registry, for the fixed records.
+    pub(crate) fn code_rank(&self, code: t3dd_base::ErrorCode) -> u32 {
+        self.code_ranks.get(&code).copied().unwrap_or(u32::MAX)
+    }
+
+    /// The folder of the kept copies (`persist.backup_dir`), as applied last: the host
+    /// gives it to its native storage as the root `backup`. `None` when the system gives no
+    /// folder of data: then nothing is written (`persist.no_data_dir`).
+    pub fn backup_dir(&self) -> Option<std::path::PathBuf> {
+        self.live.persist_backup_dir.read()
+    }
+
+    /// The folder of the checkpoints of jobs (`job.checkpoint_dir`), as applied last.
+    pub fn checkpoint_dir(&self) -> Option<std::path::PathBuf> {
+        self.live.job_checkpoint_dir.read()
+    }
+
+    /// The file the record of the calls is copied to (`session.calls_file`), if any.
+    pub fn calls_file(&self) -> Option<std::path::PathBuf> {
+        self.live.session_calls_file.read()
+    }
+
+    /// Wakes the endpoint, once per boundary at most.
+    pub(crate) fn wake(&self) {
+        if let Some(waker) = self.waker.get() {
+            waker.wake();
+        }
+    }
+
+    /// An error of a command that needs a runner of jobs and has none.
+    pub(crate) fn no_runner() -> CommandError {
+        built(
+            codes::UNAVAILABLE,
+            "no runner of background jobs is installed in this host".to_owned(),
+        )
+    }
+}
+
+/// The template of `module_absent`: what to call.
+static MODULE_ABSENT: t3dd_base::MessageTemplate = t3dd_base::MessageTemplate::checked(
+    "{what}",
+    &["what"],
+    Some("add the module to the project, then rebuild"),
+    Some("project.module.add"),
+);
+
+/// The template of `unknown_command`.
+static UNKNOWN_COMMAND: t3dd_base::MessageTemplate = t3dd_base::MessageTemplate::checked(
+    "{what}",
+    &["what"],
+    Some("look for the command by what it does"),
+    Some("command.search"),
+);
+
+/// The distance of edition between two names, for the near names.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut previous: Vec<usize> = (0..=b.len()).collect();
+    let mut current = vec![0; b.len() + 1];
+    for (i, ca) in a.chars().enumerate() {
+        current[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != *cb);
+            current[j + 1] = (previous[j] + cost)
+                .min(previous[j + 1] + 1)
+                .min(current[j] + 1);
+        }
+        core::mem::swap(&mut previous, &mut current);
+    }
+    previous[b.len()]
+}

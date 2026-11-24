@@ -27,9 +27,15 @@ pour les bancs de comparaison.
 
 - Build : profil, niveau de CPU, commit.
 - Machine : alimentation secteur, mode d'énergie, applications fermées, état thermique
-  relevé au début et à la fin.
+  relevé au début et à la fin ; la charge de la machine relevée avant et après (les
+  processus qui prennent le plus le processeur). Si la machine n'était pas au repos, la
+  fiche écrit « machine pas au repos » et de combien (DEC-103).
 - Échauffement : durée ou nombre de frames ignorées.
 - Répétitions : nombre d'exécutions, statistique retenue (médiane) et dispersion.
+- Comparer deux options : le bruit de DEC-103 (deux fois le plus grand écart
+  interquartile ; règle commune dans `bench/shared/src/noise.rs`, avec le cas « sous la
+  résolution de l'horloge »), un écart dans le bruit écrit « dans le bruit », et tout gain
+  au-delà du bruit pris, sans seuil relatif (DEC-130).
 - Affichage : résolution, fréquence, mode de présentation, limiteur.
 
 ## Réglages
@@ -60,7 +66,7 @@ Pour les bancs `cmp-*` seulement ; sinon écrire « sans objet ». Règle :
 |-------|-----------------------|
 | Réglage d'Unreal | version, niveau de qualité, fonctions de rendu actives, upscaler et son réglage : son meilleur réglage raisonnable pour la scène, jamais bridé |
 | Parité | même résolution de sortie, même synchronisation, mêmes fonctions de rendu des deux côtés ; aucune image interpolée comptée |
-| Image de référence | le rendu hors temps réel d'Unreal sur la même scène (DEC-075) : avec quels réglages, combien d'échantillons, où elle est rangée. Sans objet là où C-11 n'est pas mesuré (DEC-074 : il l'est en P3c, P6 et P10) |
+| Image de référence | le rendu hors temps réel d'Unreal sur la même scène (DEC-075) : avec quels réglages, combien d'échantillons, où elle est rangée. Sans objet là où C-11 n'est pas mesuré (DEC-074 : il l'est en P3c, P6 et P10, et en P3d et P6c, dont les briefs le demandent) |
 | Mesure de l'image | la mesure d'écart à la référence et la mesure de stabilité d'une image à l'autre arrêtées par `image-finale.md` (question O-18) |
 
 | Métrique de comparaison | Unité | Définition exacte |

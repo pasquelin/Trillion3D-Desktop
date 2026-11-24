@@ -3,10 +3,11 @@
 > Source de vérité pour tout agent, quel que soit l'outil qui le lance.
 > La configuration Claude Code (`.claude/`) ne fait qu'y renvoyer.
 
-## Les cinq rôles
+## Les six rôles
 
 | Rôle | Fait | Ne fait jamais | Brief |
 |------|------|----------------|-------|
+| **recherche** | Cherche sur internet l'état de l'art d'un sujet (publications, moteurs, code ouvert, bancs publiés) et écrit une étude sourcée : ce qui fera du moteur le meilleur (DEC-140) | design, spec, code, chiffre sans source | `recherche.md` |
 | **lecteur-spec** | Lit le source Unreal, écrit ou amende une spec ; lit Trillion3D, écrit ou complète une étude | design, code Rust | `lecteur-spec.md` |
 | **architecte** | Écrit un design à partir des specs | code Rust, validation | `architecte.md` |
 | **implémenteur** | Code un lot d'un design validé, avec ses tests | dévier du design, faire comme Unreal | `implementeur.md` |
@@ -22,10 +23,12 @@ Modèles (DEC-084, les règles de l'éditeur web) : chaque lancement nomme le si
 pour le code et ses relectures — implémenteur, conformité, relecteurs de la relecture
 complète, mesures quand il écrit un banc —, et pour l'architecte, dont la session
 principale relit et conteste le design avant la porte. `sonnet` pour la recherche —
-lecteur-spec —, le travail mécanique et tout texte qu'une personne lit — mesures quand il
+recherche, lecteur-spec —, le travail mécanique et tout texte qu'une personne lit — mesures quand il
 lance des bancs existants et rédige le rapport. `haiku` seulement pour une petite tâche
 qui ne juge rien. Jamais le modèle de la session principale pour un sous-agent, donc
-jamais de fork.
+jamais de fork. Dans OpenCode, où un sous-agent est toujours une session neuve, `opus`
+est Opus 5.5 même quand la session principale tourne sur ce modèle ; `sonnet` est
+Sonnet 5.5, `haiku` Haiku 5.5 (DEC-120).
 
 ## Ce que tout agent lit avant d'agir
 
@@ -37,13 +40,14 @@ jamais de fork.
 ## Le déroulé d'un chantier
 
 ```
- specs relues ──► designs ──► conformité ──► STOP ──► lots de code ──► relectures ──► mesures ──► rapport ──► STOP
- lecteur-spec     architecte   conformité   mainteneur  implémenteurs    complète,      mesures     mesures   mainteneur
-                                             valide       en parallèle     conformité
+ étude ──► specs relues ──► designs ──► conformité ──► STOP ──► lots de code ──► relectures ──► mesures ──► rapport ──► STOP
+ recherche  lecteur-spec     architecte   conformité   mainteneur  implémenteurs    complète,      mesures     mesures   mainteneur
+                                                         valide       en parallèle     conformité
 ```
 
 | Étape | Qui | Entrée | Sortie | Parallèle ? |
 |-------|-----|--------|--------|:---:|
+| 0. Étudier l'état de l'art du chantier sur internet (DEC-140) | recherche | brief du chantier, décisions | `docs/references/etude-<sujet>.md` | non : une seule étude à la fois, environ 90 recherches web (DEC-164) |
 | 1. Relire les specs du chantier, compléter les lectures listées dans `ETAT.md`, lever les `[à vérifier]` décisifs | lecteur-spec | specs, trace locale | specs amendées | oui, une spec par agent |
 | 2. Rédiger les designs | architecte | specs, règles, brief du chantier | `docs/design/*.md`, statut `BROUILLON` | oui, un design par agent |
 | 3. Relire | conformité | designs | remarques, puis statut `SOUMIS` | oui |
@@ -76,7 +80,9 @@ conformité les relit.
 - **Qui la lance.** L'agent qui a lancé l'auteur du code, jamais l'auteur : celui qui a
   écrit un code est son plus mauvais relecteur. Avec Claude Code, c'est le skill
   `/full-review`, lancé dans l'arbre du lot, avec pour départ le commit de `develop` d'où le
-  lot est parti.
+  lot est parti. Hors de Claude Code (OpenCode, par exemple), ce skill ne tourne pas :
+  l'agent qui conduit le chantier s'arrête sur la livraison, prévient le mainteneur et lui
+  donne le texte à coller dans Claude Code, qui lance la relecture (DEC-121).
 - **Quand.** Après le message de livraison de l'auteur, avant la relecture de conformité :
   la conformité lit ainsi le code final. Elle s'y ajoute, elle ne la remplace pas.
 - **Les corrections d'un lot** restent dans les fichiers du lot. Elles reviennent à son
@@ -119,6 +125,9 @@ conformité les relit.
   le rapport. Personne ne la surveille entre deux portes.
 - **Les mesures ne se parallélisent pas** : deux bancs simultanés sur la même machine se
   faussent l'un l'autre.
+- **Jamais plus de cinq sous-agents en même temps** (DEC-106) : l'agent qui conduit le
+  chantier compte ceux qui tournent avant d'en lancer ou d'en réveiller un ; au-delà de
+  cinq, le suivant attend. Un sous-agent qui en lance lui-même compte pour autant.
 - **`docs/plan/ETAT.md` est modifié par un seul agent à la fois**, à la fin de son étape,
   et jamais dans un arbre de lot : l'implémenteur rend sa mise à jour dans son message.
 - Un agent qui a besoin d'un changement dans le lot d'un autre le demande ; il ne le fait
@@ -184,6 +193,14 @@ Quand il est là, une question se pose toujours par un questionnaire (DEC-088).
 
 Textes à donner tels quels à un agent. Remplacer ce qui est entre chevrons.
 
+### Étudier l'état de l'art d'un sujet
+
+> Tu es l'agent de recherche et développement de Trillion3D Desktop. Lis `AGENTS.md` et
+> `docs/agents/recherche.md`. Écris `docs/references/etude-<sujet>.md` : l'état de l'art du
+> sujet sur internet, ce qui fera de nous les meilleurs, ce que les designs écrits doivent
+> prévoir, où le reste se range dans le plan, les bancs de préparation à écrire, et ce qui
+> n'est pas vérifié. N'écris rien d'autre, ne lance ni cargo ni banc.
+
 ### Relire ou compléter une spec
 
 > Tu es lecteur-spec sur le projet Trillion3D Desktop. Lis `AGENTS.md`, puis
@@ -238,6 +255,6 @@ Textes à donner tels quels à un agent. Remplacer ce qui est entre chevrons.
 
 > Tu es agent de mesures sur le projet Trillion3D Desktop. Lis `AGENTS.md`,
 > `docs/plan/<brief du chantier>.md` et `docs/agents/mesures.md`. Lance les bancs du
-> chantier <P#> sur la machine de référence, un à la fois, et rédige
+> chantier <P#> sur la machine de mesure, un à la fois, et rédige
 > `docs/rapports/RAPPORT-<P#>.md` selon le gabarit. Un critère non mesuré s'écrit « non
 > mesuré ».

@@ -3,7 +3,7 @@
 
 use std::num::NonZeroUsize;
 
-use super::{DEFAULT_PROFILE, Measure, Options};
+use super::{DEFAULT_CARGO_COLOR, DEFAULT_PROFILE, Measure, Options, Seed};
 use crate::error::Result;
 use crate::test_support::{TemporaryDirectory, commit, package_manifest};
 use crate::workspace::Workspace;
@@ -75,6 +75,9 @@ pub(super) fn options(measure: Measure) -> Options {
         build_directory: None,
         keep_build_directory: false,
         output: None,
+        cargo_color: DEFAULT_CARGO_COLOR,
+        trial_timeout: None,
+        seed: Seed::None,
         cargo_arguments: Vec::new(),
     }
 }

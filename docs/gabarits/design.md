@@ -62,6 +62,30 @@ la tranche.
 Crates, modules, types principaux, propriété des données, flux de données sur une frame.
 Un schéma si la structure le demande. Les noms sont ceux du moteur Rust.
 
+**Module au choix ou socle (DEC-101).** Dire si ce système est un module que le projet
+choisit, ou une partie du socle toujours présente, et pourquoi. Pour un module au choix :
+s'il est actif par défaut dans un nouveau projet, et pourquoi ;
+ce dont il dépend, ce qui se passe quand le projet ne le prend pas (ses commandes, ses
+réglages et ses composants n'existent pas ; ce que devient une scène qui les nomme), et
+ce qu'il coûte quand il est pris mais éteint pendant le jeu : rien.
+
+**Très petite et très grosse machine (DEC-105, DEC-141).** Pour tout ce qui dépend du
+matériel (cœurs, caches, pages, mémoire, GPU), dire ce que la règle du design donne sur une
+très petite machine (un, deux, quatre cœurs, un seul niveau de cœurs, pages de 4 Kio) et
+sur une très grosse (beaucoup de cœurs, plusieurs nœuds mémoire, plusieurs GPU, écrans à
+haute cadence), et comment le système monte avec la machine. Les chiffres de la machine de
+mesure ne paraissent que comme exemple de ce que la règle donne. Aucun trait d'une machine
+n'est supposé : tout se lit au démarrage (DEC-148).
+
+**Table des chemins (DEC-142, DEC-148).** Pour chaque technique qui dépend du matériel :
+la capacité demandée, le chemin pris sur chaque plateforme, le chemin de repli, et l'état.
+Une colonne par plateforme ; aucun chemin remis à plus tard parce qu'il ne s'exécute pas
+ici ; une fonction que le matériel ne porte pas est bloquée et visible, jamais absente.
+
+| Capacité demandée | Windows et Xbox (D3D12) | Linux et Android (Vulkan) | macOS, iOS et iPadOS (Metal) | PlayStation | Autres | Chemin de repli | État |
+|-------------------|-------------------------|---------------------------|------------------------------|-------------|--------|-----------------|------|
+| | | | | | | | mesuré ici · conçu sans être mesuré |
+
 ## 4. API publique
 
 Esquisses de signatures Rust des points d'entrée. Pas de génériques dans les API
@@ -110,11 +134,14 @@ Défauts locaux relevés par les specs :
 
 ## 8. Techniques appliquées
 
+Le chemin de chaque plateforme et son état viennent de la table des chemins de la
+section 3 (DEC-142, DEC-148).
+
 Identifiants de `docs/regles/03-techniques-de-pointe.md`.
 
-| Technique | Niveau | Appliquée ici ? | Comment | Statut sur la machine de référence |
+| Technique | Niveau | Appliquée ici ? | Comment | Statut sur la machine de mesure |
 |-----------|:---:|:---:|---------|------------------------------------|
-| `T-…` | MUST · SHOULD · NICE | oui · plus tard (quand) · non (pourquoi) | | mesurable · adaptée · spécifiée seulement |
+| `T-…` | MUST · SHOULD · NICE | oui · plus tard (quand) · non (pourquoi) | | mesuré ici · adapté · conçu sans être mesuré (chemin dans la table de la section 3) |
 
 Toute technique MUST du chantier non appliquée dans la première version est un écart :
 elle figure en section 13.
@@ -167,7 +194,7 @@ comportement, la qualité, le coût ou les limites. Rien n'est en dur.
 
 | Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |
 |---------|------|--------------------------|--------|-------|--------|:---:|----------------------------|
-| | | mesure · Trillion3D · à mesurer | | | moteur · projet · plateforme · scène · utilisateur | immédiat · rechargement · build | — ou une valeur par niveau |
+| | | mesure · règle lue sur le matériel · Trillion3D · à mesurer | | | moteur · projet · plateforme · scène · utilisateur | immédiat · rechargement · build | — ou une valeur par niveau |
 
 Constantes gardées en dur, et pourquoi chacune ne peut pas être un réglage :
 
@@ -195,6 +222,14 @@ table ci-dessus.
 Dépendances utilisées, versions, licences. Tout écart à la stack imposée
 (`docs/regles/04-stack-imposee.md`) porte une **justification chiffrée**.
 
+Quand le design choisit entre plusieurs candidates, il le fait sur trois critères
+(DEC-102) : ce que chacune sait faire face à ce dont le moteur aura besoin, chantiers à
+venir compris ; sa vitesse mesurée ; et ce que changer de bibliothèque toucherait.
+
+| Besoin du moteur (et le chantier où il arrive) | Candidate A | Candidate B | Si cela manque : ce que coûte de le compléter |
+|-----------------------------------------------|-------------|-------------|-----------------------------------------------|
+| | offert · absent | offert · absent | |
+
 La licence se contrôle sur toute la chaîne, avec les options retenues (DEC-061) :
 
 | Dépendance | Version | Options activées | Licence | Licences tirées par sa chaîne | Verdict |
@@ -204,12 +239,23 @@ La licence se contrôle sur toute la chaîne, avec les options retenues (DEC-061
 ### Frontières non Rust
 
 Règle : `docs/regles/07-conventions-rust.md`, « Code propre ». Aucun `unsafe` hors d'une
-crate-frontière autorisée par le mainteneur. Si ce système appelle du code qui n'est pas
+crate-frontière inscrite dans `tools/frontieres-autorisees.txt` par l'agent qui conduit le
+chantier, une fois le dossier fait (DEC-086). Si ce système appelle du code qui n'est pas
 du Rust, la demande se fait ici ; sinon écrire « aucune ».
 
 `unsafe` n'est admis que si l'on ne peut pas faire autrement (DEC-083). Chaque demande
 porte donc la recherche faite sur le web d'une solution qui s'en passe : ce qui a été
 cherché, les sources lues avec leur adresse, la date.
+
+Deux cas particuliers, à dire dans la même table :
+
+- **Un point que Rust marque lui-même `unsafe`** sans appel à du code étranger (DEC-076),
+  comme l'allocateur de test qui compte les allocations : chercher d'abord une
+  bibliothèque éprouvée ; s'il n'en existe pas de convenable, demander une crate-frontière
+  dédiée à ce seul point.
+- **Un gain de vitesse** (DEC-086) : seulement en dernier recours, avec la mesure
+  rejouable qui montre qu'aucun code sûr ni aucune bibliothèque éprouvée n'atteint le seuil
+  visé ; la crate-frontière est dédiée à ce seul point.
 
 | Crate-frontière demandée | Bibliothèque enveloppée | Recherche sur le web d'une solution sans `unsafe` (sources, date) | Pourquoi aucune piste trouvée ne convient | Appels enveloppés |
 |--------------------------|-------------------------|---------------------------------------------------------------------|--------------------------------------------|-------------------|
@@ -231,6 +277,8 @@ citées, avec ce qui les rend dignes de confiance.
 | `C-#` | | `bench/…` | |
 
 Tests unitaires prévus, test d'allocation, exemple exécutable livré dans `examples/`.
+Pour un module au choix (DEC-101) : le test qui prouve qu'éteint il ne coûte rien, et la
+mesure de ce qu'il pèse dans un jeu livré, avec et sans lui.
 
 ## 13. Écarts, risques, questions ouvertes
 

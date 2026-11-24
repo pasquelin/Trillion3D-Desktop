@@ -1,0 +1,295 @@
+//! A track and the table of tracks, which grows without a restart (`docs/design/frame.md`
+//! §3.4).
+
+use t3dd_base::{Nanos, TickIndex, TrackId};
+use t3dd_collections::NameId;
+
+use super::dated::DatedQueue;
+use super::group::{GroupId, TrackGroup};
+use super::{FrameError, TrackRole, TrackSpec, TrackState, errors};
+use crate::clock::{ClockSettings, LotPlan, TrackClock};
+
+/// The most tracks a table holds: as many as there are identifiers of a track, the limit
+/// of `frame.tracks.limit` (1 to 65 535, §9).
+const TRACK_IDS: usize = u16::MAX as usize;
+
+/// A simulation track, as the frame loop keeps it between two lots: its name and role, its
+/// state, its clock, its dated queue, and its group. Its world, its slots and its graphs
+/// are kept beside it by the parts of the loop that own them.
+#[derive(Debug)]
+pub struct SimTrack {
+    /// The name of the track.
+    pub name: NameId,
+    /// What the track's world is to the others.
+    pub role: TrackRole,
+    /// Awake, asleep, or paused.
+    pub state: TrackState,
+    /// The clock: which step comes next, when it is due, how many steps the next lot plays.
+    pub clock: TrackClock,
+    /// The dated queue: what applies at the boundary of a given step.
+    pub queue: DatedQueue,
+    /// The group the track pauses and resumes with, if any; set by the table.
+    group: Option<GroupId>,
+}
+
+impl SimTrack {
+    /// A track born at real instant `now`: step 0 next, paused at it when `spec` says so.
+    pub fn new(spec: TrackSpec, settings: ClockSettings, now: Nanos) -> Self {
+        Self {
+            name: spec.name,
+            role: spec.role,
+            state: if spec.paused {
+                TrackState::Paused { at: TickIndex(0) }
+            } else {
+                TrackState::Awake
+            },
+            clock: TrackClock::new(spec.rate, spec.step_mode, settings, now),
+            queue: DatedQueue::new(),
+            group: None,
+        }
+    }
+
+    /// The group of the track, if any.
+    #[inline]
+    pub fn group(&self) -> Option<GroupId> {
+        self.group
+    }
+
+    /// Pauses the track at its next step, the first not begun; gives that step back. A
+    /// paused track plays no step and keeps its clock: its lots hold the boundary only.
+    pub fn pause(&mut self) -> TickIndex {
+        let at = self.clock.next_tick();
+        self.state = TrackState::Paused { at };
+        at
+    }
+
+    /// The track runs again from real instant `now`, after a pause or a sleep without a
+    /// deadline: its next step is due at once, and no burst of the steps the pause covered
+    /// follows (CL-7). A track already awake is left as it is: its steps keep the time
+    /// they are due at.
+    pub fn resume(&mut self, now: Nanos) {
+        if self.state == TrackState::Awake {
+            return;
+        }
+        self.state = TrackState::Awake;
+        self.clock.re_anchor(now);
+    }
+
+    /// Plans the next lot of an awake track at real instant `now`, with `pending` steps
+    /// published and not yet taken (`TrackClock::plan_lot`); a track that is not awake
+    /// plays no step. No allocation.
+    #[inline]
+    pub fn plan_lot(&mut self, now: Nanos, pending: u32) -> LotPlan {
+        match self.state {
+            TrackState::Awake => self.clock.plan_lot(now, pending),
+            TrackState::Asleep { .. } | TrackState::Paused { .. } => LotPlan::none(
+                self.clock.next_tick(),
+                self.clock.anchor(),
+                self.clock.step(),
+            ),
+        }
+    }
+}
+
+/// The table of tracks. It starts with room for `frame.tracks.initial` tracks and doubles
+/// when a track is added beyond (A3): a track is only added by a command, between two
+/// cycles of the conductor, never in a step, so each growth is one allocation off the
+/// steady state, counted (`growths`). `frame.tracks.limit` guards against a loop that would
+/// create worlds without end; it changes while the table runs, within the identifiers a
+/// track may have (`u16::MAX` tracks). A track's identifier is its place in the table; the
+/// place of a removed track is given to the next one added.
+#[derive(Debug)]
+pub struct TrackTable {
+    tracks: Vec<Option<SimTrack>>,
+    live: usize,
+    limit: usize,
+    groups: Vec<Option<TrackGroup>>,
+    growths: u32,
+}
+
+impl TrackTable {
+    /// An empty table with room for `initial` tracks, holding at most `limit`, itself at
+    /// most `u16::MAX`: every place then has an identifier.
+    pub fn new(initial: usize, limit: usize) -> Self {
+        Self {
+            tracks: Vec::with_capacity(initial),
+            live: 0,
+            limit: limit.min(TRACK_IDS),
+            groups: Vec::new(),
+            growths: 0,
+        }
+    }
+
+    /// Adds `track`, in the first free place; when there is none and the table is full, the
+    /// table doubles first. Refused at the limit (`frame.track_limit`).
+    pub fn add(&mut self, track: SimTrack) -> Result<TrackId, FrameError> {
+        if self.live >= self.limit {
+            return Err(errors::track_limit(self.limit));
+        }
+        let place = match self.tracks.iter().position(Option::is_none) {
+            Some(place) => place,
+            None => {
+                if self.tracks.len() == self.tracks.capacity() {
+                    self.tracks.reserve_exact(self.tracks.capacity().max(1));
+                    self.growths = self.growths.saturating_add(1);
+                }
+                self.tracks.push(None);
+                self.tracks.len() - 1
+            }
+        };
+        let Ok(raw) = u16::try_from(place) else {
+            return Err(errors::track_limit(self.limit));
+        };
+        if let Some(slot) = self.tracks.get_mut(place) {
+            *slot = Some(track);
+        }
+        self.live += 1;
+        Ok(TrackId::from_raw(raw))
+    }
+
+    /// Removes the track `id`; its group, if any, is dissolved, and the other tracks of
+    /// the group are alone again (`frame.md` amendment 5, point 2).
+    pub fn remove(&mut self, id: TrackId) -> Option<SimTrack> {
+        let mut track = self.tracks.get_mut(usize::from(id.to_raw()))?.take()?;
+        self.live -= 1;
+        if let Some(group) = track.group.take() {
+            self.dissolve_group(group);
+        }
+        Some(track)
+    }
+
+    /// The track `id`.
+    #[inline]
+    pub fn get(&self, id: TrackId) -> Option<&SimTrack> {
+        self.tracks.get(usize::from(id.to_raw()))?.as_ref()
+    }
+
+    /// The track `id`, to change.
+    #[inline]
+    pub fn get_mut(&mut self, id: TrackId) -> Option<&mut SimTrack> {
+        self.tracks.get_mut(usize::from(id.to_raw()))?.as_mut()
+    }
+
+    /// The track `id`, or `frame.unknown_track`.
+    pub fn find(&self, id: TrackId) -> Result<&SimTrack, FrameError> {
+        self.get(id).ok_or_else(|| errors::unknown_track(id))
+    }
+
+    /// The track `id` to change, or `frame.unknown_track`.
+    pub fn find_mut(&mut self, id: TrackId) -> Result<&mut SimTrack, FrameError> {
+        self.get_mut(id).ok_or_else(|| errors::unknown_track(id))
+    }
+
+    /// The tracks, by identifier.
+    pub fn iter(&self) -> impl Iterator<Item = (TrackId, &SimTrack)> {
+        self.tracks.iter().enumerate().filter_map(|(place, track)| {
+            Some((
+                TrackId::from_raw(u16::try_from(place).ok()?),
+                track.as_ref()?,
+            ))
+        })
+    }
+
+    /// The tracks, by identifier, to change.
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (TrackId, &mut SimTrack)> {
+        self.tracks
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(place, track)| {
+                Some((
+                    TrackId::from_raw(u16::try_from(place).ok()?),
+                    track.as_mut()?,
+                ))
+            })
+    }
+
+    /// The tracks in the table.
+    pub fn len(&self) -> usize {
+        self.live
+    }
+
+    /// Whether the table holds no track.
+    pub fn is_empty(&self) -> bool {
+        self.live == 0
+    }
+
+    /// The tracks the table holds before it grows again.
+    pub fn capacity(&self) -> usize {
+        self.tracks.capacity()
+    }
+
+    /// The times the table grew: each an allocation off the steady state.
+    pub fn growths(&self) -> u32 {
+        self.growths
+    }
+
+    /// The most tracks the table holds: `frame.tracks.limit`.
+    pub fn limit(&self) -> usize {
+        self.limit
+    }
+
+    /// `frame.tracks.limit` changes, while the table runs: a lower limit removes no track,
+    /// it refuses the next ones. At most `u16::MAX`.
+    pub fn set_limit(&mut self, limit: usize) {
+        self.limit = limit.min(TRACK_IDS);
+    }
+
+    /// Groups `group.tracks`: each must be in the table (`frame.unknown_track`), named once
+    /// and in no other group (`frame.group_invalid`), and there must be one at least.
+    pub fn form_group(&mut self, group: TrackGroup) -> Result<GroupId, FrameError> {
+        if group.tracks.is_empty() {
+            return Err(errors::group_empty());
+        }
+        for (rank, id) in group.tracks.iter().enumerate() {
+            let track = self.find(*id)?;
+            if group.tracks.iter().take(rank).any(|before| before == id) {
+                return Err(errors::group_named_twice(*id));
+            }
+            if track.group.is_some() {
+                return Err(errors::group_member_grouped(*id));
+            }
+        }
+        let place = match self.groups.iter().position(Option::is_none) {
+            Some(place) => place,
+            None => {
+                self.groups.push(None);
+                self.groups.len() - 1
+            }
+        };
+        let Ok(raw) = u16::try_from(place) else {
+            return Err(errors::track_limit(self.limit));
+        };
+        let id = GroupId(raw);
+        for member in group.tracks.iter() {
+            if let Some(track) = self.get_mut(*member) {
+                track.group = Some(id);
+            }
+        }
+        if let Some(slot) = self.groups.get_mut(place) {
+            *slot = Some(group);
+        }
+        Ok(id)
+    }
+
+    /// Dissolves the group `id`: its tracks are alone again.
+    pub fn dissolve_group(&mut self, id: GroupId) -> Option<TrackGroup> {
+        let group = self.groups.get_mut(usize::from(id.0))?.take()?;
+        for member in group.tracks.iter() {
+            if let Some(track) = self.get_mut(*member) {
+                track.group = None;
+            }
+        }
+        Some(group)
+    }
+
+    /// The group `id`.
+    pub fn group(&self, id: GroupId) -> Option<&TrackGroup> {
+        self.groups.get(usize::from(id.0))?.as_ref()
+    }
+
+    /// The group of the track `id`, if it has one.
+    pub fn group_of(&self, id: TrackId) -> Option<(GroupId, &TrackGroup)> {
+        let group = self.get(id)?.group?;
+        Some((group, self.group(group)?))
+    }
+}

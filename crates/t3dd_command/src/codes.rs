@@ -1,0 +1,197 @@
+//! The stable codes this crate owns: the general codes of the domain `command`, and those
+//! of the domains `history`, `persist`, `backup`, `play`, `script`, `job` and `gesture`
+//! (docs/design/commandes.md §3.5.3, §9.1). A closed list: `ALL` holds it. A code never
+//! changes meaning; a retired code is never reused. Warnings (`history.nothing_to_undo`,
+//! `play.duplicate`, `persist.write_interrupted`, `history.trimmed`) are codes too, in the
+//! same list.
+
+use t3dd_base::ErrorCode;
+
+macro_rules! codes {
+    ($($(#[$doc:meta])* $name:ident = $text:literal;)*) => {
+        $(t3dd_base::error_code!($(#[$doc])* pub $name = $text);)*
+
+        /// Every code of this crate.
+        pub static ALL: &[&ErrorCode] = &[$(&$name),*];
+    };
+}
+
+codes! {
+    /// No module owns the domain of the name.
+    UNKNOWN_COMMAND = "command.unknown_command";
+    /// The domain belongs to a module this project does not take.
+    MODULE_ABSENT = "command.module_absent";
+    /// The module is taken but switched off.
+    MODULE_OFF = "command.module_off";
+    /// The arguments could not be read or are out of their bounds.
+    INVALID_ARGUMENTS = "command.invalid_arguments";
+    /// A dynamic condition is not met; the reason says what to do first.
+    UNAVAILABLE = "command.unavailable";
+    /// A capability of the host is missing (no window, no GPU).
+    UNSUPPORTED_IN_MODE = "command.unsupported_in_mode";
+    /// The class of effect is not granted to this session.
+    PERMISSION_DENIED = "command.permission_denied";
+    /// A person must confirm; the error carries a token of confirmation.
+    NEEDS_CONFIRMATION = "command.needs_confirmation";
+    /// A reference names nothing.
+    NOT_FOUND = "command.not_found";
+    /// A session handle is stale.
+    STALE_REFERENCE = "command.stale_reference";
+    /// An identifier asked for is already taken.
+    ID_CONFLICT = "command.id_conflict";
+    /// The state changed elsewhere (a document modified since).
+    CONFLICT = "command.conflict";
+    /// The state does not allow it (a job already finished).
+    INVALID_STATE = "command.invalid_state";
+    /// A queue or a table is full; retry after the advised delay.
+    BUSY = "command.busy";
+    /// A bounded wait ran out; the work goes on.
+    TIMEOUT = "command.timeout";
+    /// A cancellation was taken into account.
+    CANCELLED = "command.cancelled";
+    /// A size, a count or a budget is exceeded.
+    LIMIT_EXCEEDED = "command.limit_exceeded";
+    /// An error of input or output.
+    IO_FAILED = "command.io_failed";
+    /// A path setting is not text (UTF-8): refused when the setting is written.
+    PATH_NOT_TEXT = "command.path_not_text";
+    /// No person confirmed the call within `confirmation.ttl_ms`.
+    CONFIRMATION_EXPIRED = "command.confirmation_expired";
+    /// Warning: a resume record cannot be read; its temporaries are kept.
+    RECORD_UNREADABLE = "persist.record_unreadable";
+    /// Internal: a handler stopped on an operation of storage that answers later; its job
+    /// runs it again then. Never in an envelope.
+    STORAGE_WAITING = "command.storage_waiting";
+    /// Internal: a handler reached files on a thread of a frame; the call goes on as a job.
+    /// Never in an envelope.
+    FILES_IN_JOB = "command.files_in_job";
+    /// A command of global scope sent by a system.
+    NOT_SENDABLE_FROM_SYSTEM = "command.not_sendable_from_system";
+    /// A defect of the engine.
+    INTERNAL = "command.internal";
+    /// A command other than a game action from a remote origin.
+    NOT_FROM_REMOTE = "command.not_from_remote";
+    /// A subdomain ceded to a module, taken by another one.
+    SUBDOMAIN_CEDED = "command.subdomain_ceded";
+    /// A reserved domain taken by another module than its owner.
+    DOMAIN_RESERVED = "command.domain_reserved";
+    /// A domain already owned by another module or by the foundation.
+    DOMAIN_TAKEN = "command.domain_taken";
+    /// A reference of the interface to a command that is gone.
+    REF_DANGLING = "command.ref_dangling";
+    /// The host of a shared session refused the command of a peer.
+    REFUSED_BY_HOST = "command.refused_by_host";
+    /// A date on a time base nobody registered.
+    NO_TIME_BASE = "command.no_time_base";
+    /// A date in samples at another rate than its clock's.
+    SAMPLE_RATE_MISMATCH = "command.sample_rate_mismatch";
+    /// A time code whose given format is not its source's.
+    TIMECODE_FORMAT_MISMATCH = "command.timecode_format_mismatch";
+    /// A game action taking a path as argument, refused at registration.
+    PATH_IN_PLAY_INPUT = "command.path_in_play_input";
+    /// A name that breaks the grammar of the commands.
+    NAME_INVALID = "command.name_invalid";
+    /// A name whose verb is not in the closed list.
+    VERB_UNKNOWN = "command.verb_unknown";
+    /// The same name declared twice.
+    NAME_DUPLICATE = "command.name_duplicate";
+    /// A declaration that breaks a rule of the registry (no plan, a summary too long, an
+    /// argument without a starting value).
+    DECLARATION_INVALID = "command.declaration_invalid";
+    /// A slow command at the boundary (a warning).
+    SLOW_AT_BOUNDARY = "command.slow_at_boundary";
+    /// Undoing a step that is not the last one, or by author: blocked until the reading of
+    /// the patents (T-NON-55).
+    SELECTIVE_UNDO_BLOCKED = "history.selective_undo_blocked";
+    /// Reserved to the selective path, lifted in P8.
+    STEP_CONFLICT = "history.step_conflict";
+    /// Nothing to undo (the warning of an `unchanged`).
+    NOTHING_TO_UNDO = "history.nothing_to_undo";
+    /// Warning: nothing to redo; the call answers `unchanged`.
+    NOTHING_TO_REDO = "history.nothing_to_redo";
+    /// Warning: no step to set aside; the call answers `unchanged`.
+    NOTHING_TO_CLEAR = "history.nothing_to_clear";
+    /// The step does not exist any more.
+    UNKNOWN_STEP = "history.unknown_step";
+    /// Nothing kept to restore.
+    NOTHING_TO_RESTORE = "history.nothing_to_restore";
+    /// A step of tiles could not put every tile back.
+    STEP_FAILED = "history.step_failed";
+    /// The oldest steps left under the bound (a warning).
+    TRIMMED = "history.trimmed";
+    /// An interrupted write was resumed (a warning).
+    WRITE_INTERRUPTED = "persist.write_interrupted";
+    /// An interrupted write can neither complete nor roll back.
+    WRITE_TORN = "persist.write_torn";
+    /// No folder of data of the user.
+    NO_DATA_DIR = "persist.no_data_dir";
+    /// No kept copy of that number.
+    UNKNOWN_COPY = "backup.unknown_copy";
+    /// The quota of the player for this step is spent.
+    RATE_LIMITED = "play.rate_limited";
+    /// The step aimed at is further than allowed.
+    TOO_EARLY = "play.too_early";
+    /// The table of dated actions is full.
+    TOO_MANY_PENDING = "play.too_many_pending";
+    /// An action already applied (the warning of an `unchanged`).
+    DUPLICATE = "play.duplicate";
+    /// The player is unknown or removed.
+    UNKNOWN_PLAYER = "play.unknown_player";
+    /// More living sources for a player than the table holds.
+    TOO_MANY_SOURCES = "play.too_many_sources";
+    /// The table of players is full.
+    TOO_MANY_PLAYERS = "play.too_many_players";
+    /// The paired queue is full: the action is applied nowhere.
+    PAIR_QUEUE_FULL = "play.pair_queue_full";
+    /// A command that is not a game action, offered to the paired queue.
+    NOT_AN_INPUT = "play.not_an_input";
+    /// A fingerprint of a script differs at its checkpoint.
+    CHECKPOINT_MISMATCH = "script.checkpoint_mismatch";
+    /// A line of a script that cannot be read.
+    SCRIPT_LINE_INVALID = "script.line_invalid";
+    /// A checkpoint of a job whose fingerprints do not match any more.
+    CHECKPOINT_STALE = "job.checkpoint_stale";
+}
+
+/// The general codes (docs/design/commandes.md §3.5.3): any command may answer them, besides
+/// the codes its declaration lists (`CommandDecl::errors`).
+pub static GENERAL: &[&ErrorCode] = &[
+    &UNKNOWN_COMMAND,
+    &MODULE_ABSENT,
+    &MODULE_OFF,
+    &INVALID_ARGUMENTS,
+    &UNAVAILABLE,
+    &UNSUPPORTED_IN_MODE,
+    &PERMISSION_DENIED,
+    &NEEDS_CONFIRMATION,
+    &NOT_FOUND,
+    &STALE_REFERENCE,
+    &ID_CONFLICT,
+    &CONFLICT,
+    &INVALID_STATE,
+    &BUSY,
+    &TIMEOUT,
+    &CANCELLED,
+    &LIMIT_EXCEEDED,
+    &IO_FAILED,
+    &NOT_SENDABLE_FROM_SYSTEM,
+    &INTERNAL,
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codes_are_unique_and_well_formed() {
+        for (rank, code) in ALL.iter().enumerate() {
+            assert!(t3dd_base::is_valid_error_code(code.as_str()));
+            assert!(
+                ALL[rank + 1..]
+                    .iter()
+                    .all(|other| other.as_str() != code.as_str()),
+                "{code} twice"
+            );
+        }
+    }
+}

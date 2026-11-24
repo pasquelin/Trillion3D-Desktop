@@ -1,0 +1,20 @@
+# C: the stack of the t3dd tool, tokio, rmcp, hyper, hyper-util, clap.
+# A leaf of `prep-commandes-compilation` (README.md of the bench), a member of the
+# workspace of the leaves.
+
+[package]
+name = "leaf-c"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[dependencies]
+tokio = { version = "=1.54.1", default-features = false, features = ["rt", "net", "io-util", "io-std", "time", "sync"] }
+rmcp = { version = "=3.10.0", default-features = false, features = ["server", "transport-io", "transport-streamable-http-server"] }
+hyper = { version = "=1.12.0", default-features = false, features = ["server", "http1"] }
+hyper-util = { version = "=0.1.21", default-features = false, features = ["tokio", "server", "http1"] }
+clap = { version = "=4.6.8", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions"] }
+
+[lints]
+workspace = true

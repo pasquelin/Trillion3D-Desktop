@@ -1,19 +1,23 @@
 [package]
 name = "xtask"
-description = "Workspace tooling: build-time measurement and crate-graph verification."
+description = "Workspace tooling: build-time measurement and series, crate-graph verification, checks of the benches."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
 # Tooling outside `crates/`: it sits above every layer of the engine and has no design
-# gate (work package P0). It declares no dependency on purpose. A plain `cargo build`, the
-# build it times, leaves it out (it is not a default member), but whatever it depended on
-# would enter the lock file of the workspace, be downloaded with it, and be compiled by
-# every build of the whole workspace, the continuous integration's included.
+# gate (work package P0). A plain `cargo build`, the build it times, leaves it out (it is
+# not a default member).
 [package.metadata.t3dd]
 chantier = "P0"
 design = "docs/design/workspace.md"
+
+[dependencies]
+# The machine side of a series (lock, refusals, quiet machine, conditions, one result) and
+# the lists of variables shared with the benches: written once, in the member that the
+# benches outside the workspace take by its path (docs/design/workspace.md, §15.5).
+bench-runner = { path = "../bench/shared" }
 
 [lints]
 workspace = true

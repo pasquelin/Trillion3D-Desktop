@@ -5,16 +5,16 @@
 
 [workspace]
 resolver = "3"
-members = ["crates/*", "examples/p0-profilage", "xtask"]
+members = ["crates/*", "examples/p0-profilage", "xtask", "bench/shared"]
 # A plain `cargo build` builds the engine, not its tooling nor its examples: the build-time
 # measure times that command, and must not time the build of the tool that runs it.
-# Commands given `--workspace` still cover `xtask` and the examples.
+# Commands given `--workspace` still cover `xtask`, `bench-runner` and the examples.
 default-members = ["crates/*"]
 
 [workspace.package]
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 publish = false
 
 # --- Lints ------------------------------------------------------------------
@@ -37,26 +37,142 @@ mem_forget = "deny"
 undocumented_unsafe_blocks = "deny"
 multiple_unsafe_ops_per_block = "deny"
 
+# Lints of Cargo itself (stable since Cargo 1.100, per Cargo's changelog).
+[workspace.lints.cargo]
+# `[workspace.dependencies]` below is, by rule, the one place where the imposed stack
+# and its versions are declared, before any crate uses them: its header says it is a
+# starting point, and docs/regles/04-stack-imposee.md gives the starting list of the
+# stack. The first lot of a design (L0 of docs/design/core.md) declares the dependencies
+# of all its lots, and the work package that first needs a crate inherits it. Entries
+# not yet inherited are the expected state, not a mistake; the other lints of Cargo stay
+# at their default level. The cost: an abandoned entry is no longer reported. It is made
+# up for by a check asked of the tooling lot (LT): each entry of
+# `[workspace.dependencies]` must be cited by a design.
+unused_workspace_dependencies = "allow"
+
 # --- Imposed stack ----------------------------------------------------------
-# docs/regles/04-stack-imposee.md. Versions read on crates.io on 2026-11-16: a starting
-# point, to be confirmed by the design of each work package before use.
-# Crates inherit them with `workspace = true`; no version anywhere but here.
+# docs/regles/04-stack-imposee.md. The Foundation, Commands, Scheduler, ECS, Frame, Settings
+# and Scene sections follow §10 of their design (docs/design/core.md, commandes.md,
+# ordonnanceur.md, ecs.md, frame.md, reglages.md, scene.md): a version there moves only
+# through an amendment of its design. The other sections hold versions read on crates.io on
+# 2026-11-16: a starting point, to be confirmed by the design of each work package before
+# use. Crates inherit them with `workspace = true`; no version anywhere but here.
 [workspace.dependencies]
-# Foundation (P1)
-glam = "0.34"
-mimalloc = { version = "0.1", default-features = false }
-bumpalo = "3"
-wide = "1"
+# Foundation (P1): the keys of docs/design/core.md, §10, with its versions and options,
+# written by its lot L0. A crate turns on no option the design does not name.
+# Keys for some systems only are inherited under a `[target.'cfg(…)'.dependencies]` table:
+# `sysctl` on the Apple systems the crate supports, macOS, iOS and iPadOS, tvOS and
+# visionOS (`cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos",
+# target_os = "visionos"))`; not `target_vendor = "apple"`, which would take watchOS too);
+# `page_size` and `sysinfo` on Linux, Android and Windows; `raw-cpuid` on x86 and x86-64.
+# `loom`, `allocation-counter` and `cap` are for tests only.
+glam = { version = "0.34.3", default-features = false, features = ["std", "f64", "i32", "u32"] }
+wide = { version = "1.7.1", default-features = false, features = ["std"] }
+# The latest 3.x of mimalloc (DEC-154, core.md §6.7 and point C-M5 of §13): the newest
+# release of the crate, 0.1.52, embeds mimalloc 3.3.2; none embeds 3.4.1 or later yet
+# (crates.io, read on 2026-11-19). Version 2 is its `v2` option, never a second key.
+mimalloc = { version = "0.1.52", default-features = false, features = ["extended"] }
+quanta = { version = "0.13.0", default-features = false }
+bumpalo = { version = "3.20.4", default-features = false, features = ["collections", "allocator-api2"] }
+hashbrown = { version = "0.17.1", default-features = false, features = ["default-hasher", "inline-more", "allocator-api2", "equivalent"] }
+foldhash = { version = "0.2.0", default-features = false }
+rustc-hash = "2.1.3"
+crossbeam-queue = "0.3.14"
+rtrb = "0.4.1"
+boxcar = "0.2.14"
+arrayvec = "0.7.8"
+sysctl = "0.7.1"
+page_size = "0.6.0"
+sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
+raw-cpuid = "11.6.0"
+memory-stats = "1.2.0"
+getrandom = "0.4.3"
+blake3 = { version = "1.8.7", default-features = false, features = ["std"] }
+memmap2 = "0.9.12"
+# The same requirement as `wide` 1.7.1, so the tree holds one `bytemuck`.
+bytemuck = { version = "1.24.0", features = ["derive"] }
+loom = "0.7.3"
+allocation-counter = "0.8.1"
+cap = { version = "0.1.2", features = ["stats"] }
+# Optional: taken by the `deterministic` option of `t3dd_math`, which also turns on the
+# `libm` option of glam. Default features off: no `arch` option.
+libm = { version = "0.2.16", default-features = false }
+# Imposed stack, not a key of core.md: kept for the work package that first uses it.
 rkyv = "0.8"
-serde = { version = "1", features = ["derive"] }
 # Profiling (P0)
 tracy-client = { version = "0.19", default-features = false }
-# Command surface (P1, rule 3)
+# Commands (P1, rule 3): the keys of docs/design/commandes.md, §10, with its versions and
+# options, written by the lot L0 of core.md. `getrandom` is declared once, above.
 # No UTCP crate: `rs-utcp` pulls in a dependency under MPL-2.0, refused (DEC-061).
 # The UTCP manual is generated straight from the command registry.
-clap = { version = "4", features = ["derive"] }
-schemars = "1"
-rmcp = "3"
+# No `schemars` key: the engine's reflection describes every type, commands included; the
+# crate only comes into the tree through `rmcp`.
+serde = { version = "1.0.229", default-features = false, features = ["std"] }
+# `float_roundtrip`: a `f64` read back exactly, to its last digit (docs/design/ecs.md,
+# amendment 3, point 1).
+serde_json = { version = "1.0.154", features = ["preserve_order", "float_roundtrip"] }
+# `io-std` comes with `rmcp` (its `transport-io` option); no other crate turns it on.
+tokio = { version = "1.54.1", default-features = false, features = ["rt", "net", "io-util", "time", "sync"] }
+mio = { version = "1.2.5", default-features = false, features = ["os-poll", "net", "os-ext"] }
+# Unix only: inherited under `[target.'cfg(unix)'.dependencies]`.
+nix = { version = "0.32.0", default-features = false, features = ["socket", "user"] }
+# Pinned exactly; default features off: they take `macros`, not needed here.
+rmcp = { version = "=3.11.0", default-features = false, features = ["server", "transport-io", "transport-streamable-http-server"] }
+# Windows only: inherited under `[target.'cfg(windows)'.dependencies]`.
+uds_windows = "1.2.1"
+# Pinned exactly: its `unstable-dynamic` option is unstable; a newer version comes through
+# an amendment of the design.
+clap_complete = { version = "=4.6.12", default-features = false, features = ["unstable-dynamic"] }
+hyper = { version = "1.12.0", default-features = false, features = ["server", "http1"] }
+hyper-util = { version = "0.1.21", default-features = false, features = ["tokio", "server", "http1"] }
+clap = { version = "4.6.8", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions"] }
+# Tests only. Default features off: they pull in HTTP resolution and `rustls`.
+jsonschema = { version = "0.61.2", default-features = false }
+# Scheduler (P1): the keys of docs/design/ordonnanceur.md, §10, with its versions and
+# options, written by the lot L0b of core.md. `loom`, `crossbeam-queue`, `sysctl` and
+# `allocation-counter` are declared once, under Foundation.
+# Default features off: they take `rtkit`, which the design does not name.
+gdt-cpus = { version = "0.2606.1", default-features = false }
+# Every Apple target, per docs/design/ordonnanceur.md §10: inherited under
+# `[target.'cfg(target_vendor = "apple")'.dependencies]`.
+objc2 = { version = "0.6.5", default-features = false, features = ["std"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSThread", "NSObjCRuntime", "NSProcessInfo"] }
+# Also the key of docs/design/ecs.md, §10: the checked borrows of its form B.
+atomic_refcell = "0.1.14"
+# Also the key of docs/design/frame.md, §10. Each crate inherits it under its own target
+# table: Linux for `t3dd_tasks`, Linux and Android for `t3dd_frame`, and Linux and Android
+# for `t3dd_topology`, which adds the `process` feature (docs/design/ordonnanceur.md, amendment 3).
+rustix = { version = "1.1.6", default-features = false, features = ["thread", "std"] }
+# ECS (P1): the keys of docs/design/ecs.md, §10, with its versions and options, written by
+# the lot L0b of core.md. `atomic_refcell` is declared once, above; `serde` once, under
+# Commands, in the form the design asks. No `hecs` key: it enters only if the measure moves
+# the storage to it (ecs.md, §10 and §14).
+# The options of the procedural macros. A crate that also walks a syntax tree adds `visit`
+# where it inherits the key (docs/design/reglages.md, §10).
+syn = { version = "3.0.10", default-features = false, features = ["derive", "full", "parsing", "printing", "proc-macro", "clone-impls"] }
+quote = "1.0.47"
+proc-macro2 = "1.0.107"
+# Frame (P1): docs/design/frame.md, §10, has one third-party key, `rustix`, declared once,
+# under Scheduler. No key here.
+# Settings (P1): the keys of docs/design/reglages.md, §10, with its versions and options,
+# written by the lot L0b of core.md. `syn`, `quote` and `proc-macro2` are declared once,
+# under ECS.
+# Default features off, the two needed restated. No `serde`: values are read through the
+# engine's reflection (reglages.md §10, §3.11).
+# Optional in `t3dd_settings`, behind its `author-files` option: never in a shipped game.
+toml_edit = { version = "0.25.19", default-features = false, features = ["parse", "display"] }
+# Writes the floats of the player's file. Also the key of docs/design/scene.md, §10.
+zmij = "1.0.23"
+# Scene (P1): the keys of docs/design/scene.md, §10 and §14, with its versions and options,
+# written by the lot L0b of core.md. `zmij` is declared once, above.
+# Pinned exactly, on the versions `toml_edit` above is built on: the scene and the settings
+# share one base parser (docs/design/reglages.md, §3.11). Its `unsafe` option is never on.
+toml_parser = { version = "=1.1.5", default-features = false, features = ["std", "simd"] }
+toml_writer = "=1.2.0"
+# Writes the `f32` of a scene (DEC-221); `zmij` writes the other floats. No option.
+ryu = "1.0.23"
+# `memmem` cuts a scene file into blocks; also pulled by the `simd` option of `toml_parser`.
+memchr = "2.8.3"
 # Platform and GPU (P2)
 winit = "0.30"
 gilrs = "0.11"
@@ -70,8 +186,6 @@ meshopt = "0.7"
 gltf = "1"
 ktx2 = "0.5"
 basis-universal = "0.3"
-# Physics (P5): the Jolt bindings are to be chosen in docs/design/physique.md
-joltc-sys = "0.3"
 # Isolated game code (P7)
 wasmtime = "50"
 # Editor (P3b, P8)
@@ -81,12 +195,6 @@ rfd = "0.18"
 # CDLA-Permissive-2.0, refused (DEC-061). The P9 design chooses the runtime and the
 # cryptography among the remaining features.
 quinn = { version = "0.11", default-features = false }
-# Audio (P6b). ON HOLD (DEC-064, question O-17): kira cannot do without `triple_buffer`,
-# under MPL-2.0, refused (DEC-061). Default features off: its decoders and the real-time
-# feature of its output layer pull in MPL-2.0 as well.
-# The licence check will fail the first time it is used, until the maintainer has
-# chosen between a named exception and a mixer written on cpal.
-kira = { version = "0.12", default-features = false }
 # Compatibility / web backend only, never as a foundation
 wgpu = "30"
 
@@ -127,8 +235,8 @@ opt-level = 0
 
 # release: imposed by the brief (T-BUILD-1). Not to be changed without a decision of the
 # maintainer. `strip`: shipped code is not readable, the symbols are removed (DEC-067).
-# The profile of a shipped game belongs to the game's project: `application-native.md`
-# (P7) sets it the same way.
+# A shipped game is not built with this profile but with `game-release`, below, which
+# unwinds (DEC-204, core.md §3.16, workspace.md §15.18).
 # Checked in P0 on the example (bench/resultats/P0/symboles-release-profiling.txt): no
 # symbol of the engine is left in a release executable, but paths of source files are,
 # 68 of them, 3 under the home directory (bench/temps-de-build/README.md, DEC-067); a
@@ -145,3 +253,19 @@ strip = "symbols"
 inherits = "release"
 debug = "line-tables-only"
 strip = false
+
+# game-release: the shipped native game (DEC-204, docs/design/workspace.md §15.18). A
+# panic in one system of the game is caught at that system's node of the scheduler, which
+# needs unwinding. Cargo sets the panic strategy for the whole executable, not per package,
+# so the whole game, engine included, unwinds; `release` keeps `abort` for the tools and
+# the benches. Its cost is measured by the `prep-panne-systeme` bench.
+[profile.game-release]
+inherits = "release"
+panic = "unwind"
+
+# web-release: the web export (DEC-211, DEC-215, docs/design/workspace.md §15.18).
+# WebAssembly does not unwind by default: a panic stops the page or the game module, and
+# nothing in the engine relies on recovering from it. Kept apart from `game-release`.
+[profile.web-release]
+inherits = "release"
+panic = "abort"

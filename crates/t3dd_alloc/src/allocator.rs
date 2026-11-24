@@ -1,0 +1,623 @@
+//! The global allocator of a program: chosen per target by the project, installed by one
+//! line, read back by `memory.info`.
+//!
+//! Installing a global allocator takes the `GlobalAlloc` trait, which Rust marks `unsafe`
+//! to implement; the word is written by the library (`mimalloc`, and `cap` for the
+//! counting allocator), never here. Our code writes only a declaration,
+//! `#[global_allocator] static …`, in the program, through `install_engine_allocator!`.
+
+use std::ffi::{OsString, c_long};
+
+use crate::direct::HugePageAdvice;
+
+/// The allocator a project chooses for a target (`memory.allocator`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum AllocatorChoice {
+    /// `auto`: the system's allocator on iOS, iPadOS and Android, whose hardware memory
+    /// tagging a replacement allocator would bypass, and in WebAssembly; mimalloc
+    /// (version 3) elsewhere.
+    Auto,
+    /// `mimalloc`: mimalloc, version 3 unless the option `mimalloc-v2` is on.
+    Mimalloc,
+    /// `mimalloc_v2`: mimalloc version 2, through the option `mimalloc-v2` of this crate.
+    MimallocV2,
+    /// `system`: the allocator of the system.
+    System,
+}
+
+impl AllocatorChoice {
+    /// The text form.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Mimalloc => "mimalloc",
+            Self::MimallocV2 => "mimalloc_v2",
+            Self::System => "system",
+        }
+    }
+
+    /// The choice this one comes to on a target whose system is `target_os` (as
+    /// `cfg(target_os)` names it) and which is or is not in the WebAssembly family: `auto`
+    /// becomes `system` on the systems of [`SYSTEM_ALLOCATOR_SYSTEMS`] and in WebAssembly,
+    /// `mimalloc` elsewhere; any other choice stays. None when the choice has no build on
+    /// that target: mimalloc, of either version, in WebAssembly, where
+    /// `install_engine_allocator!` refuses to compile. For a tool that writes the line of
+    /// another target than its own; `install_engine_allocator!(auto)` follows the same rule
+    /// by `cfg`. `mimalloc_v2` also needs the option [`MIMALLOC_V2_OPTION`] of this crate,
+    /// which the target does not tell: the tool checks it in the game's resolved graph.
+    pub fn for_target(self, target_os: &str, wasm_family: bool) -> Option<AllocatorChoice> {
+        match self {
+            Self::Auto if wasm_family || SYSTEM_ALLOCATOR_SYSTEMS.contains(&target_os) => {
+                Some(Self::System)
+            }
+            Self::Auto => Some(Self::Mimalloc),
+            Self::Mimalloc | Self::MimallocV2 if wasm_family => None,
+            chosen => Some(chosen),
+        }
+    }
+
+    /// What this choice installs on the target this crate is built for.
+    pub const fn resolve_for_this_target(self) -> InstalledAllocator {
+        match self {
+            Self::Auto
+                if cfg!(any(
+                    target_os = "ios",
+                    target_os = "android",
+                    target_family = "wasm"
+                )) =>
+            {
+                InstalledAllocator::System
+            }
+            Self::Auto | Self::Mimalloc | Self::MimallocV2 => MIMALLOC_BUILT,
+            Self::System => InstalledAllocator::System,
+        }
+    }
+}
+
+/// The systems on which `memory.allocator = auto` takes the system's allocator, as
+/// `cfg(target_os)` names them: its hardware tagging of memory on phones and tablets, which
+/// a replacement allocator would bypass (DEC-153). WebAssembly takes it too, by its family.
+pub const SYSTEM_ALLOCATOR_SYSTEMS: [&str; 2] = ["ios", "android"];
+
+/// The allocator a program runs on.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum InstalledAllocator {
+    /// mimalloc, version 3.
+    Mimalloc3,
+    /// mimalloc, version 2.
+    Mimalloc2,
+    /// The system's allocator.
+    System,
+}
+
+impl InstalledAllocator {
+    /// Its name, as `memory.info` gives it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Mimalloc3 => "mimalloc",
+            Self::Mimalloc2 => "mimalloc_v2",
+            Self::System => "system",
+        }
+    }
+
+    /// Whether it is mimalloc, whatever its version.
+    pub const fn is_mimalloc(self) -> bool {
+        matches!(self, Self::Mimalloc3 | Self::Mimalloc2)
+    }
+}
+
+/// The option of this crate that builds mimalloc version 2, as its manifest names it: a
+/// tool that writes `install_engine_allocator!(mimalloc_v2)` for a game checks that the game
+/// turns it on, since the line does not compile without it.
+pub const MIMALLOC_V2_OPTION: &str = "mimalloc-v2";
+
+/// Whether this crate was built with the option `mimalloc-v2`: one allocator per process,
+/// so every mimalloc of the process is then version 2.
+pub const MIMALLOC_V2_BUILT: bool = cfg!(feature = "mimalloc-v2");
+
+/// The mimalloc this crate links: version 2 with the option `mimalloc-v2`, else version 3.
+const MIMALLOC_BUILT: InstalledAllocator = if MIMALLOC_V2_BUILT {
+    InstalledAllocator::Mimalloc2
+} else {
+    InstalledAllocator::Mimalloc3
+};
+
+/// mimalloc counts its version as major × 10000 + minor × 100 + patch: the major version
+/// is the version divided by this.
+pub const MIMALLOC_VERSION_MAJOR_UNIT: u32 = 10_000;
+
+/// The variable through which what launches the process sets mimalloc's purge delay, and
+/// its older name, which mimalloc still reads; the engine reads it back, it cannot set it
+/// in time (mimalloc reads its options as it loads).
+pub const PURGE_DELAY_VARIABLES: [&str; 2] = ["MIMALLOC_PURGE_DELAY", "MIMALLOC_RESET_DELAY"];
+
+/// The variable through which what launches the process asks mimalloc for the large pages
+/// of the system (Windows, with the right to lock pages), and its older name, which
+/// mimalloc still reads.
+pub const LARGE_PAGES_VARIABLES: [&str; 2] =
+    ["MIMALLOC_ALLOW_LARGE_OS_PAGES", "MIMALLOC_LARGE_OS_PAGES"];
+
+/// What `memory.info` says of the global allocator.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AllocatorInfo {
+    /// Which one runs.
+    pub installed: InstalledAllocator,
+    /// Its version, as mimalloc counts it (`30302` for 3.3.2: see
+    /// `MIMALLOC_VERSION_MAJOR_UNIT`); none for the system's.
+    pub version: Option<u32>,
+    /// The purge delay set before launch, if any, in milliseconds, as mimalloc reads it: a
+    /// negative value means "never purge".
+    pub purge_delay_ms: Option<i64>,
+    /// Its statistics as JSON (mimalloc 3 only). Allocates: in a command, never in a frame.
+    pub stats_json: Option<String>,
+    /// Where huge pages come from the allocator (Windows): served to mimalloc's own memory
+    /// when it runs and what launched the process asked its large pages, else refused with
+    /// the reason; `None` elsewhere. A direct buffer, mapped outside the allocator, never
+    /// gets them.
+    pub large_pages: Option<HugePageAdvice>,
+}
+
+/// Reads what `memory.info` says of the global allocator `installed`. Allocates.
+pub fn allocator_info(installed: InstalledAllocator) -> AllocatorInfo {
+    let mimalloc = installed.is_mimalloc();
+    AllocatorInfo {
+        installed,
+        version: if mimalloc { mimalloc_version() } else { None },
+        purge_delay_ms: mimalloc_option_set(&PURGE_DELAY_VARIABLES),
+        stats_json: if mimalloc {
+            mimalloc_stats_json()
+        } else {
+            None
+        },
+        large_pages: large_pages_here(installed),
+    }
+}
+
+/// Windows: what mimalloc's large pages give. The variables are read once, as mimalloc
+/// reads them once, as it loads.
+#[cfg(target_os = "windows")]
+fn large_pages_here(installed: InstalledAllocator) -> Option<HugePageAdvice> {
+    static READ_ONCE: std::sync::OnceLock<Option<i64>> = std::sync::OnceLock::new();
+    let asked = *READ_ONCE.get_or_init(|| mimalloc_option_set(&LARGE_PAGES_VARIABLES));
+    Some(large_pages_of(installed, asked))
+}
+
+/// Elsewhere, huge pages do not come from the allocator.
+#[cfg(not(target_os = "windows"))]
+const fn large_pages_here(_installed: InstalledAllocator) -> Option<HugePageAdvice> {
+    None
+}
+
+/// What mimalloc's large pages give the allocator's memory: served when the allocator is
+/// mimalloc and what launched the process asked them (`asked`, the value of the variable
+/// as mimalloc reads it); refused with the reason otherwise.
+#[cfg(any(target_os = "windows", test))]
+fn large_pages_of(installed: InstalledAllocator, asked: Option<i64>) -> HugePageAdvice {
+    if !installed.is_mimalloc() {
+        HugePageAdvice::Unavailable {
+            reason: "large pages come from mimalloc here, and the program runs on the system's allocator",
+        }
+    } else if asked.is_some_and(|value| value != 0) {
+        HugePageAdvice::ServedByAllocator
+    } else {
+        HugePageAdvice::Unavailable {
+            reason: "mimalloc serves large pages only when what launches the process sets `MIMALLOC_ALLOW_LARGE_OS_PAGES`",
+        }
+    }
+}
+
+/// The value of a mimalloc option set by the first of `names` found in the environment, as
+/// mimalloc reads it at its start (`mimalloc_option_of`); `None` when none is set or its
+/// text is one mimalloc refuses.
+pub(crate) fn mimalloc_option_set(names: &[&str]) -> Option<i64> {
+    mimalloc_option_in(names, mimalloc_variable)
+}
+
+/// `mimalloc_option_set`, with `variable` reading the environment: the first name found
+/// gives the value. A value that is not text is one mimalloc refuses: the older names are
+/// not tried, as mimalloc stops at the first name found.
+fn mimalloc_option_in(names: &[&str], variable: impl Fn(&str) -> Option<OsString>) -> Option<i64> {
+    let value = names.iter().find_map(|name| variable(name))?;
+    value.to_str().and_then(mimalloc_option_of)
+}
+
+/// Windows: the variable by its name, which the system compares without case.
+#[cfg(target_os = "windows")]
+fn mimalloc_variable(name: &str) -> Option<OsString> {
+    set_under_windows(std::env::var_os(name))
+}
+
+/// Under Windows, mimalloc takes an empty variable for an absent one.
+#[cfg(any(target_os = "windows", test))]
+fn set_under_windows(value: Option<OsString>) -> Option<OsString> {
+    value.filter(|value| !value.is_empty())
+}
+
+/// Elsewhere: the first variable of the environment named `name` in any case, as mimalloc
+/// looks it up; an empty one is set.
+#[cfg(not(target_os = "windows"))]
+fn mimalloc_variable(name: &str) -> Option<OsString> {
+    variable_named(std::env::vars_os(), name)
+}
+
+/// The value of the first variable of `environment` whose name is `name`, case aside.
+#[cfg(any(not(target_os = "windows"), test))]
+fn variable_named(
+    environment: impl IntoIterator<Item = (OsString, OsString)>,
+    name: &str,
+) -> Option<OsString> {
+    environment.into_iter().find_map(|(key, value)| {
+        key.as_encoded_bytes()
+            .eq_ignore_ascii_case(name.as_bytes())
+            .then_some(value)
+    })
+}
+
+/// The largest C `long`, where `strtol` stops a number: 32 bits under Windows, 64 on other
+/// 64-bit systems. Computed from its width, so that no conversion is written per system.
+const C_LONG_MAX: i64 = i64::MAX >> (i64::BITS - c_long::BITS);
+/// The smallest C `long`.
+const C_LONG_MIN: i64 = -C_LONG_MAX - 1;
+
+/// The value mimalloc gives an option from the text of its variable: empty, `1`, `TRUE`,
+/// `YES` or `ON` (in any case) are 1; `0`, `FALSE`, `NO` or `OFF` are 0; else a signed
+/// decimal number, after the white space the C library skips before a number and with
+/// nothing after it, kept as it is (a negative purge delay means "never purge"); `None`
+/// otherwise, as mimalloc then ignores the variable. A number past the C `long` (32 bits
+/// under Windows, 64 on other 64-bit systems) is kept at its nearest bound, as `strtol`
+/// does.
+pub(crate) fn mimalloc_option_of(text: &str) -> Option<i64> {
+    const ON: [&str; 4] = ["1", "TRUE", "YES", "ON"];
+    const OFF: [&str; 4] = ["0", "FALSE", "NO", "OFF"];
+    if text.is_empty() || ON.iter().any(|word| text.eq_ignore_ascii_case(word)) {
+        return Some(1);
+    }
+    if OFF.iter().any(|word| text.eq_ignore_ascii_case(word)) {
+        return Some(0);
+    }
+    // The white space of C: space, tab, line feed, vertical tab, form feed, return.
+    let number = text.trim_start_matches([' ', '\t', '\n', '\u{b}', '\u{c}', '\r']);
+    let (negative, digits) = match number.as_bytes().first() {
+        Some(b'-') => (true, number.get(1..)?),
+        Some(b'+') => (false, number.get(1..)?),
+        _ => (false, number),
+    };
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let magnitude = digits.parse::<u64>().unwrap_or(u64::MAX);
+    let value = if negative {
+        0_i64.checked_sub_unsigned(magnitude).unwrap_or(i64::MIN)
+    } else {
+        i64::try_from(magnitude).unwrap_or(i64::MAX)
+    };
+    Some(value.clamp(C_LONG_MIN, C_LONG_MAX))
+}
+
+/// The version of the mimalloc linked in.
+#[cfg(not(target_family = "wasm"))]
+fn mimalloc_version() -> Option<u32> {
+    Some(mimalloc::MiMalloc.version())
+}
+
+#[cfg(target_family = "wasm")]
+fn mimalloc_version() -> Option<u32> {
+    None
+}
+
+/// mimalloc's statistics, as JSON: version 3 only.
+#[cfg(all(not(target_family = "wasm"), not(feature = "mimalloc-v2")))]
+fn mimalloc_stats_json() -> Option<String> {
+    mimalloc::MiMalloc::stats_json()
+        .ok()
+        .map(|json| json.to_string_lossy().into_owned())
+}
+
+#[cfg(any(target_family = "wasm", feature = "mimalloc-v2"))]
+fn mimalloc_stats_json() -> Option<String> {
+    None
+}
+
+/// What `install_engine_allocator!` names, so that the program needs no dependency of its
+/// own on the allocators. Not part of the interface.
+#[doc(hidden)]
+pub mod macro_support {
+    #[cfg(not(target_family = "wasm"))]
+    pub use mimalloc::MiMalloc;
+    pub use std::alloc::System;
+}
+
+/// Installs the global allocator of the program: the one line that does it. Takes the
+/// project's choice for the target, `memory.allocator`, as the generated module list
+/// writes it: `auto`, `mimalloc`, `mimalloc_v2` or `system`. `auto` turns into a choice by
+/// target: the system's allocator on iOS, iPadOS, Android and WebAssembly, mimalloc
+/// elsewhere. `mimalloc_v2` needs the option `mimalloc-v2` of this crate, else it does not
+/// compile. In WebAssembly, `mimalloc` and `mimalloc_v2` do not compile either: WebAssembly
+/// takes the system's allocator, which `memory.allocator = auto` or `system` gives.
+///
+/// ```
+/// t3dd_alloc::install_engine_allocator!(auto);
+/// # fn main() {
+/// let values = vec![1_u8; 1024];
+/// assert_eq!(values.len(), 1024);
+/// # }
+/// ```
+///
+/// An unknown choice does not compile:
+///
+/// ```compile_fail
+/// t3dd_alloc::install_engine_allocator!(fastest);
+/// # fn main() {}
+/// ```
+#[macro_export]
+macro_rules! install_engine_allocator {
+    (auto) => {
+        #[cfg(any(target_os = "ios", target_os = "android", target_family = "wasm"))]
+        $crate::install_engine_allocator!(system);
+        #[cfg(not(any(target_os = "ios", target_os = "android", target_family = "wasm")))]
+        $crate::install_engine_allocator!(mimalloc);
+    };
+    (mimalloc) => {
+        #[cfg(target_family = "wasm")]
+        compile_error!(
+            "`memory.allocator = mimalloc` has no build in WebAssembly: WebAssembly takes the system's allocator; set `memory.allocator` to `auto` or `system` for this target"
+        );
+        #[cfg(not(target_family = "wasm"))]
+        #[global_allocator]
+        static ENGINE_GLOBAL_ALLOCATOR: $crate::allocator::macro_support::MiMalloc =
+            $crate::allocator::macro_support::MiMalloc;
+    };
+    (mimalloc_v2) => {
+        #[cfg(target_family = "wasm")]
+        compile_error!(
+            "`memory.allocator = mimalloc_v2` has no build in WebAssembly: WebAssembly takes the system's allocator; set `memory.allocator` to `auto` or `system` for this target"
+        );
+        #[cfg(not(target_family = "wasm"))]
+        const _: () = assert!(
+            $crate::allocator::MIMALLOC_V2_BUILT,
+            "install_engine_allocator!(mimalloc_v2) needs the option `mimalloc-v2` of t3dd_alloc"
+        );
+        #[cfg(not(target_family = "wasm"))]
+        $crate::install_engine_allocator!(mimalloc);
+    };
+    (system) => {
+        #[global_allocator]
+        static ENGINE_GLOBAL_ALLOCATOR: $crate::allocator::macro_support::System =
+            $crate::allocator::macro_support::System;
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_option_is_read_as_mimalloc_reads_it() {
+        for on in ["", "1", "true", "TRUE", "Yes", "on"] {
+            assert_eq!(mimalloc_option_of(on), Some(1), "{on:?}");
+        }
+        for off in ["0", "false", "NO", "Off"] {
+            assert_eq!(mimalloc_option_of(off), Some(0), "{off:?}");
+        }
+        assert_eq!(mimalloc_option_of("250"), Some(250));
+        assert_eq!(mimalloc_option_of("-1"), Some(-1));
+        assert_eq!(mimalloc_option_of("+7"), Some(7));
+        // The C library skips white space before a number, never after it.
+        assert_eq!(mimalloc_option_of("  42"), Some(42));
+        assert_eq!(mimalloc_option_of(" 0 "), None);
+        assert_eq!(mimalloc_option_of("42 "), None);
+        for refused in ["soon", "1.5", "0x10", "-", " ", "12ms"] {
+            assert_eq!(mimalloc_option_of(refused), None, "{refused:?}");
+        }
+        let (long_min, long_max) = (C_LONG_MIN, C_LONG_MAX);
+        // The bounds are the C `long`'s of this target, compared as text (one type or two).
+        assert_eq!(long_max.to_string(), c_long::MAX.to_string());
+        assert_eq!(long_min.to_string(), c_long::MIN.to_string());
+        assert_eq!(mimalloc_option_of("99999999999999999999"), Some(long_max));
+        assert_eq!(mimalloc_option_of("-99999999999999999999"), Some(long_min));
+        assert_eq!(
+            mimalloc_option_of("4294967296"),
+            Some(4_294_967_296_i64.min(long_max))
+        );
+        assert_eq!(
+            mimalloc_option_of("-4294967296"),
+            Some((-4_294_967_296_i64).max(long_min))
+        );
+    }
+
+    fn environment(pairs: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
+        pairs
+            .iter()
+            .map(|(key, value)| (OsString::from(key), OsString::from(value)))
+            .collect()
+    }
+
+    #[test]
+    fn a_variable_is_found_as_mimalloc_finds_it() {
+        // Outside Windows: names compared case aside, the first one found wins, and an
+        // empty value is set (it reads as 1).
+        let unix = environment(&[
+            ("PATH", "/bin"),
+            ("mimalloc_reset_delay", "50"),
+            ("Mimalloc_Purge_Delay", "250"),
+        ]);
+        let lookup = |name: &str| variable_named(unix.clone(), name);
+        assert_eq!(
+            mimalloc_option_in(&PURGE_DELAY_VARIABLES, lookup),
+            Some(250)
+        );
+        let older = environment(&[("MIMALLOC_RESET_DELAY", "50")]);
+        let lookup = |name: &str| variable_named(older.clone(), name);
+        assert_eq!(mimalloc_option_in(&PURGE_DELAY_VARIABLES, lookup), Some(50));
+        let empty = environment(&[("MIMALLOC_PURGE_DELAY", ""), ("MIMALLOC_RESET_DELAY", "50")]);
+        let lookup = |name: &str| variable_named(empty.clone(), name);
+        assert_eq!(mimalloc_option_in(&PURGE_DELAY_VARIABLES, lookup), Some(1));
+        // Under Windows, an empty variable is absent: the older name is read.
+        let lookup = |name: &str| set_under_windows(variable_named(empty.clone(), name));
+        assert_eq!(mimalloc_option_in(&PURGE_DELAY_VARIABLES, lookup), Some(50));
+        let lookup = |_: &str| set_under_windows(Some(OsString::new()));
+        assert_eq!(mimalloc_option_in(&PURGE_DELAY_VARIABLES, lookup), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_value_that_is_not_text_is_refused_without_reading_the_older_name() {
+        use std::os::unix::ffi::OsStringExt;
+        let mut not_text = environment(&[("MIMALLOC_RESET_DELAY", "50")]);
+        not_text.insert(
+            0,
+            (
+                OsString::from("MIMALLOC_PURGE_DELAY"),
+                OsString::from_vec(vec![0x32, 0xff]),
+            ),
+        );
+        let lookup = |name: &str| variable_named(not_text.clone(), name);
+        assert_eq!(mimalloc_option_in(&PURGE_DELAY_VARIABLES, lookup), None);
+    }
+
+    #[test]
+    fn large_pages_are_the_allocator_s_only_when_mimalloc_runs_and_they_are_asked() {
+        for mimalloc in [InstalledAllocator::Mimalloc3, InstalledAllocator::Mimalloc2] {
+            assert_eq!(
+                large_pages_of(mimalloc, Some(1)),
+                HugePageAdvice::ServedByAllocator
+            );
+            for not_asked in [None, Some(0)] {
+                let advice = large_pages_of(mimalloc, not_asked);
+                assert!(
+                    matches!(advice, HugePageAdvice::Unavailable { reason } if reason.contains("MIMALLOC_ALLOW_LARGE_OS_PAGES")),
+                    "{advice:?}"
+                );
+                assert_eq!(advice.code(), Some(crate::codes::HUGE_PAGES_UNAVAILABLE));
+            }
+        }
+        let system = large_pages_of(InstalledAllocator::System, Some(1));
+        assert!(
+            matches!(system, HugePageAdvice::Unavailable { .. }),
+            "{system:?}"
+        );
+        let here = allocator_info(InstalledAllocator::System).large_pages;
+        assert_eq!(here.is_some(), cfg!(target_os = "windows"), "{here:?}");
+    }
+
+    #[test]
+    fn each_choice_resolves_on_this_target() {
+        let mimalloc = MIMALLOC_BUILT;
+        assert_eq!(
+            AllocatorChoice::System.resolve_for_this_target(),
+            InstalledAllocator::System
+        );
+        assert_eq!(
+            AllocatorChoice::Mimalloc.resolve_for_this_target(),
+            mimalloc
+        );
+        let phone = cfg!(any(target_os = "ios", target_os = "android"));
+        assert_eq!(
+            AllocatorChoice::Auto.resolve_for_this_target(),
+            if phone {
+                InstalledAllocator::System
+            } else {
+                mimalloc
+            }
+        );
+    }
+
+    #[test]
+    fn the_choice_for_a_target_follows_the_rule_of_this_one() {
+        let wasm = cfg!(target_family = "wasm");
+        let here = AllocatorChoice::Auto.for_target(std::env::consts::OS, wasm);
+        let expected = match AllocatorChoice::Auto.resolve_for_this_target() {
+            InstalledAllocator::System => AllocatorChoice::System,
+            InstalledAllocator::Mimalloc3 | InstalledAllocator::Mimalloc2 => {
+                AllocatorChoice::Mimalloc
+            }
+        };
+        assert_eq!(here, Some(expected));
+        for (os, wasm, auto) in [
+            ("ios", false, AllocatorChoice::System),
+            ("android", false, AllocatorChoice::System),
+            ("unknown", true, AllocatorChoice::System),
+            ("macos", false, AllocatorChoice::Mimalloc),
+            ("windows", false, AllocatorChoice::Mimalloc),
+            ("linux", false, AllocatorChoice::Mimalloc),
+        ] {
+            assert_eq!(
+                AllocatorChoice::Auto.for_target(os, wasm),
+                Some(auto),
+                "{os}"
+            );
+            assert_eq!(
+                AllocatorChoice::System.for_target(os, wasm),
+                Some(AllocatorChoice::System)
+            );
+            for forced in [AllocatorChoice::Mimalloc, AllocatorChoice::MimallocV2] {
+                // Mimalloc has no build in WebAssembly: refused before a build says so.
+                let expected = (!wasm).then_some(forced);
+                assert_eq!(forced.for_target(os, wasm), expected, "{os}");
+            }
+        }
+    }
+
+    /// The systems a `cfg(any(...))` that opens just after `opening` in `source` names by
+    /// `target_os`, and whether it names the WebAssembly family.
+    fn systems_of_cfg(source: &str, opening: &str) -> (Vec<String>, bool) {
+        let after = source.split_once(opening).map_or("", |(_, after)| after);
+        let condition = after
+            .split_once("))")
+            .map_or("", |(condition, _)| condition);
+        let systems = condition
+            .split("target_os = \"")
+            .skip(1)
+            .filter_map(|rest| rest.split_once('"').map(|(os, _)| os.to_owned()))
+            .collect();
+        (systems, condition.contains("target_family = \"wasm\""))
+    }
+
+    #[test]
+    fn the_option_of_mimalloc_v2_is_the_one_of_the_manifest() {
+        let manifest = include_str!("../Cargo.toml");
+        assert!(
+            manifest.contains(&format!("\n{MIMALLOC_V2_OPTION} = ")),
+            "{MIMALLOC_V2_OPTION}"
+        );
+    }
+
+    #[test]
+    fn the_rule_of_auto_is_written_once_in_meaning() {
+        // The rule is written three times: the list a tool reads, the `cfg!` of the choice
+        // on this target, the `cfg` of the macro and of its other branch. All name the same
+        // systems.
+        let source = include_str!("allocator.rs");
+        let listed: Vec<String> = SYSTEM_ALLOCATOR_SYSTEMS.map(String::from).into();
+        for opening in [
+            "Self::Auto\n                if cfg!(any(",
+            "(auto) => {\n        #[cfg(any(",
+            "install_engine_allocator!(system);\n        #[cfg(not(any(",
+        ] {
+            let (systems, wasm) = systems_of_cfg(source, opening);
+            assert_eq!(systems, listed, "{opening}");
+            assert!(wasm, "{opening}");
+        }
+        for os in &listed {
+            assert_eq!(
+                AllocatorChoice::Auto.for_target(os, false),
+                Some(AllocatorChoice::System),
+                "{os}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_info_of_mimalloc_names_its_version() {
+        let info = allocator_info(InstalledAllocator::Mimalloc3);
+        let major = info.version.unwrap_or(0) / MIMALLOC_VERSION_MAJOR_UNIT;
+        if MIMALLOC_V2_BUILT {
+            assert_eq!(major, 2, "{info:?}");
+            assert_eq!(info.stats_json, None);
+        } else {
+            assert_eq!(major, 3, "{info:?}");
+            assert!(info.stats_json.is_some_and(|json| json.contains('{')));
+        }
+        assert_eq!(allocator_info(InstalledAllocator::System).version, None);
+    }
+}

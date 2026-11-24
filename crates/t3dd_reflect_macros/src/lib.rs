@@ -1,5 +1,95 @@
-//! Derive macros for t3dd_reflect.
+//! `#[derive(Reflect)]`: the one static description of a type, for the commands, the
+//! settings, the scene, the network and the inspector of the editor.
 //!
-//! Work package P1. Design: `docs/design/ecs.md`.
-//! Intentionally empty until that design is validated
-//! (`docs/regles/01-lire-specifier-concevoir.md`).
+//! Work package P1, lots L2 and L2b. Design: `docs/design/ecs.md` (§3.14, §4, §14; amendments 2
+//! to 14, §15; the marks of trust and of paths, amendments 8 and 13).
+//!
+//! The derivation writes what a person would write by hand with the constructors of
+//! `t3dd_reflect` (`TypeDesc::structure`, `FieldDesc::of`, `with_*`), so that a derived
+//! descriptor is equal to its twin written by hand; and the `Reflect` of the type, a `match`
+//! on the rank of each field, in safe Rust. `t3dd_reflect` re-exports it: a crate that
+//! derives depends on `t3dd_reflect` alone, which the expansion names. A type without
+//! parameter only: its descriptor is one static description.
+//!
+//! The worked example, tested, and the examples that must not compile are in
+//! `crates/t3dd_reflect/src/derive_refusals.rs`, read by the tests of the documentation of
+//! `t3dd_reflect` (they need the reflection, which this crate may not depend on); the texts of
+//! the refusals are proven by the tests of this crate (`src/expand/tests.rs`).
+//!
+//! # The attributes
+//!
+//! On the type, `#[reflect(…)]`:
+//!
+//! | Key | Meaning |
+//! |-----|---------|
+//! | `name = "module.name"` | the stable name, required |
+//! | `version = N` | the version the author sets, `1` when not said |
+//! | `alias("module.former", …)` | former stable names, read only when a name is unknown |
+//! | `relation` | a link type: a composite of kind `relation` |
+//! | `default` | the starting value is the `Default` of the type, checked |
+//! | `crate = "::path"` | the path the code written names the reflection by, `::t3dd_reflect` when not said: a crate that re-exports the reflection passes it, so that its users depend on it alone |
+//! | `editor(title = "…", category = "…", display = "…", hidden)` | the level "texts" |
+//!
+//! The starting value of the type is its `Default` when it implements one, found at compile
+//! time; otherwise, for a structure, each field by its `default` or by the starting value of
+//! its type, none when one has neither. Only a structure whose every field has a `default`
+//! shows its starting value in its descriptor.
+//!
+//! On a field: `rename = "…"`, `alias("…", …)`, `skip`, `default` or `default = expr`,
+//! `range(a..=b)`, `length(a..=b)`, `pattern = "…"` (the subset of `t3dd_reflect`),
+//! `unit = "…"` (the closed list; a count is `count(<noun>)`), `color_space = "…"`,
+//! `replicate = bool`, `saved = bool`, `read_only`, `quantize = "domain.setting"`,
+//! `text_key`, `timecode(format = "24000/1001", drop_frame = false)` or
+//! `timecode(format_field = "…")`, `untrusted` or `trusted`, `path`, and `editor(title,
+//! category, group, order, display, hidden, multi_edit)`. A reference to an entity, a link
+//! and a stable identity are never edited across several objects.
+//!
+//! A bound of `range(a..=b)` or `length(a..=b)` is a number written, or the path of a
+//! constant (`range(0..=COUNT_MAX)`; for a length, a constant `u32`): a bound shared by
+//! several fields is written once. Two numbers are checked at the expansion; a named bound at
+//! compile time, where its value is known: finite, within the width of the field, the least
+//! first (docs/design/ecs.md, amendment 19).
+//!
+//! `untrusted`, `trusted` and `path` set the flags `FieldFlags::UNTRUSTED`, `TRUSTED` and
+//! `PATH`, the very ones a descriptor written by hand sets: a text that comes from a
+//! document, a client or a player, never copied into a description shown to an agent; a
+//! text the engine writes itself; a file path, refused in an argument of a game action. A
+//! text is `untrusted` or `trusted`, never both. On a list or an optional value, the mark
+//! holds for its items.
+//!
+//! On a variant: `rename = "…"`, `alias("…", …)`, `editor(title = "…")`. A variant is named
+//! by its name in `snake_case`, a run of capitals making one word (`HDRPq` is `hdr_pq`). Two
+//! fields, or two variants, never share a name or a former name; beside `skip`, a field
+//! takes only `default`.
+//!
+//! The documentation of the type, of each field and of each variant comes from their `///`
+//! comments, kept with the option `descriptions` of `t3dd_reflect` only.
+//!
+//! # Refused at compile time
+//!
+//! Each refusal is a documentation example that must not compile, in a module named after
+//! its test (`timecode_field_without_format_refused`…), in `t3dd_reflect`
+//! (`src/derive_refusals.rs`): the examples need the reflection, and this crate may not
+//! depend on it, even for its tests, since the reflection depends on this crate.
+
+mod attrs;
+mod expand;
+/// The syntax of the patterns of texts: the very file of `t3dd_reflect`, compiled here as
+/// well, so that a pattern is refused at the attribute against the one definition of the
+/// subset (docs/design/ecs.md, amendment 6, point 3). The search of a text stays in the
+/// reflection.
+#[path = "../../t3dd_reflect/src/pattern_syntax.rs"]
+mod pattern;
+
+use proc_macro::TokenStream;
+
+/// Derives `t3dd_reflect::Reflected` and `t3dd_reflect::Reflect`: the static descriptor of
+/// the type and the reading and writing of its fields by rank. The attributes are those of
+/// the documentation of this crate.
+#[proc_macro_derive(Reflect, attributes(reflect))]
+pub fn derive_reflect(input: TokenStream) -> TokenStream {
+    let input = syn::parse_macro_input!(input as syn::DeriveInput);
+    expand::derive(&input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}

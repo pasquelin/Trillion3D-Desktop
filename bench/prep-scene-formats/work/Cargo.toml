@@ -1,0 +1,70 @@
+# The measured program of the preparatory bench `prep-scene-formats`, built twice by the
+# bench's command (`bench/prep-scene-formats/`, README.md there): without and with the `simd`
+# option of toml_parser. Launched alone, it measures nothing: its usage is at the head of
+# src/main.rs.
+#
+# A project of its own, outside the engine's workspace (its own `[workspace]` table): the
+# candidates enter neither the engine's Cargo.lock nor its crate checks.
+
+[package]
+name = "prep-scene-formats-work"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace]
+
+[features]
+# The vectorised path of toml_parser (`winnow/simd`, which pulls memchr into winnow), in a
+# build of its own: features unify across a build, so `toml`, which reads through the same
+# toml_parser, gets it too in that build; only the toml_parser cases are timed there.
+simd = ["toml_parser/simd"]
+
+[dependencies]
+toml_parser = { version = "=1.1.5", default-features = false, features = ["std"] }
+toml = { version = "=1.2.1", default-features = false, features = ["std", "parse", "serde", "display"] }
+# `float_roundtrip`: without it, serde_json reads some decimal numbers one unit in the last
+# place away from the value written, and the checksums of the candidates would differ
+# (README.md, « Équité »).
+serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }
+ron = "=0.12.3"
+kdl = { version = "=6.7.1", default-features = false }
+serde = { version = "=1.0.229", features = ["derive"] }
+zmij = "=1.0.23"
+ryu = "=1.0.23"
+memchr = "=2.8.3"
+rustix = { version = "=1.1.6", default-features = false, features = ["std", "fs"] }
+
+# The release profile of the engine (root Cargo.toml, T-BUILD-1), restated: the profiles of
+# the root do not apply to a project outside the workspace. Built without instrumentation
+# (DEC-094): no profiler client is a dependency.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+# The lints of the engine's workspace (root Cargo.toml), restated.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+# A dependency declared in [dependencies] and never used is refused when Cargo compiles every
+# non-test target of this project (the bench step of tools/check.sh, clippy --all-targets,
+# does), as in bench/shared/Cargo.toml.
+[lints.cargo]
+unused_dependencies = "deny"

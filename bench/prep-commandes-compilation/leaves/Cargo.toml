@@ -1,0 +1,76 @@
+# The leaves of the preparatory bench `prep-commandes-compilation` (README.md of the bench):
+# one crate per set of dependencies the demand weighs, each built alone, in a copy of this
+# folder outside the repository, by the bench's command. One `Cargo.lock` for all: the same
+# versions in every leaf.
+#
+# A workspace of its own, outside the engine's (no `[package]`: a virtual manifest).
+
+[workspace]
+resolver = "3"
+members = [
+    "leaf-a-empty",
+    "leaf-a-types",
+    "leaf-b-empty",
+    "leaf-b-types",
+    "leaf-c",
+    "leaf-h-a",
+    "leaf-h-b",
+    "leaf-h-c",
+    "leaf-witness",
+    "leaf-d-nix",
+    "leaf-d-mio",
+    "leaf-d-tokio",
+    "leaf-d-serde-json",
+    "leaf-d-rmcp",
+    "leaf-d-hyper",
+    "leaf-d-clap",
+    "leaf-d-schemars",
+]
+
+# The profiles of the engine (root Cargo.toml), restated: the profiles of the root do not
+# apply to a project outside the workspace. The bench's command gives them again by
+# `--config`; a test compares them with the root's. The packages the root puts at level 0
+# (`cc`, `find-msvc-tools`, `shlex`, which only drive a build script) are in `Cargo.lock`,
+# through `iana-time-zone-haiku`, but never built under macOS: their lines are not restated.
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+incremental = true
+
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+# The lints of the engine's workspace (root Cargo.toml), restated; every leaf takes them.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+# A dependency declared in [dependencies] or [build-dependencies] of a leaf and never used
+# is refused when Cargo compiles every non-test target of that leaf (check, build, clippy,
+# test, or run without a target filter): the bench step of tools/check.sh (clippy
+# --all-targets on each leaf) does, and so does the bench command (a build of one leaf by
+# --package, no target filter). A command that selects its targets (--lib, --bin) does not
+# lint [dependencies], nor do doc, fmt, tree or metadata; Cargo never checks
+# [dev-dependencies]. The empty leaves name their dependencies in their source for it.
+[workspace.lints.cargo]
+unused_dependencies = "deny"
