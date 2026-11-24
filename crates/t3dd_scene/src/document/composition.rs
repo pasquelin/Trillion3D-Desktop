@@ -14,7 +14,7 @@ use crate::document::store::{
     Document, DocumentKey, NONE, ObjectSlot, flag, id_text, slice, text_in,
 };
 use crate::document::syntax_copy::{
-    copy_entry, copy_object, copy_object_comments, copy_table, shape_of,
+    copy_entry, copy_object, copy_object_comments, copy_table, copy_table_replacing, shape_of,
 };
 use crate::document::walk::map_handles;
 use crate::format::syntax::scalars::write_text;
@@ -484,6 +484,51 @@ impl Document {
     pub fn sibling_before(&self, slot: ObjectSlot) -> Option<ObjectSlot> {
         let at = self.at(slot)?;
         self.slot_at(self.previous_sibling(at))
+    }
+
+    /// Gives overrides of `slot` new values, each in its place, in one writing: `change`
+    /// says, by the rank of an override among those of `slot` (canonical order), its new
+    /// value, or `None` to keep it. Their other keys and their comments stay; two overrides of
+    /// the same target, component and field stay two (amendment 16 point 12). Its keys of
+    /// before go, whole, into `replaced`.
+    pub fn rewrite_overrides<'c>(
+        &mut self,
+        slot: ObjectSlot,
+        change: &mut dyn FnMut(usize) -> Option<OverrideChange<'c>>,
+        replaced: &mut KeysReplaced,
+    ) -> Result<(), DocumentError> {
+        let (at, held) = self.begin_keys(slot, &[], replaced)?;
+        if let Some(held) = held {
+            let old = &replaced.syntax;
+            let to = &mut self.syntax;
+            let mut rank = 0;
+            for table in old.tables(&held).iter().skip(1) {
+                if table.kind() != TableKind::ObjectOverride {
+                    copy_table(old, table, to);
+                    continue;
+                }
+                match change(rank) {
+                    Some(OverrideChange::Value(value)) => {
+                        copy_table_replacing(old, table, ("value", value, shape_of(value)), to);
+                    }
+                    Some(OverrideChange::Add(value)) => {
+                        copy_table_replacing(old, table, ("add", value, ValueShape::Table), to);
+                    }
+                    Some(OverrideChange::Remove) | None => copy_table(old, table, to),
+                }
+                rank += 1;
+            }
+        }
+        self.end_keys(at);
+        Ok(())
+    }
+
+    /// Whether a value of the document names the object `id`: found by the index of who
+    /// refers to whom, never by a walk.
+    pub fn refers_to(&self, id: StableId) -> bool {
+        let mut found = false;
+        self.referrers.each(id, &mut |_, _| found = true);
+        found
     }
 
     /// Takes away, in one writing, the keys of composition of `slot`: the document it is an

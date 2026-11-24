@@ -5,7 +5,6 @@
 //! written on demand from the origin and the overrides that reach it. A change of a source
 //! finds the objects it touches in every instance through an index, never by a walk.
 
-use core::fmt::Write as _;
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -21,7 +20,8 @@ use crate::compose::overrides::{
 };
 use crate::document::walk::{each_handle_at, holds_entities, map_handles};
 use crate::document::{Document, DocumentKey, ObjectSlot};
-use crate::format::syntax::SourceTree;
+use crate::format::syntax::scalars::write_key;
+use crate::format::syntax::{SourceTree, TableKind};
 use crate::format::{ComponentWriter, EntityIds, Remarks};
 use crate::identity::derived_id;
 
@@ -219,13 +219,14 @@ struct TypeMarks {
 /// The number the next resolution takes.
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
-/// Where an object held lies: the rank of the parent of the object left out it follows
-/// (`NONE` for a root), and the first instance of the chain of its scope (`None` for the
-/// document resolved and its inclusions).
+/// Where an object held lies: the rank of the parent of the object first left out it follows
+/// (`NONE` for a root), the first instance of the chain of its scope (`None` for the document
+/// resolved and its inclusions), and the final identity of that object left out.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct HeldPlace {
     pub(crate) parent: u32,
     pub(crate) outer: Option<StableId>,
+    pub(crate) root: StableId,
 }
 
 /// An object of the document resolved added under an object of a composition: its final
@@ -353,58 +354,102 @@ impl Resolution {
         self.decoded.entries.len()
     }
 
-    /// Keeps, of the decoded values, only those of the texts the last decoding used: their
-    /// rows copied into new columns by the reflection, their references numbered again, the
-    /// texts renumbered; no text is read again (amendment 16 point 2). `false`, nothing
-    /// changed, when a type cannot copy its values: the caller forgets them all.
-    pub(crate) fn compact_decoded(&mut self, types: &FrozenTypes) -> bool {
-        let epoch = self.decoded.epoch;
-        let mut columns: Vec<Option<Box<dyn DetachedColumn>>> = Vec::new();
-        columns.resize_with(self.values.len(), || None);
-        let mut keep = Vec::with_capacity(self.decoded.entries.len());
+    /// Keeps, of the decoded values, only those of the texts the last decoding used: the rows
+    /// of the others taken out in place — the last row of a column moved into each, nothing
+    /// copied —, the references numbered again, the texts renumbered; no text is read again
+    /// and, once warm, nothing allocated (amendment 16 point 2, the review's F6). `false`
+    /// when a row is out of its column: the caller forgets them all.
+    pub(crate) fn compact_decoded(&mut self) -> bool {
+        let Self {
+            values,
+            value_refs,
+            decoded,
+            ..
+        } = self;
+        let DecodedTexts {
+            entries,
+            epoch,
+            renumber,
+            starts,
+            row_entries,
+            refs,
+            numbers,
+            seen,
+            ..
+        } = decoded;
+        // Where the rows of each column start in `row_entries`, which gives by row the entry
+        // still used that owns it, or `NONE`.
+        starts.clear();
+        let mut total = 0_usize;
+        for column in values.iter() {
+            starts.push(total);
+            total += column.as_ref().map_or(0, |column| column.len() as usize);
+        }
+        row_entries.clear();
+        row_entries.resize(total, NONE);
+        renumber.clear();
         let mut kept = 0_u32;
-        let mut rows = Vec::with_capacity(self.decoded.entries.len());
-        for entry in &self.decoded.entries {
-            if entry.epoch != epoch {
-                keep.push(NONE);
-                rows.push(NONE);
+        for (at, entry) in entries.iter().enumerate() {
+            if entry.epoch != *epoch {
+                renumber.push(NONE);
                 continue;
             }
-            keep.push(kept);
+            renumber.push(kept);
             kept += 1;
-            let mut row = entry.row;
-            if let Some(key) = entry.key {
-                let index = usize::from(key.raw());
-                let old = self.values.get(index).and_then(Option::as_ref);
-                if let Some(old) = old.filter(|old| entry.row < old.len()) {
-                    let Ok(decl) = types.decl(key) else {
-                        return false;
-                    };
-                    let Some(new) = columns.get_mut(index) else {
-                        return false;
-                    };
-                    let new = new.get_or_insert_with(|| decl.detached());
-                    row = new.len();
-                    if old.copy_rows_to(&[entry.row], &mut **new).is_err() {
-                        return false;
+            let Some(key) = entry.key else {
+                continue;
+            };
+            let index = usize::from(key.raw());
+            let Some((&start, Some(column))) = starts.get(index).zip(values.get(index)) else {
+                continue;
+            };
+            if entry.row < column.len()
+                && let Some(owner) = row_entries.get_mut(start + entry.row as usize)
+            {
+                *owner = u32::try_from(at).unwrap_or(NONE);
+            }
+        }
+        // The rows no entry uses, from the last: the row moved into each is one kept.
+        for (index, column) in values.iter_mut().enumerate() {
+            let (Some(column), Some(&start)) = (column.as_mut(), starts.get(index)) else {
+                continue;
+            };
+            for row in (0..column.len()).rev() {
+                if row_entries.get(start + row as usize) != Some(&NONE) {
+                    continue;
+                }
+                let last = column.len() - 1;
+                if column.swap_remove(row).is_err() {
+                    return false;
+                }
+                if row != last {
+                    let moved = row_entries.get(start + last as usize).copied();
+                    let moved = moved.unwrap_or(NONE);
+                    if let Some(owner) = row_entries.get_mut(start + row as usize) {
+                        *owner = moved;
+                    }
+                    if let Some(entry) = entries.get_mut(moved as usize) {
+                        entry.row = row;
                     }
                 }
             }
-            rows.push(row);
         }
-        // The references of the rows kept, numbered again.
-        let mut refs = Vec::new();
-        let mut numbers = FastMap::default();
-        for column in columns.iter_mut().flatten() {
+        // The references of the rows kept, numbered again: only in the types that hold any.
+        refs.clear();
+        numbers.clear();
+        for column in values.iter_mut().flatten() {
+            if column.is_empty() || !holds_entities(column.desc(), seen) {
+                continue;
+            }
             for row in 0..column.len() {
                 let Some(value) = column.row_mut(row) else {
                     continue;
                 };
                 let mut numbered = NumberedIds {
-                    ids: &mut refs,
-                    numbers: &mut numbers,
+                    ids: &mut *refs,
+                    numbers: &mut *numbers,
                 };
-                let old = &self.value_refs;
+                let old = &*value_refs;
                 let mapped = map_handles(value, &mut |handle| {
                     (handle.generation() == VALUE_REFERENCE)
                         .then(|| old.get(handle.index() as usize).copied())
@@ -417,14 +462,118 @@ impl Resolution {
                 }
             }
         }
-        for (entry, &row) in self.decoded.entries.iter_mut().zip(&rows) {
-            entry.row = row;
-        }
-        self.decoded.retain(&keep);
-        self.values = columns;
-        self.value_refs = refs;
-        self.value_ref_numbers = numbers;
+        decoded.retain_renumbered();
+        let DecodedTexts { refs, numbers, .. } = &mut self.decoded;
+        core::mem::swap(&mut self.value_refs, refs);
+        core::mem::swap(&mut self.value_ref_numbers, numbers);
+        // The references of before are dead: emptied now, their room kept for the next.
+        refs.clear();
+        numbers.clear();
         true
+    }
+
+    /// Forgets the decoded values and drops their columns: the types they were made with are
+    /// others, and a column of an old type is never used again (amendment 16 point 12).
+    pub(crate) fn forget_decoded_types(&mut self) {
+        self.forget_decoded();
+        self.values.clear();
+    }
+
+    /// Writes into `out` the canonical text of the value of the override at `at` — the field
+    /// it sets, or the table it adds — from its decoded value, each identity it names given
+    /// by `rename`: what an override rewritten says (amendment 16 point 12). `false` when the
+    /// value cannot be written so: the field lies in a list, or a value is not writable.
+    pub(crate) fn override_text(
+        &self,
+        at: u32,
+        types: &FrozenTypes,
+        scratch: &mut ValueScratch,
+        rename: &dyn Fn(StableId) -> StableId,
+        out: &mut String,
+    ) -> Result<bool, ComposeError> {
+        out.clear();
+        let Some(found) = self.overrides.get(at as usize) else {
+            return Ok(false);
+        };
+        let Some((key, decoded)) = found
+            .key
+            .and_then(|key| Some((key, self.decoded(key, found.row)?)))
+        else {
+            return Ok(false);
+        };
+        let mut value = scratch.take_value(key, types)?;
+        let written = self.write_override(found, (decoded, &mut *value), scratch, rename, out);
+        scratch.put_value(key, value);
+        written
+    }
+
+    /// Writes the override `found`, its decoded value `decoded` copied into `value`, as
+    /// `override_text` says.
+    fn write_override(
+        &self,
+        found: &OverrideEntry,
+        (decoded, value): (&dyn Reflect, &mut dyn Reflect),
+        scratch: &mut ValueScratch,
+        rename: &dyn Fn(StableId) -> StableId,
+        out: &mut String,
+    ) -> Result<bool, ComposeError> {
+        copy_value(value, decoded)?;
+        let hash = &mut scratch.hash;
+        hash.refs.clear();
+        hash.ref_numbers.clear();
+        let mut numbered = NumberedIds {
+            ids: &mut hash.refs,
+            numbers: &mut hash.ref_numbers,
+        };
+        map_handles(value, &mut |handle| {
+            (handle.generation() == VALUE_REFERENCE)
+                .then(|| self.value_refs.get(handle.index() as usize).copied())
+                .flatten()
+                .and_then(|id| numbered.handle_of(rename(id)))
+                .unwrap_or(handle)
+        })?;
+        hash.tree.clear();
+        hash.tree.begin_object(StableId::from_bits(0));
+        hash.writer
+            .write_component(value, &numbered, &mut hash.tree)
+            .map_err(ComposeError::from)?;
+        hash.tree.end_object();
+        let tree = &hash.tree;
+        let Some(table) = tree.objects().first().and_then(|object| {
+            tree.tables(object)
+                .iter()
+                .find(|table| table.kind() == TableKind::Component)
+        }) else {
+            return Ok(false);
+        };
+        if found.kind == OverrideKind::AddComponent {
+            out.push('{');
+            for (rank, entry) in tree.entries(table).iter().enumerate() {
+                out.push_str(if rank == 0 { " " } else { ", " });
+                write_key(tree.key(entry), out);
+                out.push_str(" = ");
+                out.push_str(tree.value(entry));
+            }
+            out.push_str(" }");
+            return Ok(true);
+        }
+        let mut path = self.text(found.field).split('.');
+        let Some(text) = path
+            .next()
+            .and_then(|first| tree.entry(table, first))
+            .map(|entry| tree.value(entry))
+        else {
+            return Ok(false);
+        };
+        let mut text = text;
+        for name in path {
+            let Some(inner) = inline_field(text, name) else {
+                return Ok(false);
+            };
+            text = inner;
+        }
+        out.push_str(text);
+        Ok(true)
     }
 
     /// Forgets the decoded values of the overrides, kept from one resolution to the next: the
@@ -633,8 +782,7 @@ impl Resolution {
     /// need (amendment 16 point 3).
     fn composed_id(
         &self,
-        chain: &[StableId],
-        id: StableId,
+        (id, derived): (StableId, StableId),
         marks: &mut TypeMarks,
     ) -> Option<StableId> {
         if !id.is_derived() {
@@ -654,7 +802,7 @@ impl Resolution {
             }
             marks.composed_for = self.generation;
         }
-        let at = *marks.composed.get(&derived_id(chain, id))?;
+        let at = *marks.composed.get(&derived)?;
         self.objects.get(at as usize).map(|entry| entry.id)
     }
 
@@ -812,7 +960,7 @@ impl Resolution {
             return derived;
         }
         // An object of an instance nested in the document: its identity there is derived.
-        self.composed_id(chain, id, marks).unwrap_or(id)
+        self.composed_id((id, derived), marks).unwrap_or(id)
     }
 
     /// The fingerprint of the content of the object at `index` (docs/design/scene.md §3.17):
@@ -1115,6 +1263,15 @@ pub(crate) struct DecodedTexts {
     pub(crate) made_with: Option<(u64, u64)>,
     /// The count of texts read since it was made.
     pub(crate) reads: u64,
+    /// The buffers of a compaction, kept from one to the next: the new rank of each entry
+    /// (`NONE`: gone), where the rows of each column start in `row_entries`, the entry that
+    /// owns each row, the references numbered again, the types walked for references.
+    pub(crate) renumber: Vec<u32>,
+    starts: Vec<usize>,
+    row_entries: Vec<u32>,
+    refs: Vec<StableId>,
+    numbers: FastMap<StableId, u32>,
+    seen: Vec<&'static TypeDesc>,
 }
 
 impl DecodedTexts {
@@ -1127,21 +1284,26 @@ impl DecodedTexts {
 
     /// Writes into `key` the key of an override of kind `kind` and texts `texts`: each text
     /// after its length, so that no two sets of texts share a key.
-    pub(crate) fn key_of(&mut self, kind: OverrideKind, texts: [&str; 3]) {
+    pub(crate) fn key_of(&mut self, kind: OverrideKind, [component, field, value]: [&str; 3]) {
         self.key.clear();
         self.key.push(match kind {
             OverrideKind::AddComponent => 'a',
             _ => 'f',
         });
-        for text in texts {
-            let _ = write!(self.key, "{}:", text.len());
+        // The last text runs to the end: only the first two need their length. Written
+        // digit by digit, without the machinery of formatting (amendment 16 point 9).
+        for text in [component, field] {
+            push_length(text.len(), &mut self.key);
+            self.key.push(':');
             self.key.push_str(text);
         }
+        self.key.push_str(value);
     }
 
-    /// Keeps the entries `keep` says, the others gone, each renumbered: `keep` gives, by
-    /// entry, its new rank, or `NONE`.
-    fn retain(&mut self, keep: &[u32]) {
+    /// Keeps the entries `renumber` says, the others gone, each renumbered: `renumber` gives,
+    /// by entry, its new rank, or `NONE`.
+    fn retain_renumbered(&mut self) {
+        let keep = &self.renumber;
         self.index.retain(|_, at| match keep.get(*at as usize) {
             Some(&new) if new != NONE => {
                 *at = new;
@@ -1168,6 +1330,76 @@ impl DecodedTexts {
         self.entries.push(decoded);
         self.index.insert(self.key.clone(), at);
     }
+}
+
+/// Pushes the decimal digits of `length` onto `out`.
+fn push_length(length: usize, out: &mut String) {
+    let mut digits = [0_u8; 20];
+    let mut at = digits.len();
+    let mut rest = length;
+    loop {
+        at -= 1;
+        if let Some(digit) = digits.get_mut(at) {
+            // `rest % 10` is under 10: a digit.
+            *digit = b'0' + u8::try_from(rest % 10).unwrap_or(0);
+        }
+        rest /= 10;
+        if rest == 0 || at == 0 {
+            break;
+        }
+    }
+    for &digit in digits.get(at..).unwrap_or_default() {
+        out.push(char::from(digit));
+    }
+}
+
+/// The canonical text of the field `name` of the inline table `table` (`{ a = 1, b = "x" }`),
+/// as the writer writes it.
+fn inline_field<'t>(table: &'t str, name: &str) -> Option<&'t str> {
+    let inner = table.strip_prefix('{')?.strip_suffix('}')?;
+    let mut rest = inner;
+    loop {
+        rest = rest.trim_start_matches([' ', ',', '\n']);
+        if rest.is_empty() {
+            return None;
+        }
+        let (key, after) = rest.split_once(" = ")?;
+        let end = value_end(after);
+        let value = after.get(..end)?;
+        if key.trim_matches('"') == name {
+            return Some(value);
+        }
+        rest = after.get(end..)?;
+    }
+}
+
+/// The length of the value that starts `text`, up to a `,` or the end of the table at its
+/// own depth, past its quoted texts.
+fn value_end(text: &str) -> usize {
+    let mut depth = 0_u32;
+    let mut quote = None;
+    let mut escaped = false;
+    for (at, byte) in text.bytes().enumerate() {
+        match quote {
+            Some(open) => {
+                if escaped {
+                    escaped = false;
+                } else if byte == b'\\' && open == b'"' {
+                    escaped = true;
+                } else if byte == open {
+                    quote = None;
+                }
+            }
+            None => match byte {
+                b'"' | b'\'' => quote = Some(byte),
+                b'[' | b'{' => depth += 1,
+                b']' | b'}' if depth > 0 => depth -= 1,
+                b',' if depth == 0 => return at,
+                _ => {}
+            },
+        }
+    }
+    text.trim_end().len()
 }
 
 /// An object of a resolution, the document its origin lies in, and the open sources.

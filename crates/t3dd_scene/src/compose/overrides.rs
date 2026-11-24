@@ -102,6 +102,9 @@ pub(crate) struct OverrideEntry {
     pub(crate) path: FieldPath,
     /// The next override of the same target, while targets are matched.
     pub(crate) next: u32,
+    /// Its rank among the overrides its table is written with: those of its instance, or
+    /// those of its variant.
+    pub(crate) table: u32,
 }
 
 /// A view of an override of a resolution.
@@ -350,11 +353,11 @@ pub(crate) fn migrated_field(
     (field, value): (&str, &str),
     probe: &mut FieldProbe,
     out: &mut String,
-) -> bool {
+) -> Followed {
     out.clear();
     let mut parts = field.split('.');
     let Some(first) = parts.next() else {
-        return false;
+        return Followed::Unknown;
     };
     // The rest of the path, as inline tables around the value.
     probe.value.clear();
@@ -376,7 +379,7 @@ pub(crate) fn migrated_field(
         Some((first, &probe.value)),
         &mut probe.with_field,
     ) else {
-        return false;
+        return Followed::Unknown;
     };
     let made_for = Some((from, to, migrations.stamp()));
     if probe.empty_for != made_for || probe.empty_type != type_name {
@@ -398,11 +401,15 @@ pub(crate) fn migrated_field(
             found = child;
         }
     }
-    if count != 1 {
+    if count == 0 {
+        // The steps took the field away, or set it aside: the type has it no more.
+        return Followed::Gone;
+    }
+    if count > 1 {
         // Two fields left: the one of the name written, when it is one of them.
         match tree.find(with_field, first) {
-            Some(child) if count > 1 && !tree.is_set_aside(child) => found = child,
-            _ => return false,
+            Some(child) if !tree.is_set_aside(child) => found = child,
+            _ => return Followed::Unknown,
         }
     }
     out.push_str(tree.key(found));
@@ -415,13 +422,24 @@ pub(crate) fn migrated_field(
         };
         let Some(next) = tree.find(at, part).or(only) else {
             out.clear();
-            return false;
+            return Followed::Unknown;
         };
         out.push('.');
         out.push_str(tree.key(next));
         at = next;
     }
-    true
+    Followed::Found
+}
+
+/// What the steps of a type did with the field of an override.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Followed {
+    /// Found under the name `migrated_field` wrote.
+    Found,
+    /// Taken away by a step: the override is orphaned, whatever the type has of that name.
+    Gone,
+    /// Not followed: the name written stays.
+    Unknown,
 }
 
 /// Fills `tree` with one block of `type_name` at the version `from`, holding the field

@@ -49,6 +49,31 @@ pub(crate) fn copy_entry(from: &SourceTree, entry: &Entry, to: &mut SourceTree) 
     copy_entry_comments(from, entry, to);
 }
 
+/// Copies `table` of `from`, its entries and its comments, to the current section of `to`,
+/// but the value of its entry `key`, written `value` of shape `shape` instead.
+pub(crate) fn copy_table_replacing(
+    from: &SourceTree,
+    table: &Table,
+    (key, value, shape): (&str, &str, ValueShape),
+    to: &mut SourceTree,
+) {
+    to.begin_table(table.kind(), from.name(table), table.version());
+    let leading = copy_comments(from, table.leading, to);
+    let trailing = copy_comment(from, table.trailing, to);
+    if let Some(last) = to.tables.last_mut() {
+        last.leading = leading;
+        last.trailing = trailing;
+    }
+    for entry in from.entries(table) {
+        if from.key(entry) == key {
+            to.push_entry(key, value, shape);
+            copy_entry_comments(from, entry, to);
+        } else {
+            copy_entry(from, entry, to);
+        }
+    }
+}
+
 /// Copies `table` of `from`, its entries and its comments, to the current section of `to`.
 pub(crate) fn copy_table(from: &SourceTree, table: &Table, to: &mut SourceTree) {
     to.begin_table(table.kind(), from.name(table), table.version());

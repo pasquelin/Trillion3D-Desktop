@@ -17,8 +17,8 @@ use crate::compose::codes;
 use crate::compose::keys::{has_settings, includes, is_projected_occurrence, variant_overrides};
 use crate::compose::links::LinkKind;
 use crate::compose::overrides::{
-    DecodeSink, FieldProbe, NONE, OrphanReason, OverrideEntry, OverrideKind, OverrideState, Span,
-    field_path, migrated_field, read_override, target_id, write_decode_item,
+    DecodeSink, FieldProbe, Followed, NONE, OrphanReason, OverrideEntry, OverrideKind,
+    OverrideState, Span, field_path, migrated_field, read_override, target_id, write_decode_item,
 };
 use crate::compose::resolution::{
     AddedEntry, CompositionSources, Decoded, HeldPlace, MissingEntry, NumberedIds, ObjectEntry,
@@ -134,6 +134,8 @@ struct Hidden {
     slot: ObjectSlot,
     /// The rank of its parent in the resolution, `NONE` for a root.
     parent: u32,
+    /// The final identity of the object first left out, which it is under or is.
+    root: StableId,
 }
 
 /// An object of a subtree left out, walked to find what waits under it: its document, a rank
@@ -153,8 +155,8 @@ enum Release {
     /// Under it, at its rank in the resolution: it is projected.
     Place(u32),
     /// With it: removed by an override, or deferred; the rank of the parent of the object
-    /// left out.
-    Hold(u32),
+    /// first left out, and its final identity.
+    Hold(u32, StableId),
 }
 
 /// The resolver: its buffers keep their capacity from one resolution to the next.
@@ -174,6 +176,8 @@ pub struct Resolver {
     keys: Vec<(ComponentKey, bool)>,
     /// The overrides whose texts are not decoded yet, by rank.
     misses: Vec<u32>,
+    /// By override, the entry of the decoded values kept for its text, `NONE` for none.
+    slots: Vec<u32>,
     /// What follows a field through the migration steps, and the name it gives.
     probe: FieldProbe,
     field: String,
@@ -293,18 +297,35 @@ impl Resolver {
         // again (amendment 16 point 1).
         let made_with = (context.types.stamp(), context.migrations.stamp());
         if out.decoded.made_with != Some(made_with) {
-            out.forget_decoded();
+            // Other types: their columns too go (amendment 16 point 12), and so does the
+            // reader, which keeps a value per rank of type.
+            out.forget_decoded_types();
+            self.reader = RecordReader::new();
             out.decoded.made_with = Some(made_with);
         }
         out.decoded.epoch = out.decoded.epoch.wrapping_add(1);
-        if self.take_decoded(out, context.limits.decoded_keep_ratio) {
+        // First the texts are looked for and counted; then, compacted if need be, their
+        // values given: no override keeps the row of a value moved since.
+        if self.mark_decoded(out, context.limits.decoded_keep_ratio) {
             // The texts no override uses any more outnumber those used, by the ratio kept:
             // the values used copied apart, the others gone, nothing read again.
-            if !out.compact_decoded(context.types) {
+            if out.compact_decoded() {
+                for slot in &mut self.slots {
+                    if *slot != NONE {
+                        *slot = out
+                            .decoded
+                            .renumber
+                            .get(*slot as usize)
+                            .copied()
+                            .unwrap_or(NONE);
+                    }
+                }
+            } else {
                 out.forget_decoded();
+                self.mark_decoded(out, context.limits.decoded_keep_ratio);
             }
-            self.take_decoded(out, context.limits.decoded_keep_ratio);
         }
+        self.give_decoded(out);
         let mut read_whole = true;
         if !self.misses.is_empty() {
             out.decoded.reads += u64::try_from(self.misses.len()).unwrap_or(u64::MAX);
@@ -402,8 +423,10 @@ impl Resolver {
     /// Gives the overrides that apply the decoded values kept for their texts; those not
     /// decoded yet, into `misses`. Whether the texts kept that no override uses outnumber
     /// those used times `ratio`, while some are to decode.
-    fn take_decoded(&mut self, out: &mut Resolution, ratio: u32) -> bool {
+    fn mark_decoded(&mut self, out: &mut Resolution, ratio: u32) -> bool {
         self.misses.clear();
+        self.slots.clear();
+        self.slots.resize(out.overrides.len(), NONE);
         let mut used = 0_usize;
         let epoch = out.decoded.epoch;
         for at in 0..out.overrides.len() {
@@ -415,25 +438,39 @@ impl Resolver {
                 continue;
             }
             out.key_decoded(&entry);
-            let found = out.decoded.find().and_then(|slot| {
-                let kept = out.decoded.entries.get_mut(slot as usize)?;
-                used += usize::from(kept.epoch != epoch);
-                kept.epoch = epoch;
-                Some(*kept)
+            let found = out.decoded.find().filter(|&slot| {
+                out.decoded
+                    .entries
+                    .get_mut(slot as usize)
+                    .is_some_and(|kept| {
+                        used += usize::from(kept.epoch != epoch);
+                        kept.epoch = epoch;
+                        true
+                    })
             });
-            match (found, out.overrides.get_mut(at)) {
-                (Some(kept), Some(entry)) => {
-                    entry.key = kept.key;
-                    entry.row = kept.row;
-                    entry.path = kept.path;
-                    entry.state = kept.state;
-                }
+            match (found, self.slots.get_mut(at)) {
+                (Some(found), Some(slot)) => *slot = found,
                 _ => self.misses.push(u32::try_from(at).unwrap_or(NONE)),
             }
         }
         let unused = out.decoded.entries.len().saturating_sub(used);
         let ratio = usize::try_from(ratio.max(1)).unwrap_or(usize::MAX);
         !self.misses.is_empty() && unused > used.saturating_mul(ratio)
+    }
+
+    /// Gives each override found by `mark_decoded` the decoded value kept for its text.
+    fn give_decoded(&mut self, out: &mut Resolution) {
+        for (at, &slot) in self.slots.iter().enumerate() {
+            let Some(kept) = out.decoded.entries.get(slot as usize).copied() else {
+                continue;
+            };
+            if let Some(entry) = out.overrides.get_mut(at) {
+                entry.key = kept.key;
+                entry.row = kept.row;
+                entry.path = kept.path;
+                entry.state = kept.state;
+            }
+        }
     }
 
     /// Gives the override at `at`, decoded now, the path of its field in the version of its
@@ -462,19 +499,22 @@ impl Resolver {
         let desc = decl.desc;
         let mut field = out.text(entry.field);
         let written = component_key(out.text(entry.component)).map(|(_, version)| version);
-        if let Some(version) = written.filter(|&version| version < desc.version)
-            && migrated_field(
+        let mut gone = false;
+        if let Some(version) = written.filter(|&version| version < desc.version) {
+            match migrated_field(
                 context.migrations,
                 desc.stable_name,
                 (version, desc.version),
                 (field, out.text(entry.value)),
                 &mut self.probe,
                 &mut self.field,
-            )
-        {
-            field = &self.field;
+            ) {
+                Followed::Found => field = &self.field,
+                Followed::Gone => gone = true,
+                Followed::Unknown => {}
+            }
         }
-        let path = field_path(desc, field);
+        let path = if gone { None } else { field_path(desc, field) };
         if let Some(found) = out.overrides.get_mut(at) {
             match path {
                 Some(path) => found.path = path,
@@ -783,7 +823,8 @@ impl<'a> Walk<'_, 'a> {
                     if self.waits_at(depth) {
                         let id = *id.get_or_insert_with(|| final_id(chain, origin));
                         let key = waiting_key(chain, depth, origin, id);
-                        self.take_waiting(key, Release::Hold(hidden.parent), length);
+                        let held = Release::Hold(hidden.parent, hidden.root);
+                        self.take_waiting(key, held, length);
                     }
                 }
                 for child in document.children(Some(slot)) {
@@ -1056,11 +1097,15 @@ impl<'a> Walk<'_, 'a> {
                         added: own,
                     });
                 }
-                Release::Hold(parent) => {
+                Release::Hold(parent, root) => {
                     let outer = self
                         .scope(waiting.scope)
                         .and_then(|scope| self.out.chain(scope.chain).first().copied());
-                    self.out.held_places.push(HeldPlace { parent, outer });
+                    self.out.held_places.push(HeldPlace {
+                        parent,
+                        outer,
+                        root,
+                    });
                     let id = self.waiting_id(waiting);
                     self.out.held.push(id);
                     // What waits under it is held with it (amendment 16 point 4).
@@ -1068,6 +1113,7 @@ impl<'a> Walk<'_, 'a> {
                         scope: waiting.scope,
                         slot: waiting.slot,
                         parent,
+                        root,
                     });
                 }
             }
@@ -1113,6 +1159,7 @@ impl<'a> Walk<'_, 'a> {
                 scope: at,
                 slot,
                 parent,
+                root: id,
             });
             return;
         }
@@ -1122,6 +1169,7 @@ impl<'a> Walk<'_, 'a> {
                 scope: at,
                 slot,
                 parent,
+                root: id,
             });
             return;
         }
@@ -1301,8 +1349,8 @@ impl<'a> Walk<'_, 'a> {
             variant: false,
             source_missing: found.is_none(),
         };
-        for table in document.overrides(slot) {
-            self.add_override(table, place);
+        for (index, table) in document.overrides(slot).enumerate() {
+            self.add_override(table, to_index(index), place);
         }
         match (found, source_index) {
             (Some(found), Some(source_index)) => {
@@ -1314,8 +1362,8 @@ impl<'a> Walk<'_, 'a> {
                                 variant: true,
                                 ..place
                             };
-                            for table in tables {
-                                self.add_override(table, place);
+                            for (index, table) in tables.enumerate() {
+                                self.add_override(table, to_index(index), place);
                             }
                         }
                         None => {
@@ -1355,7 +1403,7 @@ impl<'a> Walk<'_, 'a> {
 
     /// Records the override `table`, at `place`: aimed at its target, or kept as it cannot
     /// apply.
-    fn add_override(&mut self, table: OverrideTable<'_>, place: OverridePlace) {
+    fn add_override(&mut self, table: OverrideTable<'_>, index: u32, place: OverridePlace) {
         let OverridePlace {
             owner,
             document,
@@ -1395,6 +1443,7 @@ impl<'a> Walk<'_, 'a> {
             row: 0,
             path: t3dd_base::FieldPath::EMPTY,
             next,
+            table: index,
         };
         self.out.overrides.push(entry);
     }

@@ -3,27 +3,27 @@
 //! with identities newly drawn. The plan says what the copies are — their identities, their
 //! parents, the objects of the resolution their names, keys and values come from — and gives
 //! the references of their values to the copies. It copies everything or refuses: a source
-//! missing under the instance, an object of the composition deferred, or anything a copy
-//! cannot carry, and nothing is changed (amendment 15 point 5). Applied
+//! missing under the instance, an object of the composition deferred, anything a copy cannot
+//! carry, a child or a reference a document included puts on the instance, and nothing is
+//! changed (amendment 15 point 5, amendment 16 points 6 and 12). Applied
 //! (`DetachPlan::apply`), it inserts the copies under the instance, with what their origins
 //! hold by syntax; moves under them, after their copied children and in their order, the
 //! objects the document added under objects of the composition; gives the references of the
-//! other objects of the document, and of the overrides of its other instances, to the copies;
-//! and takes away the keys of composition of the instance. Everything it changed goes into a
+//! other objects of the document, and of the overrides of its other instances — written again
+//! from their decoded values, each in its place — to the copies; and takes away the keys of
+//! composition of the instance. Everything it changed goes into a
 //! `Detached` the step of an undo owns, and `Detached::revert` gives the document back its
 //! bytes (amendment 14 point 1, amendment 15 points 4 and 6).
 
-use core::fmt::Write as _;
-
 use t3dd_base::{HasErrorCode, IdSource, RawHandle, StableId};
-use t3dd_collections::FastMap;
+use t3dd_collections::{FastMap, FastSet};
 use t3dd_ecs::{ComponentKey, FrozenTypes};
 
 use crate::compose::ComposeError;
-use crate::compose::overrides::{OverrideKind, OverrideState};
+use crate::compose::overrides::{NONE, OverrideKind, OverrideState};
 use crate::compose::resolution::{AddedEntry, CompositionSources, Resolution, ValueScratch};
 use crate::document::{
-    Document, KeysReplaced, ObjectSlot, OrderKeys, OverrideChange, Removed, Replaced,
+    Document, DocumentKey, KeysReplaced, ObjectSlot, OrderKeys, OverrideChange, Removed, Replaced,
 };
 use crate::format::EntityIds;
 use crate::format::syntax::value::to_u32;
@@ -49,9 +49,15 @@ pub struct DetachPlan {
     /// The final identity of each object copied, to its new identity.
     copies: FastMap<StableId, StableId>,
     kept: u32,
-    /// The orphaned overrides of the instance the detachment takes away, by rank in the
-    /// resolution.
+    /// The overrides of the instance the detachment takes away without applying them
+    /// (orphaned, or replaced), by rank in the resolution.
     dropped: Vec<u32>,
+    /// The objects of the document added under objects of the composition: by identity, and
+    /// the projected ones by rank.
+    added_ids: FastSet<StableId>,
+    added_ranks: FastSet<u32>,
+    /// The documents included by the document resolved, by rank in the resolution.
+    included: Vec<u32>,
     /// The overrides of other instances of the document whose values name objects copied,
     /// by rank in the resolution: given to the copies.
     retexts: Vec<u32>,
@@ -93,6 +99,8 @@ impl DetachPlan {
         self.kept = 0;
         self.dropped.clear();
         self.retexts.clear();
+        self.added_ids.clear();
+        self.added_ranks.clear();
     }
 
     fn plan_copies(
@@ -160,19 +168,30 @@ impl DetachPlan {
         }
         // The identity of the object at a rank of the resolution; none for `NONE`, a root.
         let id_at = |rank: u32| resolution.object(rank).map(|parent| parent.id());
+        // The objects the document added, found in one look each.
+        self.added_ids
+            .extend(resolution.added.iter().map(|added| added.id));
+        self.added_ranks.extend(
+            resolution
+                .added
+                .iter()
+                .filter(|added| added.rank != NONE)
+                .map(|added| added.rank),
+        );
         // A deferred object of the composition: not projected, not copied. One the document
         // added is moved, not copied: it need not be loaded (amendment 16 point 6).
         for (&deferred, &parent) in resolution.deferred.iter().zip(&resolution.deferred_parents) {
-            if under(id_at(parent)) && !resolution.added.iter().any(|added| added.id == deferred)
-            {
+            if under(id_at(parent)) && !self.added_ids.contains(&deferred) {
                 return Err(ComposeError::DetachDeferred(deferred));
             }
         }
         // An object added, out of the composition, that waits under an object of it removed
         // or deferred: cut from it, it would come back as a root (amendment 15 point 9). One
-        // of the composition follows its parent and does not come back.
+        // of the composition follows its parent and does not come back; one under an object
+        // the document added, deferred, moves with it (amendment 16 point 12).
         for (&held, place) in resolution.held.iter().zip(&resolution.held_places) {
-            if place.outer != Some(origin) && under(id_at(place.parent)) {
+            let follows = place.outer == Some(origin) || self.added_ids.contains(&place.root);
+            if !follows && under(id_at(place.parent)) {
                 return Err(ComposeError::DetachHeld(held));
             }
         }
@@ -183,19 +202,22 @@ impl DetachPlan {
             if copied(object.id()) || !object.parent().is_some_and(copied) {
                 continue;
             }
-            let rank = to_u32(rank);
-            if !resolution.added.iter().any(|added| added.rank == rank) {
+            if !self.added_ranks.contains(&to_u32(rank)) {
                 return Err(ComposeError::DetachForeignChild(object.id()));
             }
         }
-        // The orphaned overrides of the instance go with its link: said (amendment 16
-        // point 7).
-        for (rank, view) in resolution.overrides().enumerate() {
-            if matches!(view.state, OverrideState::Orphaned(_))
-                && !view.from_variant
-                && view.owner == instance
-            {
-                self.dropped.push(to_u32(rank));
+        // The overrides of the instance that do not apply go with its link: said
+        // (amendment 16 points 7 and 12).
+        for rank in 0..to_u32(resolution.overrides.len()) {
+            let Some(view) = resolution.override_at(rank) else {
+                continue;
+            };
+            let dropped = matches!(
+                view.state,
+                OverrideState::Orphaned(_) | OverrideState::Superseded
+            );
+            if dropped && !view.from_variant && view.owner == instance {
+                self.dropped.push(rank);
             }
         }
         // The overrides of the other instances of the document that name objects copied:
@@ -237,6 +259,7 @@ impl DetachPlan {
         self.kept = self
             .kept
             .saturating_add(u32::try_from(unread).unwrap_or(u32::MAX));
+        self.refuse_included_references(resolution, sources)?;
         self.instance = Some(instance);
         Ok(())
     }
@@ -256,11 +279,76 @@ impl DetachPlan {
         self.copies.get(&id).copied()
     }
 
-    /// The orphaned overrides of the instance a detachment takes away with its link, by rank
-    /// among the overrides of the resolution (`Resolution::override_at`): what the command
-    /// says (`scene.detach_dropped_orphans`); the undo gives them back.
-    pub fn dropped_orphans(&self) -> &[u32] {
+    /// The overrides of the instance a detachment takes away with its link without applying
+    /// them — orphaned, or replaced by a stronger one (`Superseded`) — by rank among the
+    /// overrides of the resolution (`Resolution::override_at`): what the command says
+    /// (`scene.detach_dropped_overrides`); the undo gives them back.
+    pub fn dropped_overrides(&self) -> &[u32] {
         &self.dropped
+    }
+
+    /// Refuses a detachment when a document the document resolved includes names an object
+    /// copied, by a value of its own or by an override: that file is not the one the
+    /// detachment writes, and its reference would hang (amendment 16 point 12).
+    fn refuse_included_references(
+        &mut self,
+        resolution: &Resolution,
+        sources: &dyn CompositionSources,
+    ) -> Result<(), ComposeError> {
+        // The overrides written in an inclusion, of its own instances.
+        for rank in 0..to_u32(resolution.overrides.len()) {
+            let Some(entry) = resolution.overrides.get(rank as usize) else {
+                continue;
+            };
+            let owner = resolution.objects.get(entry.owner as usize);
+            let in_inclusion = entry.document != 0
+                && !entry.variant
+                && owner.is_some_and(|owner| owner.chain.0 == owner.chain.1);
+            if !in_inclusion {
+                continue;
+            }
+            let mut named = None;
+            let copies = &self.copies;
+            resolution.override_names(rank, (&mut self.path, &mut self.depths), &mut |id| {
+                if copies.contains_key(&id) {
+                    named = Some(id);
+                }
+            });
+            if let Some(object) = named {
+                let document = resolution
+                    .documents
+                    .get(entry.document as usize)
+                    .copied()
+                    .unwrap_or(DocumentKey(StableId::from_bits(0)));
+                return Err(ComposeError::DetachIncludedReference { document, object });
+            }
+        }
+        // The values of the objects of an inclusion: by the index each document keeps.
+        self.included.clear();
+        self.included.extend(
+            resolution
+                .objects
+                .iter()
+                .filter(|object| object.document != 0 && object.chain.0 == object.chain.1)
+                .map(|object| object.document),
+        );
+        self.included.sort_unstable();
+        self.included.dedup();
+        for &rank in &self.included {
+            let Some(key) = resolution.documents.get(rank as usize).copied() else {
+                continue;
+            };
+            let Some(document) = sources.document(key) else {
+                continue;
+            };
+            if let Some(&object) = self.copies.keys().find(|&&id| document.refers_to(id)) {
+                return Err(ComposeError::DetachIncludedReference {
+                    document: key,
+                    object,
+                });
+            }
+        }
+        Ok(())
     }
 
     /// What the copies would lose: the blocks kept as they are and the fields unknown to
@@ -343,8 +431,11 @@ pub struct Detached {
     /// before: the first `retexted` of the list; and the buffers of these writings.
     retexted_keys: Vec<(StableId, KeysReplaced)>,
     retexted: usize,
-    later_keys: KeysReplaced,
+    /// The values written again for one instance, end to end, and for each its override
+    /// and its range there; the value being written.
     text: String,
+    spans: Vec<(u32, (u32, u32), bool)>,
+    piece: String,
     /// The objects added already put back by an undo under way.
     moved_back: usize,
     /// The order keys of siblings a placement renewed: each object and its former key, a
@@ -470,7 +561,10 @@ impl Detached {
         // The keys of before, the first one of an object winning: those of the objects put
         // back, then those renewed, in the order renewed; the copies renewed are gone.
         self.order_keys.clear();
-        let moved = self.moved.iter().map(|moved| (moved.id, &self.moved_text, moved.order));
+        let moved = self
+            .moved
+            .iter()
+            .map(|moved| (moved.id, &self.moved_text, moved.order));
         let renewed = self
             .renewed
             .iter()
@@ -489,11 +583,6 @@ impl Detached {
         self.clear();
         Ok(())
     }
-}
-
-/// A text of an override, `None` when empty: not written.
-fn optional(text: &str) -> Option<&str> {
-    (!text.is_empty()).then_some(text)
 }
 
 /// What a detachment reads: the resolution of the document, its sources, the types of the
@@ -570,8 +659,23 @@ impl DetachPlan {
                 undo.retargeted.push((object.id(), entry.id));
             }
         }
-        for &rank in &self.retexts {
-            self.retext(from.resolution, document, rank, undo)?;
+        // The overrides of one instance come together: written in one go.
+        let owner_of = |rank: u32| {
+            from.resolution
+                .overrides
+                .get(rank as usize)
+                .map(|entry| entry.owner)
+        };
+        let mut rest = self.retexts.as_slice();
+        while let Some(&first) = rest.first() {
+            let owner = owner_of(first);
+            let run = rest
+                .iter()
+                .position(|&rank| owner_of(rank) != owner)
+                .unwrap_or(rest.len());
+            let (ranks, after) = rest.split_at(run);
+            self.retext(from, document, scratch, ranks, undo)?;
+            rest = after;
         }
         document.clear_composition(slot, &mut undo.keys)?;
         undo.keys_taken = true;
@@ -645,22 +749,23 @@ impl DetachPlan {
         Ok(())
     }
 
-    /// Gives the override at `rank` of the resolution, of another instance of the document,
-    /// the copies of the objects it names: its value written again, the keys of its instance
-    /// of before kept for the undo, once per instance.
+    /// Gives the overrides at `ranks` of the resolution, all of one other instance of the
+    /// document, the copies of the objects they name: each value written again from its
+    /// decoded value, each in its place, in one writing; the keys of the instance of before
+    /// kept for the undo. Refused when a value cannot be written so (amendment 16 point 12).
     fn retext(
         &self,
-        resolution: &Resolution,
+        from: &DetachSources<'_>,
         document: &mut Document,
-        rank: u32,
+        scratch: &mut ValueScratch,
+        ranks: &[u32],
         undo: &mut Detached,
     ) -> Result<(), ComposeError> {
-        let Some(entry) = resolution.overrides.get(rank as usize) else {
-            return Ok(());
-        };
-        let Some(owner) = resolution
-            .objects
-            .get(entry.owner as usize)
+        let resolution = from.resolution;
+        let Some(owner) = ranks
+            .first()
+            .and_then(|&rank| resolution.overrides.get(rank as usize))
+            .and_then(|entry| resolution.objects.get(entry.owner as usize))
             .map(|owner| owner.id)
         else {
             return Ok(());
@@ -668,78 +773,54 @@ impl DetachPlan {
         let slot = document
             .find(owner)
             .ok_or(ComposeError::ObjectNotFound(owner))?;
-        if !self.renamed(resolution.text(entry.value), &mut undo.text) {
-            return Ok(());
-        }
-        let target = resolution.text(entry.target);
-        let component = optional(resolution.text(entry.component));
-        let field = optional(resolution.text(entry.field));
-        let change = match entry.kind {
-            OverrideKind::AddComponent => OverrideChange::Add(&undo.text),
-            _ => OverrideChange::Value(&undo.text),
-        };
-        let first = !undo
-            .retexted_keys
-            .get(..undo.retexted)
-            .unwrap_or_default()
-            .iter()
-            .any(|(known, _)| *known == owner);
-        if !first {
-            document.set_override(slot, target, component, field, change, &mut undo.later_keys)?;
-            return Ok(());
+        undo.text.clear();
+        undo.spans.clear();
+        let rename = |id: StableId| self.new_id(id).unwrap_or(id);
+        for &rank in ranks {
+            let Some(entry) = resolution.overrides.get(rank as usize) else {
+                continue;
+            };
+            if !resolution.override_text(rank, from.types, scratch, &rename, &mut undo.piece)? {
+                return Err(ComposeError::OverrideUnwritable(owner));
+            }
+            let start = to_u32(undo.text.len());
+            undo.text.push_str(&undo.piece);
+            let add = entry.kind == OverrideKind::AddComponent;
+            undo.spans
+                .push((entry.table, (start, to_u32(undo.text.len())), add));
         }
         if undo.retexted_keys.len() <= undo.retexted {
             undo.retexted_keys.push((owner, KeysReplaced::default()));
         }
-        let Some(kept) = undo.retexted_keys.get_mut(undo.retexted) else {
+        let Detached {
+            text,
+            spans,
+            retexted_keys,
+            retexted,
+            ..
+        } = undo;
+        let Some(kept) = retexted_keys.get_mut(*retexted) else {
             return Ok(());
         };
         kept.0 = owner;
-        document.set_override(slot, target, component, field, change, &mut kept.1)?;
-        undo.retexted += 1;
+        // The overrides come in their order: one look at the next span each.
+        let mut next = 0;
+        let mut change = |rank: usize| {
+            let &(table, (start, end), add) = spans.get(next)?;
+            if table as usize != rank {
+                return None;
+            }
+            next += 1;
+            let value = text.get(start as usize..end as usize)?;
+            Some(if add {
+                OverrideChange::Add(value)
+            } else {
+                OverrideChange::Value(value)
+            })
+        };
+        document.rewrite_overrides(slot, &mut change, &mut kept.1)?;
+        *retexted += 1;
         Ok(())
-    }
-
-    /// Writes into `out` the value text `value` with each identity it quotes that is copied
-    /// given as its copy; whether one was.
-    fn renamed(&self, value: &str, out: &mut String) -> bool {
-        out.clear();
-        let mut changed = false;
-        let mut rest = value;
-        while let Some(open) = rest.find('"') {
-            let (before, quoted) = rest.split_at(open + 1);
-            out.push_str(before);
-            // The end of the text quoted, past its escapes.
-            let mut end = None;
-            let mut escaped = false;
-            for (at, byte) in quoted.bytes().enumerate() {
-                match byte {
-                    _ if escaped => escaped = false,
-                    b'\\' => escaped = true,
-                    b'"' => {
-                        end = Some(at);
-                        break;
-                    }
-                    _ => {}
-                }
-            }
-            let Some(end) = end else {
-                out.push_str(quoted);
-                return changed;
-            };
-            let (inner, after) = quoted.split_at(end);
-            match StableId::parse(inner).ok().and_then(|id| self.new_id(id)) {
-                Some(copy) => {
-                    let _ = write!(out, "{copy}");
-                    changed = true;
-                }
-                None => out.push_str(inner),
-            }
-            out.push('"');
-            rest = after.get(1..).unwrap_or_default();
-        }
-        out.push_str(rest);
-        changed
     }
 
     /// Moves the object `added`, added by the document under an object of the composition,

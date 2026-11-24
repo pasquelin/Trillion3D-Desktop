@@ -139,9 +139,15 @@ pub mod codes {
         pub DETACH_FOREIGN_CHILD = "scene.detach_foreign_child"
     );
     t3dd_base::error_code!(
+        /// A detachment would cut an object of the instance that a document included names,
+        /// by a value or an override: its reference would hang. Remove or change the
+        /// reference first (amendment 16 point 12).
+        pub DETACH_INCLUDED_REFERENCE = "scene.detach_included_reference"
+    );
+    t3dd_base::error_code!(
         /// A detachment took away the orphaned overrides of the instance with its link: their
         /// count and their targets; the undo gives them back (amendment 16 point 7).
-        pub DETACH_DROPPED_ORPHANS = "scene.detach_dropped_orphans"
+        pub DETACH_DROPPED_OVERRIDES = "scene.detach_dropped_overrides"
     );
 
     /// Every code of the compositions.
@@ -159,7 +165,8 @@ pub mod codes {
         &DETACH_REVERT_FAILED,
         &DETACH_HELD,
         &DETACH_FOREIGN_CHILD,
-        &DETACH_DROPPED_ORPHANS,
+        &DETACH_DROPPED_OVERRIDES,
+        &DETACH_INCLUDED_REFERENCE,
     ];
 }
 
@@ -215,6 +222,17 @@ pub enum ComposeError {
     /// A detachment would cut from its parent the object of this final identity, that a
     /// document included adds under an object of the instance.
     DetachForeignChild(StableId),
+    /// A detachment would cut the object `object` of the instance, which the document
+    /// included `document` names.
+    DetachIncludedReference {
+        /// The document included.
+        document: DocumentKey,
+        /// The final identity of the object it names.
+        object: StableId,
+    },
+    /// The override of the instance `0`, which names an object copied, cannot be written
+    /// again for the copy: the detachment is refused.
+    OverrideUnwritable(StableId),
     /// A detachment applied without a plan, or with a plan refused.
     NotPlanned,
     /// A detachment refused midway, by the first error, could not be given back by the
@@ -276,6 +294,8 @@ impl HasErrorCode for ComposeError {
             Self::DetachDeferred(_) => codes::DETACH_DEFERRED,
             Self::DetachHeld(_) => codes::DETACH_HELD,
             Self::DetachForeignChild(_) => codes::DETACH_FOREIGN_CHILD,
+            Self::DetachIncludedReference { .. } => codes::DETACH_INCLUDED_REFERENCE,
+            Self::OverrideUnwritable(_) => crate::format::codes::VALUE_UNWRITABLE,
             Self::DetachRevertFailed { .. } => codes::DETACH_REVERT_FAILED,
             Self::Scene(error) => error.code(),
             Self::Document(error) => error.code(),
@@ -348,6 +368,17 @@ impl fmt::Display for ComposeError {
             Self::DetachForeignChild(id) => write!(
                 f,
                 "a document included adds {id} under this instance: move it first, then detach"
+            ),
+            Self::DetachIncludedReference { document, object } => write!(
+                f,
+                "the document {} included names {object} of this instance: remove or change \
+                 the reference first, then detach",
+                document.0
+            ),
+            Self::OverrideUnwritable(owner) => write!(
+                f,
+                "an override of {owner} names an object copied and cannot be written again for \
+                 its copy: the detachment is refused"
             ),
             Self::NotPlanned => f.write_str("no detachment is planned: plan it first"),
             Self::DetachRevertFailed { first, revert } => write!(
