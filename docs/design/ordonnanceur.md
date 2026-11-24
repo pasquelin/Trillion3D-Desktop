@@ -4106,6 +4106,7 @@ change pas : elle n'a pas de cible, chaque crate choisit la sienne ; seul son co
 | 5 | précise l'amendement 16 point 4 : un dernier lot rendu par un worker lent porte une marque ; celui qui le reprend l'exécute | §3.7 |
 | 6 | précise l'amendement 17 point 2 : les compteurs de croissance de la liste d'attente et des derniers lots rendus sont visibles dans `task.status` | §4, §9 |
 | 7 | le cache d'un participant ne dépasse jamais `MOST_GRAPHS` cases ; le repos ne parcourt le cache que si une installation a eu lieu depuis | §3.7 |
+| 8 | (ce que les corrections ont précisé) le mot d'un jalon tient la marque du pas, le bit « signal pris » et les unités restantes ; l'armement d'un jalon se fait par un échange atomique (jamais une simple écriture), pour qu'il s'ordonne avec les échanges concurrents ; l'issue d'une exécution garde les noms des nœuds et les codes par leur numéro dans la table des noms ; un code d'utilisateur hors des listes fermées est numéroté sur le chemin d'une exécution en échec, sous le verrou de cette table (jamais en régime établi) ; L3 touche aussi `participant/scheduler.rs` (`graph_spill_growths`, `graph_tail_handoffs` de `SchedulerStatus`) et `participant/throttle.rs` ; les modèles loom du jalon vivent dans `src/graph/model_milestone.rs` | §3.7, §4, §14 |
 
 ## 16. Validation
 
