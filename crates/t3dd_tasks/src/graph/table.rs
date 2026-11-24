@@ -67,6 +67,9 @@ pub(crate) struct RunState {
     /// signal of a milestone carries the mark of its step; a signal of a step gone is dropped
     /// (amendment 16 point 2).
     pub(crate) step_mark: AtomicU32,
+    /// The signals of milestones posted and not played yet: the installation and the release
+    /// of the slot wait for none (amendment 18 point 2).
+    pub(crate) signals: AtomicU32,
     /// The base of versions of the step.
     pub(crate) version_base: AtomicU64,
     /// The band of the run, by its place.
@@ -107,11 +110,140 @@ pub(crate) struct SlotState {
     /// The code of the first fault of the run, in a queue of one place: the first that
     /// records the fault writes it, without a lock.
     pub(crate) fault: BoundedQueue<ErrorCode>,
-    /// How the runs of the slot ended, with their generation, in two places alternated by the
-    /// parity of the generation: what `wait` and `is_done` give (amendment 14 point 9), until
-    /// the next run but one of the slot ends. The worker that writes never waits for a reader
-    /// (amendment 16 point 1).
-    outcome: [AtomicRefCell<(u64, RunOutcome)>; 2],
+    /// How the last run of the slot ended, with its generation: what `wait` and `is_done` give
+    /// (amendment 14 point 9), until the next run of the slot ends.
+    outcome: KeptOutcome,
+}
+
+/// No text: a node without a name kept, or a code that could not be kept.
+pub(crate) const NO_TEXT: u32 = u32::MAX;
+
+/// How a run ended, in words: its kind, the name of its node and its steps or its code, the
+/// texts by the number the table of names gives them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct OutcomeWords {
+    kind: u32,
+    node: u32,
+    detail: u32,
+}
+
+/// The kinds of `OutcomeWords`.
+const DONE: u32 = 0;
+const ENDED: u32 = 1;
+const FAILED: u32 = 2;
+
+impl OutcomeWords {
+    /// Every node ended.
+    pub(crate) const DONE: Self = Self {
+        kind: DONE,
+        node: NO_TEXT,
+        detail: 0,
+    };
+
+    /// Ended early by the node named `node`, after `steps` steps.
+    pub(crate) const fn ended(node: u32, steps: u32) -> Self {
+        Self {
+            kind: ENDED,
+            node,
+            detail: steps,
+        }
+    }
+
+    /// Failed at the node named `node`, with the code named `code`.
+    pub(crate) const fn failed(node: u32, code: u32) -> Self {
+        Self {
+            kind: FAILED,
+            node,
+            detail: code,
+        }
+    }
+
+    /// The outcome these words keep.
+    fn outcome(self) -> RunOutcome {
+        match self.kind {
+            ENDED => RunOutcome::Ended {
+                node: text_of(self.node),
+                steps_completed: self.detail,
+            },
+            FAILED => {
+                let code = text_of(self.detail);
+                RunOutcome::Failed {
+                    node: text_of(self.node),
+                    code: if t3dd_base::is_valid_error_code(code) {
+                        ErrorCode::declare(code)
+                    } else {
+                        super::error::codes::NODE_PANICKED
+                    },
+                }
+            }
+            _ => RunOutcome::Done,
+        }
+    }
+}
+
+/// The text the table of names keeps under `raw`, read without a lock; empty for `NO_TEXT`.
+fn text_of(raw: u32) -> &'static str {
+    t3dd_collections::NameId::from_raw(raw).map_or("", t3dd_collections::NameId::text)
+}
+
+/// The outcome of the last run of a slot, in atomic words under a count of sequence
+/// (amendment 18 point 3): the worker that ends a run writes them, odd count while it writes,
+/// and never waits; a reader reads the count, the words, then the count again, and starts over
+/// when a write passed meanwhile. Nothing is ever lost to a reader held off its core.
+struct KeptOutcome {
+    sequence: AtomicU64,
+    generation: AtomicU64,
+    kind: AtomicU32,
+    node: AtomicU32,
+    detail: AtomicU32,
+}
+
+impl KeptOutcome {
+    fn new() -> Self {
+        Self {
+            sequence: AtomicU64::new(0),
+            generation: AtomicU64::new(u64::MAX),
+            kind: AtomicU32::new(DONE),
+            node: AtomicU32::new(NO_TEXT),
+            detail: AtomicU32::new(0),
+        }
+    }
+
+    /// Writes the outcome of run `generation`: one writer at a time, the one that ends the
+    /// run of the slot.
+    fn write(&self, generation: u64, words: OutcomeWords) {
+        let sequence = self.sequence.load(Ordering::Relaxed);
+        self.sequence
+            .store(sequence.wrapping_add(1), Ordering::Relaxed);
+        core::sync::atomic::fence(Ordering::Release);
+        self.generation.store(generation, Ordering::Relaxed);
+        self.kind.store(words.kind, Ordering::Relaxed);
+        self.node.store(words.node, Ordering::Relaxed);
+        self.detail.store(words.detail, Ordering::Relaxed);
+        self.sequence
+            .store(sequence.wrapping_add(2), Ordering::Release);
+    }
+
+    /// The generation and the words of the last outcome written, read whole.
+    fn read(&self) -> (u64, OutcomeWords) {
+        loop {
+            let before = self.sequence.load(Ordering::Acquire);
+            if before & 1 == 1 {
+                core::hint::spin_loop();
+                continue;
+            }
+            let generation = self.generation.load(Ordering::Relaxed);
+            let words = OutcomeWords {
+                kind: self.kind.load(Ordering::Relaxed),
+                node: self.node.load(Ordering::Relaxed),
+                detail: self.detail.load(Ordering::Relaxed),
+            };
+            core::sync::atomic::fence(Ordering::Acquire);
+            if self.sequence.load(Ordering::Relaxed) == before {
+                return (generation, words);
+            }
+        }
+    }
 }
 
 impl SlotState {
@@ -126,6 +258,7 @@ impl SlotState {
                 remaining: AtomicU32::new(0),
                 steps: AtomicU32::new(0),
                 step_mark: AtomicU32::new(0),
+                signals: AtomicU32::new(0),
                 version_base: AtomicU64::new(0),
                 band: AtomicU8::new(0),
                 port: AtomicU32::new(NO_PORT),
@@ -139,45 +272,29 @@ impl SlotState {
             input: BoundedQueue::new(NonZeroUsize::MIN),
             reservation: AtomicU64::new(0),
             fault: BoundedQueue::new(NonZeroUsize::MIN),
-            outcome: [
-                AtomicRefCell::new((u64::MAX, RunOutcome::Done)),
-                AtomicRefCell::new((u64::MAX, RunOutcome::Done)),
-            ],
+            outcome: KeptOutcome::new(),
         }
-    }
-
-    /// The place of the outcome of generation `generation`.
-    fn outcome_place(&self, generation: u64) -> &AtomicRefCell<(u64, RunOutcome)> {
-        &self.outcome[usize::from(generation & 1 == 1)]
     }
 
     /// Keeps how the run of generation `generation` ended, on the worker that ends it: never a
-    /// wait. A reader of the run before the one before still copying from this place keeps
-    /// it: this outcome is then not kept, and its wait reads `Done`.
-    pub(crate) fn keep_outcome(&self, generation: u64, outcome: RunOutcome) {
-        if let Ok(mut cell) = self.outcome_place(generation).try_borrow_mut() {
-            *cell = (generation, outcome);
-        }
+    /// wait, never lost (amendment 18 point 3).
+    pub(crate) fn keep_outcome(&self, generation: u64, words: OutcomeWords) {
+        self.outcome.write(generation, words);
     }
 
-    /// How the run of generation `generation` ended, once it did: `Done` when its outcome is no
-    /// longer kept. Off the frame (the host): it waits out a write in progress, never the
-    /// other way round.
+    /// How the run of generation `generation` ended, once it did: `Done` when a later run of
+    /// the slot ended since. Off the frame (the host): it reads again when a write passed,
+    /// never the other way round.
     pub(crate) fn outcome_of(&self, generation: u64) -> Option<RunOutcome> {
         if !self.closed_past(generation) {
             return None;
         }
-        let place = self.outcome_place(generation);
-        loop {
-            if let Ok(kept) = place.try_borrow() {
-                return Some(if kept.0 == generation {
-                    kept.1
-                } else {
-                    RunOutcome::Done
-                });
-            }
-            core::hint::spin_loop();
-        }
+        let (kept, words) = self.outcome.read();
+        Some(if kept == generation {
+            words.outcome()
+        } else {
+            RunOutcome::Done
+        })
     }
 
     /// Whether the run of generation `generation` ended and its slot is free again: the count
@@ -237,6 +354,9 @@ pub(crate) struct GraphRuntime {
     pub(crate) tail_handoffs: AtomicU64,
     /// The lists of waiting tasks grown during a run: every queue full and the list full too.
     pub(crate) spill_growths: AtomicU64,
+    /// The codes of the closed lists of the scheduler, with their number in the table of
+    /// names, given at start: an outcome keeps its code by that number, without a lock.
+    known_codes: Box<[(ErrorCode, u32)]>,
 }
 
 /// The segment and the place within it of slot `index`, for a first segment of `initial`.
@@ -290,6 +410,15 @@ impl GraphRuntime {
             retire_wakes: AtomicU64::new(0),
             tail_handoffs: AtomicU64::new(0),
             spill_growths: AtomicU64::new(0),
+            known_codes: super::error::codes::ALL
+                .iter()
+                .chain(crate::participant::codes::ALL.iter())
+                .filter_map(|code| {
+                    t3dd_collections::intern(code.as_str())
+                        .ok()
+                        .map(|name| (**code, name.raw()))
+                })
+                .collect(),
         };
         let _ = runtime.segments[0].set(Self::make_segment(0, initial));
         runtime
@@ -340,7 +469,9 @@ impl GraphRuntime {
                 let _ = cell.get_or_init(|| Self::make_segment(segment, self.initial));
                 book.made += 1;
                 // The slots of every segment up to this one: `initial` doubled each time.
-                let slots = u64::from(self.initial) * ((2_u64 << segment) - 1);
+                // Never past what a reference of a task holds (amendment 18 point 7).
+                let slots = (u64::from(self.initial) * ((2_u64 << segment) - 1))
+                    .min(u64::from(MOST_GRAPHS));
                 self.made.fetch_max(
                     u32::try_from(slots).unwrap_or(MOST_GRAPHS),
                     Ordering::Release,
@@ -366,7 +497,12 @@ impl GraphRuntime {
         {
             return Err(GraphError::Busy);
         }
-        // A reader that holds the cell (a reading of the nodes): nothing is given back by half.
+        // A reader that holds the cell (a reading of the nodes), or a signal of a milestone
+        // still to be played: nothing is given back by half.
+        if state.run.signals.load(Ordering::Acquire) != 0 {
+            state.run.busy.store(false, Ordering::Release);
+            return Err(GraphError::Busy);
+        }
         let Ok(mut cell) = state.body.try_borrow_mut() else {
             state.run.busy.store(false, Ordering::Release);
             return Err(GraphError::Busy);
@@ -399,7 +535,10 @@ impl GraphRuntime {
             Ok(state) => state,
             Err(error) => return Err((error, body)),
         };
-        if state.run.busy.load(Ordering::Acquire) {
+        // A run in flight, or a signal of a milestone still to be played: it would read the
+        // new body (amendment 18 point 2).
+        if state.run.busy.load(Ordering::Acquire) || state.run.signals.load(Ordering::Acquire) != 0
+        {
             return Err((GraphError::Busy, body));
         }
         let Ok(mut cell) = state.body.try_borrow_mut() else {
@@ -407,6 +546,15 @@ impl GraphRuntime {
         };
         if !self.keep_inbox(shared, &body, cell.as_deref()) {
             return Err((GraphError::InboxTooSmall, body));
+        }
+        // The names of its nodes kept by the table of names, off the frame: an outcome names
+        // its node by that number (amendment 18 point 3).
+        for (node, node_state) in body.nodes.iter().zip(body.state.iter()) {
+            if node_state.name.load(Ordering::Relaxed) == NO_TEXT
+                && let Ok(name) = t3dd_collections::intern(node.name)
+            {
+                node_state.name.store(name.raw(), Ordering::Relaxed);
+            }
         }
         let old = cell.replace(body);
         drop(cell);
@@ -663,6 +811,22 @@ impl GraphRuntime {
         place.as_ref().map(|kept| &kept.body)
     }
 
+    /// The number of `code` in the table of names, for an outcome kept in words: a code of the
+    /// closed lists is found without a lock; another one — a fault a node of the owner gave
+    /// — is kept by the table of names, on the path of a failed run only.
+    pub(crate) fn code_text(&self, code: ErrorCode) -> u32 {
+        self.known_codes
+            .iter()
+            .find(|(known, _)| *known == code)
+            .map(|(_, raw)| *raw)
+            .or_else(|| {
+                t3dd_collections::intern(code.as_str())
+                    .ok()
+                    .map(|name| name.raw())
+            })
+            .unwrap_or(NO_TEXT)
+    }
+
     /// Records the code of the first fault of the run of slot `index`.
     pub(crate) fn set_failure_code(&self, index: u32, code: ErrorCode) {
         if let Some(state) = self.slot(index) {
@@ -852,5 +1016,37 @@ mod tests {
         }
         assert_eq!(misses(), met);
         assert!(cache.bodies.spare.is_none());
+    }
+
+    /// The cache of a participant never passes `MOST_GRAPHS` places, however many segments
+    /// the table made (amendment 18 point 7).
+    #[test]
+    fn the_cache_never_passes_the_most_graphs() {
+        use crate::graph::MOST_GRAPHS;
+        use crate::participant::{Count, Scheduler, SchedulerConfig, given_machine};
+        use crate::threads::NoThreads;
+
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(0);
+        config.service_workers = Count::Set(0);
+        config.graph.graphs_limit = MOST_GRAPHS;
+        let Ok(topology) = given_machine(&[("Performance", 1)]) else {
+            panic!("no topology");
+        };
+        let Ok(scheduler) = Scheduler::start_with(&config, &topology, Box::new(NoThreads)) else {
+            panic!("no scheduler");
+        };
+        let mut reserved = 0_u32;
+        while scheduler.reserve_graph_slot().is_ok() {
+            reserved += 1;
+        }
+        assert!(reserved > MOST_GRAPHS / 2, "{reserved} slots reserved");
+        let cache = scheduler.shared.graphs.new_cache();
+        assert!(
+            cache.bodies.entries.len() <= MOST_GRAPHS as usize,
+            "{} places in a cache",
+            cache.bodies.entries.len()
+        );
     }
 }

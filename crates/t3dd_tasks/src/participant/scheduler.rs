@@ -128,6 +128,12 @@ pub struct SchedulerStatus {
     pub occupied_units: u32,
     /// Whether the counters count.
     pub counters_on: bool,
+    /// The lists of waiting tasks of the graphs grown during a run, every queue full and the
+    /// room reserved full too (amendment 18 point 6).
+    pub graph_spill_growths: u64,
+    /// The last batches of a node a slow helper gave back to the fast family (amendment 18
+    /// point 6).
+    pub graph_tail_handoffs: u64,
 }
 
 /// What `Scheduler::apply` changed.
@@ -1168,6 +1174,8 @@ impl Scheduler {
             throttle: shared.throttle.reading(shared),
             occupied_units: shared.threads.occupying(),
             counters_on: shared.counting(),
+            graph_spill_growths: shared.graphs.spill_growths.load(Ordering::Relaxed),
+            graph_tail_handoffs: shared.graphs.tail_handoffs.load(Ordering::Relaxed),
         }
     }
 

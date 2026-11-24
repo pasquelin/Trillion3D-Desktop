@@ -8,7 +8,7 @@ use std::sync::Arc;
 use t3dd_base::ModuleName;
 
 use super::GraphTask;
-use super::body::{NodeTask, milestone_parts};
+use super::body::{NodeTask, mark_as_range};
 use super::compile::{BoundGraph, CompiledGraph, compile};
 use super::error::GraphError;
 use super::run::{CompletionPort, MilestoneRef, NodeId, SuspendedSystem};
@@ -157,28 +157,29 @@ impl Scheduler {
             .ok_or(GraphError::UnknownGraph)?;
         let node_state = body.state.get(index).ok_or(GraphError::UnknownGraph)?;
         // Only while a run is in flight, while the milestone still waits in the step in
-        // flight, and once per step (amendment 14 point 7, amendment 16 point 2): the signal
-        // carries the mark of its step, and a signal of a step gone is dropped.
+        // flight, and once per step: the signal is taken in the word of the milestone by one
+        // exchange that checks the mark of the step (amendment 18 point 1); it carries that
+        // mark, and a signal of a step gone is dropped. Counted in flight until it is played
+        // or refused: no installation reads it with another body (amendment 18 point 2).
+        state.run.signals.fetch_add(1, Ordering::AcqRel);
         let mark = state.run.step_mark.load(Ordering::Acquire);
-        let (waits_in, _) = milestone_parts(node_state.milestone.load(Ordering::Acquire));
-        if !state.run.busy.load(Ordering::Acquire)
-            || waits_in != mark
-            || node_state.signalled.swap(true, Ordering::AcqRel)
-        {
+        if !state.run.busy.load(Ordering::Acquire) || !node_state.take_signal(mark) {
+            state.run.signals.fetch_sub(1, Ordering::AcqRel);
             return Err(GraphError::MilestoneRefused);
         }
+        let (start, end) = mark_as_range(mark);
         let word = TaskRef::graph(GraphTask::Node {
             slot: milestone.slot.index,
             node: milestone.node.0,
-            start: mark >> 16,
-            end: mark & 0xFFFF,
+            start,
+            end,
         });
         match post_ref(shared, word, node.band, Poster::Outside, true) {
             Route::Queued | Route::RunNow => Ok(()),
             Route::Refused => {
-                // Not posted: it does not count, the next signal is taken (amendment 16
-                // point 2).
-                node_state.signalled.store(false, Ordering::Release);
+                // Not posted: it does not count, the next signal is taken.
+                node_state.give_signal_back(mark);
+                state.run.signals.fetch_sub(1, Ordering::AcqRel);
                 Err(GraphError::Task(TaskError::QueueFull))
             }
         }

@@ -18,6 +18,8 @@ mod table;
 mod model;
 #[cfg(test)]
 mod model_close;
+#[cfg(test)]
+mod model_milestone;
 
 pub use api::{InstallRefused, NodeReading};
 pub use compile::{BindRefused, BoundGraph, CompiledGraph, MOST_NODES};

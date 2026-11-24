@@ -1742,7 +1742,11 @@ fn a_participant_that_only_launches_lets_replaced_graphs_go() {
 fn starts_posted_from_outside_wake_by_their_graph() {
     within(|| {
         // Past 64 participants, so that a wake spreads over several words of sleepers.
-        let harness = Harness::new(&config(200), &one_level(201));
+        // The worker of service never takes the work of a frame: only a worker of frame woken
+        // by the start runs it.
+        let mut config = config(200);
+        config.service_helps_frame = t3dd_tasks::Choice::Off;
+        let harness = Harness::new(&config, &one_level(201));
         let woken: Vec<Arc<AtomicU64>> =
             (0..3).map(|_| Arc::new(AtomicU64::new(u64::MAX))).collect();
         // Graphs in slots 0, 64 and 128: the slots between stay reserved, empty.
@@ -2363,6 +2367,8 @@ fn the_last_batch_of_a_node_goes_to_the_fast_family() {
             !on_slow.load(Ordering::Acquire),
             "the last batch of a node ran on a slow helper while a fast one slept"
         );
+        // Given back once, and only once: no back and forth (amendment 18 point 5).
+        assert_eq!(harness.scheduler.status().graph_tail_handoffs, 1);
     });
 }
 
@@ -2385,6 +2391,7 @@ fn a_slow_helper_runs_the_last_batch_when_the_fast_ones_are_busy() {
             Some(RunOutcome::Done),
             "the last batch went back and forth while every fast worker was busy"
         );
+        assert_eq!(harness.scheduler.status().graph_tail_handoffs, 0);
         assert_eq!(ended(&harness, second, 10_000), Some(RunOutcome::Done));
     });
 }
@@ -3013,5 +3020,47 @@ fn a_long_cycle_is_named_at_once() {
             closed < open * 4 + Duration::from_millis(200),
             "the node of a cycle took {closed:?}, the graph open {open:?}"
         );
+    });
+}
+
+#[test]
+fn a_signal_still_to_play_keeps_a_new_graph_out() {
+    within(|| {
+        let mut harness = Harness::with_provider(&config(0), &one_level(1), Box::new(NoThreads));
+        let mut loaded = NodeSpec::new("loaded", MODULE, NodeKind::Milestone);
+        loaded.order = vec![OrderConstraint::After(0)];
+        let slot = harness.install(GraphSpec {
+            nodes: vec![excl("gate", |_, _| ExclusiveOutcome::EndRun), loaded],
+        });
+        let milestone = milestone_of(&harness, slot, "loaded");
+        let ticket = match harness.me.run_graph(slot, Band::Frame, VersionBase(0)) {
+            Ok(ticket) => ticket,
+            Err(error) => panic!("{error}"),
+        };
+        // Signalled, then the run ends early: the signal still waits on its shelf.
+        assert_eq!(harness.scheduler.signal_milestone(milestone), Ok(()));
+        assert!(matches!(
+            harness.me.wait(ticket),
+            Ok(RunWait::Finished(RunOutcome::Ended { .. }))
+        ));
+        let new_graph = || {
+            let compiled = match harness.scheduler.compile_graph(GraphSpec {
+                nodes: vec![par("other", 1, |_, _| {})],
+            }) {
+                Ok(compiled) => compiled,
+                Err(error) => panic!("{error}"),
+            };
+            match compiled.bind(&mut ()) {
+                Ok(bound) => bound,
+                Err(_) => panic!("not bound"),
+            }
+        };
+        match harness.scheduler.install_graph(slot, new_graph()) {
+            Err(refused) => assert_eq!(refused.error, GraphError::Busy),
+            Ok(()) => panic!("a graph installed under a signal still to play"),
+        }
+        // Played — dropped, its run gone — the slot takes the new graph.
+        harness.me.pump(NanoDuration(1_000_000));
+        assert!(harness.scheduler.install_graph(slot, new_graph()).is_ok());
     });
 }

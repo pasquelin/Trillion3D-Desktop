@@ -611,10 +611,11 @@ impl Throttle {
     /// a place finished: whoever sees it closes it, so that a measure is always closed.
     pub(crate) fn close_if_due(&self, shared: &Shared) {
         let level = &self.level;
-        if level.start_reads.load(Ordering::Acquire) {
-            return;
-        }
+        // The epoch first, then whether the start reads it: the start says it reads before it
+        // publishes the measure, so whoever sees the measure sees that too — a worker late on
+        // the window never closes the measure the start reads (review 3 of L3, point 7).
         if let Some(epoch) = self.measure_epoch()
+            && !level.start_reads.load(Ordering::Acquire)
             && shared.clock.now().0 >= level.deadline.load(Ordering::Acquire)
             && self.all_finished(epoch)
         {

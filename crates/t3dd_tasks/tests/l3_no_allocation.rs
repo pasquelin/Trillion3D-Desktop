@@ -388,6 +388,8 @@ fn every_queue_full_during_a_run_allocates_nothing() {
             );
         }
         let allocated = run(&mut harness, wide, true);
+        // The room reserved held them all: the list never grew (amendment 18 point 6).
+        assert_eq!(harness.scheduler.status().graph_spill_growths, 0);
         while FILLED.load(Ordering::Acquire) < room as u64 {
             harness.me.pump(t3dd_base::NanoDuration(1_000_000));
         }
