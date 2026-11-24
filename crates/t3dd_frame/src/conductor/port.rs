@@ -74,6 +74,22 @@ impl FrameCompletionPort {
         }
     }
 
+    /// A port for `capacity` lots that takes the place of `before`: the hooks placed there
+    /// are placed here too.
+    pub(crate) fn with_hooks_of(
+        capacity: core::num::NonZeroUsize,
+        wake: WakeHandle,
+        before: &FrameCompletionPort,
+    ) -> Self {
+        let port = Self::new(capacity, wake);
+        for (slot, hook) in port.hooks.iter().zip(&before.hooks) {
+            if let Some(hook) = hook.get() {
+                let _ = slot.set(*hook);
+            }
+        }
+        port
+    }
+
     /// Places the hook of `kind`; once only: `false` when one is already placed.
     pub(crate) fn set_hook(&self, kind: LotKind, hook: RunEndHook) -> bool {
         self.hooks

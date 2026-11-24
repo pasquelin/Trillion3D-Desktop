@@ -299,25 +299,26 @@ impl ConductorWaiter for ParkWaiter {
             return WakeCause::Woken;
         };
         let now = self.clock.now();
-        if now < deadline {
-            let sleep = deadline.0 - now.0;
-            if sleep > self.spin_margin_ns {
-                std::thread::park_timeout(core::time::Duration::from_nanos(
-                    sleep - self.spin_margin_ns,
-                ));
+        if now >= deadline {
+            // No wait took place: nothing to measure (`frame.md` amendment 9, point 8).
+            return WakeCause::Deadline;
+        }
+        let margin_start = Nanos(deadline.0.saturating_sub(self.spin_margin_ns));
+        let mut after = now;
+        if margin_start > now {
+            std::thread::park_timeout(core::time::Duration::from_nanos(margin_start.0 - now.0));
+            after = self.clock.now();
+            if after < margin_start {
+                // Woken before the margin: back at once.
+                return WakeCause::Woken;
             }
         }
-        let mut after = self.clock.now();
-        if after < deadline && self.spin_margin_ns > 0 {
-            let margin_start = deadline.0.saturating_sub(self.spin_margin_ns);
-            if after.0 >= margin_start {
-                // Inside the margin: a wake that comes meanwhile stays in the token of the
-                // thread, and makes the next park return at once.
-                while after < deadline {
-                    core::hint::spin_loop();
-                    after = self.clock.now();
-                }
-            }
+        // Inside the margin, it spins to the deadline. A wake that comes during the spin is
+        // kept in the token of the thread and makes the next wait return at once: it is
+        // served at most one margin late.
+        while after < deadline {
+            core::hint::spin_loop();
+            after = self.clock.now();
         }
         self.window.outcome(after, Some(deadline))
     }

@@ -11,20 +11,25 @@ use t3dd_base::{MonotonicClock, Rate, TimecodeFormat};
 use t3dd_collections::SpscRing;
 use t3dd_frame::clock::ClockMode;
 use t3dd_frame::clock_source::{ClockSourceKind, ExternalClockSource, ExternalTick, StopToken};
-use t3dd_frame::conductor::{FrameSettings, WakeHandle};
+use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT, WakeHandle};
 
-use crate::l2_common::{LIMIT, Probe, Rig, idle_service, within};
+use crate::l2_common::{
+    INNER_LIMIT, ImageProbe, Probe, Rig, TestStage, idle_service, image_graph, locked, wait_for,
+    within,
+};
 
 /// The film's rate.
 const FILM: Rate = Rate::new_const(24_000, 1_001);
 
-/// A source of the tests: it beats every millisecond of real time while `beating`, numbering
-/// its images, until it has given `limit` beats.
+/// A source of the tests: it beats every `period` of real time while `beating`, numbering its
+/// images, until it has given `limit` beats.
 struct TestSource {
     clock: MonotonicClock,
     beating: Arc<AtomicBool>,
     given: Arc<AtomicU64>,
     limit: u64,
+    /// The real time between two beats.
+    period: Duration,
 }
 
 impl ExternalClockSource for TestSource {
@@ -43,7 +48,7 @@ impl ExternalClockSource for TestSource {
     fn run(&mut self, out: &mut SpscRing<ExternalTick>, wake: &WakeHandle, stop: &StopToken<'_>) {
         let mut image = 0_u64;
         while !stop.should_stop() {
-            std::thread::sleep(Duration::from_millis(1));
+            std::thread::sleep(self.period);
             if !self.beating.load(Ordering::Acquire) || image >= self.limit {
                 continue;
             }
@@ -81,7 +86,7 @@ fn cycle_until(rig: &mut Rig, mut done: impl FnMut(&Rig) -> bool) {
         let now = rig.scheduler.clock().now();
         rig.settle(now);
         std::thread::sleep(Duration::from_micros(300));
-        assert!(started.elapsed() < LIMIT, "the condition never came");
+        assert!(started.elapsed() < INNER_LIMIT, "the condition never came");
     }
 }
 
@@ -99,6 +104,7 @@ fn external_clock_drives_steps() {
             beating: Arc::clone(&beating),
             given: Arc::clone(&given),
             limit: 48,
+            period: Duration::from_millis(1),
         };
         if let Err(error) = rig
             .conductor
@@ -143,6 +149,7 @@ fn clock_source_loss_falls_back_visibly() {
             beating: Arc::clone(&beating),
             given: Arc::clone(&given),
             limit: u64::MAX,
+            period: Duration::from_millis(1),
         };
         if let Err(error) = rig
             .conductor
@@ -195,6 +202,94 @@ fn clock_source_loss_falls_back_visibly() {
             played,
             (0..played.len() as u64).collect::<Vec<_>>(),
             "no step lost nor doubled"
+        );
+        beating.store(false, Ordering::Release);
+    });
+}
+
+#[test]
+fn clock_source_loss_counts_from_its_pose() {
+    within(|| {
+        let mut rig = Rig::new(2, &external());
+        let probe = Arc::new(Probe::default());
+        let service = idle_service(&rig.scheduler);
+        let _track = rig.add_track("l2.film", FILM, false, &probe, service);
+        rig.settle(rig.scheduler.clock().now());
+        // More than four periods of the source since the last cycle when it is posed.
+        let clock = rig.scheduler.clock();
+        let last = rig.conductor.time();
+        wait_for("300 ms since the last cycle", || {
+            clock.now().saturating_since(last).0 > 300_000_000
+        });
+        let beating = Arc::new(AtomicBool::new(true));
+        let source = TestSource {
+            clock,
+            beating: Arc::clone(&beating),
+            given: Arc::new(AtomicU64::new(0)),
+            limit: u64::MAX,
+            period: Duration::from_millis(1),
+        };
+        if let Err(error) = rig
+            .conductor
+            .set_clock_source(&rig.scheduler, Box::new(source))
+        {
+            panic!("{error}");
+        }
+        rig.settle(clock.now());
+        cycle_until(&mut rig, |rig| {
+            rig.conductor
+                .clock_source()
+                .is_some_and(|state| state.beats >= 3)
+        });
+        // Never lost: its delay counts from its pose.
+        assert!(
+            rig.conductor
+                .clock_source()
+                .is_some_and(|state| state.losses == 0 && !state.lost)
+        );
+        beating.store(false, Ordering::Release);
+    });
+}
+
+#[test]
+fn external_beats_pace_the_images() {
+    within(|| {
+        let mut rig = Rig::new(2, &external());
+        let probe = Arc::new(Probe::default());
+        let images = Arc::new(ImageProbe::default());
+        let service = idle_service(&rig.scheduler);
+        let track = rig.add_track("l2.film", FILM, false, &probe, service);
+        // The stage's own schedule is an image a second: its images come from the beats.
+        let start = rig.conductor.time();
+        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 1, start));
+        let beating = Arc::new(AtomicBool::new(true));
+        let source = TestSource {
+            clock: rig.scheduler.clock(),
+            beating: Arc::clone(&beating),
+            given: Arc::new(AtomicU64::new(0)),
+            limit: 48,
+            period: Duration::from_millis(5),
+        };
+        if let Err(error) = rig
+            .conductor
+            .set_clock_source(&rig.scheduler, Box::new(source))
+        {
+            panic!("{error}");
+        }
+        cycle_until(&mut rig, |rig| {
+            rig.conductor
+                .clock_source()
+                .is_some_and(|state| state.beats >= 48)
+        });
+        rig.settle(rig.scheduler.clock().now());
+        let made = locked(&images.images).len();
+        assert!((24..=49).contains(&made), "{made} images for 48 beats");
+        assert_eq!(probe.steps_of(track), (0..48).collect::<Vec<_>>());
+        assert!(
+            rig.conductor
+                .clock_source()
+                .is_some_and(|state| state.losses == 0)
         );
         beating.store(false, Ordering::Release);
     });

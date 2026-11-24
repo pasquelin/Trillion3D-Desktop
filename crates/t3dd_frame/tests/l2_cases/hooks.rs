@@ -6,14 +6,15 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use t3dd_base::{FrameIndex, Nanos, Rate, TrackId};
+use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{FrameSettings, LotChoice, LotKind, MAIN_OUTPUT, TrackHook};
-use t3dd_frame::pacing::{PacingMarker, PacingMarkers};
+use t3dd_frame::pacing::{DisplayCadence, PacingMarker, PacingMarkers, PresentationClock};
 use t3dd_frame::track::{TrackState, codes};
-use t3dd_tasks::{GraphSlot, RunInput, RunOutcome, TaskFault};
+use t3dd_tasks::{ExclusiveOutcome, GraphSlot, GraphSpec, RunInput, RunOutcome, TaskFault};
 
 use crate::l2_common::{
-    ImageProbe, Probe, Rig, STEP_120, TestStage, graph_of, idle_service, image_graph, locked, lot,
-    within,
+    ImageProbe, Lift, Probe, Rig, STEP_120, TestStage, graph_of, idle_service, image_graph, locked,
+    lot, spec, within,
 };
 
 /// A hook that answers « not yet » `refusals` times, then plays one step at a time.
@@ -65,6 +66,7 @@ fn track_hook_not_yet_is_reasked() {
         }
         // The other track's lot is held: the hook is asked once, and not again while it runs.
         other.hold.store(true, Ordering::Release);
+        let _lift = Lift::new(&other.hold, false);
         let start = rig.conductor.time();
         rig.cycle(start);
         assert_eq!(asked.load(Ordering::Acquire), 1);
@@ -77,7 +79,7 @@ fn track_hook_not_yet_is_reasked() {
             1,
             "not asked again before the other's lot ends"
         );
-        assert!(waiting.steps_of(a).is_empty());
+        assert_eq!(waiting.count_of(a), 0);
         // The other's lot ends: the hook is asked again, and the track plays, one step a lot.
         other.hold.store(false, Ordering::Release);
         rig.settle(Nanos(start.0 + 3 * STEP_120));
@@ -269,5 +271,148 @@ fn run_end_hook_empty_costs_nothing() {
         assert_eq!(allocations.count_total, 0);
         assert_eq!(rig.conductor.status().stage_failed[0], 100);
         assert_eq!(rig.conductor.port_lost(), 0);
+    });
+}
+
+#[test]
+fn markers_of_one_image_carry_its_number() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let probe = Arc::new(Probe::default());
+        let images = Arc::new(ImageProbe::default());
+        let service = idle_service(&rig.scheduler);
+        let _track = rig.add_track("l2.marked", Rate::whole(120), false, &probe, service);
+        let start = rig.conductor.time();
+        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
+        let marks = Arc::new(Mutex::new(Vec::new()));
+        rig.conductor
+            .set_pacing_markers(Some(Box::new(Counting(Arc::clone(&marks)))));
+        for step in 0..20 {
+            rig.settle(Nanos(start.0 + step * STEP_120));
+        }
+        let marks = locked(&marks).clone();
+        let numbers = |marker| -> Vec<u64> {
+            marks
+                .iter()
+                .filter(|(seen, _)| *seen == marker)
+                .map(|(_, image)| image.0)
+                .collect()
+        };
+        // The start and the end of the preparation of an image carry the number the image
+        // itself carries; the steps it shows carry it too, never a later one.
+        let shown: Vec<u64> = locked(&images.images)
+            .iter()
+            .map(|image| image.image)
+            .collect();
+        assert!(!shown.is_empty());
+        assert_eq!(numbers(PacingMarker::RenderPrepStart), shown);
+        assert_eq!(numbers(PacingMarker::RenderPrepEnd), shown);
+        let starts = numbers(PacingMarker::SimStart);
+        assert_eq!(starts.first(), Some(&0));
+        assert!(starts.windows(2).all(|pair| pair[0] <= pair[1]));
+        assert!(starts.iter().all(|image| *image <= shown.len() as u64));
+    });
+}
+
+/// A hook that plays one of the track's other graphs, one step a lot.
+struct OtherGraph {
+    graph: GraphSlot,
+}
+
+impl TrackHook for OtherGraph {
+    fn next_lot(&mut self, _track: TrackId) -> LotChoice {
+        LotChoice::Run {
+            graph: self.graph,
+            max_ticks: 1,
+        }
+    }
+}
+
+#[test]
+fn track_with_more_graphs_plays_the_one_its_hook_chooses() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let probe = Arc::new(Probe::default());
+        let ran = Arc::new(AtomicU64::new(0));
+        let counting = Arc::clone(&ran);
+        let other = graph_of(&rig.scheduler, "test.other_graph", move |_, input| {
+            let _ = lot(input);
+            counting.fetch_add(1, Ordering::AcqRel);
+            Ok(ExclusiveOutcome::Finish)
+        });
+        let service = idle_service(&rig.scheduler);
+        let spec = spec("l2.more_graphs", Rate::whole(120), StepMode::Fixed, false);
+        let track = rig.add_track_with(spec, &probe, service, vec![other]);
+        let Some(slots) = rig.conductor.track_slots(track).cloned() else {
+            panic!("the slots");
+        };
+        assert_eq!(slots.more.len(), 1, "a third graph");
+        let mut hook = OtherGraph {
+            graph: slots.more[0],
+        };
+        // Its check of a graph compiled (frame-L3 calls it) accepts by default.
+        assert!(
+            hook.validate_graph(track, &GraphSpec { nodes: Vec::new() })
+                .is_ok()
+        );
+        if let Err(error) = rig.conductor.set_track_hook(track, Some(Box::new(hook))) {
+            panic!("{error}");
+        }
+        let start = rig.conductor.time();
+        for step in 0..5 {
+            rig.settle(Nanos(start.0 + step * STEP_120));
+        }
+        assert!(ran.load(Ordering::Acquire) >= 5, "the chosen graph played");
+        assert_eq!(probe.count_of(track), 0, "not the graph of steps");
+    });
+}
+
+/// A presentation clock of the tests: a display at 120 images a second.
+struct TestPresentation;
+
+impl PresentationClock for TestPresentation {
+    fn cadence(&self) -> DisplayCadence {
+        DisplayCadence {
+            nominal_ns: 8_333_333,
+            variable_range: None,
+        }
+    }
+
+    fn next_target(&self) -> Option<Nanos> {
+        Some(Nanos(1))
+    }
+
+    fn last_gpu_end(&self) -> Option<Nanos> {
+        None
+    }
+
+    fn last_presented(&self) -> Option<(FrameIndex, Nanos)> {
+        None
+    }
+
+    fn frame_generation(&self) -> bool {
+        false
+    }
+
+    fn may_follow_sim(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn presentation_clock_is_kept() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        rig.conductor
+            .set_presentation_clock(Some(Box::new(TestPresentation)));
+        let clock = rig.conductor.presentation_clock();
+        assert!(
+            clock.is_some_and(|clock| clock.cadence().nominal_ns == 8_333_333
+                && clock.next_target() == Some(Nanos(1))
+                && clock.may_follow_sim())
+        );
+        rig.conductor.set_presentation_clock(None);
+        assert!(rig.conductor.presentation_clock().is_none());
     });
 }

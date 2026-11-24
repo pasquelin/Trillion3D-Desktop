@@ -3,7 +3,6 @@
 //! once, a paused track that takes its settings, and the back-pressure of a full mailbox.
 
 use core::sync::atomic::{AtomicBool, Ordering};
-use core::time::Duration;
 use std::sync::Arc;
 
 use t3dd_base::{Nanos, Rate, TrackId};
@@ -13,7 +12,7 @@ use t3dd_tasks::GraphSlot;
 
 use crate::l2_common::{
     ImageProbe, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, idle_service, image_graph,
-    locked, main_service, within,
+    locked, main_service, wait_for, within,
 };
 
 #[test]
@@ -61,8 +60,17 @@ fn settings_mailbox_moves_allocate_nothing() {
             allocations.count_total, 0,
             "the moves of the buffers allocate nothing"
         );
-        let applied = locked(&other_probe.applied).len() as u64;
-        assert!(applied >= versions, "{applied} versions applied");
+        // Every version made reached its track, in its order, and came back; none stayed on
+        // the route or was refused there.
+        let applied: Vec<u64> = locked(&other_probe.applied)
+            .iter()
+            .map(|(_, version, _)| *version)
+            .collect();
+        let made = locked(&script.versions).clone();
+        assert_eq!(applied, made, "every version applied, in order");
+        assert_eq!(made.len() as u64, versions + 20);
+        assert_eq!(script.route_leftovers.load(Ordering::Acquire), 0);
+        assert_eq!(script.route_refused.load(Ordering::Acquire), 0);
         assert!(script.given_back.load(Ordering::Acquire) >= versions);
     });
 }
@@ -81,8 +89,12 @@ fn service_due_wakes_the_conductor_once() {
         locked(&script.dues).push_back(Some(due));
         rig.ask_service(main);
         let stop = rig.conductor.stop_handle();
+        let lots = Arc::clone(&script);
         let stopper = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(400));
+            // Stopped once the second lot of service ran: a state, not a pause.
+            wait_for("the second lot of service", || {
+                locked(&lots.lots).len() >= 2
+            });
             stop.request();
         });
         if let Err(error) = rig.conductor.run(&rig.scheduler, &mut rig.services) {
@@ -100,6 +112,14 @@ fn service_due_wakes_the_conductor_once() {
         assert!(lots[1] >= due);
         let status = rig.conductor.status();
         assert_eq!(status.wakes_at_deadline, 1, "{status:?}");
+        // No wake before the deadline but the returns of its lots and the stop (amendment 7,
+        // point 13): a cycle per wake, no more.
+        let launched = rig
+            .conductor
+            .track_lots(main)
+            .map_or(0, |(lots, _)| lots[0] + lots[1]);
+        assert!(status.wakes_woken <= launched + 1, "{status:?}");
+        assert!(status.cycles <= status.waits + 1, "{status:?}");
         assert_eq!(status.service_due_lots, 1);
     });
 }
@@ -237,5 +257,52 @@ fn full_mailbox_holds_back_the_main_service() {
             "every version, in order"
         );
         assert!(applied.len() >= 6);
+    });
+}
+
+#[test]
+fn sleeping_track_is_woken_by_its_settings() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let main_probe = Arc::new(Probe::default());
+        let sleeping_probe = Arc::new(Probe::default());
+        sleeping_probe.sleep_after.store(true, Ordering::Release);
+        let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
+        let service = main_service(&rig.scheduler, &script);
+        let main = rig.add_track("l2.main", Rate::whole(120), false, &main_probe, service);
+        let service = idle_service(&rig.scheduler);
+        let sleeping = rig.add_track(
+            "l2.sleeping",
+            Rate::whole(120),
+            false,
+            &sleeping_probe,
+            service,
+        );
+        let _ = locked(&script.settings).track_born(sleeping, "sleeping");
+        let start = rig.conductor.time();
+        rig.settle(start);
+        rig.settle(Nanos(start.0 + STEP_120));
+        assert!(matches!(
+            rig.conductor
+                .tracks()
+                .get(sleeping)
+                .map(|track| track.state),
+            Some(TrackState::Asleep { .. })
+        ));
+        let before = sleeping_probe.count_of(sleeping);
+        // A version for it: it wakes, and its next lot applies the version.
+        script.write("trial.track.weight@sleeping", 3);
+        rig.ask_service(main);
+        for step in 2..5 {
+            rig.settle(Nanos(start.0 + step * STEP_120));
+        }
+        assert_eq!(rig.conductor.status().woken_by_settings, 1);
+        let applied = locked(&sleeping_probe.applied).clone();
+        assert_eq!(applied.len(), 1);
+        assert_eq!(applied[0].0, sleeping);
+        assert!(
+            sleeping_probe.count_of(sleeping) > before,
+            "it played once woken"
+        );
     });
 }

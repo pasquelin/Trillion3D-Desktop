@@ -50,6 +50,9 @@ impl FutexWord {
 pub struct FutexDeadlineWaiter {
     clock: MonotonicClock,
     word: Arc<FutexWord>,
+    /// The count of wakes seen at the last return of a wait: a wake that came since, while
+    /// the conductor was awake, makes the next wait return at once.
+    seen: u32,
     handle: WakeHandle,
     window: LatenessWindow,
 }
@@ -63,6 +66,7 @@ impl FutexDeadlineWaiter {
             clock,
             handle: WakeHandle::of_futex(Arc::clone(&word)),
             word,
+            seen: 0,
             window: LatenessWindow::new(window),
         }
     }
@@ -88,14 +92,18 @@ impl ConductorWaiter for FutexDeadlineWaiter {
             Some(deadline) => {
                 let now = self.clock.now();
                 if now >= deadline {
-                    return self.window.outcome(now, Some(deadline));
+                    // No wait took place: nothing to measure (amendment 9, point 8).
+                    self.seen = self.word.wakes.load(Ordering::SeqCst);
+                    return WakeCause::Deadline;
                 }
                 let system = clock_gettime(ClockId::Monotonic);
                 Some(system_after(&system, deadline.0 - now.0))
             }
             None => None,
         };
-        let seen = self.word.wakes.load(Ordering::SeqCst);
+        // Never read again here: a wake that came since the last return must end this wait
+        // at once (`frame.md` amendment 9, point 8).
+        let seen = self.seen;
         self.word.sleeping.store(true, Ordering::SeqCst);
         // Returns at the deadline (timed out), on a wake, when the count moved before the
         // call (the system compares it with `seen`), or on a signal: each is a return of the
@@ -108,6 +116,7 @@ impl ConductorWaiter for FutexDeadlineWaiter {
             NonZeroU32::MAX,
         );
         self.word.sleeping.store(false, Ordering::SeqCst);
+        self.seen = self.word.wakes.load(Ordering::SeqCst);
         let after = self.clock.now();
         self.window.outcome(after, deadline)
     }
@@ -118,5 +127,36 @@ impl ConductorWaiter for FutexDeadlineWaiter {
 
     fn precision(&self) -> WaitPrecision {
         self.window.precision(WaitMethod::FutexDeadline)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A wake that comes while the conductor is awake ends its next wait at once, with or
+    /// without a deadline (`frame.md` amendment 9, point 8).
+    #[test]
+    fn futex_wake_before_wait_returns_at_once() {
+        let clock = MonotonicClock::start();
+        let mut waiter = FutexDeadlineWaiter::new(clock, 16);
+        let handle = waiter.wake_handle();
+        handle.wake();
+        assert_eq!(waiter.wait_until(None), WakeCause::Woken);
+        handle.wake();
+        let far = Nanos(clock.now().0 + 10_000_000_000);
+        assert_eq!(waiter.wait_until(Some(far)), WakeCause::Woken);
+        assert!(clock.now() < far);
+        // At a deadline, without a wake: on time, and measured (a signal may end a wait
+        // early: it is waited again).
+        let near = Nanos(clock.now().0 + 2_000_000);
+        let mut cause = waiter.wait_until(Some(near));
+        while cause == WakeCause::Woken && clock.now() < near {
+            cause = waiter.wait_until(Some(near));
+        }
+        assert_eq!(cause, WakeCause::Deadline);
+        assert!(clock.now() >= near);
+        assert_eq!(waiter.precision().samples, 1);
+        assert_eq!(waiter.precision().method, WaitMethod::FutexDeadline);
     }
 }

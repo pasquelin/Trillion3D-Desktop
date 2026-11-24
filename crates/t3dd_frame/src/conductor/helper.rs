@@ -1,7 +1,8 @@
-//! The safe fallback of Windows (`docs/design/frame.md` §3.16 point 7, §10): helpers sleep
-//! to the deadline by `std::thread::sleep`, which takes a high-resolution timer there, and
-//! wake the conductor, which parks without a deadline and may be woken by anyone. No
-//! `unsafe`, no spin: one wake of a thread more per deadline. Written and tested on every
+//! The safe fallback of Windows (`docs/design/frame.md` §3.16 point 7, §10, amendment 9
+//! point 8): helpers park to the deadline (`std::thread::park_timeout`, which `close` and the
+//! drop of the waiter interrupt) and wake the conductor, which parks without a deadline and
+//! may be woken by anyone; when no helper is free, the conductor parks to the deadline itself.
+//! No `unsafe`, no spin: one wake of a thread more per deadline. Written and tested on every
 //! system; the default under Windows and Xbox until the boundary crate of P2 exists.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -87,12 +88,22 @@ impl Shared {
             if deadline == NO_DEADLINE {
                 continue;
             }
-            let now = self.clock.now().0;
-            if deadline > now {
-                std::thread::sleep(core::time::Duration::from_nanos(deadline - now));
+            // It parks to the deadline, never sleeps: `close` and the drop of the waiter wake
+            // it (`frame.md` amendment 9, point 8).
+            loop {
+                let now = self.clock.now().0;
+                if now >= deadline
+                    || self.stopping.load(Ordering::Acquire)
+                    || self.generation.load(Ordering::Acquire) != generation
+                {
+                    break;
+                }
+                std::thread::park_timeout(core::time::Duration::from_nanos(deadline - now));
             }
             // Only the wait it slept for: a wait that began since has a helper of its own.
-            if self.generation.load(Ordering::Acquire) == generation {
+            if !self.stopping.load(Ordering::Acquire)
+                && self.generation.load(Ordering::Acquire) == generation
+            {
                 self.conductor.unpark();
             }
         }
@@ -158,17 +169,18 @@ impl HelperSleepWaiter {
         })
     }
 
-    /// Gives the wait `generation` to a helper that sleeps without a deadline, if one does;
-    /// otherwise the busy helpers take it when they wake.
-    fn hand_over(&self) {
+    /// Gives the current wait to a helper that sleeps without a deadline, if one does: whether
+    /// one took it.
+    fn hand_over(&self) -> bool {
         for helper in &self.shared.helpers {
             if helper.idle.swap(false, Ordering::SeqCst)
                 && let Some(thread) = helper.thread.get()
             {
                 thread.unpark();
-                return;
+                return true;
             }
         }
+        false
     }
 }
 
@@ -187,19 +199,21 @@ fn stop(shared: &Shared, threads: &[DedicatedThread]) {
 
 impl ConductorWaiter for HelperSleepWaiter {
     fn wait_until(&mut self, deadline: Option<Nanos>) -> WakeCause {
-        if let Some(deadline) = deadline {
-            let now = self.shared.clock.now();
-            if now >= deadline {
-                return self.window.outcome(now, Some(deadline));
-            }
+        let now = self.shared.clock.now();
+        if deadline.is_some_and(|deadline| now >= deadline) {
+            // No wait took place: nothing to measure (`frame.md` amendment 9, point 8).
+            return WakeCause::Deadline;
         }
         let word = deadline.map_or(NO_DEADLINE, |deadline| deadline.0.min(NO_DEADLINE - 1));
         self.shared.deadline.store(word, Ordering::Release);
         self.shared.generation.fetch_add(1, Ordering::SeqCst);
-        if deadline.is_some() {
-            self.hand_over();
+        match deadline {
+            // No helper free: the conductor waits on its own thread, to the deadline.
+            Some(deadline) if !self.hand_over() => {
+                std::thread::park_timeout(core::time::Duration::from_nanos(deadline.0 - now.0));
+            }
+            _ => std::thread::park(),
         }
-        std::thread::park();
         let after = self.shared.clock.now();
         self.window.outcome(after, deadline)
     }

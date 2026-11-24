@@ -118,7 +118,7 @@ impl FrameSettings {
     }
 
     /// The steps per image in lockstep: the value set, or its `auto` rule from `output`.
-    fn substeps(&self, rate: Rate, output: Option<Rate>) -> u32 {
+    pub(crate) fn substeps(&self, rate: Rate, output: Option<Rate>) -> u32 {
         self.lockstep_substeps
             .unwrap_or_else(|| output.map_or(1, |output| lockstep_substeps(rate, output)))
             .max(1)

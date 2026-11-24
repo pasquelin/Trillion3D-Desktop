@@ -9,14 +9,16 @@ use std::time::Instant;
 
 use t3dd_base::{Nanos, Rate};
 use t3dd_frame::clock::ClockMode;
-use t3dd_frame::conductor::{ConductorDrive, FrameSettings, LockstepPhase, MAIN_OUTPUT};
+use t3dd_frame::conductor::{ConductorDrive, FrameSettings, LockstepPhase, MAIN_OUTPUT, codes};
 use t3dd_tasks::{
-    AttachedRole, Band, Count, Counter, TaskContext, TaskKind, TaskPayload, TaskTraits, ThreadKind,
+    AttachedRole, Band, Count, Counter, ExclusiveOutcome, TaskContext, TaskKind, TaskPayload,
+    TaskTraits, ThreadKind,
 };
 
+use crate::l2_common::settings::key;
 use crate::l2_common::{
-    ImageProbe, MS, Probe, Rig, STEP_120, TestStage, config, idle_service, image_graph, locked,
-    overlap, within,
+    ImageProbe, Lift, MS, Probe, Rig, STEP_120, TestStage, config, graph_of, idle_service,
+    image_graph, locked, overlap, wait_for, within,
 };
 
 #[test]
@@ -83,6 +85,12 @@ fn output_stall_bounded() {
                 .get(track)
                 .map_or(u64::MAX, |track| track.clock.dropped().events)
         };
+        let dropped_ticks = |rig: &Rig| {
+            rig.conductor
+                .tracks()
+                .get(track)
+                .map_or(u64::MAX, |track| track.clock.dropped().ticks)
+        };
         stalled.store(true, Ordering::Release);
         run(&mut rig, 5);
         stalled.store(false, Ordering::Release);
@@ -94,6 +102,8 @@ fn output_stall_bounded() {
             (0..played.len() as u64).collect::<Vec<_>>(),
             "no step lost"
         );
+        // Every step of the time gone by is played: at 25 periods, the steps 0 to 25.
+        assert_eq!(played.len(), 26, "the steps of the time elapsed");
         let caught_up = played.len();
         stalled.store(true, Ordering::Release);
         run(&mut rig, 20);
@@ -102,6 +112,8 @@ fn output_stall_bounded() {
         assert!(dropped(&rig) >= 1, "a stall of twenty steps drops time");
         let played = probe.steps_of(track);
         assert!(played.len() > caught_up);
+        // What was not played was dropped, and counted: at 55 periods, 56 steps in all.
+        assert_eq!(played.len() as u64 + dropped_ticks(&rig), 56);
         assert_eq!(
             played,
             (0..played.len() as u64).collect::<Vec<_>>(),
@@ -135,20 +147,8 @@ fn refused_run_is_retried() {
         // Every worker held, every queue of the bands of a frame full: the next lot is
         // refused.
         let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
-        for band in [Band::Frame, Band::Deferred] {
-            let release = Arc::clone(&release);
-            let held = rig.scheduler.spawn_boxed(
-                band,
-                TaskTraits::default(),
-                Box::new(move |_| {
-                    while !release.load(Ordering::Acquire) {
-                        std::thread::yield_now();
-                    }
-                }),
-            );
-            assert!(held.is_ok());
-        }
-        std::thread::sleep(Duration::from_millis(20));
+        let _lift = Lift::new(&release, true);
+        hold_workers(&rig, &release);
         while rig
             .scheduler
             .spawn_fixed(&FILL, TaskPayload::default(), Band::Frame)
@@ -164,7 +164,7 @@ fn refused_run_is_retried() {
         assert!(!rig.conductor.in_flight_of(track), "the input came back");
         release.store(true, Ordering::Release);
         let started = Instant::now();
-        while probe.steps_of(track).len() < 2 {
+        while probe.count_of(track) < 2 {
             rig.settle(Nanos(start.0 + STEP_120));
             assert!(
                 started.elapsed() < Duration::from_secs(60),
@@ -197,7 +197,7 @@ fn lockstep_alternates_steps_and_images() {
         let refused = rig
             .conductor
             .cycle(&rig.scheduler, &mut rig.services, rig.conductor.time());
-        assert!(refused.is_err());
+        assert!(refused.is_err_and(|error| error.code == codes::LOCKSTEP_NEEDS_OUTPUT));
         let start = rig.conductor.time();
         let graph = rig.install(image_graph(&rig.scheduler, &images));
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
@@ -209,6 +209,10 @@ fn lockstep_alternates_steps_and_images() {
             std::thread::yield_now();
             assert!(started.elapsed() < Duration::from_secs(60));
         }
+        // Every lot in flight ends before anything is read; no cycle launches another.
+        wait_for("the lots back", || {
+            rig.conductor.lots_back() >= rig.conductor.in_flight()
+        });
         let seen = locked(&images.images).clone();
         assert!(seen.iter().all(|image| image.ticks == 2), "{seen:?}");
         assert!(
@@ -237,18 +241,17 @@ fn conductor_never_runs_the_probe() {
         let service = idle_service(&rig.scheduler);
         let track = rig.add_track("l2.probe", Rate::whole(120), false, &probe, service);
         let stop = rig.conductor.stop_handle();
+        let counting = Arc::clone(&probe);
         let stopper = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(400));
+            // Stopped once the track played in real time: a state, not a pause.
+            wait_for("eleven steps", || counting.count_of(track) > 10);
             stop.request();
         });
         if let Err(error) = rig.conductor.run(&rig.scheduler, &mut rig.services) {
             panic!("{error}");
         }
         assert!(stopper.join().is_ok());
-        assert!(
-            probe.steps_of(track).len() > 10,
-            "the track played in real time"
-        );
+        assert!(probe.count_of(track) > 10, "the track played in real time");
         let status = rig.scheduler.status();
         let probes = Counter::ALL
             .iter()
@@ -292,12 +295,18 @@ fn close_takes_back_its_lots_and_unregisters_its_port() {
         if let Err(error) = conductor.close(&scheduler, &mut services) {
             panic!("{error}");
         }
-        assert!(releaser.join().is_ok());
+        // Read before the releaser is joined: a close that did not wait would return before
+        // the block was lifted.
+        assert!(
+            !probe.hold.load(Ordering::Acquire),
+            "close waited for its lot"
+        );
         assert_eq!(
             probe.steps_of(track),
             vec![0],
             "the lot came back before the close"
         );
+        assert!(releaser.join().is_ok());
         // The port and the slots are the scheduler's again: unknown to it now.
         assert!(scheduler.unregister_port(port).is_err());
         assert!(scheduler.release_graph_slot(slots.step).is_err());
@@ -368,5 +377,194 @@ fn lockstep_raise_of_pending_ticks_is_journaled() {
             ..FrameSettings::default()
         };
         assert_eq!(plain.lockstep_raise(Rate::whole(120), None), None);
+    });
+}
+
+/// Holds every worker of `rig` (one of frame, one of service) with a task that turns until
+/// `release`, and waits until both hold: two tasks of each band, so that each worker finds
+/// one it takes, whichever the other took first.
+fn hold_workers(rig: &Rig, release: &Arc<core::sync::atomic::AtomicBool>) {
+    let started = Arc::new(core::sync::atomic::AtomicU32::new(0));
+    for band in [Band::Frame, Band::Frame, Band::Deferred, Band::Deferred] {
+        let release = Arc::clone(release);
+        let started = Arc::clone(&started);
+        let held = rig.scheduler.spawn_boxed(
+            band,
+            TaskTraits::default(),
+            Box::new(move |_| {
+                started.fetch_add(1, Ordering::AcqRel);
+                while !release.load(Ordering::Acquire) {
+                    std::thread::yield_now();
+                }
+            }),
+        );
+        assert!(held.is_ok());
+    }
+    wait_for("both workers held", || started.load(Ordering::Acquire) >= 2);
+}
+
+#[test]
+fn refused_image_keeps_its_slots_in_order() {
+    within(|| {
+        let mut config = config(1, None);
+        config.global_queue_slots = Count::Set(4);
+        config.local_queue_slots = 4;
+        let mut rig = Rig::with(&config, &FrameSettings::default(), ConductorDrive::Owned);
+        let probe = Arc::new(Probe::default());
+        let images = Arc::new(ImageProbe::default());
+        let service = idle_service(&rig.scheduler);
+        let _track = rig.add_track("l2.ordered", Rate::whole(120), false, &probe, service);
+        let start = rig.conductor.time();
+        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let stage = TestStage::new(graph, 60, start);
+        let stalled = Arc::clone(&stage.stalled);
+        stalled.store(true, Ordering::Release);
+        rig.add_stage(MAIN_OUTPUT, stage);
+        // Two slots published for the stage, oldest first.
+        rig.settle(start);
+        rig.settle(Nanos(start.0 + STEP_120));
+        // Every worker held, every queue full: the image is refused, its slots go back.
+        let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
+        let _lift = Lift::new(&release, true);
+        hold_workers(&rig, &release);
+        while rig
+            .scheduler
+            .spawn_fixed(&FILL, TaskPayload::default(), Band::Urgent)
+            .is_ok()
+        {}
+        stalled.store(false, Ordering::Release);
+        rig.cycle(Nanos(start.0 + 2 * STEP_120));
+        assert!(
+            rig.conductor.status().run_refused[2] >= 1,
+            "the image was refused"
+        );
+        release.store(true, Ordering::Release);
+        for step in 3..8 {
+            rig.settle(Nanos(start.0 + step * STEP_120));
+        }
+        // The next image took them in their order.
+        let seen = locked(&images.images).clone();
+        let Some(first) = seen.first() else {
+            panic!("an image after the refusal");
+        };
+        assert!(first.firsts.len() >= 2, "{first:?}");
+        assert!(
+            first.firsts.windows(2).all(|pair| pair[0] < pair[1]),
+            "the slots in their order: {:?}",
+            first.firsts
+        );
+        assert_eq!(first.firsts.first(), Some(&0));
+    });
+}
+
+#[test]
+fn service_lot_moves_the_version_base_on() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let probe = Arc::new(Probe::default());
+        let seen = Arc::clone(&probe);
+        let service = graph_of(&rig.scheduler, "test.versioned_service", move |ctx, _| {
+            locked(&seen.versions).push(ctx.version());
+            Ok(ExclusiveOutcome::Finish)
+        });
+        let track = rig.add_track("l2.versions", Rate::whole(120), false, &probe, service);
+        let start = rig.conductor.time();
+        rig.settle(start);
+        rig.ask_service(track);
+        rig.settle(start);
+        rig.settle(Nanos(start.0 + STEP_120));
+        // A step, a lot of service, a step: each later lot starts from the base the lot
+        // before reached (§3.6).
+        let versions = locked(&probe.versions).clone();
+        assert_eq!(versions.len(), 3, "{versions:?}");
+        assert!(
+            versions.windows(2).all(|pair| pair[0] < pair[1]),
+            "versions in order, none used twice: {versions:?}"
+        );
+    });
+}
+
+#[test]
+fn a_second_run_starts_again() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let probe = Arc::new(Probe::default());
+        let service = idle_service(&rig.scheduler);
+        let track = rig.add_track("l2.twice", Rate::whole(120), false, &probe, service);
+        let counting = Arc::clone(&probe);
+        rig.run_until(Duration::from_secs(10), move || {
+            counting.count_of(track) >= 3
+        });
+        let first = probe.count_of(track);
+        assert!(first >= 3);
+        let counting = Arc::clone(&probe);
+        rig.run_until(Duration::from_secs(10), move || {
+            counting.count_of(track) >= first + 3
+        });
+        assert!(probe.count_of(track) >= first + 3, "the second run played");
+    });
+}
+
+#[test]
+fn two_stages_pass_each_slot_on_and_bound_the_pending_steps() {
+    within(|| {
+        let settings = FrameSettings {
+            max_pending_ticks: Some(4),
+            max_backlog_ticks: Some(64),
+            ..FrameSettings::default()
+        };
+        let mut rig = Rig::new(2, &settings);
+        let probe = Arc::new(Probe::default());
+        let service = idle_service(&rig.scheduler);
+        let track = rig.add_track("l2.two_stages", Rate::whole(120), false, &probe, service);
+        let start = rig.conductor.time();
+        let main_images = Arc::new(ImageProbe::default());
+        let wall_images = Arc::new(ImageProbe::default());
+        let graph = rig.install(image_graph(&rig.scheduler, &main_images));
+        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
+        let graph = rig.install(image_graph(&rig.scheduler, &wall_images));
+        let wall = TestStage::new(graph, 120, start);
+        let stalled = Arc::clone(&wall.stalled);
+        stalled.store(true, Ordering::Release);
+        rig.add_stage(key("wall"), wall);
+        // The port holds a lot per track and one per stage (amendment 9, point 4).
+        assert!(rig.conductor.port_capacity() >= settings.tracks_limit + 2);
+        let pending = |rig: &Rig| {
+            rig.conductor
+                .ring(track)
+                .map_or(u32::MAX, t3dd_frame::ring::FrameRing::pending_ticks)
+        };
+        // The second stage stalled: the first reads each slot, which waits for the second;
+        // its steps count until the second takes them, and the track holds.
+        for step in 1..=12 {
+            rig.settle(Nanos(start.0 + step * STEP_120));
+            assert!(pending(&rig) <= 4, "{} pending", pending(&rig));
+        }
+        assert!(pending(&rig) >= 1);
+        let ticks = |probe: &ImageProbe| -> u64 {
+            locked(&probe.images)
+                .iter()
+                .map(|image| u64::from(image.ticks))
+                .sum()
+        };
+        assert!(ticks(&main_images) > 0);
+        assert_eq!(ticks(&wall_images), 0);
+        assert!(probe.count_of(track) < 12, "the track held");
+        // The second stage goes on: it takes each slot after the first, and every step played
+        // is shown by both.
+        stalled.store(false, Ordering::Release);
+        for step in 13..=30 {
+            rig.settle(Nanos(start.0 + step * STEP_120));
+        }
+        if let Some(track) = rig.conductor.tracks_mut().get_mut(track) {
+            let _ = track.pause();
+        }
+        for step in 31..=36 {
+            rig.settle(Nanos(start.0 + step * STEP_120));
+        }
+        let played = probe.count_of(track) as u64;
+        assert_eq!(ticks(&main_images), played);
+        assert_eq!(ticks(&wall_images), played);
+        assert_eq!(pending(&rig), 0);
     });
 }

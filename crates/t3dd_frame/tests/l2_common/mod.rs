@@ -17,8 +17,8 @@ use t3dd_collections::intern;
 use t3dd_ecs::{EcsFacts, EcsRules, TypeRegistry, World};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{
-    ConductorDrive, FrameConductor, FrameSettings, ImageInput, ImageReport, ImageRequest,
-    NoServices, OutputId, OutputStage, ParkWaiter, TrackGraphs, TrackLot,
+    ConductorDrive, ConductorWaiter, FrameConductor, FrameSettings, ImageInput, ImageReport,
+    ImageRequest, NoServices, OutputId, OutputStage, ParkWaiter, TrackGraphs, TrackLot,
 };
 use t3dd_frame::track::{TrackRole, TrackSpec};
 use t3dd_settings::PublishedCopies;
@@ -30,6 +30,43 @@ use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
 /// The bound of time of a test.
 pub const LIMIT: Duration = Duration::from_secs(120);
+
+/// The bound of a wait inside a test: shorter than `LIMIT`, so that its message is the one
+/// seen.
+pub const INNER_LIMIT: Duration = Duration::from_secs(60);
+
+/// Yields until `done`, failing with `what` past `INNER_LIMIT`: a test waits for a state,
+/// never for a fixed time.
+pub fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let started = Instant::now();
+    while !done() {
+        std::thread::yield_now();
+        assert!(started.elapsed() < INNER_LIMIT, "never came: {what}");
+    }
+}
+
+/// Sets a flag to `value` when dropped: a block a test placed is lifted even when one of its
+/// assertions fails first.
+pub struct Lift {
+    flag: Arc<AtomicBool>,
+    value: bool,
+}
+
+impl Lift {
+    /// Sets `flag` to `value` at the drop.
+    pub fn new(flag: &Arc<AtomicBool>, value: bool) -> Self {
+        Self {
+            flag: Arc::clone(flag),
+            value,
+        }
+    }
+}
+
+impl Drop for Lift {
+    fn drop(&mut self) {
+        self.flag.store(self.value, Ordering::Release);
+    }
+}
 
 /// Nanoseconds in a millisecond.
 pub const MS: u64 = 1_000_000;
@@ -195,8 +232,10 @@ pub struct Probe {
     pub applied: Mutex<Vec<(TrackId, u64, u64)>>,
     /// Every lot of no step: track, step.
     pub empty_lots: Mutex<Vec<(TrackId, u64)>>,
+    /// The version of each step played, in order (`TaskContext::version`).
+    pub versions: Mutex<Vec<u64>>,
     /// While set, a step waits before it ends.
-    pub hold: AtomicBool,
+    pub hold: Arc<AtomicBool>,
     /// Nanoseconds each step turns for.
     pub spin_ns: AtomicU64,
     /// When set, each lot ends with the track asleep, as a balance that found nothing written.
@@ -211,6 +250,14 @@ pub fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Probe {
+    /// The count of the steps played by `track`, without a list.
+    pub fn count_of(&self, track: TrackId) -> usize {
+        locked(&self.ticks)
+            .iter()
+            .filter(|(of, _)| *of == track)
+            .count()
+    }
+
     /// The steps played by `track`.
     pub fn steps_of(&self, track: TrackId) -> Vec<u64> {
         locked(&self.ticks)
@@ -241,7 +288,7 @@ fn take_settings(probe: &Probe, lot: &mut TrackLot, first: u64) {
 /// mailbox at the first; a lot of no step takes the mailbox and ends before opening a step.
 pub fn step_graph(scheduler: &Scheduler, probe: &Arc<Probe>) -> BoundGraph {
     let probe = Arc::clone(probe);
-    graph_of(scheduler, "test.step", move |_, input| {
+    graph_of(scheduler, "test.step", move |ctx, input| {
         let lot = lot(input);
         let first = lot.plan.first.0;
         let ticks = lot.plan.ticks;
@@ -272,6 +319,7 @@ pub fn step_graph(scheduler: &Scheduler, probe: &Arc<Probe>) -> BoundGraph {
             panic!("a slot holds every step of its lot");
         }
         locked(&probe.ticks).push((track, first + u64::from(done)));
+        locked(&probe.versions).push(ctx.version());
         if done == 0 {
             locked(&probe.lots).push(LotSeen {
                 track,
@@ -316,6 +364,12 @@ pub struct ServiceScript {
     pub given_back: AtomicU64,
     /// The versions made.
     pub versions: Mutex<Vec<u64>>,
+    /// The buffers the route refused, given back at once.
+    pub route_refused: AtomicU64,
+    /// The buffers a lot found left on the route, given back.
+    pub route_leftovers: AtomicU64,
+    /// While set, a lot of service waits before it ends.
+    pub hold: Arc<AtomicBool>,
     /// The engine's clock.
     pub clock: t3dd_base::MonotonicClock,
 }
@@ -330,6 +384,9 @@ impl ServiceScript {
             lots: Mutex::new(Vec::new()),
             given_back: AtomicU64::new(0),
             versions: Mutex::new(Vec::new()),
+            route_refused: AtomicU64::new(0),
+            route_leftovers: AtomicU64::new(0),
+            hold: Arc::new(AtomicBool::new(false)),
             clock,
         }
     }
@@ -344,6 +401,9 @@ impl ServiceScript {
 pub fn main_service(scheduler: &Scheduler, script: &Arc<ServiceScript>) -> BoundGraph {
     let script = Arc::clone(script);
     graph_of(scheduler, "test.main_service", move |_, input| {
+        while script.hold.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
         let lot = lot(input);
         locked(&script.lots).push(script.clock.now());
         let mut settings = locked(&script.settings);
@@ -364,6 +424,7 @@ pub fn main_service(scheduler: &Scheduler, script: &Arc<ServiceScript>) -> Bound
         // What the route kept from a lot before (a target gone) goes back too.
         for entry in load.route.drain() {
             settings.give_back(entry.delta);
+            script.route_leftovers.fetch_add(1, Ordering::AcqRel);
         }
         // S2: one write, one version, its buffers on the route.
         let write = locked(&script.writes).pop_front();
@@ -383,6 +444,7 @@ pub fn main_service(scheduler: &Scheduler, script: &Arc<ServiceScript>) -> Bound
                 };
                 if let Some(back) = load.route.push(target, delta, at) {
                     settings.give_back(back.delta);
+                    script.route_refused.fetch_add(1, Ordering::AcqRel);
                 }
             }
             settings.give_back_version(version);
@@ -407,6 +469,8 @@ pub struct ImageSeen {
     pub image: u64,
     /// The steps of the slots it took.
     pub ticks: u32,
+    /// The first step of each slot it took, in the order it took them.
+    pub firsts: Vec<u64>,
     /// The buffers of settings it applied first.
     pub applied: u32,
     /// The value of `trial.output.rate` in its copies, after it applied them.
@@ -420,6 +484,10 @@ pub struct ImageProbe {
     pub images: Mutex<Vec<ImageSeen>>,
     /// The time of the graphics card each image reports, when set.
     pub gpu_ns: AtomicU64,
+    /// While set, an image waits before it ends.
+    pub hold: Arc<AtomicBool>,
+    /// While set, an image fails.
+    pub fail: AtomicBool,
 }
 
 /// The graph of the image of a test stage: its root node applies the stage's settings first,
@@ -434,16 +502,26 @@ pub fn image_graph(scheduler: &Scheduler, probe: &Arc<ImageProbe>) -> BoundGraph
             .iter()
             .map(t3dd_frame::ring::FrameSlot::ticks)
             .sum();
+        let firsts = image.taken.iter().map(|slot| slot.first().0).collect();
         let rate_setting = settings::value_of(&image.copies, &settings::TRIAL_OUTPUT_SET);
         locked(&probe.images).push(ImageSeen {
             image: image.image.0,
             ticks,
+            firsts,
             applied,
             rate_setting,
         });
         let gpu = probe.gpu_ns.load(Ordering::Acquire);
         if gpu > 0 {
             image.gpu_ns = Some(gpu);
+        }
+        while probe.hold.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+        if probe.fail.load(Ordering::Acquire) {
+            return Err(TaskFault {
+                code: t3dd_frame::track::codes::UNKNOWN_TRACK,
+            });
         }
         Ok(ExclusiveOutcome::Finish)
     })
@@ -457,6 +535,8 @@ pub struct TestStage {
     rate: Rate,
     /// While set, the stage asks for no image.
     pub stalled: Arc<AtomicBool>,
+    /// Whether its images are drawn even without news.
+    pub redraw: bool,
 }
 
 impl TestStage {
@@ -467,6 +547,7 @@ impl TestStage {
             next: start.0,
             rate: Rate::whole(hz),
             stalled: Arc::new(AtomicBool::new(false)),
+            redraw: false,
         }
     }
 }
@@ -482,7 +563,10 @@ impl OutputStage for TestStage {
         while self.next <= now.0 {
             self.next += period;
         }
-        Some(ImageRequest::at(now))
+        Some(ImageRequest {
+            redraw: self.redraw,
+            ..ImageRequest::at(now)
+        })
     }
 
     fn next_due(&self) -> Option<Nanos> {
@@ -527,6 +611,24 @@ impl Rig {
 
     /// A scheduler of `config` and a conductor driven as `drive`.
     pub fn with(config: &SchedulerConfig, settings: &FrameSettings, drive: ConductorDrive) -> Self {
+        let window = settings.wait_precision_window;
+        Self::with_waiter(config, settings, drive, |scheduler| {
+            Box::new(ParkWaiter::new(
+                scheduler.clock(),
+                t3dd_base::NanoDuration(0),
+                window,
+            ))
+        })
+    }
+
+    /// A scheduler of `config` and a conductor driven as `drive`, which sleeps by the waiter
+    /// `waiter` makes on the calling thread.
+    pub fn with_waiter(
+        config: &SchedulerConfig,
+        settings: &FrameSettings,
+        drive: ConductorDrive,
+        waiter: impl FnOnce(&Scheduler) -> Box<dyn ConductorWaiter>,
+    ) -> Self {
         let scheduler = match Scheduler::start(config, &one_level(8)) {
             Ok(scheduler) => scheduler,
             Err(error) => panic!("the scheduler did not start: {error}"),
@@ -537,16 +639,11 @@ impl Rig {
             Ok(attached) => attached,
             Err(error) => panic!("the conductor was not attached: {error}"),
         };
-        let waiter = ParkWaiter::new(
-            scheduler.clock(),
-            t3dd_base::NanoDuration(0),
-            settings.wait_precision_window,
-        );
-        let conductor =
-            match FrameConductor::new(settings, Box::new(waiter), attached, &scheduler, drive) {
-                Ok(conductor) => conductor,
-                Err(error) => panic!("the conductor did not start: {error}"),
-            };
+        let waiter = waiter(&scheduler);
+        let conductor = match FrameConductor::new(settings, waiter, attached, &scheduler, drive) {
+            Ok(conductor) => conductor,
+            Err(error) => panic!("the conductor did not start: {error}"),
+        };
         Self {
             conductor,
             scheduler,
@@ -564,17 +661,27 @@ impl Rig {
         probe: &Arc<Probe>,
         service: BoundGraph,
     ) -> TrackId {
-        let spec = TrackSpec {
-            name: intern(name).unwrap_or_else(|error| panic!("{error}")),
-            rate,
-            step_mode: StepMode::Fixed,
-            paused,
-            role: TrackRole::Authority,
-        };
+        self.add_track_with(
+            spec(name, rate, StepMode::Fixed, paused),
+            probe,
+            service,
+            Vec::new(),
+        )
+    }
+
+    /// Adds the track `spec`, with the graph of steps of `probe`, a graph of service
+    /// `service`, and the graphs `more`.
+    pub fn add_track_with(
+        &mut self,
+        spec: TrackSpec,
+        probe: &Arc<Probe>,
+        service: BoundGraph,
+        more: Vec<BoundGraph>,
+    ) -> TrackId {
         let graphs = TrackGraphs {
             step: step_graph(&self.scheduler, probe),
             service,
-            more: Vec::new(),
+            more,
         };
         match self
             .conductor
@@ -615,7 +722,7 @@ impl Rig {
         while self.conductor.in_flight() > 0 {
             std::thread::yield_now();
             self.cycle(now);
-            assert!(started.elapsed() < LIMIT, "the lots never came back");
+            assert!(started.elapsed() < INNER_LIMIT, "the lots never came back");
         }
     }
 
@@ -630,11 +737,47 @@ impl Rig {
         }
     }
 
+    /// Runs the conductor's own loop until `done` holds, or `bound` passed (the test then
+    /// says what it misses): the stop is asked again until the loop has ended, so that a stop
+    /// asked before the loop began is never lost.
+    pub fn run_until(&mut self, bound: Duration, done: impl Fn() -> bool + Send + 'static) {
+        let stop = self.conductor.stop_handle();
+        let ended = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&ended);
+        let stopper = std::thread::spawn(move || {
+            let started = Instant::now();
+            while !done() && started.elapsed() < bound {
+                std::thread::yield_now();
+            }
+            while !seen.load(Ordering::Acquire) {
+                stop.request();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        let ran = self.conductor.run(&self.scheduler, &mut self.services);
+        ended.store(true, Ordering::Release);
+        assert!(stopper.join().is_ok());
+        if let Err(error) = ran {
+            panic!("the loop failed: {error}");
+        }
+    }
+
     /// Asks for the lot of service of `track` at its next cycle at home.
     pub fn ask_service(&mut self, track: TrackId) {
         if let Some(lot) = self.conductor.track_lot(track) {
             lot.wants_service = true;
         }
+    }
+}
+
+/// The spec of a track of the tests, an authority.
+pub fn spec(name: &str, rate: Rate, step_mode: StepMode, paused: bool) -> TrackSpec {
+    TrackSpec {
+        name: intern(name).unwrap_or_else(|error| panic!("{error}")),
+        rate,
+        step_mode,
+        paused,
+        role: TrackRole::Authority,
     }
 }
 

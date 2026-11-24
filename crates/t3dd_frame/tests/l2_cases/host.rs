@@ -5,10 +5,11 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use t3dd_base::{Nanos, Rate};
-use t3dd_frame::conductor::{ConductorDrive, FrameSettings, MAIN_OUTPUT};
+use t3dd_frame::conductor::{ConductorDrive, FrameSettings, MAIN_OUTPUT, codes};
 
 use crate::l2_common::{
-    ImageProbe, LIMIT, Probe, Rig, TestStage, config, idle_service, image_graph, locked, within,
+    INNER_LIMIT, ImageProbe, Probe, Rig, TestStage, config, idle_service, image_graph, locked,
+    within,
 };
 
 /// The period of an image at 60 per second, in nanoseconds, rounded up.
@@ -29,11 +30,8 @@ fn host_driven_image_never_waits() {
         let graph = rig.install(image_graph(&rig.scheduler, &images));
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, Nanos(0)));
         // The owner's loop is refused on a conductor a host drives.
-        assert!(
-            rig.conductor
-                .run(&rig.scheduler, &mut rig.services)
-                .is_err()
-        );
+        let refused = rig.conductor.run(&rig.scheduler, &mut rig.services);
+        assert!(refused.is_err_and(|error| error.code == codes::WRONG_DRIVE));
         let images_count = 10_000_u64;
         let mut steps = 0_u64;
         for image in 0..images_count {
@@ -59,7 +57,7 @@ fn host_driven_image_never_waits() {
             let started = Instant::now();
             while rig.conductor.lots_back() < rig.conductor.in_flight() {
                 std::thread::yield_now();
-                assert!(started.elapsed() < LIMIT);
+                assert!(started.elapsed() < INNER_LIMIT);
             }
         }
         assert_eq!(
@@ -68,9 +66,10 @@ fn host_driven_image_never_waits() {
             "the conductor never waited"
         );
         let played = probe.steps_of(track);
-        // The last lot is still in the port: every step launched is played once, in order.
-        assert!(played.len() as u64 <= steps);
-        assert_eq!(played, (0..played.len() as u64).collect::<Vec<_>>());
-        assert!(locked(&images.images).len() as u64 >= images_count - 1);
+        // Every lot ended before the next call: every step launched is played once, in order,
+        // and every image was made.
+        assert_eq!(played.len() as u64, steps);
+        assert_eq!(played, (0..steps).collect::<Vec<_>>());
+        assert_eq!(locked(&images.images).len() as u64, images_count);
     });
 }

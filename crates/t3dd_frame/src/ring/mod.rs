@@ -174,11 +174,18 @@ impl FrameRing {
             slot.restart(first);
             return Some(slot);
         }
-        let last = self.waiting.back()?;
-        if last.stage != 0 || last.slot.end() != first {
-            return None;
-        }
-        let waiting = self.waiting.pop_back()?;
+        // With several stages, a slot read by the first and waiting for the next may stand
+        // behind it: the one continued is the last waiting for the first stage.
+        let at = self
+            .waiting
+            .iter()
+            .rposition(|waiting| waiting.stage == 0)
+            .filter(|&at| {
+                self.waiting
+                    .get(at)
+                    .is_some_and(|waiting| waiting.slot.end() == first)
+            })?;
+        let waiting = self.waiting.remove(at)?;
         self.pending_ticks = self.pending_ticks.saturating_sub(waiting.slot.ticks());
         Some(waiting.slot)
     }
@@ -329,5 +336,46 @@ mod tests {
         let mut full = FrameSlot::new(TRACK, 1);
         assert!(full.close_tick(0).is_ok());
         assert_eq!(full.close_tick(1), Err(SegmentIndexFull));
+    }
+
+    /// Two stages, no free slot: a slot the first stage read waits for the second behind the
+    /// newest slot of the first; the lot of steps continues that one.
+    #[test]
+    fn with_two_stages_the_newest_of_the_first_is_continued() {
+        let mut ring = FrameRing::new(TRACK, 2, 16);
+        let Some(mut older) = ring.take_for_steps(TickIndex(0)) else {
+            panic!("a free slot");
+        };
+        assert!(older.close_tick(1).is_ok());
+        ring.publish(older, 2);
+        // The first stage takes the older slot; the newer is published while its image runs.
+        let mut read = Vec::new();
+        ring.take_for_image(0, 2, |slot| {
+            read.push(slot);
+            Ok(())
+        });
+        let Some(mut newer) = ring.take_for_steps(TickIndex(1)) else {
+            panic!("the second free slot");
+        };
+        assert!(newer.close_tick(1).is_ok());
+        ring.publish(newer, 2);
+        for slot in read.drain(..) {
+            ring.read_by(slot, 0, 2);
+        }
+        assert_eq!(ring.free_slots(), 0);
+        assert_eq!(ring.waiting_slots(), 2);
+        let Some(continued) = ring.take_for_steps(TickIndex(2)) else {
+            panic!("the newest slot of the first stage, continued");
+        };
+        assert_eq!(continued.first(), TickIndex(1));
+        assert_eq!(
+            ring.pending_ticks(),
+            1,
+            "the slot of the second stage still counts"
+        );
+        assert!(ring.has_for(1));
+        // A step that does not follow it continues nothing.
+        ring.publish(continued, 2);
+        assert!(ring.take_for_steps(TickIndex(5)).is_none());
     }
 }

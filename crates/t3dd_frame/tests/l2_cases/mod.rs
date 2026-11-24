@@ -6,5 +6,7 @@ mod hooks;
 mod host;
 mod lots;
 mod outputs;
+mod reserves;
 mod settings;
 mod wait;
+mod wakes;

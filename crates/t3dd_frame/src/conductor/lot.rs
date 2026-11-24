@@ -14,7 +14,7 @@ use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{PublishedCopies, SettingsPublisher};
 use t3dd_tasks::{BoundGraph, RunInput};
 
-use super::mail::{ServiceDue, SettingsMailbox, SettingsReturns, SettingsRoute};
+use super::mail::{ServiceDue, SettingsMailbox, SettingsReturns, SettingsRoute, reserve_total};
 use super::output::{ImageRequest, OutputId};
 use super::port::LotKind;
 use super::service::ServiceBundle;
@@ -188,11 +188,8 @@ impl MainServiceLoad {
     /// Room for `owners` tracks and stages, when the table grows: off the steady state.
     pub(crate) fn reserve_for(&mut self, owners: usize) {
         self.route.reserve_for(owners);
-        let more = owners.saturating_sub(self.returned.capacity());
-        self.returned.reserve_exact(more + self.returned.len());
-        let more = owners.saturating_sub(self.first_unplanned.capacity());
-        self.first_unplanned
-            .reserve_exact(more + self.first_unplanned.len());
+        reserve_total(&mut self.returned, owners);
+        reserve_total(&mut self.first_unplanned, owners);
     }
 }
 

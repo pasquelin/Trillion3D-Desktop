@@ -132,15 +132,17 @@ pub(crate) struct ExternalClockFeed {
 impl ExternalClockFeed {
     /// Starts `source` on a peripheral thread of `scheduler`, with a ring for twice the beats
     /// of the delay of loss (`timeout_periods`, `frame.clock.external_timeout_periods`):
-    /// beats wait there for the conductor, which reads them at each cycle. `now` starts the
-    /// delay of loss.
+    /// beats wait there for the conductor, which reads them at each cycle. The delay of loss
+    /// starts now.
     pub(crate) fn start(
         scheduler: &Scheduler,
         mut source: Box<dyn ExternalClockSource>,
         wake: WakeHandle,
         timeout_periods: u32,
-        now: Nanos,
     ) -> Result<Self, FrameError> {
+        // The delay of loss counts from now, the pose of the source, never from the last
+        // cycle of the conductor (`frame.md` amendment 9, point 9).
+        let now = scheduler.clock().now();
         let cadence = source.cadence();
         let state = ClockSourceState {
             kind: source.kind(),

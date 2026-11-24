@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use t3dd_base::{Nanos, Rate};
 use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT};
+use t3dd_frame::track::TrackState;
 
 use crate::l2_common::{
     ImageProbe, Probe, Rig, STEP_120, TestStage, idle_service, image_graph, within,
@@ -24,8 +25,9 @@ fn conductor_passages_allocate_nothing() {
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
         let graph = rig.install(image_graph(&rig.scheduler, &images));
-        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 90, start));
+        let stage = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 90, start));
         let mut now = start.0;
+        let mut paused = 0_u32;
         let mut play = |rig: &mut Rig, cycles: u64| {
             for cycle in 0..cycles {
                 // A hitch now and then: caught up, or dropped.
@@ -38,6 +40,9 @@ fn conductor_passages_allocate_nothing() {
                     100 => {
                         if let Some(track) = rig.conductor.tracks_mut().get_mut(b) {
                             let _ = track.pause();
+                            if matches!(track.state, TrackState::Paused { .. }) {
+                                paused += 1;
+                            }
                         }
                     }
                     200 => {
@@ -51,11 +56,27 @@ fn conductor_passages_allocate_nothing() {
             }
         };
         play(&mut rig, 1_000);
+        let dropped = |rig: &Rig| {
+            rig.conductor
+                .tracks()
+                .get(a)
+                .map_or(0, |track| track.clock.dropped().events)
+        };
+        let images = |rig: &Rig| {
+            rig.conductor
+                .output_images(stage)
+                .map_or(0, |(made, _)| made)
+        };
+        let (dropped_before, images_before) = (dropped(&rig), images(&rig));
         let allocations = allocation_counter::measure(|| play(&mut rig, 10_000));
         assert_eq!(
             allocations.count_total, 0,
             "the conductor's passages allocate nothing"
         );
+        // Each passage took place in the window measured.
+        assert!(dropped(&rig) > dropped_before, "time was dropped");
+        assert!(images(&rig) > images_before, "images were made");
+        assert_eq!(paused, 11, "the track paused at each thousand cycles");
         assert!(first.steps_of(a).len() > 1_000);
         assert!(!second.steps_of(b).is_empty());
         assert_eq!(rig.conductor.port_lost(), 0);

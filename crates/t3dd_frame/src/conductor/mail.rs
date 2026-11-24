@@ -12,6 +12,13 @@ use std::collections::VecDeque;
 use t3dd_base::{Nanos, TickIndex};
 use t3dd_settings::{PublishTarget, TrackDelta};
 
+/// Room for `total` values in all in `values` (`frame.md` amendment 9, point 4): the one rule
+/// of every reservation of the conductor, made when a track or a stage is added, off the
+/// steady state. `reserve_exact` counts from the length, so the room asked is what lacks.
+pub(crate) fn reserve_total<T>(values: &mut Vec<T>, total: usize) {
+    values.reserve_exact(total.saturating_sub(values.len()));
+}
+
 /// The deadline of the settings service: written by the main track's service lot on its
 /// return (node S6, frame-L3, from `SettingsService::next_due`), read by the conductor in
 /// the deadline of its sleep. `None`: nothing is due.
@@ -203,6 +210,12 @@ impl SettingsRoute {
         self.entries.len()
     }
 
+    /// The buffers it holds without growing: one per track and stage, reserved off the steady
+    /// state.
+    pub fn capacity(&self) -> usize {
+        self.entries.capacity()
+    }
+
     /// Whether none waits.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
@@ -213,12 +226,10 @@ impl SettingsRoute {
         self.entries.iter().map(|entry| entry.target)
     }
 
-    /// Room for `capacity` buffers: when the table of tracks grows, off the steady state.
+    /// Room for `capacity` buffers in all: when a track or a stage is added, off the steady
+    /// state.
     pub(crate) fn reserve_for(&mut self, capacity: usize) {
-        let more = capacity.saturating_sub(self.entries.capacity());
-        if more > 0 {
-            self.entries.reserve_exact(more + self.entries.len());
-        }
+        reserve_total(&mut self.entries, capacity);
     }
 
     /// Moves each buffer its target can take now: `deliver` is given each, and gives back
