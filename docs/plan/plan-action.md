@@ -216,4 +216,4 @@ Il reste, dans l'ordre :
 | Un risque apparaît ou se lève | `risques.md` |
 | Une spec est amendée | la spec, puis `tools/gen-index-specs.sh` |
 | Une étude de Trillion3D est complétée | la référence dans `docs/references/` |
-| Un design change le découpage en crates | `tools/crates.tsv`, puis `tools/gen-squelette.sh` et `tools/gen-carte-crates.sh` |
+| Un design change le découpage en crates | `tools/crates.tsv`, puis `cargo xtask call dev.crate_skeleton.create` et `tools/gen-carte-crates.sh` |

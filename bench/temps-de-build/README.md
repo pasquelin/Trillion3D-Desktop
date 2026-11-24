@@ -13,7 +13,7 @@
 |---|---|
 | **Critères couverts** | `C-1` ; tâches 4, 5, 6, 8 et 11 de P0 |
 | **Chantier d'introduction** | P0 |
-| **Commande** | depuis le lot `core-LT2` de P1 : `cargo xtask build-time series <nom> cold\|incremental\|no-change\|fresh-tree [options de la mesure et de la machine] [-- arguments de cargo]` (`docs/manual/workspace-tools.md`, « Run a series ») ; les séries de P0 sont sorties du script `measure.sh`, retiré par ce lot (« Commandes ») |
+| **Commande** | depuis le lot `core-LT3` de P1 : `cargo xtask call dev.build_time.run_series --args '{"name": "<nom>", "mode": "cold\|incremental\|no_change\|fresh_tree", …}'` (les arguments de la mesure et de la machine, `docs/manual/workspace-tools.md`, « Run a series ») ; en `core-LT2`, la même série s'écrivait `cargo xtask build-time series` ; les séries de P0 sont sorties du script `measure.sh`, retiré par `core-LT2` (« Commandes ») |
 | **Sortie** | depuis `core-LT2` : `<nom>.json` (l'enveloppe `t3dd.bench-run.v1`, qui porte le résultat `t3dd.build-time.v2` et les conditions avant et après) et `<nom>.log` (ce qu'a dit la mesure), dans `bench/resultats/brut/temps-de-build/<date>/` par défaut, ignoré par git ; un résultat publié en est pris et versé dans `bench/resultats/P1/` par un commit. Les séries de P0 : `<nom>.json` (`t3dd.build-time.v1`) et `<nom>.conditions.txt`, rangés dans `bench/resultats/P0/` (chiffres publiés : `build-time-<charge>-<mesure>.json`) et `bench/resultats/P0/variantes/` (comparaisons) |
 | **Durée** | une série (copie, échauffement, 5 essais), attente non comprise : 6 s au plus pour la charge « moteur » (`variantes/nightly-moteur-cold-temoin-final`) ; pour la charge « exemple » à froid, 27 s sur la configuration finale, jusqu'à 36 s sur celle d'origine (`*.conditions.txt`) |
 
@@ -62,7 +62,7 @@ squelette, son chiffre est trivial. La charge « exemple » est la seule du dép
   committés. Le dossier de build est celui de l'outil par défaut,
   `target/xtask/build-time`, écrit en relatif.
 - **Une mesure à la fois.** Depuis le lot `core-LT2` de P1, la série est en Rust
-  (`cargo xtask build-time series`) et prend la partie « machine » de `bench-runner`
+  (`dev.build_time.run_series` depuis `core-LT3`) et prend la partie « machine » de `bench-runner`
   (`bench/shared/README.md`) : le verrou par fichier du système, commun à tous les bancs,
   les refus (autre banc, compilateur, arbre modifié, fichier existant, dossier de
   résultats que git voit), l'attente d'une machine calme sous la limite de charge, une
@@ -281,22 +281,26 @@ les champs de la dernière colonne.
 
 ## Commandes
 
-Depuis le lot `core-LT2` de P1, une série se lance ainsi, depuis la racine du dépôt (les
-chiffres de C-1 se refont ainsi, `docs/design/workspace.md` §15.10) :
+Depuis le lot `core-LT3` de P1, une série est la commande `dev.build_time.run_series` et se
+lance ainsi, depuis la racine du dépôt (les chiffres de C-1 se refont ainsi,
+`docs/design/workspace.md` §15.10) :
 
 ```
-cargo xtask build-time series build-time-moteur-cold cold
-cargo xtask build-time series build-time-moteur-incremental incremental
-cargo xtask build-time series build-time-socle-incremental incremental \
-  --modified-crate t3dd_base --allow-dependents
-cargo xtask build-time series build-time-moteur-fresh-tree fresh-tree --seed none
+cargo xtask call dev.build_time.run_series --args '{"name": "build-time-moteur-cold", "mode": "cold"}'
+cargo xtask call dev.build_time.run_series --args '{"name": "build-time-moteur-incremental", "mode": "incremental"}'
+cargo xtask call dev.build_time.run_series --args '{"name": "build-time-socle-incremental", "mode": "incremental",
+  "modified_crate": "t3dd_base", "allow_dependents": true}'
+cargo xtask call dev.build_time.run_series --args '{"name": "build-time-moteur-fresh-tree", "mode": "fresh_tree",
+  "seed": "none"}'
 ```
 
 Chacune attend une machine calme, mesure dans le même processus, et écrit
 `<nom>.json` et `<nom>.log` dans `bench/resultats/brut/temps-de-build/<date>/` (ou
-`--results-dir`, hors de ce que git voit). L'unification des options des dépendances se
-lit en ajoutant `-- --timings` (T-BUILD-4) ; `wild`, sous Linux seulement, se donne par
-les arguments de cargo (`docs/manual/workspace-tools.md`).
+`results_dir`, hors de ce que git voit) ; l'enveloppe de la commande, sur la sortie
+standard, nomme le fichier écrit. L'unification des options des dépendances se lit en
+ajoutant `"cargo_args": ["--timings"]` (T-BUILD-4) ; `wild`, sous Linux seulement, se donne
+par les arguments de cargo (`docs/manual/workspace-tools.md`). La commande que chaque
+résultat écrit pour se rejouer a la même forme, chaque argument écrit.
 
 Chiffres publiés de C-1, lancés sur le commit `25c918e` par le script de P0, retiré depuis
 (`git show 25c918e:bench/temps-de-build/measure.sh` le donne) :

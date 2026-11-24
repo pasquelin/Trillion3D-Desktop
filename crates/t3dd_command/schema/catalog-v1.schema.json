@@ -1,0 +1,147 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "t3dd.catalog.v1",
+  "description": "The whole catalogue of the commands of a registry, as `cargo xtask catalog` and the tool `t3dd` write it (docs/design/commandes.md §3.12).",
+  "type": "object",
+  "required": ["format", "api_level", "fingerprint", "texts", "modules", "commands"],
+  "additionalProperties": false,
+  "properties": {
+    "format": { "const": "t3dd.catalog.v1" },
+    "api_level": { "type": "integer", "minimum": 1 },
+    "fingerprint": {
+      "description": "The hash of the catalogue without texts, in hexadecimal.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "texts": { "enum": ["present", "absent"] },
+    "modules": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/segment" },
+      "uniqueItems": true
+    },
+    "commands": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/command" }
+    }
+  },
+  "if": { "properties": { "texts": { "const": "present" } } },
+  "then": {
+    "description": "With its texts, each command has its summary.",
+    "properties": { "commands": { "items": { "required": ["summary"] } } }
+  },
+  "$defs": {
+    "segment": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$"
+    },
+    "command_name": {
+      "description": "Two to four segments joined by dots, at most 64 bytes.",
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*){1,3}$"
+    },
+    "error_code": {
+      "description": "Two segments at least, joined by dots: `domain.reason`.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$"
+    },
+    "schema": {
+      "description": "A JSON Schema of the dialect 2020-12, the arguments or the result of a command.",
+      "type": "object"
+    },
+    "command": {
+      "type": "object",
+      "required": [
+        "name",
+        "title",
+        "effect",
+        "phase",
+        "scope",
+        "module",
+        "undo",
+        "idempotent",
+        "admin",
+        "alloc_free",
+        "play",
+        "requires",
+        "errors",
+        "examples",
+        "since",
+        "input_schema",
+        "result_schema",
+        "hints"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "$ref": "#/$defs/command_name" },
+        "title": { "type": "string", "minLength": 1 },
+        "summary": { "type": "string", "minLength": 1 },
+        "details": { "type": "string", "minLength": 1 },
+        "effect": { "enum": ["observe", "control", "edit", "persist", "destroy", "external"] },
+        "phase": { "enum": ["immediate", "frame_boundary", "background"] },
+        "scope": { "enum": ["track", "global"] },
+        "module": {
+          "description": "The module that declares the command; null for the foundation and the tooling.",
+          "oneOf": [{ "$ref": "#/$defs/segment" }, { "type": "null" }]
+        },
+        "undo": { "enum": ["none", "step", "recoverable"] },
+        "idempotent": { "type": "boolean" },
+        "admin": { "type": "boolean" },
+        "alloc_free": { "type": "boolean" },
+        "play": { "enum": ["none", "input"] },
+        "requires": {
+          "type": "array",
+          "items": { "enum": ["gpu", "window", "editor", "document_open", "audio_device"] },
+          "uniqueItems": true
+        },
+        "errors": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/error_code" },
+          "uniqueItems": true
+        },
+        "examples": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["args", "result"],
+            "additionalProperties": false,
+            "properties": {
+              "args": { "type": "object" },
+              "result": true
+            }
+          }
+        },
+        "since": { "type": "integer", "minimum": 0 },
+        "deprecated": {
+          "type": "object",
+          "required": ["replaced_by", "until"],
+          "additionalProperties": false,
+          "properties": {
+            "replaced_by": { "$ref": "#/$defs/command_name" },
+            "until": { "type": "string", "minLength": 1 }
+          }
+        },
+        "priority": { "enum": ["interactive", "normal", "background"] },
+        "resumable": { "enum": ["none", "in_process", "checkpoint"] },
+        "gesture": { "type": "string", "minLength": 1 },
+        "input_schema": { "$ref": "#/$defs/schema" },
+        "result_schema": { "$ref": "#/$defs/schema" },
+        "hints": {
+          "type": "object",
+          "required": ["readOnlyHint", "idempotentHint", "destructiveHint", "openWorldHint"],
+          "additionalProperties": false,
+          "properties": {
+            "readOnlyHint": { "type": "boolean" },
+            "idempotentHint": { "type": "boolean" },
+            "destructiveHint": { "type": "boolean" },
+            "openWorldHint": { "type": "boolean" }
+          }
+        }
+      },
+      "dependentRequired": {
+        "priority": ["resumable"],
+        "resumable": ["priority"]
+      }
+    }
+  }
+}

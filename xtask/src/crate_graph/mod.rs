@@ -25,63 +25,15 @@ pub mod read;
 mod toolchain;
 mod violation;
 
-use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use crate::error::{Error, Result};
-use crate::json::Value;
+use crate::error::Result;
 use crate::workspace::Workspace;
 
 use self::justification::Sections;
 use self::manifest::Package;
 use self::read::Declarations;
-use self::violation::Violation;
-
-/// The domains of commands of the foundation and of the `t3dd` tool (`commandes.md`
-/// §9.3), and the one of the tooling of the repository: no module may own one of them.
-///
-/// The default of the setting `dev.crate_graph.socle_domains`, copied from the list of
-/// `commandes.md` until the lot that writes the command registry publishes it as a
-/// constant; the tooling then reads that constant and the setting goes (request D4 of
-/// `docs/design/workspace.md`, §15.16).
-pub const DEFAULT_SOCLE_DOMAINS: [&str; 36] = [
-    "command",
-    "job",
-    "event",
-    "session",
-    "script",
-    "gesture",
-    "confirmation",
-    "module",
-    "journal",
-    "memory",
-    "error",
-    "name",
-    "engine",
-    "profiling",
-    "base",
-    "math",
-    "id",
-    "task",
-    "ecs",
-    "entity",
-    "component",
-    "world",
-    "system",
-    "history",
-    "backup",
-    "persist",
-    "play",
-    "frame",
-    "setting",
-    "project",
-    "host",
-    "mcp",
-    "utcp",
-    "http",
-    "cli",
-    "dev",
-];
+pub use self::violation::Violation;
 
 /// The games of the workspace whose graph is checked, relative to the workspace root: the
 /// default of the setting `dev.crate_graph.game_workspaces`, the only game of the
@@ -93,8 +45,6 @@ pub const DEFAULT_GAME_WORKSPACES: [&str; 1] = ["examples/p1-simulation"];
 /// (`docs/design/workspace.md`, §15.12).
 #[derive(Debug, Clone)]
 pub struct Settings {
-    /// The domains of the foundation and of the tools.
-    pub socle_domains: Vec<String>,
     /// The games whose graph is checked, relative to the workspace root.
     pub game_workspaces: Vec<PathBuf>,
 }
@@ -102,7 +52,6 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            socle_domains: DEFAULT_SOCLE_DOMAINS.map(str::to_owned).to_vec(),
             game_workspaces: DEFAULT_GAME_WORKSPACES.map(PathBuf::from).to_vec(),
         }
     }
@@ -125,46 +74,6 @@ pub struct Report {
     pub violations: Vec<Violation>,
 }
 
-impl Report {
-    /// The report as a JSON value.
-    pub fn to_json(&self) -> Value {
-        let violations = self
-            .violations
-            .iter()
-            .map(|violation| {
-                Value::object([
-                    ("kind", Value::string(violation.identifier())),
-                    ("message", Value::string(violation.to_string())),
-                    ("fields", violation.fields()),
-                ])
-            })
-            .collect();
-        let names = |names: &[String]| Value::strings(names.iter().map(String::as_str));
-        Value::object([
-            ("members", Value::count(self.members)),
-            ("engine_crates", Value::count(self.engine_crates)),
-            ("dependencies", Value::count(self.dependencies)),
-            ("games_checked", names(&self.games_checked)),
-            ("games_absent", names(&self.games_absent)),
-            ("passed", Value::Bool(self.violations.is_empty())),
-            ("violations", Value::Array(violations)),
-        ])
-    }
-
-    /// Prints the report on standard output, and each violation on standard error.
-    pub fn print(&self) -> Result<()> {
-        io::stdout()
-            .write_all(self.to_json().to_pretty_string().as_bytes())
-            .map_err(Error::io("write", "standard output"))?;
-        let mut stderr = io::stderr().lock();
-        for violation in &self.violations {
-            writeln!(stderr, "crate-graph: {violation}")
-                .map_err(Error::io("write", "standard error"))?;
-        }
-        Ok(())
-    }
-}
-
 /// Verifies the workspace that contains `directory`.
 pub fn verify_at(directory: &Path, settings: &Settings) -> Result<Report> {
     let (workspace, packages) = manifest::read_workspace(directory)?;
@@ -179,13 +88,7 @@ fn verify(workspace: &Workspace, packages: &[Package], settings: &Settings) -> R
     let mut violations = Vec::new();
     let counts = layers::check(workspace, &declarations, &mut violations);
     let mut sections = Sections::new(root);
-    modules::check(
-        workspace,
-        packages,
-        &settings.socle_domains,
-        &mut sections,
-        &mut violations,
-    );
+    modules::check(workspace, packages, &mut sections, &mut violations);
     platform_features::check(packages, &mut sections, &mut violations);
     dependencies::check_refused_and_reserved(packages, &mut violations);
     dependencies::check_citations(root, &mut violations)?;
@@ -205,6 +108,7 @@ fn verify(workspace: &Workspace, packages: &[Package], settings: &Settings) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::Error;
     use crate::process;
     use crate::test_support::{TemporaryDirectory, commit, package_manifest};
     use crate::workspace::DependencyKind;
@@ -249,7 +153,6 @@ mod tests {
     fn no_games() -> Settings {
         Settings {
             game_workspaces: Vec::new(),
-            ..Settings::default()
         }
     }
 
@@ -330,17 +233,12 @@ mod tests {
         );
         // The dependency declared for every platform and again for one is counted once.
         assert_eq!(report.dependencies, 3);
-        let json = report.to_json();
-        assert_eq!(json.get("passed"), Some(&Value::Bool(false)));
-        let first = json
-            .get("violations")
-            .and_then(Value::as_array)
-            .and_then(<[Value]>::first);
+        let first = report.violations.first().map(Violation::fields);
         assert_eq!(
             first
-                .and_then(|violation| violation.get("fields"))
+                .as_ref()
                 .and_then(|fields| fields.get("dependency_kind"))
-                .and_then(Value::as_str),
+                .and_then(serde_json::Value::as_str),
             Some("build")
         );
 
@@ -404,7 +302,8 @@ mod tests {
         crate_at(
             "t3dd_wind",
             0,
-            "kind = \"module\"\n[package.metadata.t3dd.module]\nname = \"wind\"\n",
+            "kind = \"module\"\n[package.metadata.t3dd.module]\nname = \"wind\"\n\
+             extra-domains = [\"audio\"]\n",
         )?;
         crate_at("t3dd_save", 0, "kind = \"socle\"\n")?;
         // A value of the wrong type, kept as written.
@@ -454,6 +353,7 @@ mod tests {
                 "default-only-in-invalid",
                 "needs-not-a-fact",
                 "domain-owned-twice",
+                "domain-reserved",
                 "socle-depends-on-module",
                 "socle-depends-on-module",
                 "reserved-dependency",
@@ -473,6 +373,11 @@ mod tests {
         assert!(message("requires-not-a-dependency").contains("`wind`"));
         assert!(message("needs-not-a-fact").contains("`GPU`"));
         assert!(message("domain-owned-twice").contains("`memory`"));
+        let reserved = message("domain-reserved");
+        assert!(
+            reserved.contains("`t3dd_wind`") && reserved.contains("`audio`"),
+            "{reserved}"
+        );
         let malformed = message("malformed-metadata");
         assert!(
             malformed.contains("`t3dd_moss`") && malformed.contains("`web-target`"),

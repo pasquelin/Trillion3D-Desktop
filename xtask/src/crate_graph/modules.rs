@@ -1,9 +1,12 @@
 //! What the manifests of the members declare about modules and the foundation
 //! (`core.md` §3.6): the foundation never depends on a module, a module requires only
-//! modules it depends on, a domain has one owner, a public dependency is a dependency, a
+//! modules it depends on, a domain has one owner and a reserved domain is its module's, a
+//! public dependency is a dependency, a
 //! build script is justified, a mark and a fact are well formed, a mechanic is a module.
 
 use std::collections::BTreeMap;
+
+use t3dd_command::grammar;
 
 use crate::workspace::{DependencyKind, Workspace};
 
@@ -28,13 +31,14 @@ pub const FACT_LONGEST_NAME: usize = 64;
 
 /// Adds what the manifests of the members break to `violations`.
 ///
-/// `packages` are the members, as their manifests declare them; `socle_domains` the
-/// domains of the foundation and of the tools; `sections` finds the sections the
-/// justifications name.
+/// `packages` are the members, as their manifests declare them; `sections` finds the sections
+/// the justifications name. The domains of the foundation, of the tool `t3dd` and of the
+/// tooling, and the domains reserved for a module, are those the command registry publishes
+/// (`t3dd_command::grammar`, request D4 of docs/design/workspace.md §15.16): one list, no
+/// copy.
 pub fn check(
     workspace: &Workspace,
     packages: &[Package],
-    socle_domains: &[String],
     sections: &mut Sections<'_>,
     violations: &mut Vec<Violation>,
 ) {
@@ -101,7 +105,8 @@ pub fn check(
         }
     }
 
-    check_domains(packages, socle_domains, violations);
+    check_domains(packages, &foundation_domains(), violations);
+    check_reserved_domains(packages, violations);
     check_socle(workspace, packages, violations);
 }
 
@@ -144,12 +149,45 @@ fn check_build_script(
     }
 }
 
+/// The domains no module may take: those of the foundation, of the tool `t3dd`, and of the
+/// tooling of the repository.
+fn foundation_domains() -> Vec<&'static str> {
+    grammar::CORE_DOMAINS
+        .iter()
+        .chain(grammar::TOOL_DOMAINS)
+        .copied()
+        .chain([grammar::DEV_DOMAIN])
+        .collect()
+}
+
+/// A domain reserved for a module (`grammar::reserved_owner`) is taken by that module only: by
+/// its name or among its `extra-domains`.
+fn check_reserved_domains(packages: &[Package], violations: &mut Vec<Violation>) {
+    for package in packages {
+        let Some(module) = &package.module else {
+            continue;
+        };
+        let own = module.name.as_deref();
+        for domain in module.domains() {
+            if let Some(owner) = grammar::reserved_owner(domain)
+                && own != Some(owner)
+            {
+                violations.push(Violation::DomainReserved {
+                    name: package.name.clone(),
+                    domain: domain.to_owned(),
+                    owner: owner.to_owned(),
+                });
+            }
+        }
+    }
+}
+
 /// A domain belongs to one module, or to the foundation and the tools.
-fn check_domains(packages: &[Package], socle_domains: &[String], violations: &mut Vec<Violation>) {
+fn check_domains(packages: &[Package], socle_domains: &[&str], violations: &mut Vec<Violation>) {
     let mut owners: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for domain in socle_domains {
         owners
-            .entry(domain.as_str())
+            .entry(*domain)
             .or_default()
             .push(FOUNDATION_OWNER.to_owned());
     }

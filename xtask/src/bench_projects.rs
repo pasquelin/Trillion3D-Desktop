@@ -1,6 +1,5 @@
-//! The check of the projects of `bench/` (`dev.bench.check`, run until the commands of the
-//! tooling as `cargo xtask bench-check`): they are outside the workspace, each with its own
-//! `[workspace]`, and no other step reaches them.
+//! The check of the projects of `bench/` (`dev.bench.check`): they are outside the workspace,
+//! each with its own `[workspace]`, and no other step reaches them.
 //!
 //! For each project: its format; the lints its manifest declares, since a project outside the
 //! workspace does not inherit them; its lints, warnings refused in its own code, not in its
@@ -24,7 +23,6 @@ use std::process::{Command, Stdio};
 
 use crate::crate_graph::maintainer_rules::BENCH_LICENCE_EXCLUSIONS;
 use crate::error::{Error, Result};
-use crate::json::Value;
 use crate::process;
 use crate::workspace::MANIFEST;
 
@@ -35,7 +33,7 @@ const MEMBER: &str = "bench/shared";
 /// Folders under `bench/` that hold no project: the build directories and the results.
 const NOT_PROJECTS: [&str; 2] = ["target", "resultats"];
 /// Where the builds of the check go, under the target directory of the root.
-const CHECK_TARGET: &str = "target/bench/check";
+pub(crate) const CHECK_TARGET: &str = "target/bench/check";
 /// The configuration of cargo-deny at the root, whose licences each project is checked with.
 const DENY_CONFIGURATION: &str = "deny.toml";
 
@@ -53,6 +51,28 @@ const LEVELS: [&str; 4] = ["allow", "warn", "deny", "forbid"];
 /// The tables of lints compared with the workspace's, lint by lint.
 const COMPARED_TABLES: [&str; 2] = ["rust", "clippy"];
 
+/// What became of one project: the event `dev.bench.project_done` says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// Verified.
+    Verified,
+    /// Not verified, and not failed: a link the maintainer leaves out is missing.
+    Unverified,
+    /// Failed.
+    Failed,
+}
+
+impl Verdict {
+    /// The verdict as the event writes it: 0 verified, 1 not verified, 2 failed.
+    pub fn code(self) -> u64 {
+        match self {
+            Self::Verified => 0,
+            Self::Unverified => 1,
+            Self::Failed => 2,
+        }
+    }
+}
+
 /// What a check of the projects found.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Report {
@@ -65,30 +85,6 @@ pub struct Report {
 }
 
 impl Report {
-    /// The report, as the command answers it.
-    pub fn to_json(&self) -> Value {
-        let described = |list: &[(String, String)]| {
-            Value::Array(
-                list.iter()
-                    .map(|(project, reason)| {
-                        Value::object([
-                            ("project", Value::string(project.as_str())),
-                            ("reason", Value::string(reason.as_str())),
-                        ])
-                    })
-                    .collect(),
-            )
-        };
-        Value::object([
-            (
-                "verified",
-                Value::strings(self.verified.iter().map(String::as_str)),
-            ),
-            ("unverified", described(&self.unverified)),
-            ("failed", described(&self.failed)),
-        ])
-    }
-
     /// Fails when a project failed.
     pub fn outcome(&self) -> Result<()> {
         if self.failed.is_empty() {
@@ -104,14 +100,10 @@ impl Report {
     }
 }
 
-/// Checks the projects of `bench/` of the repository at `root`: those of `named` (folders,
-/// relative to `start`), or every one. What each step says goes to `progress`.
-pub fn check(
-    root: &Path,
-    start: &Path,
-    named: &[PathBuf],
-    progress: &mut dyn Write,
-) -> Result<Report> {
+/// The projects of `bench/` of the repository at `root` a check takes: those of `named`
+/// (folders, relative to `start`), or every one; a folder named that is not a project of
+/// `bench/` is refused. What a check and its dry run choose and refuse alike.
+pub fn chosen_projects(root: &Path, start: &Path, named: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let mut projects = projects(root)?;
     if !named.is_empty() {
         let wanted: Vec<PathBuf> = named
@@ -126,28 +118,45 @@ pub fn check(
         }
         projects.retain(|project| wanted.contains(project));
     }
+    Ok(projects)
+}
+
+/// Checks the projects of `bench/` of the repository at `root`: those of `named` (folders,
+/// relative to `start`), or every one ([`chosen_projects`]). What each step says goes to
+/// `progress`; each project
+/// checked, to `done`, with its number from 1, the number of projects, and its verdict.
+pub fn check(
+    root: &Path,
+    start: &Path,
+    named: &[PathBuf],
+    progress: &mut dyn Write,
+    done: &mut dyn FnMut(usize, usize, Verdict),
+) -> Result<Report> {
+    let projects = chosen_projects(root, start, named)?;
     deny_installed()?;
     let workspace_lints = lints_of(&read(&root.join(MANIFEST))?, true);
     let mut report = Report::default();
-    for project in projects {
+    let total = projects.len();
+    for (rank, project) in projects.into_iter().enumerate() {
         let shown = project.display().to_string();
         say(progress, &format!("-- {shown}"))?;
         let outcome = check_project(root, &project, &workspace_lints)?;
-        let verdict = match &outcome {
+        let (verdict, said) = match &outcome {
             Outcome::Verified => {
                 report.verified.push(shown.clone());
-                "verified".to_owned()
+                (Verdict::Verified, "verified".to_owned())
             }
             Outcome::Unverified(why) => {
                 report.unverified.push((shown.clone(), why.clone()));
-                format!("NOT VERIFIED: {why}")
+                (Verdict::Unverified, format!("NOT VERIFIED: {why}"))
             }
             Outcome::Failed(why) => {
                 report.failed.push((shown.clone(), why.join("; ")));
-                format!("FAILED: {}", why.join("; "))
+                (Verdict::Failed, format!("FAILED: {}", why.join("; ")))
             }
         };
-        say(progress, &format!("{shown}: {verdict}"))?;
+        done(rank + 1, total, verdict);
+        say(progress, &format!("{shown}: {said}"))?;
     }
     Ok(report)
 }
@@ -871,8 +880,6 @@ mod tests {
             unverified: vec![("bench/b".to_owned(), "no link".to_owned())],
             failed: vec![("bench/c".to_owned(), "tests".to_owned())],
         };
-        let json = report.to_json();
-        assert_eq!(json.get("verified"), Some(&Value::strings(["bench/a"])));
         assert!(matches!(
             report.outcome(),
             Err(Error::BenchProjectsFailed { failed }) if failed == ["bench/c (tests)"]

@@ -1,4 +1,4 @@
-# Liste des crates du workspace — source de tools/gen-squelette.sh et de tools/gen-carte-crates.sh.
+# Liste des crates du workspace — source de la commande dev.crate_skeleton.create et de tools/gen-carte-crates.sh.
 # Colonnes séparées par des tabulations : nom, chantier, couche, design, type (lib|macro), description (anglais).
 # Découpage provisoire (DEC-015) : chaque design peut l'amender.
 t3dd_profiling	P0	0	docs/design/workspace.md	lib	Tracy CPU and GPU instrumentation wrappers.

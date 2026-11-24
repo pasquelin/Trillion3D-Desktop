@@ -48,7 +48,7 @@ defaults:
 
 jobs:
   conformity:
-    name: Conformity, licences, crate graph
+    name: Conformity, licences, crate graph, maths interface
     runs-on: ubuntu-latest
     # Time limits, in minutes: each value is written once, at its first use, and given to
     # the other jobs by a YAML alias. Generous on purpose: they only stop a job that would otherwise wait
@@ -92,6 +92,11 @@ jobs:
       # in a circle.
       - name: Crate graph
         run: tools/check.sh crate-graph
+      # Fails if a public signature of the maths crate names a library it wraps (glam,
+      # wide, ultraviolet): no other crate may depend on them (docs/design/core.md
+      # §3.11.4).
+      - name: Maths interface
+        run: tools/check.sh math-api
 
   # Security advisories and yanked releases read live data, the advisory database and
   # the registry: this job can turn red without any commit. It is a job of its own so
@@ -138,15 +143,21 @@ jobs:
       - name: Clippy
         run: tools/check.sh clippy
       # Every feature permitted on the system of the job on: every feature, but those a
-      # manifest ties to other systems (DEC-117), as `cargo xtask features-list` reads
-      # them. Today none is tied to one: the features of t3dd_profiling, relayed by the
-      # example, compile the profiler client (C++, built by its crate) on the three systems.
-      # A feature off by default is otherwise never compiled nor tested here; deny.toml
-      # reads the graph with every feature, whatever the system.
+      # manifest ties to other systems (DEC-117), as `dev.features.list` reads them. Today
+      # none is tied to one: the features of t3dd_profiling, relayed by the example, compile
+      # the profiler client (C++, built by its crate) on the three systems. A feature off by
+      # default is otherwise never compiled nor tested here; deny.toml reads the graph with
+      # every feature, whatever the system.
       - name: Clippy, all features
         run: tools/check.sh clippy-all-features
       - name: Tests
         run: tools/check.sh test
+      # The catalogue of the tooling against its schema, each command in it, in its help and
+      # in its gate (criterion C-8);
+      # the parity tests of the surfaces of the tool `t3dd` join this step with their lots.
+      # On the three systems: the commands present depend on the system.
+      - name: Parity of the commands
+        run: tools/check.sh command-parity
       - name: Tests, all features
         run: tools/check.sh test-all-features
         env:
@@ -201,7 +212,7 @@ jobs:
       # reads CC_<target> and AR_<target>). Their paths are read here, from the variable
       # GitHub sets to the kit (ANDROID_NDK_LATEST_HOME, else ANDROID_NDK_HOME), by the
       # layout of the kit: toolchains/llvm/prebuilt/<host>/bin, one host per kit. Without
-      # them, `cargo xtask target-check socle` refuses and names both variables.
+      # them, `dev.target.check` (selection `socle`) refuses and names both variables.
       - name: C compiler of the Android kit
         if: matrix.step == 'mobile-targets'
         env:
@@ -305,5 +316,3 @@ jobs:
           path: ${{ runner.temp }}/build-time/build/*/logs/
           if-no-files-found: warn
           retention-days: *artifact-days
-
-  # Added by P1: the parity test of the command surfaces (criterion C-8).
