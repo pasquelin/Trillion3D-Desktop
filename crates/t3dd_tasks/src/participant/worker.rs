@@ -19,8 +19,7 @@ use crate::counters::Counter;
 use crate::fixed::PooledTask;
 use crate::queue::{Band, Shelf, Token};
 use crate::sleep::{
-    StopSearch, calibrate_as_ponger, keeper_leaves, park, spin, stop_searching,
-    wake_one_after_write,
+    StopSearch, calibrate_as_ponger, hand_over_time, keeper_leaves, park, spin, stop_searching,
 };
 use crate::threads::{CoreOccupancy, PinState, ThreadKind, ThreadRecord, ThreadState};
 
@@ -308,13 +307,12 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
             break;
         }
         if let Some(found) = seeker.find(shared) {
-            // The keeper of time that takes work while a deadline is set hands the role over
-            // now, and only if it is not counted as searching at this moment: counted, the
-            // chain of wakes sees to it (amendment 10 point 3).
-            let hands_over = core::mem::take(&mut left_keeper)
-                && !searching
-                && family == Family::Service
-                && shared.sleep.deadline().is_some();
+            // The keeper of time that takes work hands the role over now, when a deadline is
+            // left that nobody keeps — one it posed itself without a wake, after what was due,
+            // as well — and only if it is not counted as searching at this moment: counted,
+            // the chain of wakes sees to it (amendment 10 point 3, amendment 22 point 1).
+            let hands_over =
+                core::mem::take(&mut left_keeper) && !searching && family == Family::Service;
             if searching {
                 searching = false;
                 // The last searcher found work: it wakes the next, and the rise in load
@@ -322,7 +320,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
                 stop_searching(shared, family, place, StopSearch::Found);
             }
             if hands_over {
-                wake_one_after_write(shared, Family::Service, place);
+                hand_over_time(shared, place);
             }
             run_found(shared, place, &mut arena, &mut stage, found);
             continue;
@@ -403,9 +401,13 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
             searching = true;
         }
         // It left the role of keeper; whether it hands it over is decided when it finds work.
-        left_keeper = rest.kept_time && rest.due.is_none();
+        left_keeper = rest.kept_time;
         if let Some((kind, payload)) = rest.due {
+            // Its own pose of the next deadline wakes nobody: it sees it when it sleeps again,
+            // or hands the role over when it takes work (amendment 22 point 1).
+            shared.sleep.mark_returning_keeper(Some(place));
             run_due(shared, place, &arena, kind, payload);
+            shared.sleep.mark_returning_keeper(None);
         }
     }
     // Leaving while counted as searching: by the rule, the wake goes on if work waits.
@@ -413,8 +415,9 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         stop_searching(shared, family, place, StopSearch::Leaving);
     }
     // The keeper of time that leaves — a reduction — gave the role back when it woke,
-    // counted as searching or not: the deadline left goes to a worker of service asleep
-    // (amendment 11 point 1).
+    // counted as searching or not: the deadline left — one it posed itself without a wake
+    // after what was due, as well — goes to a worker of service asleep (amendment 11 point 1,
+    // amendment 22 point 1).
     if left_keeper && family == Family::Service {
         keeper_leaves(shared, place);
     }
@@ -476,7 +479,8 @@ fn sleep(
         slot.counters.add(Counter::WakesReceived, 1);
     }
     // The role of keeper is handed over only when it takes work (the loop): a deadline set
-    // again, which wakes the keeper only, or a wake from nowhere, wakes no second worker.
+    // again, which wakes the keeper only, the next deadline it poses after what was due, or a
+    // wake from nowhere, wakes no second worker.
     Rest {
         woken,
         declined: false,

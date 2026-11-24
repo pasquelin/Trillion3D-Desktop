@@ -9,7 +9,9 @@
 //! The spinning before sleep is bounded in time: a multiple of the cost of a wake
 //! calibrated at start on the machine where it runs, capped by a fraction of the period of
 //! the image. The keeper of time: the service worker that sleeps last, when a deadline is
-//! set, parks until it.
+//! set, parks until it. Woken at the deadline, it runs what is due and poses the next deadline
+//! without waking anyone: it sees it when it sleeps again, or hands the role over if it takes
+//! work instead — a periodic timer costs one wake per period (amendment 22 point 1).
 
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
@@ -59,6 +61,12 @@ pub(crate) struct Sleep {
     searching: [CacheAligned<AtomicU32>; 2],
     /// The keeper of time, plus one; 0 when none.
     keeper: CacheAligned<AtomicU64>,
+    /// The worker of service running what was due as the keeper of time, plus one; 0 when
+    /// none: its own pose of the deadline from there wakes nobody (amendment 22 point 1).
+    /// Written once per due, around what runs then; a second worker running what was due
+    /// meanwhile replaces it, which only costs the first its quiet pose — a wake, never a
+    /// deadline lost.
+    returning_keeper: AtomicU64,
     /// The deadline the keeper sleeps until, in `Nanos`: a copy read in one load.
     deadline: CacheAligned<AtomicU64>,
     /// The deadline and what runs then, together, in a queue of one place, without a lock
@@ -80,6 +88,7 @@ impl Sleep {
             sleepers: core::array::from_fn(|_| ParticipantMask::new(participants)),
             searching: core::array::from_fn(|_| CacheAligned(AtomicU32::new(0))),
             keeper: CacheAligned(AtomicU64::new(0)),
+            returning_keeper: AtomicU64::new(0),
             deadline: CacheAligned(AtomicU64::new(NO_DEADLINE)),
             deadline_task: BoundedQueue::new(NonZeroUsize::MIN),
             wake_cost_ns: AtomicU64::new(0),
@@ -299,6 +308,20 @@ pub(crate) fn keeper_leaves(shared: &Shared, place: usize) {
     }
 }
 
+/// A keeper of time that gave the role back when it woke, and takes work instead of sleeping
+/// again, hands the role over (amendment 22 point 1): the role given back, and the deadline it
+/// may have posed without a wake, then a barrier, then the looks at the deadline and at the
+/// keeper; a deadline left that nobody keeps goes to a worker of service asleep. A worker
+/// going to sleep orders its bit before its look at the deadline the same way: one of the two
+/// sees the other. Called only by one not counted as searching: counted, the chain of wakes
+/// sees to it (amendment 10 point 3).
+pub(crate) fn hand_over_time(shared: &Shared, place: usize) {
+    fence(Ordering::SeqCst);
+    if shared.sleep.deadline().is_some() && !shared.sleep.has_keeper() {
+        wake_worker(shared, Family::Service, place);
+    }
+}
+
 /// After a post for `family`: wakes sleepers when nobody of the family searches already
 /// (one for `chain`, more for `burst`).
 #[inline]
@@ -416,6 +439,30 @@ impl Sleep {
             }
             keeper => unpark_participant(shared, usize::try_from(keeper - 1).unwrap_or(0)),
         }
+    }
+
+    /// Sets the deadline as `set_deadline` does, posed by participant `poser`: when it is the
+    /// worker of service running what was due as the keeper of time, it is stored and nobody
+    /// is woken — that worker sees it when it sleeps again, or hands the role over if it takes
+    /// work instead (amendment 22 point 1).
+    pub(crate) fn set_deadline_from(
+        shared: &Shared,
+        at: Option<(Nanos, &'static TaskKind, TaskPayload)>,
+        poser: usize,
+    ) {
+        let returning = shared.sleep.returning_keeper.load(Ordering::Relaxed);
+        if u64::try_from(poser).is_ok_and(|place| place + 1 == returning) {
+            shared.sleep.store_deadline(at);
+        } else {
+            Self::set_deadline(shared, at);
+        }
+    }
+
+    /// Participant `place`, a worker of service woken as the keeper of time, runs what was due
+    /// (`Some`), or has run it (`None`).
+    pub(crate) fn mark_returning_keeper(&self, place: Option<usize>) {
+        let mark = place.map_or(0, |place| u64::try_from(place).map_or(0, |place| place + 1));
+        self.returning_keeper.store(mark, Ordering::Relaxed);
     }
 
     /// Becomes the keeper of time if a deadline is set and there is none: the deadline to
@@ -832,7 +879,7 @@ mod calibration_tests {
 mod rule_tests {
     use core::sync::atomic::Ordering;
 
-    use super::{StopSearch, stop_searching, wake_worker};
+    use super::{Sleep, StopSearch, stop_searching, wake_worker};
     use crate::fixed::{PooledTask, TaskKind, TaskPayload};
     use crate::participant::{
         Family, Scheduler, SchedulerConfig, Shared, TaskContext, TaskError, given_machine,
@@ -1080,6 +1127,41 @@ mod rule_tests {
         assert!(sleepers.remove(1, Ordering::SeqCst), "nobody woken");
         Ok(())
     }
+
+    /// The keeper running what was due poses the next deadline without a wake; another poser
+    /// with no keeper in place wakes a worker of service asleep (amendment 22 point 1).
+    #[test]
+    fn only_the_returning_keeper_poses_a_deadline_quietly() -> Result<(), TaskError> {
+        let scheduler = by_hand()?;
+        let shared = &scheduler.shared;
+        let at = Some((
+            t3dd_base::Nanos(u64::MAX - 1),
+            &NOTHING,
+            TaskPayload::default(),
+        ));
+        let sleepers = &shared.sleep.sleepers[Family::Service.index()];
+        sleepers.insert(1, Ordering::SeqCst);
+        shared.sleep.mark_returning_keeper(Some(0));
+        Sleep::set_deadline_from(shared, at, 0);
+        shared.sleep.mark_returning_keeper(None);
+        assert_eq!(
+            shared.sleep.deadline(),
+            Some(t3dd_base::Nanos(u64::MAX - 1))
+        );
+        assert!(
+            sleepers.remove(1, Ordering::SeqCst),
+            "a worker woken by the keeper's own pose"
+        );
+        sleepers.insert(1, Ordering::SeqCst);
+        // Another poser, or the same once its due ran: the worker asleep is woken.
+        Sleep::set_deadline_from(shared, at, 0);
+        assert!(
+            !sleepers.remove(1, Ordering::SeqCst),
+            "the worker asleep woken"
+        );
+        Ok(())
+    }
+
     /// The service helps the frame: two tasks of a frame wait (a slow helper takes one under
     /// the tail rule). A worker of service that leaves, the last searcher — the post left its
     /// wake to it — wakes another asleep (amendment 11 point 2).

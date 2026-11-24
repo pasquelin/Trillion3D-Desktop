@@ -1,8 +1,9 @@
 //! The timers (docs/design/ordonnanceur.md §3.12, §3.23 point 5; amendment 21 points 12 and
 //! 13; lot L4): no wake without a timer; timers whose windows overlap leave together, so fewer
 //! rounds than with no tolerance, each in its order and never before its due; a periodic
-//! timer keeps its phase; a disarmed timer no longer leaves; `wake_service_at` goes through
-//! the table; a full table refuses.
+//! timer keeps its phase and costs one wake per period, whatever the number of workers of
+//! service (amendment 22 point 1); a disarmed timer no longer leaves; `wake_service_at` goes
+//! through the table; a full table refuses.
 
 mod l4_common;
 
@@ -267,6 +268,69 @@ fn a_disarmed_timer_no_longer_leaves_and_a_retimed_one_follows() {
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));
+}
+
+fn nothing(_ctx: &TaskContext<'_>, _payload: TaskPayload) {}
+
+static NOTHING: TaskKind = TaskKind {
+    name: "test.nothing",
+    run: nothing,
+};
+
+/// The period of the timer that counts the wakes, and how long it runs.
+const COUNTED_PERIOD: u64 = 20 * MS;
+const COUNTED_FOR: Duration = Duration::from_millis(1_000);
+
+/// A periodic timer of 20 ms runs for a second on `service` workers of service: the sleeps
+/// begun over that second — each ends in one wake — and the wakes one participant gave
+/// another, against the rounds of the table.
+fn wakes_of_a_timer(service: u32) -> Result<(u64, u64, u64), TaskError> {
+    let scheduler = Scheduler::start(&workers(1, service), &one_level(6))?;
+    // The workers settled asleep first.
+    std::thread::sleep(Duration::from_millis(100));
+    let sleeps = counter(&scheduler, Counter::Sleeps);
+    let wakes = counter(&scheduler, Counter::WakesReceived);
+    let rounds = scheduler.status().timers.rounds;
+    let now = scheduler.clock().now().0;
+    let handle = scheduler.arm_timer(TimerSpec {
+        name: "test.counted",
+        module: ModuleName("test"),
+        kind: &NOTHING,
+        payload: TaskPayload::default(),
+        first_due: Nanos(now + COUNTED_PERIOD),
+        period: Some(NanoDuration(COUNTED_PERIOD)),
+        tolerance_ns: None,
+    })?;
+    std::thread::sleep(COUNTED_FOR);
+    let counted = (
+        counter(&scheduler, Counter::Sleeps) - sleeps,
+        counter(&scheduler, Counter::WakesReceived) - wakes,
+        scheduler.status().timers.rounds - rounds,
+    );
+    assert!(scheduler.disarm_timer(handle));
+    Ok(counted)
+}
+
+/// A periodic timer costs one wake per period, whatever the number of workers of service
+/// (amendment 22 point 1): the keeper of time wakes at the due, runs it, poses the next due
+/// without waking anyone and sleeps again until it.
+#[test]
+fn a_periodic_timer_wakes_once_per_period() {
+    for service in [1, 2, 4] {
+        let (sleeps, wakes, rounds) =
+            within(move || wakes_of_a_timer(service)).unwrap_or_else(|error| panic!("{error}"));
+        assert!(rounds > 0, "the timer never left on {service} workers");
+        // A margin for a sleep cut short by the system, and for the edges of the second.
+        let margin = rounds / 10 + 2;
+        assert!(
+            sleeps <= rounds + margin,
+            "{sleeps} sleeps for {rounds} periods on {service} workers of service"
+        );
+        assert!(
+            wakes <= margin,
+            "{wakes} workers woken by another for {rounds} periods on {service} workers of service"
+        );
+    }
 }
 
 static DEADLINE_RAN: AtomicU64 = AtomicU64::new(0);

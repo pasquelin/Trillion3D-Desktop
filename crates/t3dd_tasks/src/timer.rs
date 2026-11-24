@@ -394,8 +394,10 @@ impl TimerTable {
 }
 
 /// The deadline of the keeper set again from the table: only when it differs from the one
-/// set, so that a change that moves nothing wakes nobody.
-fn settle(shared: &Shared) {
+/// set, so that a change that moves nothing wakes nobody. Posed by `poser`, the participant
+/// that ran the table at its deadline: when that is the keeper going back to sleep, it wakes
+/// nobody either (amendment 22 point 1).
+fn settle(shared: &Shared, poser: Option<usize>) {
     let table = &shared.timers;
     settle_deadline::<Hardware>(
         &table.version,
@@ -403,7 +405,11 @@ fn settle(shared: &Shared) {
         |at| {
             let wanted = at.map(Nanos);
             if shared.sleep.deadline() != wanted {
-                Sleep::set_deadline(shared, wanted.map(|at| (at, &FIRE, TaskPayload::default())));
+                let at = wanted.map(|at| (at, &FIRE, TaskPayload::default()));
+                match poser {
+                    Some(poser) => Sleep::set_deadline_from(shared, at, poser),
+                    None => Sleep::set_deadline(shared, at),
+                }
             }
         },
     );
@@ -457,7 +463,7 @@ pub(crate) fn arm_timer(shared: &Shared, spec: TimerSpec) -> Result<TimerHandle,
         case.words
             .publish(generation, spec.first_due.0, tolerance, period);
         table_changed::<Hardware>(&table.version);
-        settle(shared);
+        settle(shared, None);
         return Ok(TimerHandle {
             case: u32::try_from(index).unwrap_or(u32::MAX),
             generation,
@@ -478,7 +484,7 @@ pub(crate) fn disarm_timer(shared: &Shared, handle: TimerHandle) -> bool {
     let disarmed = case.words.disarm(handle.generation);
     if disarmed {
         table_changed::<Hardware>(&table.version);
-        settle(shared);
+        settle(shared, None);
     }
     disarmed
 }
@@ -504,7 +510,7 @@ pub(crate) fn retime_timer(shared: &Shared, handle: TimerHandle, period: NanoDur
             .store(table.derived_tolerance(period.0), Ordering::Relaxed);
     }
     table_changed::<Hardware>(&table.version);
-    settle(shared);
+    settle(shared, None);
     true
 }
 
@@ -587,7 +593,7 @@ pub(crate) fn set_service_deadline(
         }
     }
     table_changed::<Hardware>(&table.version);
-    settle(shared);
+    settle(shared, None);
 }
 
 /// Clears the case of `wake_service_at`.
@@ -599,7 +605,7 @@ pub(crate) fn clear_service_deadline(shared: &Shared) {
     let now = case.words.word.load(Ordering::Acquire);
     if case.words.disarm(generation_of(now)) {
         table_changed::<Hardware>(&table.version);
-        settle(shared);
+        settle(shared, None);
     }
 }
 
@@ -665,7 +671,7 @@ fn fire(ctx: &TaskContext<'_>, _payload: TaskPayload) {
         }
     }
     table_changed::<Hardware>(&table.version);
-    settle(shared);
+    settle(shared, Some(ctx.participant));
 }
 
 /// Fires the timer of `case` when its due passed at `now`: what it runs is copied first, then
