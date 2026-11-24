@@ -96,47 +96,31 @@ impl Iterator for InnerValues<'_> {
         }
         loop {
             let child = self.children.next()?;
-            let rank = self.rank;
+            let rank = self.rank as usize;
             self.rank += 1;
-            let key = self.tree.key(child);
-            let keyed = |step: Option<usize>, level: &dyn Fn(usize) -> Option<Level>| {
-                let step = step?;
-                Some(Inner {
-                    node: child,
-                    step: to_u32(step),
-                    level: level(step)?,
-                    keyed: true,
-                })
-            };
+            // The key of the child, read only where it names the value.
+            let key = || self.tree.key(child);
             let found = match self.shape {
                 Shape::Nothing | Shape::Itself(_) => return None,
-                Shape::Struct(desc) => keyed(desc.field_rank(key), &|step| {
-                    desc.fields.get(step).map(Level::of_field)
+                Shape::Struct(desc) => desc
+                    .field_rank(key())
+                    .and_then(|step| Some((step, Level::of_field(desc.fields.get(step)?), true))),
+                Shape::Enum(desc) => desc.variant_rank(key()).and_then(|step| {
+                    Some((step, Level::of_variant(desc.variants.get(step)?), true))
                 }),
-                Shape::Enum(desc) => keyed(desc.variant_rank(key), &|step| {
-                    desc.variants.get(step).map(Level::of_variant)
+                Shape::Fields(variant) => variant.field_rank(key()).and_then(|step| {
+                    Some((step, Level::of_field(variant.fields.get(step)?), true))
                 }),
-                Shape::Fields(variant) => keyed(variant.field_rank(key), &|step| {
-                    variant.fields.get(step).map(Level::of_field)
-                }),
-                Shape::ByRank(fields) => {
-                    let field = fields.get(rank as usize)?;
-                    Some(Inner {
-                        node: child,
-                        step: rank,
-                        level: Level::of_field(field),
-                        keyed: false,
-                    })
-                }
-                Shape::Items(item, items) => Some(Inner {
-                    node: child,
-                    step: rank,
-                    level: Level::Value(item, items, items),
-                    keyed: false,
-                }),
+                Shape::ByRank(fields) => Some((rank, Level::of_field(fields.get(rank)?), false)),
+                Shape::Items(item, items) => Some((rank, Level::Value(item, items, items), false)),
             };
-            if found.is_some() {
-                return found;
+            if let Some((step, level, keyed)) = found {
+                return Some(Inner {
+                    node: child,
+                    step: to_u32(step),
+                    level,
+                    keyed,
+                });
             }
         }
     }

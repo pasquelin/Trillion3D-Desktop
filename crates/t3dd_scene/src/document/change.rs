@@ -417,10 +417,7 @@ impl Document {
                     (text_in(texts, record.order), record.id)
                 })
         };
-        let mut child = match records.get(parent_at as usize) {
-            Some(record) => record.first_child,
-            None => self.first_root,
-        };
+        let mut child = self.first_child_of(parent_at);
         while let Some(record) = records.get(child as usize) {
             sorted.push(child);
             child = record.next_sibling;
@@ -439,17 +436,15 @@ impl Document {
                 first -= 1;
             }
         }
-        let mut end = place;
         let group_end = |from: usize| {
+            let group = key_at(from);
             let mut to = from;
-            while to < count && key_at(to) == key_at(from) {
+            while to < count && key_at(to) == group {
                 to += 1;
             }
             to
         };
-        if place < count {
-            end = group_end(place);
-        }
+        let mut end = group_end(place);
         let fits = loop {
             let lower = first.checked_sub(1).map_or("", key_at);
             let upper = (end < count).then(|| key_at(end));
@@ -786,16 +781,16 @@ impl Document {
         self.waste.texts += (record.name.len + record.order.len) as usize;
         if let Some(aux) = self.aux.get(record.aux as usize).copied() {
             self.waste.aux += 1;
-            self.waste.kept += (aux.kept.1 - aux.kept.0) as usize;
-            self.waste.unknown += (aux.unknown.1 - aux.unknown.0) as usize;
-            self.waste.comments += (aux.comments.1 - aux.comments.0) as usize;
             self.waste.syntax += usize::from(aux.syntax != NONE);
             self.waste.texts += aux.source_key.map_or(0, |key| key.len as usize);
-            // The texts of its kept blocks, unknown fields and comments die with it.
+            // Its kept blocks, unknown fields and comments die with it, and their texts.
             let range = |(start, end): (u32, u32)| start as usize..end as usize;
             let kept = self.kept.get(range(aux.kept)).unwrap_or_default();
             let unknown = self.unknown.get(range(aux.unknown)).unwrap_or_default();
             let comments = self.comments.get(range(aux.comments)).unwrap_or_default();
+            self.waste.kept += kept.len();
+            self.waste.unknown += unknown.len();
+            self.waste.comments += comments.len();
             let texts = kept
                 .iter()
                 .map(|entry| entry.type_name.len + entry.text.len)

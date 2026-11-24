@@ -18,8 +18,7 @@ use crate::document::values::{Level, ValueReader};
 use crate::document::walk::{each_handle, holds_entities};
 use crate::format::codes as format_codes;
 use crate::format::syntax::read::is_a_path;
-use crate::format::syntax::value::ROOT;
-use crate::format::syntax::value::to_u32;
+use crate::format::syntax::value::{ROOT, to_u32};
 use crate::format::syntax::{DocumentFormat, SourceTree};
 use crate::format::{
     CommentPlace, KeptBlock, KeptReason, ObjectHead, ReadContext, ReadReport, RecordReader,
