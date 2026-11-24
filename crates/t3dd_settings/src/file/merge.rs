@@ -119,12 +119,13 @@ struct Leaves {
 }
 
 /// Whether the item `name`, in the table at `path`, is a section of a file of settings: a key
-/// of the root but the format, a selector of `[profiles]`, a profile. A section holds entries,
-/// written with a header or inline alike; anything below is one entry, whole, whatever its
-/// form: its canonical text is the same.
+/// of the root but the format (the conflicts are set aside before), a selector of
+/// `[profiles]`, a profile. A section holds entries, written with a header or inline alike;
+/// anything below is one entry, whole, whatever its form: its canonical text is the same (a
+/// table with a header or inline, a list of tables `[[…]]` or of inline tables `[{…}]`).
 fn is_section(path: &[String], name: &str) -> bool {
     match path {
-        [] => name != FORMAT_KEY && name != MERGE_CONFLICT,
+        [] => name != FORMAT_KEY,
         [first] | [first, _] => first == PROFILES,
         _ => false,
     }
@@ -192,7 +193,8 @@ impl Leaves {
     }
 }
 
-/// The canonical text of an item: a value, or a list of tables.
+/// The canonical text of an item: a value, or a list of tables, written as a list of inline
+/// tables would be.
 fn canonical_item(item: &Item) -> String {
     let mut out = String::new();
     write_canonical_item(item, &mut out);
@@ -204,14 +206,14 @@ fn write_canonical_item(item: &Item, out: &mut String) {
     match item {
         Item::Value(value) => write_canonical(value, out),
         Item::ArrayOfTables(tables) => {
-            out.push_str("[[");
+            out.push('[');
             for (at, table) in tables.iter().enumerate() {
                 if at > 0 {
                     out.push_str(", ");
                 }
                 write_canonical_table(table, out);
             }
-            out.push_str("]]");
+            out.push(']');
         }
         Item::Table(table) => write_canonical_table(table, out),
         Item::None => {}
@@ -326,10 +328,16 @@ fn section_at<'d>(
 }
 
 /// Puts their `item` under `name` in our section `table`, `inline` or not; whether its form
-/// holds it: an inline section holds values only.
+/// holds it. An inline section holds values: a table with a header goes in inline, nothing
+/// lost; a list of tables stays one (amendment 14, point 1), so it does not go in.
 fn put_item(table: &mut dyn TableLike, inline: bool, name: &str, item: &Item) -> bool {
     match item {
         Item::Value(value) => put_value(table, name, value.clone()),
+        Item::Table(inner) if inline => put_value(
+            table,
+            name,
+            Value::InlineTable(inner.clone().into_inline_table()),
+        ),
         _ if inline => return false,
         other => {
             table.insert(name, other.clone());
@@ -402,20 +410,21 @@ pub fn merge3(base: &str, ours: &str, theirs: &str) -> Result<MergeOutcome, Sett
     }
     // A section they removed goes when nothing under it changed on our side: neither an
     // entry nor a section of it, at any depth. The shallowest first: what is under goes with
-    // it. Only what is still a section goes.
-    let changed = base_leaves.changed_under(&our_leaves, &sections);
-    let mut removed: Vec<&[String]> = Vec::new();
-    let mut gone: Vec<&[String]> = base_leaves
+    // it. Only what is still a section goes. What changed on our side is looked for only when
+    // they removed a section.
+    let mut gone: Vec<usize> = base_leaves
         .tables
         .iter()
-        .filter(|rank| {
-            !their_leaves.tables.contains(rank)
-                && our_leaves.tables.contains(rank)
-                && !changed.contains(rank)
-        })
-        .map(|rank| sections.path(*rank))
+        .filter(|rank| !their_leaves.tables.contains(rank) && our_leaves.tables.contains(rank))
+        .copied()
         .collect();
+    if !gone.is_empty() {
+        let changed = base_leaves.changed_under(&our_leaves, &sections);
+        gone.retain(|rank| !changed.contains(rank));
+    }
+    let mut gone: Vec<&[String]> = gone.into_iter().map(|rank| sections.path(rank)).collect();
     gone.sort_by_key(|path| path.len());
+    let mut removed: Vec<&[String]> = Vec::new();
     for path in gone {
         if removed.iter().any(|above| path.starts_with(above)) {
             continue;

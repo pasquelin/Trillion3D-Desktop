@@ -1153,8 +1153,8 @@ fn apply(
             if let Some(table) = section_table(document, &[PROFILES, &**selector], false)? {
                 table.remove(name.as_str());
             }
-            // The conflicts in the profile, and the one on the profile itself, kept when
-            // it was written inline.
+            // The conflicts in the profile, and the one on the profile itself: kept when one
+            // side did not hold it as a table, or by an earlier merge.
             let section = [PROFILES, &**selector, name.as_str()].join(".");
             settle_conflicts(document, &section, None);
             let selector_section = [PROFILES, &**selector].join(".");

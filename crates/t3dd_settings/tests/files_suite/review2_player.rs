@@ -7,7 +7,7 @@ use t3dd_command::{MemoryStorage, StorageCalls, StoragePath, StorageRoot};
 use t3dd_settings::file::{
     FileLimits, SettingsFileError, migrate_player_file, read_command_line, read_settings_text,
 };
-use t3dd_settings::{FilePosition, codes};
+use t3dd_settings::{EntryValue, FilePosition, SettingValue, codes};
 
 use crate::common::{index, own, player, player_within};
 
@@ -107,6 +107,14 @@ fn the_size_of_a_file_is_bounded_to_the_byte() {
         read(&short),
         Err(SettingsFileError::Invalid(error)) if error.code == codes::FILE_INVALID
     ));
+    // A byte-order mark is not counted, on any path: `max_bytes` of content are read.
+    let marked = format!("\u{feff}{text}");
+    write(marked.as_bytes());
+    assert!(matches!(read(&exact), Ok(Some(read)) if read.text == marked));
+    let (parsed, _) = player_within(&marked, &index, &exact);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    assert!(migrate_player_file(&marked, &index, &exact).is_ok());
+    assert!(read(&short).is_err());
     // A newer file past the size, or not UTF-8, stays known as newer.
     write(NEWER_DEEP.as_bytes());
     assert_eq!(
@@ -157,7 +165,14 @@ fn a_value_of_the_command_line_nests_no_deeper_than_a_setting() {
     assert_eq!(index.max_value_depth(), 1);
     let read = read_command_line(&["--set", "shadow.tint=[0.1, 0.2, 0.3]"], &index, &own());
     assert!(read.errors.is_empty(), "{:?}", read.errors);
-    let read = read_command_line(&["--set", "shadow.tint=[[0.1, 0.2, 0.3]]"], &index, &own());
+    // Within the depth, a list is read as a list: a text refuses it.
+    let read = read_command_line(&["--set", "shadow.label=[\"a\"]"], &index, &own());
     assert_eq!(read.errors.len(), 1, "{:?}", read.settings);
-    assert!(read.settings.is_empty());
+    // Deeper, it is never parsed: what is not read as JSON is a text, taken as written.
+    let read = read_command_line(&["--set", "shadow.label=[[\"a\"]]"], &index, &own());
+    assert!(read.errors.is_empty(), "{:?}", read.errors);
+    assert_eq!(
+        read.settings[0].value,
+        EntryValue::Value(SettingValue::Text(Box::from("[[\"a\"]]")))
+    );
 }

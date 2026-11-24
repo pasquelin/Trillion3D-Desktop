@@ -190,7 +190,8 @@ impl Default for FileLimits {
 
 impl FileLimits {
     /// The error of a text of `length` bytes when it is past `max_bytes`, at its start: given
-    /// before its lines are counted, so that a text past the limit costs nothing more.
+    /// before its lines are counted, so that a text past the limit costs only a scan for its
+    /// format (`check_size`).
     fn too_big(&self, length: usize) -> Option<FileError> {
         (length > self.max_bytes).then(|| FileError {
             code: codes::FILE_INVALID,
@@ -203,16 +204,38 @@ impl FileLimits {
         })
     }
 
-    /// Refuses `text` when it is past `max_bytes`; a text of a newer engine stays known as
-    /// such, whatever its size, so that it is never written over.
-    fn check_size(&self, text: &[u8]) -> Result<(), SettingsFileError> {
-        match self.too_big(text.len()) {
+    /// Refuses `text` when it is past `max_bytes`, counted without a byte-order mark, the same
+    /// on every path (the storage, the file of the player, the migration); a text of a newer
+    /// engine stays known as such, whatever its size, so that it is never written over.
+    fn check_size(&self, text: &[u8]) -> Result<(), Oversize> {
+        let counted = text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text);
+        match self.too_big(counted.len()) {
             None => Ok(()),
-            Some(_) if newer_format_in(text) => Err(SettingsFileError::VersionTooNew),
-            Some(error) => Err(SettingsFileError::Invalid(error)),
+            Some(_) if newer_format_in(text) => Err(Oversize::TooNew),
+            Some(error) => Err(Oversize::TooBig(error)),
         }
     }
 }
+
+/// Why a text is refused by its size.
+enum Oversize {
+    /// Past `max_bytes`, and written by a newer engine.
+    TooNew,
+    /// Past `max_bytes`: the error, at its start.
+    TooBig(FileError),
+}
+
+impl From<Oversize> for SettingsFileError {
+    fn from(refusal: Oversize) -> Self {
+        match refusal {
+            Oversize::TooNew => Self::VersionTooNew,
+            Oversize::TooBig(error) => Self::Invalid(error),
+        }
+    }
+}
+
+/// The byte-order mark, in UTF-8.
+const BYTE_ORDER_MARK: &[u8] = "\u{feff}".as_bytes();
 
 /// `text` without its byte-order mark: positions count from after it, as an editor shows
 /// them.
@@ -230,7 +253,7 @@ fn newer_format_in(text: &[u8]) -> bool {
 /// The text of the key `format` at the root of `text`, a JSON object or a TOML file: the
 /// first one written there.
 fn root_format(text: &[u8]) -> Option<&str> {
-    let text = text.strip_prefix("\u{feff}".as_bytes()).unwrap_or(text);
+    let text = text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text);
     if text.trim_ascii_start().starts_with(b"{") {
         json_root_format(text)
     } else {
@@ -238,15 +261,19 @@ fn root_format(text: &[u8]) -> Option<&str> {
     }
 }
 
-/// The text of a string that begins `rest`, after its spaces, up to its closing quote.
+/// The text of a string that begins `rest`, after its spaces, up to its closing quote: `"…"`,
+/// or `'…'` as TOML writes a literal string.
 fn quoted_at(rest: &[u8]) -> Option<&str> {
-    let rest = rest.trim_ascii_start().strip_prefix(b"\"")?;
-    let end = rest.iter().position(|byte| *byte == b'"')?;
+    let (quote, rest) = rest.trim_ascii_start().split_first()?;
+    if !matches!(quote, b'"' | b'\'') {
+        return None;
+    }
+    let end = rest.iter().position(|byte| byte == quote)?;
     core::str::from_utf8(rest.get(..end)?).ok()
 }
 
 /// The value of the key `format` of the outer object of a JSON text: its strings and depth
-/// followed byte by byte.
+/// followed byte by byte, up to the end of that object.
 fn json_root_format(text: &[u8]) -> Option<&str> {
     let mut depth = 0usize;
     let mut string_start = None;
@@ -271,7 +298,12 @@ fn json_root_format(text: &[u8]) -> Option<&str> {
         match byte {
             b'"' => string_start = Some(at + 1),
             b'{' | b'[' => depth += 1,
-            b'}' | b']' => depth = depth.saturating_sub(1),
+            b'}' | b']' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return None;
+                }
+            }
             _ => {}
         }
     }
@@ -287,7 +319,8 @@ fn toml_root_format(text: &[u8]) -> Option<&str> {
         }
         let rest = line
             .strip_prefix(b"format")
-            .or_else(|| line.strip_prefix(b"\"format\""));
+            .or_else(|| line.strip_prefix(b"\"format\""))
+            .or_else(|| line.strip_prefix(b"'format'"));
         if let Some(rest) = rest.map(<[u8]>::trim_ascii_start)
             && let Some(rest) = rest.strip_prefix(b"=")
         {
@@ -402,6 +435,8 @@ mod tests {
             ("\u{feff}# a file\nformat = \"a\"\n[values]\n", Some("a")),
             ("\"format\"= \"a\"", Some("a")),
             ("[values]\nformat = \"b\"\n", None),
+            ("'format' = 'a'\n", Some("a")),
+            (r#"{"x": {}} {"format": "b"}"#, None),
         ] {
             assert_eq!(root_format(text.as_bytes()), format, "{text}");
         }

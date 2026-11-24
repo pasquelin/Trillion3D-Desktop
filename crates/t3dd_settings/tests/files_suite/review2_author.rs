@@ -4,7 +4,7 @@
 
 use t3dd_settings::file::{FileEdit, edit_settings_file, merge3, migrate_settings_file};
 
-use crate::common::{index, key, project};
+use crate::common::{index, key, platform, project};
 
 /// The common version: a section and a profile, each a table with a header.
 const BASE: &str = r#"format = "t3dd.settings.v1"
@@ -77,7 +77,43 @@ fn merge_loses_nothing_when_a_table_changes_its_form() {
     assert_eq!(&*merged.conflicts[0].name, "shadow.layers");
 }
 
-/// A file that keeps one conflict on `shadow.cascades`, as the text `text` says it.
+#[test]
+fn a_table_with_a_header_goes_inline_into_an_inline_section() {
+    let index = index();
+    let base = "format = \"t3dd.settings.v1\"\n\nlimits = { \"shadow.cascades\" = { max = 6 } }\n";
+    // They write the section with a header, and add a limit as a table with its own header.
+    let theirs = "format = \"t3dd.settings.v1\"\n\n[limits]\n\"shadow.cascades\" = { max = 6 }\n\n[limits.\"shadow.distance\"]\nmin = 2.0\n";
+    let Ok(merged) = merge3(base, base, theirs) else {
+        panic!("the files merge");
+    };
+    assert!(merged.conflicts.is_empty(), "{:?}", merged.conflicts);
+    let parsed = platform(&merged.text, &index);
+    assert!(
+        parsed.errors.is_empty(),
+        "{:?}\n{}",
+        parsed.errors,
+        merged.text
+    );
+    assert_eq!(parsed.limits.len(), 2, "{}", merged.text);
+    // Our section stays inline.
+    assert!(!merged.text.contains("[limits"), "{}", merged.text);
+}
+
+#[test]
+fn a_list_of_tables_reads_the_same_in_either_form() {
+    // We write the list of tables as a list of inline tables; they change another entry.
+    let base = "format = \"t3dd.settings.v1\"\n\n[values]\n\"shadow.cascades\" = 3\n\n[[values.\"shadow.layers\"]]\nwidth = 1\n";
+    let ours = "format = \"t3dd.settings.v1\"\n\n[values]\n\"shadow.cascades\" = 3\n\"shadow.layers\" = [{ width = 1 }]\n";
+    let theirs = base.replace("width = 1", "width = 2");
+    let Ok(merged) = merge3(base, ours, &theirs) else {
+        panic!("the files merge");
+    };
+    // Our form is no change: theirs passes, as a value our section holds.
+    assert!(merged.conflicts.is_empty(), "{}", merged.text);
+    assert!(merged.text.contains("width = 2"), "{}", merged.text);
+}
+
+/// A file that keeps one conflict on `shadow.cascades`, their value written `theirs`.
 fn in_conflict(theirs: &str) -> String {
     format!(
         "format = \"t3dd.settings.v1\"\n\n[values]\n\"shadow.cascades\" = 4\n\n[[merge_conflict]]\nsection = \"values\"\nname = \"shadow.cascades\"\nbase = \"3\"\nours = \"4\"\ntheirs = \"{theirs}\"\n"

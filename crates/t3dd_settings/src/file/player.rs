@@ -11,13 +11,14 @@ use crate::file::json::{self, JsonDocument, JsonKind};
 use crate::file::meaning::{AUTO, EventSink, ValueReader, ValueSyntax};
 use crate::file::text::{json_string, json_value};
 use crate::file::{
-    FORMAT, FileLimits, FormatCheck, LineIndex, SettingsFileError, check_format, newer_format_in,
-    unknown_name_message, without_byte_order_mark,
+    FORMAT, FileLimits, FormatCheck, LineIndex, Oversize, SettingsFileError, check_format,
+    newer_format_in, unknown_name_message, without_byte_order_mark,
 };
 use crate::index::{DeclIndex, Lookup, SettingKey};
 use crate::own::RegistrySettings;
 use crate::source::{
-    FileEntry, FileLayer, FileOrigin, FilePosition, KeptEntry, ParsedSettingsFile, SourceSnapshot,
+    FileEntry, FileError, FileLayer, FileOrigin, FilePosition, KeptEntry, ParsedSettingsFile,
+    SourceSnapshot,
 };
 use t3dd_reflect::TextSpan;
 
@@ -139,15 +140,22 @@ pub fn parse_player_file(
     let mut kept = KeptEntries::default();
     // Positions count from after a byte-order mark, as an editor shows them.
     let text = without_byte_order_mark(text);
-    if let Some(mut error) = limits.too_big(text.len()) {
+    match limits.check_size(text.as_bytes()) {
+        Ok(()) => {}
         // A file of a newer engine stays known as such, whatever its size.
-        if newer_format_in(text.as_bytes()) {
-            error.code = codes::FILE_VERSION_TOO_NEW;
-            error.message = Box::from(TOO_NEW);
+        Err(Oversize::TooNew) => {
+            parsed.errors.push(FileError {
+                code: codes::FILE_VERSION_TOO_NEW,
+                at: FilePosition { line: 1, column: 1 },
+                message: Box::from(TOO_NEW),
+            });
             kept.too_new = true;
+            return (parsed, kept);
         }
-        parsed.errors.push(error);
-        return (parsed, kept);
+        Err(Oversize::TooBig(error)) => {
+            parsed.errors.push(error);
+            return (parsed, kept);
+        }
     }
     let lines = LineIndex::new(text);
     let mut values = ValueReader::new(index);

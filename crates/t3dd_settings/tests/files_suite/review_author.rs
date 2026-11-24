@@ -293,7 +293,8 @@ fn every_edit_settles_its_conflicts() {
                 name: key("small"),
             },
         ),
-        // A profile written inline holds its conflict under the selector.
+        // A conflict on the profile itself, under the selector: kept when one side did not
+        // hold the profile as a table, or by an earlier merge.
         (
             "profiles.shadow_budget",
             "small",
