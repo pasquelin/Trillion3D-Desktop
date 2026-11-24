@@ -896,6 +896,10 @@ impl SettingsRegistry {
                 continue;
             };
             let decl = info.decl;
+            // Fixed by the build, it has no source: the refusal says how to change it.
+            if matches!(decl.takes_effect, TakesEffect::Build { .. }) {
+                return Err(refused(Refusal::BuildTime));
+            }
             if !decl.sources.contains(Source::Session) {
                 return Err(refused(Refusal::SourceNotAllowed {
                     allowed: decl.sources,
@@ -903,9 +907,6 @@ impl SettingsRegistry {
             }
             if is_shipped(self.profile) && decl.writer == crate::decl::Writer::Author {
                 return Err(refused(Refusal::NotWritableByPlayer));
-            }
-            if matches!(decl.takes_effect, TakesEffect::Build { .. }) {
-                return Err(refused(Refusal::BuildTime));
             }
             let wanted = match address {
                 Address::Common => None,

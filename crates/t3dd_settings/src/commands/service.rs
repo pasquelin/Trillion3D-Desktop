@@ -19,8 +19,8 @@ use t3dd_command::{
 use crate::address::{Address, UserProfileId, split_address};
 use crate::commands::declared::{FILE_SET, FileSettings};
 use crate::commands::topics::{
-    EventTarget, FACT_CHANGED, FILE_CHANGED, PENDING_CHANGED, PendingState, SETTING_CHANGED, Words,
-    fact_words, file_words, pending_words, setting_changed_words,
+    CONTENT_HEAD_BYTES, EventTarget, FACT_CHANGED, FILE_CHANGED, PENDING_CHANGED, PendingState,
+    SETTING_CHANGED, Words, fact_words, file_words, pending_words, setting_changed_words,
 };
 use crate::decl::Source;
 use crate::registry::publish::{PublishTarget, SettingsVersion, TrackDelta};
@@ -57,6 +57,19 @@ struct Listened {
     fact: Option<TopicId>,
 }
 
+impl Listened {
+    /// The four topics of the domain in `commands`, by their names: found once, at the first
+    /// service batch, since their identities never change after the freeze.
+    fn of(commands: &Registry) -> Self {
+        Self {
+            changed: commands.topic(SETTING_CHANGED.name),
+            pending: commands.topic(PENDING_CHANGED.name),
+            file: commands.topic(FILE_CHANGED.name),
+            fact: commands.topic(FACT_CHANGED.name),
+        }
+    }
+}
+
 /// The state lent to the service batch of the main track.
 pub struct SettingsService {
     registry: SettingsRegistry,
@@ -79,7 +92,9 @@ pub struct SettingsService {
     /// The sets the last pass changed, as S3 took them: the output of the pass is emptied.
     changed_sets: Vec<usize>,
     /// The events of the pass besides `setting.changed`, emitted with it at its close.
-    events: Vec<(TopicId, Words)>,
+    events: Vec<(TopicId, Words, InvocationId)>,
+    /// The topics of the domain, found at the first service batch, listened to or not.
+    topics: Option<Listened>,
     listened: Listened,
     now: Nanos,
     open: bool,
@@ -103,6 +118,7 @@ impl SettingsService {
             last_place: None,
             changed_sets: Vec::new(),
             events: Vec::new(),
+            topics: None,
             listened: Listened::default(),
             now: Nanos(0),
             open: false,
@@ -122,21 +138,24 @@ impl SettingsService {
     }
 
     /// The start of a service batch, at `now`: which topics of the domain have a subscriber.
+    /// Their identities are found once, at the first batch, by name; then only their counts of
+    /// subscribers are read, by rank, without a name compared. `t3dd_command` gives no read of
+    /// one topic's subscribers by its identity yet: the one walk of the topics, reading the
+    /// counts, is the cheapest read there is.
     pub fn begin_lot(&mut self, now: Nanos, commands: &Registry) {
         self.now = now;
+        let topics = *self.topics.get_or_insert_with(|| Listened::of(commands));
         let mut listened = Listened::default();
-        for (decl, subscribers) in commands.topic_decls() {
+        for (rank, (_, subscribers)) in commands.topic_decls().enumerate() {
             if subscribers == 0 {
                 continue;
             }
-            let slot = match decl.name {
-                name if name == SETTING_CHANGED.name => &mut listened.changed,
-                name if name == PENDING_CHANGED.name => &mut listened.pending,
-                name if name == FILE_CHANGED.name => &mut listened.file,
-                name if name == FACT_CHANGED.name => &mut listened.fact,
-                _ => continue,
-            };
-            *slot = commands.topic(decl.name);
+            let at = u16::try_from(rank).ok();
+            let is = |topic: Option<TopicId>| topic.filter(|topic| Some(topic.0) == at);
+            listened.changed = listened.changed.or(is(topics.changed));
+            listened.pending = listened.pending.or(is(topics.pending));
+            listened.file = listened.file.or(is(topics.file));
+            listened.fact = listened.fact.or(is(topics.fact));
         }
         self.listened = listened;
     }
@@ -197,8 +216,8 @@ impl SettingsService {
             SettingsEntry::SwapSource(prepared) => Some((
                 prepared.layer,
                 prepared.snapshot.origin.as_ref().map(|origin| {
-                    let mut head = [0_u8; 8];
-                    head.copy_from_slice(&origin.content.0[..8]);
+                    let mut head = [0_u8; CONTENT_HEAD_BYTES];
+                    head.copy_from_slice(&origin.content.0[..CONTENT_HEAD_BYTES]);
                     head
                 }),
             )),
@@ -226,16 +245,21 @@ impl SettingsService {
                     self.note(
                         self.listened.file,
                         file_words(layer, content, swapped.changed),
+                        invocation,
                     );
                 }
             }
             ReplyOutcome::Facts(facts) if facts.applied > 0 || facts.waiting > 0 => {
-                self.note(self.listened.fact, fact_words(facts.applied, facts.waiting));
+                self.note(
+                    self.listened.fact,
+                    fact_words(facts.applied, facts.waiting),
+                    invocation,
+                );
             }
             _ => {}
         }
         self.take_posed();
-        self.take_waits();
+        self.take_waits(invocation);
         outcome
     }
 
@@ -252,7 +276,7 @@ impl SettingsService {
             None
         };
         self.take_posed();
-        self.take_waits();
+        self.take_waits(0);
         if was_open && let Some(topic) = self.listened.changed {
             for event in &self.out.events {
                 let word = place_word(&mut self.last_place, event.target);
@@ -260,17 +284,19 @@ impl SettingsService {
                     Some(PublishTarget::Track(track)) => track,
                     _ => MAIN_TRACK,
                 };
+                // The step 0: the step the version takes effect at is known only at node 1 of
+                // the track.
                 commands.emit(
                     topic,
                     track,
                     TickIndex(0),
-                    InvocationId::NONE,
+                    invocation_of(event.invocation),
                     setting_changed_words(event, word),
                 );
             }
         }
-        for (topic, words) in self.events.drain(..) {
-            commands.emit(topic, MAIN_TRACK, TickIndex(0), InvocationId::NONE, words);
+        for (topic, words, call) in self.events.drain(..) {
+            commands.emit(topic, MAIN_TRACK, TickIndex(0), call, words);
         }
         version
     }
@@ -293,10 +319,10 @@ impl SettingsService {
         self.out.free_released();
     }
 
-    /// When the service next has work without any entry: values an authority imposed or
-    /// released (now), a fact that settles, a file of the player to write.
+    /// When the service next has work: entries waiting in its queue, or values an authority
+    /// imposed or released (now); a fact that settles; a file of the player to write.
     pub fn next_due(&self) -> Option<Nanos> {
-        if self.registry.has_imposed_work() {
+        if !self.batch.entries.is_empty() || self.registry.has_imposed_work() {
             return Some(self.now);
         }
         let save = self
@@ -420,9 +446,9 @@ impl SettingsService {
     }
 
     /// Keeps an event for the close of the pass, when its topic has a subscriber.
-    fn note(&mut self, topic: Option<TopicId>, words: Words) {
+    fn note(&mut self, topic: Option<TopicId>, words: Words, invocation: u64) {
         if let Some(topic) = topic {
-            self.events.push((topic, words));
+            self.events.push((topic, words, invocation_of(invocation)));
         }
     }
 
@@ -434,8 +460,9 @@ impl SettingsService {
         }
     }
 
-    /// The values that began or ended to wait: `setting.pending.changed`, once each.
-    fn take_waits(&mut self) {
+    /// The values that began or ended to wait: `setting.pending.changed`, once each, with the
+    /// call of the entry that caused them (`invocation`, 0 for none).
+    fn take_waits(&mut self, invocation: u64) {
         self.registry.take_waits(&mut self.waits);
         let topic = self.listened.pending;
         for at in 0..self.waits.len() {
@@ -446,7 +473,7 @@ impl SettingsService {
                 PendingState::Ended
             };
             let word = place_word(&mut self.last_place, place);
-            self.note(topic, pending_words((key, word), state, target));
+            self.note(topic, pending_words((key, word), state, target), invocation);
         }
         self.waits.clear();
     }
@@ -497,6 +524,33 @@ fn place_word(last: &mut Option<(PublishTarget, u64)>, place: Option<PublishTarg
     let word = EventTarget::word(Some(EventTarget::of(place)));
     *last = Some((place, word));
     word
+}
+
+/// Where, in the number an entry of the settings carries (`invocation`), the source of its
+/// call lies: above its rank. A layout of the word, not a choice.
+const CALL_SOURCE_SHIFT: u32 = 32;
+
+/// The number an entry of the settings carries for the call `call`: the number of its live
+/// source above, its rank below; 0 for no call. The run of a replay is not carried: a replayed
+/// call is said as the live call it copies.
+pub fn invocation_word(call: InvocationId) -> u64 {
+    if call == InvocationId::NONE {
+        return 0;
+    }
+    (u64::from(call.source.number) << CALL_SOURCE_SHIFT) | u64::from(call.seq)
+}
+
+/// The call an entry of the settings carries as `word` (`invocation_word`); `NONE` for 0.
+pub fn invocation_of(word: u64) -> InvocationId {
+    if word == 0 {
+        return InvocationId::NONE;
+    }
+    InvocationId {
+        source: t3dd_command::SourceId::live(
+            u32::try_from(word >> CALL_SOURCE_SHIFT).unwrap_or(u32::MAX),
+        ),
+        seq: u32::try_from(word & u64::from(u32::MAX)).unwrap_or_default(),
+    }
 }
 
 /// The files of the player an entry of the user source writes to.

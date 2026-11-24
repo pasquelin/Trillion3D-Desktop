@@ -143,8 +143,9 @@ const FILE_FIELDS: &[FieldDesc] = &[
          with the other lines; the CI turns it on with `--set`.",
     )),
     FieldDesc::of::<bool>("schema_directive").with_texts(&FieldTexts::documented(
-        "Whether a settings file the engine writes names its schema on its first line, so that \
-         any TOML editor colours, completes and checks it.",
+        "Whether an author's file (TOML) the engine writes names its schema on its first line, \
+         so that any TOML editor colours, completes and checks it. The player's file, in JSON, \
+         has no such line.",
     )),
     FieldDesc::of::<String>("dev_user_dir").with_texts(&FieldTexts::documented(
         "The folder, in the user's storage, that holds one user file per project for a \

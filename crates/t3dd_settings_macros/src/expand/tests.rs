@@ -992,3 +992,16 @@ fn setting_of_the_build_needs_no_source() -> Result<(), String> {
          constant",
     )
 }
+
+#[test]
+fn setting_of_the_build_with_a_source_is_refused() -> Result<(), String> {
+    let input = one_setting(quote::quote! {
+        default = 4, machine = none, origin = "reasoning: a choice", sources = "project",
+        writer = author, takes_effect = build(reason = "the cascades are compiled in")
+    });
+    holds(
+        &refused(&input)?,
+        "the setting `shadow.cascades` is fixed by the build: no file sets it, it declares no \
+         source",
+    )
+}

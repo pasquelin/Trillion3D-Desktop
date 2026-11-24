@@ -56,11 +56,11 @@ format = "t3dd.settings.v1"
 "setting.strict_files" = true
 ```
 
-Unless `setting.schema_directive` is off, a file the engine writes starts with a comment
-that names the schema of the settings: a TOML editor that reads that line colours, completes
-and checks the file as you type. An unknown name, or a value of the wrong kind or out of its
-bounds, is reported with its line and column; with `setting.strict_files` on (in the CI), it
-stops the start.
+Unless `setting.schema_directive` is off, an author's file (TOML) the engine writes starts
+with a comment that names the schema of the settings: a TOML editor that reads that line
+colours, completes and checks the file as you type. An unknown name, or a value of the wrong
+kind or out of its bounds, is reported with its line and column; with `setting.strict_files` on
+(in the CI), it stops the start.
 
 The player's file is JSON, so that a shipped game does not carry a TOML reader. It is written
 back whole, one key per line. An entry the engine did not apply (an unknown name, a refused
@@ -142,7 +142,7 @@ of the registry itself. Each module adds its own.
 - `setting.max_text_bytes`: The longest text a setting holds; a longer text is data, not a setting. Why this default: PATH_MAX of Linux, 4096 bytes: the longest path of the systems aimed at.
 - `setting.profile_limit_policy`: What happens to a profile value beyond a device limit: brought to the limit with a warning, or refused. Why this default: a profile written for a big machine stays usable on a small one, and says so.
 - `setting.queue_capacity`: How many entries (facts, reloads) may wait for the settings task between two service batches; past it, a caller is told to try again. Why this default: a first choice, to be measured.
-- `setting.schema_directive`: Whether a settings file the engine writes names its schema on its first line, so that any TOML editor colours, completes and checks it. Why this default: one line of comment gives the schema to any editor of TOML.
+- `setting.schema_directive`: Whether an author's file (TOML) the engine writes names its schema on its first line, so that any TOML editor colours, completes and checks it. The player's file, in JSON, has no such line. Why this default: one line of comment gives the schema to any editor of TOML.
 - `setting.strict_files`: Whether a wrong line in a settings file stops the start. Off for a game, which starts with the other lines; the CI turns it on with `--set`. Why this default: a game must not refuse to start for one wrong line; the CI must refuse it.
 - `setting.suggestion_max_distance`: How many edits of one letter still make a name a typo of another. Why this default: one forgotten letter and one swap of two neighbours.
 - `setting.suggestions`: How many names close to an unknown name an answer proposes, at most. Why this default: enough for a typo and a rename, read at a glance.

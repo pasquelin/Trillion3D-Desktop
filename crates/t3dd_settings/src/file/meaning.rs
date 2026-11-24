@@ -272,8 +272,12 @@ impl<'i> ValueReader<'i> {
         // alone: the value read is checked against them, and put back to its default when
         // refused, so that nothing of it stays in the set of the reading.
         if let Some(at) = slot
-            && let Some(error) =
-                self.keyed_bounds((set, key, decl), (at as usize, kind), span, root_desc)
+            && let Some(error) = self.keyed_bounds(
+                (set, key, decl),
+                (usize::try_from(at).ok()?, kind),
+                span,
+                root_desc,
+            )
         {
             errors.push(error);
             self.start_from_default(set, field, slot);

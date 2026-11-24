@@ -437,6 +437,13 @@ fn check_field(
     );
     match &attrs.sources {
         None if built => {}
+        Some(sources) if built => refusals.at(
+            sources.span,
+            format!(
+                "the setting `{name}` is fixed by the build: no file sets it, it declares no \
+                 source; remove `sources`"
+            ),
+        ),
         None => refusals.at(
             written_at,
             format!(

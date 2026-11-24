@@ -141,7 +141,23 @@ fn probe_kinds() -> [NameKey; 2] {
 
 /// A registry of `profile` with the present declarations and, with `probe`, the probe set.
 fn registry(profile: HostProfile, probe: bool) -> SettingsRegistry {
-    let mut builder = SettingsBuilder::new(&[], HostKind::Game, profile);
+    registry_knowing(&[], profile, probe)
+}
+
+/// A module the engine knows that the registries of the tests do not hold.
+static ABSENT_FRAME: &[t3dd_base::KnownModule] = &[t3dd_base::KnownModule {
+    name: ModuleName("frame"),
+    extra_domains: &[],
+    hosts: t3dd_base::HostSet::of(&HostKind::ALL),
+}];
+
+/// The same registry, knowing the modules of `directory`, present or not.
+fn registry_knowing(
+    directory: &'static [t3dd_base::KnownModule],
+    profile: HostProfile,
+    probe: bool,
+) -> SettingsRegistry {
+    let mut builder = SettingsBuilder::new(directory, HostKind::Game, profile);
     builder.declare_keys("probe_kinds", &probe_kinds());
     if let Err(error) = declare_sets(&mut builder) {
         panic!("the sets of the files are taken: {error}");
@@ -642,6 +658,15 @@ fn manual_matches_schema() {
             path.display()
         );
     };
+    // Only the author's files carry the line of the schema: the player's file is JSON.
+    let guide = page[..begin]
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        guide.contains("an author's file (TOML) the engine writes starts with a comment"),
+        "the manual says which files name their schema"
+    );
     let written = &page[begin + MANUAL_BEGIN.len()..end];
     if written != generated && std::env::var_os("T3DD_REGENERATE_MANUAL").is_some() {
         let page = format!(
@@ -774,14 +799,19 @@ fn shipped_files(
 
 /// `document` without the names `index` does not know, each said on the error output.
 fn known_names_only(mut document: Value, index: &t3dd_settings::DeclIndex, shown: &str) -> Value {
-    let known = |name: &str| matches!(index.lookup(name), Lookup::Found { .. });
+    // Only a module absent from this registry is left aside: a name unknown to a domain the
+    // registry holds is a fault of the file, named.
     let keep = |table: &mut serde_json::Map<String, Value>| {
-        table.retain(|name, _| {
-            let kept = known(name);
-            if !kept {
-                eprintln!("{shown}: `{name}` left aside: its module is not in this registry");
+        table.retain(|name, _| match index.lookup(name) {
+            Lookup::Found { .. } => true,
+            Lookup::ModuleAbsent(module) => {
+                eprintln!(
+                    "{shown}: `{name}` left aside: the module `{}` is not in this registry",
+                    module.0
+                );
+                false
             }
-            kept
+            Lookup::Unknown => panic!("{shown}: `{name}` is no setting"),
         });
     };
     for section in ["values", "select", "limits"] {
@@ -1203,8 +1233,8 @@ fn manual_names_no_document_of_work() {
         "a path in the schema"
     );
     assert!(page.contains(
-        "`probe.distance`: A distance. Why this default: chosen from the experience of the web \
-         engine."
+        "`probe.distance`: A distance. Why this default: the value the browser version of the \
+         engine runs with."
     ));
     // A reason that names a document of work gives way to a sentence for a person.
     assert!(
@@ -1213,11 +1243,11 @@ fn manual_names_no_document_of_work() {
     );
 }
 
-/// A file of a project names settings of its own modules: those this registry does not hold are
-/// left aside, the others checked.
+/// A file of a project names settings of its own modules: those of a module this registry does
+/// not hold are left aside, the others checked.
 #[test]
 fn shipped_file_is_checked_on_the_names_of_this_registry() {
-    let registry = registry(HostProfile::Development, true);
+    let registry = registry_knowing(ABSENT_FRAME, HostProfile::Development, true);
     let document = json!({
         "format": FORMAT,
         "values": {"frame.output.rate_hz": 60, "probe.count": 12},
@@ -1232,4 +1262,14 @@ fn shipped_file_is_checked_on_the_names_of_this_registry() {
             "profiles": {"probe_extra": {"probe_extra": {"extends": "base"}}}
         })
     );
+}
+
+/// A name a domain of the registry does not know is a fault of the file: the test fails, and
+/// names it.
+#[test]
+#[should_panic(expected = "settings/project.toml: `setting.strict_file` is no setting")]
+fn shipped_file_with_a_typo_fails() {
+    let registry = registry_knowing(ABSENT_FRAME, HostProfile::Development, true);
+    let document = json!({"format": FORMAT, "values": {"setting.strict_file": true}});
+    let _ = known_names_only(document, registry.decl_index(), "settings/project.toml");
 }

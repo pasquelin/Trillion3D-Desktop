@@ -84,6 +84,13 @@ const BYTE: u64 = 0xff;
 /// Where, in the last word of `setting.changed`, the kind of the target lies; below it, the
 /// number of a world or the head of the hash of a name.
 const TARGET_SHIFT: u32 = 56;
+/// The bytes of the head of the hash of a name a target word carries: the bytes below the
+/// kind of the target (`TARGET_SHIFT` bits).
+const NAME_HEAD_BYTES: usize = (TARGET_SHIFT / 8) as usize;
+
+/// The bytes of the head of the hash of a content `setting.file.changed` carries: one word.
+pub(crate) const CONTENT_HEAD_BYTES: usize = size_of::<u64>();
+
 /// The bits below the kind of the target.
 const TARGET_BITS: u64 = (1 << TARGET_SHIFT) - 1;
 
@@ -104,8 +111,8 @@ impl EventTarget {
     pub fn of(target: PublishTarget) -> Self {
         let head = |name: &str| {
             let hash = ContentHash::of(name.as_bytes());
-            let mut head = [0_u8; 8];
-            head[..7].copy_from_slice(&hash.0[..7]);
+            let mut head = [0_u8; size_of::<u64>()];
+            head[..NAME_HEAD_BYTES].copy_from_slice(&hash.0[..NAME_HEAD_BYTES]);
             u64::from_le_bytes(head)
         };
         match target {
@@ -334,7 +341,11 @@ impl PendingChangedEvent {
 
 /// The words of `setting.file.changed`: the source of the file, the first eight bytes of the
 /// hash of its content, the count of settings whose entry changed.
-pub(crate) fn file_words(layer: FileLayer, content: Option<[u8; 8]>, changed: u32) -> Words {
+pub(crate) fn file_words(
+    layer: FileLayer,
+    content: Option<[u8; CONTENT_HEAD_BYTES]>,
+    changed: u32,
+) -> Words {
     let source = Source::ALL
         .iter()
         .position(|source| *source == source_of(layer))

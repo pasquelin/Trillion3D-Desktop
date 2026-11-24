@@ -30,7 +30,7 @@ pub(crate) use declared::follow_platform_decl;
 pub use declared::{
     DEV_USER_FOLDER, FILE_SET, FileSettings, SETTING_MODULE, USER_SET, UserSettings, declare_sets,
 };
-pub use service::{SettingsService, UserSave};
+pub use service::{SettingsService, UserSave, invocation_of, invocation_word};
 pub use topics::{
     EventTarget, FACT_CHANGED, FILE_CHANGED, PENDING_CHANGED, PendingChangedEvent, SETTING_CHANGED,
     SettingChangedEvent, SettingEventWords, TOPICS, WaitMoment,

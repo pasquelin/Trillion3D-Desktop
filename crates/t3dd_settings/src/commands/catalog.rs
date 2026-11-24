@@ -826,7 +826,7 @@ fn origin_phrase(origin: DefaultOrigin) -> String {
             None => String::from("the value the benchmarks of the engine found best."),
         },
         DefaultOrigin::Trillion3d(_) => {
-            String::from("chosen from the experience of the web engine.")
+            String::from("the value the browser version of the engine runs with.")
         }
         DefaultOrigin::Fact(text) => match text.split_once(": ") {
             Some((fact, why)) => match without_work(why) {

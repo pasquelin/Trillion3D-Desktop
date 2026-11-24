@@ -567,3 +567,20 @@ fn a_profile_file_poses_only_settings_per_user() {
         Some(&SettingValue::Float(2.0))
     );
 }
+
+#[test]
+fn command_line_setting_of_the_build_says_build_time() {
+    // `--set setting.author_files=false`: refused as fixed by the build, before any source,
+    // with the code that says to change the configuration of the build.
+    let mut second = builder(HostProfile::Development);
+    second.add_command_line(&[CommandLineSetting {
+        target: Box::from("setting.author_files"),
+        value: EntryValue::Value(SettingValue::Bool(false)),
+        argument: 1,
+    }]);
+    let Err(t3dd_settings::SettingsError::CommandLine { refusal, .. }) = second.freeze() else {
+        panic!("refused");
+    };
+    assert!(matches!(refusal, Refusal::BuildTime), "{refusal:?}");
+    assert_eq!(refusal.code(), Some(t3dd_settings::codes::BUILD_TIME));
+}

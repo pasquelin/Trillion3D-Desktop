@@ -676,6 +676,10 @@ impl SettingsRegistry {
         })?;
         let decl = info.decl;
         let (kind, set) = (info.kind, info.set);
+        // Fixed by the build, it has no source: the refusal says how to change it instead.
+        if let TakesEffect::Build { .. } = decl.takes_effect {
+            return Err(Refusal::BuildTime);
+        }
         if !matches!(source, Source::Session | Source::User) || !decl.sources.contains(source) {
             return Err(Refusal::SourceNotAllowed {
                 allowed: decl.sources,
@@ -696,9 +700,6 @@ impl SettingsRegistry {
             && sorted_get(&context.imposed, key).is_some()
         {
             return Err(Refusal::ImposedByAuthority { authority });
-        }
-        if let TakesEffect::Build { .. } = decl.takes_effect {
-            return Err(Refusal::BuildTime);
         }
         if matches!(value, EntryValue::Auto) && !decl.default.is_derived() {
             return Err(Refusal::WrongType { expected: kind });
@@ -1955,14 +1956,17 @@ impl SettingsRegistry {
         let Some(held) = self.resolved_at_mut(key, ctx) else {
             return;
         };
-        match held.listed {
+        let listed = held
+            .listed
+            .map(|at| usize::try_from(at).unwrap_or(usize::MAX));
+        match listed {
             None => {
                 held.listed = u32::try_from(end).ok();
                 self.touched.push(Some((key, ctx)));
             }
-            Some(at) if (at as usize) < past => {
+            Some(at) if at < past => {
                 held.listed = u32::try_from(end).ok();
-                if let Some(entry) = self.touched.get_mut(at as usize) {
+                if let Some(entry) = self.touched.get_mut(at) {
                     *entry = None;
                 }
                 self.touched.push(Some((key, ctx)));
@@ -2597,14 +2601,30 @@ impl SettingsRegistry {
         if any_gone {
             self.forget_listed(gone);
         }
+        // The contexts after the one gone move down, in the list as in their arrays: done
+        // before the positions are given back, which find each value by its context.
         for (_, ctx) in self.touched.iter_mut().flatten() {
             *ctx = shift(*ctx);
+        }
+        if any_gone {
+            self.relist();
+        }
+    }
+
+    /// Gives each value listed its position in the list of the values the pass changed.
+    fn relist(&mut self) {
+        for at in 0..self.touched.len() {
+            if let Some((key, ctx)) = self.touched[at]
+                && let Some(held) = self.resolved_at_mut(key, ctx)
+            {
+                held.listed = u32::try_from(at).ok();
+            }
         }
     }
 
     /// Takes the values listed by the context `gone` out of the list of the values the pass
-    /// changed: the positions kept (a birth, what a context caught up to) and those of the
-    /// values listed after them move down.
+    /// changed: the positions kept (a birth, what a context caught up to) move down; the
+    /// values listed are given their positions after the contexts are shifted (`relist`).
     fn forget_listed(&mut self, gone: Ctx) {
         let touched = &self.touched;
         let moved = |position: usize| {
@@ -2626,14 +2646,6 @@ impl SettingsRegistry {
             context.caught = moved(context.caught);
         }
         self.touched.retain(|listed| !of_gone(listed, gone));
-        // Each value listed keeps its position.
-        for at in 0..self.touched.len() {
-            if let Some((key, ctx)) = self.touched[at]
-                && let Some(held) = self.resolved_at_mut(key, ctx)
-            {
-                held.listed = u32::try_from(at).ok();
-            }
-        }
     }
 
     /// Imposes on the world `track` the values of its authority, valid from `tick`

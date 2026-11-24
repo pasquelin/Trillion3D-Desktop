@@ -10,9 +10,10 @@ use t3dd_command::{
     RegistryBuilder, ShippedOutput,
 };
 use t3dd_reflect::Reflect;
+use t3dd_settings::SettingSetValue as _;
 use t3dd_settings::commands::{
     EventTarget, PENDING_CHANGED, PendingChangedEvent, SETTING_CHANGED, SettingChangedEvent,
-    SettingsService, TOPICS, WaitMoment, declare_sets,
+    SettingsService, TOPICS, WaitMoment, declare_sets, invocation_word,
 };
 use t3dd_settings::{
     Address, ClearRequest, ClearWhat, EntryValue, FactSet, FactValue, FactView, FieldBits,
@@ -83,6 +84,12 @@ pub struct DemoSettings {
     #[setting(default = String::from("sub"), machine = none, origin = "reasoning: a test",
               sources = "project, session", writer = author)]
     pub subtitle: String,
+
+    /// An exposure per output stage.
+    #[reflect(range(0.0..=4.0), unit = "ratio")]
+    #[setting(default = 1.0, machine = none, origin = "reasoning: a test", scope = output,
+              sources = "project, session", writer = author)]
+    pub exposure: f64,
 }
 
 /// The settings of the files as `registry` runs them: the delay of the player's file, the
@@ -178,7 +185,7 @@ fn key(registry: &SettingsRegistry, name: &str) -> t3dd_settings::SettingKey {
 fn applied(version: &mut SettingsVersion, target: PublishTarget) -> Option<(usize, DemoSettings)> {
     let mut delta = version.take_delta(target)?;
     let mut copy = DemoSettings::default();
-    let mut changed = FieldBits::for_fields(8);
+    let mut changed = FieldBits::for_fields(9);
     for run in 0..delta.set_count() {
         assert!(delta.apply_set(run, &mut copy, &mut changed).is_ok());
     }
@@ -1959,4 +1966,214 @@ fn tried_after(title: bool) -> u64 {
 #[test]
 fn dry_run_in_a_caught_up_context_catches_up_nothing() {
     assert_eq!(tried_after(true), tried_after(false));
+}
+
+/// The three contexts of one kind the removal tests use: how each is born, removed, written
+/// and published to.
+struct ThreeContexts {
+    /// The field of the demo set of the scope of these contexts.
+    field: u16,
+    /// A value of that field, by a small number.
+    value: fn(u64) -> SettingValue,
+    born: fn(&mut SettingsRegistry, usize),
+    removed: fn(&mut SettingsRegistry, usize),
+    address: fn(usize) -> Address,
+    target: fn(usize) -> PublishTarget,
+}
+
+/// A name of an output stage of the tests.
+fn stage(at: usize) -> NameKey {
+    world_name(["first", "second", "third", "fourth"][at])
+}
+
+/// The three worlds.
+fn three_worlds() -> ThreeContexts {
+    ThreeContexts {
+        field: 2,
+        value: SettingValue::Unsigned,
+        born: |registry, at| {
+            let raw = u16::try_from(at).unwrap_or_default();
+            registry.track_born(track(raw), Some(stage(at)), None);
+        },
+        removed: |registry, at| {
+            registry.track_removed(track(u16::try_from(at).unwrap_or_default()));
+        },
+        address: |at| {
+            Address::Track(t3dd_settings::TrackName::Id(track(
+                u16::try_from(at).unwrap_or_default(),
+            )))
+        },
+        target: |at| PublishTarget::Track(track(u16::try_from(at).unwrap_or_default())),
+    }
+}
+
+/// The three user profiles.
+fn three_profiles() -> ThreeContexts {
+    ThreeContexts {
+        field: 3,
+        value: |small| {
+            SettingValue::Float(0.5 + 0.25 * f64::from(u32::try_from(small).unwrap_or_default()))
+        },
+        born: |registry, at| {
+            registry.user_born(profile(stage(at).as_str()), None);
+        },
+        removed: |registry, at| registry.user_removed(profile(stage(at).as_str())),
+        address: |at| Address::User(profile(stage(at).as_str())),
+        target: |at| PublishTarget::User(profile(stage(at).as_str())),
+    }
+}
+
+/// The three output stages.
+fn three_outputs() -> ThreeContexts {
+    ThreeContexts {
+        field: 8,
+        value: |small| {
+            SettingValue::Float(0.25 * f64::from(u32::try_from(small).unwrap_or_default()))
+        },
+        born: |registry, at| {
+            registry.output_born(stage(at));
+        },
+        removed: |registry, at| registry.output_removed(stage(at)),
+        address: |at| Address::Output(stage(at)),
+        target: |at| PublishTarget::Output(stage(at)),
+    }
+}
+
+/// The value of the field `field` in the buffer of `target`, applied to a default copy.
+fn field_in(
+    version: &mut SettingsVersion,
+    target: PublishTarget,
+    field: u16,
+) -> Option<SettingValue> {
+    let (_, copy) = applied(version, target)?;
+    Some(copy.read(FieldIndex(field)))
+}
+
+/// A context removed in a pass leaves the positions of the others right: the third context
+/// takes its changes in this pass and the next, and a context born after loses nothing.
+fn removal_keeps_every_change(kind: &ThreeContexts) {
+    let mut registry = registry(FactSet::new());
+    for at in 0..3 {
+        (kind.born)(&mut registry, at);
+    }
+    let mut out = VersionOut::new();
+    let write_at =
+        |registry: &mut SettingsRegistry, at: usize, small: u64, out: &mut VersionOut| {
+            let reply = registry.apply_entry(
+                1,
+                write(
+                    demo_ref(kind.field),
+                    (kind.address)(at),
+                    (kind.value)(small),
+                ),
+                out,
+            );
+            assert!(matches!(reply, ReplyOutcome::Written(Ok(_))), "{reply:?}");
+        };
+    registry.open_pass(Nanos(1), false, &mut out);
+    write_at(&mut registry, 0, 3, &mut out);
+    write_at(&mut registry, 1, 4, &mut out);
+    (kind.removed)(&mut registry, 0);
+    // The first context is gone: a write aimed at it finds nobody.
+    let gone = registry.apply_entry(
+        1,
+        write(demo_ref(kind.field), (kind.address)(0), (kind.value)(1)),
+        &mut out,
+    );
+    assert!(matches!(gone, ReplyOutcome::Written(Err(_))), "{gone:?}");
+    write_at(&mut registry, 2, 5, &mut out);
+    // A common change, a context born, the second written again: nothing is lost.
+    let _ = registry.apply_entry(
+        2,
+        write(demo_ref(0), Address::Common, SettingValue::Unsigned(40)),
+        &mut out,
+    );
+    (kind.born)(&mut registry, 3);
+    write_at(&mut registry, 1, 6, &mut out);
+    let Some(mut version) = registry.close_pass(&mut out) else {
+        panic!("a version");
+    };
+    assert_eq!(
+        field_in(&mut version, (kind.target)(2), kind.field),
+        Some((kind.value)(5))
+    );
+    let Some((_, second)) = applied(&mut version, (kind.target)(1)) else {
+        panic!("the second context has a buffer");
+    };
+    assert_eq!(second.read(FieldIndex(kind.field)), (kind.value)(6));
+    assert_eq!(
+        second.count, 40,
+        "the common change reaches the second context"
+    );
+    // The next pass: the third context still takes its changes.
+    registry.open_pass(Nanos(2), false, &mut out);
+    write_at(&mut registry, 2, 7, &mut out);
+    let Some(mut version) = registry.close_pass(&mut out) else {
+        panic!("a version");
+    };
+    assert_eq!(
+        field_in(&mut version, (kind.target)(2), kind.field),
+        Some((kind.value)(7))
+    );
+}
+
+#[test]
+fn world_removed_in_pass_keeps_every_change() {
+    removal_keeps_every_change(&three_worlds());
+}
+
+#[test]
+fn profile_removed_in_pass_keeps_every_change() {
+    removal_keeps_every_change(&three_profiles());
+}
+
+#[test]
+fn output_removed_in_pass_keeps_every_change() {
+    removal_keeps_every_change(&three_outputs());
+}
+
+#[test]
+fn events_carry_the_call_that_caused_them() {
+    let mut registry = registry(FactSet::new());
+    registry.track_born(track(0), None, None);
+    let (mut service, commands) = service_of(registry);
+    service.begin_lot(Nanos(1), &commands);
+    // The call of a source of the interface, as the facade passes it to the service.
+    let call = t3dd_command::InvocationId {
+        source: t3dd_command::SourceId::live(5),
+        seq: 42,
+    };
+    let _ = service.apply(
+        invocation_word(call),
+        SettingsEntry::Write(write_named(
+            "demo.detail@0",
+            SettingValue::Unsigned(3),
+            Source::Session,
+        )),
+    );
+    let _ = service.close_pass(&commands);
+    let Some(topic) = commands.topic(PENDING_CHANGED.name) else {
+        panic!("setting.pending.changed is registered");
+    };
+    let Some(mut sorter) = commands.event_sorter() else {
+        panic!("the sorter of the events");
+    };
+    commands.sort_events(&mut sorter);
+    let read = commands.read_events(&[topic], 0, 16);
+    let calls: Vec<(u64, u32)> = read.events.iter().map(|record| record.invocation).collect();
+    assert_eq!(calls, [(call.source.to_word(), call.seq)]);
+}
+
+#[test]
+fn waiting_entries_are_due_now() {
+    let (mut service, commands) = service_of(registry(FactSet::new()));
+    service.begin_lot(Nanos(7), &commands);
+    assert!(service.next_due().is_none());
+    let reloaded = SettingsEntry::Reloaded(t3dd_settings::Reloaded {
+        target: t3dd_settings::ReloadTarget::Host,
+        module: None,
+        track: None,
+    });
+    assert!(service.push(reloaded).is_ok());
+    assert_eq!(service.next_due(), Some(Nanos(7)));
 }
