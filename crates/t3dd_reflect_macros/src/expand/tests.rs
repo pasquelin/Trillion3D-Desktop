@@ -446,3 +446,68 @@ fn variant_names_in_snake_case() {
         assert_eq!(snake_case(name), expected, "{name}");
     }
 }
+
+#[test]
+fn bounds_named_by_constants_are_checked_at_compile_time() -> Result<(), String> {
+    let code = written(&parse_quote! {
+        #[reflect(name = "demo.counter")]
+        struct Counter {
+            #[reflect(range(0..=limits::COUNT_MAX))]
+            count: u64,
+            #[reflect(range(-OFFSET_MAX..=OFFSET_MAX))]
+            offset: i32,
+            #[reflect(length(NAME_MIN..=64))]
+            name: String,
+        }
+    })?;
+    let compact: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+    for part in [
+        // The value of the constant, made a bound by its type, checked with the written one.
+        "derive_support::Bound::Int(0i128),::t3dd_reflect::derive_support::NamedBound(limits::COUNT_MAX).bound()",
+        "::t3dd_reflect::derive_support::NamedBound(-OFFSET_MAX).bound(),::t3dd_reflect::derive_support::NamedBound(OFFSET_MAX).bound()",
+        // A named length: written as its constant, its order checked by a constant.
+        ".with_length(NAME_MIN,64u32)",
+        "NAME_MIN<=64u32",
+        "theleastlengthofthefield`name`of`Counter`isabovethegreatest",
+        // The refusal of a range says every rule a named bound is checked against.
+        "integerboundswithinwhatitsintegerholds,finiteboundsforafloat,theleastfirst",
+    ] {
+        holds(&compact, part)?;
+    }
+    // Two numbers are checked at the expansion, and written without a check of order.
+    let code = written(&parse_quote! {
+        #[reflect(name = "demo.label")]
+        struct Label {
+            #[reflect(length(1..=64))]
+            text: String,
+        }
+    })?;
+    let compact: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+    holds(&compact, ".with_length(1u32,64u32)")?;
+    if compact.contains("isabovethegreatest") {
+        return Err(format!("a check of order for two numbers: {code}"));
+    }
+    let text = refused(&parse_quote! {
+        #[reflect(name = "demo.label")]
+        struct Label {
+            #[reflect(length(1..="64"))]
+            text: String,
+        }
+    })?;
+    holds(
+        &text,
+        "a bound of a length is a whole number, or the path of a constant `u32`",
+    )?;
+    let text = refused(&parse_quote! {
+        #[reflect(name = "demo.counter")]
+        struct Counter {
+            #[reflect(range(0..="9"))]
+            count: u64,
+        }
+    })?;
+    holds(
+        &text,
+        "a bound is a number, or the path of a constant of a number type",
+    )?;
+    Ok(())
+}

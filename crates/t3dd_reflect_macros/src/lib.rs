@@ -44,6 +44,12 @@
 //! category, group, order, display, hidden, multi_edit)`. A reference to an entity, a link
 //! and a stable identity are never edited across several objects.
 //!
+//! A bound of `range(a..=b)` or `length(a..=b)` is a number written, or the path of a
+//! constant (`range(0..=COUNT_MAX)`; for a length, a constant `u32`): a bound shared by
+//! several fields is written once. Two numbers are checked at the expansion; a named bound at
+//! compile time, where its value is known: finite, within the width of the field, the least
+//! first (docs/design/ecs.md, amendment 19).
+//!
 //! `untrusted`, `trusted` and `path` set the flags `FieldFlags::UNTRUSTED`, `TRUSTED` and
 //! `PATH`, the very ones a descriptor written by hand sets: a text that comes from a
 //! document, a client or a player, never copied into a description shown to an agent; a

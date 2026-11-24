@@ -115,7 +115,7 @@ pub struct BatchResult {
     #[reflect(trusted)]
     pub status: String,
     /// The group of its steps: `history.undo {group}` undoes them together.
-    #[reflect(range(0..=9_007_199_254_740_992))]
+    #[reflect(range(0..=crate::commands::COUNTER_MAX))]
     pub group: u64,
     /// The steps applied.
     pub applied: u32,

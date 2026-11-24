@@ -175,7 +175,7 @@ pub struct ScriptReport {
     #[reflect(untrusted)]
     pub lines: Vec<String>,
     /// The envelopes past that bound: counted, not given.
-    #[reflect(range(0..=9_007_199_254_740_992))]
+    #[reflect(range(0..=crate::commands::COUNTER_MAX))]
     pub lines_dropped: u64,
     /// The calls whose result differs from the one expected.
     pub differs: u32,
@@ -376,10 +376,10 @@ pub struct ExportArgs {
     #[reflect(range(0..=65_535))]
     pub track: Option<u32>,
     /// The first step exported, included.
-    #[reflect(range(0..=9_007_199_254_740_992))]
+    #[reflect(range(0..=crate::commands::COUNTER_MAX))]
     pub from: Option<u64>,
     /// The last step exported, included.
-    #[reflect(range(0..=9_007_199_254_740_992))]
+    #[reflect(range(0..=crate::commands::COUNTER_MAX))]
     pub to: Option<u64>,
     /// A logical path `root:relative` to write the script to; given back when absent.
     #[reflect(length(1..=4096), path)]
@@ -403,7 +403,7 @@ pub struct ExportResult {
     /// The calls the ring of the record lost in the range exported: the script may miss
     /// them (`session.calls_capacity` keeps more). At most: the ring keeps no trace of
     /// the source of a call it lost, so the calls of other sources count too.
-    #[reflect(range(0..=9_007_199_254_740_992))]
+    #[reflect(range(0..=crate::commands::COUNTER_MAX))]
     pub lost_calls: u64,
 }
 

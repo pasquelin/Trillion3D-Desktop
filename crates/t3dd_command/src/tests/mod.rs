@@ -157,7 +157,7 @@ pub struct WideArgs {
     /// Any value.
     pub seed: u64,
     /// A value bounded under 2⁵³.
-    #[reflect(range(0..=9_007_199_254_740_992))]
+    #[reflect(range(0..=crate::commands::COUNTER_MAX))]
     pub small: u64,
 }
 

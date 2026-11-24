@@ -7,13 +7,13 @@
 
 /// The commands and topics of the foundation this crate owns.
 pub use declared::SET as CORE_SET;
+pub(crate) use declared::{COUNTER_MAX, NODE1_READS, event_page, track_of};
 /// The results the tests of the crate read.
 #[cfg(test)]
 pub(crate) use declared::{
     CallList, EventPage, GestureList, HistoryPage, JobList, ListResult, PlayerList,
 };
 pub use declared::{JobReport, NoArgs, NoResult};
-pub(crate) use declared::{NODE1_READS, event_page, track_of};
 
 #[crate::command_set]
 mod declared {
@@ -34,6 +34,11 @@ mod declared {
     use crate::play::{PlayerKnown, PlayerTable};
     use crate::registry::Registry;
     use crate::settings::LiveSettings;
+
+    /// The greatest counter given in arguments or in results (an event, a step, a batch, a
+    /// gesture, a subscription): 2⁵³, so that it is a JSON number, as the schema says. The one
+    /// bound of every such field, `#[reflect(range(0..=COUNTER_MAX))]`.
+    pub(crate) const COUNTER_MAX: u64 = 1 << 53;
 
     /// The track named by a number, or the main one.
     pub(crate) fn track_of(track: Option<u32>) -> TrackId {
@@ -529,7 +534,7 @@ mod declared {
         #[reflect(range(0..=65_535))]
         pub track: Option<u32>,
         /// The calls after this number of the record (`next` of a previous page).
-        #[reflect(range(0..=9_007_199_254_740_992))]
+        #[reflect(range(0..=COUNTER_MAX))]
         pub from: Option<u64>,
         /// The size of the page; `command.list_limit` when 0, at most `command.list_limit_max`.
         pub limit: u32,
@@ -563,10 +568,10 @@ mod declared {
         /// The calls.
         pub calls: Vec<CallEntry>,
         /// The number to read after for the next page: `from` of the next call.
-        #[reflect(range(0..=9_007_199_254_740_992))]
+        #[reflect(range(0..=COUNTER_MAX))]
         pub next: u64,
         /// The calls the ring of the record lost before this page could read them.
-        #[reflect(range(0..=9_007_199_254_740_992))]
+        #[reflect(range(0..=COUNTER_MAX))]
         pub missed: u64,
     }
 
@@ -999,13 +1004,13 @@ mod declared {
         /// The topics.
         pub topics: Vec<String>,
         /// The number to read after.
-        #[reflect(range(0..=9_007_199_254_740_992))]
+        #[reflect(range(0..=COUNTER_MAX))]
         pub after: u64,
         /// The events at most; `event.read_limit` when 0.
         pub limit: u32,
         /// Read a subscription of this connection from where it read last, instead of
         /// `topics` after `after`.
-        #[reflect(range(0..=9_007_199_254_740_992))]
+        #[reflect(range(0..=COUNTER_MAX))]
         pub subscription: Option<u64>,
         /// How long to wait for an event, in milliseconds, at most `event.read_wait_max_ms`.
         pub wait_ms: u32,
@@ -1037,7 +1042,7 @@ mod declared {
         /// The events.
         pub events: Vec<EventEntry>,
         /// The number to read after next time.
-        #[reflect(range(0..=9_007_199_254_740_992))]
+        #[reflect(range(0..=COUNTER_MAX))]
         pub last: u64,
         /// One line per gap: the topic and the events lost.
         #[reflect(trusted)]
@@ -1157,7 +1162,7 @@ mod declared {
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct SubscriptionResult {
         /// Its number, for `event.read` and `event.unsubscribe`.
-        #[reflect(range(0..=9_007_199_254_740_992))]
+        #[reflect(range(0..=COUNTER_MAX))]
         pub subscription: u64,
     }
 
@@ -1167,7 +1172,7 @@ mod declared {
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct UnsubscribeArgs {
         /// The subscription.
-        #[reflect(range(0..=9_007_199_254_740_992))]
+        #[reflect(range(0..=COUNTER_MAX))]
         pub subscription: u64,
     }
 
@@ -1374,7 +1379,7 @@ mod declared {
         #[reflect(length(1..=32))]
         pub document: String,
         /// A step: with `cascade`, undo down to it; alone, the selective path (blocked).
-        #[reflect(range(0..=9_007_199_254_740_992))]
+        #[reflect(range(0..=COUNTER_MAX))]
         pub step: Option<u64>,
         /// Undo every step down to `step`.
         pub cascade: bool,
@@ -1382,7 +1387,7 @@ mod declared {
         pub author: Option<String>,
         /// Undo a group in every document: a batch (the `group` its result gave) or a
         /// gesture; its kind is read in the history.
-        #[reflect(range(0..=9_007_199_254_740_992))]
+        #[reflect(range(0..=COUNTER_MAX))]
         pub group: Option<u64>,
         /// `history.list`: the rank to start at, from a previous page.
         pub cursor: u32,
@@ -1397,7 +1402,7 @@ mod declared {
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct StepEntry {
         /// Its number.
-        #[reflect(range(0..=9_007_199_254_740_992))]
+        #[reflect(range(0..=COUNTER_MAX))]
         pub step: u64,
         /// The outermost command.
         #[reflect(trusted)]
@@ -1703,7 +1708,7 @@ mod declared {
         /// The document (`gesture.open`).
         pub document: Option<String>,
         /// The gesture (`gesture.close`).
-        #[reflect(range(0..=9_007_199_254_740_992))]
+        #[reflect(range(0..=COUNTER_MAX))]
         pub id: u64,
     }
 

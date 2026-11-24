@@ -196,8 +196,90 @@ mod derived_flags_equal_handwritten {}
 ///         count: u32,
 ///     }
 /// }
+///
+/// mod named_range_in_reverse_refused {
+///     const LEAST: u8 = 1;
+///     const MOST: u8 = 9;
+///
+///     #[derive(t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.level")]
+///     struct Level {
+///         #[reflect(range(LEAST..=MOST))]
+///         value: u8,
+///     }
+/// }
+///
+/// mod named_range_not_finite_refused {
+///     const MOST: f32 = 1.0e6;
+///
+///     #[derive(t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.body")]
+///     struct Body {
+///         #[reflect(range(0.0..=MOST))]
+///         mass: f32,
+///     }
+/// }
+///
+/// mod named_length_in_reverse_refused {
+///     const LEAST: u32 = 1;
+///     const MOST: u32 = 64;
+///
+///     #[derive(t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.tag")]
+///     struct Tag {
+///         #[reflect(length(LEAST..=MOST))]
+///         text: String,
+///     }
+/// }
 /// ```
 mod refused_examples_have_twins {}
+
+/// A bound of `range(…)` or `length(…)` named by a constant (docs/design/ecs.md, amendment
+/// 19) gives the very descriptor a written number gives: a bound shared by several fields is
+/// written once.
+///
+/// ```
+/// use t3dd_reflect::Reflected;
+///
+/// const COUNT_MAX: u64 = 1 << 53;
+/// const OFFSET_MAX: i32 = 1_000;
+/// const MASS_MAX: f32 = 1.0e6;
+/// const NAME_MAX: u32 = 64;
+///
+/// #[derive(Default, t3dd_reflect::Reflect)]
+/// #[reflect(name = "demo.written")]
+/// struct Written {
+///     #[reflect(range(0..=9_007_199_254_740_992))]
+///     count: u64,
+///     #[reflect(range(-1_000..=1_000))]
+///     offset: i32,
+///     #[reflect(range(0.0..=1.0e6))]
+///     mass: f32,
+///     #[reflect(length(1..=64))]
+///     name: String,
+/// }
+///
+/// #[derive(Default, t3dd_reflect::Reflect)]
+/// #[reflect(name = "demo.written")]
+/// struct Named {
+///     #[reflect(range(0..=COUNT_MAX))]
+///     count: u64,
+///     #[reflect(range(-OFFSET_MAX..=OFFSET_MAX))]
+///     offset: i32,
+///     #[reflect(range(0.0..=MASS_MAX))]
+///     mass: f32,
+///     #[reflect(length(1..=NAME_MAX))]
+///     name: String,
+/// }
+///
+/// let (written, named) = (Written::TYPE_DESC, Named::TYPE_DESC);
+/// assert_eq!(written.shape_hash, named.shape_hash);
+/// for (written, named) in written.fields.iter().zip(named.fields) {
+///     assert_eq!(written.range, named.range, "{}", written.name);
+///     assert_eq!(written.length, named.length, "{}", written.name);
+/// }
+/// ```
+mod named_bounds_equal_written_ones {}
 
 /// A type derived through a crate that re-exports the reflection, which names it by
 /// `crate = "…"` (docs/design/ecs.md, amendment 18, point 6): it compiles through that
@@ -599,6 +681,54 @@ mod empty_path_of_the_reflection_refused {
     //! #[reflect(name = "demo.report", crate = "")]
     //! struct Report {
     //!     count: u32,
+    //! }
+    //! ```
+}
+
+mod named_range_in_reverse_refused {
+    //! A range named by constants whose least is above its greatest, refused at compile time,
+    //! where their values are known (docs/design/ecs.md, amendment 19):
+    //!
+    //! ```compile_fail,E0080
+    //! const LEAST: u8 = 9;
+    //! const MOST: u8 = 1;
+    //!
+    //! #[derive(t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.level")]
+    //! struct Level {
+    //!     #[reflect(range(LEAST..=MOST))]
+    //!     value: u8,
+    //! }
+    //! ```
+}
+
+mod named_range_not_finite_refused {
+    //! A range of a float named by a constant that is not finite:
+    //!
+    //! ```compile_fail,E0080
+    //! const MOST: f32 = f32::INFINITY;
+    //!
+    //! #[derive(t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.body")]
+    //! struct Body {
+    //!     #[reflect(range(0.0..=MOST))]
+    //!     mass: f32,
+    //! }
+    //! ```
+}
+
+mod named_length_in_reverse_refused {
+    //! A length named by constants whose least is above its greatest:
+    //!
+    //! ```compile_fail,E0080
+    //! const LEAST: u32 = 64;
+    //! const MOST: u32 = 1;
+    //!
+    //! #[derive(t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.tag")]
+    //! struct Tag {
+    //!     #[reflect(length(LEAST..=MOST))]
+    //!     text: String,
     //! }
     //! ```
 }
