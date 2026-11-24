@@ -118,11 +118,6 @@ impl TargetCheckReport {
                 .collect(),
         }
     }
-
-    /// Whether a step failed for a target.
-    fn failed(&self) -> bool {
-        self.targets.iter().any(|entry| entry.failed_step.is_some())
-    }
 }
 
 /// The commands of the features and the targets.
@@ -230,8 +225,9 @@ pub mod commands {
         let start = start_directory()?;
         let report = check_targets(&start, web, &mut io::stderr())
             .map_err(|error| command_error(&error, STEP_FAILED))?;
+        let failed = report.failed();
         *result = TargetCheckReport::of(report);
-        if result.failed() {
+        if failed {
             Err(CommandError::new(
                 STEP_FAILED,
                 t3dd_base::message!("a step refused the selection"; hint = "the result names, per target, the step, the crates and the calls refused"),

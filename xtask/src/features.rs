@@ -151,10 +151,8 @@ pub struct TargetReport {
     pub targets: Vec<TargetOutcome>,
 }
 
-#[cfg(test)]
 impl TargetReport {
-    /// Whether a step failed for a target: what the tests read of a report (the command reads
-    /// its result, `TargetCheckReport`).
+    /// Whether a step failed for a target.
     pub fn failed(&self) -> bool {
         self.targets
             .iter()

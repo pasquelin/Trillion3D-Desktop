@@ -539,12 +539,12 @@ fn json_of_values(
         let schema = value_schema(&properties[argument.as_str()]);
         if schema["type"].as_str() == Some(LIST_TYPE) {
             let item = value_of(value_schema(&schema["items"]), argument, text)?;
-            match object
+            // An argument has one schema: its key only ever holds the list made here.
+            if let Value::Array(items) = object
                 .entry(argument.clone())
                 .or_insert_with(|| Value::Array(Vec::new()))
             {
-                Value::Array(items) => items.push(item),
-                _ => return Err(format!("`{argument}` is given twice")),
+                items.push(item);
             }
         } else if object
             .insert(argument.clone(), value_of(schema, argument, text)?)
