@@ -497,7 +497,7 @@ pub(crate) fn command_set(arguments: TokenStream, item: TokenStream) -> syn::Res
     }
     for (rank, command) in read.iter().enumerate() {
         let earlier = &read[..rank];
-        if earlier.iter().any(|earlier| earlier.text == command.text) {
+        if earlier.iter().any(|other| other.text == command.text) {
             refusals.at(
                 command.name.span(),
                 format!(
@@ -506,10 +506,7 @@ pub(crate) fn command_set(arguments: TokenStream, item: TokenStream) -> syn::Res
                 ),
             );
         }
-        if let Some(other) = earlier
-            .iter()
-            .find(|earlier| earlier.marker == command.marker)
-        {
+        if let Some(other) = earlier.iter().find(|other| other.marker == command.marker) {
             refusals.at(
                 command.function.span(),
                 format!(
@@ -1060,23 +1057,23 @@ struct Shims {
     fields: TokenStream,
 }
 
-/// The arguments, downcast in `args`, as a typed function takes them: by reference, or copied
-/// by a function that only a `Copy` type passes, its refusal saying `text` where the type `ty`
-/// is written (a trait of its own carries the message: the compiler names the rule, and says
-/// nothing else).
+/// The arguments, downcast in `args`, as the typed function of `command` (or its `plan`) takes
+/// them, read in `params`: by reference, or copied by a function that only a `Copy` type
+/// passes, its refusal written where the type is (a trait of its own carries the message: the
+/// compiler names the rule, and says nothing else).
 fn pass_args(
     args: &Ident,
-    ty: &Type,
-    by_value: bool,
-    text: &str,
-    label: &str,
+    params: &Params,
+    command: &Command,
+    plan: Option<&Ident>,
 ) -> (TokenStream, TokenStream) {
-    if !by_value {
+    if !params.args_by_value {
         return (TokenStream::new(), quote!(#args));
     }
+    let (text, label) = copy_refusal(command, plan);
     let (rule, copied) = (local("CopiedArguments"), local("copied"));
     // The call is placed where the type is written, its names resolved as the shim's own.
-    let at = Span::mixed_site().located_at(ty.span());
+    let at = Span::mixed_site().located_at(params.args.span());
     let (copied_at, args_at) = (
         Ident::new(&copied.to_string(), at),
         Ident::new(&args.to_string(), at),
@@ -1141,8 +1138,7 @@ fn write_shims(command: &Command) -> Shims {
     let params = &command.params;
     let args_ty = &params.args;
     let result_ty = params.result.as_ref();
-    let (text, label) = copy_refusal(command, None);
-    let (copy, pass) = pass_args(&args, args_ty, params.args_by_value, &text, label);
+    let (copy, pass) = pass_args(&args, params, command, None);
     let downcast_args = quote! {
         let ::core::option::Option::Some(#args) = #r::value_as::<#args_ty>(#args) else {
             return ::core::result::Result::Err(#mismatch());
@@ -1195,14 +1191,7 @@ fn write_shims(command: &Command) -> Shims {
 
     if let Some((plan, plan_params)) = &command.plan {
         let shim = format_ident!("__t3dd_plan_{}", fn_text);
-        let (text, label) = copy_refusal(command, Some(plan));
-        let (copy, pass) = pass_args(
-            &args,
-            &plan_params.args,
-            plan_params.args_by_value,
-            &text,
-            label,
-        );
+        let (copy, pass) = pass_args(&args, plan_params, command, Some(plan));
         code.extend(quote! {
             fn #shim(
                 #args: &dyn #r::Reflect,
@@ -1254,16 +1243,20 @@ fn write_shims(command: &Command) -> Shims {
     }
 }
 
-/// Writes the static declaration of a command: the keys given, then the defaults of
-/// `CommandDecl::new`, the one place they are written.
-fn write_decl(command: &Command, decl: &Ident, shims: &Shims) -> TokenStream {
+/// Writes the static declaration of a command: the keys given, the fields its shims fill, then
+/// the defaults of `CommandDecl::new`, the one place they are written.
+fn write_decl(
+    command: &Command,
+    decl: &Ident,
+    entry: TokenStream,
+    shim_fields: TokenStream,
+) -> TokenStream {
     let (c, r) = (command_crate(), reflect_crate());
     let attrs = &command.attrs;
     let name = &command.name;
     let summary = LitStr::new(&command.description.summary, command.function.span());
     let args_ty = &command.params.args;
     let result_ty = &command.params.result;
-    let entry = &shims.entry;
     let mut fields = TokenStream::new();
     if let Some(title) = &attrs.title {
         fields.extend(quote!(title: #title,));
@@ -1272,16 +1265,16 @@ fn write_decl(command: &Command, decl: &Ident, shims: &Shims) -> TokenStream {
         let details = LitStr::new(&command.description.details, command.function.span());
         fields.extend(quote!(details: #details,));
     }
-    if attrs.phase.is_some() {
-        let phase = match command.phase {
+    if let Some(phase) = attrs.phase {
+        let phase = match phase.value {
             PhaseWord::Immediate => quote!(#c::Phase::Immediate),
             PhaseWord::FrameBoundary => quote!(#c::Phase::FrameBoundary),
             PhaseWord::Background => quote!(#c::Phase::Background),
         };
         fields.extend(quote!(phase: #phase,));
     }
-    if attrs.scope.is_some() {
-        let scope = match command.scope {
+    if let Some(scope) = attrs.scope {
+        let scope = match scope.value {
             ScopeWord::Track => quote!(#c::Scope::Track),
             ScopeWord::Global => quote!(#c::Scope::Global),
         };
@@ -1362,7 +1355,7 @@ fn write_decl(command: &Command, decl: &Ident, shims: &Shims) -> TokenStream {
             #c::Deprecation { replaced_by: #replaced_by, until: #until }
         ),));
     }
-    fields.extend(shims.fields.clone());
+    fields.extend(shim_fields);
     quote! {
         static #decl: #c::CommandDecl = #c::CommandDecl {
             #fields
@@ -1554,9 +1547,12 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
         let fn_text = command.function.unraw().to_string();
         let marker = &command.marker;
         let decl = format_ident!("__T3DD_COMMAND_{}", fn_text.to_uppercase());
-        let shims = write_shims(command);
-        let static_decl = write_decl(command, &decl, &shims);
-        let shims = shims.code;
+        let Shims {
+            code: shims,
+            entry,
+            fields,
+        } = write_shims(command);
+        let static_decl = write_decl(command, &decl, entry, fields);
         let checks = command_checks(command);
         let name = &command.name;
         let args_ty = &command.params.args;

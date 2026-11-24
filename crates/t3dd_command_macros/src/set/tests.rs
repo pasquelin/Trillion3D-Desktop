@@ -36,13 +36,12 @@ fn refusals_of(code: TokenStream) -> Result<(Vec<String>, String), String> {
     for item in file.items {
         match &item {
             syn::Item::Macro(call)
-                if call.mac.path.is_ident("compile_error")
-                    || call
-                        .mac
-                        .path
-                        .segments
-                        .last()
-                        .is_some_and(|last| last.ident == "compile_error") =>
+                if call
+                    .mac
+                    .path
+                    .segments
+                    .last()
+                    .is_some_and(|last| last.ident == "compile_error") =>
             {
                 let text: syn::LitStr = call.mac.parse_body().map_err(|error| error.to_string())?;
                 refusals.push(text.value());

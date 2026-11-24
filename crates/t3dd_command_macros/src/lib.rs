@@ -61,12 +61,12 @@
 //! # A handler
 //!
 //! A command is a free function of the module, without parameter of type or of constant (a
-//! lifetime is permitted). It takes its arguments
-//! by reference (or by value for a `Copy` type) and the context of its class, and either
-//! answers its result, `Result<R, CommandError>` (the call is then `Done`), or takes its
-//! result in place before its context, `result: &mut R`, and answers `HandlerResult`, to say
-//! `Unchanged` or `Pending`. A background job (`phase = background`) takes its result in place
-//! and answers `Result<JobStep, CommandError>`, called again while it answers `Continue`.
+//! lifetime is permitted). It takes its arguments by reference (or by value for a `Copy` type)
+//! and the context of its class, and either answers its result, `Result<R, CommandError>` (the
+//! call is then `Done`), or takes its result in place before its context, `result: &mut R`,
+//! and answers `HandlerResult`, to say `Unchanged` or `Pending`. A background job
+//! (`phase = background`) takes its result in place and answers
+//! `Result<JobStep, CommandError>`, called again while it answers `Continue`.
 //!
 //! | Class | Context |
 //! |-------|---------|
@@ -130,10 +130,10 @@
 //!
 //! Each poses `#[derive(Reflect)]` on the type, through `t3dd_command`
 //! (`#[reflect(crate = "::t3dd_command::__macro_support")]`), and only that: the bounds, the
-//! units and the documentation of the fields are those of the reflection (`#[reflect(…)]`). Each checks at
-//! compile time that the type has a starting value. On a result, `#[reflect(untrusted)]` marks
-//! a text that comes from data and `#[reflect(trusted)]` one that comes from the code; on
-//! arguments, both are refused.
+//! units and the documentation of the fields are those of the reflection (`#[reflect(…)]`).
+//! Each checks at compile time that the type has a starting value. On a result,
+//! `#[reflect(untrusted)]` marks a text that comes from data and `#[reflect(trusted)]` one that
+//! comes from the code; on arguments, both are refused.
 //!
 //! # Refused
 //!
