@@ -16,8 +16,8 @@ use t3dd_collections::BoundedQueue;
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, CompletionPort, CoreOccupancy, ExclusiveOutcome,
     ExclusiveTask, FrameTask, GraphSlot, GraphSpec, NodeKind, NodeSpec, PlanInput, PortId,
-    RunInput, RunOutcome, RunReport, Scheduler, SchedulerConfig, TaskContext, TaskFault,
-    ThreadProvider, VersionBase, WaitReport, WorkPlan,
+    RunInput, RunOutcome, RunReport, RunWait, Scheduler, SchedulerConfig, TaskContext, TaskFault,
+    ThreadProvider, VersionBase, WorkPlan,
 };
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
@@ -175,8 +175,8 @@ impl Harness {
         let started = Instant::now();
         loop {
             match self.me.wait(ticket) {
-                Ok(WaitReport::Done) => break,
-                Ok(WaitReport::NotYet) => {}
+                Ok(RunWait::Finished(_)) => break,
+                Ok(RunWait::NotYet) => {}
                 Err(error) => panic!("the wait failed: {error}"),
             }
             assert!(started.elapsed() < LIMIT, "the lot never ended");

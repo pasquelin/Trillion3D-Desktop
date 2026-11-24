@@ -6,6 +6,7 @@
 //! reaches the nodes by `Arc::get_mut`, the installation only moves it.
 
 use core::any::Any;
+use core::panic::AssertUnwindSafe;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::sync::Arc;
@@ -15,9 +16,9 @@ use super::error::{GraphError, codes};
 use super::spec::{BindError, Determinism, GraphSpec, NodeKind, NodeSpec, OrderConstraint};
 use crate::queue::Band;
 
-/// The most nodes of a graph: the 16 bits of node of a reference of a task, less the place of
-/// the virtual source of the roots.
-pub const MOST_NODES: usize = (1 << 16) - 1;
+/// The most nodes of a graph: what the 16 bits of node of a reference of a task hold, less the
+/// place of the virtual source of the roots (§9, constant of structure).
+pub const MOST_NODES: u32 = (1 << 16) - 2;
 
 /// A graph compiled, not yet bound: never installed (time 1).
 pub struct CompiledGraph {
@@ -59,11 +60,15 @@ impl CompiledGraph {
         };
         let mut refused = None;
         for node in body.nodes.iter_mut() {
-            let bound = match &mut node.task {
+            // A panic in a binding refuses the graph, which comes back (amendment 14 point 2).
+            let bound = std::panic::catch_unwind(AssertUnwindSafe(|| match &mut node.task {
                 NodeTask::Parallel(task) => task.bind(binding),
                 NodeTask::Exclusive(task) => task.bind(binding),
                 NodeTask::Milestone => Ok(()),
-            };
+            }))
+            .unwrap_or(Err(BindError {
+                code: codes::BIND_FAILED,
+            }));
             if let Err(error) = bound {
                 refused = Some((node.name, error));
                 break;
@@ -101,52 +106,40 @@ impl BoundGraph {
     }
 }
 
-/// A square of bits: row `i` is a set of nodes.
-struct BitRows {
+/// What each node reaches, as bits over the nodes: a row is made only for a node that has
+/// successors, so that a graph of independent nodes costs nothing here.
+struct Reach {
     words: usize,
-    bits: Vec<u64>,
+    rows: Vec<Option<Box<[u64]>>>,
 }
 
-impl BitRows {
-    fn new(rows: usize) -> Self {
-        let words = rows.div_ceil(64).max(1);
+impl Reach {
+    fn new(count: usize) -> Self {
         Self {
-            words,
-            bits: vec![0; words * rows],
+            words: count.div_ceil(64).max(1),
+            rows: (0..count).map(|_| None).collect(),
         }
     }
 
+    /// The row of `at`, empty for a node that reaches nothing.
     fn row(&self, at: usize) -> &[u64] {
-        self.bits
-            .get(at * self.words..(at + 1) * self.words)
-            .unwrap_or(&[])
-    }
-
-    fn set(&mut self, at: usize, bit: usize) {
-        if let Some(word) = self.bits.get_mut(at * self.words + bit / 64) {
-            *word |= 1 << (bit % 64);
-        }
-    }
-
-    fn has(&self, at: usize, bit: usize) -> bool {
-        self.bits
-            .get(at * self.words + bit / 64)
-            .is_some_and(|word| word & (1 << (bit % 64)) != 0)
+        self.rows.get(at).and_then(Option::as_deref).unwrap_or(&[])
     }
 
     /// Row `into` gets row `from` and the bit `from` itself.
     fn absorb(&mut self, into: usize, from: usize) {
-        for word in 0..self.words {
-            let value = self
-                .bits
-                .get(from * self.words + word)
-                .copied()
-                .unwrap_or(0);
-            if let Some(target) = self.bits.get_mut(into * self.words + word) {
-                *target |= value;
-            }
+        let words = self.words;
+        let source: Vec<u64> = self.row(from).to_vec();
+        let Some(slot) = self.rows.get_mut(into) else {
+            return;
+        };
+        let row = slot.get_or_insert_with(|| vec![0; words].into_boxed_slice());
+        for (target, value) in row.iter_mut().zip(source) {
+            *target |= value;
         }
-        self.set(into, from);
+        if let Some(word) = row.get_mut(from / 64) {
+            *word |= 1 << (from % 64);
+        }
     }
 
     /// The bits of row `at`, in increasing order.
@@ -170,28 +163,62 @@ fn is_exclusive(node: &NodeSpec) -> bool {
     matches!(node.kind, NodeKind::Exclusive(_))
 }
 
-/// Time 1 (§3.7): the same spec always gives the same graph. Off the frame: it allocates.
-pub(crate) fn compile(spec: GraphSpec) -> Result<CompiledGraph, GraphError> {
-    let nodes = spec.nodes;
+/// The writer of a key since the last barrier, and its readers since that writer.
+#[derive(Default)]
+struct KeyUse {
+    writer: Option<usize>,
+    readers: Vec<usize>,
+}
+
+/// The edges, by place of declaration (§3.7, point 1): an exclusive node is a barrier — after
+/// every node since the barrier before it, before every node until the next one; two
+/// conflicting nodes run in their order of declaration, through the last writer of each key
+/// and its readers since (the same order as every pair of conflicting nodes, in far fewer
+/// edges); then the constraints of order.
+fn edges_of(nodes: &[NodeSpec]) -> Result<Vec<Vec<usize>>, GraphError> {
     let count = nodes.len();
-    if count > MOST_NODES - 1 {
-        return Err(GraphError::TooLarge);
-    }
-    for node in &nodes {
-        if node.gpu_variant.is_some() && node.determinism == Determinism::Required {
-            return Err(GraphError::GpuVariantOnDeterministicNode { node: node.name });
-        }
-    }
-    // The edges, by place of declaration: a barrier after every node declared before it and
-    // before every node declared after; two conflicting nodes in their order of declaration;
-    // the constraints of order.
-    let mut edges = BitRows::new(count);
-    for later in 0..count {
-        for earlier in 0..later {
-            let (a, b) = (&nodes[earlier], &nodes[later]);
-            if is_exclusive(a) || is_exclusive(b) || a.access.conflicts(&b.access) {
-                edges.set(earlier, later);
+    let mut edges: Vec<Vec<usize>> = vec![Vec::new(); count];
+    let mut barrier: Option<usize> = None;
+    let mut since: Vec<usize> = Vec::new();
+    let mut keys: std::collections::HashMap<u32, KeyUse> = std::collections::HashMap::new();
+    for (at, node) in nodes.iter().enumerate() {
+        if is_exclusive(node) {
+            for &earlier in &since {
+                edges[earlier].push(at);
             }
+            if let Some(before) = barrier {
+                edges[before].push(at);
+            }
+            since.clear();
+            keys.clear();
+            barrier = Some(at);
+            continue;
+        }
+        if let Some(before) = barrier {
+            edges[before].push(at);
+        }
+        since.push(at);
+        for key in node.access.reads() {
+            let used = keys.entry(key.0).or_default();
+            if let Some(writer) = used.writer {
+                edges[writer].push(at);
+            }
+            used.readers.push(at);
+        }
+        for key in node.access.writes() {
+            let used = keys.entry(key.0).or_default();
+            if let Some(writer) = used.writer
+                && writer != at
+            {
+                edges[writer].push(at);
+            }
+            for &reader in &used.readers {
+                if reader != at {
+                    edges[reader].push(at);
+                }
+            }
+            used.readers.clear();
+            used.writer = Some(at);
         }
     }
     for (at, node) in nodes.iter().enumerate() {
@@ -206,9 +233,29 @@ pub(crate) fn compile(spec: GraphSpec) -> Result<CompiledGraph, GraphError> {
             if from == to {
                 return Err(GraphError::Cycle { node: node.name });
             }
-            edges.set(from, to);
+            edges[from].push(to);
         }
     }
+    for next in &mut edges {
+        next.sort_unstable();
+        next.dedup();
+    }
+    Ok(edges)
+}
+
+/// Time 1 (§3.7): the same spec always gives the same graph. Off the frame: it allocates.
+pub(crate) fn compile(spec: GraphSpec) -> Result<CompiledGraph, GraphError> {
+    let nodes = spec.nodes;
+    let count = nodes.len();
+    if count > MOST_NODES as usize {
+        return Err(GraphError::TooLarge);
+    }
+    for node in &nodes {
+        if node.gpu_variant.is_some() && node.determinism == Determinism::Required {
+            return Err(GraphError::GpuVariantOnDeterministicNode { node: node.name });
+        }
+    }
+    let edges = edges_of(&nodes)?;
     let order = topological_order(&nodes, &edges)?;
     let mut rank = vec![0_usize; count];
     for (position, &node) in order.iter().enumerate() {
@@ -216,18 +263,19 @@ pub(crate) fn compile(spec: GraphSpec) -> Result<CompiledGraph, GraphError> {
     }
     // What each node reaches, in reverse topological order; then the edges no other path
     // gives (the transitive reduction).
-    let mut reach = BitRows::new(count);
+    let mut reach = Reach::new(count);
     let mut kept: Vec<Vec<usize>> = vec![Vec::new(); count];
-    let mut direct: Vec<usize> = Vec::new();
     let mut through = vec![0_u64; reach.words];
     for &node in order.iter().rev() {
-        direct.clear();
-        direct.extend(edges.each(node));
-        for &next in &direct {
+        let direct = &edges[node];
+        if direct.is_empty() {
+            continue;
+        }
+        for &next in direct {
             reach.absorb(node, next);
         }
         through.fill(0);
-        for &next in &direct {
+        for &next in direct {
             for (word, value) in reach.row(next).iter().enumerate() {
                 if let Some(slot) = through.get_mut(word) {
                     *slot |= value;
@@ -244,22 +292,21 @@ pub(crate) fn compile(spec: GraphSpec) -> Result<CompiledGraph, GraphError> {
             })
             .collect();
     }
-    check_exclusive_order(&nodes, &reach)?;
     check_bands(&nodes, &reach)?;
     Ok(CompiledGraph {
         body: Arc::new(build(nodes, &order, &rank, &kept)),
     })
 }
 
-/// The order of the ranks: topological, its ties broken by the order of declaration.
-fn topological_order(nodes: &[NodeSpec], edges: &BitRows) -> Result<Vec<usize>, GraphError> {
+/// The order of the ranks: topological, its ties broken by the order of declaration. A cycle
+/// is named by one of its nodes: from a node left, the walk up its predecessors left comes
+/// back to a node already seen, which is on a cycle.
+fn topological_order(nodes: &[NodeSpec], edges: &[Vec<usize>]) -> Result<Vec<usize>, GraphError> {
     let count = nodes.len();
     let mut indegree = vec![0_u32; count];
-    for node in 0..count {
-        for next in edges.each(node) {
-            if let Some(degree) = indegree.get_mut(next) {
-                *degree += 1;
-            }
+    for next in edges.iter().flatten() {
+        if let Some(degree) = indegree.get_mut(*next) {
+            *degree += 1;
         }
     }
     let mut ready: BinaryHeap<Reverse<usize>> = (0..count)
@@ -269,7 +316,7 @@ fn topological_order(nodes: &[NodeSpec], edges: &BitRows) -> Result<Vec<usize>, 
     let mut order = Vec::with_capacity(count);
     while let Some(Reverse(node)) = ready.pop() {
         order.push(node);
-        for next in edges.each(node) {
+        for &next in &edges[node] {
             if let Some(degree) = indegree.get_mut(next) {
                 *degree -= 1;
                 if *degree == 0 {
@@ -279,34 +326,26 @@ fn topological_order(nodes: &[NodeSpec], edges: &BitRows) -> Result<Vec<usize>, 
         }
     }
     if order.len() < count {
-        let on_cycle = (0..count).find(|node| indegree[*node] > 0).unwrap_or(0);
+        let left = |node: usize| indegree.get(node).is_some_and(|degree| *degree > 0);
+        let mut seen = vec![false; count];
+        let mut at = (0..count).find(|node| left(*node)).unwrap_or(0);
+        while !seen[at] {
+            seen[at] = true;
+            // A node left has a predecessor left: the walk never stops before a repeat.
+            match (0..count).find(|from| left(*from) && edges[*from].contains(&at)) {
+                Some(from) => at = from,
+                None => break,
+            }
+        }
         return Err(GraphError::Cycle {
-            node: nodes.get(on_cycle).map_or("", |node| node.name),
+            node: nodes.get(at).map_or("", |node| node.name),
         });
     }
     Ok(order)
 }
 
-/// Two exclusive nodes are never concurrent.
-fn check_exclusive_order(nodes: &[NodeSpec], reach: &BitRows) -> Result<(), GraphError> {
-    let exclusive: Vec<usize> = (0..nodes.len())
-        .filter(|at| is_exclusive(&nodes[*at]))
-        .collect();
-    for (at, &first) in exclusive.iter().enumerate() {
-        for &second in &exclusive[at + 1..] {
-            if !reach.has(first, second) && !reach.has(second, first) {
-                return Err(GraphError::ExclusiveUnordered {
-                    first: nodes[first].name,
-                    second: nodes[second].name,
-                });
-            }
-        }
-    }
-    Ok(())
-}
-
 /// A node of a band of a frame never depends on a node of service or background.
-fn check_bands(nodes: &[NodeSpec], reach: &BitRows) -> Result<(), GraphError> {
+fn check_bands(nodes: &[NodeSpec], reach: &Reach) -> Result<(), GraphError> {
     for (at, node) in nodes.iter().enumerate() {
         if node.band.is_frame() {
             continue;

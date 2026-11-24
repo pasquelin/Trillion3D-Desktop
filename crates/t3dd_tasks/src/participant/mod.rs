@@ -26,7 +26,7 @@ use t3dd_topology::{
     apply_class_to_current_thread, current_thread_class,
 };
 
-pub use attached::{AttachedId, AttachedRole, AttachedThread, PumpReport, WaitReport};
+pub use attached::{AttachedId, AttachedRole, AttachedThread, PumpReport, RunWait, WaitReport};
 pub use config::{
     Choice, Count, DEFAULT_FRAME_PERIOD, DEFAULT_LEVEL_CALIBRATION, DEFAULT_REREAD_INTERVAL,
     FIXED_TASKS_MIN, FIXED_TASKS_PER_PARTICIPANT, FrameHelpsBackground, GLOBAL_SLOTS_MIN,
@@ -43,7 +43,7 @@ pub use scheduler::{
 pub use throttle::{Hysteresis, ThrottleReading};
 
 pub(crate) use perf_hint::{PerfHintMessage, PerfHintSession};
-pub(crate) use post::{Poster, Route, post, post_ref, push_to_inbox};
+pub(crate) use post::{Inboxed, Poster, Route, post, post_ref, push_to_inbox};
 pub(crate) use scheduler::close_frame_run;
 pub(crate) use take::Seeker;
 pub(crate) use take::{SleeperWork, sleeper_work};

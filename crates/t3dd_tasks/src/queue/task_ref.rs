@@ -92,11 +92,16 @@ impl TaskRef {
     /// The task of a graph, when the task is one.
     #[inline]
     pub(crate) fn graph_task(self) -> Option<GraphTask> {
-        let slot = u32::try_from((self.0 >> SLOT_SHIFT) & SLOT_MASK).ok()?;
-        let node = u32::try_from((self.0 >> NODE_SHIFT) & HALF_MASK).ok()?;
-        let start = u32::try_from((self.0 >> START_SHIFT) & HALF_MASK).ok()?;
-        let end = u32::try_from(self.0 & HALF_MASK).ok()?;
-        match self.0 >> FORM_SHIFT {
+        let form = self.0 >> FORM_SHIFT;
+        if form == FORM_POOLED {
+            return None;
+        }
+        // Each field is masked to its width first: the casts keep every bit.
+        let slot = ((self.0 >> SLOT_SHIFT) & SLOT_MASK) as u32;
+        let node = ((self.0 >> NODE_SHIFT) & HALF_MASK) as u32;
+        let start = ((self.0 >> START_SHIFT) & HALF_MASK) as u32;
+        let end = (self.0 & HALF_MASK) as u32;
+        match form {
             FORM_NODE => Some(GraphTask::Node {
                 slot,
                 node,
@@ -112,7 +117,7 @@ impl TaskRef {
             FORM_CHILD => Some(GraphTask::Child {
                 slot,
                 node,
-                pooled: u32::try_from(self.0 & u64::from(u32::MAX)).ok()?,
+                pooled: self.0 as u32,
             }),
             _ => None,
         }

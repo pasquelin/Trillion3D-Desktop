@@ -142,23 +142,30 @@ impl Scheduler {
     ///
     /// # Errors
     ///
-    /// `task.unknown_graph` (not a milestone of the graph installed); `task.queue_full`.
+    /// `task.unknown_graph` (not a milestone of the graph installed); `task.milestone_refused`
+    /// (no run of the graph in flight, or a signal already in this step); `task.queue_full`.
     pub fn signal_milestone(&self, milestone: MilestoneRef) -> Result<(), GraphError> {
         let shared = &self.shared;
         let state = shared.graphs.reserved(milestone.slot)?;
-        let band = state
-            .body
-            .try_borrow()
-            .ok()
-            .and_then(|body| {
-                body.as_ref().and_then(|body| {
-                    body.nodes
-                        .get(milestone.node.0 as usize)
-                        .filter(|node| matches!(node.task, NodeTask::Milestone))
-                        .map(|node| node.band)
-                })
-            })
-            .ok_or(GraphError::UnknownGraph)?;
+        let band = {
+            let body = state.body.try_borrow().map_err(|_| GraphError::Busy)?;
+            let body = body.as_ref().ok_or(GraphError::UnknownGraph)?;
+            let index = milestone.node.0 as usize;
+            let node = body
+                .nodes
+                .get(index)
+                .filter(|node| matches!(node.task, NodeTask::Milestone))
+                .ok_or(GraphError::UnknownGraph)?;
+            let node_state = body.state.get(index).ok_or(GraphError::UnknownGraph)?;
+            // Only while a run is in flight, and once per step (amendment 14 point 7): the
+            // flag goes down when the milestone ends.
+            if !state.run.busy.load(Ordering::Acquire)
+                || node_state.signalled.swap(true, Ordering::AcqRel)
+            {
+                return Err(GraphError::MilestoneRefused);
+            }
+            node.band
+        };
         let word = TaskRef::graph(GraphTask::Node {
             slot: milestone.slot.index,
             node: milestone.node.0,
@@ -309,10 +316,20 @@ pub(crate) fn spawn_child(
     ) {
         Route::Queued => Ok(()),
         Route::RunNow => {
-            // Every queue full: run here; the batch that posted it still holds its units, so
-            // this never ends the node.
-            run_pooled(shared, ctx.participant, ctx.band, ctx.scratch, posted.slot);
+            // Every queue full: run here, with its node; the batch that posted it still holds
+            // its units, so this never ends the node. Its panic is the batch's.
+            let panicked = run_pooled(
+                shared,
+                ctx.participant,
+                ctx.band,
+                ctx.scratch,
+                posted.slot,
+                ctx.node,
+            );
             units.fetch_sub(1, Ordering::AcqRel);
+            if let Some(payload) = panicked {
+                std::panic::resume_unwind(payload);
+            }
             Ok(())
         }
         Route::Refused => {
@@ -328,12 +345,16 @@ pub(crate) fn spawn_child(
 mod tests {
     use std::sync::Arc;
 
+    use core::ops::Range;
+    use core::sync::atomic::{AtomicU64, Ordering};
+
     use crate::graph::{
-        ExclusiveOutcome, ExclusiveTask, GraphSpec, NodeKind, NodeSpec, RunInput, TaskFault,
-        VersionBase,
+        ExclusiveOutcome, ExclusiveTask, FrameTask, GraphError, GraphSlot, GraphSpec, NodeKind,
+        NodeSpec, PlanInput, RunInput, RunOutcome, TaskFault, VersionBase, WorkPlan,
     };
     use crate::participant::{
-        AttachedRole, Count, Scheduler, SchedulerConfig, TaskContext, WaitReport, given_machine,
+        AttachedRole, AttachedThread, Count, RunWait, Scheduler, SchedulerConfig, TaskContext,
+        given_machine,
     };
     use crate::queue::Band;
     use crate::threads::{CoreOccupancy, NoThreads};
@@ -405,7 +426,7 @@ mod tests {
             let Ok(ticket) = me.run_graph(slot, Band::Frame, VersionBase(0)) else {
                 panic!("refused");
             };
-            assert_eq!(me.wait(ticket), Ok(WaitReport::Done));
+            assert_eq!(me.wait(ticket), Ok(RunWait::Finished(RunOutcome::Done)));
         };
         run();
         let after_first = count();
@@ -414,5 +435,183 @@ mod tests {
             run();
         }
         assert_eq!(count(), after_first);
+    }
+
+    /// A scheduler with `frame` workers of frame and one of service on a machine of `frame + 1`
+    /// cores (none at all for 0), the probe off, and the calling thread attached as a
+    /// participant.
+    fn started(frame: u32) -> (Scheduler, AttachedThread) {
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(frame);
+        config.service_workers = Count::Set(u32::from(frame > 0));
+        config.stack_bytes_frame = 256 << 10;
+        config.stack_bytes_service = 256 << 10;
+        let cores = u16::try_from(frame + 1).unwrap_or(u16::MAX);
+        let Ok(topology) = given_machine(&[("Performance", cores)]) else {
+            panic!("no topology");
+        };
+        let scheduler = if frame == 0 {
+            Scheduler::start_with(&config, &topology, Box::new(NoThreads))
+        } else {
+            Scheduler::start(&config, &topology)
+        };
+        let Ok(scheduler) = scheduler else {
+            panic!("no scheduler");
+        };
+        let Ok(me) = scheduler
+            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
+        else {
+            panic!("not attached");
+        };
+        (scheduler, me)
+    }
+
+    /// The bodies of the graph of the test of wakes, dropped (that test alone uses `Blocks`).
+    static RETIRED: AtomicU64 = AtomicU64::new(0);
+
+    /// A parallel node of eight blocks that does nothing; its drop counted.
+    struct Blocks;
+
+    impl FrameTask for Blocks {
+        fn plan(&self, _: &PlanInput) -> WorkPlan {
+            WorkPlan {
+                blocks: 8,
+                rows: None,
+            }
+        }
+
+        fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
+            Ok(())
+        }
+    }
+
+    impl Drop for Blocks {
+        fn drop(&mut self) {
+            RETIRED.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    /// A graph of parallel blocks, then a node that finishes.
+    fn blocks_then_finish() -> GraphSpec {
+        GraphSpec {
+            nodes: vec![
+                NodeSpec::new(
+                    "blocks",
+                    t3dd_base::ModuleName("test"),
+                    NodeKind::Parallel(Box::new(Blocks)),
+                ),
+                NodeSpec::new(
+                    "finishes",
+                    t3dd_base::ModuleName("test"),
+                    NodeKind::Exclusive(Box::new(Finishes)),
+                ),
+            ],
+        }
+    }
+
+    /// A graph of one node that finishes.
+    fn finishes() -> GraphSpec {
+        GraphSpec {
+            nodes: vec![NodeSpec::new(
+                "finishes",
+                t3dd_base::ModuleName("test"),
+                NodeKind::Exclusive(Box::new(Finishes)),
+            )],
+        }
+    }
+
+    /// Compiles, binds and installs `spec` in `slot`.
+    fn install_in(scheduler: &Scheduler, slot: GraphSlot, spec: GraphSpec) {
+        let Ok(compiled) = scheduler.compile_graph(spec) else {
+            panic!("not compiled");
+        };
+        let Ok(bound) = compiled.bind(&mut ()) else {
+            panic!("not bound");
+        };
+        assert!(scheduler.install_graph(slot, bound).is_ok());
+    }
+
+    /// One run of `slot`, waited for.
+    fn run_once(me: &mut AttachedThread, slot: GraphSlot) {
+        let Ok(ticket) = me.run_graph(slot, Band::Frame, VersionBase(0)) else {
+            panic!("refused");
+        };
+        assert_eq!(me.wait(ticket), Ok(RunWait::Finished(RunOutcome::Done)));
+    }
+
+    /// Once a replacement is done with, nobody is woken to clean a cache: a thousand runs
+    /// after it wake no one for that.
+    #[test]
+    fn no_wake_to_clean_caches_in_steady_state() {
+        let (scheduler, mut me) = started(3);
+        let Ok(slot) = scheduler.reserve_graph_slot() else {
+            panic!("no slot");
+        };
+        install_in(&scheduler, slot, blocks_then_finish());
+        for _ in 0..50 {
+            run_once(&mut me, slot);
+        }
+        install_in(&scheduler, slot, blocks_then_finish());
+        let started = std::time::Instant::now();
+        while RETIRED.load(Ordering::Acquire) == 0 {
+            run_once(&mut me, slot);
+            assert!(started.elapsed() < core::time::Duration::from_secs(10));
+        }
+        let wakes = &scheduler.shared.graphs.retire_wakes;
+        let before = wakes.load(Ordering::Relaxed);
+        for _ in 0..1_000 {
+            run_once(&mut me, slot);
+        }
+        assert_eq!(wakes.load(Ordering::Relaxed) - before, 0);
+    }
+
+    /// Nine graphs in turn, more than a fixed cache of eight would hold: the cache of a
+    /// participant follows the graphs living, and misses none once it met them all. One
+    /// participant, the calling thread, so that every graph is met before the count.
+    #[test]
+    fn nine_graphs_in_turn_never_miss_the_cache() {
+        let (scheduler, mut me) = started(0);
+        let slots: Vec<GraphSlot> = (0..9)
+            .map(|_| {
+                let Ok(slot) = scheduler.reserve_graph_slot() else {
+                    panic!("no slot");
+                };
+                install_in(&scheduler, slot, finishes());
+                slot
+            })
+            .collect();
+        for _ in 0..2 {
+            for &slot in &slots {
+                run_once(&mut me, slot);
+            }
+        }
+        let misses = &scheduler.shared.graphs.cache_misses;
+        let before = misses.load(Ordering::Relaxed);
+        for _ in 0..50 {
+            for &slot in &slots {
+                run_once(&mut me, slot);
+            }
+        }
+        assert_eq!(misses.load(Ordering::Relaxed) - before, 0);
+    }
+
+    /// A slot whose body a reader holds is not given back by half: refused as busy, and
+    /// given back whole once the reader let go.
+    #[test]
+    fn a_slot_held_by_a_reader_is_released_whole_or_not_at_all() {
+        let (scheduler, _me) = started(1);
+        let Ok(slot) = scheduler.reserve_graph_slot() else {
+            panic!("no slot");
+        };
+        install_in(&scheduler, slot, finishes());
+        let Some(state) = scheduler.shared.graphs.slot(slot.index) else {
+            panic!("no state");
+        };
+        let held = state.body.try_borrow();
+        assert!(held.is_ok());
+        assert_eq!(scheduler.release_graph_slot(slot), Err(GraphError::Busy));
+        drop(held);
+        assert_eq!(scheduler.release_graph_slot(slot), Ok(()));
     }
 }

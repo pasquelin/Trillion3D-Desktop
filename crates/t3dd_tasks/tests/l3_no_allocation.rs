@@ -292,3 +292,39 @@ fn burst_rearms_and_never_overlaps() {
         "bytes allocated by the rafales in steady state"
     );
 }
+
+#[test]
+fn the_first_run_of_a_graph_on_each_worker_allocates_nothing() {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let allocated = within(|| {
+        let mut config = config(3);
+        config.graph.cache_entries = Some(4);
+        let mut harness = Harness::new(&config, &one_level(4));
+        let small = harness.install(GraphSpec {
+            nodes: vec![par("small", BLOCKS, |_, _| {}), step_end("end")],
+        });
+        let mut input: Option<Box<dyn t3dd_tasks::RunInput>> = Some(Box::new(Track::default()));
+        let mut lot = |harness: &mut Harness, slot| {
+            let Some(mut taken) = input.take() else {
+                panic!("the input is lost");
+            };
+            rearm(track(taken.as_mut()), 2);
+            harness.scheduler.advance_stage();
+            let back = harness.lot(slot, Band::Frame, VersionBase(0), taken);
+            assert_eq!(back.outcome, RunOutcome::Done);
+            input = Some(back.input);
+        };
+        for _ in 0..50 {
+            lot(&mut harness, small);
+        }
+        // A graph newly installed, wider than any run so far, met by every worker at once.
+        let mut nodes: Vec<NodeSpec> = (0..32).map(|_| par("wide", BLOCKS, |_, _| {})).collect();
+        nodes.push(step_end("end"));
+        let wide = harness.install(GraphSpec { nodes });
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
+        lot(&mut harness, wide);
+        window.allocated_bytes()
+    });
+    assert_eq!(allocated, 0, "bytes allocated by the first run of a graph");
+}

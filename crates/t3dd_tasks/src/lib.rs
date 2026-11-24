@@ -52,7 +52,7 @@ pub use participant::{
     FIXED_TASKS_PER_PARTICIPANT, Family, FrameHelpsBackground, GLOBAL_SLOTS_MIN,
     GLOBAL_SLOTS_PER_PARTICIPANT, Hysteresis, LevelMeasureReport, NoPerfHint, NodeRank, OsThreadId,
     PERF_HINT_QUEUE_SLOTS_MAX, PERF_HINT_QUEUE_SLOTS_MIN, PROBE_AGE_INTERVALS, ParticipantIndex,
-    PerfHintSink, PerfHintState, PumpReport, Scheduler, SchedulerConfig, SchedulerStatus,
+    PerfHintSink, PerfHintState, PumpReport, RunWait, Scheduler, SchedulerConfig, SchedulerStatus,
     SpinCalibration, StopReport, TaskContext, TaskError, TaskHandle, ThrottleConfig,
     ThrottleReading, WaitReport, WakePolicy, WorkerCounts, codes,
 };

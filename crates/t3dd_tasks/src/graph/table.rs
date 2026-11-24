@@ -19,7 +19,7 @@ use t3dd_collections::BoundedQueue;
 use super::body::GraphBody;
 use super::config::{GraphConfig, GraphTunables, MOST_GRAPHS};
 use super::error::GraphError;
-use super::run::CompletionPort;
+use super::run::{CompletionPort, RunOutcome};
 use super::spec::RunInput;
 use crate::participant::{Occupant, Shared, lock};
 use crate::queue::Band;
@@ -53,8 +53,12 @@ pub struct PortId(pub(crate) u16);
 pub(crate) struct RunState {
     /// A run of the slot is in flight (or armed after another).
     pub(crate) busy: AtomicBool,
-    /// Moved by each run that ends: a ticket of an older run reads done.
+    /// Moved by each run that ends: the ticket of the next run.
     pub(crate) generation: AtomicU64,
+    /// The runs closed: moved once a run that ended has made its slot free again, so that
+    /// whoever reads it done may start the next one at once. A ticket is done once this is
+    /// past it.
+    pub(crate) closed: AtomicU64,
     /// The nodes not ended in this step.
     pub(crate) remaining: AtomicU32,
     /// The steps played by `RepeatStep`.
@@ -99,6 +103,9 @@ pub(crate) struct SlotState {
     /// The code of the first fault of the run, in a queue of one place: the first that
     /// records the fault writes it, without a lock.
     pub(crate) fault: BoundedQueue<ErrorCode>,
+    /// How the last run of the slot ended, with its generation: what `wait` and `is_done`
+    /// give (amendment 14 point 9), until the next run of the slot ends.
+    pub(crate) outcome: AtomicRefCell<(u64, RunOutcome)>,
 }
 
 impl SlotState {
@@ -109,6 +116,7 @@ impl SlotState {
             run: CacheAligned(RunState {
                 busy: AtomicBool::new(false),
                 generation: AtomicU64::new(0),
+                closed: AtomicU64::new(0),
                 remaining: AtomicU32::new(0),
                 steps: AtomicU32::new(0),
                 version_base: AtomicU64::new(0),
@@ -124,6 +132,38 @@ impl SlotState {
             input: BoundedQueue::new(NonZeroUsize::MIN),
             reservation: AtomicU64::new(0),
             fault: BoundedQueue::new(NonZeroUsize::MIN),
+            outcome: AtomicRefCell::new((u64::MAX, RunOutcome::Done)),
+        }
+    }
+
+    /// Keeps how the run of generation `generation` ended. Readers hold the cell for one copy:
+    /// the write waits out at most that copy.
+    pub(crate) fn keep_outcome(&self, generation: u64, outcome: RunOutcome) {
+        loop {
+            if let Ok(mut cell) = self.outcome.try_borrow_mut() {
+                *cell = (generation, outcome);
+                return;
+            }
+            core::hint::spin_loop();
+        }
+    }
+
+    /// How the run of generation `generation` ended, once it did: `Done` when a later run of
+    /// the slot ended since and its outcome is no longer kept.
+    pub(crate) fn outcome_of(&self, generation: u64) -> Option<RunOutcome> {
+        if self.run.closed.load(Ordering::SeqCst) <= generation {
+            return None;
+        }
+        // The writer holds the cell for one store: the read waits out at most that.
+        loop {
+            if let Ok(kept) = self.outcome.try_borrow() {
+                return Some(if kept.0 == generation {
+                    kept.1
+                } else {
+                    RunOutcome::Done
+                });
+            }
+            core::hint::spin_loop();
         }
     }
 }
@@ -166,8 +206,15 @@ pub(crate) struct GraphRuntime {
     kept_inbox: Box<[AtomicU32]>,
     /// The values that change at once.
     pub(crate) tunables: GraphTunables,
-    /// The entries of the cache of a participant.
-    pub(crate) cache_entries: usize,
+    /// `task.graph_cache_entries`: the entries of the cache of a participant; `None`: as many
+    /// as graphs live (amendment 14 point 8).
+    cache_entries: Option<u32>,
+    /// The slots handed out now: what the cache of a participant follows, read at its rest.
+    living: AtomicU32,
+    /// The cache of a participant missed a graph: a reading for the tests and `task.status`.
+    pub(crate) cache_misses: AtomicU64,
+    /// The participants woken to clean their cache after a replacement.
+    pub(crate) retire_wakes: AtomicU64,
 }
 
 /// The segment and the place within it of slot `index`, for a first segment of `initial`.
@@ -216,7 +263,10 @@ impl GraphRuntime {
                 .map(|_| AtomicU32::new(0))
                 .collect(),
             tunables: GraphTunables::new(config),
-            cache_entries: config.cache_entries.max(1) as usize,
+            cache_entries: config.cache_entries.map(|entries| entries.max(1)),
+            living: AtomicU32::new(0),
+            cache_misses: AtomicU64::new(0),
+            retire_wakes: AtomicU64::new(0),
         };
         let _ = runtime.segments[0].set(Self::make_segment(0, initial));
         runtime
@@ -270,6 +320,7 @@ impl GraphRuntime {
             }
         };
         book.living += 1;
+        self.living.store(book.living, Ordering::Release);
         let state = self.slot(index).ok_or(GraphError::TooManyGraphs)?;
         let generation = state.reservation.load(Ordering::Acquire);
         Ok(GraphSlot { index, generation })
@@ -287,11 +338,13 @@ impl GraphRuntime {
         {
             return Err(GraphError::Busy);
         }
-        let old = state
-            .body
-            .try_borrow_mut()
-            .ok()
-            .and_then(|mut body| body.take());
+        // A reader that holds the cell (a reading of the nodes): nothing is given back by half.
+        let Ok(mut cell) = state.body.try_borrow_mut() else {
+            state.run.busy.store(false, Ordering::Release);
+            return Err(GraphError::Busy);
+        };
+        let old = cell.take();
+        drop(cell);
         state.version.fetch_add(1, Ordering::AcqRel);
         state.reservation.fetch_add(1, Ordering::AcqRel);
         state.run.busy.store(false, Ordering::Release);
@@ -301,6 +354,7 @@ impl GraphRuntime {
         }
         let mut book = lock(&self.book);
         book.living = book.living.saturating_sub(1);
+        self.living.store(book.living, Ordering::Release);
         book.free.push(slot.index);
         Ok(())
     }
@@ -425,9 +479,27 @@ impl GraphRuntime {
         }
     }
 
+    /// The entries the cache of a participant holds now: the setting, or the graphs living.
+    fn cache_size(&self) -> usize {
+        self.cache_entries
+            .unwrap_or_else(|| self.living.load(Ordering::Acquire))
+            .max(1) as usize
+    }
+
+    /// A cache for a participant made now: its entries reserved at once, never during an
+    /// image (amendment 14 point 8).
+    pub(crate) fn new_cache(&self) -> GraphCache {
+        GraphCache {
+            entries: Vec::with_capacity(self.cache_size()),
+            spill: Vec::new(),
+            sampler: 0,
+        }
+    }
+
     /// At the rest of participant `place`: drops from its cache the bodies no longer
-    /// installed, says its cache is clean up to now, and posts the retirement when bodies
-    /// wait for it. `all`: it leaves, its cache is emptied.
+    /// installed, makes room for as many graphs as live, says its cache is clean up to now,
+    /// and posts the retirement when bodies wait for it. `all`: it leaves, its cache is
+    /// emptied.
     pub(crate) fn at_rest(&self, shared: &Shared, place: usize, cache: &mut GraphCache, all: bool) {
         let epoch = self.install_epoch.load(Ordering::Acquire);
         if all {
@@ -437,6 +509,10 @@ impl GraphRuntime {
                 self.slot(entry.slot)
                     .is_some_and(|slot| slot.version.load(Ordering::Acquire) == entry.version)
             });
+            let wanted = self.cache_size();
+            if cache.entries.capacity() < wanted {
+                cache.entries.reserve_exact(wanted - cache.entries.len());
+            }
         }
         // Written only when it moves: a rest without a new installation writes nothing, and
         // posts nothing — a participant behind never makes the others turn.
@@ -487,13 +563,15 @@ impl GraphRuntime {
         for (place, (slot, announced)) in shared.slots.iter().zip(self.announced.iter()).enumerate()
         {
             if slot.occupant() != Occupant::Free && announced.load(Ordering::Acquire) < newest {
+                self.retire_wakes.fetch_add(1, Ordering::Relaxed);
                 crate::participant::unpark_participant(shared, place);
             }
         }
     }
 
     /// The body of slot `index` for participant cache `cache`: one read when it holds it at
-    /// the version installed; otherwise a clone, once per participant and per installation.
+    /// the version installed, the entry brought to the front; otherwise a clone, once per
+    /// participant and per installation, in its room reserved at rest — never a growth here.
     #[inline]
     pub(crate) fn body<'c>(
         &self,
@@ -505,9 +583,15 @@ impl GraphRuntime {
         let found = cache
             .iter()
             .position(|entry| entry.slot == index && entry.version == version);
-        let at = match found {
-            Some(at) => at,
+        match found {
+            Some(at) => {
+                // The entry that serves comes first: the oldest is the last.
+                if let Some(used) = cache.get_mut(..=at) {
+                    used.rotate_right(1);
+                }
+            }
             None => {
+                self.cache_misses.fetch_add(1, Ordering::Relaxed);
                 let entry = CacheEntry {
                     slot: index,
                     version,
@@ -515,18 +599,17 @@ impl GraphRuntime {
                 };
                 // A full cache gives its oldest entry up: still installed elsewhere or
                 // retired, it is never the last reference.
-                if cache.len() >= self.cache_entries && !cache.is_empty() {
-                    cache.rotate_left(1);
-                    if let Some(newest) = cache.last_mut() {
-                        *newest = entry;
-                    }
-                } else {
-                    cache.push(entry);
+                if cache.len() == cache.capacity() && !cache.is_empty() {
+                    cache.pop();
                 }
-                cache.len() - 1
+                if cache.len() < cache.capacity() {
+                    cache.insert(0, entry);
+                } else {
+                    return None;
+                }
             }
-        };
-        cache.get(at).map(|entry| &entry.body)
+        }
+        cache.first().map(|entry| &entry.body)
     }
 
     /// Records the code of the first fault of the run of slot `index`.
@@ -601,13 +684,13 @@ pub(crate) struct CacheEntry {
     body: Arc<GraphBody>,
 }
 
-/// What a participant keeps for the graphs it runs: its cache of bodies, its stack of nodes
-/// ended on the spot whose successors wait to be released, and its count of batches between
-/// two timed ones. Made empty; grows only when a graph is newly met (out of steady state).
-#[derive(Default)]
+/// What a participant keeps for the graphs it runs: its cache of bodies, reserved when the
+/// participant is made and grown only at its rest; the tasks every queue refused while it
+/// ran, played by its loop rather than by a nested call (amendment 14 point 10); and its count
+/// of batches between two timed ones.
 pub(crate) struct GraphCache {
     pub(crate) entries: Vec<CacheEntry>,
-    pub(crate) stack: Vec<u32>,
+    pub(crate) spill: Vec<crate::graph::GraphTask>,
     pub(crate) sampler: u32,
 }
 

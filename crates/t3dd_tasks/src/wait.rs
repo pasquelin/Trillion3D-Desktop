@@ -22,7 +22,7 @@ impl Awaited {
     pub(crate) fn finished(self, shared: &Shared) -> bool {
         match self {
             Self::Task(posted) => shared.pool.is_finished(posted),
-            Self::Run(ticket) => run_done(shared, ticket),
+            Self::Run(ticket) => run_done(shared, ticket).is_some(),
         }
     }
 

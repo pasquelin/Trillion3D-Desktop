@@ -93,6 +93,21 @@ pub mod codes {
         /// The attached thread a node is bound to left while the node waited in its inbox.
         pub BOUND_THREAD_GONE = "task.bound_thread_gone"
     );
+    t3dd_base::error_code!(
+        /// A node whose binding is empty met by a run: a graph not bound is never installed,
+        /// so this names a fault of the engine, never a wait.
+        pub NODE_UNBOUND = "task.node_unbound"
+    );
+    t3dd_base::error_code!(
+        /// An output ranged by block has fewer cases than a round asks: whoever holds it in
+        /// `&mut` makes it grow (distinct from a case borrowed).
+        pub OUTPUT_NEEDS_GROWTH = "task.output_needs_growth"
+    );
+    t3dd_base::error_code!(
+        /// A milestone signalled with no run of its graph in flight, or signalled already in
+        /// this step: one signal per step.
+        pub MILESTONE_REFUSED = "task.milestone_refused"
+    );
 
     /// Every code this module declares.
     pub static ALL: &[&ErrorCode] = &[
@@ -116,6 +131,9 @@ pub mod codes {
         &NODE_PANICKED,
         &SYSTEM_NOT_SUSPENDED,
         &BOUND_THREAD_GONE,
+        &NODE_UNBOUND,
+        &OUTPUT_NEEDS_GROWTH,
+        &MILESTONE_REFUSED,
     ];
 }
 
@@ -168,6 +186,8 @@ pub enum GraphError {
     },
     /// `task.system_not_suspended`.
     SystemNotSuspended,
+    /// `task.milestone_refused`: no run in flight, or a signal already in this step.
+    MilestoneRefused,
     /// An error of the core of the scheduler (a queue full, the stop).
     Task(TaskError),
 }
@@ -188,6 +208,7 @@ impl HasErrorCode for GraphError {
             Self::PortTableFull => codes::PORT_TABLE_FULL,
             Self::GpuVariantOnDeterministicNode { .. } => codes::GPU_VARIANT_ON_DETERMINISTIC_NODE,
             Self::SystemNotSuspended => codes::SYSTEM_NOT_SUSPENDED,
+            Self::MilestoneRefused => codes::MILESTONE_REFUSED,
             Self::Task(error) => error.code(),
         }
     }
@@ -231,6 +252,9 @@ impl fmt::Display for GraphError {
                 "`{node}` declares a GPU version and requires determinism: a simulation identical from one machine to another stays on the processor"
             ),
             Self::SystemNotSuspended => f.write_str("this system is not suspended"),
+            Self::MilestoneRefused => f.write_str(
+                "this milestone is signalled with no run of its graph in flight, or a second time in this step",
+            ),
             Self::Task(error) => fmt::Display::fmt(error, f),
         }
     }

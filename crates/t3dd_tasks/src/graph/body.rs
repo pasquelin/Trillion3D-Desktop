@@ -3,7 +3,7 @@
 //! value by each node as it ends. Made by the compilation, off the frame; shared by the slot
 //! it is installed in and by the cache of each participant that runs it.
 
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use t3dd_alloc::CacheAligned;
 use t3dd_base::ModuleName;
@@ -67,7 +67,30 @@ pub(crate) struct NodeState {
     pub(crate) longest_ns: AtomicU64,
     /// The batches run in this run.
     pub(crate) batches: AtomicU32,
+    /// The overruns of this run, for its report; `overruns` keeps the total.
+    pub(crate) overruns_run: AtomicU32,
+    /// The blocks of this run no batch has begun: a slow helper leaves the last ones to the
+    /// fast family (amendment 5 point 8).
+    pub(crate) unclaimed: AtomicU32,
+    /// What an exclusive node gave, applied at its last unit, once its children ended
+    /// (amendment 14 point 6): `OUTCOME_*`.
+    pub(crate) outcome: AtomicU8,
+    /// A milestone was signalled in this step: one signal per step (amendment 14 point 7).
+    pub(crate) signalled: AtomicBool,
+    /// The node below it on the stack of the nodes ended whose successors wait to be released,
+    /// by the one participant that ended it: the stack lives in the nodes, reserved by the
+    /// compilation, and never grows (§3.7, point 2).
+    pub(crate) below: AtomicU32,
 }
+
+/// What an exclusive node gave (`ExclusiveOutcome`), kept in its state.
+pub(crate) const OUTCOME_CONTINUE: u8 = 0;
+/// `RepeatStep`.
+pub(crate) const OUTCOME_REPEAT: u8 = 1;
+/// `Finish`.
+pub(crate) const OUTCOME_FINISH: u8 = 2;
+/// `EndRun`.
+pub(crate) const OUTCOME_END: u8 = 3;
 
 impl NodeState {
     fn new(preds: u32, units: u32) -> Self {
@@ -84,6 +107,11 @@ impl NodeState {
             overruns: AtomicU32::new(0),
             longest_ns: AtomicU64::new(0),
             batches: AtomicU32::new(0),
+            overruns_run: AtomicU32::new(0),
+            unclaimed: AtomicU32::new(0),
+            outcome: AtomicU8::new(OUTCOME_CONTINUE),
+            signalled: AtomicBool::new(false),
+            below: AtomicU32::new(u32::MAX),
         }
     }
 }
@@ -160,6 +188,8 @@ impl GraphBody {
                 .units_left
                 .store(starting_units(&body.task), Ordering::Relaxed);
             state.panicked.store(false, Ordering::Relaxed);
+            state.outcome.store(OUTCOME_CONTINUE, Ordering::Relaxed);
+            state.signalled.store(false, Ordering::Release);
         }
     }
 }

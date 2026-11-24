@@ -36,7 +36,9 @@ pub(crate) fn unpark_participant(shared: &Shared, place: usize) {
 }
 
 /// Runs the task of slot `slot` of the reserve on participant `place`, in `band`, with the
-/// arena lent as `scratch`; then frees the slot and wakes who waits for it.
+/// arena lent as `scratch`; then frees the slot and wakes who waits for it. A child of a node
+/// of a graph (`node`) runs with its node, so that its own children count there, and its
+/// panic is caught and given back, a panic of the node (lot L3).
 #[inline]
 pub(crate) fn run_pooled(
     shared: &Shared,
@@ -44,10 +46,9 @@ pub(crate) fn run_pooled(
     band: Band,
     scratch: &TaskScratch<'_>,
     slot: u32,
-) {
-    let Some(task) = shared.pool.take(slot) else {
-        return;
-    };
+    node: Option<crate::graph::NodeOfTask<'_>>,
+) -> Option<Box<dyn core::any::Any + Send>> {
+    let task = shared.pool.take(slot)?;
     let ctx = TaskContext {
         shared,
         participant: place,
@@ -57,15 +58,22 @@ pub(crate) fn run_pooled(
         started: (!band.is_frame()).then(|| shared.clock.now()),
         node_rank: super::NodeRank::default(),
         version: 0,
-        node: None,
+        node,
     };
-    match task {
+    let run = move || match task {
         PooledTask::Fixed { kind, payload } => (kind.run)(&ctx, payload),
         PooledTask::Boxed(body) => body(&ctx),
-    }
+    };
+    let panicked = if node.is_some() {
+        std::panic::catch_unwind(core::panic::AssertUnwindSafe(run)).err()
+    } else {
+        run();
+        None
+    };
     if let Some(waiter) = shared.pool.finish(slot) {
         unpark_participant(shared, waiter);
     }
+    panicked
 }
 
 /// Runs on the spot a task that found every queue full (`Placed::RunNow`), on participant
@@ -83,7 +91,7 @@ pub(crate) fn run_inline(
         u8::try_from(band.index() + 1).unwrap_or(0),
         Ordering::AcqRel,
     );
-    run_pooled(shared, place, band, scratch, slot);
+    run_pooled(shared, place, band, scratch, slot, None);
     state.running.store(before, Ordering::Release);
 }
 
@@ -124,7 +132,7 @@ impl Stage {
         Self {
             epoch: shared.stage_epoch.load(Ordering::Acquire),
             trim: trim_requested_epoch(),
-            graphs: crate::graph::GraphCache::default(),
+            graphs: shared.graphs.new_cache(),
         }
     }
 }
@@ -155,7 +163,7 @@ pub(crate) fn run_found(
     );
     if let Some(pooled) = found.task.pool_slot() {
         let scratch = arena.lend();
-        run_pooled(shared, place, found.band, &scratch, pooled);
+        run_pooled(shared, place, found.band, &scratch, pooled, None);
     } else if let Some(task) = found.task.graph_task() {
         let scratch = arena.lend();
         crate::graph::run_task(shared, place, &scratch, &mut stage.graphs, task, found.band);

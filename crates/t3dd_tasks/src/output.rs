@@ -64,9 +64,8 @@ pub enum OutputError {
 impl HasErrorCode for OutputError {
     fn code(&self) -> ErrorCode {
         match self {
-            // Growing is no fault of the code that asks: the closest code is the busy one,
-            // the output cannot take the round as it is.
-            Self::NeedsGrowth { .. } | Self::Busy => codes::OUTPUT_BUSY,
+            Self::NeedsGrowth { .. } => codes::OUTPUT_NEEDS_GROWTH,
+            Self::Busy => codes::OUTPUT_BUSY,
             Self::OutOfRange { .. } => codes::OUTPUT_OUT_OF_RANGE,
         }
     }
@@ -140,10 +139,15 @@ impl<T: Send> BlockOutput<T> {
                 capacity,
             });
         }
-        for case in self.cases.iter().take(cases as usize) {
-            if case.value.try_borrow_mut().is_err() {
-                return Err(OutputError::Busy);
-            }
+        // Every case checked before any is marked: a refused round leaves the last one whole.
+        let round = self.cases.get(..cases as usize).unwrap_or(&[]);
+        if round
+            .iter()
+            .any(|case| case.value.try_borrow_mut().is_err())
+        {
+            return Err(OutputError::Busy);
+        }
+        for case in round {
             case.written.store(false, Ordering::Relaxed);
         }
         self.round.store(cases, Ordering::Release);
@@ -243,5 +247,47 @@ mod tests {
         assert_eq!(output.begin(2), Err(OutputError::Busy));
         drop(held);
         assert_eq!(output.begin(2), Ok(()));
+    }
+
+    /// A round refused leaves the round before it whole: no case is marked before every case
+    /// is known free.
+    #[test]
+    fn a_round_refused_marks_nothing() {
+        let output = BlockOutput::with_capacity(4, || 0_u32);
+        assert_eq!(output.begin(4), Ok(()));
+        for block in 0..4 {
+            assert_eq!(output.write(block, |value| *value = block + 1), Ok(()));
+        }
+        let mut reading = output.read_in_order();
+        let held = reading.nth(3);
+        assert!(held.is_some());
+        assert_eq!(output.begin(4), Err(OutputError::Busy));
+        drop(held);
+        drop(reading);
+        let read: Vec<(bool, Option<u32>)> = output
+            .read_in_order()
+            .map(|case| (case.written, case.value().copied()))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                (true, Some(1)),
+                (true, Some(2)),
+                (true, Some(3)),
+                (true, Some(4))
+            ]
+        );
+    }
+
+    /// Growth has its own code, apart from a case borrowed.
+    #[test]
+    fn growth_has_its_own_code() {
+        use t3dd_base::HasErrorCode;
+        let growth = OutputError::NeedsGrowth {
+            wanted: 2,
+            capacity: 1,
+        };
+        assert_eq!(growth.code(), crate::graph::codes::OUTPUT_NEEDS_GROWTH);
+        assert_eq!(OutputError::Busy.code(), crate::graph::codes::OUTPUT_BUSY);
     }
 }

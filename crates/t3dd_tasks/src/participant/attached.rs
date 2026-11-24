@@ -22,13 +22,14 @@ use super::perf_hint::{perf_hint_pending, serve_perf_hint};
 use super::post::{Placed, Poster, post};
 use super::scheduler::{TaskHandle, set_current_timer_slack};
 use super::take::{Found, Seeker, has_work};
-use super::worker::{Stage, hand_over_queues, run_due, run_found, run_inline};
+use super::worker::{Stage, hand_over_queues, run_due, run_found};
 use super::{Family, Occupant, ParticipantIndex, Shared, TaskError, lock, put_cell, take_class};
 use crate::counters::Counter;
 use crate::fixed::WaitFor;
 use crate::fixed::{PooledTask, TaskKind, TaskPayload, TaskTraits};
 use crate::graph::{
-    GraphError, GraphSlot, NoInput, PortId, RunInput, RunRefused, RunTicket, VersionBase,
+    GraphError, GraphSlot, NoInput, PortId, RunInput, RunOutcome, RunRefused, RunTicket,
+    VersionBase,
 };
 use crate::queue::{Band, TaskRef};
 use crate::sleep::{StopSearch, park, spin, stop_searching, wake_one_after_write};
@@ -73,6 +74,15 @@ pub struct PumpReport {
 pub enum WaitReport {
     /// The task finished.
     Done,
+    /// Not yet, and the calling thread may not block: the host asks again later.
+    NotYet,
+}
+
+/// What waiting for a run gives (amendment 14 point 9).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RunWait {
+    /// The run ended, so.
+    Finished(RunOutcome),
     /// Not yet, and the calling thread may not block: the host asks again later.
     NotYet,
 }
@@ -297,11 +307,9 @@ impl AttachedThread {
             TaskTraits::default(),
             poster,
         )?;
-        if let (Placed::RunNow(posted), Some(place), Some(arena)) =
-            (placed, self.place, self.arena.as_ref())
-        {
-            let scratch = arena.lend();
-            run_inline(&self.shared, place, band, &scratch, posted.slot);
+        if let Placed::RunNow(posted) = placed {
+            // Run here as any task this thread takes: its arena's stage, its count.
+            self.run_here(TaskRef::pooled(posted.slot), band);
         }
         Ok(())
     }
@@ -321,18 +329,24 @@ impl AttachedThread {
 
     /// Waits for the run of `ticket` (§3.10), as `wait_task` waits for a task: a `Participant`
     /// runs work of its graph and of the bands it serves while it waits, then parks until the
-    /// last node wakes it; the conductor never waits ("not yet": its port tells it).
+    /// last node wakes it; the conductor never waits ("not yet": its port tells it). It gives
+    /// how the run ended — kept until the next run of its graph ends.
     ///
     /// # Errors
     ///
     /// `task.wait_taken` when another thread already waits for this run.
-    pub fn wait(&mut self, ticket: RunTicket) -> Result<WaitReport, TaskError> {
-        self.wait_for(Awaited::Run(ticket))
+    pub fn wait(&mut self, ticket: RunTicket) -> Result<RunWait, TaskError> {
+        Ok(match self.wait_for(Awaited::Run(ticket))? {
+            WaitReport::Done => RunWait::Finished(
+                crate::graph::run_done(&self.shared, ticket).unwrap_or(RunOutcome::Done),
+            ),
+            WaitReport::NotYet => RunWait::NotYet,
+        })
     }
 
-    /// Whether the run of `ticket` ended.
-    pub fn is_done(&self, ticket: RunTicket) -> bool {
-        Awaited::Run(ticket).finished(&self.shared)
+    /// How the run of `ticket` ended, once it did: `None` while it runs.
+    pub fn is_done(&self, ticket: RunTicket) -> Option<RunOutcome> {
+        crate::graph::run_done(&self.shared, ticket)
     }
 
     /// Starts a run of the graph of `slot` (§3.8): `input` is moved in, without allocation, and
@@ -395,6 +409,7 @@ impl AttachedThread {
         port: Option<PortId>,
     ) -> Result<RunTicket, (GraphError, Option<Box<dyn RunInput>>)> {
         self.refresh_class();
+        self.at_rest();
         let what = crate::graph::RunStart {
             slot,
             band,
@@ -426,12 +441,24 @@ impl AttachedThread {
         after: RunTicket,
     ) -> Result<RunTicket, GraphError> {
         self.refresh_class();
+        self.at_rest();
         let poster = self.poster();
         let started = crate::graph::start_after(&self.shared, slot, band, after, poster)?;
         if let Some(task) = started.run_now {
             self.run_here(task, band);
         }
         Ok(started.ticket)
+    }
+
+    /// Between two tasks, when it launches a run (amendment 14 point 4): its cache of the
+    /// graphs drops the bodies replaced, so that a thread that launches without ever pumping
+    /// nor waiting never holds a retirement back.
+    fn at_rest(&mut self) {
+        if let Some(place) = self.place {
+            self.shared
+                .graphs
+                .at_rest(&self.shared, place, &mut self.stage.graphs, false);
+        }
     }
 
     /// Who posts from this thread: a `Participant` as itself, any other from outside.
