@@ -746,8 +746,9 @@ impl Rig {
         let seen = Arc::clone(&ended);
         let stopper = std::thread::spawn(move || {
             let started = Instant::now();
+            // Looked at each millisecond: `done` takes the locks the workers record under.
             while !done() && started.elapsed() < bound {
-                std::thread::yield_now();
+                std::thread::sleep(Duration::from_millis(1));
             }
             while !seen.load(Ordering::Acquire) {
                 stop.request();

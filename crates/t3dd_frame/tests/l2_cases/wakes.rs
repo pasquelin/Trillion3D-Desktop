@@ -2,7 +2,7 @@
 //! in flight whatever the mode of the tracks, a lot another track waits on, never a service
 //! held back; and a lot that comes back just before a wait, for each way of waiting.
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
@@ -164,7 +164,7 @@ fn returned_lot_wakes_the_conductor_in_run() {
 struct Holding {
     graph: GraphSlot,
     wake_on: TrackId,
-    holding: Arc<core::sync::atomic::AtomicBool>,
+    holding: Arc<AtomicBool>,
 }
 
 impl TrackHook for Holding {
@@ -204,7 +204,7 @@ fn held_service_sleeps_instead_of_spinning() {
         let hook = Holding {
             graph,
             wake_on: main,
-            holding: Arc::new(core::sync::atomic::AtomicBool::new(true)),
+            holding: Arc::new(AtomicBool::new(true)),
         };
         if let Err(error) = rig.conductor.set_track_hook(held, Some(Box::new(hook))) {
             panic!("{error}");

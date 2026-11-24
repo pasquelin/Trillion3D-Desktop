@@ -54,6 +54,15 @@ pub struct TrackSlots {
     pub more: Vec<GraphSlot>,
 }
 
+impl TrackSlots {
+    /// Every slot: the step's, the service's, then the others.
+    fn all(&self) -> impl Iterator<Item = GraphSlot> {
+        [self.step, self.service]
+            .into_iter()
+            .chain(self.more.iter().copied())
+    }
+}
+
 /// A lot in flight.
 #[derive(Clone, Copy, Debug)]
 struct Flight {
@@ -503,12 +512,12 @@ impl FrameConductor {
     /// The lots back in the ports and not yet taken: a host that drives the conductor reads
     /// it to know its lots ended, without waiting.
     pub fn lots_back(&self) -> usize {
-        self.port.waiting()
-            + self
-                .retired
-                .iter()
-                .map(|retired| retired.port.waiting())
-                .sum::<usize>()
+        self.ports().map(FrameCompletionPort::waiting).sum()
+    }
+
+    /// Every port lots come back through: the port of end, then those it replaced.
+    fn ports(&self) -> impl Iterator<Item = &FrameCompletionPort> {
+        core::iter::once(&*self.port).chain(self.retired.iter().map(|retired| &*retired.port))
     }
 
     /// The lots the port of end holds: `frame.tracks.limit` plus one per stage.
@@ -573,12 +582,7 @@ impl FrameConductor {
 
     /// The lots that found the port full: zero, by construction.
     pub fn port_lost(&self) -> u64 {
-        self.port.lost()
-            + self
-                .retired
-                .iter()
-                .map(|retired| retired.port.lost())
-                .sum::<u64>()
+        self.ports().map(FrameCompletionPort::lost).sum()
     }
 
     fn entry(&self, track: TrackId) -> Option<&TrackEntry> {
@@ -605,18 +609,21 @@ impl FrameConductor {
         self.master_stage().map(|stage| stage.next_image)
     }
 
-    /// Whether a track follows the external source: read once per cycle.
-    fn any_external(&self) -> bool {
-        self.tracks
-            .iter()
-            .any(|(_, track)| track.clock.mode() == ClockMode::External)
-    }
-
-    /// Whether a track is in lockstep: read once per cycle.
-    fn any_lockstep(&self) -> bool {
-        self.tracks
-            .iter()
-            .any(|(_, track)| track.clock.mode() == ClockMode::Lockstep)
+    /// Whether a track is in lockstep, and whether one follows the external source: one pass
+    /// over the tracks, once per cycle.
+    fn paced(&self) -> Paced {
+        let mut paced = Paced {
+            lockstep: false,
+            beats: false,
+        };
+        for (_, track) in self.tracks.iter() {
+            match track.clock.mode() {
+                ClockMode::Lockstep => paced.lockstep = true,
+                ClockMode::External => paced.beats = true,
+                ClockMode::Realtime | ClockMode::AsFastAsPossible => {}
+            }
+        }
+        paced
     }
 
     /// Whether a track's steps wait for an image.
@@ -662,7 +669,7 @@ impl FrameConductor {
             }
         };
         if let Err(error) = self.ensure_port(scheduler) {
-            Self::release_slots(scheduler, &slots);
+            Self::release_slots(scheduler, slots.all());
             let _ = self.tracks.remove(id);
             return Err(error);
         }
@@ -708,11 +715,11 @@ impl FrameConductor {
         Ok(id)
     }
 
-    /// Gives back the slots of graph of `slots` to the scheduler; one already given back, or
+    /// Gives back the slots of graph `slots` to the scheduler; one already given back, or
     /// refused, is passed over.
-    fn release_slots(scheduler: &Scheduler, slots: &TrackSlots) {
-        for slot in [slots.step, slots.service].iter().chain(&slots.more) {
-            let _ = scheduler.release_graph_slot(*slot);
+    fn release_slots(scheduler: &Scheduler, slots: impl IntoIterator<Item = GraphSlot>) {
+        for slot in slots {
+            let _ = scheduler.release_graph_slot(slot);
         }
     }
 
@@ -736,9 +743,10 @@ impl FrameConductor {
         let old = core::mem::replace(&mut self.port, port);
         let old_id = core::mem::replace(&mut self.port_id, id);
         let flight = core::mem::take(&mut self.port_flight);
-        // Unregistered now if nothing can come back through it any more; otherwise, or while
-        // a worker still ends a lot through it (`task.graph_busy`), when its lots are back.
-        let free = flight == 0 && old.waiting() == 0 && scheduler.unregister_port(old_id).is_ok();
+        // Unregistered now if nothing can come back through it any more (a lot waiting in it
+        // still counts in `flight`); otherwise, or while a worker still ends a lot through it
+        // (`task.graph_busy`), when its lots are back.
+        let free = flight == 0 && scheduler.unregister_port(old_id).is_ok();
         if !free {
             self.retired.push(RetiredPort {
                 port: old,
@@ -752,7 +760,21 @@ impl FrameConductor {
     /// Reserves slots for `graphs` and installs them; on a refusal, every slot it reserved is
     /// given back before the error.
     fn install_all(scheduler: &Scheduler, graphs: TrackGraphs) -> Result<TrackSlots, FrameError> {
-        let mut taken: Vec<GraphSlot> = Vec::with_capacity(graphs.more.len() + 2);
+        let mut taken = Vec::with_capacity(graphs.more.len() + 2);
+        let installed = Self::install_each(scheduler, graphs, &mut taken);
+        if installed.is_err() {
+            Self::release_slots(scheduler, taken);
+        }
+        installed
+    }
+
+    /// Reserves a slot for each of `graphs` and installs it there, in order, up to the first
+    /// refusal: every slot reserved, installed or not, is noted in `taken`.
+    fn install_each(
+        scheduler: &Scheduler,
+        graphs: TrackGraphs,
+        taken: &mut Vec<GraphSlot>,
+    ) -> Result<TrackSlots, FrameError> {
         let mut install = |graph: BoundGraph| -> Result<GraphSlot, FrameError> {
             let slot = scheduler
                 .reserve_graph_slot()
@@ -763,26 +785,15 @@ impl FrameConductor {
                 .map_err(|refused| errors::graph(&refused.error))?;
             Ok(slot)
         };
-        let installed = || -> Result<TrackSlots, FrameError> {
-            let step = install(graphs.step)?;
-            let service = install(graphs.service)?;
-            let mut more = Vec::with_capacity(graphs.more.len());
-            for graph in graphs.more {
-                more.push(install(graph)?);
-            }
-            Ok(TrackSlots {
-                step,
-                service,
-                more,
-            })
-        };
-        let result = installed();
-        if result.is_err() {
-            for slot in taken {
-                let _ = scheduler.release_graph_slot(slot);
-            }
-        }
-        result
+        Ok(TrackSlots {
+            step: install(graphs.step)?,
+            service: install(graphs.service)?,
+            more: graphs
+                .more
+                .into_iter()
+                .map(install)
+                .collect::<Result<_, _>>()?,
+        })
     }
 
     /// The slots one image may take: every slot of as many tracks as the table holds.
@@ -997,9 +1008,8 @@ impl FrameConductor {
         }
         once_free(|| scheduler.unregister_port(self.port_id))?;
         for entry in self.entries.iter().flatten() {
-            let slots = &entry.slots;
-            for slot in [slots.step, slots.service].iter().chain(&slots.more) {
-                once_free(|| scheduler.release_graph_slot(*slot))?;
+            for slot in entry.slots.all() {
+                once_free(|| scheduler.release_graph_slot(slot))?;
             }
         }
         Ok(self.status)
@@ -1010,16 +1020,10 @@ impl FrameConductor {
     /// that a lot that came back meanwhile is never missed.
     fn sleep(&mut self, deadline: Option<Nanos>) {
         let wanted = self.any_awaited(deadline);
-        self.port.set_wake_on_return(wanted);
-        for retired in &self.retired {
-            retired.port.set_wake_on_return(wanted);
+        for port in self.ports() {
+            port.set_wake_on_return(wanted);
         }
-        if self.port.has_returned()
-            || self
-                .retired
-                .iter()
-                .any(|retired| retired.port.has_returned())
-        {
+        if self.ports().any(FrameCompletionPort::has_returned) {
             return;
         }
         self.status.waits += 1;
@@ -1049,26 +1053,25 @@ impl FrameConductor {
             if deadline.is_none_or(|deadline| next <= deadline) {
                 return true;
             }
-            let waited_on = self
-                .entries
-                .iter()
-                .flatten()
-                .any(|other| other.waits_on == Some(id));
-            if waited_on {
-                return true;
-            }
+        }
+        // A lot of steps another track waits on: one pass over the waiting tracks.
+        let waited_on = self
+            .entries
+            .iter()
+            .flatten()
+            .filter_map(|entry| entry.waits_on)
+            .any(|track| self.in_flight_of(track));
+        if waited_on {
+            return true;
         }
         // A blocked track, or a beat whose image waits, waits on any image in flight.
         let blocked = self.any_blocked() || self.beat_image.is_some();
         self.stages.iter().any(|stage| {
             stage.launched.is_some()
                 && (blocked
-                    || match deadline {
-                        None => true,
-                        Some(deadline) => {
-                            stage.stage.next_due().is_some_and(|next| next <= deadline)
-                        }
-                    })
+                    || deadline.is_none_or(|deadline| {
+                        stage.stage.next_due().is_some_and(|next| next <= deadline)
+                    }))
         })
     }
 
@@ -1136,11 +1139,10 @@ impl FrameConductor {
         let _zone = t3dd_profiling::cpu_zone!("frame conductor cycle");
         self.status.cycles += 1;
         self.last_now = now;
-        let lockstep = self.any_lockstep();
-        if self.stages.is_empty() && lockstep {
+        let paced = self.paced();
+        if self.stages.is_empty() && paced.lockstep {
             return Err(errors::lockstep_needs_output());
         }
-        let beats = self.any_external();
         let mut report = CycleReport {
             returned: self.take_back(scheduler, services, now),
             ..CycleReport::default()
@@ -1153,7 +1155,6 @@ impl FrameConductor {
         self.deliver_route(now);
         self.launch_tracks(services, now, &mut report);
         let master_image = self.master_next_image();
-        let paced = Paced { lockstep, beats };
         self.launch_images(now, forced, paced, &mut report);
         if self.master_next_image() != master_image {
             // A variable step is due as the master's image leaves, not one image later
@@ -1202,27 +1203,20 @@ impl FrameConductor {
             self.returned(scheduler, services, back, now);
         }
         let mut at = 0;
-        while at < self.retired.len() {
-            let Some(back) = self.retired.get(at).and_then(|retired| retired.port.take()) else {
+        while let Some(retired) = self.retired.get_mut(at) {
+            if let Some(back) = retired.port.take() {
+                retired.flight = retired.flight.saturating_sub(1);
+                returned += 1;
+                self.in_flight = self.in_flight.saturating_sub(1);
+                self.returned(scheduler, services, back, now);
+            } else if retired.flight == 0 && scheduler.unregister_port(retired.id).is_ok() {
                 // A port replaced whose lots all came back is unregistered; kept while a lot is
                 // in flight, or while a worker still ends its last lot through it
                 // (`task.graph_busy`): asked again at the next cycle.
-                let unregistered = self.retired.get(at).is_some_and(|retired| {
-                    retired.flight == 0 && scheduler.unregister_port(retired.id).is_ok()
-                });
-                if unregistered {
-                    let _ = self.retired.swap_remove(at);
-                } else {
-                    at += 1;
-                }
-                continue;
-            };
-            returned += 1;
-            self.in_flight = self.in_flight.saturating_sub(1);
-            if let Some(retired) = self.retired.get_mut(at) {
-                retired.flight = retired.flight.saturating_sub(1);
+                let _ = self.retired.swap_remove(at);
+            } else {
+                at += 1;
             }
-            self.returned(scheduler, services, back, now);
         }
         returned
     }
@@ -2217,7 +2211,7 @@ fn journal_raise(asked: u32, raised: u32) {
 /// Gives `entry` the ring reserved for its raised `max_pending_ticks`, and the clock its new
 /// bound, once every slot of its ring is home; before, nothing.
 fn take_raised_ring(sim: &mut SimTrack, entry: &mut TrackEntry) {
-    if entry.ring.free_slots() != entry.ring.slots() {
+    if entry.pending_raise.is_none() || entry.ring.free_slots() != entry.ring.slots() {
         return;
     }
     let Some((raised, ring)) = entry.pending_raise.take() else {

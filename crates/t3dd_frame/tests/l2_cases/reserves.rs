@@ -4,9 +4,7 @@
 //! after its track.
 
 use core::sync::atomic::Ordering;
-use core::time::Duration;
 use std::sync::Arc;
-use std::time::Instant;
 
 use t3dd_base::{Nanos, Rate};
 use t3dd_frame::clock::{ClockMode, StepMode};
@@ -185,12 +183,10 @@ fn lockstep_track_added_before_its_stage_follows_it() {
             .get(track)
             .map(|track| track.clock.limits().max_pending_ticks);
         assert_eq!(limit, Some(2));
-        let started = Instant::now();
-        while locked(&images.images).len() < 20 {
+        wait_for("twenty images", || {
             rig.cycle(start);
-            std::thread::yield_now();
-            assert!(started.elapsed() < Duration::from_secs(60));
-        }
+            locked(&images.images).len() >= 20
+        });
         wait_for("the lots back", || {
             rig.conductor.lots_back() >= rig.conductor.in_flight()
         });

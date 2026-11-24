@@ -176,15 +176,13 @@ impl FrameRing {
         }
         // With several stages, a slot read by the first and waiting for the next may stand
         // behind it: the one continued is the last waiting for the first stage.
-        let at = self
+        let (at, _) = self
             .waiting
             .iter()
-            .rposition(|waiting| waiting.stage == 0)
-            .filter(|&at| {
-                self.waiting
-                    .get(at)
-                    .is_some_and(|waiting| waiting.slot.end() == first)
-            })?;
+            .enumerate()
+            .rev()
+            .find(|(_, waiting)| waiting.stage == 0)
+            .filter(|(_, waiting)| waiting.slot.end() == first)?;
         let waiting = self.waiting.remove(at)?;
         self.pending_ticks = self.pending_ticks.saturating_sub(waiting.slot.ticks());
         Some(waiting.slot)
