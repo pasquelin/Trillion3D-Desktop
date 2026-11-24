@@ -26,9 +26,9 @@
 //! go through the standard input (`--args -`), in one called block `& { … }` that sets the
 //! input and the output to UTF-8, since the client captures one statement per line. `t3dd
 //! call` writes nothing on its error output when it succeeds: the client stops the call on
-//! the first line there. The client passes on to the program
-//! only the variables of the environment the template names (`inherit_env_vars`): its own
-//! default list, and where the tool finds its hosts.
+//! the first line there. The client passes on to the program only the variables of the
+//! environment the template names (`inherit_env_vars`): its own default list, and where the
+//! tool finds its hosts.
 
 use serde_json::{Map, Value, json};
 use t3dd_base::MessageTemplate;
