@@ -319,15 +319,17 @@ pub type PrepareFn =
 
 /// What a preparation answers.
 pub enum Prepared {
-    /// It answered alone: no job starts.
+    /// It answered alone: no job starts. `done` or `unchanged` only: `pending` alone would
+    /// leave the call without an answer, and is refused (`command.prepared_answer_invalid`).
     Answered(Applied),
     /// The job starts from node S2 with this state, handed to it (`JobCtx::handed`,
     /// `PersistCtx::handed`, `DestroyCtx::handed`) and then to the end applied at the
     /// boundary (`EditCtx::take_handed`).
     Job(Box<dyn core::any::Any + Send>),
     /// What it needs is taken (a job holds it): the command waits, without making a lot run,
-    /// and is prepared again at each pass of node S2 and after each end applied there, before
-    /// any later command.
+    /// and is prepared again only once an end applied at node S2 gave back what a preparation
+    /// took: once before the next prepared command of that pass, and once at its end, in the
+    /// order of arrival.
     Later,
 }
 

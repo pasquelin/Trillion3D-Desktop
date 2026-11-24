@@ -54,7 +54,7 @@ pub fn schema_of(desc: &'static TypeDesc, style: SchemaStyle) -> Value {
 /// starting value is refused by its own bounds) has none and is listed in `required`; no
 /// `default` contradicts the schema it is written in. A result has no default: it is not read
 /// from a call.
-pub fn args_schema_of(decl: &'static CommandDecl, style: SchemaStyle) -> Value {
+pub(crate) fn args_schema_of(decl: &'static CommandDecl, style: SchemaStyle) -> Value {
     let mut schema = schema_of(decl.args, style);
     crate::batch::nested_args_in_schema(decl, &mut schema);
     if let Some(make) = decl.args.default_value

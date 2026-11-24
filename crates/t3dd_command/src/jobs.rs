@@ -561,9 +561,11 @@ pub enum WaitOn {
 }
 
 /// What node S2 and the caller waiting for a prepared command tell each other, without a
-/// lock: one word, changed by compare-and-swap only, so that the deadline, the start of the job
-/// and the end of the call are each decided once, in one order. Shared by the call and the
-/// wait only: the last of the two to let go frees it, the call's end at node S2 included.
+/// lock: one word, so that the deadline, the start of the job and the end of the call are
+/// each decided once, in one order. The start and the deadline change it by compare-and-swap;
+/// the end of the call writes it directly, a final state that wins over every other. Shared
+/// by the call and the wait only: the last of the two to let go frees it, the call's end at
+/// node S2 included.
 #[derive(Clone, Debug)]
 pub struct PreparedWait(std::sync::Arc<PreparedWaitWord>);
 
@@ -606,7 +608,7 @@ impl PreparedWait {
 
     /// Its job starts, before it can run: `true` when the caller still waits (it follows the
     /// job from now); `false` when its deadline was answered already, without the job (the
-    /// caller is then told the job by a second `pending`).
+    /// caller is then told the job by a second `pending`, out before the job runs).
     pub(crate) fn started(&self, job: JobId) -> bool {
         self.0
             .0
@@ -625,14 +627,11 @@ impl PreparedWait {
         self.0.0.store(WAIT_OVER, Ordering::Release);
     }
 
-    /// Whether the caller still waits on the call: it did not end, and its job, when one
-    /// started, is not over (`job_over` says).
-    fn waits(&self, job_over: impl Fn(JobId) -> bool) -> bool {
-        match self.0.0.load(Ordering::Acquire) {
-            WAIT_PENDING => true,
-            WAIT_ANSWERED | WAIT_OVER => false,
-            word => job_of(StorageWake(word)).is_some_and(|job| !job_over(job)),
-        }
+    /// Whether the caller still waits on the call: its final envelope has not gone out, and
+    /// its deadline was not answered. A job over whose end is still to be applied is waited
+    /// for still: at the deadline, its `pending` says the job.
+    fn waits(&self) -> bool {
+        !matches!(self.0.0.load(Ordering::Acquire), WAIT_ANSWERED | WAIT_OVER)
     }
 
     /// The deadline passed: decided once, against the start of the job and the end of the
@@ -805,6 +804,36 @@ mod place {
 }
 pub(crate) use place::ReservedPlace;
 
+/// A job readied in its place, not started: started once (`launch_ready`), or its place
+/// given back.
+#[must_use = "a job readied is started or given back"]
+struct ReadyJob {
+    place: ReservedPlace,
+    task: JobTask,
+}
+
+/// The job of a prepared command readied at node S2, not started: it starts once its
+/// `pending`, when one goes, is in the outbound queue (`Registry::launch_prepared`), or
+/// is given back to start again (`Registry::unready_prepared`).
+#[must_use = "a prepared job readied is started or given back"]
+pub(crate) struct ReadyPrepared(ReadyJob);
+
+impl ReadyPrepared {
+    /// Whether the caller waiting on its invocation follows the job from now, before it can
+    /// run: no `pending` goes out then. `false` with no caller waiting, or with its deadline
+    /// answered already without the job: its `pending`, with the job, goes out first.
+    pub(crate) fn followed(&self) -> bool {
+        let id = self.0.place.id();
+        self.0
+            .task
+            .envelope
+            .prepared
+            .as_ref()
+            .and_then(|prepared| prepared.wait.as_ref())
+            .is_some_and(|wait| wait.started(id))
+    }
+}
+
 /// The folders of checkpoints of a registry: its own, and those of registries gone that a
 /// resume adopts for its time. Touched by jobs and callers, never by a frame.
 pub(crate) struct CheckpointFolders {
@@ -945,19 +974,37 @@ impl Registry {
         place: ReservedPlace,
         resumed: (u32, Vec<u8>),
     ) -> Result<(), Vec<u8>> {
-        let Some(runner) = self.runner.get() else {
+        let ready = self.ready_job(envelope, decl, place, resumed)?;
+        self.launch_ready(ready).map_err(|refused| {
+            let SpawnRefused { task, error } = *refused;
+            envelope.status = Status::Failed;
+            envelope.job = None;
+            envelope.error = Some(error);
+            task.control.resumed_state
+        })
+    }
+
+    /// Readies the job of `envelope` in the place taken before, without starting it: the
+    /// task holds the job's own envelope, and `envelope` becomes its `pending`. With nothing
+    /// to run it, the place goes back free, the envelope says why, and the state it resumed
+    /// from is given back.
+    fn ready_job(
+        &self,
+        envelope: &mut Envelope,
+        decl: &'static CommandDecl,
+        place: ReservedPlace,
+        resumed: (u32, Vec<u8>),
+    ) -> Result<ReadyJob, Vec<u8>> {
+        if self.runner.get().is_none() {
             self.free_reserved_place(place);
             envelope.fail(Registry::no_runner());
             return Err(resumed.1);
-        };
+        }
+        let id = place.id();
         // Its command written before its state shows it running.
-        if let (Some(slot), Some(command)) = (self.jobs.slot(place.id()), envelope.command) {
+        if let (Some(slot), Some(command)) = (self.jobs.slot(id), envelope.command) {
             slot.command.store(command.0, Ordering::Release);
         }
-        let Some(id) = self.jobs.start_reserved(place) else {
-            envelope.fail(crate::gate::internal());
-            return Err(resumed.1);
-        };
         // Its arguments in JSON, for its checkpoints only.
         let args_json = if decl.resumable == crate::decl::Resumable::Checkpoint {
             envelope
@@ -978,25 +1025,6 @@ impl Registry {
         if decl.prepare.is_some() {
             // What its preparation warned of goes with its final answer too.
             job_envelope.warnings = envelope.warnings.clone();
-            // A caller waiting on the invocation follows the job from now, before it can run.
-            // Its deadline answered already, without the job: a second `pending` tells it the
-            // job, sent before the job can end, never after its final answer.
-            if let Some(wait) = job_envelope
-                .prepared
-                .as_ref()
-                .and_then(|prepared| prepared.wait.as_ref())
-                && !wait.started(id)
-            {
-                let mut told = Box::new(Envelope::new(
-                    envelope.invocation,
-                    envelope.track,
-                    envelope.origin,
-                    envelope.author,
-                ));
-                told.command = envelope.command;
-                told.job = Some(id);
-                self.deliver(told);
-            }
         }
         let mut storage = Box::new(StorageLog::new(wake_of(id)));
         storage.reads_only = job_envelope.dry_run;
@@ -1025,28 +1053,70 @@ impl Registry {
         };
         envelope.status = Status::Pending;
         envelope.job = Some(id);
-        if let Err(refused) = runner.spawn(task) {
-            // The place goes back free, its count of running jobs with it.
-            self.jobs.free_unrun(id);
-            let SpawnRefused { task, error } = *refused;
-            envelope.status = Status::Failed;
-            envelope.job = None;
-            envelope.error = Some(error);
-            let JobTask {
-                envelope: mut back,
-                control,
-                ..
-            } = task;
-            if decl.prepare.is_some() {
-                // What the preparation handed on comes back with the call: its end applied
-                // gives back what the preparation took.
-                envelope.args = back.args.take();
-                envelope.result = back.result.take();
-                envelope.prepared = back.prepared.take();
+        Ok(ReadyJob { place, task })
+    }
+
+    /// Starts a job readied: it runs. Refused by the runner, or its place no longer
+    /// reserved, the place goes back free, its count of running jobs with it, and its task
+    /// comes back with why.
+    fn launch_ready(&self, ready: ReadyJob) -> Result<(), Box<SpawnRefused>> {
+        let ReadyJob { place, task } = ready;
+        let Some(runner) = self.runner.get() else {
+            self.free_reserved_place(place);
+            let error = Registry::no_runner();
+            return Err(Box::new(SpawnRefused { task, error }));
+        };
+        let Some(id) = self.jobs.start_reserved(place) else {
+            let error = crate::gate::internal();
+            return Err(Box::new(SpawnRefused { task, error }));
+        };
+        runner.spawn(task).inspect_err(|_| self.jobs.free_unrun(id))
+    }
+
+    /// Readies the job of a prepared command at node S2, in a place taken now, in the order
+    /// of arrival: `envelope` becomes its `pending`. Without a place or nothing to run it,
+    /// `None`, and the envelope says why and keeps what its preparation handed on.
+    pub(crate) fn ready_prepared(
+        &self,
+        envelope: &mut Envelope,
+        decl: &'static CommandDecl,
+    ) -> Option<ReadyPrepared> {
+        let place = match self.reserve_job() {
+            Ok(place) => place,
+            Err(error) => {
+                envelope.fail(error);
+                return None;
             }
-            return Err(control.resumed_state);
-        }
-        Ok(())
+        };
+        let resumed = (0, Vec::new());
+        self.ready_job(envelope, decl, place, resumed)
+            .ok()
+            .map(ReadyPrepared)
+    }
+
+    /// Gives a prepared job readied back, not started: its place free, what its preparation
+    /// handed on back in `envelope`, to start again.
+    pub(crate) fn unready_prepared(&self, envelope: &mut Envelope, ready: ReadyPrepared) {
+        let ReadyJob { place, task } = ready.0;
+        self.free_reserved_place(place);
+        let mut back = task.envelope;
+        envelope.args = back.args.take();
+        envelope.result = back.result.take();
+        envelope.prepared = back.prepared.take();
+        envelope.job = None;
+    }
+
+    /// Starts a prepared job readied: it runs. Refused, its place goes back free and the
+    /// job's own envelope comes back, failed, holding what its preparation handed on: its end
+    /// applied gives back what the preparation took.
+    pub(crate) fn launch_prepared(&self, ready: ReadyPrepared) -> Result<(), Box<Envelope>> {
+        self.launch_ready(ready.0).map_err(|refused| {
+            let SpawnRefused { task, error } = *refused;
+            let mut envelope = task.envelope;
+            envelope.job = None;
+            envelope.fail(error);
+            envelope
+        })
     }
 
     fn end_job(&self, slot: &JobSlot, state: JobState) {
@@ -2610,8 +2680,7 @@ impl Registry {
                 }
                 WaitOn::Prepared(wait) => {
                     // Over, its final envelope is the one answer.
-                    if !wait.waits(|job| self.job_info(job).is_none_or(|info| info.state.is_over()))
-                    {
+                    if !wait.waits() {
                         return false;
                     }
                     if !late {

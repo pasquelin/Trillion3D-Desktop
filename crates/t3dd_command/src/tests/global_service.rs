@@ -386,6 +386,8 @@ const FAILS_WITH_A_STEP: i64 = -2;
 const WRITES_THEN_FAILS: i64 = -3;
 /// From this value on, the job writes nothing.
 const WRITES_NOTHING: i64 = 100;
+/// The value whose preparation answers `pending` alone, which no preparation may.
+const ANSWERS_PENDING: i64 = 11;
 
 /// What a preparation hands on: the tool it took (none in a dry run), and the value.
 struct Handed {
@@ -414,6 +416,9 @@ fn gi_write_prepare(
         .value;
     if value == 0 {
         return Ok(Prepared::Answered(Applied::Unchanged));
+    }
+    if value == ANSWERS_PENDING {
+        return Ok(Prepared::Answered(Applied::Pending));
     }
     if value == WARNS {
         ctx.site().warn(codes::DUPLICATE);
@@ -1452,5 +1457,164 @@ fn step_of_a_first_run_at_a_boundary_is_said_by_the_answer() -> Outcome {
     )?;
     assert_eq!(envelope.status, Status::Done, "{envelope:?}");
     assert!(envelope.undo.is_some(), "{envelope:?}");
+    Ok(())
+}
+
+/// The answers of `call` among `out`, in their order: the status, and whether a job is named.
+fn answers_of(out: &[Box<Envelope>], call: crate::ids::InvocationId) -> Vec<(Status, bool)> {
+    out.iter()
+        .filter(|envelope| envelope.invocation == call)
+        .map(|envelope| (envelope.status, envelope.job.is_some()))
+        .collect()
+}
+
+/// A host whose outbound queue has a single place.
+fn host_with_one_place_out(
+    witnesses: &'static core::sync::atomic::AtomicUsize,
+) -> Result<Prepared3, Box<dyn std::error::Error>> {
+    Prepared3::with(
+        &settings_with(|values| values.outbound_capacity = 1),
+        true,
+        witnesses,
+    )
+}
+
+#[test]
+fn second_pending_goes_out_before_the_final_answer() -> Outcome {
+    let mut host = host_with_one_place_out(&WITNESSES_DROPPED)?;
+    // The tool is held: the waiting call waits at S2, and its deadline passes before its
+    // job starts.
+    host.save(1, false)?;
+    let request = CallRequest::json("gi.save", "{\"value\":2}").wait(1);
+    let call = queued(host.registry.call(&mut host.source, request))?;
+    host.lot();
+    drain(&host.registry);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let first = host.registry.service_waits(&mut host.source);
+    assert_eq!(answer_of(&first, call)?.job, None);
+    // The holder's end takes the one place of the outbound queue as the waiting call's job
+    // would start; the reader then takes it, and the place is free again.
+    host.runner.run_once(&host.registry);
+    host.lot();
+    host.registry.take_outbound().ok_or("the holder's end")?;
+    let mut answers = Vec::new();
+    for _ in 0..2 {
+        host.runner.run_once(&host.registry);
+        host.lot();
+        answers.extend(answers_of(&drain(&host.registry), call));
+    }
+    // `pending` with its job, then the final answer: never the other way round.
+    assert_eq!(answers, [(Status::Pending, true), (Status::Done, true)]);
+    assert!(host.registry.later.is_empty());
+    Ok(())
+}
+
+/// How many states handed on by `gi.save_as` were dropped, in the host whose outbound queue
+/// has a single place.
+static WITNESSES_DROPPED_HELD: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
+
+#[test]
+fn prepared_job_starts_once_its_pending_is_out() -> Outcome {
+    let mut host = host_with_one_place_out(&WITNESSES_DROPPED_HELD)?;
+    // The one place of the outbound queue is taken when S2 would start the job.
+    let filler = Box::new(Envelope::new(
+        crate::ids::InvocationId::NONE,
+        MAIN,
+        crate::ids::CallOrigin::Local,
+        crate::ids::Author::FIRST_PERSON,
+    ));
+    host.registry
+        .outbound
+        .push(filler)
+        .map_err(|_| "a place out")?;
+    let call = queued(
+        host.registry
+            .call(&mut host.source, CallRequest::json("gi.save_as", "{}")),
+    )?;
+    host.lot();
+    // Its job waits for room for its `pending`, with what its preparation handed on.
+    assert_eq!(host.jobs(), 0);
+    assert_eq!(host.registry.later.len(), 1);
+    assert_eq!(
+        WITNESSES_DROPPED_HELD.load(core::sync::atomic::Ordering::SeqCst),
+        0
+    );
+    let mut answers = Vec::new();
+    for _ in 0..3 {
+        host.runner.run_once(&host.registry);
+        answers.extend(answers_of(&drain(&host.registry), call));
+        host.lot();
+    }
+    // Its job ends with no end applied: its answer leaves from the job's thread, and still
+    // comes after its `pending`.
+    assert_eq!(answers, [(Status::Pending, true), (Status::Done, true)]);
+    assert_eq!(
+        WITNESSES_DROPPED_HELD.load(core::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn deadline_during_the_end_applied_names_the_job() -> Outcome {
+    let mut host = Prepared3::new()?;
+    let args = format!("{{\"value\":{SLICED}}}");
+    let request = CallRequest::json("gi.save", &args).wait(1);
+    let call = queued(host.registry.call(&mut host.source, request))?;
+    // The job starts before the deadline: the caller follows it.
+    host.lot();
+    assert!(answer_of(&drain(&host.registry), call).is_err());
+    // The job is over; its end applied goes on over two passes, past the deadline.
+    host.runner.run_once(&host.registry);
+    host.lot();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let answered = host.registry.service_waits(&mut host.source);
+    let pending = answer_of(&answered, call)?;
+    assert_eq!(pending.status, Status::Pending);
+    let job = pending.job.ok_or("the job, told at the deadline")?;
+    host.lot();
+    let out = drain(&host.registry);
+    let done = answer_of(&out, call)?;
+    assert_eq!(done.status, Status::Done);
+    assert_eq!(done.job, Some(job));
+    assert!(host.registry.service_waits(&mut host.source).is_empty());
+    Ok(())
+}
+
+#[test]
+fn preparation_answering_pending_alone_is_refused() -> Outcome {
+    let mut host = Prepared3::new()?;
+    let call = host.save(ANSWERS_PENDING, false)?;
+    host.lot();
+    let out = drain(&host.registry);
+    let refused = answer_of(&out, call)?;
+    assert_eq!(refused.status, Status::Failed, "{refused:?}");
+    assert_eq!(refused.error_code(), Some(codes::PREPARED_ANSWER_INVALID));
+    assert_eq!(host.jobs(), 0);
+    assert!(host.registry.later.is_empty());
+    Ok(())
+}
+
+#[test]
+fn unknown_command_in_the_global_queue_is_answered() -> Outcome {
+    let mut host = Prepared3::new()?;
+    let call = crate::ids::InvocationId {
+        source: crate::ids::SourceId::live(9),
+        seq: 1,
+    };
+    let stray = Box::new(Envelope::new(
+        call,
+        MAIN,
+        crate::ids::CallOrigin::Local,
+        crate::ids::Author::FIRST_PERSON,
+    ));
+    host.registry
+        .global_queue
+        .push(stray)
+        .map_err(|_| "a place")?;
+    host.lot();
+    let out = drain(&host.registry);
+    assert_eq!(answer_of(&out, call)?.error_code(), Some(codes::INTERNAL));
     Ok(())
 }

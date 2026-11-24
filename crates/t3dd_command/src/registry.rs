@@ -199,11 +199,16 @@ pub struct Registry {
     pub(crate) tracks: TrackSlots<TrackInbound>,
     pub(crate) outbound: BoundedQueue<Box<Envelope>>,
     pub(crate) global_queue: BoundedQueue<Box<Envelope>>,
-    /// The prepared commands that wait for what a job holds (`Prepared::Later`), in their
-    /// order of arrival: read by node S2 only, once an end applied there gave back what a
-    /// preparation took (before the next prepared command of the pass, or at its end);
-    /// bounded by the capacity of the global queue. They make no lot run.
+    /// The prepared commands that wait, in their order of arrival: for what a job holds
+    /// (`Prepared::Later`), prepared again once an end applied at node S2 gave back what a
+    /// preparation took (before the next prepared command of the pass, or at its end); or,
+    /// prepared already, for room in the outbound queue for the `pending` their job starts
+    /// with (`start_held`), started again at the next pass. Read by node S2 only; bounded by
+    /// the capacity of the global queue. They make no lot run.
     pub(crate) later: BoundedQueue<Box<Envelope>>,
+    /// A prepared job waits in `later` for room in the outbound queue: node S2 starts it
+    /// again at its next pass. Written and read by node S2 only.
+    pub(crate) start_held: core::sync::atomic::AtomicBool,
     /// The ends of global jobs applied in several slices, going on at the next pass of node
     /// S2: a place per job of the table, so that one is never lost to a full global queue.
     pub(crate) poses: BoundedQueue<Box<Envelope>>,
@@ -556,6 +561,7 @@ impl RegistryBuilder {
             outbound: BoundedQueue::new(outbound_capacity),
             global_queue: BoundedQueue::new(capacity(self.settings.inbound_capacity)),
             later: BoundedQueue::new(capacity(self.settings.inbound_capacity)),
+            start_held: core::sync::atomic::AtomicBool::new(false),
             poses: BoundedQueue::new(capacity(job_slots)),
             sleepers: BoundedQueue::new(capacity(self.settings.job_max_running)),
             refused: BoundedQueue::new(capacity(self.settings.job_max_running)),

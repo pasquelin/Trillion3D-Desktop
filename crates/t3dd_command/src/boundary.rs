@@ -397,6 +397,25 @@ fn put_out(
     }
 }
 
+/// Whether a prepared command waiting in `later` is prepared already: its job waits for room
+/// in the outbound queue, with the state its preparation handed on.
+fn held(envelope: &Envelope) -> bool {
+    envelope
+        .prepared
+        .as_ref()
+        .is_some_and(|prepared| prepared.handed.is_some())
+}
+
+/// A preparation answered `pending` alone: its call would have no answer.
+fn prepared_answer_invalid() -> CommandError {
+    CommandError::new(
+        codes::PREPARED_ANSWER_INVALID,
+        t3dd_base::message!(
+            "the preparation of a prepared command answered `pending` without starting a job"
+        ),
+    )
+}
+
 /// Gives the envelopes left waiting to the outbound queue, in their order, while it has room.
 fn flush_waiting(registry: &Registry, waiting: &mut VecDeque<Box<Envelope>>, woke: &mut bool) {
     while let Some(envelope) = waiting.pop_front() {
@@ -1395,6 +1414,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         woke,
         rank: 0,
         retry_due: false,
+        starts_due: registry.start_held.swap(false, Ordering::AcqRel),
     };
     // The ends applied in several slices go on first, each once per pass.
     for _ in 0..registry.poses.len() {
@@ -1414,6 +1434,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
             break;
         };
         let Some(decl) = envelope.command.and_then(|id| registry.decl(id)) else {
+            pass.lost(envelope);
             continue;
         };
         if envelope.kind == CallKind::JobEnd {
@@ -1454,6 +1475,10 @@ struct ServicePass<'w> {
     /// commands that wait are prepared again, once, before the next prepared command of the
     /// queue or at the end of the pass.
     retry_due: bool,
+    /// A prepared job waited in `later` for room in the outbound queue at the last pass: it
+    /// starts again, once, before the next prepared command of the queue or at the end of the
+    /// pass.
+    starts_due: bool,
 }
 
 impl ServicePass<'_> {
@@ -1470,16 +1495,26 @@ impl ServicePass<'_> {
 
     /// A call applied at this pass: `command.applied` with its rank at S2, counted.
     fn applied(&mut self, envelope: &Envelope) {
+        self.applied_as(envelope.invocation, envelope.command, envelope.status);
+    }
+
+    /// `command.applied` of a call whose envelope went out already.
+    fn applied_as(
+        &mut self,
+        invocation: crate::ids::InvocationId,
+        command: Option<CommandId>,
+        status: Status,
+    ) {
         let rank = self.rank;
         self.rank += 1;
         self.registry.emit_core(
             CoreTopic::Applied,
             crate::gate::MAIN_TRACK,
             self.tick,
-            envelope.invocation,
+            invocation,
             [
-                envelope.command.map_or(u64::MAX, |id| u64::from(id.0)),
-                envelope.status as u64,
+                command.map_or(u64::MAX, |id| u64::from(id.0)),
+                status as u64,
                 u64::from(rank),
                 APPLIED_AT_SERVICE,
             ],
@@ -1522,10 +1557,15 @@ impl ServicePass<'_> {
         self.out(envelope);
     }
 
-    /// Prepares again, in their order of arrival, the commands that wait, when an end applied
-    /// gave something back since the last time (`retry_due`); otherwise nothing.
+    /// Goes through the commands that wait, in their order of arrival: prepares again those
+    /// that wait for what a job holds when an end applied gave something back since the last
+    /// time (`retry_due`), starts again the jobs that waited for room in the outbound queue
+    /// at the last pass (`starts_due`); the others wait on, in their order. Neither due,
+    /// nothing.
     fn retry_later(&mut self) {
-        if !core::mem::take(&mut self.retry_due) {
+        let prepare_again = core::mem::take(&mut self.retry_due);
+        let start_again = core::mem::take(&mut self.starts_due);
+        if !prepare_again && !start_again {
             return;
         }
         let registry = self.registry;
@@ -1533,9 +1573,37 @@ impl ServicePass<'_> {
             let Some(envelope) = registry.later.pop() else {
                 break;
             };
-            match envelope.command.and_then(|id| registry.decl(id)) {
-                Some(decl) => self.prepare(envelope, decl),
-                None => self.lost(envelope),
+            let Some(decl) = envelope.command.and_then(|id| registry.decl(id)) else {
+                self.lost(envelope);
+                continue;
+            };
+            match (held(&envelope), prepare_again, start_again) {
+                (true, _, true) => self.start_prepared(envelope, decl),
+                (false, true, _) => self.prepare(envelope, decl),
+                _ => self.wait_later(envelope, decl),
+            }
+        }
+    }
+
+    /// A prepared command waits in `later`: for what a job holds, or, prepared already, for
+    /// room in the outbound queue (then it starts again at the next pass). The list full,
+    /// `busy`: a command prepared already still has its end applied.
+    fn wait_later(&mut self, envelope: Box<Envelope>, decl: &'static CommandDecl) {
+        let registry = self.registry;
+        let start = held(&envelope);
+        match registry.later.push(envelope) {
+            Ok(()) => {
+                if start {
+                    registry.start_held.store(true, Ordering::Release);
+                }
+            }
+            Err(mut back) => {
+                back.fail(registry.busy());
+                if start {
+                    self.not_started(back, decl);
+                } else {
+                    self.out(back);
+                }
             }
         }
     }
@@ -1605,19 +1673,29 @@ impl ServicePass<'_> {
         envelope.args = Some(args);
         envelope.result = Some(result);
         match outcome {
-            Ok(crate::decl::Prepared::Later) => {
-                // Waits for an end applied that gives back what it waits for: no lot made to run.
-                if let Err(mut back) = registry.later.push(envelope) {
-                    back.fail(registry.busy());
-                    self.out(back);
-                }
+            // Waits for an end applied that gives back what it waits for: no lot made to run.
+            Ok(crate::decl::Prepared::Later) => self.wait_later(envelope, decl),
+            Ok(crate::decl::Prepared::Answered(crate::decl::Applied::Pending)) => {
+                // A preparation answers for good or starts a job: `pending` alone would leave
+                // its call without an answer.
+                envelope.fail(prepared_answer_invalid());
+                self.out(envelope);
             }
             Ok(crate::decl::Prepared::Answered(applied)) => {
                 finish(&mut envelope, Ok(applied));
                 envelope.settle_dry_run();
                 self.out(envelope);
             }
-            Ok(crate::decl::Prepared::Job(state)) => self.start_prepared(envelope, decl, state),
+            Ok(crate::decl::Prepared::Job(state)) => {
+                if let Some(prepared) = envelope.prepared.as_mut() {
+                    prepared.handed = Some(state);
+                    // The real call starts a job: its plan says so, whatever the job writes.
+                    if let Some(plan) = prepared.plan.as_deref_mut() {
+                        plan.starts_job = true;
+                    }
+                }
+                self.start_prepared(envelope, decl);
+            }
             Err(error) => {
                 // A preparation reaches no file: it runs at node S2, never as a job.
                 let error = if error.code() == codes::FILES_IN_JOB {
@@ -1632,36 +1710,38 @@ impl ServicePass<'_> {
     }
 
     /// Starts the job of a prepared command, from node S2, with the state its preparation
-    /// handed on. A job that cannot start still has its end applied: it gives back what the
-    /// preparation took, and the envelope keeps the failure.
-    fn start_prepared(
-        &mut self,
-        mut envelope: Box<Envelope>,
-        decl: &'static CommandDecl,
-        state: Box<dyn core::any::Any + Send>,
-    ) {
+    /// handed on (in its `PreparedCall`). The answers of its invocation go out in their order
+    /// by one path: its `pending`, when one goes, is in the outbound queue before the job can
+    /// run, so its final answer comes after; the queue full, the job waits in `later` and
+    /// starts at the next pass.
+    fn start_prepared(&mut self, mut envelope: Box<Envelope>, decl: &'static CommandDecl) {
         let registry = self.registry;
-        let mut waited = false;
-        if let Some(prepared) = envelope.prepared.as_mut() {
-            prepared.handed = Some(state);
-            // A caller waits on the invocation for the final answer.
-            waited = prepared.wait.is_some();
-            // The real call starts a job: its plan says so, whatever the job writes.
-            if let Some(plan) = prepared.plan.as_deref_mut() {
-                plan.starts_job = true;
-            }
-        }
         // Its place taken now, in the order of arrival at S2.
-        registry.start_job(&mut envelope, decl);
-        if envelope.status != Status::Failed {
-            if waited {
-                // The end of the job gives the answer its caller waits for: no `pending`.
-                self.applied(&envelope);
-            } else {
-                self.out(envelope);
-            }
+        let Some(ready) = registry.ready_prepared(&mut envelope, decl) else {
+            self.not_started(envelope, decl);
             return;
+        };
+        if ready.followed() {
+            // The end of the job gives the answer its caller waits for: no `pending`.
+            self.applied(&envelope);
+        } else {
+            let (invocation, command) = (envelope.invocation, envelope.command);
+            if let Err(mut back) = registry.outbound.push(envelope) {
+                registry.unready_prepared(&mut back, ready);
+                self.wait_later(back, decl);
+                return;
+            }
+            self.woke = true;
+            self.applied_as(invocation, command, Status::Pending);
         }
+        if let Err(back) = registry.launch_prepared(ready) {
+            self.not_started(back, decl);
+        }
+    }
+
+    /// A prepared job that cannot start still has its end applied: it gives back what the
+    /// preparation took, and the envelope keeps the failure.
+    fn not_started(&mut self, mut envelope: Box<Envelope>, decl: &'static CommandDecl) {
         if let Some(prepared) = envelope.prepared.as_mut() {
             prepared.outcome = crate::jobs::JobState::Failed;
         }
