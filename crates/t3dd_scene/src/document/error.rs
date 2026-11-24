@@ -43,6 +43,12 @@ pub mod codes {
         /// child of the parent given, or the order key does not sort right after it.
         pub ORDER_ANCHOR_INVALID = "scene.order_anchor_invalid"
     );
+    t3dd_base::error_code!(
+        /// A parent written for an object the document projects as a root, that the document
+        /// itself holds: such a parent is the object's own, by `move_object`, not a parent
+        /// written (amendment 16 point 10).
+        pub PARENT_HELD_BY_DOCUMENT = "scene.parent_held_by_document"
+    );
 
     /// Every code of the document.
     pub static ALL: &[&ErrorCode] = &[
@@ -53,6 +59,7 @@ pub mod codes {
         &OBJECT_STALE,
         &HIERARCHY_CYCLE,
         &ORDER_ANCHOR_INVALID,
+        &PARENT_HELD_BY_DOCUMENT,
     ];
 }
 
@@ -70,11 +77,18 @@ pub enum DocumentError {
     /// `scene.order_anchor_invalid`: the sibling given is not a child of the parent given, or
     /// the order key does not sort right after it (`order_key_for` makes a key that does).
     OrderAnchor,
+    /// `scene.parent_held_by_document`: the parent written for a root is an object of the
+    /// document.
+    ParentHeldByDocument(StableId),
     /// A refusal of the world's types or columns, with its own code.
     Ecs(EcsError),
     /// `base.text_invalid`: a text of a form the document refuses (an order key outside its
     /// digits).
     Text(BaseError),
+    /// `scene.value_unwritable`: a writing the document cannot make — an override rewritten
+    /// into a removal, a value whose reference cannot be given another object; nothing is
+    /// changed.
+    Unwritable,
 }
 
 impl From<EcsError> for DocumentError {
@@ -92,8 +106,10 @@ impl HasErrorCode for DocumentError {
             Self::ReadOnly => codes::READ_ONLY,
             Self::Cycle => codes::HIERARCHY_CYCLE,
             Self::OrderAnchor => codes::ORDER_ANCHOR_INVALID,
+            Self::ParentHeldByDocument(_) => codes::PARENT_HELD_BY_DOCUMENT,
             Self::Ecs(error) => error.code(),
             Self::Text(error) => error.code(),
+            Self::Unwritable => crate::format::codes::VALUE_UNWRITABLE,
         }
     }
 }
@@ -112,8 +128,17 @@ impl fmt::Display for DocumentError {
                 "the place does not hold: the sibling is not a child of that parent, or the \
                  order key does not sort right after it",
             ),
+            Self::ParentHeldByDocument(id) => write!(
+                f,
+                "{id} is an object of the document: an object goes under it by a move, not by a \
+                 parent written"
+            ),
             Self::Ecs(error) => write!(f, "{error}"),
             Self::Text(error) => write!(f, "{error}"),
+            Self::Unwritable => f.write_str(
+                "the document cannot make that writing: an override rewritten into a removal, \
+                 or a reference its value cannot take; nothing was changed",
+            ),
         }
     }
 }

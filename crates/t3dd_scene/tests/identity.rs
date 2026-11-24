@@ -17,7 +17,7 @@ use t3dd_math::WorldPosition;
 use t3dd_reflect::value_as;
 use t3dd_scene::document::{
     Document, DocumentError, DocumentKey, DocumentLimits, DocumentRead, DocumentWriter, ObjectSlot,
-    Removed, Replaced, codes,
+    OrderKeys, Removed, Replaced, codes,
 };
 use t3dd_scene::format::syntax::{SourceTree, read_source_tree, write_source_tree};
 use t3dd_scene::format::{KeptReason, ReadReport, RecordReader, codes as format_codes};
@@ -2470,10 +2470,10 @@ fn undo_insertion(
     types: &FrozenTypes,
 ) -> Outcome {
     drop(remove(document, inserted, types)?);
-    let keys: Vec<(ObjectSlot, &str)> = renewed
-        .iter()
-        .map(|(slot, key)| (*slot, key.as_str()))
-        .collect();
+    let mut keys = OrderKeys::default();
+    for (slot, key) in renewed {
+        keys.push(*slot, key);
+    }
     document.restore_order_keys(&keys)?;
     Ok(())
 }
