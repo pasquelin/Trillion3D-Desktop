@@ -176,6 +176,14 @@ impl Referrers {
         self.free_case = case;
     }
 
+    /// Whether a value names `target`: the first one found is enough.
+    pub(crate) fn names(&self, target: StableId) -> bool {
+        self.cases_by_id
+            .get(&target)
+            .and_then(|&case| self.cases.get(case as usize))
+            .is_some_and(|named| self.links.get(named.first as usize).is_some())
+    }
+
     /// Calls `each` with the object and the type of every value that names `target`.
     pub(crate) fn each(&self, target: StableId, each: &mut dyn FnMut(u32, ComponentKey)) {
         let mut at = self

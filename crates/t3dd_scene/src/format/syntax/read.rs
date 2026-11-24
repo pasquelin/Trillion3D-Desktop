@@ -317,11 +317,7 @@ impl Flush<'_> {
                     return Err(self.grammar(child, "the tables of the header before the objects"));
                 }
                 "settings" => self.settings(child)?,
-                "include" => self.list_of(
-                    child,
-                    Some(TableKind::Include),
-                    "`include` as a list of tables, `[[include]]`",
-                )?,
+                "include" => self.includes(child)?,
                 "variant" => self.variants(child)?,
                 "override" => self.list_of(
                     child,
@@ -426,6 +422,29 @@ impl Flush<'_> {
             }
         }
         Ok(())
+    }
+
+    /// The `[[include]]` tables: each names the document it includes by its identity, or the
+    /// file is refused at that table (amendment 15 point 7); a document that would vanish
+    /// without a word is no inclusion.
+    fn includes(&mut self, node: u32) -> Result<(), SceneError> {
+        if is_table_list(self.values, node) {
+            for item in self.values.children(node) {
+                let named = self
+                    .values
+                    .find(item, "document")
+                    .and_then(|document| self.values.text_of(document))
+                    .is_some_and(|text| StableId::parse(text).is_ok());
+                if !named {
+                    return Err(self.grammar(item, "`document`, the identity of a document"));
+                }
+            }
+        }
+        self.list_of(
+            node,
+            Some(TableKind::Include),
+            "`include` as a list of tables, `[[include]]`",
+        )
     }
 
     /// The variants, each followed by its overrides.

@@ -690,7 +690,7 @@ impl Document {
     }
 
     /// Adds `entry` to the comments of the record `at`.
-    fn append_comment(&mut self, at: u32, entry: CommentEntry) {
+    pub(crate) fn append_comment(&mut self, at: u32, entry: CommentEntry) {
         let Some(range) = self.aux_mut(at).map(|aux| aux.comments) else {
             return;
         };
