@@ -3470,6 +3470,10 @@ Ce que cet amendement demande aux autres lots (à écrire par leurs designs) :
 | 20 | (précise le point 16) le lot sans pas de la piste principale part dès que son service est retenu et que sa boîte n'est pas vide | §3.5, §3.8 |
 | 21 | un lot de pas refusé par l'ordonnanceur est retenté au plus tard une période plus tard, sans cycle à vide | §3.5 |
 | 22 | le marqueur `SimStart` porte le numéro de l'image qui montrera ses pas : la suivante, ou celle d'après si l'image du maître de phase part au même cycle | §3.9 |
+| 23 | (précise le point 19) seul un passage de l'étage encore à venir compte, et le conducteur dort au plus jusqu'à ce passage : une image plus longue que sa période ne retarde jamais les pas (DEC-069) | §3.5 |
+| 24 | (précise les points 3, 16 et 20) une piste principale retenue garde son échéance de nouvel essai ; en `lockstep`, une piste principale retenue dont la boîte est vide compte comme ayant fini ses pas pour l'image du maître : la boîte pleine de l'étage maître ne bloque jamais tout ; un lot sans pas ne marque ni `lockstep_done` ni l'image d'un pas variable | §3.5, §3.8, §3.16 |
+| 25 | (précise le point 8) quand aucune aide n'est libre, le conducteur attend par la même règle que les aides (tranches sous Windows et Xbox) ; une aide dont l'attente finit tôt est réveillée ; une aide prend une attente par comparaison-échange sur la génération (aucun jeton laissé) | §3.5, §3.16 point 7 |
+| 26 | (précise les points 6, 9 et 21) le drapeau d'arrêt est remis à faux à la fin de `run`, ce qui garde un arrêt demandé avant `run` ; `ExternalClockFeed::start` reçoit l'instant du conducteur (son horloge, ou celle de l'hôte qui le mène), recalé au premier `run_one_image` ; un lot de service ou une image refusés se retentent comme un lot de pas, par un seul mécanisme, au plus tard au plus court du pas et de la période ; `SimStart` est noté après le départ des images du cycle | §3.5, §3.9, §3.16 |
 
 ## 16. Validation
 
