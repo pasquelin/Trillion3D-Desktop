@@ -10,7 +10,11 @@
 //! machine, tasks of fixed payload taken from a reserve and boxed tasks, attached and
 //! dedicated threads, an arena lent to each task, values per participant, counters, the
 //! families that follow the topology without restarting, the speed probe against a bridled
-//! process, and threads that come from a provider — the system's, or none at all.
+//! process, and threads that come from a provider — the system's, or none at all. Lot L4 adds
+//! the lanes (sequencer and limiter, prerequisites that stop the head), the timers grouped
+//! by their tolerance, and the background jobs — those of the commands, run through
+//! `JobRunner`, and the jobs in steps of the engine, which give way to energy when they are
+//! of the background.
 //!
 //! No allocation per task in steady state, no lock on the path of a frame, nothing
 //! `unsafe`.
@@ -45,6 +49,12 @@ pub use graph::{
     PanicPolicy, PlanInput, PortId, RunInput, RunOutcome, RunRefused, RunReport, RunTicket,
     SuspendedSystem, TaskFault, VersionBase, WorkPlan, codes as graph_codes,
 };
+pub use job::{
+    JOB_SLOTS_LEAST, JOB_SLOTS_MAX, JOB_SLOTS_MIN, JOB_SLOTS_PER_PARTICIPANT, JobConfig, JobHandle,
+    JobRunner, JobSpawner, JobStatus, JobTraits, PAUSE_AT_THERMAL_LEAST, STEP_OVERRUNS_LEAST,
+    STEP_OVERRUNS_MOST, SteppedJob, SteppedJobState,
+};
+pub use lane::{Lane, LaneClosed, LaneConfig, LaneReading, LaneSpec, MAX_LANES_MOST};
 pub use local::WorkerLocal;
 pub use output::{BlockCase, BlockOutput, OutputError};
 pub use participant::{
@@ -62,4 +72,8 @@ pub use sleep::SPIN_CALIBRATION_MAX;
 pub use threads::{
     CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread, NativeThreads,
     NoThreads, PinState, ThreadKind, ThreadProvider, ThreadRecord, ThreadState,
+};
+pub use timer::{
+    MAX_TIMERS_MOST, TIMER_SLACK_US_MOST, TOLERANCE_FRACTION_MOST, TimerConfig, TimerHandle,
+    TimerReading, TimerSpec, TimerStatus,
 };

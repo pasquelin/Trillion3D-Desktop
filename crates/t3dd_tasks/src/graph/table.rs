@@ -232,6 +232,7 @@ impl<A: Atomics> KeptOutcome<A> {
 
     /// The generation and the words of the last outcome written, read whole.
     pub(super) fn read(&self) -> (u64, OutcomeWords) {
+        let mut wait = crate::atomics::Backoff::default();
         loop {
             let before = self.sequence.load(Ordering::Acquire);
             if before & 1 == 0 {
@@ -247,7 +248,7 @@ impl<A: Atomics> KeptOutcome<A> {
                 }
             }
             // A write under way, or one passed meanwhile.
-            A::relax();
+            A::relax(&mut wait);
         }
     }
 }

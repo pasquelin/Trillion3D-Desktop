@@ -33,8 +33,9 @@ pub struct TaskTraits {
     /// It blocks in the system (reads or writes a file): taken by the service family only,
     /// at most `task.service.max_blocking` at once, refused in the bands of a frame.
     pub blocking: bool,
-    /// `Some(Family::Frame)`: background work taken only by the frame workers, between two
-    /// runs; otherwise, the service family takes it.
+    /// `Some(Family::Frame)`: a step of background work, on the shelf of steps — the frame
+    /// workers take it too, between two runs, and the service family always (amendment 21
+    /// point 7); otherwise, the service family alone takes it.
     pub family: Option<Family>,
 }
 
