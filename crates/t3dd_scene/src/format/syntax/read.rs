@@ -424,7 +424,6 @@ impl Flush<'_> {
         Ok(())
     }
 
-    /// The variants, each followed by its overrides.
     /// The `[[include]]` tables: each names the document it includes by its identity, or the
     /// file is refused at that table (amendment 15 point 7); a document that would vanish
     /// without a word is no inclusion.
@@ -448,6 +447,7 @@ impl Flush<'_> {
         )
     }
 
+    /// The variants, each followed by its overrides.
     fn variants(&mut self, node: u32) -> Result<(), SceneError> {
         self.list_of(node, None, "`variant` as a list of tables, `[[variant]]`")?;
         for item in self.values.children(node) {

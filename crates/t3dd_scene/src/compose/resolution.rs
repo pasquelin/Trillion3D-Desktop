@@ -934,11 +934,11 @@ pub(crate) struct DecodedTexts {
 }
 
 impl DecodedTexts {
+    /// Forgets every text, not what the values were decoded with.
     fn clear(&mut self) {
         self.index.clear();
         self.entries.clear();
         self.key.clear();
-        self.made_with = None;
     }
 
     /// Writes into `key` the key of an override of kind `kind` and texts `texts`.

@@ -18,7 +18,7 @@ use t3dd_collections::FastMap;
 use t3dd_ecs::{ComponentKey, FrozenTypes};
 
 use crate::compose::ComposeError;
-use crate::compose::overrides::{NONE, OverrideState};
+use crate::compose::overrides::OverrideState;
 use crate::compose::resolution::{CompositionSources, Resolution, ValueScratch};
 use crate::document::{Document, KeysReplaced, ObjectSlot, OrderKeys, Removed, Replaced};
 use crate::format::EntityIds;
@@ -142,24 +142,18 @@ impl DetachPlan {
         if let Some(missing) = resolution.missing().find(|missing| under(missing.under)) {
             return Err(ComposeError::DocumentNotFound(missing.document));
         }
+        // The identity of the object at a rank of the resolution; none for `NONE`, a root.
+        let id_at = |rank: u32| resolution.object(rank).map(|parent| parent.id());
         // A deferred object of the composition: not projected, not copied.
         for (&deferred, &parent) in resolution.deferred.iter().zip(&resolution.deferred_parents) {
-            let parent = (parent != NONE)
-                .then(|| resolution.object(parent))
-                .flatten()
-                .map(|parent| parent.id());
-            if under(parent) {
+            if under(id_at(parent)) {
                 return Err(ComposeError::DetachDeferred(deferred));
             }
         }
         // An object added that waits under an object of the composition removed or deferred:
         // cut from it, it would come back as a root (amendment 15 point 9).
         for (&held, &parent) in resolution.held.iter().zip(&resolution.held_parents) {
-            let parent = (parent != NONE)
-                .then(|| resolution.object(parent))
-                .flatten()
-                .map(|parent| parent.id());
-            if under(parent) {
+            if under(id_at(parent)) {
                 return Err(ComposeError::DetachHeld(held));
             }
         }

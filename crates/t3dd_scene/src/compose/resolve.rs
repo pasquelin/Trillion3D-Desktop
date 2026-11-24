@@ -238,12 +238,7 @@ impl Resolver {
             .sources
             .document(root)
             .ok_or(ComposeError::DocumentNotFound(root))?;
-        // The buffer kept empty takes the documents of this resolution: the same room, no
-        // allocation once it has grown.
-        let mut documents: Vec<&Document> = core::mem::take(&mut self.spare_documents)
-            .into_iter()
-            .filter_map(|_| None::<&Document>)
-            .collect();
+        let mut documents = lend_documents(&mut self.spare_documents);
         documents.push(document);
         register(out, root);
         self.included.insert(root.0);
@@ -268,11 +263,7 @@ impl Resolver {
             // Nothing half resolved is left.
             out.clear();
         }
-        documents.clear();
-        self.spare_documents = documents
-            .into_iter()
-            .filter_map(|_| None::<&'static ()>)
-            .collect();
+        self.spare_documents = give_room_back(documents);
         walked
     }
 
@@ -296,29 +287,27 @@ impl Resolver {
             // The texts no override uses any more outnumber those used: forgotten, and the
             // ones used decoded again, once.
             out.forget_decoded();
-            out.decoded.made_with = Some(made_with);
-            out.decoded.epoch = out.decoded.epoch.wrapping_add(1);
             self.take_decoded(out);
         }
-        self.text.clear();
-        self.text.push_str("format = \"");
-        DocumentFormat::current(DocumentClass::Scene).write_text(&mut self.text);
-        self.text.push_str("\"\nobject = [\n");
-        for &rank in &self.misses {
-            let Some(entry) = out.overrides.get(rank as usize) else {
-                continue;
-            };
-            write_decode_item(
-                rank as usize,
-                entry.kind,
-                out.text(entry.component),
-                out.text(entry.field),
-                out.text(entry.value),
-                &mut self.text,
-            );
-        }
-        self.text.push_str("]\n");
         if !self.misses.is_empty() {
+            self.text.clear();
+            self.text.push_str("format = \"");
+            DocumentFormat::current(DocumentClass::Scene).write_text(&mut self.text);
+            self.text.push_str("\"\nobject = [\n");
+            for &rank in &self.misses {
+                let Some(entry) = out.overrides.get(rank as usize) else {
+                    continue;
+                };
+                write_decode_item(
+                    rank as usize,
+                    entry.kind,
+                    out.text(entry.component),
+                    out.text(entry.field),
+                    out.text(entry.value),
+                    &mut self.text,
+                );
+            }
+            self.text.push_str("]\n");
             let Resolution {
                 overrides,
                 values,
@@ -709,11 +698,7 @@ impl<'a> Walk<'_, 'a> {
         let mut chains = core::mem::take(&mut self.resolver.hidden_chains);
         chains.clear();
         let mut stack = core::mem::take(&mut self.resolver.hidden_stack);
-        // The buffer kept empty takes the documents of this walk: no allocation once grown.
-        let mut documents: Vec<&'a Document> = core::mem::take(&mut self.resolver.spare_hidden)
-            .into_iter()
-            .filter_map(|_| None::<&'a Document>)
-            .collect();
+        let mut documents: Vec<&'a Document> = lend_documents(&mut self.resolver.spare_hidden);
         while let Some(hidden) = self
             .resolver
             .hidden
@@ -783,11 +768,7 @@ impl<'a> Walk<'_, 'a> {
             }
             stack.clear();
         }
-        documents.clear();
-        self.resolver.spare_hidden = documents
-            .into_iter()
-            .filter_map(|_| None::<&'static ()>)
-            .collect();
+        self.resolver.spare_hidden = give_room_back(documents);
         self.resolver.hidden_stack = stack;
         self.resolver.hidden_chains = chains;
     }
@@ -1363,6 +1344,20 @@ impl<'a> Walk<'_, 'a> {
 fn waiting_key(chain: &[StableId], depth: usize, origin: StableId) -> StableId {
     let (prefix, rest) = chain.split_at(depth.min(chain.len()));
     final_id(prefix, final_id(rest, origin))
+}
+
+/// A list of documents in the room of `spare`, a buffer kept empty between two walks: the
+/// same room, no allocation once it has grown.
+fn lend_documents<'a>(spare: &mut Vec<&'static ()>) -> Vec<&'a Document> {
+    core::mem::take(spare)
+        .into_iter()
+        .filter_map(|_| None)
+        .collect()
+}
+
+/// The room of `documents`, emptied, kept for the next walk (`lend_documents`).
+fn give_room_back(documents: Vec<&Document>) -> Vec<&'static ()> {
+    documents.into_iter().filter_map(|_| None).collect()
 }
 
 /// The rank of `document` among `documents`, added when new.
