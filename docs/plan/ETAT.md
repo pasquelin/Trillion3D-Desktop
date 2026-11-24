@@ -519,8 +519,19 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
       **fusionné** (`a0daeef2`) après trois tours (les corrections du troisième non relues par un
       quatrième), la conformité et ses 12 corrections (`7e6c2c0a`) ; `reglages.md` amendements 13
       à 15 ; `reglages-L4` part ;
-    - en écriture : `ordonnanceur-L3` (graphe ; `ordonnanceur.md` amendements 12 à 19), `core-LT3`
-      (tour 3), `commandes-L5` (conformité), `scene-L3` (relecture à lancer) ; DEC-235 : les lots
+    - `commandes-L5` (`t3dd_utcp` : le manuel UTCP, gabarits `http`, `sse` et `cli` par système
+      du client, schémas des outils) : **fusionné** (`c0711fae`) après trois tours (les
+      corrections du troisième non relues par un quatrième), la conformité et ses corrections
+      (`796c1cd0`) ; `commandes.md` amendement 24 points 1 à 16 ; le gabarit Windows est conçu
+      sans avoir tourné : l'essai sous Windows sera son premier passage ; à suivre : l'étape
+      `command-parity` couvre `t3dd_utcp/manual`, `core-L7` lit les mêmes variables de dossiers
+      (`UNIX_/WINDOWS_FOLDER_VARIABLES`), `commandes-L6` tient la sortie ASCII sur la sortie
+      standard seule et déclare `utcp.cli.program` et `utcp.cli.inherited_variables` ;
+    - `reglages-L4` : arrêté avant le code, le design ne disait pas comment une commande
+      `setting.*` atteint le registre ; amendement en écriture (`reglages-L4a` tout de suite, un
+      lot de `t3dd_command`, puis `reglages-L4b`) ;
+    - en conformité : `ordonnanceur-L3` (graphe ; `ordonnanceur.md` amendements 12 à 19), `core-LT3` ;
+      en relecture : `scene-L3` ; DEC-235 : les lots
       de bancs passent après tous les lots du moteur, seuls `ecs-L9` et `frame-L8` avant la porte ;
     - `ordonnanceur-L2` (noyau d'exécution) : **fusionné** (`c11bfd30`) après trois tours et huit
       passages de conformité ; protocole de recherche et de sommeil écrit une fois
