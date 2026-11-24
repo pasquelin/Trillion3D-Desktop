@@ -5368,6 +5368,20 @@ statut et le bloc « Validation » ne changent pas.
 | 17 | `Query::get` vérifie l'archétype du handle mais n'applique pas les filtres de lignes (`RowsChanged`, `Enabled`) : ce qu'elle rend est la ligne, pas un verdict de filtre ; le §4 le dit | §3.7, §4 |
 | 18 | `RowsAdded<T>` ne se lit pas aux marques : c'est un paramètre de système qui lit les ajouts au journal de structure, comme les réactions (§3.6), écrit par `ecs-L6` ; d'ici là, `RowsChanged<T>` voit les lignes neuves (point 7) | §3.7, §14 |
 | 19 | vont à `ecs-L5` : les ressources dans `written_in` (le cas « seule `SimClock` avance ») et le vidage des voies différées par `abandon_step` ; vont à `ecs-L6` : les activations, `get_mut` par handle, les requêtes sur les types rangés par clé (refusées jusque-là par `ecs.query_refused`), les zones Tracy des parcours, un test sur de vrais workers de l'ordonnanceur | §14 |
+
+**Amendement 21 (2026-11-24, validé par DEC-233)** : ce que la relecture complète d'`ecs-L4` a tranché. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | la frontière entre deux pas a sa propre version : hors d'un pas, `version()` vaut la fin `E` du dernier pas, les changements immédiats (commandes de la frontière, chargements) portent `E` et vont dans un segment du journal à cette version, à eux ; `open_step` refuse une plage qui ne commence pas après `E` (`ecs.version_out_of_step`) ; le conducteur laisse donc une version entre deux pas (`frame-L3`) ; un lecteur hors du jeu lit après les commandes de la frontière (le nœud de lecture du §3.16) et garde `version()` comme curseur : il ne rate ni ne relit rien. Aucun changement ne disparaît du journal sans trou compté | §3.6, §3.9 |
+| 2 | `written_in` compte le pas comme écrit quand un enregistrement du journal n'a pas pu s'écrire pendant le pas (`log_unwritten_until` au-delà du début du pas) : jamais de « rien d'écrit » sur un vrai changement ; il s'arrête au premier enregistrement plus ancien que le pas (coût constant, DEC-080) | §3.9 |
+| 3 | la fenêtre de lecture compte les pas finis (`require_window(r, k)` garde k pas finis) ; elle est bornée comme `ecs.log.retained_ticks` (65 536 pas au plus) ; la table des segments compte dans `ecs.log.max_bytes` ; un pas seul qui dépasse `ecs.log.max_bytes` est gardé jusqu'à sa fin et compté (`log_oversized_steps`) | §3.6, §9 |
+| 4 | `reserve_rows` réserve aussi la place du journal de structure des lignes réservées : un chargeur appelle une seule réserve | §3.10, §4 |
+| 5 | `enter_node` hors d'un pas, et `StorageShare::query` (ou `QueryRun`) avec une version hors du pas ouvert ou un `since` après `version`, rendent `ecs.version_out_of_step` : la plage du pas ouvert est tenue dans `WorldCells`, lue par une part | §3.9, §4 |
+| 6 | les accès d'une requête déclarent ce qu'elle emprunte : `With<T>` et `Without<T>` ne lisent pas le magasin de `T` et ne déclarent pas de lecture (`AccessMode::Present`, qui n'entre en conflit avec rien, si `ecs-L6` en a besoin pour l'activation) ; un type déclaré deux fois l'est une fois | §3.7, §3.9 |
+| 7 | le nombre de blocs utilisés d'un archétype est tenu à jour (compteur et sommes partielles par groupe), jamais recompté à chaque appel ; `Query::get` emprunte la table des entités et les dispositions une fois, à l'ouverture de la requête, pas à chaque appel (DEC-080) | §3.7, §6 |
+| 8 | un bloc vidé puis repris remet ses marques à zéro ; une version n'est montée qu'après la dernière opération qui peut échouer (`Busy` ne marque rien) ; ce que `trim` rend du journal est compté dans `ecs.log` | §3.6, §3.10 |
+| 9 | les tests portent les noms du §12 (`rebase_loses_nothing`, `tracked_write_marks_only_changes`) ; le mot « bilan » ne reste ni dans le code ni dans un message : `written_in` dit « the step's write summary » | §12 |
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
