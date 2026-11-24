@@ -10,6 +10,8 @@
 //! calls `free_released`, off the step.
 
 use t3dd_base::{Nanos, TickIndex};
+use t3dd_reflect::value_as;
+
 use t3dd_command::{
     CallRequest, CallSource, CallTicket, InvocationId, MAIN_TRACK, Registry, Status, TopicId,
 };
@@ -20,7 +22,7 @@ use crate::commands::topics::{
     FACT_CHANGED, FILE_CHANGED, PENDING_CHANGED, PendingState, SETTING_CHANGED, Words, fact_words,
     file_words, pending_words, setting_changed_words,
 };
-use crate::decl::{FieldIndex, Source};
+use crate::decl::Source;
 use crate::registry::publish::{PublishTarget, SettingsVersion, TrackDelta};
 use crate::registry::types::{
     ClearWhat, ReplyOutcome, SettingTarget, SettingsBatch, SettingsEntry, SettingsReply,
@@ -30,9 +32,6 @@ use crate::registry::{ProfileCompiler, SettingsRegistry};
 
 /// The command that writes the file of the player or of one of its profiles.
 const USER_SAVE: &str = "setting.user.save";
-
-/// The field of `setting.user_save_delay_ms` in `FileSettings`.
-const USER_SAVE_DELAY_FIELD: FieldIndex = FieldIndex(4);
 
 /// Nanoseconds in a millisecond.
 const NS_PER_MS: u64 = 1_000_000;
@@ -79,6 +78,8 @@ pub struct SettingsService {
     listened: Listened,
     now: Nanos,
     open: bool,
+    /// The defaults of the settings of the files, read when their set is not declared.
+    defaults: FileSettings,
 }
 
 impl SettingsService {
@@ -97,6 +98,7 @@ impl SettingsService {
             listened: Listened::default(),
             now: Nanos(0),
             open: false,
+            defaults: FileSettings::default(),
         }
     }
 
@@ -135,7 +137,7 @@ impl SettingsService {
     /// S1. Past `setting.queue_capacity` waiting entries, the entry is given back: its sender
     /// tries again at a later batch.
     pub fn push(&mut self, entry: SettingsEntry) -> Result<(), SettingsEntry> {
-        let capacity = usize::try_from(self.file_settings_field(8)).unwrap_or(usize::MAX);
+        let capacity = usize::try_from(self.file_settings().queue_capacity).unwrap_or(usize::MAX);
         if self.batch.entries.len() >= capacity {
             return Err(entry);
         }
@@ -434,22 +436,16 @@ impl SettingsService {
 
     /// `setting.user_save_delay_ms`, in nanoseconds.
     fn save_delay(&self) -> u64 {
-        self.file_settings_field(USER_SAVE_DELAY_FIELD.0)
-            .saturating_mul(NS_PER_MS)
+        u64::from(self.file_settings().user_save_delay_ms).saturating_mul(NS_PER_MS)
     }
 
-    /// A field of `FileSettings` as the registry runs it; its default when the set is not
-    /// declared.
-    fn file_settings_field(&self, field: u16) -> u64 {
-        let index = FieldIndex(field);
+    /// The settings of the files as the registry runs them; their defaults when the facade
+    /// did not declare their set.
+    fn file_settings(&self) -> &FileSettings {
         self.registry
             .current(&FILE_SET, None)
-            .map_or_else(
-                || crate::decl::SettingSetValue::read(&FileSettings::default(), index),
-                |set| set.read(index),
-            )
-            .as_unsigned()
-            .unwrap_or_default()
+            .and_then(|set| value_as::<FileSettings>(set))
+            .unwrap_or(&self.defaults)
     }
 }
 

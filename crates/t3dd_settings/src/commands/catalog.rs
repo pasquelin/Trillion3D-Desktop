@@ -180,17 +180,34 @@ fn schema_document(
         if info.key_slot.is_some() {
             schema = schema.get("items").cloned().unwrap_or_else(|| json!({}));
         }
+        refine(&mut schema, info.kind.scalar);
+        // A derived default admits `"auto"`; the description and the annotations go on the
+        // whole.
+        if decl.default.is_derived() {
+            let description = schema
+                .as_object_mut()
+                .and_then(|map| map.remove("description"));
+            schema = json!({"anyOf": [schema, {"const": AUTO}]});
+            if let (Some(description), Value::Object(map)) = (description, &mut schema) {
+                map.insert("description".to_owned(), description);
+            }
+        }
         if let Value::Object(map) = &mut schema {
             if !full && let Some(line) = info.leaf.texts.doc().map(first_sentence) {
                 map.insert("description".to_owned(), Value::from(line));
             }
             annotate(map, registry, key, decl, defaults.get(name));
         }
-        if decl.default.is_derived() {
-            schema = json!({"anyOf": [schema, {"const": AUTO}]});
-        }
         defs.insert(name.to_owned(), schema);
         let reference = json!({"$ref": format!("#/$defs/{}", pointer_escaped(name))});
+        // A setting of the build is read, never written in a file.
+        let entry = match decl.takes_effect {
+            TakesEffect::Build { .. } => json!({
+                "not": {},
+                "description": "Fixed by the build: changed through the configuration of the build, never in a file."
+            }),
+            _ => reference.clone(),
+        };
         let numeric = info.kind.shape == Shape::One
             && matches!(
                 info.kind.scalar,
@@ -208,11 +225,11 @@ fn schema_document(
         }
         match decl.selects {
             Some(selects) => {
-                select.insert(name.to_owned(), reference);
+                select.insert(name.to_owned(), entry);
                 selectors.push((key, selects));
             }
             None => {
-                values.insert(name.to_owned(), reference);
+                values.insert(name.to_owned(), entry);
             }
         }
         let domain = registry
@@ -260,6 +277,55 @@ fn schema_document(
         "x-t3dd-selectors": selector_list,
         "$defs": defs
     })
+}
+
+/// The most images per second a rate holds: one per nanosecond, the rule of `Rate`.
+const RATE_WHOLE_MAX: u64 = 1_000_000_000;
+
+/// A 32-bit unsigned term of a rate, above zero, in canonical decimal (no leading zero).
+const RATE_TERM: &str = "(?:[1-9][0-9]{0,8}|[1-3][0-9]{9}|4[01][0-9]{8}|42[0-8][0-9]{7}|429[0-3][0-9]{6}|4294[0-8][0-9]{5}|42949[0-5][0-9]{4}|429496[0-6][0-9]{3}|4294967[01][0-9]{2}|42949672[0-8][0-9]|429496729[0-5])";
+
+/// The form a file gives the values whose schema the writer of the commands keeps loose: a
+/// rate is a whole number or the text of a fraction of two terms above zero; the name of a
+/// color space is a key of the engine. What stays unsaid: a fraction whose period is under a
+/// nanosecond (more than 10⁹ images per second), which the validation refuses.
+fn refine(schema: &mut Value, scalar: ScalarKind) {
+    let Value::Object(map) = schema else {
+        if let Value::Array(items) = schema {
+            for item in items {
+                refine(item, scalar);
+            }
+        }
+        return;
+    };
+    if scalar == ScalarKind::Rate && map.get("x-t3dd-kind").and_then(Value::as_str) == Some("rate")
+    {
+        *schema = json!({
+            "anyOf": [
+                {"type": "integer", "minimum": 1, "maximum": RATE_WHOLE_MAX},
+                {"type": "string", "pattern": format!("^{RATE_TERM}(?:/{RATE_TERM})?$")}
+            ],
+            "x-t3dd-kind": "rate"
+        });
+        return;
+    }
+    if scalar == ScalarKind::ColorSpace
+        && let Some(named) = map
+            .get_mut("properties")
+            .and_then(|properties| properties.get_mut("named"))
+            .and_then(Value::as_object_mut)
+    {
+        named.insert(
+            "pattern".to_owned(),
+            Value::from(format!(
+                "^[a-z][a-z0-9_]{{0,{}}}$",
+                t3dd_base::NAME_KEY_MAX_BYTES - 1
+            )),
+        );
+    }
+    for value in map.values_mut() {
+        refine(value, scalar);
+    }
 }
 
 /// The schema of the field at `path` of the set `set`, from the schema of the set.
@@ -532,19 +598,22 @@ pub fn settings_manual(catalog: &SettingsCatalog) -> String {
                 continue;
             };
             let plain = plain_schema(schema);
-            let text = |key: &str| plain.get(key).and_then(Value::as_str).unwrap_or("—");
+            let field = |key: &str| schema.get(key).or_else(|| plain.get(key));
+            let text = |key: &str| field(key).and_then(Value::as_str).unwrap_or("—");
             out.push_str(&format!(
                 "| `{name}` | {} | {} | {} | {} | {} | {} | {} |\n",
                 type_text(plain),
-                code(plain.get("x-t3dd-default")),
+                match field("x-t3dd-default").and_then(Value::as_str) {
+                    Some(AUTO) => format!("rule on {}", list_text(field("x-t3dd-default-reads"))),
+                    _ => code(field("x-t3dd-default")),
+                },
                 text("x-t3dd-unit"),
                 text("x-t3dd-scope"),
-                list_text(plain.get("x-t3dd-sources")),
+                list_text(field("x-t3dd-sources")),
                 text("x-t3dd-writer"),
-                effect_text(plain.get("x-t3dd-takes-effect")),
+                effect_text(field("x-t3dd-takes-effect")),
             ));
-            let description = plain
-                .get("description")
+            let description = field("description")
                 .and_then(Value::as_str)
                 .unwrap_or("No description.");
             notes.push_str(&format!(

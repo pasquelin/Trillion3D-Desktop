@@ -34,7 +34,8 @@ pub struct DemoSettings {
     /// A count.
     #[reflect(range(0..=100), unit = "count(items)")]
     #[setting(default = 4, machine = none, origin = "reasoning: a test",
-              sources = "project, user, session", writer = player)]
+              sources = "project, user, session", writer = player,
+              renamed_from = ["demo.amount"])]
     pub count: u32,
 
     /// A ratio.
@@ -660,4 +661,143 @@ fn service_emits_changes_and_keeps_player_files_to_write() {
     let generation = service.user_generation(Some(profile("player")));
     service.user_saved(Some(profile("player")), generation, true);
     assert!(service.user_saves().is_empty());
+}
+
+/// A path of the project.
+fn project_path(relative: &str) -> t3dd_command::StoragePath {
+    match t3dd_command::StoragePath::new(t3dd_command::StorageRoot::Project, relative) {
+        Some(path) => path,
+        None => panic!("{relative} is a path"),
+    }
+}
+
+/// `text` written at `path` of `storage`.
+fn put(storage: &t3dd_command::MemoryStorage, path: &t3dd_command::StoragePath, text: &str) {
+    use t3dd_command::StorageBackend as _;
+    if let Err(error) = storage.write(path, text.as_bytes()) {
+        panic!("{}: {error:?}", path.to_text());
+    }
+}
+
+#[test]
+fn file_work_migrates_and_merges_on_the_storage() {
+    use t3dd_settings::commands::{merge_files, migrate_file};
+    use t3dd_settings::file::FileLimits;
+
+    let registry = registry(FactSet::new());
+    let storage = t3dd_command::MemoryStorage::new();
+    let limits = FileLimits::default();
+    // The file of the player, in every build: a former name renamed, an unknown one dropped
+    // with its value.
+    let player = project_path("settings/player.json");
+    put(
+        &storage,
+        &player,
+        "{\n  \"format\": \"t3dd.settings.v1\",\n  \"values\": {\n    \"demo.amount\": 3,\n    \"demo.gone\": 1\n  }\n}\n",
+    );
+    let mut calls = t3dd_command::StorageCalls::immediate(&storage);
+    let migrated = match migrate_file(&mut calls, &player, registry.decl_index(), &limits) {
+        Ok(migrated) => migrated,
+        Err(error) => panic!("the file of the player migrates: {error}"),
+    };
+    assert!(
+        migrated.text.contains("\"demo.count\": 3"),
+        "{}",
+        migrated.text
+    );
+    assert!(!migrated.text.contains("demo.gone"));
+    assert_eq!(migrated.report.renamed.len(), 1);
+    assert_eq!(&*migrated.report.dropped[0].name, "demo.gone");
+    assert_eq!(&*migrated.report.dropped[0].value, "1");
+    // A file that is not there, and a file of an unknown form, are refused.
+    let absent = project_path("settings/absent.json");
+    assert!(migrate_file(&mut calls, &absent, registry.decl_index(), &limits).is_err());
+    let other = project_path("settings/notes.txt");
+    put(&storage, &other, "notes");
+    let Err(error) = migrate_file(&mut calls, &other, registry.decl_index(), &limits) else {
+        panic!("a file neither TOML nor JSON is refused");
+    };
+    assert_eq!(error.code(), t3dd_settings::codes::FILE_FORMAT_UNKNOWN);
+    // Three versions of a file of the author: two disjoint changes merge without conflict; a
+    // build without the files of the author refuses.
+    let [base, ours, theirs] =
+        ["base", "ours", "theirs"].map(|name| project_path(&format!("settings/{name}.toml")));
+    let head = "format = \"t3dd.settings.v1\"\n\n[values]\n";
+    put(
+        &storage,
+        &base,
+        &format!("{head}\"demo.count\" = 4\n\"demo.ratio\" = 0.5\n"),
+    );
+    put(
+        &storage,
+        &ours,
+        &format!("{head}\"demo.count\" = 6\n\"demo.ratio\" = 0.5\n"),
+    );
+    put(
+        &storage,
+        &theirs,
+        &format!("{head}\"demo.count\" = 4\n\"demo.ratio\" = 0.75\n"),
+    );
+    let merged = merge_files(&mut calls, [&base, &ours, &theirs], &limits);
+    #[cfg(feature = "author-files")]
+    {
+        let Ok(merged) = merged else {
+            panic!("the three versions merge: {merged:?}");
+        };
+        assert!(merged.conflicts.is_empty());
+        assert!(merged.text.contains("\"demo.count\" = 6"));
+        assert!(merged.text.contains("\"demo.ratio\" = 0.75"));
+        assert_eq!(
+            merged.ours_content,
+            t3dd_collections::ContentHash::of(
+                format!("{head}\"demo.count\" = 6\n\"demo.ratio\" = 0.5\n").as_bytes()
+            )
+        );
+        let toml = project_path("settings/old.toml");
+        put(&storage, &toml, "[values]\n\"demo.amount\" = 2\n");
+        let Ok(migrated) = migrate_file(&mut calls, &toml, registry.decl_index(), &limits) else {
+            panic!("the file of the author migrates");
+        };
+        assert!(migrated.text.contains("format = \"t3dd.settings.v1\""));
+        assert!(migrated.text.contains("\"demo.count\" = 2"));
+    }
+    #[cfg(not(feature = "author-files"))]
+    {
+        let Err(error) = merged else {
+            panic!("a build without the files of the author merges none");
+        };
+        assert_eq!(error.code(), t3dd_settings::codes::AUTHOR_FILES_ABSENT);
+    }
+}
+
+#[test]
+fn service_writes_a_profile_the_registry_posed() {
+    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
+    let commands = command_registry(&settings);
+    let mut registry =
+        registry(FactSet::new().with("platform.a11y.text_scale", FactValue::Float(1.5)));
+    follow(&mut registry, true, "");
+    assert!(registry.user_create(profile("player")).is_ok());
+    let compiler = registry.profile_compiler();
+    let mut service = SettingsService::new(registry, compiler, CallSource::interface(5));
+    service.begin_lot(Nanos(10), &commands);
+    // Turning the following off poses the values of the moment: the profile's file is to
+    // be written, though the write named the session.
+    let _ = service.apply(
+        1,
+        SettingsEntry::Write(write_named(
+            "setting.user.follow_platform@user:player",
+            SettingValue::Bool(false),
+            Source::Session,
+        )),
+    );
+    let _ = service.close_pass(&commands);
+    assert!(
+        service
+            .user_saves()
+            .iter()
+            .any(|save| save.profile == Some(profile("player"))),
+        "{:?}",
+        service.user_saves()
+    );
 }
