@@ -286,7 +286,7 @@ impl Document {
     }
 
     /// Counts `count` steps of a walk — one per turn of its loops — for the tests.
-    fn steps_of(&self, count: usize) {
+    pub(crate) fn steps_of(&self, count: usize) {
         for _ in 0..count {
             self.step();
         }

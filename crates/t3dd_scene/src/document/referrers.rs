@@ -66,19 +66,16 @@ impl Referrers {
 
     /// The value of type `key` of the object `owner` names `target`, once more.
     pub(crate) fn add(&mut self, target: StableId, owner: u32, key: ComponentKey) {
-        let head = self.heads.get(&target).copied().unwrap_or(NONE);
-        let value = self
-            .values
-            .get(&(owner, key.raw()))
-            .copied()
-            .unwrap_or(NONE);
+        // One lookup in each table: the first link of each list, then the new one in its place.
+        let head = self.heads.entry(target).or_insert(NONE);
+        let value = self.values.entry((owner, key.raw())).or_insert(NONE);
         let link = Referrer {
             target,
             owner,
             key,
             prev: NONE,
-            next: head,
-            value_next: value,
+            next: *head,
+            value_next: *value,
         };
         let at = match self.links.get_mut(self.free as usize) {
             Some(free) => {
@@ -92,16 +89,16 @@ impl Referrers {
                 to_u32(self.links.len() - 1)
             }
         };
-        if let Some(next) = self.links.get_mut(head as usize) {
+        if let Some(next) = self.links.get_mut(link.next as usize) {
             next.prev = at;
         }
-        self.heads.insert(target, at);
-        self.values.insert((owner, key.raw()), at);
+        *head = at;
+        *value = at;
     }
 
     /// Forgets every reference of the value of type `key` of the object `owner`; the count of
     /// them, the steps of the walk.
-    pub(crate) fn forget(&mut self, owner: u32, key: ComponentKey) -> u64 {
+    pub(crate) fn forget(&mut self, owner: u32, key: ComponentKey) -> usize {
         let Some(mut at) = self.values.remove(&(owner, key.raw())) else {
             return 0;
         };
@@ -121,10 +118,9 @@ impl Referrers {
             if let Some(next) = self.links.get_mut(link.next as usize) {
                 next.prev = link.prev;
             }
+            // A free link is reached by the free list only; `add` writes it whole.
             if let Some(freed) = self.links.get_mut(at as usize) {
                 freed.value_next = self.free;
-                freed.prev = NONE;
-                freed.next = NONE;
             }
             self.free = at;
             at = link.value_next;
@@ -139,11 +135,6 @@ impl Referrers {
             each(link.owner, link.key);
             at = link.next;
         }
-    }
-
-    /// Whether some value names `target`.
-    pub(crate) fn is_named(&self, target: StableId) -> bool {
-        self.heads.contains_key(&target)
     }
 }
 
@@ -165,9 +156,7 @@ impl Document {
     /// the index, never a walk of the value.
     pub(crate) fn forget(&mut self, owner: u32, key: ComponentKey) {
         let steps = self.referrers.forget(owner, key);
-        for _ in 0..steps {
-            self.step();
-        }
+        self.steps_of(steps);
     }
 
     /// Builds the references again from every value of the document: after a reading.

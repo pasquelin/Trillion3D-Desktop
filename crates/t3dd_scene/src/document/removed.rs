@@ -442,12 +442,9 @@ impl Document {
     /// objects removed: read in the index of the references, then only the values found there
     /// walked for their fields, never the values of the document.
     fn dangling_to(&mut self, removed: &mut Removed) {
-        // Nothing names the objects removed: nothing to look for, nothing written.
-        if !removed
-            .objects
-            .iter()
-            .any(|object| self.referrers.is_named(object.id))
-        {
+        // No value names anything: nothing to look for. Otherwise one lookup per object
+        // removed, and an object nothing names writes nothing.
+        if self.referrers.named() == 0 {
             return;
         }
         let mut referring = core::mem::take(&mut self.work.referring);

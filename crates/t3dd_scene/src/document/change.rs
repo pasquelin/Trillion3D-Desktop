@@ -264,8 +264,8 @@ impl Document {
     /// (`None`: first), in order, with order keys made for that place; the objects under them
     /// keep theirs. All or nothing: a subtree that holds an object read only, a value whose
     /// type does not copy, an identity drawn that is already an object, or a place without
-    /// room for the keys (`scene.order_anchor_invalid`: `order_key_for` makes room) refuse the
-    /// copy before anything is added.
+    /// room for the keys (`scene.order_anchor_invalid`: `order_key_for` makes room), or a table
+    /// without room for every copy, refuse the copy before anything is added.
     pub fn copy_subtrees(
         &mut self,
         sources: &[ObjectSlot],
@@ -1037,6 +1037,10 @@ impl Document {
         if !fits {
             return Err(DocumentError::OrderAnchor);
         }
+        // The room for every copy, checked once: nothing is added when the table is full.
+        if !self.has_room(work.subtree.len()) {
+            return Err(DocumentError::Ecs(EcsError::Full));
+        }
         work.new_ids.clear();
         for &at in &work.subtree {
             let Some(record) = self.records.get(at as usize) else {
@@ -1085,7 +1089,7 @@ impl Document {
                 // with identities drawn in increasing order: each one sorts after the last.
                 (record.order, self.last_child_of(under))
             };
-            let copy = self.insert_record(new_id, under, name, order, after)?;
+            let copy = self.place_record(new_id, under, (name, order), after);
             let copy_at = copy.raw().index();
             if is_top {
                 after_top = copy_at;
