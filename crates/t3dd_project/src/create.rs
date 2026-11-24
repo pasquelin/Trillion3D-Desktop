@@ -58,8 +58,11 @@ const STAGING_LOCK_SUFFIX: &str = ".lock";
 const APART_NAME_HASH_BYTES: usize = 8;
 
 /// How many times a creation opens its lock file again when the path no longer names the
-/// file it opened: each time means that another creation of the same game ended meanwhile,
-/// so that running out of tries means creations of that game keep starting and ending.
+/// file it opened, or when the opening is refused while a creation that ends removes it:
+/// each time means that another creation of the same game ended meanwhile, so that running
+/// out of tries means creations of that game keep starting and ending. On Windows, it also
+/// bounds the openings denied (an access denied): when every one was, the place counts as
+/// one that cannot be written, and the copy goes apart.
 const LOCK_REOPEN_TRIES: u32 = 8;
 
 /// The bit of a Windows sharing mode that lets other handles read (`FILE_SHARE_READ`).
@@ -342,9 +345,10 @@ impl ClaimError {
 enum Opening {
     /// The lock file, open.
     Open(File),
-    /// Refused while a creation that ends removes it: it is opened again. The refusal, when
-    /// it may also mean that the place cannot be written (an access denied on Windows).
-    Removing(Option<EngineError>),
+    /// Refused while a creation that ends removes it: it is opened again. The system's
+    /// refusal, when it may also mean that the place cannot be written (an access denied on
+    /// Windows).
+    Removing(Option<std::io::Error>),
 }
 
 /// Opens the lock file at `lock_path`, made when missing; on Windows, without letting it be
@@ -363,13 +367,13 @@ fn open_lock_file(lock_path: &Path) -> Result<Opening, ClaimError> {
         Err(error) => {
             let code = error.raw_os_error();
             if code.is_some_and(|code| REMOVAL_REFUSALS.contains(&code)) {
-                return Ok(Opening::Removing(None));
-            }
-            let refused = io_failed("create", lock_path, &error);
-            if code.is_some_and(|code| REMOVAL_DENIALS.contains(&code)) {
-                Ok(Opening::Removing(Some(refused)))
+                Ok(Opening::Removing(None))
+            } else if code.is_some_and(|code| REMOVAL_DENIALS.contains(&code)) {
+                Ok(Opening::Removing(Some(error)))
             } else {
-                Err(ClaimError::Unwritable(refused))
+                Err(ClaimError::Unwritable(io_failed(
+                    "create", lock_path, &error,
+                )))
             }
         }
     }
@@ -482,12 +486,20 @@ fn hold_place(
             }
         };
         only_denied = false;
-        let taken = match lock_answer(try_lock(&file), lock_path) {
+        let answer = try_lock(&file);
+        // Removed when no other creation can hold it: on a system that never keeps a lock,
+        // or on Windows, which refuses to remove a file another one holds open. A failure
+        // that may pass (`ENOLCK` on a network share) says nothing of the others.
+        let removable = cfg!(windows)
+            || matches!(
+                &answer,
+                Err(TryLockError::Error(error)) if error.kind() == std::io::ErrorKind::Unsupported
+            );
+        let taken = match lock_answer(answer, lock_path) {
             Ok(taken) => taken,
             Err(error) => {
-                // A file system that keeps no lock: no creation holds this file, which is
-                // not left behind.
-                if matches!(error, ClaimError::Unwritable(_)) {
+                // A file system that keeps no lock: the file is not left behind.
+                if removable && matches!(error, ClaimError::Unwritable(_)) {
                     let_go(file, lock_path);
                 }
                 return Err(error);
@@ -505,7 +517,9 @@ fn hold_place(
     match denied {
         // Denied at every opening: a place that cannot be written, more likely than a
         // removal that never ends.
-        Some(refusal) if only_denied => Err(ClaimError::Unwritable(refusal)),
+        Some(refusal) if only_denied => Err(ClaimError::Unwritable(io_failed(
+            "create", lock_path, &refusal,
+        ))),
         _ => Err(ClaimError::Stopped(creation_running(path))),
     }
 }
@@ -920,9 +934,8 @@ mod tests {
     }
 
     /// The refusal of an opening that an access denied gives on Windows.
-    fn denied(lock: &Path) -> EngineError {
-        let error = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
-        io_failed("create", lock, &error)
+    fn denied() -> std::io::Error {
+        std::io::Error::from(std::io::ErrorKind::PermissionDenied)
     }
 
     /// The device and the file number of `file`.
@@ -1024,7 +1037,7 @@ mod tests {
         let mut open = |at: &Path| -> Result<Opening, ClaimError> {
             openings += 1;
             if openings == 1 {
-                Ok(Opening::Removing(Some(denied(at))))
+                Ok(Opening::Removing(Some(denied())))
             } else {
                 open_lock_file(at)
             }
@@ -1039,9 +1052,9 @@ mod tests {
     fn a_place_denied_at_every_opening_cannot_be_written() -> Outcome {
         let (_place, copy, lock) = Place::new("denied")?;
         let mut openings = 0;
-        let mut open = |at: &Path| -> Result<Opening, ClaimError> {
+        let mut open = |_: &Path| -> Result<Opening, ClaimError> {
             openings += 1;
-            Ok(Opening::Removing(Some(denied(at))))
+            Ok(Opening::Removing(Some(denied())))
         };
         let refused = hold_place(&copy, &lock, &mut open, &File::try_lock)
             .err()
@@ -1065,6 +1078,28 @@ mod tests {
             .ok_or("the system keeps no lock")?;
         assert!(matches!(refused, ClaimError::Unwritable(_)));
         assert!(!lock.exists(), "the lock file is left behind");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_file_that_another_creation_may_hold_is_left_on_a_passing_failure() -> Outcome {
+        // A failure that may pass (no lock available for a while, on a network share) says
+        // nothing of the file: another creation may hold it.
+        for &code in NO_LOCK_ERRORS {
+            let (_place, copy, lock) = Place::new(&format!("passing-failure-{code}"))?;
+            let refuse = |_: &File| -> Result<(), TryLockError> {
+                Err(TryLockError::Error(std::io::Error::from_raw_os_error(code)))
+            };
+            let refused = hold_place(&copy, &lock, &mut open_lock_file, &refuse)
+                .err()
+                .ok_or("no lock available")?;
+            assert!(matches!(refused, ClaimError::Unwritable(_)));
+            assert!(
+                lock.exists(),
+                "the lock file of another creation is removed"
+            );
+        }
         Ok(())
     }
 
