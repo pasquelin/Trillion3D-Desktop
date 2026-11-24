@@ -205,6 +205,8 @@ fn tracks_boundaries_share_nothing() -> Outcome {
             tick: TickIndex(1),
             waiting: &mut waiting,
             ids: &mut first.commands.ids,
+            record: &mut registry.open_global_record(),
+            deadline: t3dd_base::Nanos(u64::MAX),
         },
     );
     assert_eq!(report.applied, 1);

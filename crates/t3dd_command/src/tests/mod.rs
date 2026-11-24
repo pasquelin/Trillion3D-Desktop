@@ -11,6 +11,7 @@ mod boundary;
 mod catalog;
 mod events;
 mod gate;
+mod global_service;
 mod history;
 mod jobs;
 mod lot;

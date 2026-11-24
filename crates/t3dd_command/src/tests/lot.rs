@@ -1553,6 +1553,8 @@ fn global_job_end_applied_in_the_service_lot() -> Outcome {
                 tick: TickIndex(0),
                 waiting: &mut waiting,
                 ids: &mut track.commands.ids,
+                record: &mut registry.open_global_record(),
+                deadline: t3dd_base::Nanos(u64::MAX),
             },
         );
         assert_eq!(track.world.value, value);
