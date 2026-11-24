@@ -4311,6 +4311,7 @@ le bloc « Validation » ne changent pas.
 | 10 | **§3.15 et §5, ce qui remplace « les écritures de réglages déposent une entrée qu'exécute S1 »** : les commandes de réglages s'exécutent à S2, comme les autres commandes globales, dans l'ordre total de la piste principale ; S1 n'applique que les entrées qui ne viennent d'aucune commande (faits, cibles rechargées). La ligne « registre des réglages » du tableau du §3.15 devient : écrit par S1 puis S2, l'un après l'autre, dans une même passe, sur l'état que le lot prête ; un écrivain à chaque instant | §3.15, §5 |
 | 11 | réexportés de `lib.rs` : `published`, `Prepared`, `PrepareFn` ; et le classement de la recherche (`SearchIndex`, `Hit`, `FIELDS`), pour que `setting.search` classe ses réglages par le même code que `command.search` (une seule recherche dans le moteur, DEC-072) | §4 |
 | 12 | **Lot neuf `commandes-L11`** (§14, `docs/plan/P1-lots.md` §1.2), qui fait les points 1 à 11 | §14 |
+| 13 | le rédacteur de schémas (`schema_of`, `src/schema.rs`) écrit le `default` de chaque champ qui en a un (d'après la valeur par défaut déclarée de l'argument) : le catalogue, MCP, UTCP et OpenAPI montrent les défauts (REG-9, PIL-7) ; fait par `commandes-L11`, qui touche aussi `src/schema.rs` | §3.12, §14 |
 
 Esquisses :
 
