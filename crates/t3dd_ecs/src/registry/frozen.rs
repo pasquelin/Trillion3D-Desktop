@@ -7,7 +7,7 @@ use core::any::TypeId;
 
 use t3dd_base::{NameKey, is_name_segment};
 use t3dd_collections::FastMap;
-use t3dd_reflect::{Reflect, TypeKind, check_bounds};
+use t3dd_reflect::{Reflect, TypeKind, check_bounds_keeping_infinities};
 
 use crate::identity::IDENTITY_TYPES;
 use crate::registry::decl::{Component, ComponentDecl, ComponentSet, Role, Storage, Tracking};
@@ -314,7 +314,9 @@ impl FrozenTypes {
     }
 }
 
-/// Checks the bounds of every field of `value`, nested composites included.
+/// Checks the bounds of every field of `value`, nested composites included. An infinity a
+/// float field holds is kept wherever its ranges hold it: a value read from a scene keeps
+/// its infinities in the world (docs/design/ecs.md, amendment 18, point 5).
 pub(crate) fn check_value_bounds(value: &dyn Reflect) -> Result<(), EcsError> {
     let desc = value.type_desc();
     let fields = match desc.kind {
@@ -327,8 +329,91 @@ pub(crate) fn check_value_bounds(value: &dyn Reflect) -> Result<(), EcsError> {
     };
     for (rank, field) in fields.iter().enumerate() {
         if let Some(inner) = value.field(rank) {
-            check_bounds(field, inner)?;
+            check_bounds_keeping_infinities(field, inner)?;
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_reflect::{
+        NameRule, ReflectError, ReflectReader, TextSpan, UnknownFields, ValueEvent, value_as,
+    };
+
+    use crate::{
+        Component, ComponentDecl, ComponentSet, EcsError, EcsFacts, EcsRules, ReflectedValues,
+        TypeRegistry, World,
+    };
+
+    /// A light: a reach without a range, a level within one.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "glow.light")]
+    struct Light {
+        reach: f32,
+        #[reflect(range(0.0..=1.0))]
+        level: f64,
+    }
+
+    impl Component for Light {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Light>();
+    }
+
+    static GLOW_TYPES: ComponentSet = ComponentSet {
+        module: "glow",
+        components: &[Light::DECL],
+    };
+
+    /// A world of the module `glow`, on a machine of a cache of 128 KiB.
+    fn glow_world() -> Result<World, EcsError> {
+        let mut registry = TypeRegistry::new();
+        registry.declare(&GLOW_TYPES);
+        let facts = EcsFacts {
+            l1d_bytes: Some(128 * 1024),
+            page_bytes: 4 * 1024,
+            allowed_bytes: 16 << 30,
+            returns_to_system: true,
+            memory_budget_bytes: 8 << 30,
+            max_backlog_ticks: 16,
+        };
+        World::new(&registry.freeze()?, &EcsRules::with_rules(facts))
+    }
+
+    #[test]
+    fn a_value_read_from_a_scene_keeps_its_infinities_in_the_world()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // docs/design/ecs.md, amendment 18, point 5: `reach = -inf`, as a scene reads it.
+        let mut read = Light::default();
+        let mut reader = ReflectReader::new(&mut read, UnknownFields::Refuse, NameRule::Intern);
+        for event in [
+            ValueEvent::TableStart,
+            ValueEvent::Key("reach"),
+            ValueEvent::Float(f64::NEG_INFINITY),
+            ValueEvent::TableEnd,
+        ] {
+            reader.push(event, TextSpan::NONE)?;
+        }
+        reader.finish()?;
+        let mut world = glow_world()?;
+        let key = world.types().key_of::<Light>().ok_or("the light")?;
+        let entity = world.create_now(&mut ReflectedValues(&[]))?;
+        world.insert_reflected(entity, key, &read)?;
+        let kept = {
+            let kept = world.read_reflected(entity, key)?;
+            value_as::<Light>(&*kept).copied()
+        };
+        assert_eq!(kept.map(|light| light.reach), Some(f32::NEG_INFINITY));
+        // A range that does not hold the infinity refuses it, and the light stays as it was.
+        let beyond = Light {
+            reach: 1.0,
+            level: f64::INFINITY,
+        };
+        assert_eq!(
+            world.insert_reflected(entity, key, &beyond),
+            Err(EcsError::Reflect(ReflectError::OutOfRange))
+        );
+        let kept = world.read_reflected(entity, key)?;
+        assert_eq!(value_as::<Light>(&*kept).copied(), Some(read));
+        Ok(())
+    }
 }

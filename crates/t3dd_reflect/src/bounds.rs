@@ -105,17 +105,37 @@ impl Ranges {
     }
 
     /// The value a float field of `bits` keeps of `value`, checked: finite, and for 32
-    /// bits, narrowed first, then compared to bounds narrowed the same way.
+    /// bits, narrowed first, then compared to bounds narrowed the same way. Written by path
+    /// and given as JSON, which has no infinity.
     pub(crate) fn check_float(self, bits: u8, value: f64) -> Result<FloatValue, Refusal> {
+        self.check_width(bits, value, Infinities::Refused)
+    }
+
+    /// The same, an infinity given as such kept: read from a document that writes one (a
+    /// scene), and put into the world from it. A range of the field, or of a wrapper around
+    /// it, that does not hold the infinity refuses it; a finite float past the width of its
+    /// field is no infinity, and stays refused; NaN stays refused.
+    pub(crate) fn check_infinity(self, bits: u8, value: f64) -> Result<FloatValue, Refusal> {
+        self.check_width(bits, value, Infinities::Kept)
+    }
+
+    /// The checks of `check_float` and `check_infinity`, infinities refused or kept.
+    fn check_width(
+        self,
+        bits: u8,
+        value: f64,
+        infinities: Infinities,
+    ) -> Result<FloatValue, Refusal> {
         let out_of_width = |max: f64| {
             Refusal::new(
                 ReflectError::OutOfRange,
                 Admitted::Range(NumericRange::Float { min: -max, max }),
             )
         };
+        let kept_infinity = infinities == Infinities::Kept && value.is_infinite();
         if bits == BITS_32 {
             let narrow = narrow_to_f32(value);
-            if !narrow.is_finite() {
+            if !narrow.is_finite() && !kept_infinity {
                 return Err(out_of_width(f64::from(f32::MAX)));
             }
             let ranges = Self {
@@ -125,13 +145,22 @@ impl Ranges {
             ranges.check(|range| range.contains_float(f64::from(narrow)))?;
             Ok(FloatValue::Narrow(narrow))
         } else {
-            if !value.is_finite() {
+            if !value.is_finite() && !kept_infinity {
                 return Err(out_of_width(f64::MAX));
             }
             self.check(|range| range.contains_float(value))?;
             Ok(FloatValue::Wide(value))
         }
     }
+}
+
+/// What a check does with an infinity given as such.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Infinities {
+    /// Refused: a write by path, a value given as JSON.
+    Refused,
+    /// Kept, if the ranges hold it: a value read from a scene, and put into the world.
+    Kept,
 }
 
 /// The value a float field keeps.
@@ -201,10 +230,36 @@ pub(crate) fn check_text(
 /// Checks `value` against the bounds of `field`, and every field of a composite inside it
 /// against its own bounds. Allocates nothing: the walk recurses on the stack, and a
 /// pattern is compiled there once for the texts that follow it.
+///
+/// A float that is not finite is refused: this is the check of a write by path and of a
+/// value given as JSON, which has no infinity.
 pub fn check_bounds(field: &FieldDesc, value: &dyn Reflect) -> Result<(), ReflectError> {
+    check_bounds_of(field, value, Infinities::Refused)
+}
+
+/// The same check, an infinity kept wherever the ranges hold it: what a value read from a
+/// scene, which keeps its infinities, is checked with on its way into the world. NaN and a
+/// position in the world that is not finite stay refused.
+pub fn check_bounds_keeping_infinities(
+    field: &FieldDesc,
+    value: &dyn Reflect,
+) -> Result<(), ReflectError> {
+    check_bounds_of(field, value, Infinities::Kept)
+}
+
+/// `check_bounds`, with infinities refused or kept.
+fn check_bounds_of(
+    field: &FieldDesc,
+    value: &dyn Reflect,
+    infinities: Infinities,
+) -> Result<(), ReflectError> {
     let mut patterns = KeptPatterns::default();
-    check_value(Bounds::of_field(field, None), value, &mut patterns)
-        .map_err(|refusal| refusal.error)
+    check_value(
+        Bounds::of_field(field, None, infinities),
+        value,
+        &mut patterns,
+    )
+    .map_err(|refusal| refusal.error)
 }
 
 /// The bounds that apply to one value.
@@ -216,15 +271,18 @@ struct Bounds {
     pattern: Option<&'static str>,
     /// The refinement of the scalars of the value (`text_key`).
     refinement: ValueKind,
+    /// What an infinity given as such meets.
+    infinities: Infinities,
 }
 
 impl Bounds {
-    fn of_field(field: &FieldDesc, outer: Option<NumericRange>) -> Self {
+    fn of_field(field: &FieldDesc, outer: Option<NumericRange>, infinities: Infinities) -> Self {
         Self {
             ranges: Ranges::of(Some(field), outer),
             length: field.length,
             pattern: field.pattern,
             refinement: field.item_kind,
+            infinities,
         }
     }
 }
@@ -268,19 +326,21 @@ fn check_value(
         (TypeKind::Opaque, kind) => check_scalars(bounds, kind, value, patterns),
         (TypeKind::Tuple, _) if desc.is_wrapper() => match (desc.fields.first(), value.field(0)) {
             (Some(field), Some(inner)) => check_value(
-                Bounds::of_field(field, bounds.ranges.entering_wrapper()),
+                Bounds::of_field(field, bounds.ranges.entering_wrapper(), bounds.infinities),
                 inner,
                 patterns,
             ),
             _ => Ok(()),
         },
-        (TypeKind::Struct | TypeKind::Tuple, _) => check_fields(desc.fields, value, patterns),
+        (TypeKind::Struct | TypeKind::Tuple, _) => {
+            check_fields(desc.fields, value, bounds.infinities, patterns)
+        }
         (TypeKind::Enum, _) => {
             let fields = value
                 .variant_rank()
                 .and_then(|rank| desc.variants.get(rank))
                 .map_or(&[][..], |variant| variant.fields);
-            check_fields(fields, value, patterns)
+            check_fields(fields, value, bounds.infinities, patterns)
         }
     }
 }
@@ -307,11 +367,12 @@ fn check_scalars(
 fn check_fields(
     fields: &'static [FieldDesc],
     value: &dyn Reflect,
+    infinities: Infinities,
     patterns: &mut KeptPatterns,
 ) -> Result<(), Refusal> {
     for (rank, field) in fields.iter().enumerate() {
         if let Some(child) = value.field(rank) {
-            check_value(Bounds::of_field(field, None), child, patterns)?;
+            check_value(Bounds::of_field(field, None, infinities), child, patterns)?;
         }
     }
     Ok(())
@@ -352,8 +413,11 @@ impl ScalarCheck<'_> {
     }
 
     fn check_float_value(&mut self, value: f64, bits: u8) {
-        let checked = self.bounds.ranges.check_float(bits, value).map(|_| ());
-        self.record(checked);
+        let checked = self
+            .bounds
+            .ranges
+            .check_width(bits, value, self.bounds.infinities);
+        self.record(checked.map(|_| ()));
     }
 }
 
@@ -386,8 +450,10 @@ impl ValueVisitor for ScalarCheck<'_> {
     fn stable_id(&mut self, _value: StableId) {}
     fn entity(&mut self, _value: RawHandle) {}
     fn world_position(&mut self, value: [f64; 3]) {
+        // A position in the world stays finite, whatever its field may hold.
         for coordinate in value {
-            self.check_float_value(coordinate, BITS_64);
+            let checked = self.bounds.ranges.check_float(BITS_64, coordinate);
+            self.record(checked.map(|_| ()));
         }
     }
     fn asset_ref(&mut self, _value: AssetId) {}
@@ -426,6 +492,7 @@ mod tests {
                 length: Some(LengthRange { min: 0, max: 3 }),
                 pattern: Some("^a"),
                 refinement: ValueKind::Text,
+                infinities: Infinities::Refused,
             },
             kind: ValueKind::Text,
             patterns: &mut searches,
@@ -504,6 +571,37 @@ mod tests {
                 .check_float(BITS_32, 1e39)
                 .map_err(|refusal| refusal.error),
             Err(ReflectError::OutOfRange)
+        );
+        // An infinity given as such is kept at either width, unless a range leaves it out; a
+        // finite float past 32 bits is no infinity; NaN stays refused.
+        for bits in [BITS_32, BITS_64] {
+            for infinity in [f64::INFINITY, f64::NEG_INFINITY] {
+                let kept = Ranges::default().check_infinity(bits, infinity);
+                assert!(
+                    matches!(kept, Ok(FloatValue::Narrow(value)) if f64::from(value) == infinity)
+                        || matches!(kept, Ok(FloatValue::Wide(value)) if value == infinity),
+                    "{bits} {infinity}"
+                );
+                assert_eq!(
+                    ranges
+                        .check_infinity(bits, infinity)
+                        .map_err(|refusal| refusal.error),
+                    Err(ReflectError::OutOfRange)
+                );
+            }
+            assert!(Ranges::default().check_infinity(bits, f64::NAN).is_err());
+        }
+        assert!(Ranges::default().check_infinity(BITS_32, 1e39).is_err());
+        let open_above = Ranges {
+            field: Some(NumericRange::Float {
+                min: 0.0,
+                max: f64::INFINITY,
+            }),
+            outer: None,
+        };
+        assert_eq!(
+            open_above.check_infinity(BITS_32, f64::INFINITY),
+            Ok(FloatValue::Narrow(f32::INFINITY))
         );
         let wrapped = Ranges {
             field: Some(NumericRange::Unsigned { min: 0, max: 100 }),
