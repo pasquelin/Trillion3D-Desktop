@@ -38,13 +38,15 @@ rollback = ["t3dd_ecs/rollback", "t3dd_command/rollback"]
 # tracks of a group), the world a group checks, and the versions of the settings a dated
 # queue holds. The conductor (frame-L2): the scheduler its lots run on, the record of calls
 # whose global ring the main service lot carries (and, with it, the two options of the
-# commands forwarded, frame.md amendment 2), and the zones of the profiler. Each later lot
-# adds what it uses (DEC-234).
+# commands forwarded, frame.md amendment 2), the zones of the profiler, and the journal,
+# which says what the conductor decides for a track (frame.md amendment 8, point 9). Each
+# later lot adds what it uses (DEC-234).
 [dependencies]
 t3dd_base = { path = "../t3dd_base" }
 t3dd_collections = { path = "../t3dd_collections" }
 t3dd_command = { path = "../t3dd_command" }
 t3dd_ecs = { path = "../t3dd_ecs" }
+t3dd_journal = { path = "../t3dd_journal" }
 t3dd_profiling = { path = "../t3dd_profiling" }
 t3dd_settings = { path = "../t3dd_settings" }
 t3dd_tasks = { path = "../t3dd_tasks" }

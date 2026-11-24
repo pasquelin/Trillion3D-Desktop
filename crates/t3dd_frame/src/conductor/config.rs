@@ -107,6 +107,21 @@ impl FrameSettings {
         limits
     }
 
+    /// In lockstep, `max_pending_ticks` of a track at `rate` raised to its steps per image:
+    /// the value asked and the value taken, when it is raised; what the journal says when the
+    /// track is added (`frame.md` amendment 8, point 9).
+    pub fn lockstep_raise(&self, rate: Rate, output: Option<Rate>) -> Option<(u32, u32)> {
+        if self.clock_mode != ClockMode::Lockstep {
+            return None;
+        }
+        let asked = self.catchup_limits(rate).max_pending_ticks;
+        let substeps = self
+            .lockstep_substeps
+            .unwrap_or_else(|| output.map_or(1, |output| lockstep_substeps(rate, output)))
+            .max(1);
+        (asked < substeps).then_some((asked, substeps))
+    }
+
     /// What the clock of a track at `rate` reads, with `output`, the rate of the phase
     /// master, for the `auto` rule of the steps per image in lockstep.
     /// In lockstep, the steps of an image are published together: `max_pending_ticks` is
@@ -117,8 +132,8 @@ impl FrameSettings {
             .lockstep_substeps
             .unwrap_or_else(|| output.map_or(1, |output| lockstep_substeps(rate, output)))
             .max(1);
-        if self.clock_mode == ClockMode::Lockstep {
-            limits.max_pending_ticks = limits.max_pending_ticks.max(substeps);
+        if let Some((_, raised)) = self.lockstep_raise(rate, output) {
+            limits.max_pending_ticks = raised;
         }
         ClockSettings {
             mode: self.clock_mode,

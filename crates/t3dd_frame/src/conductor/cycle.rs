@@ -535,7 +535,18 @@ impl FrameConductor {
         world: World,
         graphs: TrackGraphs,
     ) -> Result<TrackId, FrameError> {
-        let settings = self.settings.clock_settings(spec.rate, self.master_rate());
+        let master = self.master_rate();
+        let settings = self.settings.clock_settings(spec.rate, master);
+        if let Some((asked, raised)) = self.settings.lockstep_raise(spec.rate, master) {
+            // Off the frame: a track is added by a command, never in a step.
+            t3dd_journal::journal!(
+                info,
+                "frame",
+                "lockstep: frame.pipeline.max_pending_ticks raised from {} to {}, the steps of one image",
+                asked,
+                raised
+            );
+        }
         let mut sim = SimTrack::new(spec, settings, self.last_now);
         if let Some(source) = &self.source {
             sim.clock.set_external_source(source.state().cadence);

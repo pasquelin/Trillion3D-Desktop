@@ -315,3 +315,69 @@ fn close_takes_back_its_lots_and_unregisters_its_port() {
         assert!(scheduler.release_graph_slot(slots.service).is_err());
     });
 }
+
+/// The messages of the channel `frame` of the journal that hold a text.
+struct Holding<'a> {
+    text: &'a str,
+    found: bool,
+}
+
+impl t3dd_journal::JournalSink for Holding<'_> {
+    fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
+        let mut message = String::new();
+        if entry.write_message(&mut message).is_ok() && message.contains(self.text) {
+            self.found = true;
+        }
+    }
+
+    fn gap(&mut self, _: &t3dd_journal::JournalGap) {}
+}
+
+/// Whether the channel `frame` of the journal holds `text`, once the records written so far
+/// are drained into its history.
+fn in_journal(text: &str) -> bool {
+    let filter = t3dd_journal::JournalFilter {
+        channel: Some("frame"),
+        ..t3dd_journal::JournalFilter::ALL
+    };
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(10) {
+        let _ = t3dd_journal::drain();
+        let mut holding = Holding { text, found: false };
+        let _ = t3dd_journal::read_after(0, &filter, &mut holding);
+        if holding.found {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    false
+}
+
+#[test]
+fn lockstep_raise_of_pending_ticks_is_journaled() {
+    within(|| {
+        let settings = FrameSettings {
+            clock_mode: ClockMode::Lockstep,
+            lockstep_substeps: Some(6),
+            max_pending_ticks: Some(3),
+            ..FrameSettings::default()
+        };
+        let mut rig = Rig::new(2, &settings);
+        let probe = Arc::new(Probe::default());
+        let service = idle_service(&rig.scheduler);
+        let track = rig.add_track("l2.raised", Rate::whole(120), false, &probe, service);
+        let limits = rig
+            .conductor
+            .tracks()
+            .get(track)
+            .map(|track| track.clock.limits().max_pending_ticks);
+        assert_eq!(limits, Some(6), "raised to the steps of one image");
+        assert!(in_journal("max_pending_ticks raised from 3 to 6"));
+        // Without lockstep, nothing is raised.
+        let plain = FrameSettings {
+            max_pending_ticks: Some(3),
+            ..FrameSettings::default()
+        };
+        assert_eq!(plain.lockstep_raise(Rate::whole(120), None), None);
+    });
+}
