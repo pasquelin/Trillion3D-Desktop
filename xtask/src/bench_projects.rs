@@ -100,16 +100,10 @@ impl Report {
     }
 }
 
-/// Checks the projects of `bench/` of the repository at `root`: those of `named` (folders,
-/// relative to `start`), or every one. What each step says goes to `progress`; each project
-/// checked, to `done`, with its number from 1, the number of projects, and its verdict.
-pub fn check(
-    root: &Path,
-    start: &Path,
-    named: &[PathBuf],
-    progress: &mut dyn Write,
-    done: &mut dyn FnMut(usize, usize, Verdict),
-) -> Result<Report> {
+/// The projects of `bench/` of the repository at `root` a check takes: those of `named`
+/// (folders, relative to `start`), or every one; a folder named that is not a project of
+/// `bench/` is refused. What a check and its dry run choose and refuse alike.
+pub fn chosen_projects(root: &Path, start: &Path, named: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let mut projects = projects(root)?;
     if !named.is_empty() {
         let wanted: Vec<PathBuf> = named
@@ -124,6 +118,21 @@ pub fn check(
         }
         projects.retain(|project| wanted.contains(project));
     }
+    Ok(projects)
+}
+
+/// Checks the projects of `bench/` of the repository at `root`: those of `named` (folders,
+/// relative to `start`), or every one ([`chosen_projects`]). What each step says goes to
+/// `progress`; each project
+/// checked, to `done`, with its number from 1, the number of projects, and its verdict.
+pub fn check(
+    root: &Path,
+    start: &Path,
+    named: &[PathBuf],
+    progress: &mut dyn Write,
+    done: &mut dyn FnMut(usize, usize, Verdict),
+) -> Result<Report> {
+    let projects = chosen_projects(root, start, named)?;
     deny_installed()?;
     let workspace_lints = lints_of(&read(&root.join(MANIFEST))?, true);
     let mut report = Report::default();

@@ -9,13 +9,11 @@
 use std::fs;
 use std::path::Path;
 
+use crate::crate_graph::read::ENGINE_DIRECTORY;
 use crate::error::{Error, Result};
 
 /// The table of the crates, relative to the root of the repository.
 pub const CRATE_TABLE: &str = "tools/crates.tsv";
-
-/// The folder of the crates, relative to the root of the repository.
-pub(crate) const CRATES: &str = "crates";
 
 /// What separates the columns of the table.
 const COLUMN_SEPARATOR: char = '\t';
@@ -139,7 +137,7 @@ pub fn create(root: &Path, only: Option<&str>) -> Result<Vec<String>> {
         .iter()
         .filter(|line| only.is_none_or(|name| line.name == name))
     {
-        let folder = root.join(CRATES).join(&line.name);
+        let folder = root.join(ENGINE_DIRECTORY).join(&line.name);
         if folder.join(MANIFEST).exists() {
             continue;
         }

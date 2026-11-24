@@ -437,12 +437,25 @@ fn the_dry_run_refuses_what_the_call_refuses() -> Result<()> {
         )?;
         assert_eq!(exit_status(&planned), EXIT_USAGE, "{shell}");
     }
+    // Without a step named, the plan reads the default steps of the script, as the call does
+    // (`planned_steps`), and names them.
+    let planned = dry_run(&tool, "dev.check.run", "{}")?;
+    assert_eq!(exit_status(&planned), 0);
+    let summary = json(&planned.to_json(&tool.registry))?["result"]["summary"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_default();
+    assert!(
+        summary.contains("fmt") && summary.contains("command-parity"),
+        "{summary}"
+    );
     Ok(())
 }
 
 /// The dry run of each command refuses what its call refuses, by the same function: a target
 /// check without its selection, the features of an unknown platform, a crate the table does
-/// not hold; and plans what its call accepts.
+/// not hold, an ignored test whose package or path is not named, a folder that is not a
+/// project of `bench/`; and plans what its call accepts.
 #[test]
 fn every_dry_run_refuses_what_its_call_refuses() -> Result<()> {
     let tool = tool()?;
@@ -450,6 +463,10 @@ fn every_dry_run_refuses_what_its_call_refuses() -> Result<()> {
         ("dev.target.check", "{}"),
         ("dev.features.list", r#"{"platform": "plan9"}"#),
         ("dev.crate_skeleton.create", r#"{"crate": "t3dd_absent"}"#),
+        ("dev.ignored_test.run", "{}"),
+        ("dev.ignored_test.run", r#"{"package": "xtask"}"#),
+        // A project is named from the folder the tool runs in: `xtask/` for the tests.
+        ("dev.bench.check", r#"{"projects": ["../bench/nope"]}"#),
     ] {
         let planned = dry_run(&tool, name, args)?;
         assert_eq!(exit_status(&planned), EXIT_USAGE, "{name} {args}");
@@ -463,6 +480,14 @@ fn every_dry_run_refuses_what_its_call_refuses() -> Result<()> {
         ("dev.target.check", r#"{"selection": "web"}"#),
         ("dev.features.list", r#"{"platform": "linux"}"#),
         ("dev.crate_skeleton.create", r#"{"crate": "t3dd_base"}"#),
+        (
+            "dev.ignored_test.run",
+            r#"{"package": "xtask", "test": "commands::tests::a"}"#,
+        ),
+        (
+            "dev.bench.check",
+            r#"{"projects": ["../bench/prep-maths"]}"#,
+        ),
     ] {
         let planned = dry_run(&tool, name, args)?;
         assert_eq!(exit_status(&planned), 0, "{name} {args}");
@@ -493,9 +518,9 @@ fn values_given_one_by_one_are_formed_by_the_tool() -> Result<()> {
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
             .collect()
     };
+    let described = described_command(&tool.registry, "dev.build_time.measure");
     let formed = json_of_values(
-        &tool.registry,
-        "dev.build_time.measure",
+        described.as_ref(),
         &values(&[
             ("mode", "cold"),
             ("trials", "2"),
@@ -524,7 +549,7 @@ fn values_given_one_by_one_are_formed_by_the_tool() -> Result<()> {
         values(&[("mode", "cold"), ("mode", "warm")]),
     ] {
         assert!(
-            json_of_values(&tool.registry, "dev.build_time.measure", &refused).is_err(),
+            json_of_values(described.as_ref(), &refused).is_err(),
             "{refused:?}"
         );
     }

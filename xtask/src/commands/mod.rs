@@ -436,8 +436,12 @@ pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>
         } => {
             // A field the result cannot hold is refused before the command runs: a misspelt
             // field never runs a command for nothing.
+            // The description of the command, read once, when its schemas are needed.
+            let described = (result_text.is_some() || matches!(args, CallArguments::Values(_)))
+                .then(|| described_command(&tool.registry, &name))
+                .flatten();
             if let Some(field) = &result_text
-                && !holds_text_field(&tool.registry, &name, field)
+                && !holds_text_field(described.as_ref(), field)
             {
                 let _written = writeln!(
                     errors,
@@ -449,7 +453,7 @@ pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>
             let args = match args {
                 CallArguments::Json(json) => json,
                 CallArguments::Values(values) => {
-                    match json_of_values(&tool.registry, &name, &values) {
+                    match json_of_values(described.as_ref(), &values) {
                         Ok(json) => json,
                         Err(message) => {
                             let _written = writeln!(errors, "error: {message}").is_ok();
@@ -499,15 +503,12 @@ pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>
     })
 }
 
-/// Whether the result of the command `name` declares a text field `field`, as its schema in
-/// the catalogue says. A command the registry does not know is left to the call, which answers
-/// it.
-fn holds_text_field(registry: &Registry, name: &str, field: &str) -> bool {
-    let Ok(described) = registry.describe(name) else {
+/// Whether the result of a command declares a text field `field`, as its description in the
+/// catalogue (`described`, [`described_command`]) says. A command the registry does not know
+/// (`None`) is left to the call, which answers it.
+fn holds_text_field(described: Option<&Value>, field: &str) -> bool {
+    let Some(described) = described else {
         return true;
-    };
-    let Ok(described) = serde_json::from_slice::<Value>(described) else {
-        return false;
     };
     let kind = &described["result_schema"]["properties"][field]["type"];
     kind.as_str() == Some(TEXT_TYPE)
@@ -519,21 +520,29 @@ fn holds_text_field(registry: &Registry, name: &str, field: &str) -> bool {
 /// The type of a text in the schemas of the catalogue.
 const TEXT_TYPE: &str = "string";
 
-/// The arguments of the command `name` formed as JSON from `values`, each value read as the
-/// schema of its argument in the catalogue says: a whole number, a flag (`true` or `false`), a
-/// text, or, for a list, one item per value given, in their order. A command the registry does
-/// not know, or an argument it does not take, is left to the gate, which refuses it.
-fn json_of_values(
-    registry: &Registry,
-    name: &str,
-    values: &[(String, String)],
-) -> Result<String, String> {
-    let described = registry
+/// The description of the command `name` in the catalogue, read as JSON; `None` when the
+/// registry does not know it (the call answers that). A description that does not read holds
+/// no schema: no field, no argument typed.
+fn described_command(registry: &Registry, name: &str) -> Option<Value> {
+    registry
         .describe(name)
         .ok()
-        .and_then(|described| serde_json::from_slice::<Value>(described).ok())
-        .unwrap_or(Value::Null);
-    let properties = &described["input_schema"]["properties"];
+        .map(|described| serde_json::from_slice(described).unwrap_or(Value::Null))
+}
+
+/// The arguments of a command formed as JSON from `values`, each value read as the schema of
+/// its argument in its description (`described`, [`described_command`]) says: a whole number,
+/// a flag (`true` or `false`), a text, or, for a list, one item per value given, in their
+/// order. A command the registry does not know, or an argument it does not take, is left to the
+/// gate, which refuses it.
+fn json_of_values(
+    described: Option<&Value>,
+    values: &[(String, String)],
+) -> Result<String, String> {
+    let properties = described.map_or(
+        &Value::Null,
+        |described| &described["input_schema"]["properties"],
+    );
     let mut object = serde_json::Map::new();
     for (argument, text) in values {
         let schema = value_schema(&properties[argument.as_str()]);

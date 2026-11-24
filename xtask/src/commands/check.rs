@@ -456,7 +456,7 @@ pub mod commands {
 
     use super::{
         CheckRunArgs, CheckRunReport, IgnoredTestArgs, IgnoredTestReport, planned_steps,
-        refuse_script_words, run_ignored_test, run_steps, script_shell, shell_setting,
+        run_ignored_test, run_steps, script_shell, shell_setting,
     };
     use crate::commands::events::{self, topics};
     use crate::commands::{command_error, start_root};
@@ -538,14 +538,12 @@ pub mod commands {
     /// What `dev.check.run` would do.
     #[plan]
     pub fn run_plan(args: &CheckRunArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        refuse_script_words(&args.steps).map_err(|error| command_error(&error, STEP_FAILED))?;
+        // The steps as the call reads them: the script read for its defaults, a word that is
+        // not a step refused, an unreadable script `internal`.
+        let steps = planned_steps(&start_root()?, &args.steps)?;
         shell_setting(&args.shell).map_err(|error| command_error(&error, STEP_FAILED))?;
         Ok(Plan {
-            summary: if args.steps.is_empty() {
-                "runs the default steps of tools/check.sh".to_owned()
-            } else {
-                format!("runs the steps {} of tools/check.sh", args.steps.join(", "))
-            },
+            summary: format!("runs the steps {} of tools/check.sh", steps.join(", ")),
             ..Plan::default()
         })
     }
@@ -564,12 +562,7 @@ pub mod commands {
         result: &mut IgnoredTestReport,
         _ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
-        if args.package.is_empty() || args.test.is_empty() {
-            return Err(command_error(
-                &Error::Usage("`package` and `test` must be given".to_owned()),
-                NOT_RUN,
-            ));
-        }
+        refuse_unnamed(args)?;
         let root = start_root()?;
         result.passed = run_ignored_test(&root, args, &mut io::stderr())
             .map_err(|error| command_error(&error, NOT_RUN))?;
@@ -583,12 +576,25 @@ pub mod commands {
         }
     }
 
+    /// Refuses a test whose package or whole path is not named: what the call and its dry run
+    /// refuse alike.
+    fn refuse_unnamed(args: &IgnoredTestArgs) -> Result<(), CommandError> {
+        if args.package.is_empty() || args.test.is_empty() {
+            return Err(command_error(
+                &Error::Usage("`package` and `test` must be given".to_owned()),
+                NOT_RUN,
+            ));
+        }
+        Ok(())
+    }
+
     /// What `dev.ignored_test.run` would do.
     #[plan]
     pub fn run_ignored_plan(
         args: &IgnoredTestArgs,
         _ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
+        refuse_unnamed(args)?;
         Ok(Plan {
             summary: format!(
                 "runs the test {} of {} alone with `cargo test`",

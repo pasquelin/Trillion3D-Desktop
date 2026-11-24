@@ -85,8 +85,8 @@ pub struct SeriesOptions {
     pub results_dir: Option<PathBuf>,
     /// Whether it is a trial: it proves the series runs, it is not a measure.
     pub trial: bool,
-    /// The settings of the machine side given, by their variables (`bench_runner::SETTINGS`),
-    /// as their variables would hold them.
+    /// Every setting of the machine side of a series, its default when the call gave none, by
+    /// their variables (`bench_runner::SETTINGS`), as their variables would hold them.
     pub machine: Vec<(&'static str, String)>,
 }
 

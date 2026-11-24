@@ -39,7 +39,7 @@ use syn::{
 use crate::crate_graph::maintainer_rules::{
     RESERVED_DEPENDENCIES as WRAPPED_LIBRARIES, RESERVED_DEPENDENCIES_OWNER as MATH_CRATE,
 };
-use crate::crate_skeleton::CRATES;
+use crate::crate_graph::read::ENGINE_DIRECTORY;
 use crate::error::{Error, Result};
 
 /// The folder of the source of a crate, in its folder.
@@ -49,7 +49,9 @@ const SOURCE_FOLDER: &str = "src";
 /// maintainer's rules name as the one that wraps the libraries ([`MATH_CRATE`]), in the folder
 /// of the crates. The libraries and the crate are read there, never copied (DEC-072, DEC-102).
 pub fn math_source(root: &Path) -> PathBuf {
-    root.join(CRATES).join(MATH_CRATE).join(SOURCE_FOLDER)
+    root.join(ENGINE_DIRECTORY)
+        .join(MATH_CRATE)
+        .join(SOURCE_FOLDER)
 }
 
 /// The extension of a file of Rust source.

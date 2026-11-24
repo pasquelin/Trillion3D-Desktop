@@ -67,7 +67,7 @@ pub mod commands {
     use t3dd_command::{CommandError, ControlCtx, HandlerResult, ObserveCtx, Plan};
 
     use super::{BenchCheckArgs, BenchCheckReport};
-    use crate::bench_projects::{CHECK_TARGET, check as check_projects};
+    use crate::bench_projects::{CHECK_TARGET, check as check_projects, chosen_projects};
     use crate::commands::events::{self, topics};
     use crate::commands::{command_error, repository_root, start_directory};
 
@@ -121,18 +121,21 @@ pub mod commands {
     /// What `dev.bench.check` would do.
     #[plan]
     pub fn check_plan(args: &BenchCheckArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        // The projects as the call chooses them: a folder that is not a project refused.
+        let named: Vec<PathBuf> = args.projects.iter().map(PathBuf::from).collect();
+        let start = start_directory()?;
+        let root = repository_root(&start)?;
+        let projects = chosen_projects(&root, &start, &named)
+            .map_err(|error| command_error(&error, PROJECTS_FAILED))?;
+        let shown: Vec<String> = projects
+            .iter()
+            .map(|project| project.display().to_string())
+            .collect();
         Ok(Plan {
-            summary: if args.projects.is_empty() {
-                format!(
-                    "checks every project of bench/ (format, lints, tests, licences); builds \
-                     under {CHECK_TARGET}"
-                )
-            } else {
-                format!(
-                    "checks {} (format, lints, tests, licences); builds under {CHECK_TARGET}",
-                    args.projects.join(", ")
-                )
-            },
+            summary: format!(
+                "checks {} (format, lints, tests, licences); builds under {CHECK_TARGET}",
+                shown.join(", ")
+            ),
             ..Plan::default()
         })
     }

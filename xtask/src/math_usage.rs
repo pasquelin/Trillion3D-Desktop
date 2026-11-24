@@ -23,7 +23,7 @@ use syn::{ImplItem, Item};
 
 use crate::crate_graph::maintainer_rules::RESERVED_DEPENDENCIES_OWNER as MATH_CRATE;
 use crate::crate_graph::manifest::{self, Package};
-use crate::crate_skeleton::CRATES;
+use crate::crate_graph::read::ENGINE_DIRECTORY;
 use crate::error::{Error, Result};
 use crate::math_api::{for_tests, math_source, parse_rust_file, public, rust_files};
 
@@ -56,7 +56,7 @@ pub fn measure(directory: &Path) -> Result<MathUsage> {
         elements: elements.iter().cloned().collect(),
         ..MathUsage::default()
     };
-    let engine = root.join(CRATES);
+    let engine = root.join(ENGINE_DIRECTORY);
     let mut named_by_any = BTreeSet::new();
     for package in packages.iter().filter(|package| depends_on_maths(package)) {
         let Some(folder) = package.manifest.parent() else {

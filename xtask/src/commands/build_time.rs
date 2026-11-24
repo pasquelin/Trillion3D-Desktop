@@ -397,38 +397,36 @@ impl SeriesArgs {
     /// The settings of the machine side, as their variables would hold them, by the key of
     /// each: every one, its default when the call gave none.
     fn machine(&self) -> Vec<(&'static str, String)> {
-        let list = |names: &[String]| Some(names.join(bench_runner::LIST_SEPARATOR));
-        let number = |value: u32| Some(value.to_string());
-        let given = |setting: &bench_runner::SettingName| -> Option<String> {
+        let list = |names: &[String]| names.join(bench_runner::LIST_SEPARATOR);
+        let value = |setting: &bench_runner::SettingName| -> String {
             if *setting == bench_runner::LOAD_LIMIT {
-                Some(self.load_limit_percent.clone())
+                self.load_limit_percent.clone()
             } else if *setting == bench_runner::WAIT_LIMIT {
-                number(self.wait_limit_seconds)
+                self.wait_limit_seconds.to_string()
             } else if *setting == bench_runner::POLL {
-                number(self.poll_seconds)
+                self.poll_seconds.to_string()
             } else if *setting == bench_runner::ALLOW_COMPILERS {
-                Some(
-                    if self.allow_compilers {
-                        bench_runner::ALLOWED
-                    } else {
-                        bench_runner::NOT_ALLOWED
-                    }
-                    .to_owned(),
-                )
+                if self.allow_compilers {
+                    bench_runner::ALLOWED
+                } else {
+                    bench_runner::NOT_ALLOWED
+                }
+                .to_owned()
             } else if *setting == bench_runner::COMPILERS {
                 list(&self.compilers)
             } else if *setting == bench_runner::TOOLS {
                 list(&self.tools)
             } else if *setting == bench_runner::LISTED {
-                number(self.listed_processes)
+                self.listed_processes.to_string()
             } else if *setting == bench_runner::THERMAL_LIMIT {
-                number(self.thermal_pressure_limit)
+                self.thermal_pressure_limit.to_string()
             } else {
-                None
+                // A setting of the series the arguments do not carry takes its default.
+                setting.default.to_owned()
             }
         };
         series_machine_settings()
-            .filter_map(|setting| given(setting).map(|value| (setting.variable, value)))
+            .map(|setting| (setting.variable, value(setting)))
             .collect()
     }
 
