@@ -36,7 +36,9 @@ use crate::source::{
 };
 use crate::value::SettingValue;
 
+pub(crate) use build::NS_PER_MS;
 pub use build::{CommandLineSetting, FreezeReport, SettingsBuilder, SettingsError};
+pub(crate) use engine::Wait;
 use kind::SettingKind;
 use profiles::ProfileBook;
 use publish::{PublishTarget, PublishedCopies, TrackDelta};
@@ -63,8 +65,8 @@ pub(crate) struct Resolved {
     pub(crate) derived_clamped: bool,
     /// Waiting in the work list.
     queued: bool,
-    /// Listed among the values to publish.
-    touched: bool,
+    /// Its position among the values the pass changed, to publish; `None` when not listed.
+    listed: Option<u32>,
     /// How many times its value changed, wrapping: a write tells whether it changed the
     /// value without keeping a copy of it.
     pub(crate) changes: u32,
@@ -78,7 +80,7 @@ impl Resolved {
             clamped: false,
             derived_clamped: false,
             queued: false,
-            touched: false,
+            listed: None,
             changes: 0,
         }
     }
@@ -171,6 +173,10 @@ pub(crate) struct Context {
     pub(crate) references: Vec<(usize, Box<dyn SettingSetValue>)>,
     /// Its buffer in the version being built.
     pub(crate) delta: Option<usize>,
+    /// The position of the list of the values the pass changed (`touched`) its copies caught
+    /// up to: they hold every common value listed before it, and a check in the context
+    /// catches up only what was listed since.
+    pub(crate) caught: usize,
 }
 
 impl Context {
@@ -267,7 +273,9 @@ pub struct SettingsRegistry {
     pub(crate) pending: Vec<Pending>,
     // The work of a batch, kept from one to the next.
     pub(crate) work: BinaryHeap<Work>,
-    pub(crate) touched: Vec<(SettingKey, Ctx)>,
+    /// The values the pass changed, to publish: an entry empties when its value moves after a
+    /// context born in the pass.
+    pub(crate) touched: Vec<Option<(SettingKey, Ctx)>>,
     pub(crate) spare_deltas: Vec<TrackDelta>,
     pub(crate) spare_versions: Vec<Vec<TrackDelta>>,
     pub(crate) version: u64,
@@ -280,6 +288,9 @@ pub struct SettingsRegistry {
     /// What leaves the registry outside an answer (a value read back by a check, an entry of
     /// a file refused): handed to `released_values` at the end of the next batch.
     pub(crate) leaving: Vec<SettingValue>,
+    /// The pass of settings of a service batch: open from its first entry to the end of node
+    /// S2, one version at most (`docs/design/reglages.md`, amendment 16, point 2).
+    pub(crate) pass: engine::Pass,
 }
 
 impl SettingsRegistry {
@@ -309,6 +320,17 @@ impl SettingsRegistry {
             .binary_search_by_key(&address, |(held, _)| *held)
             .ok()?;
         self.set_addresses.get(at).map(|(_, rank)| *rank)
+    }
+
+    /// The kind the registry froze for `key`: what a check of the declarations reads (C-9).
+    pub fn kind(&self, key: SettingKey) -> Option<SettingKind> {
+        self.info(key).map(|info| info.kind)
+    }
+
+    /// The descriptor of the field of `key`, by the reflection: its bounds, its length, its
+    /// unit and its description.
+    pub fn field_desc(&self, key: SettingKey) -> Option<&'static FieldDesc> {
+        self.info(key).map(|info| info.leaf)
     }
 
     /// The count of settings.
@@ -640,14 +662,7 @@ impl SettingsRegistry {
     }
 
     pub(crate) fn running_at(&self, key: SettingKey, ctx: Ctx) -> Option<&SettingValue> {
-        if let Some(pending) = self
-            .pending
-            .iter()
-            .find(|pending| pending.key == key && pending.ctx == ctx)
-        {
-            return Some(&pending.running);
-        }
-        self.resolved_at(key, ctx).map(|resolved| &resolved.value)
+        running_of(&self.pending, key, ctx, self.resolved_at(key, ctx))
     }
 
     pub(crate) fn limit_of(&self, key: SettingKey) -> Option<&Limit> {
@@ -1123,6 +1138,21 @@ pub(crate) fn read_at(
         Some(slot) => set.read_keyed(field, slot),
         None => set.read(field),
     }
+}
+
+/// The running value of `key` in `ctx`: the one a value waiting for its reload keeps, or the
+/// resolved one, `resolved`. Reads fields apart, so that a caller may write elsewhere meanwhile.
+pub(crate) fn running_of<'a>(
+    pending: &'a [Pending],
+    key: SettingKey,
+    ctx: Ctx,
+    resolved: Option<&'a Resolved>,
+) -> Option<&'a SettingValue> {
+    pending
+        .iter()
+        .find(|pending| pending.key == key && pending.ctx == ctx)
+        .map(|pending| &pending.running)
+        .or_else(|| resolved.map(|held| &held.value))
 }
 
 /// Puts `value` in the setting at `field` of `set`, or in the key `slot` of a setting per

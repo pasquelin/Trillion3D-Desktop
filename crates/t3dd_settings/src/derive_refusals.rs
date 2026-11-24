@@ -30,6 +30,18 @@
 ///     }
 /// }
 ///
+/// mod build_setting_with_a_source_refused {
+///     #[derive(Clone, t3dd_settings::Settings, t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.settings", default)]
+///     #[settings(domain = "demo", group = none)]
+///     pub struct DemoSettings {
+///         /// The editor of the files, compiled in or left out.
+///         #[setting(default = true, machine = none, origin = "reasoning: a build",
+///                   writer = author, takes_effect = build(reason = "compiled in"))]
+///         editor: bool,
+///     }
+/// }
+///
 /// mod scene_source_without_track_scope_refused {
 ///     #[derive(Clone, t3dd_settings::Settings, t3dd_reflect::Reflect)]
 ///     #[reflect(name = "demo.settings", default)]
@@ -232,6 +244,11 @@
 /// assert_eq!(domain_outside_the_grammar_refused::DemoSettings::DECL.settings.len(), 1);
 /// assert_eq!(rate_without_unit_refused::DemoSettings::DECL.settings.len(), 1);
 /// assert_eq!(group_with_a_dot_refused::DemoSettings::DECL.settings.len(), 1);
+/// assert!(
+///     !build_setting_with_a_source_refused::DemoSettings::DECL.settings[0]
+///         .sources
+///         .has_writable_source()
+/// );
 /// assert!(matches!(
 ///     t3dd_settings::SettingType::to_value(&choice_with_fields_refused::Mode::Level),
 ///     t3dd_settings::SettingValue::Choice(1)
@@ -515,6 +532,24 @@ mod choice_with_fields_refused {
     //! enum Mode {
     //!     Off,
     //!     Level(u8),
+    //! }
+    //! ```
+}
+
+mod build_setting_with_a_source_refused {
+    //! A setting fixed by the build that declares a source: no file sets it (§3.15, amendment
+    //! 16, point 23):
+    //!
+    //! ```compile_fail
+    //! #[derive(Clone, t3dd_settings::Settings, t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.settings", default)]
+    //! #[settings(domain = "demo", group = none)]
+    //! struct DemoSettings {
+    //!     /// The editor of the files, compiled in or left out.
+    //!     #[setting(default = true, machine = none, origin = "reasoning: a build",
+    //!               sources = "project", writer = author,
+    //!               takes_effect = build(reason = "compiled in"))]
+    //!     editor: bool,
     //! }
     //! ```
 }

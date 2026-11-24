@@ -164,6 +164,12 @@ t3dd_base::error_code!(
     /// track that does (DEC-136).
     pub IMPOSED_BY_AUTHORITY = "setting.imposed_by_authority"
 );
+t3dd_base::error_code!(
+    /// A file of the author was written, then its pose refused: the state changed in between.
+    /// The line stays in the file, read as a refused line; `backup.restore` gives the former
+    /// file back.
+    pub WRITTEN_NOT_APPLIED = "setting.written_not_applied"
+);
 
 /// Every code of refusal of the domain.
 pub static ALL: &[&ErrorCode] = &[
@@ -206,6 +212,7 @@ pub static ALL: &[&ErrorCode] = &[
     &ARGUMENT_INVALID,
     &AUTHOR_FILES_ABSENT,
     &IMPOSED_BY_AUTHORITY,
+    &WRITTEN_NOT_APPLIED,
 ];
 
 /// The typed warnings of the domain: a write that is done, with something to know.
@@ -249,6 +256,11 @@ pub mod warnings {
         /// A platform file whose conditions name the device only by its name.
         pub PLATFORM_MATCHES_BY_NAME_ONLY = "setting.platform_matches_by_name_only"
     );
+    t3dd_base::error_code!(
+        /// The file changed on the disk without being read again: the change was computed
+        /// against the text read, every name of both texts taken as changed.
+        pub FILE_CHANGED_ON_DISK = "setting.file_changed_on_disk"
+    );
 
     /// Every warning of the domain.
     pub static ALL: &[&ErrorCode] = &[
@@ -261,6 +273,7 @@ pub mod warnings {
         &PROFILE_REPLACED,
         &DERIVED_OUT_OF_BOUNDS,
         &PLATFORM_MATCHES_BY_NAME_ONLY,
+        &FILE_CHANGED_ON_DISK,
     ];
 }
 

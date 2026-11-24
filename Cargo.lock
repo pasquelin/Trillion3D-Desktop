@@ -1447,6 +1447,8 @@ name = "t3dd_settings"
 version = "0.0.0"
 dependencies = [
  "allocation-counter",
+ "jsonschema",
+ "serde_json",
  "t3dd_base",
  "t3dd_collections",
  "t3dd_command",

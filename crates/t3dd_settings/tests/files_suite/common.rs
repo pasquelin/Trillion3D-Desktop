@@ -104,9 +104,8 @@ pub struct ShadowSettings {
               sources = "project, user", writer = player, keys = "light_kinds")]
     pub bias: KeyedSetting<u8>,
 
-    /// A setting the build fixes.
-    #[setting(default = false, machine = none, origin = "reasoning: a test",
-              sources = "project", writer = author,
+    /// A setting the build fixes: no file sets it, it has no source.
+    #[setting(default = false, machine = none, origin = "reasoning: a test", writer = author,
               takes_effect = build(reason = "a test of a setting of the build"))]
     pub compiled: bool,
 }

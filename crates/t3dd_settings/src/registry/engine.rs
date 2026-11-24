@@ -5,27 +5,28 @@
 
 use core::cmp::Reverse;
 
-use t3dd_base::{NameKey, TickIndex, TrackId};
+use t3dd_base::{NameKey, Nanos, TickIndex, TrackId};
 use t3dd_reflect::{Admitted, Reflect, ReflectError, check_bounds, resolve};
 
 use crate::address::{Address, UserProfileId, split_address};
 use crate::codes;
 use crate::decl::{
-    DefaultRule, FieldIndex, ReloadTarget, Scope, Selects, Source, TakesEffect, Writer,
+    DefaultRule, FieldIndex, ReloadTarget, Scope, Selects, SettingRef, Source, TakesEffect, Writer,
 };
 use crate::fact::{FactSet, FactValue, known_fact, name_matches};
 use crate::index::{Lookup, SettingKey};
-use crate::registry::build::NS_PER_MS;
+use crate::registry::NS_PER_MS;
 use crate::registry::kind::{KindRefusal, Shape};
-use crate::registry::publish::{PublishedCopies, SettingsVersion, TrackDelta};
+use crate::registry::publish::{PublishTarget, PublishedCopies, SettingsVersion, TrackDelta};
 use crate::registry::types::{
     Cause, ClearOutcome, ClearRequest, ClearWhat, FactsOutcome, Note, Position, ReadRequest,
     Refusal, ReplyOutcome, SettingChanged, SettingTarget, SettingsBatch, SettingsEntry,
     SettingsReply, SwapOutcome, VersionOut, WriteOutcome, WriteRequest, WriteStatus,
 };
 use crate::registry::{
-    Context, ContextName, Ctx, ImposedValues, Limit, Pending, Resolved, SettingsError,
-    SettingsRegistry, WaitingFact, beyond, copies_for, put_at, read_at, sorted_get, write_at,
+    CandidateRef, Context, ContextName, Ctx, ImposedValues, Limit, Pending, Resolved,
+    SettingsError, SettingsRegistry, WaitingFact, beyond, copies_for, put_at, read_at, running_of,
+    sorted_get, write_at,
 };
 use crate::source::{
     ConditionTest, EntryValue, FileError, FileLayer, PreparedSource, SourceEntry, SourceSnapshot,
@@ -33,66 +34,231 @@ use crate::source::{
 };
 use crate::value::SettingValue;
 
+/// The pass of settings of one service batch (`docs/design/reglages.md`, amendment 16, point
+/// 2): opened at its first entry (node S1, or the first command of settings at node S2),
+/// closed at the end of node S2, one version at most for the whole pass. Each entry is
+/// answered at once; the number a write announces is that of the pass, reserved at its first
+/// change and kept even when the pass ends without a version (a number skipped, never given
+/// twice).
+#[derive(Debug, Default)]
+pub(crate) struct Pass {
+    /// Whether a pass is open.
+    open: bool,
+    /// The instant the pass was opened at: the facts that mature, the waits.
+    now: Nanos,
+    /// Whether `setting.changed` has a subscriber: the events are made only then.
+    subscribed: bool,
+    /// The number of the version of the pass, once reserved.
+    number: Option<u64>,
+    /// The contexts born in the pass, with the count of values touched before their birth:
+    /// a context takes from the version only what changed after it was born.
+    born: Vec<(ContextName, usize)>,
+    /// The user profiles whose own source the registry posed itself (the values of the
+    /// platform written when `setting.user.follow_platform` turns off): their files are to be
+    /// written.
+    users_posed: Vec<UserProfileId>,
+    /// The values that began to wait for the reload of their target (`true`) or ended to wait
+    /// without it (`false`), with the world, output or profile that waits, in their order:
+    /// `setting.pending.changed`. Kept until taken, from one pass to the next: the end of a
+    /// wait said outside a pass (a context removed) is not lost.
+    waits: Vec<Wait>,
+    /// The furthest position of `touched` a context caught up to in the pass: a common value
+    /// changed again before it moves to the end of the list, so that the contexts caught up
+    /// past it take it again, and nothing else.
+    caught_max: usize,
+    /// Whether the last write posed an entry its source did not hold (a new entry, or a new
+    /// value): the file of the player then has something new to write.
+    entry_changed: bool,
+}
+
+/// A value that began or ended to wait for the reload of its target: `setting.pending.changed`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct Wait {
+    /// The setting.
+    pub(crate) key: SettingKey,
+    /// The world, output or profile that waits; `None` for the common value.
+    pub(crate) place: Option<PublishTarget>,
+    /// Whether the wait begins (`false`: it ends).
+    pub(crate) begins: bool,
+    /// The moment the value waits for.
+    pub(crate) target: ReloadTarget,
+    /// The call that made it begin or end: 0 for none (a value an authority imposed or
+    /// released, a context removed), never the call of a later entry.
+    pub(crate) invocation: u64,
+}
+
+/// Whether a value at `position` follows its rule, so the facts of the platform: its derived
+/// default, or `"auto"` from a source the person does not write (the project, a platform
+/// file). What the person or the session chose is theirs, never posed for them.
+fn follows_rule(position: Position) -> bool {
+    match position {
+        Position::Default { derived } => derived,
+        Position::Direct { auto, source, .. } => {
+            auto && !matches!(source, Source::User | Source::Session)
+        }
+        _ => false,
+    }
+}
+
+/// Whether the value listed at `listed` belongs to the context `gone`.
+fn of_gone(listed: &Option<(SettingKey, Ctx)>, gone: Ctx) -> bool {
+    matches!(listed, Some((_, ctx)) if *ctx == gone)
+}
+
+/// What becomes of the wait of a value whose effective value changed: the decision of
+/// `settle_running`, which `tried` reads too.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum WaitAfter {
+    /// Nothing waits: the new value runs.
+    Runs,
+    /// The wait ends: the new value runs at once.
+    Ends,
+    /// The wait ends: the new value is the one that runs already.
+    Back,
+    /// The value still waits, for the target it waited for.
+    Keeps,
+    /// The value begins to wait for this target.
+    Begins(ReloadTarget),
+}
+
+/// The wait after a change of the effective value to `after`: `target` is the moment the new
+/// value waits for, `held` the value that waits already, if one does.
+fn wait_after(
+    target: Option<ReloadTarget>,
+    held: Option<&Pending>,
+    after: &SettingValue,
+) -> WaitAfter {
+    match (target, held) {
+        (None, None) => WaitAfter::Runs,
+        (None, Some(_)) => WaitAfter::Ends,
+        (Some(_), Some(held)) if held.running == *after => WaitAfter::Back,
+        (Some(_), Some(_)) => WaitAfter::Keeps,
+        (Some(target), None) => WaitAfter::Begins(target),
+    }
+}
+
 impl SettingsRegistry {
-    /// The settings task: applies `batch` in order, answers each entry in `out`, and gives
-    /// back the version of the changed values, if any. The batch is emptied, its capacity
-    /// kept; the buffers it gives back are reused.
+    /// The settings task, for a batch: opens a pass, applies `batch` in order, answers each
+    /// entry in `out`, and closes the pass, which gives back the version of the changed
+    /// values, if any. The batch is emptied, its capacity kept; the buffers it gives back are
+    /// reused. The same code as a pass entry by entry (`open_pass`, `apply_entry`,
+    /// `close_pass`): the same answers, the same version.
     pub fn apply_batch(
         &mut self,
         batch: &mut SettingsBatch,
         out: &mut VersionOut,
     ) -> Option<SettingsVersion> {
-        out.clear();
+        self.open_pass(batch.now, batch.subscribed, out);
         self.recycle(batch, out);
-        for state in &mut self.sets {
-            state.changed.clear();
-        }
-        let subscribed = batch.subscribed;
-        self.mature_facts(batch.now, subscribed, out);
-        self.drain(Cause::Imposed, 0, subscribed, out);
-        self.dirty = false;
-        let now = batch.now;
         for (invocation, entry) in batch.entries.drain(..) {
-            let outcome = match entry {
-                SettingsEntry::Write(request) => {
-                    ReplyOutcome::Written(self.apply_write(request, invocation, subscribed, out))
-                }
-                SettingsEntry::Clear(request) => {
-                    let cleared = self.apply_clear(&request, invocation, subscribed, out);
-                    // The name read leaves to be freed off the frame.
-                    match request.what {
-                        ClearWhat::One(SettingTarget::Name(name)) | ClearWhat::Prefix(name) => {
-                            release(SettingValue::Text(name), out);
-                        }
-                        ClearWhat::One(SettingTarget::Ref(..)) | ClearWhat::All => {}
-                    }
-                    ReplyOutcome::Cleared(cleared)
-                }
-                SettingsEntry::SwapSource(prepared) => {
-                    ReplyOutcome::Swapped(self.swap_source(prepared, invocation, subscribed, out))
-                }
-                SettingsEntry::Facts(facts) => {
-                    ReplyOutcome::Facts(self.take_facts(facts, now, invocation, subscribed, out))
-                }
-                SettingsEntry::Reloaded(reloaded) => ReplyOutcome::Reloaded {
-                    applied: self.apply_reload(reloaded, out),
-                },
-                SettingsEntry::Read(request) => {
-                    let read = self.read(&request, out);
-                    if let SettingTarget::Name(name) = request.target {
-                        release(SettingValue::Text(name), out);
-                    }
-                    ReplyOutcome::Read(read)
-                }
-            };
+            let outcome = self.apply_entry(invocation, entry, out);
             out.replies.push(SettingsReply {
                 invocation,
                 outcome,
             });
         }
+        let version = self.close_pass(out);
+        // Without the service, nobody takes the waits: they go with the batch.
+        self.pass.waits.clear();
+        version
+    }
+
+    /// Opens the pass of a service batch, at `now`, `subscribed` when `setting.changed` has a
+    /// subscriber: the answers of the former pass go to be freed, the changed bits of the sets
+    /// are cleared, the facts whose wait is over apply, and so do the values imposed or
+    /// released since. Nothing when a pass is open already.
+    pub fn open_pass(&mut self, now: Nanos, subscribed: bool, out: &mut VersionOut) {
+        if self.pass.open {
+            return;
+        }
+        out.clear();
+        for state in &mut self.sets {
+            state.changed.clear();
+        }
+        self.pass.open = true;
+        self.pass.now = now;
+        self.pass.subscribed = subscribed;
+        self.pass.number = None;
+        self.pass.born.clear();
+        // The profiles posed and not taken by the former pass are not carried over; the waits
+        // are, until the service takes them (an end said by a context removed outside a pass).
+        self.pass.users_posed.clear();
+        self.mature_facts(now, subscribed, out);
+        self.drain(Cause::Imposed, 0, subscribed, out);
+        self.dirty = false;
+    }
+
+    /// Applies one entry in the pass, and answers it at once: a write is validated, posed and
+    /// resolved, and reads back what it put in place. A pass is opened when none is, at the
+    /// instant of the former one and without subscriber.
+    pub fn apply_entry(
+        &mut self,
+        invocation: u64,
+        entry: SettingsEntry,
+        out: &mut VersionOut,
+    ) -> ReplyOutcome {
+        if !self.pass.open {
+            self.open_pass(self.pass.now, false, out);
+        }
+        let (now, subscribed) = (self.pass.now, self.pass.subscribed);
+        // Values imposed or released since the last entry apply first, under their own cause:
+        // never under the call of an entry that does not touch them.
+        self.drain_imposed(out);
+        let mut outcome = match entry {
+            SettingsEntry::Write(request) => {
+                ReplyOutcome::Written(self.apply_write(request, invocation, subscribed, out))
+            }
+            SettingsEntry::Clear(request) => {
+                let cleared = self.apply_clear(&request, invocation, subscribed, out);
+                // The name read leaves to be freed off the frame.
+                match request.what {
+                    ClearWhat::One(SettingTarget::Name(name)) | ClearWhat::Prefix(name) => {
+                        release(SettingValue::Text(name), out);
+                    }
+                    ClearWhat::One(SettingTarget::Ref(..)) | ClearWhat::All => {}
+                }
+                ReplyOutcome::Cleared(cleared)
+            }
+            SettingsEntry::SwapSource(prepared) => {
+                ReplyOutcome::Swapped(self.swap_source(prepared, invocation, subscribed, out))
+            }
+            SettingsEntry::Facts(facts) => {
+                ReplyOutcome::Facts(self.take_facts(facts, now, invocation, subscribed, out))
+            }
+            SettingsEntry::Reloaded(reloaded) => ReplyOutcome::Reloaded {
+                applied: self.apply_reload(reloaded, invocation, out),
+            },
+            SettingsEntry::Read(request) => {
+                let read = self.read(&request, out);
+                if let SettingTarget::Name(name) = request.target {
+                    release(SettingValue::Text(name), out);
+                }
+                ReplyOutcome::Read(read)
+            }
+        };
+        if let ReplyOutcome::Written(Ok(written)) = &mut outcome
+            && written.status == WriteStatus::Done
+            && !written.dry_run
+            && written.version.is_none()
+            && written.masked_by.is_none()
+        {
+            written.version = Some(self.reserve_number());
+        }
+        outcome
+    }
+
+    /// Closes the pass: one version of every value the pass changed, the buffers by target, the
+    /// changed bits of the sets; the events take its number. `None` when nothing changed, or
+    /// when no pass is open.
+    pub fn close_pass(&mut self, out: &mut VersionOut) -> Option<SettingsVersion> {
+        if !self.pass.open {
+            return None;
+        }
+        // Values imposed or released after the last entry go in this version, at their step.
+        self.drain_imposed(out);
         let version = self.publish(out);
         out.released_values.append(&mut self.leaving);
-        // A step given by an authority dates only the buffer of this batch: the next change
+        // A step given by an authority dates only the buffer of this pass: the next change
         // is not dated with a step already played.
         for context in self
             .tracks
@@ -102,34 +268,73 @@ impl SettingsRegistry {
         {
             context.apply_at = None;
         }
-        // The registry reads its own settings: a change applies to it from the next batch.
+        // The registry reads its own settings: a change applies to it from the next pass.
         if self
             .own_rank
             .is_some_and(|own| out.changed_sets.contains(&own))
         {
             self.refresh_own();
         }
-        if let Some(number) = version.as_ref().map(SettingsVersion::number) {
-            for reply in &mut out.replies {
-                if let ReplyOutcome::Written(Ok(outcome)) = &mut reply.outcome
-                    && outcome.status == WriteStatus::Done
-                    && !outcome.dry_run
-                    && outcome.version.is_none()
-                    && outcome.masked_by.is_none()
-                {
-                    outcome.version = Some(number);
-                }
-            }
+        // The number of the pass: reserved by its first write, or by `publish`.
+        if let Some(number) = self.pass.number {
             for event in &mut out.events {
                 event.version = number;
             }
         }
+        self.pass.open = false;
+        self.pass.number = None;
+        self.pass.born.clear();
         version
+    }
+
+    /// Moves into `into` the user profiles whose own source the registry posed itself since
+    /// the last call: their files are to be written.
+    pub(crate) fn take_users_posed(&mut self, into: &mut Vec<UserProfileId>) {
+        into.append(&mut self.pass.users_posed);
+    }
+
+    /// Moves into `into` the values that began (`true`) or ended (`false`) to wait for the
+    /// reload of their target since the last call; a reload that applies them says it apart.
+    pub(crate) fn take_waits(&mut self, into: &mut Vec<Wait>) {
+        into.append(&mut self.pass.waits);
+    }
+
+    /// Whether the last write posed an entry its source did not hold: a new entry, or a new
+    /// value. An `Unchanged` write of the user source that did not saves nothing new.
+    pub(crate) fn wrote_new_entry(&self) -> bool {
+        self.pass.entry_changed
+    }
+
+    /// Whether values imposed or released by an authority wait for a pass.
+    pub(crate) fn has_imposed_work(&self) -> bool {
+        self.dirty
+    }
+
+    /// Applies, in the open pass, the values imposed or released since the last drain, under
+    /// their own cause and without invocation.
+    fn drain_imposed(&mut self, out: &mut VersionOut) {
+        if self.dirty {
+            let subscribed = self.pass.subscribed;
+            self.drain(Cause::Imposed, 0, subscribed, out);
+            self.dirty = false;
+        }
+    }
+
+    /// The number of the version of the pass, reserved at its first use.
+    fn reserve_number(&mut self) -> u64 {
+        match self.pass.number {
+            Some(number) => number,
+            None => {
+                self.version += 1;
+                self.pass.number = Some(self.version);
+                self.version
+            }
+        }
     }
 
     /// Takes back the buffers the worlds applied: their former texts leave to be freed off
     /// the frame, their capacity is kept.
-    fn recycle(&mut self, batch: &mut SettingsBatch, out: &mut VersionOut) {
+    pub(crate) fn recycle(&mut self, batch: &mut SettingsBatch, out: &mut VersionOut) {
         for mut delta in batch.returned.drain(..) {
             delta.drain_values(&mut out.released_values);
             self.spare_deltas.push(delta);
@@ -225,20 +430,91 @@ impl SettingsRegistry {
         value: &mut SettingValue,
         direct: bool,
     ) -> Result<(), Refusal> {
+        let plan = self.check_plan(key, value, direct)?;
+        let check = self.sets.get(plan.set).and_then(|state| state.decl.check);
+        self.catch_up_copy(ctx);
+        let reference = self
+            .reference_mut(plan.set, ctx)
+            .ok_or(Refusal::WrongType {
+                expected: plan.kind,
+            })?;
+        let (checked, former) = check_on_reference(reference, &plan, value, (direct, check));
+        if let Some(former) = former
+            && !former.is_scalar()
+        {
+            self.leaving.push(former);
+        }
+        checked
+    }
+
+    /// The same check as `check_value` for a direct write, on a copy of the reference: the
+    /// registry is left as it is (a dry run planned outside the settings task).
+    fn check_value_on_copy(
+        &self,
+        key: SettingKey,
+        ctx: Ctx,
+        value: &mut SettingValue,
+    ) -> Result<(), Refusal> {
+        let plan = self.check_plan(key, value, true)?;
+        let check = self.sets.get(plan.set).and_then(|state| state.decl.check);
+        let mut copy = self
+            .reference(plan.set, ctx)
+            .ok_or(Refusal::WrongType {
+                expected: plan.kind,
+            })?
+            .clone_set();
+        // The copy of a context, as `check_value` reads it: with the common values the pass
+        // listed since the context caught up; nothing when it is up to date.
+        let scope = match ctx {
+            Ctx::Track(_) => Some(Scope::Track),
+            Ctx::Output(_) => Some(Scope::Output),
+            Ctx::User(_) => Some(Scope::User),
+            Ctx::Common => None,
+        };
+        let since = self
+            .context(ctx)
+            .filter(|context| context.references.iter().any(|(held, _)| *held == plan.set))
+            .and_then(|context| self.touched.get(context.caught..))
+            .filter(|since| !since.is_empty());
+        if let (Some(scope), Some(since)) = (scope, since) {
+            let mut leaving = Vec::new();
+            let mut copies = [(plan.set, copy)];
+            catch_up(
+                &mut copies,
+                scope,
+                (since, &self.settings, &self.pending, &self.common),
+                &mut leaving,
+            );
+            let [(_, caught)] = copies;
+            copy = caught;
+        }
+        check_on_reference(&mut *copy, &plan, value, (true, check)).0
+    }
+
+    /// The checks of a value that need no reference: its kind and width, the caps of texts
+    /// and lists, and, for a direct write, the profile a selector names and the limits of the
+    /// device. Gives what the check on the reference needs.
+    fn check_plan(
+        &self,
+        key: SettingKey,
+        value: &SettingValue,
+        direct: bool,
+    ) -> Result<ValuePlan, Refusal> {
         let Some(info) = self.info(key) else {
             return Err(Refusal::Unknown {
                 suggestions: Default::default(),
             });
         };
-        let (kind, leaf, set, field, key_slot, path, selects) = (
-            info.kind,
-            info.leaf,
-            info.set,
-            info.field,
-            info.key_slot,
-            info.path,
-            info.decl.selects,
-        );
+        let plan = ValuePlan {
+            kind: info.kind,
+            leaf: info.leaf,
+            set: info.set,
+            field: info.field,
+            key_slot: info.key_slot,
+            path: info.path,
+        };
+        let selects = info.decl.selects;
+        let kind = plan.kind;
         kind.check(value).map_err(|refusal| match refusal {
             KindRefusal::WrongType => Refusal::WrongType { expected: kind },
             KindRefusal::NotInChoices => Refusal::NotInChoices,
@@ -250,7 +526,7 @@ impl SettingsRegistry {
         // A file may choose a profile another file brings: only a command is refused a
         // profile that does not exist yet.
         if direct
-            && let (Some(Selects::Group(_)), SettingValue::Name(name)) = (selects, &*value)
+            && let (Some(Selects::Group(_)), SettingValue::Name(name)) = (selects, value)
             && self.book.find(key, *name).is_none()
         {
             return Err(Refusal::ProfileUnknown);
@@ -266,42 +542,7 @@ impl SettingsRegistry {
                 at: limit.at,
             });
         }
-        // Bounds and combination, on the reference as it would be after the write.
-        let check = self.sets.get(set).and_then(|state| state.decl.check);
-        let reference = self
-            .reference_mut(set, ctx)
-            .ok_or(Refusal::WrongType { expected: kind })?;
-        let wrong = Refusal::WrongType { expected: kind };
-        let checked = |reference: &dyn crate::decl::SettingSetValue| {
-            let reflected: &dyn Reflect = reference;
-            let bounded =
-                resolve(reflected, &path).and_then(|leaf_value| check_bounds(leaf, leaf_value));
-            match (bounded, direct, check) {
-                (Ok(()), true, Some(check)) => {
-                    check(reference).map_err(|error| Refusal::InvalidCombination { error })
-                }
-                (Ok(()), _, _) => Ok(()),
-                (Err(error), _, _) => Err(bounds_refusal(error, kind, leaf)),
-            }
-        };
-        if key_slot.is_none() {
-            // In, checked, back out: the value comes back as the field holds it, in the
-            // canonical form of its kind (`120` for a rate is `120/1`).
-            reference.swap(field, value).map_err(|_| wrong.clone())?;
-            let combined = checked(&*reference);
-            reference.swap(field, value).map_err(|_| wrong)?;
-            return combined;
-        }
-        // A key of a setting per key holds a scalar: the former value is read, the value
-        // written, checked, and the former written back; the value is left as it came.
-        let former = read_at(&*reference, field, key_slot);
-        write_at(&mut *reference, field, key_slot, value).map_err(|_| wrong.clone())?;
-        let combined = checked(&*reference);
-        write_at(&mut *reference, field, key_slot, &former).map_err(|_| wrong)?;
-        if !former.is_scalar() {
-            self.leaving.push(former);
-        }
-        combined
+        Ok(plan)
     }
 
     /// The caps of every text and list: `setting.max_text_bytes`, `setting.max_list_items`.
@@ -322,6 +563,22 @@ impl SettingsRegistry {
             }
             _ => Ok(()),
         }
+    }
+
+    /// The reference of `set` for `ctx`, to read: that of the context for a set with fields
+    /// of its scope, the common one otherwise.
+    fn reference(
+        &self,
+        set: usize,
+        ctx: Ctx,
+    ) -> Option<&(dyn crate::decl::SettingSetValue + 'static)> {
+        if let Some((_, reference)) = self
+            .context(ctx)
+            .and_then(|context| context.references.iter().find(|(held, _)| *held == set))
+        {
+            return Some(&**reference);
+        }
+        self.sets.get(set).map(|state| &*state.reference)
     }
 
     /// The reference of `set` for `ctx`: that of the context for a set with fields of its
@@ -378,23 +635,63 @@ impl SettingsRegistry {
         written
     }
 
-    /// Checks and poses `value` for `target` in `source` (or only tries it, for a dry run).
-    /// The value is taken when it is posed.
-    fn write_entry(
-        &mut self,
+    /// The verdict of a write and what it would read back, with nothing posed and no number
+    /// taken: what a dry run answers (`docs/design/reglages.md` §3.8, amendment 16, point 7).
+    /// The same admission, the same checks and the same resolution as the write itself; the
+    /// check of the set runs on a copy of its reference, which this call makes and frees.
+    pub fn try_write(&self, request: &WriteRequest) -> Result<WriteOutcome, Refusal> {
+        let (key, ctx, set) = self.admit_write(&request.target, &request.value, request.source)?;
+        let mut value = request.value.clone();
+        if let EntryValue::Value(value) = &mut value {
+            self.check_value_on_copy(key, ctx, value)?;
+        }
+        let mut released = Vec::new();
+        Ok(self.tried((key, ctx, set), request.source, &value, &mut released))
+    }
+
+    /// The verdict of a clear, with nothing removed: the count of entries it would remove.
+    /// The same admission as the clear itself.
+    pub fn try_clear(&self, request: &ClearRequest) -> Result<ClearOutcome, Refusal> {
+        check_clear_source(request.source)?;
+        let removed = match &request.what {
+            ClearWhat::One(target) => {
+                let (key, address) = self.target_key(target)?;
+                let ctx = self.address_ctx(key, address)?;
+                u32::from(self.has_entry(key, ctx, request.source))
+            }
+            ClearWhat::Prefix(prefix) => (0..self.settings.len())
+                .filter_map(crate::registry::key_at)
+                .filter(|key| self.name(*key).starts_with(&**prefix))
+                .map(|key| self.entries_everywhere(key, request.source))
+                .sum(),
+            ClearWhat::All => (0..self.settings.len())
+                .filter_map(crate::registry::key_at)
+                .map(|key| self.entries_everywhere(key, request.source))
+                .sum(),
+        };
+        Ok(ClearOutcome { removed })
+    }
+
+    /// What a write of `value` to `target` in `source` may do, before its value is checked:
+    /// its setting, its context and its set, or the refusal of its name, its source, its
+    /// writer, its address, an authority that imposes it, the build that fixes it, or an
+    /// `auto` without a rule.
+    fn admit_write(
+        &self,
         target: &SettingTarget,
-        value: &mut EntryValue,
-        (source, dry_run): (Source, bool),
-        invocation: u64,
-        subscribed: bool,
-        out: &mut VersionOut,
-    ) -> Result<WriteOutcome, Refusal> {
+        value: &EntryValue,
+        source: Source,
+    ) -> Result<(SettingKey, Ctx, usize), Refusal> {
         let (key, address) = self.target_key(target)?;
         let info = self.info(key).ok_or(Refusal::Unknown {
             suggestions: Default::default(),
         })?;
         let decl = info.decl;
         let (kind, set) = (info.kind, info.set);
+        // Fixed by the build, it has no source: the refusal says how to change it instead.
+        if let TakesEffect::Build { .. } = decl.takes_effect {
+            return Err(Refusal::BuildTime);
+        }
         if !matches!(source, Source::Session | Source::User) || !decl.sources.contains(source) {
             return Err(Refusal::SourceNotAllowed {
                 allowed: decl.sources,
@@ -416,53 +713,180 @@ impl SettingsRegistry {
         {
             return Err(Refusal::ImposedByAuthority { authority });
         }
-        if let TakesEffect::Build { .. } = decl.takes_effect {
-            return Err(Refusal::BuildTime);
+        if matches!(value, EntryValue::Auto) && !decl.default.is_derived() {
+            return Err(Refusal::WrongType { expected: kind });
         }
-        match value {
-            EntryValue::Auto if !decl.default.is_derived() => {
-                return Err(Refusal::WrongType { expected: kind });
+        Ok((key, ctx, set))
+    }
+
+    /// What a write of `value` (checked already) would read back, nothing posed: resolved once
+    /// with the value at its position, against the value in place.
+    fn tried(
+        &self,
+        (key, ctx, set): (SettingKey, Ctx, usize),
+        source: Source,
+        value: &EntryValue,
+        released: &mut Vec<SettingValue>,
+    ) -> WriteOutcome {
+        let written = Position::direct(source, ctx != Ctx::Common);
+        let at = match written {
+            Position::Direct {
+                source,
+                addressed,
+                platform,
+                ..
+            } => Position::Direct {
+                source,
+                addressed,
+                platform,
+                auto: matches!(value, EntryValue::Auto),
+            },
+            other => other,
+        };
+        let after = self.resolve_tried(key, ctx, (at, value), released);
+        let now = self.resolved_at(key, ctx);
+        let changed = now.is_none_or(|held| held.value != after.value);
+        // What would wait after the write, as `settle_running` decides it: a changed value
+        // waits for its target, from the value that runs; a value back to the running one
+        // ends its wait.
+        let waits = if changed {
+            let held = self
+                .pending
+                .iter()
+                .find(|pending| pending.key == key && pending.ctx == ctx);
+            let target = self.effect_for(key, ctx, Some(after.position));
+            match wait_after(target, held, &after.value) {
+                WaitAfter::Runs | WaitAfter::Ends | WaitAfter::Back => Some(None),
+                WaitAfter::Keeps => Some(held.map(|held| (held.target, held.running.clone()))),
+                WaitAfter::Begins(target) => now.map(|now| Some((target, now.value.clone()))),
             }
-            EntryValue::Auto => {}
-            EntryValue::Value(value) => self.check_value(key, ctx, value, true)?,
+        } else {
+            None
+        };
+        let mut outcome = self.outcome((key, ctx, set), written, changed, after, source);
+        if let Some(waits) = waits {
+            let (pending, running) = waits.unzip();
+            outcome.pending = pending;
+            if let Some(former) = core::mem::replace(&mut outcome.running, running) {
+                released.push(former);
+            }
+        }
+        outcome.dry_run = true;
+        outcome
+    }
+
+    /// Resolves `key` in `ctx` as it would be with `value` posed at `position`: the entry it
+    /// replaces is passed over, nothing in the registry changes.
+    fn resolve_tried(
+        &self,
+        key: SettingKey,
+        ctx: Ctx,
+        (position, value): (Position, &EntryValue),
+        released: &mut Vec<SettingValue>,
+    ) -> Resolved {
+        let rank = position_rank(position);
+        let tried = match value {
+            EntryValue::Value(value) => CandidateRef::Value(value, ValueOrigin::Code),
+            EntryValue::Auto => CandidateRef::Auto(ValueOrigin::Code),
+        };
+        let mut tried = Some(tried);
+        let mut found: Option<(Position, SettingValue, bool)> = None;
+        // The value a candidate gives, when the resolution takes it.
+        let take = |at: Position, candidate: CandidateRef<'_>, released: &mut Vec<SettingValue>| {
+            if !self.admits(key, at, &candidate) {
+                return None;
+            }
+            Some(match candidate {
+                CandidateRef::Value(value, _) => (at, value.clone(), false),
+                CandidateRef::Auto(_) | CandidateRef::Default => {
+                    let (value, derived_clamped) = self.derive(key, ctx, released);
+                    (at, value, derived_clamped)
+                }
+            })
+        };
+        self.visit_candidates(key, ctx, &mut |at, candidate| {
+            let here = position_rank(at);
+            if here >= rank
+                && let Some(value) = tried.take()
+            {
+                found = take(position, value, released);
+                if found.is_some() {
+                    return true;
+                }
+                if here == rank {
+                    // The entry the write replaces.
+                    return false;
+                }
+            }
+            found = take(at, candidate, released);
+            found.is_some()
+        });
+        if found.is_none()
+            && let Some(value) = tried
+        {
+            found = take(position, value, released);
+        }
+        let (position, value, derived_clamped) = found.unwrap_or((
+            Position::Default { derived: false },
+            SettingValue::Empty,
+            false,
+        ));
+        let (value, clamped) = match self.limit_of(key) {
+            Some(limit) => crate::registry::clamp_to_limit(value, limit),
+            None => (value, false),
+        };
+        Resolved {
+            clamped,
+            derived_clamped,
+            ..Resolved::new(value, position)
+        }
+    }
+
+    /// Checks and poses `value` for `target` in `source` (or only tries it, for a dry run).
+    /// The value is taken when it is posed.
+    fn write_entry(
+        &mut self,
+        target: &SettingTarget,
+        value: &mut EntryValue,
+        (source, dry_run): (Source, bool),
+        invocation: u64,
+        subscribed: bool,
+        out: &mut VersionOut,
+    ) -> Result<WriteOutcome, Refusal> {
+        let (key, ctx, set) = self.admit_write(target, value, source)?;
+        if let EntryValue::Value(value) = value {
+            self.check_value(key, ctx, value, true)?;
+        }
+        if dry_run {
+            // Tried, never written: the same resolution as `try_write`, the check of the set
+            // made in place.
+            return Ok(self.tried((key, ctx, set), source, value, &mut out.released_values));
         }
         let entry = SourceEntry {
             value: core::mem::replace(value, EntryValue::Auto),
             origin: ValueOrigin::Invocation(invocation),
         };
         let written = Position::direct(source, ctx != Ctx::Common);
-        let mut outcome = if dry_run {
-            // Tried, never written: resolved once, against the value in place.
-            let former = self.pose(key, ctx, source, Some(entry));
-            let after = self.resolve(key, ctx, &mut out.released_values);
-            let tried = self.pose(key, ctx, source, former);
-            release_entry(tried, out);
-            let changed = self
-                .resolved_at(key, ctx)
-                .is_none_or(|held| held.value != after.value);
-            self.outcome((key, ctx, set), written, changed, after, source)
-        } else {
-            // Resolved once, by `drain`: the answer reads what it put in place. Whether the
-            // value changed comes from its count of changes, which assumes `drain` resolves a
-            // key once at most: the work list takes keys in the order of their dependencies,
-            // and a key comes after every key it reads, so nothing marks it again behind it.
-            let before = self.resolved_at(key, ctx).map(|held| held.changes);
-            let former = self.pose(key, ctx, source, Some(entry));
-            release_entry(former, out);
-            self.mark_for(key, ctx);
-            self.drain(Cause::Write, invocation, subscribed, out);
-            let after = self.resolved_at(key, ctx).cloned().unwrap_or_else(|| {
-                Resolved::new(SettingValue::Empty, Position::Default { derived: false })
-            });
-            debug_assert!(
-                before.is_none_or(|before| after.changes.wrapping_sub(before) <= 1),
-                "a key resolved more than once by one drain"
-            );
-            let changed = before != Some(after.changes);
-            self.outcome((key, ctx, set), written, changed, after, source)
-        };
-        outcome.dry_run = dry_run;
-        Ok(outcome)
+        // Resolved once, by `drain`: the answer reads what it put in place. Whether the value
+        // changed comes from its count of changes, which assumes `drain` resolves a key once
+        // at most: the work list takes keys in the order of their dependencies, and a key
+        // comes after every key it reads, so nothing marks it again behind it.
+        let before = self.resolved_at(key, ctx).map(|held| held.changes);
+        let former = self.pose(key, ctx, source, Some(entry));
+        self.pass.entry_changed = former.as_ref().map(|former| &former.value)
+            != self.entry_in(key, ctx, source).map(|posed| &posed.value);
+        release_entry(former, out);
+        self.mark_for(key, ctx);
+        self.drain(Cause::Write, invocation, subscribed, out);
+        let after = self.resolved_at(key, ctx).cloned().unwrap_or_else(|| {
+            Resolved::new(SettingValue::Empty, Position::Default { derived: false })
+        });
+        debug_assert!(
+            before.is_none_or(|before| after.changes.wrapping_sub(before) <= 1),
+            "a key resolved more than once by one drain"
+        );
+        let changed = before != Some(after.changes);
+        Ok(self.outcome((key, ctx, set), written, changed, after, source))
     }
 
     /// The state read back after a write: the value read back moves into the answer, which
@@ -523,6 +947,17 @@ impl SettingsRegistry {
         }
     }
 
+    /// The entry `source` holds for `key` in `ctx`, where `pose` puts it.
+    fn entry_in(&self, key: SettingKey, ctx: Ctx, source: Source) -> Option<&SourceEntry> {
+        match (source, ctx) {
+            (Source::Session, Ctx::Common) => self.session.get(key.index())?.as_ref(),
+            (Source::User, Ctx::Common) => self.user.get(key.index())?.as_ref(),
+            (Source::Session, _) => sorted_get(&self.context(ctx)?.session, key),
+            (Source::User, Ctx::User(_)) => self.context(ctx)?.own.get(key),
+            _ => None,
+        }
+    }
+
     /// Poses `entry` (or removes the entry, with `None`) in a source; gives the former one.
     fn pose(
         &mut self,
@@ -555,11 +990,7 @@ impl SettingsRegistry {
         subscribed: bool,
         out: &mut VersionOut,
     ) -> Result<ClearOutcome, Refusal> {
-        if !matches!(request.source, Source::Session | Source::User) {
-            return Err(Refusal::SourceNotAllowed {
-                allowed: crate::decl::SourceSet::of(&[Source::Session, Source::User]),
-            });
-        }
+        check_clear_source(request.source)?;
         let mut removed = 0_u32;
         match &request.what {
             ClearWhat::One(target) => {
@@ -606,6 +1037,33 @@ impl SettingsRegistry {
             }
         }
         removed
+    }
+
+    /// Whether `source` holds an entry of `key` for `ctx`: what a clear would remove.
+    fn has_entry(&self, key: SettingKey, ctx: Ctx, source: Source) -> bool {
+        match (source, ctx) {
+            (Source::Session, Ctx::Common) => {
+                self.session.get(key.index()).is_some_and(Option::is_some)
+            }
+            (Source::User, Ctx::Common) => self.user.get(key.index()).is_some_and(Option::is_some),
+            (Source::Session, _) => self
+                .context(ctx)
+                .is_some_and(|context| sorted_get(&context.session, key).is_some()),
+            (Source::User, Ctx::User(_)) => self
+                .context(ctx)
+                .is_some_and(|context| sorted_get(&context.own.values, key).is_some()),
+            _ => false,
+        }
+    }
+
+    /// The entries of `key` in `source`, common and aimed at a context.
+    fn entries_everywhere(&self, key: SettingKey, source: Source) -> u32 {
+        let scope = self.info(key).map_or(Scope::Global, |info| info.decl.scope);
+        let count = core::iter::once(Ctx::Common)
+            .chain(self.contexts_of_scope(scope))
+            .filter(|ctx| self.has_entry(key, *ctx, source))
+            .count();
+        u32::try_from(count).unwrap_or(u32::MAX)
     }
 
     fn read(
@@ -840,11 +1298,12 @@ impl SettingsRegistry {
         value: &mut EntryValue,
     ) -> Option<t3dd_base::ErrorCode> {
         let info = self.info(key)?;
-        if !info.decl.sources.contains(source) {
-            return Some(codes::SOURCE_NOT_ALLOWED);
-        }
+        // Fixed by the build, it has no source: the refusal says how to change it instead.
         if matches!(info.decl.takes_effect, TakesEffect::Build { .. }) {
             return Some(codes::BUILD_TIME);
+        }
+        if !info.decl.sources.contains(source) {
+            return Some(codes::SOURCE_NOT_ALLOWED);
         }
         if crate::registry::build::is_shipped(self.profile)
             && source == Source::User
@@ -1154,6 +1613,7 @@ impl SettingsRegistry {
     fn apply_reload(
         &mut self,
         reloaded: crate::registry::types::Reloaded,
+        invocation: u64,
         out: &mut VersionOut,
     ) -> u32 {
         let mut applied = 0;
@@ -1183,6 +1643,15 @@ impl SettingsRegistry {
                     .is_none_or(|wanted| track.is_none_or(|id| id == wanted));
             if matches {
                 let pending = self.pending.swap_remove(at);
+                // The end of this wait, with the context that waited.
+                let place = self.target_of(pending.ctx);
+                self.pass.waits.push(Wait {
+                    key: pending.key,
+                    place,
+                    begins: false,
+                    target: pending.target,
+                    invocation,
+                });
                 self.touch(pending.key, pending.ctx);
                 release(pending.running, out);
                 applied += 1;
@@ -1324,8 +1793,26 @@ impl SettingsRegistry {
             if value_changed || source_changed {
                 self.mark_profile_change(key, ctx, &previous);
             }
+            // The person turns the following off: a value of the session (a test, the CI) is
+            // no choice of theirs, and poses nothing.
+            if value_changed
+                && matches!(ctx, Ctx::User(_))
+                && previous == SettingValue::Bool(true)
+                && matches!(
+                    self.resolved_at(key, ctx).map(|held| held.position),
+                    Some(Position::Direct {
+                        source: Source::User,
+                        ..
+                    })
+                )
+                && self.info(key).is_some_and(|info| {
+                    core::ptr::eq(info.decl, crate::commands::follow_platform_decl())
+                })
+            {
+                self.stop_following(ctx);
+            }
             if value_changed {
-                self.settle_running(key, ctx, previous, out);
+                self.settle_running(key, ctx, (previous, invocation), out);
             } else {
                 release(previous, out);
             }
@@ -1388,54 +1875,79 @@ impl SettingsRegistry {
         &mut self,
         key: SettingKey,
         ctx: Ctx,
-        previous: SettingValue,
+        (previous, invocation): (SettingValue, u64),
         out: &mut VersionOut,
     ) {
-        let target = self.effect_of(key, ctx);
+        let Some(after) = self.resolved_at(key, ctx) else {
+            release(previous, out);
+            return;
+        };
+        let target = self.effect_for(key, ctx, Some(after.position));
         let held = self
             .pending
             .iter()
             .position(|pending| pending.key == key && pending.ctx == ctx);
-        match (target, held) {
-            (None, Some(at)) => {
+        let decided = wait_after(
+            target,
+            held.and_then(|at| self.pending.get(at)),
+            &after.value,
+        );
+        match (decided, held) {
+            (WaitAfter::Ends | WaitAfter::Back, Some(at)) => {
                 let pending = self.pending.swap_remove(at);
+                let place = self.target_of(ctx);
+                self.pass.waits.push(Wait {
+                    key,
+                    place,
+                    begins: false,
+                    target: pending.target,
+                    invocation,
+                });
                 release(pending.running, out);
                 release(previous, out);
-                self.touch(key, ctx);
-            }
-            (None, None) => {
-                release(previous, out);
-                self.touch(key, ctx);
-            }
-            (Some(_), Some(at)) => {
-                let back = self
-                    .resolved_at(key, ctx)
-                    .is_some_and(|held| held.value == self.pending[at].running);
-                if back {
-                    let pending = self.pending.swap_remove(at);
-                    release(pending.running, out);
+                if decided == WaitAfter::Ends {
+                    self.touch(key, ctx);
                 }
-                release(previous, out);
             }
-            (Some(target), None) => self.pending.push(Pending {
-                key,
-                ctx,
-                running: previous,
-                target,
-            }),
+            (WaitAfter::Begins(target), _) => {
+                let place = self.target_of(ctx);
+                self.pass.waits.push(Wait {
+                    key,
+                    place,
+                    begins: true,
+                    target,
+                    invocation,
+                });
+                self.pending.push(Pending {
+                    key,
+                    ctx,
+                    running: previous,
+                    target,
+                });
+            }
+            (WaitAfter::Keeps, _) => release(previous, out),
+            (WaitAfter::Runs | WaitAfter::Ends | WaitAfter::Back, _) => {
+                release(previous, out);
+                self.touch(key, ctx);
+            }
         }
     }
 
-    /// The target a new value of `key` in `ctx` waits for: its own moment, or the later
-    /// moment of a setting its rule reads that waits.
-    fn effect_of(&self, key: SettingKey, ctx: Ctx) -> Option<ReloadTarget> {
+    /// The target a new value of `key` in `ctx`, given at `position`, waits for: its own
+    /// moment, or the later moment of a setting its rule reads that waits.
+    fn effect_for(
+        &self,
+        key: SettingKey,
+        ctx: Ctx,
+        position: Option<Position>,
+    ) -> Option<ReloadTarget> {
         let info = self.info(key)?;
         let mut target = match info.decl.takes_effect {
             TakesEffect::Reload { target, .. } => Some(target),
             TakesEffect::NextBoundary | TakesEffect::Build { .. } => None,
         };
         let derived_now = matches!(
-            self.resolved_at(key, ctx).map(|held| held.position),
+            position,
             Some(Position::Default { derived: true } | Position::Direct { auto: true, .. })
         );
         if derived_now {
@@ -1454,33 +1966,175 @@ impl SettingsRegistry {
         target
     }
 
-    /// Lists `key` in `ctx` among the values to publish, once.
+    /// The running value of `key` in `ctx` changed: it is written into the reference of its
+    /// set at once, so that what reads the state in the pass (a write that checks its
+    /// combination, a world born in the pass) sees it, and `key` is listed among the values to
+    /// publish, once. Listed already before a context born since, or, for a common value,
+    /// before the position a context caught up to, it moves to the end: its former entry
+    /// empties, and every context takes it once.
     fn touch(&mut self, key: SettingKey, ctx: Ctx) {
-        if let Some(held) = self.resolved_at_mut(key, ctx)
-            && !held.touched
-        {
-            held.touched = true;
-            self.touched.push((key, ctx));
+        self.settle_reference(key, ctx);
+        let common = self.ctx_for(key, ctx) == Ctx::Common;
+        let end = self.touched.len();
+        // Moved past this position: a context born after it, or caught up past it.
+        let born_at = self.pass.born.last().map_or(0, |&(_, before)| before);
+        let past = if common {
+            born_at.max(self.pass.caught_max)
+        } else {
+            born_at
+        };
+        let Some(held) = self.resolved_at_mut(key, ctx) else {
+            return;
+        };
+        let listed = held
+            .listed
+            .map(|at| usize::try_from(at).unwrap_or(usize::MAX));
+        match listed {
+            None => {
+                held.listed = u32::try_from(end).ok();
+                self.touched.push(Some((key, ctx)));
+            }
+            Some(at) if at < past => {
+                held.listed = u32::try_from(end).ok();
+                if let Some(entry) = self.touched.get_mut(at) {
+                    *entry = None;
+                }
+                self.touched.push(Some((key, ctx)));
+            }
+            Some(_) => {}
         }
+    }
+
+    /// Writes the running value of `key` in `ctx` into the reference that holds it: the common
+    /// reference of its set, or the copy of the context. The copies the other contexts hold of
+    /// a common value follow at the end of the pass (`publish_one`), once. The former texts
+    /// and lists leave to be freed off the frame; the value is read in place, never copied.
+    fn settle_reference(&mut self, key: SettingKey, ctx: Ctx) {
+        let Some(info) = self.info(key) else {
+            return;
+        };
+        let (set, field, key_slot, slot) = (info.set, info.field, info.key_slot, info.slot);
+        let ctx = self.ctx_for(key, ctx);
+        let Self {
+            pending,
+            common,
+            sets,
+            tracks,
+            outputs,
+            users,
+            leaving,
+            ..
+        } = self;
+        let (value, reference) = match ctx {
+            Ctx::Common => (
+                running_of(pending, key, ctx, common.get(key.index())),
+                sets.get_mut(set).map(|state| &mut *state.reference),
+            ),
+            Ctx::Track(at) | Ctx::Output(at) | Ctx::User(at) => {
+                let contexts = match ctx {
+                    Ctx::Track(_) => tracks,
+                    Ctx::Output(_) => outputs,
+                    _ => users,
+                };
+                let Some(Context {
+                    values, references, ..
+                }) = contexts.get_mut(at)
+                else {
+                    return;
+                };
+                (
+                    running_of(pending, key, ctx, values.get(slot)),
+                    references
+                        .iter_mut()
+                        .find(|(held, _)| *held == set)
+                        .map(|(_, reference)| &mut **reference),
+                )
+            }
+        };
+        if let (Some(value), Some(reference)) = (value, reference) {
+            // A running value is of the kind of its setting: the write cannot miss.
+            let written = put_at(reference, field, key_slot, value, leaving);
+            debug_assert!(written.is_ok(), "a running value fits its field");
+        }
+    }
+
+    /// Writes into the copies the context `ctx` holds the common values the pass changed
+    /// since they last caught up: a check in the context sees the earlier entries of the pass,
+    /// as a check on the common reference does. Only what was listed since is read: a run of
+    /// writes in a context catches up once, and writes alternated with common changes catch up
+    /// each change once.
+    fn catch_up_copy(&mut self, ctx: Ctx) {
+        let end = self.touched.len();
+        let Self {
+            touched,
+            settings,
+            pending,
+            common,
+            tracks,
+            outputs,
+            users,
+            leaving,
+            pass,
+            ..
+        } = self;
+        let (contexts, scope, at) = match ctx {
+            Ctx::Common => return,
+            Ctx::Track(at) => (tracks, Scope::Track, at),
+            Ctx::Output(at) => (outputs, Scope::Output, at),
+            Ctx::User(at) => (users, Scope::User, at),
+        };
+        let Some(context) = contexts.get_mut(at) else {
+            return;
+        };
+        if context.caught >= end {
+            return;
+        }
+        let since = touched.get(context.caught..).unwrap_or_default();
+        catch_up(
+            &mut context.references,
+            scope,
+            (since, settings, pending, common),
+            leaving,
+        );
+        context.caught = end;
+        pass.caught_max = pass.caught_max.max(end);
+    }
+
+    /// Whether the context `ctx` was born in the pass after the value listed at `entry` was
+    /// touched: its copies hold that value already, the version does not carry it to it.
+    fn born_after(&self, ctx: Ctx, entry: usize) -> bool {
+        if self.pass.born.is_empty() {
+            return false;
+        }
+        let Some(name) = self.context(ctx).map(|context| context.name) else {
+            return false;
+        };
+        self.pass
+            .born
+            .iter()
+            .any(|(born, before)| *born == name && entry < *before)
     }
 
     // ----- publication -----------------------------------------------------------------
 
-    /// Makes the version of the touched values: one buffer per target, the references and
-    /// the changed bits of the sets updated.
+    /// Makes the version of the touched values: one buffer per target, the changed bits of
+    /// the sets updated; the references hold the values already (`touch`).
     fn publish(&mut self, out: &mut VersionOut) -> Option<SettingsVersion> {
         if self.touched.is_empty() {
             return None;
         }
-        self.version += 1;
-        let number = self.version;
+        let number = self.reserve_number();
         let mut deltas = self.spare_versions.pop().unwrap_or_default();
         let mut touched = core::mem::take(&mut self.touched);
-        for &(key, ctx) in &touched {
+        for (entry, listed) in touched.iter().enumerate() {
+            // An entry emptied: its value moved after a birth, and is published there.
+            let Some((key, ctx)) = *listed else {
+                continue;
+            };
             if let Some(held) = self.resolved_at_mut(key, ctx) {
-                held.touched = false;
+                held.listed = None;
             }
-            self.publish_one(key, ctx, number, &mut deltas, out);
+            self.publish_one(key, ctx, (number, entry), &mut deltas, out);
         }
         touched.clear();
         self.touched = touched;
@@ -1496,12 +2150,15 @@ impl SettingsRegistry {
                 );
             }
         }
+        self.pass.caught_max = 0;
         for context in self
             .tracks
             .iter_mut()
             .chain(self.outputs.iter_mut())
             .chain(self.users.iter_mut())
         {
+            // Every copy holds every common value of the pass now; the list starts again.
+            context.caught = 0;
             if let Some(at) = context.delta.take()
                 && let Some(tick) = context.apply_at.take()
                 && let Some(delta) = deltas.get_mut(at)
@@ -1512,12 +2169,13 @@ impl SettingsRegistry {
         Some(SettingsVersion::new(number, deltas))
     }
 
-    /// Publishes the running value of `key` in `ctx` to every target it reaches.
+    /// Publishes the running value of `key` in `ctx`, listed at `entry` of the pass, to every
+    /// target it reaches, but a context born in the pass after it was touched.
     fn publish_one(
         &mut self,
         key: SettingKey,
         ctx: Ctx,
-        number: u64,
+        (number, entry): (u64, usize),
         deltas: &mut Vec<TrackDelta>,
         out: &mut VersionOut,
     ) {
@@ -1539,58 +2197,39 @@ impl SettingsRegistry {
                         out.changed_sets.push(set);
                     }
                     state.changed.mark(field);
-                    let reference = &mut *state.reference;
-                    if put_at(reference, field, key_slot, &value, &mut out.released_values).is_err()
-                    {
-                        release(value, out);
-                        return;
-                    }
                 }
-                // The copy each context holds of a set with fields of its scope follows the
-                // common value of a field of another scope.
-                for context in self
-                    .tracks
-                    .iter_mut()
-                    .filter(|_| scope != Scope::Track)
-                    .chain(self.outputs.iter_mut().filter(|_| scope != Scope::Output))
-                    .chain(self.users.iter_mut().filter(|_| scope != Scope::User))
-                {
-                    if let Some((_, reference)) =
-                        context.references.iter_mut().find(|(held, _)| *held == set)
-                    {
-                        // A running value is of the kind of its setting: the write cannot miss.
-                        let written = put_at(
-                            &mut **reference,
-                            field,
-                            key_slot,
-                            &value,
-                            &mut out.released_values,
-                        );
-                        debug_assert!(written.is_ok(), "a running value fits its field");
-                    }
-                }
+                // Each target reached, and whether its contexts hold a copy of the set.
                 let reach = [
                     (
                         scope != Scope::Track,
+                        scoped[0],
                         self.tracks.len(),
                         Ctx::Track as fn(usize) -> Ctx,
                     ),
                     (
                         scope != Scope::Output && scoped[1],
+                        true,
                         self.outputs.len(),
                         Ctx::Output,
                     ),
                     (
                         scope != Scope::User && scoped[2],
+                        true,
                         self.users.len(),
                         Ctx::User,
                     ),
                 ];
-                for (reached, count, make) in reach {
+                for (reached, copies, count, make) in reach {
                     if !reached {
                         continue;
                     }
                     for at in 0..count {
+                        if self.born_after(make(at), entry) {
+                            continue;
+                        }
+                        if copies {
+                            self.copy_common(make(at), (set, field, key_slot), &value, entry);
+                        }
                         self.push_delta(
                             make(at),
                             (set, decl, field, key_slot),
@@ -1602,30 +2241,47 @@ impl SettingsRegistry {
                 }
                 release(value, out);
             }
-            _ => {
-                if let Some(context) = self.context_mut(ctx)
-                    && let Some((_, reference)) =
-                        context.references.iter_mut().find(|(held, _)| *held == set)
-                    && put_at(
-                        &mut **reference,
-                        field,
-                        key_slot,
-                        &value,
-                        &mut out.released_values,
-                    )
-                    .is_err()
-                {
-                    release(value, out);
-                    return;
-                }
-                self.push_delta(
-                    ctx,
-                    (set, decl, field, key_slot),
-                    value,
-                    number,
-                    (deltas, &mut out.released_values),
-                );
-            }
+            _ if self.born_after(ctx, entry) => release(value, out),
+            _ => self.push_delta(
+                ctx,
+                (set, decl, field, key_slot),
+                value,
+                number,
+                (deltas, &mut out.released_values),
+            ),
+        }
+    }
+
+    /// Writes `value`, the running common value of a field of `set` the pass listed at `entry`,
+    /// into the copy the context `ctx` holds of the set, if it holds one: once per pass, at
+    /// its publication (`publish_one`), unless the context caught up past it already.
+    fn copy_common(
+        &mut self,
+        ctx: Ctx,
+        (set, field, key_slot): (usize, FieldIndex, Option<u32>),
+        value: &SettingValue,
+        entry: usize,
+    ) {
+        let Self {
+            tracks,
+            outputs,
+            users,
+            leaving,
+            ..
+        } = self;
+        let context = match ctx {
+            Ctx::Track(at) => tracks.get_mut(at),
+            Ctx::Output(at) => outputs.get_mut(at),
+            Ctx::User(at) => users.get_mut(at),
+            Ctx::Common => None,
+        };
+        // A context that caught up past the entry holds the value already.
+        if let Some((_, copy)) = context
+            .filter(|context| context.caught <= entry)
+            .and_then(|context| context.references.iter_mut().find(|(held, _)| *held == set))
+        {
+            let written = put_at(&mut **copy, field, key_slot, value, leaving);
+            debug_assert!(written.is_ok(), "a running value fits its field");
         }
     }
 
@@ -1703,8 +2359,8 @@ impl SettingsRegistry {
     /// A world is removed: its entries and values go.
     pub fn track_removed(&mut self, track: TrackId) {
         if let Some(Ctx::Track(at)) = self.track_ctx(track) {
-            self.tracks.remove(at);
-            self.forget_context(Ctx::Track(at));
+            let gone = self.tracks.remove(at);
+            self.forget_context(Ctx::Track(at), gone.target());
         }
     }
 
@@ -1723,8 +2379,8 @@ impl SettingsRegistry {
     /// An output stage is removed.
     pub fn output_removed(&mut self, name: NameKey) {
         if let Some(Ctx::Output(at)) = self.context_of(Address::Output(name)) {
-            self.outputs.remove(at);
-            self.forget_context(Ctx::Output(at));
+            let gone = self.outputs.remove(at);
+            self.forget_context(Ctx::Output(at), gone.target());
         }
     }
 
@@ -1762,6 +2418,11 @@ impl SettingsRegistry {
         let Some(ctx) = self.context_of(Address::User(id)) else {
             return Ok((copies, Vec::new()));
         };
+        // A profile that follows the platform poses nothing: without an entry, its settings
+        // follow the facts.
+        if self.follows_platform(ctx) {
+            return Ok((copies, Vec::new()));
+        }
         let mut written = Vec::new();
         for at in 0..self.settings.len() {
             let Some(key) = crate::registry::key_at(at) else {
@@ -1770,13 +2431,7 @@ impl SettingsRegistry {
             let Some(info) = self.info(key) else {
                 continue;
             };
-            let reads_platform = match info.decl.default {
-                DefaultRule::Derived { reads, .. } => {
-                    reads.iter().any(|read| read.starts_with(PLATFORM_FACTS))
-                }
-                _ => false,
-            };
-            if info.decl.scope != Scope::User || !reads_platform {
+            if info.decl.scope != Scope::User || !reads_platform(info.decl) {
                 continue;
             }
             let value = self
@@ -1793,11 +2448,64 @@ impl SettingsRegistry {
         Ok((copies, written))
     }
 
+    /// Whether the user profile `ctx` follows the facts of the platform
+    /// (`setting.user.follow_platform`); not when the set of the setting is not declared.
+    fn follows_platform(&self, ctx: Ctx) -> bool {
+        let reference = SettingRef {
+            set: &crate::commands::USER_SET,
+            field: FieldIndex(0),
+        };
+        self.key_of(reference)
+            .and_then(|key| self.resolved_at(key, ctx))
+            .is_some_and(|held| held.value == SettingValue::Bool(true))
+    }
+
+    /// `setting.user.follow_platform` turned off by the person for the user profile `ctx`: the
+    /// settings that followed the platform, still at their derived default, get their value of
+    /// the moment posed in the profile, the choice of the person from now on; a value a source
+    /// gives (the session, the file of the player) is left to it. No value changes; the
+    /// profile's file is to be written.
+    fn stop_following(&mut self, ctx: Ctx) {
+        let follow = crate::commands::follow_platform_decl();
+        let Some(rank) = crate::registry::scope_rank(Scope::User) else {
+            return;
+        };
+        let mut posed = false;
+        for at in 0..self.scoped[rank].len() {
+            let key = self.scoped[rank][at];
+            let Some(info) = self.info(key) else {
+                continue;
+            };
+            if core::ptr::eq(info.decl, follow) || !reads_platform(info.decl) {
+                continue;
+            }
+            let Some(value) = self
+                .resolved_at(key, ctx)
+                .filter(|held| follows_rule(held.position))
+                .map(|held| held.value.clone())
+            else {
+                continue;
+            };
+            let entry = SourceEntry {
+                value: EntryValue::Value(value),
+                origin: ValueOrigin::Code,
+            };
+            self.pose(key, ctx, Source::User, Some(entry));
+            // Resolved again in this drain: the same value, now from the profile.
+            self.mark(key, ctx);
+            posed = true;
+        }
+        if posed && let Some(ContextName::User(id)) = self.context(ctx).map(|context| context.name)
+        {
+            self.pass.users_posed.push(id);
+        }
+    }
+
     /// A user profile goes.
     pub fn user_removed(&mut self, id: UserProfileId) {
         if let Some(Ctx::User(at)) = self.context_of(Address::User(id)) {
-            self.users.remove(at);
-            self.forget_context(Ctx::User(at));
+            let gone = self.users.remove(at);
+            self.forget_context(Ctx::User(at), gone.target());
         }
     }
 
@@ -1829,6 +2537,8 @@ impl SettingsRegistry {
             apply_at: None,
             references,
             delta: None,
+            // Its copies are made from the common references: they hold every common value.
+            caught: self.touched.len(),
         };
         let ctx = match scope {
             Scope::Track => {
@@ -1844,6 +2554,12 @@ impl SettingsRegistry {
                 Ctx::User(self.users.len() - 1)
             }
         };
+        // Born in a pass: its copies hold the state of the moment; the version carries to it
+        // only what changes after its birth. A value touched before and changed again after
+        // moves after the birth (`touch`).
+        if self.pass.open {
+            self.pass.born.push((name, self.touched.len()));
+        }
         // The command line aimed at this context, waiting for it.
         for at in 0..self.deferred.len() {
             if self.context_of(self.deferred[at].0) != Some(ctx) {
@@ -1878,15 +2594,30 @@ impl SettingsRegistry {
         copies_for(self, ctx)
     }
 
-    /// Forgets a context removed: its waiting values go, the contexts after it move down.
-    fn forget_context(&mut self, gone: Ctx) {
+    /// Forgets a context removed, which was `place`: its waiting values go and their waits end
+    /// (`setting.pending.changed`), the contexts after it move down.
+    fn forget_context(&mut self, gone: Ctx, place: PublishTarget) {
         let shift = |ctx: Ctx| match (ctx, gone) {
             (Ctx::Track(at), Ctx::Track(removed)) if at > removed => Ctx::Track(at - 1),
             (Ctx::Output(at), Ctx::Output(removed)) if at > removed => Ctx::Output(at - 1),
             (Ctx::User(at), Ctx::User(removed)) if at > removed => Ctx::User(at - 1),
             (other, _) => other,
         };
-        self.pending.retain(|pending| pending.ctx != gone);
+        // Each wait of the context gone ends with it, and says so.
+        let waits = &mut self.pass.waits;
+        self.pending.retain(|pending| {
+            let kept = pending.ctx != gone;
+            if !kept {
+                waits.push(Wait {
+                    key: pending.key,
+                    place: Some(place),
+                    begins: false,
+                    target: pending.target,
+                    invocation: 0,
+                });
+            }
+            kept
+        });
         for pending in &mut self.pending {
             pending.ctx = shift(pending.ctx);
         }
@@ -1900,10 +2631,57 @@ impl SettingsRegistry {
             }
             self.work = work.into();
         }
-        self.touched.retain(|(_, ctx)| *ctx != gone);
-        for (_, ctx) in &mut self.touched {
+        // The positions kept in the list of the values the pass changed (a birth, what a
+        // context caught up to) lose the entries of the context gone placed before them.
+        let any_gone = self.touched.iter().any(|listed| of_gone(listed, gone));
+        if any_gone {
+            self.forget_listed(gone);
+        }
+        // The contexts after the one gone move down, in the list as in their arrays: done
+        // before the positions are given back, which find each value by its context.
+        for (_, ctx) in self.touched.iter_mut().flatten() {
             *ctx = shift(*ctx);
         }
+        if any_gone {
+            self.relist();
+        }
+    }
+
+    /// Gives each value listed its position in the list of the values the pass changed.
+    fn relist(&mut self) {
+        for at in 0..self.touched.len() {
+            if let Some((key, ctx)) = self.touched[at]
+                && let Some(held) = self.resolved_at_mut(key, ctx)
+            {
+                held.listed = u32::try_from(at).ok();
+            }
+        }
+    }
+
+    /// Takes the values listed by the context `gone` out of the list of the values the pass
+    /// changed: the positions kept (a birth, what a context caught up to) move down; the
+    /// values listed are given their positions after the contexts are shifted (`relist`).
+    fn forget_listed(&mut self, gone: Ctx) {
+        let touched = &self.touched;
+        let moved = |position: usize| {
+            position
+                - touched.get(..position).map_or(0, |before| {
+                    before.iter().filter(|entry| of_gone(entry, gone)).count()
+                })
+        };
+        for (_, before) in &mut self.pass.born {
+            *before = moved(*before);
+        }
+        self.pass.caught_max = moved(self.pass.caught_max);
+        for context in self
+            .tracks
+            .iter_mut()
+            .chain(self.outputs.iter_mut())
+            .chain(self.users.iter_mut())
+        {
+            context.caught = moved(context.caught);
+        }
+        self.touched.retain(|listed| !of_gone(listed, gone));
     }
 
     /// Imposes on the world `track` the values of its authority, valid from `tick`
@@ -1972,6 +2750,165 @@ const SHAPE_NOT_COMPILED_MESSAGE: &str =
 
 /// The facts of accessibility of the platform, the starting values of a user profile.
 const PLATFORM_FACTS: &str = "platform.a11y.";
+
+/// What a check of a value needs of its setting, read once from what the registry knows.
+struct ValuePlan {
+    kind: crate::registry::kind::SettingKind,
+    leaf: &'static t3dd_reflect::FieldDesc,
+    set: usize,
+    field: FieldIndex,
+    key_slot: Option<u32>,
+    path: t3dd_base::FieldPath,
+}
+
+/// The check of a set: the combination of its values.
+type SetCheckFn =
+    fn(&dyn crate::decl::SettingSetValue) -> Result<(), crate::decl::CombinationError>;
+
+/// What `catch_up` reads of the registry: the values the pass listed since the copies caught
+/// up, the settings, the values that wait, the common values.
+type PassState<'a> = (
+    &'a [Option<(SettingKey, Ctx)>],
+    &'a [crate::registry::SettingInfo],
+    &'a [Pending],
+    &'a [Resolved],
+);
+
+/// Writes into `copies`, the copies a context of `scope` holds, the running common values of
+/// the fields of another scope listed in `since`: one walk, each value to the copy of its set.
+/// The former texts and lists go to `leaving`.
+fn catch_up(
+    copies: &mut [(usize, Box<dyn crate::decl::SettingSetValue>)],
+    scope: Scope,
+    (since, settings, pending, common): PassState<'_>,
+    leaving: &mut Vec<SettingValue>,
+) {
+    for &(key, _) in since
+        .iter()
+        .flatten()
+        .filter(|(_, ctx)| *ctx == Ctx::Common)
+    {
+        let Some(info) = settings
+            .get(key.index())
+            .filter(|info| info.decl.scope != scope)
+        else {
+            continue;
+        };
+        let Some((_, copy)) = copies.iter_mut().find(|(held, _)| *held == info.set) else {
+            continue;
+        };
+        if let Some(value) = running_of(pending, key, Ctx::Common, common.get(key.index())) {
+            let written = put_at(&mut **copy, info.field, info.key_slot, value, leaving);
+            debug_assert!(written.is_ok(), "a running value fits its field");
+        }
+    }
+}
+
+/// Checks `value` on `reference` as it would be after the write: its bounds through the
+/// reflection and, for a direct write, the check of the set. The value goes in and comes back
+/// in the canonical form of its kind (`120` for a rate is `120/1`); for a setting per key, the
+/// former value of the key is written back and given, for the caller to release.
+fn check_on_reference(
+    reference: &mut dyn crate::decl::SettingSetValue,
+    plan: &ValuePlan,
+    value: &mut SettingValue,
+    (direct, check): (bool, Option<SetCheckFn>),
+) -> (Result<(), Refusal>, Option<SettingValue>) {
+    let (kind, leaf) = (plan.kind, plan.leaf);
+    let wrong = Refusal::WrongType { expected: kind };
+    let checked = |reference: &dyn crate::decl::SettingSetValue| {
+        let reflected: &dyn Reflect = reference;
+        let bounded =
+            resolve(reflected, &plan.path).and_then(|leaf_value| check_bounds(leaf, leaf_value));
+        match (bounded, direct, check) {
+            (Ok(()), true, Some(check)) => {
+                check(reference).map_err(|error| Refusal::InvalidCombination { error })
+            }
+            (Ok(()), _, _) => Ok(()),
+            (Err(error), _, _) => Err(bounds_refusal(error, kind, leaf)),
+        }
+    };
+    if plan.key_slot.is_none() {
+        // In, checked, back out: a text or a list moves, nothing is copied nor freed.
+        if reference.swap(plan.field, value).is_err() {
+            return (Err(wrong), None);
+        }
+        let combined = checked(&*reference);
+        if reference.swap(plan.field, value).is_err() {
+            return (Err(wrong), None);
+        }
+        return (combined, None);
+    }
+    // A key of a setting per key holds a scalar: the former value is read, the value written,
+    // checked, and the former written back; the value is left as it came.
+    let former = read_at(&*reference, plan.field, plan.key_slot);
+    if write_at(&mut *reference, plan.field, plan.key_slot, value).is_err() {
+        return (Err(wrong), Some(former));
+    }
+    let combined = checked(&*reference);
+    if write_at(&mut *reference, plan.field, plan.key_slot, &former).is_err() {
+        return (Err(wrong), Some(former));
+    }
+    (combined, Some(former))
+}
+
+/// The rank of a position in the order the resolution walks them, from the strongest: where
+/// a tried entry of the session or of the user takes its place.
+fn position_rank(position: Position) -> u8 {
+    match position {
+        Position::Imposed { .. } => 0,
+        Position::Direct {
+            source: Source::Session,
+            addressed: true,
+            ..
+        } => 1,
+        Position::Direct {
+            source: Source::Session,
+            addressed: false,
+            ..
+        } => 2,
+        Position::Profile {
+            source: Source::Session,
+            ..
+        } => 3,
+        Position::Direct {
+            source: Source::User,
+            addressed: true,
+            ..
+        } => 4,
+        Position::Direct {
+            source: Source::User,
+            addressed: false,
+            ..
+        } => 5,
+        Position::Profile {
+            source: Source::User,
+            ..
+        } => 6,
+        _ => 7,
+    }
+}
+
+/// A clear removes entries of the session or of the user only.
+fn check_clear_source(source: Source) -> Result<(), Refusal> {
+    if matches!(source, Source::Session | Source::User) {
+        Ok(())
+    } else {
+        Err(Refusal::SourceNotAllowed {
+            allowed: crate::decl::SourceSet::of(&[Source::Session, Source::User]),
+        })
+    }
+}
+
+/// Whether the default of `decl` is a rule on the facts of accessibility of the platform.
+fn reads_platform(decl: &crate::decl::SettingDecl) -> bool {
+    match decl.default {
+        DefaultRule::Derived { reads, .. } => {
+            reads.iter().any(|read| read.starts_with(PLATFORM_FACTS))
+        }
+        _ => false,
+    }
+}
 
 /// A value that leaves the registry: a text or a list goes to be freed off the frame.
 fn release(value: SettingValue, out: &mut VersionOut) {
