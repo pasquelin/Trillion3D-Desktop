@@ -23,7 +23,10 @@ const MS: u64 = 1_000_000;
 fn settled(scheduler: &Scheduler) -> bool {
     let read = || {
         let status = scheduler.status();
-        (status.counter(Counter::Sleeps), status.counter(Counter::WakesReceived))
+        (
+            status.counter(Counter::Sleeps),
+            status.counter(Counter::WakesReceived),
+        )
     };
     let mut seen = read();
     until(|| {
@@ -496,13 +499,14 @@ fn a_disarmed_timer_of_10_ms_leaves_no_more_and_costs_no_wake() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// The rounds of the timer that arms itself again.
+/// The rounds of the timer that arms itself again, and its armings refused.
 static AGAIN: AtomicU64 = AtomicU64::new(0);
+static AGAIN_REFUSED: AtomicU64 = AtomicU64::new(0);
 
 /// A timer of one due that arms itself again from its task, 20 ms later, by its context.
 fn again(ctx: &TaskContext<'_>, _payload: TaskPayload) {
     AGAIN.fetch_add(1, Ordering::AcqRel);
-    let _armed = ctx.arm_timer(TimerSpec {
+    let armed = ctx.arm_timer(TimerSpec {
         name: "test.again",
         module: ModuleName("test"),
         kind: &AGAIN_KIND,
@@ -511,6 +515,9 @@ fn again(ctx: &TaskContext<'_>, _payload: TaskPayload) {
         period: None,
         tolerance_ns: Some(0),
     });
+    if armed.is_err() {
+        AGAIN_REFUSED.fetch_add(1, Ordering::AcqRel);
+    }
 }
 
 static AGAIN_KIND: TaskKind = TaskKind {
@@ -542,7 +549,16 @@ fn a_timer_armed_again_by_its_task_wakes_once_per_period() {
         let sleeps = scheduler.status().counter(Counter::Sleeps) - sleeps;
         let wakes = scheduler.status().counter(Counter::WakesReceived) - wakes;
         let margin = rounds / 10 + 2;
-        assert!(rounds > 0, "the timer never left");
+        // Half the periods at least: a refused arming would leave one round only.
+        assert_eq!(
+            AGAIN_REFUSED.load(Ordering::Acquire),
+            0,
+            "an arming was refused"
+        );
+        assert!(
+            rounds >= (COUNTED_FOR.as_nanos() as u64 / COUNTED_PERIOD) / 2,
+            "{rounds} rounds only"
+        );
         assert!(
             sleeps <= rounds + margin && wakes <= margin,
             "{sleeps} sleeps and {wakes} wakes received for {rounds} periods"
@@ -554,6 +570,10 @@ fn a_timer_armed_again_by_its_task_wakes_once_per_period() {
 
 static PHASED: AtomicU64 = AtomicU64::new(0);
 
+/// The periods of 1 ms one late wake may hold, on a loaded machine: 20 ms of lateness. A
+/// timer that drifts by 50 µs a period loses 50 over a second.
+const LATE_PERIODS: u64 = 20;
+
 fn phased(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
     PHASED.fetch_add(1, Ordering::AcqRel);
 }
@@ -563,14 +583,16 @@ static PHASED_KIND: TaskKind = TaskKind {
     run: phased,
 };
 
-/// A periodic timer keeps its phase (amendment 21 point 12): over a second, its departures
+/// A periodic timer of 1 ms keeps its phase (amendment 21 point 12): over a second, its departures
 /// plus the periods it skipped are the periods passed, within one — a lateness never adds up
 /// from one period to the next.
 #[test]
 fn a_periodic_timer_keeps_its_phase_over_a_second() {
     within(|| {
         let scheduler = Scheduler::start(&workers(1, 2), &one_level(4))?;
-        let period = 10 * MS;
+        // A thousand periods: a timer that drifts by a lateness of tens of microseconds a
+        // period loses tens of periods.
+        let period = MS;
         let first = scheduler.clock().now().0 + period;
         let handle = scheduler.arm_timer(TimerSpec {
             name: "test.phased",
@@ -582,12 +604,15 @@ fn a_periodic_timer_keeps_its_phase_over_a_second() {
             tolerance_ns: Some(0),
         })?;
         std::thread::sleep(Duration::from_millis(1_000));
-        assert!(scheduler.disarm_timer(handle));
+        // Read before the disarm: no departure is cut short by it.
         let ended = scheduler.clock().now().0;
         let left = PHASED.load(Ordering::Acquire) + scheduler.status().timers.skipped_periods;
+        assert!(scheduler.disarm_timer(handle));
         let passed = (ended - first) / period + 1;
+        // The wake under way may be late (a loaded machine): its periods are not counted
+        // skipped yet. A lateness of one wake is bounded; a drift adds up over the thousand.
         assert!(
-            left + 1 >= passed && left <= passed + 1,
+            left + LATE_PERIODS >= passed && left <= passed + 1,
             "{left} departures and skipped periods for {passed} periods passed"
         );
         Ok::<(), TaskError>(())

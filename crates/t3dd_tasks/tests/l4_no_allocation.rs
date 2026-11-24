@@ -6,6 +6,8 @@
 //! stage advanced only before the window. Nothing allocates on any thread of the process once
 //! warm. The boxes of the jobs are made before the window, as their owners make them off the
 //! frame. One test in this program, so that no other test allocates while its window is open.
+//! The change of stage itself (the reset of the arenas by stage) is measured by the programs
+//! `l2_no_allocation` and `l3_no_allocation`.
 
 mod l4_common;
 
@@ -105,7 +107,7 @@ fn job_steps_allocate_nothing() {
             .unwrap_or_else(|error| panic!("{error}"));
     assert!(
         ticks >= TICKS_AT_LEAST,
-        "the timer of 1 ms left {ticks} times in the window: the phase played nothing"
+        "the timer of 1 ms passed {ticks} periods in the window: the phase played nothing"
     );
     assert_eq!(
         timers_only, 0,
@@ -138,11 +140,14 @@ fn timers_only() -> Result<(u64, usize), TaskError> {
     let scheduler = Scheduler::start(&config, &one_level(4))?;
     let timer = scheduler.arm_timer(ticking(&scheduler))?;
     std::thread::sleep(TICK_WARM);
-    let before = TICKS.load(Ordering::Acquire);
+    // The periods a late wake skipped count too: a coarse clock of the system (about 15 ms
+    // under Windows) leaves fewer departures, never fewer periods.
+    let periods = || TICKS.load(Ordering::Acquire) + scheduler.status().timers.skipped_periods;
+    let before = periods();
     let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
     std::thread::sleep(TICK_WINDOW);
     let allocated = window.allocated_bytes();
-    let ticks = TICKS.load(Ordering::Acquire) - before;
+    let ticks = periods() - before;
     assert!(scheduler.disarm_timer(timer));
     Ok((ticks, allocated))
 }

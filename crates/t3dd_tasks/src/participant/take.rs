@@ -105,6 +105,10 @@ impl Seeker {
                         self.band(shared, Band::Service, false)
                             .or_else(|| self.band(shared, Band::Deferred, false))
                             .or_else(|| self.shelf(shared, Shelf::DeferredForFrame))
+                            // What was posted for the workers of service before they went
+                            // (amendment 24 point 11): never left waiting for them.
+                            .or_else(|| self.blocking(shared, Band::Service))
+                            .or_else(|| self.blocking(shared, Band::Deferred))
                     } else {
                         self.inbox(shared, Band::Service)
                             .or_else(|| self.inbox(shared, Band::Deferred))
@@ -393,14 +397,19 @@ pub(crate) fn sleeper_work(shared: &Shared, family: Family) -> SleeperWork {
                 };
             }
             // Blocking tasks: only the workers of service take them, while a place of
-            // blocking task is free (amendment 10 point 2).
+            // blocking task is free (amendment 10 point 2); with none left, the attached
+            // participants (amendment 24 point 11).
             let blocking_room = shared.running_blocking.load(Ordering::Acquire)
                 < shared.tunables.max_blocking.load(Ordering::Relaxed);
             if blocking_room
                 && (shared.globals.len(Shelf::Blocking(Band::Service)) > 0
                     || shared.globals.len(Shelf::Blocking(Band::Deferred)) > 0)
             {
-                SleeperWork::WorkersOnly
+                if shared.family_size(Family::Service) > 0 {
+                    SleeperWork::WorkersOnly
+                } else {
+                    SleeperWork::Anyone
+                }
             } else {
                 SleeperWork::Nothing
             }

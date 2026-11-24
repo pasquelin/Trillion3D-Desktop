@@ -53,7 +53,7 @@ pub use job::{
     JOB_SLOTS_MAX, JOB_SLOTS_MIN, JOB_SLOTS_PER_PARTICIPANT, JobConfig, JobHandle, JobRunner,
     JobSpawner, JobStatus, JobTraits, SteppedJob, SteppedJobState,
 };
-pub use lane::{Lane, LaneClosed, LaneConfig, LaneReading, LaneSpec};
+pub use lane::{Lane, LaneClosed, LaneConfig, LaneReading, LaneSpec, MAX_LANES_MOST};
 pub use local::WorkerLocal;
 pub use output::{BlockCase, BlockOutput, OutputError};
 pub use participant::{

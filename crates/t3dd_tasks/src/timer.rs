@@ -338,7 +338,15 @@ impl<A: Atomics> TimerWords<A> {
     /// timer disarmed meanwhile is freed; the case of `wake_service_at` set again meanwhile
     /// is armed at its new due. In a loop of compare-and-swap (amendment 24 point 6): a
     /// disarm or a setting that comes between the read and the write is never overwritten.
-    pub(crate) fn end_fire(&self, generation: u64, next: Option<u64>) {
+    /// Armed again, its tolerance — `tolerance` of its period, when it gives none — is written
+    /// under the same exchange: a change of period meanwhile (`RETIMING`) makes it fail, and
+    /// the period is read again (amendment 24 point 11).
+    pub(crate) fn end_fire(
+        &self,
+        generation: u64,
+        next: Option<u64>,
+        tolerance: impl Fn(u64) -> Option<u64>,
+    ) {
         let mut now = self.word.load(Ordering::Acquire);
         loop {
             if generation_of(now) != generation {
@@ -347,6 +355,9 @@ impl<A: Atomics> TimerWords<A> {
             let ended = match (phase_of(now), next) {
                 (FIRING, Some(due)) => {
                     self.due.store(due, Ordering::Relaxed);
+                    if let Some(tolerance) = tolerance(self.period.load(Ordering::Acquire)) {
+                        self.tolerance.store(tolerance, Ordering::Relaxed);
+                    }
                     word(generation, ARMED)
                 }
                 (FIRING | CANCELLING, _) => word(generation + 1, FREE),
@@ -381,11 +392,12 @@ impl<A: Atomics> TimerWords<A> {
         )
     }
 
-    /// Whether a timer is armed here, its task running or not (amendment 24 point 7).
+    /// Whether a timer is armed here, its task running or not, its period being changed
+    /// (`SETTING`) or not (amendment 24 points 7 and 11).
     pub(crate) fn is_armed(&self) -> bool {
         matches!(
             phase_of(self.word.load(Ordering::Acquire)),
-            ARMED | FIRING | REARMED | RETIMING
+            SETTING | ARMED | FIRING | REARMED | RETIMING
         )
     }
 }
@@ -802,14 +814,12 @@ fn fire_case(ctx: &TaskContext<'_>, table: &TimerTable, case: &TimerCase, now: u
     let next = (period > 0).then(|| {
         let (next, skipped) = next_due(due, period, now);
         table.skipped.fetch_add(skipped, Ordering::Relaxed);
-        if !case.tolerance_given.load(Ordering::Relaxed) {
-            case.words
-                .tolerance
-                .store(table.derived_tolerance(period), Ordering::Relaxed);
-        }
         next
     });
-    case.words.end_fire(generation_of(seen), next);
+    let given = case.tolerance_given.load(Ordering::Relaxed);
+    case.words.end_fire(generation_of(seen), next, |period| {
+        (!given).then(|| table.derived_tolerance(period))
+    });
 }
 
 #[cfg(test)]
@@ -888,7 +898,7 @@ mod tests {
                 thread::spawn(move || {
                     let seen = table.cases[0].word.load(Ordering::Acquire);
                     if table.cases[0].begin_fire(seen, 5).is_some() {
-                        table.cases[0].end_fire(first, None);
+                        table.cases[0].end_fire(first, None, |_| None);
                     }
                     table_changed::<Explored>(&table.version);
                     table.settle();
@@ -912,7 +922,7 @@ mod tests {
                 thread::spawn(move || {
                     let seen = table.cases[0].word.load(Ordering::Acquire);
                     if table.cases[0].begin_fire(seen, 5).is_some() {
-                        table.cases[0].end_fire(generation, Some(10));
+                        table.cases[0].end_fire(generation, Some(10), |_| None);
                     }
                     table_changed::<Explored>(&table.version);
                     table.settle();
@@ -947,7 +957,7 @@ mod tests {
             let case = Arc::new(firing_case(FIRING));
             let ender = {
                 let case = Arc::clone(&case);
-                thread::spawn(move || case.end_fire(1, None))
+                thread::spawn(move || case.end_fire(1, None, |_| None))
             };
             case.clear();
             case.set_once(50, || {});
@@ -966,7 +976,7 @@ mod tests {
             let case = Arc::new(firing_case(REARMED));
             let ender = {
                 let case = Arc::clone(&case);
-                thread::spawn(move || case.end_fire(1, None))
+                thread::spawn(move || case.end_fire(1, None, |_| None))
             };
             assert!(case.clear(), "the clear of a setting was refused");
             assert!(ender.join().is_ok());

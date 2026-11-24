@@ -400,21 +400,23 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// reader: readers hold it for one call (an `unpark`, a push) or one copy, so the write never
 /// fails and is never skipped.
 pub(crate) fn put_cell<T>(cell: &AtomicRefCell<Option<T>>, value: Option<T>) -> Option<T> {
+    let mut wait = crate::atomics::Backoff::default();
     loop {
         if let Ok(mut place) = cell.try_borrow_mut() {
             return core::mem::replace(&mut *place, value);
         }
-        core::hint::spin_loop();
+        wait.snooze();
     }
 }
 
 /// A copy of what `cell` holds, waiting out a writer: writers hold it for one write.
 pub(crate) fn copy_cell<T: Copy>(cell: &AtomicRefCell<T>) -> T {
+    let mut wait = crate::atomics::Backoff::default();
     loop {
         if let Ok(held) = cell.try_borrow() {
             return *held;
         }
-        core::hint::spin_loop();
+        wait.snooze();
     }
 }
 

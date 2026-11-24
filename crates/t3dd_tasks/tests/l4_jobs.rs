@@ -13,7 +13,7 @@ use core::time::Duration;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use l4_common::{one_level, until, within, workers};
-use l4_holds::{family_of_thread, hold};
+use l4_holds::{Released, family_of_thread, hold};
 use t3dd_base::{
     HostKind, HostProfile, HostSet, KnownModule, ModuleName, NanoDuration, SessionSeed,
 };
@@ -173,6 +173,8 @@ fn registry_gone_drops_its_jobs() {
     within(|| {
         let scheduler = Scheduler::start(&workers(1, 1), &one_level(4))?;
         let release = Arc::new(AtomicBool::new(false));
+        let _released = Released(Arc::clone(&release));
+        let _released = Released(Arc::clone(&release));
         // The worker of service busy: the job of the command waits on its shelf.
         let busy = hold(&scheduler, Band::Service, &release)?;
         let registry = registry(&scheduler)?;
@@ -276,6 +278,8 @@ fn stepped_job_taken_by_service_while_a_run_is_open() {
         // Between two runs, the frame workers take steps too: the worker of service held,
         // they alone run this one.
         let release = Arc::new(AtomicBool::new(false));
+        let _released = Released(Arc::clone(&release));
+        let _released = Released(Arc::clone(&release));
         let busy = hold(&scheduler, Band::Service, &release)?;
         let (job, ran, families) = steps(50);
         spawner.spawn_job(job, traits(JobPriority::Normal))?;
@@ -302,6 +306,8 @@ fn a_job_cancelled_before_its_first_step_never_runs_and_one_cancelled_later_ends
         let scheduler = Scheduler::start(&workers(1, 1), &one_level(4))?;
         let spawner = scheduler.job_spawner();
         let release = Arc::new(AtomicBool::new(false));
+        let _released = Released(Arc::clone(&release));
+        let _released = Released(Arc::clone(&release));
         // Every worker busy: the job waits for its first step. The service first: on one
         // level it helps the frame, and would take the task of frame held.
         let service = hold(&scheduler, Band::Service, &release)?;
@@ -518,6 +524,8 @@ fn overflowed_token_comes_back() {
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         let spawner = scheduler.job_spawner();
         let release = Arc::new(AtomicBool::new(false));
+        let _released = Released(Arc::clone(&release));
+        let _released = Released(Arc::clone(&release));
         // The one worker of service busy: the steps wait on a shelf of four places.
         let busy = hold(&scheduler, Band::Service, &release)?;
         let mut counts = Vec::new();
@@ -550,6 +558,8 @@ fn the_reserve_of_the_jobs_refuses_when_full() {
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         let spawner = scheduler.job_spawner();
         let release = Arc::new(AtomicBool::new(false));
+        let _released = Released(Arc::clone(&release));
+        let _released = Released(Arc::clone(&release));
         let busy = hold(&scheduler, Band::Service, &release)?;
         for _ in 0..2 {
             spawner.spawn_job(steps(1).0, traits(JobPriority::Normal))?;
@@ -612,10 +622,14 @@ fn a_job_paused_for_energy_is_reached_by_its_cancel() {
         assert!(status.paused_for_heat && !status.paused_for_low_power);
         assert!(spawner.cancel_job(handle));
         assert!(
-            until(|| !matches!(spawner.job_state(handle), SteppedJobState::Running { .. })),
+            until(|| spawner.job_state(handle) == SteppedJobState::Cancelled),
             "the cancel never reached the job paused"
         );
         assert!(ran.load(Ordering::Acquire) < HOT_STEPS);
+        assert!(
+            until(|| scheduler.status().jobs.paused == 0),
+            "a job cancelled is still counted paused"
+        );
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));
@@ -630,7 +644,10 @@ fn the_places_of_the_commands_hold_one_more_per_participant() {
         config.jobs.command_places = 1;
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         let status = scheduler.status();
-        assert!(status.jobs.command_places > 1 + 2);
+        assert_eq!(
+            status.jobs.command_places as usize,
+            1 + status.participant_places
+        );
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));
@@ -741,7 +758,7 @@ fn a_blocking_step_without_workers_of_service_never_runs_on_a_frame_worker() {
 }
 
 /// On a machine of one core, a worker of frame and one of service: a job in steps ends
-/// (§12, « un cœur »).
+/// (§12, "one core").
 #[test]
 fn a_job_in_steps_ends_on_one_core() {
     within(|| {
@@ -753,6 +770,113 @@ fn a_job_in_steps_ends_on_one_core() {
         assert!(until(
             || spawner.job_state(handle) == SteppedJobState::Finished
         ));
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// Jobs of the background band paused, then cancelled while the pause lasts, round after
+/// round, more than the list of the pauses has places (amendment 24 point 11): a place is
+/// inscribed once, the list never fills, the jobs paused after are resumed when it lifts.
+#[test]
+fn cancels_during_a_long_pause_never_fill_the_list_of_the_pauses() {
+    within(|| {
+        let mut config = workers(1, 1);
+        config.jobs.job_slots = Count::Set(4);
+        config.jobs.command_places = 1;
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        let spawner = scheduler.job_spawner();
+        let places = scheduler.status().jobs;
+        let rounds = (places.command_places + places.stepped_places) as usize;
+        scheduler.set_energy_state(&energy(ThermalLevel::Hot));
+        for _ in 0..rounds {
+            let mut handles = Vec::new();
+            for _ in 0..4 {
+                let (job, _, _) = steps(10);
+                handles.push(spawner.spawn_job(job, traits(JobPriority::Background))?);
+            }
+            assert!(until(|| scheduler.status().jobs.paused == 4));
+            for handle in &handles {
+                assert!(spawner.cancel_job(*handle));
+            }
+            assert!(until(|| handles.iter().all(|handle| spawner
+                .job_state(*handle)
+                == SteppedJobState::Cancelled)));
+        }
+        // Still hot: four more pause, then the cool resumes them all.
+        let mut counted = Vec::new();
+        for _ in 0..4 {
+            let (job, ran, _) = steps(10);
+            counted.push((
+                spawner.spawn_job(job, traits(JobPriority::Background))?,
+                ran,
+            ));
+        }
+        assert!(until(|| scheduler.status().jobs.paused == 4));
+        scheduler.set_energy_state(&energy(ThermalLevel::Cool));
+        assert!(
+            until(|| counted.iter().all(|(handle, ran)| {
+                spawner.job_state(*handle) == SteppedJobState::Finished
+                    && ran.load(Ordering::Acquire) == 10
+            })),
+            "a job paused after the cancels was never resumed"
+        );
+        assert_eq!(scheduler.status().jobs.paused, 0);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A blocking step posted for the workers of service before their family goes to zero is
+/// taken by the attached participant (amendment 24 point 11), never left waiting.
+#[test]
+fn a_blocking_step_posted_before_the_service_goes_is_never_left_waiting() {
+    within(|| {
+        let mut config = workers(1, 1);
+        let topology = one_level(4);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let release = Arc::new(AtomicBool::new(false));
+        let _released = Released(Arc::clone(&release));
+        let _released = Released(Arc::clone(&release));
+        // The worker of service busy: the first step of the job waits on its shelf.
+        let busy = hold(&scheduler, Band::Service, &release)?;
+        let (job, ran, _) = steps(5);
+        scheduler.job_spawner().spawn_job(
+            job,
+            JobTraits {
+                priority: JobPriority::Normal,
+                blocking: true,
+            },
+        )?;
+        config.service_workers = Count::Set(0);
+        scheduler.apply(&config, &topology)?;
+        release.store(true, Ordering::Release);
+        assert!(until(|| scheduler.is_finished(busy)));
+        let mut me = scheduler
+            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
+        let ended = until(|| {
+            me.pump(NanoDuration(5_000_000));
+            ran.load(Ordering::Acquire) == 5
+        });
+        drop(me);
+        assert!(
+            ended,
+            "a blocking step was left for the workers of service gone"
+        );
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// The table of the lanes asked past its bound is held to it, and so are the lists of the
+/// jobs sized on it (amendment 24 point 11): the scheduler starts.
+#[test]
+fn the_largest_number_of_lanes_starts() {
+    within(|| {
+        let mut config = workers(1, 1);
+        config.lanes.max_lanes = u32::MAX;
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        assert!(scheduler.status().jobs.stepped_places > 0);
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));

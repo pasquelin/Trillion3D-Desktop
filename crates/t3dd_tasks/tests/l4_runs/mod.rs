@@ -75,3 +75,13 @@ pub fn held_run_config(frame: u32, service: u32) -> SchedulerConfig {
     config.service_helps_frame = Choice::Off;
     config
 }
+
+/// Lets the task held go when dropped — at the end of the test, or as it unwinds after a
+/// failure, so that the failure is read, not a wait to the bound of time.
+pub struct Released(pub Arc<AtomicBool>);
+
+impl Drop for Released {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}

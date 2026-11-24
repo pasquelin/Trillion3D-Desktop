@@ -28,6 +28,31 @@ pub(crate) const fn phase_of(word: u64) -> u64 {
     word & PHASE_MASK
 }
 
+/// The turns a wait on another thread spins before it gives the hand back (amendment 24
+/// point 11): the waits here last a copy or a few writes of the other thread — tens of
+/// nanoseconds —, which 64 turns of `spin_loop` cover on every processor; past them, the other
+/// thread was likely preempted, and spinning on would only hold its core (on a machine of one
+/// core, or under strict priorities, for a whole slice of time).
+pub(crate) const SPINS_BEFORE_YIELD: u32 = 64;
+
+/// A wait on another thread: `SPINS_BEFORE_YIELD` turns of spinning, then the hand given back
+/// at each turn.
+#[derive(Default)]
+pub(crate) struct Backoff(u32);
+
+impl Backoff {
+    /// One turn of the wait.
+    #[inline]
+    pub(crate) fn snooze(&mut self) {
+        if self.0 < SPINS_BEFORE_YIELD {
+            self.0 += 1;
+            core::hint::spin_loop();
+        } else {
+            std::thread::yield_now();
+        }
+    }
+}
+
 /// The model checker of a protocol: two switches where a thread could have gone on by
 /// default, `LOOM_MAX_PREEMPTIONS` up to three.
 #[cfg(test)]
@@ -184,9 +209,12 @@ impl Atomics for Hardware {
         core::sync::atomic::fence(order);
     }
 
+    /// The waits of a protocol on a case (a change of period, an end of departure) are rare
+    /// and the other thread holds the case for two writes: the hand is given back at once, so
+    /// that a holder preempted runs again.
     #[inline]
     fn relax() {
-        core::hint::spin_loop();
+        std::thread::yield_now();
     }
 }
 

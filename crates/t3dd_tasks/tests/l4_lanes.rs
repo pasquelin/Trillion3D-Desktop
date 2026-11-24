@@ -13,7 +13,7 @@ use core::time::Duration;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use l4_common::{one_level, until, within, workers};
-use l4_runs::{held_run, held_run_config};
+use l4_runs::{Released, held_run, held_run_config};
 use t3dd_tasks::{
     AttachedRole, Band, CoreOccupancy, Counter, LaneSpec, Scheduler, TaskContext, TaskError,
     TaskKind, TaskPayload, TaskTraits,
@@ -89,7 +89,8 @@ static LIMIT_DONE: AtomicU64 = AtomicU64::new(0);
 fn limited(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
     let now = LIMIT_RUNNING.fetch_add(1, Ordering::AcqRel) + 1;
     LIMIT_MOST.fetch_max(now, Ordering::AcqRel);
-    std::thread::sleep(Duration::from_millis(1));
+    // Long enough for two to meet on a loaded machine.
+    std::thread::sleep(Duration::from_millis(5));
     LIMIT_RUNNING.fetch_sub(1, Ordering::AcqRel);
     LIMIT_DONE.fetch_add(1, Ordering::AcqRel);
 }
@@ -149,6 +150,7 @@ fn stopped_head(max: u32, test: usize) -> Result<(), TaskError> {
     let mut me = scheduler
         .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
     let release = Arc::new(AtomicBool::new(false));
+    let _released = Released(Arc::clone(&release));
     let ticket = held_run(&scheduler, &mut me, &release);
     let lane = scheduler.open_lane(spec("test.stopped", max, 64, Band::Deferred))?;
     let test_word = u64::try_from(test).unwrap_or(0);
@@ -164,8 +166,9 @@ fn stopped_head(max: u32, test: usize) -> Result<(), TaskError> {
         .lane_list()
         .iter()
         .any(|lane| lane.stopped)));
+    // Nothing started, the head included: an element that overtook it and still runs counts.
     assert_eq!(
-        STOPPED_DONE[test].load(Ordering::Acquire),
+        STARTS[test].load(Ordering::Acquire),
         0,
         "an element overtook a head stopped"
     );
@@ -214,6 +217,8 @@ fn lane_resumes_when_its_run_closes() {
         let mut me = scheduler
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
         let release = Arc::new(AtomicBool::new(false));
+        let _released = Released(Arc::clone(&release));
+        let _released = Released(Arc::clone(&release));
         let ticket = held_run(&scheduler, &mut me, &release);
         let lane = scheduler.open_lane(spec("test.resumes", 1, 8, Band::Service))?;
         lane.push(&RESUMED_KIND, TaskPayload::default(), Some(ticket))?;
@@ -278,6 +283,8 @@ fn a_full_lane_refuses_and_a_closed_one_drops_what_waits() {
         let mut me = scheduler
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
         let release = Arc::new(AtomicBool::new(false));
+        let _released = Released(Arc::clone(&release));
+        let _released = Released(Arc::clone(&release));
         let ticket = held_run(&scheduler, &mut me, &release);
         let lane = scheduler.open_lane(spec("test.full", 1, 4, Band::Deferred))?;
         lane.push(&NEVER_KIND, TaskPayload::default(), Some(ticket))?;
@@ -340,9 +347,20 @@ fn the_table_of_the_lanes_refuses_when_full() {
 /// element of the other task saw.
 static YIELDED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 static OTHER_SAW: AtomicU64 = AtomicU64::new(u64::MAX);
+/// The first element runs, and may go on.
+static FIRST_IN: AtomicBool = AtomicBool::new(false);
+static FIRST_GO: AtomicBool = AtomicBool::new(false);
 
 /// An element of the band `Service` longer than the budget of a step.
 fn long_element(_ctx: &TaskContext<'_>, payload: TaskPayload) {
+    // The first holds until the other task is posted: the test never races the lane.
+    if payload.0[0] == 0 {
+        FIRST_IN.store(true, Ordering::Release);
+        let since = std::time::Instant::now();
+        while !FIRST_GO.load(Ordering::Acquire) && since.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
     std::thread::sleep(Duration::from_millis(4));
     YIELDED
         .lock()
@@ -367,21 +385,16 @@ fn a_drain_gives_the_hand_back_and_keeps_its_place() {
         for at in 0..LONG {
             lane.push(&LONG_ELEMENT, TaskPayload([at, 0, 0, 0]), None)?;
         }
-        assert!(until(|| !YIELDED
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_empty()));
+        assert!(until(|| FIRST_IN.load(Ordering::Acquire)));
         let other = scheduler.spawn_boxed(
             Band::Service,
             TaskTraits::default(),
             Box::new(|_| {
-                let seen = YIELDED
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .len();
+                let seen = YIELDED.lock().unwrap_or_else(PoisonError::into_inner).len();
                 OTHER_SAW.store(u64::try_from(seen).unwrap_or(0), Ordering::Release);
             }),
         )?;
+        FIRST_GO.store(true, Ordering::Release);
         assert!(until(|| scheduler.is_finished(other)));
         let order = || {
             YIELDED

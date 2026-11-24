@@ -205,6 +205,9 @@ struct JobPlace {
     cancel: AtomicU64,
     /// The job of a command it holds, by `job_code`; 0 for none.
     command_job: AtomicU64,
+    /// The place is in the list of the pauses (amendment 24 point 11): inscribed once at
+    /// most, so that the list never outgrows the places.
+    listed: AtomicBool,
     /// Its first step began.
     started: AtomicBool,
     /// Its progress, in thousandths.
@@ -230,6 +233,7 @@ impl JobPlace {
             work: BoundedQueue::new(NonZeroUsize::MIN),
             cancel: AtomicU64::new(0),
             command_job: AtomicU64::new(0),
+            listed: AtomicBool::new(false),
             started: AtomicBool::new(false),
             permille: AtomicU32::new(0),
             stage: AtomicRefCell::new(None),
@@ -389,7 +393,9 @@ pub(crate) fn cancel_place<A: Atomics>(
     if generation_of(now) != generation || phase_of(now) == FREE {
         return Cancelled::Gone;
     }
-    cancel.store(generation, Ordering::SeqCst);
+    // By a maximum: a cancel that comes late never hides that of a later job of the place
+    // (amendment 24 point 11).
+    cancel.fetch_max(generation, Ordering::SeqCst);
     A::fence(Ordering::SeqCst);
     now = word_of.load(Ordering::SeqCst);
     loop {
@@ -647,7 +653,14 @@ impl JobTable {
             command_places: self.command_places,
             stepped_places: total - self.command_places,
             in_use: total.saturating_sub(u32::try_from(free).unwrap_or(u32::MAX)),
-            paused: u32::try_from(self.paused.len()).unwrap_or(u32::MAX),
+            // The places paused now: an entry a cancel left in the list is not one.
+            paused: u32::try_from(
+                self.places
+                    .iter()
+                    .filter(|held| phase_of(held.word.load(Ordering::Acquire)) == PAUSED)
+                    .count(),
+            )
+            .unwrap_or(u32::MAX),
             background_paused: self.pause.load(Ordering::Acquire),
             paused_for_low_power: self.respect_energy.load(Ordering::Relaxed) && low_power(self),
             paused_for_heat: self.respect_energy.load(Ordering::Relaxed) && hot(self),
@@ -718,7 +731,10 @@ fn resume_paused(shared: &Shared) {
         let Some(held) = table.place(place) else {
             continue;
         };
-        let now = held.word.load(Ordering::Acquire);
+        // Out of the list before the look at its phase: a pause that comes after inscribes it
+        // again.
+        held.listed.store(false, Ordering::SeqCst);
+        let now = held.word.load(Ordering::SeqCst);
         if phase_of(now) == PAUSED
             && held
                 .word
@@ -828,7 +844,10 @@ fn claim(
     let place = free.pop()?;
     let held = shared.jobs.place(place)?;
     let generation = generation_of(held.word.load(Ordering::Acquire));
-    // The cancel names a generation: a new job is never cancelled by the old one's.
+    // The cancel names a generation: a new job is never cancelled by the old one's. The word
+    // moved on by `end` before what is reset here: a reader of the progress that sees the
+    // reset sees the word moved (the barrier faces the one of `job_state`).
+    core::sync::atomic::fence(Ordering::Release);
     held.started.store(false, Ordering::Relaxed);
     held.permille.store(0, Ordering::Relaxed);
     put_cell(&held.stage, None);
@@ -917,8 +936,12 @@ pub(crate) fn run_step(
             Paused::Stays => pause_place::<Hardware>(
                 &table.pause,
                 || {
-                    let kept = table.paused.push(place).is_ok();
-                    debug_assert!(kept, "the list of the pauses holds every place");
+                    // Inscribed already (left there by a cancel that took it out of its
+                    // pause): that entry resumes it.
+                    if !held.listed.swap(true, Ordering::SeqCst) {
+                        let kept = table.paused.push(place).is_ok();
+                        debug_assert!(kept, "the list of the pauses holds every place once");
+                    }
                 },
                 || resume_paused(shared),
             ),
@@ -1189,6 +1212,7 @@ impl JobSpawner {
         if generation_of(now) == handle.generation && phase_of(now) != FREE {
             let permille = held.permille.load(Ordering::Acquire);
             let stage = copy_cell(&held.stage);
+            core::sync::atomic::fence(Ordering::Acquire);
             // Read again: the place taken by another job meanwhile, its progress is not this
             // one's (amendment 23 point 6).
             if generation_of(held.word.load(Ordering::Acquire)) == handle.generation {
@@ -1211,9 +1235,8 @@ mod tests {
     use loom::thread;
 
     use super::{
-        Cancelled, FREE, OverflowShelf, PAUSED, Paused, QUEUED, RUNNING, ResumeCounts,
-        cancel_place, cancelled, lift_pause, overflow, pause_place, pause_unless_cancelled,
-        take_resumed,
+        Cancelled, OverflowShelf, PAUSED, Paused, QUEUED, RUNNING, ResumeCounts, cancel_place,
+        cancelled, lift_pause, overflow, pause_place, pause_unless_cancelled, take_resumed,
     };
     use crate::atomics::{Explored, checker, word};
 
@@ -1280,24 +1303,27 @@ mod tests {
         });
     }
 
-    /// A cancel of the job of generation 1 races its end and a new job that takes the place
-    /// (amendment 23 point 2): the new job is never cancelled.
+    /// Two cancels, of the job of generation 1 and of the next that took the place, race
+    /// (amendment 24 point 11): the cancel of the later job is never lost.
     #[test]
-    fn job_cancel_never_reaches_the_next_job_of_its_place() {
+    fn job_late_cancel_never_hides_the_next() {
         checker().check(|| {
             let word_of = Arc::new(AtomicU64::new(word(1, RUNNING)));
             let cancel = Arc::new(AtomicU64::new(0));
-            let canceller = {
+            let late = {
                 let (word_of, cancel) = (Arc::clone(&word_of), Arc::clone(&cancel));
                 thread::spawn(move || cancel_place::<Explored>(&word_of, &cancel, 1))
             };
-            // The job ends, the place is taken by a new one, which is queued.
-            word_of.store(word(2, FREE), Ordering::SeqCst);
+            // The job ends, the next takes the place and is cancelled.
             word_of.store(word(2, QUEUED), Ordering::SeqCst);
-            assert!(canceller.join().is_ok());
+            assert_eq!(
+                cancel_place::<Explored>(&word_of, &cancel, 2),
+                Cancelled::Told
+            );
+            assert!(late.join().is_ok());
             assert!(
-                !cancelled::<Explored>(&cancel, 2),
-                "the new job of the place was cancelled"
+                cancelled::<Explored>(&cancel, 2),
+                "the cancel of the later job was lost"
             );
         });
     }
