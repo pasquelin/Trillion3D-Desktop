@@ -111,15 +111,22 @@ impl FrameSettings {
     /// the value asked and the value taken, when it is raised; what the journal says when the
     /// track is added (`frame.md` amendment 8, point 9).
     pub fn lockstep_raise(&self, rate: Rate, output: Option<Rate>) -> Option<(u32, u32)> {
-        if self.clock_mode != ClockMode::Lockstep {
-            return None;
-        }
-        let asked = self.catchup_limits(rate).max_pending_ticks;
-        let substeps = self
-            .lockstep_substeps
+        self.raise(
+            self.catchup_limits(rate).max_pending_ticks,
+            self.substeps(rate, output),
+        )
+    }
+
+    /// The steps per image in lockstep: the value set, or its `auto` rule from `output`.
+    fn substeps(&self, rate: Rate, output: Option<Rate>) -> u32 {
+        self.lockstep_substeps
             .unwrap_or_else(|| output.map_or(1, |output| lockstep_substeps(rate, output)))
-            .max(1);
-        (asked < substeps).then_some((asked, substeps))
+            .max(1)
+    }
+
+    /// In lockstep, `asked` raised to `substeps` when it is lower.
+    fn raise(&self, asked: u32, substeps: u32) -> Option<(u32, u32)> {
+        (self.clock_mode == ClockMode::Lockstep && asked < substeps).then_some((asked, substeps))
     }
 
     /// What the clock of a track at `rate` reads, with `output`, the rate of the phase
@@ -128,11 +135,8 @@ impl FrameSettings {
     /// raised to the steps per image when it is lower (`frame.md` amendment 4, point 6).
     pub fn clock_settings(&self, rate: Rate, output: Option<Rate>) -> ClockSettings {
         let mut limits = self.catchup_limits(rate);
-        let substeps = self
-            .lockstep_substeps
-            .unwrap_or_else(|| output.map_or(1, |output| lockstep_substeps(rate, output)))
-            .max(1);
-        if let Some((_, raised)) = self.lockstep_raise(rate, output) {
+        let substeps = self.substeps(rate, output);
+        if let Some((_, raised)) = self.raise(limits.max_pending_ticks, substeps) {
             limits.max_pending_ticks = raised;
         }
         ClockSettings {

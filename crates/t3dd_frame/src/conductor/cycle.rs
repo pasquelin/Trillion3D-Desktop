@@ -90,7 +90,6 @@ struct TrackEntry {
     lots: [u64; 2],
     refused: [u64; 2],
     steps: u64,
-    failed: u64,
 }
 
 /// What the conductor keeps of an output stage.
@@ -105,7 +104,6 @@ struct StageEntry {
     load: Arc<FrameLoadCell>,
     images: u64,
     refused: u64,
-    failed: u64,
     left_over_half: bool,
 }
 
@@ -209,6 +207,7 @@ pub struct FrameConductor {
     main_load: Option<Box<MainServiceLoad>>,
     service_due: Option<Nanos>,
     stages: Vec<StageEntry>,
+    master: Option<(OutputId, bool)>,
     spare_returns: Vec<SettingsReturns>,
     in_flight: usize,
     source: Option<ExternalClockFeed>,
@@ -232,6 +231,13 @@ fn track_lot(carrier: &mut Option<Box<dyn RunInput>>) -> Option<&mut TrackLot> {
 #[inline]
 fn image_input(carrier: &mut Option<Box<dyn RunInput>>) -> Option<&mut ImageInput> {
     carrier.as_mut()?.as_any_mut().downcast_mut::<ImageInput>()
+}
+
+/// The entry of `track` among `entries`: a borrow of the entries alone, beside the table of
+/// tracks or the stages.
+#[inline]
+fn entry_in(entries: &mut [Option<TrackEntry>], track: TrackId) -> Option<&mut TrackEntry> {
+    entries.get_mut(usize::from(track.to_raw()))?.as_mut()
 }
 
 /// The steps a run played, from how it ended.
@@ -298,6 +304,7 @@ impl FrameConductor {
             main_load: Some(Box::new(MainServiceLoad::new(owners))),
             service_due: None,
             stages: Vec::new(),
+            master: None,
             spare_returns: Vec::with_capacity(owners),
             in_flight: 0,
             source: None,
@@ -482,6 +489,11 @@ impl FrameConductor {
     /// names, `main` when it names none, the first stage when no stage is called `main`;
     /// whether the name fell back (`frame.phase_master_fallback`).
     pub fn phase_master(&self) -> Option<(OutputId, bool)> {
+        self.master
+    }
+
+    /// Finds the phase master among the stages: when a stage is added, off the steady state.
+    fn find_phase_master(&self) -> Option<(OutputId, bool)> {
         let find = |name: NameKey| self.stages.iter().position(|stage| stage.name == name);
         let (rank, fell_back) = match find(self.settings.phase_master) {
             Some(rank) => (rank, false),
@@ -511,13 +523,38 @@ impl FrameConductor {
     }
 
     fn entry_mut(&mut self, track: TrackId) -> Option<&mut TrackEntry> {
-        self.entries.get_mut(usize::from(track.to_raw()))?.as_mut()
+        entry_in(&mut self.entries, track)
+    }
+
+    /// The stage of the phase master, if there is a stage.
+    fn master_stage(&self) -> Option<&StageEntry> {
+        let (master, _) = self.phase_master()?;
+        self.stages.get(usize::from(master.0))
     }
 
     /// The rate of the phase master, if it has one.
     fn master_rate(&self) -> Option<Rate> {
-        let (master, _) = self.phase_master()?;
-        self.stages.get(usize::from(master.0))?.stage.rate()
+        self.master_stage()?.stage.rate()
+    }
+
+    /// The number of the next image of the phase master, if there is a stage.
+    fn master_next_image(&self) -> Option<u64> {
+        self.master_stage().map(|stage| stage.next_image)
+    }
+
+    /// Whether a track is in lockstep.
+    fn any_lockstep(&self) -> bool {
+        self.tracks
+            .iter()
+            .any(|(_, track)| track.clock.mode() == ClockMode::Lockstep)
+    }
+
+    /// Whether a track's steps wait for an image.
+    fn any_blocked(&self) -> bool {
+        self.entries
+            .iter()
+            .flatten()
+            .any(|entry| entry.blocked != Blocked::No)
     }
 
     /// Adds a track with its `world` and its `graphs`, anchored at the time of the last
@@ -582,7 +619,6 @@ impl FrameConductor {
             lots: [0; 2],
             refused: [0; 2],
             steps: 0,
-            failed: 0,
         };
         let place = usize::from(id.to_raw());
         while self.entries.len() <= place {
@@ -625,6 +661,13 @@ impl FrameConductor {
         })
     }
 
+    /// The slots one image may take: every slot of as many tracks as the table holds.
+    fn image_slots(&self) -> usize {
+        self.tracks
+            .capacity()
+            .saturating_mul(self.settings.pipeline_slots.max(2))
+    }
+
     /// Room for every track and stage in what the main service lot and the images carry:
     /// when a track or a stage is added, off the steady state.
     fn reserve_owners(&mut self) {
@@ -632,10 +675,7 @@ impl FrameConductor {
         if let Some(load) = self.main_load.as_deref_mut() {
             load.reserve_for(owners);
         }
-        let slots = self
-            .tracks
-            .capacity()
-            .saturating_mul(self.settings.pipeline_slots.max(2));
+        let slots = self.image_slots();
         for stage in &mut self.stages {
             if let Some(input) = image_input(&mut stage.carrier) {
                 let more = slots.saturating_sub(input.taken.capacity());
@@ -666,11 +706,12 @@ impl FrameConductor {
             .map_or_else(PublishedCopies::default, |service: &mut SettingsService| {
                 service.registry_mut().output_born(name)
             });
-        let slots = self
-            .tracks
-            .capacity()
-            .saturating_mul(self.settings.pipeline_slots.max(2));
-        let input = ImageInput::new(output, copies, self.settings.settings_mailbox_slots, slots);
+        let input = ImageInput::new(
+            output,
+            copies,
+            self.settings.settings_mailbox_slots,
+            self.image_slots(),
+        );
         self.stages.push(StageEntry {
             name,
             graph: stage.graph(),
@@ -682,9 +723,9 @@ impl FrameConductor {
             load: Arc::new(FrameLoadCell::default()),
             images: 0,
             refused: 0,
-            failed: 0,
             left_over_half: false,
         });
+        self.master = self.find_phase_master();
         self.spare_returns.push(SettingsReturns::new(
             self.settings.settings_mailbox_slots.saturating_mul(2),
         ));
@@ -846,12 +887,7 @@ impl FrameConductor {
                 return true;
             }
         }
-        let blocked = self
-            .entries
-            .iter()
-            .flatten()
-            .any(|entry| entry.blocked != Blocked::No);
-        blocked && self.stages.iter().any(|stage| stage.launched.is_some())
+        self.any_blocked() && self.stages.iter().any(|stage| stage.launched.is_some())
     }
 
     /// One image, at the time `host_time` the host gives (§3.17 point 9): the lots that came
@@ -878,10 +914,7 @@ impl FrameConductor {
             }
             self.host_anchored = true;
         }
-        let image = self
-            .phase_master()
-            .and_then(|(master, _)| self.stages.get(usize::from(master.0)))
-            .map(|stage| stage.next_image);
+        let image = self.master_next_image();
         let request = ImageRequest {
             at: host_time,
             display_at,
@@ -921,11 +954,7 @@ impl FrameConductor {
         let _zone = t3dd_profiling::cpu_zone!("frame conductor cycle");
         self.status.cycles += 1;
         self.last_now = now;
-        let lockstep = self
-            .tracks
-            .iter()
-            .any(|(_, track)| track.clock.mode() == ClockMode::Lockstep);
-        if lockstep && self.stages.is_empty() {
+        if self.stages.is_empty() && self.any_lockstep() {
             return Err(errors::lockstep_needs_output());
         }
         let mut report = CycleReport {
@@ -995,9 +1024,7 @@ impl FrameConductor {
         };
         let (Some(sim), Some(entry)) = (
             self.tracks.get_mut(track),
-            self.entries
-                .get_mut(usize::from(track.to_raw()))
-                .and_then(Option::as_mut),
+            entry_in(&mut self.entries, track),
         ) else {
             return;
         };
@@ -1037,7 +1064,6 @@ impl FrameConductor {
             }
         }
         if failed {
-            entry.failed += 1;
             self.status.stage_failed[LotKind::Step.rank()] += 1;
             sim.pause();
         }
@@ -1075,11 +1101,7 @@ impl FrameConductor {
         let bundle = lot.service.bundle.take();
         let graph = lot.service.next_service_graph.take();
         let main = lot.service.main.take();
-        let Some(entry) = self
-            .entries
-            .get_mut(usize::from(track.to_raw()))
-            .and_then(Option::as_mut)
-        else {
+        let Some(entry) = entry_in(&mut self.entries, track) else {
             return;
         };
         entry.flight = None;
@@ -1132,11 +1154,7 @@ impl FrameConductor {
             return;
         };
         for slot in input.taken.drain(..) {
-            if let Some(entry) = self
-                .entries
-                .get_mut(usize::from(slot.track().to_raw()))
-                .and_then(Option::as_mut)
-            {
+            if let Some(entry) = entry_in(&mut self.entries, slot.track()) {
                 entry.ring.read_by(slot, rank, stages);
             }
         }
@@ -1160,7 +1178,6 @@ impl FrameConductor {
         };
         stage.stage.image_done(&report, &input.copies);
         if failed {
-            stage.failed += 1;
             self.status.stage_failed[LotKind::Image.rank()] += 1;
         }
         stage.carrier = Some(back.input);
@@ -1188,10 +1205,7 @@ impl FrameConductor {
         let Some(markers) = self.markers.as_deref() else {
             return;
         };
-        let image = self
-            .phase_master()
-            .and_then(|(master, _)| self.stages.get(usize::from(master.0)))
-            .map_or(0, |stage| stage.next_image);
+        let image = self.master_next_image().unwrap_or(0);
         markers.mark(marker, FrameIndex(image));
         self.status.markers += 1;
     }
@@ -1205,11 +1219,7 @@ impl FrameConductor {
         while let Some((tick, change)) = feed.next_beat() {
             if change == SourceChange::Restored {
                 for (id, track) in self.tracks.iter_mut() {
-                    let Some(entry) = self
-                        .entries
-                        .get_mut(usize::from(id.to_raw()))
-                        .and_then(Option::as_mut)
-                    else {
+                    let Some(entry) = entry_in(&mut self.entries, id) else {
                         continue;
                     };
                     if core::mem::take(&mut entry.fell_back) {
@@ -1229,11 +1239,7 @@ impl FrameConductor {
                     continue;
                 }
                 track.clock.set_mode(ClockMode::Realtime, now);
-                if let Some(entry) = self
-                    .entries
-                    .get_mut(usize::from(id.to_raw()))
-                    .and_then(Option::as_mut)
-                {
+                if let Some(entry) = entry_in(&mut self.entries, id) {
                     entry.fell_back = true;
                 }
             }
@@ -1255,10 +1261,8 @@ impl FrameConductor {
         let status = &mut self.status;
         load.route.deliver(|entry: RouteEntry| match entry.target {
             PublishTarget::Track(track) => {
-                let Some(lot) = entries
-                    .get_mut(usize::from(track.to_raw()))
-                    .and_then(Option::as_mut)
-                    .and_then(|entry| track_lot(&mut entry.carrier))
+                let Some(lot) =
+                    entry_in(entries, track).and_then(|entry| track_lot(&mut entry.carrier))
                 else {
                     return Some(entry);
                 };
@@ -1414,11 +1418,7 @@ impl FrameConductor {
         } else {
             None
         };
-        let Some(entry) = self
-            .entries
-            .get_mut(usize::from(track.to_raw()))
-            .and_then(Option::as_mut)
-        else {
+        let Some(entry) = entry_in(&mut self.entries, track) else {
             return;
         };
         let slot = entry.slots.service;
@@ -1483,11 +1483,7 @@ impl FrameConductor {
         let mut load = self.main_load.take()?;
         load.first_unplanned.clear();
         for (id, sim) in self.tracks.iter() {
-            let Some(entry) = self
-                .entries
-                .get_mut(usize::from(id.to_raw()))
-                .and_then(Option::as_mut)
-            else {
+            let Some(entry) = entry_in(&mut self.entries, id) else {
                 continue;
             };
             let first = match entry.flight {
@@ -1525,20 +1521,13 @@ impl FrameConductor {
     fn launch_steps(&mut self, track: TrackId, now: Nanos, report: &mut CycleReport) {
         let lockstep_phase = self.lockstep;
         let stages = self.stages.len();
-        let master_image = self
-            .phase_master()
-            .and_then(|(master, _)| self.stages.get(usize::from(master.0)))
-            .map(|stage| stage.next_image);
+        let master_image = self.master_next_image();
         let markers = self.settings.pacing_markers;
         let is_main = self.main_track == Some(track);
         let Some(sim) = self.tracks.get_mut(track) else {
             return;
         };
-        let Some(entry) = self
-            .entries
-            .get_mut(usize::from(track.to_raw()))
-            .and_then(Option::as_mut)
-        else {
+        let Some(entry) = entry_in(&mut self.entries, track) else {
             return;
         };
         if entry.waits_on.is_some() {
@@ -1547,12 +1536,8 @@ impl FrameConductor {
         let mailbox = track_lot(&mut entry.carrier).is_some_and(|lot| !lot.mailbox.is_empty());
         // What the track would play: steps due, or a lot of no step to apply its settings.
         let due = match sim.state {
-            TrackState::Paused { .. } => {
-                if !mailbox {
-                    return;
-                }
-                false
-            }
+            TrackState::Paused { .. } if mailbox => false,
+            TrackState::Paused { .. } => return,
             TrackState::Asleep { until, .. } => {
                 let reached = until.is_some_and(|until| sim.clock.due_at(until) <= now);
                 if !reached {
@@ -1563,23 +1548,26 @@ impl FrameConductor {
                 sim.resume(now);
                 true
             }
-            TrackState::Awake => match sim.clock.next_due() {
-                Due::At(at) => at <= now,
-                Due::Now => true,
-                Due::NextBeat => false,
-                Due::NextImage => match sim.clock.mode() {
-                    ClockMode::Lockstep => {
-                        lockstep_phase == LockstepPhase::Steps && !entry.lockstep_done
-                    }
-                    // A variable step: one step per image of the phase master, once its image
-                    // left; without a stage, one per cycle.
-                    _ => master_image.is_none_or(|image| image > entry.variable_image),
-                },
-            },
+            TrackState::Awake => {
+                let due = match sim.clock.next_due() {
+                    Due::At(at) => at <= now,
+                    Due::Now => true,
+                    Due::NextBeat => false,
+                    Due::NextImage => match sim.clock.mode() {
+                        ClockMode::Lockstep => {
+                            lockstep_phase == LockstepPhase::Steps && !entry.lockstep_done
+                        }
+                        // A variable step: one step per image of the phase master, once its
+                        // image left; without a stage, one per cycle.
+                        _ => master_image.is_none_or(|image| image > entry.variable_image),
+                    },
+                };
+                if !due {
+                    return;
+                }
+                true
+            }
         };
-        if !due && !(mailbox && matches!(sim.state, TrackState::Paused { .. })) {
-            return;
-        }
         let mut graph = entry.slots.step;
         let mut cap = u32::MAX;
         if due && let Some(hook) = entry.hook.as_deref_mut() {
@@ -1616,19 +1604,16 @@ impl FrameConductor {
             LotPlan::none(sim.clock.next_tick(), sim.clock.anchor(), sim.clock.step())
         };
         plan.ticks = plan.ticks.min(cap);
-        if plan.ticks == 0 {
-            if due && pending >= sim.clock.limits().max_pending_ticks {
-                entry.blocked = Blocked::Room;
-            }
-            if !mailbox {
-                entry.ring.publish(slot, stages);
-                return;
-            }
-        }
         let slot = if plan.ticks > 0 {
             Some(slot)
         } else {
+            if due && pending >= sim.clock.limits().max_pending_ticks {
+                entry.blocked = Blocked::Room;
+            }
             entry.ring.publish(slot, stages);
+            if !mailbox {
+                return;
+            }
             None
         };
         let notify = sim.clock.mode() != ClockMode::Realtime
@@ -1645,11 +1630,13 @@ impl FrameConductor {
             core::mem::swap(&mut lot.queue, &mut sim.queue);
             over_half = lot.returns.over_half();
         }
-        let band = Band::Frame;
-        match self
-            .attached
-            .run_graph_owned(graph, band, entry.version_base, carrier, self.port_id)
-        {
+        match self.attached.run_graph_owned(
+            graph,
+            Band::Frame,
+            entry.version_base,
+            carrier,
+            self.port_id,
+        ) {
             Ok(_) => {
                 entry.flight = Some(Flight {
                     kind: LotKind::Step,
@@ -1695,12 +1682,8 @@ impl FrameConductor {
         report: &mut CycleReport,
     ) {
         let master = self.phase_master().map(|(master, _)| master);
-        let lockstep_tracks = self
-            .tracks
-            .iter()
-            .filter(|(_, track)| track.clock.mode() == ClockMode::Lockstep)
-            .count();
-        if lockstep_tracks > 0 && self.lockstep == LockstepPhase::Steps {
+        let lockstep = self.any_lockstep();
+        if lockstep && self.lockstep == LockstepPhase::Steps {
             // A track that does not play (paused, asleep) holds no image back.
             let all_done = self.tracks.iter().all(|(id, track)| {
                 track.clock.mode() != ClockMode::Lockstep
@@ -1733,7 +1716,7 @@ impl FrameConductor {
             if stage.launched.is_some() || stage.carrier.is_none() {
                 continue;
             }
-            let request = if lockstep_tracks > 0 && is_master {
+            let request = if lockstep && is_master {
                 if self.lockstep != LockstepPhase::Image {
                     continue;
                 }
@@ -1775,11 +1758,7 @@ impl FrameConductor {
     ) {
         let stages = self.stages.len();
         let lockstep = self.lockstep == LockstepPhase::Image;
-        let blocked = self
-            .entries
-            .iter()
-            .flatten()
-            .any(|entry| entry.blocked != Blocked::No);
+        let blocked = self.any_blocked();
         let Some(stage) = self.stages.get_mut(usize::from(output.0)) else {
             return;
         };
@@ -1830,11 +1809,7 @@ impl FrameConductor {
                 if let Some(image) = input.as_any_mut().downcast_mut::<ImageInput>() {
                     // The slots wait again for this stage, in their tracks' rings.
                     for slot in image.taken.drain(..) {
-                        if let Some(entry) = self
-                            .entries
-                            .get_mut(usize::from(slot.track().to_raw()))
-                            .and_then(Option::as_mut)
-                        {
+                        if let Some(entry) = entry_in(&mut self.entries, slot.track()) {
                             entry.ring.give_back_unread(slot, output.0, stages);
                         }
                     }
@@ -1879,10 +1854,7 @@ impl FrameConductor {
             }
         }
         // In lockstep, the phase master's images follow the steps, not its schedule.
-        let lockstep = self
-            .tracks
-            .iter()
-            .any(|(_, track)| track.clock.mode() == ClockMode::Lockstep);
+        let lockstep = self.any_lockstep();
         let master = self.phase_master().map(|(master, _)| usize::from(master.0));
         for (rank, stage) in self.stages.iter().enumerate() {
             if lockstep && master == Some(rank) {
