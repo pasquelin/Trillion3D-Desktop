@@ -515,6 +515,16 @@ enum VariantUndo {
     Copy(Box<dyn Reflect>),
 }
 
+impl VariantUndo {
+    /// The undo of the frame for which the variant of the enumeration at `owner` changed.
+    fn of_frame(self, owner: FieldPath, peel: u32) -> Undo {
+        match self {
+            Self::Nothing => Undo::Nothing,
+            undo => Undo::Variant { owner, peel, undo },
+        }
+    }
+}
+
 /// A scalar read and checked, not written yet.
 #[derive(Clone, Copy)]
 enum Carrier<'t> {
@@ -1209,8 +1219,21 @@ impl<'a> ReflectReader<'a> {
         span: TextSpan,
         steps: u32,
     ) -> Result<(), ReadError> {
+        self.begin_value_undone_by(slot, event, span, steps, Undo::Nothing)
+    }
+
+    /// Begins the value `event` starts, `undo` already putting it back if refused (a variant
+    /// changed for it): the value then makes no undo of its own, which `undo` covers.
+    fn begin_value_undone_by(
+        &mut self,
+        slot: Slot,
+        event: ValueEvent<'_>,
+        span: TextSpan,
+        steps: u32,
+        undo: Undo,
+    ) -> Result<(), ReadError> {
         let mut steps = steps;
-        let mut undo = Undo::Nothing;
+        let mut undo = undo;
         match self.begin(slot, event, span, &mut steps, &mut undo) {
             Ok(Some(shape)) => {
                 self.open(shape, steps, span, undo);
@@ -1791,10 +1814,7 @@ impl<'a> ReflectReader<'a> {
                     self.stacks.recycle(undo);
                     return self.fail(event, span, 0, bare(error));
                 }
-                match undo {
-                    VariantUndo::Nothing => Undo::Nothing,
-                    undo => Undo::Variant { owner, peel, undo },
-                }
+                undo.of_frame(owner, peel)
             } else {
                 Undo::Nothing
             };
@@ -1835,22 +1855,11 @@ impl<'a> ReflectReader<'a> {
             VariantUndo::Nothing
         };
         self.push_step(0);
-        let depth = self.stacks.frames.len();
-        let result = self.begin_value(slot, event, span, 1);
-        if result.is_err() {
-            self.restore_variant(&owner, peel, undo);
-        } else if matches!(undo, VariantUndo::Nothing) {
-            // Nothing to put back: an optional value the frame filled stays its undo.
-        } else if let Some(frame) = self.stacks.frames.get_mut(depth) {
-            // The frame opened for the value puts the variant back if it ends refused: the
-            // whole enumeration, which covers what the frame would have put back itself, and
-            // whose copy (an array of the variant) goes back to the spares.
-            let replaced = core::mem::replace(&mut frame.undo, Undo::Variant { owner, peel, undo });
-            self.stacks.discard(replaced);
-        } else {
-            self.stacks.recycle(undo);
-        }
-        result
+        // The value puts the variant back if refused, at once or at the end of its frame:
+        // the whole enumeration, which covers what the value would put back itself, so that
+        // it makes no copy of its own. Without a change, an optional value it fills is its
+        // own undo.
+        self.begin_value_undone_by(slot, event, span, 1, undo.of_frame(owner, peel))
     }
 
     /// Makes `rank` the current variant of the enumeration at `owner`, its field made from

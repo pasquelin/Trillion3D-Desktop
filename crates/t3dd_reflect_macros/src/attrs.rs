@@ -95,12 +95,13 @@ fn crate_path_value(meta: &ParseNestedMeta) -> syn::Result<syn::Path> {
              arguments",
         )
     };
+    // A path parsed has one segment at least: only generic arguments are left to refuse.
     let path: syn::Path = text.parse().map_err(|_| refused())?;
-    let plain = path
+    if path
         .segments
         .iter()
-        .all(|segment| segment.arguments.is_none());
-    if path.segments.is_empty() || !plain {
+        .any(|segment| !segment.arguments.is_none())
+    {
         return Err(refused());
     }
     Ok(path)

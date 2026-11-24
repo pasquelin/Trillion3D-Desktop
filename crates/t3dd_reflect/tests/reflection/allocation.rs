@@ -340,8 +340,9 @@ const LABELLED: [E<'static>; 6] = [
     E::TableEnd,
 ];
 
-/// A variant without data and a variant of one array: changing into the array copies the
-/// enumeration, and the array would copy itself too.
+/// A variant without data and a variant of one array: changing into the array keeps the
+/// variant to put back, which covers the array, so that no copy of the array is made, nor
+/// dropped.
 #[derive(Clone, Debug, PartialEq, Default)]
 enum Outline {
     #[default]
