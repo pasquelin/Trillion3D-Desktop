@@ -242,7 +242,7 @@ fn the_reflection_is_named_by_the_path_the_type_gives() -> Result<(), String> {
             return Err(format!("`t3dd_reflect` is named in: {code}"));
         }
     }
-    let refused_paths: [DeriveInput; 8] = [
+    let refused_paths: [DeriveInput; 10] = [
         parse_quote! {
             #[reflect(name = "demo.report", crate = "")]
             struct Report { count: u32 }
@@ -273,7 +273,15 @@ fn the_reflection_is_named_by_the_path_the_type_gives() -> Result<(), String> {
             struct Report { count: u32 }
         },
         parse_quote! {
-            #[reflect(name = "demo.report", crate = "self::super::reflect")]
+            #[reflect(name = "demo.report", crate = "super::self::reflect")]
+            struct Report { count: u32 }
+        },
+        parse_quote! {
+            #[reflect(name = "demo.report", crate = "crate::super::reflect")]
+            struct Report { count: u32 }
+        },
+        parse_quote! {
+            #[reflect(name = "demo.report", crate = "::super::reflect")]
             struct Report { count: u32 }
         },
     ];
@@ -288,6 +296,8 @@ fn the_reflection_is_named_by_the_path_the_type_gives() -> Result<(), String> {
         "crate::support::reflect",
         "self::reflect",
         "super::super::reflect",
+        "self::super::reflect",
+        "self::super::super::reflect",
     ] {
         let input: DeriveInput = parse_quote! {
             #[reflect(name = "demo.report", crate = #path)]

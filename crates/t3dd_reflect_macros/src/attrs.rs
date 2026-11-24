@@ -92,8 +92,8 @@ fn crate_path_value(meta: &ParseNestedMeta) -> syn::Result<syn::Path> {
             text.span(),
             "`crate` names the path the reflection is reached by, as `::t3dd_reflect` or \
              `::my_crate::reflect`: segments of identifiers joined by `::`, without generic \
-             arguments; `crate`, `self` and `Self` only first, `super` only first or after \
-             other `super`",
+             arguments; `crate`, `self` and `Self` only first, `super` only first, after a \
+             first `self`, or after other `super`",
         )
     };
     // A path parsed has one segment at least; left to refuse are generic arguments and the
@@ -110,7 +110,8 @@ fn crate_path_value(meta: &ParseNestedMeta) -> syn::Result<syn::Path> {
         } else {
             (ident == "crate" || ident == "self" || ident == "Self") && !first
         };
-        supers &= is_super;
+        // A `super` may follow the `self` that starts a path, as Rust reads it.
+        supers &= is_super || (first && ident == "self");
         if !segment.arguments.is_none() || out_of_place {
             return Err(refused());
         }
