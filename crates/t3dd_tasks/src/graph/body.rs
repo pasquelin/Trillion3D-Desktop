@@ -222,16 +222,37 @@ pub(crate) fn accept_signal<A: Atomics>(
 /// installation, then the signals in flight read under it: the cell held, when none is in
 /// flight. A signal holds the cell, shared, from before it is counted until its task is posted
 /// (`accept_signal`): one that took the cell before gave it back counted — taking the cell
-/// acquires that — and a later one finds it taken. Read before the cell is taken, a signal
-/// could come between the two, see the slot taken by a release as a run in flight, and post a
-/// task to a body given away, counted for ever (amendment 19 point 3).
+/// acquires that — and a later one finds it taken. Read only before the cell is taken, a
+/// signal could come between the two, see the slot taken by a release as a run in flight, and
+/// post a task to a body given away, counted for ever (amendment 19 point 3).
+///
+/// The signals are read a first time before the cell is taken: a signal already counted is
+/// refused without touching the cell, so that a worker that plays it is not held off the cell
+/// for nothing (amendment 19 point 6). A worker that meets the cell taken all the same plays
+/// its task a moment later, never drops it.
 #[inline]
 pub(crate) fn hold_without_signals<A: Atomics, G>(
     signals: &A::U32,
     hold: impl FnOnce() -> Option<G>,
 ) -> Option<G> {
+    if signals.load(Ordering::Acquire) != 0 {
+        return None;
+    }
     let held = hold()?;
     (signals.load(Ordering::Acquire) == 0).then_some(held)
+}
+
+/// Every milestone of `milestones` armed past the step published in `step_mark`, for a run
+/// that ended early or a body not run yet: a signal that reads that mark finds none waiting
+/// in it, and plays nothing out of a run (amendment 19 point 7).
+pub(crate) fn arm_past<'a, A: Atomics>(
+    milestones: impl Iterator<Item = &'a MilestoneWord<A>>,
+    step_mark: &A::U32,
+) {
+    let past = step_mark.load(Ordering::Acquire).wrapping_add(1);
+    for milestone in milestones {
+        milestone.arm(past);
+    }
 }
 
 /// A signal of mark `mark` whose post was refused: given back, so that the next signal of the

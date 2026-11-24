@@ -16,7 +16,7 @@ use t3dd_alloc::CacheAligned;
 use t3dd_base::ErrorCode;
 use t3dd_collections::BoundedQueue;
 
-use super::body::{GraphBody, hold_without_signals};
+use super::body::{GraphBody, arm_past, hold_without_signals};
 use super::config::{GraphConfig, GraphTunables, MOST_GRAPHS};
 use super::error::GraphError;
 use super::run::{CompletionPort, RunOutcome};
@@ -115,6 +115,10 @@ pub(crate) struct SlotState {
     /// (amendment 14 point 9), until the next run of the slot ends.
     pub(super) outcome: KeptOutcome,
 }
+
+/// The cell of the body of a slot, held an instant by an installation or a release.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct CellHeld;
 
 /// No text: a node without a name kept, or a code that could not be kept.
 pub(crate) const NO_TEXT: u32 = u32::MAX;
@@ -552,6 +556,15 @@ impl GraphRuntime {
                 node_state.name.store(name.raw(), Ordering::Relaxed);
             }
         }
+        // Its milestones armed past the mark of the slot: none takes a signal before a run of
+        // it opens a step (amendment 19 point 7).
+        arm_past(
+            body.milestones
+                .iter()
+                .filter_map(|&milestone| body.state.get(milestone as usize))
+                .map(|node| &node.milestone),
+            &state.run.step_mark,
+        );
         let old = cell.replace(body);
         drop(cell);
         state.version.fetch_add(1, Ordering::AcqRel);
@@ -777,13 +790,19 @@ impl GraphRuntime {
     /// otherwise a clone, once per participant and per installation, in its place (amendment
     /// 16 point 5). A slot made since the last rest of the participant uses the spare place,
     /// until that rest makes it one: never a growth here.
+    ///
+    /// `Err(CellHeld)` when the body must be read and its cell is held an instant by an
+    /// installation or a release: the caller plays its task again a moment later, never drops
+    /// it (amendment 19 point 6); `Ok(None)` when no body is installed.
     #[inline]
     pub(crate) fn body<'c>(
         &self,
         cache: &'c mut BodyCache,
         index: u32,
-    ) -> Option<&'c Arc<GraphBody>> {
-        let state = self.slot(index)?;
+    ) -> Result<Option<&'c Arc<GraphBody>>, CellHeld> {
+        let Some(state) = self.slot(index) else {
+            return Ok(None);
+        };
         let version = state.version.load(Ordering::Acquire);
         let place = match cache.entries.get_mut(index as usize) {
             Some(place) => place,
@@ -797,14 +816,18 @@ impl GraphRuntime {
         };
         if !place.as_ref().is_some_and(|kept| kept.version == version) {
             self.cache_misses.fetch_add(1, Ordering::Relaxed);
+            let cell = state.body.try_borrow().map_err(|_| CellHeld)?;
+            let Some(body) = cell.as_ref() else {
+                return Ok(None);
+            };
             // The entry it replaces is still installed elsewhere or retired: never the last
             // reference.
             *place = Some(CacheEntry {
                 version,
-                body: Arc::clone(state.body.try_borrow().ok()?.as_ref()?),
+                body: Arc::clone(body),
             });
         }
-        place.as_ref().map(|kept| &kept.body)
+        Ok(place.as_ref().map(|kept| &kept.body))
     }
 
     /// The number of `code` in the table of names, for an outcome kept in words: a code of the
@@ -1002,13 +1025,13 @@ mod tests {
         );
         let misses = || graphs.cache_misses.load(Ordering::Relaxed);
         for index in (0..GRAPHS).rev() {
-            assert!(graphs.body(&mut cache.bodies, index).is_some());
+            assert!(matches!(graphs.body(&mut cache.bodies, index), Ok(Some(_))));
         }
         let met = misses();
         // Each slot in its own place; read again, none is missed.
         for index in 0..GRAPHS {
             assert!(cache.bodies.entries[index as usize].is_some());
-            assert!(graphs.body(&mut cache.bodies, index).is_some());
+            assert!(matches!(graphs.body(&mut cache.bodies, index), Ok(Some(_))));
         }
         assert_eq!(misses(), met);
         assert!(cache.bodies.spare.is_none());

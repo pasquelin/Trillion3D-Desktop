@@ -237,6 +237,13 @@ fn rest_once(scheduler: &Scheduler) -> bool {
     })
 }
 
+/// `rest_once`, for an `until` that waits for something else: never what it waits for, and
+/// failed at once, with its own message, when the workers never came back to rest.
+fn rested(scheduler: &Scheduler) -> bool {
+    assert!(rest_once(scheduler), "the workers never came back to rest");
+    false
+}
+
 #[test]
 fn level_remeasure_waits_for_nothing_in_flight() {
     within(|| {
@@ -269,7 +276,7 @@ fn level_remeasure_waits_for_nothing_in_flight() {
         let mut cut_by_the_run = None;
         for _ in 0..TRIES {
             assert!(
-                until(|| measuring(&scheduler) || !rest_once(&scheduler)),
+                until(|| measuring(&scheduler) || rested(&scheduler)),
                 "no measure launched once nothing was in flight"
             );
             let (cuts, ratio_at_open) = (cut(&scheduler), scheduler.throttle_reading().level_ratio);
@@ -294,9 +301,10 @@ fn level_remeasure_waits_for_nothing_in_flight() {
             "a measure ran while a run was open"
         );
         scheduler.close_frame_run();
-        assert!(until(
-            || launched(&scheduler) > after_cut || !rest_once(&scheduler)
-        ));
+        assert!(
+            until(|| launched(&scheduler) > after_cut || rested(&scheduler)),
+            "no measure launched again once the run was closed"
+        );
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));

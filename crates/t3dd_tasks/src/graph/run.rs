@@ -18,14 +18,15 @@ use t3dd_base::{ErrorCode, ModuleName, NanoDuration};
 
 use super::GraphTask;
 use super::body::{
-    GraphBody, NodeTask, OUTCOME_CONTINUE, OUTCOME_END, OUTCOME_FINISH, OUTCOME_REPEAT,
+    GraphBody, NodeTask, OUTCOME_CONTINUE, OUTCOME_END, OUTCOME_FINISH, OUTCOME_REPEAT, arm_past,
     mark_of_range, open_step, play_signal,
 };
 use super::config::GraphTunables;
 use super::error::{GraphError, codes};
 use super::spec::{ExclusiveOutcome, NoInput, NodeOrigin, PlanInput, RunInput};
 use super::table::{
-    GraphCache, GraphSlot, KeptOutcome, NO_PORT, NO_TEXT, OutcomeWords, PortId, RunState, SlotState,
+    CellHeld, GraphCache, GraphSlot, KeptOutcome, NO_PORT, NO_TEXT, OutcomeWords, PortId, RunState,
+    SlotState,
 };
 use crate::atomics::{AtomicWord, Atomics, CountingWord, Hardware};
 use crate::fixed::WaitFor;
@@ -442,12 +443,31 @@ pub(crate) fn run_task(
         spill_high,
         sampler,
     } = cache;
-    let Some(body) = shared.graphs.body(bodies, index) else {
-        // Never for a slot in use; a child is run all the same, its slot of the reserve freed.
-        if let GraphTask::Child { pooled, .. } = task {
-            let _ = run_pooled(shared, place, band, scratch, pooled, None);
+    let body = loop {
+        match shared.graphs.body(bodies, index) {
+            Ok(Some(body)) => break body,
+            Ok(None) => {
+                // Never for a slot in use; a child is run all the same, its slot of the reserve
+                // freed.
+                if let GraphTask::Child { pooled, .. } = task {
+                    let _ = run_pooled(shared, place, band, scratch, pooled, None);
+                }
+                return;
+            }
+            Err(CellHeld) => {
+                // Held an instant by an installation or a release: the task goes back to the
+                // shelf of its band, played a moment later, never dropped — a signal of a
+                // milestone always gives its count back (amendment 19 point 6). Every queue
+                // full, it is played here once the cell is let go, at once.
+                if matches!(
+                    post_ref(shared, TaskRef::graph(task), band, Poster::Outside, true),
+                    Route::Queued
+                ) {
+                    return;
+                }
+                core::hint::spin_loop();
+            }
         }
-        return;
     };
     let occupant = shared
         .slots
@@ -498,11 +518,14 @@ pub(crate) fn orphaned(shared: &Shared, word: TaskRef) {
     let Some(state) = shared.graphs.slot(index) else {
         return;
     };
-    let body = state
-        .body
-        .try_borrow()
-        .ok()
-        .and_then(|body| body.as_ref().map(Arc::clone));
+    // Held an instant by an installation or a release, the cell is read again: the task is
+    // never dropped (amendment 19 point 6). Off the frame: the thread leaves.
+    let body = loop {
+        if let Ok(cell) = state.body.try_borrow() {
+            break cell.as_ref().map(Arc::clone);
+        }
+        core::hint::spin_loop();
+    };
     let Some(body) = body else {
         return;
     };
@@ -1518,10 +1541,19 @@ impl<'a> Exec<'a> {
         if ended_by != 0 {
             // Ended early: the nodes that did not end are set back too, so that the next run
             // finds every counter at its start (amendment 16 point 2). No node runs now: those
-            // before the barrier that ended the run ended, those after it never began.
+            // before the barrier that ended the run ended, those after it never began. Its
+            // milestones armed past its mark: a signal that comes after plays nothing of it
+            // (amendment 19 point 7).
             for node in 0..body.len() {
                 body.reset(node);
             }
+            arm_past(
+                body.milestones
+                    .iter()
+                    .filter_map(|&milestone| body.state.get(milestone as usize))
+                    .map(|node| &node.milestone),
+                &run.step_mark,
+            );
         }
         let mut batches = 0_u32;
         let mut overruns = 0_u32;
@@ -1839,6 +1871,19 @@ mod tests {
         crate::participant::AttachedThread,
         crate::graph::GraphSlot,
     ) {
+        with_graph(global, Vec::new())
+    }
+
+    /// A scheduler without workers, the test thread attached, and a graph of `before`, then a
+    /// milestone named `loaded`, installed.
+    fn with_graph(
+        global: u32,
+        before: Vec<NodeSpec>,
+    ) -> (
+        Scheduler,
+        crate::participant::AttachedThread,
+        crate::graph::GraphSlot,
+    ) {
         let mut config = SchedulerConfig::default();
         config.throttle.probe = false;
         config.frame_workers = Count::Set(0);
@@ -1855,13 +1900,13 @@ mod tests {
         else {
             panic!("not attached");
         };
-        let Ok(compiled) = scheduler.compile_graph(GraphSpec {
-            nodes: vec![NodeSpec::new(
-                "loaded",
-                t3dd_base::ModuleName("test"),
-                NodeKind::Milestone,
-            )],
-        }) else {
+        let mut nodes = before;
+        nodes.push(NodeSpec::new(
+            "loaded",
+            t3dd_base::ModuleName("test"),
+            NodeKind::Milestone,
+        ));
+        let Ok(compiled) = scheduler.compile_graph(GraphSpec { nodes }) else {
             panic!("not compiled");
         };
         let Ok(bound) = compiled.bind(&mut ()) else {
@@ -1904,5 +1949,135 @@ mod tests {
             state.run.busy.load(Ordering::Acquire),
             "a refused armed start freed its slot before its failure was written"
         );
+    }
+
+    /// The milestone of the graph of `with_graph`, after `before` nodes.
+    fn loaded(slot: crate::graph::GraphSlot, before: u32) -> super::MilestoneRef {
+        super::MilestoneRef {
+            slot,
+            node: crate::participant::NodeRank(before),
+        }
+    }
+
+    /// Pumps the test thread until the run of `ticket` ended, a bounded number of times: how
+    /// it ended, if it did.
+    fn pumped(
+        me: &mut crate::participant::AttachedThread,
+        ticket: super::RunTicket,
+    ) -> Option<RunOutcome> {
+        for _ in 0..1_000 {
+            if let Some(outcome) = me.is_done(ticket) {
+                return Some(outcome);
+            }
+            let _ = me.pump(t3dd_base::NanoDuration(1_000_000));
+        }
+        me.is_done(ticket)
+    }
+
+    /// A participant that meets the cell of the body held an instant — an installation or a
+    /// release about to be refused — plays its tasks a moment later, never drops them: the
+    /// signal of the milestone gives its count back, and the run ends (amendment 19 point 6).
+    #[test]
+    fn a_task_met_by_a_held_cell_is_played_later() {
+        let (scheduler, mut me, slot) = with_milestone(16);
+        let shared = &scheduler.shared;
+        let Some(state) = shared.graphs.slot(slot.index) else {
+            panic!("no state");
+        };
+        // The run in flight, its start not played yet: no participant keeps the body.
+        let Ok(ticket) = me.run_graph(slot, Band::Frame, VersionBase(0)) else {
+            panic!("refused");
+        };
+        assert_eq!(scheduler.signal_milestone(loaded(slot, 0)), Ok(()));
+        assert_eq!(state.run.signals.load(Ordering::Acquire), 1);
+        // The cell held while the test thread meets the start and the signal.
+        let Ok(held) = state.body.try_borrow_mut() else {
+            panic!("the cell is taken");
+        };
+        let _ = me.pump(t3dd_base::NanoDuration(1_000_000));
+        drop(held);
+        assert_eq!(pumped(&mut me, ticket), Some(RunOutcome::Done));
+        assert_eq!(
+            state.run.signals.load(Ordering::Acquire),
+            0,
+            "a signal dropped on a held cell stays counted for ever"
+        );
+    }
+
+    /// An exclusive node that ends the run.
+    struct Ends;
+
+    impl crate::graph::ExclusiveTask for Ends {
+        fn run(
+            &self,
+            _: &TaskContext<'_>,
+            _: &mut dyn crate::graph::RunInput,
+        ) -> Result<crate::graph::ExclusiveOutcome, TaskFault> {
+            Ok(crate::graph::ExclusiveOutcome::EndRun)
+        }
+    }
+
+    /// A run ended early (`EndRun`) by a barrier before its milestone, left armed in the step of
+    /// the run; the slot taken again as a release takes it: a signal that comes then is
+    /// refused, and plays nothing of the run ended — never a second close (amendment 19 point
+    /// 7).
+    #[test]
+    fn a_signal_after_an_early_end_plays_nothing() {
+        let (scheduler, mut me, slot) = with_graph(
+            16,
+            vec![NodeSpec::new(
+                "ends",
+                t3dd_base::ModuleName("test"),
+                NodeKind::Exclusive(Box::new(Ends)),
+            )],
+        );
+        let shared = &scheduler.shared;
+        let Some(state) = shared.graphs.slot(slot.index) else {
+            panic!("no state");
+        };
+        let Ok(ticket) = me.run_graph(slot, Band::Frame, VersionBase(0)) else {
+            panic!("refused");
+        };
+        let ended = pumped(&mut me, ticket);
+        assert!(
+            matches!(ended, Some(RunOutcome::Ended { node: "ends", .. })),
+            "{ended:?}"
+        );
+        let generation = state.run.generation.load(Ordering::Acquire);
+        // The slot taken, as a release takes it, while the host signals.
+        state.run.busy.store(true, Ordering::Release);
+        let signal = scheduler.signal_milestone(loaded(slot, 1));
+        let _ = me.pump(t3dd_base::NanoDuration(1_000_000));
+        state.run.busy.store(false, Ordering::Release);
+        assert_eq!(
+            state.run.generation.load(Ordering::Acquire),
+            generation,
+            "a signal after an early end closed the run again"
+        );
+        assert_eq!(
+            signal,
+            Err(crate::graph::GraphError::MilestoneRefused),
+            "a signal was taken out of a run"
+        );
+        assert_eq!(state.run.signals.load(Ordering::Acquire), 0);
+    }
+
+    /// A body installed is armed past the mark of its slot: a signal before its first run is
+    /// refused, even while a release holds the slot (amendment 19 point 7).
+    #[test]
+    fn a_signal_before_the_first_run_is_refused() {
+        let (scheduler, _me, slot) = with_milestone(16);
+        let Some(state) = scheduler.shared.graphs.slot(slot.index) else {
+            panic!("no state");
+        };
+        state.run.busy.store(true, Ordering::Release);
+        let signal = scheduler.signal_milestone(loaded(slot, 0));
+        state.run.busy.store(false, Ordering::Release);
+        assert_eq!(
+            signal,
+            Err(crate::graph::GraphError::MilestoneRefused),
+            "a signal was taken out of a run"
+        );
+        assert_eq!(state.run.signals.load(Ordering::Acquire), 0);
     }
 }
