@@ -1,0 +1,843 @@
+//! The reading of a document (docs/design/scene.md §3.4 to §3.10): the records the reader of
+//! the format gives, put in the document — the objects in the table, their values in the
+//! columns of their types, what the code does not know kept with its text — then the
+//! hierarchy built and what an opening says: identities twice, references to absent objects,
+//! a path where the identity of an asset is due, a literal text in a screen.
+
+use t3dd_base::{ErrorCode, FieldPath, STABLE_ID_TEXT_BYTES, StableId};
+use t3dd_ecs::{ComponentKey, EcsError, FrozenTypes};
+use t3dd_reflect::{Reflect, TypeDesc, ValueKind, is_text_key};
+
+use crate::document::error::codes;
+use crate::document::store::{
+    CommentEntry, Document, KeptEntry, Link, LooseBlock, NONE, ObjectRecord, TextRange,
+    UnknownEntry, flag, id_text,
+};
+use crate::document::syntax_copy::{copy_comments, copy_object, copy_table, says_more};
+use crate::document::values::{Level, ValueReader};
+use crate::document::walk::{each_handle_at, holds_entities};
+use crate::format::codes as format_codes;
+use crate::format::syntax::read::is_a_path;
+use crate::format::syntax::value::{ROOT, to_u32};
+use crate::format::syntax::{DocumentFormat, SourceTree, TreeWriter};
+use crate::format::{
+    CommentPlace, ComponentWriter, EntityIds, KeptBlock, KeptReason, NoEntities, ObjectHead,
+    ReadContext, ReadReport, RecordReader, RecordSink, Remarks, SceneError, SourceSpot,
+};
+use crate::identity::is_order_key;
+use crate::migrate::MigrationRegistry;
+
+/// The keys an object record holds whole: an object with these keys only, uncommented, keeps
+/// nothing by syntax.
+const PLAIN_KEYS: &[&str] = &["id", "name", "parent", "order"];
+
+/// The keys the record holds and the writing takes from it: never copied by syntax.
+pub(crate) const RECORD_KEYS: &[&str] = &["name", "parent", "order"];
+
+/// The value of the header key `purpose` of a screen of the interface (§3.22.2).
+const UI_SCREEN: &str = "ui_screen";
+
+/// The bounds of a reading, from the settings of the scene.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct DocumentLimits {
+    /// The longest key of source an object holds, in bytes (`scene.source_key.max_bytes`): a
+    /// longer one is kept and said.
+    pub source_key_max_bytes: u32,
+}
+
+/// What a reading of a document needs from its host.
+pub struct DocumentRead<'a> {
+    /// The component types of the build, frozen.
+    pub types: &'a FrozenTypes,
+    /// The migration steps of the present modules.
+    pub migrations: &'a MigrationRegistry,
+    /// The bounds of the reading.
+    pub limits: DocumentLimits,
+}
+
+impl Document {
+    /// Reads `text` into the document, emptied first, with `reader` (its buffers kept from
+    /// one reading to the next). A damaged document still opens: each faulty block is kept as
+    /// it is and said in `report`; only a format the engine cannot read is refused.
+    pub fn read(
+        &mut self,
+        text: &str,
+        context: &DocumentRead<'_>,
+        reader: &mut RecordReader,
+        report: &mut ReadReport,
+    ) -> Result<DocumentFormat, SceneError> {
+        self.clear();
+        let mut references = core::mem::take(&mut self.references);
+        let mut builder = Builder {
+            document: self,
+            types: context.types,
+            limits: context.limits,
+            open: NONE,
+            parents: Vec::new(),
+            spots: Vec::new(),
+            started: (0, 0, 0),
+            last_object: None,
+            refused: Vec::new(),
+            remarks: Remarks::new(),
+        };
+        let mut read_context = ReadContext {
+            types: context.types,
+            migrations: context.migrations,
+            entities: &mut references,
+        };
+        let read = reader.read(text, &mut read_context, &mut builder, report);
+        let Builder {
+            parents,
+            spots,
+            refused,
+            remarks,
+            ..
+        } = builder;
+        self.references = references;
+        let format = read?;
+        // A value its column refused is kept as a block, in canonical text: never lost.
+        let references = core::mem::take(&mut self.references);
+        for (at, value, spot) in refused {
+            self.keep_refused_value(at, &*value, spot, &references);
+        }
+        self.references = references;
+        let mut finish = Finish {
+            parents: &parents,
+            spots: &spots,
+            remarks,
+        };
+        finish.hierarchy(self);
+        // Who refers to whom, kept from here by each change.
+        self.refer_all();
+        finish.dangling_values(self);
+        finish.refused_texts(self, context.types);
+        for remark in finish.remarks.list() {
+            report
+                .remarks
+                .add(remark.code, remark.spot, finish.remarks.subject(remark));
+        }
+        Ok(format)
+    }
+}
+
+/// The sink of the records of one reading.
+struct Builder<'d> {
+    document: &'d mut Document,
+    types: &'d FrozenTypes,
+    limits: DocumentLimits,
+    /// The record of the object being read; `NONE` between objects.
+    open: u32,
+    /// The parent each record names in its file.
+    parents: Vec<Option<StableId>>,
+    /// Where each record starts.
+    spots: Vec<SourceSpot>,
+    /// The lengths of the kept blocks, unknown fields and comments when the object began.
+    started: (u32, u32, u32),
+    /// The last object read: a block kept outside any object follows it.
+    last_object: Option<StableId>,
+    /// The values a column refused, each with its record and where it started: kept as
+    /// blocks once the references of the reading are known.
+    refused: Vec<(u32, Box<dyn Reflect>, SourceSpot)>,
+    remarks: Remarks,
+}
+
+impl RecordSink for Builder<'_> {
+    fn header(&mut self, head: &SourceTree) -> Result<(), SceneError> {
+        let to = &mut self.document.head;
+        to.clear();
+        to.set_schema(head.schema());
+        if let Some(format) = head.format() {
+            to.set_format(format);
+        }
+        for table in head.head_tables() {
+            copy_table(head, table, to);
+        }
+        // A file without objects ends its header with the tables that end the file.
+        to.begin_trailer();
+        for table in head.trailer_tables() {
+            copy_table(head, table, to);
+        }
+        to.tail = copy_comments(head, head.tail, to);
+        Ok(())
+    }
+
+    fn object(&mut self, head: &ObjectHead<'_>) -> Result<(), SceneError> {
+        let document = &mut *self.document;
+        let at = to_u32(document.records.len());
+        if at == NONE {
+            return Err(SceneError::FileTooLarge);
+        }
+        let mut flags = flag::LIVE;
+        match document.index.get(&head.id).copied() {
+            Some(first) => {
+                flags |= flag::DUPLICATE;
+                let first_line = self.spots.get(first as usize).map_or(0, |spot| spot.line);
+                if let Some(record) = document.records.get_mut(first as usize) {
+                    record.flags |= flag::DUPLICATE;
+                }
+                let mut text = [0_u8; STABLE_ID_TEXT_BYTES];
+                let subject = format!(
+                    "{}, first at line {first_line}",
+                    id_text(head.id, &mut text)
+                );
+                self.remarks
+                    .add(codes::OBJECT_ID_DUPLICATE, head.spot, &subject);
+            }
+            None => {
+                document.index.insert(head.id, at);
+            }
+        }
+        let tree = head.syntax;
+        let keys = tree
+            .objects()
+            .first()
+            .and_then(|object| tree.tables(object).first());
+        // An empty name is a name: the reader gives none, the keys of the object hold it.
+        let name = head
+            .name
+            .or_else(|| keys.and_then(|keys| tree.entry(keys, "name")).map(|_| ""));
+        let name = match name {
+            Some(name) => {
+                flags |= flag::NAMED;
+                document.store_text(name)
+            }
+            None => TextRange::default(),
+        };
+        if !is_order_key(head.order) {
+            // Kept as it is; a sibling still finds a key next to it, by its bytes.
+            self.remarks
+                .add(format_codes::VALUE_INVALID, head.spot, "order");
+        }
+        let order = document.store_text(head.order);
+        let links = to_u32(document.links.len());
+        document.records.push(ObjectRecord {
+            id: head.id,
+            revision: document.revision,
+            name,
+            order,
+            parent: NONE,
+            first_child: NONE,
+            next_sibling: NONE,
+            prev_sibling: NONE,
+            descendants: 0,
+            links: (links, links),
+            aux: NONE,
+            generation: core::num::NonZeroU32::MIN,
+            flags,
+        });
+        self.parents.push(head.parent);
+        self.spots.push(head.spot);
+        if let Some(key) = head.source_key {
+            let range = document.store_text(key);
+            if let Some(aux) = document.aux_mut(at) {
+                aux.source_key = Some(range);
+            }
+            if key.len() > self.limits.source_key_max_bytes as usize {
+                self.remarks
+                    .add(format_codes::VALUE_INVALID, head.spot, "source_key");
+            }
+        }
+        if let Some(object) = tree.objects().first()
+            && says_more(tree, object, PLAIN_KEYS)
+        {
+            // The keys the record holds stay too: their comments are written with them.
+            let kept = copy_object(tree, object, head.id, &[], &mut document.syntax);
+            if let Some(aux) = document.aux_mut(at) {
+                aux.syntax = kept;
+            }
+        }
+        // The last block of the file gives the tables that end it, then its last comments.
+        if !tree.trailer_tables().is_empty() {
+            document.head.begin_trailer();
+            for table in tree.trailer_tables() {
+                copy_table(tree, table, &mut document.head);
+            }
+        }
+        for comment in tree.tail_comments() {
+            let range = document.store_text(comment);
+            document.tail.push(range);
+        }
+        self.last_object = Some(head.id);
+        self.open = at;
+        self.started = (
+            to_u32(document.kept.len()),
+            to_u32(document.unknown.len()),
+            to_u32(document.comments.len()),
+        );
+        Ok(())
+    }
+
+    fn component(&mut self, key: ComponentKey, value: &dyn Reflect) -> Result<(), SceneError> {
+        let open = self.open;
+        let pushed = self
+            .document
+            .column_mut(self.types, key)
+            .and_then(|column| {
+                let row = column.values.push_reflected(value)?;
+                column.owners.push(open);
+                Ok(row)
+            });
+        match pushed {
+            Ok(row) => {
+                let document = &mut *self.document;
+                document.links.push(Link { key, row });
+                let end = to_u32(document.links.len());
+                if let Some(record) = document.records.get_mut(open as usize) {
+                    record.links.1 = end;
+                }
+                Ok(())
+            }
+            Err(EcsError::Full) => Err(SceneError::FileTooLarge),
+            Err(_) => {
+                // The reader checked the value as its type does: a refusal of the column is
+                // said, and the value kept as a block, never lost. Its copy is written once
+                // the references of the reading are known; a type without a starting value
+                // is written at once, with none.
+                let spot = self.spots.get(open as usize).copied().unwrap_or_default();
+                self.remarks.add(
+                    format_codes::VALUE_INVALID,
+                    spot,
+                    value.type_desc().stable_name,
+                );
+                let copy = value.type_desc().default_value.and_then(|make| {
+                    let mut copy = make();
+                    copy.set_from(value).ok().map(|()| copy)
+                });
+                match copy {
+                    Some(copy) => self.refused.push((open, copy, spot)),
+                    None => {
+                        self.document
+                            .keep_refused_value(open, value, spot, &NoEntities);
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn kept_block(&mut self, block: &KeptBlock<'_>) {
+        let document = &mut *self.document;
+        let type_name = document.store_text(block.type_name);
+        let text = document.store_text(block.text);
+        let entry = KeptEntry {
+            reason: block.reason,
+            type_name,
+            version: block.version,
+            text,
+            spot: block.spot,
+        };
+        if self.open == NONE {
+            document.loose.push(LooseBlock {
+                block: entry,
+                after: self.last_object,
+            });
+        } else {
+            document.kept.push(entry);
+        }
+    }
+
+    fn end_object(&mut self) {
+        let document = &mut *self.document;
+        let (kept, unknown, comments) = self.started;
+        let ends = (
+            to_u32(document.kept.len()),
+            to_u32(document.unknown.len()),
+            to_u32(document.comments.len()),
+        );
+        if ends != (kept, unknown, comments)
+            && let Some(aux) = document.aux_mut(self.open)
+        {
+            aux.kept = (kept, ends.0);
+            aux.unknown = (unknown, ends.1);
+            aux.comments = (comments, ends.2);
+        }
+        self.open = NONE;
+    }
+
+    fn unknown_field(&mut self, component: ComponentKey, path: &FieldPath, name: &str, text: &str) {
+        let document = &mut *self.document;
+        let name = document.store_text(name);
+        let text = document.store_text(text);
+        document.unknown.push(UnknownEntry {
+            key: component,
+            path: *path,
+            name,
+            text,
+        });
+    }
+
+    fn comment(&mut self, place: CommentPlace<'_>, text: &str) {
+        let document = &mut *self.document;
+        let field = place.field.map(|field| document.store_text(field));
+        let text = document.store_text(text);
+        document.comments.push(CommentEntry {
+            key: place.component,
+            field,
+            trailing: place.trailing,
+            text,
+        });
+    }
+}
+
+/// What a reading checks once every object is in.
+struct Finish<'b> {
+    parents: &'b [Option<StableId>],
+    spots: &'b [SourceSpot],
+    remarks: Remarks,
+}
+
+impl Finish<'_> {
+    fn spot(&self, at: u32) -> SourceSpot {
+        self.spots.get(at as usize).copied().unwrap_or_default()
+    }
+
+    /// Builds the hierarchy: each parent found, the lists of children, the counts of
+    /// descendants. A parent absent from the document, or a cycle, leaves the object a root,
+    /// its parent kept as written and said.
+    fn hierarchy(&mut self, document: &mut Document) {
+        let count = to_u32(document.records.len());
+        let mut subject = String::new();
+        for at in 0..count {
+            let Some(written) = self.parents.get(at as usize).copied().flatten() else {
+                continue;
+            };
+            match document.index.get(&written).copied() {
+                Some(parent) if parent != at => {
+                    if let Some(record) = document.records.get_mut(at as usize) {
+                        record.parent = parent;
+                    }
+                }
+                found => {
+                    if let Some(aux) = document.aux_mut(at) {
+                        aux.written_parent = Some(written);
+                    }
+                    let mut text = [0_u8; STABLE_ID_TEXT_BYTES];
+                    match found {
+                        None => {
+                            // The field and the identity it names.
+                            dangling_subject(
+                                "parent",
+                                "",
+                                id_text(written, &mut text),
+                                &mut subject,
+                            );
+                            self.remarks
+                                .add(codes::REFERENCE_DANGLING, self.spot(at), &subject);
+                        }
+                        Some(_) => {
+                            self.remarks
+                                .add(format_codes::VALUE_INVALID, self.spot(at), "parent");
+                        }
+                    }
+                }
+            }
+        }
+        // The lists of children, each in its order: every record sorted once by its parent,
+        // its key and its identity, then each put last among its siblings.
+        let mut sorted: Vec<u32> = (0..count).collect();
+        sorted.sort_unstable_by(|&a, &b| {
+            let parent = |at: u32| document.records.get(at as usize).map_or(NONE, |r| r.parent);
+            (parent(a), document.sort_key(a)).cmp(&(parent(b), document.sort_key(b)))
+        });
+        for at in sorted {
+            let parent = document.records.get(at as usize).map_or(NONE, |r| r.parent);
+            let last = document.last_child_of(parent);
+            document.link_after(parent, last, at);
+        }
+        let mut visited = vec![false; count as usize];
+        let mut stack = Vec::new();
+        let mut reached = 0_u32;
+        let mut root = document.first_root;
+        while let Some(record) = document.records.get(root as usize) {
+            let next = record.next_sibling;
+            count_descendants(document, root, &mut visited, &mut stack);
+            reached = reached.saturating_add(
+                document
+                    .records
+                    .get(root as usize)
+                    .map_or(0, |r| r.descendants.saturating_add(1)),
+            );
+            root = next;
+        }
+        if reached >= count {
+            return;
+        }
+        // What no root reaches lies in a cycle, or under one: the cycle is broken where the
+        // walk up from it comes back, that object becomes a root.
+        let mut walk = vec![NONE; count as usize];
+        for start in 0..count {
+            if visited.get(start as usize).copied().unwrap_or(true) {
+                continue;
+            }
+            let mut at = start;
+            while walk.get(at as usize).is_some_and(|&mark| mark != start) {
+                if let Some(mark) = walk.get_mut(at as usize) {
+                    *mark = start;
+                }
+                at = document.records.get(at as usize).map_or(NONE, |r| r.parent);
+            }
+            if at == NONE || visited.get(at as usize).copied().unwrap_or(true) {
+                continue;
+            }
+            break_cycle(document, at);
+            self.remarks
+                .add(format_codes::VALUE_INVALID, self.spot(at), "parent");
+            count_descendants(document, at, &mut visited, &mut stack);
+        }
+    }
+
+    /// Says the references to entities of the values that name an object the document does
+    /// not hold: the identity kept, the reference dangling.
+    fn dangling_values(&mut self, document: &Document) {
+        let any = document
+            .references
+            .ids
+            .iter()
+            .any(|id| !document.index.contains_key(id));
+        if !any {
+            return;
+        }
+        let mut seen = Vec::new();
+        let (mut path, mut depths, mut subject) = (String::new(), Vec::new(), String::new());
+        for column in document.columns.iter().flatten() {
+            let desc = column.values.desc();
+            if !holds_entities(desc, &mut seen) {
+                continue;
+            }
+            for (row, &owner) in column.owners.iter().enumerate() {
+                let Some(value) = column.values.row(u32::try_from(row).unwrap_or(NONE)) else {
+                    continue;
+                };
+                each_handle_at(value, (&mut path, &mut depths), &mut |handle, field| {
+                    if let Some(id) = document.references.id_of_handle(handle)
+                        && !document.index.contains_key(&id)
+                    {
+                        // The type, the field and the identity it names.
+                        let mut text = [0_u8; STABLE_ID_TEXT_BYTES];
+                        dangling_subject(
+                            desc.stable_name,
+                            field,
+                            id_text(id, &mut text),
+                            &mut subject,
+                        );
+                        self.remarks
+                            .add(codes::REFERENCE_DANGLING, self.spot(owner), &subject);
+                    }
+                });
+            }
+        }
+    }
+
+    /// Says, in the blocks kept for an invalid value, a path where the identity of an asset
+    /// is due, and, in a screen, a literal text where a key of text is due, at any depth of
+    /// the value: each with its field and its line.
+    fn refused_texts(&mut self, document: &Document, types: &FrozenTypes) {
+        let screen = document.head_text("purpose") == Some(UI_SCREEN);
+        // Made at the first block to read again: a rare path, for a block already refused.
+        let mut reader: Option<ValueReader> = None;
+        let mut seen = Vec::new();
+        let mut stack: Vec<(u32, Level, u32)> = Vec::new();
+        for kept in &document.kept {
+            if kept.reason != KeptReason::ValueInvalid {
+                continue;
+            }
+            let Ok(desc) = types
+                .type_by_name(document.text(kept.type_name))
+                .and_then(|key| types.decl(key))
+                .map(|decl| decl.desc)
+            else {
+                continue;
+            };
+            if !may_refuse(desc, screen, &mut seen) {
+                continue;
+            }
+            let block = document.text(kept.text);
+            let reader = reader.get_or_insert_with(ValueReader::default);
+            if !reader.read(block) {
+                continue;
+            }
+            let tree = &reader.tree;
+            let Some(table) = tree
+                .find(ROOT, "object")
+                .and_then(|object| tree.children(object).next())
+            else {
+                continue;
+            };
+            stack.clear();
+            stack.push((
+                table,
+                Level::Value(desc, desc.value_kind, desc.value_kind),
+                NONE,
+            ));
+            while let Some((node, level, named)) = stack.pop() {
+                let level = ValueReader::skip_optional(level);
+                // A text is tested; a list or a table of such texts is walked down.
+                if let Some(text) = tree.text_of(node)
+                    && let Level::Value(_, kind, _) = level
+                    && let Some(code) = refusal(kind, screen)
+                {
+                    let refused = if code == codes::LITERAL_TEXT_REFUSED {
+                        !is_text_key(text)
+                    } else {
+                        is_a_path(text)
+                    };
+                    if refused {
+                        let at = tree.node(node).map_or(0, |found| found.value_start);
+                        let mut spot = kept.spot;
+                        spot.line += lines_before(block, at);
+                        self.remarks.add(code, spot, tree.key(named));
+                    }
+                    continue;
+                }
+                for inner in reader.inner(node, level) {
+                    let named = if inner.keyed { inner.node } else { named };
+                    stack.push((inner.node, inner.level, named));
+                }
+            }
+        }
+    }
+}
+
+impl Document {
+    /// Keeps the value `value` of the record `at`, which its column refused, as a block of
+    /// canonical text (`scene.value_invalid` said it): written back as it came, never lost.
+    /// `entities` gives the identities of its references. Whether it could be written.
+    pub(crate) fn keep_refused_value(
+        &mut self,
+        at: u32,
+        value: &dyn Reflect,
+        spot: SourceSpot,
+        entities: &dyn EntityIds,
+    ) -> bool {
+        let Some(id) = self.records.get(at as usize).map(|record| record.id) else {
+            return false;
+        };
+        let mut tree = SourceTree::new();
+        tree.begin_object(id);
+        if ComponentWriter::new()
+            .write_component(value, entities, &mut tree)
+            .is_err()
+        {
+            return false;
+        }
+        let mut text = String::new();
+        TreeWriter::new().write(&tree, &mut text);
+        // The block alone: what follows the keys of its object.
+        let Some(block) = text
+            .find(BLOCK_START)
+            .and_then(|start| text.get(start + 1..))
+        else {
+            return false;
+        };
+        let desc = value.type_desc();
+        let entry = KeptEntry {
+            reason: KeptReason::ValueInvalid,
+            type_name: self.store_text(desc.stable_name),
+            version: desc.version,
+            text: self.store_text(block),
+            spot,
+        };
+        self.append_kept(at, entry);
+        true
+    }
+}
+
+/// What starts the block of a component, on its own line, in canonical text.
+const BLOCK_START: &str = "\n[object.";
+
+/// Writes into `subject` (emptied first) what a dangling reference of a value says: its type,
+/// its field and the identity it names (`test.crate.target 1f2c…`).
+pub(crate) fn dangling_subject(type_name: &str, field: &str, target: &str, subject: &mut String) {
+    dangling_field(type_name, field, subject);
+    subject.push(' ');
+    subject.push_str(target);
+}
+
+/// Writes into `out` (emptied first) the type and the field of a reference: `test.crate.target`,
+/// or the type alone for a value that is a reference.
+pub(crate) fn dangling_field(type_name: &str, field: &str, out: &mut String) {
+    out.clear();
+    out.push_str(type_name);
+    if !field.is_empty() {
+        out.push('.');
+        out.push_str(field);
+    }
+}
+
+/// What a value of `kind` refuses in a text: a path where the identity of an asset is due,
+/// and, in a screen, a literal text where a key of text is due.
+fn refusal(kind: ValueKind, screen: bool) -> Option<ErrorCode> {
+    match kind {
+        ValueKind::AssetRef => Some(format_codes::ASSET_PATH_REFUSED),
+        ValueKind::TextKey if screen => Some(codes::LITERAL_TEXT_REFUSED),
+        _ => None,
+    }
+}
+
+/// Whether a value of `root` can hold, at any depth, the identity of an asset, or, in a
+/// screen, a key of text; `seen` is a buffer of the walk.
+fn may_refuse(root: &'static TypeDesc, screen: bool, seen: &mut Vec<&'static TypeDesc>) -> bool {
+    seen.clear();
+    seen.push(root);
+    let mut at = 0;
+    while let Some(&desc) = seen.get(at) {
+        at += 1;
+        let fields = desc
+            .fields
+            .iter()
+            .chain(desc.variants.iter().flat_map(|variant| variant.fields));
+        for field in fields {
+            if refusal(field.value_kind, screen).is_some()
+                || refusal(field.item_kind, screen).is_some()
+            {
+                return true;
+            }
+            let inner = field.type_desc();
+            if !seen.iter().any(|known| core::ptr::eq(*known, inner)) {
+                seen.push(inner);
+            }
+        }
+    }
+    false
+}
+
+/// The count of line breaks of `block` before the offset `at`.
+fn lines_before(block: &str, at: u32) -> u32 {
+    let end = (at as usize).min(block.len());
+    to_u32(memchr::memchr_iter(b'\n', block.as_bytes().get(..end).unwrap_or_default()).count())
+}
+
+/// Makes the record `at`, in a cycle, a root: its parent kept as written.
+fn break_cycle(document: &mut Document, at: u32) {
+    document.unlink(at);
+    let parent = document.records.get(at as usize).map_or(NONE, |r| r.parent);
+    let written = document
+        .records
+        .get(parent as usize)
+        .map(|record| record.id);
+    if let Some(record) = document.records.get_mut(at as usize) {
+        record.parent = NONE;
+    }
+    if let Some(aux) = document.aux_mut(at) {
+        aux.written_parent = written;
+    }
+    document.link_by_walk(NONE, at);
+}
+
+/// Counts the descendants of every object under `top`, `top` included, by a walk in post
+/// order; marks them visited.
+fn count_descendants(
+    document: &mut Document,
+    top: u32,
+    visited: &mut [bool],
+    stack: &mut Vec<(u32, bool)>,
+) {
+    stack.clear();
+    stack.push((top, false));
+    while let Some((at, done)) = stack.pop() {
+        if done {
+            let mut total = 0_u32;
+            let mut child = document
+                .records
+                .get(at as usize)
+                .map_or(NONE, |r| r.first_child);
+            while let Some(record) = document.records.get(child as usize) {
+                total = total.saturating_add(record.descendants.saturating_add(1));
+                child = record.next_sibling;
+            }
+            if let Some(record) = document.records.get_mut(at as usize) {
+                record.descendants = total;
+            }
+            continue;
+        }
+        if visited.get(at as usize).copied().unwrap_or(true) {
+            continue;
+        }
+        if let Some(mark) = visited.get_mut(at as usize) {
+            *mark = true;
+        }
+        stack.push((at, true));
+        let mut child = document
+            .records
+            .get(at as usize)
+            .map_or(NONE, |r| r.first_child);
+        while let Some(record) = document.records.get(child as usize) {
+            stack.push((child, false));
+            child = record.next_sibling;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_ecs::{Component, ComponentDecl, ComponentSet, Role, TypeRegistry};
+
+    use super::*;
+    use crate::document::DocumentWriter;
+    use crate::format::RecordReader;
+
+    /// A value of one number.
+    #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.thing")]
+    struct Thing {
+        level: u32,
+    }
+
+    impl Component for Thing {
+        const DECL: &'static ComponentDecl =
+            &ComponentDecl::of_cloneable::<Thing>().with_role(Role::Authored);
+    }
+
+    static THINGS: ComponentSet = ComponentSet {
+        module: "test",
+        components: &[Thing::DECL],
+    };
+
+    fn opened(text: &str) -> Result<Document, Box<dyn std::error::Error>> {
+        let mut registry = TypeRegistry::new();
+        registry.declare(&THINGS);
+        let types = registry.freeze()?;
+        let migrations = MigrationRegistry::new();
+        let context = DocumentRead {
+            types: &types,
+            migrations: &migrations,
+            limits: DocumentLimits {
+                source_key_max_bytes: 256,
+            },
+        };
+        let mut document = Document::new();
+        let mut report = ReadReport::new();
+        document.read(text, &context, &mut RecordReader::new(), &mut report)?;
+        Ok(document)
+    }
+
+    #[test]
+    fn a_value_its_column_refuses_is_kept_and_written_back()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let head = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\n";
+        let whole = format!("{head}\n[object.\"test.thing@1\"]\nlevel = 3\n");
+        let mut written = String::new();
+        DocumentWriter::new().write_text(&opened(&whole)?, &mut written)?;
+        // The same value, refused by its column: kept as a block, written back the same.
+        let mut document = opened(head)?;
+        assert!(document.keep_refused_value(
+            0,
+            &Thing { level: 3 },
+            SourceSpot::default(),
+            &NoEntities
+        ));
+        let mut kept = String::new();
+        DocumentWriter::new().write_text(&document, &mut kept)?;
+        assert_eq!(kept, written);
+        assert_eq!(document.kept.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn the_lines_before_a_value_are_counted_from_the_block() {
+        let block = "# about\n[object.\"x@1\"]\nmesh = \"a/b\"";
+        let at = block.find("\"a/b").map_or(0, to_u32);
+        assert_eq!(lines_before(block, at), 2);
+        assert_eq!(lines_before(block, 0), 0);
+    }
+}

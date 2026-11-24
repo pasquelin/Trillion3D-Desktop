@@ -19,6 +19,8 @@ mod write;
 
 pub use cell::{CellBase, CellFingerprint};
 pub use class::{DocumentClass, DocumentFormat};
+#[cfg(feature = "engine")]
+pub(crate) use cut::cut_header;
 pub use cut::{Blocks, cut_blocks};
 pub use events::SyntaxEvent;
 pub use read::{

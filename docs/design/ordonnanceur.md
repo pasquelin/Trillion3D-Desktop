@@ -4108,6 +4108,15 @@ change pas : elle n'a pas de cible, chaque crate choisit la sienne ; seul son co
 | 7 | le cache d'un participant ne dépasse jamais `MOST_GRAPHS` cases ; le repos ne parcourt le cache que si une installation a eu lieu depuis | §3.7 |
 | 8 | (ce que les corrections ont précisé) le mot d'un jalon tient la marque du pas, le bit « signal pris » et les unités restantes ; l'armement d'un jalon se fait par un échange atomique (jamais une simple écriture), pour qu'il s'ordonne avec les échanges concurrents ; l'issue d'une exécution garde les noms des nœuds et les codes par leur numéro dans la table des noms ; un code d'utilisateur hors des listes fermées est numéroté sur le chemin d'une exécution en échec, sous le verrou de cette table (jamais en régime établi) ; L3 touche aussi `participant/scheduler.rs` (`graph_spill_growths`, `graph_tail_handoffs` de `SchedulerStatus`) et `participant/throttle.rs` ; les modèles loom du jalon vivent dans `src/graph/model_milestone.rs` | §3.7, §4, §14 |
 
+**Amendement 19 (2026-11-24, validé par DEC-233)** : ce que la relecture des tests de L3 a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | les modèles loom appellent le code réel du moteur : le code concerné est générique sur ses atomiques (`src/atomics.rs` : `Hardware` pour le moteur, sans coût, `Explored` pour loom), comme la file de vol de L2 ; jamais `cfg(loom)`, qui casserait les autres tests et `check.sh` ; `close_run`, `fail_refused`, `epoch_to_close`, `KeptOutcome`, `MilestoneWord`, `open_step` et les mouvements d'un signal (`accept_signal`, `withdraw_signal`, `play_signal`) sont ce code commun | §3.7, §12 |
+| 2 | `SchedulerStatus::inbox_waiting` : le nombre de tâches qui attendent dans les boîtes des threads attachés | §4, §9 |
+| 3 | le compteur de signaux en vol d'un emplacement et son drapeau « occupé » forment un couple écrire-puis-lire croisé entre l'hôte et le thread qui libère : leurs quatre accès, et l'écriture « libre » de `close_run`, sont `SeqCst` (avec acquire/release, chacun pourrait manquer l'écriture de l'autre) | §3.7 |
+| 4 | complète l'amendement 12 : pour ces points, L3 touche aussi `src/atomics.rs` (neuf), `src/queue/steal.rs`, `src/queue/mod.rs`, `src/participant/mod.rs` et `src/lib.rs` | §14 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.

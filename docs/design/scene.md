@@ -2512,6 +2512,7 @@ Constantes gardées en dur :
 | alphabet des clés d'ordre | `0-9A-Za-z` | format : une clé écrite doit se comparer pareil sur toutes les versions du moteur |
 | fonction de répartition en tranches | mélange fixe des 128 bits de l'identifiant | format : un fichier ne doit jamais changer de tranche d'une version à l'autre |
 | bit de la famille d'identité | bit de poids fort de la part de session | format (point 13 du tour d'accord) |
+| `COMPACT_DEAD_FACTOR` | 2 | un tampon se compacte quand sa place morte dépasse sa place vivante : la mémoire d'un document reste au plus le double de son contenu, et un compactage coûte au plus ce qu'il libère (amendement 13 point 7) |
 
 ### Dans l'éditeur
 
@@ -3794,6 +3795,11 @@ crate partagée, et la règle 7 de `prep-scene-formats` l'a retenue. Rien d'autr
 | 17 | précise les points 13 et 15 : `set_order` refuse une clé qui ne se range pas entre les voisins de l'objet, et une copie refuse s'il n'y a pas de place pour ses clés à l'endroit donné, toutes deux avec `scene.order_anchor_invalid` (rien n'est changé, aucune identité n'est tirée) ; déplacer un objet juste après lui-même ne fait rien | §4, §9 |
 | 18 | précise le point 7 : une marque par texte partagé — nom (`SHARED_NAME`), clé d'ordre (`SHARED_ORDER`), annexes (`SHARED_TEXTS`) —, posée seulement sur ce qu'une copie partage vraiment, levée dès que l'objet écrit un texte neuf à cette place, et par le compactage ; seul un texte encore marqué ne compte pas comme place morte | §6 |
 | 19 | précise le point 16 (DEC-080, mémoire) : un maillon de l'index inverse désigne sa cible par un numéro `u32` de case de tête, pas par l'identité (`u128`) ; la tête de la chaîne d'une valeur vit dans le lien de l'objet quand c'est possible, sinon dans une table : un maillon tient en 24 octets au plus | §6 |
+| 20 | précise le point 2 : L2 livre aussi `restore_order_keys`, qui remet en un seul appel, sans contrôle, les anciennes clés que `renewed_order_keys()` a rendues (ou celles qu'une insertion a écrites) : l'annulation de L5 redonne les mêmes octets, même parmi des clés écrites à la main hors de l'alphabet ou des groupes englobés | §4, §12 |
+| 21 | précise le point 8 : `Removed` a aussi `parent()`, `after()` et `clear()` ; `Replaced` prend la forme de `Removed` (rempli dans un tampon donné par l'appelant, sans allocation en régime établi) et porte aussi les champs inconnus et commentaires d'un composant retiré par `remove_component` | §4, §6 |
+| 22 | précise le point 12 : une remise vérifie les types en posant les valeurs puis en les reprenant au premier refus (rien d'écrit ne reste) ; les identités numérotées pendant l'essai partent au compactage suivant | §4 |
+| 23 | précise le point 6 : une valeur refusée par sa colonne est gardée en texte canonique (pas toujours le texte d'origine octet pour octet) | §6 |
+| 24 | précise le point 8, surface livrée par la conformité finale : `Document::restore_order_keys(&[(ObjectSlot, &str)])` (tout ou rien, sans contrôle des clés ; les liens ne bougent pas, un renouvellement n'ayant pas changé leur ordre) ; `set_component(slot, types, value, &mut Replaced)`, `remove_component(slot, key, &mut Replaced) -> bool`, `remove_kept_blocks(slot, type_name, &mut Replaced)` ; `Replaced` a des champs privés et `clear`, `is_empty`, `blocks()`, `fields()`, `comment_count()` ; `DroppedBlock<'r>` et `DroppedField<'r>` sont des vues sur ses textes | §4 |
 
 ## 16. Validation
 
