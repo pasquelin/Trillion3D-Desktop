@@ -2179,26 +2179,175 @@ fn an_empty_graph_has_no_chain() -> Outcome {
     Ok(())
 }
 
-/// A resolution made again with warm buffers allocates nothing (amendment 15, the review's
-/// point A-8): here, a document whose instance carries no override to decode.
-#[test]
-fn a_warm_resolution_allocates_nothing() -> Outcome {
-    let mut open = Open::new()?;
-    open.open(BOARD)?;
-    let key = open.open(&holding_a_board(0x7777, ""))?;
-    let mut resolver = Resolver::new();
-    let mut out = Resolution::new();
+/// Resolves `key` of `open` a few times with `resolver` and `out`, then once more: the
+/// allocations of that last one.
+fn warm_allocations(
+    open: &Open,
+    key: DocumentKey,
+    resolver: &mut Resolver,
+    out: &mut Resolution,
+) -> Result<u64, Box<dyn std::error::Error>> {
     for _ in 0..4 {
-        open.resolve_with(key, MAX_DEPTH, &[], &mut resolver, &mut out)?;
+        open.resolve_with(key, MAX_DEPTH, &[], resolver, out)?;
     }
     let mut result = Ok(());
     let counted = allocation_counter::measure(|| {
-        result = open.resolve_with(key, MAX_DEPTH, &[], &mut resolver, &mut out);
+        result = open.resolve_with(key, MAX_DEPTH, &[], resolver, out);
     })
     .count_total;
     result?;
-    assert_eq!(counted, 0);
-    assert_eq!(out.len(), 3);
+    Ok(counted)
+}
+
+/// A resolution made again with warm buffers allocates nothing (amendment 15, the review's
+/// point A-8, and point 10): the room, whose overrides are decoded once and kept; and a
+/// document where an object added waits under an object removed, whose subtree is walked.
+#[test]
+fn a_warm_resolution_allocates_nothing() -> Outcome {
+    let open = three_levels()?;
+    let mut resolver = Resolver::new();
+    let mut out = Resolution::new();
+    assert_eq!(
+        warm_allocations(&open, ROOM_KEY, &mut resolver, &mut out)?,
+        0
+    );
+    assert_eq!(out.len(), 4);
+    let board_seen = derived_id(&[room_shelf(), shelf_board()], board());
+    let value = open
+        .crate_of(&out, board_seen, &mut Handles::default())?
+        .ok_or("a crate")?;
+    assert_eq!((value.label.as_str(), value.mass), ("room", 9.0));
+    // An object added under an object removed: held, after a walk of what is left out.
+    let mut open = Open::new()?;
+    open.open(BOARD)?;
+    let nail_seen = derived_id(&[id(0x7777, 0x10)], nail());
+    let key = open.open(&holding_a_board(
+        0x7777,
+        &format!(
+            "\n[[object.override]]\ntarget = \"aaaa000000000000-0000000000000011\"\nremove = true\n\n[[object]]\nid = \"0000000000007777-0000000000000011\"\nname = \"Tag\"\nparent = \"{nail_seen}\"\norder = \"a1\"\n"
+        ),
+    ))?;
+    assert_eq!(warm_allocations(&open, key, &mut resolver, &mut out)?, 0);
+    assert_eq!(out.held(), &[id(0x7777, 0x11)]);
+    Ok(())
+}
+
+/// The decoded values kept from one resolution to the next follow the texts: an override
+/// whose value changed is read again; the others are kept (amendment 15 point 10).
+#[test]
+fn an_override_changed_is_decoded_again() -> Outcome {
+    let mut open = three_levels()?;
+    let mut resolver = Resolver::new();
+    let mut out = Resolution::new();
+    open.resolve_with(ROOM_KEY, MAX_DEPTH, &[], &mut resolver, &mut out)?;
+    let board_seen = derived_id(&[room_shelf(), shelf_board()], board());
+    let nail_seen = derived_id(&[room_shelf(), shelf_board()], nail());
+    let label = |open: &Open, out: &Resolution| -> Result<String, Box<dyn std::error::Error>> {
+        Ok(open
+            .crate_of(out, board_seen, &mut Handles::default())?
+            .ok_or("a crate")?
+            .label)
+    };
+    assert_eq!(label(&open, &out)?, "room");
+    {
+        let room = open.document_mut(ROOM_KEY).ok_or("the room")?;
+        let shelf = room.find(room_shelf()).ok_or("the shelf")?;
+        room.set_override(
+            shelf,
+            "bbbb000000000000-0000000000000020/aaaa000000000000-0000000000000010",
+            Some("test.crate@2"),
+            Some("label"),
+            OverrideChange::Value("\"hall\""),
+            &mut KeysReplaced::default(),
+        )?;
+    }
+    open.resolve_with(ROOM_KEY, MAX_DEPTH, &[], &mut resolver, &mut out)?;
+    assert_eq!(label(&open, &out)?, "hall", "read again");
+    let nail = open
+        .crate_of(&out, nail_seen, &mut Handles::default())?
+        .ok_or("a crate")?;
+    assert_eq!(nail.count, 4, "the others kept");
+    // Back to the first text: the value kept for it.
+    open.close(ROOM_KEY);
+    open.open(ROOM)?;
+    open.resolve_with(ROOM_KEY, MAX_DEPTH, &[], &mut resolver, &mut out)?;
+    assert_eq!(label(&open, &out)?, "room");
+    // Other types: everything decoded again.
+    let mut other = Open::new()?;
+    other.open(BOARD)?;
+    other.open(SHELF)?;
+    other.open(ROOM)?;
+    other.resolve_with(ROOM_KEY, MAX_DEPTH, &[], &mut resolver, &mut out)?;
+    assert_eq!(label(&other, &out)?, "room");
+    Ok(())
+}
+
+/// A field an override writes with an older version of its type, renamed since by a step, is
+/// found under its new name (amendment 15 point 9).
+#[test]
+fn an_override_of_a_field_renamed_by_a_step_still_applies() -> Outcome {
+    static STEPS: &[t3dd_scene::migrate::MigrationStep] = t3dd_scene::scene_migrations! {
+        "test.crate": 1 => 2, "the weight is the mass, in grams",
+            ops: [RenameField { from: "weight", to: "mass" }, ScaleNumber { field: "mass", factor: 1000.0 }],
+            fixture: ("weight = 1.0", "mass = 1000.0");
+    };
+    let mut open = Open::new()?;
+    open.migrations.declare(STEPS)?;
+    open.open(BASE)?;
+    let key = open.open(
+        r#"format = "t3dd.scene.v1"
+id = "9b10000000000000-0000000000000001"
+
+[[object]]
+id = "9b10000000000000-0000000000000010"
+order = "a0"
+instance_of = { document = "eeee000000000000-0000000000000001" }
+
+[[object.override]]
+target = "eeee000000000000-0000000000000010"
+component = "test.crate@1"
+field = "weight"
+value = 2.5
+"#,
+    )?;
+    let resolution = open.resolve(key)?;
+    let states: Vec<OverrideState> = resolution.overrides().map(|view| view.state).collect();
+    assert_eq!(states, vec![OverrideState::Applied]);
+    let value = open
+        .crate_of(
+            &resolution,
+            derived_id(&[id(0x9b10_0000_0000_0000, 0x10)], base_crate()),
+            &mut Handles::default(),
+        )?
+        .ok_or("a crate")?;
+    assert_eq!(value.mass, 2500.0, "renamed and scaled by the steps");
+    assert_eq!(value.label, "base", "the rest from the source");
+    Ok(())
+}
+
+/// A detachment is refused, nothing changed, when an object added waits under an object of
+/// the composition removed: it would come back as a root (amendment 15 point 9).
+#[test]
+fn a_detachment_over_an_object_held_is_refused() -> Outcome {
+    let holder = id(0x9f60, 0x10);
+    let nail_seen = derived_id(&[holder], nail());
+    let tag = id(0x9f60, 0x11);
+    let user = holding_a_board(
+        0x9f60,
+        &format!(
+            "\n[[object.override]]\ntarget = \"aaaa000000000000-0000000000000011\"\nremove = true\n\n[[object]]\nid = \"0000000000009f60-0000000000000011\"\nname = \"Tag\"\nparent = \"{nail_seen}\"\norder = \"a1\"\n"
+        ),
+    );
+    let detaching = Detaching::new(&[BOARD], &user, &[])?;
+    assert_eq!(detaching.resolution.held(), &[tag]);
+    let refused = detaching.plan(holder).map(drop);
+    assert_eq!(refused, Err(ComposeError::DetachHeld(tag)));
+    assert_eq!(
+        refused.map_err(|error| error.code()),
+        Err(codes::DETACH_HELD)
+    );
+    let text = ComposeError::DetachHeld(tag).to_string();
+    assert!(text.starts_with("scene.detach_held: ") && text.contains("root"));
     Ok(())
 }
 

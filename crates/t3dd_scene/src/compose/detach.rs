@@ -152,6 +152,17 @@ impl DetachPlan {
                 return Err(ComposeError::DetachDeferred(deferred));
             }
         }
+        // An object added that waits under an object of the composition removed or deferred:
+        // cut from it, it would come back as a root (amendment 15 point 9).
+        for (&held, &parent) in resolution.held.iter().zip(&resolution.held_parents) {
+            let parent = (parent != NONE)
+                .then(|| resolution.object(parent))
+                .flatten()
+                .map(|parent| parent.id());
+            if under(parent) {
+                return Err(ComposeError::DetachHeld(held));
+            }
+        }
         // The overrides kept without applying, of the instance or of an instance copied: the
         // copies do not carry them.
         let unread = resolution

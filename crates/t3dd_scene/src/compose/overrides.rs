@@ -10,8 +10,10 @@ use t3dd_reflect::{FieldDesc, Reflect, TypeDesc, TypeKind};
 
 use crate::document::{DocumentKey, OverrideTable};
 use crate::format::syntax::scalars::write_key;
+use crate::format::syntax::value::{NodeKind, ROOT, ValueTree};
 use crate::format::{KeptBlock, ObjectHead, RecordSink, SceneError};
 use crate::identity::derived_id;
+use crate::migrate::{BlockValue, MigrationRegistry};
 
 // No index: the one of the syntax tree.
 pub(crate) use crate::format::syntax::value::NONE;
@@ -316,4 +318,118 @@ impl RecordSink for DecodeSink<'_> {
             };
         }
     }
+}
+
+/// The buffers that follow the field of an override through the migration steps of its type:
+/// two blocks, kept from one override to the next.
+#[derive(Default)]
+pub(crate) struct FieldProbe {
+    /// The block that holds the field alone, its value as written.
+    with_field: ValueTree,
+    /// The block that holds nothing: what the steps add by themselves.
+    empty: ValueTree,
+    value: String,
+}
+
+/// The name, in the version `to` of the type `type_name`, of the field `field` (names
+/// separated by `.`) an override wrote at the version `from`, with the value `value`, into
+/// `out` (emptied first) (amendment 15 point 9). The field, alone in a block, goes through the
+/// steps of the type, as the reader takes a block; what the steps add to a block that holds
+/// nothing is set apart; what is left is the field, where the steps put it. `false` when it is
+/// not followed: a step refuses, a step of an object needs the other blocks, or the steps
+/// take the field away.
+pub(crate) fn migrated_field(
+    migrations: &MigrationRegistry,
+    type_name: &str,
+    (from, to): (u32, u32),
+    (field, value): (&str, &str),
+    probe: &mut FieldProbe,
+    out: &mut String,
+) -> bool {
+    out.clear();
+    let mut parts = field.split('.');
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    // The rest of the path, as inline tables around the value.
+    probe.value.clear();
+    let mut depth = 0;
+    for part in parts.clone() {
+        probe.value.push_str("{ ");
+        write_key(part, &mut probe.value);
+        probe.value.push_str(" = ");
+        depth += 1;
+    }
+    probe.value.push_str(value);
+    for _ in 0..depth {
+        probe.value.push_str(" }");
+    }
+    let Some(with_field) = migrated_probe(
+        migrations,
+        type_name,
+        (from, to),
+        Some((first, &probe.value)),
+        &mut probe.with_field,
+    ) else {
+        return false;
+    };
+    let empty =
+        migrated_probe(migrations, type_name, (from, to), None, &mut probe.empty).unwrap_or(NONE);
+    let tree = &probe.with_field;
+    let added = |key: &str| empty != NONE && probe.empty.find(empty, key).is_some();
+    let mut found = NONE;
+    let mut count = 0;
+    for child in tree.children(with_field) {
+        if !tree.is_set_aside(child) && !added(tree.key(child)) {
+            count += 1;
+            found = child;
+        }
+    }
+    if count != 1 {
+        // Two fields left: the one of the name written, when it is one of them.
+        match tree.find(with_field, first) {
+            Some(child) if count > 1 && !tree.is_set_aside(child) => found = child,
+            _ => return false,
+        }
+    }
+    out.push_str(tree.key(found));
+    let mut at = found;
+    for part in parts {
+        let mut children = tree.children(at).filter(|&child| !tree.is_set_aside(child));
+        let only = match (children.next(), children.next()) {
+            (Some(child), None) => Some(child),
+            _ => None,
+        };
+        let Some(next) = tree.find(at, part).or(only) else {
+            out.clear();
+            return false;
+        };
+        out.push('.');
+        out.push_str(tree.key(next));
+        at = next;
+    }
+    true
+}
+
+/// Fills `tree` with one block of `type_name` at the version `from`, holding the field
+/// `field` with its value, or nothing, and brings it to `to` by the steps of a block; the
+/// node of the block, `None` when a step refuses.
+fn migrated_probe(
+    migrations: &MigrationRegistry,
+    type_name: &str,
+    (from, to): (u32, u32),
+    field: Option<(&str, &str)>,
+    tree: &mut ValueTree,
+) -> Option<u32> {
+    tree.clear();
+    let key = tree.store_block_key(type_name, from);
+    let node = tree.add(ROOT, key, NodeKind::Table);
+    let mut block = BlockValue::new(tree, node);
+    if let Some((name, value)) = field {
+        block.set_value(name, value).ok()?;
+    }
+    migrations
+        .migrate_block(&mut block, type_name, from, to)
+        .ok()?;
+    Some(node)
 }

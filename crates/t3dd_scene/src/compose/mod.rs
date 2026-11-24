@@ -127,6 +127,12 @@ pub mod codes {
         /// changed. The two errors are named.
         pub DETACH_REVERT_FAILED = "scene.detach_revert_failed"
     );
+    t3dd_base::error_code!(
+        /// A detachment would cut an object of the composition, removed or deferred, that an
+        /// object added waits under: it would come back as a root. Remove that object, or
+        /// bring its parent back, first.
+        pub DETACH_HELD = "scene.detach_held"
+    );
 
     /// Every code of the compositions.
     pub static ALL: &[&ErrorCode] = &[
@@ -141,6 +147,7 @@ pub mod codes {
         &NOT_AN_INSTANCE,
         &DETACH_DEFERRED,
         &DETACH_REVERT_FAILED,
+        &DETACH_HELD,
     ];
 }
 
@@ -190,6 +197,9 @@ pub enum ComposeError {
     /// A detachment would cut the deferred object of this final identity, in the composition,
     /// with everything under it: load it first.
     DetachDeferred(StableId),
+    /// A detachment would cut the object of the composition, removed or deferred, that the
+    /// object added of this final identity waits under: it would come back as a root.
+    DetachHeld(StableId),
     /// A detachment applied without a plan, or with a plan refused.
     NotPlanned,
     /// A detachment refused midway, by the first error, could not be given back by the
@@ -249,6 +259,7 @@ impl HasErrorCode for ComposeError {
             Self::ReferenceUnmapped(_) => crate::format::codes::VALUE_INVALID,
             Self::DetachWouldLose(_) | Self::NotPlanned => t3dd_command::codes::UNAVAILABLE,
             Self::DetachDeferred(_) => codes::DETACH_DEFERRED,
+            Self::DetachHeld(_) => codes::DETACH_HELD,
             Self::DetachRevertFailed { .. } => codes::DETACH_REVERT_FAILED,
             Self::Scene(error) => error.code(),
             Self::Document(error) => error.code(),
@@ -312,6 +323,11 @@ impl fmt::Display for ComposeError {
             Self::DetachDeferred(id) => write!(
                 f,
                 "{id}, in the composition, is deferred: load it first, then detach"
+            ),
+            Self::DetachHeld(id) => write!(
+                f,
+                "{id} waits under an object of the composition removed or deferred, and would \
+                 come back as a root: remove it, or bring its parent back, then detach"
             ),
             Self::NotPlanned => f.write_str("no detachment is planned: plan it first"),
             Self::DetachRevertFailed { first, revert } => write!(

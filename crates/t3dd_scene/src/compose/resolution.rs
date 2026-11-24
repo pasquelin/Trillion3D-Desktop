@@ -259,15 +259,22 @@ pub struct Resolution {
     /// The objects added under an object of a composition that is removed or deferred, by
     /// final identity: they follow it.
     pub(crate) held: Vec<StableId>,
+    /// For each object held, the rank of the parent of the object left out it follows,
+    /// `NONE` for a root.
+    pub(crate) held_parents: Vec<u32>,
     /// The objects of the document resolved added under an object of a composition: their
     /// ranks.
     pub(crate) added: Vec<u32>,
     pub(crate) remarks: Remarks,
-    /// The decoded values of the overrides, one column per type.
+    /// The decoded values of the overrides, one column per type. Kept from one resolution to
+    /// the next, with what refers to them: an override decoded once is not decoded again
+    /// while its text stays the same (amendment 15 point 10).
     pub(crate) values: Vec<Option<Box<dyn DetachedColumn>>>,
     /// The identities the decoded values refer to, by number.
     pub(crate) value_refs: Vec<StableId>,
     pub(crate) value_ref_numbers: FastMap<StableId, u32>,
+    /// What each text of an override decoded to.
+    pub(crate) decoded: DecodedTexts,
     /// The objects whose final identity another object already had.
     pub(crate) collisions: u32,
     /// The steps of the walks that the tests count.
@@ -281,7 +288,9 @@ impl Resolution {
         Self::default()
     }
 
-    /// Empties the resolution, keeping its capacity.
+    /// Empties the resolution, keeping its capacity, and the values of the overrides it
+    /// decoded: a resolution made again into it decodes only the texts it has not met
+    /// (`forget_decoded` forgets them).
     pub fn clear(&mut self) {
         self.documents.clear();
         self.document_index.clear();
@@ -296,14 +305,22 @@ impl Resolution {
         self.deferred.clear();
         self.deferred_parents.clear();
         self.held.clear();
+        self.held_parents.clear();
         self.added.clear();
         self.remarks.clear();
+        self.collisions = 0;
+    }
+
+    /// Forgets the decoded values of the overrides, kept from one resolution to the next: the
+    /// next resolution decodes every override again. Done by the resolution itself when the
+    /// types or the migration steps it reads with are others.
+    pub fn forget_decoded(&mut self) {
         for column in self.values.iter_mut().flatten() {
             column.clear();
         }
         self.value_refs.clear();
         self.value_ref_numbers.clear();
-        self.collisions = 0;
+        self.decoded.clear();
     }
 
     /// The count of objects.
@@ -807,6 +824,20 @@ impl Resolution {
             .unwrap_or_default()
     }
 
+    /// Writes the key of the decoded value of `entry` into `decoded`.
+    pub(crate) fn key_decoded(&mut self, entry: &OverrideEntry) {
+        let Self { texts, decoded, .. } = self;
+        let text = |span: Span| {
+            texts
+                .get(span.start as usize..span.end as usize)
+                .unwrap_or_default()
+        };
+        decoded.key_of(
+            entry.kind,
+            [text(entry.component), text(entry.field), text(entry.value)],
+        );
+    }
+
     pub(crate) fn text(&self, span: Span) -> &str {
         self.texts
             .get(span.start as usize..span.end as usize)
@@ -871,6 +902,68 @@ pub(crate) fn final_id(chain: &[StableId], id: StableId) -> StableId {
         id
     } else {
         derived_id(chain, id)
+    }
+}
+
+/// What one text of an override decoded to: its type, its row in the column of its type, the
+/// path of its field, and its state when it does not apply.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Decoded {
+    pub(crate) key: Option<ComponentKey>,
+    pub(crate) row: u32,
+    pub(crate) path: t3dd_base::FieldPath,
+    pub(crate) state: OverrideState,
+    /// The last decoding that used it.
+    pub(crate) epoch: u32,
+}
+
+/// The texts of the overrides decoded, each once: by its kind and its texts, what it decoded
+/// to. Kept by the resolution from one to the next; a text that changes is a new one, and
+/// those no resolution uses any more go when they outnumber those used.
+#[derive(Default)]
+pub(crate) struct DecodedTexts {
+    index: FastMap<String, u32>,
+    pub(crate) entries: Vec<Decoded>,
+    /// The key of the override being looked for.
+    pub(crate) key: String,
+    /// The count of decodings, to tell the entries used by the last one.
+    pub(crate) epoch: u32,
+    /// What the values were decoded with: the types and the migration steps, by address and
+    /// size.
+    pub(crate) made_with: Option<(usize, usize, usize, usize)>,
+}
+
+impl DecodedTexts {
+    fn clear(&mut self) {
+        self.index.clear();
+        self.entries.clear();
+        self.key.clear();
+        self.made_with = None;
+    }
+
+    /// Writes into `key` the key of an override of kind `kind` and texts `texts`.
+    pub(crate) fn key_of(&mut self, kind: OverrideKind, texts: [&str; 3]) {
+        self.key.clear();
+        self.key.push(match kind {
+            OverrideKind::AddComponent => 'a',
+            _ => 'f',
+        });
+        for text in texts {
+            self.key.push('\u{1f}');
+            self.key.push_str(text);
+        }
+    }
+
+    /// The entry of the key written last.
+    pub(crate) fn find(&self) -> Option<u32> {
+        self.index.get(self.key.as_str()).copied()
+    }
+
+    /// Keeps `decoded` under the key written last: a text decoded for the first time.
+    pub(crate) fn insert(&mut self, decoded: Decoded) {
+        let at = u32::try_from(self.entries.len()).unwrap_or(u32::MAX);
+        self.entries.push(decoded);
+        self.index.insert(self.key.clone(), at);
     }
 }
 

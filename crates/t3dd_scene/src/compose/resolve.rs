@@ -17,14 +17,14 @@ use crate::compose::codes;
 use crate::compose::keys::{has_settings, includes, is_projected_occurrence, variant_overrides};
 use crate::compose::links::LinkKind;
 use crate::compose::overrides::{
-    DecodeSink, NONE, OrphanReason, OverrideEntry, OverrideKind, OverrideState, Span, field_path,
-    read_override, target_id, write_decode_item,
+    DecodeSink, FieldProbe, NONE, OrphanReason, OverrideEntry, OverrideKind, OverrideState, Span,
+    field_path, migrated_field, read_override, target_id, write_decode_item,
 };
 use crate::compose::resolution::{
-    CompositionSources, MissingEntry, NumberedIds, ObjectEntry, Resolution, final_id,
+    CompositionSources, Decoded, MissingEntry, NumberedIds, ObjectEntry, Resolution, final_id,
 };
 use crate::document::{Document, DocumentKey, ObjectSlot, OverrideTable};
-use crate::format::syntax::read::VERSION_SEPARATOR;
+use crate::format::syntax::read::{VERSION_SEPARATOR, component_key};
 use crate::format::syntax::{DocumentClass, DocumentFormat, LoadMode};
 use crate::format::{ReadContext, ReadReport, RecordReader, SourceSpot};
 use crate::index::codes as index_codes;
@@ -126,13 +126,16 @@ struct Waiting {
 struct Hidden {
     scope: u32,
     slot: ObjectSlot,
+    /// The rank of its parent in the resolution, `NONE` for a root.
+    parent: u32,
 }
 
-/// An object of a subtree left out, walked to find what waits under it: its document, the
-/// object, and its chain, a range of `Resolver::hidden_chains`.
-#[derive(Clone, Copy)]
-struct HiddenStep<'a> {
-    document: &'a Document,
+/// An object of a subtree left out, walked to find what waits under it: its document, a rank
+/// among the documents of the walk, the object, and its chain, a range of
+/// `Resolver::hidden_chains`.
+#[derive(Clone, Copy, Debug)]
+struct HiddenStep {
+    document: u32,
     slot: ObjectSlot,
     chain: (u32, u32),
 }
@@ -142,8 +145,9 @@ struct HiddenStep<'a> {
 enum Release {
     /// Under it, at its rank in the resolution: it is projected.
     Place(u32),
-    /// With it: removed by an override, or deferred.
-    Hold,
+    /// With it: removed by an override, or deferred; the rank of the parent of the object
+    /// left out.
+    Hold(u32),
 }
 
 /// The resolver: its buffers keep their capacity from one resolution to the next.
@@ -161,6 +165,11 @@ pub struct Resolver {
     reader: RecordReader,
     report: ReadReport,
     keys: Vec<(ComponentKey, bool)>,
+    /// The overrides whose texts are not decoded yet, by rank.
+    misses: Vec<u32>,
+    /// What follows a field through the migration steps, and the name it gives.
+    probe: FieldProbe,
+    field: String,
     /// The chain of the last refusal.
     chain: Vec<DocumentKey>,
     /// The objects added under an object of a composition, each waiting for it: by the
@@ -179,8 +188,11 @@ pub struct Resolver {
     /// were looked under already.
     hidden: Vec<Hidden>,
     hidden_walked: usize,
-    /// The chains of the objects of the subtrees left out, being walked.
+    /// The chains of the objects of the subtrees left out, being walked, the steps of that
+    /// walk, and a buffer of its documents kept empty between two walks.
     hidden_chains: Vec<StableId>,
+    hidden_stack: Vec<HiddenStep>,
+    spare_hidden: Vec<&'static ()>,
     /// The buffer of the documents met, kept empty between two resolutions.
     spare_documents: Vec<&'static ()>,
 }
@@ -264,30 +276,49 @@ impl Resolver {
         walked
     }
 
-    /// Decodes the values of the overrides that apply, in one reading through the reader of
-    /// the format: each in an object of its own, its type at the version it carries.
+    /// Gives each override that applies its decoded value: the one kept for its text, or,
+    /// for the texts not decoded yet, in one reading through the reader of the format, each
+    /// in an object of its own, its type at the version it carries (amendment 15 point 10).
+    /// Nothing is read again, nor allocated, while the texts stay the same.
     fn decode(&mut self, context: &ResolveContext<'_>, out: &mut Resolution) {
+        let made_with = (
+            core::ptr::from_ref(context.types).addr(),
+            context.types.len(),
+            core::ptr::from_ref(context.migrations).addr(),
+            context.migrations.steps().len(),
+        );
+        if out.decoded.made_with != Some(made_with) {
+            out.forget_decoded();
+            out.decoded.made_with = Some(made_with);
+        }
+        out.decoded.epoch = out.decoded.epoch.wrapping_add(1);
+        if self.take_decoded(out) {
+            // The texts no override uses any more outnumber those used: forgotten, and the
+            // ones used decoded again, once.
+            out.forget_decoded();
+            out.decoded.made_with = Some(made_with);
+            out.decoded.epoch = out.decoded.epoch.wrapping_add(1);
+            self.take_decoded(out);
+        }
         self.text.clear();
         self.text.push_str("format = \"");
         DocumentFormat::current(DocumentClass::Scene).write_text(&mut self.text);
         self.text.push_str("\"\nobject = [\n");
-        let mut any = false;
-        for (rank, entry) in out.overrides.iter().enumerate() {
-            let decoded = matches!(entry.kind, OverrideKind::Field | OverrideKind::AddComponent);
-            if decoded && entry.state == OverrideState::Applied {
-                any = true;
-                write_decode_item(
-                    rank,
-                    entry.kind,
-                    out.text(entry.component),
-                    out.text(entry.field),
-                    out.text(entry.value),
-                    &mut self.text,
-                );
-            }
+        for &rank in &self.misses {
+            let Some(entry) = out.overrides.get(rank as usize) else {
+                continue;
+            };
+            write_decode_item(
+                rank as usize,
+                entry.kind,
+                out.text(entry.component),
+                out.text(entry.field),
+                out.text(entry.value),
+                &mut self.text,
+            );
         }
         self.text.push_str("]\n");
-        if any {
+        if !self.misses.is_empty() {
             let Resolution {
                 overrides,
                 values,
@@ -316,38 +347,128 @@ impl Resolver {
                 .reader
                 .read(&self.text, &mut read, &mut sink, &mut self.report);
         }
+        // The texts decoded now: their paths, then kept.
+        for rank in 0..self.misses.len() {
+            let Some(&at) = self.misses.get(rank) else {
+                continue;
+            };
+            self.settle_decoded(context, out, at as usize);
+            let Some(entry) = out.overrides.get(at as usize).copied() else {
+                continue;
+            };
+            out.key_decoded(&entry);
+            if out.decoded.find().is_some() {
+                // The same text twice in this resolution: kept once.
+                continue;
+            }
+            let epoch = out.decoded.epoch;
+            out.decoded.insert(Decoded {
+                key: entry.key,
+                row: entry.row,
+                path: entry.path,
+                state: entry.state,
+                epoch,
+            });
+        }
         // What names a type without a value: a component removed.
         for at in 0..out.overrides.len() {
             let Some(entry) = out.overrides.get(at).copied() else {
                 continue;
             };
-            if entry.state != OverrideState::Applied {
+            if entry.state != OverrideState::Applied || entry.kind != OverrideKind::RemoveComponent
+            {
                 continue;
             }
-            let (key, path) = match entry.kind {
-                OverrideKind::Field => {
-                    let key = entry.key;
-                    let path = key
-                        .and_then(|key| context.types.decl(key).ok())
-                        .and_then(|decl| field_path(decl.desc, out.text(entry.field)));
-                    (key, path.ok_or(OrphanReason::FieldMissing))
-                }
-                OverrideKind::AddComponent => (entry.key, Ok(entry.path)),
-                OverrideKind::RemoveComponent => {
-                    let name = type_name(out.text(entry.component));
-                    (context.types.type_by_name(name).ok(), Ok(entry.path))
-                }
-                OverrideKind::RemoveObject | OverrideKind::Parent => continue,
-            };
+            let name = type_name(out.text(entry.component));
+            let key = context.types.type_by_name(name).ok();
             if let Some(found) = out.overrides.get_mut(at) {
-                match (key, path) {
-                    (None, _) => found.state = OverrideState::Unreadable,
-                    (Some(key), Ok(path)) => {
-                        found.key = Some(key);
-                        found.path = path;
-                    }
-                    (Some(_), Err(reason)) => found.state = OverrideState::Orphaned(reason),
+                match key {
+                    Some(key) => found.key = Some(key),
+                    None => found.state = OverrideState::Unreadable,
                 }
+            }
+        }
+    }
+
+    /// Gives the overrides that apply the decoded values kept for their texts; those not
+    /// decoded yet, into `misses`. Whether the texts kept that no override uses outnumber
+    /// those used, while some are to decode.
+    fn take_decoded(&mut self, out: &mut Resolution) -> bool {
+        self.misses.clear();
+        let mut used = 0_usize;
+        let epoch = out.decoded.epoch;
+        for at in 0..out.overrides.len() {
+            let Some(entry) = out.overrides.get(at).copied() else {
+                continue;
+            };
+            let decodable = matches!(entry.kind, OverrideKind::Field | OverrideKind::AddComponent);
+            if !decodable || entry.state != OverrideState::Applied {
+                continue;
+            }
+            out.key_decoded(&entry);
+            let found = out.decoded.find().and_then(|slot| {
+                let kept = out.decoded.entries.get_mut(slot as usize)?;
+                used += usize::from(kept.epoch != epoch);
+                kept.epoch = epoch;
+                Some(*kept)
+            });
+            match (found, out.overrides.get_mut(at)) {
+                (Some(kept), Some(entry)) => {
+                    entry.key = kept.key;
+                    entry.row = kept.row;
+                    entry.path = kept.path;
+                    entry.state = kept.state;
+                }
+                _ => self.misses.push(u32::try_from(at).unwrap_or(NONE)),
+            }
+        }
+        let unused = out.decoded.entries.len().saturating_sub(used);
+        !self.misses.is_empty() && unused > used
+    }
+
+    /// Gives the override at `at`, decoded now, the path of its field in the version of its
+    /// type the build has: a field written with an older version is followed through the
+    /// migration steps of its type (amendment 15 point 9); a field the type lacks orphans it,
+    /// and a value not read leaves it unreadable.
+    fn settle_decoded(&mut self, context: &ResolveContext<'_>, out: &mut Resolution, at: usize) {
+        let Some(entry) = out.overrides.get(at).copied() else {
+            return;
+        };
+        if entry.state != OverrideState::Applied {
+            return;
+        }
+        let Some(key) = entry.key else {
+            if let Some(found) = out.overrides.get_mut(at) {
+                found.state = OverrideState::Unreadable;
+            }
+            return;
+        };
+        if entry.kind != OverrideKind::Field {
+            return;
+        }
+        let Ok(decl) = context.types.decl(key) else {
+            return;
+        };
+        let desc = decl.desc;
+        let mut field = out.text(entry.field);
+        let written = component_key(out.text(entry.component)).map(|(_, version)| version);
+        if let Some(version) = written.filter(|&version| version < desc.version)
+            && migrated_field(
+                context.migrations,
+                desc.stable_name,
+                (version, desc.version),
+                (field, out.text(entry.value)),
+                &mut self.probe,
+                &mut self.field,
+            )
+        {
+            field = &self.field;
+        }
+        let path = field_path(desc, field);
+        if let Some(found) = out.overrides.get_mut(at) {
+            match path {
+                Some(path) => found.path = path,
+                None => found.state = OverrideState::Orphaned(OrphanReason::FieldMissing),
             }
         }
     }
@@ -587,7 +708,12 @@ impl<'a> Walk<'_, 'a> {
     fn walk_hidden(&mut self) {
         let mut chains = core::mem::take(&mut self.resolver.hidden_chains);
         chains.clear();
-        let mut stack: Vec<HiddenStep<'a>> = Vec::new();
+        let mut stack = core::mem::take(&mut self.resolver.hidden_stack);
+        // The buffer kept empty takes the documents of this walk: no allocation once grown.
+        let mut documents: Vec<&'a Document> = core::mem::take(&mut self.resolver.spare_hidden)
+            .into_iter()
+            .filter_map(|_| None::<&'a Document>)
+            .collect();
         while let Some(hidden) = self
             .resolver
             .hidden
@@ -603,7 +729,7 @@ impl<'a> Walk<'_, 'a> {
             let start = to_index(chains.len());
             chains.extend_from_slice(self.out.chain(scope.chain));
             stack.push(HiddenStep {
-                document,
+                document: rank_of(&mut documents, document),
                 slot: hidden.slot,
                 chain: (start, to_index(chains.len())),
             });
@@ -611,7 +737,10 @@ impl<'a> Walk<'_, 'a> {
                 if self.resolver.waiting.is_empty() {
                     break;
                 }
-                let Some(origin) = at.document.id(at.slot) else {
+                let Some(document) = documents.get(at.document as usize).copied() else {
+                    continue;
+                };
+                let Some(origin) = document.id(at.slot) else {
                     continue;
                 };
                 let chain = chains
@@ -621,15 +750,14 @@ impl<'a> Walk<'_, 'a> {
                 for depth in 0..=length {
                     if self.waits_at(depth) {
                         let key = waiting_key(chain, depth, origin);
-                        self.take_waiting(key, Release::Hold, length);
+                        self.take_waiting(key, Release::Hold(hidden.parent), length);
                     }
                 }
-                for child in at.document.children(Some(at.slot)) {
+                for child in document.children(Some(at.slot)) {
                     stack.push(HiddenStep { slot: child, ..at });
                 }
                 // The composition of an instance, under the bound of nesting.
-                let source = at
-                    .document
+                let source = document
                     .instance_of(at.slot)
                     .and_then(|link| self.context.sources.document(link.document));
                 if let Some(source) = source
@@ -639,7 +767,12 @@ impl<'a> Walk<'_, 'a> {
                     chains.extend_from_within(at.chain.0 as usize..at.chain.1 as usize);
                     chains.push(origin);
                     let chain = (start, to_index(chains.len()));
-                    for root in source.children(None) {
+                    let source = rank_of(&mut documents, source);
+                    let roots = documents
+                        .get(source as usize)
+                        .into_iter()
+                        .flat_map(|found| found.children(None));
+                    for root in roots {
                         stack.push(HiddenStep {
                             document: source,
                             slot: root,
@@ -650,6 +783,12 @@ impl<'a> Walk<'_, 'a> {
             }
             stack.clear();
         }
+        documents.clear();
+        self.resolver.spare_hidden = documents
+            .into_iter()
+            .filter_map(|_| None::<&'static ()>)
+            .collect();
+        self.resolver.hidden_stack = stack;
         self.resolver.hidden_chains = chains;
     }
 
@@ -839,7 +978,8 @@ impl<'a> Walk<'_, 'a> {
                         added: own,
                     });
                 }
-                Release::Hold => {
+                Release::Hold(parent) => {
+                    self.out.held_parents.push(parent);
                     let id = self.waiting_id(waiting);
                     self.out.held.push(id);
                 }
@@ -874,12 +1014,20 @@ impl<'a> Walk<'_, 'a> {
         if document.load(slot) == LoadMode::Deferred && !self.resolver.expanded.contains(&id) {
             self.out.deferred.push(id);
             self.out.deferred_parents.push(parent);
-            self.resolver.hidden.push(Hidden { scope: at, slot });
+            self.resolver.hidden.push(Hidden {
+                scope: at,
+                slot,
+                parent,
+            });
             return;
         }
         if self.gather(id) {
             self.resolver.removed.insert(id);
-            self.resolver.hidden.push(Hidden { scope: at, slot });
+            self.resolver.hidden.push(Hidden {
+                scope: at,
+                slot,
+                parent,
+            });
             return;
         }
         let index = u32::try_from(self.out.objects.len()).unwrap_or(NONE);
@@ -1215,6 +1363,18 @@ impl<'a> Walk<'_, 'a> {
 fn waiting_key(chain: &[StableId], depth: usize, origin: StableId) -> StableId {
     let (prefix, rest) = chain.split_at(depth.min(chain.len()));
     final_id(prefix, final_id(rest, origin))
+}
+
+/// The rank of `document` among `documents`, added when new.
+fn rank_of<'a>(documents: &mut Vec<&'a Document>, document: &'a Document) -> u32 {
+    let at = documents
+        .iter()
+        .position(|&known| core::ptr::eq(known, document))
+        .unwrap_or_else(|| {
+            documents.push(document);
+            documents.len() - 1
+        });
+    to_index(at)
 }
 
 /// A length as an index of the buffers, which a resolution keeps under `u32`.
