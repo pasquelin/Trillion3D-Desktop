@@ -704,9 +704,11 @@ fn a_creation_of_the_same_game_running_is_refused() -> Outcome {
     let lock = fixture.directory.path().join(".busy.t3dd-creating.lock");
     let held = std::fs::File::create(&lock)?;
     held.try_lock()?;
-    // A child process started at any moment, by this creation or by any other thread of the
-    // process, holds a copy of its open file, and of its lock, until the child starts its
-    // own program: a while that a loaded machine stretches. One lives on here.
+    // On Unix, a child process started at any moment, by this creation or by any other
+    // thread of the process, holds a copy of its open file, and of its lock, until the child
+    // starts its own program: a while that a loaded machine stretches. One lives on here.
+    // Windows gives no open file to the programs it starts.
+    #[cfg(unix)]
     let child_copy = held.try_clone()?;
     let refused = fixture
         .new_project("busy", Some(&["scene"]), Some(false))
@@ -726,6 +728,7 @@ fn a_creation_of_the_same_game_running_is_refused() -> Outcome {
     fixture
         .new_project("busy", Some(&["scene"]), Some(false))
         .create(&settings, &git, &mut DiskWriter::default())?;
+    #[cfg(unix)]
     drop(child_copy);
     assert!(!left.exists());
     assert!(!lock.exists());
