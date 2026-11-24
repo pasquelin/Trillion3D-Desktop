@@ -92,7 +92,8 @@ impl<T: Component> RowFilter for Without<T> {
 
 /// Keeps the rows whose `T` changed since the last run of the query: the types, columns and
 /// chunks that did not change are skipped without reading their rows; a type marked by chunk
-/// keeps every row of a chunk that changed.
+/// keeps every row of a chunk that changed. A row created, or given `T`, counts as changed at
+/// the version it was made; a row moved by a change of structure keeps its mark.
 pub struct RowsChanged<T>(PhantomData<fn() -> T>);
 
 impl<T: Component> RowFilter for RowsChanged<T> {
