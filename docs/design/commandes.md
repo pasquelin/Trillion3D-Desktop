@@ -4246,6 +4246,16 @@ le bloc « Validation » ne changent pas.
 | 3 | formes retenues : un gestionnaire prend ses arguments par `&` (par valeur s'ils sont `Copy`) ; il rend son résultat (« fait ») ou l'écrit sur place et rend « rien à faire » ou « en attente » (un travail de fond prend toujours cette forme) ; `errors(...)` prend les chemins des codes `error_code!` ; le résumé est le premier paragraphe du `///` ; le plan d'une commande `x` est `x_plan` ; un sujet s'écrit `#[event_topic(name = "…")] pub type X = Charge;` ; une action de jeu écrit `alloc_free` ; le type d'une commande a la visibilité de sa fonction ; un plan est permis sur une commande `observe` | §3.2, §4 |
 | 4 | `SystemSendable` n'est écrit que pour ce que `run_sent` joue : une commande `control` de portée `track` et une action de jeu | §4 |
 | 5 | un chemin dans les arguments d'une action de jeu est refusé à la compilation sur les champs et variantes du premier niveau, plus profond par le registre à l'inscription (L1) | §3.2 |
+| 6 | le type qui nomme une commande est `<Fonction>Command` (`SessionInfoCommand`) : le nom de la fonction seul tomberait sur ses types de résultat | §4 |
+
+**Amendement 21 (2026-11-24, validé par DEC-233)** : ce que le tour 1 de la relecture de `commandes-L2` a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | `applied_at_boundary` (un travail de fond qui modifie un document à la frontière, §3.7.1) n'est permis qu'aux classes `edit`, `persist` et `destroy` ; la macro et `check_decl` le refusent ailleurs | §3.7.1, §4 |
+| 2 | deux sujets du même nom sont refusés, dans un ensemble par la macro et entre ensembles par le registre ; le résumé d'un sujet suit `SUMMARY_MAX_CHARS` comme celui d'une commande | §3.2, §4 |
+| 3 | la grammaire d'un verbe, la recherche d'un champ et d'un chemin au premier niveau, et le nombre minimum de segments d'un nom vivent dans `t3dd_command::grammar` en `const fn` ; la macro les appelle par `__macro_support`, sans en écrire de copie dans la crate qui déclare | §3.2 |
+| 4 | une marque `#[cfg(…)]` posée sur une commande est refusée avec un message (la macro ne la recopie pas sur ce qu'elle écrit) ; deux noms de fonction qui donneraient le même `<Fonction>Command` sont refusés avec un message | §3.2 |
 
 ## 16. Validation
 
