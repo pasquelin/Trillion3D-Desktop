@@ -14,9 +14,10 @@ use t3dd_ecs::{ComponentKey, DetachedColumn, EcsError, FrozenTypes};
 use crate::document::change::Replaced;
 use crate::document::compact::{copied_entries, moved};
 use crate::document::error::DocumentError;
+use crate::document::read::dangling_field;
 use crate::document::store::{
     CommentEntry, Document, KeptEntry, Link, NONE, ObjectAux, ObjectSlot, References, TextRange,
-    UnknownEntry, flag, slice, text_in,
+    UNKNOWN, UnknownEntry, append, flag, slice, text_in,
 };
 use crate::document::syntax_copy::copy_object;
 use crate::document::walk::{each_handle_at, map_handles};
@@ -108,6 +109,41 @@ impl Removed {
         self.objects.iter().map(|object| object.id)
     }
 
+    /// The parent of the top object, by identity; `None` for a root.
+    pub fn parent(&self) -> Option<StableId> {
+        self.parent
+    }
+
+    /// The sibling the top object came after, by identity; `None` when it was first: where
+    /// `restore_subtree` puts it back.
+    pub fn after(&self) -> Option<StableId> {
+        self.after
+    }
+
+    /// Empties it, keeping the capacity of its buffers and its columns: a removal into it
+    /// allocates nothing once its types were seen.
+    pub fn clear(&mut self) {
+        self.parent = None;
+        self.after = None;
+        self.objects.clear();
+        self.texts.clear();
+        self.links.clear();
+        for (_, column) in &mut self.values {
+            // Rows come out from the last: no row moves, none refused.
+            while let Some(last) = column.len().checked_sub(1) {
+                if column.swap_remove(last).is_err() {
+                    break;
+                }
+            }
+        }
+        self.kept.clear();
+        self.unknown.clear();
+        self.comments.clear();
+        self.syntax.clear();
+        self.references.clear();
+        self.dangling.clear();
+    }
+
     /// The references of the objects left in the document to the objects removed: what
     /// `scene.reference_dangling` says after the edit.
     pub fn dangling(&self) -> impl Iterator<Item = DanglingReference<'_>> + '_ {
@@ -129,10 +165,6 @@ impl Removed {
         }
     }
 
-    fn text(&self, range: TextRange) -> &str {
-        text_in(&self.texts, range)
-    }
-
     /// The place in `values` of the column of `key`, made at its first value.
     fn column_of(
         &mut self,
@@ -148,14 +180,16 @@ impl Removed {
 }
 
 impl Document {
-    /// Removes `slot` and every object under it, and gives back all it took away, with the
-    /// references of the other objects it leaves dangling. Refused when one of them, or the
-    /// parent of `slot`, is read only.
+    /// Removes `slot` and every object under it, and writes into `removed` (emptied first,
+    /// its capacity kept) all it took away, with the references of the other objects it
+    /// leaves dangling. Refused when one of them, or the parent of `slot`, is read only.
     pub fn remove_subtree(
         &mut self,
         slot: ObjectSlot,
         types: &FrozenTypes,
-    ) -> Result<Removed, DocumentError> {
+        removed: &mut Removed,
+    ) -> Result<(), DocumentError> {
+        removed.clear();
         let top = self.writable(slot)?;
         let (parent, size) = self
             .records
@@ -173,25 +207,25 @@ impl Document {
         let taken = if read_only {
             Err(DocumentError::ReadOnly)
         } else {
-            self.take_subtree(&subtree, types)
+            self.take_subtree(&subtree, types, removed)
         };
-        let removed = taken.and_then(|removed| {
-            self.remove_collected(top, parent, size, &subtree)
-                .map(|()| removed)
-        });
+        let done = taken.and_then(|()| self.remove_collected(top, parent, size, &subtree));
         self.work.subtree = subtree;
-        let removed = removed?;
+        done?;
         self.compact_if_wasteful();
-        Ok(removed)
+        Ok(())
     }
 
     /// Gives back a subtree `remove_subtree` took away: every object with its identity, its
     /// values, kept blocks, unknown fields, comments, keys and tables held by syntax, under its
-    /// parent, in its place. Refused, before anything is added, when an identity of it is an
-    /// object again, or its parent is gone or read only.
+    /// parent, right after `after` (`None`: first; `Removed::after` names the sibling it came
+    /// after). All or nothing: refused before anything changes when an identity of it is an
+    /// object again, its parent is gone or read only, its key does not sort at that place, or
+    /// a value does not go back into its column.
     pub fn restore_subtree(
         &mut self,
         removed: &Removed,
+        after: Option<ObjectSlot>,
         types: &FrozenTypes,
     ) -> Result<ObjectSlot, DocumentError> {
         if let Some(taken) = removed
@@ -201,20 +235,36 @@ impl Document {
         {
             return Err(DocumentError::IdTaken(taken.id));
         }
+        let top = removed.objects.first().ok_or(DocumentError::Stale)?;
         let parent_at = match removed.parent {
             Some(id) => *self.index.get(&id).ok_or(DocumentError::Stale)?,
             None => NONE,
         };
         self.writable_at(parent_at)?;
-        let mut placed = core::mem::take(&mut self.work.subtree);
-        placed.clear();
-        let restored = self.restore_objects(removed, parent_at, types, &mut placed);
-        let top = placed.first().copied();
-        self.work.subtree = placed;
-        restored?;
+        let place = self.anchor(parent_at, after)?;
+        self.fits(place, text_in(&removed.texts, top.order), top.id)?;
+        let room = self.free.len() + (NONE as usize).saturating_sub(self.records.len() + 1);
+        if room < removed.objects.len() {
+            return Err(DocumentError::Ecs(EcsError::Full));
+        }
+        // The values first, each into its column: a refusal takes back those put, and nothing
+        // else has changed.
+        let mut rows = core::mem::take(&mut self.work.subtree);
+        let mut made = core::mem::take(&mut self.work.siblings);
+        rows.clear();
+        made.clear();
+        let values = self.restore_values(removed, types, &mut rows, &mut made);
+        if let Err(error) = values {
+            self.take_back_values(removed, &rows, &made);
+            self.work.subtree = rows;
+            self.work.siblings = made;
+            return Err(error);
+        }
+        self.work.siblings = made;
+        let top = self.restore_objects(removed, parent_at, place.0, &rows);
+        self.work.subtree = rows;
         self.compact_if_wasteful();
-        top.and_then(|at| self.slot_at(at))
-            .ok_or(DocumentError::Stale)
+        top
     }
 
     /// Gives back to `slot` the kept blocks and unknown fields a new value took away.
@@ -267,16 +317,14 @@ impl Document {
 
     // ---- inside ----
 
-    /// Copies out what the records of `subtree` (the top first) hold, into a `Removed`.
+    /// Copies out what the records of `subtree` (the top first) hold, into `removed`.
     fn take_subtree(
         &mut self,
         subtree: &[u32],
         types: &FrozenTypes,
-    ) -> Result<Removed, DocumentError> {
-        let mut removed = Removed {
-            objects: Vec::with_capacity(subtree.len()),
-            ..Removed::default()
-        };
+        removed: &mut Removed,
+    ) -> Result<(), DocumentError> {
+        removed.objects.reserve(subtree.len());
         let top = subtree.first().copied().unwrap_or(NONE);
         let parent = self.records.get(top as usize).map_or(NONE, |r| r.parent);
         removed.parent = self.records.get(parent as usize).map(|record| record.id);
@@ -301,12 +349,12 @@ impl Document {
             };
             let name = record
                 .has(flag::NAMED)
-                .then(|| removed.store(self.text(record.name)));
-            let order = removed.store(self.text(record.order));
+                .then(|| moved(&self.texts, record.name, &mut removed.texts));
+            let order = moved(&self.texts, record.order, &mut removed.texts);
             let links_start = to_u32(removed.links.len());
             for index in record.links.0..record.links.1 {
                 if let Some(&link) = self.links.get(index as usize) {
-                    self.take_value(link, types, &mut removed)?;
+                    self.take_value(link, types, removed)?;
                 }
             }
             let mut object = RemovedObject {
@@ -323,12 +371,12 @@ impl Document {
                 source_key: None,
             };
             if let Some(aux) = self.aux_of(&record).copied() {
-                self.take_aux(&aux, record.id, &mut object, &mut removed);
+                self.take_aux(&aux, record.id, &mut object, removed);
             }
             removed.objects.push(object);
         }
-        self.dangling_to(&mut removed);
-        Ok(removed)
+        self.dangling_to(removed);
+        Ok(())
     }
 
     /// Copies the value of `link` into `removed`, its references numbered for the removal.
@@ -399,147 +447,184 @@ impl Document {
     }
 
     /// Writes into `removed` the references the objects left in the document hold to the
-    /// objects removed. Only an identity a value ever named is looked for, and only in the
-    /// types that hold references: a removal nothing refers to walks no value.
+    /// objects removed: read in the index of the references, then only the values found there
+    /// walked for their fields, never the values of the document.
     fn dangling_to(&mut self, removed: &mut Removed) {
-        let referenced = removed
-            .objects
-            .iter()
-            .any(|object| self.references.numbers.contains_key(&object.id));
-        if !referenced {
-            return;
-        }
+        let mut referring = core::mem::take(&mut self.work.referring);
+        referring.clear();
         self.work.new_ids.clear();
         for object in &removed.objects {
             self.work.new_ids.insert(object.id, object.id);
+            let placed = &self.work.placed;
+            self.referrers.each(object.id, &mut |owner, key| {
+                if !placed.contains_key(&owner) {
+                    referring.push((owner, key));
+                }
+            });
         }
+        referring.sort_unstable_by_key(|&(owner, key)| (owner, key.raw()));
+        referring.dedup();
         let mut path = core::mem::take(&mut self.work.walk_path);
         let mut depths = core::mem::take(&mut self.work.walk_depths);
         let mut subject = core::mem::take(&mut self.work.walk_subject);
-        for index in 0..self.columns.len() {
-            let Some(desc) = self
-                .columns
-                .get(index)
-                .and_then(Option::as_ref)
-                .map(|column| column.values.desc())
+        for &(owner, key) in &referring {
+            let Some(record) = self.records.get(owner as usize) else {
+                continue;
+            };
+            let Some(link) = self.links_of(record).iter().find(|link| link.key == key) else {
+                continue;
+            };
+            let Some(value) = self
+                .column(key)
+                .and_then(|column| column.values.row(link.row))
             else {
                 continue;
             };
-            if !self.work.holds_entities(index, desc) {
-                continue;
-            }
-            let Some(column) = self.columns.get(index).and_then(Option::as_ref) else {
-                continue;
-            };
-            for (row, &owner) in column.owners.iter().enumerate() {
-                if self.work.placed.contains_key(&owner) {
-                    continue;
-                }
-                let Some(value) = column.values.row(to_u32(row)) else {
-                    continue;
+            self.step();
+            let (references, gone) = (&self.references, &self.work.new_ids);
+            let type_name = value.type_desc().stable_name;
+            let owner_id = record.id;
+            each_handle_at(value, (&mut path, &mut depths), &mut |handle, field| {
+                let Some(target) = references.id_of_handle(handle) else {
+                    return;
                 };
-                let owner_id = self.records.get(owner as usize).map(|record| record.id);
-                let (references, gone) = (&self.references, &self.work.new_ids);
-                each_handle_at(value, (&mut path, &mut depths), &mut |handle, field| {
-                    let Some(target) = references.id_of_handle(handle) else {
-                        return;
-                    };
-                    if let (true, Some(owner)) = (gone.contains_key(&target), owner_id) {
-                        // The type and the field of the value.
-                        subject.clear();
-                        subject.push_str(desc.stable_name);
-                        if !field.is_empty() {
-                            subject.push('.');
-                            subject.push_str(field);
-                        }
-                        let field = removed.store(&subject);
-                        removed.dangling.push((owner, field, target));
-                    }
-                });
-            }
+                if gone.contains_key(&target) {
+                    dangling_field(type_name, field, &mut subject);
+                    let field = removed.store(&subject);
+                    removed.dangling.push((owner_id, field, target));
+                }
+            });
         }
+        self.work.referring = referring;
         self.work.walk_path = path;
         self.work.walk_depths = depths;
         self.work.walk_subject = subject;
     }
 
-    /// Adds back the objects of `removed` under `parent_at`, the record of each written into
-    /// `placed` by its rank.
-    fn restore_objects(
+    /// Puts the values of `removed` back into their columns, in order, their references
+    /// numbered again; the row of each written into `rows`, the column made for one into
+    /// `made`. The first refusal stops: what was put is in `rows` and `made`, for
+    /// `take_back_values`.
+    fn restore_values(
         &mut self,
         removed: &Removed,
-        parent_at: u32,
         types: &FrozenTypes,
-        placed: &mut Vec<u32>,
+        rows: &mut Vec<u32>,
+        made: &mut Vec<u32>,
     ) -> Result<(), DocumentError> {
-        for (rank, object) in removed.objects.iter().enumerate() {
-            let under = if object.parent == NONE {
-                parent_at
-            } else {
-                placed
-                    .get(object.parent as usize)
-                    .copied()
-                    .unwrap_or(parent_at)
-            };
-            let name = object.name.map(|name| self.store_text(removed.text(name)));
-            let order = self.store_text(removed.text(object.order));
-            // The top object goes back after the sibling it came after; the others come in
-            // their order, each last among the siblings given back before it.
-            let near = if rank == 0 {
-                removed
-                    .after
-                    .and_then(|after| self.index.get(&after).copied())
-                    .unwrap_or(NONE)
-            } else {
-                NONE
-            };
-            let slot = self.insert_record(object.id, under, name, order, near)?;
-            let at = slot.raw().index();
-            placed.push(at);
-            for &link in slice(&removed.links, object.links) {
-                self.restore_value(at, link, removed, types)?;
+        for &link in &removed.links {
+            let value = removed
+                .values
+                .iter()
+                .find(|(key, _)| *key == link.key)
+                .and_then(|(_, column)| column.row(link.row))
+                .ok_or(DocumentError::Ecs(EcsError::NoSuchRow))?;
+            let index = usize::from(link.key.raw());
+            if self.columns.get(index).is_none_or(Option::is_none) {
+                made.push(to_u32(index));
             }
-            self.restore_aux(at, object, removed);
+            let column = self.column_mut(types, link.key)?;
+            let desc = column.values.desc();
+            let row = column.values.push_reflected(value)?;
+            rows.push(row);
+            if self.work.holds_entities(index, desc) {
+                let (from, to) = (&removed.references, &mut self.references);
+                if let Some(value) = self
+                    .columns
+                    .get_mut(index)
+                    .and_then(Option::as_mut)
+                    .and_then(|column| column.values.row_mut(row))
+                {
+                    map_handles(value, &mut |handle: RawHandle| {
+                        from.id_of_handle(handle)
+                            .map_or(handle, |id| to.handle_of_id(id))
+                    })
+                    .map_err(|error| DocumentError::Ecs(EcsError::Reflect(error)))?;
+                }
+            }
         }
         Ok(())
     }
 
-    /// Gives the record `at` the value `link` of `removed`, its references numbered again.
-    fn restore_value(
-        &mut self,
-        at: u32,
-        link: Link,
-        removed: &Removed,
-        types: &FrozenTypes,
-    ) -> Result<(), DocumentError> {
-        let value = removed
-            .values
-            .iter()
-            .find(|(key, _)| *key == link.key)
-            .and_then(|(_, column)| column.row(link.row))
-            .ok_or(DocumentError::Ecs(EcsError::NoSuchRow))?;
-        let index = usize::from(link.key.raw());
-        let column = self.column_mut(types, link.key)?;
-        let desc = column.values.desc();
-        let row = column.values.push_reflected(value)?;
-        column.owners.push(at);
-        if self.work.holds_entities(index, desc) {
-            let (from, to) = (&removed.references, &mut self.references);
-            if let Some(value) = self
+    /// Takes out of their columns the values `restore_values` put, the last first: each was
+    /// the last row of its column; and the columns it made go.
+    fn take_back_values(&mut self, removed: &Removed, rows: &[u32], made: &[u32]) {
+        for (&link, &row) in removed.links.iter().zip(rows).rev() {
+            if let Some(column) = self
                 .columns
-                .get_mut(index)
+                .get_mut(usize::from(link.key.raw()))
                 .and_then(Option::as_mut)
-                .and_then(|column| column.values.row_mut(row))
             {
-                map_handles(value, &mut |handle: RawHandle| {
-                    from.id_of_handle(handle)
-                        .map_or(handle, |id| to.handle_of_id(id))
-                })
-                .map_err(|error| DocumentError::Ecs(EcsError::Reflect(error)))?;
+                // The row just put, the last one: no row moves, none refused.
+                if column.values.swap_remove(row).is_err() {
+                    continue;
+                }
             }
         }
-        self.push_link(at, Link { key: link.key, row });
-        Ok(())
+        // The columns made go, and what was learned of their types with them.
+        for &index in made {
+            let index = index as usize;
+            if let Some(column) = self.columns.get_mut(index) {
+                *column = None;
+            }
+            for marks in [&mut self.work.holds, &mut self.work.copies] {
+                if let Some(mark) = marks.get_mut(index) {
+                    *mark = UNKNOWN;
+                }
+            }
+        }
+    }
+
+    /// Adds back the objects of `removed` under `parent_at`, the top one right after the
+    /// record `after`, their values already at `rows`: nothing here is refused. The slot of
+    /// the top one.
+    fn restore_objects(
+        &mut self,
+        removed: &Removed,
+        parent_at: u32,
+        after: u32,
+        rows: &[u32],
+    ) -> Result<ObjectSlot, DocumentError> {
+        let mut placed = core::mem::take(&mut self.work.tops);
+        placed.clear();
+        let mut value = 0_usize;
+        let mut top = None;
+        for object in &removed.objects {
+            let (under, place) = if object.parent == NONE {
+                (parent_at, after)
+            } else {
+                // After the siblings given back before it: last, in their order.
+                let under = placed
+                    .get(object.parent as usize)
+                    .copied()
+                    .unwrap_or(parent_at);
+                (under, self.last_child_of(under))
+            };
+            let name = object
+                .name
+                .map(|name| moved(&removed.texts, name, &mut self.texts));
+            let order = moved(&removed.texts, object.order, &mut self.texts);
+            let slot = self.insert_record(object.id, under, name, order, place)?;
+            let at = slot.raw().index();
+            top = top.or(Some(slot));
+            placed.push(at);
+            for &link in slice(&removed.links, object.links) {
+                let row = rows.get(value).copied().unwrap_or(NONE);
+                value += 1;
+                if let Some(column) = self
+                    .columns
+                    .get_mut(usize::from(link.key.raw()))
+                    .and_then(Option::as_mut)
+                {
+                    column.owners.push(at);
+                }
+                self.push_link(at, Link { key: link.key, row });
+                self.refer(at, link.key, row, true);
+            }
+            self.restore_aux(at, object, removed);
+        }
+        self.work.tops = placed;
+        top.ok_or(DocumentError::Stale)
     }
 
     /// Gives the record `at` what the auxiliary record of `object` held.
@@ -580,6 +665,7 @@ impl Document {
             .map(|key| moved(from, key, &mut self.texts));
         if let Some(aux) = self.aux_mut(at) {
             *aux = ObjectAux {
+                owner: at,
                 syntax,
                 written_parent: object.written_parent,
                 kept,
@@ -611,27 +697,4 @@ impl Document {
             aux.unknown = range;
         }
     }
-}
-
-/// Adds `item` at the end of the range `range` of `list`: in place when the range ends the
-/// list, otherwise after a copy of the range at its end, the old one dead (counted in
-/// `waste`). The new range.
-fn append<T: Copy>(
-    list: &mut Vec<T>,
-    (start, end): (u32, u32),
-    item: T,
-    waste: &mut usize,
-) -> (u32, u32) {
-    let (start, end) = if end == to_u32(list.len()) {
-        (start, end)
-    } else {
-        *waste += (end - start) as usize;
-        let from = to_u32(list.len());
-        if start < end && end as usize <= list.len() {
-            list.extend_from_within(start as usize..end as usize);
-        }
-        (from, to_u32(list.len()))
-    };
-    list.push(item);
-    (start, end + 1)
 }

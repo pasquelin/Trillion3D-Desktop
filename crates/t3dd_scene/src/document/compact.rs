@@ -2,15 +2,18 @@
 //! 3, amendment 13 point 7): a change never writes a text, a list of components or a kept
 //! block in place — it appends — so the room of what it replaced is dead. Each buffer is built
 //! again from the live objects as soon as its own dead room passes its live room (the rule of
-//! a growing array, the other way round), the others left as they are; and all of them before
-//! each saving. The memory follows the size of the document, not the count of its edits.
+//! a growing array, the other way round), the others left as they are; and, before each
+//! saving, each one that has dead room. A pass walks the entries of its buffer — the rare
+//! buffers through the auxiliary records, each knowing its object — never every object for a
+//! buffer a few objects use. The memory follows the size of the document, not the count of
+//! its edits.
 //! Texts are shared between a copy and its source, so a buffer is rebuilt, never rewritten in
 //! place; the old one is kept for the next compaction.
 
 use crate::document::Document;
 use crate::document::store::{
-    CommentEntry, KeptEntry, ObjectAux, ObjectRecord, TextRange, UnknownEntry, Waste, flag, slice,
-    text_in,
+    CommentEntry, KeptEntry, NONE, ObjectAux, TextRange, UnknownEntry, Waste, flag, slice,
+    slice_mut, text_in,
 };
 use crate::document::syntax_copy::copy_object;
 use crate::document::walk::map_handles;
@@ -90,21 +93,22 @@ fn moved_entries<T: Copy>(from: &[T], range: (u32, u32), to: &mut Vec<T>) -> (u3
 }
 
 /// Builds `to` again from the entries of `from` the live objects hold: the range of each,
-/// that `range` gives in its auxiliary record, moved there.
+/// that `range` gives in its auxiliary record, moved there. The auxiliary records are walked,
+/// not the objects; the count of them is the count of steps.
 fn compact_ranges<T: Copy>(
-    records: &[ObjectRecord],
     aux: &mut [ObjectAux],
     from: &[T],
     to: &mut Vec<T>,
     range: fn(&mut ObjectAux) -> &mut (u32, u32),
-) {
+) -> u64 {
     to.clear();
-    for record in records.iter().filter(|record| record.has(flag::LIVE)) {
-        if let Some(entry) = aux.get_mut(record.aux as usize) {
-            let held = range(entry);
-            *held = moved_entries(from, *held, to);
-        }
+    let mut steps = 0;
+    for entry in aux.iter_mut().filter(|entry| entry.owner != NONE) {
+        steps += 1;
+        let held = range(entry);
+        *held = moved_entries(from, *held, to);
     }
+    steps
 }
 
 /// Whether `dead` of `length` is enough to compact.
@@ -124,6 +128,7 @@ impl Document {
             unknown,
             comments,
             syntax,
+            ..
         } = self.waste;
         if over(links, self.links.len()) {
             self.compact_links();
@@ -146,24 +151,45 @@ impl Document {
         if over(texts, self.texts.len()) {
             self.compact_texts();
         }
+        if over(self.waste.references, self.references.ids.len()) {
+            self.compact_references();
+        }
     }
 
-    /// Builds every buffer of the document again from its live objects: texts, components,
-    /// auxiliary records, kept blocks, unknown fields, comments, keys held by syntax, and the
-    /// identities the values refer to. The saving calls it before taking its snapshot. A
-    /// reference given by `reference_to` is valid until the next change of the document.
+    /// Builds again every buffer of the document that has dead room: texts (and those a copy
+    /// shares with its source), components, auxiliary records, kept blocks, unknown fields,
+    /// comments, keys held by syntax, and the identities the values refer to. A buffer without
+    /// dead room is left as it is. The saving calls it before taking its snapshot. A reference
+    /// given by `reference_to` is valid until the next change of the document.
     pub fn compact(&mut self) {
-        self.compact_links();
-        self.compact_aux();
-        self.compact_kept();
-        self.compact_unknown();
-        self.compact_comments();
-        self.compact_syntax();
-        self.compact_texts();
+        let waste = self.waste;
+        if waste.links > 0 {
+            self.compact_links();
+        }
+        if waste.aux > 0 {
+            self.compact_aux();
+        }
+        if waste.kept > 0 {
+            self.compact_kept();
+        }
+        if waste.unknown > 0 {
+            self.compact_unknown();
+        }
+        if waste.comments > 0 {
+            self.compact_comments();
+        }
+        if waste.syntax > 0 {
+            self.compact_syntax();
+        }
+        if waste.texts > 0 || waste.shared {
+            self.compact_texts();
+        }
+        if waste.references > 0 {
+            self.compact_references();
+        }
     }
 
-    /// The components of the live objects, each range of them again; and the identities the
-    /// values refer to, which a value taken away may have left unused.
+    /// The components of the live objects, each range of them again.
     fn compact_links(&mut self) {
         let mut links = core::mem::take(&mut self.work.spare_links);
         links.clear();
@@ -177,60 +203,61 @@ impl Document {
         }
         self.work.spare_links = core::mem::replace(&mut self.links, links);
         self.waste.links = 0;
-        self.compact_references();
     }
 
-    /// The auxiliary records of the live objects.
+    /// The auxiliary records of the live objects, walked by their entries: each knows its
+    /// object.
     fn compact_aux(&mut self) {
         let mut aux = core::mem::take(&mut self.work.spare_aux);
         aux.clear();
         let Self {
             records, aux: old, ..
         } = self;
-        for record in records.iter_mut().filter(|record| record.has(flag::LIVE)) {
-            if let Some(&entry) = old.get(record.aux as usize) {
+        for &entry in old.iter().filter(|entry| entry.owner != NONE) {
+            if let Some(record) = records.get_mut(entry.owner as usize) {
                 record.aux = to_u32(aux.len());
                 aux.push(entry);
             }
         }
+        let steps = old.len();
         self.work.spare_aux = core::mem::replace(&mut self.aux, aux);
         self.waste.aux = 0;
+        self.steps_of(steps as u64);
     }
 
     /// The kept blocks of the live objects.
     fn compact_kept(&mut self) {
         let mut kept = core::mem::take(&mut self.work.spare_kept);
-        let from = &self.kept;
-        compact_ranges(&self.records, &mut self.aux, from, &mut kept, |aux| {
-            &mut aux.kept
-        });
+        let steps = compact_ranges(&mut self.aux, &self.kept, &mut kept, |aux| &mut aux.kept);
         self.work.spare_kept = core::mem::replace(&mut self.kept, kept);
         self.waste.kept = 0;
+        self.steps_of(steps);
     }
 
     /// The unknown fields of the live objects.
     fn compact_unknown(&mut self) {
         let mut unknown = core::mem::take(&mut self.work.spare_unknown);
-        let from = &self.unknown;
-        compact_ranges(&self.records, &mut self.aux, from, &mut unknown, |aux| {
+        let steps = compact_ranges(&mut self.aux, &self.unknown, &mut unknown, |aux| {
             &mut aux.unknown
         });
         self.work.spare_unknown = core::mem::replace(&mut self.unknown, unknown);
         self.waste.unknown = 0;
+        self.steps_of(steps);
     }
 
     /// The comments of the live objects.
     fn compact_comments(&mut self) {
         let mut comments = core::mem::take(&mut self.work.spare_comments);
-        let from = &self.comments;
-        compact_ranges(&self.records, &mut self.aux, from, &mut comments, |aux| {
+        let steps = compact_ranges(&mut self.aux, &self.comments, &mut comments, |aux| {
             &mut aux.comments
         });
         self.work.spare_comments = core::mem::replace(&mut self.comments, comments);
         self.waste.comments = 0;
+        self.steps_of(steps);
     }
 
-    /// The keys and tables held by syntax of the live objects.
+    /// The keys and tables held by syntax of the live objects, walked by their auxiliary
+    /// records.
     fn compact_syntax(&mut self) {
         let mut syntax = core::mem::take(&mut self.work.spare_syntax);
         syntax.clear();
@@ -240,15 +267,25 @@ impl Document {
             syntax: old,
             ..
         } = self;
-        for record in records.iter().filter(|record| record.has(flag::LIVE)) {
-            if let Some(entry) = aux.get_mut(record.aux as usize)
-                && let Some(object) = old.objects().get(entry.syntax as usize).copied()
+        for entry in aux.iter_mut().filter(|entry| entry.owner != NONE) {
+            let id = records.get(entry.owner as usize).map(|record| record.id);
+            if let (Some(id), Some(object)) =
+                (id, old.objects().get(entry.syntax as usize).copied())
             {
-                entry.syntax = copy_object(old, &object, record.id, &[], &mut syntax);
+                entry.syntax = copy_object(old, &object, id, &[], &mut syntax);
             }
         }
+        let steps = aux.len();
         self.work.spare_syntax = core::mem::replace(&mut self.syntax, syntax);
         self.waste.syntax = 0;
+        self.steps_of(steps as u64);
+    }
+
+    /// Counts `count` steps of a walk, for the tests.
+    fn steps_of(&self, count: u64) {
+        for _ in 0..count {
+            self.step();
+        }
     }
 
     /// The texts of the live objects, of the blocks kept outside any object and of the end of
@@ -271,9 +308,8 @@ impl Document {
             record.name = moved(old, record.name, &mut texts);
             record.order = moved(old, record.order, &mut texts);
             record.flags &= !flag::SHARED_TEXTS;
-            let Some(entry) = aux.get_mut(record.aux as usize) else {
-                continue;
-            };
+        }
+        for entry in aux.iter_mut().filter(|entry| entry.owner != NONE) {
             let ObjectAux {
                 kept: kept_range,
                 unknown: unknown_range,
@@ -301,6 +337,7 @@ impl Document {
         }
         self.work.spare_texts = core::mem::replace(&mut self.texts, texts);
         self.waste.texts = 0;
+        self.waste.shared = false;
     }
 
     /// Numbers again the identities the values refer to, keeping only those a value holds.
@@ -332,11 +369,6 @@ impl Document {
             }
         }
         work.spare_references = core::mem::replace(references, fresh);
+        self.waste.references = 0;
     }
-}
-
-/// The entries of `range` of `list`, to write.
-fn slice_mut<T>(list: &mut [T], (start, end): (u32, u32)) -> &mut [T] {
-    list.get_mut(start as usize..end as usize)
-        .unwrap_or_default()
 }

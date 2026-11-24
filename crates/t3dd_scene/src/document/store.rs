@@ -13,8 +13,10 @@ use t3dd_command::Revision;
 use t3dd_ecs::{ComponentKey, DetachedColumn, EcsError, FrozenTypes};
 use t3dd_reflect::{Reflect, TypeDesc};
 
+use crate::document::referrers::Referrers;
 use crate::document::walk::holds_entities;
 use crate::format::syntax::SourceTree;
+use crate::format::syntax::value::to_u32;
 use crate::format::{EntityIds, KeptReason, SourceSpot};
 
 /// No index: the end of a list, an absent parent, an object without auxiliary record.
@@ -53,7 +55,7 @@ pub(crate) mod flag {
     pub(crate) const SHARED_TEXTS: u32 = 1 << 4;
 }
 
-/// One object: about eighty-four bytes, its values in the columns.
+/// One object: eighty bytes (its identity aligned on sixteen), its values in the columns.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ObjectRecord {
     pub(crate) id: StableId,
@@ -101,6 +103,9 @@ pub(crate) struct Column {
 /// What few objects have.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ObjectAux {
+    /// Its object; `NONE` once the object is removed and the entry emptied: a compaction of
+    /// the rare buffers walks these entries, never every object.
+    pub(crate) owner: u32,
     /// Its keys and tables by syntax, in `Document::syntax`; `NONE` when the record says all.
     pub(crate) syntax: u32,
     /// The parent its file writes, when the hierarchy holds another (absent from the
@@ -115,6 +120,7 @@ pub(crate) struct ObjectAux {
 
 impl ObjectAux {
     pub(crate) const EMPTY: Self = Self {
+        owner: NONE,
         syntax: NONE,
         written_parent: None,
         kept: (0, 0),
@@ -154,6 +160,11 @@ pub(crate) struct Waste {
     pub(crate) unknown: usize,
     pub(crate) comments: usize,
     pub(crate) syntax: usize,
+    /// Identities no value refers to any more.
+    pub(crate) references: usize,
+    /// Whether a copy shares texts with its source: the texts are then compacted at a save
+    /// even without a dead room counted.
+    pub(crate) shared: bool,
 }
 
 /// The buffers of the changes and the lookups of a document, their capacity kept from one to
@@ -166,9 +177,6 @@ pub(crate) struct Work {
     pub(crate) tops: Vec<u32>,
     /// The marks of a copy, by record: only the records of the copy have one.
     pub(crate) marks: FastMap<u32, u8>,
-    /// Where the last order key was made: its parent and the sibling it comes after
-    /// (`NONE`: first). An object given that key is put there without a walk.
-    pub(crate) place_hint: Option<(u32, u32)>,
     /// The copy of each record copied.
     pub(crate) placed: FastMap<u32, u32>,
     /// The new identity of each object copied.
@@ -191,6 +199,8 @@ pub(crate) struct Work {
     pub(crate) walk_path: String,
     pub(crate) walk_depths: Vec<usize>,
     pub(crate) walk_subject: String,
+    /// The values that name an object being removed: their object and their type.
+    pub(crate) referring: Vec<(u32, ComponentKey)>,
     /// The order keys a renewal replaced: the record, its generation, the old key in
     /// `renewed_text`.
     pub(crate) renewed: Vec<(u32, NonZeroU32, u32, u32)>,
@@ -332,11 +342,17 @@ pub struct Document {
     /// The comments that end the file.
     pub(crate) tail: Vec<TextRange>,
     pub(crate) references: References,
+    /// For each identity a value names, the values that name it.
+    pub(crate) referrers: Referrers,
     pub(crate) revision: u64,
     /// The room no live object uses any more.
     pub(crate) waste: Waste,
     /// The buffers of the changes and the lookups.
     pub(crate) work: Work,
+    /// The steps of the walks that the tests count: siblings walked, entries of a buffer
+    /// compacted, values walked for the references of a removal.
+    #[cfg(test)]
+    pub(crate) steps: core::cell::Cell<u64>,
 }
 
 impl Default for Document {
@@ -365,10 +381,20 @@ impl Document {
             loose: Vec::new(),
             tail: Vec::new(),
             references: References::default(),
+            referrers: Referrers::default(),
             revision: 0,
             waste: Waste::default(),
             work: Work::default(),
+            #[cfg(test)]
+            steps: core::cell::Cell::new(0),
         }
+    }
+
+    /// Counts one step of a walk, for the tests.
+    #[inline]
+    pub(crate) fn step(&self) {
+        #[cfg(test)]
+        self.steps.set(self.steps.get() + 1);
     }
 
     /// Empties the document, keeping the capacity of its buffers. The columns go with their
@@ -394,6 +420,7 @@ impl Document {
         self.loose.clear();
         self.tail.clear();
         self.references.clear();
+        self.referrers.clear();
         self.revision = 0;
         self.waste = Waste::default();
         self.work.renewed.clear();
@@ -651,7 +678,10 @@ impl Document {
         let record = self.records.get_mut(at as usize)?;
         if record.aux == NONE {
             record.aux = u32::try_from(self.aux.len()).unwrap_or(NONE);
-            self.aux.push(ObjectAux::EMPTY);
+            self.aux.push(ObjectAux {
+                owner: at,
+                ..ObjectAux::EMPTY
+            });
         }
         self.aux.get_mut(record.aux as usize)
     }
@@ -696,6 +726,12 @@ pub(crate) fn slice<T>(list: &[T], (start, end): (u32, u32)) -> &[T] {
     list.get(start as usize..end as usize).unwrap_or_default()
 }
 
+/// The entries of `range` of `list`, to write.
+pub(crate) fn slice_mut<T>(list: &mut [T], (start, end): (u32, u32)) -> &mut [T] {
+    list.get_mut(start as usize..end as usize)
+        .unwrap_or_default()
+}
+
 /// Writes the text of `id` into a buffer.
 pub(crate) fn id_text(id: StableId, out: &mut [u8; STABLE_ID_TEXT_BYTES]) -> &str {
     id.write_text(out);
@@ -725,4 +761,27 @@ impl Iterator for Children<'_> {
         self.next = record.next_sibling;
         Some(slot_of(at as usize, record))
     }
+}
+
+/// Adds `item` at the end of the range `range` of `list`: in place when the range ends the
+/// list, otherwise after a copy of the range at its end, the old one dead (counted in
+/// `waste`). The new range.
+pub(crate) fn append<T: Copy>(
+    list: &mut Vec<T>,
+    (start, end): (u32, u32),
+    item: T,
+    waste: &mut usize,
+) -> (u32, u32) {
+    let (start, end) = if end == to_u32(list.len()) {
+        (start, end)
+    } else {
+        *waste += (end - start) as usize;
+        let from = to_u32(list.len());
+        if start < end && end as usize <= list.len() {
+            list.extend_from_within(start as usize..end as usize);
+        }
+        (from, to_u32(list.len()))
+    };
+    list.push(item);
+    (start, end + 1)
 }

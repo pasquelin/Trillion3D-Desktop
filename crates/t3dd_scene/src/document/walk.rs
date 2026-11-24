@@ -37,9 +37,14 @@ pub(crate) fn holds_entities(root: &'static TypeDesc, seen: &mut Vec<&'static Ty
     false
 }
 
-/// Calls `each` with every reference to an entity `value` holds, in the order of its walk.
-pub(crate) fn each_handle(value: &dyn Reflect, each: &mut dyn FnMut(RawHandle)) {
-    value.visit(&mut Handles { each });
+/// Calls `each` with the reference `value` is, a value of the kind of a reference: no field,
+/// so the buffers of the path stay empty and allocate nothing. A value with fields goes
+/// through `each_handle_at`, with buffers kept by its caller.
+fn each_handle(value: &dyn Reflect, each: &mut dyn FnMut(RawHandle)) {
+    let (mut path, mut depths) = (String::new(), Vec::new());
+    each_handle_at(value, (&mut path, &mut depths), &mut |handle, _| {
+        each(handle)
+    });
 }
 
 /// Calls `each` with every reference to an entity `value` holds and the path of its field
@@ -122,37 +127,6 @@ impl ValueVisitor for PathHandles<'_> {
     fn stable_id(&mut self, _value: StableId) {}
     fn entity(&mut self, value: RawHandle) {
         (self.each)(value, self.path);
-    }
-    fn world_position(&mut self, _value: [f64; 3]) {}
-    fn asset_ref(&mut self, _value: AssetId) {}
-    fn rate(&mut self, _value: Rate) {}
-    fn timecode(&mut self, _value: Timecode, _format: Option<TimecodeFormat>) {}
-    fn cell_key(&mut self, _value: CellCoords) {}
-    fn text_key(&mut self, _value: &str) {}
-}
-
-/// The visitor that gives the references of a walk.
-struct Handles<'f> {
-    each: &'f mut dyn FnMut(RawHandle),
-}
-
-impl ValueVisitor for Handles<'_> {
-    fn begin_composite(&mut self, _desc: &'static TypeDesc) {}
-    fn variant(&mut self, _variant: &'static VariantDesc, _rank: usize) {}
-    fn field(&mut self, _field: &'static FieldDesc, _rank: usize) {}
-    fn end_composite(&mut self) {}
-    fn begin_list(&mut self, _count: usize) {}
-    fn end_list(&mut self) {}
-    fn none(&mut self) {}
-    fn bool(&mut self, _value: bool) {}
-    fn signed(&mut self, _value: i64, _bits: u8) {}
-    fn unsigned(&mut self, _value: u64, _bits: u8) {}
-    fn float(&mut self, _value: f64, _bits: u8) {}
-    fn text(&mut self, _value: &str) {}
-    fn name(&mut self, _value: &str) {}
-    fn stable_id(&mut self, _value: StableId) {}
-    fn entity(&mut self, value: RawHandle) {
-        (self.each)(value);
     }
     fn world_position(&mut self, _value: [f64; 3]) {}
     fn asset_ref(&mut self, _value: AssetId) {}

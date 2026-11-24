@@ -6,13 +6,15 @@
 //!
 //! - **The records** (`Document`): one record per object in a dense table, named by a
 //!   generational slot (`ObjectSlot`) and by its identity; its name, order key, parent,
-//!   children (linked both ways in their order: a move never walks the siblings), count of
+//!   children (linked both ways in their order; every change that places an object is given
+//!   its place, the sibling it comes after, and never walks the siblings), count of
 //!   descendants and revision. The values of its components live in one
 //!   typed column per type (`t3dd_ecs::DetachedColumn`), never one allocation per value.
 //! - **Nothing is lost**: a block the code does not know, a field a type no longer has, a
 //!   comment, a key or a table the document does not read (overrides, tracks, metadata,
 //!   reserved keys) is kept with its text and written back in its place; a reference to an
-//!   absent object keeps its identity.
+//!   absent object keeps its identity, and an index of who refers to whom gives the
+//!   references a removal leaves dangling.
 //! - **The reading** (`Document::read`) takes what the reader of the format gives and says
 //!   what an opening finds: identities twice, references dangling, paths where identities of
 //!   assets are due, literal texts in a screen.
@@ -20,19 +22,20 @@
 //!   canonical writer: a document opened then written without a change gives its bytes back.
 //! - **The changes** (`Document::insert_object`, `set_component`, `copy_subtrees`…) are what
 //!   the editions apply, one object at a time. A copy is all or nothing. Nothing taken away
-//!   is lost: a removal hands back all it took (`Removed`, given back by
-//!   `restore_subtree`), a replaced value the kept blocks and unknown fields it dropped
-//!   (`Replaced`, given back by `restore_component`).
+//!   is lost: a removal writes all it took into a `Removed` its caller keeps (given back,
+//!   all or nothing, by `restore_subtree`), a replaced value hands back the kept blocks and
+//!   unknown fields it dropped (`Replaced`, given back by `restore_component`).
 //! - **The buffers stay bounded** (`Document::compact`): each buffer a change leaves mostly
-//!   dead — texts, links, kept pieces — is rebuilt as soon as its dead room outweighs its live
-//!   room, alone, and all of them before a save; the work buffers of the lookups and changes
-//!   keep their capacity.
+//!   dead — texts, links, kept pieces, references — is rebuilt as soon as its dead room
+//!   outweighs its live room, alone, walking its own entries; before a save, each one with
+//!   dead room; the work buffers of the lookups and changes keep their capacity.
 
 mod change;
 mod compact;
 mod error;
 mod query;
 mod read;
+mod referrers;
 mod removed;
 mod siblings;
 mod splice;

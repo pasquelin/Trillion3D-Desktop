@@ -1,11 +1,14 @@
 //! The children of an object, linked both ways in their order — by order key, then by
-//! identity (docs/design/scene.md §3.8, §3.14): taking an object out, putting it after a
-//! sibling, and reading the sibling after another never walk the siblings. The first child
+//! identity (docs/design/scene.md §3.8, §3.14, amendment 13 points 1 and 13): taking an
+//! object out, putting it after a sibling, and reading the sibling after another never walk
+//! the siblings. Every change that places an object is given its place (`anchor`, `fits`);
+//! only the reading of a file sorts, once. The first child
 //! keeps the last one as its previous, so that either end is reached at once.
 
 use t3dd_base::StableId;
 
-use crate::document::store::{Document, NONE, flag, text_in};
+use crate::document::error::DocumentError;
+use crate::document::store::{Document, NONE, ObjectSlot, text_in};
 
 impl Document {
     /// The first child of the record `parent`, or the first root for `NONE`.
@@ -129,51 +132,72 @@ impl Document {
         }
     }
 
-    /// The child of `parent` the record `at` goes right after, by its key and identity
-    /// (`NONE`: first). Either end is found at once; otherwise the walk starts from `near`,
-    /// a child of `parent` close to the place (the sibling a key was made after, the source
-    /// of a copy), or from the last child, and goes towards the place.
-    pub(crate) fn place_of(&self, parent: u32, at: u32, near: u32) -> u32 {
-        let first = self.first_child_of(parent);
-        if first == NONE {
-            return NONE;
-        }
+    /// Puts the record `at`, its parent `parent` already set, in its place among the children
+    /// of `parent`, found by a walk from the last child: for the reading alone, which breaks a
+    /// cycle of parents so. An edition always gives the place (`anchor`).
+    pub(crate) fn link_by_walk(&mut self, parent: u32, at: u32) {
         let key = self.sort_key(at);
-        let last = self.last_child_of(parent);
-        if self.sort_key(last) < key {
-            return last;
+        let mut after = self.last_child_of(parent);
+        while after != NONE && key < self.sort_key(after) {
+            self.step();
+            after = self.previous_sibling(after);
         }
-        if key < self.sort_key(first) {
-            return NONE;
+        self.link_after(parent, after, at);
+    }
+
+    /// The child of `parent` a new record of key `order` and identity `id` goes right after,
+    /// sought from the last child backwards: the copy of an object under a copied parent,
+    /// which comes after the copies of its elder siblings — the last, as identities are drawn
+    /// in order; a walk only among siblings of its very key.
+    pub(crate) fn last_place(&self, parent: u32, order: &str, id: StableId) -> u32 {
+        let key = (order, id);
+        let mut after = self.last_child_of(parent);
+        while after != NONE && key < self.sort_key(after) {
+            self.step();
+            after = self.previous_sibling(after);
         }
-        let is_child = self
-            .records
-            .get(near as usize)
-            .is_some_and(|record| record.has(flag::LIVE) && record.parent == parent && near != at);
-        let mut walk = if is_child { near } else { last };
-        if self.sort_key(walk) < key {
-            loop {
-                let next = self.next_sibling(walk);
-                if next == NONE || key < self.sort_key(next) {
-                    return walk;
+        after
+    }
+
+    /// The place right after `after` (`None`: first) among the children of `parent_at`: the
+    /// record of `after` (`NONE` for first) and of the sibling after it. Refused when `after`
+    /// is gone (`scene.object_stale`), or is not a child of that parent
+    /// (`scene.order_anchor_invalid`).
+    pub(crate) fn anchor(
+        &self,
+        parent_at: u32,
+        after: Option<ObjectSlot>,
+    ) -> Result<(u32, u32), DocumentError> {
+        match after {
+            Some(after) => {
+                let at = self.at(after).ok_or(DocumentError::Stale)?;
+                let under = self.records.get(at as usize).map_or(NONE, |r| r.parent);
+                if under != parent_at {
+                    return Err(DocumentError::OrderAnchor);
                 }
-                walk = next;
+                Ok((at, self.next_sibling(at)))
             }
-        }
-        loop {
-            let previous = self.previous_sibling(walk);
-            if previous == NONE || self.sort_key(previous) < key {
-                return previous;
-            }
-            walk = previous;
+            None => Ok((NONE, self.first_child_of(parent_at))),
         }
     }
 
-    /// Puts the record `at`, its parent `parent` already set, in its place among the children
-    /// of `parent`; `near` as for `place_of`.
-    pub(crate) fn link_in_order(&mut self, parent: u32, at: u32, near: u32) {
-        let after = self.place_of(parent, at, near);
-        self.link_after(parent, after, at);
+    /// Refused (`scene.order_anchor_invalid`) when the key `order` and the identity `id` do not
+    /// sort between the siblings `before` and `next` (`NONE`: no bound): the place given is
+    /// not the place of that key.
+    pub(crate) fn fits(
+        &self,
+        (before, next): (u32, u32),
+        order: &str,
+        id: StableId,
+    ) -> Result<(), DocumentError> {
+        let key = (order, id);
+        let after_before = before == NONE || self.sort_key(before) < key;
+        let before_next = next == NONE || key < self.sort_key(next);
+        if after_before && before_next {
+            Ok(())
+        } else {
+            Err(DocumentError::OrderAnchor)
+        }
     }
 }
 
@@ -182,7 +206,7 @@ mod tests {
     use t3dd_base::{IdSource, SessionSeed};
 
     use super::*;
-    use crate::document::store::{DocumentKey, ObjectSlot};
+    use crate::document::store::DocumentKey;
 
     /// Whether the children of `parent` are linked both ways, in their order.
     fn well_linked(document: &Document, parent: u32) -> bool {
@@ -206,28 +230,75 @@ mod tests {
             })
     }
 
+    /// Adds a root right after `after` (`None`: first), its key made for that place.
+    fn add_root(
+        document: &mut Document,
+        ids: &mut IdSource,
+        after: Option<ObjectSlot>,
+    ) -> Result<ObjectSlot, DocumentError> {
+        let mut key = String::new();
+        document.order_key_for(None, after, &mut key)?;
+        document.insert_object(ids.next(), None, after, None, &key)
+    }
+
     #[test]
     fn siblings_stay_linked_both_ways_in_their_order() -> Result<(), Box<dyn std::error::Error>> {
         let mut document = Document::create(DocumentKey(StableId::from_parts(1, 1)));
         let mut ids = IdSource::new(SessionSeed(43), 1)?;
-        let keys = ["m", "c", "x", "c", "a", "z", "m", "b"];
         let mut slots: Vec<ObjectSlot> = Vec::new();
-        for key in keys {
-            slots.push(document.insert_object(ids.next(), None, None, key)?);
+        // Each new root after one already there, at places spread over the list.
+        for rank in 0..12_usize {
+            let after = (rank % 3 != 0)
+                .then(|| slots.get(rank * 7 % slots.len().max(1)).copied())
+                .flatten();
+            slots.push(add_root(&mut document, &mut ids, after)?);
             assert!(well_linked(&document, NONE));
         }
-        let holder = document.insert_object(ids.next(), None, None, "n")?;
-        for (rank, slot) in slots.iter().enumerate() {
-            match rank % 3 {
-                0 => document.set_parent(*slot, Some(holder))?,
-                1 => {
-                    document.set_order(*slot, "d")?;
-                }
-                _ => {}
-            }
+        let holder = add_root(&mut document, &mut ids, None)?;
+        let mut key = String::new();
+        let mut last_moved = None;
+        for slot in slots.iter().step_by(3) {
+            document.order_key_for(Some(holder), last_moved, &mut key)?;
+            document.move_object(*slot, Some(holder), last_moved, &key)?;
+            last_moved = Some(*slot);
             assert!(well_linked(&document, NONE));
             assert!(well_linked(&document, holder.raw().index()));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn edits_among_a_hundred_thousand_siblings_take_no_step()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let types = t3dd_ecs::TypeRegistry::new().freeze()?;
+        let mut document = Document::create(DocumentKey(StableId::from_parts(1, 1)));
+        let mut ids = IdSource::new(SessionSeed(44), 1)?;
+        let mut roots = Vec::new();
+        let mut last = None;
+        for _ in 0..100_000_u32 {
+            let root = add_root(&mut document, &mut ids, last)?;
+            roots.push(root);
+            last = Some(root);
+        }
+        let holder = *roots.first().ok_or("a root")?;
+        let middle = *roots.get(50_000).ok_or("a root")?;
+        let other = *roots.get(60_000).ok_or("a root")?;
+        document.steps.set(0);
+        // An insertion in the middle.
+        let inserted = add_root(&mut document, &mut ids, Some(middle))?;
+        // A move into the middle: an object under the holder, its key made for that place.
+        let mut key = String::new();
+        document.order_key_for(None, Some(inserted), &mut key)?;
+        let moving = document.insert_object(ids.next(), Some(holder), None, None, &key)?;
+        document.set_parent(moving, None, Some(inserted))?;
+        // A copy into the middle.
+        let mut copies = Vec::new();
+        document.copy_subtrees(&[other], None, Some(moving), &types, &mut ids, &mut copies)?;
+        // A removal in the middle.
+        let mut removed = crate::document::Removed::default();
+        document.remove_subtree(inserted, &types, &mut removed)?;
+        assert_eq!(document.steps.get(), 0, "no sibling walked");
+        assert!(well_linked(&document, NONE));
         Ok(())
     }
 }

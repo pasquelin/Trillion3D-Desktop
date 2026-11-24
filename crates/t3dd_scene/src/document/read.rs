@@ -107,6 +107,8 @@ impl Document {
             remarks,
         };
         finish.hierarchy(self);
+        // Who refers to whom, kept from here by each change.
+        self.refer_all();
         finish.dangling_values(self);
         finish.refused_texts(self, context.types);
         for remark in finish.remarks.list() {
@@ -646,14 +648,20 @@ const BLOCK_START: &str = "\n[object.";
 /// Writes into `subject` (emptied first) what a dangling reference of a value says: its type,
 /// its field and the identity it names (`test.crate.target 1f2c…`).
 pub(crate) fn dangling_subject(type_name: &str, field: &str, target: &str, subject: &mut String) {
-    subject.clear();
-    subject.push_str(type_name);
-    if !field.is_empty() {
-        subject.push('.');
-        subject.push_str(field);
-    }
+    dangling_field(type_name, field, subject);
     subject.push(' ');
     subject.push_str(target);
+}
+
+/// Writes into `out` (emptied first) the type and the field of a reference: `test.crate.target`,
+/// or the type alone for a value that is a reference.
+pub(crate) fn dangling_field(type_name: &str, field: &str, out: &mut String) {
+    out.clear();
+    out.push_str(type_name);
+    if !field.is_empty() {
+        out.push('.');
+        out.push_str(field);
+    }
 }
 
 /// What a value of `kind` refuses in a text: a path where the identity of an asset is due,
@@ -713,7 +721,7 @@ fn break_cycle(document: &mut Document, at: u32) {
     if let Some(aux) = document.aux_mut(at) {
         aux.written_parent = written;
     }
-    document.link_in_order(NONE, at, NONE);
+    document.link_by_walk(NONE, at);
 }
 
 /// Counts the descendants of every object under `top`, `top` included, by a walk in post

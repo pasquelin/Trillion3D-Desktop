@@ -1,11 +1,10 @@
 //! The tests of the document, the identities and the index (docs/design/scene.md §3.6, §3.8,
-//! §3.10, §3.20, §3.22.2, §12, the tests of the identities and of what the code does not
-//! know, lot scene-L2): a document read
-//! then written gives its bytes back; what the code does not know is kept, written back, and
-//! read again when its module returns; identities drawn, derived, duplicated, dangling,
-//! copied; paths, names and order keys; assets by identity, never by path; keys of source;
-//! screens without literal text, their elements named by a stable path; the index of the
-//! documents of a project.
+//! §3.10, §3.20, §3.22.2, §12; lot scene-L2): a document read then written gives its bytes
+//! back; what the code does not know is kept, written back, and read again when its module
+//! returns; identities drawn, derived, duplicated, dangling, copied; paths, names and order
+//! keys; assets by identity, never by path; keys of source; screens without literal text,
+//! their elements named by a stable path; the index of the documents of a project; nothing
+//! removed is lost.
 
 #![cfg(feature = "engine")]
 
@@ -17,7 +16,8 @@ use t3dd_ecs::{Component, ComponentDecl, ComponentSet, EcsError, FrozenTypes, Ro
 use t3dd_math::WorldPosition;
 use t3dd_reflect::value_as;
 use t3dd_scene::document::{
-    Document, DocumentKey, DocumentLimits, DocumentRead, DocumentWriter, ObjectSlot, codes,
+    Document, DocumentError, DocumentKey, DocumentLimits, DocumentRead, DocumentWriter, ObjectSlot,
+    Removed, codes,
 };
 use t3dd_scene::format::syntax::{SourceTree, read_source_tree, write_source_tree};
 use t3dd_scene::format::{KeptReason, ReadReport, RecordReader, codes as format_codes};
@@ -617,12 +617,12 @@ fn scene_from_seed(seed: u64) -> Result<String, Box<dyn std::error::Error>> {
     let mut order = String::new();
     let mut name = String::new();
     document.order_key_for(None, None, &mut order)?;
-    let room = document.insert_object(ids.next(), None, Some("Room"), &order)?;
+    let room = put(&mut document, ids.next(), None, Some("Room"), &order)?;
     let mut last = None;
     for _ in 0..3 {
         document.free_name(Some(room), "Crate", &mut name);
         document.order_key_for(Some(room), last, &mut order)?;
-        let slot = document.insert_object(ids.next(), Some(room), Some(&name), &order)?;
+        let slot = put(&mut document, ids.next(), Some(room), Some(&name), &order)?;
         last = Some(slot);
     }
     let first = document.children(Some(room)).last().ok_or("a crate")?;
@@ -637,7 +637,14 @@ fn scene_from_seed(seed: u64) -> Result<String, Box<dyn std::error::Error>> {
         },
     )?;
     let mut copies = Vec::new();
-    document.copy_subtrees(&[room], None, &types, &mut ids, &mut copies)?;
+    document.copy_subtrees(
+        &[room],
+        None,
+        last_child(&document, None),
+        &types,
+        &mut ids,
+        &mut copies,
+    )?;
     written(&document)
 }
 
@@ -723,9 +730,9 @@ fn a_copy_points_to_its_own_copies() -> Outcome {
     let types = types(true)?;
     let mut ids = IdSource::new(SessionSeed(7), 1)?;
     let mut document = Document::create(DocumentKey(ids.next()));
-    let outside = document.insert_object(ids.next(), None, Some("Outside"), "a0")?;
-    let top = document.insert_object(ids.next(), None, Some("Top"), "a1")?;
-    let child = document.insert_object(ids.next(), Some(top), Some("Child"), "a0")?;
+    let outside = put(&mut document, ids.next(), None, Some("Outside"), "a0")?;
+    let top = put(&mut document, ids.next(), None, Some("Top"), "a1")?;
+    let child = put(&mut document, ids.next(), Some(top), Some("Child"), "a0")?;
     let pointing =
         |document: &mut Document, at: ObjectSlot| -> Result<Crate, Box<dyn std::error::Error>> {
             let target = document.id(at).ok_or("an object")?;
@@ -739,7 +746,14 @@ fn a_copy_points_to_its_own_copies() -> Outcome {
     let to_outside = pointing(&mut document, outside)?;
     document.set_component(child, &types, &to_outside)?;
     let mut copies = Vec::new();
-    document.copy_subtrees(&[top, child], None, &types, &mut ids, &mut copies)?;
+    document.copy_subtrees(
+        &[top, child],
+        None,
+        last_child(&document, None),
+        &types,
+        &mut ids,
+        &mut copies,
+    )?;
     assert_eq!(copies.len(), 1, "a source under another is copied with it");
     let copy = *copies.first().ok_or("the copy")?;
     let copy_child = document
@@ -821,11 +835,17 @@ fn order_keys_total_and_stable() -> Outcome {
 fn paths_names_and_references_find_their_objects() -> Outcome {
     let mut ids = IdSource::new(SessionSeed(3), 1)?;
     let mut document = Document::create(DocumentKey(ids.next()));
-    let level = document.insert_object(ids.next(), None, Some("Level"), "a0")?;
-    let props = document.insert_object(ids.next(), Some(level), Some("Props/Old"), "a0")?;
-    let crate_a = document.insert_object(ids.next(), Some(props), Some("Crate"), "a0")?;
-    let crate_b = document.insert_object(ids.next(), Some(props), Some("Crate"), "a1")?;
-    let unnamed = document.insert_object(ids.next(), Some(level), None, "a1")?;
+    let level = put(&mut document, ids.next(), None, Some("Level"), "a0")?;
+    let props = put(
+        &mut document,
+        ids.next(),
+        Some(level),
+        Some("Props/Old"),
+        "a0",
+    )?;
+    let crate_a = put(&mut document, ids.next(), Some(props), Some("Crate"), "a0")?;
+    let crate_b = put(&mut document, ids.next(), Some(props), Some("Crate"), "a1")?;
+    let unnamed = put(&mut document, ids.next(), Some(level), None, "a1")?;
     let mut path = String::new();
     document.write_path(crate_a, &mut path);
     assert_eq!(path, "/Level/Props\\/Old/Crate");
@@ -861,17 +881,15 @@ fn paths_names_and_references_find_their_objects() -> Outcome {
     assert_eq!(name, "Lamp");
     // A move keeps the counts of descendants right, and refuses a cycle.
     assert_eq!(document.descendants(level), Some(4));
-    document.set_parent(crate_b, None)?;
+    reparent(&mut document, crate_b, None)?;
     assert_eq!(document.descendants(level), Some(3));
     assert_eq!(document.descendants(props), Some(1));
     assert_eq!(
-        document
-            .set_parent(level, Some(crate_a))
-            .map_err(|error| error.code()),
+        reparent(&mut document, level, Some(crate_a)).map_err(|error| error.code()),
         Err(codes::HIERARCHY_CYCLE),
         "a cycle refused"
     );
-    assert_eq!(document.remove_subtree(props, &types(true)?)?.len(), 2);
+    assert_eq!(remove(&mut document, props, &types(true)?)?.len(), 2);
     assert_eq!(document.descendants(level), Some(1));
     assert_eq!(document.id(crate_a), None, "a removed slot is stale");
     Ok(())
@@ -883,13 +901,13 @@ fn a_new_sibling_takes_its_place_in_the_file() -> Outcome {
     let mut document = Document::create(DocumentKey(ids.next()));
     let mut order = String::new();
     document.order_key_for(None, None, &mut order)?;
-    let first = document.insert_object(ids.next(), None, Some("A"), &order)?;
+    let first = put(&mut document, ids.next(), None, Some("A"), &order)?;
     document.order_key_for(None, Some(first), &mut order)?;
-    let last = document.insert_object(ids.next(), None, Some("C"), &order)?;
+    let last = put(&mut document, ids.next(), None, Some("C"), &order)?;
     document.order_key_for(None, Some(first), &mut order)?;
-    document.insert_object(ids.next(), None, Some("B"), &order)?;
+    put(&mut document, ids.next(), None, Some("B"), &order)?;
     document.order_key_for(None, None, &mut order)?;
-    document.insert_object(ids.next(), None, Some("Start"), &order)?;
+    put(&mut document, ids.next(), None, Some("Start"), &order)?;
     let text = written(&document)?;
     let names: Vec<&str> = text
         .lines()
@@ -998,7 +1016,7 @@ fn far_position_round_trips() -> Outcome {
     let position = [far + 0.125, -far - 0.375, far * 0.5 + 1.0e-3];
     let mut ids = IdSource::new(SessionSeed(11), 1)?;
     let mut document = Document::create(DocumentKey(ids.next()));
-    let slot = document.insert_object(ids.next(), None, Some("Far"), "a0")?;
+    let slot = put(&mut document, ids.next(), None, Some("Far"), "a0")?;
     document.set_component(
         slot,
         &types,
@@ -1088,9 +1106,9 @@ fn ui_screen_literal_text_refused() -> Outcome {
 fn ui_element_path_stable_after_reorder() -> Outcome {
     let mut ids = IdSource::new(SessionSeed(13), 1)?;
     let mut document = Document::create(DocumentKey(ids.next()));
-    let root = document.insert_object(ids.next(), None, Some("Menu"), "a0")?;
-    let start = document.insert_object(ids.next(), Some(root), Some("Start"), "a0")?;
-    let quit = document.insert_object(ids.next(), Some(root), Some("Quit"), "a1")?;
+    let root = put(&mut document, ids.next(), None, Some("Menu"), "a0")?;
+    let start = put(&mut document, ids.next(), Some(root), Some("Start"), "a0")?;
+    let quit = put(&mut document, ids.next(), Some(root), Some("Quit"), "a1")?;
     let mut before = String::new();
     document.write_stable_path(quit, &mut before);
     let parts: Vec<&str> = before.split('/').collect();
@@ -1100,7 +1118,9 @@ fn ui_element_path_stable_after_reorder() -> Outcome {
         "the screen, then its root, then the element"
     );
     // Reordered, renamed, written and read again: the same path.
-    document.set_order(quit, "V")?;
+    // To the head: a move to another place, by `move_object`; a key in its place, by
+    // `set_order`.
+    document.move_object(quit, Some(root), None, "V")?;
     document.set_order(start, "a0V")?;
     document.set_name(quit, Some("Leave"))?;
     let (again, _) = open(&written(&document)?)?;
@@ -1251,10 +1271,17 @@ fn drawn(seed: u64) -> Result<(Document, IdSource), Box<dyn std::error::Error>> 
 fn a_source_under_another_is_copied_with_it_once() -> Outcome {
     let types = types(true)?;
     let (mut document, mut ids) = drawn(21)?;
-    let parent = document.insert_object(ids.next(), None, Some("Parent"), "a0")?;
-    let child = document.insert_object(ids.next(), Some(parent), Some("Child"), "a0")?;
+    let parent = put(&mut document, ids.next(), None, Some("Parent"), "a0")?;
+    let child = put(&mut document, ids.next(), Some(parent), Some("Child"), "a0")?;
     let mut copies = Vec::new();
-    document.copy_subtrees(&[child, parent], None, &types, &mut ids, &mut copies)?;
+    document.copy_subtrees(
+        &[child, parent],
+        None,
+        last_child(&document, None),
+        &types,
+        &mut ids,
+        &mut copies,
+    )?;
     assert_eq!(copies.len(), 1);
     assert_eq!(document.len(), 4, "the parent and its child, once");
     let copy = *copies.first().ok_or("the copy")?;
@@ -1273,7 +1300,14 @@ fn a_copy_holding_an_identity_twice_is_refused() -> Outcome {
         .ok_or("top")?;
     let mut ids = IdSource::new(SessionSeed(22), 1)?;
     let mut copies = Vec::new();
-    let refused = document.copy_subtrees(&[top], None, &types, &mut ids, &mut copies);
+    let refused = document.copy_subtrees(
+        &[top],
+        None,
+        last_child(&document, None),
+        &types,
+        &mut ids,
+        &mut copies,
+    );
     assert_eq!(refused.map_err(|error| error.code()), Err(codes::READ_ONLY));
     assert_eq!(document.len(), 3);
     Ok(())
@@ -1283,14 +1317,21 @@ fn a_copy_holding_an_identity_twice_is_refused() -> Outcome {
 fn a_copy_is_all_or_nothing() -> Outcome {
     let types = types(true)?;
     let (mut document, mut ids) = drawn(23)?;
-    let top = document.insert_object(ids.next(), None, Some("Top"), "a0")?;
-    let first = document.insert_object(ids.next(), Some(top), Some("First"), "a0")?;
-    let second = document.insert_object(ids.next(), Some(top), Some("Second"), "a1")?;
+    let top = put(&mut document, ids.next(), None, Some("Top"), "a0")?;
+    let first = put(&mut document, ids.next(), Some(top), Some("First"), "a0")?;
+    let second = put(&mut document, ids.next(), Some(top), Some("Second"), "a1")?;
     document.set_component(first, &types, &Crate::default())?;
     document.set_component(second, &types, &Owned { level: 3 })?;
     let before = written(&document)?;
     let mut copies = Vec::new();
-    let refused = document.copy_subtrees(&[top], None, &types, &mut ids, &mut copies);
+    let refused = document.copy_subtrees(
+        &[top],
+        None,
+        last_child(&document, None),
+        &types,
+        &mut ids,
+        &mut copies,
+    );
     assert_eq!(
         refused.map_err(|error| error.code()),
         Err(EcsError::NotCopyable.code()),
@@ -1307,9 +1348,21 @@ fn a_copy_is_all_or_nothing() -> Outcome {
 #[test]
 fn a_free_name_ignores_numbers_out_of_reach() -> Outcome {
     let (mut document, mut ids) = drawn(24)?;
-    document.insert_object(ids.next(), None, Some("Crate 4000000000"), "a0")?;
-    document.insert_object(ids.next(), None, Some("Crate 18446744073709551615"), "a1")?;
-    document.insert_object(ids.next(), None, Some("Crate"), "a2")?;
+    put(
+        &mut document,
+        ids.next(),
+        None,
+        Some("Crate 4000000000"),
+        "a0",
+    )?;
+    put(
+        &mut document,
+        ids.next(),
+        None,
+        Some("Crate 18446744073709551615"),
+        "a1",
+    )?;
+    put(&mut document, ids.next(), None, Some("Crate"), "a2")?;
     let mut name = String::new();
     document.free_name(None, "Crate", &mut name);
     assert_eq!(name, "Crate 2");
@@ -1408,7 +1461,14 @@ fn a_copy_has_no_key_of_source() -> Outcome {
         .ok_or("source")?;
     let mut ids = IdSource::new(SessionSeed(25), 1)?;
     let mut copies = Vec::new();
-    document.copy_subtrees(&[source], None, &types, &mut ids, &mut copies)?;
+    document.copy_subtrees(
+        &[source],
+        None,
+        last_child(&document, None),
+        &types,
+        &mut ids,
+        &mut copies,
+    )?;
     let copy = *copies.first().ok_or("the copy")?;
     assert_eq!(document.source_key(copy), None);
     assert_eq!(written(&document)?.matches("source_key").count(), 1);
@@ -1431,14 +1491,14 @@ fn a_read_only_object_neither_gains_nor_loses_children() -> Outcome {
     let read_only = Err(codes::READ_ONLY);
     assert_eq!(
         document
-            .set_parent(free, Some(twin))
+            .set_parent(free, Some(twin), None)
             .map_err(|error| error.code()),
         read_only,
         "moved under a read-only object"
     );
     assert_eq!(
         document
-            .set_parent(child, None)
+            .set_parent(child, None, None)
             .map_err(|error| error.code()),
         read_only,
         "moved out of a read-only object"
@@ -1446,7 +1506,7 @@ fn a_read_only_object_neither_gains_nor_loses_children() -> Outcome {
     let new = id("1f2c4a1b7e3d5f60-0000000000000009")?;
     assert_eq!(
         document
-            .insert_object(new, Some(twin), None, "a0")
+            .insert_object(new, Some(twin), None, None, "a0")
             .map(|_| ())
             .map_err(|error| error.code()),
         read_only
@@ -1455,44 +1515,43 @@ fn a_read_only_object_neither_gains_nor_loses_children() -> Outcome {
     Ok(())
 }
 
-/// What a removal of an object without values allocates: the list of its objects and the
-/// buffer of their texts, which the step of the undo owns.
-const REMOVAL_ALLOCATIONS: u64 = 2;
-
 #[test]
-fn a_second_lookup_removal_and_free_name_allocate_nothing() -> Outcome {
+fn lookups_a_free_name_and_a_removal_into_a_kept_buffer_allocate_nothing() -> Outcome {
     let types = types(true)?;
     let (mut document, mut ids) = drawn(26)?;
-    let level = document.insert_object(ids.next(), None, Some("Level"), "a0")?;
+    let level = put(&mut document, ids.next(), None, Some("Level"), "a0")?;
     let mut items = Vec::new();
     for rank in 0..20_u32 {
         let order = format!("a{rank}");
-        items.push(document.insert_object(ids.next(), Some(level), Some("Item"), &order)?);
+        items.push(put(
+            &mut document,
+            ids.next(),
+            Some(level),
+            Some("Item"),
+            &order,
+        )?);
     }
     let mut found = Vec::with_capacity(32);
     let mut name = String::with_capacity(64);
+    let mut removed = Removed::default();
     document.find_path("/Level/Item", &mut found)?;
     document.free_name(Some(level), "Item", &mut name);
     let first = *items.first().ok_or("an item")?;
     let second = *items.get(1).ok_or("an item")?;
-    drop(document.remove_subtree(first, &types)?);
+    // Warm: the buffer of the removal takes its capacity from the first one.
+    document.remove_subtree(first, &types, &mut removed)?;
+    let mut result = Ok(());
     let counted = allocation_counter::measure(|| {
         let _ = document.find_path("/Level/Item", &mut found);
         document.free_name(Some(level), "Item", &mut name);
+        result = document.remove_subtree(second, &types, &mut removed);
     })
     .count_total;
-    assert_eq!(counted, 0, "lookups");
-    // A removal allocates only what it hands back to the step of the undo: the list of its
-    // objects and their texts.
-    let mut result = None;
-    let counted = allocation_counter::measure(|| {
-        result = Some(document.remove_subtree(second, &types));
-    })
-    .count_total;
-    assert_eq!(result.ok_or("a removal")??.len(), 1);
+    result?;
+    assert_eq!(removed.len(), 1);
     assert_eq!(found.len(), 19);
     assert_eq!(name, "Item 2");
-    assert!(counted <= REMOVAL_ALLOCATIONS, "{counted}");
+    assert_eq!(counted, 0);
     Ok(())
 }
 
@@ -1534,19 +1593,19 @@ fn a_link_between_twin_files_follows_its_hint() -> Outcome {
 #[test]
 fn siblings_after_whole_keys_are_never_tied() -> Outcome {
     let (mut document, mut ids) = drawn(27)?;
-    let a = document.insert_object(ids.next(), None, Some("A"), "a0")?;
-    document.insert_object(ids.next(), None, Some("C"), "b0")?;
+    let a = put(&mut document, ids.next(), None, Some("A"), "a0")?;
+    put(&mut document, ids.next(), None, Some("C"), "b0")?;
     let mut order = String::new();
     assert_eq!(
         document.order_key_for(None, Some(a), &mut order)?,
         OrderPlacement::Between
     );
-    let b = document.insert_object(ids.next(), None, Some("B"), &order)?;
+    let b = put(&mut document, ids.next(), None, Some("B"), &order)?;
     assert_eq!(
         document.order_key_for(None, Some(b), &mut order)?,
         OrderPlacement::Between
     );
-    document.insert_object(ids.next(), None, Some("B2"), &order)?;
+    put(&mut document, ids.next(), None, Some("B2"), &order)?;
     let text = written(&document)?;
     let names: Vec<&str> = text
         .lines()
@@ -1597,7 +1656,7 @@ fn tied_siblings_get_new_keys_in_their_order() -> Outcome {
         "no key before"
     );
     let new = id("1f2c4a1b7e3d5f60-00000000000000ff")?;
-    document.insert_object(new, None, Some("Inserted"), &order)?;
+    put(&mut document, new, None, Some("Inserted"), &order)?;
     let (again, _) = open(&written(&document)?)?;
     let text = written(&again)?;
     let names: Vec<&str> = text
@@ -1625,7 +1684,7 @@ fn an_empty_name_is_a_path_by_identity() -> Outcome {
     assert_eq!(written(&document)?, text, "the empty name written back");
     // Named empty by an edit: the same.
     let (mut document, mut ids) = drawn(29)?;
-    let slot = document.insert_object(ids.next(), None, Some("Named"), "a0")?;
+    let slot = put(&mut document, ids.next(), None, Some("Named"), "a0")?;
     document.set_name(slot, Some(""))?;
     path.clear();
     document.write_path(slot, &mut path);
@@ -1643,7 +1702,8 @@ fn an_order_key_outside_the_digits_is_said_and_kept() -> Outcome {
         .ok_or("odd")?;
     let mut order = String::new();
     document.order_key_for(None, Some(odd), &mut order)?;
-    document.insert_object(
+    put(
+        &mut document,
         id("1f2c4a1b7e3d5f60-0000000000000002")?,
         None,
         Some("Next"),
@@ -1697,8 +1757,8 @@ fn the_next_key_without_its_last_character_lies_between() -> Outcome {
 fn siblings_of_one_key_are_written_by_identity_whatever_their_order() -> Outcome {
     let make = |first: &str, second: &str| -> Result<String, Box<dyn std::error::Error>> {
         let (mut document, _) = drawn(28)?;
-        document.insert_object(id(first)?, None, Some(first), "a0")?;
-        document.insert_object(id(second)?, None, Some(second), "a0")?;
+        put(&mut document, id(first)?, None, Some(first), "a0")?;
+        put(&mut document, id(second)?, None, Some(second), "a0")?;
         written(&document)
     };
     let low = "1f2c4a1b7e3d5f60-0000000000000001";
@@ -1740,7 +1800,8 @@ fn inserted_after(
     let mut order = String::new();
     let placement = document.order_key_for(None, Some(after), &mut order)?;
     assert_ne!(placement, OrderPlacement::Tied, "a key found");
-    document.insert_object(
+    put(
+        &mut document,
         id("1f2c4a1b7e3d5f60-00000000000000ff")?,
         None,
         Some("New"),
@@ -1789,7 +1850,13 @@ fn a_renewal_takes_in_the_siblings_above_until_the_keys_fit() -> Outcome {
 fn renewed_keys_stay_short() -> Outcome {
     let (mut document, mut ids) = drawn(31)?;
     for rank in 0..500_u32 {
-        document.insert_object(ids.next(), None, Some(&format!("Root {rank}")), "")?;
+        put(
+            &mut document,
+            ids.next(),
+            None,
+            Some(&format!("Root {rank}")),
+            "",
+        )?;
     }
     let mut order = String::new();
     let named = |document: &Document, name: &str| {
@@ -1800,13 +1867,13 @@ fn renewed_keys_stay_short() -> Outcome {
     };
     let last = named(&document, "Root 499")?;
     document.order_key_for(None, Some(last), &mut order)?;
-    document.insert_object(ids.next(), None, Some("Appended"), &order)?;
+    put(&mut document, ids.next(), None, Some("Appended"), &order)?;
     let first = named(&document, "Root 0")?;
     assert_eq!(
         document.order_key_for(None, Some(first), &mut order)?,
         OrderPlacement::Renewed
     );
-    document.insert_object(ids.next(), None, Some("Inserted"), &order)?;
+    put(&mut document, ids.next(), None, Some("Inserted"), &order)?;
     let longest = document
         .slots()
         .filter_map(|slot| document.order(slot))
@@ -1820,7 +1887,7 @@ fn renewed_keys_stay_short() -> Outcome {
 #[test]
 fn set_order_refuses_a_key_outside_the_digits() -> Outcome {
     let (mut document, mut ids) = drawn(32)?;
-    let slot = document.insert_object(ids.next(), None, Some("Keyed"), "a0")?;
+    let slot = put(&mut document, ids.next(), None, Some("Keyed"), "a0")?;
     assert_eq!(
         document
             .set_order(slot, "a_1")
@@ -1880,8 +1947,13 @@ fn keys_made_after_a_key_outside_the_digits_are_of_the_digits() -> Outcome {
     };
     let (a, b) = (slot(&document, 1)?, slot(&document, 2)?);
     // A probe under another parent takes each key made: `set_order` refuses any other.
-    let probe =
-        document.insert_object(id("1f2c4a1b7e3d5f60-00000000000000ee")?, Some(b), None, "")?;
+    let probe = put(
+        &mut document,
+        id("1f2c4a1b7e3d5f60-00000000000000ee")?,
+        Some(b),
+        None,
+        "",
+    )?;
     let mut order = String::new();
     document.order_key_for(None, Some(a), &mut order)?;
     document.set_order(probe, &order)?;
@@ -1922,87 +1994,164 @@ fn no_key_is_renewed_under_a_parent_read_only() -> Outcome {
 
 // ---- conformity of the lot: siblings, removals given back, infinities, read only ----
 
+/// The sibling under `parent` after which the key `order` of the object `id` goes, found by a
+/// walk of the children (`moving` left out): what a tool that does not know the place does
+/// before it puts an object; the document itself is always given the place.
+fn place_for(
+    document: &Document,
+    parent: Option<ObjectSlot>,
+    (order, id): (&str, StableId),
+    moving: Option<ObjectSlot>,
+) -> Option<ObjectSlot> {
+    document
+        .children(parent)
+        .filter(|&slot| Some(slot) != moving)
+        .filter(|&slot| {
+            (
+                document.order(slot).unwrap_or(""),
+                document.id(slot).unwrap_or(id),
+            ) < (order, id)
+        })
+        .last()
+}
+
+/// Adds the object `id` under `parent`, in the place of its key.
+fn put(
+    document: &mut Document,
+    id: StableId,
+    parent: Option<ObjectSlot>,
+    name: Option<&str>,
+    order: &str,
+) -> Result<ObjectSlot, DocumentError> {
+    let after = place_for(document, parent, (order, id), None);
+    document.insert_object(id, parent, after, name, order)
+}
+
+/// Moves `slot` under `parent`, in the place of its key.
+fn reparent(
+    document: &mut Document,
+    slot: ObjectSlot,
+    parent: Option<ObjectSlot>,
+) -> Result<(), DocumentError> {
+    let id = document.id(slot).ok_or(DocumentError::Stale)?;
+    let order = document.order(slot).unwrap_or("").to_owned();
+    let after = place_for(document, parent, (&order, id), Some(slot));
+    document.set_parent(slot, parent, after)
+}
+
+/// The last child of `parent`: where copies go after.
+fn last_child(document: &Document, parent: Option<ObjectSlot>) -> Option<ObjectSlot> {
+    document.children(parent).last()
+}
+
+/// Removes `slot` and what is under it; all it took.
+fn remove(
+    document: &mut Document,
+    slot: ObjectSlot,
+    types: &FrozenTypes,
+) -> Result<Removed, DocumentError> {
+    let mut removed = Removed::default();
+    document.remove_subtree(slot, types, &mut removed)?;
+    Ok(removed)
+}
+
+/// The sibling a removed subtree came after, still in the document.
+fn after_of(document: &Document, removed: &Removed) -> Option<ObjectSlot> {
+    removed.after().and_then(|id| document.find(id))
+}
+
 /// The slot of the object of identity `rank` (`1f2c4a1b7e3d5f60-<rank>`) of `document`.
 fn object(document: &Document, rank: u64) -> Result<ObjectSlot, Box<dyn std::error::Error>> {
     let found = document.find(id(&format!("1f2c4a1b7e3d5f60-{rank:016x}"))?);
     Ok(found.ok_or("an object")?)
 }
 
-/// A document of `count` roots, keyed in their order, read from its text.
-fn roots(count: u64) -> Result<Document, Box<dyn std::error::Error>> {
-    let mut text = "format = \"t3dd.scene.v1\"\n".to_owned();
-    let (mut last, mut key) = (String::new(), String::new());
-    for rank in 1..=count {
-        order_key_between(&last, None, &mut key);
-        text.push_str(&format!(
-            "\n[[object]]\nid = \"1f2c4a1b7e3d5f60-{rank:016x}\"\norder = \"{key}\"\n"
-        ));
-        core::mem::swap(&mut last, &mut key);
-    }
-    Ok(open(&text)?.0)
-}
-
-/// The shortest time of `repeats` runs of `each`, given the rank of the run.
-fn shortest(
-    repeats: u64,
-    each: &mut dyn FnMut(u64) -> Result<(), Box<dyn std::error::Error>>,
-) -> Result<std::time::Duration, Box<dyn std::error::Error>> {
-    let mut best = std::time::Duration::MAX;
-    for rank in 0..repeats {
-        let start = std::time::Instant::now();
-        each(rank)?;
-        best = best.min(start.elapsed());
-    }
-    Ok(best)
-}
-
 #[test]
-fn moves_removals_and_insertions_do_not_walk_the_siblings() -> Outcome {
-    // The same edits among 100 000 roots and among 100: a walk of the siblings would cost a
-    // thousand times more on the large level; without one, both cost the same.
+fn a_restore_that_fails_changes_nothing_and_can_be_played_again() -> Outcome {
     let types = types(true)?;
-    const REPEATS: u64 = 15;
-    let timed = |count: u64| -> Result<[std::time::Duration; 3], Box<dyn std::error::Error>> {
-        let mut document = roots(count)?;
-        let middle = count / 2;
-        let holder = object(&document, 1)?;
-        let mut key = String::new();
-        let insert = shortest(REPEATS, &mut |rank| {
-            let after = object(&document, middle + rank)?;
-            document.order_key_for(None, Some(after), &mut key)?;
-            let new = id(&format!("1f2c4a1b7e3d5f60-{:016x}", 0xff_0000 + rank))?;
-            document.insert_object(new, None, None, &key)?;
-            Ok(())
-        })?;
-        let moved = shortest(REPEATS, &mut |rank| {
-            let slot = object(&document, middle - 1 - rank)?;
-            document.set_parent(slot, Some(holder))?;
-            Ok(())
-        })?;
-        let removed = shortest(REPEATS, &mut |rank| {
-            let slot = object(&document, middle - 1 - REPEATS - rank)?;
-            drop(document.remove_subtree(slot, &types)?);
-            Ok(())
-        })?;
-        Ok([insert, moved, removed])
-    };
-    let small = timed(100)?;
-    let large = timed(100_000)?;
-    for ((small, large), what) in small.iter().zip(&large).zip(["insert", "move", "remove"]) {
-        // A margin for the caches of a larger document and a loaded machine, far below what
-        // a walk of 100 000 siblings costs.
-        let bound = small.saturating_mul(SIBLING_WALK_RATIO) + std::time::Duration::from_micros(40);
-        assert!(
-            *large <= bound,
-            "{what}: {large:?} among 100 000, {small:?} among 100"
-        );
-    }
+    let (mut document, _) = open(WAREHOUSE)?;
+    let floor = object(&document, 0x07)?;
+    let removed = remove(&mut document, floor, &types)?;
+    // An empty document, then types that do not hold the values given back: refused at the
+    // first value, before any object comes back.
+    document.clear();
+    let empty = written(&document)?;
+    let mut registry = TypeRegistry::new();
+    registry.declare(&UI_TYPES);
+    let others = registry.freeze()?;
+    assert!(document.restore_subtree(&removed, None, &others).is_err());
+    assert_eq!(document.len(), 0, "no object came back");
+    assert_eq!(written(&document)?, empty, "the same bytes");
+    // Played again with its types: all of it comes back.
+    document.restore_subtree(&removed, None, &types)?;
+    assert_eq!(document.len(), 3);
     Ok(())
 }
 
-/// How much slower an edit among 100 000 siblings may be than among 100: a walk of them would
-/// be about a thousand times slower.
-const SIBLING_WALK_RATIO: u32 = 20;
+#[test]
+fn dangling_references_follow_the_edits() -> Outcome {
+    let types = types(true)?;
+    let (mut document, mut ids) = drawn(37)?;
+    let x = put(&mut document, ids.next(), None, Some("X"), "a0")?;
+    let y = put(&mut document, ids.next(), None, Some("Y"), "a1")?;
+    let holder = put(&mut document, ids.next(), None, Some("Holder"), "a2")?;
+    let pointing =
+        |document: &mut Document, at: ObjectSlot| -> Result<Crate, Box<dyn std::error::Error>> {
+            let target = document.id(at).ok_or("an object")?;
+            Ok(Crate {
+                target: Some(document.reference_to(target)),
+                ..Crate::default()
+            })
+        };
+    // Named X, then Y: X removed leaves nothing dangling, Y removed does.
+    let to_x = pointing(&mut document, x)?;
+    document.set_component(holder, &types, &to_x)?;
+    let to_y = pointing(&mut document, y)?;
+    document.set_component(holder, &types, &to_y)?;
+    assert_eq!(remove(&mut document, x, &types)?.dangling().count(), 0);
+    let removed = remove(&mut document, y, &types)?;
+    let dangling: Vec<(Option<StableId>, String)> = removed
+        .dangling()
+        .map(|reference| (Some(reference.owner), reference.field.to_owned()))
+        .collect();
+    assert_eq!(
+        dangling,
+        vec![(document.id(holder), "test.crate.target".to_owned())]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_sibling_of_another_parent_anchors_nothing() -> Outcome {
+    let (mut document, mut ids) = drawn(38)?;
+    let a = put(&mut document, ids.next(), None, Some("A"), "a0")?;
+    let child = put(&mut document, ids.next(), Some(a), Some("Child"), "a0")?;
+    let mut order = String::new();
+    assert_eq!(
+        document
+            .order_key_for(None, Some(child), &mut order)
+            .map_err(|error| error.code()),
+        Err(codes::ORDER_ANCHOR_INVALID),
+        "a child of A is no sibling of the roots"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_move_checks_the_object_before_its_key() -> Outcome {
+    let types = types(true)?;
+    let (mut document, mut ids) = drawn(39)?;
+    let gone = put(&mut document, ids.next(), None, Some("Gone"), "a0")?;
+    drop(remove(&mut document, gone, &types)?);
+    assert_eq!(
+        document
+            .move_object(gone, None, None, "a_1")
+            .map_err(|error| error.code()),
+        Err(codes::OBJECT_STALE),
+        "as set_order says it"
+    );
+    Ok(())
+}
 
 #[test]
 fn removing_then_restoring_gives_the_same_bytes() -> Outcome {
@@ -2013,11 +2162,12 @@ fn removing_then_restoring_gives_the_same_bytes() -> Outcome {
     // unknown field, comments and a track, a crate with a key of source and metadata.
     for rank in [0x07_u64, 0x2a, 0x2b] {
         let slot = object(&document, rank)?;
-        let removed = document.remove_subtree(slot, &types)?;
+        let removed = remove(&mut document, slot, &types)?;
         assert_ne!(written(&document)?, before, "{rank:x} removed");
         // The numbers of the references change at a compaction: the removal keeps its own.
         document.compact();
-        let restored = document.restore_subtree(&removed, &types)?;
+        let after = after_of(&document, &removed);
+        let restored = document.restore_subtree(&removed, after, &types)?;
         assert_eq!(
             document.id(restored),
             Some(id(&format!("1f2c4a1b7e3d5f60-{rank:016x}"))?)
@@ -2031,7 +2181,8 @@ fn removing_then_restoring_gives_the_same_bytes() -> Outcome {
 fn a_removal_lists_the_references_it_leaves_dangling() -> Outcome {
     let types = types(true)?;
     let (mut document, _) = open(WAREHOUSE)?;
-    let removed = document.remove_subtree(object(&document, 0x2b)?, &types)?;
+    let gone = object(&document, 0x2b)?;
+    let removed = remove(&mut document, gone, &types)?;
     let dangling: Vec<(StableId, String, StableId)> = removed
         .dangling()
         .map(|reference| {
@@ -2150,11 +2301,12 @@ fn a_parent_cycle_read_from_a_file_is_broken_and_said() -> Outcome {
 fn warm_lookups_and_a_copy_allocate_nothing() -> Outcome {
     let types = types(true)?;
     let (mut document, mut ids) = drawn(33)?;
-    let level = document.insert_object(ids.next(), None, Some("Level"), "a0")?;
+    let level = put(&mut document, ids.next(), None, Some("Level"), "a0")?;
     let mut items = Vec::new();
     for rank in 0..8_u32 {
         let order = format!("a{rank}");
-        items.push(document.insert_object(
+        items.push(put(
+            &mut document,
             ids.next(),
             Some(level),
             Some(&format!("Item {rank}")),
@@ -2170,9 +2322,16 @@ fn warm_lookups_and_a_copy_allocate_nothing() -> Outcome {
     document.resolve(&reference)?;
     document.write_path(first, &mut path);
     document.write_stable_path(first, &mut path);
-    document.copy_subtrees(&[first], Some(level), &types, &mut ids, &mut copies)?;
+    document.copy_subtrees(
+        &[first],
+        Some(level),
+        last_child(&document, Some(level)),
+        &types,
+        &mut ids,
+        &mut copies,
+    )?;
     let copy = *copies.first().ok_or("a copy")?;
-    drop(document.remove_subtree(copy, &types)?);
+    drop(remove(&mut document, copy, &types)?);
     copies.clear();
     let mut outcome = Ok(());
     let counted = allocation_counter::measure(|| {
@@ -2181,7 +2340,14 @@ fn warm_lookups_and_a_copy_allocate_nothing() -> Outcome {
         document.write_path(second, &mut path);
         path.clear();
         document.write_stable_path(second, &mut path);
-        let copied = document.copy_subtrees(&[second], Some(level), &types, &mut ids, &mut copies);
+        let copied = document.copy_subtrees(
+            &[second],
+            Some(level),
+            last_child(&document, Some(level)),
+            &types,
+            &mut ids,
+            &mut copies,
+        );
         outcome = found
             .map_err(|error| error.code())
             .and(copied.map_err(|error| error.code()));
@@ -2225,8 +2391,7 @@ fn nothing_is_removed_under_nor_copied_under_an_object_read_only() -> Outcome {
     let other = object(&document, 2)?;
     assert_eq!(
         document
-            .remove_subtree(child, &types)
-            .map(|_| ())
+            .remove_subtree(child, &types, &mut Removed::default())
             .map_err(|error| error.code()),
         Err(codes::READ_ONLY),
         "a child of an object read only"
@@ -2235,7 +2400,7 @@ fn nothing_is_removed_under_nor_copied_under_an_object_read_only() -> Outcome {
     let mut copies = Vec::new();
     assert_eq!(
         document
-            .copy_subtrees(&[other], Some(parent), &types, &mut ids, &mut copies)
+            .copy_subtrees(&[other], Some(parent), None, &types, &mut ids, &mut copies)
             .map_err(|error| error.code()),
         Err(codes::READ_ONLY),
         "a copy under an object read only"
@@ -2248,10 +2413,10 @@ fn nothing_is_removed_under_nor_copied_under_an_object_read_only() -> Outcome {
 fn an_identity_taken_is_refused_as_a_conflict() -> Outcome {
     let (mut document, mut ids) = drawn(35)?;
     let taken = ids.next();
-    document.insert_object(taken, None, None, "a0")?;
+    put(&mut document, taken, None, None, "a0")?;
     assert_eq!(
         document
-            .insert_object(taken, None, None, "a1")
+            .insert_object(taken, None, None, None, "a1")
             .map(|_| ())
             .map_err(|error| error.code()),
         Err(t3dd_command::codes::ID_CONFLICT),

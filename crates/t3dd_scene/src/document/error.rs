@@ -38,6 +38,11 @@ pub mod codes {
         /// A parent that would make an object its own ancestor.
         pub HIERARCHY_CYCLE = "scene.hierarchy_cycle"
     );
+    t3dd_base::error_code!(
+        /// A place among siblings that does not hold: the sibling given (`after`) is not a
+        /// child of the parent given, or the order key does not sort right after it.
+        pub ORDER_ANCHOR_INVALID = "scene.order_anchor_invalid"
+    );
 
     /// Every code of the document.
     pub static ALL: &[&ErrorCode] = &[
@@ -47,6 +52,7 @@ pub mod codes {
         &READ_ONLY,
         &OBJECT_STALE,
         &HIERARCHY_CYCLE,
+        &ORDER_ANCHOR_INVALID,
     ];
 }
 
@@ -61,6 +67,9 @@ pub enum DocumentError {
     ReadOnly,
     /// `scene.hierarchy_cycle`: the object would become its own ancestor.
     Cycle,
+    /// `scene.order_anchor_invalid`: the sibling given is not a child of the parent given, or
+    /// the order key does not sort right after it (`order_key_for` makes a key that does).
+    OrderAnchor,
     /// A refusal of the world's types or columns, with its own code.
     Ecs(EcsError),
     /// `base.text_invalid`: a text of a form the document refuses (an order key outside its
@@ -82,6 +91,7 @@ impl HasErrorCode for DocumentError {
             Self::IdTaken(_) => t3dd_command::codes::ID_CONFLICT,
             Self::ReadOnly => codes::READ_ONLY,
             Self::Cycle => codes::HIERARCHY_CYCLE,
+            Self::OrderAnchor => codes::ORDER_ANCHOR_INVALID,
             Self::Ecs(error) => error.code(),
             Self::Text(error) => error.code(),
         }
@@ -98,6 +108,10 @@ impl fmt::Display for DocumentError {
                 f.write_str("the object is read only: its identity is twice in the document")
             }
             Self::Cycle => f.write_str("the object would become its own ancestor"),
+            Self::OrderAnchor => f.write_str(
+                "the place does not hold: the sibling is not a child of that parent, or the \
+                 order key does not sort right after it",
+            ),
             Self::Ecs(error) => write!(f, "{error}"),
             Self::Text(error) => write!(f, "{error}"),
         }
