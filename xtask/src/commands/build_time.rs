@@ -144,14 +144,20 @@ fn refuse_home_label(argument: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
-/// A path an argument names, not empty, the home label refused ([`refuse_home_label`]).
-fn path_of(argument: &str, value: &str) -> Result<PathBuf> {
+/// Refuses an empty value of `argument`, and one that holds the home label
+/// ([`refuse_home_label`]).
+fn refuse_empty_or_home(argument: &str, value: &str) -> Result<()> {
     if value.is_empty() {
         return Err(Error::Usage(format!(
             "`{argument}` needs a value that is not empty"
         )));
     }
-    refuse_home_label(argument, value)?;
+    refuse_home_label(argument, value)
+}
+
+/// A path an argument names, not empty, the home label refused.
+fn path_of(argument: &str, value: &str) -> Result<PathBuf> {
+    refuse_empty_or_home(argument, value)?;
     Ok(PathBuf::from(value))
 }
 
@@ -195,20 +201,10 @@ impl MeasureArgs {
                     self.trials
                 ))
             })?;
-        if self.profile.is_empty() {
-            return Err(Error::Usage(format!(
-                "`{PROFILE_ARGUMENT}` needs a value that is not empty"
-            )));
-        }
-        refuse_home_label(PROFILE_ARGUMENT, &self.profile)?;
+        refuse_empty_or_home(PROFILE_ARGUMENT, &self.profile)?;
         let modified_crate = match &self.modified_crate {
-            Some(name) if name.is_empty() => {
-                return Err(Error::Usage(format!(
-                    "`{MODIFIED_CRATE_ARGUMENT}` needs a value that is not empty"
-                )));
-            }
             Some(name) => {
-                refuse_home_label(MODIFIED_CRATE_ARGUMENT, name)?;
+                refuse_empty_or_home(MODIFIED_CRATE_ARGUMENT, name)?;
                 name.clone()
             }
             None => DEFAULT_MODIFIED_CRATE.to_owned(),

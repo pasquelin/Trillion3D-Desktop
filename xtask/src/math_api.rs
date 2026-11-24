@@ -336,13 +336,8 @@ impl Reader<'_> {
 
     /// Records `item` when `ty` names a wrapped library.
     fn found_in(&mut self, ty: &Type, item: &str) {
-        if let Some(library) = named_library(ty, self.aliases) {
-            self.exposed.push(Exposed {
-                file: self.file.to_owned(),
-                item: item.to_owned(),
-                library,
-            });
-        }
+        let found = named_library(ty, self.aliases);
+        self.record(found, item);
     }
 
     /// Records `item` when the signature names a wrapped library.
@@ -357,13 +352,7 @@ impl Reader<'_> {
             visit_type(output, self.aliases, &mut found);
         }
         self.generics(&signature.generics, &mut found);
-        if let Some(library) = found {
-            self.exposed.push(Exposed {
-                file: self.file.to_owned(),
-                item: item.to_owned(),
-                library,
-            });
-        }
+        self.record(found, item);
     }
 
     /// Records `item` when its generic parameters, their bounds, their defaults or their

@@ -306,9 +306,11 @@ fn read_messages(
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
+        if !is_compiler_message(&message) {
+            continue;
+        }
         if let Some(rendered) = message
             .get("message")
-            .filter(|_| is_compiler_message(&message))
             .and_then(|compiler| compiler.get("rendered"))
             .and_then(Value::as_str)
         {

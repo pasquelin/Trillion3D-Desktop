@@ -372,8 +372,7 @@ fn entry(arguments: &[String]) -> Result<Entry, String> {
 /// Runs the process with `arguments`, its name left out: what it writes goes to `out` and
 /// `errors`, the events of a call among it; gives its exit status. A command that does not
 /// end well says so on `errors` too, `error: <message>`, wherever its envelope goes.
-pub fn run(arguments: &[String], out: &mut dyn Write, errors: Box<dyn Write>) -> u8 {
-    let mut errors = errors;
+pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>) -> u8 {
     let entry = match entry(arguments) {
         Ok(entry) => entry,
         Err(message) => {
