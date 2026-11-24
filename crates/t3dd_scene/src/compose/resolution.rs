@@ -1,0 +1,759 @@
+//! The resolved form of a document (docs/design/scene.md §3.9, §3.11, §3.17): flat, its
+//! compositions, variants, overrides and inclusions applied, each object with its final
+//! identity, parents before their children. Memory follows the sources and the overrides,
+//! not the instances times the sources: an object names its origin, and its values are
+//! written on demand from the origin and the overrides that reach it. A change of a source
+//! finds the objects it touches in every instance through an index, never by a walk.
+
+use core::num::NonZeroU32;
+
+use t3dd_base::{RawHandle, StableId};
+use t3dd_collections::{ContentHash, ContentHasher, FastMap};
+use t3dd_ecs::{ComponentKey, DetachedColumn, FrozenTypes};
+use t3dd_reflect::{Reflect, ReflectError, TypeDesc, copy_value, resolve, resolve_mut};
+
+use crate::compose::ComposeError;
+use crate::compose::links::LinkKind;
+use crate::compose::overrides::{
+    NONE, OverrideEntry, OverrideKind, OverrideState, OverrideView, Span,
+};
+use crate::compose::references::{holds_references, rewrite_references};
+use crate::document::{Document, DocumentKey, ObjectSlot};
+use crate::format::syntax::SourceTree;
+use crate::format::{ComponentWriter, EntityIds, Remarks};
+use crate::identity::derived_id;
+
+/// The generation of the numbers an identity table of the resolution refers by.
+const VALUE_REFERENCE: NonZeroU32 = NonZeroU32::MIN;
+
+/// Not yet known, yes, no: a mark per type.
+const UNKNOWN: u8 = 0;
+const YES: u8 = 1;
+const NO: u8 = 2;
+
+/// The open documents a resolution reads: the document resolved, the sources of its
+/// compositions and the documents it includes, each open once.
+pub trait CompositionSources {
+    /// The open document of identity `key`.
+    fn document(&self, key: DocumentKey) -> Option<&Document>;
+}
+
+/// An object of a resolution, as stored.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ObjectEntry {
+    pub(crate) id: StableId,
+    pub(crate) origin_id: StableId,
+    pub(crate) origin: ObjectSlot,
+    /// Its parent in the resolution; `NONE` for a root.
+    pub(crate) parent: u32,
+    /// The document its origin lies in.
+    pub(crate) document: u32,
+    /// The chain of instances it is seen through: a range of `chains`.
+    pub(crate) chain: (u32, u32),
+    /// The overrides that reach it, the weakest first: a range of `applied`.
+    pub(crate) applied: (u32, u32),
+    /// The next object of the same origin, in another instance.
+    pub(crate) next_same_origin: u32,
+    /// Whether it is an instance: the objects of its composition follow it.
+    pub(crate) instance: bool,
+}
+
+/// A source a resolution needs and did not find open.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct MissingSource<'r> {
+    /// What links to it.
+    pub kind: LinkKind,
+    /// The identity of the document.
+    pub document: DocumentKey,
+    /// The path its file was last at.
+    pub hint: Option<&'r str>,
+    /// The final identity of the instance, for an instance: projected empty.
+    pub instance: Option<StableId>,
+}
+
+/// A source missing, as stored.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MissingEntry {
+    pub(crate) kind: LinkKind,
+    pub(crate) document: DocumentKey,
+    pub(crate) hint: Option<Span>,
+    pub(crate) instance: Option<StableId>,
+}
+
+/// An object of a resolution.
+#[derive(Clone, Copy)]
+pub struct ResolvedObject<'r> {
+    resolution: &'r Resolution,
+    entry: &'r ObjectEntry,
+}
+
+impl<'r> ResolvedObject<'r> {
+    /// Its final identity: its own for an object of a document resolved or included, the one
+    /// derived from its chain of instances for an object of a composition.
+    pub fn id(&self) -> StableId {
+        self.entry.id
+    }
+
+    /// The final identity of its parent; `None` for a root.
+    pub fn parent(&self) -> Option<StableId> {
+        self.resolution
+            .objects
+            .get(self.entry.parent as usize)
+            .map(|parent| parent.id)
+    }
+
+    /// The rank of its parent in the resolution; `None` for a root.
+    pub fn parent_index(&self) -> Option<u32> {
+        (self.entry.parent != NONE).then_some(self.entry.parent)
+    }
+
+    /// The document its origin lies in.
+    pub fn document(&self) -> DocumentKey {
+        self.resolution
+            .documents
+            .get(self.entry.document as usize)
+            .copied()
+            .unwrap_or(DocumentKey(StableId::from_bits(0)))
+    }
+
+    /// Its origin: its object in that document.
+    pub fn origin(&self) -> ObjectSlot {
+        self.entry.origin
+    }
+
+    /// The identity of its origin in that document.
+    pub fn origin_id(&self) -> StableId {
+        self.entry.origin_id
+    }
+
+    /// The chain of instances it is seen through: their origin identities, the outermost
+    /// first; empty for an object of a document resolved or included.
+    pub fn chain(&self) -> &'r [StableId] {
+        self.resolution.chain(self.entry.chain)
+    }
+
+    /// Whether it is an instance: the objects of its composition follow it.
+    pub fn is_instance(&self) -> bool {
+        self.entry.instance
+    }
+
+    /// The overrides that reach it, the weakest first, whatever their state.
+    pub fn overrides(&self) -> impl Iterator<Item = OverrideView<'r>> + 'r {
+        let resolution = self.resolution;
+        resolution
+            .applied_range(self.entry.applied)
+            .iter()
+            .filter_map(move |&at| resolution.view(at))
+    }
+}
+
+/// The buffers a writing of values works in, kept by the caller from one value to the next:
+/// a second writing of the same types allocates nothing.
+#[derive(Default)]
+pub struct ValueScratch {
+    marks: TypeMarks,
+    /// The types of an object, and whether each is there.
+    keys: Vec<(ComponentKey, bool)>,
+    hash: HashBuffers,
+}
+
+impl ValueScratch {
+    /// Empty buffers.
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+/// What is known of each type: whether its values can hold a reference.
+#[derive(Default)]
+struct TypeMarks {
+    seen: Vec<&'static TypeDesc>,
+    holds: Vec<u8>,
+}
+
+/// The buffers of the fingerprint of an object.
+#[derive(Default)]
+struct HashBuffers {
+    /// One value per type, written again for each object.
+    values: Vec<Option<Box<dyn Reflect>>>,
+    /// The canonical text of the object.
+    tree: SourceTree,
+    writer: ComponentWriter,
+    /// The final identities its values refer to, by number.
+    refs: Vec<StableId>,
+    ref_numbers: FastMap<StableId, u32>,
+}
+
+impl TypeMarks {
+    /// Whether the values of `key`, of descriptor `desc`, can hold a reference.
+    fn holds(&mut self, key: ComponentKey, desc: &'static TypeDesc) -> bool {
+        let index = usize::from(key.raw());
+        if self.holds.len() <= index {
+            self.holds.resize(index + 1, UNKNOWN);
+        }
+        match self.holds.get(index).copied() {
+            Some(YES) => true,
+            Some(NO) => false,
+            _ => {
+                let found = holds_references(desc, &mut self.seen);
+                if let Some(mark) = self.holds.get_mut(index) {
+                    *mark = if found { YES } else { NO };
+                }
+                found
+            }
+        }
+    }
+}
+
+/// The resolved form of a document. Its buffers keep their capacity from one resolution to
+/// the next.
+#[derive(Default)]
+pub struct Resolution {
+    /// The documents it reads: the one resolved first, then each source and inclusion.
+    pub(crate) documents: Vec<DocumentKey>,
+    pub(crate) document_index: FastMap<StableId, u32>,
+    pub(crate) objects: Vec<ObjectEntry>,
+    pub(crate) chains: Vec<StableId>,
+    pub(crate) overrides: Vec<OverrideEntry>,
+    pub(crate) applied: Vec<u32>,
+    pub(crate) by_id: FastMap<StableId, u32>,
+    /// The last object met of each origin (document, identity): the others follow it.
+    pub(crate) by_origin: FastMap<(u32, StableId), u32>,
+    /// The texts of the overrides and of the hints, end to end.
+    pub(crate) texts: String,
+    pub(crate) missing: Vec<MissingEntry>,
+    pub(crate) deferred: Vec<StableId>,
+    pub(crate) remarks: Remarks,
+    /// The decoded values of the overrides, one column per type.
+    pub(crate) values: Vec<Option<Box<dyn DetachedColumn>>>,
+    /// The identities the decoded values refer to, by number.
+    pub(crate) value_refs: Vec<StableId>,
+    pub(crate) value_ref_numbers: FastMap<StableId, u32>,
+    /// The objects whose final identity another object already had.
+    pub(crate) collisions: u32,
+    /// The steps of the walks that the tests count.
+    #[cfg(test)]
+    pub(crate) steps: core::cell::Cell<u64>,
+}
+
+impl Resolution {
+    /// An empty resolution.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Empties the resolution, keeping its capacity.
+    pub fn clear(&mut self) {
+        self.documents.clear();
+        self.document_index.clear();
+        self.objects.clear();
+        self.chains.clear();
+        self.overrides.clear();
+        self.applied.clear();
+        self.by_id.clear();
+        self.by_origin.clear();
+        self.texts.clear();
+        self.missing.clear();
+        self.deferred.clear();
+        self.remarks.clear();
+        for column in self.values.iter_mut().flatten() {
+            column.clear();
+        }
+        self.value_refs.clear();
+        self.value_ref_numbers.clear();
+        self.collisions = 0;
+    }
+
+    /// The count of objects.
+    pub fn len(&self) -> usize {
+        self.objects.len()
+    }
+
+    /// Whether the resolution holds no object.
+    pub fn is_empty(&self) -> bool {
+        self.objects.is_empty()
+    }
+
+    /// The object at `index`.
+    pub fn object(&self, index: u32) -> Option<ResolvedObject<'_>> {
+        self.objects
+            .get(index as usize)
+            .map(|entry| ResolvedObject {
+                resolution: self,
+                entry,
+            })
+    }
+
+    /// The objects, parents before their children.
+    pub fn objects(&self) -> impl Iterator<Item = ResolvedObject<'_>> + '_ {
+        self.objects.iter().map(move |entry| ResolvedObject {
+            resolution: self,
+            entry,
+        })
+    }
+
+    /// The rank of the object of final identity `id`.
+    pub fn find(&self, id: StableId) -> Option<u32> {
+        self.by_id.get(&id).copied()
+    }
+
+    /// The documents it reads: the one resolved first, then each source and inclusion, in
+    /// the order they were met. Its dependencies.
+    pub fn documents(&self) -> &[DocumentKey] {
+        &self.documents
+    }
+
+    /// The sources needed and not found open: their instances are projected empty.
+    pub fn missing(&self) -> impl Iterator<Item = MissingSource<'_>> + '_ {
+        self.missing.iter().map(move |missing| MissingSource {
+            kind: missing.kind,
+            document: missing.document,
+            hint: missing.hint.map(|span| self.text(span)),
+            instance: missing.instance,
+        })
+    }
+
+    /// The deferred objects skipped, with everything under them, by final identity.
+    pub fn deferred(&self) -> &[StableId] {
+        &self.deferred
+    }
+
+    /// Every override met, in the order met.
+    pub fn overrides(&self) -> impl Iterator<Item = OverrideView<'_>> + '_ {
+        (0..self.overrides.len()).filter_map(move |at| self.view(at as u32))
+    }
+
+    /// The overrides kept that do not apply because their target is gone.
+    pub fn orphaned(&self) -> impl Iterator<Item = OverrideView<'_>> + '_ {
+        self.overrides()
+            .filter(|view| matches!(view.state, OverrideState::Orphaned(_)))
+    }
+
+    /// What the resolution says: overrides orphaned, sources missing, settings ignored.
+    pub fn remarks(&self) -> &Remarks {
+        &self.remarks
+    }
+
+    /// The objects whose final identity another object already had.
+    pub fn collisions(&self) -> u32 {
+        self.collisions
+    }
+
+    /// The objects of the resolution whose origin is the object `origin` of the document
+    /// `document`: one per instance that sees it. What a change of a source touches, found
+    /// without a walk.
+    pub fn affected(&self, document: DocumentKey, origin: StableId) -> Affected<'_> {
+        let next = self
+            .document_index
+            .get(&document.0)
+            .and_then(|&at| self.by_origin.get(&(at, origin)))
+            .copied()
+            .unwrap_or(NONE);
+        Affected {
+            resolution: self,
+            next,
+        }
+    }
+
+    /// The name of the object at `index`, from its origin.
+    pub fn name<'s>(&self, index: u32, sources: &'s dyn CompositionSources) -> Option<&'s str> {
+        let entry = self.objects.get(index as usize)?;
+        let document = sources.document(*self.documents.get(entry.document as usize)?)?;
+        document.name(entry.origin)
+    }
+
+    /// Calls `each` with the types of the components of the object at `index`: those of its
+    /// origin, less the ones overrides remove, then the ones they add.
+    pub fn each_component(
+        &self,
+        index: u32,
+        sources: &dyn CompositionSources,
+        scratch: &mut ValueScratch,
+        each: &mut dyn FnMut(ComponentKey),
+    ) -> Result<(), ComposeError> {
+        let (_, document) = self.entry_and_document(index, sources)?;
+        let Some(entry) = self.objects.get(index as usize) else {
+            return Ok(());
+        };
+        self.presence(entry, document, &mut scratch.keys);
+        for &(key, present) in &scratch.keys {
+            if present {
+                each(key);
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes into `out` the value of the component `key` of the object at `index`: its
+    /// origin's, or the one an override adds, then the fields its overrides set, from the
+    /// weakest to the strongest. Each reference it holds names the final identity of its
+    /// target, given to `ids` for a handle: a value of a composition naming an object of its
+    /// own document names, from an instance, that object in the same instance. `out` is a
+    /// value of the type of `key`. Whether the object has the component.
+    pub fn write_component(
+        &self,
+        index: u32,
+        key: ComponentKey,
+        sources: &dyn CompositionSources,
+        scratch: &mut ValueScratch,
+        out: &mut dyn Reflect,
+        ids: &mut dyn EntityIds,
+    ) -> Result<bool, ComposeError> {
+        let (entry, document) = self.entry_and_document(index, sources)?;
+        self.write_value(entry, document, key, &mut scratch.marks, out, ids)
+    }
+
+    /// Writes the value of the component `key` of `entry`, whose origin lies in `document`.
+    fn write_value(
+        &self,
+        entry: &ObjectEntry,
+        document: &Document,
+        key: ComponentKey,
+        marks: &mut TypeMarks,
+        out: &mut dyn Reflect,
+        ids: &mut dyn EntityIds,
+    ) -> Result<bool, ComposeError> {
+        let chain = self.chain(entry.chain);
+        let applied = self.applied_range(entry.applied);
+        // The value the fields apply to: the origin's, or the last one added; the fields set
+        // before a stronger addition or removal are replaced with it.
+        let mut base = document.component(entry.origin, key).map(|_| None);
+        let mut fields_from = 0;
+        for (rank, &at) in applied.iter().enumerate() {
+            let Some(found) = self.applying(at, key) else {
+                continue;
+            };
+            match found.kind {
+                OverrideKind::RemoveComponent => {
+                    base = None;
+                    fields_from = rank + 1;
+                }
+                OverrideKind::AddComponent => {
+                    base = Some(Some(found.row));
+                    fields_from = rank + 1;
+                }
+                _ => {}
+            }
+        }
+        let Some(base) = base else {
+            return Ok(false);
+        };
+        let holds = marks.holds(key, out.type_desc());
+        match base {
+            None => {
+                let value = document
+                    .component(entry.origin, key)
+                    .ok_or(ComposeError::Stale(entry.id))?;
+                copy_value(out, value)?;
+                if holds {
+                    rewrite_references(out, &mut |handle| {
+                        let id = document
+                            .referenced(handle)
+                            .ok_or(ComposeError::ReferenceUnmapped(None))?;
+                        mapped(ids, seen_through(chain, document, id))
+                    })?;
+                }
+            }
+            Some(row) => {
+                let value = self
+                    .decoded(key, row)
+                    .ok_or(ComposeError::Stale(entry.id))?;
+                copy_value(out, value)?;
+                if holds {
+                    self.rewrite_decoded(out, chain, document, ids)?;
+                }
+            }
+        }
+        for &at in applied.get(fields_from..).unwrap_or_default() {
+            let Some(found) = self.applying(at, key) else {
+                continue;
+            };
+            if found.kind != OverrideKind::Field {
+                continue;
+            }
+            let value = self
+                .decoded(key, found.row)
+                .ok_or(ComposeError::Stale(entry.id))?;
+            let field = resolve_mut(out, &found.path)?;
+            field.set_from(resolve(value, &found.path)?)?;
+            if holds {
+                self.rewrite_decoded(field, chain, document, ids)?;
+            }
+        }
+        Ok(true)
+    }
+
+    /// Rewrites the references of a part of a decoded value, numbered by the resolution.
+    fn rewrite_decoded(
+        &self,
+        value: &mut dyn Reflect,
+        chain: &[StableId],
+        document: &Document,
+        ids: &mut dyn EntityIds,
+    ) -> Result<(), ComposeError> {
+        rewrite_references(value, &mut |handle| {
+            let id = (handle.generation() == VALUE_REFERENCE)
+                .then(|| self.value_refs.get(handle.index() as usize).copied())
+                .flatten()
+                .ok_or(ComposeError::ReferenceUnmapped(None))?;
+            mapped(ids, seen_through(chain, document, id))
+        })
+    }
+
+    /// The fingerprint of the content of the object at `index` (docs/design/scene.md §3.17):
+    /// its identity, name and parent, then each of its components, by stable name, in
+    /// canonical text, overrides applied, references by the final identity of their target.
+    /// The same content gives the same fingerprint on every machine; a cook redoes only the
+    /// objects whose fingerprint changed. Once its buffers have grown, a fingerprint allocates
+    /// only what the values themselves hold.
+    pub fn content_hash(
+        &self,
+        index: u32,
+        sources: &dyn CompositionSources,
+        types: &FrozenTypes,
+        scratch: &mut ValueScratch,
+    ) -> Result<ContentHash, ComposeError> {
+        let (entry, document) = self.entry_and_document(index, sources)?;
+        let ValueScratch { marks, keys, hash } = scratch;
+        self.presence(entry, document, keys);
+        keys.retain(|&(_, present)| present);
+        keys.sort_unstable_by(|(a, _), (b, _)| types.name_of(*a).cmp(types.name_of(*b)));
+        hash.tree.clear();
+        hash.refs.clear();
+        hash.ref_numbers.clear();
+        hash.tree.begin_object(entry.id);
+        if let Some(name) = document.name(entry.origin) {
+            hash.tree.push_text("name", name);
+        }
+        if let Some(parent) = self.objects.get(entry.parent as usize) {
+            let mut text = [0_u8; t3dd_base::STABLE_ID_TEXT_BYTES];
+            parent.id.write_text(&mut text);
+            hash.tree
+                .push_text("parent", core::str::from_utf8(&text).unwrap_or_default());
+        }
+        for &(key, _) in keys.iter() {
+            let slot = usize::from(key.raw());
+            if hash.values.len() <= slot {
+                hash.values.resize_with(slot + 1, || None);
+            }
+            let mut value = match hash.values.get_mut(slot).and_then(Option::take) {
+                Some(value) => value,
+                None => {
+                    let make = types
+                        .decl(key)?
+                        .desc
+                        .default_value
+                        .ok_or(ComposeError::Reflect(ReflectError::NoDefault))?;
+                    make()
+                }
+            };
+            let mut refs = NumberedIds {
+                ids: &mut hash.refs,
+                numbers: &mut hash.ref_numbers,
+            };
+            let written = self
+                .write_value(entry, document, key, marks, &mut *value, &mut refs)
+                .and_then(|_| {
+                    hash.writer
+                        .write_component(&*value, &refs, &mut hash.tree)
+                        .map(|_| ())
+                        .map_err(|_| ComposeError::Stale(entry.id))
+                });
+            if let Some(kept) = hash.values.get_mut(slot) {
+                *kept = Some(value);
+            }
+            written?;
+        }
+        let mut hasher = ContentHasher::new();
+        hasher.update(hash.tree.text.as_bytes());
+        Ok(hasher.finish())
+    }
+
+    /// The types of the components of the resolution, each once, in the order of their keys,
+    /// into `out` (emptied first): with their versions and shapes, what a reader of the
+    /// resolved form checks it has the same code for.
+    pub fn types_used(
+        &self,
+        sources: &dyn CompositionSources,
+        scratch: &mut ValueScratch,
+        out: &mut Vec<ComponentKey>,
+    ) -> Result<(), ComposeError> {
+        out.clear();
+        for index in 0..self.objects.len() {
+            let index = u32::try_from(index).unwrap_or(NONE);
+            self.each_component(index, sources, scratch, &mut |key| out.push(key))?;
+        }
+        out.sort_unstable();
+        out.dedup();
+        Ok(())
+    }
+
+    /// The override at `at`, when it applies to a component of type `key`.
+    fn applying(&self, at: u32, key: ComponentKey) -> Option<&OverrideEntry> {
+        self.overrides
+            .get(at as usize)
+            .filter(|found| found.state == OverrideState::Applied && found.key == Some(key))
+    }
+
+    /// The decoded value at `row` of the column of `key`.
+    fn decoded(&self, key: ComponentKey, row: u32) -> Option<&dyn Reflect> {
+        self.values.get(usize::from(key.raw()))?.as_ref()?.row(row)
+    }
+
+    /// The types of `entry` and whether each is there, into `keys`: those of its origin, then
+    /// the ones its overrides add, each changed by the overrides in their order.
+    pub(crate) fn presence(
+        &self,
+        entry: &ObjectEntry,
+        document: &Document,
+        keys: &mut Vec<(ComponentKey, bool)>,
+    ) {
+        keys.clear();
+        keys.extend(document.component_keys(entry.origin).map(|key| (key, true)));
+        for &at in self.applied_range(entry.applied) {
+            let Some(found) = self.overrides.get(at as usize) else {
+                continue;
+            };
+            let (Some(key), OverrideState::Applied) = (found.key, found.state) else {
+                continue;
+            };
+            let present = match found.kind {
+                OverrideKind::AddComponent => true,
+                OverrideKind::RemoveComponent => false,
+                _ => continue,
+            };
+            match keys.iter_mut().find(|(known, _)| *known == key) {
+                Some(slot) => slot.1 = present,
+                None => keys.push((key, present)),
+            }
+        }
+    }
+
+    fn entry_and_document<'s>(
+        &self,
+        index: u32,
+        sources: &'s dyn CompositionSources,
+    ) -> Result<(&ObjectEntry, &'s Document), ComposeError> {
+        let entry = self
+            .objects
+            .get(index as usize)
+            .ok_or(ComposeError::NoSuchObject(index))?;
+        let key = self
+            .documents
+            .get(entry.document as usize)
+            .copied()
+            .ok_or(ComposeError::Stale(entry.id))?;
+        let document = sources
+            .document(key)
+            .ok_or(ComposeError::DocumentNotFound(key))?;
+        Ok((entry, document))
+    }
+
+    pub(crate) fn chain(&self, (start, end): (u32, u32)) -> &[StableId] {
+        self.chains
+            .get(start as usize..end as usize)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn applied_range(&self, (start, end): (u32, u32)) -> &[u32] {
+        self.applied
+            .get(start as usize..end as usize)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn text(&self, span: Span) -> &str {
+        self.texts
+            .get(span.start as usize..span.end as usize)
+            .unwrap_or_default()
+    }
+
+    /// Stores a text; its span.
+    pub(crate) fn store(&mut self, text: &str) -> Span {
+        let start = u32::try_from(self.texts.len()).unwrap_or(u32::MAX);
+        self.texts.push_str(text);
+        Span {
+            start,
+            end: u32::try_from(self.texts.len()).unwrap_or(u32::MAX),
+        }
+    }
+
+    pub(crate) fn view(&self, at: u32) -> Option<OverrideView<'_>> {
+        let found = self.overrides.get(at as usize)?;
+        Some(OverrideView {
+            owner: self.objects.get(found.owner as usize)?.id,
+            document: *self.documents.get(found.document as usize)?,
+            from_variant: found.variant,
+            target: self.text(found.target),
+            target_id: found.target_id,
+            component: self.text(found.component),
+            field: self.text(found.field),
+            kind: found.kind,
+            state: found.state,
+        })
+    }
+
+    /// Counts one step of a walk, for the tests.
+    #[inline]
+    fn step(&self) {
+        #[cfg(test)]
+        self.steps.set(self.steps.get() + 1);
+    }
+}
+
+/// The objects of one origin, one per instance that sees it.
+pub struct Affected<'r> {
+    resolution: &'r Resolution,
+    next: u32,
+}
+
+impl Iterator for Affected<'_> {
+    type Item = u32;
+
+    fn next(&mut self) -> Option<u32> {
+        let at = self.next;
+        let entry = self.resolution.objects.get(at as usize)?;
+        self.resolution.step();
+        self.next = entry.next_same_origin;
+        Some(at)
+    }
+}
+
+/// The final identity of the object `id` a value of `document` names, seen through `chain`:
+/// an object of the same document is seen in the same instance; any other stays itself.
+fn seen_through(chain: &[StableId], document: &Document, id: StableId) -> StableId {
+    if chain.is_empty() || document.find(id).is_none() {
+        id
+    } else {
+        derived_id(chain, id)
+    }
+}
+
+/// The handle `ids` gives for `id`.
+fn mapped(ids: &mut dyn EntityIds, id: StableId) -> Result<RawHandle, ComposeError> {
+    ids.handle_of(id)
+        .ok_or(ComposeError::ReferenceUnmapped(Some(id)))
+}
+
+/// A numbering of identities, both ways: those the decoded values of the overrides refer
+/// to, or those of the values of an object being fingerprinted.
+pub(crate) struct NumberedIds<'a> {
+    pub(crate) ids: &'a mut Vec<StableId>,
+    pub(crate) numbers: &'a mut FastMap<StableId, u32>,
+}
+
+impl EntityIds for NumberedIds<'_> {
+    fn handle_of(&mut self, id: StableId) -> Option<RawHandle> {
+        let next = u32::try_from(self.ids.len()).ok()?;
+        let number = *self.numbers.entry(id).or_insert(next);
+        if number == next {
+            self.ids.push(id);
+        }
+        Some(RawHandle::new(number, VALUE_REFERENCE))
+    }
+
+    fn id_of(&self, handle: RawHandle) -> Option<StableId> {
+        (handle.generation() == VALUE_REFERENCE)
+            .then(|| self.ids.get(handle.index() as usize).copied())
+            .flatten()
+    }
+}
