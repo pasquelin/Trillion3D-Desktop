@@ -11,7 +11,7 @@ use core::sync::atomic::Ordering;
 use std::borrow::Cow;
 
 use serde_json::Value;
-use t3dd_reflect::{FieldFlags, Reflect, ValueToSerde, value_as, value_as_mut};
+use t3dd_reflect::{FieldFlags, ValueToSerde, value_as};
 
 use crate::codes;
 use crate::context::{CallSite, ControlCtx, DestroyCtx, EditCtx, ObserveCtx, with_resource_mut};
@@ -270,10 +270,9 @@ impl Registry {
 /// The check of the scopes of a batch: every step, against the grants of the caller.
 pub(crate) fn check_batch(
     registry: &Registry,
-    raw: &dyn Reflect,
+    args: &BatchArgs,
     grants: Grants,
 ) -> Result<bool, CommandError> {
-    let args = value_as::<BatchArgs>(raw).ok_or_else(crate::gate::internal)?;
     let max = LiveSettings::get(&registry.live.batch_max_steps);
     if args.steps.len() > usize::try_from(max).unwrap_or(usize::MAX) {
         return Err(CommandError::new(
@@ -349,11 +348,10 @@ fn at_step(number: usize, error: &CommandError) -> CommandError {
 
 /// `command.run_batch`, at the boundary of its track.
 pub(crate) fn run_batch(
-    raw: &dyn Reflect,
-    out: &mut dyn Reflect,
+    args: &BatchArgs,
+    out: &mut BatchResult,
     ctx: &mut EditCtx<'_>,
 ) -> HandlerResult {
-    let args = value_as::<BatchArgs>(raw).ok_or_else(crate::gate::internal)?;
     let registry = ctx.site.registry;
     let batch = BatchId(registry.counters.groups.fetch_add(1, Ordering::Relaxed) + 1);
     let scope = StepScope {
@@ -411,7 +409,7 @@ pub(crate) fn run_batch(
             }
         }
     }
-    *value_as_mut::<BatchResult>(out).ok_or_else(crate::gate::internal)? = report;
+    *out = report;
     Ok(Applied::Done)
 }
 

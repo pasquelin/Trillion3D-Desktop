@@ -119,13 +119,7 @@ mod declared {
         example(args = "{\"domain\":\"job\"}"),
         idempotent,
     )]
-    fn command_list(
-        raw: &ListArgs,
-        out: &mut ListResult,
-        ctx: &mut ObserveCtx<'_>,
-    ) -> HandlerResult {
-        let args = raw;
-        let ctx: &ObserveCtx<'_> = ctx;
+    fn command_list(args: &ListArgs, out: &mut ListResult, ctx: &ObserveCtx<'_>) -> HandlerResult {
         let registry = ctx.registry();
         let limit = page_limit(
             args.limit,
@@ -236,11 +230,10 @@ mod declared {
         example(args = "{\"query\":\"undo the last edit\"}"),
     )]
     fn command_search(
-        raw: &SearchArgs,
-        out: &mut SearchResult,
+        args: &SearchArgs,
+        page: &mut SearchResult,
         ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
-        let args = raw;
         let registry = ctx.registry();
         let limit = page_limit(
             args.limit,
@@ -250,7 +243,6 @@ mod declared {
         let hits = registry
             .search
             .search(&args.query, usize::try_from(limit).unwrap_or(usize::MAX));
-        let page = out;
         for hit in hits {
             if let Some(command) = registry.commands.get(hit.rank) {
                 page.hits.push(SearchHit {
@@ -287,11 +279,10 @@ mod declared {
         example(args = "{\"name\":\"command.list\"}"),
     )]
     fn command_describe(
-        raw: &NameArgs,
+        args: &NameArgs,
         out: &mut JsonText,
         ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
-        let args = raw;
         let bytes = ctx.registry().describe(&args.name)?;
         out.json = String::from_utf8_lossy(bytes).into_owned();
         Ok(Applied::Done)
@@ -341,14 +332,12 @@ mod declared {
         example(args = "{\"format\":\"index\",\"fingerprint_only\":true}"),
     )]
     fn command_get_catalog(
-        raw: &CatalogArgs,
-        out: &mut CatalogResult,
+        args: &CatalogArgs,
+        page: &mut CatalogResult,
         ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
-        let args = raw;
         let registry = ctx.registry();
         let catalog = registry.catalog();
-        let page = out;
         page.fingerprint = catalog.fingerprint.to_string();
         page.api_level = crate::catalog::API_LEVEL;
         page.texts = if catalog.texts { "present" } else { "absent" }.to_owned();
@@ -385,13 +374,12 @@ mod declared {
     #[command(name = "command.status", effect = observe, phase = immediate, example(args = "{}"))]
     fn command_status(
         _raw: &NoArgs,
-        out: &mut StatusResult,
+        page: &mut StatusResult,
         ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
         use core::sync::atomic::Ordering;
         let registry = ctx.registry();
         let now = registry.clock.now().0;
-        let page = out;
         page.catalog_builds = registry.catalog_builds();
         page.deferred_by_budget = registry.counters.deferred_by_budget.load(Ordering::Relaxed);
         page.slow_commands = registry.counters.slow_commands.load(Ordering::Relaxed);
@@ -430,11 +418,10 @@ mod declared {
     )]
     fn command_time_base_list(
         _raw: &NoArgs,
-        out: &mut TimeBaseList,
+        page: &mut TimeBaseList,
         ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
         let registry = ctx.registry();
-        let page = out;
         for base in registry.time_bases() {
             page.bases.push(TimeBaseEntry {
                 name: base.name().0.as_str().to_owned(),
@@ -479,12 +466,11 @@ mod declared {
     #[command(name = "session.info", effect = observe, phase = immediate, example(args = "{}"))]
     fn session_info(
         _raw: &NoArgs,
-        out: &mut SessionInfo,
+        page: &mut SessionInfo,
         ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
         let registry = ctx.registry();
         let host = registry.host();
-        let page = out;
         page.host = host.kind.as_str().to_owned();
         page.profile = host.profile.as_str().to_owned();
         page.output = host.output.as_str().to_owned();
@@ -544,11 +530,10 @@ mod declared {
         example(args = "{}"),
     )]
     fn session_list_calls(
-        raw: &CallsArgs,
-        out: &mut CallList,
+        args: &CallsArgs,
+        page: &mut CallList,
         ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
-        let args = raw;
         let track = track_of(args.track);
         let registry = ctx.registry();
         let limit = page_limit(
@@ -562,7 +547,6 @@ mod declared {
             args.from.unwrap_or(0),
             usize::try_from(limit).unwrap_or(usize::MAX),
         );
-        let page = out;
         page.next = read.next;
         page.missed = read.missed;
         for call in read.calls {
@@ -680,8 +664,7 @@ mod declared {
         phase = immediate,
         example(args = "{\"id\":\"0v1\",\"wait_ms\":500}"),
     )]
-    fn job_wait(raw: &JobArgs, out: &mut JobReport, ctx: &mut ObserveCtx<'_>) -> HandlerResult {
-        let args = raw;
+    fn job_wait(args: &JobArgs, out: &mut JobReport, ctx: &mut ObserveCtx<'_>) -> HandlerResult {
         let id = job_id(&args.id)?;
         let registry = ctx.site.registry;
         let info = registry.job_info(id).ok_or_else(crate::jobs::unknown_job)?;
@@ -855,8 +838,7 @@ mod declared {
         phase = immediate,
         example(args = "{\"resumable\":true}"),
     )]
-    fn job_list(raw: &JobListArgs, out: &mut JobList, ctx: &mut ObserveCtx<'_>) -> HandlerResult {
-        let args = raw;
+    fn job_list(args: &JobListArgs, page: &mut JobList, ctx: &mut ObserveCtx<'_>) -> HandlerResult {
         let resumable = args.resumable;
         let registry = ctx.site.registry;
         // The files first: on a thread of a frame, the call goes on as a job.
@@ -891,7 +873,6 @@ mod declared {
             });
         let limit = usize::try_from(LiveSettings::get(&registry.live.list_limit)).unwrap_or(0);
         let start = usize::try_from(args.cursor).unwrap_or(usize::MAX);
-        let page = out;
         for (rank, report) in reports.enumerate().skip(start) {
             if page.jobs.len() >= limit {
                 page.next_cursor = u32::try_from(rank).unwrap_or(u32::MAX);
@@ -931,10 +912,9 @@ mod declared {
     )]
     fn event_list_topics(
         _raw: &NoArgs,
-        out: &mut TopicList,
+        page: &mut TopicList,
         ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
-        let page = out;
         for (decl, subscribers) in ctx.registry().topic_decls() {
             page.topics.push(TopicEntry {
                 name: decl.name.to_owned(),
@@ -1011,8 +991,11 @@ mod declared {
         phase = immediate,
         example(args = "{\"topics\":[\"job.finished\"]}"),
     )]
-    fn event_read(raw: &EventArgs, out: &mut EventPage, ctx: &mut ObserveCtx<'_>) -> HandlerResult {
-        let args = raw;
+    fn event_read(
+        args: &EventArgs,
+        out: &mut EventPage,
+        ctx: &mut ObserveCtx<'_>,
+    ) -> HandlerResult {
         let registry = ctx.site.registry;
         let limit = usize::try_from(page_limit(
             args.limit,
@@ -1353,14 +1336,13 @@ mod declared {
         DocumentId::parse(text).map_err(|_| unknown_document())
     }
 
-    /// Writes into `out` the steps of the document of `raw`, every one or only `wanted`.
+    /// Writes into `page` the steps of the document of `args`, every one or only `wanted`.
     fn history_steps(
-        raw: &HistoryArgs,
-        out: &mut HistoryPage,
+        args: &HistoryArgs,
+        page: &mut HistoryPage,
         ctx: &mut ObserveCtx<'_>,
         wanted: Option<u64>,
     ) -> Result<(), CommandError> {
-        let args = raw;
         let document = document_of(&args.document)?;
         let registry = ctx.registry();
         let limit = usize::try_from(page_limit(
@@ -1377,7 +1359,6 @@ mod declared {
             .and_then(|steps| steps.store())
             .ok_or_else(unknown_document)?;
         let (list, applied) = steps.steps(document).ok_or_else(unknown_document)?;
-        let page = out;
         for (rank, step) in list.iter().enumerate() {
             if let Some(wanted) = wanted {
                 if step.number.0 != wanted {
@@ -1431,8 +1412,8 @@ mod declared {
     }
 
     fn history_edit(
-        raw: &HistoryArgs,
-        out: &mut HistoryPage,
+        args: &HistoryArgs,
+        page: &mut HistoryPage,
         ctx: &mut EditCtx<'_>,
         nothing: t3dd_base::ErrorCode,
         act: fn(
@@ -1443,7 +1424,6 @@ mod declared {
             t3dd_base::TickIndex,
         ) -> Result<crate::history::HistoryOutcome, CommandError>,
     ) -> HandlerResult {
-        let args = raw;
         let document = document_of(&args.document)?;
         let tick = ctx.site.tick;
         let EditCtx { world, steps, .. } = ctx;
@@ -1467,7 +1447,6 @@ mod declared {
                 outcome.revision,
             );
         }
-        let page = out;
         page.revision = outcome.revision.0;
         page.bytes = outcome.bytes;
         page.steps = outcome
@@ -1645,11 +1624,10 @@ mod declared {
     /// Open a gesture: the edits of its source until it closes make one step.
     #[command(name = "gesture.open", effect = control, example(args = "{\"label\":\"drag\"}"))]
     fn gesture_open(
-        raw: &GestureArgs,
+        args: &GestureArgs,
         out: &mut GestureList,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
-        let args = raw;
         let document = args.document.as_deref().map(document_of).transpose()?;
         let registry = ctx.site.registry;
         let now = registry.clock.now().0;
@@ -1751,15 +1729,14 @@ mod declared {
         }
     }
 
-    // `gesture.list`: read at once, from what node 1 of the track published.
     /// List the gestures open on a track: number, document, source, age, command.
     #[command(name = "gesture.list", effect = observe, phase = immediate, example(args = "{}"))]
     fn gesture_list(
-        raw: &GestureListArgs,
+        args: &GestureListArgs,
         out: &mut GestureList,
         ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
-        let args = raw;
+        // Read at once, from what node 1 of the track published.
         let document = args.document.as_deref().map(document_of).transpose()?;
         let track = track_of(args.track);
         let registry = ctx.registry();
@@ -1854,11 +1831,10 @@ mod declared {
         errors(codes::UNKNOWN_COPY),
     )]
     fn backup_restore(
-        raw: &BackupArgs,
+        args: &BackupArgs,
         out: &mut BackupList,
         ctx: &mut PersistCtx<'_>,
     ) -> HandlerResult {
-        let args = raw;
         let path = path_of(&args.path)?;
         let copies = copies_newest_first(&mut ctx.files()?, &path)?;
         let rank = usize::try_from(args.copy.max(1) - 1).unwrap_or(usize::MAX);
@@ -1928,11 +1904,10 @@ mod declared {
         errors(codes::WRITE_TORN),
     )]
     fn pending_resume(
-        raw: &PendingArgs,
+        args: &PendingArgs,
         out: &mut PendingList,
         ctx: &mut PersistCtx<'_>,
     ) -> HandlerResult {
-        let args = raw;
         let registry = ctx.site.registry;
         let outcomes = persist::resume(
             &mut ctx.files()?,
@@ -2108,11 +2083,10 @@ mod declared {
         errors(codes::UNKNOWN_PLAYER),
     )]
     fn play_binding_set(
-        raw: &PlayArgs,
+        args: &PlayArgs,
         out: &mut PlayerList,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
-        let args = raw;
         let track = track_of(args.track);
         let player = PlayerId::from_raw(args.player);
         let registry = ctx.site.registry;
@@ -2150,7 +2124,7 @@ mod declared {
     #[command(name = "play.binding.get", effect = observe, phase = immediate, example(args = "{}"))]
     fn play_binding_get(
         raw: &PlayArgs,
-        out: &mut PlayerList,
+        page: &mut PlayerList,
         ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
         let track = track_of(raw.track);
@@ -2165,7 +2139,6 @@ mod declared {
         let removed = registry
             .track(track)
             .is_some_and(|inbound| inbound.players.knows(player) == PlayerKnown::Removed);
-        let page = out;
         page.player = player.to_raw();
         page.removed = removed;
         Ok(Applied::Done)
@@ -2318,7 +2291,6 @@ mod declared {
         plan_by_name(args)
     }
 
-    // `command.call` never reaches a handler: the gate unwraps it.
     /// Call a command by its name, with its arguments: the envelope of that command.
     #[command(
         name = "command.call",
@@ -2332,17 +2304,31 @@ mod declared {
         _out: &mut NoResult,
         _ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
+        // `command.call` never reaches a handler: the gate unwraps it.
         Err(crate::gate::internal())
     }
 
     /// `command.call` takes the scopes of the command it names, checked when the gate runs it.
     fn check_call_by_name(
         _registry: &Registry,
-        _raw: &dyn Reflect,
+        _raw: &crate::batch::CallByNameArgs,
         _grants: crate::endpoint::Grants,
     ) -> Result<bool, CommandError> {
         Ok(false)
     }
+
+    // The gate and the batch know `command.call` and `command.run_batch` by the names of
+    // `batch.rs`: the declarations above carry the same, or the crate does not build.
+    const _: () = assert!(
+        t3dd_base::same_text(
+            CallByNameUnwrappedCommand::REF.name.as_bytes(),
+            crate::batch::CALL_BY_NAME.as_bytes(),
+        ) && t3dd_base::same_text(
+            ApplyBatchCommand::REF.name.as_bytes(),
+            crate::batch::RUN_BATCH.as_bytes(),
+        ),
+        "the names of command.call and command.run_batch differ from those of batch.rs",
+    );
 
     /// The names of the reads that node 1 plays, not node 2: they read the history, which node 1
     /// holds.

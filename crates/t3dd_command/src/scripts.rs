@@ -7,7 +7,7 @@ use core::sync::atomic::Ordering;
 use std::sync::Mutex;
 
 use t3dd_base::TickIndex;
-use t3dd_reflect::{FieldFlags, NumericRange, Reflect, value_as, value_as_mut};
+use t3dd_reflect::{FieldFlags, NumericRange, Reflect, value_as};
 
 use crate::codes;
 use crate::context::{JobCtx, ObserveCtx, PersistCtx};
@@ -226,10 +226,9 @@ fn replay_grants(
 /// the grants of the caller; a script named by a path is checked line by line when it runs.
 pub(crate) fn check_script(
     registry: &Registry,
-    raw: &dyn Reflect,
+    args: &ScriptRunArgs,
     grants: Grants,
 ) -> Result<bool, CommandError> {
-    let args = value_as::<ScriptRunArgs>(raw).ok_or_else(crate::gate::internal)?;
     if args.script.is_empty() {
         if args.path.is_empty() {
             return Err(built(
@@ -256,11 +255,10 @@ pub(crate) fn check_script(
 
 /// `script.run`: one step of the replay.
 pub(crate) fn script_run(
-    raw: &dyn Reflect,
-    out: &mut dyn Reflect,
+    args: &ScriptRunArgs,
+    out: &mut ScriptReport,
     ctx: &mut JobCtx<'_>,
 ) -> Result<JobStep, CommandError> {
-    let args = value_as::<ScriptRunArgs>(raw).ok_or_else(crate::gate::internal)?;
     let registry = ctx.registry;
     let job = ctx.job();
     let caller = ctx.caller_grants();
@@ -357,7 +355,7 @@ pub(crate) fn script_run(
         differs: state.run.differs(),
         unchecked_checkpoints: state.unchecked,
     };
-    *value_as_mut::<ScriptReport>(out).ok_or_else(crate::gate::internal)? = report;
+    *out = report;
     Ok(JobStep::Done)
 }
 
@@ -395,10 +393,9 @@ reflected_struct! {
 /// path.
 pub(crate) fn check_export(
     registry: &Registry,
-    raw: &dyn Reflect,
+    args: &ExportArgs,
     grants: Grants,
 ) -> Result<bool, CommandError> {
-    let args = value_as::<ExportArgs>(raw).ok_or_else(crate::gate::internal)?;
     let confirm = registry.admit_class(crate::decl::Effect::Observe, grants)?;
     if args.path.is_some() {
         return Ok(confirm | registry.admit_class(crate::decl::Effect::Persist, grants)?);
@@ -409,11 +406,10 @@ pub(crate) fn check_export(
 /// `session.export_script`: on the caller's thread, which holds the journal of its
 /// arguments; a path is written by a job.
 pub(crate) fn export_script(
-    raw: &dyn Reflect,
-    out: &mut dyn Reflect,
+    args: &ExportArgs,
+    result: &mut ExportResult,
     ctx: &mut ObserveCtx<'_>,
 ) -> HandlerResult {
-    let args = value_as::<ExportArgs>(raw).ok_or_else(crate::gate::internal)?;
     let track = args
         .track
         .and_then(|track| u16::try_from(track).ok())
@@ -427,7 +423,6 @@ pub(crate) fn export_script(
     })?;
     let seed = (registry.host.session_seed, 0);
     let (script, lost) = registry.export_script(source, track, seed, (args.from, args.to))?;
-    let result = value_as_mut::<ExportResult>(out).ok_or_else(crate::gate::internal)?;
     result.lost_calls = lost;
     let Some(path) = &args.path else {
         result.script = script.to_text();
