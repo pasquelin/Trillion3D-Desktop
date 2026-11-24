@@ -5,17 +5,9 @@
 
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::{Enabled, QueryState};
-use t3dd_ecs::{ComponentKey, EcsError, EntityHandle, World};
+use t3dd_ecs::{EcsError, EntityHandle, World};
 
-use crate::support::{Bundle, Moving, Outcome, Position, Velocity, executed, step, world};
-
-/// The rows of the type of `key` changed after `since`.
-fn changed(world: &World, key: ComponentKey, since: u64) -> Result<u64, EcsError> {
-    Ok(world
-        .changed_rows(key, WorldVersion(since))
-        .for_each(&mut |_, _| {})?
-        .rows_read)
-}
+use crate::support::{Bundle, Moving, Outcome, Position, Velocity, changed, executed, step, world};
 
 /// A world of `count` entities with a position and a velocity, those of an even rank moving
 /// at 1, the others still, made out of a step at version 0; then a step opened at 10.

@@ -1,168 +1,50 @@
-//! The types and the worlds the tests of the lot L4 share: components written by hand, as the
-//! derivation will write them.
+//! The types and the worlds the tests of the lot L4 share: their reflection derived, their
+//! declarations written by hand, as the derivation of `Component` will write them.
 
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::{
-    BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentSet, EcsError,
-    EcsFacts, EcsRules, FrozenTypes, GroupKey, Role, Tracking, TypeRegistry, World,
+    BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentKey,
+    ComponentSet, EcsError, EcsFacts, EcsRules, FrozenTypes, GroupKey, Role, Tracking,
+    TypeRegistry, World,
 };
-use t3dd_reflect::{
-    FieldDesc, Reflect, ReflectError, Reflected, TypeDesc, ValueKind, ValueVisitor, boxed_default,
-    value_as, visit_composite,
-};
+use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
 
 /// The result of a test that may fail on an error of the world.
 pub type Outcome = Result<(), Box<dyn std::error::Error>>;
 
-/// A structure of `f32` fields, reflected by hand.
-macro_rules! float_struct {
-    ($ty:ident, $name:literal, $fields:ident, [$($field:ident),+]) => {
-        #[derive(Clone, Copy, PartialEq, Debug, Default)]
-        pub struct $ty {
-            $(pub $field: f32),+
-        }
-
-        const $fields: &[FieldDesc] = &[$(FieldDesc::of::<f32>(stringify!($field))),+];
-
-        impl Reflected for $ty {
-            const VALUE_KIND: ValueKind = ValueKind::Composite;
-            const TYPE_DESC: &'static TypeDesc =
-                &TypeDesc::structure($name, 1, $fields, Some(boxed_default::<$ty>));
-
-            fn starting() -> Option<Self> {
-                Some(Self::default())
-            }
-
-            fn from_reflected(value: &dyn Reflect) -> Option<Self> {
-                value_as::<Self>(value).copied()
-            }
-        }
-
-        impl Reflect for $ty {
-            fn type_desc(&self) -> &'static TypeDesc {
-                Self::TYPE_DESC
-            }
-
-            fn field(&self, index: usize) -> Option<&dyn Reflect> {
-                [$(&self.$field as &dyn Reflect),+].get(index).copied()
-            }
-
-            fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
-                [$(&mut self.$field as &mut dyn Reflect),+].into_iter().nth(index)
-            }
-
-            fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
-                *self = *value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
-                Ok(())
-            }
-
-            fn visit(&self, visitor: &mut dyn ValueVisitor) {
-                visit_composite(self, visitor);
-            }
-        }
-    };
+/// A place.
+#[derive(Clone, Copy, PartialEq, Debug, Default, Reflect)]
+#[reflect(name = "move.position")]
+pub struct Position {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
 }
 
-/// A structure without fields, reflected by hand.
-macro_rules! unit_struct {
-    ($ty:ident, $name:literal) => {
-        #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-        pub struct $ty;
-
-        impl Reflected for $ty {
-            const VALUE_KIND: ValueKind = ValueKind::Composite;
-            const TYPE_DESC: &'static TypeDesc =
-                &TypeDesc::structure($name, 1, &[], Some(boxed_default::<$ty>));
-
-            fn starting() -> Option<Self> {
-                Some(Self)
-            }
-
-            fn from_reflected(value: &dyn Reflect) -> Option<Self> {
-                value_as::<Self>(value).copied()
-            }
-        }
-
-        impl Reflect for $ty {
-            fn type_desc(&self) -> &'static TypeDesc {
-                Self::TYPE_DESC
-            }
-
-            fn field(&self, _index: usize) -> Option<&dyn Reflect> {
-                None
-            }
-
-            fn field_mut(&mut self, _index: usize) -> Option<&mut dyn Reflect> {
-                None
-            }
-
-            fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
-                value_as::<Self>(other)
-                    .map(drop)
-                    .ok_or(ReflectError::TypeMismatch)
-            }
-
-            fn visit(&self, visitor: &mut dyn ValueVisitor) {
-                visit_composite(self, visitor);
-            }
-        }
-    };
+/// A speed.
+#[derive(Clone, Copy, PartialEq, Debug, Default, Reflect)]
+#[reflect(name = "move.velocity")]
+pub struct Velocity {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
 }
 
-float_struct!(Position, "move.position", POSITION_FIELDS, [x, y, z]);
-float_struct!(Velocity, "move.velocity", VELOCITY_FIELDS, [x, y, z]);
-unit_struct!(Moving, "move.moving");
-unit_struct!(Frozen, "move.frozen");
+/// A switch: the entity moves while it is on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
+#[reflect(name = "move.moving")]
+pub struct Moving;
+
+/// A marker, without a column.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
+#[reflect(name = "move.frozen")]
+pub struct Frozen;
 
 /// The cell of an entity, a key that groups the rows of its archetype.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
+#[reflect(name = "move.cell")]
 pub struct Cell(pub u32);
-
-const CELL_FIELDS: &[FieldDesc] = &[FieldDesc::of::<u32>("0")];
-
-impl Reflected for Cell {
-    const VALUE_KIND: ValueKind = ValueKind::Composite;
-    const TYPE_DESC: &'static TypeDesc =
-        &TypeDesc::tuple("move.cell", 1, CELL_FIELDS, Some(boxed_default::<Cell>));
-
-    fn starting() -> Option<Self> {
-        Some(Self::default())
-    }
-
-    fn from_reflected(value: &dyn Reflect) -> Option<Self> {
-        value_as::<Self>(value).copied()
-    }
-}
-
-impl Reflect for Cell {
-    fn type_desc(&self) -> &'static TypeDesc {
-        Self::TYPE_DESC
-    }
-
-    fn field(&self, index: usize) -> Option<&dyn Reflect> {
-        match index {
-            0 => Some(&self.0),
-            _ => None,
-        }
-    }
-
-    fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
-        match index {
-            0 => Some(&mut self.0),
-            _ => None,
-        }
-    }
-
-    fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
-        *self = *value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
-        Ok(())
-    }
-
-    fn visit(&self, visitor: &mut dyn ValueVisitor) {
-        visit_composite(self, visitor);
-    }
-}
 
 impl GroupKey for Cell {
     fn group_value(&self) -> u128 {
@@ -309,6 +191,14 @@ impl ComponentBundle for Bundle {
             visitor.component(Cell::DECL, BundleValue::Moved(&mut self.cell));
         }
     }
+}
+
+/// The rows of the type of `key` changed after `since`, as `changed_rows` reads them.
+pub fn changed(world: &World, key: ComponentKey, since: u64) -> Result<u64, EcsError> {
+    Ok(world
+        .changed_rows(key, WorldVersion(since))
+        .for_each(&mut |_, _| {})?
+        .rows_read)
 }
 
 /// The versions of the step of base `base` and `nodes` nodes.

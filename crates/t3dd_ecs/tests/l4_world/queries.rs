@@ -6,11 +6,13 @@ use std::collections::BTreeSet;
 
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::{
-    AccessMode, AnyRowsChanged, QueryRun, QueryState, RowsChanged, With, Without,
+    AccessMode, AnyRowsChanged, Enabled, QueryRun, QueryState, RowsChanged, With, Without,
 };
-use t3dd_ecs::{EcsError, EntityHandle};
+use t3dd_ecs::{EcsError, EntityHandle, World};
 
-use crate::support::{Bundle, Cell, Frozen, Moving, Outcome, Position, Velocity, step, world};
+use crate::support::{
+    Bundle, Cell, Frozen, Moving, Outcome, Position, Velocity, executed, step, types, world,
+};
 
 #[test]
 fn matching_follows_the_new_archetypes() -> Outcome {
@@ -45,7 +47,7 @@ fn matching_follows_the_new_archetypes() -> Outcome {
 
 #[test]
 fn a_query_that_cannot_run_is_refused() -> Outcome {
-    let types = crate::support::types()?;
+    let types = types()?;
     let refused =
         |outcome: Result<(), EcsError>| matches!(outcome, Err(EcsError::QueryRefused { .. }));
     assert!(refused(
@@ -53,7 +55,7 @@ fn a_query_that_cannot_run_is_refused() -> Outcome {
     ));
     assert!(refused(QueryState::<&Frozen>::new(&types).map(drop)));
     assert!(refused(
-        QueryState::<&Position, t3dd_ecs::query::Enabled<Velocity>>::new(&types).map(drop)
+        QueryState::<&Position, Enabled<Velocity>>::new(&types).map(drop)
     ));
     // Two reads of one type are no conflict.
     QueryState::<(&Position, &Position)>::new(&types)?;
@@ -79,17 +81,14 @@ fn the_ranges_of_the_tasks_cover_the_query_once() -> Outcome {
     let mut world = world(1024)?;
     let mut all = Vec::new();
     for rank in 0..2000_u16 {
-        let bundle = Bundle::at(f32::from(rank));
-        let bundle = if rank % 3 == 0 {
-            bundle.velocity(1.0)
-        } else {
-            bundle
-        };
-        all.push(world.create_now(&mut if rank % 5 == 0 {
-            bundle.frozen()
-        } else {
-            bundle
-        })?);
+        let mut bundle = Bundle::at(f32::from(rank));
+        if rank % 3 == 0 {
+            bundle = bundle.velocity(1.0);
+        }
+        if rank % 5 == 0 {
+            bundle = bundle.frozen();
+        }
+        all.push(world.create_now(&mut bundle)?);
     }
     let mut state = QueryState::<&Position>::new(world.types())?;
     let mut binding = world.storage_binding()?;
@@ -222,12 +221,11 @@ fn changed_rows_reads_nothing_when_unchanged() -> Outcome {
 fn group_iteration_matches_filter() -> Outcome {
     let mut world = world(4096)?;
     for rank in 0..3000_u32 {
-        let bundle = Bundle::at(0.0).cell(rank % 7 * 3);
-        world.create_now(&mut if rank % 4 == 0 {
-            bundle.velocity(1.0)
-        } else {
-            bundle
-        })?;
+        let mut bundle = Bundle::at(0.0).cell(rank % 7 * 3);
+        if rank % 4 == 0 {
+            bundle = bundle.velocity(1.0);
+        }
+        world.create_now(&mut bundle)?;
     }
     let mut state = QueryState::<(&Cell, &Position)>::new(world.types())?;
     let mut query = world.query(&mut state, WorldVersion(0))?;
@@ -271,11 +269,10 @@ fn the_walks_of_a_frame_allocate_nothing() -> Outcome {
     }
     let mut integrate = QueryState::<(&mut Position, &Velocity)>::new(world.types())?;
     let mut changed = QueryState::<&Position, RowsChanged<Position>>::new(world.types())?;
-    let mut enabled =
-        QueryState::<&mut Velocity, t3dd_ecs::query::Enabled<Moving>>::new(world.types())?;
-    let ran = crate::support::executed(4, &[1, 2]);
+    let mut enabled = QueryState::<&mut Velocity, Enabled<Moving>>::new(world.types())?;
+    let ran = executed(4, &[1, 2]);
     let mut base = 10_u64;
-    let mut frame = |world: &mut t3dd_ecs::World, base: u64| -> Result<u64, EcsError> {
+    let mut frame = |world: &mut World, base: u64| -> Result<u64, EcsError> {
         world.open_step(step(base, 4))?;
         world.enter_node(WorldVersion(base + 1))?;
         world

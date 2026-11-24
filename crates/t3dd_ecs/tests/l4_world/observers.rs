@@ -8,7 +8,7 @@ use t3dd_ecs::query::{QueryState, RowsChanged};
 use t3dd_ecs::{ComponentKey, EcsError, EntityHandle, FingerprintForm, World};
 use t3dd_tasks::NodeRank;
 
-use crate::support::{Bundle, Outcome, Position, Velocity, executed, step, world};
+use crate::support::{Bundle, Outcome, Position, Velocity, changed, executed, step, world};
 
 /// The nodes of a step: 1 writes the positions, 2 reacts to them, 3 changes the structure.
 const NODES: u32 = 4;
@@ -30,10 +30,7 @@ impl Observer {
     /// its version on.
     fn observe(&mut self, world: &World, keys: &[ComponentKey]) -> Result<(), EcsError> {
         for &key in keys {
-            self.read += world
-                .changed_rows(key, self.since)
-                .for_each(&mut |_, _| {})?
-                .rows_read;
+            self.read += changed(world, key, self.since.0)?;
         }
         self.read += world.log_since(self.since, &mut |_, _| {})?.records;
         self.since = world.version();

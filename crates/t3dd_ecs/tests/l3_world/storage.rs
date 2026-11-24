@@ -2,6 +2,7 @@
 //! trim, and what a frame never allocates.
 
 use t3dd_alloc::{TrimReport, TrimScope};
+use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::{ArchetypeId, EcsError, EntityHandle, GroupKey, World};
 
 use crate::support::{
@@ -617,8 +618,7 @@ fn steady_state_allocates_nothing() -> Outcome {
             })?;
             let block = first.ok_or(EcsError::NoSuchRow)?;
             drop(store.block::<Position>(archetype, block)?);
-            let mut written =
-                store.block_mut::<Position>(archetype, block, t3dd_ecs::change::WorldVersion(1))?;
+            let mut written = store.block_mut::<Position>(archetype, block, WorldVersion(1))?;
             if let Some(row) = written.first_mut() {
                 row.x += 0.0;
             }

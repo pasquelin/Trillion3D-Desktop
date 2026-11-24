@@ -11,7 +11,7 @@ a tool, a test or an exclusive step of your game uses them.
 
 ```rust
 use t3dd_ecs::change::WorldVersion;
-use t3dd_ecs::query::{QueryState, RowsChanged, With, Without};
+use t3dd_ecs::query::{QueryState, Without};
 
 // Built once, out of a frame: the types are checked here.
 let mut movers = QueryState::<(&mut Position, &Velocity), Without<Frozen>>::new(world.types())?;
@@ -19,7 +19,10 @@ let mut movers = QueryState::<(&mut Position, &Velocity), Without<Frozen>>::new(
 // Run: the world's current version marks what is written.
 world.query(&mut movers, WorldVersion(0))?.for_each_chunk(|run| {
     let (mut positions, velocities) = run.split();
-    positions.write_tracked_with(velocities, |position, velocity| position.moved_by(velocity));
+    positions.write_tracked_with(velocities, |position, velocity| Position {
+        x: position.x + velocity.x,
+        ..*position
+    });
 })?;
 ```
 
@@ -50,7 +53,7 @@ type cannot read it a second time: it is refused when it is built, with `ecs.que
 
 | Walk | Gives |
 |------|-------|
-| `for_each_chunk`, `for_each_run` | the rows kept, by runs of consecutive rows: one run per chunk kept whole, one per suite of rows switched on under `Enabled<T>` |
+| `for_each_chunk`, `for_each_run` | the rows kept, by runs of consecutive rows: one run per chunk kept whole, one per stretch of consecutive rows switched on under `Enabled<T>` |
 | `for_each` | each row kept, one at a time |
 | `for_each_changed(since, …)` | each row where a type the query reads changed after `since` |
 | `get(entity)` | the row of one entity, by its handle |
@@ -60,7 +63,7 @@ The order is always the same for the same changes: archetypes in the order they 
 then their rows in order. It never depends on the machine, the size of the chunks or the
 number of threads.
 
-## Writing without making everything « changed »
+## Writing without making everything "changed"
 
 - **A tracked slice** (`write_tracked`, `write_tracked_with`), the default way to write a run:
   each row gets its new value, and only the rows whose value really changed are marked. A run
