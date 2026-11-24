@@ -1,56 +1,75 @@
 # Workspace tools
 
-Two tools help you work on the engine's own workspace: `cargo xtask`, which times builds
-and checks the crate graph and the benches, and `tools/check.sh`, which runs every check of
-the workspace in one go.
+Two tools help you work on the engine's own workspace: `cargo xtask`, the commands of the
+domain `dev` (it times builds, checks the crate graph, the maths crate and the benches), and
+`tools/check.sh`, which runs every check of the workspace in one go.
 
-| Tool | What it is for |
-|------|----------------|
-| `cargo xtask build-time` | time a build of the workspace, four ways, and write a JSON result |
-| `cargo xtask build-time series` | run one measure alone on a quiet machine, and write it with the conditions it ran in |
-| `cargo xtask bench-check` | check the projects of `bench/`, outside the workspace |
-| `cargo xtask crate-graph` | check the rules the crates keep between them: layers and cycles, modules, features tied to a platform, refused dependencies, the graph of each game, one stable compiler |
-| `cargo xtask features-list` | print the features a system may turn on, for the steps that build with every feature |
-| `cargo xtask target-check` | compile crates for the phone and web targets |
-| `tools/check.sh` | run every check of the workspace: format, lints, tests, documentation, rules, licences, crate graph, release build |
+| Command | What it is for |
+|---------|----------------|
+| `dev.build_time.measure` | time a build of the workspace, four ways, and answer a JSON result |
+| `dev.build_time.run_series` | run one measure alone on a quiet machine, and write it with the conditions it ran in |
+| `dev.bench.check` | check the projects of `bench/`, outside the workspace |
+| `dev.crate_graph.check` | check the rules the crates keep between them: layers and cycles, modules and domains, features tied to a platform, refused dependencies, the graph of each game, one stable compiler |
+| `dev.features.list` | give the features a system may turn on, for the steps that build with every feature |
+| `dev.target.check` | compile crates for the phone and web targets |
+| `dev.math_api.check` | check that no public signature of the maths crate names a library it wraps |
+| `dev.math_usage.measure` | read which public elements of the maths crate each crate of the engine names |
+| `dev.check.run` | run steps of `tools/check.sh` and answer one entry per step |
+| `dev.ignored_test.run` | run one ignored test alone, and fail unless it ran |
+| `dev.crate_skeleton.create` | make the crates of `tools/crates.tsv` that do not exist yet, empty |
+| `tools/check.sh` | run every check of the workspace: format, lints, tests, documentation, rules, licences, crate graph, maths interface, parity of the commands, release build |
 
 Run every command from the root of the workspace.
 
 ## `cargo xtask`
 
-`xtask` is a small Rust crate of the workspace. Its one dependency is `bench-runner`
-(`bench/shared`), the machine side of the benches, which its series takes. Neither is built
-by a plain `cargo build`, so they never take part in the build they time.
+`xtask` is a Rust crate of the workspace. It declares its commands with the command registry
+of the engine (`t3dd_command`), like any module, in the domain `dev`, and takes the machine
+side of the benches from `bench-runner` (`bench/shared`). Neither is built by a plain
+`cargo build`, so they never take part in the build they time. The tool `t3dd` lists the
+same commands, from the catalogue the tool writes.
 
 ```
+cargo xtask catalog
+cargo xtask call <name> [--args '<json>'] [--result-text <field>]
 cargo xtask help
-cargo xtask build-time <cold|incremental|no-change|fresh-tree> [options] [-- <cargo build arguments>]
-cargo xtask build-time series <name> <measure> [options] [-- <cargo build arguments>]
-cargo xtask bench-check [--project <DIR>]...
-cargo xtask crate-graph
-cargo xtask features-list [--platform <macos|linux|windows>]
-cargo xtask target-check <socle|web>
 ```
 
-Every command runs without interaction. The measures and the checks answer in JSON on
-standard output. The help is text. Progress, warnings and errors go to standard error.
+| Entry point | What it does |
+|-------------|--------------|
+| `catalog` | writes the catalogue of the commands on standard output: format `t3dd.catalog.v1`, each command with its class, the JSON schema of its arguments and of its result, its examples, its error codes |
+| `call <name>` | runs one command. Its arguments are one JSON object, given with `--args` (none: every argument takes its default). It writes its envelope on standard output, format `t3dd.result.v1`: `status`, `result`, `error` (`code`, `message`, `details`). What the command says while it runs goes to standard error: lines of progress, and its events, one line each |
+| `call <name> --result-text <field>` | the same, but writes only the text of one field of the result, for a script that passes it on (`tools/check.sh` reads `argument` of `dev.features.list` this way) |
+| `help` (or `--help`, `-h`) | lists the commands with their class and their summary |
+
+Every command runs without interaction. A command that takes a path refuses one that still
+holds the label `<home>` (see [Replay a measure](#replay-a-measure)).
 
 | Exit status | Meaning |
 |-------------|---------|
-| `0` | success |
-| `1` | the command ran and failed, or `crate-graph` found a violation |
-| `2` | the command line was not understood, or what its options ask cannot be (a measure: see [When a measure refuses to run](#when-a-measure-refuses-to-run)) |
-| `3` | the command refused to run; the reason ends the message (a series, see [Run a series](#run-a-series-build-time-series); a measure whose build directory another measure holds) |
+| `0` | the command ran: `done`, or `unchanged` |
+| `1` | the command ran and failed; the error has the code of the domain `dev` that says why (`dev.crate_graph.violations`, `dev.build_time.measure_failed`…) |
+| `2` | not understood: an unknown command (`command.unknown_command`), arguments that cannot be read or that ask what cannot be (`command.invalid_arguments`; a measure: see [When a measure refuses to run](#when-a-measure-refuses-to-run)) |
+| `3` | refused (`command.unavailable`): the reason is in `details.reason` of the error (a series, see [Run a series](#run-a-series-devbuild_timerun_series); a measure whose build directory another measure holds; a target not installed) |
 
 The benches of `bench/` exit with the same statuses.
 
-`--help` and `-h` also print the help. They work as the first argument, after
-`crate-graph`, and after the name of a measure.
+### Events
 
-## Time a build: `build-time`
+A long command says how it goes as events, which `call` writes on standard error, one line
+each, `<topic> <field>=<value>…`:
 
-`build-time` runs `cargo build` several times on a copy of the workspace and reports the
-median time. It never builds in your working tree.
+| Topic | Fields | When |
+|-------|--------|------|
+| `dev.build_time.trial_done` | `trial`, `trials`, `microseconds` | a timed build passed its check |
+| `dev.bench.waiting` | `waited_seconds`, `load_percent`, `limit_percent` | a series waits for a quiet machine |
+| `dev.bench.project_done` | `project`, `projects`, `verdict` (0 verified, 1 not verified, 2 failed) | a project of `bench/` was checked |
+| `dev.check.step_done` | `step`, `steps`, `passed` (1 or 0), `milliseconds` | a step of `tools/check.sh` ended |
+
+## Time a build: `dev.build_time.measure`
+
+`dev.build_time.measure` runs `cargo build` several times on a copy of the workspace and
+reports the median time. It never builds in your working tree.
 
 ### The four measures
 
@@ -58,53 +77,52 @@ median time. It never builds in your working tree.
 |---------|-----------------------|
 | `cold` | a build that starts from an empty build directory |
 | `incremental` | a build after a one-line change in a leaf crate |
-| `no-change` | a build right after a build, with nothing changed |
-| `fresh-tree` | the first build of a working tree just made, at a path of its own, after an untimed preparation chosen by `--seed` |
+| `no_change` | a build right after a build, with nothing changed |
+| `fresh_tree` | the first build of a working tree just made, at a path of its own, after an untimed preparation chosen by `seed` |
+
+The argument `mode` names the measure with an underscore; the result and the folders of a
+measure write it as before, with a hyphen (`no-change`, `fresh-tree`).
 
 ```
-cargo xtask build-time cold
-cargo xtask build-time incremental
-cargo xtask build-time no-change
-cargo xtask build-time fresh-tree --seed none
+cargo xtask call dev.build_time.measure --args '{"mode": "cold"}'
+cargo xtask call dev.build_time.measure --args '{"mode": "incremental"}'
+cargo xtask call dev.build_time.measure --args '{"mode": "no_change"}'
+cargo xtask call dev.build_time.measure --args '{"mode": "fresh_tree", "seed": "none"}'
 ```
 
-The result goes to standard output. To keep it in a file:
+The result is in the envelope, in `result.result`, the JSON text of the result. To keep the
+envelope in a file, redirect standard output.
 
-```
-cargo xtask build-time cold --output results/cold.json
-```
+### Arguments
 
-### Options
+| Argument | Meaning | Default |
+|----------|---------|---------|
+| `mode` | the measure: `cold`, `incremental`, `no_change` or `fresh_tree` | required |
+| `trials` | number of timed builds, a whole number, at least 1 | `5` |
+| `profile` | Cargo profile of the measured build | `dev` |
+| `modified_crate` | crate changed before each trial; `incremental` only | `t3dd_engine` |
+| `allow_dependents` | accept a modified crate that other crates depend on; `incremental` only | `false` |
+| `seed` | what prepares each tree of `fresh_tree`, untimed: `none`, nothing; `clone:<DIR>`, the build directory `<DIR>` of a tree already built, cloned into the new tree; or `wrapper`, a compiler wrapper with a cache, which the priming build fills (give it in `cargo_args`: `["--config", "build.rustc-wrapper=<program>"]`). `fresh_tree` only | `none` |
+| `cargo_color` | the color Cargo writes the timed builds in: `never`, `always` or `auto` (the setting `dev.build_time.cargo_color`) | `never` |
+| `trial_timeout_seconds` | longest time of a timed build; a build past it is stopped, with what it started, and the measure fails: a build stopped gives no figure. `0` for none (the setting `dev.build_time.trial_timeout_seconds`) | `0` |
+| `build_dir` | where the measure copies and builds the workspace | `<target directory>/xtask/build-time` |
+| `keep_build_dir` | keep the directory of the measure when it ends | `false` |
+| `cargo_args` | more arguments for the measured `cargo build`, a list of words | none |
 
-| Option | Meaning | Default |
-|--------|---------|---------|
-| `--trials <N>` | number of timed builds, a whole number, at least 1 | `5` |
-| `--profile <NAME>` | Cargo profile of the measured build | `dev` |
-| `--modified-crate <NAME>` | crate changed before each trial; `incremental` only | `t3dd_engine` |
-| `--allow-dependents` | accept a modified crate that other crates depend on; `incremental` only | off |
-| `--seed <none\|clone:<DIR>\|wrapper>` | what prepares each tree of `fresh-tree`, untimed: nothing; the build directory `<DIR>` of a tree already built, cloned into the new tree; or a compiler wrapper with a cache, which the priming build fills (give it after `--`: `--config build.rustc-wrapper=<program>`). `fresh-tree` only | `none` |
-| `--cargo-color <never\|always\|auto>` | the color Cargo writes the timed builds in | `never` |
-| `--trial-timeout-seconds <N>` | longest time of a timed build; a build past it is stopped, with what it started, and the measure fails: a build stopped gives no figure. `0` for none | `0` |
-| `--build-dir <DIR>` | where the measure copies and builds the workspace | `<target directory>/xtask/build-time` |
-| `--keep-build-dir` | keep the directory of the measure when it ends | off |
-| `--output <FILE>` | write the result to a file instead of standard output | standard output |
+Notes on the arguments:
 
-Notes on the options:
-
-- Write an option as `--name value` or `--name=value`. A value that starts with `-` must
-  use the second form: `--output --release` is read as a forgotten value.
-- An option may be given once. A value may not be empty.
-- `--modified-crate` and `--allow-dependents` are refused but with `incremental`, `--seed`
-  but with `fresh-tree`.
-- `--color` is refused after `--`: the measure sets the color of the timed builds, with
-  `--cargo-color`, so that the color of your terminal or of the CI never changes what is
+- An argument the command does not take is refused, and so is a value of the wrong type.
+- A text may not be empty.
+- `modified_crate` and `allow_dependents` are refused but with `incremental`, `seed` but
+  with `fresh_tree`.
+- `--color` is refused in `cargo_args`: the measure sets the color of the timed builds, with
+  `cargo_color`, so that the color of your terminal or of the CI never changes what is
   timed.
-- A path option that contains the label `<home>` is refused. See
+- A path that contains the label `<home>` is refused. See
   [Replay a measure](#replay-a-measure).
-- Everything after a lone `--` goes to the measured `cargo build`:
 
 ```
-cargo xtask build-time cold --trials 3 -- --locked
+cargo xtask call dev.build_time.measure --args '{"mode": "cold", "trials": 3, "cargo_args": ["--locked"]}'
 ```
 
 ### What a measure does
@@ -126,12 +144,12 @@ cargo xtask build-time cold --trials 3 -- --locked
    Every trial then times the same change.
 6. It runs the trials. Before each one it sets the copy up, untimed: for `cold` it empties
    the build directory; for `fresh-tree` it copies the workspace to a new path,
-   `fresh/<trial>/`, and prepares it as `--seed` says. Only the `cargo build` itself is on
+   `fresh/<trial>/`, and prepares it as `seed` says. Only the `cargo build` itself is on
    the clock. A `fresh-tree` tree is deleted after its trial.
 7. After each trial it checks what the build compiled, untimed. See
    [What is checked after each trial](#what-is-checked-after-each-trial).
 8. It reads the thermal state of the machine before the first trial and after the last.
-9. It writes the result, then deletes its directory unless you passed `--keep-build-dir`.
+9. It answers the result, then deletes its directory unless `keep_build_dir` is set.
 
 The measured build is the one you would type, pointed at the copy:
 
@@ -144,7 +162,7 @@ own builds. Cargo is not asked for machine-readable messages during a trial, sin
 would cost time.
 
 Progress goes to standard error, one line per step, and each trial is announced with its
-time when it passes its check.
+time when it passes its check, and as the event `dev.build_time.trial_done`.
 
 ### What is checked after each trial
 
@@ -155,8 +173,8 @@ compiled from the files Cargo rewrote for each unit.
 |---------|---------------------|
 | `cold` | every unit of the priming build was compiled |
 | `no-change` | no unit was compiled |
-| `incremental` | the modified crate was compiled, and nothing else, except the crates that depend on it when `--allow-dependents` is given |
-| `fresh-tree` | with `--seed none`, every package of the priming build was compiled. With another seed, any work passes: the trial says which packages it compiled |
+| `incremental` | the modified crate was compiled, and nothing else, except the crates that depend on it when `allow_dependents` is set |
+| `fresh_tree` | with the seed `none`, every package of the priming build was compiled. With another seed, any work passes: the trial says which packages it compiled |
 
 A trial that does other work stops the measure and names the units. Nothing is published
 from it. For `fresh-tree`, what a trial compiled is read from its log, the packages Cargo
@@ -165,32 +183,31 @@ compare.
 
 ### When a measure refuses to run
 
-A measure stops and tells you what to do. These refusals come from its options, and exit
-with status `2`, as an option not understood, for a measure alone as for a series; another
-measure holding the same build directory exits with status `3`, its reason
-`build_directory_in_use` at the end of the message. The refusals are:
+A measure stops and tells you what to do. These refusals come from its arguments, and exit
+with status `2` (`command.invalid_arguments`), for a measure alone as for a series; another
+measure holding the same build directory exits with status `3` (`command.unavailable`), its
+reason `build_directory_in_use` in `details.reason`. The refusals are:
 
 | Refusal | What to do |
 |---------|------------|
-| the crate named by `--modified-crate` is not a member of the workspace | name a member |
-| the modified crate has dependents | name a leaf crate, or pass `--allow-dependents` to time the rebuild of its dependents too |
-| the modified crate is not built by a plain `cargo build` | name a crate the measured build covers, or pass arguments after `--` that build it |
+| the crate named by `modified_crate` is not a member of the workspace | name a member |
+| the modified crate has dependents | name a leaf crate, or set `allow_dependents` to time the rebuild of its dependents too |
+| the modified crate is not built by a plain `cargo build` | name a crate the measured build covers, or give `cargo_args` that build it |
 | the modified crate has no library or binary target | name another crate |
-| the priming build did not build the modified crate | change `--modified-crate` or the cargo arguments |
+| the priming build did not build the modified crate | change `modified_crate` or the cargo arguments |
 | the priming build built nothing | fix the cargo arguments |
-| the build directory holds files and no measure created it | remove it, or choose another `--build-dir` |
-| git tracks or lists files under the build directory | choose another `--build-dir`: a measure deletes what it creates there |
-| the build directory is in a git work tree that does not ignore what a measure writes | add a `.gitignore` that holds `*`, or empty the directory, or choose another `--build-dir` |
-| `--build-dir` is the workspace root | name a directory of its own |
-| `--build-dir` names a file, or goes through one, or is not text (status `2`: an option to correct) | name a directory, written as text |
-| `--output` names a directory, no file, or a file inside the build directory | write the result elsewhere |
+| the build directory holds files and no measure created it | remove it, or give another `build_dir` |
+| git tracks or lists files under the build directory | give another `build_dir`: a measure deletes what it creates there |
+| the build directory is in a git work tree that does not ignore what a measure writes | add a `.gitignore` that holds `*`, or empty the directory, or give another `build_dir` |
+| `build_dir` is the workspace root | name a directory of its own |
+| `build_dir` names a file, or goes through one, or is not text | name a directory, written as text |
 | the working tree holds an entry that is not a regular file, such as a link | the copy carries regular files only |
-| `--seed clone:<DIR>` names no directory | name the build directory of a tree already built |
-| `--seed clone:<DIR>` holds the directory of the measure, or lies in it (`clone:target`, for example): the measure deletes that directory when it starts, and makes its trees there | name a build directory elsewhere |
-| `--seed wrapper` and no compiler wrapper given | give one after `--` (`--config build.rustc-wrapper=<program>`), or by `RUSTC_WRAPPER` |
-| `--color` after `--` | give the color of the timed builds with `--cargo-color` |
-| `-q` or `--quiet` after `--`, alone or among other short options (`-vq`): it would silence the log the measure reads (the packages each build compiles, the linker) | leave it out |
-| another measure holds the same build directory | wait for it, or choose another `--build-dir` |
+| the seed `clone:<DIR>` names no directory | name the build directory of a tree already built |
+| the seed `clone:<DIR>` holds the directory of the measure, or lies in it (`clone:target`, for example): the measure deletes that directory when it starts, and makes its trees there | name a build directory elsewhere |
+| the seed `wrapper` and no compiler wrapper given | give one in `cargo_args` (`--config build.rustc-wrapper=<program>`), or by `RUSTC_WRAPPER` |
+| `--color` in `cargo_args` | give the color of the timed builds with `cargo_color` |
+| `-q` or `--quiet` in `cargo_args`, alone or among other short options (`-vq`): it would silence the log the measure reads (the packages each build compiles, the linker) | leave it out |
+| another measure holds the same build directory | wait for it, or give another `build_dir` |
 
 ### The build directory, the logs and the lock
 
@@ -207,17 +224,14 @@ The measure works in `<build directory>/<measure>/`, for example
   on its error stream.
 - When a build fails, the error shows the last 20 lines of its log and names the file.
 - When a measure fails, it deletes the copy and the build output and **keeps the logs**.
-  The last progress line says where they are. With `--keep-build-dir`, nothing is deleted.
-- When a measure succeeds, it deletes its whole directory, logs included, unless you
-  passed `--keep-build-dir`. If the directory cannot be deleted, you get a warning and the
-  result is still written.
+  The last progress line says where they are. With `keep_build_dir`, nothing is deleted.
+- When a measure succeeds, it deletes its whole directory, logs included, unless
+  `keep_build_dir` is set. If the directory cannot be deleted, you get a warning and the
+  result is still answered.
 - A lock file in the build directory keeps two measures apart. A second measure in the
   same build directory is refused. The system releases the lock when the process ends,
-  however it ends. Measures with different `--build-dir` values do not share a lock, but
+  however it ends. Measures with different `build_dir` values do not share a lock, but
   see [When a figure can be published](#when-a-figure-can-be-published).
-- With `--output`, the file is written beside its place and then moved, so it holds either
-  what it held before or the whole result. If it cannot be written, the result is printed
-  on standard output and the command fails.
 
 ### The result: `t3dd.build-time.v2`
 
@@ -234,7 +248,7 @@ measure.
 {
   "format": "t3dd.build-time.v2",
   "measure": "incremental",
-  "command": "cargo xtask build-time incremental --trials=5 --profile=dev --modified-crate=t3dd_engine --cargo-color=never --trial-timeout-seconds=0 --build-dir=target/xtask/build-time",
+  "command": "cargo xtask call dev.build_time.measure --args '{\"mode\":\"incremental\",\"trials\":5,\"profile\":\"dev\",\"modified_crate\":\"t3dd_engine\",\"allow_dependents\":false,\"cargo_color\":\"never\",\"trial_timeout_seconds\":0,\"build_dir\":\"target/xtask/build-time\",\"keep_build_dir\":false,\"cargo_args\":[]}'",
   "measured_command": "cargo build --profile dev --manifest-path ... --target-dir ... --config ... --color never",
   "paths_relative_to": "workspace root",
   "date": "2000-01-01T00:00:00Z",
@@ -275,7 +289,7 @@ measure.
 |-------|---------|
 | `format` | the name and version of the format: `t3dd.build-time.v2` |
 | `measure` | `cold`, `incremental`, `no-change` or `fresh-tree` |
-| `command` | the command that asks for the same measure again, every option spelled out, written as `cargo xtask ...`. The output file is left out. See [Replay a measure](#replay-a-measure) |
+| `command` | the command that asks for the same measure again, every argument spelled out, written as `cargo xtask call dev.build_time.measure --args '<json>'`. See [Replay a measure](#replay-a-measure) |
 | `measured_command` | the `cargo build` command that was timed, written as `command` is (quoted for a POSIX shell, the temporary folder through its variable). For `fresh-tree`, the command of trial 1: each trial builds a tree of its own |
 | `measured_command_tree` | **`fresh-tree` only**: where each trial builds, an object of two paths, `workspace` (`.../fresh/<n>/workspace`) and `target` (`.../fresh/<n>/target`), under the directory of the measure, `<n>` the number of the trial; the home directory written `<home>` |
 | `paths_relative_to` | what the paths of the result are relative to: `workspace root` |
@@ -324,16 +338,16 @@ priming build ran: the last `-C linker=` the compiler receives, wherever it came
 
 | Field | Meaning |
 |-------|---------|
-| `trials`, `profile` | the options of the same names |
+| `trials`, `profile` | the arguments of the same names |
 | `modified_crate`, `modified_file` | the crate modified and the source file that received the probe, relative to the workspace root. **`incremental` only** |
 | `modified_crate_dependents` | the members that depend on the modified crate and that the build covers. **`incremental` only** |
-| `allow_dependents` | the option of the same name. **`incremental` only** |
-| `seed` | the option of the same name, the home directory written `<home>`. **`fresh-tree` only** |
+| `allow_dependents` | the argument of the same name. **`incremental` only** |
+| `seed` | the argument of the same name, the home directory written `<home>`. **`fresh-tree` only** |
 | `cargo_color` | the color of the timed builds |
 | `trial_timeout_seconds` | the longest time of a timed build, `0` for none |
-| `keep_build_directory` | the option of the same name |
+| `keep_build_directory` | the argument `keep_build_dir` |
 | `build_directory` | the build directory, relative to the workspace root when it lies under it |
-| `cargo_arguments` | the arguments given after `--` |
+| `cargo_arguments` | the argument `cargo_args` |
 
 Each object of `trials`:
 
@@ -364,12 +378,12 @@ or the place of their files. Three labels stand in for those:
 ### Replay a measure
 
 The `command` field is the command to run from the workspace root. It spells out every
-option, so a replay does not depend on today's defaults. The output file is not part of
-it, so a replay never overwrites the result it replays.
+argument, so a replay does not depend on today's defaults. The arguments are one JSON
+word, quoted for a shell.
 
 1. Copy the `command` value.
 2. If it contains `<home>`, replace each one with your home directory. The tool refuses a
-   path option that still holds the label.
+   path argument that still holds the label.
 3. Run it from the workspace root, on the same commit.
 
 To compare, also look at `tree_changes`, `toolchain`, `environment` and
@@ -401,45 +415,41 @@ The tool records these conditions in the result, but does not enforce all of the
 | committed tree | records `tree_changes`; no warning, no refusal |
 
 Do not publish a figure whose result does not meet them. A series
-([Run a series](#run-a-series-build-time-series)) enforces what the measure alone does not:
+([Run a series](#run-a-series-devbuild_timerun_series)) enforces what the measure alone does not:
 one bench at a time on the machine, nothing compiling, a committed tree, a quiet machine,
 and it records the load and the thermal pressure before and after.
 
-## Run a series: `build-time series`
+## Run a series: `dev.build_time.run_series`
 
 A series runs one measure **alone on a quiet machine**, and writes its result with the
 conditions it ran in. It is the command of the build-time bench: published figures come
-from a series, never from a plain `build-time` run.
+from a series, never from a plain measure.
 
 ```
-cargo xtask build-time series <name> <cold|incremental|no-change|fresh-tree> [options] [-- <cargo build arguments>]
+cargo xtask call dev.build_time.run_series --args '{"name": "moteur-cold", "mode": "cold"}'
+cargo xtask call dev.build_time.run_series --args '{"name": "socle-incremental", "mode": "incremental", "modified_crate": "t3dd_base", "allow_dependents": true}'
+cargo xtask call dev.build_time.run_series --args '{"name": "exemple-cold", "mode": "cold", "cargo_args": ["--package", "p0-profilage", "--features", "instrumentation"]}'
 ```
 
-```
-cargo xtask build-time series moteur-cold cold
-cargo xtask build-time series socle-incremental incremental --modified-crate t3dd_base --allow-dependents
-cargo xtask build-time series exemple-cold cold -- --package p0-profilage --features instrumentation
-```
+`name` is the name of the files of the series: a file name, without a separator; it is
+required. The arguments are those of the measure, plus these:
 
-`<name>` is the name of the files of the series: a file name, without a separator. The
-options are those of the measure, but `--output`, plus these:
+| Argument | Meaning | Default |
+|----------|---------|---------|
+| `results_dir` | folder of the files of the series; it must be one git ignores, or outside the repository (the setting `dev.build_time.results_dir`) | `bench/resultats/brut/temps-de-build/<date>/` |
+| `trial` | a trial: it proves the series runs and is not a measure. No wait; a tree with changes and a compiler running are accepted, and listed | `false` |
+| `load_limit_percent` | total load of the other programs under which the series starts, in percent of one core, as a text: a number, or `auto`, the rule on the levels of cores of the machine (the setting `dev.bench.load_limit_percent`): one core for each logical core of every level but the fastest, one core on a machine of one level. On a chip of 8 performance and 4 efficiency cores, `auto` gives 400. On the systems of Apple, the levels are read from `hw.nperflevels`. On Linux, by the type of each core where the system gives it, otherwise by steps of highest frequency (values within 10 % one level), online cores only. On Windows and elsewhere, the levels are not read: one level, so 100 | `auto` |
+| `wait_limit_seconds` | longest wait for that; past it, the series starts and its result says the machine was not at rest | `600` |
+| `poll_seconds` | pause between two looks at the load, at least 1 | `10` |
+| `allow_compilers` | a compiler or Cargo running does not stop the series; the result says so | `false` |
+| `compilers` | programs that stop a series unless allowed, a list of names | `["rustc", "cargo", "clippy-driver"]` |
+| `tools` | programs that always stop a series: another bench | `["xtask"]` |
+| `listed_processes` | busiest programs written in the conditions | `7` |
+| `thermal_pressure_limit` | highest thermal pressure (0 is nominal) a machine at rest may show before and after. On macOS, the level the system publishes, 0 to 4. On Linux and Android, 1 when a thermal zone of `/sys/class/thermal` reaches the lowest of its `passive` trip points, 0 otherwise; a zone counts only when a cooling device is bound to one of its passive points at least (a file `cdev<m>_trip_point` of the zone holds the number of the point), and it is then compared to its lowest passive point, bound or not (on ARM, the first passive point starts the power regulator of Linux and has no device bound to it; the next has one). A zone with no device bound to any of its passive points, as on the package zone of Intel processors, gives thresholds of alert and is left aside. A reading that fails (on macOS, or on Linux and Android when no temperature of such a zone reads) leaves the machine not at rest. On Windows and every other system, or on Linux and Android without such a zone, the pressure is not read: the result says so in `not_read`, and the machine is not held to be busy for it | `0` |
 
-| Option | Meaning | Default |
-|--------|---------|---------|
-| `--results-dir <DIR>` | folder of the files of the series; it must be one git ignores, or outside the repository | `bench/resultats/brut/temps-de-build/<date>/` |
-| `--trial` | a trial: it proves the series runs and is not a measure. No wait; a tree with changes and a compiler running are accepted, and listed | off |
-| `--load-limit-percent <auto\|N>` | total load of the other programs under which the series starts, in percent of one core. `auto` is the rule on the levels of cores of the machine: one core for each logical core of every level but the fastest, one core on a machine of one level. On a chip of 8 performance and 4 efficiency cores, `auto` gives 400. On the systems of Apple, the levels are read from `hw.nperflevels`. On Linux, by the type of each core where the system gives it, otherwise by steps of highest frequency (values within 10 % one level), online cores only. On Windows and elsewhere, the levels are not read: one level, so 100 | `auto` |
-| `--wait-limit-seconds <N>` | longest wait for that; past it, the series starts and its result says the machine was not at rest | `600` |
-| `--poll-seconds <N>` | pause between two looks at the load, at least 1 | `10` |
-| `--allow-compilers` | a compiler or Cargo running does not stop the series; the result says so | off |
-| `--compilers <a,b>` | programs that stop a series unless allowed | `rustc,cargo,clippy-driver` |
-| `--tools <a,b>` | programs that always stop a series: another bench | `xtask` |
-| `--listed-processes <N>` | busiest programs written in the conditions | `7` |
-| `--thermal-pressure-limit <N>` | highest thermal pressure (0 is nominal) a machine at rest may show before and after. On macOS, the level the system publishes, 0 to 4. On Linux and Android, 1 when a thermal zone of `/sys/class/thermal` reaches the lowest of its `passive` trip points, 0 otherwise; a zone counts only when a cooling device is bound to one of its passive points at least (a file `cdev<m>_trip_point` of the zone holds the number of the point), and it is then compared to its lowest passive point, bound or not (on ARM, the first passive point starts the power regulator of Linux and has no device bound to it; the next has one). A zone with no device bound to any of its passive points, as on the package zone of Intel processors, gives thresholds of alert and is left aside. A reading that fails (on macOS, or on Linux and Android when no temperature of such a zone reads) leaves the machine not at rest. On Windows and every other system, or on Linux and Android without such a zone, the pressure is not read: the result says so in `not_read`, and the machine is not held to be busy for it | `0` |
-
-These settings of the machine are the same as those of the benches, with the same defaults;
-a bench outside the workspace reads them from its `T3DD_BENCH_*` variables. A series refuses
-those variables: give the options.
+These settings of the machine are the same as those of the benches (`dev.bench.<name>`),
+with the same defaults; a bench outside the workspace reads them from its `T3DD_BENCH_*`
+variables. A series refuses those variables: give the arguments.
 
 What a series does, in order:
 
@@ -449,11 +459,11 @@ What a series does, in order:
    - a command line or a setting it does not understand;
    - any refusal of the measure listed in
      [When a measure refuses to run](#when-a-measure-refuses-to-run) that comes from its
-     options (a crate that is not a member, `--seed wrapper` without a wrapper, a seed that
-     holds the directory of the measure, `-q` after `--`...), with the same status `2` as
-     for a measure alone;
+     arguments (a crate that is not a member, the seed `wrapper` without a wrapper, a seed
+     that holds the directory of the measure, `-q` in `cargo_args`...), with the same status
+     `2` as for a measure alone;
    - a `T3DD_BENCH_*` variable set in the environment: a series reads its settings from its
-     options only. The message names the option that replaces each one (`--poll-seconds`
+     arguments only. The message names the argument that replaces each one (`poll_seconds`
      for `T3DD_BENCH_POLL_SECONDS`, and so on); unset the variable.
      `T3DD_BENCH_COOLDOWN_SECONDS`, the pause after the builds of a bench, which a series
      does not make, is left alone.
@@ -464,18 +474,20 @@ What a series does, in order:
    folder on Windows). It refuses when another bench, a compiler (unless allowed) runs, or
    when the working tree has changes. Two runs exclude each other when they see the same
    temporary folder: leave `TMPDIR` as the system sets it.
-4. It waits for a quiet machine, then refuses again what step 3 refuses. There is no pause
-   before the wait: no build comes before it.
+4. It waits for a quiet machine, each look that makes it wait said as the event
+   `dev.bench.waiting`, then refuses again what step 3 refuses. There is no pause before
+   the wait: no build comes before it.
 5. It reads the conditions of the machine, runs the measure in the same process, and reads
    the conditions again.
 6. It reads the commit, the tree and the programs again. If something changed, the result
    is set aside.
-7. It writes `<name>.json` and `<name>.log`, and answers with the path of the result: from
-   the root of the repository when it lies under it, its personal paths hidden otherwise.
+7. It writes `<name>.json` and `<name>.log`, and answers with the path of the result, in
+   `result.result` of its envelope: from the root of the repository when it lies under it,
+   its personal paths hidden otherwise.
 
 | File | What it holds |
 |------|---------------|
-| `<name>.json` | the result of the series: format `t3dd.bench-run.v1`. It holds the command that runs the series again (every option and every setting of the machine spelled out; `--results-dir` only when it was given, so that a replay into the default folder takes a folder of a new date and is never refused with `result_exists`), whether the machine was at rest and why not, what the system does not give (`not_read`: a thermal pressure not read, and on which system), the settings in force (with the levels of cores read), the conditions before and after (load, thermal pressure and how it was read, power, energy mode, busiest programs), the date in UTC (RFC 3339), and, in `result`, the result of the measure in `t3dd.build-time.v2` |
+| `<name>.json` | the result of the series: format `t3dd.bench-run.v1`. It holds the command that runs the series again (every argument and every setting of the machine spelled out; `results_dir` only when it was given, so that a replay into the default folder takes a folder of a new date and is never refused with `result_exists`), whether the machine was at rest and why not, what the system does not give (`not_read`: a thermal pressure not read, and on which system), the settings in force (with the levels of cores read), the conditions before and after (load, thermal pressure and how it was read, power, energy mode, busiest programs), the date in UTC (RFC 3339), and, in `result`, the result of the measure in `t3dd.build-time.v2` |
 | `<name>.log` | what the measure said while it ran |
 | `<name>.failed.json` | the result set aside, when the measure failed or something changed during the series |
 
@@ -488,46 +500,47 @@ quoted: no label stands bare where a shell would read it. Nothing is ever writte
 |-------------|---------|
 | `0` | measured |
 | `1` | the measure failed, or its result was set aside |
-| `2` | a command line or a setting not understood, a refusal of the measure from its options, or a `T3DD_BENCH_*` variable set; always before any lock |
-| `3` | refused; the reason ends the message: `machine_locked`, `compiler_running`, `tree_changed`, `result_exists`, `results_dir_seen_by_git`, `load_unreadable`, `build_directory_in_use` |
+| `2` | arguments or a setting not understood, a refusal of the measure from its arguments, or a `T3DD_BENCH_*` variable set; always before any lock |
+| `3` | refused; the reason is in `details.reason`, and ends the message: `machine_locked`, `compiler_running`, `tree_changed`, `result_exists`, `results_dir_seen_by_git`, `load_unreadable`, `build_directory_in_use` |
 
 A series stopped by Ctrl-C gives the status of the system, and the system releases the lock.
 The timed build stays in the group of processes of the series, so Ctrl-C reaches Cargo and
-the compilers too. A trial past `--trial-timeout-seconds` is stopped with every process it
+the compilers too. A trial past `trial_timeout_seconds` is stopped with every process it
 started: they are read from the list of processes, frozen, then stopped together.
 
 To publish a result, take it from its folder and commit it under `bench/resultats/P1/`.
 
 ### Measure more of the build
 
-- **The unification of the features of the dependencies.** Pass `-- --timings` to the
-  measured build: Cargo writes a report of each unit, which shows a dependency compiled
+- **The unification of the features of the dependencies.** Give `"cargo_args":
+  ["--timings"]` to the measured build: Cargo writes a report of each unit, which shows a dependency compiled
   several times with different features.
 - **The `wild` linker, on Linux only.** `wild` (Apache-2.0 OR MIT) is an option, never a
-  default and never in the CI. Install it yourself, then give it to the measured build:
-  `-- --config 'target.x86_64-unknown-linux-gnu.linker="clang"' --config
-  'target.x86_64-unknown-linux-gnu.rustflags=["-C","link-arg=--ld-path=wild"]'`. The
+  default and never in the CI. Install it yourself, then give it to the measured build in
+  `cargo_args`: `--config`, `target.x86_64-unknown-linux-gnu.linker="clang"`, `--config`,
+  `target.x86_64-unknown-linux-gnu.rustflags=["-C","link-arg=--ld-path=wild"]`. The
   result names the program the compiler links with (`toolchain.linker_program`, here the C
   compiler that drives `wild`) and keeps the arguments of the measured build
   (`parameters.cargo_arguments`). These series are written without being measured until a
   Linux machine runs them.
 - **A cache shared between working trees.** The measure `fresh-tree` times the first build
   of a new working tree, with no seed, with a build directory cloned from a tree already
-  built (`--seed clone:<dir>`), or with a compiler wrapper whose cache a first build filled
-  (`--seed wrapper`, the wrapper given by `-- --config build.rustc-wrapper=<program>`).
+  built (the seed `clone:<dir>`), or with a compiler wrapper whose cache a first build filled
+  (the seed `wrapper`, the wrapper given in `cargo_args`: `--config`,
+  `build.rustc-wrapper=<program>`).
   A clone copies a link of the build directory as a link; on Windows, making one may need
   the developer mode, and the clone fails without it. This has not been run on Windows yet.
 
-## Check the benches: `bench-check`
+## Check the benches: `dev.bench.check`
 
 ```
-cargo xtask bench-check
-cargo xtask bench-check --project bench/prep-ecs
+cargo xtask call dev.bench.check
+cargo xtask call dev.bench.check --args '{"projects": ["bench/prep-ecs"]}'
 ```
 
 The projects under `bench/` are outside the workspace: each has its own `[workspace]`, and
-no step of the workspace reaches them. `bench-check` checks each one, or those named with
-`--project`. A member of a workspace of `bench/` (a folder that the `members` of the nearest
+no step of the workspace reaches them. `dev.bench.check` checks each one, or those named in
+`projects`. A member of a workspace of `bench/` (a folder that the `members` of the nearest
 `[workspace]` above it lists, as the leaves of `prep-commandes-compilation/leaves`) is
 checked with its workspace, not once more on its own: its lints are read from its manifest
 and refused as a project's would be, and the refusal names the member. For each project:
@@ -549,16 +562,17 @@ A project that lacks its link to the maths library of Trillion3D (the loops of
 **not verified**. It does not count as verified and does not fail the check. Any other
 failure to read the dependencies fails it.
 
-The answer is JSON on standard output: `verified` (the projects), `unverified` and `failed`
-(each a `project` and a `reason`). The exit status is `1` when a project failed. The check
+The result: `verified` (the projects), `unverified` and `failed` (each a `project` and a
+`reason`). Each project checked is the event `dev.bench.project_done`. The command fails
+(`dev.bench.projects_failed`, status `1`) when a project failed. The check
 needs `cargo-deny`; `tools/check.sh --cargo-deny-install` prints the command that installs
 it. `bench/shared`, the machine side of the benches, is a member of the workspace: the
 steps of the workspace check it.
 
-## Check the crate graph: `crate-graph`
+## Check the crate graph: `dev.crate_graph.check`
 
 ```
-cargo xtask crate-graph
+cargo xtask call dev.crate_graph.check
 ```
 
 It checks the rules the crates of the workspace keep between them:
@@ -566,7 +580,8 @@ It checks the rules the crates of the workspace keep between them:
 - the engine's crates are layered and acyclic, and nothing is taken from outside the
   workspace;
 - what a manifest declares about modules and the foundation, in
-  `[package.metadata.t3dd]` and `[package.metadata.t3dd.module]`;
+  `[package.metadata.t3dd]` and `[package.metadata.t3dd.module]`, the domains of commands
+  among them: one owner each, and a reserved domain taken by its module only;
 - the features a manifest ties to some platforms;
 - no member depends on a crate the maintainer refuses, and only `t3dd_math` depends on
   the maths crates;
@@ -588,8 +603,8 @@ A crate may depend on a crate of its own layer or of a lower layer. Engine crate
 `crates/`. A member that lives elsewhere, such as tooling, has no layer: it may depend on
 any engine crate, and no engine crate may depend on it.
 
-The command prints a JSON document on standard output and each violation on standard
-error. It exits with `0` when there is no violation and `1` otherwise.
+Its result is below. The command fails (`dev.crate_graph.violations`, status `1`) when there
+is a violation, the violations in its result.
 
 ```json
 {
@@ -599,7 +614,7 @@ error. It exits with `0` when there is no violation and `1` otherwise.
   "games_checked": [],
   "games_absent": ["examples/p1-simulation"],
   "passed": true,
-  "violations": [ { "kind": "...", "message": "...", "fields": { "crate": "..." } } ]
+  "violations": [ { "kind": "...", "message": "...", "fields": "{\"crate\": \"...\"}" } ]
 }
 ```
 
@@ -613,12 +628,13 @@ This is the shape only; the values are placeholders.
 | `games_checked` | the games of the workspace whose graph was read |
 | `games_absent` | the games the check looks for that are not in the workspace yet |
 | `passed` | `true` when there is no violation |
-| `violations` | one object per violation: its `kind`, a `message` that says what is wrong, and its `fields`: the crate, the dependency, the key, the file… as they apply |
+| `violations` | one object per violation: its `kind`, a `message` that says what is wrong, and its `fields`, a JSON object written as text: the crate, the dependency, the key, the file… as they apply |
 
 The games are those of `dev.crate_graph.game_workspaces`, `examples/p1-simulation` by
-default. The domains no module may own are those of `dev.crate_graph.socle_domains`: the
-domains of the foundation, of the `t3dd` tool and of the tooling. Both take their default
-until the settings registry reaches the tooling.
+default, until the settings registry reaches the tooling. The domains no module may own,
+those of the foundation, of the `t3dd` tool and of the tooling (`dev`), and the domains
+reserved for one module, are the lists the command registry publishes (`t3dd_command`): one
+list for the engine and for this check.
 
 ### Violations
 
@@ -640,6 +656,7 @@ until the settings registry reaches the tooling.
 | `requires-not-a-dependency` | a module `requires` a module whose crate it does not depend on | add the dependency, or remove the module from `requires` |
 | `requires-unknown-module` | a module `requires` a module no crate declares | correct the name |
 | `domain-owned-twice` | a domain of commands is owned by two modules, or by a module and the foundation | give the domain one owner |
+| `domain-reserved` | a module takes, by its name or among its `extra-domains`, a domain reserved for another module | take a domain of its own |
 | `public-dep-not-a-dependency` | `public-deps` names a crate the crate does not depend on | correct the list |
 | `build-script-unjustified` | a crate of the workspace has a build script and no `build-script = "<design>#<section>"` | write the key, pointing at the section of the design that justifies the script |
 | `justification-not-found` | a `build-script` key, or the `design` of a feature tied to a platform, names a file or a section that does not exist | point at an existing design and heading |
@@ -699,24 +716,24 @@ The check reads `cfg(unix)`, `cfg(windows)`, `cfg(target_vendor = "apple")` (mac
 the three systems. Any other condition, `not(…)`, `all(…)` or another key among them,
 counts as every system.
 
-## List the features of a system: `features-list`
+## List the features of a system: `dev.features.list`
 
 ```
-cargo xtask features-list
-cargo xtask features-list --platform linux
+cargo xtask call dev.features.list
+cargo xtask call dev.features.list --args '{"platform": "linux"}' --result-text argument
 ```
 
-It prints one argument, `--features=<crate>/<feature>,…`: every feature of the workspace,
-but those tied to other systems and those that turn such a feature on. With no platform,
-it lists those of the system it runs on. When the workspace has no feature, it prints an
-empty line. The steps of `tools/check.sh` that built with `--all-features` pass this
-argument instead.
+Its result: the `platform`, the `features` permitted, and `argument`, one argument
+`--features=<crate>/<feature>,…`: every feature of the workspace, but those tied to other
+systems and those that turn such a feature on. With no platform, it lists those of the
+system it runs on. When the workspace has no feature, `argument` is empty. The steps of
+`tools/check.sh` that built with `--all-features` pass this argument instead.
 
-## Compile for other targets: `target-check`
+## Compile for other targets: `dev.target.check`
 
 ```
-cargo xtask target-check socle
-cargo xtask target-check web
+cargo xtask call dev.target.check --args '{"selection": "socle"}'
+cargo xtask call dev.target.check --args '{"selection": "web"}'
 ```
 
 | Selection | What it does |
@@ -724,14 +741,14 @@ cargo xtask target-check web
 | `socle` | compiles the crates of `kind = "socle"` for `aarch64-apple-ios` and `aarch64-linux-android`, without linking |
 | `web` | compiles the crates marked `web-target = true` in `[package.metadata.t3dd]` for `wasm32-unknown-unknown`, then analyses them with the configuration of `tools/clippy-web/`, which refuses what compiles for the web and fails when it runs: the clock and the date of the standard library, its threads, its files, its processes, its sockets and the resolution of a name into addresses, the directories and the executable of its environment |
 
-This is the command `dev.target.check`, with its argument `selection`, written for now as
-`cargo xtask target-check <selection>`.
-
 The targets must be installed. They are not installed by the tooling; only the CI installs
-them. A target that is missing is said before anything is compiled, with the command
-that installs it, and the command fails. When no crate is selected, the command says so
-and succeeds. A refusal names the step that refused: `check`, the compilation, or
-`clippy`, the analysis for the web.
+them. A target that is missing is refused before anything is compiled (status `3`,
+`details.reason` = `target_missing`), with the command that installs it. When no crate is
+selected, the result says so (no crate in `crates`) and the command succeeds. A step that
+refuses fails the command (`dev.target.step_failed`, status `1`); the result names the step,
+`check`, the compilation, or `clippy`, the analysis for the web, the crates it refused, and,
+for the analysis, each call it refused, with its file and its line. The messages of the
+compiler are written on standard error as they come.
 
 The phone targets are compiled without linking, but a build script of the foundation
 compiles C: `t3dd_collections` depends on `t3dd_alloc`, whose allocator, mimalloc, is
@@ -743,10 +760,82 @@ the archiver of the Android kit must be named by two variables:
 | `CC_aarch64_linux_android` | the clang of the Android kit for the target: `<kit>/toolchains/llvm/prebuilt/<host>/bin/aarch64-linux-android<API level>-clang` |
 | `AR_aarch64_linux_android` | its archiver: `<kit>/toolchains/llvm/prebuilt/<host>/bin/llvm-ar` |
 
-When one of them is not set, `target-check socle` stops before it compiles anything,
-names both, and fails (`c_compiler_missing`), instead of a build script failing in the
-middle of the compilation. The CI sets them from the Android kit its macOS runner holds,
-for API level 21.
+When one of them is not set, the selection `socle` stops before it compiles anything,
+names both, and is refused (status `3`, `details.reason` = `c_compiler_missing`), instead of
+a build script failing in the middle of the compilation. The CI sets them from the Android
+kit its macOS runner holds, for API level 21.
+
+## Check the interface of the maths crate: `dev.math_api.check`
+
+```
+cargo xtask call dev.math_api.check
+```
+
+The maths crate, `t3dd_math`, keeps the libraries it wraps inside: `glam`, `wide` and
+`ultraviolet`. This command reads its source and refuses every public item whose signature
+names one of them: a function or a method (its parameters, its result, its bounds), a public
+field, the type of a public constant or static, a type alias, a variant of a public
+enumeration, an implementation of a public trait whose header names one, and a re-export.
+A name brought by `use` or a type alias of the same file is followed; a name brought from
+another file is not: it is a reading of the text. An item marked `pub` counts as public
+wherever it is; what only the tests compile is left out.
+
+The result: the `files` read and each `exposed` signature (its file, the item, the library).
+The command fails (`dev.math_api.library_named`, status `1`) when one is found. It is the
+step `math-api` of `tools/check.sh`.
+
+## Read the use of the maths crate: `dev.math_usage.measure`
+
+```
+cargo xtask call dev.math_usage.measure
+```
+
+The interface of the maths crate grows on demand: a method exists only once a crate needs
+it. This command reads, for each crate of the engine that depends on `t3dd_math`, the public
+elements of `t3dd_math` it names (types, functions, methods as `Type::method`, constants),
+and lists the public elements no crate names: candidates for removal. It is a reading of the
+text: a crate names an element when its source holds the identifier of the element, outside
+comments and literals, so a method named like a method of another type counts as named. A
+record for the report of a work package: no threshold, no step.
+
+## Run steps of the checks: `dev.check.run`
+
+```
+cargo xtask call dev.check.run
+cargo xtask call dev.check.run --args '{"steps": ["fmt", "crate-graph"], "tail_lines": 40}'
+```
+
+It runs `tools/check.sh`, its default steps or the `steps` named, writes what they say on
+standard error as it comes, and answers one entry per step: its `name`, whether it
+`passed`, how long it took (`milliseconds`), and the last `tail_lines` lines it wrote
+(`log_tail`, 20 by default). Each step that ends is the event `dev.check.step_done`. The
+command fails (`dev.check.step_failed`, status `1`) when a step fails; a step the script does
+not know is refused (status `2`). `tools/check.sh` stays the one list of the steps.
+
+## Run one ignored test: `dev.ignored_test.run`
+
+```
+cargo xtask call dev.ignored_test.run --args '{"package": "xtask", "test": "commands::tests::parity_dev_commands_reach_every_surface_of_the_tool"}'
+```
+
+Some tests are kept out of a plain `cargo test` (`#[ignore]`): they need a target the CI
+installs, a tool of the profiler, or they belong to a step of their own. This command runs
+one of them alone, `cargo test --package <package> --locked <cargo_args> -- --ignored
+--exact <test>`, and fails (`dev.ignored_test.not_run`) unless that one test ran and passed:
+a test renamed would otherwise leave its step passing with nothing run. `cargo_args` (a
+list) goes before `--`: a target, features.
+
+## Make the crates of the table: `dev.crate_skeleton.create`
+
+```
+cargo xtask call dev.crate_skeleton.create
+cargo xtask call dev.crate_skeleton.create --args '{"crate": "t3dd_sky"}'
+```
+
+It makes the crates of `tools/crates.tsv` that do not exist yet, or the one named: a
+manifest that names its work package, its layer and its design, and a library that says it
+is empty until its design is validated. A crate whose manifest exists is never touched; the
+command answers `unchanged` when it made nothing. The result lists the crates `created`.
 
 ## Run every check: `tools/check.sh`
 
@@ -776,14 +865,16 @@ Without an argument, the script runs these steps in this order:
 |------|----------------|---------|
 | `fmt` | format of every crate | `cargo fmt --all --check` |
 | `clippy` | lints, default features | `cargo clippy --workspace --all-targets` |
-| `clippy-all-features` | lints, every feature permitted on this system on | `cargo clippy --workspace --all-targets $(cargo xtask features-list)` |
+| `clippy-all-features` | lints, every feature permitted on this system on | `cargo clippy --workspace --all-targets $(cargo xtask call dev.features.list --result-text argument)` |
 | `test` | tests, default features | `cargo test --workspace` |
-| `test-all-features` | tests, every feature permitted on this system on, without `xtask` | `cargo test --workspace --exclude xtask $(cargo xtask features-list)` |
-| `doc` | documentation of the workspace's crates, every feature permitted on this system on | `cargo doc --workspace --no-deps $(cargo xtask features-list)` |
+| `test-all-features` | tests, every feature permitted on this system on, without `xtask` | `cargo test --workspace --exclude xtask $(cargo xtask call dev.features.list --result-text argument)` |
+| `doc` | documentation of the workspace's crates, every feature permitted on this system on | `cargo doc --workspace --no-deps $(cargo xtask call dev.features.list --result-text argument)` |
 | `profiling-full` | lints and tests of the profiler recording from the start: with every feature on, it records on demand | `cargo clippy --all-targets`, then `cargo test`, `--package t3dd_profiling --package p0-profilage --features p0-profilage/instrumentation`: the feature of the example turns on the profiler's, and runs the example's test of the exchange with a profiler |
+| `command-parity` | each command of the tooling is in its catalogue, its help and its gate; the parity tests of the surfaces of the tool `t3dd` join this step with their lots | `cargo xtask call dev.ignored_test.run` on the test `commands::tests::parity_dev_commands_reach_every_surface_of_the_tool` of `xtask` |
 | `conformity` | rules of the project, licences and sources included | `tools/check-conformite.sh` |
 | `deny` | licences, sources and bans of the dependencies | `cargo deny check bans licenses sources` |
-| `crate-graph` | the rules of the crate graph | `cargo xtask crate-graph` |
+| `crate-graph` | the rules of the crate graph | `cargo xtask call dev.crate_graph.check` |
+| `math-api` | no public signature of the maths crate names a library it wraps | `cargo xtask call dev.math_api.check` |
 | `release` | the release profile compiles | `cargo build --workspace --release` |
 
 `deny` needs `cargo-deny`. If it is missing, the step fails and prints the command that
@@ -801,14 +892,14 @@ Six steps are left out of a plain run:
 |------|----------------|--------------------|
 | `advisories` | security advisories and yanked releases: `cargo deny check advisories` | it reads live data through the network, so it can fail without any change in your tree |
 | `build-time-tool` | the build-time tool works from end to end | it builds a copy of the workspace three times and holds the machine |
-| `bench` | the projects under bench/, outside the workspace: `cargo xtask bench-check` (format, lints of their manifests, lints, tests, licences) | they are not in the workspace, and the loops of prep-maths need a link to the maths library of Trillion3D that only the bench command makes: a project without it is reported not verified and does not fail the step |
-| `web-target` | `cargo xtask target-check web`, then the test that shows the analysis refuses a crate that reads the clock or a file | it needs the `wasm32-unknown-unknown` target, which only the CI installs |
-| `mobile-targets` | `cargo xtask target-check socle`, then the test that shows the compilation refuses a call of one system left unguarded | it needs the phone targets, which only the CI installs, and the C compiler and archiver of the Android kit, named by `CC_aarch64_linux_android` and `AR_aarch64_linux_android`, which the CI sets: without them, the step says so and names both |
+| `bench` | the projects under bench/, outside the workspace: `cargo xtask call dev.bench.check` (format, lints of their manifests, lints, tests, licences) | they are not in the workspace, and the loops of prep-maths need a link to the maths library of Trillion3D that only the bench command makes: a project without it is reported not verified and does not fail the step |
+| `web-target` | `dev.target.check` with the selection `web`, then the test that shows the analysis refuses a crate that reads the clock or a file (`dev.ignored_test.run`) | it needs the `wasm32-unknown-unknown` target, which only the CI installs |
+| `mobile-targets` | `dev.target.check` with the selection `socle`, then the test that shows the compilation refuses a call of one system left unguarded (`dev.ignored_test.run`) | it needs the phone targets, which only the CI installs, and the C compiler and archiver of the Android kit, named by `CC_aarch64_linux_android` and `AR_aarch64_linux_android`, which the CI sets: without them, the step says so and names both |
 | `profiler-capture` | in a build of the example of P0 that records on demand, a capture by `tracy-capture` started once the run is under way receives `frame` zones, and fewer than the run had: what came before the capture is not kept | it needs `tracy-capture` and `tracy-csvexport` on the PATH, which the tooling does not install |
 
-`build-time-tool` runs `cargo xtask build-time` once for each measure, with `--trials 1`.
-Its results are not measures. It builds in `$T3DD_BUILD_TIME_TOOL_DIR/build` and writes
-`$T3DD_BUILD_TIME_TOOL_DIR/results/<measure>.not-a-measure.json`. If the variable is not
+`build-time-tool` runs `dev.build_time.measure` once for each measure, with one trial. Its
+results are not measures. It builds in `$T3DD_BUILD_TIME_TOOL_DIR/build` and writes the
+envelope of each measure in `$T3DD_BUILD_TIME_TOOL_DIR/results/<measure>.not-a-measure.json`. If the variable is not
 set, the folder is `t3dd-build-time-tool` in the system's temporary folder. It runs the
 three measures even when one fails, and says which ones failed and where their logs are.
 
@@ -833,8 +924,8 @@ runs on a push to `main` and on a pull request.
 
 | Steps | Where |
 |-------|-------|
-| `clippy`, `clippy-all-features`, `test`, `test-all-features`, `doc`, `profiling-full`, `release`, `build-time-tool` | macOS, Linux and Windows |
-| `fmt`, `conformity`, `deny`, `crate-graph`, `advisories`, `web-target` | Linux |
+| `clippy`, `clippy-all-features`, `test`, `command-parity`, `test-all-features`, `doc`, `profiling-full`, `release`, `build-time-tool` | macOS, Linux and Windows |
+| `fmt`, `conformity`, `deny`, `crate-graph`, `math-api`, `advisories`, `web-target` | Linux |
 | `mobile-targets` | macOS |
 
 `advisories` runs in a job of its own, so a new advisory does not block the other steps.
