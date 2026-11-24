@@ -724,17 +724,16 @@ impl<'a> Exec<'a> {
                 Some(NodeTask::Milestone) => {
                     // A signal, played: no longer in flight (amendment 18 point 2); its last
                     // unit ends the milestone and releases what follows.
-                    let signals = &self.state.run.signals;
-                    let last = match self.body.state.get(node as usize) {
-                        Some(state) => {
-                            play_signal(signals, &state.milestone, mark_of_range(start, end))
-                        }
-                        None => {
-                            // No state for its node: still no longer in flight.
-                            signals.fetch_sub(1, Ordering::AcqRel);
-                            false
-                        }
-                    };
+                    let milestone = self
+                        .body
+                        .state
+                        .get(node as usize)
+                        .map(|state| &state.milestone);
+                    let last = play_signal(
+                        &self.state.run.signals,
+                        milestone,
+                        mark_of_range(start, end),
+                    );
                     if last {
                         self.end_and_release(node, true)
                     } else {

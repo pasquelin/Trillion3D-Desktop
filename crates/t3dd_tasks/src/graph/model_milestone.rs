@@ -121,7 +121,7 @@ impl Protocol for Engine {
     }
 
     fn play(&self, mark: u32) -> bool {
-        play_signal(&self.run.signals, &self.milestone, mark)
+        play_signal(&self.run.signals, Some(&self.milestone), mark)
     }
 
     fn end(&self, mark: u32) {

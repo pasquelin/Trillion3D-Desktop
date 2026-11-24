@@ -247,14 +247,15 @@ pub(crate) fn withdraw_signal<A: Atomics>(
 }
 
 /// A signal of mark `mark`, played by a worker: its unit taken (dropped for a step gone), then
-/// no longer counted. Whether it took the last unit of the milestone.
+/// no longer counted — even without the word of its milestone (`None`: no state for its node).
+/// Whether it took the last unit of the milestone.
 #[inline]
 pub(crate) fn play_signal<A: Atomics>(
     signals: &A::U32,
-    milestone: &MilestoneWord<A>,
+    milestone: Option<&MilestoneWord<A>>,
     mark: u32,
 ) -> bool {
-    let last = milestone.take_unit(mark);
+    let last = milestone.is_some_and(|milestone| milestone.take_unit(mark));
     signals.fetch_sub(1, Ordering::AcqRel);
     last
 }
