@@ -6,14 +6,17 @@
 use t3dd_command::persist::{PersistOptions, replace_files};
 use t3dd_command::{FileWrite, MemoryStorage, PersistSync, StorageCalls, StoragePath, StorageRoot};
 use t3dd_settings::file::{
-    FileLimits, SettingsText, UserFilePlace, origin_of, parse_player_file, read_settings_text,
-    set_aside_unreadable, write_player_file,
+    FileLimits, SettingsFileError, SettingsText, UserFilePlace, migrate_player_file, origin_of,
+    parse_player_file, read_settings_text, set_aside_unreadable, write_player_file,
 };
 use t3dd_settings::{
     Address, DeclIndex, EntryValue, FileLayer, SettingValue, SourceSnapshot, UserProfileId, codes,
 };
 
-use crate::common::{effective, index, key, own, registry, snapshot, written_again};
+use crate::common::{
+    GAME_VERSION, NEWER_DEEP, bytes, effective, index, key, own, player_within, registry, snapshot,
+    written_again,
+};
 
 /// How the tests write: copies kept, as for every file of the project and of the user.
 fn options() -> PersistOptions {
@@ -60,6 +63,7 @@ fn player_text(index: &DeclIndex, values: &[(&str, SettingValue)]) -> String {
         index,
         &snapshot(SourceSnapshot::default(), index, values),
         &Default::default(),
+        GAME_VERSION,
         &mut text,
     );
     if let Err(error) = written {
@@ -374,4 +378,111 @@ fn unreadable_user_file_is_set_aside() {
         refused.is_err_and(|error| error.code() == codes::FILE_INVALID
             && error.to_string().contains("line 2, column 2"))
     );
+}
+
+#[test]
+fn a_file_set_aside_twice_keeps_both_copies() {
+    let storage = MemoryStorage::new();
+    let Some(file) = StoragePath::new(StorageRoot::User, "settings.json") else {
+        panic!("a path");
+    };
+    let mut asides = Vec::new();
+    for bytes in [b"first".as_slice(), b"second".as_slice()] {
+        if let Err(error) = storage.write(&file, bytes) {
+            panic!("the file is written: {error:?}");
+        }
+        let aside = set_aside_unreadable(
+            &mut StorageCalls::immediate(&storage),
+            &file,
+            ".unreadable",
+            "2026-11-24",
+        );
+        let Ok(aside) = aside else {
+            panic!("the file is set aside: {aside:?}");
+        };
+        asides.push(aside);
+    }
+    assert_ne!(asides[0], asides[1]);
+    assert_eq!(storage.read(&asides[0]).ok(), Some(b"first".to_vec()));
+    assert_eq!(storage.read(&asides[1]).ok(), Some(b"second".to_vec()));
+}
+
+#[test]
+fn the_size_of_a_file_is_bounded_to_the_byte() {
+    let index = index();
+    let text = "{\"format\": \"t3dd.settings.v1\", \"values\": {\"shadow.cascades\": 3}}";
+    let exact = bytes(text.len());
+    let short = bytes(text.len() - 1);
+    // The player's file.
+    let (parsed, _) = player_within(text, &index, &exact);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    assert_eq!(parsed.values.len(), 1);
+    let (parsed, kept) = player_within(text, &index, &short);
+    assert_eq!(parsed.errors[0].code, codes::FILE_INVALID);
+    assert!(!kept.is_too_new());
+    // The migration.
+    assert!(migrate_player_file(text, &index, &exact).is_ok());
+    assert!(matches!(
+        migrate_player_file(text, &index, &short),
+        Err(SettingsFileError::Invalid(error)) if error.code == codes::FILE_INVALID
+    ));
+    // The storage, before the hash and the UTF-8.
+    let storage = MemoryStorage::new();
+    let Some(path) = StoragePath::new(StorageRoot::User, "settings.json") else {
+        panic!("a path");
+    };
+    let write = |bytes: &[u8]| {
+        if let Err(error) = storage.write(&path, bytes) {
+            panic!("the file is written: {error:?}");
+        }
+    };
+    let read = |limits: &FileLimits| {
+        read_settings_text(&mut StorageCalls::immediate(&storage), &path, limits)
+    };
+    write(text.as_bytes());
+    assert!(matches!(read(&exact), Ok(Some(read)) if read.text == text));
+    assert!(matches!(
+        read(&short),
+        Err(SettingsFileError::Invalid(error)) if error.code == codes::FILE_INVALID
+    ));
+    // A byte-order mark is not counted, on any path: `max_bytes` of content are read.
+    let marked = format!("\u{feff}{text}");
+    write(marked.as_bytes());
+    assert!(matches!(read(&exact), Ok(Some(read)) if read.text == marked));
+    let (parsed, _) = player_within(&marked, &index, &exact);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    assert!(migrate_player_file(&marked, &index, &exact).is_ok());
+    assert!(read(&short).is_err());
+    // A newer file past the size, or not UTF-8, stays known as newer.
+    write(NEWER_DEEP.as_bytes());
+    assert_eq!(
+        read(&bytes(NEWER_DEEP.len() - 1)),
+        Err(SettingsFileError::VersionTooNew)
+    );
+    write(b"{\"format\": \"t3dd.settings.v9\", \"values\": {\"x\": \"\xff\"}}");
+    assert_eq!(
+        read(&FileLimits::default()),
+        Err(SettingsFileError::VersionTooNew)
+    );
+}
+
+#[test]
+fn a_copy_set_aside_stays_next_to_its_file() {
+    let storage = MemoryStorage::new();
+    let Some(file) = StoragePath::new(StorageRoot::User, "settings.json") else {
+        panic!("a path");
+    };
+    if let Err(error) = storage.write(&file, b"broken") {
+        panic!("the file is written: {error:?}");
+    }
+    for (suffix, stamp) in [(".unreadable", "2026/11/24"), ("/up", "2026-11-24")] {
+        let refused =
+            set_aside_unreadable(&mut StorageCalls::immediate(&storage), &file, suffix, stamp);
+        assert!(
+            refused.is_err_and(|error| error.code() == codes::FILE_INVALID),
+            "{suffix} {stamp}"
+        );
+    }
+    // Nothing moved.
+    assert_eq!(storage.read(&file).ok(), Some(b"broken".to_vec()));
 }

@@ -35,6 +35,7 @@ mod text;
 #[cfg(feature = "author-files")]
 mod toml_text;
 
+use core::cell::Cell;
 use core::fmt;
 
 use t3dd_base::ErrorCode;
@@ -42,6 +43,7 @@ use t3dd_command::StorageError;
 use t3dd_reflect::TextSpan;
 
 use crate::codes;
+use crate::fact::FactValue;
 use crate::index::DeclIndex;
 use crate::own::RegistrySettings;
 use crate::source::{FileError, FilePosition};
@@ -72,6 +74,21 @@ pub const FORMAT: &str = "t3dd.settings.v1";
 /// The greatest integer a float of 64 bits holds exactly, 2⁵³: an integer past it is refused
 /// where a float would hold it.
 const EXACT_FLOAT_INTEGER: u64 = 1 << f64::MANTISSA_DIGITS;
+
+/// A fact written as an integer, from `--fact` as from `[match]` (amendment 15, point 6):
+/// within ±2⁵³, which a float holds exactly, so that it compares without loss; a count as
+/// such, a negative one as a real. `None` past.
+fn exact_fact_integer(value: i128) -> Option<FactValue> {
+    let bound = i128::from(EXACT_FLOAT_INTEGER);
+    if !(-bound..=bound).contains(&value) {
+        return None;
+    }
+    Some(match u64::try_from(value) {
+        Ok(count) => FactValue::Unsigned(count),
+        // Within 2⁵³ the conversion is exact.
+        Err(_) => FactValue::Float(value as f64),
+    })
+}
 
 /// The prefix of the identifier, before the number of its version.
 const FORMAT_PREFIX: &str = "t3dd.settings.v";
@@ -345,15 +362,37 @@ fn unknown_name_message(index: &DeclIndex, own: &RegistrySettings, name: &str) -
 }
 
 /// The starts of the lines of a text: a byte offset becomes a line and a column, from 1. The
-/// column counts characters, as an editor shows them.
+/// column counts characters, as an editor shows them; a byte-order mark that begins the text
+/// is no column. The readers ask the places in the order of the text: a cursor takes the count
+/// up where the last place left it, so that a text written on one line is read in a time
+/// linear in its size (amendment 15, point 1).
 struct LineIndex<'t> {
     text: &'t str,
     starts: Vec<usize>,
+    /// The last place given: its byte, its line (the rank of its start) and its column.
+    cursor: Cell<LineCursor>,
+    /// The characters counted, all places together: what the tests read the cost by.
+    #[cfg(test)]
+    counted: Cell<usize>,
+}
+
+/// A place in a text: the byte offset, the rank of its line in the starts, the characters
+/// before it on its line.
+#[derive(Clone, Copy, Default)]
+struct LineCursor {
+    offset: usize,
+    line: usize,
+    column: usize,
 }
 
 impl<'t> LineIndex<'t> {
     fn new(text: &'t str) -> Self {
-        let starts = core::iter::once(0)
+        let first = if text.starts_with('\u{feff}') {
+            BYTE_ORDER_MARK.len()
+        } else {
+            0
+        };
+        let starts = core::iter::once(first)
             .chain(
                 text.bytes()
                     .enumerate()
@@ -361,20 +400,53 @@ impl<'t> LineIndex<'t> {
                     .map(|(at, _)| at + 1),
             )
             .collect();
-        Self { text, starts }
+        Self {
+            text,
+            starts,
+            cursor: Cell::new(LineCursor {
+                offset: first,
+                ..LineCursor::default()
+            }),
+            #[cfg(test)]
+            counted: Cell::new(0),
+        }
     }
 
-    /// The place of the byte `offset`.
+    /// The place of the byte `offset`. From the last place given when it is on the same line
+    /// and not before it; from the start of its line otherwise.
     fn position(&self, offset: usize) -> FilePosition {
         let offset = offset.min(self.text.len());
-        let line = self.starts.partition_point(|start| *start <= offset).max(1);
-        let start = self.starts.get(line - 1).copied().unwrap_or(0);
-        let column = self
-            .text
-            .get(start..offset)
-            .map_or(offset - start, |before| before.chars().count());
+        let line = self
+            .starts
+            .partition_point(|start| *start <= offset)
+            .saturating_sub(1);
+        let start = self.starts.get(line).copied().unwrap_or(0);
+        // Within the byte-order mark: the start of the first line.
+        let offset = offset.max(start);
+        let last = self.cursor.get();
+        let (from, before) = if last.line == line && last.offset <= offset {
+            (last.offset, last.column)
+        } else {
+            (start, 0)
+        };
+        let column = match self.text.get(from..offset) {
+            Some(between) => {
+                let count = between.chars().count();
+                #[cfg(test)]
+                self.counted.set(self.counted.get() + count);
+                let column = before + count;
+                self.cursor.set(LineCursor {
+                    offset,
+                    line,
+                    column,
+                });
+                column
+            }
+            // Within a character: its bytes, from the start of the line.
+            None => offset.saturating_sub(start),
+        };
         FilePosition {
-            line: u32::try_from(line).unwrap_or(u32::MAX),
+            line: u32::try_from(line + 1).unwrap_or(u32::MAX),
             column: u32::try_from(column + 1).unwrap_or(u32::MAX),
         }
     }
@@ -422,6 +494,42 @@ mod tests {
         assert_eq!(lines.position(10), FilePosition { line: 3, column: 1 });
         assert_eq!(lines.position(11), FilePosition { line: 4, column: 1 });
         assert_eq!(lines.position(99), FilePosition { line: 4, column: 2 });
+        // A place asked before the last one is counted again from its line.
+        assert_eq!(lines.position(5), FilePosition { line: 2, column: 2 });
+        // A byte-order mark is no column, and a place within it is the start of the text.
+        let marked = LineIndex::new("\u{feff}é = 1");
+        assert_eq!(marked.position(0), FilePosition { line: 1, column: 1 });
+        assert_eq!(marked.position(3), FilePosition { line: 1, column: 1 });
+        assert_eq!(marked.position(6), FilePosition { line: 1, column: 3 });
+    }
+
+    #[test]
+    fn a_text_on_one_line_is_placed_in_linear_time() {
+        // Some thousands of entries on one line, each place asked in the order of the text.
+        let entries = 5_000;
+        let mut text = String::from("{");
+        let mut places = Vec::with_capacity(entries);
+        let mut characters = 1;
+        for at in 0..entries {
+            places.push((text.len(), characters + 1));
+            let entry = format!("\"é{at}\": {at}, ");
+            characters += entry.chars().count();
+            text.push_str(&entry);
+        }
+        text.push('}');
+        let lines = LineIndex::new(&text);
+        for (offset, column) in places {
+            let place = lines.position(offset);
+            assert_eq!(place.line, 1);
+            assert_eq!(usize::try_from(place.column).ok(), Some(column));
+        }
+        // Each character counted once, never once per place.
+        assert!(
+            lines.counted.get() <= text.chars().count(),
+            "{} characters counted for a text of {}",
+            lines.counted.get(),
+            text.chars().count()
+        );
     }
 
     #[test]

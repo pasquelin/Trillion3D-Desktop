@@ -7,12 +7,8 @@ mod author_read;
 mod common;
 #[cfg(feature = "author-files")]
 mod edit;
+#[cfg(feature = "author-files")]
+mod merge;
 mod migrate;
 mod read;
-#[cfg(feature = "author-files")]
-mod review2_author;
-mod review2_player;
-#[cfg(feature = "author-files")]
-mod review_author;
-mod review_player;
 mod storage;

@@ -157,13 +157,25 @@ pub fn check_unchanged(
 /// (`setting.unreadable_user_file_suffix`) and `stamp` (the date, given by the caller):
 /// never read again, never removed; the host then starts on the other sources. A copy set
 /// aside before under the same name is never written over: a counter follows the stamp
-/// (`.1`, `.2`…). A stamp with `:` is no name of a file (`StoragePath`): give the date alone.
+/// (`.1`, `.2`…). A suffix or a stamp with `:` or `/` is no name of a file: give the date
+/// alone, `2026-11-24`; the copy stays next to the file, never in another folder.
 pub fn set_aside_unreadable(
     storage: &mut StorageCalls<'_>,
     path: &StoragePath,
     suffix: &str,
     stamp: &str,
 ) -> Result<StoragePath, SettingsFileError> {
+    if let Some(part) = [suffix, stamp]
+        .into_iter()
+        .find(|part| part.contains([':', '/']))
+    {
+        return Err(SettingsFileError::Invalid(FileError {
+            code: codes::FILE_INVALID,
+            at: FilePosition::default(),
+            message: format!("{part}: a suffix or a stamp of a copy holds neither `:` nor `/`")
+                .into_boxed_str(),
+        }));
+    }
     let base = format!("{}{suffix}.{stamp}", path.file_name());
     let mut name = base.clone();
     let mut counter: u64 = 0;

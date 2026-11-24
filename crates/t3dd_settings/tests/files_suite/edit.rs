@@ -2,7 +2,7 @@
 //! lot L3, second pass): the comments and the order of the author kept, one line per change,
 //! TOML 1.0 written, three versions merged by name of setting.
 
-use crate::common::{SCHEMA, index, key, platform, project, setting};
+use crate::common::{SCHEMA, index, key, name, platform, project, setting};
 use t3dd_base::Rate;
 use t3dd_settings::file::{
     FileEdit, FileSection, edit_settings_file, merge_conflicts, merge3, new_settings_file,
@@ -356,11 +356,32 @@ fn author_file_written_is_toml_1_0() {
     let mut sorted = values.clone();
     sorted.sort_unstable();
     assert_eq!(values, sorted);
+    // Read back as the file of a platform: no error of syntax, the conditions and the limit
+    // read; the values a platform does not give are refused by their source.
     let parsed = platform(&written, &index);
-    assert!(parsed.errors.is_empty(), "{:?}\n{written}", parsed.errors);
-    assert_eq!(parsed.values.len(), 5);
+    assert!(
+        parsed
+            .errors
+            .iter()
+            .all(|error| error.code == t3dd_settings::codes::SOURCE_NOT_ALLOWED),
+        "{:?}\n{written}",
+        parsed.errors
+    );
+    assert_eq!(parsed.values.len() + parsed.errors.len(), 5);
     assert_eq!(parsed.limits.len(), 1);
     assert_eq!(parsed.conditions.len(), 3);
+    // The values, read as the project's, which gives them all; its sections of a platform
+    // refused by name.
+    let parsed = project(&written, &index);
+    assert!(
+        parsed
+            .errors
+            .iter()
+            .all(|error| error.code == t3dd_settings::codes::FILE_INVALID),
+        "{:?}\n{written}",
+        parsed.errors
+    );
+    assert_eq!(parsed.values.len(), 5);
     let label = parsed
         .values
         .iter()
@@ -535,4 +556,223 @@ fn settings_merge3_keeps_comments() {
     // A text that is not TOML names its version and its place.
     let refused = merge3(AUTHOR, &ours, "[values\n").map_err(|error| error.to_string());
     assert!(refused.is_err_and(|message| message.contains("theirs") && message.contains("line 1")));
+}
+
+#[test]
+fn every_edit_settles_its_conflicts() {
+    let index = index();
+    let cascades = setting(&index, "shadow.cascades");
+    let level = setting(&index, "render.shadow_level");
+    let conflict = |section: &str, name: &str| {
+        format!(
+            "\n[[merge_conflict]]\nsection = \"{section}\"\nname = \"{name}\"\nours = \"1\"\ntheirs = \"2\"\n"
+        )
+    };
+    let base = "format = \"t3dd.settings.v1\"\n\n[values]\n\"shadow.cascades\" = 4\n\n[profiles.shadow_budget.small]\n\"shadow.cascades\" = 2\n";
+    let budget = || Box::from("shadow_budget");
+    let cases = [
+        // `setting.project.clear` is a removal.
+        (
+            "values",
+            "shadow.cascades",
+            FileEdit::Remove {
+                section: FileSection::Values,
+                key: cascades,
+            },
+        ),
+        (
+            "select",
+            "render.shadow_level",
+            FileEdit::Set {
+                section: FileSection::Select,
+                key: level,
+                value: EntryValue::Value(SettingValue::Name(name("small"))),
+            },
+        ),
+        (
+            "select",
+            "render.shadow_level",
+            FileEdit::Remove {
+                section: FileSection::Select,
+                key: level,
+            },
+        ),
+        (
+            "profiles.shadow_budget.small",
+            "shadow.cascades",
+            FileEdit::Set {
+                section: FileSection::Profile {
+                    selector: budget(),
+                    name: key("small"),
+                },
+                key: cascades,
+                value: EntryValue::Value(SettingValue::Unsigned(2)),
+            },
+        ),
+        (
+            "limits",
+            "shadow.cascades",
+            FileEdit::SetLimit {
+                key: cascades,
+                min: None,
+                max: Some(SettingValue::Unsigned(6)),
+            },
+        ),
+        (
+            "limits",
+            "shadow.cascades",
+            FileEdit::RemoveLimit { key: cascades },
+        ),
+        (
+            "match",
+            "os",
+            FileEdit::SetCondition {
+                fact: Box::from("os"),
+                test: ConditionTest::Equals(FactValue::Text(Box::from("linux"))),
+            },
+        ),
+        (
+            "match",
+            "os",
+            FileEdit::RemoveCondition {
+                fact: Box::from("os"),
+            },
+        ),
+        (
+            "platforms",
+            "order",
+            FileEdit::SetOrder {
+                order: vec![key("small")],
+            },
+        ),
+        (
+            "profiles.shadow_budget.small",
+            "extends",
+            FileEdit::SetProfileLinks {
+                selector: budget(),
+                name: key("small"),
+                extends: Some(key("medium")),
+                after: Vec::new(),
+            },
+        ),
+        (
+            "profiles.shadow_budget.small",
+            "shadow.cascades",
+            FileEdit::RemoveProfile {
+                selector: budget(),
+                name: key("small"),
+            },
+        ),
+        // A conflict on the profile itself, under the selector: kept when one side did not
+        // hold the profile as a table, or by an earlier merge.
+        (
+            "profiles.shadow_budget",
+            "small",
+            FileEdit::RemoveProfile {
+                selector: budget(),
+                name: key("small"),
+            },
+        ),
+    ];
+    for (section, name, edit) in cases {
+        // A conflict elsewhere, which no edit here touches, stays.
+        let text = format!(
+            "{base}{}{}",
+            conflict(section, name),
+            conflict("values", "shadow.label")
+        );
+        let edited = edit_settings_file(&text, &[edit], &index);
+        let Ok(edited) = edited else {
+            panic!("{section}: the file is edited: {edited:?}");
+        };
+        let Ok(kept) = merge_conflicts(&edited) else {
+            panic!("{section}: the conflicts are listed: {edited}");
+        };
+        let kept: Vec<(&str, &str)> = kept
+            .iter()
+            .map(|conflict| (&*conflict.section, &*conflict.name))
+            .collect();
+        assert_eq!(kept, [("values", "shadow.label")], "{section}: {edited}");
+    }
+}
+
+#[test]
+fn an_inline_section_is_named_in_the_refusal() {
+    let index = index();
+    let text = "format = \"t3dd.settings.v1\"\nvalues = { \"shadow.cascades\" = 2 }\n";
+    let refused = edit_settings_file(
+        text,
+        &[FileEdit::Set {
+            section: FileSection::Values,
+            key: setting(&index, "shadow.distance"),
+            value: EntryValue::Value(SettingValue::Float(2.0)),
+        }],
+        &index,
+    );
+    let message = refused.map_err(|error| error.to_string());
+    assert!(
+        message
+            .as_ref()
+            .is_err_and(|message| message.contains("inline") && message.contains("values")),
+        "{message:?}"
+    );
+}
+
+#[test]
+fn floats_that_are_not_finite_are_written_by_hand() {
+    let index = index();
+    let edited = edit_settings_file(
+        "format = \"t3dd.settings.v1\"\n",
+        &[FileEdit::SetCondition {
+            fact: Box::from("memory.allowed_bytes"),
+            test: ConditionTest::Within {
+                min: Some(f64::NEG_INFINITY),
+                max: Some(f64::INFINITY),
+            },
+        }],
+        &index,
+    );
+    let Ok(edited) = edited else {
+        panic!("the file is edited: {edited:?}");
+    };
+    assert!(
+        edited.contains("\"memory.allowed_bytes\" = { min = -inf, max = inf }"),
+        "{edited}"
+    );
+    // At the merge, `inf` changed to `nan` on their side passes.
+    let base = "format = \"t3dd.settings.v1\"\n[match]\n\"cpu.ratio\" = { max = inf }\n";
+    let theirs = base.replace("inf", "nan");
+    let Ok(merged) = merge3(base, base, &theirs) else {
+        panic!("the files merge");
+    };
+    assert!(merged.text.contains("{ max = nan }"), "{}", merged.text);
+}
+
+#[test]
+fn removing_an_inline_profile_settles_its_conflict() {
+    let index = index();
+    let text = r#"format = "t3dd.settings.v1"
+
+[profiles.shadow_budget]
+high = { "shadow.cascades" = 8 }
+
+[[merge_conflict]]
+section = "profiles.shadow_budget"
+name = "high"
+ours = "{}"
+theirs = "{}"
+"#;
+    let edited = edit_settings_file(
+        text,
+        &[FileEdit::RemoveProfile {
+            selector: Box::from("shadow_budget"),
+            name: key("high"),
+        }],
+        &index,
+    );
+    let Ok(edited) = edited else {
+        panic!("the file is edited: {edited:?}");
+    };
+    assert!(!edited.contains("merge_conflict"), "{edited}");
+    assert!(!edited.contains("high"), "{edited}");
 }

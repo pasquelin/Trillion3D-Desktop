@@ -252,3 +252,184 @@ os = "macos"
         [(String::from("setting.out_of_range"), 12, 38)]
     );
 }
+
+#[test]
+fn bounds_with_an_unknown_key_or_auto_are_refused() {
+    let index = index();
+    let text = r#"format = "t3dd.settings.v1"
+
+[match]
+"memory.allowed_bytes" = { minimum = 8 }
+
+[limits]
+"shadow.atlas_size" = { max = "auto" }
+"shadow.cascades" = { min = 2, max = 9 }
+"shadow.distance" = { min = 2.0, most = 9.0 }
+"#;
+    let parsed = platform(text, &index);
+    assert_eq!(
+        errors_at(&parsed.errors),
+        [
+            (String::from("setting.file_invalid"), 4, 28),
+            (String::from("setting.file_invalid"), 7, 31),
+            (String::from("setting.out_of_range"), 8, 38),
+            (String::from("setting.file_invalid"), 9, 34),
+        ]
+    );
+    // A condition or a limit with a refused bound is refused whole: never half applied.
+    assert!(parsed.conditions.is_empty(), "{:?}", parsed.conditions);
+    assert!(parsed.limits.is_empty(), "{:?}", parsed.limits);
+}
+
+#[test]
+fn a_selector_and_a_value_each_in_its_section() {
+    let index = index();
+    let text = r#"format = "t3dd.settings.v1"
+
+[values]
+"render.shadow_level" = "small"
+
+[select]
+"shadow.cascades" = 2
+"#;
+    let parsed = project(text, &index);
+    assert_eq!(
+        errors_at(&parsed.errors),
+        [
+            (String::from("setting.file_invalid"), 4, 1),
+            (String::from("setting.file_invalid"), 7, 1),
+        ]
+    );
+    assert!(parsed.errors[0].message.contains("[select]"));
+    assert!(parsed.errors[1].message.contains("[values]"));
+    assert!(parsed.values.is_empty());
+}
+
+#[test]
+fn an_author_file_refuses_by_build_then_by_source() {
+    let index = index();
+    // The project: a setting of the build, and one of the player only.
+    let text = "format = \"t3dd.settings.v1\"\n\n[values]\n\"shadow.compiled\" = true\n\"ui_access.text_scale\" = 2.0\n\"shadow.cascades\" = 3\n";
+    let parsed = project(text, &index);
+    assert_eq!(
+        errors_at(&parsed.errors),
+        [
+            (String::from("setting.build_time"), 4, 1),
+            (String::from("setting.source_not_allowed"), 5, 1),
+        ]
+    );
+    assert_eq!(
+        &*parsed.errors[0].message,
+        "`shadow.compiled` is fixed by the build (a test of a setting of the build): it changes through the configuration of the build, never in a file"
+    );
+    assert_eq!(
+        &*parsed.errors[1].message,
+        "`ui_access.text_scale` takes no value from the project: it comes from user, session"
+    );
+    assert_eq!(parsed.values.len(), 1);
+    // A `--settings-file x.toml`, of the session.
+    let text = "format = \"t3dd.settings.v1\"\n\n[values]\n\"shadow.compiled\" = true\n\"shadow.label\" = \"x\"\n\"ui_access.text_scale\" = 2.0\n";
+    let parsed = parse_settings_file(
+        text,
+        origin(FileLayer::Session, "x.toml", text),
+        &index,
+        &own(),
+    );
+    assert_eq!(
+        errors_at(&parsed.errors),
+        [
+            (String::from("setting.build_time"), 4, 1),
+            (String::from("setting.source_not_allowed"), 5, 1),
+        ]
+    );
+    assert_eq!(
+        &*parsed.errors[1].message,
+        "`shadow.label` takes no value from the session: it comes from project, user"
+    );
+    assert_eq!(parsed.values.len(), 1);
+}
+
+#[test]
+fn an_integer_fact_is_within_two_to_the_53_on_both_sides() {
+    let index = index();
+    let text = "format = \"t3dd.settings.v1\"\n\n[match]\n\"cpu.a\" = 9007199254740992\n\"cpu.b\" = -9007199254740992\n\"cpu.c\" = 9007199254740993\n\"cpu.d\" = -9007199254740993\n\"cpu.e\" = -3\n";
+    let parsed = platform(text, &index);
+    assert_eq!(
+        errors_at(&parsed.errors),
+        [
+            (String::from("setting.out_of_range"), 6, 11),
+            (String::from("setting.out_of_range"), 7, 11),
+        ]
+    );
+    let tests: Vec<(&str, ConditionTest)> = parsed
+        .conditions
+        .iter()
+        .map(|condition| (&*condition.fact, condition.test.clone()))
+        .collect();
+    assert_eq!(
+        tests,
+        [
+            ("cpu.a", ConditionTest::Equals(FactValue::Unsigned(1 << 53))),
+            (
+                "cpu.b",
+                ConditionTest::Equals(FactValue::Float(-9_007_199_254_740_992.0))
+            ),
+            ("cpu.e", ConditionTest::Equals(FactValue::Float(-3.0))),
+        ]
+    );
+    // The same bounds on the command line.
+    let read = t3dd_settings::file::read_command_line(
+        &[
+            "--fact",
+            "cpu.a=9007199254740992",
+            "--fact",
+            "cpu.b=-9007199254740992",
+            "--fact",
+            "cpu.c=9007199254740993",
+            "--fact",
+            "cpu.d=-9007199254740993",
+        ],
+        &index,
+        &own(),
+    );
+    assert_eq!(
+        read.facts,
+        [
+            (Box::from("cpu.a"), FactValue::Unsigned(1 << 53)),
+            (
+                Box::from("cpu.b"),
+                FactValue::Float(-9_007_199_254_740_992.0)
+            ),
+        ]
+    );
+    let refused: Vec<_> = read
+        .errors
+        .iter()
+        .map(|error| (error.code, error.argument))
+        .collect();
+    assert_eq!(
+        refused,
+        [(codes::OUT_OF_RANGE, 4), (codes::OUT_OF_RANGE, 6)]
+    );
+}
+
+#[test]
+fn an_author_file_of_a_newer_engine_stays_newer_unread() {
+    let index = index();
+    // A syntax this engine does not read, from a newer one.
+    let text = "format = \"t3dd.settings.v9\"\n[values\n";
+    let parsed = project(text, &index);
+    assert_eq!(parsed.errors.len(), 1);
+    assert_eq!(parsed.errors[0].code, codes::FILE_VERSION_TOO_NEW);
+    let edited = t3dd_settings::file::edit_settings_file(text, &[], &index);
+    assert_eq!(
+        edited,
+        Err(t3dd_settings::file::SettingsFileError::VersionTooNew)
+    );
+    // A byte-order mark is no column of the first line.
+    let parsed = project("\u{feff}format = 3\n", &index);
+    assert_eq!(
+        errors_at(&parsed.errors),
+        [(String::from("setting.file_invalid"), 1, 10)]
+    );
+}

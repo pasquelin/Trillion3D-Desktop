@@ -9,10 +9,10 @@ use crate::codes;
 use crate::decl::{SettingDecl, Source, TakesEffect};
 use crate::file::json::{self, JsonDocument, JsonKind};
 use crate::file::meaning::{AUTO, EventSink, ValueReader, ValueSyntax};
-use crate::file::text::{json_string, json_value};
+use crate::file::text::{Plain, json_string, json_value};
 use crate::file::{
-    FORMAT, FileLimits, FormatCheck, LineIndex, Oversize, SettingsFileError, check_format,
-    newer_format_in, unknown_name_message, without_byte_order_mark,
+    FORMAT, FORMAT_VERSION, FileLimits, FormatCheck, LineIndex, Oversize, SettingsFileError,
+    check_format, newer_format_in, unknown_name_message, without_byte_order_mark,
 };
 use crate::index::{DeclIndex, Lookup, SettingKey};
 use crate::own::RegistrySettings;
@@ -22,8 +22,28 @@ use crate::source::{
 };
 use t3dd_reflect::TextSpan;
 
+/// The member of `meta` that holds the version of the format.
+const META_FORMAT_VERSION: &str = "format_version";
+
+/// The member of `meta` that holds the version of the game that wrote the file.
+const META_GAME_VERSION: &str = "game_version";
+
+/// Whether every float of `value` is finite: JSON has no form for the others.
+fn all_floats_finite(value: &Plain) -> bool {
+    let mut stack = vec![value];
+    while let Some(value) = stack.pop() {
+        match value {
+            Plain::Float(number, _) if !number.is_finite() => return false,
+            Plain::List(items) => stack.extend(items.iter()),
+            Plain::Table(fields) => stack.extend(fields.iter().map(|(_, item)| item)),
+            _ => {}
+        }
+    }
+    true
+}
+
 /// The message of a file of a newer engine.
-const TOO_NEW: &str = "written by a newer engine: neither read nor written";
+pub(crate) const TOO_NEW: &str = "written by a newer engine: neither read nor written";
 
 /// The object of the file an entry is in.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -74,12 +94,13 @@ pub struct KeptPlayerEntry {
 }
 
 /// What the writer copies back from the last file read: the entries not applied, the former
-/// names under which entries were applied, the object `meta`, the objects it does not know.
+/// names under which entries were applied, the members of the object `meta`, the objects it
+/// does not know.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct KeptEntries {
     entries: Vec<KeptPlayerEntry>,
     renamed: Vec<(SettingKey, Box<str>)>,
-    meta: Option<Box<str>>,
+    meta: Vec<(Box<str>, Box<str>)>,
     others: Vec<(Box<str>, Box<str>)>,
     too_new: bool,
 }
@@ -98,9 +119,10 @@ impl KeptEntries {
             .map(|(_, name)| &**name)
     }
 
-    /// The text of the object `meta`, as written.
-    pub fn meta(&self) -> Option<&str> {
-        self.meta.as_deref()
+    /// The members of the object `meta` read, each with the text of its value as written:
+    /// the writer keeps them, the versions it writes itself put aside.
+    pub fn meta(&self) -> &[(Box<str>, Box<str>)] {
+        &self.meta
     }
 
     /// Whether the file was written by a newer engine: it is then never written.
@@ -110,7 +132,7 @@ impl KeptEntries {
 }
 
 /// The source a file of `layer` feeds, for the check of its entries.
-fn source_of(layer: FileLayer) -> Source {
+pub(crate) fn source_of(layer: FileLayer) -> Source {
     match layer {
         FileLayer::Project | FileLayer::EngineProfiles | FileLayer::ProjectProfiles => {
             Source::Project
@@ -246,8 +268,25 @@ pub fn parse_player_file(
         }
         let section = match name {
             "format" => continue,
+            "meta" if value.kind == JsonKind::Object => {
+                for member in document.members(key + 1) {
+                    if let Some(member_value) = document.tokens.get(member + 1) {
+                        kept.meta.push((
+                            Box::from(document.text(&document.tokens[member])),
+                            Box::from(lines.slice(member_value.span)),
+                        ));
+                    }
+                }
+                continue;
+            }
             "meta" => {
-                kept.meta = Some(Box::from(lines.slice(value.span)));
+                parsed.errors.push(lines.error(
+                    codes::FILE_INVALID,
+                    value.span,
+                    "`meta` is an object",
+                ));
+                kept.others
+                    .push((Box::from(name), Box::from(lines.slice(value.span))));
                 continue;
             }
             "values" => PlayerSection::Values,
@@ -264,11 +303,14 @@ pub fn parse_player_file(
             }
         };
         if value.kind != JsonKind::Object {
+            // Said, and kept as written: written back after the object the writer makes.
             parsed.errors.push(lines.error(
                 codes::FILE_INVALID,
                 value.span,
                 format!("`{name}` is an object"),
             ));
+            kept.others
+                .push((Box::from(name), Box::from(lines.slice(value.span))));
             continue;
         }
         let mut reading = Reading {
@@ -445,15 +487,17 @@ pub(crate) fn source_refusal(
     ))
 }
 
-/// Writes the file of the player for the content `source`: the format, the object `meta`
-/// kept, then `values` and `select`, one key per line in the order of the registry, each
-/// followed by the entries of the last file read that were not applied, as they were
-/// written. An entry applied under a former name keeps that name. Refused for a file of a
-/// newer engine.
+/// Writes the file of the player for the content `source`: the format; the object `meta`,
+/// the version of the format and `game_version` first, then the other members of the `meta`
+/// read (amendment 15, point 4); then `values` and `select`, one key per line in the order of
+/// the registry, each followed by the entries of the last file read that were not applied,
+/// as they were written. An entry applied under a former name keeps that name. Refused for a
+/// file of a newer engine, and for a float that is not finite, which JSON does not write.
 pub fn write_player_file(
     index: &DeclIndex,
     source: &SourceSnapshot,
     kept: &KeptEntries,
+    game_version: &str,
     out: &mut String,
 ) -> Result<(), SettingsFileError> {
     if kept.too_new {
@@ -462,10 +506,24 @@ pub fn write_player_file(
     let mut values = ValueReader::new(index);
     out.push_str("{\n  \"format\": ");
     json_string(FORMAT, out);
-    if let Some(meta) = &kept.meta {
-        out.push_str(",\n  \"meta\": ");
-        out.push_str(meta);
+    out.push_str(",\n  \"meta\": {\n    ");
+    json_string(META_FORMAT_VERSION, out);
+    out.push_str(": ");
+    out.push_str(&FORMAT_VERSION.to_string());
+    out.push_str(",\n    ");
+    json_string(META_GAME_VERSION, out);
+    out.push_str(": ");
+    json_string(game_version, out);
+    for (name, text) in &kept.meta {
+        if matches!(&**name, META_FORMAT_VERSION | META_GAME_VERSION) {
+            continue;
+        }
+        out.push_str(",\n    ");
+        json_string(name, out);
+        out.push_str(": ");
+        out.push_str(text);
     }
+    out.push_str("\n  }");
     for section in [PlayerSection::Values, PlayerSection::Select] {
         out.push_str(",\n  ");
         json_string(section.as_str(), out);
@@ -481,7 +539,10 @@ pub fn write_player_file(
                 continue;
             }
             let name = kept.former_name(*key).unwrap_or_else(|| index.name(*key));
-            let Some(plain) = values.plain_entry(*key, &entry.value) else {
+            let Some(plain) = values
+                .plain_entry(*key, &entry.value)
+                .filter(all_floats_finite)
+            else {
                 return Err(SettingsFileError::Value {
                     name: Box::from(name),
                 });
@@ -492,8 +553,18 @@ pub fn write_player_file(
             json_value(&plain, out);
         }
         for entry in kept.entries.iter().filter(|entry| entry.section == section) {
-            // A value the player chose since replaces the refused one.
-            if entry.key.is_some_and(|key| source.get(key).is_some()) {
+            // A value the player chose since replaces the refused one; a name kept unknown,
+            // or of an absent module, that names now a setting the source holds is written
+            // once, by the source. A key written twice stays twice: said at the reading.
+            let held = |key: SettingKey| source.get(key).is_some();
+            let replaced = match (entry.key, entry.reason) {
+                (Some(key), _) => held(key),
+                (None, KeptReason::Unknown | KeptReason::ModuleAbsent) => {
+                    matches!(index.lookup(&entry.name), Lookup::Found { key, .. } if held(key))
+                }
+                (None, KeptReason::Refused(_)) => false,
+            };
+            if replaced {
                 continue;
             }
             line(out);

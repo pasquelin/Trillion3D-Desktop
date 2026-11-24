@@ -9,15 +9,17 @@ use t3dd_reflect::{TextSpan, ValueEvent};
 use toml_edit::{ArrayOfTables, Document, DocumentMut, Item, Key, Table, TableLike, Value};
 
 use crate::codes;
+use crate::decl::Source;
 use crate::fact::FactValue;
 use crate::file::meaning::{AUTO, EventSink, ValueReader, ValueSyntax};
 use crate::file::merge::MergeConflict;
 use crate::file::migrate::{MigrationReport, RenamedEntry};
+use crate::file::player::{TOO_NEW, source_of, source_refusal};
 use crate::file::text::FLOAT_64_BITS;
 use crate::file::toml_text::{toml_float, toml_value};
 use crate::file::{
     EXACT_FLOAT_INTEGER, FORMAT, FormatCheck, LineIndex, SettingsFileError, check_format,
-    unknown_name_message,
+    exact_fact_integer, newer_format_in, unknown_name_message,
 };
 use crate::index::{DeclIndex, Lookup, SettingKey};
 use crate::own::RegistrySettings;
@@ -235,6 +237,8 @@ struct AuthorReading<'t, 'i> {
     lines: LineIndex<'t>,
     values: ValueReader<'i>,
     own: &'t RegistrySettings,
+    /// The source the file feeds: what each entry is checked against (amendment 15, point 2).
+    source: Source,
     max_depth: usize,
     errors: Vec<FileError>,
 }
@@ -321,6 +325,13 @@ impl AuthorReading<'_, '_> {
             let Some(key) = self.setting(name, span, kept) else {
                 continue;
             };
+            // The same refusal as the file of the player: the build first, then the source.
+            if let Some(decl) = self.values.index().decl(key)
+                && let Some((code, message)) = source_refusal(name, decl, self.source)
+            {
+                self.error(code, span, message);
+                continue;
+            }
             if let Some(selectors) = selectors
                 && self.values.is_selector(key) != selectors
             {
@@ -350,7 +361,10 @@ impl AuthorReading<'_, '_> {
                 self.error(
                     codes::FILE_INVALID,
                     span,
-                    format!("`{text}` is not a name `[a-z][a-z0-9_]*` of 31 bytes at most"),
+                    format!(
+                        "`{text}` is not a name `[a-z][a-z0-9_]*` of {} bytes at most",
+                        t3dd_base::NAME_KEY_MAX_BYTES
+                    ),
                 );
                 None
             }
@@ -501,10 +515,14 @@ impl AuthorReading<'_, '_> {
         match value {
             Value::String(text) => Some(FactValue::Text(Box::from(text.value().as_str()))),
             Value::Boolean(flag) => Some(FactValue::Bool(*flag.value())),
-            Value::Integer(number) => match u64::try_from(*number.value()) {
-                Ok(count) => Some(FactValue::Unsigned(count)),
-                Err(_) => {
-                    self.error(codes::FILE_INVALID, node.span(), "a fact is never negative");
+            Value::Integer(number) => match exact_fact_integer(i128::from(*number.value())) {
+                Some(fact) => Some(fact),
+                None => {
+                    self.error(
+                        codes::OUT_OF_RANGE,
+                        node.span(),
+                        "an integer of a fact is within ±2^53, which a float holds exactly",
+                    );
                     None
                 }
             },
@@ -686,9 +704,13 @@ pub fn parse_settings_file(
         Ok(document) => document,
         Err(error) => {
             let span = span_of(error.span());
-            parsed
-                .errors
-                .push(lines.error(codes::FILE_INVALID, span, error.message()));
+            // A file of a newer engine stays known as such, whatever this engine reads of it.
+            let error = if newer_format_in(text.as_bytes()) {
+                lines.error(codes::FILE_VERSION_TOO_NEW, span, TOO_NEW)
+            } else {
+                lines.error(codes::FILE_INVALID, span, error.message())
+            };
+            parsed.errors.push(error);
             return parsed;
         }
     };
@@ -698,6 +720,7 @@ pub fn parse_settings_file(
         lines,
         values,
         own,
+        source: source_of(layer),
         max_depth,
         errors: Vec::new(),
     };
@@ -706,11 +729,7 @@ pub fn parse_settings_file(
         Some(node) => match node.as_str().map(check_format) {
             Some(FormatCheck::Readable) => {}
             Some(FormatCheck::TooNew) => {
-                reading.error(
-                    codes::FILE_VERSION_TOO_NEW,
-                    node.span(),
-                    "written by a newer engine: neither read nor written",
-                );
+                reading.error(codes::FILE_VERSION_TOO_NEW, node.span(), TOO_NEW);
                 parsed.errors = reading.errors;
                 return parsed;
             }
@@ -1186,6 +1205,9 @@ fn number_toml(number: f64) -> Value {
 /// Parses `text` for an edit, refusing a file of a newer engine.
 pub(crate) fn editable(text: &str) -> Result<DocumentMut, SettingsFileError> {
     let document = Document::parse(text).map_err(|error| {
+        if newer_format_in(text.as_bytes()) {
+            return SettingsFileError::VersionTooNew;
+        }
         let lines = LineIndex::new(text);
         SettingsFileError::Invalid(lines.error(
             codes::FILE_INVALID,

@@ -12,7 +12,7 @@ use crate::codes;
 use crate::fact::FactValue;
 use crate::file::json::{self, JsonDocument, JsonKind};
 use crate::file::meaning::{AUTO, EventSink, ValueReader, ValueSyntax};
-use crate::file::{EXACT_FLOAT_INTEGER, unknown_name_message};
+use crate::file::{exact_fact_integer, unknown_name_message};
 use crate::index::{DeclIndex, Lookup};
 use crate::own::RegistrySettings;
 use crate::registry::CommandLineSetting;
@@ -138,7 +138,7 @@ pub fn read_command_line(
                     Some(given) => *given,
                     None => {
                         read.errors.push(ArgumentError {
-                            code: codes::FILE_INVALID,
+                            code: codes::ARGUMENT_INVALID,
                             argument: rank,
                             message: format!("{flag} needs a value").into_boxed_str(),
                         });
@@ -184,7 +184,7 @@ fn split_assignment(given: &str, argument: u32) -> Result<(&str, &str), Argument
         .split_once('=')
         .filter(|(name, _)| !name.is_empty())
         .ok_or_else(|| ArgumentError {
-            code: codes::FILE_INVALID,
+            code: codes::ARGUMENT_INVALID,
             argument,
             message: format!("{given}: a value is written `name=value`").into_boxed_str(),
         })
@@ -216,8 +216,9 @@ fn read_set(
     let key = match index.lookup(name) {
         Lookup::Found { key, .. } => key,
         Lookup::ModuleAbsent(module) => {
+            // The code the registry gives the same entry.
             return Err(refused(
-                codes::UNKNOWN,
+                t3dd_command::codes::MODULE_ABSENT,
                 format!(
                     "{name}: a setting of the module {module}, which the project does not take"
                 ),
@@ -230,6 +231,13 @@ fn read_set(
             ));
         }
     };
+    // A byte-order mark is no part of a value, whatever the kind of the setting.
+    if text.starts_with('\u{feff}') {
+        return Err(refused(
+            codes::ARGUMENT_INVALID,
+            format!("{target}: the value begins with a byte-order mark (U+FEFF)"),
+        ));
+    }
     // A value nests no deeper than a setting.
     let document = json::parse(text, index.max_value_depth()).ok();
     if let Some(span) = document
@@ -290,7 +298,7 @@ fn read_fact(given: &str, argument: u32) -> Result<(Box<str>, FactValue), Argume
         code: codes::OUT_OF_RANGE,
         argument,
         message: format!(
-            "{name}: {text} is past what a fact holds exactly (a count, or a real within ±2^53)"
+            "{name}: {text} is past what a fact holds exactly (an integer within ±2^53, or a real)"
         )
         .into_boxed_str(),
     };
@@ -298,14 +306,12 @@ fn read_fact(given: &str, argument: u32) -> Result<(Box<str>, FactValue), Argume
     let document = json::parse(text, 0).ok();
     let value = match first_token(document.as_ref()) {
         Some((JsonKind::Bool(value), _)) => FactValue::Bool(value),
-        Some((JsonKind::Unsigned(value), _)) => FactValue::Unsigned(value),
-        Some((JsonKind::Int(value), _)) => match u64::try_from(value) {
-            Ok(value) => FactValue::Unsigned(value),
-            // A fact counts or measures: a negative one is a real, which holds it exactly
-            // within ±2⁵³ only.
-            Err(_) if value.unsigned_abs() <= EXACT_FLOAT_INTEGER => FactValue::Float(value as f64),
-            Err(_) => return Err(refused()),
-        },
+        Some((JsonKind::Unsigned(value), _)) => {
+            exact_fact_integer(i128::from(value)).ok_or_else(refused)?
+        }
+        Some((JsonKind::Int(value), _)) => {
+            exact_fact_integer(i128::from(value)).ok_or_else(refused)?
+        }
         Some((JsonKind::OutOfRange, _)) => return Err(refused()),
         Some((JsonKind::Float(value), _)) => FactValue::Float(value),
         Some((JsonKind::Text, quoted)) => FactValue::Text(Box::from(quoted)),

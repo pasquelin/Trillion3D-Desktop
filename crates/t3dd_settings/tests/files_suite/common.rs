@@ -188,6 +188,22 @@ pub fn index() -> DeclIndex {
     builder().decl_index().clone()
 }
 
+/// The index of the sets of `shadow` and `render`, without `ui_access`: what an older build
+/// knew.
+pub fn index_without_access() -> DeclIndex {
+    let mut builder = SettingsBuilder::new(DIRECTORY, HostKind::Game, HostProfile::Development);
+    builder.declare_keys("light_kinds", &[key("sun"), key("spot")]);
+    for (module, set) in [
+        ("shadow", ShadowSettings::DECL),
+        ("render", LevelSettings::DECL),
+    ] {
+        if let Err(error) = builder.add_set(ModuleName(module), set) {
+            panic!("the set {} is taken: {error}", set.type_name);
+        }
+    }
+    builder.decl_index().clone()
+}
+
 /// The registry frozen with `files`.
 pub fn registry(files: Vec<ParsedSettingsFile>) -> SettingsRegistry {
     let mut builder = builder();
@@ -213,6 +229,9 @@ pub fn origin(layer: FileLayer, path: &str, text: &str) -> FileOrigin {
         content: ContentHash::of(text.as_bytes()),
     }
 }
+
+/// The version of the game the tests write the file of the player for.
+pub const GAME_VERSION: &str = "1.2.0";
 
 /// The file of the player `text`, read as the file of the user.
 pub fn player(text: &str, index: &DeclIndex) -> (ParsedSettingsFile, KeptEntries) {
@@ -243,7 +262,9 @@ pub fn written_again(
 ) -> (PreparedSource, String) {
     let prepared = prepare_source(&SourceSnapshot::default(), parsed);
     let mut written = String::new();
-    if let Err(error) = write_player_file(index, &prepared.snapshot, kept, &mut written) {
+    if let Err(error) =
+        write_player_file(index, &prepared.snapshot, kept, GAME_VERSION, &mut written)
+    {
         panic!("the file is written: {error}");
     }
     (prepared, written)
@@ -342,4 +363,24 @@ pub fn errors_at(errors: &[FileError]) -> Vec<(String, u32, u32)> {
         .iter()
         .map(|error| (error.code.to_string(), error.at.line, error.at.column))
         .collect()
+}
+
+/// A file of a newer engine, deeper than four levels.
+pub const NEWER_DEEP: &str =
+    "{\"format\": \"t3dd.settings.v9\", \"values\": {\"x.y\": [[[[[[[[[[1]]]]]]]]]]}}";
+
+/// Limits of `max_bytes` bytes, the depth by default.
+pub fn bytes(max_bytes: usize) -> FileLimits {
+    FileLimits {
+        max_bytes,
+        ..FileLimits::default()
+    }
+}
+
+/// Limits of four levels, the size by default.
+pub fn shallow() -> FileLimits {
+    FileLimits {
+        max_depth: 4,
+        ..FileLimits::default()
+    }
 }

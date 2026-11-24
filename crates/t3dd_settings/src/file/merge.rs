@@ -4,7 +4,8 @@
 //! changed on both sides to two values keeps ours, and the conflict is kept in a table
 //! `[[merge_conflict]]` of the same file, which stays valid TOML, one per entry. Values are
 //! compared in a canonical form: a space, a comment or another way of writing the same value
-//! is no change. A table they removed goes only when nothing in it changed on our side. Our
+//! is no change. A table they removed goes only when nothing in it changed on our side; an
+//! entry they add into a section we removed is a conflict, never a section back with it. Our
 //! comments and our order are kept: the merge edits our version. A section reads the same
 //! written with a header or inline: rewritten from one form to the other, it changes nothing;
 //! what the form of our section cannot hold is a conflict, never a value thrown away. A file of
@@ -346,6 +347,16 @@ fn put_item(table: &mut dyn TableLike, inline: bool, name: &str, item: &Item) ->
     true
 }
 
+/// Whether `side` removed the section `path`, or a section above it, that `base` holds.
+fn removed_by(side: &Leaves, base: &Leaves, sections: &Sections, path: &[String]) -> bool {
+    (1..=path.len()).any(|length| {
+        sections
+            .ranks
+            .get(&path[..length])
+            .is_some_and(|rank| base.tables.contains(rank) && !side.tables.contains(rank))
+    })
+}
+
 /// Merges three versions of a file of the author, by name of entry and by section.
 pub fn merge3(base: &str, ours: &str, theirs: &str) -> Result<MergeOutcome, SettingsFileError> {
     let base_document = parse(base, "base")?;
@@ -373,9 +384,10 @@ pub fn merge3(base: &str, ours: &str, theirs: &str) -> Result<MergeOutcome, Sett
         }
         let (rank, name) = place;
         let section = sections.path(*rank);
-        if o == b {
-            // Changed on their side only: theirs passes, as they wrote it. What our section
-            // cannot hold, by its form, is a conflict below: ours stays, theirs is kept there.
+        // Changed on their side only: theirs passes, as they wrote it, but into a section we
+        // removed (amendment 15, point 11). What our section cannot hold, by its form, is a
+        // conflict below: ours stays, theirs is kept there.
+        if o == b && !removed_by(&our_leaves, &base_leaves, &sections, section) {
             let passed = match item_at(&theirs_document, section, name) {
                 Some(item) => section_at(merged.as_table_mut(), section, Some(&theirs_document))
                     .is_some_and(|(table, inline)| put_item(table, inline, name, item)),
@@ -398,9 +410,12 @@ pub fn merge3(base: &str, ours: &str, theirs: &str) -> Result<MergeOutcome, Sett
             theirs: t.map(Box::from),
         });
     }
-    // A section they added, empty, comes too.
+    // A section they added, empty, comes too, but under a section we removed.
     for rank in &their_leaves.tables {
-        if !base_leaves.tables.contains(rank) && !our_leaves.tables.contains(rank) {
+        if !base_leaves.tables.contains(rank)
+            && !our_leaves.tables.contains(rank)
+            && !removed_by(&our_leaves, &base_leaves, &sections, sections.path(*rank))
+        {
             section_at(
                 merged.as_table_mut(),
                 sections.path(*rank),
