@@ -309,23 +309,41 @@ pub struct SeriesArgs {
     /// The load the other programs may take, in percent of one core, or `auto`, the rule on
     /// the levels of cores read on the machine (`dev.bench.load_limit_percent`: 100 % for each
     /// logical core of every level but the fastest, 100 % on a machine of one level).
-    pub load_limit_percent: Option<String>,
+    pub load_limit_percent: String,
     /// The longest wait for a quiet machine (`dev.bench.wait_limit_seconds`).
     #[reflect(unit = "s")]
-    pub wait_limit_seconds: Option<u32>,
+    pub wait_limit_seconds: u32,
     /// The pause between two looks at the load (`dev.bench.poll_seconds`).
     #[reflect(unit = "s")]
-    pub poll_seconds: Option<u32>,
+    pub poll_seconds: u32,
     /// Whether a compiler may run beside the measure (`dev.bench.allow_compilers`).
-    pub allow_compilers: Option<bool>,
+    pub allow_compilers: bool,
     /// The programs that compile (`dev.bench.compilers`).
-    pub compilers: Option<Vec<String>>,
+    pub compilers: Vec<String>,
     /// The programs that are another bench (`dev.bench.tools`).
-    pub tools: Option<Vec<String>>,
+    pub tools: Vec<String>,
     /// The busiest programs written in the conditions (`dev.bench.listed_processes`).
-    pub listed_processes: Option<u32>,
+    pub listed_processes: u32,
     /// The highest thermal pressure of a machine at rest (`dev.bench.thermal_pressure_limit`).
-    pub thermal_pressure_limit: Option<u32>,
+    pub thermal_pressure_limit: u32,
+}
+
+/// The default of a setting of the machine side that is a whole number, read from the one
+/// place `bench_runner` writes it. A default that is not one reads as 0, which the test of the
+/// defaults of a series would show.
+fn number_default(setting: &bench_runner::SettingName) -> u32 {
+    setting.default.parse().unwrap_or_default()
+}
+
+/// The default of a setting of the machine side that lists names.
+fn list_default(setting: &bench_runner::SettingName) -> Vec<String> {
+    setting
+        .default
+        .split(bench_runner::LIST_SEPARATOR)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 impl Default for SeriesArgs {
@@ -346,14 +364,14 @@ impl Default for SeriesArgs {
             cargo_args: measure.cargo_args,
             results_dir: None,
             trial: false,
-            load_limit_percent: None,
-            wait_limit_seconds: None,
-            poll_seconds: None,
-            allow_compilers: None,
-            compilers: None,
-            tools: None,
-            listed_processes: None,
-            thermal_pressure_limit: None,
+            load_limit_percent: bench_runner::LOAD_LIMIT.default.to_owned(),
+            wait_limit_seconds: number_default(&bench_runner::WAIT_LIMIT),
+            poll_seconds: number_default(&bench_runner::POLL),
+            allow_compilers: bench_runner::ALLOW_COMPILERS.default == bench_runner::ALLOWED,
+            compilers: list_default(&bench_runner::COMPILERS),
+            tools: list_default(&bench_runner::TOOLS),
+            listed_processes: number_default(&bench_runner::LISTED),
+            thermal_pressure_limit: number_default(&bench_runner::THERMAL_LIMIT),
         }
     }
 }
@@ -376,31 +394,27 @@ impl SeriesArgs {
         }
     }
 
-    /// The settings of the machine side given, as their variables would hold them, by the
-    /// key of each.
+    /// The settings of the machine side, as their variables would hold them, by the key of
+    /// each: every one, its default when the call gave none.
     fn machine(&self) -> Vec<(&'static str, String)> {
-        let list = |names: &Option<Vec<String>>| {
-            names
-                .as_ref()
-                .map(|names| names.join(bench_runner::LIST_SEPARATOR))
-        };
-        let number = |value: Option<u32>| value.map(|value| value.to_string());
+        let list = |names: &[String]| Some(names.join(bench_runner::LIST_SEPARATOR));
+        let number = |value: u32| Some(value.to_string());
         let given = |setting: &bench_runner::SettingName| -> Option<String> {
             if *setting == bench_runner::LOAD_LIMIT {
-                self.load_limit_percent.clone()
+                Some(self.load_limit_percent.clone())
             } else if *setting == bench_runner::WAIT_LIMIT {
                 number(self.wait_limit_seconds)
             } else if *setting == bench_runner::POLL {
                 number(self.poll_seconds)
             } else if *setting == bench_runner::ALLOW_COMPILERS {
-                self.allow_compilers.map(|allowed| {
-                    if allowed {
+                Some(
+                    if self.allow_compilers {
                         bench_runner::ALLOWED
                     } else {
                         bench_runner::NOT_ALLOWED
                     }
-                    .to_owned()
-                })
+                    .to_owned(),
+                )
             } else if *setting == bench_runner::COMPILERS {
                 list(&self.compilers)
             } else if *setting == bench_runner::TOOLS {

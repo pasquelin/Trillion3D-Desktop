@@ -98,25 +98,30 @@ pub struct TargetCheckReport {
 
 impl TargetCheckReport {
     /// The report of `report`.
-    fn of(report: &TargetReport) -> Self {
-        let call = |call: &RefusedCall| RefusedCallEntry {
-            file: call.file.clone(),
+    fn of(report: TargetReport) -> Self {
+        let call = |call: RefusedCall| RefusedCallEntry {
+            file: call.file,
             line: u32::try_from(call.line).unwrap_or(u32::MAX),
-            lint: call.lint.clone(),
+            lint: call.lint,
         };
         Self {
-            crates: report.crates.clone(),
+            crates: report.crates,
             targets: report
                 .targets
-                .iter()
+                .into_iter()
                 .map(|outcome| TargetEntry {
                     target: outcome.target.to_owned(),
                     failed_step: outcome.failed_step.map(|step| step.label().to_owned()),
-                    refused_crates: outcome.refused_crates.clone(),
-                    refused_calls: outcome.refused_calls.iter().map(call).collect(),
+                    refused_crates: outcome.refused_crates,
+                    refused_calls: outcome.refused_calls.into_iter().map(call).collect(),
                 })
                 .collect(),
         }
+    }
+
+    /// Whether a step failed for a target.
+    fn failed(&self) -> bool {
+        self.targets.iter().any(|entry| entry.failed_step.is_some())
     }
 }
 
@@ -155,27 +160,7 @@ pub mod commands {
         args: &FeaturesListArgs,
         _ctx: &mut ControlCtx<'_>,
     ) -> Result<FeaturesList, CommandError> {
-        let platform = match &args.platform {
-            Some(platform) if PLATFORMS.contains(&platform.as_str()) => platform.clone(),
-            Some(platform) => {
-                return Err(command_error(
-                    &Error::Usage(format!(
-                        "unknown platform `{platform}`: choose among {}",
-                        PLATFORMS.join(", ")
-                    )),
-                    LIST_FAILED,
-                ));
-            }
-            None => current_platform().map(str::to_owned).ok_or_else(|| {
-                command_error(
-                    &Error::Usage(format!(
-                        "this system is none of {}: name one with `platform`",
-                        PLATFORMS.join(", ")
-                    )),
-                    LIST_FAILED,
-                )
-            })?,
-        };
+        let platform = platform_of(args)?;
         let start = start_directory()?;
         let features = permitted_features(&start, &platform)
             .map_err(|error| command_error(&error, LIST_FAILED))?;
@@ -186,14 +171,39 @@ pub mod commands {
         })
     }
 
+    /// The system the features are listed for: the one named, among the platforms the marks
+    /// of features name, or this one. What the call and its dry run refuse alike.
+    fn platform_of(args: &FeaturesListArgs) -> Result<String, CommandError> {
+        match &args.platform {
+            Some(platform) if PLATFORMS.contains(&platform.as_str()) => Ok(platform.clone()),
+            Some(platform) => Err(command_error(
+                &Error::Usage(format!(
+                    "unknown platform `{platform}`: choose among {}",
+                    PLATFORMS.join(", ")
+                )),
+                LIST_FAILED,
+            )),
+            None => current_platform().map(str::to_owned).ok_or_else(|| {
+                command_error(
+                    &Error::Usage(format!(
+                        "this system is none of {}: name one with `platform`",
+                        PLATFORMS.join(", ")
+                    )),
+                    LIST_FAILED,
+                )
+            }),
+        }
+    }
+
     /// What `dev.features.list` would do.
     #[plan]
-    pub fn list_plan(
-        _args: &FeaturesListArgs,
-        _ctx: &ObserveCtx<'_>,
-    ) -> Result<Plan, CommandError> {
+    pub fn list_plan(args: &FeaturesListArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        let platform = platform_of(args)?;
         Ok(Plan {
-            summary: "reads the manifests with `cargo metadata`; changes nothing".to_owned(),
+            summary: format!(
+                "reads the manifests with `cargo metadata` for the platform {platform}; changes \
+                 nothing"
+            ),
             ..Plan::default()
         })
     }
@@ -216,21 +226,12 @@ pub mod commands {
         result: &mut TargetCheckReport,
         _ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
-        let web = match args.selection {
-            Some(TargetSelection::Foundation) => false,
-            Some(TargetSelection::Web) => true,
-            None => {
-                return Err(command_error(
-                    &Error::Usage("`selection` is `socle` or `web`, and must be given".to_owned()),
-                    STEP_FAILED,
-                ));
-            }
-        };
+        let web = selection_of(args)? == TargetSelection::Web;
         let start = start_directory()?;
         let report = check_targets(&start, web, &mut io::stderr())
             .map_err(|error| command_error(&error, STEP_FAILED))?;
-        *result = TargetCheckReport::of(&report);
-        if report.failed() {
+        *result = TargetCheckReport::of(report);
+        if result.failed() {
             Err(CommandError::new(
                 STEP_FAILED,
                 t3dd_base::message!("a step refused the selection"; hint = "the result names, per target, the step, the crates and the calls refused"),
@@ -240,13 +241,23 @@ pub mod commands {
         }
     }
 
+    /// The selection asked for, which must be given: what the call and its dry run refuse
+    /// alike.
+    fn selection_of(args: &TargetCheckArgs) -> Result<TargetSelection, CommandError> {
+        args.selection.ok_or_else(|| {
+            command_error(
+                &Error::Usage("`selection` is `socle` or `web`, and must be given".to_owned()),
+                STEP_FAILED,
+            )
+        })
+    }
+
     /// What `dev.target.check` would do.
     #[plan]
     pub fn check_plan(args: &TargetCheckArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        let (selection, analysis) = match args.selection {
-            Some(TargetSelection::Web) => ("web", ", then analyses it with `cargo clippy`"),
-            Some(TargetSelection::Foundation) => ("socle", ""),
-            None => ("unnamed", ""),
+        let (selection, analysis) = match selection_of(args)? {
+            TargetSelection::Web => ("web", ", then analyses it with `cargo clippy`"),
+            TargetSelection::Foundation => ("socle", ""),
         };
         Ok(Plan {
             summary: format!(

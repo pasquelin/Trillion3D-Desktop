@@ -46,14 +46,14 @@ pub struct CrateGraphReport {
 
 impl CrateGraphReport {
     /// The report of `report`.
-    fn of(report: &Report) -> Self {
+    fn of(report: Report) -> Self {
         let count = |number: usize| u32::try_from(number).unwrap_or(u32::MAX);
         Self {
             members: count(report.members),
             engine_crates: count(report.engine_crates),
             dependencies: count(report.dependencies),
-            games_checked: report.games_checked.clone(),
-            games_absent: report.games_absent.clone(),
+            games_checked: report.games_checked,
+            games_absent: report.games_absent,
             passed: report.violations.is_empty(),
             violations: report.violations.iter().map(entry).collect(),
         }
@@ -108,8 +108,8 @@ pub mod commands {
         let start = start_directory()?;
         let report = verify_at(&start, &Settings::default())
             .map_err(|error| command_error(&error, CHECK_FAILED))?;
-        *result = CrateGraphReport::of(&report);
-        if report.violations.is_empty() {
+        *result = CrateGraphReport::of(report);
+        if result.passed {
             Ok(t3dd_command::Applied::Done)
         } else {
             Err(CommandError::new(

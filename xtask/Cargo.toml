@@ -30,6 +30,9 @@ t3dd_base = { path = "../crates/t3dd_base" }
 # The source of the maths crate read item by item, for `dev.math_api.check` and
 # `dev.math_usage.measure` (docs/design/core.md §3.11.4).
 syn = { workspace = true }
+# The tokens of the source of the crates that use the maths crate, for the identifiers they
+# name (`dev.math_usage.measure`): the reader `syn` stands on, never a second one written here.
+proc-macro2 = { workspace = true }
 
 [dev-dependencies]
 # The examples of each command validated against the schema of its arguments in the

@@ -36,14 +36,21 @@ use syn::{
     TypeParamBound, UseTree, Visibility, WherePredicate,
 };
 
+use crate::crate_graph::maintainer_rules::{
+    RESERVED_DEPENDENCIES as WRAPPED_LIBRARIES, RESERVED_DEPENDENCIES_OWNER as MATH_CRATE,
+};
+use crate::crate_skeleton::CRATES;
 use crate::error::{Error, Result};
 
-/// The libraries the maths crate wraps, which no public signature may name (DEC-072,
-/// DEC-102).
-pub const WRAPPED_LIBRARIES: [&str; 3] = ["glam", "wide", "ultraviolet"];
+/// The folder of the source of a crate, in its folder.
+const SOURCE_FOLDER: &str = "src";
 
-/// The source of the maths crate, relative to the root of the workspace.
-pub const MATH_SOURCE: &str = "crates/t3dd_math/src";
+/// The source of the maths crate, under the root of the workspace `root`: the crate the
+/// maintainer's rules name as the one that wraps the libraries ([`MATH_CRATE`]), in the folder
+/// of the crates. The libraries and the crate are read there, never copied (DEC-072, DEC-102).
+pub fn math_source(root: &Path) -> PathBuf {
+    root.join(CRATES).join(MATH_CRATE).join(SOURCE_FOLDER)
+}
 
 /// The extension of a file of Rust source.
 const RUST_EXTENSION: &str = "rs";
@@ -708,9 +715,12 @@ mod tests {
     /// The maths crate of the workspace passes.
     #[test]
     fn the_maths_crate_names_no_library_in_its_public_signatures() -> Result<()> {
-        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join(MATH_SOURCE);
+        let source = math_source(&Path::new(env!("CARGO_MANIFEST_DIR")).join(".."));
+        assert!(
+            source.ends_with("crates/t3dd_math/src"),
+            "{}",
+            source.display()
+        );
         let report = check(&source)?;
         assert!(report.files > 0);
         assert_eq!(report.exposed, [], "{report:?}");

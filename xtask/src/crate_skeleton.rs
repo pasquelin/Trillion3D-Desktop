@@ -15,7 +15,7 @@ use crate::error::{Error, Result};
 pub const CRATE_TABLE: &str = "tools/crates.tsv";
 
 /// The folder of the crates, relative to the root of the repository.
-const CRATES: &str = "crates";
+pub(crate) const CRATES: &str = "crates";
 
 /// What separates the columns of the table.
 const COLUMN_SEPARATOR: char = '\t';
@@ -114,9 +114,9 @@ pub fn library_text(line: &TableLine) -> String {
     )
 }
 
-/// Makes, under the root of the repository `root`, the crates of the table that do not exist:
-/// every one, or the one named `only`. Gives the crates made, in the order of the table.
-pub fn create(root: &Path, only: Option<&str>) -> Result<Vec<String>> {
+/// The table of the repository at `root`, the crate `only`, when one is named, refused if the
+/// table has none of that name: what a run and its dry run refuse alike.
+pub fn table_of(root: &Path, only: Option<&str>) -> Result<Vec<TableLine>> {
     let table_path = root.join(CRATE_TABLE);
     let table =
         read_table(&fs::read_to_string(&table_path).map_err(Error::io("read", &table_path))?);
@@ -127,6 +127,13 @@ pub fn create(root: &Path, only: Option<&str>) -> Result<Vec<String>> {
             "`{name}` is not a crate of {CRATE_TABLE}"
         )));
     }
+    Ok(table)
+}
+
+/// Makes, under the root of the repository `root`, the crates of the table that do not exist:
+/// every one, or the one named `only`. Gives the crates made, in the order of the table.
+pub fn create(root: &Path, only: Option<&str>) -> Result<Vec<String>> {
+    let table = table_of(root, only)?;
     let mut created = Vec::new();
     for line in table
         .iter()

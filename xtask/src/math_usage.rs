@@ -21,15 +21,11 @@ use std::path::Path;
 
 use syn::{ImplItem, Item};
 
+use crate::crate_graph::maintainer_rules::RESERVED_DEPENDENCIES_OWNER as MATH_CRATE;
 use crate::crate_graph::manifest::{self, Package};
+use crate::crate_skeleton::CRATES;
 use crate::error::{Error, Result};
-use crate::math_api::{MATH_SOURCE, for_tests, parse_rust_file, public, rust_files};
-
-/// The name of the maths crate.
-const MATH_CRATE: &str = "t3dd_math";
-
-/// The folder of the crates of the engine, relative to the root of the workspace.
-const ENGINE_CRATES: &str = "crates";
+use crate::math_api::{for_tests, math_source, parse_rust_file, public, rust_files};
 
 /// What one crate names of the maths crate.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,12 +51,12 @@ pub struct MathUsage {
 pub fn measure(directory: &Path) -> Result<MathUsage> {
     let (workspace, packages) = manifest::read_workspace(directory)?;
     let root = workspace.root.as_path();
-    let elements = public_elements(&root.join(MATH_SOURCE))?;
+    let elements = public_elements(&math_source(root))?;
     let mut usage = MathUsage {
         elements: elements.iter().cloned().collect(),
         ..MathUsage::default()
     };
-    let engine = root.join(ENGINE_CRATES);
+    let engine = root.join(CRATES);
     let mut named_by_any = BTreeSet::new();
     for package in packages.iter().filter(|package| depends_on_maths(package)) {
         let Some(folder) = package.manifest.parent() else {
@@ -72,7 +68,12 @@ pub fn measure(directory: &Path) -> Result<MathUsage> {
         let mut identifiers = BTreeSet::new();
         for file in rust_files(folder)? {
             let text = fs::read_to_string(&file).map_err(Error::io("read", &file))?;
-            identifiers.extend(identifiers_of(&text));
+            identifiers.extend(identifiers_of(&text).map_err(|error| Error::Failed {
+                message: format!(
+                    "cannot read `{}` as tokens of Rust: {error}",
+                    file.display()
+                ),
+            })?);
         }
         let named: Vec<String> = elements
             .iter()
@@ -175,142 +176,36 @@ fn collect(items: &[Item], elements: &mut BTreeSet<String>) {
     }
 }
 
-/// The identifiers of a source text, outside comments, strings and characters: a lexical
-/// reading, enough to tell which names a crate writes.
-pub fn identifiers_of(text: &str) -> BTreeSet<String> {
+/// The identifiers of a source text, outside comments and literals: the tokens of Rust as
+/// `proc_macro2` reads them (the reader of `syn`), every group opened. A raw identifier
+/// (`r#type`) is read without its prefix. A comment of documentation becomes an attribute
+/// `doc`, whose text is a literal: only the word `doc` is read of it. A text that is not made
+/// of tokens of Rust (a delimiter left open) is an error.
+pub fn identifiers_of(text: &str) -> std::result::Result<BTreeSet<String>, proc_macro2::LexError> {
     let mut found = BTreeSet::new();
-    let characters: Vec<char> = text.chars().collect();
-    let mut index = 0;
-    let at = |index: usize| characters.get(index).copied();
-    while let Some(character) = at(index) {
-        match character {
-            '/' if at(index + 1) == Some('/') => {
-                while at(index).is_some_and(|character| character != '\n') {
-                    index += 1;
-                }
-            }
-            '/' if at(index + 1) == Some('*') => {
-                let mut depth = 0_usize;
-                while let Some(character) = at(index) {
-                    if character == '/' && at(index + 1) == Some('*') {
-                        depth += 1;
-                        index += 2;
-                    } else if character == '*' && at(index + 1) == Some('/') {
-                        depth -= 1;
-                        index += 2;
-                        if depth == 0 {
-                            break;
-                        }
-                    } else {
-                        index += 1;
-                    }
-                }
-            }
-            '"' => index = after_string(&characters, index + 1),
-            '\'' => index = after_quote(&characters, index),
-            'r' | 'b' | 'c' if starts_literal(&characters, index) => {
-                index = after_prefixed_literal(&characters, index);
-            }
-            character if character.is_ascii_digit() => {
-                while at(index)
-                    .is_some_and(|character| character.is_alphanumeric() || character == '_')
-                {
-                    index += 1;
-                }
-            }
-            character if character.is_alphabetic() || character == '_' => {
-                let start = index;
-                while at(index)
-                    .is_some_and(|character| character.is_alphanumeric() || character == '_')
-                {
-                    index += 1;
-                }
-                found.insert(characters[start..index].iter().collect());
-            }
-            _ => index += 1,
-        }
-    }
-    found
+    collect_identifiers(text.parse::<proc_macro2::TokenStream>()?, &mut found);
+    Ok(found)
 }
 
-/// Whether a literal with a prefix starts at `index`: `r"`, `r#`, `b"`, `b'`, `br`, `c"`,
-/// `cr`; a raw identifier (`r#name`) is not one.
-fn starts_literal(characters: &[char], index: usize) -> bool {
-    let next = characters.get(index + 1).copied();
-    let after = characters.get(index + 2).copied();
-    match (characters[index], next) {
-        (_, Some('"')) => true,
-        ('b', Some('\'')) => true,
-        ('r', Some('#')) => after.is_some_and(|character| character == '"' || character == '#'),
-        ('b' | 'c', Some('r')) => {
-            after.is_some_and(|character| character == '"' || character == '#')
+/// Collects the identifiers of `stream`, and of every group it holds.
+fn collect_identifiers(stream: proc_macro2::TokenStream, found: &mut BTreeSet<String>) {
+    for tree in stream {
+        match tree {
+            proc_macro2::TokenTree::Ident(ident) => {
+                let name = ident.to_string();
+                found.insert(match name.strip_prefix(RAW_IDENTIFIER_PREFIX) {
+                    Some(bare) => bare.to_owned(),
+                    None => name,
+                });
+            }
+            proc_macro2::TokenTree::Group(group) => collect_identifiers(group.stream(), found),
+            proc_macro2::TokenTree::Punct(_) | proc_macro2::TokenTree::Literal(_) => {}
         }
-        _ => false,
     }
 }
 
-/// The index after a literal with a prefix that starts at `index`.
-fn after_prefixed_literal(characters: &[char], mut index: usize) -> usize {
-    // The prefix: `b`, `c`, then `r` for a raw literal.
-    if matches!(characters[index], 'b' | 'c') {
-        index += 1;
-    }
-    if characters.get(index) == Some(&'\'') {
-        return after_quote(characters, index);
-    }
-    if characters.get(index) != Some(&'r') {
-        return after_string(characters, index + 1);
-    }
-    index += 1;
-    let mut hashes = 0;
-    while characters.get(index) == Some(&'#') {
-        hashes += 1;
-        index += 1;
-    }
-    // The opening quote, then up to a quote followed by as many hashes.
-    index += 1;
-    while index < characters.len() {
-        if characters[index] == '"'
-            && (1..=hashes).all(|offset| characters.get(index + offset) == Some(&'#'))
-        {
-            return index + 1 + hashes;
-        }
-        index += 1;
-    }
-    index
-}
-
-/// The index after a string whose content starts at `index`.
-fn after_string(characters: &[char], mut index: usize) -> usize {
-    while let Some(&character) = characters.get(index) {
-        match character {
-            '\\' => index += 2,
-            '"' => return index + 1,
-            _ => index += 1,
-        }
-    }
-    index
-}
-
-/// The index after a character literal, or after the quote of a lifetime, at `index`.
-fn after_quote(characters: &[char], index: usize) -> usize {
-    match (characters.get(index + 1), characters.get(index + 2)) {
-        (Some('\\'), _) => {
-            // The escaped character, which may be a quote itself, then up to the closing one.
-            let mut end = index + 3;
-            while characters
-                .get(end)
-                .is_some_and(|character| *character != '\'')
-            {
-                end += 1;
-            }
-            end + 1
-        }
-        (Some(_), Some('\'')) => index + 3,
-        // A lifetime: its name is read as an identifier, harmless.
-        _ => index + 1,
-    }
-}
+/// What starts a raw identifier, which names the same element as the bare one.
+const RAW_IDENTIFIER_PREFIX: &str = "r#";
 
 #[cfg(test)]
 mod tests {
@@ -335,35 +230,46 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_identifiers_outside_comments_and_literals() {
-        let text = "// Vec3 in a comment\n/* nested /* Quat */ Mat4 */\n\
+    fn reads_the_identifiers_outside_comments_and_literals() -> Result<()> {
+        let text = "// Vec3 in a comment\n/* nested /* Quat */ Mat4 */\n/// Ray in a comment of documentation\n\
                     let a = \"Ray in a string\\\"\"; let b = r#\"Aabb\"#;\n\
-                    let c = 'x'; let d = b'y'; fn f<'life>(s: &'life Sphere) -> Frustum { 1u32; c\"Plane\" }\n";
-        let found = identifiers_of(text);
-        for named in ["Sphere", "Frustum", "life", "f", "a", "s"] {
+                    let c = 'x'; let d = b'y'; fn f<'life>(s: &'life Sphere) -> Frustum { 1u32; c\"Plane\"; r#type }\n";
+        let found = lexed(text)?;
+        for named in ["Sphere", "Frustum", "life", "f", "a", "s", "type"] {
             assert!(found.contains(named), "{named}: {found:?}");
         }
         for hidden in [
-            "Vec3", "Quat", "Mat4", "Ray", "Aabb", "u32", "Plane", "x", "y",
+            "Vec3", "Quat", "Mat4", "Ray", "Aabb", "u32", "Plane", "x", "y", "r#type",
         ] {
             assert!(!found.contains(hidden), "{hidden}: {found:?}");
         }
+        // A text that is not made of tokens of Rust says so.
+        assert!(identifiers_of("fn open( {").is_err());
+        Ok(())
+    }
+
+    /// The identifiers of `text`, or the error of the test.
+    fn lexed(text: &str) -> Result<BTreeSet<String>> {
+        identifiers_of(text).map_err(|error| Error::Failed {
+            message: error.to_string(),
+        })
     }
 
     /// An escaped quote in a character literal ends at its own closing quote: what follows is
     /// read, not taken for the inside of a literal.
     #[test]
-    fn an_escaped_quote_ends_its_literal() {
-        let found = identifiers_of("let q = '\\''; let r = Sphere; let s = 'a'; Frustum");
+    fn an_escaped_quote_ends_its_literal() -> Result<()> {
+        let found = lexed("let q = '\\''; let r = Sphere; let s = 'a'; Frustum")?;
         for named in ["Sphere", "Frustum", "r", "s"] {
             assert!(found.contains(named), "{named}: {found:?}");
         }
         // Close to it, a quote then a character then a quote: read as a literal of its own,
         // it would open a string at `"` and hide the rest.
-        let found = identifiers_of("match c { '\\''|'\"' => Ray, _ => Plane }");
+        let found = lexed("match c { '\\''|'\"' => Ray, _ => Plane }")?;
         for named in ["Ray", "Plane"] {
             assert!(found.contains(named), "{named}: {found:?}");
         }
+        Ok(())
     }
 
     #[test]

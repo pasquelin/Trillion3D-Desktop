@@ -95,13 +95,6 @@ require_cargo_deny() {
     fi
 }
 
-# A text as a string of JSON: its backslashes and quotes escaped, for a path given in the
-# arguments of a command (a folder of Windows holds backslashes).
-json_string() {
-    local text="${1//\\/\\\\}"
-    printf '"%s"' "${text//\"/\\\"}"
-}
-
 # Runs every measure of the build-time tool with one trial, all of them even when one
 # fails, and fails at the end if one failed. A failed measure keeps its logs, and says its
 # reason on the error stream (`error: …`) as well as in its envelope.
@@ -110,7 +103,7 @@ build_time_tool() {
     mkdir -p "$build_time_folder/results" || return 1
     for measure in $build_time_measures; do
         cargo xtask call dev.build_time.measure \
-            --args "{\"mode\":\"$measure\",\"trials\":1,\"build_dir\":$(json_string "$build_time_folder/build")}" \
+            --arg mode "$measure" --arg trials 1 --arg build_dir "$build_time_folder/build" \
             > "$build_time_folder/results/$measure.not-a-measure.json" \
             || failed="$failed $measure"
     done
@@ -152,23 +145,23 @@ profiling_full() {
 
 # Runs the ignored test of the package `$1` whose whole path is `$2`, alone, and fails
 # unless it ran (`dev.ignored_test.run`): a test renamed would otherwise leave its step
-# passing with nothing run. The arguments of Cargo, a JSON array, may follow as `$3`.
+# passing with nothing run. More arguments of the call may follow (`--arg cargo_args <word>`).
+# The values are passed as they are; the tool forms the arguments of the command.
 run_ignored_test() {
-    cargo xtask call dev.ignored_test.run \
-        --args "{\"package\":\"$1\",\"test\":\"$2\",\"cargo_args\":${3:-[]}}"
+    cargo xtask call dev.ignored_test.run --arg package "$1" --arg test "$2" "${@:3}"
 }
 
 # The crates the web target compiles, compiled and analysed for it; then the test that
 # shows the analysis refuses a crate that reads the clock or a file.
 web_target() {
-    cargo xtask call dev.target.check --args '{"selection":"web"}' \
+    cargo xtask call dev.target.check --arg selection web \
         && run_ignored_test xtask features::tests::web_target_refuses_what_fails_on_the_web
 }
 
 # The crates of the foundation compiled for the phone targets; then the test that shows the
 # compilation refuses a call of one system left unguarded.
 mobile_targets() {
-    cargo xtask call dev.target.check --args '{"selection":"socle"}' \
+    cargo xtask call dev.target.check --arg selection socle \
         && run_ignored_test xtask features::tests::phone_targets_refuse_an_unguarded_system_call
 }
 
@@ -180,7 +173,8 @@ capture_features="p0-profilage/instrumentation,t3dd_profiling/instrumentation-on
 # records on demand: it receives zones, fewer than the run had.
 profiler_capture() {
     run_ignored_test p0-profilage capture_after_start::a_capture_started_after_the_start_receives_zones \
-        "[\"--test\",\"run\",\"--features\",\"$capture_features\"]"
+        --arg cargo_args --test --arg cargo_args run \
+        --arg cargo_args --features --arg cargo_args "$capture_features"
 }
 
 # The parity of the commands of the tooling: the catalogue follows its schema

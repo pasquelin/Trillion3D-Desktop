@@ -57,6 +57,9 @@ pub fn as_u32(value: &Value) -> Option<u32> {
 
 /// The value as indented text, ending with a line break.
 pub fn pretty(value: &Value) -> String {
+    // A `Value` always serializes: its keys are texts and its numbers finite (serde_json makes
+    // no `Value` of a non-finite float), and the writer is a `String`, which never fails. The
+    // empty text of the error case cannot happen.
     let mut text = serde_json::to_string_pretty(value).unwrap_or_default();
     text.push('\n');
     text

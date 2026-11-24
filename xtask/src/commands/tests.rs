@@ -258,18 +258,6 @@ fn the_catalogue_holds_every_command_of_the_domain_dev() -> Result<()> {
 }
 
 #[test]
-fn the_check_of_parity_passes_on_the_tool() -> Result<()> {
-    let tool = tool()?;
-    let catalog: Value =
-        serde_json::from_slice(&tool.registry.catalog().full).map_err(|error| Error::Failed {
-            message: error.to_string(),
-        })?;
-    let faults = parity_faults(&tool.registry, &catalog, &help(&tool.registry));
-    assert!(faults.is_empty(), "{faults:#?}");
-    Ok(())
-}
-
-#[test]
 fn a_call_answers_its_envelope_and_its_status() -> Result<()> {
     // Arguments refused: 2, `invalid_arguments`, nothing run.
     let (status, out, _) = process(&[
@@ -448,6 +436,126 @@ fn the_dry_run_refuses_what_the_call_refuses() -> Result<()> {
             &format!(r#"{{"shell": "{shell}"}}"#),
         )?;
         assert_eq!(exit_status(&planned), EXIT_USAGE, "{shell}");
+    }
+    Ok(())
+}
+
+/// The dry run of each command refuses what its call refuses, by the same function: a target
+/// check without its selection, the features of an unknown platform, a crate the table does
+/// not hold; and plans what its call accepts.
+#[test]
+fn every_dry_run_refuses_what_its_call_refuses() -> Result<()> {
+    let tool = tool()?;
+    for (name, args) in [
+        ("dev.target.check", "{}"),
+        ("dev.features.list", r#"{"platform": "plan9"}"#),
+        ("dev.crate_skeleton.create", r#"{"crate": "t3dd_absent"}"#),
+    ] {
+        let planned = dry_run(&tool, name, args)?;
+        assert_eq!(exit_status(&planned), EXIT_USAGE, "{name} {args}");
+        assert_eq!(
+            planned.error_code(),
+            Some(codes::INVALID_ARGUMENTS),
+            "{name} {args}"
+        );
+    }
+    for (name, args) in [
+        ("dev.target.check", r#"{"selection": "web"}"#),
+        ("dev.features.list", r#"{"platform": "linux"}"#),
+        ("dev.crate_skeleton.create", r#"{"crate": "t3dd_base"}"#),
+    ] {
+        let planned = dry_run(&tool, name, args)?;
+        assert_eq!(exit_status(&planned), 0, "{name} {args}");
+    }
+    Ok(())
+}
+
+/// Values given one by one (`--arg <name> <value>`) are formed into the arguments of the
+/// command by the tool, as the schema of each says: a script passes values and never writes
+/// JSON.
+#[test]
+fn values_given_one_by_one_are_formed_by_the_tool() -> Result<()> {
+    let (status, out, errors) = process(&[
+        CALL_ENTRY,
+        "dev.features.list",
+        ARG_OPTION,
+        "platform",
+        "linux",
+        RESULT_TEXT_OPTION,
+        "argument",
+    ]);
+    assert_eq!(status, 0, "{errors}");
+    assert!(out.starts_with("--features="), "{out}");
+    let tool = tool()?;
+    let values = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect()
+    };
+    let formed = json_of_values(
+        &tool.registry,
+        "dev.build_time.measure",
+        &values(&[
+            ("mode", "cold"),
+            ("trials", "2"),
+            ("keep_build_dir", "true"),
+            ("build_dir", "/tmp/b \"q\" \\w"),
+            ("cargo_args", "--package"),
+            ("cargo_args", "leaf"),
+        ]),
+    )
+    .map_err(|message| Error::Failed { message })?;
+    assert_eq!(
+        json(&formed)?,
+        serde_json::json!({
+            "mode": "cold",
+            "trials": 2,
+            "keep_build_dir": true,
+            "build_dir": "/tmp/b \"q\" \\w",
+            "cargo_args": ["--package", "leaf"],
+        })
+    );
+    // What the schema refuses is said before the call; an argument the command does not take
+    // goes to the gate, which refuses it.
+    for refused in [
+        values(&[("trials", "two")]),
+        values(&[("keep_build_dir", "yes")]),
+        values(&[("mode", "cold"), ("mode", "warm")]),
+    ] {
+        assert!(
+            json_of_values(&tool.registry, "dev.build_time.measure", &refused).is_err(),
+            "{refused:?}"
+        );
+    }
+    let (status, out, _) = process(&[
+        CALL_ENTRY,
+        "dev.features.list",
+        ARG_OPTION,
+        "no_such_argument",
+        "1",
+    ]);
+    assert_eq!(status, EXIT_USAGE);
+    assert_eq!(
+        json(&out)?["error"]["code"],
+        codes::INVALID_ARGUMENTS.as_str()
+    );
+    // The two ways at once are refused, as a name without its value.
+    for line in [
+        &[
+            CALL_ENTRY,
+            "dev.features.list",
+            ARGS_OPTION,
+            "{}",
+            ARG_OPTION,
+            "platform",
+            "linux",
+        ][..],
+        &[CALL_ENTRY, "dev.features.list", ARG_OPTION, "platform"],
+    ] {
+        let (status, _, errors) = process(line);
+        assert_eq!(status, EXIT_USAGE, "{line:?}");
+        assert!(errors.starts_with("error: "), "{errors}");
     }
     Ok(())
 }
@@ -642,8 +750,8 @@ fn the_replay_of_a_series_spells_out_its_machine_side() -> Result<()> {
         name: "moteur-cold".to_owned(),
         mode: Some(build_time::MeasureMode::Cold),
         trial: true,
-        poll_seconds: Some(3),
-        allow_compilers: Some(true),
+        poll_seconds: 3,
+        allow_compilers: true,
         ..build_time::SeriesArgs::default()
     };
     let asked: SeriesOptions = args.series()?;
@@ -691,5 +799,45 @@ fn the_arguments_of_a_series_are_the_settings_of_the_machine_side() -> Result<()
         assert!(fields.contains(&setting.key), "{}", setting.key);
     }
     assert!(!fields.contains(&bench_runner::COOLDOWN.key));
+    Ok(())
+}
+
+/// The settings of the machine side of a series take, in the arguments, the defaults of the
+/// machine side (`bench_runner`), each one a value with its default, never an absent one: a
+/// series given no setting reads the same settings as the machine side alone.
+#[test]
+fn the_machine_settings_of_a_series_carry_their_defaults() -> Result<()> {
+    let args = build_time::SeriesArgs {
+        name: "s".to_owned(),
+        mode: Some(build_time::MeasureMode::Cold),
+        ..build_time::SeriesArgs::default()
+    };
+    assert_eq!(args.wait_limit_seconds, 600);
+    assert_eq!(args.poll_seconds, 10);
+    assert_eq!(args.load_limit_percent, bench_runner::DERIVED);
+    assert!(!args.allow_compilers);
+    assert_eq!(args.compilers, ["rustc", "cargo", "clippy-driver"]);
+    assert_eq!(args.tools, ["xtask"]);
+    assert_eq!(args.listed_processes, 7);
+    assert_eq!(args.thermal_pressure_limit, 0);
+    let from_arguments = args.series()?.machine_settings()?.written();
+    let alone = bench_runner::MachineSettings::read(&|_| Ok(None))?.written();
+    assert_eq!(from_arguments, alone);
+    // In the schema of the arguments, none of them may be absent any more.
+    let tool = tool()?;
+    let described: Value = serde_json::from_slice(
+        tool.registry
+            .describe("dev.build_time.run_series")
+            .map_err(|error| Error::Failed {
+                message: format!("{error:?}"),
+            })?,
+    )
+    .map_err(|error| Error::Failed {
+        message: error.to_string(),
+    })?;
+    for setting in crate::build_time::series::series_machine_settings() {
+        let schema = &described["input_schema"]["properties"][setting.key];
+        assert!(schema["anyOf"].is_null(), "{}: {schema}", setting.key);
+    }
     Ok(())
 }

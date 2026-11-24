@@ -62,6 +62,10 @@ pub const HELP_ENTRY: &str = "help";
 /// The option of `call` that carries the arguments, as JSON.
 pub const ARGS_OPTION: &str = "--args";
 
+/// The option of `call` that carries one value of an argument, followed by the name of the
+/// argument and the value, repeated for each value of a list.
+pub const ARG_OPTION: &str = "--arg";
+
 /// The option of `call` that writes the text of a field of the result instead of the
 /// envelope.
 pub const RESULT_TEXT_OPTION: &str = "--result-text";
@@ -318,11 +322,22 @@ enum Entry {
     Call {
         /// Its name.
         name: String,
-        /// Its arguments, as JSON.
-        args: String,
+        /// Its arguments.
+        args: CallArguments,
         /// The field of the result written instead of the envelope.
         result_text: Option<String>,
     },
+}
+
+/// The arguments of a call, as the command line gives them.
+#[derive(Debug, PartialEq, Eq)]
+enum CallArguments {
+    /// One JSON object (`--args`); empty when none is given.
+    Json(String),
+    /// Values, each with the name of its argument (`--arg <name> <value>`, repeated for a
+    /// list): the tool forms the JSON from the schema of the arguments, for a script that
+    /// passes values and never writes JSON.
+    Values(Vec<(String, String)>),
 }
 
 /// Reads the arguments of the process, its name left out.
@@ -334,16 +349,25 @@ fn entry(arguments: &[String]) -> Result<Entry, String> {
         [only] if only == HELP_ENTRY || HELP_OPTIONS.contains(&only.as_str()) => Ok(Entry::Help),
         [first, name, rest @ ..] if first == CALL_ENTRY => {
             let mut args = None;
+            let mut values = Vec::new();
             let mut result_text = None;
             let mut words = rest.iter();
             while let Some(word) = words.next() {
                 let slot = match word.as_str() {
                     ARGS_OPTION => &mut args,
                     RESULT_TEXT_OPTION => &mut result_text,
+                    ARG_OPTION => {
+                        let (Some(argument), Some(value)) = (words.next(), words.next()) else {
+                            return Err(format!("`{ARG_OPTION}` needs a name and a value"));
+                        };
+                        values.push((argument.clone(), value.clone()));
+                        continue;
+                    }
                     other => {
                         return Err(format!(
                             "`{other}` is not an option of `{CALL_ENTRY}`: it takes \
-                             {ARGS_OPTION} '<json>' and {RESULT_TEXT_OPTION} <field>. {}",
+                             {ARGS_OPTION} '<json>' or {ARG_OPTION} <name> <value>, and \
+                             {RESULT_TEXT_OPTION} <field>. {}",
                             see_help()
                         ));
                     }
@@ -355,9 +379,20 @@ fn entry(arguments: &[String]) -> Result<Entry, String> {
                     return Err(format!("`{word}` is given twice"));
                 }
             }
+            let args = match (args, values.is_empty()) {
+                (Some(_), false) => {
+                    return Err(format!(
+                        "`{ARGS_OPTION}` and `{ARG_OPTION}` give the arguments two ways: choose \
+                         one"
+                    ));
+                }
+                (Some(json), true) => CallArguments::Json(json),
+                (None, true) => CallArguments::Json(String::new()),
+                (None, false) => CallArguments::Values(values),
+            };
             Ok(Entry::Call {
                 name: name.clone(),
-                args: args.unwrap_or_default(),
+                args,
                 result_text,
             })
         }
@@ -411,6 +446,18 @@ pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>
                 .is_ok();
                 return EXIT_USAGE;
             }
+            let args = match args {
+                CallArguments::Json(json) => json,
+                CallArguments::Values(values) => {
+                    match json_of_values(&tool.registry, &name, &values) {
+                        Ok(json) => json,
+                        Err(message) => {
+                            let _written = writeln!(errors, "error: {message}").is_ok();
+                            return EXIT_USAGE;
+                        }
+                    }
+                }
+            };
             let (answer, events) = tool.call(&name, &args, errors);
             errors = events;
             let envelope = match answer {
@@ -472,6 +519,83 @@ fn holds_text_field(registry: &Registry, name: &str, field: &str) -> bool {
 /// The type of a text in the schemas of the catalogue.
 const TEXT_TYPE: &str = "string";
 
+/// The arguments of the command `name` formed as JSON from `values`, each value read as the
+/// schema of its argument in the catalogue says: a whole number, a flag (`true` or `false`), a
+/// text, or, for a list, one item per value given, in their order. A command the registry does
+/// not know, or an argument it does not take, is left to the gate, which refuses it.
+fn json_of_values(
+    registry: &Registry,
+    name: &str,
+    values: &[(String, String)],
+) -> Result<String, String> {
+    let described = registry
+        .describe(name)
+        .ok()
+        .and_then(|described| serde_json::from_slice::<Value>(described).ok())
+        .unwrap_or(Value::Null);
+    let properties = &described["input_schema"]["properties"];
+    let mut object = serde_json::Map::new();
+    for (argument, text) in values {
+        let schema = value_schema(&properties[argument.as_str()]);
+        if schema["type"].as_str() == Some(LIST_TYPE) {
+            let item = value_of(value_schema(&schema["items"]), argument, text)?;
+            match object
+                .entry(argument.clone())
+                .or_insert_with(|| Value::Array(Vec::new()))
+            {
+                Value::Array(items) => items.push(item),
+                _ => return Err(format!("`{argument}` is given twice")),
+            }
+        } else if object
+            .insert(argument.clone(), value_of(schema, argument, text)?)
+            .is_some()
+        {
+            return Err(format!("`{argument}` is given twice"));
+        }
+    }
+    Ok(Value::Object(object).to_string())
+}
+
+/// The schema of a value, the absent case of an optional one left aside.
+fn value_schema(schema: &Value) -> &Value {
+    schema["anyOf"]
+        .as_array()
+        .and_then(|cases| {
+            cases
+                .iter()
+                .find(|case| case["type"].as_str() != Some(NULL_TYPE))
+        })
+        .unwrap_or(schema)
+}
+
+/// The value `text` of `argument`, as `schema` types it; a text when it types none.
+fn value_of(schema: &Value, argument: &str, text: &str) -> Result<Value, String> {
+    let not = |kind: &str| format!("`{argument}` takes {kind}: `{text}` is not one");
+    match schema["type"].as_str() {
+        Some(INTEGER_TYPE) => text
+            .parse::<i64>()
+            .map(Value::from)
+            .map_err(|_| not("a whole number")),
+        Some(BOOLEAN_TYPE) => text
+            .parse::<bool>()
+            .map(Value::Bool)
+            .map_err(|_| not("`true` or `false`")),
+        _ => Ok(Value::from(text)),
+    }
+}
+
+/// The type of a list in the schemas of the catalogue.
+const LIST_TYPE: &str = "array";
+
+/// The type of a whole number in the schemas of the catalogue.
+const INTEGER_TYPE: &str = "integer";
+
+/// The type of a flag in the schemas of the catalogue.
+const BOOLEAN_TYPE: &str = "boolean";
+
+/// The type of the absent case of an optional value in the schemas of the catalogue.
+const NULL_TYPE: &str = "null";
+
 /// The text of the field `field` of the result of the envelope `written`; `None` when it has
 /// none.
 fn result_field(written: &str, field: &str) -> Option<String> {
@@ -500,10 +624,11 @@ fn help(registry: &Registry) -> String {
          Usage:\n\
          \x20 cargo {TOOL_ALIAS} {CATALOG_ENTRY}\n\
          \x20     the catalogue of the commands (t3dd.catalog.v1), their arguments and results\n\
-         \x20 cargo {TOOL_ALIAS} {CALL_ENTRY} <name> [{ARGS_OPTION} '<json>'] [{RESULT_TEXT_OPTION} <field>]\n\
+         \x20 cargo {TOOL_ALIAS} {CALL_ENTRY} <name> [{ARGS_OPTION} '<json>' | {ARG_OPTION} <argument> <value>...] [{RESULT_TEXT_OPTION} <field>]\n\
          \x20     runs a command: its envelope (t3dd.result.v1) on standard output, its events\n\
-         \x20     as lines on standard error; with {RESULT_TEXT_OPTION}, the text of one field of\n\
-         \x20     its result instead of the envelope\n\
+         \x20     as lines on standard error; its arguments as one JSON object, or value by value\n\
+         \x20     ({ARG_OPTION} repeated for each item of a list), formed by the tool; with\n\
+         \x20     {RESULT_TEXT_OPTION}, the text of one field of its result instead of the envelope\n\
          \x20 cargo {TOOL_ALIAS} {HELP_ENTRY}\n\
          \n\
          Commands:\n"

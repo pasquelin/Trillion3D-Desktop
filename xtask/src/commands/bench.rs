@@ -44,19 +44,16 @@ pub struct BenchCheckReport {
 
 impl BenchCheckReport {
     /// The report of `report`.
-    fn of(report: &Report) -> Self {
-        let entries = |list: &[(String, String)]| {
-            list.iter()
-                .map(|(project, reason)| ProjectEntry {
-                    project: project.clone(),
-                    reason: reason.clone(),
-                })
+    fn of(report: Report) -> Self {
+        let entries = |list: Vec<(String, String)>| {
+            list.into_iter()
+                .map(|(project, reason)| ProjectEntry { project, reason })
                 .collect()
         };
         Self {
-            verified: report.verified.clone(),
-            unverified: entries(&report.unverified),
-            failed: entries(&report.failed),
+            verified: report.verified,
+            unverified: entries(report.unverified),
+            failed: entries(report.failed),
         }
     }
 }
@@ -114,9 +111,9 @@ pub mod commands {
             },
         )
         .map_err(|error| command_error(&error, PROJECTS_FAILED))?;
-        *result = BenchCheckReport::of(&report);
-        report
-            .outcome()
+        let outcome = report.outcome();
+        *result = BenchCheckReport::of(report);
+        outcome
             .map(|()| t3dd_command::Applied::Done)
             .map_err(|error| command_error(&error, PROJECTS_FAILED))
     }

@@ -31,21 +31,23 @@ same commands, from the catalogue the tool writes.
 
 ```
 cargo xtask catalog
-cargo xtask call <name> [--args '<json>'] [--result-text <field>]
+cargo xtask call <name> [--args '<json>' | --arg <argument> <value>...] [--result-text <field>]
 cargo xtask help
 ```
 
 | Entry point | What it does |
 |-------------|--------------|
 | `catalog` | writes the catalogue of the commands on standard output: format `t3dd.catalog.v1`, each command with its class, the JSON schema of its arguments and of its result, its examples, its error codes. The format is described by the JSON schema `crates/t3dd_command/schema/catalog-v1.schema.json` |
-| `call <name>` | runs one command. Its arguments are one JSON object, given with `--args` (none: every argument takes its default). It writes its envelope on standard output, format `t3dd.result.v1`: `status`, `result`, `error` (`code`, `message`, `details`). What the command says while it runs goes to standard error: lines of progress, and its events, one line each |
+| `call <name>` | runs one command. Its arguments are one JSON object, given with `--args` (none: every argument takes its default), or value by value, `--arg <argument> <value>`, repeated for each item of a list: the tool forms the JSON as the schema of each argument says (a whole number, `true` or `false`, a text), so that a script passes values and never writes JSON; a value its schema refuses is said before the call (status `2`), and the two ways at once are refused. It writes its envelope on standard output, format `t3dd.result.v1`: `status`, `result`, `error` (`code`, `message`, `details`). What the command says while it runs goes to standard error: lines of progress, and its events, one line each |
 | `call <name> --result-text <field>` | the same, but writes only the text of one field of the result, for a script that passes it on (`tools/check.sh` reads `argument` of `dev.features.list` this way). A field the result of the command does not declare as text is refused (status `2`) before the command runs. When the command does not end well, nothing goes to standard output: its envelope goes to standard error, where a person reads it |
 | `help` (or `--help`, `-h`) | lists the commands with their class and their summary |
 
 Every command runs without interaction. A command that takes a path, or any argument a
 replayed command may hold one in, refuses one that still holds the label `<home>` (see
 [Replay a measure](#replay-a-measure)). A command that does not end well also writes
-`error: <name>: <message>` on standard error, whatever its envelope says.
+`error: <name>: <message>` on standard error, whatever its envelope says. The dry run of a
+command (its plan, run before it or in its place) refuses, with the same status, what its call
+refuses.
 
 | Exit status | Meaning |
 |-------------|---------|
@@ -847,17 +849,21 @@ found by the tool itself and run by its whole path: Windows, left to search, wou
 its own system folder first, where `bash.exe` is the launcher of its Linux subsystem. A name
 without a folder (`bash`) is looked for on the `PATH` the same way; a path is taken as it is.
 
-That launcher (`System32\bash`, its name read without its extension, whatever the case) is
-never run:
+That launcher (`bash` in `System32`, in `Sysnative`, the view of it a program of 32 bits has,
+or in `WindowsApps`, the folder of the aliases of applications; its name read without its
+extension, whatever the case) is never run:
 
 - met on the `PATH`, it is skipped for the bash after it;
 - when it is the only one, or no `bash` is on the `PATH`, the command is refused (status `3`,
   `command.unavailable`, `details.reason` = `shell_missing`), with a message that says
-  whether it saw the launcher, and to install Git Bash or to name its bash with `shell`;
+  whether it saw the launcher, and to install Git Bash or to name its bash with `shell`; a
+  bash that does not start (a path that leads nowhere, a file the system does not run) is
+  refused the same way;
 - named by its path, it is refused as an argument (status `2`), as an empty `shell` is.
 
-A problem of the shell is never `dev.check.step_failed`: no step ran. A dry run refuses the
-same arguments, the `PATH` left aside.
+A problem of the shell is never `dev.check.step_failed`: no step ran. Nor is a
+`tools/check.sh` that cannot be read, or that lists no default steps: that comes before any
+work, `command.internal`. A dry run refuses the same arguments, the `PATH` left aside.
 
 ## Run one ignored test: `dev.ignored_test.run`
 

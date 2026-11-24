@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use t3dd_command::{command_args, command_result, command_set};
+use t3dd_command::{CommandError, codes, command_args, command_result, command_set};
 
 use crate::error::{Error, FailureOutput, Result};
 use crate::process;
@@ -44,10 +44,11 @@ pub const SHELL_AUTO: &str = "auto";
 /// integration does.
 const SHELL_PROGRAM: &str = "bash";
 
-/// The folder of Windows that holds the launcher of its Linux subsystem, named `bash.exe` too:
-/// it runs the script in another system, never the bash of Git. Compared without case, as the
-/// name of the launcher is, without its extension.
-const WINDOWS_SYSTEM_FOLDER: &str = "system32";
+/// The folders of Windows that hold the launcher of its Linux subsystem, named `bash.exe` too:
+/// it runs the script in another system, never the bash of Git. The system folder, the view of
+/// it a program of 32 bits has, and the folder of the aliases of applications. Compared without
+/// case, as the name of the launcher is, without its extension.
+const SUBSYSTEM_LAUNCHER_FOLDERS: [&str; 3] = ["system32", "sysnative", "windowsapps"];
 
 /// What starts the line of the script that lists its default steps, between quotes.
 const DEFAULT_STEPS_LINE: &str = "default_steps=\"";
@@ -259,6 +260,17 @@ pub fn steps_to_run(root: &Path, asked: &[String]) -> Result<Vec<String>> {
     })
 }
 
+/// The steps of a call ([`steps_to_run`]), as the command answers their errors: a word that is
+/// not a step is an argument refused; a script that cannot be read, or lists no default
+/// steps, comes before any work, `command.internal`, never a step that failed.
+pub fn planned_steps(
+    root: &Path,
+    asked: &[String],
+) -> std::result::Result<Vec<String>, CommandError> {
+    steps_to_run(root, asked)
+        .map_err(|error| crate::commands::command_error(&error, codes::INTERNAL))
+}
+
 /// The default steps the text of the script lists, on its line [`DEFAULT_STEPS_LINE`].
 fn default_steps(script: &str) -> Option<Vec<String>> {
     let listed = script
@@ -356,18 +368,18 @@ fn programs_on_path(path: &OsStr, file_name: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Whether `program` is the `bash` of the system folder of Windows: its name without its
-/// extension and its folder, both compared without case.
+/// Whether `program` is the `bash` of a folder of [`SUBSYSTEM_LAUNCHER_FOLDERS`]: its name
+/// without its extension and its folder, both compared without case.
 fn is_subsystem_launcher(program: &Path) -> bool {
     let named = |name: Option<&OsStr>, expected: &str| {
         name.and_then(OsStr::to_str)
             .is_some_and(|name| name.eq_ignore_ascii_case(expected))
     };
+    let folder = program.parent().and_then(Path::file_name);
     named(program.file_stem(), SHELL_PROGRAM)
-        && named(
-            program.parent().and_then(Path::file_name),
-            WINDOWS_SYSTEM_FOLDER,
-        )
+        && SUBSYSTEM_LAUNCHER_FOLDERS
+            .iter()
+            .any(|expected| named(folder, expected))
 }
 
 /// Runs the steps `steps` of the script of the repository at `root`, through `shell`
@@ -384,6 +396,11 @@ pub fn run_steps(
     command.arg(CHECK_SCRIPT).args(steps).current_dir(root);
     let (entries, status) = run_merged(&mut command, |lines| {
         read_steps(lines, tail_lines, echo, done)
+    })
+    .map_err(|error| match error {
+        // The shell itself did not start: no step ran, it is the shell that is missing.
+        Error::Spawn { program, source } => Error::ShellNotStarted { program, source },
+        other => other,
     })?;
     if status.code() == Some(SCRIPT_USAGE_STATUS) {
         return Err(Error::Usage(format!(
@@ -438,8 +455,8 @@ pub mod commands {
     use t3dd_command::{CommandError, ControlCtx, HandlerResult, ObserveCtx, Plan};
 
     use super::{
-        CheckRunArgs, CheckRunReport, IgnoredTestArgs, IgnoredTestReport, refuse_script_words,
-        run_ignored_test, run_steps, script_shell, shell_setting, steps_to_run,
+        CheckRunArgs, CheckRunReport, IgnoredTestArgs, IgnoredTestReport, planned_steps,
+        refuse_script_words, run_ignored_test, run_steps, script_shell, shell_setting,
     };
     use crate::commands::events::{self, topics};
     use crate::commands::{command_error, start_root};
@@ -475,8 +492,7 @@ pub mod commands {
         let invocation = ctx.site().invocation();
         let registry = ctx.registry();
         let root = start_root()?;
-        let steps =
-            steps_to_run(&root, &args.steps).map_err(|error| command_error(&error, STEP_FAILED))?;
+        let steps = planned_steps(&root, &args.steps)?;
         let shell = script_shell(&args.shell, std::env::var_os("PATH").as_deref())
             .map_err(|error| command_error(&error, STEP_FAILED))?;
         let total = events::word(steps.len());
@@ -817,6 +833,101 @@ mod tests {
                 );
             }
             Ok(program) => panic!("no bash there, not {}", program.display()),
+        }
+        Ok(())
+    }
+
+    /// Whether `error` is the refusal of a bash that is missing: `shell_missing`, status 3,
+    /// never a step that failed.
+    fn is_shell_missing(error: &Error) -> bool {
+        error.answer()
+            == crate::error::Answer::Refused {
+                reason: crate::error::SHELL_MISSING,
+            }
+            && crate::commands::command_error(error, commands::STEP_FAILED).code()
+                == t3dd_command::codes::UNAVAILABLE
+    }
+
+    /// A bash that does not start is a bash that is missing: one named by a path that leads
+    /// nowhere, and one `auto` finds on the `PATH` that the system does not run (an empty file,
+    /// without the right to run it).
+    #[test]
+    fn a_shell_that_does_not_start_is_missing() -> Result<()> {
+        let tree = crate::test_support::TemporaryDirectory::create("check-dead-shell")?;
+        tree.write(CHECK_SCRIPT, "printf '== fmt\\n== fmt: passed\\n'\n")?;
+        tree.write(&format!("tools-of-path/{}", bash_name()), "")?;
+        let nowhere = tree.path().join("nowhere").join(bash_name());
+        let found = script_shell(
+            SHELL_AUTO,
+            Some(tree.path().join("tools-of-path").as_os_str()),
+        )?;
+        for shell in [nowhere, found] {
+            let ran = run_steps(
+                tree.path(),
+                &shell,
+                &["fmt".to_owned()],
+                1,
+                &mut io::sink(),
+                &mut |_| {},
+            );
+            assert!(
+                matches!(&ran, Err(error @ Error::ShellNotStarted { .. }) if is_shell_missing(error)),
+                "{}: {:?}",
+                shell.display(),
+                ran.as_ref().map(|run| run.succeeded)
+            );
+        }
+        Ok(())
+    }
+
+    /// The launcher of the Linux subsystem of Windows is known in each folder that holds it:
+    /// the system folder, its view for a program of 32 bits, the aliases of applications;
+    /// whatever their case, and skipped on the `PATH` in each.
+    #[test]
+    fn knows_the_launcher_in_each_of_its_folders() -> Result<()> {
+        for launcher in [
+            "C:/Windows/System32/bash.exe",
+            "C:/Windows/Sysnative/bash.exe",
+            "C:/WINDOWS/SYSNATIVE/BASH",
+            "C:/Users/a/AppData/Local/Microsoft/WindowsApps/bash.exe",
+            "C:/Users/a/AppData/Local/Microsoft/windowsapps/Bash.Exe",
+        ] {
+            assert!(is_subsystem_launcher(Path::new(launcher)), "{launcher}");
+        }
+        let tree = crate::test_support::TemporaryDirectory::create("check-wsl-folders")?;
+        let name = bash_name();
+        tree.write(&format!("Sysnative/{name}"), "")?;
+        tree.write(&format!("WindowsApps/{name}"), "")?;
+        tree.write(&format!("Git/bin/{name}"), "")?;
+        let path = path_of(&[
+            tree.path().join("Sysnative"),
+            tree.path().join("WindowsApps"),
+            tree.path().join("Git").join("bin"),
+        ])?;
+        assert_eq!(
+            script_shell(SHELL_AUTO, Some(&path))?,
+            tree.path().join("Git").join("bin").join(&name)
+        );
+        Ok(())
+    }
+
+    /// A script that cannot be read, or lists no default steps, comes before any work:
+    /// `command.internal`, never a step that failed; a word that is not a step stays an
+    /// argument refused.
+    #[test]
+    fn an_unreadable_script_is_internal() -> Result<()> {
+        let empty = crate::test_support::TemporaryDirectory::create("check-no-script")?;
+        let listless = crate::test_support::TemporaryDirectory::create("check-no-defaults")?;
+        listless.write(CHECK_SCRIPT, "printf 'no list'\n")?;
+        for root in [empty.path(), listless.path()] {
+            match planned_steps(root, &[]) {
+                Err(error) => assert_eq!(error.code(), t3dd_command::codes::INTERNAL),
+                Ok(steps) => panic!("no steps to read, not {steps:?}"),
+            }
+        }
+        match planned_steps(empty.path(), &["--help".to_owned()]) {
+            Err(error) => assert_eq!(error.code(), t3dd_command::codes::INVALID_ARGUMENTS),
+            Ok(steps) => panic!("refused, not {steps:?}"),
         }
         Ok(())
     }

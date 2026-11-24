@@ -34,16 +34,16 @@ pub struct MathApiResult {
 
 impl MathApiResult {
     /// The result of `report`.
-    fn of(report: &MathApiReport) -> Self {
+    fn of(report: MathApiReport) -> Self {
         Self {
             files: u32::try_from(report.files).unwrap_or(u32::MAX),
             exposed: report
                 .exposed
-                .iter()
+                .into_iter()
                 .map(|exposed| ExposedEntry {
-                    file: exposed.file.clone(),
-                    item: exposed.item.clone(),
-                    library: exposed.library.clone(),
+                    file: exposed.file,
+                    item: exposed.item,
+                    library: exposed.library,
                 })
                 .collect(),
         }
@@ -103,7 +103,7 @@ pub mod commands {
 
     use super::{MathApiResult, MathUsageResult};
     use crate::commands::{command_error, start_directory, start_root};
-    use crate::math_api::{self, MATH_SOURCE};
+    use crate::math_api::{self, math_source};
     use crate::math_usage;
 
     t3dd_base::error_code!(
@@ -136,10 +136,10 @@ pub mod commands {
         _ctx: &ObserveCtx<'_>,
     ) -> HandlerResult {
         let root = start_root()?;
-        let report = math_api::check(&root.join(MATH_SOURCE))
+        let report = math_api::check(&math_source(&root))
             .map_err(|error| command_error(&error, READ_FAILED))?;
-        *result = MathApiResult::of(&report);
-        if report.exposed.is_empty() {
+        *result = MathApiResult::of(report);
+        if result.exposed.is_empty() {
             Ok(t3dd_command::Applied::Done)
         } else {
             Err(CommandError::new(

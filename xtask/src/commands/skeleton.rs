@@ -64,6 +64,10 @@ pub mod commands {
     /// What `dev.crate_skeleton.create` would do.
     #[plan]
     pub fn create_plan(args: &SkeletonArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        // A crate the table does not hold is refused here as by the run.
+        let root = start_root()?;
+        crate_skeleton::table_of(&root, args.name.as_deref())
+            .map_err(|error| command_error(&error, CREATE_FAILED))?;
         Ok(Plan {
             summary: match &args.name {
                 Some(name) => {

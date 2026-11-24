@@ -180,6 +180,14 @@ pub enum Error {
         /// Whether the launcher was on the `PATH`.
         launcher_seen: bool,
     },
+    /// The bash chosen to run `tools/check.sh`, named or found on the `PATH`, did not start: a
+    /// path that leads nowhere, a file the system does not run.
+    ShellNotStarted {
+        /// The program, as it was given to the system.
+        program: String,
+        /// The error reported by the system.
+        source: io::Error,
+    },
     /// The command refuses to run; the message ends with the reason.
     Refused {
         /// What refuses, and why.
@@ -309,7 +317,7 @@ impl Error {
             Self::KitCompilerMissing { .. } => Answer::Refused {
                 reason: C_COMPILER_MISSING,
             },
-            Self::ShellMissing { .. } => Answer::Refused {
+            Self::ShellMissing { .. } | Self::ShellNotStarted { .. } => Answer::Refused {
                 reason: SHELL_MISSING,
             },
             _ => Answer::Failed,
@@ -502,6 +510,12 @@ impl fmt::Display for Error {
                     ""
                 }
             ),
+            Self::ShellNotStarted { program, source } => write!(
+                formatter,
+                "the bash `{program}` chosen to run `tools/check.sh` does not start \
+                 ({SHELL_MISSING}): {source}. Install Git Bash, or name a bash that runs with \
+                 the setting `dev.check.shell` (the argument `shell`)"
+            ),
             Self::Refused { message } => write!(formatter, "refused: {message}"),
             Self::Failed { message } => write!(formatter, "{message}"),
             Self::TrialTimedOut { build, seconds } => write!(
@@ -521,7 +535,9 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Io { source, .. } | Self::Spawn { source, .. } => Some(source),
+            Self::Io { source, .. }
+            | Self::Spawn { source, .. }
+            | Self::ShellNotStarted { source, .. } => Some(source),
             Self::Json { source, .. } => Some(source),
             _ => None,
         }
