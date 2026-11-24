@@ -439,6 +439,90 @@ impl ArchetypeLayout {
         }
     }
 
+    /// The chunks that hold rows: the count of chunks of the groups.
+    pub(super) fn used_chunks(&self) -> u32 {
+        let chunks: usize = self.groups.iter().map(|group| group.chunks.len()).sum();
+        u32::try_from(chunks).unwrap_or(u32::MAX)
+    }
+
+    /// The chunks in the order of the rows from the chunk of rank `first` in that order, with
+    /// the count of rows of each, until `f` says to stop: the groups before are skipped by
+    /// their count of chunks, without reading their chunks.
+    pub(super) fn chunks_from(&self, first: u32, f: &mut dyn FnMut(u32, u32) -> bool) {
+        let chunk_rows = self.chunk_rows();
+        let mut skip = as_index(first);
+        for group in &self.groups {
+            if skip >= group.chunks.len() {
+                skip -= group.chunks.len();
+                continue;
+            }
+            let mut left = group.len.saturating_sub(
+                u32::try_from(skip)
+                    .unwrap_or(u32::MAX)
+                    .saturating_mul(chunk_rows),
+            );
+            for &slot in group.chunks.get(skip..).unwrap_or(&[]) {
+                let rows = left.min(chunk_rows);
+                if !f(slot, rows) {
+                    return;
+                }
+                left -= rows;
+            }
+            skip = 0;
+        }
+    }
+
+    /// The chunks of the group of key `key`, each with its rank in the order of the rows of
+    /// the archetype and its count of rows, until `f` says to stop; nothing when the archetype
+    /// has no such group.
+    pub(super) fn group_chunks(&self, key: u128, f: &mut dyn FnMut(u32, u32, u32) -> bool) {
+        let Ok(rank) = self.group_rank(key) else {
+            return;
+        };
+        let before: usize = self
+            .groups
+            .get(..rank)
+            .unwrap_or(&[])
+            .iter()
+            .map(|group| group.chunks.len())
+            .sum();
+        let Some(group) = self.groups.get(rank) else {
+            return;
+        };
+        let chunk_rows = self.chunk_rows();
+        let mut left = group.len;
+        let mut at = u32::try_from(before).unwrap_or(u32::MAX);
+        for &slot in &group.chunks {
+            let rows = left.min(chunk_rows);
+            if !f(at, slot, rows) {
+                return;
+            }
+            left -= rows;
+            at = at.saturating_add(1);
+        }
+    }
+
+    /// The first group of a key greater than `after` (any key when `None`), and its count of
+    /// rows: a search in the groups, sorted by key.
+    pub(super) fn next_group(&self, after: Option<u128>) -> Option<(u128, u32)> {
+        let at = match after {
+            None => 0,
+            Some(key) => self.groups.partition_point(|group| group.key <= key),
+        };
+        self.groups.get(at).map(|group| (group.key, group.len))
+    }
+
+    /// The count of rows of the group of key `key`, if the archetype has it.
+    pub(super) fn group_len(&self, key: u128) -> Option<u32> {
+        let rank = self.group_rank(key).ok()?;
+        self.groups.get(rank).map(|group| group.len)
+    }
+
+    /// The entities of the rows of the chunk `slot`, in the order of its rows.
+    pub(super) fn chunk_entities(&self, slot: u32) -> &[EntityHandle] {
+        self.entities.get(as_index(slot)).map_or(&[], Vec::as_slice)
+    }
+
     /// Reserves `chunks` chunks for the group of key `group` (zero: the group of an archetype
     /// without a group key): free slots past those already promised, and the room of the
     /// list of chunks of the group, so that the rows they hold are placed later without any

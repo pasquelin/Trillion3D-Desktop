@@ -63,6 +63,11 @@ impl StructureRecord {
         }
     }
 
+    /// The same record, applied by the node of rank `node` in the graph of its step.
+    pub(crate) const fn at_node(self, node: u32) -> Self {
+        Self { node, ..self }
+    }
+
     /// The entity changed.
     pub const fn entity(&self) -> EntityHandle {
         self.entity

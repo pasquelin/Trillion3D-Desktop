@@ -1,0 +1,260 @@
+//! What a query keeps from one run to the next (docs/design/ecs.md §3.7): its types, resolved
+//! once when it is built, and the archetypes that match, brought up to date by the number of
+//! the archetype: at each plan, only the archetypes made since the last are tested. No
+//! lookup by name.
+
+use core::marker::PhantomData;
+
+use t3dd_tasks::WorkPlan;
+
+use crate::entity::world::{StorageShare, World, WorldCells, WorldId};
+use crate::query::access::{AccessMode, RowAccess};
+use crate::query::fetch::DataKey;
+use crate::query::filter::{FilterTerms, RowFilter, Term};
+use crate::registry::error::{BorrowNow, EcsError};
+use crate::registry::frozen::FrozenTypes;
+use crate::registry::{ArchetypeId, ComponentKey};
+
+/// The most types a query reads or writes: one bit each in the mask of the types changed by a
+/// walk (a format, as the tuples of eight of `RowAccess`, §9).
+pub(crate) const DATA_TYPES_MAX: usize = u64::BITS as usize;
+
+/// The most types a filter tests that the query does not read: the stores borrowed beside
+/// those of the data, held in a fixed array (the tuples of eight of `RowAccess`, §9).
+pub(crate) const FILTER_STORES_MAX: usize = 8;
+
+/// Where a test of a filter reads the marks and switches of a chunk.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum MetaSource {
+    /// In the chunk of the data of this rank, borrowed already.
+    Data(usize),
+    /// In a store of its own, of this rank among the stores of the filter.
+    Own(usize),
+}
+
+/// An archetype that matches, and whether its rows are grouped by a key.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Matched {
+    pub(crate) archetype: ArchetypeId,
+    pub(crate) grouped: bool,
+}
+
+/// A query between its runs: its types, and the archetypes that match in its world.
+pub struct QueryState<D: RowAccess, F: RowFilter = ()> {
+    /// The freeze the keys come from.
+    stamp: u64,
+    pub(crate) data: Vec<DataKey>,
+    required: Vec<ComponentKey>,
+    excluded: Vec<ComponentKey>,
+    pub(crate) terms: Vec<Term>,
+    pub(crate) groups: u32,
+    /// For each test, where it reads the chunk.
+    pub(crate) sources: Vec<MetaSource>,
+    /// The types of the tests that the query does not read.
+    pub(crate) own: Vec<ComponentKey>,
+    /// The world the archetypes below are of.
+    world: Option<WorldId>,
+    pub(crate) matched: Vec<Matched>,
+    /// The archetypes tested so far.
+    checked: usize,
+    types: PhantomData<fn() -> (D, F)>,
+}
+
+impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
+    /// The query of the types `types`, resolved and checked once, out of a frame: refused
+    /// (`QueryRefused`) when a type it reads is outside the archetypes or has no column, when
+    /// it writes a type it also reads or writes elsewhere, when it reads more than 64 types or
+    /// filters more than eight types it does not read.
+    pub fn new(types: &FrozenTypes) -> Result<Self, EcsError> {
+        let mut data = Vec::with_capacity(D::TYPES);
+        D::declare(types, &mut data)?;
+        let mut filter = FilterTerms::default();
+        F::declare(types, &mut filter)?;
+        let refused = |key: ComponentKey, reason| EcsError::QueryRefused {
+            ty: types.name_of(key),
+            reason,
+        };
+        if data.len() > DATA_TYPES_MAX {
+            return Err(EcsError::QueryRefused {
+                ty: "",
+                reason: "a query reads or writes 64 types at most",
+            });
+        }
+        for (at, wanted) in data.iter().enumerate() {
+            let decl = types.decl(wanted.key)?;
+            if !decl.has_column() {
+                return Err(refused(
+                    wanted.key,
+                    "a query reads the types of a column of the archetypes; filter a marker by `With`",
+                ));
+            }
+            let twice = data
+                .iter()
+                .skip(at + 1)
+                .any(|other| other.key == wanted.key && (other.write || wanted.write));
+            if twice {
+                return Err(refused(
+                    wanted.key,
+                    "a type written is touched once by a query",
+                ));
+            }
+        }
+        let mut required: Vec<ComponentKey> = data
+            .iter()
+            .filter(|wanted| !wanted.optional)
+            .map(|wanted| wanted.key)
+            .collect();
+        required.extend_from_slice(&filter.required);
+        for &key in required.iter().chain(&filter.excluded) {
+            if !types.decl(key)?.in_archetype() {
+                return Err(refused(
+                    key,
+                    "a filter by presence tests the types of the archetypes",
+                ));
+            }
+        }
+        let mut sources = Vec::with_capacity(filter.terms.len());
+        let mut own: Vec<ComponentKey> = Vec::new();
+        for term in &filter.terms {
+            if !types.decl(term.key)?.has_column() {
+                return Err(refused(
+                    term.key,
+                    "a test of the rows reads a column of the archetypes",
+                ));
+            }
+            let source = match data.iter().position(|wanted| wanted.key == term.key) {
+                Some(at) => MetaSource::Data(at),
+                None => match own.iter().position(|key| *key == term.key) {
+                    Some(at) => MetaSource::Own(at),
+                    None => {
+                        own.push(term.key);
+                        MetaSource::Own(own.len() - 1)
+                    }
+                },
+            };
+            sources.push(source);
+        }
+        if own.len() > FILTER_STORES_MAX {
+            return Err(EcsError::QueryRefused {
+                ty: "",
+                reason: "a filter tests eight types at most that the query does not read",
+            });
+        }
+        Ok(Self {
+            stamp: types.stamp(),
+            data,
+            required,
+            excluded: filter.excluded,
+            terms: filter.terms,
+            groups: filter.groups,
+            sources,
+            own,
+            world: None,
+            matched: Vec::new(),
+            checked: 0,
+            types: PhantomData,
+        })
+    }
+
+    /// The types the query reads and writes, with how: what the system that holds it declares.
+    pub fn accesses(&self, out: &mut dyn FnMut(ComponentKey, AccessMode)) {
+        for wanted in &self.data {
+            let mode = if wanted.write {
+                AccessMode::Write
+            } else {
+                AccessMode::Read
+            };
+            out(wanted.key, mode);
+        }
+        for &key in self.required.iter().chain(&self.own) {
+            if !self.data.iter().any(|wanted| wanted.key == key) {
+                out(key, AccessMode::Read);
+            }
+        }
+    }
+
+    /// Brings the archetypes that match up to date with the world of `cells`: only those made
+    /// since the last time are tested. Allocates only when an archetype made since matches.
+    pub(crate) fn update(&mut self, cells: &WorldCells) -> Result<(), EcsError> {
+        if cells.types.stamp() != self.stamp {
+            return Err(EcsError::QueryRefused {
+                ty: "",
+                reason: "the query was built for the types of another freeze",
+            });
+        }
+        if self.world != Some(cells.id) {
+            self.world = Some(cells.id);
+            self.matched.clear();
+            self.checked = 0;
+        }
+        let archetypes = cells.archetypes.shared()?;
+        for (id, archetype) in archetypes.iter().skip(self.checked) {
+            let matches = self.required.iter().all(|key| archetype.has(*key))
+                && !self.excluded.iter().any(|key| archetype.has(*key));
+            if matches {
+                self.matched.push(Matched {
+                    archetype: id,
+                    grouped: archetype.group_key().is_some(),
+                });
+            }
+        }
+        self.checked = archetypes.len();
+        Ok(())
+    }
+
+    /// Checks that the archetypes are those of the world of `cells`.
+    pub(crate) fn check_world(&self, cells: &WorldCells) -> Result<(), EcsError> {
+        if self.world == Some(cells.id) && cells.types.stamp() == self.stamp {
+            Ok(())
+        } else {
+            Err(EcsError::QueryRefused {
+                ty: "",
+                reason: "the query was not planned on this world",
+            })
+        }
+    }
+
+    /// The plan of a run of the node that holds the query, on its share: the archetypes made
+    /// since the last plan tested, then the chunks to walk, in the order of the query
+    /// (archetypes in their order of creation, then their chunks), and the rows they hold. The
+    /// scheduler cuts this range of chunks, and gives each task its own (`QueryRun::blocks`).
+    pub fn plan(&mut self, share: &StorageShare) -> Result<WorkPlan, EcsError> {
+        self.plan_cells(&share.cells)
+    }
+
+    /// The plan of the query on `world`, as `plan`: for an exclusive node, a tool or a test.
+    pub fn plan_world(&mut self, world: &World) -> Result<WorkPlan, EcsError> {
+        self.plan_cells(&world.cells)
+    }
+
+    /// The plan on the world of `cells`.
+    fn plan_cells(&mut self, cells: &WorldCells) -> Result<WorkPlan, EcsError> {
+        self.update(cells)?;
+        let layouts = cells.stores.read_layouts()?;
+        let mut blocks = 0_u32;
+        let mut rows = 0_u32;
+        for matched in &self.matched {
+            blocks = blocks.saturating_add(layouts.used_chunks(matched.archetype)?);
+            rows = rows.saturating_add(layouts.rows(matched.archetype)?);
+        }
+        Ok(WorkPlan {
+            blocks,
+            rows: Some(rows),
+        })
+    }
+
+    /// The archetypes that match, in their order of creation.
+    pub fn matched_archetypes(&self) -> impl Iterator<Item = ArchetypeId> + '_ {
+        self.matched.iter().map(|matched| matched.archetype)
+    }
+}
+
+impl<D: RowAccess, F: RowFilter> core::fmt::Debug for QueryState<D, F> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("QueryState")
+            .field("types", &self.data.len())
+            .field("tests", &self.terms.len())
+            .field("matched", &self.matched.len())
+            .finish()
+    }
+}

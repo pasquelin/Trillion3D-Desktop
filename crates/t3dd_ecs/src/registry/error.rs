@@ -113,6 +113,21 @@ pub mod codes {
         /// number.
         pub COLUMN_FULL = "ecs.column_full"
     );
+    t3dd_base::error_code!(
+        /// A step opened, or the types its nodes write declared, while a step is open: the
+        /// bilan or `abandon_step` closes a step first.
+        pub STEP_OPEN = "ecs.step_open"
+    );
+    t3dd_base::error_code!(
+        /// A version behind the current version of the world, or past the step open: the
+        /// versions of a world never go back.
+        pub VERSION_OUT_OF_STEP = "ecs.version_out_of_step"
+    );
+    t3dd_base::error_code!(
+        /// A query the world cannot run: a type outside the archetypes, without a column, or
+        /// read and written at once; a filter over too many types.
+        pub QUERY_REFUSED = "ecs.query_refused"
+    );
 
     /// Every code of the world.
     pub static ALL: &[&ErrorCode] = &[
@@ -139,6 +154,9 @@ pub mod codes {
         &UNKNOWN_ARCHETYPE,
         &NO_MEMORY_ACCOUNT,
         &COLUMN_FULL,
+        &STEP_OPEN,
+        &VERSION_OUT_OF_STEP,
+        &QUERY_REFUSED,
     ];
 }
 
@@ -248,6 +266,17 @@ pub enum EcsError {
     NoMemoryAccount,
     /// `ecs.column_full`.
     ColumnFull,
+    /// `ecs.step_open`.
+    StepOpen,
+    /// `ecs.version_out_of_step`.
+    VersionOutOfStep,
+    /// `ecs.query_refused`: the type and why.
+    QueryRefused {
+        /// The stable name of the type, or empty for the query as a whole.
+        ty: &'static str,
+        /// Why, in a sentence.
+        reason: &'static str,
+    },
 }
 
 impl From<ReflectError> for EcsError {
@@ -302,6 +331,9 @@ impl HasErrorCode for EcsError {
             Self::UnknownArchetype => codes::UNKNOWN_ARCHETYPE,
             Self::NoMemoryAccount => codes::NO_MEMORY_ACCOUNT,
             Self::ColumnFull => codes::COLUMN_FULL,
+            Self::StepOpen => codes::STEP_OPEN,
+            Self::VersionOutOfStep => codes::VERSION_OUT_OF_STEP,
+            Self::QueryRefused { .. } => codes::QUERY_REFUSED,
         }
     }
 }
@@ -372,6 +404,15 @@ impl fmt::Display for EcsError {
             Self::ColumnFull => {
                 f.write_str("a column passes the count of rows its addresses number")
             }
+            Self::StepOpen => f.write_str(
+                "a step is open: it is closed by its bilan or left by `abandon_step` first",
+            ),
+            Self::VersionOutOfStep => f.write_str(
+                "the version is behind the current version of the world, or past the step open",
+            ),
+            Self::QueryRefused { ty, reason } => {
+                write!(f, "the query is refused (`{ty}`): {reason}")
+            }
         }
     }
 }
@@ -423,6 +464,12 @@ mod tests {
             EcsError::UnknownArchetype,
             EcsError::NoMemoryAccount,
             EcsError::ColumnFull,
+            EcsError::StepOpen,
+            EcsError::VersionOutOfStep,
+            EcsError::QueryRefused {
+                ty: "a.b",
+                reason: "a test",
+            },
         ];
         assert_eq!(all.len(), codes::ALL.len());
         for (error, code) in all.iter().zip(codes::ALL) {

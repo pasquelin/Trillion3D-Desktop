@@ -13,26 +13,37 @@
 //! logical chunk is an allocated chunk; a contiguous column would be cut into logical chunks
 //! of the same size. The marks, the cutting of the work and the key of the deferred changes
 //! depend on the logical chunk only.
+//!
+//! The marks of a chunk (`src/change/marks.rs`) are kept in the cell of the chunk, beside its
+//! rows, so that one borrow takes both; the version of a column beside the column, the version
+//! of a type on the cache line of the borrow counter of its store. The storage moves the marks
+//! with the rows and marks what it pushes or assigns at the version of the change; what they
+//! mean is written above the gate.
 
 mod column;
 mod layout;
 
 use core::any::Any;
 use core::mem;
-use core::sync::atomic::{AtomicBool, Ordering, fence};
+use core::ops::Deref;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
 
 use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
 use t3dd_alloc::{CacheAligned, MemoryAccount};
 use t3dd_reflect::{Reflect, Reflected};
 
+use crate::change::marks::ChunkMarks;
 use crate::entity::EntityHandle;
 use crate::registry::archetype::ArchetypeGraph;
 use crate::registry::decl::BundleValue;
+use crate::registry::decl::Tracking;
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::FrozenTypes;
 use crate::registry::{ArchetypeId, ComponentKey};
-use column::{DenseStore, ErasedColumns};
+use column::{Chunk, DenseStore, ErasedColumns};
 use layout::{ArchetypeLayout, SlotTaken};
+
+pub(crate) use column::ChunkMeta;
 
 /// A row of an archetype: the slot of its chunk and its offset in the chunk, packed in 32
 /// bits by the shift of the archetype.
@@ -113,18 +124,28 @@ pub struct BlockIndex(pub u32);
 /// The columns of one type, as the registry makes them: opaque outside the storage.
 pub(crate) struct ColumnBox(Box<dyn ErasedColumns>);
 
-/// The columns of `T`, empty, with a switch per row when `switched`, their chunks counted in
-/// `account`: what the declaration of a dense type makes.
-pub(crate) fn column_for<T: Reflected>(switched: bool, account: MemoryAccount) -> ColumnBox {
-    ColumnBox(Box::new(DenseStore::<T>::new(switched, account)))
+/// The columns of `T`, empty, with a switch per row when `switched`, marked row by row when
+/// `by_row`, their chunks counted in `account`: what the declaration of a dense type makes.
+pub(crate) fn column_for<T: Reflected>(
+    switched: bool,
+    by_row: bool,
+    account: MemoryAccount,
+) -> ColumnBox {
+    ColumnBox(Box::new(DenseStore::<T>::new(switched, by_row, account)))
 }
 
-/// One store of columns, alone on its cache line with its borrow counter.
-type StoreCell = CacheAligned<AtomicRefCell<Box<dyn ErasedColumns>>>;
+/// The cell of the store of columns of one type, if it has one, and the version of the type
+/// (docs/design/ecs.md §3.6), alone on their cache line: a task that borrows the store reads
+/// the version on the line it takes already.
+struct StoreSlot {
+    cell: Option<AtomicRefCell<Box<dyn ErasedColumns>>>,
+    version: AtomicU64,
+}
 
 /// Every store of columns of a world, and where the rows of each archetype sit.
 pub(crate) struct Stores {
-    stores: Box<[Option<StoreCell>]>,
+    /// One slot per type, a store of columns or not: every type has its version.
+    stores: Box<[CacheAligned<StoreSlot>]>,
     /// Alone on its cache line: the borrow counter a share writes at `blocks` or `rows`
     /// never shares a line with the table of the stores every borrow reads.
     layouts: CacheAligned<AtomicRefCell<Vec<ArchetypeLayout>>>,
@@ -158,13 +179,17 @@ impl Stores {
         let mut stores = Vec::with_capacity(types.len());
         for key in types.keys() {
             let decl = types.decl(key)?;
-            let store = if decl.has_column() {
-                let ColumnBox(columns) = (decl.ops().column)(decl.toggle, account);
-                Some(CacheAligned(AtomicRefCell::new(columns)))
+            let cell = if decl.has_column() {
+                let by_row = matches!(types.tracking(key)?, Tracking::Rows);
+                let ColumnBox(columns) = (decl.ops().column)(decl.toggle, by_row, account);
+                Some(AtomicRefCell::new(columns))
             } else {
                 None
             };
-            stores.push(store);
+            stores.push(CacheAligned(StoreSlot {
+                cell,
+                version: AtomicU64::new(0),
+            }));
         }
         Ok(Self {
             stores: stores.into_boxed_slice(),
@@ -180,7 +205,7 @@ impl Stores {
     /// before it changes anything, and every guard is kept until the change ends. A share
     /// that comes in between, even for an instant, gives back `Busy`; the change never stops
     /// half done. `Busy` when a change is being made already, or a share reads the layouts.
-    pub(crate) fn begin_change(&self) -> Result<Change<'_>, EcsError> {
+    pub(crate) fn begin_change(&self, version: u64) -> Result<Change<'_>, EcsError> {
         if self.changing.0.swap(true, Ordering::SeqCst) {
             return Err(EcsError::Busy);
         }
@@ -198,6 +223,7 @@ impl Stores {
             stores: self,
             layouts,
             held: recycle(room),
+            version,
             _flag: flag,
         })
     }
@@ -224,9 +250,27 @@ impl Stores {
     fn cell(&self, key: ComponentKey) -> Result<&AtomicRefCell<Box<dyn ErasedColumns>>, EcsError> {
         self.stores
             .get(key.index())
-            .and_then(Option::as_ref)
-            .map(|cell| &cell.0)
+            .and_then(|slot| slot.0.cell.as_ref())
             .ok_or(EcsError::NoComponent)
+    }
+
+    /// The version of the type of `key`: the version of its last change in the world.
+    pub(crate) fn type_version(&self, key: ComponentKey) -> Result<u64, EcsError> {
+        self.stores
+            .get(key.index())
+            .map(|slot| slot.0.version.load(Ordering::Acquire))
+            .ok_or(EcsError::UnknownType)
+    }
+
+    /// Raises the version of the type of `key` to `version`: read first, written only when
+    /// lower, so that the tasks of one node, which all write the same version, take the line
+    /// once (docs/design/ecs.md §3.6).
+    pub(crate) fn raise_type_version(&self, key: ComponentKey, version: u64) {
+        if let Some(slot) = self.stores.get(key.index())
+            && slot.0.version.load(Ordering::Relaxed) < version
+        {
+            slot.0.version.fetch_max(version, Ordering::AcqRel);
+        }
     }
 
     /// The store of `key`, exclusive, without waiting.
@@ -244,7 +288,9 @@ impl Stores {
 
     /// Whether the store of `key` is a store of columns.
     pub(crate) fn has_store(&self, key: ComponentKey) -> bool {
-        self.stores.get(key.index()).is_some_and(Option::is_some)
+        self.stores
+            .get(key.index())
+            .is_some_and(|slot| slot.0.cell.is_some())
     }
 
     /// The count of chunks of `archetype`, used or kept in reserve.
@@ -313,16 +359,23 @@ impl Stores {
         self.cell(key)?.shared()?.switch(archetype, row)
     }
 
-    /// Sets the switch of `row` of the column of `key`; returns whether it changed. One store
-    /// borrowed once: never half done.
+    /// Sets the switch of `row` of the column of `key`, marked at `version` when it changes;
+    /// returns whether it changed. One store borrowed once: never half done.
     pub(crate) fn set_switch(
         &self,
         key: ComponentKey,
         archetype: ArchetypeId,
         row: Row,
         on: bool,
+        version: u64,
     ) -> Result<bool, EcsError> {
-        self.store_mut(key)?.set_switch(archetype, row, on)
+        let changed = self
+            .store_mut(key)?
+            .set_switch(archetype, row, on, version)?;
+        if changed {
+            self.raise_type_version(key, version);
+        }
+        Ok(changed)
     }
 
     /// The bytes the storage holds: the chunks of the columns and the entities of the rows.
@@ -330,8 +383,8 @@ impl Stores {
         let columns = self
             .stores
             .iter()
-            .flatten()
-            .map(|cell| cell.0.try_borrow().map_or(0, |store| store.bytes()))
+            .filter_map(|slot| slot.0.cell.as_ref())
+            .map(|cell| cell.try_borrow().map_or(0, |store| store.bytes()))
             .fold(0, u64::saturating_add);
         let layouts = self.layouts.try_borrow().map_or(0, |layouts| {
             layouts
@@ -368,6 +421,8 @@ pub(crate) struct Change<'s> {
     stores: &'s Stores,
     layouts: AtomicRefMut<'s, Vec<ArchetypeLayout>>,
     held: Vec<Held<'s>>,
+    /// The version the change is made at: the rows it pushes or assigns are marked at it.
+    version: u64,
     /// Last: the flag falls once every guard is given back.
     _flag: ChangeGuard<'s>,
 }
@@ -394,6 +449,14 @@ impl Change<'_> {
     /// Whether the store of `key` is a store of columns.
     pub(crate) fn has_store(&self, key: ComponentKey) -> bool {
         self.stores.has_store(key)
+    }
+
+    /// Raises the version of each type of `keys` to the version of the change: the types whose
+    /// rows the change creates, moves or drops (docs/design/ecs.md §3.6).
+    pub(crate) fn touch(&self, keys: &[ComponentKey]) {
+        for &key in keys {
+            self.stores.raise_type_version(key, self.version);
+        }
     }
 
     /// Takes and keeps, in exclusive mode, the store of each of `keys` that has one: what the
@@ -516,7 +579,10 @@ impl Change<'_> {
         archetype: ArchetypeId,
         row: Row,
     ) -> Result<(), EcsError> {
-        self.store(key)?.push_staged(archetype, row)
+        let version = self.version;
+        self.store(key)?.push_staged(archetype, row, version)?;
+        self.stores.raise_type_version(key, version);
+        Ok(())
     }
 
     /// Replaces the value of the row `row` of the column of `key` by the value staged.
@@ -526,7 +592,10 @@ impl Change<'_> {
         archetype: ArchetypeId,
         row: Row,
     ) -> Result<(), EcsError> {
-        self.store(key)?.assign_staged(archetype, row)
+        let version = self.version;
+        self.store(key)?.assign_staged(archetype, row, version)?;
+        self.stores.raise_type_version(key, version);
+        Ok(())
     }
 
     /// Moves the row `row` of `from` to the row `to_row` (just taken) of `to`: each column of
@@ -731,6 +800,65 @@ impl LayoutsGuard<'_> {
         Ok(())
     }
 
+    /// The chunks of `archetype` that hold rows.
+    pub(crate) fn used_chunks(&self, archetype: ArchetypeId) -> Result<u32, EcsError> {
+        self.layout(archetype).map(ArchetypeLayout::used_chunks)
+    }
+
+    /// The chunks of `archetype` in the order of its rows from the chunk of rank `first` in
+    /// that order, with their count of rows, until `f` says to stop.
+    pub(crate) fn chunks_from(
+        &self,
+        archetype: ArchetypeId,
+        first: u32,
+        f: &mut dyn FnMut(BlockIndex, u32) -> bool,
+    ) -> Result<(), EcsError> {
+        self.layout(archetype)?
+            .chunks_from(first, &mut |slot, rows| f(BlockIndex(slot), rows));
+        Ok(())
+    }
+
+    /// The chunks of the group of key `key` of `archetype`, each with its rank in the order of
+    /// the rows of the archetype and its count of rows, until `f` says to stop.
+    pub(crate) fn group_chunks(
+        &self,
+        archetype: ArchetypeId,
+        key: u128,
+        f: &mut dyn FnMut(u32, BlockIndex, u32) -> bool,
+    ) -> Result<(), EcsError> {
+        self.layout(archetype)?
+            .group_chunks(key, &mut |rank, slot, rows| f(rank, BlockIndex(slot), rows));
+        Ok(())
+    }
+
+    /// The first group of `archetype` of a key greater than `after` (any when `None`), with
+    /// its count of rows.
+    pub(crate) fn next_group(
+        &self,
+        archetype: ArchetypeId,
+        after: Option<u128>,
+    ) -> Result<Option<(u128, u32)>, EcsError> {
+        Ok(self.layout(archetype)?.next_group(after))
+    }
+
+    /// The count of rows of the group of key `key` of `archetype`, if it has it.
+    pub(crate) fn group_len(
+        &self,
+        archetype: ArchetypeId,
+        key: u128,
+    ) -> Result<Option<u32>, EcsError> {
+        Ok(self.layout(archetype)?.group_len(key))
+    }
+
+    /// The entities of the rows of the chunk `block` of `archetype`, in order.
+    pub(crate) fn chunk_entities(
+        &self,
+        archetype: ArchetypeId,
+        block: BlockIndex,
+    ) -> Result<&[EntityHandle], EcsError> {
+        Ok(self.layout(archetype)?.chunk_entities(block.0))
+    }
+
     /// The entity at the row `offset` of the chunk `block` of `archetype`.
     pub(crate) fn entity_at(
         &self,
@@ -767,15 +895,125 @@ impl<'s> StoreGuard<'s> {
         Ok(AtomicRef::map(chunk, |chunk| chunk.rows()))
     }
 
-    /// The rows of the chunk `block` of the column of `archetype`, borrowed in exclusive mode.
-    pub(crate) fn block_mut<T: Reflected>(
+    /// The chunk `block` of the column of `archetype`, its rows and what it holds beside
+    /// them, borrowed in shared mode.
+    pub(crate) fn chunk<T: Reflected>(
         &self,
         archetype: ArchetypeId,
         block: BlockIndex,
-    ) -> Result<AtomicRefMut<'_, [T]>, EcsError> {
+    ) -> Result<ChunkShared<'_, T>, EcsError> {
         let store = typed::<T>(&**self.0)?;
-        let chunk = store.chunk_cell(archetype, block.0)?.exclusive()?;
-        Ok(AtomicRefMut::map(chunk, |chunk| chunk.rows_mut()))
+        Ok(ChunkShared(store.chunk_cell(archetype, block.0)?.shared()?))
+    }
+
+    /// The chunk `block` of the column of `archetype`, its rows and its marks, borrowed in
+    /// exclusive mode, with the version of the column, which a task raises once it changed a
+    /// row of it.
+    pub(crate) fn chunk_mut<T: Reflected>(
+        &self,
+        archetype: ArchetypeId,
+        block: BlockIndex,
+    ) -> Result<ChunkExclusive<'_, T>, EcsError> {
+        let store = typed::<T>(&**self.0)?;
+        Ok(ChunkExclusive {
+            chunk: store.chunk_cell(archetype, block.0)?.exclusive()?,
+            column_version: store.column_version(archetype)?,
+        })
+    }
+
+    /// What the chunk `block` of the column of `archetype` holds beside its rows, borrowed in
+    /// shared mode, whatever the type.
+    pub(crate) fn chunk_meta(
+        &self,
+        archetype: ArchetypeId,
+        block: BlockIndex,
+    ) -> Result<MetaShared<'_>, EcsError> {
+        Ok(MetaShared(self.0.chunk_meta(archetype, block.0)?))
+    }
+
+    /// The version of the column of `archetype`: the version of the last change of one of its
+    /// rows.
+    pub(crate) fn column_version(&self, archetype: ArchetypeId) -> Result<u64, EcsError> {
+        Ok(self.0.column_version(archetype)?.load(Ordering::Acquire))
+    }
+
+    /// Calls `f` with the rank in the chunk and the value of each row of the chunk `block` of
+    /// the column of `archetype` changed after `since`, the chunk borrowed once; returns the
+    /// rows given.
+    pub(crate) fn changed_rows(
+        &self,
+        archetype: ArchetypeId,
+        block: BlockIndex,
+        since: u64,
+        f: &mut dyn FnMut(u32, &dyn Reflect),
+    ) -> Result<u32, EcsError> {
+        self.0.changed_rows(archetype, block.0, since, f)
+    }
+}
+
+/// Raises a version shared by the tasks of a node: read first, written only when lower.
+fn raise_shared(version: &AtomicU64, to: u64) {
+    if version.load(Ordering::Relaxed) < to {
+        version.fetch_max(to, Ordering::AcqRel);
+    }
+}
+
+/// A chunk borrowed in shared mode: its rows and what it holds beside them.
+pub(crate) struct ChunkShared<'s, T>(AtomicRef<'s, Chunk<T>>);
+
+impl<'s, T> ChunkShared<'s, T> {
+    /// The rows of the chunk.
+    pub(crate) fn rows(&self) -> &[T] {
+        self.0.rows()
+    }
+
+    /// What the chunk holds beside its rows.
+    pub(crate) fn meta(&self) -> &ChunkMeta {
+        self.0.meta()
+    }
+
+    /// The row `offset`, kept borrowed with the chunk.
+    pub(crate) fn into_row(self, offset: usize) -> Result<AtomicRef<'s, T>, EcsError> {
+        AtomicRef::filter_map(self.0, |chunk| chunk.rows().get(offset)).ok_or(EcsError::NoSuchRow)
+    }
+}
+
+/// A chunk borrowed in exclusive mode: its rows and its marks, and the version of its column.
+pub(crate) struct ChunkExclusive<'s, T> {
+    chunk: AtomicRefMut<'s, Chunk<T>>,
+    column_version: &'s AtomicU64,
+}
+
+impl<T> ChunkExclusive<'_, T> {
+    /// The rows of the chunk.
+    pub(crate) fn rows(&self) -> &[T] {
+        self.chunk.rows()
+    }
+
+    /// What the chunk holds beside its rows.
+    pub(crate) fn meta(&self) -> &ChunkMeta {
+        self.chunk.meta()
+    }
+
+    /// The rows and the marks, to write both.
+    pub(crate) fn parts_mut(&mut self) -> (&mut [T], &mut ChunkMarks) {
+        self.chunk.parts_mut()
+    }
+
+    /// Raises the version of the column to `version`, read first.
+    pub(crate) fn raise_column_version(&self, version: u64) {
+        raise_shared(self.column_version, version);
+    }
+}
+
+/// What a chunk holds beside its rows, borrowed in shared mode.
+pub(crate) struct MetaShared<'s>(AtomicRef<'s, ChunkMeta>);
+
+impl Deref for MetaShared<'_> {
+    type Target = ChunkMeta;
+
+    fn deref(&self) -> &ChunkMeta {
+        &self.0
     }
 }
 
@@ -829,7 +1067,7 @@ mod tests {
                     if rounds > ROUNDS_AT_MOST {
                         break;
                     }
-                    let Ok(mut change) = stores.begin_change() else {
+                    let Ok(mut change) = stores.begin_change(0) else {
                         count(change_busy);
                         continue;
                     };
@@ -886,9 +1124,9 @@ mod tests {
         }
         // Alone, each passes.
         drop(stores.borrow_store(key)?);
-        let change = stores.begin_change()?;
+        let change = stores.begin_change(0)?;
         assert!(matches!(stores.borrow_store(key), Err(EcsError::Busy)));
-        assert_eq!(stores.begin_change().err(), Some(EcsError::Busy));
+        assert_eq!(stores.begin_change(0).err(), Some(EcsError::Busy));
         drop(change);
         drop(stores.borrow_store(key)?);
         Ok(())

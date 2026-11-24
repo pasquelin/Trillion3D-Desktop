@@ -404,6 +404,8 @@ fn reserved_rows_make_no_chunk_later() -> Outcome {
     let mut world = World::new(&test_types()?, &rules_with_chunk(4096, 64))?;
     let position = world.types().key_of::<Position>().ok_or("position")?;
     world.reserve_rows(&[position], 1024, None)?;
+    // The records of the creations in the structure log (lot L4), made room for as well.
+    world.reserve_log(1024)?;
     let chunks = world.status()?.chunks;
     let mut refused = 0;
     let allocations = allocation_counter::measure(|| {
@@ -424,6 +426,7 @@ fn reserved_rows_make_no_chunk_later() -> Outcome {
     assert!(allocations <= 1, "{allocations} allocations");
     // On an archetype that holds rows already: its group grows without any allocation.
     world.reserve_rows(&[position], 1024, None)?;
+    world.reserve_log(1024)?;
     let allocations = allocation_counter::measure(|| {
         for rank in 0..1024_u16 {
             if world
@@ -451,6 +454,8 @@ fn reserved_rows_of_a_group_allocate_nothing() -> Outcome {
     world.create_now(&mut Two(Some(at(0.0)), Some(Zone(1))))?;
     world.reserve_rows(&[position, zone], 1024, Some(Zone(5).group_value()))?;
     world.reserve_rows(&[position, zone], 1024, Some(Zone(7).group_value()))?;
+    // The records of the creations in the structure log (lot L4), made room for as well.
+    world.reserve_log(2048)?;
     let mut refused = 0;
     let allocations = allocation_counter::measure(|| {
         for zone in [5, 7] {
@@ -612,7 +617,8 @@ fn steady_state_allocates_nothing() -> Outcome {
             })?;
             let block = first.ok_or(EcsError::NoSuchRow)?;
             drop(store.block::<Position>(archetype, block)?);
-            let mut written = store.block_mut::<Position>(archetype, block)?;
+            let mut written =
+                store.block_mut::<Position>(archetype, block, t3dd_ecs::change::WorldVersion(1))?;
             if let Some(row) = written.first_mut() {
                 row.x += 0.0;
             }
@@ -621,6 +627,9 @@ fn steady_state_allocates_nothing() -> Outcome {
     };
     cycle(&mut world)?;
     cycle(&mut world)?;
+    // A world that never steps keeps its records out of a step in one segment of the
+    // structure log (lot L4): room made for those of the cycle measured.
+    world.reserve_log(1024)?;
     let mut outcome = Ok(());
     let allocations = allocation_counter::measure(|| outcome = cycle(&mut world)).count_total;
     outcome?;
