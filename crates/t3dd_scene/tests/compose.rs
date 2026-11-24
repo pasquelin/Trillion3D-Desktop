@@ -2455,15 +2455,16 @@ fn a_warm_resolution_allocates_nothing() -> Outcome {
     ))?;
     assert_eq!(warm_allocations(&open, key, &mut resolver, &mut out)?, 0);
     assert_eq!(out.held(), &[id(0x7777, 0x11)]);
-    // An override waiting for its target, of a type that holds a reference, and a rank of a
-    // tuple of two fields: decoded once, then found among the values kept (amendment 16
-    // point 15).
+    // Overrides waiting for their target — of a type that holds a reference, of one that
+    // holds none, of one the build lacks — and a rank of a tuple of two fields: decoded
+    // once, or kept as « nothing to keep », then found among the values kept (amendment 16
+    // points 15 and 17).
     let mut open = Open::new()?;
     open.open(BOARD)?;
     open.open(SHELF)?;
     let nail_seen = derived_id(&[id(0x9e10, 0x10), shelf_board()], nail());
     let key = open.open(&format!(
-        "{}\n[[object.override]]\ntarget = \"aaaa000000000000-0000000000000099\"\ncomponent = \"test.link@1\"\nadd = {{ to = \"{nail_seen}\" }}\n",
+        "{}\n[[object.override]]\ntarget = \"aaaa000000000000-0000000000000099\"\ncomponent = \"test.link@1\"\nadd = {{ to = \"{nail_seen}\" }}\n\n[[object.override]]\ntarget = \"aaaa000000000000-0000000000000099\"\ncomponent = \"test.placement@1\"\nadd = {{ position = [1.0, 2.0, 3.0], rotation = [0.0, 0.0, 0.0, 1.0], scale = [1.0, 1.0, 1.0] }}\n\n[[object.override]]\ntarget = \"aaaa000000000000-0000000000000099\"\ncomponent = \"test.nowhere@1\"\nfield = \"to\"\nvalue = \"{nail_seen}\"\n",
         room_with_a_pair()
     ))?;
     assert_eq!(warm_allocations(&open, key, &mut resolver, &mut out)?, 0);
@@ -2477,6 +2478,8 @@ fn a_warm_resolution_allocates_nothing() -> Outcome {
         vec![
             OverrideState::Applied,
             OverrideState::Applied,
+            OverrideState::Orphaned(OrphanReason::TargetMissing),
+            OverrideState::Orphaned(OrphanReason::TargetMissing),
             OverrideState::Orphaned(OrphanReason::TargetMissing)
         ]
     );
@@ -4722,8 +4725,9 @@ fn a_tuple_of_one_field_of_an_older_version_decodes() -> Outcome {
     Ok(())
 }
 
-/// An override of another instance whose value cannot be written again — the default it
-/// was decoded in holds what the format cannot write — refuses the plan, before `apply`.
+/// An override of another instance whose value cannot be written again — the default value
+/// around its field, another field, holds what the format cannot write — refuses the plan,
+/// before `apply`.
 #[test]
 fn an_override_that_cannot_be_written_again_refuses_the_plan() -> Outcome {
     let shelf = id(0x9e10, 0x10);

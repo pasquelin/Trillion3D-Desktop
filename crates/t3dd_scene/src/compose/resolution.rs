@@ -515,9 +515,10 @@ impl Resolution {
     /// Writes into `out` the canonical text of the value of the override at `at` — the field
     /// it sets, through structures and tuples, or the table it adds — from its decoded value,
     /// each identity it names given by `rename`: what an override rewritten says (amendment
-    /// 16 points 12 and 13). `false` when the value cannot be written so: no value decoded,
-    /// or a field the canonical text does not give apart (a structure written as a table of
-    /// its own).
+    /// 16 points 12 and 13). `false` when the value cannot be written so: no value decoded;
+    /// a value around the field, the default of another field, that the format cannot write
+    /// (an empty optional value in a list, amendment 16 point 18); or a field the canonical
+    /// text does not give apart.
     pub(crate) fn override_text(
         &self,
         at: u32,
