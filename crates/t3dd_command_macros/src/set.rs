@@ -23,7 +23,7 @@ use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::{
     Attribute, FnArg, GenericArgument, GenericParam, Ident, Item, ItemFn, ItemMod, ItemType,
-    LitStr, PathArguments, ReturnType, Token, Type,
+    LitStr, Path, PathArguments, ReturnType, Token, Type,
 };
 
 use crate::Refusals;
@@ -760,21 +760,27 @@ fn check_phase(command: &Command, refusals: &mut Refusals) {
             ),
         );
     }
+    let prepared = attrs.prepared_at_boundary.is_some();
     if background
         && let Some(path) = &attrs.applied_at_boundary
         && !matches!(
             command.effect,
             EffectWord::Edit | EffectWord::Persist | EffectWord::Destroy
         )
+        && !(prepared && command.effect == EffectWord::Control)
     {
         refusals.at(
             path.span(),
             format!(
                 "`applied_at_boundary` applies what the job `{name}` made to a document at the \
-                 boundary of its track: a job of class `edit`, `persist` or `destroy`, not `{}`",
+                 boundary of its track: a job of class `edit`, `persist` or `destroy`, not `{}`; \
+                 or a job of class `control` prepared first (`prepared_at_boundary`)",
                 command.effect.word()
             ),
         );
+    }
+    if let Some(path) = &attrs.prepared_at_boundary {
+        check_prepared(command, path, refusals);
     }
     if !background {
         let job_keys = [
@@ -796,6 +802,52 @@ fn check_phase(command: &Command, refusals: &mut Refusals) {
                 ),
             );
         }
+    }
+}
+
+/// The rules of a prepared command: global, at a boundary or in a job, of class `persist` or
+/// `destroy`, or a background job of any class (docs/design/commandes.md, amendment 25).
+fn check_prepared(command: &Command, path: &Path, refusals: &mut Refusals) {
+    let name = command.text.as_str();
+    if command.scope != ScopeWord::Global {
+        refusals.at(
+            path.span(),
+            format!(
+                "the command `{name}` is prepared at node S2 of the service lot, which serves the \
+                 global commands: write `scope = global`"
+            ),
+        );
+    }
+    if command.phase == PhaseWord::Immediate {
+        refusals.at(
+            path.span(),
+            format!(
+                "the command `{name}` is `immediate`: a prepared command waits for node S2 of the \
+                 service lot"
+            ),
+        );
+    }
+    let background = command.phase == PhaseWord::Background;
+    if !background && !matches!(command.effect, EffectWord::Persist | EffectWord::Destroy) {
+        refusals.at(
+            path.span(),
+            format!(
+                "`prepared_at_boundary` prepares the job of `{name}`: a command of class \
+                 `persist` or `destroy`, or a background job, not `{}`",
+                command.effect.word()
+            ),
+        );
+    }
+    if let Some(resumable) = command.attrs.resumable
+        && resumable.value == ResumableWord::Checkpoint
+    {
+        refusals.at(
+            resumable.span,
+            format!(
+                "the prepared job `{name}` does not resume from a checkpoint: a resume would \
+                 skip its preparation, and what it hands on lives in memory"
+            ),
+        );
     }
 }
 
@@ -1311,6 +1363,21 @@ fn write_shims(command: &Command) -> Shims {
             }
         });
         fields.extend(quote!(apply: ::core::option::Option::Some(#shim),));
+    }
+    if let Some(path) = &command.attrs.prepared_at_boundary {
+        let shim = format_ident!("__t3dd_prepare_{}", fn_text);
+        code.extend(quote! {
+            fn #shim(
+                #args: &dyn #r::Reflect,
+                #out: &mut dyn #r::Reflect,
+                #ctx: &mut #c::ControlCtx<'_>,
+            ) -> ::core::result::Result<#c::Prepared, #c::CommandError> {
+                #downcast_args
+                #downcast_out
+                #path(#args, #out, #ctx)
+            }
+        });
+        fields.extend(quote!(prepare: ::core::option::Option::Some(#shim),));
     }
     if let Some(path) = &command.attrs.checked_by {
         let shim = format_ident!("__t3dd_check_{}", fn_text);

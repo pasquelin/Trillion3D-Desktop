@@ -461,6 +461,8 @@ fn run_step(
         files: None,
         invocation: ctx.site.invocation,
         spawned: None,
+        dry_run: false,
+        prepared: None,
     };
     let applied = match decl.entry {
         Entry::Observe(handler) => handler(

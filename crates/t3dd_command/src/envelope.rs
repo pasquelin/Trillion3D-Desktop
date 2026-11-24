@@ -153,12 +153,64 @@ pub struct Envelope {
     pub(crate) kind: CallKind,
     /// Counted once in `deferred_by_budget`.
     pub(crate) counted: bool,
+    /// Written once to the record of the global commands, by node S2: a prepared command at
+    /// its preparation, never again at its end.
+    pub(crate) recorded: bool,
     /// The scopes of its caller, set at the gate: what a job it starts may do in its name.
     pub(crate) grants: crate::endpoint::Grants,
     /// The caller of the job this call starts, reserved before it went on as a job.
     pub(crate) spawned: Option<SpawnedCall>,
     /// Its arguments in the journal of its source.
     pub(crate) args_ref: ArgsRef,
+    /// A global command prepared at node S2: what its preparation handed on, the issue of
+    /// its job, the plan of its dry run. Travels with the call, never in its result; boxed,
+    /// so that a call not prepared carries one empty word.
+    pub(crate) prepared: Option<Box<PreparedCall>>,
+}
+
+/// What a prepared command carries from its preparation to its job, then to the end applied
+/// at the boundary (docs/design/commandes.md, amendment 25 points 4 to 8 and 14).
+pub(crate) struct PreparedCall {
+    /// The state its preparation handed on: read by the job, taken back by the end applied.
+    pub(crate) handed: Option<Box<dyn core::any::Any + Send>>,
+    /// How its job ended: what the end applied at the boundary reads.
+    pub(crate) outcome: crate::jobs::JobState,
+    /// The plan of a dry run: its `#[plan]` played at node S2, then one line per file its job
+    /// would have written.
+    pub(crate) plan: Option<Box<crate::decl::Plan>>,
+    /// The files a run of a step of its job in a dry run would have written: added to the
+    /// plan once the step is over, never twice for a step run again.
+    pub(crate) staged: Vec<crate::persist::WrittenFile>,
+    /// A caller waits for its final answer (`wait_ms`) on the invocation: what node S2 tells
+    /// it, the job once started (its `pending` then not sent), or the end of a call that
+    /// started none.
+    pub(crate) wait: Option<crate::jobs::PreparedWait>,
+}
+
+impl PreparedCall {
+    /// Before its preparation: nothing handed, its job not run.
+    pub(crate) fn new() -> Self {
+        Self {
+            handed: None,
+            outcome: crate::jobs::JobState::Finished,
+            plan: None,
+            staged: Vec::new(),
+            wait: None,
+        }
+    }
+
+    /// Adds the files a step that ended well staged to the plan of the dry run.
+    pub(crate) fn commit_staged(&mut self) {
+        let Some(plan) = self.plan.as_deref_mut() else {
+            self.staged.clear();
+            return;
+        };
+        for file in self.staged.drain(..) {
+            plan.changes
+                .push(format!("writes {} ({} bytes)", file.path, file.bytes));
+            plan.bytes_written = plan.bytes_written.saturating_add(file.bytes);
+        }
+    }
 }
 
 /// The caller of a job a call starts: its own invocation, drawn from the caller's source,
@@ -225,9 +277,11 @@ impl Envelope {
             group: StepGroup::Call,
             kind: CallKind::Surface,
             counted: false,
+            recorded: false,
             grants: crate::endpoint::Grants::NONE,
             spawned: None,
             args_ref: ArgsRef::default(),
+            prepared: None,
         }
     }
 
@@ -235,6 +289,14 @@ impl Envelope {
     pub(crate) fn fail(&mut self, error: CommandError) {
         self.status = Status::Failed;
         self.error = Some(error);
+    }
+
+    /// What a prepared call holds goes, once it is answered: the wait of its caller is told,
+    /// and what its preparation handed on is dropped.
+    pub(crate) fn release_prepared(&mut self) {
+        if let Some(wait) = self.prepared.take().and_then(|prepared| prepared.wait) {
+            wait.finished();
+        }
     }
 
     /// The call handed over to who carries it on (a job, a confirmation): its arguments
@@ -262,10 +324,31 @@ impl Envelope {
             group: self.group,
             kind: self.kind,
             counted: false,
+            recorded: false,
             grants: self.grants,
             spawned: self.spawned.take(),
             args_ref: self.args_ref,
+            prepared: self.prepared.take(),
         })
+    }
+
+    /// The answer of a dry run of a prepared command, once its steps are over: its plan, in
+    /// place of the result of the command; a failure stays.
+    pub(crate) fn settle_dry_run(&mut self) {
+        if !self.dry_run {
+            return;
+        }
+        if let Some(plan) = self
+            .prepared
+            .as_mut()
+            .and_then(|prepared| prepared.plan.take())
+        {
+            let plan: Box<dyn Reflect> = plan;
+            self.result = Some(plan);
+            if self.status != Status::Failed {
+                self.status = Status::Done;
+            }
+        }
     }
 
     /// A copy of the envelope, its result copied through the reflection; the arguments are
@@ -298,10 +381,12 @@ impl Envelope {
             group: self.group,
             kind: self.kind,
             counted: self.counted,
+            recorded: self.recorded,
             grants: self.grants,
             // A copy never holds what the call took.
             spawned: None,
             args_ref: self.args_ref,
+            prepared: None,
         }
     }
 

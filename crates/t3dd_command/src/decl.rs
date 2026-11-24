@@ -310,6 +310,39 @@ pub type JobFn =
 /// documents; `JobStep::Continue` goes on at the next boundary, still one step.
 pub type ApplyFn =
     fn(&dyn Reflect, &mut dyn Reflect, &mut EditCtx<'_>) -> Result<JobStep, CommandError>;
+/// The preparation of a global command, played at node S2 of the service lot with what the
+/// lot lends (docs/design/commandes.md, amendment 25 points 4 and 14): it answers alone,
+/// hands a state to the job it starts, or waits. In a dry run (`CallSite::dry_run`) it takes
+/// nothing and poses nothing: it validates and answers as it would.
+pub type PrepareFn =
+    fn(&dyn Reflect, &mut dyn Reflect, &mut ControlCtx<'_>) -> Result<Prepared, CommandError>;
+
+/// What a preparation answers.
+pub enum Prepared {
+    /// It answered alone: no job starts. `done` or `unchanged` only: `pending` alone would
+    /// leave the call without an answer, and is refused (`command.prepared_answer_invalid`).
+    Answered(Applied),
+    /// The job starts from node S2 with this state, handed to it (`JobCtx::handed`,
+    /// `PersistCtx::handed`, `DestroyCtx::handed`) and then to the end applied at the
+    /// boundary (`EditCtx::take_handed`).
+    Job(Box<dyn core::any::Any + Send>),
+    /// What it needs is taken (a job holds it): the command waits, without making a lot run,
+    /// and is prepared again only once an end applied at node S2 gave back what a preparation
+    /// took: once before the next prepared command of that pass, and once at its end, in the
+    /// order of arrival.
+    Later,
+}
+
+impl core::fmt::Debug for Prepared {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Answered(applied) => f.debug_tuple("Answered").field(applied).finish(),
+            Self::Job(_) => f.write_str("Job(..)"),
+            Self::Later => f.write_str("Later"),
+        }
+    }
+}
+
 /// The scopes of a command whose class follows from its arguments (a batch, a script):
 /// checked by the gate once the arguments are read, against the grants of the caller;
 /// `true` when a person must confirm.
@@ -456,6 +489,8 @@ pub struct CommandDecl {
     pub apply: Option<ApplyFn>,
     /// For a command whose class follows from its arguments: the check of its scopes.
     pub gate_check: Option<GateCheckFn>,
+    /// For a global command prepared at node S2 before its job: its preparation.
+    pub prepare: Option<PrepareFn>,
 }
 
 impl CommandDecl {
@@ -498,6 +533,7 @@ impl CommandDecl {
             available: None,
             apply: None,
             gate_check: None,
+            prepare: None,
         }
     }
 
@@ -616,6 +652,16 @@ impl CommandDecl {
     pub const fn applied_at_boundary(self, apply: ApplyFn) -> Self {
         Self {
             apply: Some(apply),
+            ..self
+        }
+    }
+
+    /// Prepared at node S2 of the service lot, with what the lot lends, before its job: the
+    /// gate queues it on the main track instead of starting its job. A global command of
+    /// class `persist` or `destroy`, or a global background job of any class.
+    pub const fn prepared_at_boundary(self, prepare: PrepareFn) -> Self {
+        Self {
+            prepare: Some(prepare),
             ..self
         }
     }

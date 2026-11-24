@@ -459,6 +459,133 @@
 ///         }
 ///     }
 /// }
+///
+/// mod prepared_off_global_refused {
+///     #[t3dd_command::command_set(module = "demo")]
+///     pub mod demo {
+///         use t3dd_command::{
+///             Applied, CommandError, ControlCtx, NoArgs, NoResult, ObserveCtx, PersistCtx, Plan,
+///             Prepared,
+///         };
+///
+///         /// Save the demo.
+///         #[command(name = "demo.state.save", effect = persist, scope = global,
+///                   prepared_at_boundary = save_prepare, example(args = "{}"))]
+///         fn save(_args: &NoArgs, _ctx: &mut PersistCtx<'_>) -> Result<NoResult, CommandError> {
+///             Ok(NoResult::default())
+///         }
+///
+///         /// What `demo.state.save` would change.
+///         #[plan]
+///         fn save_plan(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+///             Ok(Plan::default())
+///         }
+///
+///         fn save_prepare(
+///             _args: &NoArgs,
+///             _result: &mut NoResult,
+///             _ctx: &mut ControlCtx<'_>,
+///         ) -> Result<Prepared, CommandError> {
+///             Ok(Prepared::Answered(Applied::Done))
+///         }
+///     }
+/// }
+///
+/// mod prepared_immediate_refused {
+///     #[t3dd_command::command_set(module = "demo")]
+///     pub mod demo {
+///         use t3dd_command::{
+///             CommandError, ControlCtx, DestroyCtx, NoArgs, NoResult, ObserveCtx, Plan, Prepared,
+///         };
+///
+///         /// Erase the demo.
+///         #[command(name = "demo.state.remove", effect = destroy, scope = global,
+///                   prepared_at_boundary = remove_prepare, example(args = "{}"))]
+///         fn remove(_args: &NoArgs, _ctx: &mut DestroyCtx<'_>) -> Result<NoResult, CommandError> {
+///             Ok(NoResult::default())
+///         }
+///
+///         /// What `demo.state.remove` would change.
+///         #[plan]
+///         fn remove_plan(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+///             Ok(Plan::default())
+///         }
+///
+///         fn remove_prepare(
+///             _args: &NoArgs,
+///             _result: &mut NoResult,
+///             _ctx: &mut ControlCtx<'_>,
+///         ) -> Result<Prepared, CommandError> {
+///             Ok(Prepared::Later)
+///         }
+///     }
+/// }
+///
+/// mod prepared_resumable_from_a_checkpoint_refused {
+///     #[t3dd_command::command_set(module = "demo")]
+///     pub mod demo {
+///         use t3dd_command::{
+///             CommandError, ControlCtx, EditCtx, JobCtx, JobStep, NoArgs, NoResult, ObserveCtx,
+///             Plan, Prepared,
+///         };
+///
+///         /// Write the demo, step by step.
+///         #[command(name = "demo.state.save", effect = persist, phase = background,
+///                   scope = global, resumable = in_process,
+///                   prepared_at_boundary = save_prepare, applied_at_boundary = save_apply,
+///                   example(args = "{}"))]
+///         fn save(
+///             _args: &NoArgs,
+///             _result: &mut NoResult,
+///             _ctx: &mut JobCtx<'_>,
+///         ) -> Result<JobStep, CommandError> {
+///             Ok(JobStep::Done)
+///         }
+///
+///         /// What `demo.state.save` would change.
+///         #[plan]
+///         fn save_plan(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+///             Ok(Plan::default())
+///         }
+///
+///         fn save_prepare(
+///             _args: &NoArgs,
+///             _result: &mut NoResult,
+///             _ctx: &mut ControlCtx<'_>,
+///         ) -> Result<Prepared, CommandError> {
+///             Ok(Prepared::Job(Box::new(0_u32)))
+///         }
+///
+///         fn save_apply(
+///             _args: &NoArgs,
+///             _result: &mut NoResult,
+///             ctx: &mut EditCtx<'_>,
+///         ) -> Result<JobStep, CommandError> {
+///             let _given_back = ctx.take_handed();
+///             Ok(JobStep::Done)
+///         }
+///     }
+/// }
+///
+/// mod prepared_off_a_job_refused {
+///     #[t3dd_command::command_set(module = "demo")]
+///     pub mod demo {
+///         use t3dd_command::{CommandError, ControlCtx, NoArgs, NoResult, ObserveCtx, Plan};
+///
+///         /// Reset the demo.
+///         #[command(name = "demo.state.clear", effect = control, scope = global,
+///                   example(args = "{}"))]
+///         fn clear(_args: &NoArgs, _ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+///             Ok(NoResult::default())
+///         }
+///
+///         /// What `demo.state.clear` would change.
+///         #[plan]
+///         fn clear_plan(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+///             Ok(Plan::default())
+///         }
+///     }
+/// }
 /// ```
 mod twins_compile {}
 
@@ -1759,6 +1886,163 @@ mod gesture_phase_out_of_order_refused {
     //!     #[plan]
     //!     fn drag_plan(_args: &DragArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
     //!         Ok(Plan::default())
+    //!     }
+    //! }
+    //! ```
+}
+
+mod prepared_off_global_refused {
+    //! A prepared command of the scope `track`: node S2 of the service lot, which plays the
+    //! preparation, serves the global commands only.
+    //!
+    //! ```compile_fail
+    //! #[t3dd_command::command_set(module = "demo")]
+    //! pub mod demo {
+    //!     use t3dd_command::{
+    //!         Applied, CommandError, ControlCtx, NoArgs, NoResult, ObserveCtx, PersistCtx, Plan,
+    //!         Prepared,
+    //!     };
+    //!
+    //!     /// Save the demo.
+    //!     #[command(name = "demo.state.save", effect = persist,
+    //!               prepared_at_boundary = save_prepare, example(args = "{}"))]
+    //!     fn save(_args: &NoArgs, _ctx: &mut PersistCtx<'_>) -> Result<NoResult, CommandError> {
+    //!         Ok(NoResult::default())
+    //!     }
+    //!
+    //!     /// What `demo.state.save` would change.
+    //!     #[plan]
+    //!     fn save_plan(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+    //!         Ok(Plan::default())
+    //!     }
+    //!
+    //!     fn save_prepare(
+    //!         _args: &NoArgs,
+    //!         _result: &mut NoResult,
+    //!         _ctx: &mut ControlCtx<'_>,
+    //!     ) -> Result<Prepared, CommandError> {
+    //!         Ok(Prepared::Answered(Applied::Done))
+    //!     }
+    //! }
+    //! ```
+}
+
+mod prepared_immediate_refused {
+    //! A prepared command `immediate`: it waits for node S2 of the service lot.
+    //!
+    //! ```compile_fail
+    //! #[t3dd_command::command_set(module = "demo")]
+    //! pub mod demo {
+    //!     use t3dd_command::{
+    //!         CommandError, ControlCtx, DestroyCtx, NoArgs, NoResult, ObserveCtx, Plan, Prepared,
+    //!     };
+    //!
+    //!     /// Erase the demo.
+    //!     #[command(name = "demo.state.remove", effect = destroy, scope = global,
+    //!               phase = immediate, prepared_at_boundary = remove_prepare,
+    //!               example(args = "{}"))]
+    //!     fn remove(_args: &NoArgs, _ctx: &mut DestroyCtx<'_>) -> Result<NoResult, CommandError> {
+    //!         Ok(NoResult::default())
+    //!     }
+    //!
+    //!     /// What `demo.state.remove` would change.
+    //!     #[plan]
+    //!     fn remove_plan(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+    //!         Ok(Plan::default())
+    //!     }
+    //!
+    //!     fn remove_prepare(
+    //!         _args: &NoArgs,
+    //!         _result: &mut NoResult,
+    //!         _ctx: &mut ControlCtx<'_>,
+    //!     ) -> Result<Prepared, CommandError> {
+    //!         Ok(Prepared::Later)
+    //!     }
+    //! }
+    //! ```
+}
+
+mod prepared_resumable_from_a_checkpoint_refused {
+    //! A prepared job resumable from a checkpoint: a resume would skip its preparation, and
+    //! what it hands on lives in memory.
+    //!
+    //! ```compile_fail
+    //! #[t3dd_command::command_set(module = "demo")]
+    //! pub mod demo {
+    //!     use t3dd_command::{
+    //!         CommandError, ControlCtx, EditCtx, JobCtx, JobStep, NoArgs, NoResult, ObserveCtx,
+    //!         Plan, Prepared,
+    //!     };
+    //!
+    //!     /// Write the demo, step by step.
+    //!     #[command(name = "demo.state.save", effect = persist, phase = background,
+    //!               scope = global, resumable = checkpoint,
+    //!               prepared_at_boundary = save_prepare, applied_at_boundary = save_apply,
+    //!               example(args = "{}"))]
+    //!     fn save(
+    //!         _args: &NoArgs,
+    //!         _result: &mut NoResult,
+    //!         _ctx: &mut JobCtx<'_>,
+    //!     ) -> Result<JobStep, CommandError> {
+    //!         Ok(JobStep::Done)
+    //!     }
+    //!
+    //!     /// What `demo.state.save` would change.
+    //!     #[plan]
+    //!     fn save_plan(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+    //!         Ok(Plan::default())
+    //!     }
+    //!
+    //!     fn save_prepare(
+    //!         _args: &NoArgs,
+    //!         _result: &mut NoResult,
+    //!         _ctx: &mut ControlCtx<'_>,
+    //!     ) -> Result<Prepared, CommandError> {
+    //!         Ok(Prepared::Job(Box::new(0_u32)))
+    //!     }
+    //!
+    //!     fn save_apply(
+    //!         _args: &NoArgs,
+    //!         _result: &mut NoResult,
+    //!         ctx: &mut EditCtx<'_>,
+    //!     ) -> Result<JobStep, CommandError> {
+    //!         let _given_back = ctx.take_handed();
+    //!         Ok(JobStep::Done)
+    //!     }
+    //! }
+    //! ```
+}
+
+mod prepared_off_a_job_refused {
+    //! A prepared `control` applied at the boundary: only a command of class `persist` or
+    //! `destroy`, or a background job, is prepared.
+    //!
+    //! ```compile_fail
+    //! #[t3dd_command::command_set(module = "demo")]
+    //! pub mod demo {
+    //!     use t3dd_command::{
+    //!         Applied, CommandError, ControlCtx, NoArgs, NoResult, ObserveCtx, Plan, Prepared,
+    //!     };
+    //!
+    //!     /// Reset the demo.
+    //!     #[command(name = "demo.state.clear", effect = control, scope = global,
+    //!               prepared_at_boundary = clear_prepare, example(args = "{}"))]
+    //!     fn clear(_args: &NoArgs, _ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    //!         Ok(NoResult::default())
+    //!     }
+    //!
+    //!     /// What `demo.state.clear` would change.
+    //!     #[plan]
+    //!     fn clear_plan(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+    //!         Ok(Plan::default())
+    //!     }
+    //!
+    //!     fn clear_prepare(
+    //!         _args: &NoArgs,
+    //!         _result: &mut NoResult,
+    //!         _ctx: &mut ControlCtx<'_>,
+    //!     ) -> Result<Prepared, CommandError> {
+    //!         Ok(Prepared::Answered(Applied::Done))
     //!     }
     //! }
     //! ```
