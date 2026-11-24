@@ -5336,6 +5336,13 @@ statut et le bloc « Validation » ne changent pas.
 | 6 | `#[derive(Reflect)]` accepte `#[reflect(crate = "chemin")]` : le code produit nomme ce chemin au lieu de `::t3dd_reflect` ; les macros des commandes le passent (`t3dd_command::__macro_support`), et une crate qui déclare ses types d'arguments ne dépend que de `t3dd_command` (`commandes.md` amendement 20 point 2). Écrit par `ecs-L2b` | §3.14, §14 |
 | 7 | entrent au §4 `check_bounds_keeping_infinities(field, value)` (la vérification des bornes de l'insertion venue d'une scène) et son export dans `lib.rs` ; entrent dans les fichiers d'`ecs-L2b` `crates/t3dd_reflect/src/reader.rs`, `tests/reflection/allocation.rs`, `tests/reflection/refusals.rs` et `TypeDesc::same_type` de `desc.rs` (l'adresse et la forme comparées avant le nom) | §4, §14 |
 
+
+**Amendement 19 (2026-11-24, validé par DEC-233)** : ce que la conformité de `commandes-L2` demande à la réflexion. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | les bornes de `#[reflect(range(…))]` et de `length(…)` acceptent, en plus d'un nombre écrit, le chemin d'une constante (`range(0..=COUNTER_MAX)`) : une borne partagée par plusieurs champs s'écrit une fois ; la vérification qu'une borne est finie et que `min <= max` se fait alors à la compilation par une constante (`const _`) ; écrit par `commandes-L2` dans `t3dd_reflect_macros` (exception à la propriété d'`ecs-L2b`, déjà fusionné) | §3, §14 |
+| 2 | `DetachedColumn` gagne `clear()` (vider sans un appel dynamique par ligne), écrit par `scene-L2` dans `t3dd_ecs` (exception à la propriété des lots de l'ECS, déjà fusionnés) | §4, §14 |
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
