@@ -1,11 +1,12 @@
 //! What the tests of lot L3 share: the bound of time, machines given rather than read, a
 //! port of end that keeps what comes back, a harness that plays the conductor of a track from
-//! an attached participant, and nodes made of closures. Each test program of the lot uses all
-//! of it.
+//! an attached participant, nodes made of closures, and queues filled to the brim. Each test
+//! program of the lot uses all of it.
 
 use core::any::Any;
 use core::num::NonZeroUsize;
 use core::ops::Range;
+use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -17,7 +18,7 @@ use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, CompletionPort, CoreOccupancy, ExclusiveOutcome,
     ExclusiveTask, FrameTask, GraphSlot, GraphSpec, NodeKind, NodeSpec, PlanInput, PortId,
     RunInput, RunOutcome, RunReport, RunWait, Scheduler, SchedulerConfig, TaskContext, TaskFault,
-    ThreadProvider, VersionBase, WorkPlan,
+    TaskKind, TaskPayload, ThreadProvider, VersionBase, WorkPlan,
 };
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
@@ -306,4 +307,58 @@ pub fn step_end(name: &'static str) -> NodeSpec {
             ExclusiveOutcome::Finish
         }
     })
+}
+
+/// The tasks that filled the queues of a test, by the first word of the payload: one place per
+/// test that fills them.
+pub static FILLED: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+
+fn fill(_: &TaskContext<'_>, payload: TaskPayload) {
+    if let Some(count) = usize::try_from(payload.0[0])
+        .ok()
+        .and_then(|at| FILLED.get(at))
+    {
+        count.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+pub static FILL: TaskKind = TaskKind {
+    name: "test.fill",
+    run: fill,
+};
+
+/// The settings of a test whose queues are filled: four places each.
+pub fn small_queues(frame: u32) -> SchedulerConfig {
+    let mut config = config(frame);
+    config.local_queue_slots = 4;
+    config.global_queue_slots = t3dd_tasks::Count::Set(4);
+    config
+}
+
+/// Fills the queue of the test thread and the global shelf of the bands of a frame with tasks
+/// counted at `at`; how many.
+pub fn fill_queues(harness: &mut Harness, at: u64) -> u64 {
+    let room =
+        harness.scheduler.local_queue_slots() + harness.scheduler.status().global_queue_slots;
+    for _ in 0..room {
+        assert!(
+            harness
+                .me
+                .spawn_fixed(&FILL, TaskPayload([at, 0, 0, 0]), Band::Frame)
+                .is_ok()
+        );
+    }
+    room as u64
+}
+
+/// Runs every task that filled the queues, at `at`: they all ran within `LIMIT`.
+pub fn drain_fillers(harness: &mut Harness, at: usize, count: u64) {
+    let started = Instant::now();
+    while FILLED[at].load(Ordering::Acquire) < count {
+        harness.me.pump(NanoDuration(1_000_000));
+        assert!(
+            started.elapsed() < LIMIT,
+            "the tasks that filled the queues never ran"
+        );
+    }
 }

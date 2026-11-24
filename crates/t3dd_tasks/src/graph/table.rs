@@ -21,6 +21,7 @@ use super::config::{GraphConfig, GraphTunables, MOST_GRAPHS};
 use super::error::GraphError;
 use super::run::{CompletionPort, RunOutcome};
 use super::spec::RunInput;
+use crate::atomics::{AtomicWord, Atomics, Hardware};
 use crate::participant::{Occupant, Shared, lock};
 use crate::queue::Band;
 
@@ -112,7 +113,7 @@ pub(crate) struct SlotState {
     pub(crate) fault: BoundedQueue<ErrorCode>,
     /// How the last run of the slot ended, with its generation: what `wait` and `is_done` give
     /// (amendment 14 point 9), until the next run of the slot ends.
-    outcome: KeptOutcome,
+    pub(super) outcome: KeptOutcome,
 }
 
 /// No text: a node without a name kept, or a code that could not be kept.
@@ -189,33 +190,34 @@ fn text_of(raw: u32) -> &'static str {
 /// The outcome of the last run of a slot, in atomic words under a count of sequence
 /// (amendment 18 point 3): the worker that ends a run writes them, odd count while it writes,
 /// and never waits; a reader reads the count, the words, then the count again, and starts over
-/// when a write passed meanwhile. Nothing is ever lost to a reader held off its core.
-struct KeptOutcome {
-    sequence: AtomicU64,
-    generation: AtomicU64,
-    kind: AtomicU32,
-    node: AtomicU32,
-    detail: AtomicU32,
+/// when a write passed meanwhile. Nothing is ever lost to a reader held off its core. Over the
+/// atomics `A`: the hardware's in the engine, the model checker's in its model.
+pub(super) struct KeptOutcome<A: Atomics = Hardware> {
+    sequence: A::U64,
+    generation: A::U64,
+    kind: A::U32,
+    node: A::U32,
+    detail: A::U32,
 }
 
-impl KeptOutcome {
-    fn new() -> Self {
+impl<A: Atomics> KeptOutcome<A> {
+    pub(super) fn new() -> Self {
         Self {
-            sequence: AtomicU64::new(0),
-            generation: AtomicU64::new(u64::MAX),
-            kind: AtomicU32::new(DONE),
-            node: AtomicU32::new(NO_TEXT),
-            detail: AtomicU32::new(0),
+            sequence: A::U64::new(0),
+            generation: A::U64::new(u64::MAX),
+            kind: A::U32::new(DONE),
+            node: A::U32::new(NO_TEXT),
+            detail: A::U32::new(0),
         }
     }
 
     /// Writes the outcome of run `generation`: one writer at a time, the one that ends the
     /// run of the slot.
-    fn write(&self, generation: u64, words: OutcomeWords) {
+    pub(super) fn write(&self, generation: u64, words: OutcomeWords) {
         let sequence = self.sequence.load(Ordering::Relaxed);
         self.sequence
             .store(sequence.wrapping_add(1), Ordering::Relaxed);
-        core::sync::atomic::fence(Ordering::Release);
+        A::fence(Ordering::Release);
         self.generation.store(generation, Ordering::Relaxed);
         self.kind.store(words.kind, Ordering::Relaxed);
         self.node.store(words.node, Ordering::Relaxed);
@@ -225,23 +227,23 @@ impl KeptOutcome {
     }
 
     /// The generation and the words of the last outcome written, read whole.
-    fn read(&self) -> (u64, OutcomeWords) {
+    pub(super) fn read(&self) -> (u64, OutcomeWords) {
         loop {
             let before = self.sequence.load(Ordering::Acquire);
-            if before & 1 == 1 {
-                core::hint::spin_loop();
-                continue;
+            if before & 1 == 0 {
+                let generation = self.generation.load(Ordering::Relaxed);
+                let words = OutcomeWords {
+                    kind: self.kind.load(Ordering::Relaxed),
+                    node: self.node.load(Ordering::Relaxed),
+                    detail: self.detail.load(Ordering::Relaxed),
+                };
+                A::fence(Ordering::Acquire);
+                if self.sequence.load(Ordering::Relaxed) == before {
+                    return (generation, words);
+                }
             }
-            let generation = self.generation.load(Ordering::Relaxed);
-            let words = OutcomeWords {
-                kind: self.kind.load(Ordering::Relaxed),
-                node: self.node.load(Ordering::Relaxed),
-                detail: self.detail.load(Ordering::Relaxed),
-            };
-            core::sync::atomic::fence(Ordering::Acquire);
-            if self.sequence.load(Ordering::Relaxed) == before {
-                return (generation, words);
-            }
+            // A write under way, or one passed meanwhile.
+            A::relax();
         }
     }
 }

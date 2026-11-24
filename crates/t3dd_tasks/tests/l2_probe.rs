@@ -8,7 +8,7 @@
 
 mod l2_common;
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
@@ -263,11 +263,17 @@ fn a_measure_of_no_length_ends_at_once_and_leaves_no_worker_idle() {
 }
 
 /// A provider of threads whose workers of service start late, as a loaded machine keeps a
-/// thread of a low class off the cores (review 2 of L3, point 14).
-struct LateService;
+/// thread of a low class off the cores (review 2 of L3, point 14): kept off until the test
+/// lets them go.
+struct LateService(Arc<KeptOff>);
 
-/// How long the workers of service are kept off the cores.
-const KEPT_OFF: Duration = Duration::from_secs(5);
+/// What the test and the provider share: the workers of service kept off, and whether they
+/// may go.
+#[derive(Default)]
+struct KeptOff {
+    count: AtomicU64,
+    released: AtomicBool,
+}
 
 impl ThreadProvider for LateService {
     fn spawn(
@@ -276,13 +282,18 @@ impl ThreadProvider for LateService {
         stack_bytes: usize,
         body: Box<dyn FnOnce() + Send>,
     ) -> Result<(), TaskError> {
-        let late = name.starts_with("t3dd-service");
+        let kept = name
+            .starts_with("t3dd-service")
+            .then(|| Arc::clone(&self.0));
+        if let Some(kept) = &kept {
+            kept.count.fetch_add(1, Ordering::AcqRel);
+        }
         NativeThreads.spawn(
             name,
             stack_bytes,
             Box::new(move || {
-                if late {
-                    std::thread::sleep(KEPT_OFF);
+                if let Some(kept) = kept {
+                    let _ = until(|| kept.released.load(Ordering::Acquire));
                 }
                 body();
             }),
@@ -307,19 +318,22 @@ fn a_start_never_waits_for_workers_of_service_kept_off_the_cores() {
             ..SchedulerConfig::default()
         };
         config.throttle.level_calibration = NanoDuration(100_000_000);
-        let started = Instant::now();
+        let kept_off = Arc::new(KeptOff::default());
+        // The workers of service are let go only once the start returned: a start that waited
+        // for them would never return.
         let scheduler = Scheduler::start_with(
             &config,
             &levels(&[("Performance", 2), ("Efficiency", 2)]),
-            Box::new(LateService),
-        )?;
-        let took = started.elapsed();
+            Box::new(LateService(Arc::clone(&kept_off))),
+        );
+        kept_off.released.store(true, Ordering::Release);
+        let scheduler = scheduler?;
+        assert!(
+            kept_off.count.load(Ordering::Acquire) >= 1,
+            "no worker of service was kept off the cores"
+        );
         // The measure at start is read all the same, by the starting thread.
         assert!(scheduler.status().calibration.level.ended.is_some());
-        assert!(
-            took < KEPT_OFF / 2,
-            "the start waited {took:?} for workers of service kept off the cores"
-        );
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));

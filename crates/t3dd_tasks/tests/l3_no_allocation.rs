@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use l3_common::{
-    Excl, Harness, LIMIT, MODULE, Par, Track, back_track, config, excl, one_level, par, step_end,
-    track, within,
+    Excl, Harness, LIMIT, MODULE, Par, Track, back_track, config, drain_fillers, excl, fill_queues,
+    one_level, par, small_queues, step_end, track, within,
 };
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_tasks::{
@@ -293,11 +293,18 @@ fn burst_rearms_and_never_overlaps() {
     );
 }
 
+/// The workers of frame of the test of the first run.
+const FRAME: u32 = 3;
+
 #[test]
 fn the_first_run_of_a_graph_on_each_worker_allocates_nothing() {
     let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
-    let allocated = within(|| {
-        let mut harness = Harness::new(&config(3), &one_level(4));
+    let (allocated, met) = within(|| {
+        // The participants of a frame: the workers of frame and the test thread; the worker of
+        // service never takes a part.
+        let mut config = config(FRAME);
+        config.service_helps_frame = t3dd_tasks::Choice::Off;
+        let mut harness = Harness::new(&config, &one_level(4));
         let small = harness.install(GraphSpec {
             nodes: vec![par("small", BLOCKS, |_, _| {}), step_end("end")],
         });
@@ -315,8 +322,25 @@ fn the_first_run_of_a_graph_on_each_worker_allocates_nothing() {
         for _ in 0..50 {
             lot(&mut harness, small);
         }
-        // A graph newly installed, wider than any run so far, met by every worker at once.
-        let mut nodes: Vec<NodeSpec> = (0..32).map(|_| par("wide", BLOCKS, |_, _| {})).collect();
+        // A graph newly installed, wider than any run so far, met by every participant at once:
+        // the participants that ran its nodes, as a set of bits. Each one waits in its first
+        // batch until every other took one, so that none runs it all alone, however a loaded
+        // machine hands out its cores.
+        let seen = Arc::new(AtomicU64::new(0));
+        let mut nodes: Vec<NodeSpec> = (0..32)
+            .map(|_| {
+                let seen = Arc::clone(&seen);
+                par("wide", BLOCKS, move |ctx, _| {
+                    seen.fetch_or(1 << ctx.participant().0, Ordering::AcqRel);
+                    let started = Instant::now();
+                    while seen.load(Ordering::Acquire).count_ones() < FRAME + 1
+                        && started.elapsed() < LIMIT
+                    {
+                        std::thread::yield_now();
+                    }
+                })
+            })
+            .collect();
         nodes.push(step_end("end"));
         let wide = harness.install(GraphSpec { nodes });
         // The participants rest between the lots of the other graph: their caches make a place
@@ -324,34 +348,21 @@ fn the_first_run_of_a_graph_on_each_worker_allocates_nothing() {
         for _ in 0..20 {
             lot(&mut harness, small);
         }
-        std::thread::sleep(std::time::Duration::from_millis(20));
         let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
         lot(&mut harness, wide);
-        window.allocated_bytes()
+        let allocated = window.allocated_bytes();
+        (allocated, seen.load(Ordering::Acquire).count_ones())
     });
     assert_eq!(allocated, 0, "bytes allocated by the first run of a graph");
+    assert_eq!(met, FRAME + 1, "a participant never met the new graph");
 }
-
-/// The tasks that filled the queues of the test of a full engine.
-static FILLED: AtomicU64 = AtomicU64::new(0);
-
-fn fill(_: &TaskContext<'_>, _: TaskPayload) {
-    FILLED.fetch_add(1, Ordering::Relaxed);
-}
-
-static FILL: TaskKind = TaskKind {
-    name: "test.fill",
-    run: fill,
-};
 
 #[test]
 fn every_queue_full_during_a_run_allocates_nothing() {
     let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let allocated = within(|| {
-        let mut config = config(0);
-        config.local_queue_slots = 4;
-        config.global_queue_slots = t3dd_tasks::Count::Set(4);
-        let mut harness = Harness::with_provider(&config, &one_level(1), Box::new(NoThreads));
+        let mut harness =
+            Harness::with_provider(&small_queues(0), &one_level(1), Box::new(NoThreads));
         // A narrow graph warms the participant — its arena, its cache, the port — with room in
         // its queues; then the first run of a wide one, whose forty nodes released at once
         // find every queue full: all but one wait in the list of the participant.
@@ -378,21 +389,11 @@ fn every_queue_full_during_a_run_allocates_nothing() {
         for _ in 0..3 {
             let _ = run(&mut harness, narrow, false);
         }
-        let room = harness.scheduler.local_queue_slots() + 4;
-        for _ in 0..room {
-            assert!(
-                harness
-                    .me
-                    .spawn_fixed(&FILL, TaskPayload::default(), Band::Frame)
-                    .is_ok()
-            );
-        }
+        let filled = fill_queues(&mut harness, 0);
         let allocated = run(&mut harness, wide, true);
         // The room reserved held them all: the list never grew (amendment 18 point 6).
         assert_eq!(harness.scheduler.status().graph_spill_growths, 0);
-        while FILLED.load(Ordering::Acquire) < room as u64 {
-            harness.me.pump(t3dd_base::NanoDuration(1_000_000));
-        }
+        drain_fillers(&mut harness, 0, filled);
         allocated
     });
     assert_eq!(allocated, 0, "bytes allocated while every queue was full");

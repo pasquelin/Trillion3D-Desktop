@@ -134,6 +134,8 @@ pub struct SchedulerStatus {
     /// The last batches of a node a slow helper gave back to the fast family (amendment 18
     /// point 6).
     pub graph_tail_handoffs: u64,
+    /// The tasks waiting in the inboxes of the attached threads, every band.
+    pub inbox_waiting: usize,
 }
 
 /// What `Scheduler::apply` changed.
@@ -1145,9 +1147,15 @@ impl Scheduler {
     pub fn status(&self) -> SchedulerStatus {
         let shared = &self.shared;
         let mut counters = [0_u64; Counter::ALL.len()];
+        let mut inbox_waiting = 0;
         for slot in shared.slots.iter() {
             for (at, counter) in Counter::ALL.iter().enumerate() {
                 counters[at] += slot.counters.get(*counter);
+            }
+            if let Ok(inbox) = slot.inbox.try_borrow()
+                && let Some(queues) = inbox.as_ref()
+            {
+                inbox_waiting += queues.iter().map(BoundedQueue::len).sum::<usize>();
             }
         }
         let level = shared.throttle.level_report();
@@ -1176,6 +1184,7 @@ impl Scheduler {
             counters_on: shared.counting(),
             graph_spill_growths: shared.graphs.spill_growths.load(Ordering::Relaxed),
             graph_tail_handoffs: shared.graphs.tail_handoffs.load(Ordering::Relaxed),
+            inbox_waiting,
         }
     }
 

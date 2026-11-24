@@ -178,7 +178,7 @@ fn graph_node_end_counts_out_before_release() {
 /// The rule broken on purpose: released first, the final node can run before the node is
 /// counted out, and the checker finds it.
 #[test]
-#[should_panic]
+#[should_panic(expected = "the final node ran while a node of its step was not counted out")]
 fn graph_node_end_released_first_is_found() {
     checker().check(|| play(false));
 }

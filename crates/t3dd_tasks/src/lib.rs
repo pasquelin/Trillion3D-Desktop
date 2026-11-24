@@ -15,6 +15,7 @@
 //! No allocation per task in steady state, no lock on the path of a frame, nothing
 //! `unsafe`.
 
+mod atomics;
 mod commands;
 mod counters;
 mod diagnostics;

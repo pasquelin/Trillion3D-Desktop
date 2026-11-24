@@ -13,6 +13,7 @@ use core::sync::atomic::{AtomicI64, Ordering};
 use t3dd_alloc::CacheAligned;
 
 use super::task_ref::TaskRef;
+use crate::atomics::Hardware;
 
 /// An atomic word of the queue.
 pub(crate) trait Word: Send + Sync {
@@ -67,9 +68,6 @@ impl Word for AtomicI64 {
         AtomicI64::compare_exchange(self, current, new, success, failure)
     }
 }
-
-/// The atomics of the hardware.
-pub(crate) struct Hardware;
 
 impl Model for Hardware {
     type Word = AtomicI64;
@@ -207,6 +205,7 @@ mod tests {
     use std::sync::Barrier;
 
     use super::{Hardware, Model, StealQueue, Stolen, TaskRef, Word};
+    use crate::atomics::Explored;
 
     #[test]
     fn the_owner_takes_back_last_in_first_out_and_a_full_ring_refuses() {
@@ -303,10 +302,6 @@ mod tests {
             (taken, stolen)
         })
     }
-
-    /// The atomics of the model checker: every interleaving, and the values a relaxed load
-    /// may see, are explored.
-    struct Explored;
 
     impl Word for loom::sync::atomic::AtomicI64 {
         fn new(value: i64) -> Self {

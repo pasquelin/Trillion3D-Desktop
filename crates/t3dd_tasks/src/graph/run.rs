@@ -19,14 +19,15 @@ use t3dd_base::{ErrorCode, ModuleName, NanoDuration};
 use super::GraphTask;
 use super::body::{
     GraphBody, NodeTask, OUTCOME_CONTINUE, OUTCOME_END, OUTCOME_FINISH, OUTCOME_REPEAT,
-    mark_of_range,
+    mark_of_range, open_step, play_signal,
 };
 use super::config::GraphTunables;
 use super::error::{GraphError, codes};
 use super::spec::{ExclusiveOutcome, NoInput, NodeOrigin, PlanInput, RunInput};
 use super::table::{
-    GraphCache, GraphSlot, NO_PORT, NO_TEXT, OutcomeWords, PortId, RunState, SlotState,
+    GraphCache, GraphSlot, KeptOutcome, NO_PORT, NO_TEXT, OutcomeWords, PortId, RunState, SlotState,
 };
+use crate::atomics::{AtomicWord, Atomics, CountingWord, Hardware};
 use crate::fixed::WaitFor;
 use crate::participant::{
     Family, Inboxed, NodeRank, Occupant, Poster, Route, Shared, TaskContext, close_frame_run,
@@ -211,23 +212,25 @@ pub(crate) fn start(
     // contract forbids during a start) refuses the start rather than leave a milestone
     // unarmed.
     let mark = run.step_mark.load(Ordering::Acquire).wrapping_add(1);
-    let armed_all = state.body.try_borrow().ok().is_some_and(|body| {
+    let opened = state.body.try_borrow().ok().is_some_and(|body| {
         body.as_ref().is_some_and(|body| {
-            for &milestone in body.milestones.iter() {
-                if let Some(node) = body.state.get(milestone as usize) {
-                    node.arm_milestone(mark);
-                }
-            }
+            open_step(
+                body.milestones
+                    .iter()
+                    .filter_map(|&milestone| body.state.get(milestone as usize))
+                    .map(|node| &node.milestone),
+                &run.step_mark,
+                mark,
+            );
             true
         })
     });
-    if !armed_all {
+    if !opened {
         if !armed {
             run.busy.store(false, Ordering::Release);
         }
         return Err((GraphError::Busy, input));
     }
-    run.step_mark.store(mark, Ordering::Release);
     run.remaining.store(nodes, Ordering::Relaxed);
     run.steps.store(0, Ordering::Relaxed);
     run.version_base.store(base.0, Ordering::Relaxed);
@@ -719,10 +722,20 @@ impl<'a> Exec<'a> {
                 Some(NodeTask::Exclusive(_)) => self.exclusive(node),
                 Some(NodeTask::Parallel(_)) => self.blocks(node, start, end),
                 Some(NodeTask::Milestone) => {
-                    // A signal, played: no longer in flight (amendment 18 point 2).
-                    let next = self.milestone_unit(node, mark_of_range(start, end));
-                    self.state.run.signals.fetch_sub(1, Ordering::AcqRel);
-                    next
+                    // A signal, played: no longer in flight (amendment 18 point 2); its last
+                    // unit ends the milestone and releases what follows.
+                    let last = self.body.state.get(node as usize).is_some_and(|state| {
+                        play_signal(
+                            &self.state.run.signals,
+                            &state.milestone,
+                            mark_of_range(start, end),
+                        )
+                    });
+                    if last {
+                        self.end_and_release(node, true)
+                    } else {
+                        None
+                    }
                 }
                 None => None,
             },
@@ -879,7 +892,9 @@ impl<'a> Exec<'a> {
         {
             // Ended in this step, by its signal or on the spot: armed for the next step in one
             // store, so that a late signal of this step no longer finds it.
-            state.arm_milestone(run.step_mark.load(Ordering::Acquire).wrapping_add(1));
+            state
+                .milestone
+                .arm(run.step_mark.load(Ordering::Acquire).wrapping_add(1));
         }
         if ran {
             run.nodes_run.fetch_add(1, Ordering::Relaxed);
@@ -925,17 +940,6 @@ impl<'a> Exec<'a> {
                 None
             }
             _ => self.end_and_release(node, true),
-        }
-    }
-
-    /// One unit of milestone `node` in the step of mark `mark` — its readiness, or its signal:
-    /// a unit of a step gone is dropped; the last unit ends it and releases what follows.
-    fn milestone_unit(&mut self, node: u32, mark: u32) -> Option<GraphTask> {
-        let state = self.body.state.get(node as usize)?;
-        if state.take_milestone_unit(mark) {
-            self.end_and_release(node, true)
-        } else {
-            None
         }
     }
 
@@ -1057,7 +1061,7 @@ impl<'a> Exec<'a> {
         let task = match &spec.task {
             NodeTask::Milestone => {
                 let mark = self.state.run.step_mark.load(Ordering::Acquire);
-                if state.take_milestone_unit(mark) {
+                if state.milestone.take_unit(mark) {
                     self.end_node(node, true);
                 }
                 return;
@@ -1554,12 +1558,7 @@ impl<'a> Exec<'a> {
         };
         self.state
             .keep_outcome(run.generation.load(Ordering::Acquire), words);
-        let closing = run.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let after = run.after.swap(0, Ordering::SeqCst);
-        run.busy.store(false, Ordering::Release);
-        // Read done only once the slot is free: whoever waited may start the next run at once.
-        // Never backwards: the end of the next run may pass this one (amendment 16 point 1).
-        run.closed.fetch_max(closing, Ordering::SeqCst);
+        let after = close_run(&RunWords::of(run));
         wake_run_waiter(shared, run);
         if band.is_frame() {
             close_frame_run(shared);
@@ -1584,6 +1583,56 @@ impl<'a> Exec<'a> {
             );
         }
     }
+}
+
+/// The words of the run of a slot its close moves. Over the atomics `A`: the hardware's in the
+/// engine, the model checker's in its model.
+pub(super) struct RunWords<'a, A: Atomics = Hardware> {
+    pub(super) generation: &'a A::U64,
+    pub(super) after: &'a A::U64,
+    pub(super) busy: &'a A::Bool,
+    pub(super) closed: &'a A::U64,
+    pub(super) failure: &'a A::U64,
+}
+
+impl<'a> RunWords<'a> {
+    /// The words of `run`.
+    fn of(run: &'a RunState) -> Self {
+        Self {
+            generation: &run.generation,
+            after: &run.after,
+            busy: &run.busy,
+            closed: &run.closed,
+            failure: &run.failure,
+        }
+    }
+}
+
+/// Closes the run in flight of a slot: its generation moved, the run armed after it taken,
+/// the slot freed, then the count of closed runs moved to it — read done only once the slot
+/// is free, so that whoever waited may start the next run at once; never backwards, since the
+/// end of the next run may pass this one (amendment 16 point 1). The run armed after it, by
+/// its mark; 0: none.
+pub(super) fn close_run<A: Atomics>(run: &RunWords<'_, A>) -> u64 {
+    let closing = run.generation.fetch_add(1, Ordering::SeqCst) + 1;
+    let after = run.after.swap(0, Ordering::SeqCst);
+    run.busy.store(false, Ordering::Release);
+    run.closed.fetch_max(closing, Ordering::SeqCst);
+    after
+}
+
+/// A run armed after another and refused at its start, failed at once without a node: its
+/// fault, how it ended (`words`), then its close — the slot freed only once all is written, so
+/// that a run launched on it meanwhile never finds this one's fault (amendment 18 point 4). The
+/// run armed after it, by its mark; 0: none.
+pub(super) fn fail_refused<A: Atomics>(
+    run: &RunWords<'_, A>,
+    outcome: &KeptOutcome<A>,
+    words: OutcomeWords,
+) -> u64 {
+    run.failure.store(1 << 32, Ordering::Release);
+    outcome.write(run.generation.load(Ordering::Acquire), words);
+    close_run(run)
 }
 
 /// Starts the run armed after another, by its mark: on the global shelf of its band. Refused,
@@ -1619,20 +1668,13 @@ fn start_armed(shared: &Shared, first: u64) {
         shared
             .graphs
             .set_failure_code(index, crate::participant::codes::QUEUE_FULL);
-        run.failure.store(1 << 32, Ordering::Release);
-        state.keep_outcome(
-            run.generation.load(Ordering::Acquire),
-            OutcomeWords::failed(
-                NO_TEXT,
-                shared
-                    .graphs
-                    .code_text(crate::participant::codes::QUEUE_FULL),
-            ),
+        let words = OutcomeWords::failed(
+            NO_TEXT,
+            shared
+                .graphs
+                .code_text(crate::participant::codes::QUEUE_FULL),
         );
-        let closing = run.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        mark = run.after.swap(0, Ordering::SeqCst);
-        run.busy.store(false, Ordering::Release);
-        run.closed.fetch_max(closing, Ordering::SeqCst);
+        mark = fail_refused(&RunWords::of(run), &state.outcome, words);
         wake_run_waiter(shared, run);
     }
 }

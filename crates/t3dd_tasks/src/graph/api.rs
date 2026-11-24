@@ -8,7 +8,7 @@ use std::sync::Arc;
 use t3dd_base::ModuleName;
 
 use super::GraphTask;
-use super::body::{NodeTask, mark_as_range};
+use super::body::{NodeTask, accept_signal, mark_as_range, withdraw_signal};
 use super::compile::{BoundGraph, CompiledGraph, compile};
 use super::error::GraphError;
 use super::run::{CompletionPort, MilestoneRef, NodeId, SuspendedSystem};
@@ -161,12 +161,15 @@ impl Scheduler {
         // exchange that checks the mark of the step (amendment 18 point 1); it carries that
         // mark, and a signal of a step gone is dropped. Counted in flight until it is played
         // or refused: no installation reads it with another body (amendment 18 point 2).
-        state.run.signals.fetch_add(1, Ordering::AcqRel);
-        let mark = state.run.step_mark.load(Ordering::Acquire);
-        if !state.run.busy.load(Ordering::Acquire) || !node_state.take_signal(mark) {
-            state.run.signals.fetch_sub(1, Ordering::AcqRel);
+        let run = &state.run;
+        let Some(mark) = accept_signal(
+            &run.signals,
+            &run.busy,
+            &run.step_mark,
+            &node_state.milestone,
+        ) else {
             return Err(GraphError::MilestoneRefused);
-        }
+        };
         let (start, end) = mark_as_range(mark);
         let word = TaskRef::graph(GraphTask::Node {
             slot: milestone.slot.index,
@@ -178,8 +181,7 @@ impl Scheduler {
             Route::Queued | Route::RunNow => Ok(()),
             Route::Refused => {
                 // Not posted: it does not count, the next signal is taken.
-                node_state.give_signal_back(mark);
-                state.run.signals.fetch_sub(1, Ordering::AcqRel);
+                withdraw_signal(&run.signals, &node_state.milestone, mark);
                 Err(GraphError::Task(TaskError::QueueFull))
             }
         }

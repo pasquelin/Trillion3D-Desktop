@@ -48,12 +48,15 @@ pub(crate) use scheduler::close_frame_run;
 pub(crate) use take::Seeker;
 pub(crate) use take::{SleeperWork, sleeper_work};
 pub(crate) use throttle::Throttle;
+#[cfg(test)]
+pub(crate) use throttle::{NO_MEASURE, epoch_to_close};
 pub(crate) use worker::run_pooled;
 pub(crate) use worker::unpark_participant;
 
+use crate::atomics::Hardware;
 use crate::counters::Counters;
 use crate::fixed::TaskPool;
-use crate::queue::{Band, GlobalQueues, Hardware, ParticipantMask, StealQueue};
+use crate::queue::{Band, GlobalQueues, ParticipantMask, StealQueue};
 use crate::sleep::Sleep;
 use crate::threads::{ThreadProvider, ThreadRegistry, ThreadState};
 

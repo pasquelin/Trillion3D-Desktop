@@ -10,6 +10,7 @@ use t3dd_base::ModuleName;
 
 use super::spec::NodeOrigin;
 use super::spec::{AccessSet, Determinism, ExclusiveTask, FrameTask, GpuVariantId, ModulePresence};
+use crate::atomics::{AtomicWord, Atomics, CountingWord, Hardware};
 use crate::queue::Band;
 
 /// What a node runs.
@@ -115,6 +116,130 @@ pub(crate) const fn mark_of_range(start: u32, end: u32) -> u32 {
     (start << 16) | (end & 0xFFFF)
 }
 
+/// The word of a milestone: the mark of the step it waits in (high half), whether a signal
+/// was taken in it, and its units left — moved by exchanges that check the mark, so that a
+/// signal of a step gone never counts and one step takes one signal (amendment 18 point 1).
+/// Over the atomics `A`: the hardware's in the engine, the model checker's in its model.
+pub(crate) struct MilestoneWord<A: Atomics = Hardware>(A::U64);
+
+impl<A: Atomics> MilestoneWord<A> {
+    /// A word armed for the step of mark `mark`.
+    pub(crate) fn new(mark: u32) -> Self {
+        Self(A::U64::new(armed_milestone(mark)))
+    }
+
+    /// Moves the word by `step`, in one exchange: what `step` gave, or `None` when it refuses
+    /// the word as it is.
+    #[inline]
+    fn advance<T>(&self, step: impl Fn(u64) -> Option<(u64, T)>) -> Option<T> {
+        let mut word = self.0.load(Ordering::Acquire);
+        loop {
+            let (next, given) = step(word)?;
+            match self
+                .0
+                .compare_exchange_weak(word, next, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return Some(given),
+                Err(now) => word = now,
+            }
+        }
+    }
+
+    /// Takes one unit of the step of mark `mark` — the readiness, or the signal: a unit of a
+    /// step gone is dropped. Whether it took the last one.
+    #[inline]
+    pub(crate) fn take_unit(&self, mark: u32) -> bool {
+        self.advance(|word| unit_taken(word, mark)).unwrap_or(false)
+    }
+
+    /// Takes the signal of the step of mark `mark`: whether it was taken.
+    #[inline]
+    pub(crate) fn take_signal(&self, mark: u32) -> bool {
+        self.advance(|word| signal_taken(word, mark).map(|next| (next, ())))
+            .is_some()
+    }
+
+    /// Gives back the signal of the step of mark `mark`, whose post was refused.
+    #[inline]
+    pub(crate) fn give_signal_back(&self, mark: u32) {
+        let _ = self.advance(|word| signal_given_back(word, mark).map(|next| (next, ())));
+    }
+
+    /// Arms the milestone for the step of mark `mark`: one exchange, ordered with every
+    /// exchange of a signal — no window where a signal of another step could count.
+    #[inline]
+    pub(crate) fn arm(&self, mark: u32) {
+        let _ = self.0.swap(armed_milestone(mark), Ordering::AcqRel);
+    }
+
+    /// The mark of its step, its units left, and whether a signal was taken.
+    #[cfg(test)]
+    pub(crate) fn parts(&self) -> (u32, u32, bool) {
+        milestone_parts(self.0.load(Ordering::Acquire))
+    }
+}
+
+/// A step opened at mark `mark`: every milestone of `milestones` armed for it first, then the
+/// mark published in `step_mark` — a signal of an earlier step never counts, and none finds a
+/// milestone half armed (amendment 18 point 1).
+pub(crate) fn open_step<'a, A: Atomics>(
+    milestones: impl Iterator<Item = &'a MilestoneWord<A>>,
+    step_mark: &A::U32,
+    mark: u32,
+) {
+    for milestone in milestones {
+        milestone.arm(mark);
+    }
+    step_mark.store(mark, Ordering::Release);
+}
+
+/// A signal of the host, taken for the step in flight: its mark, or `None` — no run in flight
+/// (`busy` clear), or the milestone does not wait for a signal in the step of the mark
+/// published. Counted in `signals` from before it reads anything, until it is played or given
+/// back: an installation or a release that sees none counted sees no signal on its way
+/// (amendment 18 point 2).
+#[inline]
+pub(crate) fn accept_signal<A: Atomics>(
+    signals: &A::U32,
+    busy: &A::Bool,
+    step_mark: &A::U32,
+    milestone: &MilestoneWord<A>,
+) -> Option<u32> {
+    signals.fetch_add(1, Ordering::AcqRel);
+    let mark = step_mark.load(Ordering::Acquire);
+    if busy.load(Ordering::Acquire) && milestone.take_signal(mark) {
+        Some(mark)
+    } else {
+        signals.fetch_sub(1, Ordering::AcqRel);
+        None
+    }
+}
+
+/// A signal of mark `mark` whose post was refused: given back, so that the next signal of the
+/// step is taken, and no longer counted.
+#[inline]
+pub(crate) fn withdraw_signal<A: Atomics>(
+    signals: &A::U32,
+    milestone: &MilestoneWord<A>,
+    mark: u32,
+) {
+    milestone.give_signal_back(mark);
+    signals.fetch_sub(1, Ordering::AcqRel);
+}
+
+/// A signal of mark `mark`, played by a worker: its unit taken (dropped for a step gone), then
+/// no longer counted. Whether it took the last unit of the milestone.
+#[inline]
+pub(crate) fn play_signal<A: Atomics>(
+    signals: &A::U32,
+    milestone: &MilestoneWord<A>,
+    mark: u32,
+) -> bool {
+    let last = milestone.take_unit(mark);
+    signals.fetch_sub(1, Ordering::AcqRel);
+    last
+}
+
 /// What moves while a node runs: on its own line.
 pub(crate) struct NodeState {
     /// The predecessors not ended yet in this step.
@@ -152,7 +277,7 @@ pub(crate) struct NodeState {
     /// in it, and its units left — one word, moved by exchanges that check the mark, so that
     /// a signal of a step gone never counts and one step takes one signal (amendment 18
     /// point 1).
-    pub(crate) milestone: AtomicU64,
+    pub(crate) milestone: MilestoneWord,
     /// The last batch of this node was given back to the fast family in this step: whoever
     /// takes it again runs it (amendment 18 point 5).
     pub(crate) handed_back: AtomicBool,
@@ -192,53 +317,11 @@ impl NodeState {
             overruns_run: AtomicU32::new(0),
             unclaimed: AtomicU32::new(0),
             outcome: AtomicU8::new(OUTCOME_CONTINUE),
-            milestone: AtomicU64::new(armed_milestone(0)),
+            milestone: MilestoneWord::new(0),
             handed_back: AtomicBool::new(false),
             name: AtomicU32::new(super::table::NO_TEXT),
             below: AtomicU32::new(u32::MAX),
         }
-    }
-
-    /// Moves the word of a milestone by `step`, in one exchange: what `step` gave, or `None`
-    /// when it refuses the word as it is.
-    fn move_milestone<T>(&self, step: impl Fn(u64) -> Option<(u64, T)>) -> Option<T> {
-        let mut word = self.milestone.load(Ordering::Acquire);
-        loop {
-            let (next, given) = step(word)?;
-            match self.milestone.compare_exchange_weak(
-                word,
-                next,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => return Some(given),
-                Err(now) => word = now,
-            }
-        }
-    }
-
-    /// Takes one unit of a milestone waiting in the step of mark `mark` — its readiness, or
-    /// its signal: a unit of a step gone is dropped. Whether it took the last one.
-    pub(crate) fn take_milestone_unit(&self, mark: u32) -> bool {
-        self.move_milestone(|word| unit_taken(word, mark))
-            .unwrap_or(false)
-    }
-
-    /// Takes the signal of the step of mark `mark`: whether it was taken.
-    pub(crate) fn take_signal(&self, mark: u32) -> bool {
-        self.move_milestone(|word| signal_taken(word, mark).map(|next| (next, ())))
-            .is_some()
-    }
-
-    /// Gives back the signal of the step of mark `mark`, whose post was refused.
-    pub(crate) fn give_signal_back(&self, mark: u32) {
-        let _ = self.move_milestone(|word| signal_given_back(word, mark).map(|next| (next, ())));
-    }
-
-    /// Arms the milestone for the step of mark `mark`: one exchange, ordered with every
-    /// exchange of a signal — no window where a signal of another step could count.
-    pub(crate) fn arm_milestone(&self, mark: u32) {
-        let _ = self.milestone.swap(armed_milestone(mark), Ordering::AcqRel);
     }
 }
 
@@ -335,5 +418,30 @@ pub(crate) fn starting_units(task: &NodeTask) -> u32 {
     match task {
         NodeTask::Milestone => 0,
         NodeTask::Exclusive(_) | NodeTask::Parallel(_) => 1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{mark_as_range, mark_of_range};
+
+    /// The mark of a step crosses the range of a task of a node and comes back whole, at every
+    /// width: past the low half, and at the last mark before it wraps (amendment 18 point 9).
+    #[test]
+    fn a_mark_comes_back_from_its_range() {
+        for mark in [
+            0,
+            1,
+            0xFFFF,
+            0x1_0000,
+            0x1_0001,
+            0x1234_5678,
+            0xFFFF_0000,
+            u32::MAX - 1,
+            u32::MAX,
+        ] {
+            let (start, end) = mark_as_range(mark);
+            assert_eq!(mark_of_range(start, end), mark, "{mark:#x}");
+        }
     }
 }

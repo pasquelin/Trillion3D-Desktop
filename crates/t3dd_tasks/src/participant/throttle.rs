@@ -34,6 +34,7 @@ use t3dd_topology::{
 use super::post::post_to_inbox;
 use super::scheduler::LevelMeasureReport;
 use super::{Shared, TaskContext, ThrottleConfig, lock};
+use crate::atomics::{AtomicWord, Atomics, Hardware};
 use crate::counters::Counter;
 use crate::fixed::{PooledTask, TaskKind, TaskPayload};
 use crate::queue::Band;
@@ -127,9 +128,29 @@ const SIGN_NO: u8 = 1;
 const SIGN_YES: u8 = 2;
 
 /// No measure runs.
-const NO_MEASURE: u64 = 0;
+pub(crate) const NO_MEASURE: u64 = 0;
 /// The measure that ran is being read by the one that closed it.
 const CLOSING: u64 = u64::MAX;
+
+/// The epoch of the measure that runs in `running_epoch`, if one runs.
+#[inline]
+fn epoch_running<A: Atomics>(running_epoch: &A::U64) -> Option<u64> {
+    let epoch = running_epoch.load(Ordering::Acquire);
+    (epoch != NO_MEASURE && epoch != CLOSING).then_some(epoch)
+}
+
+/// The epoch of the measure a worker may close, if one runs and the start does not read it:
+/// the epoch first, then whether the start reads it — the start says it reads before it
+/// publishes the measure, so whoever sees the measure sees that too, and a worker late on the
+/// window never closes the measure the start reads (review 3 of L3, point 7). Over the atomics
+/// `A`: the hardware's in the engine, the model checker's in its model.
+#[inline]
+pub(crate) fn epoch_to_close<A: Atomics>(
+    running_epoch: &A::U64,
+    start_reads: &A::Bool,
+) -> Option<u64> {
+    epoch_running::<A>(running_epoch).filter(|_| !start_reads.load(Ordering::Acquire))
+}
 
 /// The count of a measure, with its number in the high half.
 #[inline]
@@ -590,8 +611,7 @@ impl Throttle {
     /// The epoch of the measure running, if one runs.
     #[inline]
     pub(crate) fn measure_epoch(&self) -> Option<u64> {
-        let epoch = self.level.running_epoch.load(Ordering::Acquire);
-        (epoch != NO_MEASURE && epoch != CLOSING).then_some(epoch)
+        epoch_running::<Hardware>(&self.level.running_epoch)
     }
 
     /// The measure running, when a participant that last joined `joined_epoch` has a place
@@ -611,11 +631,7 @@ impl Throttle {
     /// a place finished: whoever sees it closes it, so that a measure is always closed.
     pub(crate) fn close_if_due(&self, shared: &Shared) {
         let level = &self.level;
-        // The epoch first, then whether the start reads it: the start says it reads before it
-        // publishes the measure, so whoever sees the measure sees that too — a worker late on
-        // the window never closes the measure the start reads (review 3 of L3, point 7).
-        if let Some(epoch) = self.measure_epoch()
-            && !level.start_reads.load(Ordering::Acquire)
+        if let Some(epoch) = epoch_to_close::<Hardware>(&level.running_epoch, &level.start_reads)
             && shared.clock.now().0 >= level.deadline.load(Ordering::Acquire)
             && self.all_finished(epoch)
         {
