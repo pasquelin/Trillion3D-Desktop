@@ -15,9 +15,10 @@
 //! are written. What the expansion adds is named `__t3dd_…`, out of the way of the module's
 //! own names.
 
-use proc_macro2::{Span, TokenStream};
+use proc_macro2::{Span, TokenStream, TokenTree};
 use quote::{format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
+use syn::parse::Parser;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::{
@@ -51,10 +52,9 @@ fn command_crate() -> TokenStream {
 /// `#[reflect(crate = "…")]` takes it so.
 pub(crate) const MACRO_SUPPORT: &str = "::t3dd_command::__macro_support";
 
-/// The path `MACRO_SUPPORT`, as the expansion names it.
+/// The path `MACRO_SUPPORT`, as the expansion names it (a test checks that they say the same).
 pub(crate) fn reflect_crate() -> TokenStream {
-    syn::parse_str::<syn::Path>(MACRO_SUPPORT)
-        .map_or_else(syn::Error::into_compile_error, |path| quote!(#path))
+    quote!(::t3dd_command::__macro_support)
 }
 
 /// A local name of the expansion, invisible to the code of the module.
@@ -106,6 +106,22 @@ impl Mark {
     /// The attribute, as written.
     fn name(self) -> &'static str {
         word_of(Self::NAMES, self)
+    }
+}
+
+/// The attributes of `item`, for the sorts of items a set reads the marks of.
+fn attrs_of(item: &mut Item) -> Option<&mut Vec<Attribute>> {
+    match item {
+        Item::Fn(it) => Some(&mut it.attrs),
+        Item::Type(it) => Some(&mut it.attrs),
+        Item::Struct(it) => Some(&mut it.attrs),
+        Item::Enum(it) => Some(&mut it.attrs),
+        Item::Const(it) => Some(&mut it.attrs),
+        Item::Static(it) => Some(&mut it.attrs),
+        Item::Mod(it) => Some(&mut it.attrs),
+        Item::Impl(it) => Some(&mut it.attrs),
+        Item::Use(it) => Some(&mut it.attrs),
+        _ => None,
     }
 }
 
@@ -430,19 +446,14 @@ pub(crate) fn command_set(arguments: TokenStream, item: TokenStream) -> syn::Res
     let mut topics: Vec<(usize, Attribute)> = Vec::new();
     for mut item in items {
         let rank = kept.len();
-        let marks = match &mut item {
-            Item::Fn(function) => take_marks(&mut function.attrs),
-            Item::Type(alias) => take_marks(&mut alias.attrs),
-            Item::Struct(it) => take_marks(&mut it.attrs),
-            Item::Enum(it) => take_marks(&mut it.attrs),
-            Item::Const(it) => take_marks(&mut it.attrs),
-            Item::Static(it) => take_marks(&mut it.attrs),
-            Item::Mod(it) => take_marks(&mut it.attrs),
-            Item::Impl(it) => take_marks(&mut it.attrs),
-            Item::Use(it) => take_marks(&mut it.attrs),
-            _ => Vec::new(),
+        let marks = match attrs_of(&mut item) {
+            Some(attrs) => {
+                let marks = take_marks(attrs);
+                check_conditions(attrs, !marks.is_empty(), &mut refusals);
+                marks
+            }
+            None => Vec::new(),
         };
-        check_conditions(&item, !marks.is_empty(), &mut refusals);
         let mut marks = marks.into_iter();
         match (marks.next(), marks.next(), &item) {
             (None, _, _) => {}
@@ -919,7 +930,8 @@ enum Posed {
 
 /// What `meta`, an attribute of an item, poses that a set refuses: a condition, or a mark of
 /// the set, itself or by a `cfg_attr(predicate, …)`, whose attributes are read whole, a nested
-/// `cfg_attr` too. A `cfg_attr` that does not read is left to the compiler.
+/// `cfg_attr` too. The predicate is read as tokens up to its comma, whatever it is (a path,
+/// `all(…)`, `true`, `false`); attributes posed that do not read are left to the compiler.
 fn posed(meta: &syn::Meta) -> Option<Posed> {
     let path = meta.path();
     if path.is_ident("cfg") {
@@ -934,24 +946,22 @@ fn posed(meta: &syn::Meta) -> Option<Posed> {
     if !path.is_ident("cfg_attr") {
         return None;
     }
-    list.parse_args_with(Punctuated::<syn::Meta, Token![,]>::parse_terminated)
+    // A comma inside the predicate lies in a group: the first one at this level ends it.
+    let mut tokens = list.tokens.clone().into_iter();
+    tokens.find(|token| matches!(token, TokenTree::Punct(punct) if punct.as_char() == ','))?;
+    Punctuated::<syn::Meta, Token![,]>::parse_terminated
+        .parse2(tokens.collect())
         .ok()?
         .iter()
-        .skip(1)
         .find_map(posed)
 }
 
 /// Refuses the conditions of compilation of `item` that a set cannot follow (amendment 21
 /// point 4): a `#[cfg(…)]` on a command, a plan or a topic (`marked`), whose declaration would
 /// stay in the set when the item goes, or a `#[cfg_attr(…)]` that poses one; a
-/// `#[cfg_attr(…)]` that poses a mark of the set, on any item. Any other `#[cfg_attr(…)]`
-/// passes.
-fn check_conditions(item: &Item, marked: bool, refusals: &mut Refusals) {
-    let attrs = match item {
-        Item::Fn(function) => &function.attrs,
-        Item::Type(alias) => &alias.attrs,
-        _ => return,
-    };
+/// `#[cfg_attr(…)]` that poses a mark of the set, on any item whose marks the set reads. Any
+/// other `#[cfg_attr(…)]` passes.
+fn check_conditions(attrs: &[Attribute], marked: bool, refusals: &mut Refusals) {
     // The marks are already taken out of `attrs`: a mark found is one a `cfg_attr` poses.
     for attr in attrs {
         match posed(&attr.meta) {

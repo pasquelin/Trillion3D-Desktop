@@ -7,7 +7,7 @@
 use proc_macro2::TokenStream;
 use quote::quote;
 
-use super::{command_set, marker_name, topic_static};
+use super::{MACRO_SUPPORT, command_set, marker_name, reflect_crate, topic_static};
 use crate::types::{Role, command_type};
 
 /// `text` without its spaces, so that a search does not depend on how tokens are printed.
@@ -1539,9 +1539,8 @@ fn marks_stand_on_their_items() -> Result<(), String> {
         ),
     )?;
     holds(&text, "a set of commands is an inline module")?;
-    // A module marked with the keyword of unchecked code is refused too: proven by the
-    // tests of the documentation of `t3dd_command` (`plain_module_only_refused`), the
-    // keyword being admitted in this crate only in a comment.
+    // A module marked with the keyword of unchecked code is refused too: proven by the test
+    // `plain_module_only`, which poses the keyword by its type, never writing it.
     let text = refused(
         quote!(domain = "demo"),
         quote!(
@@ -2020,4 +2019,74 @@ fn plain_module_only() -> Result<(), String> {
     let text = refused(module(), quote!(#module_item))?;
     holds(&text, "a set of commands is a plain module")?;
     Ok(())
+}
+
+#[test]
+fn condition_is_read_whatever_its_predicate_and_its_item() -> Result<(), String> {
+    let condition = "a command, a plan or a topic is not conditioned by `cfg`";
+    let mark = "a mark of the set (`#[command]`, `#[plan]`, `#[event_topic]`) is not posed by \
+                `#[cfg_attr(…)]`";
+    for (item, rule) in [
+        (
+            quote! {
+                /// Read.
+                #[command(name = "demo.sim.get", effect = observe, example(args = "{}"))]
+                #[cfg_attr(true, cfg(feature = "demo"))]
+                fn get(args: &StepArgs, ctx: &ObserveCtx<'_>) -> Result<StepDone, CommandError> {
+                    Ok(StepDone::default())
+                }
+            },
+            condition,
+        ),
+        (
+            quote! {
+                /// Read.
+                #[cfg_attr(false, command(name = "demo.sim.get", effect = observe))]
+                fn get(args: &StepArgs, ctx: &ObserveCtx<'_>) -> Result<StepDone, CommandError> {
+                    Ok(StepDone::default())
+                }
+            },
+            mark,
+        ),
+        (
+            quote! {
+                /// Not a topic.
+                #[cfg_attr(feature = "demo", event_topic(name = "demo.sim.stepped"))]
+                pub struct Stepped;
+            },
+            mark,
+        ),
+        (
+            quote! {
+                /// Not a topic.
+                #[cfg_attr(feature = "demo", event_topic(name = "demo.sim.stepped"))]
+                pub const STEPPED: u32 = 1;
+            },
+            mark,
+        ),
+    ] {
+        let text = refused(module(), quote!(mod commands { #item }))?;
+        holds(&text, rule)?;
+    }
+    // A comma inside the predicate is the predicate's.
+    let code = written(
+        module(),
+        quote! {
+            mod commands {
+                /// Read.
+                #[command(name = "demo.sim.get", effect = observe, example(args = "{}"))]
+                #[cfg_attr(all(unix, test), inline)]
+                fn get(args: &StepArgs, ctx: &ObserveCtx<'_>) -> Result<StepDone, CommandError> {
+                    Ok(StepDone::default())
+                }
+            }
+        },
+    )?;
+    holds(&code, "# [cfg_attr (all (unix , test) , inline)] fn get")?;
+    Ok(())
+}
+
+#[test]
+fn path_of_the_support_is_said_once() {
+    assert_eq!(compact(&reflect_crate().to_string()), MACRO_SUPPORT);
 }

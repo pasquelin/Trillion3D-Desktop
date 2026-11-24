@@ -148,7 +148,8 @@
 //! one name in a set; two functions that would name one type (`foo_bar` and `foo__bar`), or a
 //! function whose type would be a topic alias, a topic whose static would be `SET`; a command,
 //! a plan or a topic under `#[cfg(…)]`, or a `#[cfg_attr(…)]` that poses a `cfg` on one or a
-//! mark of the set on any item (any other `#[cfg_attr(…)]` passes); an argument of the set
+//! mark of the set on any item of the set (any other `#[cfg_attr(…)]` passes, whatever its
+//! condition: a path, `all(…)`, `true`, `false`); an argument of the set
 //! that does not read; a topic without name or description. A refused set is written without
 //! its marks, its functions and types where they were: the compiler says the refusals, and
 //! what the set would have written is missing (`SET`, the types of the commands).
