@@ -724,13 +724,17 @@ impl<'a> Exec<'a> {
                 Some(NodeTask::Milestone) => {
                     // A signal, played: no longer in flight (amendment 18 point 2); its last
                     // unit ends the milestone and releases what follows.
-                    let last = self.body.state.get(node as usize).is_some_and(|state| {
-                        play_signal(
-                            &self.state.run.signals,
-                            &state.milestone,
-                            mark_of_range(start, end),
-                        )
-                    });
+                    let signals = &self.state.run.signals;
+                    let last = match self.body.state.get(node as usize) {
+                        Some(state) => {
+                            play_signal(signals, &state.milestone, mark_of_range(start, end))
+                        }
+                        None => {
+                            // No state for its node: still no longer in flight.
+                            signals.fetch_sub(1, Ordering::AcqRel);
+                            false
+                        }
+                    };
                     if last {
                         self.end_and_release(node, true)
                     } else {
@@ -1557,7 +1561,8 @@ impl<'a> Exec<'a> {
             }
         };
         self.state
-            .keep_outcome(run.generation.load(Ordering::Acquire), words);
+            .outcome
+            .write(run.generation.load(Ordering::Acquire), words);
         let after = close_run(&RunWords::of(run));
         wake_run_waiter(shared, run);
         if band.is_frame() {
@@ -1616,9 +1621,7 @@ impl<'a> RunWords<'a> {
 pub(super) fn close_run<A: Atomics>(run: &RunWords<'_, A>) -> u64 {
     let closing = run.generation.fetch_add(1, Ordering::SeqCst) + 1;
     let after = run.after.swap(0, Ordering::SeqCst);
-    // `SeqCst`, as the reads of `busy` and `signals` by a signal, an installation and a
-    // release (amendment 19 point 3, see `accept_signal`); no model of `loom` proves it.
-    run.busy.store(false, Ordering::SeqCst);
+    run.busy.store(false, Ordering::Release);
     run.closed.fetch_max(closing, Ordering::SeqCst);
     after
 }

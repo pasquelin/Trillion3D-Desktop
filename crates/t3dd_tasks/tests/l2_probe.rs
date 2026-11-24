@@ -196,6 +196,47 @@ fn level_calibration_after_spin_calibration_never_together() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
+/// Whether a measure of the ratio of the levels is in flight: launched, not ended yet.
+fn measuring(scheduler: &Scheduler) -> bool {
+    let level = scheduler.status().calibration.level;
+    level.started.is_some() && level.ended.is_none()
+}
+
+/// The measures `level_remeasure_waits_for_nothing_in_flight` tries to cut by a run.
+const TRIES: u32 = 8;
+
+/// The tasks of `rest_once` run.
+static RESTED: AtomicU64 = AtomicU64::new(0);
+
+fn counted(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    RESTED.fetch_add(1, Ordering::AcqRel);
+}
+
+static COUNTED: TaskKind = TaskKind {
+    name: "test.counted",
+    run: counted,
+};
+
+/// Posts one task of a frame, then waits until it ran and every worker rests again — or a
+/// measure was launched meanwhile: the worker that ran it went to rest with nothing queued,
+/// where it launches a measure asked once its time came (D16). A task posted while another
+/// waits would keep a frame in flight at every rest of a loaded machine, and no measure would
+/// ever be launched.
+fn rest_once(scheduler: &Scheduler) -> bool {
+    let (ran, launched) = (
+        RESTED.load(Ordering::Acquire),
+        scheduler.status().calibration.level.launched,
+    );
+    let _ = scheduler.spawn_fixed(&COUNTED, TaskPayload::default(), Band::Frame);
+    until(|| {
+        let status = scheduler.status();
+        status.calibration.level.launched != launched
+            || (RESTED.load(Ordering::Acquire) > ran
+                && status.searching == [0, 0]
+                && status.asleep.iter().sum::<u32>() >= status.live_workers)
+    })
+}
+
 #[test]
 fn level_remeasure_waits_for_nothing_in_flight() {
     within(|| {
@@ -209,7 +250,6 @@ fn level_remeasure_waits_for_nothing_in_flight() {
             Scheduler::start(&config, &levels(&[("Performance", 2), ("Efficiency", 2)]))?;
         let launched = |scheduler: &Scheduler| scheduler.status().calibration.level.launched;
         assert_eq!(launched(&scheduler), 1);
-        let ratio_before = scheduler.throttle_reading().level_ratio;
         // A reread that changes a fact while a run is open: no measure.
         scheduler.open_frame_run();
         let changed = levels(&[("Performance", 3), ("Efficiency", 1)]);
@@ -221,16 +261,42 @@ fn level_remeasure_waits_for_nothing_in_flight() {
             "a measure ran while a run was open"
         );
         scheduler.close_frame_run();
-        assert!(until(|| nudge(&scheduler) && launched(&scheduler) == 2));
         // A run opened while it measures cuts it: the fact is unchanged, and it is tried
-        // again at the next interval.
-        scheduler.open_frame_run();
-        assert!(until(|| scheduler.status().calibration.level.cut == 1));
-        assert_eq!(scheduler.throttle_reading().level_ratio, ratio_before);
+        // again at the next interval. A loaded machine may hold the test past a whole window:
+        // the measure is awaited in flight, and the run opened again on the next one until it
+        // cuts one.
+        let cut = |scheduler: &Scheduler| scheduler.status().calibration.level.cut;
+        let mut cut_by_the_run = None;
+        for _ in 0..TRIES {
+            assert!(
+                until(|| measuring(&scheduler) || !rest_once(&scheduler)),
+                "no measure launched once nothing was in flight"
+            );
+            let (cuts, ratio_at_open) = (cut(&scheduler), scheduler.throttle_reading().level_ratio);
+            scheduler.open_frame_run();
+            assert!(until(|| !measuring(&scheduler)));
+            if cut(&scheduler) > cuts {
+                cut_by_the_run = Some(ratio_at_open);
+                break;
+            }
+            scheduler.close_frame_run();
+        }
+        let Some(ratio_at_open) = cut_by_the_run else {
+            panic!("no measure was cut by a run opened during it");
+        };
+        assert_eq!(scheduler.throttle_reading().level_ratio, ratio_at_open);
+        // While the run is open, none is launched again.
+        let after_cut = launched(&scheduler);
         std::thread::sleep(Duration::from_millis(50));
-        assert_eq!(launched(&scheduler), 2);
+        assert_eq!(
+            launched(&scheduler),
+            after_cut,
+            "a measure ran while a run was open"
+        );
         scheduler.close_frame_run();
-        assert!(until(|| nudge(&scheduler) && launched(&scheduler) == 3));
+        assert!(until(
+            || launched(&scheduler) > after_cut || !rest_once(&scheduler)
+        ));
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));

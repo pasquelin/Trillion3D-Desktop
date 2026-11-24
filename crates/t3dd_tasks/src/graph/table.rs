@@ -16,7 +16,7 @@ use t3dd_alloc::CacheAligned;
 use t3dd_base::ErrorCode;
 use t3dd_collections::BoundedQueue;
 
-use super::body::GraphBody;
+use super::body::{GraphBody, hold_without_signals};
 use super::config::{GraphConfig, GraphTunables, MOST_GRAPHS};
 use super::error::GraphError;
 use super::run::{CompletionPort, RunOutcome};
@@ -278,12 +278,6 @@ impl SlotState {
         }
     }
 
-    /// Keeps how the run of generation `generation` ended, on the worker that ends it: never a
-    /// wait, never lost (amendment 18 point 3).
-    pub(crate) fn keep_outcome(&self, generation: u64, words: OutcomeWords) {
-        self.outcome.write(generation, words);
-    }
-
     /// How the run of generation `generation` ended, once it did: `Done` when a later run of
     /// the slot ended since. Off the frame (the host): it reads again when a write passed,
     /// never the other way round.
@@ -491,24 +485,20 @@ impl GraphRuntime {
     /// generation moves so that old tickets and handles read it gone. Off the frame.
     pub(crate) fn release(&self, shared: &Shared, slot: GraphSlot) -> Result<(), GraphError> {
         let state = self.reserved(slot)?;
-        // `busy` written, then `signals` read, both `SeqCst`: a signal that read the slot free
-        // is counted here (amendment 19 point 3, see `accept_signal`); no model of `loom`
-        // proves it.
         if state
             .run
             .busy
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
         {
             return Err(GraphError::Busy);
         }
-        // A reader that holds the cell (a reading of the nodes), or a signal of a milestone
-        // still to be played: nothing is given back by half.
-        if state.run.signals.load(Ordering::SeqCst) != 0 {
-            state.run.busy.store(false, Ordering::Release);
-            return Err(GraphError::Busy);
-        }
-        let Ok(mut cell) = state.body.try_borrow_mut() else {
+        // A reader that holds the cell (a reading of the nodes, a signal on its way), or a
+        // signal of a milestone still to be played, read with the cell held: nothing is given
+        // back by half (amendment 19 point 3).
+        let Some(mut cell) = hold_without_signals::<Hardware, _>(&state.run.signals, || {
+            state.body.try_borrow_mut().ok()
+        }) else {
             state.run.busy.store(false, Ordering::Release);
             return Err(GraphError::Busy);
         };
@@ -540,14 +530,14 @@ impl GraphRuntime {
             Ok(state) => state,
             Err(error) => return Err((error, body)),
         };
-        // A run in flight, or a signal of a milestone still to be played: it would read the
-        // new body (amendment 18 point 2). `busy` read after `close_run` wrote it, then
-        // `signals`, both `SeqCst`: a signal that still read the run in flight is counted here
-        // (amendment 19 point 3, see `accept_signal`); no model of `loom` proves it.
-        if state.run.busy.load(Ordering::SeqCst) || state.run.signals.load(Ordering::SeqCst) != 0 {
+        // A run in flight, or a signal of a milestone still to be played, read with the cell
+        // held: it would read the new body (amendment 18 point 2, amendment 19 point 3).
+        if state.run.busy.load(Ordering::Acquire) {
             return Err((GraphError::Busy, body));
         }
-        let Ok(mut cell) = state.body.try_borrow_mut() else {
+        let Some(mut cell) = hold_without_signals::<Hardware, _>(&state.run.signals, || {
+            state.body.try_borrow_mut().ok()
+        }) else {
             return Err((GraphError::Busy, body));
         };
         if !self.keep_inbox(shared, &body, cell.as_deref()) {

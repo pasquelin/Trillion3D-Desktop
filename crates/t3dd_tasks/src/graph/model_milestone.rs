@@ -18,15 +18,23 @@
 //!
 //! In each, a signal is counted in flight until it is played or given back, and no longer
 //! once it is.
+//!
+//! Two more races give the body of the slot away while the host signals (amendment 19
+//! point 3): a release, which takes the slot by `busy`, and an installation, as a worker
+//! closes the run. The engine reads the signals in flight with the cell of the body held
+//! (`hold_without_signals`), and a signal holds the cell, shared, until its task is posted: no
+//! signal is ever posted to a body given away. Read before the cell is taken (before), the
+//! checker finds one. The cell itself is a reconstruction of the engine's (`atomic_refcell`).
 
 use loom::sync::Arc;
 use loom::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use loom::thread;
 
 use super::body::{
-    MILESTONE_UNITS, MilestoneWord, accept_signal, armed_milestone, milestone_parts, open_step,
-    play_signal, unit_taken, withdraw_signal,
+    MILESTONE_UNITS, MilestoneWord, accept_signal, armed_milestone, hold_without_signals,
+    milestone_parts, open_step, play_signal, unit_taken, withdraw_signal,
 };
+use super::run::{RunWords, close_run};
 use crate::atomics::Explored;
 
 /// The mark of the step of a scenario, and the next one.
@@ -364,4 +372,202 @@ fn graph_milestone_signal_given_back() {
         );
         assert_eq!(milestone.run.in_flight(), 1);
     });
+}
+
+/// Reconstruction of the cell of the body of a slot, as the engine's cell (`atomic_refcell`)
+/// keeps it: its readers counted, the high bit for its one writer; a reader refused leaves its
+/// count, which the writer clears as it lets go.
+struct Cell {
+    flag: AtomicU32,
+}
+
+/// The bit of the writer of a `Cell`.
+const WRITER: u32 = 1 << 31;
+
+/// A `Cell` held, shared.
+struct Shared<'a>(&'a AtomicU32);
+
+impl Drop for Shared<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
+
+/// A `Cell` held, exclusively.
+struct Held<'a>(&'a AtomicU32);
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.0.store(0, Ordering::Release);
+    }
+}
+
+impl Cell {
+    fn new() -> Self {
+        Self {
+            flag: AtomicU32::new(0),
+        }
+    }
+
+    fn share(&self) -> Option<Shared<'_>> {
+        let readers = self.flag.fetch_add(1, Ordering::Acquire) + 1;
+        (readers & WRITER == 0).then_some(Shared(&self.flag))
+    }
+
+    fn hold(&self) -> Option<Held<'_>> {
+        self.flag
+            .compare_exchange(0, WRITER, Ordering::Acquire, Ordering::Relaxed)
+            .ok()
+            .map(|_| Held(&self.flag))
+    }
+}
+
+/// A slot whose body a release or an installation gives away while the host signals.
+struct Slot {
+    run: Run,
+    milestone: MilestoneWord<Explored>,
+    cell: Cell,
+    /// The body installed, by its number: 1 the one the signal is for.
+    body: AtomicU32,
+    /// The signal was taken for body 1, counted in flight, its task posted.
+    posted: AtomicBool,
+    /// The words of the run a worker closes.
+    generation: AtomicU64,
+    after: AtomicU64,
+    closed: AtomicU64,
+    failure: AtomicU64,
+}
+
+impl Slot {
+    fn new(busy: bool) -> Self {
+        Self {
+            run: Run::new(busy, MARK),
+            milestone: MilestoneWord::new(MARK),
+            cell: Cell::new(),
+            body: AtomicU32::new(1),
+            posted: AtomicBool::new(false),
+            generation: AtomicU64::new(0),
+            after: AtomicU64::new(0),
+            closed: AtomicU64::new(0),
+            failure: AtomicU64::new(0),
+        }
+    }
+
+    /// The host signals, as `signal_milestone` does: the cell held, shared, from before the
+    /// signal is counted until its task is posted.
+    fn signal(&self) {
+        let Some(_shared) = self.cell.share() else {
+            return;
+        };
+        if self.body.load(Ordering::Acquire) != 1 {
+            return;
+        }
+        let run = &self.run;
+        if accept_signal(&run.signals, &run.busy, &run.step_mark, &self.milestone).is_some() {
+            self.posted.store(true, Ordering::Release);
+        }
+    }
+
+    /// The body given away, by the engine's order — the signals read with the cell held — or
+    /// by the order of before, the signals read first: whether it was.
+    fn give_away(&self, engine: bool) -> bool {
+        let signals = &self.run.signals;
+        let held = if engine {
+            hold_without_signals::<Explored, _>(signals, || self.cell.hold())
+        } else {
+            // Reconstruction of before.
+            if signals.load(Ordering::Acquire) != 0 {
+                return false;
+            }
+            self.cell.hold()
+        };
+        let Some(_held) = held else {
+            return false;
+        };
+        self.body.store(2, Ordering::Release);
+        true
+    }
+
+    /// Whether a signal of body 1 was posted while that body went away: its task finds another
+    /// body, or none, and stays counted for ever.
+    fn lost(&self, given_away: bool) -> bool {
+        given_away && self.posted.load(Ordering::Acquire)
+    }
+}
+
+/// A release, as `release` does — the slot taken by `busy`, then the body given away — while
+/// the host signals a graph not running (never run, or ended early by `EndRun`, its milestone
+/// still armed).
+fn release_during_signal(engine: bool) {
+    let slot = Arc::new(Slot::new(false));
+    let host = {
+        let slot = Arc::clone(&slot);
+        thread::spawn(move || slot.signal())
+    };
+    let run = &slot.run;
+    let released = run
+        .busy
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+        && {
+            let given = slot.give_away(engine);
+            run.busy.store(false, Ordering::Release);
+            given
+        };
+    assert!(host.join().is_ok());
+    assert!(
+        !slot.lost(released),
+        "a signal was posted to a body given away"
+    );
+}
+
+#[test]
+fn graph_milestone_signal_during_release() {
+    super::model::checker().check(|| release_during_signal(true));
+}
+
+#[test]
+#[should_panic(expected = "a signal was posted to a body given away")]
+fn graph_milestone_signal_during_release_before_is_found() {
+    super::model::checker().check(|| release_during_signal(false));
+}
+
+/// An installation, as `install` does — no run in flight read in `busy`, then the body given
+/// away — while a worker closes the run (`close_run`) and the host signals it.
+fn install_during_signal(engine: bool) {
+    let slot = Arc::new(Slot::new(true));
+    let worker = {
+        let slot = Arc::clone(&slot);
+        thread::spawn(move || {
+            let _ = close_run(&RunWords::<Explored> {
+                generation: &slot.generation,
+                after: &slot.after,
+                busy: &slot.run.busy,
+                closed: &slot.closed,
+                failure: &slot.failure,
+            });
+        })
+    };
+    let host = {
+        let slot = Arc::clone(&slot);
+        thread::spawn(move || slot.signal())
+    };
+    let installed = !slot.run.busy.load(Ordering::Acquire) && slot.give_away(engine);
+    assert!(worker.join().is_ok());
+    assert!(host.join().is_ok());
+    assert!(
+        !slot.lost(installed),
+        "a signal was posted to a body given away"
+    );
+}
+
+#[test]
+fn graph_milestone_signal_during_install() {
+    super::model::checker().check(|| install_during_signal(true));
+}
+
+#[test]
+#[should_panic(expected = "a signal was posted to a body given away")]
+fn graph_milestone_signal_during_install_before_is_found() {
+    super::model::checker().check(|| install_during_signal(false));
 }

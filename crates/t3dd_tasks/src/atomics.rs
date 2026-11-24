@@ -2,7 +2,7 @@
 //! the model checker's (`loom`) in the tests. A protocol written over them is the one code the
 //! engine runs and the model checker explores: a model calls it, it does not copy it.
 
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 
 /// An atomic word holding a `T`.
 pub(crate) trait AtomicWord<T>: Send + Sync {
@@ -14,6 +14,14 @@ pub(crate) trait AtomicWord<T>: Send + Sync {
     fn store(&self, value: T, order: Ordering);
     /// Swaps it.
     fn swap(&self, value: T, order: Ordering) -> T;
+    /// Compares and exchanges it.
+    fn compare_exchange(
+        &self,
+        current: T,
+        new: T,
+        success: Ordering,
+        failure: Ordering,
+    ) -> Result<T, T>;
     /// Compares and exchanges it; may fail while it holds `current`.
     fn compare_exchange_weak(
         &self,
@@ -36,6 +44,8 @@ pub(crate) trait CountingWord<T>: AtomicWord<T> {
 
 /// The atomics a protocol is built on.
 pub(crate) trait Atomics: Send + Sync + 'static {
+    /// A signed word of 64 bits.
+    type I64: AtomicWord<i64>;
     /// A word of 64 bits.
     type U64: CountingWord<u64>;
     /// A word of 32 bits.
@@ -71,6 +81,17 @@ macro_rules! atomic_word {
             #[inline]
             fn swap(&self, value: $value, order: Ordering) -> $value {
                 <$atomic>::swap(self, value, order)
+            }
+
+            #[inline]
+            fn compare_exchange(
+                &self,
+                current: $value,
+                new: $value,
+                success: Ordering,
+                failure: Ordering,
+            ) -> Result<$value, $value> {
+                <$atomic>::compare_exchange(self, current, new, success, failure)
             }
 
             #[inline]
@@ -112,6 +133,7 @@ macro_rules! counting_word {
 }
 
 atomic_word!(AtomicBool, bool);
+atomic_word!(AtomicI64, i64);
 counting_word!(AtomicU32, u32);
 counting_word!(AtomicU64, u64);
 
@@ -119,6 +141,7 @@ counting_word!(AtomicU64, u64);
 pub(crate) struct Hardware;
 
 impl Atomics for Hardware {
+    type I64 = AtomicI64;
     type U64 = AtomicU64;
     type U32 = AtomicU32;
     type Bool = AtomicBool;
@@ -142,12 +165,15 @@ pub(crate) struct Explored;
 #[cfg(test)]
 atomic_word!(loom::sync::atomic::AtomicBool, bool);
 #[cfg(test)]
+atomic_word!(loom::sync::atomic::AtomicI64, i64);
+#[cfg(test)]
 counting_word!(loom::sync::atomic::AtomicU32, u32);
 #[cfg(test)]
 counting_word!(loom::sync::atomic::AtomicU64, u64);
 
 #[cfg(test)]
 impl Atomics for Explored {
+    type I64 = loom::sync::atomic::AtomicI64;
     type U64 = loom::sync::atomic::AtomicU64;
     type U32 = loom::sync::atomic::AtomicU32;
     type Bool = loom::sync::atomic::AtomicBool;

@@ -154,14 +154,14 @@ impl<A: Atomics> MilestoneWord<A> {
 
     /// Takes the signal of the step of mark `mark`: whether it was taken.
     #[inline]
-    pub(crate) fn take_signal(&self, mark: u32) -> bool {
+    fn take_signal(&self, mark: u32) -> bool {
         self.advance(|word| signal_taken(word, mark).map(|next| (next, ())))
             .is_some()
     }
 
     /// Gives back the signal of the step of mark `mark`, whose post was refused.
     #[inline]
-    pub(crate) fn give_signal_back(&self, mark: u32) {
+    fn give_signal_back(&self, mark: u32) {
         let _ = self.advance(|word| signal_given_back(word, mark).map(|next| (next, ())));
     }
 
@@ -195,9 +195,12 @@ pub(crate) fn open_step<'a, A: Atomics>(
 
 /// A signal of the host, taken for the step in flight: its mark, or `None` — no run in flight
 /// (`busy` clear), or the milestone does not wait for a signal in the step of the mark
-/// published. Counted in `signals` from before it reads anything, until it is played or given
-/// back: an installation or a release that sees none counted sees no signal on its way
-/// (amendment 18 point 2).
+/// published. Counted in `signals` until it is played or given back (amendment 18 point 2).
+///
+/// The caller holds the cell of the body of the slot, shared, from before this call until
+/// its task is posted or the signal withdrawn: a release or an installation reads `signals`
+/// with the cell held exclusively (`hold_without_signals`), so it sees every signal that took
+/// the cell before it, and every later one finds the cell taken (amendment 19 point 3).
 #[inline]
 pub(crate) fn accept_signal<A: Atomics>(
     signals: &A::U32,
@@ -205,20 +208,30 @@ pub(crate) fn accept_signal<A: Atomics>(
     step_mark: &A::U32,
     milestone: &MilestoneWord<A>,
 ) -> Option<u32> {
-    // The host writes `signals`, then reads `busy`; a release or an installation writes
-    // `busy` (or reads it after `close_run` wrote it), then reads `signals`: written then read
-    // across, each pair must see the other's write, which only `SeqCst` on every access gives —
-    // with acquire and release, both could read the old value, and a signal be taken on a slot
-    // given back (amendment 19 point 3). The model checker does not model `SeqCst` fully: no
-    // model of `loom` proves this order.
-    signals.fetch_add(1, Ordering::SeqCst);
+    signals.fetch_add(1, Ordering::AcqRel);
     let mark = step_mark.load(Ordering::Acquire);
-    if busy.load(Ordering::SeqCst) && milestone.take_signal(mark) {
+    if busy.load(Ordering::Acquire) && milestone.take_signal(mark) {
         Some(mark)
     } else {
         signals.fetch_sub(1, Ordering::AcqRel);
         None
     }
+}
+
+/// The cell of the body of a slot, taken by `hold` exclusively for a release or an
+/// installation, then the signals in flight read under it: the cell held, when none is in
+/// flight. A signal holds the cell, shared, from before it is counted until its task is posted
+/// (`accept_signal`): one that took the cell before gave it back counted — taking the cell
+/// acquires that — and a later one finds it taken. Read before the cell is taken, a signal
+/// could come between the two, see the slot taken by a release as a run in flight, and post a
+/// task to a body given away, counted for ever (amendment 19 point 3).
+#[inline]
+pub(crate) fn hold_without_signals<A: Atomics, G>(
+    signals: &A::U32,
+    hold: impl FnOnce() -> Option<G>,
+) -> Option<G> {
+    let held = hold()?;
+    (signals.load(Ordering::Acquire) == 0).then_some(held)
 }
 
 /// A signal of mark `mark` whose post was refused: given back, so that the next signal of the

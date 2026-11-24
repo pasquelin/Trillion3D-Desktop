@@ -147,8 +147,11 @@ impl Scheduler {
     pub fn signal_milestone(&self, milestone: MilestoneRef) -> Result<(), GraphError> {
         let shared = &self.shared;
         let state = shared.graphs.reserved(milestone.slot)?;
-        let body = state.body.try_borrow().map_err(|_| GraphError::Busy)?;
-        let body = body.as_ref().ok_or(GraphError::UnknownGraph)?;
+        // The cell of the body held, shared, until the signal is posted or withdrawn: a release
+        // or an installation, which reads the signals with the cell held exclusively, sees this
+        // one counted, or it finds the cell taken (amendment 19 point 3).
+        let cell = state.body.try_borrow().map_err(|_| GraphError::Busy)?;
+        let body = cell.as_ref().ok_or(GraphError::UnknownGraph)?;
         let index = milestone.node.0 as usize;
         let node = body
             .nodes
