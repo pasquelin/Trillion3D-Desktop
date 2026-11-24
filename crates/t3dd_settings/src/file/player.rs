@@ -6,12 +6,13 @@
 use t3dd_base::ErrorCode;
 
 use crate::codes;
-use crate::decl::{Source, TakesEffect};
+use crate::decl::{SettingDecl, Source, TakesEffect};
 use crate::file::json::{self, JsonDocument, JsonKind};
 use crate::file::meaning::{AUTO, EventSink, ValueReader, ValueSyntax};
 use crate::file::text::{json_string, json_value};
 use crate::file::{
-    FORMAT, FormatCheck, LineIndex, SettingsFileError, check_format, unknown_name_message,
+    FORMAT, FileLimits, FormatCheck, LineIndex, SettingsFileError, check_format, newer_format_in,
+    unknown_name_message, without_byte_order_mark,
 };
 use crate::index::{DeclIndex, Lookup, SettingKey};
 use crate::own::RegistrySettings;
@@ -19,9 +20,6 @@ use crate::source::{
     FileEntry, FileLayer, FileOrigin, FilePosition, KeptEntry, ParsedSettingsFile, SourceSnapshot,
 };
 use t3dd_reflect::TextSpan;
-
-/// The objects of the file around a value: the file itself, then `values` or `select`.
-const SECTION_DEPTH: usize = 2;
 
 /// The object of the file an entry is in.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -120,32 +118,58 @@ fn source_of(layer: FileLayer) -> Source {
     }
 }
 
-/// Reads the file of the player `text`. Never panics: a text that is not JSON gives one
-/// error, at its place, and nothing else; any other fault gives one error per wrong entry,
-/// the file read to its end. The entries not applied come back in `KeptEntries`, for the
-/// writer.
+/// Reads the file of the player `text`. Never panics. A text that is not JSON, or past the
+/// limits of a file (`limits`), gives one error, at its place, and nothing else; a file of a
+/// newer engine is known as such even then. Any other fault refuses its entry alone, with one
+/// error at its place, the file read to its end: a value its setting refuses, a number past
+/// what a setting holds, a key written twice. The entries not applied come back in
+/// `KeptEntries`, for the writer, which copies them back as they were.
 pub fn parse_player_file(
     text: &str,
     origin: FileOrigin,
     index: &DeclIndex,
     own: &RegistrySettings,
+    limits: &FileLimits,
 ) -> (ParsedSettingsFile, KeptEntries) {
     let source = source_of(origin.layer);
     let mut parsed = ParsedSettingsFile::new(origin);
     let mut kept = KeptEntries::default();
+    // Positions count from after a byte-order mark, as an editor shows them.
+    let text = without_byte_order_mark(text);
     let lines = LineIndex::new(text);
     let mut values = ValueReader::new(index);
-    let depth = SECTION_DEPTH + values.max_value_depth();
-    let document = match json::parse(text, depth) {
+    if text.len() > limits.max_bytes {
+        parsed.errors.push(lines.error(
+            codes::FILE_INVALID,
+            TextSpan::NONE,
+            format!(
+                "{} bytes: past the size of a file of settings, {} bytes (setting.file_max_bytes)",
+                text.len(),
+                limits.max_bytes
+            ),
+        ));
+        return (parsed, kept);
+    }
+    let document = match json::parse(text, limits.max_depth) {
         Ok(document) => document,
         Err(error) => {
             let span = TextSpan {
                 start: error.at,
                 end: error.at,
             };
-            parsed
-                .errors
-                .push(lines.error(codes::FILE_INVALID, span, error.message));
+            // A file of a newer engine stays known as such, whatever this engine reads of it.
+            if newer_format_in(text) {
+                parsed.errors.push(lines.error(
+                    codes::FILE_VERSION_TOO_NEW,
+                    span,
+                    "written by a newer engine: neither read nor written",
+                ));
+                kept.too_new = true;
+            } else {
+                parsed
+                    .errors
+                    .push(lines.error(codes::FILE_INVALID, span, error.message));
+            }
             return (parsed, kept);
         }
     };
@@ -205,11 +229,14 @@ pub fn parse_player_file(
         };
         let name = document.text(&key_token);
         if key_token.duplicate {
+            // Kept as written, after the first: said, never lost.
             parsed.errors.push(lines.error(
                 codes::FILE_INVALID,
                 key_token.span,
-                "a key written twice in one object",
+                format!("`{name}` is written twice: the first is read, the second kept as written"),
             ));
+            kept.others
+                .push((Box::from(name), Box::from(lines.slice(value.span))));
             continue;
         }
         let section = match name {
@@ -274,14 +301,6 @@ impl Reading<'_, '_> {
         };
         let name = document.text(&key_token);
         let at = self.lines.at(key_token.span);
-        if key_token.duplicate {
-            parsed.errors.push(self.lines.error(
-                codes::FILE_INVALID,
-                key_token.span,
-                format!("`{name}` is written twice"),
-            ));
-            return;
-        }
         let mut keep = |reason, key: Option<SettingKey>| {
             kept.entries.push(KeptPlayerEntry {
                 section: self.section,
@@ -292,6 +311,16 @@ impl Reading<'_, '_> {
                 at,
             });
         };
+        if key_token.duplicate {
+            // Kept as written, after the first: said, never lost.
+            parsed.errors.push(self.lines.error(
+                codes::FILE_INVALID,
+                key_token.span,
+                format!("`{name}` is written twice: the first is read, the second kept as written"),
+            ));
+            keep(KeptReason::Refused(codes::FILE_INVALID), None);
+            return;
+        }
         let index = self.values.index();
         let (setting, renamed) = match index.lookup(name) {
             Lookup::Found { key, renamed } => (key, renamed),
@@ -313,21 +342,27 @@ impl Reading<'_, '_> {
                 return;
             }
         };
-        if let Some(decl) = index.decl(setting) {
-            let refusal = if !decl.sources.contains(self.source) {
-                Some(codes::SOURCE_NOT_ALLOWED)
-            } else if matches!(decl.takes_effect, TakesEffect::Build { .. }) {
-                Some(codes::BUILD_TIME)
-            } else {
-                None
-            };
-            if let Some(code) = refusal {
-                parsed
-                    .errors
-                    .push(self.lines.error(code, key_token.span, name));
-                keep(KeptReason::Refused(code), Some(setting));
-                return;
-            }
+        if let Some(decl) = index.decl(setting)
+            && let Some((code, message)) = source_refusal(name, decl, self.source)
+        {
+            parsed
+                .errors
+                .push(self.lines.error(code, key_token.span, message));
+            keep(KeptReason::Refused(code), Some(setting));
+            return;
+        }
+        // A number past what a setting holds refuses its entry alone.
+        if let Some(span) = document.out_of_range(key + 1) {
+            parsed.errors.push(self.lines.error(
+                codes::OUT_OF_RANGE,
+                span,
+                format!(
+                    "`{name}`: {} is past the integers of 64 bits and the range of the floats",
+                    self.lines.slice(span)
+                ),
+            ));
+            keep(KeptReason::Refused(codes::OUT_OF_RANGE), Some(setting));
+            return;
         }
         let emit = |out: &mut EventSink<'_>| {
             document.emit(key + 1, out);
@@ -361,6 +396,43 @@ impl Reading<'_, '_> {
             }
         }
     }
+}
+
+/// Why the setting `decl` takes no value from `source`, if it does not: the code, and a message
+/// that says why and from where it may come (amendment 14, point 12).
+pub(crate) fn source_refusal(
+    name: &str,
+    decl: &SettingDecl,
+    source: Source,
+) -> Option<(ErrorCode, String)> {
+    if let TakesEffect::Build { reason } = decl.takes_effect {
+        return Some((
+            codes::BUILD_TIME,
+            format!(
+                "`{name}` is fixed by the build ({reason}): it changes through the configuration of the build, never in a file"
+            ),
+        ));
+    }
+    if decl.sources.contains(source) {
+        return None;
+    }
+    let mut from = String::new();
+    for admitted in Source::ALL
+        .into_iter()
+        .filter(|admitted| *admitted != Source::Declared && decl.sources.contains(*admitted))
+    {
+        if !from.is_empty() {
+            from.push_str(", ");
+        }
+        from.push_str(admitted.as_str());
+    }
+    Some((
+        codes::SOURCE_NOT_ALLOWED,
+        format!(
+            "`{name}` takes no value from the {}: it comes from {from}",
+            source.as_str()
+        ),
+    ))
 }
 
 /// Writes the file of the player for the content `source`: the format, the object `meta`

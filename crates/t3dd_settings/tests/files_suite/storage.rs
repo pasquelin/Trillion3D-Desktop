@@ -6,15 +6,15 @@
 use t3dd_command::persist::{PersistOptions, replace_files};
 use t3dd_command::{FileWrite, MemoryStorage, PersistSync, StorageCalls, StoragePath, StorageRoot};
 use t3dd_settings::file::{
-    SettingsText, UserFilePlace, origin_of, parse_player_file, read_settings_text,
+    FileLimits, SettingsText, UserFilePlace, origin_of, parse_player_file, read_settings_text,
     set_aside_unreadable, write_player_file,
 };
 use t3dd_settings::{
-    Address, DeclIndex, EntryValue, FileLayer, SettingValue, SourceEntry, SourceSnapshot,
-    UserProfileId, ValueOrigin, codes, prepare_source,
+    Address, DeclIndex, EntryValue, FileLayer, SettingValue, SourceSnapshot, UserProfileId, codes,
+    prepare_source,
 };
 
-use crate::common::{effective, index, key, own, registry, setting};
+use crate::common::{effective, index, key, own, registry, snapshot};
 
 /// How the tests write: copies kept, as for every file of the project and of the user.
 fn options() -> PersistOptions {
@@ -50,28 +50,12 @@ fn read(storage: &MemoryStorage, path: &StoragePath) -> SettingsText {
     }
 }
 
-/// A content of the source of the user: `values`, each by name.
-fn snapshot(index: &DeclIndex, values: &[(&str, SettingValue)]) -> SourceSnapshot {
-    let mut snapshot = SourceSnapshot::default();
-    for (name, value) in values {
-        snapshot.values.push((
-            setting(index, name),
-            SourceEntry {
-                value: EntryValue::Value(value.clone()),
-                origin: ValueOrigin::Code,
-            },
-        ));
-    }
-    snapshot.values.sort_by_key(|(key, _)| *key);
-    snapshot
-}
-
 /// The text of the file of the player for `values`.
 fn player_text(index: &DeclIndex, values: &[(&str, SettingValue)]) -> String {
     let mut text = String::new();
     let written = write_player_file(
         index,
-        &snapshot(index, values),
+        &snapshot(SourceSnapshot::default(), index, values),
         &Default::default(),
         &mut text,
     );
@@ -84,6 +68,7 @@ fn player_text(index: &DeclIndex, values: &[(&str, SettingValue)]) -> String {
 #[cfg(feature = "author-files")]
 #[test]
 fn settings_round_trip_on_memory_storage() {
+    use crate::common::setting;
     use t3dd_collections::ContentHash;
     use t3dd_command::persist::copies_of;
     use t3dd_settings::file::{
@@ -97,7 +82,7 @@ fn settings_round_trip_on_memory_storage() {
     let Some(project) = StoragePath::new(StorageRoot::Project, "settings/project.toml") else {
         panic!("a path");
     };
-    let directive = schema_directive(&project.relative);
+    let directive = schema_directive(&project.relative, crate::common::SCHEMA);
     let created = new_settings_file(
         Some(&directive),
         &[
@@ -146,6 +131,7 @@ fn settings_round_trip_on_memory_storage() {
         origin_of(FileLayer::User, place.file(), &player_read),
         &index,
         &own(),
+        &FileLimits::default(),
     );
     assert!(parsed_project.errors.is_empty() && parsed_player.errors.is_empty());
     assert!(kept.entries().is_empty());
@@ -216,6 +202,29 @@ fn settings_round_trip_on_memory_storage() {
         read_settings_text(&mut StorageCalls::immediate(&storage), &absent),
         Ok(None)
     );
+    // Read absent, then made by another program: a conflict.
+    if let Err(error) = storage.write(&absent, b"format = \"t3dd.settings.v1\"\n") {
+        panic!("the file is made behind: {error:?}");
+    }
+    assert_eq!(
+        check_unchanged(&mut StorageCalls::immediate(&storage), &absent, None)
+            .map_err(|error| error.code()),
+        Err(t3dd_command::codes::CONFLICT)
+    );
+    // Read, then removed by another program: a conflict too.
+    let read_before = ContentHash::of(b"format = \"t3dd.settings.v1\"\n");
+    if let Err(error) = storage.remove(&absent) {
+        panic!("the file is removed behind: {error:?}");
+    }
+    assert_eq!(
+        check_unchanged(
+            &mut StorageCalls::immediate(&storage),
+            &absent,
+            Some(read_before)
+        )
+        .map_err(|error| error.code()),
+        Err(t3dd_command::codes::CONFLICT)
+    );
 }
 
 #[test]
@@ -241,6 +250,7 @@ fn user_profile_file_round_trips() {
         origin_of(FileLayer::UserProfile(profile), &path, &read_back),
         &index,
         &own(),
+        &FileLimits::default(),
     );
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
     // The profile comes in with its file: its value is its own.
@@ -295,6 +305,7 @@ fn dev_user_file_is_per_project_and_outside() {
                 origin_of(FileLayer::User, place.file(), &text),
                 &index,
                 &own(),
+                &FileLimits::default(),
             );
             parsed.values.into_iter().map(|entry| entry.value).collect()
         })
@@ -333,6 +344,7 @@ fn unreadable_user_file_is_set_aside() {
         origin_of(FileLayer::User, place.file(), &read),
         &index(),
         &own(),
+        &FileLimits::default(),
     );
     assert_eq!(parsed.errors.len(), 1);
     assert_eq!(parsed.errors[0].code, codes::FILE_INVALID);

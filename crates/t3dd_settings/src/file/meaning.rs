@@ -7,15 +7,15 @@
 
 use core::fmt::Write as _;
 
-use t3dd_base::{ErrorCode, HostKind, HostProfile};
+use t3dd_base::ErrorCode;
 use t3dd_collections::FastMap;
 use t3dd_reflect::{
     FieldDesc, NameRule, ReadError, Reflect, ReflectError, ReflectReader, TextSpan, TypeDesc,
-    TypeKind, UnknownFields, ValueEvent, ValueKind,
+    UnknownFields, ValueEvent,
 };
 
 use crate::codes;
-use crate::decl::{DefaultContext, FieldIndex, SettingDecl, SettingSetDecl, SettingSetValue};
+use crate::decl::{FieldIndex, SettingDecl, SettingSetDecl, SettingSetValue};
 use crate::file::text::{Plain, PlainVisitor};
 use crate::index::{DeclIndex, SettingKey};
 use crate::registry::kind::{ScalarKind, SettingKind, Shape};
@@ -24,13 +24,6 @@ use crate::value::SettingValue;
 
 /// The text an entry gives for the rule of a derived default (§3.3, `machine`).
 pub(crate) const AUTO: &str = "auto";
-
-/// What the sets made for the reading are made for: their defaults are never read, only
-/// written over, so any host does.
-const READING_CONTEXT: DefaultContext = DefaultContext {
-    host: HostKind::Tool,
-    profile: HostProfile::Development,
-};
 
 /// What receives the events of a value, each with its span: the reader of the reflection.
 pub(crate) type EventSink<'s> = dyn FnMut(ValueEvent<'_>, TextSpan) + 's;
@@ -62,10 +55,15 @@ pub(crate) struct ValueSyntax<'e> {
 pub(crate) struct ValueReader<'i> {
     index: &'i DeclIndex,
     /// One set per declaration met, made once for the reading and the writing, found by the
-    /// address of its static declaration: no lookup by name.
-    sets: FastMap<usize, Box<dyn SettingSetValue>>,
-    /// The deepest value of the index, once computed.
-    depth: Option<usize>,
+    /// address of its static declaration: no lookup by name. Each with the defaults of the
+    /// host, untouched: a value read starts from them, never from the value read before.
+    sets: FastMap<usize, ReadingSet>,
+}
+
+/// A set made for the reading, and the defaults of the host it starts each value from.
+struct ReadingSet {
+    working: Box<dyn SettingSetValue>,
+    defaults: Box<dyn SettingSetValue>,
 }
 
 impl<'i> ValueReader<'i> {
@@ -73,7 +71,6 @@ impl<'i> ValueReader<'i> {
         Self {
             index,
             sets: FastMap::default(),
-            depth: None,
         }
     }
 
@@ -82,13 +79,20 @@ impl<'i> ValueReader<'i> {
         self.index
     }
 
-    /// The set made for `decl`.
-    fn set_of(&mut self, decl: &'static SettingSetDecl) -> &mut dyn SettingSetValue {
+    /// The set made for `decl`, with the defaults of the host of the index; none for an
+    /// index that no builder made.
+    fn reading_set(&mut self, decl: &'static SettingSetDecl) -> Option<&mut ReadingSet> {
+        let host = self.index.host()?;
         let address = core::ptr::from_ref(decl).addr();
-        &mut **self
-            .sets
-            .entry(address)
-            .or_insert_with(|| (decl.new_default)(&READING_CONTEXT))
+        Some(self.sets.entry(address).or_insert_with(|| ReadingSet {
+            working: (decl.new_default)(&host),
+            defaults: (decl.new_default)(&host),
+        }))
+    }
+
+    /// The working set of `decl`.
+    fn set_of(&mut self, decl: &'static SettingSetDecl) -> Option<&mut dyn SettingSetValue> {
+        self.reading_set(decl).map(|set| &mut *set.working)
     }
 
     /// The declaration of `key`, its set and its field.
@@ -104,7 +108,7 @@ impl<'i> ValueReader<'i> {
     /// The descriptor of the field of `key` in its set.
     fn field_desc(&mut self, key: SettingKey) -> Option<&'static FieldDesc> {
         let (set, _, decl) = self.locate(key)?;
-        let mut desc: &'static TypeDesc = self.set_of(set).type_desc();
+        let mut desc: &'static TypeDesc = self.set_of(set)?.type_desc();
         let mut field = None;
         for rank in decl.path {
             let found = desc.fields.get(usize::try_from(*rank).ok()?)?;
@@ -130,30 +134,34 @@ impl<'i> ValueReader<'i> {
             .is_some_and(|(_, _, decl)| decl.selects.is_some())
     }
 
-    /// The deepest value any setting of the index holds, in nested tables and lists:
-    /// computed once from the descriptors of the reflection.
-    pub(crate) fn max_value_depth(&mut self) -> usize {
-        if let Some(depth) = self.depth {
-            return depth;
-        }
-        let mut deepest = 0;
-        for at in 0..self.index.len() {
-            let Ok(number) = u32::try_from(at) else {
-                break;
-            };
-            let key = SettingKey(number);
-            let Some(field) = self.field_desc(key) else {
-                continue;
-            };
-            let mut depth = type_depth(field.type_desc(), 0);
-            // A key of a setting per key holds one item of its list.
-            if self.index.key_slot(key).is_some() {
-                depth = depth.saturating_sub(1);
+    /// The deepest value any setting of the index holds: computed once, as the sets were
+    /// declared (amendment 14, point 8).
+    pub(crate) fn max_value_depth(&self) -> usize {
+        self.index.max_value_depth()
+    }
+
+    /// Puts the field of `key` back to the default of the host: a value read starts from
+    /// it, never from another host nor from the value read before (amendment 14, point 10).
+    fn start_from_default(
+        &mut self,
+        set: &'static SettingSetDecl,
+        field: FieldIndex,
+        slot: Option<u32>,
+    ) -> Option<()> {
+        let reading = self.reading_set(set)?;
+        match slot {
+            None => {
+                let default = reading.defaults.read(field);
+                reading.working.write(field, &default).ok()
             }
-            deepest = deepest.max(depth);
+            Some(slot) => {
+                let default = reading.defaults.read_keyed(field, slot as usize);
+                reading
+                    .working
+                    .write_keyed(field, slot as usize, &default)
+                    .ok()
+            }
         }
-        self.depth = Some(deepest);
-        deepest
     }
 
     /// Reads the value of `key` from `syntax`: the entry, or its errors, each at its place.
@@ -171,7 +179,8 @@ impl<'i> ValueReader<'i> {
         let empty = syntax.is_empty_table && kind.is_some_and(|kind| kind.shape == Shape::Optional);
         let slot = self.index.key_slot(key);
         let path = decl.path;
-        let target = self.set_of(set);
+        self.start_from_default(set, field, slot)?;
+        let target = self.set_of(set)?;
         let before = errors.len();
         // The value read: the set, entered by the path of the field; for a setting per key,
         // the item of its key, entered directly.
@@ -224,12 +233,17 @@ impl<'i> ValueReader<'i> {
         drop(feed);
         drain(&mut reader, errors, root_desc, kind);
         if let Err(error) = reader.finish() {
-            errors.push(value_error(&error, root_desc, kind));
+            let mut error = value_error(&error, root_desc, kind);
+            // A value left incomplete has no place of its own: the place of the value.
+            if error.span == TextSpan::NONE {
+                error.span = span;
+            }
+            errors.push(error);
         }
         if errors.len() > before {
             return None;
         }
-        let target = self.set_of(set);
+        let target = self.set_of(set)?;
         let value = match slot {
             None => target.read(field),
             Some(slot) => target.read_keyed(field, slot as usize),
@@ -242,7 +256,7 @@ impl<'i> ValueReader<'i> {
     pub(crate) fn plain(&mut self, key: SettingKey, value: &SettingValue) -> Option<Plain> {
         let (set, field, decl) = self.locate(key)?;
         let slot = self.index.key_slot(key);
-        let target = self.set_of(set);
+        let target = self.set_of(set)?;
         match slot {
             None => target.write(field, value).ok()?,
             Some(slot) => target.write_keyed(field, slot as usize, value).ok()?,
@@ -334,45 +348,46 @@ fn value_error(
     }
 }
 
-/// How deep a value of `desc` nests tables and lists. `guard` stops a type that would hold
-/// itself (none of the admitted types does).
-fn type_depth(desc: &'static TypeDesc, guard: usize) -> usize {
-    if guard > t3dd_base::FIELD_PATH_BYTES {
-        return guard;
-    }
-    let fields_depth = |fields: &'static [FieldDesc]| {
-        fields
-            .iter()
-            .map(|field| type_depth(field.type_desc(), guard + 1))
-            .max()
-            .unwrap_or(0)
-    };
-    match (desc.kind, desc.value_kind) {
-        (_, ValueKind::Optional) => desc
-            .item()
-            .map_or(0, |item| type_depth(item.type_desc(), guard + 1)),
-        (_, ValueKind::List { .. }) => {
-            1 + desc
-                .item()
-                .map_or(0, |item| type_depth(item.type_desc(), guard + 1))
-        }
-        (_, ValueKind::WorldPosition) => 1,
-        (TypeKind::Enum, _) => desc
-            .variants
-            .iter()
-            .map(|variant| {
-                if variant.fields.is_empty() {
-                    0
-                } else if variant.is_wrapper() {
-                    1 + fields_depth(variant.fields)
-                } else {
-                    2 + fields_depth(variant.fields)
-                }
-            })
-            .max()
-            .unwrap_or(0),
-        (TypeKind::Struct | TypeKind::Tuple, _) if desc.is_wrapper() => fields_depth(desc.fields),
-        (TypeKind::Struct | TypeKind::Tuple, _) => 1 + fields_depth(desc.fields),
-        (TypeKind::Opaque, _) => 0,
+#[cfg(test)]
+mod tests {
+    use t3dd_base::{HostKind, HostProfile};
+
+    use super::*;
+    use crate::index::Lookup;
+    use crate::registry::SettingsBuilder;
+
+    #[test]
+    fn a_value_starts_from_the_default_of_the_host_never_from_the_last_one() {
+        let builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::ShippedGame);
+        let index = builder.decl_index();
+        let Lookup::Found { key, .. } = index.lookup("setting.max_text_bytes") else {
+            panic!("the registry declares its own settings");
+        };
+        let Some((set, field)) = index.location(key) else {
+            panic!("a declared setting has a place");
+        };
+        let mut reader = ValueReader::new(index);
+        let emit = |out: &mut EventSink<'_>| out(ValueEvent::Int(100), TextSpan::NONE);
+        let syntax = ValueSyntax {
+            span: TextSpan::NONE,
+            is_auto: false,
+            is_empty_table: false,
+            emit: &emit,
+        };
+        let mut errors = Vec::new();
+        assert_eq!(
+            reader.read(key, &syntax, &mut errors),
+            Some(EntryValue::Value(SettingValue::Unsigned(100)))
+        );
+        // The next reading of the field starts from the default of this host, 4096.
+        assert_eq!(reader.start_from_default(set, field, None), Some(()));
+        assert_eq!(
+            reader.set_of(set).map(|working| working.read(field)),
+            Some(SettingValue::Unsigned(4_096))
+        );
+        // An index no builder made has no host: nothing is read from a guess.
+        let lonely = DeclIndex::default();
+        let mut reader = ValueReader::new(&lonely);
+        assert!(reader.set_of(set).is_none());
     }
 }

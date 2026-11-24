@@ -51,12 +51,15 @@ enum Open {
 pub(crate) struct PlainVisitor {
     open: Vec<Open>,
     done: Option<Plain>,
+    /// An empty optional value met where a file has no form for it: an item of a list, a
+    /// field by rank (amendment 14, point 9).
+    refused: bool,
 }
 
 impl PlainVisitor {
-    /// The value walked, once the walk is over.
+    /// The value walked, once the walk is over; `None` when a file cannot write it.
     pub(crate) fn finish(self) -> Option<Plain> {
-        self.done
+        if self.refused { None } else { self.done }
     }
 
     /// Puts a value where the walk is: an item of the open list, the field of the open
@@ -150,8 +153,30 @@ impl ValueVisitor for PlainVisitor {
         }
     }
 
+    /// An empty optional value: the whole value is `null` (`{}` in TOML); a named field is
+    /// not written (an absent key is empty); an item of a list or a field by rank has no form,
+    /// and the value is refused.
     fn none(&mut self) {
-        self.put(Plain::Null);
+        match self.open.last_mut() {
+            None => self.put(Plain::Null),
+            Some(Open::Composite {
+                desc,
+                variant,
+                next,
+                ..
+            }) => {
+                let (kind, wrapper) = match variant {
+                    Some(variant) => (variant.kind, variant.is_wrapper()),
+                    None => (desc.kind, desc.is_wrapper()),
+                };
+                if matches!(kind, TypeKind::Struct) && !wrapper {
+                    *next = None;
+                } else {
+                    self.refused = true;
+                }
+            }
+            Some(Open::List(_)) => self.refused = true,
+        }
     }
 
     fn bool(&mut self, value: bool) {
@@ -331,6 +356,39 @@ mod tests {
         assert!(large.contains('e'), "{large}");
         assert_eq!(large.parse::<f64>().ok(), Some(1e300));
         assert_eq!(float(-2.5, 64), "-2.5");
+    }
+
+    /// A structure with an optional field, and a list of optional values: forms no setting
+    /// holds today (§3.3), which the writer still keeps right.
+    #[derive(Clone, PartialEq, Debug, Default, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.optional_fields")]
+    struct OptionalFields {
+        width: Option<f32>,
+        height: f32,
+    }
+
+    #[test]
+    fn an_empty_optional_field_is_not_written_and_an_empty_item_is_refused() {
+        use t3dd_reflect::Reflect as _;
+        let mut visitor = PlainVisitor::default();
+        OptionalFields {
+            width: None,
+            height: 2.0,
+        }
+        .visit(&mut visitor);
+        assert_eq!(
+            visitor.finish(),
+            Some(Plain::Table(vec![(
+                String::from("height"),
+                Plain::Float(2.0, 32)
+            )]))
+        );
+        let mut visitor = PlainVisitor::default();
+        vec![Some(1.0_f32), None].visit(&mut visitor);
+        assert_eq!(visitor.finish(), None);
+        let mut visitor = PlainVisitor::default();
+        Option::<f32>::None.visit(&mut visitor);
+        assert_eq!(visitor.finish(), Some(Plain::Null));
     }
 
     #[test]

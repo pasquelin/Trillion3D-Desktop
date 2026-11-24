@@ -7,13 +7,12 @@ use t3dd_reflect::TextSpan;
 
 use crate::codes;
 use crate::file::json::{self, JsonKind};
-use crate::file::meaning::ValueReader;
 use crate::file::text::json_string;
-use crate::file::{FORMAT, FormatCheck, LineIndex, SettingsFileError, check_format};
+use crate::file::{
+    FORMAT, FileLimits, FormatCheck, LineIndex, SettingsFileError, check_format, newer_format_in,
+    without_byte_order_mark,
+};
 use crate::index::{DeclIndex, Lookup};
-
-/// The objects of the file around a value: the file, then `values` or `select`.
-const SECTION_DEPTH: usize = 2;
 
 /// An entry renamed.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -54,14 +53,14 @@ impl MigrationReport {
         });
     }
 
-    /// Records the entry `name`, written as `value`, under the current names of `index`;
-    /// gives the name it keeps, or `None` when it is dropped. `seen` holds the names already
-    /// kept in the same table.
+    /// Records the entry `name` under the current names of `index`; gives the name it keeps,
+    /// or `None` when it is to be dropped: the caller then records it, with the text of its
+    /// value, made only on that path (`drop_entry`). `seen` holds the names already kept in
+    /// the same table.
     pub(crate) fn record(
         &mut self,
         index: &DeclIndex,
         name: &str,
-        value: &str,
         seen: &mut Vec<Box<str>>,
     ) -> Option<Box<str>> {
         let kept: Box<str> = match index.lookup(name) {
@@ -69,13 +68,9 @@ impl MigrationReport {
                 Box::from(if renamed { index.name(key) } else { name })
             }
             Lookup::ModuleAbsent(_) => Box::from(name),
-            Lookup::Unknown => {
-                self.drop_entry(name, value);
-                return None;
-            }
+            Lookup::Unknown => return None,
         };
         if seen.contains(&kept) {
-            self.drop_entry(name, value);
             return None;
         }
         if &*kept == name {
@@ -92,18 +87,30 @@ impl MigrationReport {
 }
 
 /// Migrates the file of the player `text`: the same layout as the writer's, the values as
-/// they were written. A file of a newer engine is refused, a text that is not JSON too.
+/// they were written. A file of a newer engine is refused, a text that is not JSON or past the
+/// limits of a file too. What a second object `values` or `select` held is dropped, with each
+/// of its entries in the report; any other object written twice is dropped whole, reported.
 pub fn migrate_player_file(
     text: &str,
     index: &DeclIndex,
+    limits: &FileLimits,
 ) -> Result<(String, MigrationReport), SettingsFileError> {
+    let text = without_byte_order_mark(text);
+    if newer_format_in(text) {
+        return Err(SettingsFileError::VersionTooNew);
+    }
     // The lines are counted only for an error; a value is copied by its bytes.
     let invalid = |span: TextSpan, message: &'static str| {
         SettingsFileError::Invalid(LineIndex::new(text).error(codes::FILE_INVALID, span, message))
     };
     let slice = |span: TextSpan| text.get(span.start..span.end).unwrap_or("");
-    let depth = SECTION_DEPTH + ValueReader::new(index).max_value_depth();
-    let document = json::parse(text, depth).map_err(|error| {
+    if text.len() > limits.max_bytes {
+        return Err(invalid(
+            TextSpan::NONE,
+            "past the size of a file of settings (setting.file_max_bytes)",
+        ));
+    }
+    let document = json::parse(text, limits.max_depth).map_err(|error| {
         let span = TextSpan {
             start: error.at,
             end: error.at,
@@ -127,6 +134,19 @@ pub fn migrate_player_file(
         };
         let name = document.text(&key_token);
         if key_token.duplicate {
+            // Written twice: what it holds is reported, never lost in silence.
+            if matches!(name, "values" | "select") && value.kind == JsonKind::Object {
+                for entry in document.members(key + 1) {
+                    if let Some(entry_value) = document.tokens.get(entry + 1) {
+                        report.drop_entry(
+                            document.text(&document.tokens[entry]),
+                            slice(entry_value.span),
+                        );
+                    }
+                }
+            } else {
+                report.drop_entry(name, slice(value.span));
+            }
             continue;
         }
         if name == "format" {
@@ -155,12 +175,12 @@ pub fn migrate_player_file(
             let written = slice(entry_value.span);
             let entry_name = document.text(&entry_token);
             let kept = if entry_token.duplicate {
-                report.drop_entry(entry_name, written);
                 None
             } else {
-                report.record(index, entry_name, written, &mut seen)
+                report.record(index, entry_name, &mut seen)
             };
             let Some(kept) = kept else {
+                report.drop_entry(entry_name, written);
                 continue;
             };
             out.push_str(if first { "\n    " } else { ",\n    " });

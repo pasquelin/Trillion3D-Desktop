@@ -7,11 +7,11 @@ use t3dd_base::{
 use t3dd_collections::{ContentHash, NameId, intern};
 use t3dd_math::Vec3;
 use t3dd_reflect::Reflect;
-use t3dd_settings::file::{KeptEntries, parse_player_file};
+use t3dd_settings::file::{FileLimits, KeptEntries, parse_player_file};
 use t3dd_settings::{
     Address, DeclIndex, FactView, FileError, FileLayer, FileOrigin, KeyedSetting, Lookup,
     ParsedSettingsFile, RegistrySettings, SettingChoice, SettingKey, SettingList, SettingValue,
-    Settings, SettingsBuilder, SettingsRegistry,
+    Settings, SettingsBuilder, SettingsRegistry, SourceEntry, SourceSnapshot, ValueOrigin,
 };
 
 /// What a shadow looks like at its edge.
@@ -123,7 +123,7 @@ pub struct LevelSettings {
     /// The profile of the shadows.
     #[setting(default = medium(), machine = none, origin = "reasoning: a test",
               sources = "project, platform, user, session", writer = player,
-              selects = group("shadow_budget"))]
+              selects = group("shadow_budget"), renamed_from = ["render.shadow_tier"])]
     pub shadow_level: NameId,
 }
 
@@ -145,6 +145,10 @@ pub static DIRECTORY: &[KnownModule] = &[KnownModule {
     extra_domains: &[],
     hosts: HostSet::of(&HostKind::ALL),
 }];
+
+/// Where `setting.schema.generate` writes the schema by default, relative to the project.
+#[cfg(feature = "author-files")]
+pub const SCHEMA: &str = ".t3dd/schema/settings.schema.json";
 
 /// The interned name `text`.
 pub fn name(text: &str) -> NameId {
@@ -216,6 +220,7 @@ pub fn player(text: &str, index: &DeclIndex) -> (ParsedSettingsFile, KeptEntries
         origin(FileLayer::User, "user:settings.json", text),
         index,
         &own(),
+        &FileLimits::default(),
     )
 }
 
@@ -271,6 +276,27 @@ impl Draws {
         let bound = u64::try_from(bound.max(1)).unwrap_or(u64::MAX);
         usize::try_from(self.next() % bound).unwrap_or(0)
     }
+}
+
+/// `snapshot` with `values` set, each by name: what a source holds once a command wrote them.
+pub fn snapshot(
+    mut snapshot: SourceSnapshot,
+    index: &DeclIndex,
+    values: &[(&str, SettingValue)],
+) -> SourceSnapshot {
+    for (name, value) in values {
+        let key = setting(index, name);
+        snapshot.values.retain(|(held, _)| *held != key);
+        snapshot.values.push((
+            key,
+            SourceEntry {
+                value: t3dd_settings::EntryValue::Value(value.clone()),
+                origin: ValueOrigin::Code,
+            },
+        ));
+    }
+    snapshot.values.sort_by_key(|(key, _)| *key);
+    snapshot
 }
 
 /// The code, line and column of each error.

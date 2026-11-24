@@ -9,6 +9,20 @@ use crate::file::text::{Plain, float_text};
 /// Writes `text` as a basic string of TOML 1.0: the escapes it shares with JSON only.
 pub(crate) use crate::file::text::json_string as toml_string;
 
+/// Writes a float of TOML: `inf`, `-inf` and `nan` by hand, which TOML holds and the writer
+/// of the shortest text does not define; any other by its shortest text of width `bits`.
+pub(crate) fn toml_float(value: f64, bits: u8, out: &mut String) {
+    if value.is_nan() {
+        out.push_str("nan");
+    } else if value == f64::INFINITY {
+        out.push_str("inf");
+    } else if value == f64::NEG_INFINITY {
+        out.push_str("-inf");
+    } else {
+        float_text(value, bits, out);
+    }
+}
+
 /// Writes a key of TOML 1.0: bare when it is made of ASCII letters, digits, `_` and `-`
 /// only, quoted otherwise (a setting name, with its dots, is always quoted).
 fn toml_key(key: &str, out: &mut String) {
@@ -41,7 +55,7 @@ pub(crate) fn toml_value(value: &Plain, out: &mut String) {
                 let _ = write!(out, "\"{value}\"");
             }
         },
-        Plain::Float(value, bits) => float_text(*value, *bits, out),
+        Plain::Float(value, bits) => toml_float(*value, *bits, out),
         Plain::Text(text) => toml_string(text, out),
         Plain::List(items) => {
             out.push('[');
@@ -83,6 +97,14 @@ mod tests {
     fn texts_are_escaped_by_the_escapes_of_1_0() {
         let text = Plain::Text(String::from("a\"b\\c\n\u{1}\u{1b}\u{7f}é"));
         assert_eq!(toml(&text), "\"a\\\"b\\\\c\\n\\u0001\\u001B\\u007Fé\"");
+    }
+
+    #[test]
+    fn floats_that_are_not_finite_are_written_by_hand() {
+        assert_eq!(toml(&Plain::Float(f64::INFINITY, 64)), "inf");
+        assert_eq!(toml(&Plain::Float(f64::NEG_INFINITY, 64)), "-inf");
+        assert_eq!(toml(&Plain::Float(f64::NAN, 64)), "nan");
+        assert_eq!(toml(&Plain::Float(0.5, 64)), "0.5");
     }
 
     #[test]

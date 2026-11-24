@@ -4,7 +4,10 @@
 use crate::common::{effective, errors_at, index, key, origin, own, project, registry, setting};
 use t3dd_base::{ColorSpace, Rate};
 use t3dd_settings::file::parse_settings_file;
-use t3dd_settings::{Address, EntryValue, FileLayer, FilePosition, SettingValue, codes};
+use t3dd_settings::{
+    Address, ConditionTest, EntryValue, FactValue, FileCondition, FileLayer, FileLimit,
+    FilePosition, SettingValue, codes,
+};
 
 /// A file of the project that sets every form a setting takes.
 pub const PROJECT: &str = r#"format = "t3dd.settings.v1"
@@ -28,6 +31,7 @@ pub const PROJECT: &str = r#"format = "t3dd.settings.v1"
 [profiles.shadow_budget.small]
 "shadow.cascades" = 2
 "shadow.distance" = 60.0
+"shadow.bias.sun" = 5
 
 [profiles.shadow_budget.medium]
 "shadow.cascades" = 4
@@ -85,6 +89,18 @@ fn author_file_reads_every_form() {
     assert_eq!(
         effective(&registry, "shadow.bias.spot", common),
         SettingValue::Unsigned(7)
+    );
+    assert_eq!(
+        effective(&registry, "shadow.splits", common),
+        SettingValue::List(Box::new([
+            SettingValue::Float(0.25),
+            SettingValue::Float(0.5)
+        ]))
+    );
+    // The profile chosen gives what `[values]` does not set.
+    assert_eq!(
+        effective(&registry, "shadow.bias.sun", common),
+        SettingValue::Unsigned(5)
     );
     assert_eq!(
         effective(&registry, "shadow.tint_space", common),
@@ -202,10 +218,38 @@ os = "macos"
         &index,
         &own(),
     );
-    assert_eq!(parsed.conditions.len(), 2);
-    assert_eq!(parsed.limits.len(), 2);
-    assert_eq!(parsed.limits[0].max, Some(SettingValue::Unsigned(4096)));
-    // A limit beyond the bounds of its setting is refused at its place.
+    assert_eq!(
+        parsed.conditions,
+        [
+            FileCondition {
+                fact: Box::from("os"),
+                test: ConditionTest::Equals(FactValue::Text(Box::from("macos"))),
+                at: FilePosition { line: 4, column: 1 },
+            },
+            FileCondition {
+                fact: Box::from("memory.allowed_bytes"),
+                test: ConditionTest::Within {
+                    min: None,
+                    max: Some(17_179_869_184.0),
+                },
+                at: FilePosition { line: 5, column: 1 },
+            },
+        ]
+    );
+    // A limit beyond the bounds of its setting is refused at its place, and whole: never half
+    // applied.
+    assert_eq!(
+        parsed.limits,
+        [FileLimit {
+            key: setting(&index, "shadow.atlas_size"),
+            min: None,
+            max: Some(SettingValue::Unsigned(4096)),
+            at: FilePosition {
+                line: 11,
+                column: 1
+            },
+        }]
+    );
     assert_eq!(
         errors_at(&parsed.errors),
         [(String::from("setting.out_of_range"), 12, 38)]

@@ -11,11 +11,13 @@ use toml_edit::{ArrayOfTables, Document, DocumentMut, Item, Key, Table, TableLik
 use crate::codes;
 use crate::fact::FactValue;
 use crate::file::meaning::{AUTO, EventSink, ValueReader, ValueSyntax};
+use crate::file::merge::MergeConflict;
 use crate::file::migrate::MigrationReport;
-use crate::file::text::{FLOAT_64_BITS, float_text};
-use crate::file::toml_text::toml_value;
+use crate::file::text::FLOAT_64_BITS;
+use crate::file::toml_text::{toml_float, toml_value};
 use crate::file::{
-    FORMAT, FormatCheck, LineIndex, SettingsFileError, check_format, unknown_name_message,
+    EXACT_FLOAT_INTEGER, FORMAT, FormatCheck, LineIndex, SettingsFileError, check_format,
+    unknown_name_message,
 };
 use crate::index::{DeclIndex, Lookup, SettingKey};
 use crate::own::RegistrySettings;
@@ -61,8 +63,6 @@ pub(crate) const CONFLICT_BASE: &str = "base";
 pub(crate) const CONFLICT_OURS: &str = "ours";
 /// See `CONFLICT_SECTION`.
 pub(crate) const CONFLICT_THEIRS: &str = "theirs";
-/// The greatest integer a float of 64 bits holds exactly: 2⁵³.
-const EXACT_FLOAT_INTEGER: u64 = 1 << f64::MANTISSA_DIGITS;
 /// The prefix of the directive of the schema, on the first line of a file the engine creates.
 const SCHEMA_DIRECTIVE: &str = "#:schema ";
 
@@ -300,11 +300,13 @@ impl AuthorReading<'_, '_> {
         }
     }
 
-    /// Reads the entries of `table`, but the keys in `skip`, into `out`.
+    /// Reads the entries of `table`, but the keys in `skip`, into `out`. In `[values]`
+    /// (`selectors` false) and `[select]` (true), an entry in the other section is refused.
     fn entries(
         &mut self,
         table: &dyn TableLike,
         skip: &[&str],
+        selectors: Option<bool>,
         out: &mut Vec<FileEntry>,
         kept: &mut Vec<KeptEntry>,
     ) {
@@ -319,6 +321,17 @@ impl AuthorReading<'_, '_> {
             let Some(key) = self.setting(name, span, kept) else {
                 continue;
             };
+            if let Some(selectors) = selectors
+                && self.values.is_selector(key) != selectors
+            {
+                let message = if selectors {
+                    format!("`{name}` is no selector: it goes in [values]")
+                } else {
+                    format!("`{name}` is a selector: its choice goes in [select]")
+                };
+                self.error(codes::FILE_INVALID, span, message);
+                continue;
+            }
             if let Some(value) = self.value(key, node) {
                 out.push(FileEntry {
                     key,
@@ -437,7 +450,13 @@ impl AuthorReading<'_, '_> {
                     None => Vec::new(),
                 };
                 let mut values = Vec::new();
-                self.entries(content, &[EXTENDS, AFTER], &mut values, &mut parsed.kept);
+                self.entries(
+                    content,
+                    &[EXTENDS, AFTER],
+                    None,
+                    &mut values,
+                    &mut parsed.kept,
+                );
                 parsed.profiles.push(ProfileDef {
                     selector,
                     name,
@@ -522,6 +541,23 @@ impl AuthorReading<'_, '_> {
         }
     }
 
+    /// Refuses every key of a table of bounds but `min` and `max`; whether all were.
+    fn only_bounds(&mut self, bounds: &dyn TableLike, fallback: TextSpan) -> bool {
+        let mut clean = true;
+        for (key, _) in bounds.iter() {
+            if key != MIN && key != MAX {
+                let span = self.key_place(bounds, key, fallback);
+                self.error(
+                    codes::FILE_INVALID,
+                    span,
+                    format!("`{key}` is no bound: a bound is `min` or `max`"),
+                );
+                clean = false;
+            }
+        }
+        clean
+    }
+
     /// Reads `[match]`.
     fn conditions(&mut self, node: Node<'_>, parsed: &mut ParsedSettingsFile) {
         let Some(conditions) = table_like(node) else {
@@ -535,14 +571,20 @@ impl AuthorReading<'_, '_> {
             let span = self.key_place(conditions, fact, child.span());
             let test = match table_like(child) {
                 Some(bounds) => {
-                    let min = bounds
-                        .get(MIN)
-                        .and_then(Node::of)
-                        .and_then(|bound| self.bound(bound));
-                    let max = bounds
-                        .get(MAX)
-                        .and_then(Node::of)
-                        .and_then(|bound| self.bound(bound));
+                    // A condition with a bound refused is refused whole: never half applied.
+                    let mut whole = self.only_bounds(bounds, child.span());
+                    let mut bound = |which: &str| match bounds.get(which).and_then(Node::of) {
+                        Some(node) => {
+                            let read = self.bound(node);
+                            whole &= read.is_some();
+                            read
+                        }
+                        None => None,
+                    };
+                    let (min, max) = (bound(MIN), bound(MAX));
+                    if !whole {
+                        continue;
+                    }
                     ConditionTest::Within { min, max }
                 }
                 None => match self.fact_value(child) {
@@ -580,14 +622,31 @@ impl AuthorReading<'_, '_> {
                 );
                 continue;
             };
+            // A limit with a bound refused is refused whole: never half applied.
+            let mut whole = self.only_bounds(bounds, child.span());
             let mut bound = |which: &str| {
                 let node = bounds.get(which).and_then(Node::of)?;
-                match self.value(key, node)? {
-                    EntryValue::Value(value) => Some(value),
-                    EntryValue::Auto => None,
+                if node.as_str() == Some(AUTO) {
+                    self.error(
+                        codes::FILE_INVALID,
+                        node.span(),
+                        "a limit is a value: `auto` is the rule of a default, no bound",
+                    );
+                    whole = false;
+                    return None;
+                }
+                match self.value(key, node) {
+                    Some(EntryValue::Value(value)) => Some(value),
+                    _ => {
+                        whole = false;
+                        None
+                    }
                 }
             };
             let (min, max) = (bound(MIN), bound(MAX));
+            if !whole {
+                continue;
+            }
             parsed.limits.push(FileLimit {
                 key,
                 min,
@@ -633,8 +692,8 @@ pub fn parse_settings_file(
             return parsed;
         }
     };
-    let mut values = ValueReader::new(index);
-    let max_depth = values.max_value_depth() + LIMIT_DEPTH;
+    let values = ValueReader::new(index);
+    let max_depth = index.max_value_depth() + LIMIT_DEPTH;
     let mut reading = AuthorReading {
         lines,
         values,
@@ -687,7 +746,14 @@ pub fn parse_settings_file(
         match name {
             VALUES | SELECT => match table_like(node) {
                 Some(entries) => {
-                    reading.entries(entries, &[], &mut parsed.values, &mut parsed.kept);
+                    let selectors = Some(name == SELECT);
+                    reading.entries(
+                        entries,
+                        &[],
+                        selectors,
+                        &mut parsed.values,
+                        &mut parsed.kept,
+                    );
                 }
                 None => reading.error(codes::FILE_INVALID, span, format!("`{name}` is a table")),
             },
@@ -726,14 +792,19 @@ impl FileSection {
             Self::Profile { selector, name } => vec![PROFILES, selector, name.as_str()],
         }
     }
+
+    /// Its name in a conflict: its tables joined by `.`.
+    fn conflict_section(&self) -> String {
+        self.path().join(".")
+    }
 }
 
 /// One change of a file of the author.
 #[derive(Clone, PartialEq, Debug)]
 pub enum FileEdit {
     /// Sets the entry of `key`, in place when the section holds it already (under its name or
-    /// a former one), at the end of the section otherwise. In `values` or `select`, a conflict
-    /// a merge kept on that name is settled and removed.
+    /// a former one), at the end of the section otherwise. Like every edit, it settles the
+    /// conflicts a merge kept on what it writes.
     Set {
         /// The section.
         section: FileSection,
@@ -845,8 +916,23 @@ pub(crate) fn table_at<'d, S: AsRef<str>>(
     Some(at)
 }
 
-/// The key under which `table` holds the entry of `key`: its name or a former one.
+/// Whether `key` has former names: only then is a table searched for them.
+fn has_former_names(index: &DeclIndex, key: SettingKey) -> bool {
+    index
+        .decl(key)
+        .is_some_and(|decl| !decl.renamed_from.is_empty())
+}
+
+/// The key under which `table` holds the entry of `key`: its name, found at once, or a former
+/// one, searched only for a setting that has some.
 fn held_name(table: &Table, index: &DeclIndex, key: SettingKey) -> Option<String> {
+    let name = index.name(key);
+    if table.contains_key(name) {
+        return Some(String::from(name));
+    }
+    if !has_former_names(index, key) {
+        return None;
+    }
     table
         .iter()
         .map(|(name, _)| name)
@@ -854,11 +940,52 @@ fn held_name(table: &Table, index: &DeclIndex, key: SettingKey) -> Option<String
         .map(String::from)
 }
 
-/// Removes from `table` the entries of `key`, under any of its names.
-fn remove_held(table: &mut Table, index: &DeclIndex, key: SettingKey) {
-    table.retain(
-        |name, _| !matches!(index.lookup(name), Lookup::Found { key: found, .. } if found == key),
-    );
+/// Removes from `table` the entries of `key`, under any of its names; gives the names removed.
+fn remove_held(table: &mut Table, index: &DeclIndex, key: SettingKey) -> Vec<String> {
+    let mut removed = Vec::new();
+    if !has_former_names(index, key) {
+        let name = index.name(key);
+        if table.remove(name).is_some() {
+            removed.push(String::from(name));
+        }
+        return removed;
+    }
+    table.retain(|name, _| {
+        let held = matches!(index.lookup(name), Lookup::Found { key: found, .. } if found == key);
+        if held {
+            removed.push(String::from(name));
+        }
+        !held
+    });
+    removed
+}
+
+/// The table of the section `path`, created when `create`. A section written as an inline
+/// table (`values = { … }`) is refused by name: it reads, but an edit keeps a table.
+fn section_table<'d>(
+    document: &'d mut DocumentMut,
+    path: &[&str],
+    create: bool,
+) -> Result<Option<&'d mut Table>, SettingsFileError> {
+    let mut at: &Table = document.as_table();
+    for (rank, part) in path.iter().enumerate() {
+        match at.get(part) {
+            None => break,
+            Some(Item::Table(inner)) => at = inner,
+            Some(_) => {
+                let section = path[..=rank].join(".");
+                return Err(SettingsFileError::Invalid(FileError {
+                    code: codes::FILE_INVALID,
+                    at: Default::default(),
+                    message: format!(
+                        "the section `{section}` is written inline (`{part} = {{ … }}`): write it as a table [{section}] to edit it"
+                    )
+                    .into_boxed_str(),
+                }));
+            }
+        }
+    }
+    Ok(table_at(document.as_table_mut(), path, create))
 }
 
 /// Puts `value` under `name` in `table`, keeping the place, the spaces and the comment of the
@@ -877,21 +1004,28 @@ pub(crate) fn put_value(table: &mut Table, name: &str, mut value: Value) {
     }
 }
 
-/// Removes the conflicts a merge kept on `name` in `section`.
-fn settle_conflicts(document: &mut DocumentMut, section: &str, name: &str) {
+/// Removes the conflicts a merge kept in `section` on one of `names`, or on any name when
+/// `names` is `None` (a whole profile removed).
+fn settle_conflicts(document: &mut DocumentMut, section: &str, names: Option<&[&str]>) {
     let Some(Item::ArrayOfTables(conflicts)) = document.get_mut(MERGE_CONFLICT) else {
         return;
     };
     conflicts.retain(|conflict| {
         let field = |key| conflict.get(key).and_then(Item::as_str);
-        !(field(CONFLICT_SECTION) == Some(section) && field(CONFLICT_NAME) == Some(name))
+        let named = match (names, field(CONFLICT_NAME)) {
+            (None, _) => true,
+            (Some(names), Some(name)) => names.contains(&name),
+            (Some(_), None) => false,
+        };
+        !(field(CONFLICT_SECTION) == Some(section) && named)
     });
     if conflicts.is_empty() {
         document.remove(MERGE_CONFLICT);
     }
 }
 
-/// Applies `edit` to `document`.
+/// Applies `edit` to `document`, and settles the conflicts kept on what it writes
+/// (amendment 14, point 3).
 fn apply(
     document: &mut DocumentMut,
     edit: &FileEdit,
@@ -906,23 +1040,21 @@ fn apply(
         } => {
             let value = toml_of(values, *key, value)?;
             let path = section.path();
-            let table = table_at(document.as_table_mut(), &path, true)
-                .ok_or_else(|| value_error(index, *key))?;
+            let table =
+                section_table(document, &path, true)?.ok_or_else(|| value_error(index, *key))?;
             let name =
                 held_name(table, index, *key).unwrap_or_else(|| String::from(index.name(*key)));
             put_value(table, &name, value);
-            if matches!(section, FileSection::Values | FileSection::Select) {
-                let section = path.join(".");
-                settle_conflicts(document, &section, &name);
-                if name != index.name(*key) {
-                    settle_conflicts(document, &section, index.name(*key));
-                }
-            }
+            let names = [name.as_str(), index.name(*key)];
+            settle_conflicts(document, &section.conflict_section(), Some(&names));
         }
         FileEdit::Remove { section, key } => {
-            if let Some(table) = table_at(document.as_table_mut(), &section.path(), false) {
-                remove_held(table, index, *key);
+            let mut names = vec![String::from(index.name(*key))];
+            if let Some(table) = section_table(document, &section.path(), false)? {
+                names.extend(remove_held(table, index, *key));
             }
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            settle_conflicts(document, &section.conflict_section(), Some(&names));
         }
         FileEdit::SetLimit { key, min, max } => {
             let mut bounds = toml_edit::InlineTable::new();
@@ -932,16 +1064,21 @@ fn apply(
                     bounds.insert(which, bound);
                 }
             }
-            let table = table_at(document.as_table_mut(), &[LIMITS], true)
+            let table = section_table(document, &[LIMITS], true)?
                 .ok_or_else(|| value_error(index, *key))?;
             let name =
                 held_name(table, index, *key).unwrap_or_else(|| String::from(index.name(*key)));
             put_value(table, &name, Value::InlineTable(bounds));
+            let names = [name.as_str(), index.name(*key)];
+            settle_conflicts(document, LIMITS, Some(&names));
         }
         FileEdit::RemoveLimit { key } => {
-            if let Some(table) = table_at(document.as_table_mut(), &[LIMITS], false) {
-                remove_held(table, index, *key);
+            let mut names = vec![String::from(index.name(*key))];
+            if let Some(table) = section_table(document, &[LIMITS], false)? {
+                names.extend(remove_held(table, index, *key));
             }
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            settle_conflicts(document, LIMITS, Some(&names));
         }
         FileEdit::SetCondition { fact, test } => {
             let value = match test {
@@ -957,23 +1094,26 @@ fn apply(
                     Value::InlineTable(bounds)
                 }
             };
-            let table = table_at(document.as_table_mut(), &[MATCH], true)
+            let table = section_table(document, &[MATCH], true)?
                 .ok_or_else(|| SettingsFileError::Value { name: fact.clone() })?;
             put_value(table, fact, value);
+            settle_conflicts(document, MATCH, Some(&[fact]));
         }
         FileEdit::RemoveCondition { fact } => {
-            if let Some(table) = table_at(document.as_table_mut(), &[MATCH], false) {
+            if let Some(table) = section_table(document, &[MATCH], false)? {
                 table.remove(fact);
             }
+            settle_conflicts(document, MATCH, Some(&[fact]));
         }
         FileEdit::SetOrder { order } => {
             let list: toml_edit::Array = order.iter().map(|name| name.as_str()).collect();
-            let table = table_at(document.as_table_mut(), &[PLATFORMS], true).ok_or_else(|| {
+            let table = section_table(document, &[PLATFORMS], true)?.ok_or_else(|| {
                 SettingsFileError::Value {
                     name: Box::from(PLATFORMS),
                 }
             })?;
             put_value(table, ORDER, Value::Array(list));
+            settle_conflicts(document, PLATFORMS, Some(&[ORDER]));
         }
         FileEdit::SetProfileLinks {
             selector,
@@ -982,11 +1122,10 @@ fn apply(
             after,
         } => {
             let path = [PROFILES, &**selector, name.as_str()];
-            let table = table_at(document.as_table_mut(), &path, true).ok_or_else(|| {
-                SettingsFileError::Value {
+            let table =
+                section_table(document, &path, true)?.ok_or_else(|| SettingsFileError::Value {
                     name: selector.clone(),
-                }
-            })?;
+                })?;
             match extends {
                 Some(parent) => put_value(table, EXTENDS, Value::from(parent.as_str())),
                 None => {
@@ -999,12 +1138,14 @@ fn apply(
                 let list: toml_edit::Array = after.iter().map(|name| name.as_str()).collect();
                 put_value(table, AFTER, Value::Array(list));
             }
+            settle_conflicts(document, &path.join("."), Some(&[EXTENDS, AFTER]));
         }
         FileEdit::RemoveProfile { selector, name } => {
-            if let Some(table) = table_at(document.as_table_mut(), &[PROFILES, &**selector], false)
-            {
+            if let Some(table) = section_table(document, &[PROFILES, &**selector], false)? {
                 table.remove(name.as_str());
             }
+            let section = [PROFILES, &**selector, name.as_str()].join(".");
+            settle_conflicts(document, &section, None);
         }
     }
     Ok(())
@@ -1021,16 +1162,16 @@ fn fact_toml(value: &FactValue) -> Option<Value> {
     })
 }
 
-/// A number in TOML: its shortest text.
+/// A number in TOML: its shortest text; `inf`, `-inf` and `nan` written by hand.
 fn number_toml(number: f64) -> Value {
     let mut text = String::new();
-    float_text(number, FLOAT_64_BITS, &mut text);
+    toml_float(number, FLOAT_64_BITS, &mut text);
     text.parse::<Value>()
         .unwrap_or_else(|_| Value::from(number))
 }
 
 /// Parses `text` for an edit, refusing a file of a newer engine.
-fn editable(text: &str) -> Result<DocumentMut, SettingsFileError> {
+pub(crate) fn editable(text: &str) -> Result<DocumentMut, SettingsFileError> {
     let document = Document::parse(text).map_err(|error| {
         let lines = LineIndex::new(text);
         SettingsFileError::Invalid(lines.error(
@@ -1110,53 +1251,24 @@ fn sort_name<'i>(index: &'i DeclIndex, edit: &'i FileEdit) -> &'i str {
     }
 }
 
-/// The path of the directive of the schema for a file at `file`, a path relative to the
-/// project: `../.t3dd/schema/settings.schema.json` for `settings/project.toml`.
-pub fn schema_directive(file: &str) -> String {
+/// The path of the directive of the schema for a file at `file`, both paths relative to the
+/// project: `../.t3dd/schema/settings.schema.json` for `settings/project.toml` and the schema
+/// at `.t3dd/schema/settings.schema.json`, where `setting.schema.generate {path?}` writes it.
+pub fn schema_directive(file: &str, schema: &str) -> String {
     let depth = file.trim_matches('/').matches('/').count();
     let mut path = "../".repeat(depth);
-    path.push_str(SCHEMA_FILE);
+    path.push_str(schema.trim_start_matches('/'));
     path
-}
-
-/// The schema of the settings, in the project (`setting.schema.generate`).
-const SCHEMA_FILE: &str = ".t3dd/schema/settings.schema.json";
-
-/// A conflict a merge kept in the file (`[[merge_conflict]]`, DEC-188).
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct MergeConflictEntry {
-    /// The section: `values`, `select`, `profiles.<selector>.<name>`…
-    pub section: Box<str>,
-    /// The name of the entry.
-    pub name: Box<str>,
-    /// The text of the value in the common version, absent there when `None`.
-    pub base: Option<Box<str>>,
-    /// The text of our value, kept in the file.
-    pub ours: Option<Box<str>>,
-    /// The text of their value.
-    pub theirs: Option<Box<str>>,
 }
 
 /// The conflicts a merge kept in the file `text`: `setting.file.check` lists them, the CI
 /// (`setting.strict_files`) refuses a file that keeps one.
-pub fn merge_conflicts(text: &str) -> Result<Vec<MergeConflictEntry>, SettingsFileError> {
+pub fn merge_conflicts(text: &str) -> Result<Vec<MergeConflict>, SettingsFileError> {
     let document = editable(text)?;
     let Some(Item::ArrayOfTables(conflicts)) = document.get(MERGE_CONFLICT) else {
         return Ok(Vec::new());
     };
-    Ok(conflicts
-        .iter()
-        .map(|conflict| {
-            let field = |key| conflict.get(key).and_then(Item::as_str).map(Box::from);
-            MergeConflictEntry {
-                section: field(CONFLICT_SECTION).unwrap_or_default(),
-                name: field(CONFLICT_NAME).unwrap_or_default(),
-                base: field(CONFLICT_BASE),
-                ours: field(CONFLICT_OURS),
-                theirs: field(CONFLICT_THEIRS),
-            }
-        })
-        .collect())
+    Ok(conflicts.iter().map(MergeConflict::of_table).collect())
 }
 
 /// Migrates the file of the author `text`, in place: each entry under a former name renamed
@@ -1173,6 +1285,22 @@ pub fn migrate_settings_file(
         let mut current = Value::from(FORMAT);
         *current.decor_mut() = format.decor().clone();
         *format = current;
+    } else {
+        // An old file without its format: the format first, the other keys of the root after.
+        let root = document.as_table_mut();
+        let others: Vec<(Key, Item)> = root
+            .iter()
+            .filter(|(_, item)| item.is_value())
+            .filter_map(|(name, item)| Some((root.key(name)?.clone(), item.clone())))
+            .collect();
+        for (key, _) in &others {
+            root.remove(key.get());
+        }
+        root.remove(FORMAT_KEY);
+        root.insert(FORMAT_KEY, toml_edit::value(FORMAT));
+        for (key, item) in others {
+            root.entry_format(&key).or_insert(item);
+        }
     }
     let root = document.as_table_mut();
     for section in [VALUES, SELECT, LIMITS] {
@@ -1181,6 +1309,7 @@ pub fn migrate_settings_file(
         }
     }
     if let Some(selectors) = root.get_mut(PROFILES).and_then(Item::as_table_like_mut) {
+        rename_selectors(selectors, index, &mut report);
         for (_, by_name) in selectors.iter_mut() {
             let Some(profiles) = by_name.as_table_like_mut() else {
                 continue;
@@ -1217,8 +1346,18 @@ fn migrate_table(
             table.entry_format(&key).or_insert(item);
             continue;
         }
-        let written = item.to_string();
-        let Some(kept) = report.record(index, name, written.trim(), &mut seen) else {
+        let Some(kept) = report.record(index, name, &mut seen) else {
+            // The text of the value, without its spaces and comments, only for what is
+            // dropped.
+            let written = match &item {
+                Item::Value(value) => {
+                    let mut bare = value.clone();
+                    bare.decor_mut().clear();
+                    bare.to_string()
+                }
+                other => other.to_string(),
+            };
+            report.drop_entry(name, written.trim());
             continue;
         };
         if &*kept == name {
@@ -1230,19 +1369,60 @@ fn migrate_table(
     }
 }
 
+/// Renames, at their place, the tables `[profiles."<former name>"]` of a selector renamed
+/// (amendment 14, point 5).
+fn rename_selectors(
+    selectors: &mut dyn TableLike,
+    index: &DeclIndex,
+    report: &mut MigrationReport,
+) {
+    let renamed = |name: &str| match index.lookup(name) {
+        Lookup::Found { key, renamed: true }
+            if index.decl(key).is_some_and(|decl| decl.selects.is_some()) =>
+        {
+            Some(index.name(key))
+        }
+        _ => None,
+    };
+    if !selectors.iter().any(|(name, _)| renamed(name).is_some()) {
+        return;
+    }
+    let entries: Vec<(Key, Item)> = selectors
+        .iter()
+        .filter_map(|(name, item)| Some((selectors.key(name)?.clone(), item.clone())))
+        .collect();
+    selectors.clear();
+    for (key, item) in entries {
+        match renamed(key.get()) {
+            Some(current) if !selectors.contains_key(current) => {
+                report.renamed.push(crate::file::migrate::RenamedEntry {
+                    from: Box::from(key.get()),
+                    to: Box::from(current),
+                });
+                let fresh = Key::new(current).with_leaf_decor(key.leaf_decor().clone());
+                selectors.entry_format(&fresh).or_insert(item);
+            }
+            _ => {
+                selectors.entry_format(&key).or_insert(item);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn the_directive_climbs_to_the_project() {
+        let schema = ".t3dd/schema/settings.schema.json";
         assert_eq!(
-            schema_directive("settings/project.toml"),
+            schema_directive("settings/project.toml", schema),
             "../.t3dd/schema/settings.schema.json"
         );
         assert_eq!(
-            schema_directive("settings/platforms/small.toml"),
-            "../../.t3dd/schema/settings.schema.json"
+            schema_directive("settings/platforms/small.toml", "schemas/settings.json"),
+            "../../schemas/settings.json"
         );
     }
 

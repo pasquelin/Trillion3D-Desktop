@@ -28,6 +28,10 @@ pub(crate) enum JsonKind {
     Bool(bool),
     /// `null`.
     Null,
+    /// A number past the integers of 64 bits or the range of the floats of 64 bits: valid
+    /// JSON (RFC 8259 §6), which no setting holds. Its entry alone is refused, kept as
+    /// written.
+    OutOfRange,
 }
 
 /// One token.
@@ -66,6 +70,16 @@ impl JsonDocument {
     /// The text of a key or a string token.
     pub(crate) fn text(&self, token: &JsonToken) -> &str {
         self.texts.get(token.text.0..token.text.1).unwrap_or("")
+    }
+
+    /// The first number out of range in the value at `index`, by its span.
+    pub(crate) fn out_of_range(&self, index: usize) -> Option<TextSpan> {
+        let end = self.tokens.get(index)?.end;
+        self.tokens
+            .get(index..end)?
+            .iter()
+            .find(|token| token.kind == JsonKind::OutOfRange)
+            .map(|token| token.span)
     }
 
     /// The members of the object at `index`: the index of each key, its value right after.
@@ -114,6 +128,9 @@ impl JsonDocument {
                 JsonKind::Float(value) => out(ValueEvent::Float(value), span),
                 JsonKind::Bool(value) => out(ValueEvent::Bool(value), span),
                 JsonKind::Null => out(ValueEvent::Null, span),
+                // A caller refuses such a value before it reads it (`out_of_range`); given
+                // anyway, the reader refuses a float that is not finite.
+                JsonKind::OutOfRange => out(ValueEvent::Float(f64::INFINITY), span),
             }
             at += 1;
         }
@@ -386,14 +403,13 @@ fn read_number(text: &str, at: &mut usize) -> Result<JsonKind, JsonSyntaxError> 
         if let Ok(value) = text.parse::<i64>() {
             return Ok(JsonKind::Int(value));
         }
-        return text
+        return Ok(text
             .parse::<u64>()
-            .map(JsonKind::Unsigned)
-            .map_err(|_| fail(start, "an integer past 64 bits"));
+            .map_or(JsonKind::OutOfRange, JsonKind::Unsigned));
     }
     match text.parse::<f64>() {
         Ok(value) if value.is_finite() => Ok(JsonKind::Float(value)),
-        _ => Err(fail(start, "a number past the floats of 64 bits")),
+        _ => Ok(JsonKind::OutOfRange),
     }
 }
 
@@ -573,7 +589,6 @@ mod tests {
             ("[1] x", 4),
             ("{\"a\" 1}", 5),
             ("\"\\ud800\"", 1),
-            ("18446744073709551616", 0),
             ("// no comment", 0),
             ("[}", 1),
             ("", 0),
@@ -583,6 +598,26 @@ mod tests {
                 Err(error) => assert_eq!(error.at, at, "{text:?}: {error:?}"),
             }
         }
+    }
+
+    #[test]
+    fn numbers_past_the_limits_are_tokens_out_of_range() {
+        for text in [
+            "18446744073709551616",
+            "-9223372036854775809",
+            "1e400",
+            "-1e400",
+        ] {
+            assert_eq!(kinds(text), [JsonKind::OutOfRange], "{text}");
+        }
+        let Ok(document) = parse("[1, 1e400]", DEEP) else {
+            panic!("a list");
+        };
+        assert_eq!(
+            document.out_of_range(0),
+            Some(TextSpan { start: 4, end: 9 })
+        );
+        assert_eq!(document.out_of_range(1), None);
     }
 
     #[test]

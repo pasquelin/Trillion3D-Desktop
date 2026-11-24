@@ -1,12 +1,18 @@
 //! Reading the file of the player, in JSON, and the command line (`docs/design/reglages.md`
 //! §3.11, §3.12, §14 lot L3); and no text, of either syntax, makes a reader panic.
 
-use crate::common::{Draws, errors_at, index, own, player, setting};
-use t3dd_base::Rate;
-use t3dd_settings::file::{
-    KeptReason, SettingsFileFormat, read_command_line, settings_file_format, write_player_file,
+use crate::common::{
+    Draws, effective, errors_at, index, key, name, origin, own, player, registry, snapshot,
 };
-use t3dd_settings::{EntryValue, SettingValue, SourceSnapshot, codes, prepare_source};
+use t3dd_base::{ColorSpace, Rate};
+use t3dd_settings::file::{
+    FileLimits, KeptReason, SettingsFileFormat, parse_player_file, read_command_line,
+    settings_file_format, write_player_file,
+};
+use t3dd_settings::{
+    Address, EntryValue, FileLayer, SettingType, SettingValue, SourceSnapshot, codes,
+    prepare_source,
+};
 
 /// A valid file of the player.
 const PLAYER: &str = r#"{
@@ -37,14 +43,32 @@ fn player_file_reads_every_form() {
     assert_eq!(parsed.values.len(), 10);
     assert!(kept.entries().is_empty());
     assert_eq!(kept.meta(), Some("{\"game_version\": \"1.2.0\"}"));
-    let refresh = setting(&index, "shadow.refresh_rate");
-    assert!(
-        parsed
-            .values
-            .iter()
-            .any(|entry| entry.key == refresh
-                && entry.value == EntryValue::Value(SettingValue::Empty))
-    );
+    // Each value, as the registry runs it.
+    let registry = registry(vec![parsed]);
+    let common = Address::Common;
+    for (name, value) in [
+        ("shadow.cascades", SettingValue::Unsigned(3)),
+        ("shadow.distance", SettingValue::Float(80.5)),
+        ("shadow.edge_filter", SettingValue::Choice(0)),
+        ("shadow.refresh_rate", SettingValue::Empty),
+        (
+            "shadow.splits",
+            SettingValue::List(Box::new([SettingValue::Float(0.5)])),
+        ),
+        (
+            "shadow.label",
+            SettingValue::Text(Box::from("ünïcode \"quoted\"")),
+        ),
+        ("shadow.tint", SettingValue::Vector([1.0, 0.5, 0.25, 0.0])),
+        (
+            "shadow.tint_space",
+            SettingType::to_value(&ColorSpace::Named(key("studio_log"))),
+        ),
+        ("shadow.bias.sun", SettingValue::Unsigned(9)),
+        ("render.shadow_level", SettingValue::Name(name("small"))),
+    ] {
+        assert_eq!(effective(&registry, name, common), value, "{name}");
+    }
 }
 
 #[test]
@@ -91,27 +115,65 @@ fn player_file_duplicate_key_refused() {
 #[test]
 fn player_file_depth_within_schema() {
     let index = index();
-    // The deepest form a setting of these sets holds reads.
-    let (parsed, _) = player(PLAYER, &index);
-    assert!(parsed.errors.is_empty());
-    // Past it, whatever the text, the reader stops at the first bracket too deep.
-    for depth in [8, 64, 100_000] {
-        let text = format!(
-            "{{\"format\": \"t3dd.settings.v1\", \"values\": {{\"shadow.tint\": {}{}}}}}",
+    // The file itself and `values` are two levels: four lists reach a limit of six.
+    let limits = FileLimits {
+        max_depth: 6,
+        ..FileLimits::default()
+    };
+    let nested = |depth: usize| {
+        format!(
+            "{{\"format\": \"t3dd.settings.v1\", \"values\": {{\"shadow.tint\": {}1{}, \"shadow.cascades\": 2}}}}",
             "[".repeat(depth),
             "]".repeat(depth)
-        );
-        let (parsed, _) = player(&text, &index);
-        assert_eq!(parsed.errors.len(), 1, "{depth}");
-        assert_eq!(parsed.errors[0].code, codes::FILE_INVALID);
-        let first_bracket = u32::try_from(text.find('[').unwrap_or_default()).unwrap_or(0) + 1;
-        let column = parsed.errors[0].at.column;
-        assert!(
-            column > first_bracket && column < first_bracket + 6,
-            "{column}"
-        );
-        assert!(parsed.values.is_empty());
-    }
+        )
+    };
+    let read = |text: &str, limits: &FileLimits| {
+        parse_player_file(
+            text,
+            origin(FileLayer::User, "user:settings.json", text),
+            &index,
+            &own(),
+            limits,
+        )
+    };
+    // At the limit, the file reads: the value deeper than its setting is refused by the
+    // reflection, alone, and kept; the rest applies.
+    let text = nested(4);
+    let (parsed, kept) = read(&text, &limits);
+    assert!(!parsed.errors.is_empty());
+    assert!(
+        parsed
+            .errors
+            .iter()
+            .all(|error| error.code != codes::FILE_INVALID && error.at.line == 1),
+        "{:?}",
+        parsed.errors
+    );
+    assert_eq!(parsed.errors[0].code, codes::WRONG_TYPE);
+    assert_eq!(parsed.values.len(), 1);
+    assert_eq!(kept.entries().len(), 1);
+    // One level past it, the reader stops at the bracket of too many.
+    let text = nested(5);
+    let (parsed, _) = read(&text, &limits);
+    let first_bracket = u32::try_from(text.find('[').unwrap_or_default()).unwrap_or(0) + 1;
+    assert_eq!(
+        errors_at(&parsed.errors),
+        [(String::from("setting.file_invalid"), 1, first_bracket + 4)]
+    );
+    assert!(parsed.values.is_empty());
+    // Whatever the text, with the limits by default: one error, no stack past them.
+    let text = nested(100_000);
+    let (parsed, _) = read(&text, &FileLimits::default());
+    assert_eq!(parsed.errors.len(), 1);
+    assert_eq!(parsed.errors[0].code, codes::FILE_INVALID);
+    // A file past its size is refused before it is read.
+    let small = FileLimits {
+        max_bytes: 16,
+        ..FileLimits::default()
+    };
+    let (parsed, _) = read(&nested(1), &small);
+    assert_eq!(parsed.errors.len(), 1);
+    assert!(parsed.errors[0].message.contains("setting.file_max_bytes"));
 }
 
 #[test]
@@ -261,7 +323,7 @@ fn player_file_keeps_unapplied_entries() {
             ),
             (
                 String::from("shadow.compiled"),
-                KeptReason::Refused(codes::SOURCE_NOT_ALLOWED)
+                KeptReason::Refused(codes::BUILD_TIME)
             ),
         ]
     );
@@ -290,16 +352,11 @@ fn player_file_keeps_unapplied_entries() {
 "#;
     assert_eq!(written, expected);
     // The player then chooses a distance: the refused value is replaced.
-    let mut snapshot = prepared.snapshot.clone();
-    let distance = setting(&index, "shadow.distance");
-    snapshot.values.push((
-        distance,
-        t3dd_settings::SourceEntry {
-            value: EntryValue::Value(SettingValue::Float(150.0)),
-            origin: t3dd_settings::ValueOrigin::Code,
-        },
-    ));
-    snapshot.values.sort_by_key(|(key, _)| *key);
+    let snapshot = snapshot(
+        prepared.snapshot.clone(),
+        &index,
+        &[("shadow.distance", SettingValue::Float(150.0))],
+    );
     let mut rewritten = String::new();
     if let Err(error) = write_player_file(&index, &snapshot, &kept, &mut rewritten) {
         panic!("the file is written: {error}");
@@ -330,7 +387,8 @@ fn player_file_of_a_newer_engine_is_never_written() {
 /// Mutations of `valid`: letters removed, doubled, swapped for others.
 fn mutations(valid: &str, draws: &mut Draws, count: usize) -> Vec<String> {
     const LETTERS: &[char] = &[
-        '{', '}', '[', ']', '"', ',', ':', '=', '\\', '\n', 'e', '-', '0', '.', 'é', '\u{0}',
+        '{', '}', '[', ']', '"', ',', ':', '=', '\\', '\n', 'e', '-', '0', '.', 'é', '€', '😀',
+        '\u{0}', '\u{feff}',
     ];
     let letters: Vec<char> = valid.chars().collect();
     (0..count)
@@ -355,13 +413,14 @@ fn mutations(valid: &str, draws: &mut Draws, count: usize) -> Vec<String> {
         .collect()
 }
 
-/// Bytes drawn at random, read as text where they are UTF-8.
+/// Bytes drawn at random, any of the 256, read as text where they are UTF-8: what is not
+/// becomes the replacement character, of three bytes.
 fn noise(draws: &mut Draws, count: usize) -> Vec<String> {
     (0..count)
         .map(|_| {
             let length = draws.below(64);
             let bytes: Vec<u8> = (0..length)
-                .map(|_| u8::try_from(draws.below(128)).unwrap_or(b'?'))
+                .map(|_| u8::try_from(draws.below(256)).unwrap_or(b'?'))
                 .collect();
             String::from_utf8_lossy(&bytes).into_owned()
         })
@@ -390,11 +449,25 @@ fn parse_never_panics() {
         for error in &parsed.errors {
             assert!(error.at.line <= lines, "{text:?}: {error:?}");
         }
-        // What was read writes, and reads back.
+        // What was read writes, and reads back: every value applied is applied again.
         let prepared = prepare_source(&SourceSnapshot::default(), parsed);
         let mut written = String::new();
         if write_player_file(&index, &prepared.snapshot, &kept, &mut written).is_ok() {
-            let _ = player(&written, &index);
+            let (again, _) = player(&written, &index);
+            let again = prepare_source(&SourceSnapshot::default(), again);
+            // The values, their places in the new text aside.
+            let values = |snapshot: &SourceSnapshot| {
+                snapshot
+                    .values
+                    .iter()
+                    .map(|(key, entry)| (*key, entry.value.clone()))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                values(&again.snapshot),
+                values(&prepared.snapshot),
+                "{text:?}\n{written}"
+            );
         }
     }
 }

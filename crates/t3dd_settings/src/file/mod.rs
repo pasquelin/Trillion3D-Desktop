@@ -48,8 +48,8 @@ use crate::source::{FileError, FilePosition};
 
 #[cfg(feature = "author-files")]
 pub use author::{
-    FileEdit, FileSection, MergeConflictEntry, edit_settings_file, merge_conflicts,
-    migrate_settings_file, new_settings_file, parse_settings_file, schema_directive,
+    FileEdit, FileSection, edit_settings_file, merge_conflicts, migrate_settings_file,
+    new_settings_file, parse_settings_file, schema_directive,
 };
 pub use command_line::{
     ArgumentError, CommandLineRead, SettingsFileArgument, SettingsFileFormat, read_command_line,
@@ -68,6 +68,10 @@ pub use storage::{
 
 /// The identifier of the format of every file of settings, in its first key `format`.
 pub const FORMAT: &str = "t3dd.settings.v1";
+
+/// The greatest integer a float of 64 bits holds exactly, 2⁵³: an integer past it is refused
+/// where a float would hold it.
+const EXACT_FLOAT_INTEGER: u64 = 1 << f64::MANTISSA_DIGITS;
 
 /// The prefix of the identifier, before the number of its version.
 const FORMAT_PREFIX: &str = "t3dd.settings.v";
@@ -155,6 +159,55 @@ impl fmt::Display for SettingsFileError {
 }
 
 impl std::error::Error for SettingsFileError {}
+
+/// The limits of a file of settings read as text (amendment 14, point 9): what a reader
+/// accepts before it reads a value, whatever the text. Their values are the settings
+/// `setting.file_max_depth` and `setting.file_max_bytes`, which the commands declare; these
+/// defaults are theirs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct FileLimits {
+    /// The most objects and lists nested in a file. The depth of each value is the
+    /// reflection's to check, against its setting.
+    pub max_depth: usize,
+    /// The most bytes of a file.
+    pub max_bytes: usize,
+}
+
+impl Default for FileLimits {
+    /// `max_depth`: standard, the depth `serde_json` accepts by default, 128, which the
+    /// commands read their arguments with; `max_bytes`: reasoning, a file of the player holds
+    /// some hundreds of settings, tens of kibibytes; 16 MiB is past any file of settings, and
+    /// keeps a background task from reading a file without end.
+    fn default() -> Self {
+        Self {
+            max_depth: 128,
+            max_bytes: 16 << 20,
+        }
+    }
+}
+
+/// `text` without its byte-order mark: positions count from after it, as an editor shows
+/// them.
+fn without_byte_order_mark(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
+/// Whether `text` says, in its key `format`, that a newer engine wrote it: read when the text
+/// cannot be read whole, so that such a file is never written over.
+fn newer_format_in(text: &str) -> bool {
+    let key = "\"format\"";
+    text.match_indices(key).any(|(at, _)| {
+        let rest = text.get(at + key.len()..).unwrap_or_default().trim_start();
+        let Some(rest) = rest.strip_prefix(':') else {
+            return false;
+        };
+        let Some(rest) = rest.trim_start().strip_prefix('"') else {
+            return false;
+        };
+        rest.split_once('"')
+            .is_some_and(|(format, _)| check_format(format) == FormatCheck::TooNew)
+    })
+}
 
 /// The message of an unknown name: the name, and the names near it (`setting.suggestions`
 /// of them at most, within `setting.suggestion_max_distance` edits).

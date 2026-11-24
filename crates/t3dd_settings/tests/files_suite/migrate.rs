@@ -2,7 +2,7 @@
 //! line dropped (EX-23, `AUT-F27`).
 
 use t3dd_settings::codes;
-use t3dd_settings::file::{DroppedEntry, RenamedEntry, migrate_player_file};
+use t3dd_settings::file::{DroppedEntry, FileLimits, RenamedEntry, migrate_player_file};
 
 use crate::common::{index, player};
 
@@ -23,7 +23,7 @@ fn user_file_migration_reports_kept_renamed_dropped() {
   }
 }
 "#;
-    let migrated = migrate_player_file(text, &index);
+    let migrated = migrate_player_file(text, &index, &FileLimits::default());
     let Ok((written, report)) = migrated else {
         panic!("the file migrates: {migrated:?}");
     };
@@ -64,7 +64,7 @@ fn user_file_migration_reports_kept_renamed_dropped() {
     // The current name and a former one of the same setting: the first kept, the other
     // dropped with its value.
     let twice = "{\"format\": \"t3dd.settings.v1\", \"values\": {\"shadow.cascades\": 2, \"shadow.cascade_count\": 5}}";
-    let Ok((_, report)) = migrate_player_file(twice, &index) else {
+    let Ok((_, report)) = migrate_player_file(twice, &index, &FileLimits::default()) else {
         panic!("the file migrates");
     };
     assert_eq!(report.dropped.len(), 1);
@@ -72,7 +72,7 @@ fn user_file_migration_reports_kept_renamed_dropped() {
     // A file of a newer engine is never written by this one.
     let newer = "{\"format\": \"t3dd.settings.v2\", \"values\": {}}";
     assert_eq!(
-        migrate_player_file(newer, &index).map_err(|error| error.code()),
+        migrate_player_file(newer, &index, &FileLimits::default()).map_err(|error| error.code()),
         Err(codes::FILE_VERSION_TOO_NEW)
     );
 }

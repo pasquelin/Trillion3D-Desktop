@@ -150,23 +150,34 @@ pub fn check_unchanged(
 
 /// Sets the unreadable file `path` aside, under its name followed by `suffix`
 /// (`setting.unreadable_user_file_suffix`) and `stamp` (the date, given by the caller):
-/// never read again, never removed; the host then starts on the other sources.
+/// never read again, never removed; the host then starts on the other sources. A copy set
+/// aside before under the same name is never written over: a counter follows the stamp
+/// (`.1`, `.2`…). A stamp with `:` is no name of a file (`StoragePath`): give the date alone.
 pub fn set_aside_unreadable(
     storage: &mut StorageCalls<'_>,
     path: &StoragePath,
     suffix: &str,
     stamp: &str,
 ) -> Result<StoragePath, SettingsFileError> {
-    let name = format!("{}{suffix}.{stamp}", path.file_name());
-    let aside = path.sibling(&name).ok_or_else(|| {
-        SettingsFileError::Invalid(FileError {
-            code: codes::FILE_INVALID,
-            at: FilePosition::default(),
-            message: format!("{name}: not the name of a file").into_boxed_str(),
-        })
-    })?;
-    storage
-        .rename(path, &aside)
-        .map_err(SettingsFileError::Storage)?;
-    Ok(aside)
+    let base = format!("{}{suffix}.{stamp}", path.file_name());
+    let mut name = base.clone();
+    let mut counter: u64 = 0;
+    loop {
+        let aside = path.sibling(&name).ok_or_else(|| {
+            SettingsFileError::Invalid(FileError {
+                code: codes::FILE_INVALID,
+                at: FilePosition::default(),
+                message: format!("{name}: not the name of a file").into_boxed_str(),
+            })
+        })?;
+        // A copy set aside before under this name is never written over.
+        if !storage.exists(&aside).map_err(SettingsFileError::Storage)? {
+            storage
+                .rename(path, &aside)
+                .map_err(SettingsFileError::Storage)?;
+            return Ok(aside);
+        }
+        counter += 1;
+        name = format!("{base}.{counter}");
+    }
 }

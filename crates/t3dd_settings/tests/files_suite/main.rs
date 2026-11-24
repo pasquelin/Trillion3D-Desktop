@@ -9,4 +9,7 @@ mod common;
 mod edit;
 mod migrate;
 mod read;
+#[cfg(feature = "author-files")]
+mod review_author;
+mod review_player;
 mod storage;

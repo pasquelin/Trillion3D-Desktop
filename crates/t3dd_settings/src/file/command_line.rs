@@ -12,7 +12,7 @@ use crate::codes;
 use crate::fact::FactValue;
 use crate::file::json::{self, JsonDocument, JsonKind};
 use crate::file::meaning::{AUTO, EventSink, ValueReader, ValueSyntax};
-use crate::file::unknown_name_message;
+use crate::file::{EXACT_FLOAT_INTEGER, unknown_name_message};
 use crate::index::{DeclIndex, Lookup};
 use crate::own::RegistrySettings;
 use crate::registry::CommandLineSetting;
@@ -232,6 +232,18 @@ fn read_set(
     };
     // A value nests no deeper than a setting.
     let document = json::parse(text, values.max_value_depth()).ok();
+    if let Some(span) = document
+        .as_ref()
+        .and_then(|document| document.out_of_range(0))
+    {
+        let number = text.get(span.start..span.end).unwrap_or(text);
+        return Err(refused(
+            codes::OUT_OF_RANGE,
+            format!(
+                "{target}: {number} is past the integers of 64 bits and the range of the floats"
+            ),
+        ));
+    }
     let whole = TextSpan {
         start: 0,
         end: text.len(),
@@ -274,6 +286,14 @@ fn read_set(
 /// Reads `--fact name=value`: a boolean, a count, a real or a text.
 fn read_fact(given: &str, argument: u32) -> Result<(Box<str>, FactValue), ArgumentError> {
     let (name, text) = split_assignment(given, argument)?;
+    let refused = || ArgumentError {
+        code: codes::OUT_OF_RANGE,
+        argument,
+        message: format!(
+            "{name}: {text} is past what a fact holds exactly (a count, or a real within ±2^53)"
+        )
+        .into_boxed_str(),
+    };
     // A fact is one scalar: nothing nests.
     let document = json::parse(text, 0).ok();
     let value = match first_token(document.as_ref()) {
@@ -281,9 +301,12 @@ fn read_fact(given: &str, argument: u32) -> Result<(Box<str>, FactValue), Argume
         Some((JsonKind::Unsigned(value), _)) => FactValue::Unsigned(value),
         Some((JsonKind::Int(value), _)) => match u64::try_from(value) {
             Ok(value) => FactValue::Unsigned(value),
-            // A fact counts or measures: a negative one is a real.
-            Err(_) => FactValue::Float(value as f64),
+            // A fact counts or measures: a negative one is a real, which holds it exactly
+            // within ±2⁵³ only.
+            Err(_) if value.unsigned_abs() <= EXACT_FLOAT_INTEGER => FactValue::Float(value as f64),
+            Err(_) => return Err(refused()),
         },
+        Some((JsonKind::OutOfRange, _)) => return Err(refused()),
         Some((JsonKind::Float(value), _)) => FactValue::Float(value),
         Some((JsonKind::Text, quoted)) => FactValue::Text(Box::from(quoted)),
         Some((JsonKind::Null, _)) => FactValue::Absent,
@@ -335,5 +358,17 @@ mod tests {
         assert_eq!(fact("a.b=0.5"), Ok(FactValue::Float(0.5)));
         assert_eq!(fact("a.b=\"8\""), Ok(FactValue::Text(Box::from("8"))));
         assert!(fact("no_value").is_err());
+        // Within ±2⁵³ a negative fact is a real, exactly; past it, refused.
+        assert_eq!(
+            fact("a.b=-9007199254740992"),
+            Ok(FactValue::Float(-9_007_199_254_740_992.0))
+        );
+        for past in ["a.b=-9007199254740993", "a.b=1e400"] {
+            assert_eq!(
+                read_fact(past, 4).map_err(|error| (error.code, error.argument)),
+                Err((codes::OUT_OF_RANGE, 4)),
+                "{past}"
+            );
+        }
     }
 }

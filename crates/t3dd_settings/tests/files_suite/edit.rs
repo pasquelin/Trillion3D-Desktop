@@ -2,7 +2,7 @@
 //! lot L3, second pass): the comments and the order of the author kept, one line per change,
 //! TOML 1.0 written, three versions merged by name of setting.
 
-use crate::common::{index, key, origin, own, project, setting};
+use crate::common::{SCHEMA, index, key, origin, own, project, setting};
 use t3dd_base::Rate;
 use t3dd_settings::file::{
     FileEdit, FileSection, edit_settings_file, merge_conflicts, merge3, new_settings_file,
@@ -93,11 +93,12 @@ fn edit_keeps_comments_and_order() {
         let Ok(edited) = edit_settings_file(AUTHOR, &edits, &index) else {
             panic!("{name} is written");
         };
-        let added: Vec<&str> = edited
-            .lines()
-            .filter(|text| !AUTHOR.contains(*text))
-            .collect();
-        assert_eq!(added, [line], "{edited}");
+        // One line added; every line of the author there, in its order, comments included.
+        let lines: Vec<&str> = edited.lines().collect();
+        assert_eq!(lines.len(), AUTHOR.lines().count() + 1, "{edited}");
+        assert!(lines.contains(&line), "{edited}");
+        let others: Vec<&str> = lines.into_iter().filter(|text| *text != line).collect();
+        assert_eq!(others, AUTHOR.lines().collect::<Vec<_>>(), "{edited}");
     }
     // An entry under a former name is set in place, under that name.
     let Ok(renamed) = edit_settings_file(
@@ -126,10 +127,19 @@ fn edit_keeps_comments_and_order() {
     ) else {
         panic!("the file is edited");
     };
-    assert!(!removed.contains("\"shadow.cascades\" = 3"));
-    assert!(!removed.contains("shadow.cascade_count"));
-    assert!(removed.contains("# Few cascades") || removed.contains("\"shadow.distance\""));
-    assert!(removed.contains("[profiles.shadow_budget.small]   # the weakest machines"));
+    // The lines of the setting go, with the comment written above them; nothing else moves.
+    assert_eq!(
+        removed,
+        r#"# The settings of the demo.
+format = "t3dd.settings.v1"
+
+[values]
+"shadow.distance" = 120.0
+
+[profiles.shadow_budget.small]   # the weakest machines
+"shadow.cascades" = 2
+"#
+    );
     // A profile, a limit, a condition and the order of the platforms.
     let small = key("small");
     let Ok(more) = edit_settings_file(
@@ -167,10 +177,68 @@ fn edit_keeps_comments_and_order() {
     assert_eq!(parsed.platform_order, Some(vec![small]));
 }
 
+/// A platform file as an author writes it.
+const PLATFORM: &str = r#"format = "t3dd.settings.v1"
+
+[match]
+os = "macos"   # the laptops
+
+[limits]
+# The atlas of the small machines.
+"shadow.atlas_size" = { max = 4096 }
+"#;
+
+#[test]
+fn edit_keeps_the_form_of_limits_and_conditions() {
+    let index = index();
+    let atlas = setting(&index, "shadow.atlas_size");
+    let edits = [
+        FileEdit::SetLimit {
+            key: atlas,
+            min: Some(SettingValue::Unsigned(512)),
+            max: Some(SettingValue::Unsigned(2048)),
+        },
+        FileEdit::SetCondition {
+            fact: Box::from("os"),
+            test: ConditionTest::Equals(FactValue::Text(Box::from("linux"))),
+        },
+        FileEdit::SetLimit {
+            key: setting(&index, "shadow.cascades"),
+            min: None,
+            max: Some(SettingValue::Unsigned(2)),
+        },
+    ];
+    let edited = edit_settings_file(PLATFORM, &edits, &index);
+    let Ok(edited) = edited else {
+        panic!("the file is edited: {edited:?}");
+    };
+    assert_eq!(
+        edited,
+        r#"format = "t3dd.settings.v1"
+
+[match]
+os = "linux"   # the laptops
+
+[limits]
+# The atlas of the small machines.
+"shadow.atlas_size" = { min = 512, max = 2048 }
+"shadow.cascades" = { max = 2 }
+"#
+    );
+    let parsed = parse_settings_file(
+        &edited,
+        origin(FileLayer::Platform(key("small")), "small.toml", &edited),
+        &index,
+        &own(),
+    );
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    assert_eq!(parsed.limits.len(), 2);
+}
+
 #[test]
 fn author_file_written_is_toml_1_0() {
     let index = index();
-    let directive = schema_directive("settings/platforms/small.toml");
+    let directive = schema_directive("settings/platforms/small.toml", SCHEMA);
     let control = SettingValue::Text(Box::from("tab\tescape\u{1b}bell\u{7}é"));
     let edits = [
         FileEdit::Set {
@@ -216,6 +284,11 @@ fn author_file_written_is_toml_1_0() {
             fact: Box::from("os"),
             test: ConditionTest::Equals(FactValue::Text(Box::from("macos"))),
         },
+        // A key outside ASCII, which TOML 1.0 never leaves bare.
+        FileEdit::SetCondition {
+            fact: Box::from("écran.hdr"),
+            test: ConditionTest::Equals(FactValue::Bool(true)),
+        },
     ];
     let written = new_settings_file(Some(&directive), &edits, &index);
     let Ok(written) = written else {
@@ -229,7 +302,7 @@ fn author_file_written_is_toml_1_0() {
         "{written}"
     );
     // Nothing of TOML 1.1: no escape `\e` nor `\x`, no inline table on several lines nor with
-    // a trailing comma, no key outside ASCII left bare, no time without its seconds.
+    // a trailing comma, no key outside ASCII left bare.
     assert!(
         !written.contains("\\e") && !written.contains("\\x"),
         "{written}"
@@ -266,10 +339,12 @@ fn author_file_written_is_toml_1_0() {
             previous = letter;
         }
     }
+    // A key outside ASCII is quoted (TOML 1.1 would admit it bare).
     for line in written.lines() {
         let key = line.split('=').next().unwrap_or_default().trim();
-        assert!(key.is_ascii(), "{line}");
+        assert!(key.is_ascii() || key.starts_with('"'), "{line}");
     }
+    assert!(written.contains("\"écran.hdr\" = true"), "{written}");
     // The entries of a section sorted by name; what is written reads back without error.
     let values: Vec<&str> = written
         .lines()
@@ -293,7 +368,7 @@ fn author_file_written_is_toml_1_0() {
     assert!(parsed.errors.is_empty(), "{:?}\n{written}", parsed.errors);
     assert_eq!(parsed.values.len(), 5);
     assert_eq!(parsed.limits.len(), 1);
-    assert_eq!(parsed.conditions.len(), 2);
+    assert_eq!(parsed.conditions.len(), 3);
     let label = parsed
         .values
         .iter()
