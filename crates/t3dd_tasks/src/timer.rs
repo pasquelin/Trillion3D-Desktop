@@ -265,12 +265,8 @@ impl<A: Atomics> TimerWords<A> {
             let now = self.word.load(Ordering::Acquire);
             let generation = generation_of(now);
             match phase_of(now) {
-                FREE | ARMED => {
-                    let next = if phase_of(now) == ARMED {
-                        generation + 1
-                    } else {
-                        generation
-                    };
+                phase @ (FREE | ARMED) => {
+                    let next = generation + u64::from(phase == ARMED);
                     if self
                         .word
                         .compare_exchange(

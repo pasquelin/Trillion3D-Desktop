@@ -14,14 +14,16 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use l4_common::{one_level, until, within, workers};
 use l4_holds::{family_of_thread, hold};
-use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, SessionSeed};
+use t3dd_base::{
+    HostKind, HostProfile, HostSet, KnownModule, ModuleName, NanoDuration, SessionSeed,
+};
 use t3dd_command::{
     AuthorKind, CallOrigin, CallRequest, CallSource, Capabilities, CommandSettingsValues, Grants,
     HostFacts, JobPriority, JobStep, Registry, RegistryBuilder, ShippedOutput, Status, command_set,
 };
 use t3dd_tasks::{
-    Band, Count, Counter, FrameHelpsBackground, JobTraits, Scheduler, SteppedJob, SteppedJobState,
-    TaskContext, TaskError, TaskTraits,
+    AttachedRole, Band, CoreOccupancy, Count, Counter, FrameHelpsBackground, JobTraits, Scheduler,
+    SteppedJob, SteppedJobState, TaskContext, TaskError, TaskTraits,
 };
 use t3dd_topology::{EnergyState, ThermalLevel};
 
@@ -720,12 +722,10 @@ fn a_blocking_step_without_workers_of_service_never_runs_on_a_frame_worker() {
             0,
             "a blocking step ran on a frame worker"
         );
-        let mut me = scheduler.attach_current_thread(
-            t3dd_tasks::AttachedRole::Participant("test"),
-            t3dd_tasks::CoreOccupancy::Sleeping,
-        )?;
+        let mut me = scheduler
+            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
         let ended = until(|| {
-            me.pump(t3dd_base::NanoDuration(5_000_000));
+            me.pump(NanoDuration(5_000_000));
             ran.load(Ordering::Acquire) == BLOCKING_STEPS
         });
         drop(me);

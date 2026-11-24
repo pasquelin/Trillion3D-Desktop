@@ -117,22 +117,26 @@ fn job_steps_allocate_nothing() {
     );
 }
 
+/// The periodic timer of 1 ms, tolerance 0, of both phases: its first due one period away.
+fn ticking(scheduler: &Scheduler) -> TimerSpec {
+    TimerSpec {
+        name: "test.tick",
+        module: ModuleName("test"),
+        kind: &TICK,
+        payload: TaskPayload::default(),
+        first_due: Nanos(scheduler.clock().now().0 + TICK_PERIOD.0),
+        period: Some(TICK_PERIOD),
+        tolerance_ns: Some(0),
+    }
+}
+
 /// The first phase: a periodic timer of 1 ms, tolerance 0, and nothing else; the departures in
 /// the window and the bytes allocated there.
 fn timers_only() -> Result<(u64, usize), TaskError> {
     let mut config = workers(1, 2);
     config.arena_initial_bytes = Some(SMALL_ARENA);
     let scheduler = Scheduler::start(&config, &one_level(4))?;
-    let now = scheduler.clock().now().0;
-    let timer = scheduler.arm_timer(TimerSpec {
-        name: "test.tick",
-        module: ModuleName("test"),
-        kind: &TICK,
-        payload: TaskPayload::default(),
-        first_due: Nanos(now + TICK_PERIOD.0),
-        period: Some(TICK_PERIOD),
-        tolerance_ns: Some(0),
-    })?;
+    let timer = scheduler.arm_timer(ticking(&scheduler))?;
     std::thread::sleep(TICK_WARM);
     let before = TICKS.load(Ordering::Acquire);
     let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
@@ -168,15 +172,7 @@ fn steps_and_lanes() -> Result<usize, TaskError> {
         .collect();
     let mut handles = Vec::with_capacity(usize::try_from(JOBS).unwrap_or(0));
     // A short periodic timer that leaves several times a round, through the whole window.
-    let ticking = scheduler.arm_timer(TimerSpec {
-        name: "test.ticking",
-        module: ModuleName("test"),
-        kind: &TICK,
-        payload: TaskPayload::default(),
-        first_due: Nanos(scheduler.clock().now().0 + TICK_PERIOD.0),
-        period: Some(TICK_PERIOD),
-        tolerance_ns: Some(0),
-    })?;
+    let ticker = scheduler.arm_timer(ticking(&scheduler))?;
     // The stage moves once, before the window: the arenas never wait for a frame after.
     scheduler.advance_stage();
     let mut round = |done: u64, warm: bool| -> Result<(), TaskError> {
@@ -247,7 +243,7 @@ fn steps_and_lanes() -> Result<usize, TaskError> {
         round(done, false)?;
     }
     let allocated = window.allocated_bytes();
-    assert!(scheduler.disarm_timer(ticking));
+    assert!(scheduler.disarm_timer(ticker));
     drop(lane);
     drop(scheduler);
     Ok(allocated)

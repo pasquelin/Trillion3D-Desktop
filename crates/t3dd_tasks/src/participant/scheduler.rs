@@ -148,10 +148,7 @@ pub struct SchedulerStatus {
 impl SchedulerStatus {
     /// The count of `which`, summed over the participants.
     pub fn counter(&self, which: Counter) -> u64 {
-        Counter::ALL
-            .iter()
-            .position(|known| *known == which)
-            .map_or(0, |at| self.counters[at])
+        self.counters.get(which.index()).copied().unwrap_or(0)
     }
 }
 

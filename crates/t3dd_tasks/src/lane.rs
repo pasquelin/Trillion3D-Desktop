@@ -18,8 +18,10 @@ use crate::atomics::{AtomicWord, Atomics, CountingWord, Hardware};
 use crate::fixed::{TaskKind, TaskPayload};
 use crate::graph::RunTicket;
 use crate::job::post_background;
-use crate::participant::{NodeRank, Shared, TaskContext, TaskError, copy_cell, put_cell};
-use crate::queue::{Band, ParticipantMask, Shelf, TOKEN_GENERATION_MASK, TaskRef, Token};
+use crate::participant::{
+    NodeRank, Shared, TaskContext, TaskError, copy_cell, notify_shelf, put_cell,
+};
+use crate::queue::{Band, ParticipantMask, Shelf, TOKEN_GENERATION_MASK, TaskRef, Token, Within};
 
 /// The settings of the lanes (§9, amendment 21 point 15).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -127,6 +129,12 @@ const fn places_word(generation: u64, places: u64) -> u64 {
 #[inline]
 const fn places_of(word: u64) -> u64 {
     word & PLACE_MASK
+}
+
+/// Whether a word of the places belongs to the lane of `generation`.
+#[inline]
+const fn of_lane(word: u64, generation: u64) -> bool {
+    word >> PLACE_BITS == generation & PLACE_MASK
 }
 
 /// One case of the table of the lanes.
@@ -285,9 +293,7 @@ pub(crate) fn start_drain<A: Atomics>(words: &LaneWords<'_, A>, ops: &impl LaneO
     loop {
         // A lane closed whose case opened again: its place is never taken (amendment 24
         // point 4).
-        if now >> PLACE_BITS != words.generation & PLACE_MASK
-            || places_of(now) >= u64::from(words.max)
-        {
+        if !of_lane(now, words.generation) || places_of(now) >= u64::from(words.max) {
             return false;
         }
         match words
@@ -308,7 +314,7 @@ pub(crate) fn start_drain<A: Atomics>(words: &LaneWords<'_, A>, ops: &impl LaneO
 pub(crate) fn give_place_back<A: Atomics>(words: &LaneWords<'_, A>) -> Option<u32> {
     let mut now = words.active.load(Ordering::SeqCst);
     loop {
-        if now >> PLACE_BITS != words.generation & PLACE_MASK || places_of(now) == 0 {
+        if !of_lane(now, words.generation) || places_of(now) == 0 {
             return None;
         }
         match words
@@ -548,11 +554,11 @@ fn post_drain_token(shared: &Shared, case: &LaneCase, index: u32, generation: u6
     let shelf = Shelf::Band(band);
     let start = index as usize;
     if shared.globals.push(shelf, token).is_ok() {
-        crate::participant::notify_shelf(shared, shelf, start, false);
+        notify_shelf(shared, shelf, start, false);
         return;
     }
     let mut now = case.active.load(Ordering::SeqCst);
-    while now >> PLACE_BITS == generation & PLACE_MASK && places_of(now) > 1 {
+    while of_lane(now, generation) && places_of(now) > 1 {
         match case
             .active
             .compare_exchange(now, now - 1, Ordering::SeqCst, Ordering::SeqCst)
@@ -639,7 +645,7 @@ pub(crate) fn runs_closed(shared: &Shared) {
     }
     table
         .stopped
-        .each_from(0, usize::MAX, crate::queue::Within::All, |index| {
+        .each_from(0, usize::MAX, Within::All, |index| {
             let Some(case) = table.cases.get(index) else {
                 return true;
             };

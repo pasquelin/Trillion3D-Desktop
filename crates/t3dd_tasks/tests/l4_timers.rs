@@ -22,10 +22,8 @@ const MS: u64 = 1_000_000;
 /// for 50 ms.
 fn settled(scheduler: &Scheduler) -> bool {
     let read = || {
-        (
-            scheduler.status().counter(Counter::Sleeps),
-            scheduler.status().counter(Counter::WakesReceived),
-        )
+        let status = scheduler.status();
+        (status.counter(Counter::Sleeps), status.counter(Counter::WakesReceived))
     };
     let mut seen = read();
     until(|| {

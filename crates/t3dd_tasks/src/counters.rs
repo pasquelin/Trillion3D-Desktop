@@ -75,7 +75,7 @@ impl Counter {
 
     /// Its place in the table.
     #[inline]
-    const fn index(self) -> usize {
+    pub(crate) const fn index(self) -> usize {
         self as usize
     }
 

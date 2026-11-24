@@ -10,13 +10,13 @@ mod l4_runs;
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use core::time::Duration;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use l4_common::{one_level, until, within, workers};
 use l4_runs::{held_run, held_run_config};
 use t3dd_tasks::{
     AttachedRole, Band, CoreOccupancy, Counter, LaneSpec, Scheduler, TaskContext, TaskError,
-    TaskKind, TaskPayload,
+    TaskKind, TaskPayload, TaskTraits,
 };
 
 /// A lane `name` of `max` places at once and `capacity` waiting, on `band`; a count of zero
@@ -224,10 +224,11 @@ fn lane_resumes_when_its_run_closes() {
             .iter()
             .any(|lane| lane.stopped)));
         let read = || {
+            let status = scheduler.status();
             (
-                scheduler.status().counter(Counter::WakesReceived),
-                scheduler.status().counter(Counter::Sleeps),
-                scheduler.status().timers.rounds,
+                status.counter(Counter::WakesReceived),
+                status.counter(Counter::Sleeps),
+                status.timers.rounds,
             )
         };
         let mut seen = read();
@@ -337,7 +338,7 @@ fn the_table_of_the_lanes_refuses_when_full() {
 
 /// The elements run by the drain that gives the hand back, in their order, and what the
 /// element of the other task saw.
-static YIELDED: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
+static YIELDED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 static OTHER_SAW: AtomicU64 = AtomicU64::new(u64::MAX);
 
 /// An element of the band `Service` longer than the budget of a step.
@@ -345,7 +346,7 @@ fn long_element(_ctx: &TaskContext<'_>, payload: TaskPayload) {
     std::thread::sleep(Duration::from_millis(4));
     YIELDED
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(PoisonError::into_inner)
         .push(payload.0[0]);
 }
 
@@ -368,15 +369,15 @@ fn a_drain_gives_the_hand_back_and_keeps_its_place() {
         }
         assert!(until(|| !YIELDED
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .is_empty()));
         let other = scheduler.spawn_boxed(
             Band::Service,
-            t3dd_tasks::TaskTraits::default(),
+            TaskTraits::default(),
             Box::new(|_| {
                 let seen = YIELDED
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .unwrap_or_else(PoisonError::into_inner)
                     .len();
                 OTHER_SAW.store(u64::try_from(seen).unwrap_or(0), Ordering::Release);
             }),
@@ -385,7 +386,7 @@ fn a_drain_gives_the_hand_back_and_keeps_its_place() {
         let order = || {
             YIELDED
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .unwrap_or_else(PoisonError::into_inner)
                 .clone()
         };
         assert!(until(|| order().len() == LONG as usize));
