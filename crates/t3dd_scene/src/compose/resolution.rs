@@ -26,11 +26,6 @@ use crate::identity::derived_id;
 /// The generation of the numbers an identity table of the resolution refers by.
 const VALUE_REFERENCE: NonZeroU32 = NonZeroU32::MIN;
 
-/// Not yet known, yes, no: a mark per type.
-const UNKNOWN: u8 = 0;
-const YES: u8 = 1;
-const NO: u8 = 2;
-
 /// The open documents a resolution reads: the document resolved, the sources of its
 /// compositions and the documents it includes, each open once.
 pub trait CompositionSources {
@@ -204,7 +199,8 @@ impl ValueScratch {
 #[derive(Default)]
 struct TypeMarks {
     seen: Vec<&'static TypeDesc>,
-    holds: Vec<u8>,
+    /// Per type: not yet known, or whether it holds a reference.
+    holds: Vec<Option<bool>>,
 }
 
 /// The buffers of the fingerprint of an object.
@@ -225,19 +221,12 @@ impl TypeMarks {
     fn holds(&mut self, key: ComponentKey, desc: &'static TypeDesc) -> bool {
         let index = usize::from(key.raw());
         if self.holds.len() <= index {
-            self.holds.resize(index + 1, UNKNOWN);
+            self.holds.resize(index + 1, None);
         }
-        match self.holds.get(index).copied() {
-            Some(YES) => true,
-            Some(NO) => false,
-            _ => {
-                let found = holds_entities(desc, &mut self.seen);
-                if let Some(mark) = self.holds.get_mut(index) {
-                    *mark = if found { YES } else { NO };
-                }
-                found
-            }
-        }
+        let Some(mark) = self.holds.get_mut(index) else {
+            return holds_entities(desc, &mut self.seen);
+        };
+        *mark.get_or_insert_with(|| holds_entities(desc, &mut self.seen))
     }
 }
 
@@ -416,10 +405,7 @@ impl Resolution {
         scratch: &mut ValueScratch,
         each: &mut dyn FnMut(ComponentKey),
     ) -> Result<(), ComposeError> {
-        let (_, document) = self.entry_and_document(index, sources)?;
-        let Some(entry) = self.objects.get(index as usize) else {
-            return Ok(());
-        };
+        let (entry, document) = self.entry_and_document(index, sources)?;
         self.presence(entry, document, &mut scratch.keys);
         for &(key, present) in &scratch.keys {
             if present {
@@ -462,7 +448,8 @@ impl Resolution {
         let applied = self.applied_range(entry.applied);
         // The value the fields apply to: the origin's, or the last one added; the fields set
         // before a stronger addition or removal are replaced with it.
-        let mut base = document.component(entry.origin, key).map(|_| None);
+        let origin = document.component(entry.origin, key);
+        let mut base = origin.map(|_| None);
         let mut fields_from = 0;
         for (rank, &at) in applied.iter().enumerate() {
             let Some(found) = self.applying(at, key) else {
@@ -486,9 +473,7 @@ impl Resolution {
         let holds = marks.holds(key, out.type_desc());
         match base {
             None => {
-                let value = document
-                    .component(entry.origin, key)
-                    .ok_or(ComposeError::Stale(entry.id))?;
+                let value = origin.ok_or(ComposeError::Stale(entry.id))?;
                 copy_value(out, value)?;
                 if holds {
                     rewrite(out, &mut |handle| {
@@ -768,6 +753,16 @@ impl Iterator for Affected<'_> {
         self.resolution.step();
         self.next = entry.next_same_origin;
         Some(at)
+    }
+}
+
+/// The final identity of `id`, seen through `chain`: itself under no instance, derived from
+/// the chain otherwise.
+pub(crate) fn final_id(chain: &[StableId], id: StableId) -> StableId {
+    if chain.is_empty() {
+        id
+    } else {
+        derived_id(chain, id)
     }
 }
 

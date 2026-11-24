@@ -5,6 +5,7 @@
 //! aimed, as it is met, at the final identity of its target; each object takes the
 //! overrides aimed at it in one lookup. What does not apply is kept and said.
 
+use core::cmp::Reverse;
 use core::fmt::Write as _;
 
 use t3dd_base::StableId;
@@ -20,12 +21,12 @@ use crate::compose::overrides::{
     read_override, target_id, write_decode_item,
 };
 use crate::compose::resolution::{
-    CompositionSources, MissingEntry, NumberedIds, ObjectEntry, Resolution,
+    CompositionSources, MissingEntry, NumberedIds, ObjectEntry, Resolution, final_id,
 };
 use crate::document::{Document, DocumentKey, ObjectSlot, OverrideTable};
+use crate::format::syntax::read::VERSION_SEPARATOR;
 use crate::format::syntax::{DocumentClass, DocumentFormat, LoadMode};
 use crate::format::{ReadContext, ReadReport, RecordReader, SourceSpot};
-use crate::identity::derived_id;
 use crate::index::codes as index_codes;
 use crate::migrate::MigrationRegistry;
 
@@ -350,7 +351,7 @@ impl Resolver {
                 self.text.clear();
                 let _ = write!(self.text, "{}: {orphaned}", owner.id);
                 out.remarks
-                    .add(codes::OVERRIDES_ORPHANED, spot(owner.id), &self.text);
+                    .add(codes::OVERRIDES_ORPHANED, spot(Some(owner.id)), &self.text);
             }
             at = end;
         }
@@ -363,13 +364,9 @@ impl Resolver {
             if let Some(hint) = missing.hint {
                 let _ = write!(self.text, " ({})", out.text(hint));
             }
-            let object = missing.instance;
             out.remarks.add(
                 index_codes::DOCUMENT_NOT_FOUND,
-                SourceSpot {
-                    object,
-                    ..SourceSpot::default()
-                },
+                spot(missing.instance),
                 &self.text,
             );
         }
@@ -553,14 +550,7 @@ impl<'a> Walk<'_, 'a> {
         if !is_projected_occurrence(document, slot) {
             return;
         }
-        let id = {
-            let chain = self.out.chain(scope.chain);
-            if chain.is_empty() {
-                origin_id
-            } else {
-                derived_id(chain, origin_id)
-            }
-        };
+        let id = final_id(self.out.chain(scope.chain), origin_id);
         if document.load(slot) == LoadMode::Deferred && !self.context.expanded.contains(&id) {
             self.out.deferred.push(id);
             return;
@@ -647,8 +637,8 @@ impl<'a> Walk<'_, 'a> {
         // The deeper instance is the weaker; a variant is weaker than its instance; then in
         // the order met.
         gathered.sort_unstable_by_key(|&at| {
-            overrides.get(at as usize).map_or((0, false, at), |entry| {
-                (u32::MAX - entry.level, !entry.variant, at)
+            overrides.get(at as usize).map_or((Reverse(0), false, at), |entry| {
+                (Reverse(entry.level), !entry.variant, at)
             })
         });
         let removed = gathered.iter().any(|&at| {
@@ -676,14 +666,7 @@ impl<'a> Walk<'_, 'a> {
         let Some(scope) = self.scope(at) else {
             return Ok(());
         };
-        let mark = {
-            let chain = self.out.chain(scope.chain);
-            if chain.is_empty() {
-                key.0
-            } else {
-                derived_id(chain, key.0)
-            }
-        };
+        let mark = final_id(self.out.chain(scope.chain), key.0);
         self.refuse_cycle(key)?;
         if !self.resolver.included.insert(mark) {
             return Ok(());
@@ -775,10 +758,7 @@ impl<'a> Walk<'_, 'a> {
                             let _ = write!(self.resolver.text, "{name}");
                             self.out.remarks.add(
                                 codes::VARIANT_UNKNOWN,
-                                SourceSpot {
-                                    object: id,
-                                    ..SourceSpot::default()
-                                },
+                                spot(id),
                                 &self.resolver.text,
                             );
                         }
@@ -915,14 +895,14 @@ fn register(out: &mut Resolution, key: DocumentKey) -> u32 {
 /// The stable name of a type written `<name>@<version>`.
 fn type_name(component: &str) -> &str {
     component
-        .rsplit_once('@')
+        .rsplit_once(VERSION_SEPARATOR)
         .map_or(component, |(name, _)| name)
 }
 
-/// A spot that names an object only.
-fn spot(object: StableId) -> SourceSpot {
+/// A spot that names an object only, when there is one.
+fn spot(object: Option<StableId>) -> SourceSpot {
     SourceSpot {
-        object: Some(object),
+        object,
         ..SourceSpot::default()
     }
 }
@@ -933,6 +913,7 @@ mod tests {
 
     use super::*;
     use crate::document::{DocumentLimits, DocumentRead};
+    use crate::identity::derived_id;
 
     /// The documents of a test, open.
     struct Shelf(Vec<Document>);
