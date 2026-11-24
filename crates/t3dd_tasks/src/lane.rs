@@ -328,8 +328,9 @@ pub(crate) fn drain<A: Atomics, O: LaneOps>(words: &LaneWords<'_, A>, ops: &O) -
         }
         words.pulling.store(false, Ordering::SeqCst);
         holding = false;
-        // The flag let go: another drain for the next element, when a place is free.
-        if ops.has_items() {
+        // The flag let go: another drain for the next element, when a place is free. A
+        // sequencer has one place, held by this drain: no barrier paid per element for nothing.
+        if words.max > 1 && ops.has_items() {
             start_drain(words, ops);
         }
         ops.run(item);
