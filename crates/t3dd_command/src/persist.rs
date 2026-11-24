@@ -380,6 +380,9 @@ pub struct StorageLog {
     waiting: Option<StorageTicket>,
     batch: Option<u64>,
     locks: Vec<StorageLockHeld>,
+    /// The log of a job run for a dry run: every operation that would change a file is
+    /// refused before the backend sees it; reads go through.
+    pub(crate) reads_only: bool,
 }
 
 /// A lock taken by a log across the runs of its handler: whether it was taken, and the lock
@@ -509,6 +512,9 @@ impl<'a> StorageCalls<'a> {
 
     /// Runs `op`: its answer from the log on a replay, from the backend otherwise.
     fn run(&mut self, op: StorageOp<'_>) -> StorageResult {
+        if self.log().reads_only && op.changes_files() {
+            return Err(dry_run_refusal(op.path()));
+        }
         let backend = self.backend;
         let keep = !self.answers_at_once();
         let log = self.log();
@@ -638,6 +644,9 @@ impl<'a> StorageCalls<'a> {
         bytes: &[u8],
         sync: bool,
     ) -> Result<bool, StorageError> {
+        if self.log().reads_only {
+            return Err(dry_run_refusal(path));
+        }
         let backend = self.backend;
         let log = self.log();
         if let Some(held) = log.locks.iter().find(|held| held.path == *path) {
@@ -733,6 +742,45 @@ impl<'a> StorageCalls<'a> {
     }
 }
 
+impl StorageOp<'_> {
+    /// Whether the operation changes something on the storage.
+    fn changes_files(&self) -> bool {
+        !matches!(
+            self,
+            Self::Read(_)
+                | Self::ReadAtMost { .. }
+                | Self::Exists(_)
+                | Self::List(_)
+                | Self::ListFolders(_)
+        )
+    }
+
+    /// The path the operation names first.
+    fn path(&self) -> &StoragePath {
+        match self {
+            Self::Read(path)
+            | Self::ReadAtMost { path, .. }
+            | Self::Write { path, .. }
+            | Self::Remove(path)
+            | Self::Exists(path)
+            | Self::List(path)
+            | Self::ListFolders(path)
+            | Self::RemoveFolder(path)
+            | Self::SyncFolder(path) => path,
+            Self::Rename { from, .. } | Self::LinkOrCopy { from, .. } => from,
+        }
+    }
+}
+
+/// The refusal of a change asked by a job run for a dry run: it writes through
+/// `replace_files`, which a dry run answers with what it would write.
+fn dry_run_refusal(path: &StoragePath) -> StorageError {
+    StorageError::failed(
+        path,
+        "a dry run changes no file; replace_files answers what it would write".to_owned(),
+    )
+}
+
 /// The first bytes of a read, at most `max_bytes + 1`.
 fn bounded(max_bytes: usize) -> u64 {
     u64::try_from(max_bytes)
@@ -781,6 +829,29 @@ pub struct WrittenFiles {
     pub unreadable_records: Vec<String>,
     /// The old kept copies that could not be removed once the write held: a warning.
     pub copies_left: Vec<StoragePath>,
+    /// A dry run: nothing was written; `files` are what the write would have made (their
+    /// path, size and hash; no kept copy is known).
+    pub dry_run: bool,
+}
+
+impl WrittenFiles {
+    /// What a write of `files` would make, without touching anything: the answer of a dry
+    /// run.
+    pub(crate) fn planned(files: &[FileWrite<'_>]) -> Self {
+        Self {
+            files: files
+                .iter()
+                .map(|file| WrittenFile {
+                    path: file.path.clone(),
+                    bytes: u64::try_from(file.bytes.len()).unwrap_or(u64::MAX),
+                    hash: ContentHash::of(file.bytes),
+                    backup: None,
+                })
+                .collect(),
+            dry_run: true,
+            ..Self::default()
+        }
+    }
 }
 
 /// A point where a test cuts a write, as a crash would: compiled for every build, used by

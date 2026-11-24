@@ -159,6 +159,50 @@ pub struct Envelope {
     pub(crate) spawned: Option<SpawnedCall>,
     /// Its arguments in the journal of its source.
     pub(crate) args_ref: ArgsRef,
+    /// A global command prepared at node S2: what its preparation handed on, the issue of
+    /// its job, the plan of its dry run. Travels with the call, never in its result.
+    pub(crate) prepared: Option<PreparedCall>,
+}
+
+/// What a prepared command carries from its preparation to its job, then to the end applied
+/// at the boundary (docs/design/commandes.md, amendment 25 points 4 to 8 and 14).
+pub(crate) struct PreparedCall {
+    /// The state its preparation handed on: read by the job, taken back by the end applied.
+    pub(crate) handed: Option<Box<dyn core::any::Any + Send>>,
+    /// How its job ended: what the end applied at the boundary reads.
+    pub(crate) outcome: crate::jobs::JobState,
+    /// The plan of a dry run: its `#[plan]` played at node S2, then one line per file its job
+    /// would have written.
+    pub(crate) plan: Option<Box<crate::decl::Plan>>,
+    /// The files a run of a step of its job in a dry run would have written: added to the
+    /// plan once the step is over, never twice for a step run again.
+    pub(crate) staged: Vec<crate::persist::WrittenFile>,
+}
+
+impl PreparedCall {
+    /// Before its preparation: nothing handed, its job not run.
+    pub(crate) fn new() -> Self {
+        Self {
+            handed: None,
+            outcome: crate::jobs::JobState::Finished,
+            plan: None,
+            staged: Vec::new(),
+        }
+    }
+
+    /// Adds the files a step staged to the plan of the dry run.
+    pub(crate) fn commit_staged(&mut self) {
+        let Some(plan) = self.plan.as_deref_mut() else {
+            self.staged.clear();
+            return;
+        };
+        for file in self.staged.drain(..) {
+            plan.changes
+                .push(format!("writes {} ({} bytes)", file.path, file.bytes));
+            plan.bytes_written = plan.bytes_written.saturating_add(file.bytes);
+            plan.starts_job = true;
+        }
+    }
 }
 
 /// The caller of a job a call starts: its own invocation, drawn from the caller's source,
@@ -228,6 +272,7 @@ impl Envelope {
             grants: crate::endpoint::Grants::NONE,
             spawned: None,
             args_ref: ArgsRef::default(),
+            prepared: None,
         }
     }
 
@@ -265,7 +310,27 @@ impl Envelope {
             grants: self.grants,
             spawned: self.spawned.take(),
             args_ref: self.args_ref,
+            prepared: self.prepared.take(),
         })
+    }
+
+    /// The answer of a dry run of a prepared command, once its steps are over: its plan, in
+    /// place of the result of the command; a failure stays.
+    pub(crate) fn settle_dry_run(&mut self) {
+        if !self.dry_run {
+            return;
+        }
+        if let Some(plan) = self
+            .prepared
+            .as_mut()
+            .and_then(|prepared| prepared.plan.take())
+        {
+            let plan: Box<dyn Reflect> = plan;
+            self.result = Some(plan);
+            if self.status != Status::Failed {
+                self.status = Status::Done;
+            }
+        }
     }
 
     /// A copy of the envelope, its result copied through the reflection; the arguments are
@@ -302,6 +367,7 @@ impl Envelope {
             // A copy never holds what the call took.
             spawned: None,
             args_ref: self.args_ref,
+            prepared: None,
         }
     }
 

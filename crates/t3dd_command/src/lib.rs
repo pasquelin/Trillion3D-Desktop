@@ -122,8 +122,8 @@ pub use decl::{
     Applied, ApplyFn, AvailableFn, Capabilities, CommandDecl, CommandId, CommandRef, CommandSet,
     ControlFn, Deprecation, DestroyFn, EditFn, Effect, Entry, Example, ExternalFn, GateCheckFn,
     HandlerResult, JobFn, JobPriority, JobStep, ObserveFn, PLAY_ARGS_MAX_BYTES, PersistFn, Phase,
-    Plan, PlanFn, PlayArgs, PlayFn, PlayInput, PlayKind, Resumable, Scope, SystemSendable,
-    TopicDecl, TypedCommand, UndoKind, WhenModuleOff,
+    Plan, PlanFn, PlayArgs, PlayFn, PlayInput, PlayKind, PrepareFn, Prepared, Resumable, Scope,
+    SystemSendable, TopicDecl, TypedCommand, UndoKind, WhenModuleOff,
 };
 pub use endpoint::{CallSource, Grants};
 pub use envelope::{Envelope, RESULT_FORMAT, Status, UndoRef, WARNINGS_MAX, Warnings};

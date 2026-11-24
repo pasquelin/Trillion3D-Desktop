@@ -183,6 +183,7 @@ pub(crate) struct CommandAttrs {
     pub(crate) available: Option<Path>,
     pub(crate) checked_by: Option<Path>,
     pub(crate) applied_at_boundary: Option<Path>,
+    pub(crate) prepared_at_boundary: Option<Path>,
 }
 
 /// What the attribute of a topic says.
@@ -473,12 +474,15 @@ impl CommandAttrs {
             set_once(&mut self.checked_by, meta.value()?.parse()?, meta)
         } else if path.is_ident("applied_at_boundary") {
             set_once(&mut self.applied_at_boundary, meta.value()?.parse()?, meta)
+        } else if path.is_ident("prepared_at_boundary") {
+            set_once(&mut self.prepared_at_boundary, meta.value()?.parse()?, meta)
         } else {
             Err(meta.error(
                 "a command takes `name`, `title`, `effect`, `phase`, `scope`, `undo`, `play`, \
                  `rate`, `errors`, `example`, `requires`, `when_module_off`, `admin`, \
                  `destructive`, `idempotent`, `alloc_free`, `gesture`, `priority`, `resumable`, \
-                 `since`, `deprecated`, `available`, `checked_by` and `applied_at_boundary`",
+                 `since`, `deprecated`, `available`, `checked_by`, `applied_at_boundary` and \
+                 `prepared_at_boundary`",
             ))
         }
     }

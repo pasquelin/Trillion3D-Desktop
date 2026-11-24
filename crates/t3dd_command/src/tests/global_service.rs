@@ -1,11 +1,15 @@
 //! The state of the global commands (docs/design/commandes.md, amendment 25): a state
 //! published with the registry, read by every command; the reads and the dry runs of global
-//! commands at node S2, on what the lot lends, in the order of the main track.
+//! commands at node S2, on what the lot lends, in the order of the main track; the commands
+//! prepared at S2, their job and the end applied there; the bounded read of the storage.
 
 use super::*;
 use crate::codes;
+use crate::decl::Prepared;
 use crate::envelope::Status;
 use crate::gate::{CallRequest, CallTicket};
+use crate::jobs::JobState;
+use crate::persist::{FileWrite, MemoryStorage, StoragePath, StorageRoot};
 
 /// A state a module publishes with the registry: frozen, nothing that changes.
 struct FrozenLabel {
@@ -351,5 +355,409 @@ fn global_order_kept_across_classes() -> Outcome {
     // their class: a control, a loss, a control again.
     assert_eq!(reads, [Some(5), Some(0), Some(3)]);
     assert_eq!(lent.value, 3);
+    Ok(())
+}
+
+/// What one end applied saw: the value, the issue of the job, and whether it was a dry run.
+type Seen = (i64, JobState, bool);
+
+/// What the lot lends to the prepared commands of test: one tool, which a preparation takes
+/// and the end applied gives back, and what each end applied saw.
+struct ToolSlot {
+    tool: Option<u32>,
+    /// What each end applied saw.
+    poses: Vec<Seen>,
+}
+
+/// What a preparation hands on: the tool it took (none in a dry run), and the value.
+struct Handed {
+    tool: Option<u32>,
+    value: i64,
+}
+
+/// The file the job of test writes.
+fn value_file() -> Result<StoragePath, CommandError> {
+    StoragePath::new(StorageRoot::Project, "gi/value.txt").ok_or_else(crate::gate::internal)
+}
+
+/// Another file the job tries to write by hand.
+fn other_file() -> Result<StoragePath, CommandError> {
+    StoragePath::new(StorageRoot::Project, "gi/other.txt").ok_or_else(crate::gate::internal)
+}
+
+/// The preparation: 0 answers alone; otherwise it takes the tool, or waits for it.
+fn gi_write_prepare(
+    raw: &dyn Reflect,
+    _out: &mut dyn Reflect,
+    ctx: &mut ControlCtx<'_>,
+) -> Result<Prepared, CommandError> {
+    let value = value_as::<ValueArgs>(raw)
+        .ok_or_else(crate::gate::internal)?
+        .value;
+    if value == 0 {
+        return Ok(Prepared::Answered(Applied::Unchanged));
+    }
+    let dry_run = ctx.site().dry_run();
+    let taken = ctx.with_module_state::<ToolSlot, _>(|slot| {
+        if dry_run {
+            // A dry run takes nothing: it checks that the tool is there.
+            return slot.tool.map(|_| None);
+        }
+        slot.tool.take().map(Some)
+    })?;
+    Ok(match taken {
+        None => Prepared::Later,
+        Some(tool) => Prepared::Job(Box::new(Handed { tool, value })),
+    })
+}
+
+/// The job: writes the value with the tool handed on; a negative value fails.
+fn gi_write_run(
+    _raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut JobCtx<'_>,
+) -> Result<JobStep, CommandError> {
+    let handed = ctx
+        .handed()
+        .and_then(|handed| handed.downcast_ref::<Handed>())
+        .map(|handed| handed.value)
+        .ok_or_else(crate::gate::internal)?;
+    if handed < 0 {
+        return Err(CommandError::new(
+            codes::IO_FAILED,
+            t3dd_base::message!("the job of test fails"),
+        ));
+    }
+    let path = value_file()?;
+    let bytes = handed.to_string();
+    let written = ctx.replace_files(&[FileWrite {
+        path: &path,
+        bytes: bytes.as_bytes(),
+    }])?;
+    if written.dry_run {
+        // A dry run refuses a write by hand too: nothing reaches the storage.
+        let refused = ctx.files().write(&other_file()?, b"x", false).is_err();
+        if !refused {
+            return Err(crate::gate::internal());
+        }
+    }
+    value_as_mut::<ValueResult>(out)
+        .ok_or_else(crate::gate::internal)?
+        .value = handed;
+    Ok(JobStep::Done)
+}
+
+/// The end applied: gives the tool back, whatever became of the job, and says what it saw.
+fn gi_write_apply(
+    raw: &dyn Reflect,
+    _out: &mut dyn Reflect,
+    ctx: &mut EditCtx<'_>,
+) -> Result<JobStep, CommandError> {
+    let value = value_as::<ValueArgs>(raw)
+        .ok_or_else(crate::gate::internal)?
+        .value;
+    let handed = ctx
+        .take_handed()
+        .and_then(|handed| handed.downcast::<Handed>().ok());
+    let seen = (value, ctx.job_outcome(), ctx.dry_run());
+    ctx.with_module_state::<ToolSlot, _>(|slot| {
+        if let Some(tool) = handed.and_then(|handed| handed.tool) {
+            slot.tool = Some(tool);
+        }
+        slot.poses.push(seen);
+    })?;
+    Ok(JobStep::Done)
+}
+
+fn gi_write_plan(raw: &dyn Reflect, _ctx: &mut ObserveCtx<'_>) -> Result<Plan, CommandError> {
+    let value = value_as::<ValueArgs>(raw)
+        .ok_or_else(crate::gate::internal)?
+        .value;
+    Ok(Plan {
+        summary: format!("writes {value}"),
+        ..Plan::default()
+    })
+}
+
+static GI_WRITE: CommandDecl = CommandDecl::new(
+    "gi.save",
+    "Write the value with the tool of the module.",
+    desc!(ValueArgs),
+    desc!(ValueResult),
+    Entry::Background {
+        effect: crate::decl::Effect::Persist,
+        run: gi_write_run,
+    },
+)
+.examples(&[Example {
+    args: "{\"value\":1}",
+    result: None,
+}])
+.plan(gi_write_plan)
+.job(JobPriority::Normal, Resumable::None)
+.global()
+.prepared_at_boundary(gi_write_prepare)
+.applied_at_boundary(gi_write_apply);
+
+static GI_WRITE_SET: CommandSet = CommandSet {
+    module: Some(ModuleName("gi")),
+    commands: &[&GI_WRITE],
+    topics: &[],
+};
+
+/// A host of the prepared commands: the registry, its runner and storage, the main track,
+/// what the lot lends with its tool.
+struct Prepared3 {
+    registry: Registry,
+    runner: std::sync::Arc<RecordingRunner>,
+    storage: std::sync::Arc<MemoryStorage>,
+    main: Track,
+    lent: TestWorld,
+    waiting: VecDeque<Box<Envelope>>,
+    source: CallSource,
+}
+
+impl Prepared3 {
+    fn new() -> Result<Self, Box<dyn std::error::Error>> {
+        let storage = std::sync::Arc::new(MemoryStorage::new());
+        let shared = SharedStorage(std::sync::Arc::clone(&storage));
+        let registry = registry_with(&settings(), host(true), |builder| {
+            builder.with_storage(Box::new(shared));
+            builder.add_set(&GI_WRITE_SET)
+        })?;
+        let runner = std::sync::Arc::new(RecordingRunner::default());
+        registry.set_runner(Box::new(SharedRunner(std::sync::Arc::clone(&runner))));
+        let main = Track::open(&registry, MAIN)?;
+        let mut lent = TestWorld::new(&main.limits, 16);
+        lent.resources.push(Box::new(ToolSlot {
+            tool: Some(7),
+            poses: Vec::new(),
+        }));
+        let mut source = interface();
+        source.set_grants(crate::endpoint::Grants::interface().grant_all());
+        Ok(Self {
+            registry,
+            runner,
+            storage,
+            main,
+            lent,
+            waiting: VecDeque::new(),
+            source,
+        })
+    }
+
+    /// Calls `gi.save` with `value`, queued for the main track.
+    fn save(
+        &mut self,
+        value: i64,
+        dry_run: bool,
+    ) -> Result<crate::ids::InvocationId, Box<dyn std::error::Error>> {
+        let args = format!("{{\"value\":{value}}}");
+        let request = CallRequest::json("gi.save", &args);
+        let request = if dry_run { request.dry_run() } else { request };
+        queued(self.registry.call(&mut self.source, request))
+    }
+
+    /// One lot of service.
+    fn lot(&mut self) -> BoundaryReport {
+        service_lot(
+            &self.registry,
+            &mut self.main,
+            &mut self.lent,
+            &mut self.waiting,
+        )
+    }
+
+    /// The tool, and what the ends applied saw.
+    fn slot(&mut self) -> Result<(Option<u32>, Vec<Seen>), CommandError> {
+        let slot = self
+            .lent
+            .resource::<ToolSlot>()
+            .ok_or_else(crate::gate::internal)?;
+        Ok((slot.tool, slot.poses.clone()))
+    }
+
+    /// The jobs waiting in the runner.
+    fn jobs(&self) -> usize {
+        self.runner.jobs.lock().map_or(0, |jobs| jobs.len())
+    }
+}
+
+#[test]
+fn prepared_answered_starts_no_job() -> Outcome {
+    let mut host = Prepared3::new()?;
+    let call = host.save(0, false)?;
+    host.lot();
+    let out = drain(&host.registry);
+    let envelope = answer_of(&out, call)?;
+    assert_eq!(envelope.status, Status::Unchanged, "{envelope:?}");
+    assert_eq!(envelope.job, None);
+    assert_eq!(host.jobs(), 0);
+    assert!(host.runner.bands.lock().is_ok_and(|bands| bands.is_empty()));
+    assert_eq!(host.slot()?, (Some(7), Vec::new()));
+    Ok(())
+}
+
+#[test]
+fn prepared_job_hands_state_to_its_apply() -> Outcome {
+    let mut host = Prepared3::new()?;
+    let call = host.save(5, false)?;
+    // At S2: prepared, the tool taken, the job started from there; the caller hears pending.
+    host.lot();
+    let out = drain(&host.registry);
+    let pending = answer_of(&out, call)?;
+    assert_eq!(pending.status, Status::Pending, "{pending:?}");
+    let job = pending.job.ok_or("a job")?;
+    assert_eq!(host.jobs(), 1);
+    assert_eq!(host.slot()?.0, None);
+    // The job writes with what was handed on; its end waits for S2.
+    host.runner.run_once(&host.registry);
+    assert_eq!(
+        host.registry.job_info(job).map(|info| info.state),
+        Some(JobState::Finishing)
+    );
+    host.lot();
+    let out = drain(&host.registry);
+    let done = answer_of(&out, call)?;
+    assert_eq!(done.status, Status::Done, "{done:?}");
+    assert_eq!(
+        done.result_as::<ValueResult>().map(|result| result.value),
+        Some(5)
+    );
+    assert_eq!(
+        host.registry.job_info(job).map(|info| info.state),
+        Some(JobState::Finished)
+    );
+    // The end applied took the tool back.
+    assert_eq!(
+        host.slot()?,
+        (Some(7), vec![(5, JobState::Finished, false)])
+    );
+    assert_eq!(
+        host.storage
+            .read(&value_file()?)
+            .map_err(crate::persist::io)?,
+        b"5"
+    );
+    Ok(())
+}
+
+#[test]
+fn prepared_apply_runs_when_its_job_fails() -> Outcome {
+    let mut host = Prepared3::new()?;
+    // A job that fails.
+    let failing = host.save(-1, false)?;
+    host.lot();
+    let job = answer_of(&drain(&host.registry), failing)?
+        .job
+        .ok_or("a job")?;
+    host.runner.run_once(&host.registry);
+    host.lot();
+    let out = drain(&host.registry);
+    let failed = answer_of(&out, failing)?;
+    assert_eq!(failed.status, Status::Failed);
+    assert_eq!(failed.error_code(), Some(codes::IO_FAILED));
+    assert_eq!(
+        host.registry.job_info(job).map(|info| info.state),
+        Some(JobState::Failed)
+    );
+    assert_eq!(host.slot()?, (Some(7), vec![(-1, JobState::Failed, false)]));
+    // A job cancelled before it ran.
+    let cancelled = host.save(3, false)?;
+    host.lot();
+    let job = answer_of(&drain(&host.registry), cancelled)?
+        .job
+        .ok_or("a job")?;
+    assert_eq!(host.registry.cancel_job(job).ok(), Some(true));
+    host.runner.run_once(&host.registry);
+    host.lot();
+    let out = drain(&host.registry);
+    let stopped = answer_of(&out, cancelled)?;
+    assert_eq!(stopped.error_code(), Some(codes::CANCELLED));
+    assert_eq!(
+        host.registry.job_info(job).map(|info| info.state),
+        Some(JobState::Cancelled)
+    );
+    let (tool, poses) = host.slot()?;
+    assert_eq!(tool, Some(7));
+    assert_eq!(poses.last(), Some(&(3, JobState::Cancelled, false)));
+    // Nothing written by either.
+    assert!(!host.storage.exists(&value_file()?));
+    Ok(())
+}
+
+#[test]
+fn prepared_later_waits_without_a_lot_and_keeps_order() -> Outcome {
+    let mut host = Prepared3::new()?;
+    let first = host.save(1, false)?;
+    let second = host.save(2, false)?;
+    let third = host.save(3, false)?;
+    host.lot();
+    let out = drain(&host.registry);
+    assert_eq!(answer_of(&out, first)?.status, Status::Pending);
+    // The two others wait for the tool: no answer, and nothing that makes a lot run.
+    assert!(answer_of(&out, second).is_err() && answer_of(&out, third).is_err());
+    assert_eq!(host.registry.later.len(), 2);
+    assert!(host.registry.global_queue.is_empty());
+    assert!(
+        host.registry
+            .track(MAIN)
+            .is_some_and(|inbound| inbound.inbound.is_empty())
+    );
+    // A lot that nothing changed: they wait still, in their order.
+    host.lot();
+    assert!(drain(&host.registry).is_empty());
+    assert_eq!(host.registry.later.len(), 2);
+    // The first job ends; a newer call comes before the lot that applies its end.
+    host.runner.run_once(&host.registry);
+    let fourth = host.save(4, false)?;
+    host.lot();
+    let out = drain(&host.registry);
+    assert_eq!(answer_of(&out, first)?.status, Status::Done);
+    // Right after the end applied, the oldest waiting one takes the tool; the newer waits
+    // behind the older.
+    assert_eq!(answer_of(&out, second)?.status, Status::Pending);
+    assert!(answer_of(&out, third).is_err() && answer_of(&out, fourth).is_err());
+    assert_eq!(host.registry.later.len(), 2);
+    for _ in 0..3 {
+        host.runner.run_once(&host.registry);
+        host.lot();
+    }
+    let (tool, poses) = host.slot()?;
+    assert_eq!(tool, Some(7));
+    let order: Vec<i64> = poses.iter().map(|(value, _, _)| *value).collect();
+    assert_eq!(order, [1, 2, 3, 4]);
+    assert!(host.registry.later.is_empty());
+    Ok(())
+}
+
+#[test]
+fn dry_run_job_writes_no_file() -> Outcome {
+    let mut host = Prepared3::new()?;
+    let before = host.storage.snapshot();
+    let call = host.save(9, true)?;
+    host.lot();
+    let out = drain(&host.registry);
+    let pending = answer_of(&out, call)?;
+    assert_eq!(pending.status, Status::Pending, "{pending:?}");
+    // A dry run takes nothing: the tool stays.
+    assert_eq!(host.slot()?.0, Some(7));
+    host.runner.run_once(&host.registry);
+    host.lot();
+    let out = drain(&host.registry);
+    let answer = answer_of(&out, call)?;
+    assert!(answer.dry_run);
+    assert_eq!(answer.status, Status::Done, "{answer:?}");
+    let plan = answer.result_as::<Plan>().ok_or("the answer is a plan")?;
+    assert_eq!(plan.summary, "writes 9");
+    assert_eq!(
+        plan.changes,
+        [format!("writes {} (1 bytes)", value_file()?)]
+    );
+    assert_eq!(plan.bytes_written, 1);
+    assert!(plan.starts_job);
+    // Nothing written, by `replace_files` nor by hand; the end applied knew the dry run.
+    assert_eq!(host.storage.snapshot(), before);
+    assert_eq!(host.slot()?, (Some(7), vec![(9, JobState::Finished, true)]));
     Ok(())
 }

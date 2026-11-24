@@ -128,6 +128,12 @@ pub struct CallSite<'a> {
     /// The caller of a job this call starts, drawn on the caller's thread and kept when the
     /// call goes on as a job (`files_in_job`): the job answers the caller then.
     pub(crate) spawned: Option<crate::envelope::SpawnedCall>,
+    /// Whether the call is a dry run: read by the preparation of a prepared command, its job
+    /// and the end applied at the boundary, which change nothing then.
+    pub(crate) dry_run: bool,
+    /// What a prepared command carries from its preparation to its job and to the end
+    /// applied at the boundary.
+    pub(crate) prepared: Option<&'a mut crate::envelope::PreparedCall>,
 }
 
 impl CallSite<'_> {
@@ -166,6 +172,19 @@ impl CallSite<'_> {
     /// Adds a warning to the envelope.
     pub fn warn(&mut self, code: ErrorCode) {
         self.warnings.push(code);
+    }
+
+    /// Whether the call is a dry run. A preparation, a job or an end applied at the boundary
+    /// of a prepared command runs in a dry run too: it then takes nothing and poses nothing;
+    /// it validates and answers as it would.
+    pub fn dry_run(&self) -> bool {
+        self.dry_run
+    }
+
+    /// The state the preparation of this prepared command handed on: read and changed by
+    /// its job.
+    pub fn handed(&mut self) -> Option<&mut (dyn Any + Send)> {
+        self.prepared.as_deref_mut()?.handed.as_deref_mut()
     }
 }
 
@@ -280,6 +299,28 @@ impl<'a> EditCtx<'a> {
         &self.scope
     }
 
+    /// Takes back the state the preparation handed on, at the end of a prepared command:
+    /// what the preparation took (a compiler, a reserved place) is given back here, whatever
+    /// became of the job.
+    pub fn take_handed(&mut self) -> Option<Box<dyn Any + Send>> {
+        self.site.prepared.as_deref_mut()?.handed.take()
+    }
+
+    /// How the job of this end ended: `Finished`, or `Failed` or `Cancelled` when the end of
+    /// a prepared command is applied to give back what its preparation took; the envelope
+    /// keeps the failure then.
+    pub fn job_outcome(&self) -> crate::jobs::JobState {
+        self.site
+            .prepared
+            .as_deref()
+            .map_or(crate::jobs::JobState::Finished, |prepared| prepared.outcome)
+    }
+
+    /// Whether the call is a dry run: the end applied poses nothing then.
+    pub fn dry_run(&self) -> bool {
+        self.site.dry_run
+    }
+
     /// Records that the call pushed `undo`: the envelope says it.
     pub fn pushed(&mut self, undo: UndoRef) {
         self.undo = Some(undo);
@@ -342,6 +383,14 @@ impl<'a> PersistCtx<'a> {
     /// `persist` command always runs as one.
     pub fn replace_files(&mut self, files: &[FileWrite<'_>]) -> Result<WrittenFiles, CommandError> {
         let registry = self.site.registry;
+        if self.site.dry_run {
+            // A dry run writes nothing: what it would write goes to its plan.
+            let planned = WrittenFiles::planned(files);
+            if let Some(prepared) = self.site.prepared.as_deref_mut() {
+                prepared.staged.extend(planned.files.iter().cloned());
+            }
+            return Ok(planned);
+        }
         let written = registry.replace_files(&mut self.site.files()?, files)?;
         if !written.resumed.is_empty() {
             self.site.warn(codes::WRITE_INTERRUPTED);
@@ -382,6 +431,11 @@ impl<'a> PersistCtx<'a> {
         world_or_refuse(&mut self.world)
     }
 
+    /// The state the preparation of this prepared command handed on.
+    pub fn handed(&mut self) -> Option<&mut (dyn Any + Send)> {
+        self.site.handed()
+    }
+
     /// What every context shares.
     pub fn site(&mut self) -> &mut CallSite<'a> {
         &mut self.site
@@ -403,6 +457,11 @@ impl<'a> DestroyCtx<'a> {
     /// The files, to erase through.
     pub fn files(&mut self) -> Result<StorageCalls<'_>, CommandError> {
         self.site.files()
+    }
+
+    /// The state the preparation of this prepared command handed on.
+    pub fn handed(&mut self) -> Option<&mut (dyn Any + Send)> {
+        self.site.handed()
     }
 
     /// What every context shares.
@@ -455,6 +514,8 @@ pub struct JobCtx<'a> {
     pub(crate) registry: &'a Registry,
     pub(crate) control: &'a mut JobControl,
     pub(crate) warnings: &'a mut Warnings,
+    /// What the preparation of a prepared command handed on.
+    pub(crate) prepared: Option<&'a mut crate::envelope::PreparedCall>,
 }
 
 impl JobCtx<'_> {
@@ -522,8 +583,28 @@ impl JobCtx<'_> {
         StorageCalls::new(self.registry.storage(), &mut self.control.storage)
     }
 
-    /// Writes files, for a job of class `persist`.
+    /// The state the preparation of this prepared command handed on: the job reads and
+    /// changes it, the end applied at the boundary takes it back.
+    pub fn handed(&mut self) -> Option<&mut (dyn Any + Send)> {
+        self.prepared.as_deref_mut()?.handed.as_deref_mut()
+    }
+
+    /// Whether the job runs for a dry run: its storage refuses every change, and
+    /// `replace_files` answers what it would write.
+    pub fn dry_run(&self) -> bool {
+        self.control.storage.reads_only
+    }
+
+    /// Writes files, for a job of class `persist`. In a dry run nothing is touched: the
+    /// answer says what would be written (`WrittenFiles::dry_run`), and so does the plan.
     pub fn replace_files(&mut self, files: &[FileWrite<'_>]) -> Result<WrittenFiles, CommandError> {
+        if self.dry_run() {
+            let planned = WrittenFiles::planned(files);
+            if let Some(prepared) = self.prepared.as_deref_mut() {
+                prepared.staged.extend(planned.files.iter().cloned());
+            }
+            return Ok(planned);
+        }
         let registry = self.registry;
         let written = registry.replace_files(&mut self.files(), files)?;
         if !written.resumed.is_empty() {

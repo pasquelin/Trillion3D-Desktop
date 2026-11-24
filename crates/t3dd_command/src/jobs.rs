@@ -877,7 +877,10 @@ impl Registry {
         let mut job_envelope = envelope.hand_over();
         job_envelope.job = Some(id);
         job_envelope.stamp = None;
-        job_envelope.dry_run = false;
+        // Only a prepared command runs its job in a dry run: its storage refuses every change.
+        job_envelope.dry_run = decl.prepare.is_some() && job_envelope.dry_run;
+        let mut storage = Box::new(StorageLog::new(wake_of(id)));
+        storage.reads_only = job_envelope.dry_run;
         let task = JobTask {
             decl,
             envelope: job_envelope,
@@ -886,7 +889,7 @@ impl Registry {
                 resumed_stage: resumed.0,
                 resumed_state: resumed.1,
                 args_json,
-                storage: Box::new(StorageLog::new(wake_of(id))),
+                storage,
                 invocation: envelope.invocation,
                 track: envelope.track,
                 ending: false,
@@ -910,6 +913,19 @@ impl Registry {
             envelope.status = Status::Failed;
             envelope.job = None;
             envelope.error = Some(error);
+            if decl.prepare.is_some() {
+                // What the preparation handed on comes back with the call: its end applied
+                // gives back what the preparation took.
+                let JobTask {
+                    envelope: mut back,
+                    control,
+                    ..
+                } = task;
+                envelope.args = back.args.take();
+                envelope.result = back.result.take();
+                envelope.prepared = back.prepared.take();
+                return Err(control.resumed_state);
+            }
             return Err(task.control.resumed_state);
         }
         Ok(())
@@ -952,6 +968,10 @@ impl Registry {
         };
         slot.storage_woken.store(false, Ordering::Release);
         task.control.storage.rewind();
+        if let Some(prepared) = task.envelope.prepared.as_mut() {
+            // A step run again stages again what it would write.
+            prepared.staged.clear();
+        }
         let mut warnings = Warnings::default();
         let outcome = self.run_step(&mut task, args.as_ref(), result.as_mut(), &mut warnings);
         task.envelope.args = Some(args);
@@ -960,6 +980,9 @@ impl Registry {
             // An operation of storage answers later: the step runs again from its start
             // once it has; its warnings come with that run.
             return self.park(slot, task, false);
+        }
+        if let Some(prepared) = task.envelope.prepared.as_mut() {
+            prepared.commit_staged();
         }
         task.control.storage.clear();
         for code in warnings.codes() {
@@ -1019,7 +1042,14 @@ impl Registry {
         }
         task.control.storage.clear();
         task.control.closing = None;
-        if state == JobState::Finished && task.decl.apply.is_some() {
+        // The end of a prepared command is applied whatever became of its job: it gives back
+        // what its preparation took, and the envelope keeps the failure.
+        let applied = task.decl.apply.is_some()
+            && (state == JobState::Finished || task.decl.prepare.is_some());
+        if applied {
+            if let Some(prepared) = task.envelope.prepared.as_mut() {
+                prepared.outcome = state;
+            }
             task.control.ending = true;
             slot.state
                 .store(JobState::Finishing as u8, Ordering::Release);
@@ -1046,6 +1076,7 @@ impl Registry {
                     registry: self,
                     control: &mut task.control,
                     warnings,
+                    prepared: task.envelope.prepared.as_mut(),
                 };
                 return run(args, result, &mut ctx);
             }
@@ -1061,6 +1092,8 @@ impl Registry {
                     files: Some(&mut *task.control.storage),
                     invocation,
                     spawned: task.envelope.spawned.take(),
+                    dry_run: task.envelope.dry_run,
+                    prepared: task.envelope.prepared.as_mut(),
                 };
                 // What the handler keeps of the job it starts (its place, a refusal) is read
                 // back for the next run of the call.
@@ -1145,7 +1178,11 @@ impl Registry {
             priority,
         } = task;
         envelope.kind = crate::envelope::CallKind::JobEnd;
-        envelope.status = Status::Pending;
+        // A job of a prepared command that failed or was cancelled keeps its failure through
+        // the end applied.
+        if envelope.status != Status::Failed {
+            envelope.status = Status::Pending;
+        }
         let queue = if decl.scope == crate::decl::Scope::Global {
             Some(&self.global_queue)
         } else {
@@ -1204,7 +1241,13 @@ impl Registry {
         };
         slot.progress.store(PERMILLE_DONE, Ordering::Release);
         self.keep_job_error(slot, envelope);
-        let state = if envelope.status == Status::Failed {
+        let cancelled = envelope
+            .prepared
+            .as_ref()
+            .is_some_and(|prepared| prepared.outcome == JobState::Cancelled);
+        let state = if cancelled {
+            JobState::Cancelled
+        } else if envelope.status == Status::Failed {
             JobState::Failed
         } else {
             JobState::Finished
@@ -1254,6 +1297,8 @@ impl Registry {
             [state as u64, 0],
         );
         task.envelope.args = None;
+        // The dry run of a prepared command answers its plan.
+        task.envelope.settle_dry_run();
         slot.progress.store(PERMILLE_DONE, Ordering::Release);
         self.keep_job_error(slot, &task.envelope);
         if task.control.answers_pending && state == JobState::Finished {

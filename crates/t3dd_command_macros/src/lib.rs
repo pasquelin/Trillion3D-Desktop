@@ -108,6 +108,7 @@
 //! | `gesture = "drag"` | an `edit` whose argument `phase`, a choice of `begin`, `update`, `end` in this order, opens, feeds and closes one step |
 //! | `priority = interactive`, `normal` or `background`; `resumable = none`, `in_process` or `checkpoint` | a background job: its band, and whether it pauses or resumes from a checkpoint |
 //! | `applied_at_boundary = path` | a background job whose end is applied at the boundary of its track: `fn(&Args, &mut Result, &mut EditCtx<'_>) -> Result<JobStep, CommandError>` |
+//! | `prepared_at_boundary = path` | a global command of class `persist` or `destroy`, or a global background job, prepared at node S2 of the service lot before its job: `fn(&Args, &mut Result, &mut ControlCtx<'_>) -> Result<Prepared, CommandError>`; then `applied_at_boundary` is open to a background job of class `control` too |
 //! | `available = path` | a dynamic condition: `fn(&ObserveCtx<'_>) -> Result<(), CommandError>` |
 //! | `checked_by = path` | the scopes of a command whose class follows from its arguments: `fn(&Registry, &Args, Grants) -> Result<bool, CommandError>` |
 //! | `since = N`, `deprecated(replaced_by = "…", until = "P3")` | its level of API, and a former name kept as an alias |
@@ -146,7 +147,9 @@
 //!   lifetime too) or `async`;
 //! - a key out of its place: `gesture` off an edit, `destructive` off an external command,
 //!   `rate` off a game action, `priority` and `resumable` off a background job,
-//!   `applied_at_boundary` off a background job of class `edit`, `persist` or `destroy`;
+//!   `applied_at_boundary` off a background job of class `edit`, `persist` or `destroy` (or a
+//!   prepared `control`), `prepared_at_boundary` off a global command of class `persist` or
+//!   `destroy` or a global background job, or on an `immediate` one;
 //! - an edit `immediate`; a game action against one of its rules;
 //! - two commands or two topics of one name in a set; two functions that would name one type
 //!   (`foo_bar` and `foo__bar`); a function whose type would be a topic alias; a topic whose

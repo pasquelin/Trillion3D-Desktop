@@ -199,6 +199,10 @@ pub struct Registry {
     pub(crate) tracks: TrackSlots<TrackInbound>,
     pub(crate) outbound: BoundedQueue<Box<Envelope>>,
     pub(crate) global_queue: BoundedQueue<Box<Envelope>>,
+    /// The prepared commands that wait for what a job holds (`Prepared::Later`), in their
+    /// order of arrival: read by node S2 only, at the head of each pass and after each end
+    /// applied there; bounded by the capacity of the global queue. They make no lot run.
+    pub(crate) later: BoundedQueue<Box<Envelope>>,
     /// The envelopes delivered off the frame while the outbound queue was full: read after
     /// it, never lost.
     pub(crate) overflow: std::sync::Mutex<std::collections::VecDeque<Box<Envelope>>>,
@@ -547,6 +551,7 @@ impl RegistryBuilder {
             tracks: TrackSlots::new(),
             outbound: BoundedQueue::new(outbound_capacity),
             global_queue: BoundedQueue::new(capacity(self.settings.inbound_capacity)),
+            later: BoundedQueue::new(capacity(self.settings.inbound_capacity)),
             sleepers: BoundedQueue::new(capacity(self.settings.job_max_running)),
             refused: BoundedQueue::new(capacity(self.settings.job_max_running)),
             overflow: std::sync::Mutex::new(std::collections::VecDeque::new()),
@@ -750,16 +755,42 @@ fn check_decl(decl: &'static CommandDecl) -> Result<(), RegistrationError> {
             "an edit is applied at the boundary of its track, which holds the documents",
         ));
     }
+    if decl.prepare.is_some() {
+        if decl.scope != Scope::Global {
+            return Err(invalid(
+                "a prepared command is prepared at node S2 of the service lot: it is of scope \
+                 global",
+            ));
+        }
+        if decl.phase == crate::decl::Phase::Immediate {
+            return Err(invalid(
+                "a prepared command waits for node S2: it is not immediate",
+            ));
+        }
+        if !matches!(
+            decl.entry,
+            Entry::Persist(_) | Entry::Destroy(_) | Entry::Background { .. }
+        ) {
+            return Err(invalid(
+                "a prepared command is of class persist or destroy, or a background job",
+            ));
+        }
+    }
     if decl.apply.is_some() {
         match decl.entry {
             Entry::Background {
                 effect: Effect::Edit | Effect::Persist | Effect::Destroy,
                 ..
             } => {}
+            // A file read in a job, then posed: a control prepared (amendment 25 point 4).
+            Entry::Background {
+                effect: Effect::Control,
+                ..
+            } if decl.prepare.is_some() => {}
             Entry::Background { .. } => {
                 return Err(invalid(
                     "the end applied at the boundary changes a document: the job is of class \
-                     edit, persist or destroy",
+                     edit, persist or destroy, or a prepared control",
                 ));
             }
             _ => {

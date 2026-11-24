@@ -840,6 +840,12 @@ fn apply_job_end(
         return Ran::Over;
     };
     let mut warnings = core::mem::take(&mut envelope.warnings);
+    let scope = StepScope {
+        invocation: envelope.invocation,
+        group: envelope.group,
+        label: decl.name,
+        author: envelope.author,
+    };
     let mut ctx = EditCtx {
         site: CallSite {
             registry,
@@ -852,16 +858,13 @@ fn apply_job_end(
             files: None,
             invocation: envelope.invocation,
             spawned: None,
+            dry_run: envelope.dry_run,
+            prepared: envelope.prepared.as_mut(),
         },
         world,
         steps,
         ids,
-        scope: StepScope {
-            invocation: envelope.invocation,
-            group: envelope.group,
-            label: decl.name,
-            author: envelope.author,
-        },
+        scope,
         gesture: None,
         undo: None,
         again: false,
@@ -871,18 +874,31 @@ fn apply_job_end(
     envelope.warnings = warnings;
     envelope.args = Some(args);
     envelope.result = Some(result);
-    match outcome {
-        Ok(crate::decl::JobStep::Continue) => Ran::Again,
+    // The end of a prepared command whose job failed or was cancelled gave back what its
+    // preparation took: the envelope keeps the failure of the job, the end's own said too.
+    let job_failed = envelope
+        .prepared
+        .as_ref()
+        .is_some_and(|prepared| prepared.outcome != crate::jobs::JobState::Finished);
+    let ran = match outcome {
+        Ok(crate::decl::JobStep::Continue) => return Ran::Again,
+        Ok(crate::decl::JobStep::Done) if job_failed => Ran::Over,
         Ok(crate::decl::JobStep::Done) => {
             envelope.undo = undo;
             finish(envelope, Ok(crate::decl::Applied::Done));
+            Ran::Over
+        }
+        Err(error) if job_failed => {
+            envelope.warnings.push(error.code());
             Ran::Over
         }
         Err(error) => {
             finish(envelope, Err(error));
             Ran::Over
         }
-    }
+    };
+    envelope.settle_dry_run();
+    ran
 }
 
 /// Applies one call of a surface on the world of its track.
@@ -937,6 +953,8 @@ fn apply_one(
             files: None,
             invocation: envelope.invocation,
             spawned: None,
+            dry_run: false,
+            prepared: None,
         };
         match decl.entry {
             Entry::Control(handler) => handler(
@@ -1248,6 +1266,8 @@ fn play_read(registry: &Registry, envelope: &mut Envelope, world: &dyn WorldRead
                     files: None,
                     invocation: envelope.invocation,
                     spawned: None,
+                    dry_run: false,
+                    prepared: None,
                 },
                 world: Some(world),
             },
@@ -1339,7 +1359,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
     } = input;
     // The ends of global jobs not over at this pass go on at the next one: each envelope
     // of the queue is taken once per pass.
-    let mut report = BoundaryReport::default();
+    let report = BoundaryReport::default();
     let mut woke = false;
     // The jobs whose operation of storage ended go on: a service of the lot, never a frame.
     registry.service_storage();
@@ -1352,54 +1372,284 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         registry.tell_expired(dropped);
     }
     flush_waiting(registry, waiting, &mut woke);
+    let mut pass = ServicePass {
+        registry,
+        lent,
+        steps,
+        tick,
+        waiting,
+        ids,
+        report,
+        woke,
+        rank: 0,
+    };
+    // The prepared commands that wait go first, in their order of arrival.
+    pass.retry_later();
     let mut left = registry.global_queue.len();
     while left > 0 {
         left -= 1;
-        let Some(mut envelope) = registry.global_queue.pop() else {
+        let Some(envelope) = registry.global_queue.pop() else {
             break;
         };
         let Some(decl) = envelope.command.and_then(|id| registry.decl(id)) else {
             continue;
         };
         if envelope.kind == CallKind::JobEnd {
-            let ran = apply_job_end(
-                registry,
-                &mut envelope,
-                decl,
-                &mut *lent,
-                &mut *steps,
-                tick,
-                crate::gate::MAIN_TRACK,
-                &mut *ids,
-            );
-            if ran == Ran::Again {
-                if let Err(mut envelope) = registry.global_queue.push(envelope) {
-                    envelope.fail(registry.busy());
-                    registry.job_applied(&envelope);
-                    waiting.push_back(envelope);
-                }
-                continue;
-            }
-            registry.job_applied(&envelope);
-            report.applied += 1;
-            put_out(registry, waiting, envelope, &mut woke);
-            continue;
+            pass.end_applied(envelope, decl);
+        } else if decl.prepare.is_some() {
+            pass.prepare(envelope, decl);
+        } else {
+            pass.run(envelope, decl);
         }
+    }
+    let ServicePass {
+        mut report, woke, ..
+    } = pass;
+    if woke {
+        registry.wake();
+    }
+    report.woke = woke;
+    report
+}
+
+/// What node S2 holds for one pass: what the lot lends, and the rank of the next command
+/// applied, in the order of the main track.
+struct ServicePass<'w> {
+    registry: &'w Registry,
+    lent: &'w mut dyn WorldAccess,
+    steps: &'w mut dyn StepSink,
+    tick: TickIndex,
+    waiting: &'w mut VecDeque<Box<Envelope>>,
+    ids: &'w mut IdSource,
+    report: BoundaryReport,
+    woke: bool,
+    rank: u32,
+}
+
+impl ServicePass<'_> {
+    /// A call done at this pass goes out: `command.applied` says its rank (the record of the
+    /// global commands is the service lot's, `frame-L3`), then the outbound queue.
+    fn out(&mut self, envelope: Box<Envelope>) {
+        let rank = self.rank;
+        self.rank += 1;
+        self.registry.emit_core(
+            CoreTopic::Applied,
+            crate::gate::MAIN_TRACK,
+            self.tick,
+            envelope.invocation,
+            [
+                envelope.command.map_or(u64::MAX, |id| u64::from(id.0)),
+                envelope.status as u64,
+                u64::from(rank),
+            ],
+        );
+        self.report.applied += 1;
+        put_out(self.registry, self.waiting, envelope, &mut self.woke);
+    }
+
+    /// Applies the end of `envelope`'s global job on what the lot lends; one slice per pass
+    /// while it goes on. Once over, the prepared commands that wait are tried again: this end
+    /// is what gives back, most often, what they wait for.
+    fn end_applied(&mut self, mut envelope: Box<Envelope>, decl: &'static CommandDecl) {
+        let registry = self.registry;
+        let ran = apply_job_end(
+            registry,
+            &mut envelope,
+            decl,
+            &mut *self.lent,
+            &mut *self.steps,
+            self.tick,
+            crate::gate::MAIN_TRACK,
+            &mut *self.ids,
+        );
+        if ran == Ran::Again {
+            if let Err(mut envelope) = registry.global_queue.push(envelope) {
+                envelope.fail(registry.busy());
+                registry.job_applied(&envelope);
+                self.waiting.push_back(envelope);
+            }
+            return;
+        }
+        registry.job_applied(&envelope);
+        self.out(envelope);
+        self.retry_later();
+    }
+
+    /// Prepares again, in their order of arrival, the commands that wait.
+    fn retry_later(&mut self) {
+        let registry = self.registry;
+        for _ in 0..registry.later.len() {
+            let Some(envelope) = registry.later.pop() else {
+                break;
+            };
+            match envelope.command.and_then(|id| registry.decl(id)) {
+                Some(decl) => self.prepare(envelope, decl),
+                None => {
+                    let mut envelope = envelope;
+                    envelope.fail(crate::gate::internal());
+                    self.out(envelope);
+                }
+            }
+        }
+    }
+
+    /// Plays the preparation of a prepared command on what the lot lends: it answers, starts
+    /// its job with the state it hands on, or waits without making a lot run.
+    fn prepare(&mut self, mut envelope: Box<Envelope>, decl: &'static CommandDecl) {
+        let registry = self.registry;
+        let Some(prepare) = decl.prepare else {
+            envelope.fail(crate::gate::internal());
+            self.out(envelope);
+            return;
+        };
+        let (Some(args), Some(mut result)) = (envelope.args.take(), envelope.result.take()) else {
+            envelope.fail(crate::gate::internal());
+            self.out(envelope);
+            return;
+        };
+        let prepared = envelope
+            .prepared
+            .get_or_insert_with(crate::envelope::PreparedCall::new);
+        // The plan of a dry run, once: its `#[plan]` on what the lot lends, before anything.
+        if envelope.dry_run && prepared.plan.is_none() {
+            let (planned, warnings) = registry.plan_of(
+                decl,
+                args.as_ref(),
+                (crate::gate::MAIN_TRACK, envelope.invocation),
+                Some(&*self.lent),
+            );
+            for code in warnings.codes() {
+                envelope.warnings.push(*code);
+            }
+            match planned {
+                Ok(plan) => prepared.plan = Some(Box::new(plan)),
+                Err(error) => {
+                    envelope.args = Some(args);
+                    envelope.result = Some(result);
+                    envelope.fail(error);
+                    self.out(envelope);
+                    return;
+                }
+            }
+        }
+        let mut warnings = core::mem::take(&mut envelope.warnings);
+        let outcome = prepare(
+            args.as_ref(),
+            result.as_mut(),
+            &mut ControlCtx {
+                site: CallSite {
+                    registry,
+                    track: crate::gate::MAIN_TRACK,
+                    tick: self.tick,
+                    warnings: &mut warnings,
+                    source: None,
+                    gestures: None,
+                    steps: None,
+                    files: None,
+                    invocation: envelope.invocation,
+                    spawned: None,
+                    dry_run: envelope.dry_run,
+                    prepared: envelope.prepared.as_mut(),
+                },
+                world: Some(&mut *self.lent),
+            },
+        );
+        envelope.warnings = warnings;
+        envelope.args = Some(args);
+        envelope.result = Some(result);
+        match outcome {
+            Ok(crate::decl::Prepared::Later) => {
+                // Waits for the next pass, or the next end applied: no lot made to run.
+                if let Err(mut back) = registry.later.push(envelope) {
+                    back.fail(registry.busy());
+                    self.out(back);
+                }
+            }
+            Ok(crate::decl::Prepared::Answered(applied)) => {
+                if let Some(prepared) = envelope.prepared.as_mut() {
+                    prepared.handed = None;
+                }
+                finish(&mut envelope, Ok(applied));
+                envelope.settle_dry_run();
+                self.out(envelope);
+            }
+            Ok(crate::decl::Prepared::Job(state)) => self.start_prepared(envelope, decl, state),
+            Err(error) => {
+                // A preparation reaches no file: it runs at node S2, never as a job.
+                let error = if error.code() == codes::FILES_IN_JOB {
+                    crate::gate::internal()
+                } else {
+                    error
+                };
+                envelope.fail(error);
+                self.out(envelope);
+            }
+        }
+    }
+
+    /// Starts the job of a prepared command, from node S2, with the state its preparation
+    /// handed on. A job that cannot start still has its end applied: it gives back what the
+    /// preparation took, and the envelope keeps the failure.
+    fn start_prepared(
+        &mut self,
+        mut envelope: Box<Envelope>,
+        decl: &'static CommandDecl,
+        state: Box<dyn core::any::Any + Send>,
+    ) {
+        let registry = self.registry;
+        if let Some(prepared) = envelope.prepared.as_mut() {
+            prepared.handed = Some(state);
+        }
+        registry.start_job(&mut envelope, decl, 0);
+        if envelope.status == Status::Failed {
+            if let Some(prepared) = envelope.prepared.as_mut() {
+                prepared.outcome = crate::jobs::JobState::Failed;
+            }
+            if decl.apply.is_some() {
+                let ran = apply_job_end(
+                    registry,
+                    &mut envelope,
+                    decl,
+                    &mut *self.lent,
+                    &mut *self.steps,
+                    self.tick,
+                    crate::gate::MAIN_TRACK,
+                    &mut *self.ids,
+                );
+                if ran == Ran::Again {
+                    // Goes on at the next pass, as the end of a job.
+                    envelope.kind = CallKind::JobEnd;
+                    if let Err(back) = registry.global_queue.push(envelope) {
+                        self.out(back);
+                    }
+                    return;
+                }
+            } else {
+                envelope.settle_dry_run();
+            }
+        }
+        self.out(envelope);
+    }
+
+    /// Runs a global command that is not prepared on what the lot lends; a dry run is
+    /// planned here, on the same state, in its rank.
+    fn run(&mut self, mut envelope: Box<Envelope>, decl: &'static CommandDecl) {
+        let registry = self.registry;
         if envelope.dry_run {
-            // Planned here, in its rank, on what the lot lends: read, never written.
-            registry.plan_now(&mut envelope, decl, Some(&*lent));
-            report.applied += 1;
-            put_out(registry, waiting, envelope, &mut woke);
-            continue;
+            registry.plan_now(&mut envelope, decl, Some(&*self.lent));
+            self.out(envelope);
+            return;
         }
         let (Some(args), Some(mut result)) = (envelope.args.take(), envelope.result.take()) else {
-            continue;
+            envelope.fail(crate::gate::internal());
+            self.out(envelope);
+            return;
         };
         let mut warnings = Warnings::default();
         let site = CallSite {
             registry,
             track: crate::gate::MAIN_TRACK,
-            tick,
+            tick: self.tick,
             warnings: &mut warnings,
             source: None,
             gestures: None,
@@ -1407,7 +1657,10 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
             files: None,
             invocation: envelope.invocation,
             spawned: None,
+            dry_run: false,
+            prepared: None,
         };
+        let lent = &mut *self.lent;
         let outcome = match decl.entry {
             Entry::Observe(handler) => handler(
                 args.as_ref(),
@@ -1422,7 +1675,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
                 result.as_mut(),
                 &mut ControlCtx {
                     site,
-                    world: Some(&mut *lent),
+                    world: Some(lent),
                 },
             ),
             Entry::Destroy(handler) => handler(
@@ -1430,7 +1683,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
                 result.as_mut(),
                 &mut DestroyCtx {
                     site,
-                    world: Some(&mut *lent),
+                    world: Some(lent),
                 },
             ),
             Entry::External(handler) => handler(
@@ -1438,7 +1691,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
                 result.as_mut(),
                 &mut ExternalCtx {
                     site,
-                    world: Some(&mut *lent),
+                    world: Some(lent),
                 },
             ),
             _ => Err(crate::gate::internal()),
@@ -1451,14 +1704,8 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
             envelope.result = Some(result);
             finish(&mut envelope, outcome);
         }
-        report.applied += 1;
-        put_out(registry, waiting, envelope, &mut woke);
+        self.out(envelope);
     }
-    if woke {
-        registry.wake();
-    }
-    report.woke = woke;
-    report
 }
 
 /// What the drain of the commands sent by systems receives next to the world (ECS §3.8):
@@ -1551,6 +1798,8 @@ pub fn run_sent_erased(
                     files: None,
                     invocation: crate::ids::InvocationId::NONE,
                     spawned: None,
+                    dry_run: false,
+                    prepared: None,
                 },
                 world: Some(world),
             },
