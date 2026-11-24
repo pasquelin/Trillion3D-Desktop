@@ -173,7 +173,7 @@ P0 crée en plus une crate d'outillage `xtask` (mesure du temps de build), hors 
 
 1. Le besoin est écrit dans un design, section « Architecture », avec la couche visée.
 2. Après validation du design : ajouter la ligne dans `tools/crates.tsv`, puis lancer
-   `tools/gen-squelette.sh`, qui crée la crate sans toucher aux existantes, et
+   `cargo xtask call dev.crate_skeleton.create`, qui crée la crate sans toucher aux existantes, et
    `tools/gen-carte-crates.sh`, qui régénère ce fichier.
 
 Renommer ou supprimer une crate se fait à la main, dans le même commit que la mise à jour
