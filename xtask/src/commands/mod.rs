@@ -1,0 +1,661 @@
+//! The commands of the tooling, in the domain `dev`, declared with the macro of the command
+//! registry (docs/design/commandes.md §3.14, docs/design/workspace.md §15.8, §15.12), and the
+//! entry points of the process that serve them:
+//!
+//! - `cargo xtask catalog` writes the catalogue (`t3dd.catalog.v1`) on standard output;
+//! - `cargo xtask call <name> --args '<json>'` runs one command and writes its envelope
+//!   (`t3dd.result.v1`) on standard output, the events of the call as lines on standard
+//!   error; with `--result-text <field>`, it writes the text of that field of the result
+//!   instead of the envelope, for a script that passes it on to another command;
+//! - `cargo xtask help` writes the commands and how to call them.
+//!
+//! The tool is a provider of commands outside any host: the tool `t3dd` federates it, and runs
+//! its commands as child processes. Its exit status is the one of the terminal (§3.12.1): 0
+//! done or unchanged, 1 failed, 2 not understood (an unknown command, arguments refused), 3
+//! refused (the reason in `details.reason` of the error).
+//!
+//! Every command runs in the call, on the thread of the process: a command of the tool never
+//! waits for a boundary. A `persist` command always runs as a job of the registry
+//! (docs/design/commandes.md §3.4.1); the tool has no scheduler, so the job comes back to the
+//! call that started it, which runs it to its end before it answers.
+
+mod bench;
+mod build_time;
+mod check;
+mod crate_graph;
+mod events;
+mod features;
+mod math;
+mod skeleton;
+#[cfg(test)]
+mod tests;
+
+use std::collections::VecDeque;
+use std::env;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+
+use serde_json::Value;
+use t3dd_base::{BuiltDetail, HostKind, HostProfile, MessageTemplate, SessionSeed};
+use t3dd_command::{
+    AuthorKind, BackgroundRunner, CallOrigin, CallRequest, CallSource, CallTicket, Capabilities,
+    CommandError, CommandSet, CommandSettingsValues, Envelope, Grants, HostFacts, JobPoll, JobTask,
+    RegistrationError, Registry, RegistryBuilder, ShippedOutput, SpawnRefused, Status, codes,
+};
+
+use crate::error::{Answer, EXIT_FAILURE, EXIT_REFUSED, EXIT_USAGE, Error};
+
+/// What follows `cargo` to call the tool: the alias the Cargo configuration of the workspace
+/// declares.
+pub const TOOL_ALIAS: &str = "xtask";
+
+/// The entry point that writes the catalogue.
+pub const CATALOG_ENTRY: &str = "catalog";
+
+/// The entry point that runs one command.
+pub const CALL_ENTRY: &str = "call";
+
+/// The entry point that writes the help.
+pub const HELP_ENTRY: &str = "help";
+
+/// The option of `call` that carries the arguments, as JSON.
+pub const ARGS_OPTION: &str = "--args";
+
+/// The option of `call` that carries one value of an argument, followed by the name of the
+/// argument and the value, repeated for each value of a list.
+pub const ARG_OPTION: &str = "--arg";
+
+/// The option of `call` that writes the text of a field of the result instead of the
+/// envelope.
+pub const RESULT_TEXT_OPTION: &str = "--result-text";
+
+/// The options that ask for the help, in the place of an entry point.
+const HELP_OPTIONS: [&str; 2] = ["--help", "-h"];
+
+/// The sets of commands of the tool, each the list of one module of this folder.
+pub static SETS: [&CommandSet; 8] = [
+    &bench::commands::SET,
+    &build_time::commands::SET,
+    &check::commands::SET,
+    &crate_graph::commands::SET,
+    &features::commands::SET,
+    &math::commands::SET,
+    &skeleton::commands::SET,
+    &events::topics::SET,
+];
+
+/// The seed of the identities a command creates: the tool creates none.
+const SESSION_SEED: u64 = 0;
+
+/// The steps per second of a track: the tool has no frame and no track, and the registry asks
+/// for a rate only to advise a delay when a queue of a track is full, which the tool has not.
+const STEPS_PER_SECOND: u32 = 1;
+
+/// The fingerprint of the project a checkpoint belongs to: the tool writes no checkpoint (its
+/// storage is in memory), so it resumes none.
+const PROJECT_FINGERPRINT: u64 = 0;
+
+/// The memory allowed to the process, from which the registry bounds its history of undo: the
+/// tool keeps no document, hence no history; the registry takes its lower bound.
+const MEMORY_ALLOWED_BYTES: u64 = 0;
+
+/// The number of the one source of calls of the process.
+const SOURCE_NUMBER: u32 = 1;
+
+/// The facts of the tool as the host of its registry.
+const HOST: HostFacts = HostFacts {
+    kind: HostKind::Tool,
+    profile: HostProfile::Development,
+    output: ShippedOutput::Development,
+    capabilities: Capabilities::NONE,
+    caller_may_wait: true,
+    session_seed: SessionSeed(SESSION_SEED),
+    steps_per_second: STEPS_PER_SECOND,
+    project_fingerprint: PROJECT_FINGERPRINT,
+};
+
+/// The runner of the jobs of the registry: it hands each job back to the call that started
+/// it, through a channel, instead of a scheduler.
+struct CallRunner(Sender<JobTask>);
+
+impl BackgroundRunner for CallRunner {
+    fn spawn(&self, job: JobTask) -> Result<(), Box<SpawnRefused>> {
+        self.0.send(job).map_err(|returned| {
+            Box::new(SpawnRefused {
+                task: returned.0,
+                error: CommandError::new(
+                    codes::UNAVAILABLE,
+                    t3dd_base::message!("the tool no longer runs jobs"; hint = "run the command again"),
+                ),
+            })
+        })
+    }
+}
+
+/// The registry of the tool.
+pub struct Tool {
+    /// The registry: the commands of [`SETS`].
+    pub registry: Registry,
+    /// The jobs the registry started, which the call runs.
+    jobs: Receiver<JobTask>,
+}
+
+impl Tool {
+    /// The registry of the tool.
+    pub fn new() -> Result<Self, RegistrationError> {
+        let settings = CommandSettingsValues::with_rules(None, MEMORY_ALLOWED_BYTES);
+        let mut builder = RegistryBuilder::new(&[], &settings, HOST);
+        for set in SETS {
+            builder.add_set(set)?;
+        }
+        let registry = builder.freeze()?;
+        let (sender, jobs) = mpsc::channel();
+        // A registry just frozen has no runner yet: this one is always installed.
+        registry.set_runner(Box::new(CallRunner(sender)));
+        Ok(Self { registry, jobs })
+    }
+
+    /// Runs the jobs the registry started to their end, on this thread, then gives the final
+    /// envelope of the call `pending` started.
+    fn run_jobs(&self, pending: &Envelope) -> Option<Box<Envelope>> {
+        let mut queue: VecDeque<JobTask> = VecDeque::new();
+        loop {
+            queue.extend(self.jobs.try_iter());
+            let Some(task) = queue.pop_front() else {
+                break;
+            };
+            if let JobPoll::Continue(task) = self.registry.step_job(task) {
+                queue.push_back(task);
+            }
+        }
+        // A job that ended delivered its envelope; the pending one is answered already.
+        std::iter::from_fn(|| self.registry.take_outbound()).find(|envelope| {
+            envelope.invocation == pending.invocation && envelope.status != Status::Pending
+        })
+    }
+
+    /// Runs the command `name` with the arguments `args`, as JSON: its envelope, once the
+    /// command ended, its events rendered on `events` as they come; `events` is given back. A
+    /// call the registry would answer later is a defect of the tool, said as such.
+    pub fn call(
+        &self,
+        name: &str,
+        args: &str,
+        events: Box<dyn Write>,
+    ) -> (Result<Box<Envelope>, String>, Box<dyn Write>) {
+        let mut source = call_source();
+        let following = events::follow(&self.registry, source.id(), events);
+        let ticket = self
+            .registry
+            .call(&mut source, CallRequest::json(name, args));
+        let answer = match ticket {
+            CallTicket::Ready(envelope) if envelope.status != Status::Pending => Some(envelope),
+            // A `persist` command: its job runs here, to its end.
+            CallTicket::Ready(envelope) if envelope.job.is_some() => self.run_jobs(&envelope),
+            // No command of the tool waits for a boundary.
+            _ => None,
+        };
+        let events = match following {
+            Ok(()) => events::stop(&self.registry),
+            Err(unfollowed) => unfollowed,
+        };
+        (
+            answer.ok_or_else(|| format!("{name} did not end in the call: a defect of the tool")),
+            events,
+        )
+    }
+}
+
+/// The one source of calls of the process: local, every grant, a person.
+fn call_source() -> CallSource {
+    CallSource::new(
+        SOURCE_NUMBER,
+        CallOrigin::Local,
+        Grants::NONE.grant_all(),
+        (AuthorKind::Person, 0),
+        true,
+    )
+}
+
+/// The exit status of an envelope (docs/design/commandes.md §3.12.1).
+pub fn exit_status(envelope: &Envelope) -> u8 {
+    match envelope.status {
+        Status::Done | Status::Unchanged => 0,
+        Status::Pending => EXIT_FAILURE,
+        Status::Failed => match envelope.error_code() {
+            Some(code) if code == codes::INVALID_ARGUMENTS || code == codes::UNKNOWN_COMMAND => {
+                EXIT_USAGE
+            }
+            Some(code)
+                if [
+                    codes::PERMISSION_DENIED,
+                    codes::NEEDS_CONFIRMATION,
+                    codes::UNAVAILABLE,
+                    codes::UNSUPPORTED_IN_MODE,
+                    codes::MODULE_OFF,
+                    codes::MODULE_ABSENT,
+                ]
+                .contains(&code) =>
+            {
+                EXIT_REFUSED
+            }
+            _ => EXIT_FAILURE,
+        },
+    }
+}
+
+/// The template of the errors whose text the tool builds.
+static BUILT: MessageTemplate = MessageTemplate::checked("{what}", &["what"], None, None);
+
+/// The template of a refusal: its reason in the details.
+static REFUSED: MessageTemplate = MessageTemplate::checked(
+    "{what}",
+    &["what"],
+    Some("what refuses is said in the message; the reason names it"),
+    None,
+);
+
+/// The name of the detail that carries the reason of a refusal.
+const REASON_DETAIL: &str = "reason";
+
+/// An error of `code` whose text the tool built.
+fn built(code: t3dd_base::ErrorCode, text: String) -> CommandError {
+    CommandError::built(code, &BUILT, text, Vec::new())
+}
+
+/// The error a command answers for an error of the tool, `failed` its code when the tool ran
+/// and failed (a code of the domain `dev`).
+pub fn command_error(error: &Error, failed: t3dd_base::ErrorCode) -> CommandError {
+    match error.answer() {
+        Answer::Invalid => built(codes::INVALID_ARGUMENTS, error.to_string()),
+        Answer::Refused { reason } => CommandError::built(
+            codes::UNAVAILABLE,
+            &REFUSED,
+            error.to_string(),
+            vec![(REASON_DETAIL, BuiltDetail::Text(reason.to_owned()))],
+        ),
+        Answer::Failed => built(failed, error.to_string()),
+    }
+}
+
+/// The directory the tool was started from, where a command looks for the workspace. What fails
+/// here comes before the work of the command: it answers `internal`, never the code that says
+/// its work failed.
+fn start_directory() -> Result<PathBuf, CommandError> {
+    env::current_dir()
+        .map_err(Error::io("read", "the current directory"))
+        .map_err(|error| command_error(&error, codes::INTERNAL))
+}
+
+/// The root of the repository that holds `start`; `internal` when there is none, as for
+/// [`start_directory`].
+fn repository_root(start: &Path) -> Result<PathBuf, CommandError> {
+    crate::process::repository_root(start).map_err(|error| command_error(&error, codes::INTERNAL))
+}
+
+/// The root of the repository that holds the directory the tool was started from.
+fn start_root() -> Result<PathBuf, CommandError> {
+    repository_root(&start_directory()?)
+}
+
+/// The line that runs the command `name` with the arguments `args` again, from the root of the
+/// workspace: `cargo xtask call <name> --args '<json>'`, quoted for a shell.
+pub fn replay_line(name: &str, args: &Value) -> String {
+    crate::process::replay_line(&[
+        TOOL_ALIAS.to_owned(),
+        CALL_ENTRY.to_owned(),
+        name.to_owned(),
+        ARGS_OPTION.to_owned(),
+        args.to_string(),
+    ])
+}
+
+/// What the process is asked to do.
+#[derive(Debug, PartialEq, Eq)]
+enum Entry {
+    /// Write the catalogue.
+    Catalog,
+    /// Write the help.
+    Help,
+    /// Run a command.
+    Call {
+        /// Its name.
+        name: String,
+        /// Its arguments.
+        args: CallArguments,
+        /// The field of the result written instead of the envelope.
+        result_text: Option<String>,
+    },
+}
+
+/// The arguments of a call, as the command line gives them.
+#[derive(Debug, PartialEq, Eq)]
+enum CallArguments {
+    /// One JSON object (`--args`); empty when none is given.
+    Json(String),
+    /// Values, each with the name of its argument (`--arg <name> <value>`, repeated for a
+    /// list): the tool forms the JSON from the schema of the arguments, for a script that
+    /// passes values and never writes JSON.
+    Values(Vec<(String, String)>),
+}
+
+/// Reads the arguments of the process, its name left out.
+fn entry(arguments: &[String]) -> Result<Entry, String> {
+    let see_help = || format!("Run `cargo {TOOL_ALIAS} {HELP_ENTRY}`");
+    match arguments {
+        [] => Err(format!("no entry point given. {}", see_help())),
+        [only] if only == CATALOG_ENTRY => Ok(Entry::Catalog),
+        [only] if only == HELP_ENTRY || HELP_OPTIONS.contains(&only.as_str()) => Ok(Entry::Help),
+        [first, name, rest @ ..] if first == CALL_ENTRY => {
+            let mut args = None;
+            let mut values = Vec::new();
+            let mut result_text = None;
+            let mut words = rest.iter();
+            while let Some(word) = words.next() {
+                let slot = match word.as_str() {
+                    ARGS_OPTION => &mut args,
+                    RESULT_TEXT_OPTION => &mut result_text,
+                    ARG_OPTION => {
+                        let (Some(argument), Some(value)) = (words.next(), words.next()) else {
+                            return Err(format!("`{ARG_OPTION}` needs a name and a value"));
+                        };
+                        values.push((argument.clone(), value.clone()));
+                        continue;
+                    }
+                    other => {
+                        return Err(format!(
+                            "`{other}` is not an option of `{CALL_ENTRY}`: it takes \
+                             {ARGS_OPTION} '<json>' or {ARG_OPTION} <name> <value>, and \
+                             {RESULT_TEXT_OPTION} <field>. {}",
+                            see_help()
+                        ));
+                    }
+                };
+                let value = words
+                    .next()
+                    .ok_or_else(|| format!("`{word}` needs a value"))?;
+                if slot.replace(value.clone()).is_some() {
+                    return Err(format!("`{word}` is given twice"));
+                }
+            }
+            let args = match (args, values.is_empty()) {
+                (Some(_), false) => {
+                    return Err(format!(
+                        "`{ARGS_OPTION}` and `{ARG_OPTION}` give the arguments two ways: choose \
+                         one"
+                    ));
+                }
+                (Some(json), true) => CallArguments::Json(json),
+                (None, true) => CallArguments::Json(String::new()),
+                (None, false) => CallArguments::Values(values),
+            };
+            Ok(Entry::Call {
+                name: name.clone(),
+                args,
+                result_text,
+            })
+        }
+        [first, ..] => Err(format!(
+            "`{first}` is not understood: the entry points are {CATALOG_ENTRY}, \
+             {CALL_ENTRY} <name> and {HELP_ENTRY}. {}",
+            see_help()
+        )),
+    }
+}
+
+/// Runs the process with `arguments`, its name left out: what it writes goes to `out` and
+/// `errors`, the events of a call among it; gives its exit status. A command that does not
+/// end well says so on `errors` too, `error: <message>`, wherever its envelope goes.
+pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>) -> u8 {
+    let entry = match entry(arguments) {
+        Ok(entry) => entry,
+        Err(message) => {
+            // Nothing more can be done if the error stream itself is closed.
+            let _written = writeln!(errors, "error: {message}").is_ok();
+            return EXIT_USAGE;
+        }
+    };
+    let tool = match Tool::new() {
+        Ok(tool) => tool,
+        Err(error) => {
+            let _written = writeln!(errors, "error: the commands of the tool: {error}").is_ok();
+            return EXIT_FAILURE;
+        }
+    };
+    let written = match entry {
+        Entry::Catalog => out
+            .write_all(&tool.registry.catalog().full)
+            .and_then(|()| writeln!(out))
+            .map(|()| 0),
+        Entry::Help => out.write_all(help(&tool.registry).as_bytes()).map(|()| 0),
+        Entry::Call {
+            name,
+            args,
+            result_text,
+        } => {
+            // A field the result cannot hold is refused before the command runs: a misspelt
+            // field never runs a command for nothing.
+            // The description of the command, read once, when its schemas are needed.
+            let described = (result_text.is_some() || matches!(args, CallArguments::Values(_)))
+                .then(|| described_command(&tool.registry, &name))
+                .flatten();
+            if let Some(field) = &result_text
+                && !holds_text_field(described.as_ref(), field)
+            {
+                let _written = writeln!(
+                    errors,
+                    "error: the result of {name} has no text field `{field}`"
+                )
+                .is_ok();
+                return EXIT_USAGE;
+            }
+            let args = match args {
+                CallArguments::Json(json) => json,
+                CallArguments::Values(values) => {
+                    match json_of_values(described.as_ref(), &values) {
+                        Ok(json) => json,
+                        Err(message) => {
+                            let _written = writeln!(errors, "error: {message}").is_ok();
+                            return EXIT_USAGE;
+                        }
+                    }
+                }
+            };
+            let (answer, events) = tool.call(&name, &args, errors);
+            errors = events;
+            let envelope = match answer {
+                Ok(envelope) => envelope,
+                Err(message) => {
+                    let _written = writeln!(errors, "error: {message}").is_ok();
+                    return EXIT_FAILURE;
+                }
+            };
+            let status = exit_status(&envelope);
+            let written = envelope.to_json(&tool.registry);
+            if status != 0 {
+                let _written =
+                    writeln!(errors, "error: {name}: {}", error_message(&written)).is_ok();
+            }
+            match result_text {
+                // The text alone, for a script that passes it on.
+                Some(field) if status == 0 => match result_field(&written, &field) {
+                    Some(text) => writeln!(out, "{text}").map(|()| status),
+                    None => {
+                        let _written = writeln!(
+                            errors,
+                            "error: the result of {name} has no text in `{field}`"
+                        )
+                        .is_ok();
+                        Ok(EXIT_FAILURE)
+                    }
+                },
+                // The script reads text, never an envelope: a failed one goes where a person
+                // reads it.
+                Some(_) => writeln!(errors, "{written}").map(|()| status),
+                None => writeln!(out, "{written}").map(|()| status),
+            }
+        }
+    };
+    written.unwrap_or_else(|error| {
+        let _written = writeln!(errors, "error: cannot write the answer: {error}").is_ok();
+        EXIT_FAILURE
+    })
+}
+
+/// Whether the result of a command declares a text field `field`, as its description in the
+/// catalogue (`described`, [`described_command`]) says. A command the registry does not know
+/// (`None`) is left to the call, which answers it.
+fn holds_text_field(described: Option<&Value>, field: &str) -> bool {
+    let Some(described) = described else {
+        return true;
+    };
+    let kind = &described["result_schema"]["properties"][field]["type"];
+    kind.as_str() == Some(TEXT_TYPE)
+        || kind
+            .as_array()
+            .is_some_and(|kinds| kinds.iter().any(|kind| kind.as_str() == Some(TEXT_TYPE)))
+}
+
+/// The type of a text in the schemas of the catalogue.
+const TEXT_TYPE: &str = "string";
+
+/// The description of the command `name` in the catalogue, read as JSON; `None` when the
+/// registry does not know it (the call answers that). A description that does not read holds
+/// no schema: no field, no argument typed.
+fn described_command(registry: &Registry, name: &str) -> Option<Value> {
+    registry
+        .describe(name)
+        .ok()
+        .map(|described| serde_json::from_slice(described).unwrap_or(Value::Null))
+}
+
+/// The arguments of a command formed as JSON from `values`, each value read as the schema of
+/// its argument in its description (`described`, [`described_command`]) says: a whole number,
+/// a flag (`true` or `false`), a text, or, for a list, one item per value given, in their
+/// order. A command the registry does not know, or an argument it does not take, is left to the
+/// gate, which refuses it.
+fn json_of_values(
+    described: Option<&Value>,
+    values: &[(String, String)],
+) -> Result<String, String> {
+    let properties = described.map_or(
+        &Value::Null,
+        |described| &described["input_schema"]["properties"],
+    );
+    let mut object = serde_json::Map::new();
+    for (argument, text) in values {
+        let schema = value_schema(&properties[argument.as_str()]);
+        if schema["type"].as_str() == Some(LIST_TYPE) {
+            let item = value_of(value_schema(&schema["items"]), argument, text)?;
+            // An argument has one schema: its key only ever holds the list made here.
+            if let Value::Array(items) = object
+                .entry(argument.clone())
+                .or_insert_with(|| Value::Array(Vec::new()))
+            {
+                items.push(item);
+            }
+        } else if object
+            .insert(argument.clone(), value_of(schema, argument, text)?)
+            .is_some()
+        {
+            return Err(format!("`{argument}` is given twice"));
+        }
+    }
+    Ok(Value::Object(object).to_string())
+}
+
+/// The schema of a value, the absent case of an optional one left aside.
+fn value_schema(schema: &Value) -> &Value {
+    schema["anyOf"]
+        .as_array()
+        .and_then(|cases| {
+            cases
+                .iter()
+                .find(|case| case["type"].as_str() != Some(NULL_TYPE))
+        })
+        .unwrap_or(schema)
+}
+
+/// The value `text` of `argument`, as `schema` types it; a text when it types none.
+fn value_of(schema: &Value, argument: &str, text: &str) -> Result<Value, String> {
+    let not = |kind: &str| format!("`{argument}` takes {kind}: `{text}` is not one");
+    match schema["type"].as_str() {
+        Some(INTEGER_TYPE) => text
+            .parse::<i64>()
+            .map(Value::from)
+            .map_err(|_| not("a whole number")),
+        Some(BOOLEAN_TYPE) => text
+            .parse::<bool>()
+            .map(Value::Bool)
+            .map_err(|_| not("`true` or `false`")),
+        _ => Ok(Value::from(text)),
+    }
+}
+
+/// The type of a list in the schemas of the catalogue.
+const LIST_TYPE: &str = "array";
+
+/// The type of a whole number in the schemas of the catalogue.
+const INTEGER_TYPE: &str = "integer";
+
+/// The type of a flag in the schemas of the catalogue.
+const BOOLEAN_TYPE: &str = "boolean";
+
+/// The type of the absent case of an optional value in the schemas of the catalogue.
+const NULL_TYPE: &str = "null";
+
+/// The text of the field `field` of the result of the envelope `written`; `None` when it has
+/// none.
+fn result_field(written: &str, field: &str) -> Option<String> {
+    let written: Value = serde_json::from_str(written).ok()?;
+    written
+        .get("result")?
+        .get(field)?
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// The message of the error of the envelope `written`, or what stands for it when it has none.
+fn error_message(written: &str) -> String {
+    serde_json::from_str::<Value>(written)
+        .ok()
+        .and_then(|envelope| envelope["error"]["message"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| "it did not end well; its envelope says how".to_owned())
+}
+
+/// The help: the entry points, the commands with their class and summary, the statuses.
+fn help(registry: &Registry) -> String {
+    let mut text = format!(
+        "Workspace tooling: the commands of the domain `dev`. Every command runs without\n\
+         interaction.\n\
+         \n\
+         Usage:\n\
+         \x20 cargo {TOOL_ALIAS} {CATALOG_ENTRY}\n\
+         \x20     the catalogue of the commands (t3dd.catalog.v1), their arguments and results\n\
+         \x20 cargo {TOOL_ALIAS} {CALL_ENTRY} <name> [{ARGS_OPTION} '<json>' | {ARG_OPTION} <argument> <value>...] [{RESULT_TEXT_OPTION} <field>]\n\
+         \x20     runs a command: its envelope (t3dd.result.v1) on standard output, its events\n\
+         \x20     as lines on standard error; its arguments as one JSON object, or value by value\n\
+         \x20     ({ARG_OPTION} repeated for each item of a list), formed by the tool; with\n\
+         \x20     {RESULT_TEXT_OPTION}, the text of one field of its result instead of the envelope\n\
+         \x20 cargo {TOOL_ALIAS} {HELP_ENTRY}\n\
+         \n\
+         Commands:\n"
+    );
+    for decl in registry.decls() {
+        text.push_str(&format!(
+            "  {:<32} {:<8} {}\n",
+            decl.name,
+            decl.effect().as_str(),
+            decl.summary
+        ));
+    }
+    text.push_str(&format!(
+        "\nEach command's arguments are in the catalogue: `cargo {TOOL_ALIAS} {CATALOG_ENTRY}`.\n\
+         \n\
+         Exit status: 0 done or unchanged, {EXIT_FAILURE} failed, {EXIT_USAGE} not understood (an \
+         unknown command,\n\
+         arguments refused), {EXIT_REFUSED} refused (the reason in `details.reason` of the error).\n"
+    ));
+    text
+}

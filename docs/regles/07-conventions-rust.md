@@ -35,7 +35,7 @@
 | Versions de dépendances uniquement dans `[workspace.dependencies]`. | stack |
 | Les maths viennent de `t3dd_math`, et de là seulement : aucune autre crate ne dépend d'une bibliothèque de maths ni de SIMD portable (`glam`, `wide`) (DEC-072). De même, chaque besoin commun a une seule crate du socle qui le porte ; on ne le réécrit pas ailleurs. | D14 |
 | Chaque crate déclare son chantier et son design dans `[package.metadata.t3dd]`. | règle n°1 |
-| Aucune de nos crates n'a de script de build, sauf justification écrite dans son design (DEC-094). Le contrôle automatique entre dans `cargo xtask crate-graph` en P1. | D5, D14 |
+| Aucune de nos crates n'a de script de build, sauf justification écrite dans son design (DEC-094). Le contrôle automatique entre dans `dev.crate_graph.check` en P1. | D5, D14 |
 | Toute feature Cargo compile sur macOS, Linux et Windows, sauf celle marquée explicitement « propre à une plateforme » dans son manifeste et dans son design ; la CI et `tools/check.sh` ne l'activent que sur sa plateforme (DEC-117). Un SDK propre à une plateforme s'isole par un `cfg` de plateforme (DEC-099). | D14 |
 
 ## Données et mémoire

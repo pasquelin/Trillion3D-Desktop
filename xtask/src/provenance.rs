@@ -10,13 +10,14 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::document::{self, Shape};
 use crate::error::{Error, Result};
-use crate::json::{Shape, Value};
 use crate::process;
 use crate::workspace::{
     CARGO_CONFIGURATION_DIRECTORY, CARGO_HOME_VARIABLE, CargoConfigurationPlace,
     cargo_configuration_files, cargo_home, default_cargo_home,
 };
+use serde_json::Value;
 
 /// What stands for the home of Cargo in a result, whose place on the machine is not
 /// part of it.
@@ -89,10 +90,10 @@ impl Provenance {
     /// The members the provenance adds to the result of a measure, in order, with the
     /// linker the build links with.
     pub fn to_json(&self, linker: &Linker) -> [(&'static str, Value); 7] {
-        let environment = Value::object(
+        let environment = document::object(
             self.environment
                 .iter()
-                .map(|(name, value)| (name.as_str(), Value::string(value.as_str()))),
+                .map(|(name, value)| (name.as_str(), document::string(value.as_str()))),
         );
         let files = self
             .configuration_files
@@ -100,8 +101,8 @@ impl Provenance {
             .map(ConfigurationFile::to_json)
             .collect();
         [
-            ("date", Value::string(self.date.as_str())),
-            ("commit", Value::string(self.commit.as_str())),
+            ("date", document::string(self.date.as_str())),
+            ("commit", document::string(self.commit.as_str())),
             (
                 "tree_changes",
                 Value::Array(self.tree_changes.iter().map(TreeChange::to_json).collect()),
@@ -164,11 +165,11 @@ impl TreeChange {
     }
 
     fn to_json(&self) -> Value {
-        Value::object([
-            ("path", Value::string(self.path.as_str())),
+        document::object([
+            ("path", document::string(self.path.as_str())),
             (
                 "fingerprint",
-                Value::optional_string(self.fingerprint.as_deref()),
+                document::optional_string(self.fingerprint.as_deref()),
             ),
         ])
     }
@@ -276,28 +277,29 @@ impl Machine {
 
     fn to_json(&self) -> Value {
         let platform = &self.platform;
-        Value::object([
-            ("model", Value::optional_string(platform.model.as_deref())),
-            ("chip", Value::optional_string(platform.chip.as_deref())),
-            ("architecture", Value::string(env::consts::ARCH)),
+        document::object([
+            (
+                "model",
+                document::optional_string(platform.model.as_deref()),
+            ),
+            ("chip", document::optional_string(platform.chip.as_deref())),
+            ("architecture", document::string(env::consts::ARCH)),
             (
                 "logical_cpus",
-                self.logical_cpus.map_or(Value::Null, Value::count),
+                self.logical_cpus.map_or(Value::Null, document::count),
             ),
             (
                 "memory_bytes",
-                platform
-                    .memory_bytes
-                    .map_or(Value::Null, |bytes| Value::Number(bytes.to_string())),
+                platform.memory_bytes.map_or(Value::Null, Value::from),
             ),
-            ("system", Value::string(env::consts::OS)),
+            ("system", document::string(env::consts::OS)),
             (
                 "system_version",
-                Value::optional_string(platform.system_version.as_deref()),
+                document::optional_string(platform.system_version.as_deref()),
             ),
             (
                 "power_source",
-                Value::optional_string(platform.power_source.as_deref()),
+                document::optional_string(platform.power_source.as_deref()),
             ),
             (
                 "low_power_mode",
@@ -305,7 +307,7 @@ impl Machine {
             ),
             (
                 "energy_mode_setting",
-                Value::optional_string(platform.energy_mode_setting.as_deref()),
+                document::optional_string(platform.energy_mode_setting.as_deref()),
             ),
         ])
     }
@@ -667,23 +669,29 @@ impl Toolchain {
 
     /// The toolchain as a result writes it, with the linker the build links with.
     fn to_json(&self, linker: &Linker) -> Value {
-        Value::object([
-            ("cargo", Value::string(self.cargo.as_str())),
-            ("compiler", Value::optional_string(self.compiler.as_deref())),
-            ("host", Value::optional_string(self.host.as_deref())),
+        document::object([
+            ("cargo", document::string(self.cargo.as_str())),
+            (
+                "compiler",
+                document::optional_string(self.compiler.as_deref()),
+            ),
+            ("host", document::optional_string(self.host.as_deref())),
             (
                 "llvm",
-                Value::optional_string(self.code_generator.as_deref()),
+                document::optional_string(self.code_generator.as_deref()),
             ),
-            ("linker", Value::optional_string(linker.version.as_deref())),
+            (
+                "linker",
+                document::optional_string(linker.version.as_deref()),
+            ),
             (
                 "linker_program",
-                Value::optional_string(linker.program.as_deref()),
+                document::optional_string(linker.program.as_deref()),
             ),
-            ("linker_source", Value::string(linker.source.as_str())),
+            ("linker_source", document::string(linker.source.as_str())),
             (
                 "c_compiler",
-                Value::optional_string(self.c_compiler.as_deref()),
+                document::optional_string(self.c_compiler.as_deref()),
             ),
         ])
     }
@@ -792,10 +800,10 @@ struct ConfigurationFile {
 
 impl ConfigurationFile {
     fn to_json(&self) -> Value {
-        Value::object([
-            ("path", Value::string(self.label.as_str())),
+        document::object([
+            ("path", document::string(self.label.as_str())),
             ("in_commit", Value::Bool(self.in_commit)),
-            ("fingerprint", Value::string(self.fingerprint.as_str())),
+            ("fingerprint", document::string(self.fingerprint.as_str())),
         ])
     }
 }
@@ -1031,7 +1039,7 @@ mod tests {
             program: None,
             source: "system".to_owned(),
         };
-        let json = Value::object(provenance.to_json(&linker));
+        let json = document::object(provenance.to_json(&linker));
         for member in [
             "date",
             "commit",

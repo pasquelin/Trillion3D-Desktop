@@ -5,80 +5,15 @@
 //! that never grows: full, a push gives the task back, and the caller sends it to the global
 //! queue of its band. Safe Rust: the slots are atomic words, never cells.
 //!
-//! The queue is generic over its atomics only so that the model checker explores it with
-//! its own (`loom`); the engine uses the hardware's.
+//! The queue is generic over its atomics (`crate::atomics`) only so that the model checker
+//! explores it with its own (`loom`); the engine uses the hardware's.
 
-use core::sync::atomic::{AtomicI64, Ordering};
+use core::sync::atomic::Ordering;
 
 use t3dd_alloc::CacheAligned;
 
 use super::task_ref::TaskRef;
-
-/// An atomic word of the queue.
-pub(crate) trait Word: Send + Sync {
-    /// A word holding `value`.
-    fn new(value: i64) -> Self;
-    /// Loads it.
-    fn load(&self, order: Ordering) -> i64;
-    /// Stores it.
-    fn store(&self, value: i64, order: Ordering);
-    /// Compares and exchanges it.
-    fn compare_exchange(
-        &self,
-        current: i64,
-        new: i64,
-        success: Ordering,
-        failure: Ordering,
-    ) -> Result<i64, i64>;
-}
-
-/// The atomics a queue is built on.
-pub(crate) trait Model {
-    /// Its word.
-    type Word: Word;
-    /// A fence.
-    fn fence(order: Ordering);
-}
-
-impl Word for AtomicI64 {
-    #[inline]
-    fn new(value: i64) -> Self {
-        AtomicI64::new(value)
-    }
-
-    #[inline]
-    fn load(&self, order: Ordering) -> i64 {
-        AtomicI64::load(self, order)
-    }
-
-    #[inline]
-    fn store(&self, value: i64, order: Ordering) {
-        AtomicI64::store(self, value, order);
-    }
-
-    #[inline]
-    fn compare_exchange(
-        &self,
-        current: i64,
-        new: i64,
-        success: Ordering,
-        failure: Ordering,
-    ) -> Result<i64, i64> {
-        AtomicI64::compare_exchange(self, current, new, success, failure)
-    }
-}
-
-/// The atomics of the hardware.
-pub(crate) struct Hardware;
-
-impl Model for Hardware {
-    type Word = AtomicI64;
-
-    #[inline]
-    fn fence(order: Ordering) {
-        core::sync::atomic::fence(order);
-    }
-}
+use crate::atomics::{AtomicWord, Atomics};
 
 /// What a steal gave.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -92,32 +27,32 @@ pub(crate) enum Stolen {
 }
 
 /// The queue of one participant for one band.
-pub(crate) struct StealQueue<M: Model> {
+pub(crate) struct StealQueue<A: Atomics> {
     /// Where the thieves take: on its own line.
-    top: CacheAligned<M::Word>,
+    top: CacheAligned<A::I64>,
     /// Where the owner pushes and takes back: on its own line.
-    bottom: CacheAligned<M::Word>,
+    bottom: CacheAligned<A::I64>,
     /// The ring: a power of two, so that a position is masked into a slot.
-    slots: Box<[M::Word]>,
+    slots: Box<[A::I64]>,
     /// The slots less one.
     mask: i64,
 }
 
-impl<M: Model> StealQueue<M> {
+impl<A: Atomics> StealQueue<A> {
     /// A queue of `slots` slots, rounded up to a power of two, all reserved now.
     pub(crate) fn new(slots: u32) -> Self {
         let slots = slots.max(1).next_power_of_two();
         Self {
-            top: CacheAligned(M::Word::new(0)),
-            bottom: CacheAligned(M::Word::new(0)),
-            slots: (0..slots).map(|_| M::Word::new(0)).collect(),
+            top: CacheAligned(A::I64::new(0)),
+            bottom: CacheAligned(A::I64::new(0)),
+            slots: (0..slots).map(|_| A::I64::new(0)).collect(),
             mask: i64::from(slots) - 1,
         }
     }
 
     /// The slot of position `at`.
     #[inline]
-    fn slot(&self, at: i64) -> &M::Word {
+    fn slot(&self, at: i64) -> &A::I64 {
         // `at & mask` is within the ring: the index cannot fail.
         let index = usize::try_from(at & self.mask).unwrap_or(0);
         &self.slots[index]
@@ -133,7 +68,7 @@ impl<M: Model> StealQueue<M> {
         }
         self.slot(bottom)
             .store(task.to_bits().cast_signed(), Ordering::Relaxed);
-        M::fence(Ordering::Release);
+        A::fence(Ordering::Release);
         self.bottom.store(bottom + 1, Ordering::Relaxed);
         Ok(())
     }
@@ -148,7 +83,7 @@ impl<M: Model> StealQueue<M> {
         }
         let bottom = self.bottom.load(Ordering::Relaxed) - 1;
         self.bottom.store(bottom, Ordering::Relaxed);
-        M::fence(Ordering::SeqCst);
+        A::fence(Ordering::SeqCst);
         let top = self.top.load(Ordering::Relaxed);
         if top > bottom {
             self.bottom.store(bottom + 1, Ordering::Relaxed);
@@ -171,7 +106,7 @@ impl<M: Model> StealQueue<M> {
     #[inline]
     pub(crate) fn steal(&self) -> Stolen {
         let top = self.top.load(Ordering::Acquire);
-        M::fence(Ordering::SeqCst);
+        A::fence(Ordering::SeqCst);
         let bottom = self.bottom.load(Ordering::Acquire);
         if top >= bottom {
             return Stolen::Empty;
@@ -206,7 +141,8 @@ mod tests {
     use std::collections::HashSet;
     use std::sync::Barrier;
 
-    use super::{Hardware, Model, StealQueue, Stolen, TaskRef, Word};
+    use super::{StealQueue, Stolen, TaskRef};
+    use crate::atomics::{Explored, Hardware};
 
     #[test]
     fn the_owner_takes_back_last_in_first_out_and_a_full_ring_refuses() {
@@ -302,42 +238,6 @@ mod tests {
                 .collect();
             (taken, stolen)
         })
-    }
-
-    /// The atomics of the model checker: every interleaving, and the values a relaxed load
-    /// may see, are explored.
-    struct Explored;
-
-    impl Word for loom::sync::atomic::AtomicI64 {
-        fn new(value: i64) -> Self {
-            loom::sync::atomic::AtomicI64::new(value)
-        }
-
-        fn load(&self, order: Ordering) -> i64 {
-            loom::sync::atomic::AtomicI64::load(self, order)
-        }
-
-        fn store(&self, value: i64, order: Ordering) {
-            loom::sync::atomic::AtomicI64::store(self, value, order);
-        }
-
-        fn compare_exchange(
-            &self,
-            current: i64,
-            new: i64,
-            success: Ordering,
-            failure: Ordering,
-        ) -> Result<i64, i64> {
-            loom::sync::atomic::AtomicI64::compare_exchange(self, current, new, success, failure)
-        }
-    }
-
-    impl Model for Explored {
-        type Word = loom::sync::atomic::AtomicI64;
-
-        fn fence(order: Ordering) {
-            loom::sync::atomic::fence(order);
-        }
     }
 
     /// How many times the model checker may switch threads where one could have gone on;

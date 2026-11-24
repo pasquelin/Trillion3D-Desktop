@@ -8,7 +8,7 @@
 
 mod l2_common;
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
@@ -16,8 +16,8 @@ use std::time::Instant;
 use l2_common::{levels, one_level, quiet_config, until, within};
 use t3dd_base::NanoDuration;
 use t3dd_tasks::{
-    AttachedRole, Band, CoreOccupancy, Count, Counter, Scheduler, SchedulerConfig, SchedulerStatus,
-    TaskContext, TaskError, TaskKind, TaskPayload, TaskTraits,
+    AttachedRole, Band, CoreOccupancy, Count, Counter, NativeThreads, Scheduler, SchedulerConfig,
+    SchedulerStatus, TaskContext, TaskError, TaskKind, TaskPayload, TaskTraits, ThreadProvider,
 };
 fn nothing(_ctx: &TaskContext<'_>, _payload: TaskPayload) {}
 
@@ -196,6 +196,66 @@ fn level_calibration_after_spin_calibration_never_together() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
+/// Whether a measure of the ratio of the levels is in flight: launched, not ended yet.
+fn measuring(scheduler: &Scheduler) -> bool {
+    let level = scheduler.status().calibration.level;
+    level.started.is_some() && level.ended.is_none()
+}
+
+/// The measures `level_remeasure_waits_for_nothing_in_flight` tries to cut by a run.
+const TRIES: u32 = 8;
+
+/// The tasks of `rest_once` run.
+static RESTED: AtomicU64 = AtomicU64::new(0);
+
+fn counted(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    RESTED.fetch_add(1, Ordering::AcqRel);
+}
+
+static COUNTED: TaskKind = TaskKind {
+    name: "test.counted",
+    run: counted,
+};
+
+/// Posts one task of a frame, then waits until it ran and every worker rests again — or a
+/// measure was launched meanwhile: the worker that ran it went to rest with nothing queued,
+/// where it launches a measure asked once its time came (D16). A task posted while another
+/// waits would keep a frame in flight at every rest of a loaded machine, and no measure would
+/// ever be launched.
+fn rest_once(scheduler: &Scheduler) -> bool {
+    let (ran, launched) = (
+        RESTED.load(Ordering::Acquire),
+        scheduler.status().calibration.level.launched,
+    );
+    let _ = scheduler.spawn_fixed(&COUNTED, TaskPayload::default(), Band::Frame);
+    let started = Instant::now();
+    loop {
+        let status = scheduler.status();
+        if status.calibration.level.launched != launched
+            || (RESTED.load(Ordering::Acquire) > ran
+                && status.searching == [0, 0]
+                && status.asleep.iter().sum::<u32>() >= status.live_workers)
+        {
+            return true;
+        }
+        if started.elapsed() > REST_LIMIT {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// How long `rest_once` waits for the workers to rest: shorter than the bound of a whole test
+/// (`LIMIT`), so that a test that waits for them fails with its own message.
+const REST_LIMIT: Duration = Duration::from_secs(30);
+
+/// `rest_once`, for an `until` that waits for something else: never what it waits for, and
+/// failed at once, with its own message, when the workers never came back to rest.
+fn rested(scheduler: &Scheduler) -> bool {
+    assert!(rest_once(scheduler), "the workers never came back to rest");
+    false
+}
+
 #[test]
 fn level_remeasure_waits_for_nothing_in_flight() {
     within(|| {
@@ -209,7 +269,6 @@ fn level_remeasure_waits_for_nothing_in_flight() {
             Scheduler::start(&config, &levels(&[("Performance", 2), ("Efficiency", 2)]))?;
         let launched = |scheduler: &Scheduler| scheduler.status().calibration.level.launched;
         assert_eq!(launched(&scheduler), 1);
-        let ratio_before = scheduler.throttle_reading().level_ratio;
         // A reread that changes a fact while a run is open: no measure.
         scheduler.open_frame_run();
         let changed = levels(&[("Performance", 3), ("Efficiency", 1)]);
@@ -221,16 +280,43 @@ fn level_remeasure_waits_for_nothing_in_flight() {
             "a measure ran while a run was open"
         );
         scheduler.close_frame_run();
-        assert!(until(|| nudge(&scheduler) && launched(&scheduler) == 2));
         // A run opened while it measures cuts it: the fact is unchanged, and it is tried
-        // again at the next interval.
-        scheduler.open_frame_run();
-        assert!(until(|| scheduler.status().calibration.level.cut == 1));
-        assert_eq!(scheduler.throttle_reading().level_ratio, ratio_before);
+        // again at the next interval. A loaded machine may hold the test past a whole window:
+        // the measure is awaited in flight, and the run opened again on the next one until it
+        // cuts one.
+        let cut = |scheduler: &Scheduler| scheduler.status().calibration.level.cut;
+        let mut cut_by_the_run = None;
+        for _ in 0..TRIES {
+            assert!(
+                until(|| measuring(&scheduler) || rested(&scheduler)),
+                "no measure launched once nothing was in flight"
+            );
+            let (cuts, ratio_at_open) = (cut(&scheduler), scheduler.throttle_reading().level_ratio);
+            scheduler.open_frame_run();
+            assert!(until(|| !measuring(&scheduler)));
+            if cut(&scheduler) > cuts {
+                cut_by_the_run = Some(ratio_at_open);
+                break;
+            }
+            scheduler.close_frame_run();
+        }
+        let Some(ratio_at_open) = cut_by_the_run else {
+            panic!("no measure was cut by a run opened during it");
+        };
+        assert_eq!(scheduler.throttle_reading().level_ratio, ratio_at_open);
+        // While the run is open, none is launched again.
+        let after_cut = launched(&scheduler);
         std::thread::sleep(Duration::from_millis(50));
-        assert_eq!(launched(&scheduler), 2);
+        assert_eq!(
+            launched(&scheduler),
+            after_cut,
+            "a measure ran while a run was open"
+        );
         scheduler.close_frame_run();
-        assert!(until(|| nudge(&scheduler) && launched(&scheduler) == 3));
+        assert!(
+            until(|| launched(&scheduler) > after_cut || rested(&scheduler)),
+            "no measure launched again once the run was closed"
+        );
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));
@@ -257,6 +343,83 @@ fn a_measure_of_no_length_ends_at_once_and_leaves_no_worker_idle() {
             counter(&scheduler.status(), Counter::EmptySearches) == before
         });
         assert!(settled, "a worker turns without work");
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A provider of threads whose workers of service start late, as a loaded machine keeps a
+/// thread of a low class off the cores (amendment 17 point 1): kept off until the test
+/// lets them go.
+struct LateService(Arc<KeptOff>);
+
+/// What the test and the provider share: the workers of service kept off, and whether they
+/// may go.
+#[derive(Default)]
+struct KeptOff {
+    count: AtomicU64,
+    released: AtomicBool,
+}
+
+impl ThreadProvider for LateService {
+    fn spawn(
+        &self,
+        name: &str,
+        stack_bytes: usize,
+        body: Box<dyn FnOnce() + Send>,
+    ) -> Result<(), TaskError> {
+        let kept = name
+            .starts_with("t3dd-service")
+            .then(|| Arc::clone(&self.0));
+        if let Some(kept) = &kept {
+            kept.count.fetch_add(1, Ordering::AcqRel);
+        }
+        NativeThreads.spawn(
+            name,
+            stack_bytes,
+            Box::new(move || {
+                if let Some(kept) = kept {
+                    let _ = until(|| kept.released.load(Ordering::Acquire));
+                }
+                body();
+            }),
+        )
+    }
+
+    fn max_threads(&self) -> u32 {
+        NativeThreads.max_threads()
+    }
+
+    fn caller_may_block(&self) -> bool {
+        NativeThreads.caller_may_block()
+    }
+}
+
+#[test]
+fn a_start_never_waits_for_workers_of_service_kept_off_the_cores() {
+    within(|| {
+        let mut config = SchedulerConfig {
+            frame_workers: Count::Set(2),
+            service_workers: Count::Set(2),
+            ..SchedulerConfig::default()
+        };
+        config.throttle.level_calibration = NanoDuration(100_000_000);
+        let kept_off = Arc::new(KeptOff::default());
+        // The workers of service are let go only once the start returned: a start that waited
+        // for them would never return.
+        let scheduler = Scheduler::start_with(
+            &config,
+            &levels(&[("Performance", 2), ("Efficiency", 2)]),
+            Box::new(LateService(Arc::clone(&kept_off))),
+        );
+        kept_off.released.store(true, Ordering::Release);
+        let scheduler = scheduler?;
+        assert!(
+            kept_off.count.load(Ordering::Acquire) >= 1,
+            "no worker of service was kept off the cores"
+        );
+        // The measure at start is read all the same, by the starting thread.
+        assert!(scheduler.status().calibration.level.ended.is_some());
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));

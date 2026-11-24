@@ -8,10 +8,10 @@
 use std::path::{Path, PathBuf};
 
 use crate::error::Result;
-use crate::json::Value;
 use crate::workspace::{
     self, DependencyKind, METADATA, PROJECT_METADATA_TABLE, Workspace, written,
 };
+use serde_json::Value;
 
 /// Key of the project table that says what the crate is: [`KIND_SOCLE`], [`KIND_MODULE`]
 /// or [`KIND_TOOL`].
@@ -250,6 +250,7 @@ pub fn read_package(package: &Value) -> Result<Package> {
             .map(|(name, enabled)| {
                 let enabled: Vec<String> = enabled
                     .as_array()
+                    .map(Vec::as_slice)
                     .unwrap_or_default()
                     .iter()
                     .filter_map(Value::as_str)
@@ -293,6 +294,7 @@ fn read_dependency(dependency: &Value) -> Result<Dependency> {
         features: dependency
             .get("features")
             .and_then(Value::as_array)
+            .map(Vec::as_slice)
             .unwrap_or_default()
             .iter()
             .filter_map(Value::as_str)

@@ -82,6 +82,9 @@ pub enum TaskError {
     PoolFull,
     /// `task.inbox_full`.
     InboxFull,
+    /// `task.bound_thread_gone`: the attached thread left, its inbox with it (amendment 16
+    /// point 7).
+    BoundThreadGone,
     /// `task.queue_full`.
     QueueFull,
     /// `task.blocking_in_frame_band`.
@@ -121,6 +124,7 @@ impl HasErrorCode for TaskError {
         match self {
             Self::PoolFull => codes::POOL_FULL,
             Self::InboxFull => codes::INBOX_FULL,
+            Self::BoundThreadGone => crate::graph::codes::BOUND_THREAD_GONE,
             Self::QueueFull => codes::QUEUE_FULL,
             Self::BlockingInFrameBand => codes::BLOCKING_IN_FRAME_BAND,
             Self::BlockingWithoutWorker => codes::BLOCKING_WITHOUT_WORKER,
@@ -144,6 +148,9 @@ impl fmt::Display for TaskError {
             ),
             Self::InboxFull => f.write_str(
                 "the inbox of the attached thread is full (`task.attached_inbox_slots`): keep the task and post it again",
+            ),
+            Self::BoundThreadGone => f.write_str(
+                "the attached thread left, its inbox with it: a task bound to it has no one to run it",
             ),
             Self::QueueFull => f.write_str(
                 "the global queue of the band is full (`task.global_queue_slots`): keep the task and post it again at the next cycle",

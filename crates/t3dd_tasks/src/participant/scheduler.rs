@@ -128,6 +128,14 @@ pub struct SchedulerStatus {
     pub occupied_units: u32,
     /// Whether the counters count.
     pub counters_on: bool,
+    /// The lists of waiting tasks of the graphs grown during a run, every queue full and the
+    /// room reserved full too (amendment 18 point 6).
+    pub graph_spill_growths: u64,
+    /// The last batches of a node a slow helper gave back to the fast family (amendment 18
+    /// point 6).
+    pub graph_tail_handoffs: u64,
+    /// The tasks waiting in the inboxes of the attached threads, every band.
+    pub inbox_waiting: usize,
 }
 
 /// What `Scheduler::apply` changed.
@@ -424,10 +432,13 @@ fn begin_waiting(shared: &Shared) {
     core::sync::atomic::fence(Ordering::SeqCst);
 }
 
-/// A worker took its place and waits at the gate.
-pub(crate) fn worker_ready(shared: &Shared) {
-    shared.ready.fetch_add(1, Ordering::AcqRel);
-    wake_waiter(shared);
+/// A worker of `family` took its place and waits at the gate: the start waits for those of
+/// frame only.
+pub(crate) fn worker_ready(shared: &Shared, family: Family) {
+    if family == Family::Frame {
+        shared.ready.fetch_add(1, Ordering::AcqRel);
+        wake_waiter(shared);
+    }
 }
 
 /// The two halves of the roles of the calibration.
@@ -605,6 +616,7 @@ impl Scheduler {
                 max_dispersion: config.spin_max_dispersion,
                 fallback_percentile: config.spin_fallback_percentile,
             },
+            graphs: crate::graph::GraphRuntime::new(&config.graph, places),
         });
         tune(&shared.tunables, config, &resolved);
         refresh_budgets(&shared);
@@ -631,15 +643,26 @@ impl Scheduler {
     /// levels with every worker and this thread.
     fn calibrate_at_start(&self) {
         let shared = &self.shared;
-        let started = shared.live_workers.load(Ordering::Acquire);
-        if shared.provider.caller_may_block() {
-            park_until(|| shared.ready.load(Ordering::Acquire) >= started);
-        }
+        // The workers of frame only: they calibrate the spinning. A worker of service joins
+        // the measure if it comes in time; the start never waits for a low class that a
+        // loaded machine keeps off the cores (amendment 17 point 1).
+        // Their places are taken before their threads are made: read once, here.
         let workers: Vec<usize> = (0..shared.worker_places)
             .filter(|place| shared.slots[*place].occupant() != Occupant::Free)
             .collect();
-        let calibrating = workers.len() >= 2 && shared.rules.round_trips > 0;
-        if let [pinger, ponger, ..] = workers[..]
+        // The spinning is calibrated between two workers of frame: never one of a low class,
+        // which the start would wait for as long as a loaded machine keeps it off the cores.
+        let frame: Vec<usize> = workers
+            .iter()
+            .copied()
+            .filter(|place| shared.slots[*place].occupant() == Occupant::FrameWorker)
+            .collect();
+        let started = u32::try_from(frame.len()).unwrap_or(u32::MAX);
+        if shared.provider.caller_may_block() {
+            park_until(|| shared.ready.load(Ordering::Acquire) >= started);
+        }
+        let calibrating = frame.len() >= 2 && shared.rules.round_trips > 0;
+        if let [pinger, ponger, ..] = frame[..]
             && calibrating
         {
             let roles = ((pinger as u64 + 1) << ROLE_SHIFT) | (ponger as u64 + 1);
@@ -661,12 +684,16 @@ impl Scheduler {
         {
             let wanted = level_ratio_participants(&lock(&shared.topology)).count;
             let joining = u32::try_from(workers.len() + 1).unwrap_or(u32::MAX);
+            // This thread reads the measure itself: never a worker of a low class kept off the
+            // cores of a loaded machine, which would hold the start (amendment 17 point 1).
+            shared.throttle.start_reads(true);
             if shared.throttle.launch_measure(shared, wanted.min(joining))
                 && let Some(epoch) = shared.throttle.measure_epoch()
             {
                 shared.throttle.join_measure(shared, epoch);
                 shared.throttle.wait_measure(shared);
             }
+            shared.throttle.start_reads(false);
         }
     }
 
@@ -826,6 +853,7 @@ impl Scheduler {
         }
         refresh_budgets(shared);
         shared.throttle.configure(shared, config.throttle);
+        shared.graphs.tunables.apply(&config.graph);
         let after = resolved.counts;
         // Each family is applied, even when the other fails; a growth that fails part way
         // leaves the number of workers that run; the first error is given back.
@@ -976,7 +1004,7 @@ impl Scheduler {
     ///
     /// # Errors
     ///
-    /// `task.pool_full`, `task.inbox_full`.
+    /// `task.pool_full`, `task.inbox_full`, `task.bound_thread_gone` (the thread left).
     pub fn spawn_fixed_to(
         &self,
         to: AttachedId,
@@ -1090,18 +1118,7 @@ impl Scheduler {
     /// Closes a run opened by `open_frame_run`: the last one closed lets the frame workers
     /// take the background work that waits for them, and wakes one.
     pub fn close_frame_run(&self) {
-        let shared = &self.shared;
-        let before = shared
-            .runs_open
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |open| {
-                Some(open.saturating_sub(1))
-            });
-        // The run closed, then the look at the shelf: a barrier between, as the post on the
-        // shelf has between its write and its look (amendment 10 point 5).
-        core::sync::atomic::fence(Ordering::SeqCst);
-        if before == Ok(1) && shared.globals.len(Shelf::DeferredForFrame) > 0 {
-            notify(shared, Family::Frame, 0);
-        }
+        close_frame_run(&self.shared);
     }
 
     /// Ends the stage: each participant resets its arena before its next task (§3.16).
@@ -1130,9 +1147,15 @@ impl Scheduler {
     pub fn status(&self) -> SchedulerStatus {
         let shared = &self.shared;
         let mut counters = [0_u64; Counter::ALL.len()];
+        let mut inbox_waiting = 0;
         for slot in shared.slots.iter() {
             for (at, counter) in Counter::ALL.iter().enumerate() {
                 counters[at] += slot.counters.get(*counter);
+            }
+            if let Ok(inbox) = slot.inbox.try_borrow()
+                && let Some(queues) = inbox.as_ref()
+            {
+                inbox_waiting += queues.iter().map(BoundedQueue::len).sum::<usize>();
             }
         }
         let level = shared.throttle.level_report();
@@ -1159,6 +1182,9 @@ impl Scheduler {
             throttle: shared.throttle.reading(shared),
             occupied_units: shared.threads.occupying(),
             counters_on: shared.counting(),
+            graph_spill_growths: shared.graphs.spill_growths.load(Ordering::Relaxed),
+            graph_tail_handoffs: shared.graphs.tail_handoffs.load(Ordering::Relaxed),
+            inbox_waiting,
         }
     }
 
@@ -1201,6 +1227,23 @@ impl Scheduler {
 impl Drop for Scheduler {
     fn drop(&mut self) {
         self.stop_workers();
+    }
+}
+
+/// Closes a run of a frame band: the last one closed lets the frame workers take the
+/// background work that waits for them, and wakes one (`Scheduler::close_frame_run`, and the
+/// end of a run of a graph).
+pub(crate) fn close_frame_run(shared: &Shared) {
+    let before = shared
+        .runs_open
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |open| {
+            Some(open.saturating_sub(1))
+        });
+    // The run closed, then the look at the shelf: a barrier between, as the post on the shelf
+    // has between its write and its look (amendment 10 point 5).
+    core::sync::atomic::fence(Ordering::SeqCst);
+    if before == Ok(1) && shared.globals.len(Shelf::DeferredForFrame) > 0 {
+        notify(shared, Family::Frame, 0);
     }
 }
 

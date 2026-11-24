@@ -1,0 +1,188 @@
+//! The atomics some protocols of the scheduler are written over: the hardware's in the engine,
+//! the model checker's (`loom`) in the tests. A protocol written over them is the one code the
+//! engine runs and the model checker explores: a model calls it, it does not copy it.
+
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
+
+/// An atomic word holding a `T`.
+pub(crate) trait AtomicWord<T>: Send + Sync {
+    /// A word holding `value`.
+    fn new(value: T) -> Self;
+    /// Loads it.
+    fn load(&self, order: Ordering) -> T;
+    /// Stores it.
+    fn store(&self, value: T, order: Ordering);
+    /// Swaps it.
+    fn swap(&self, value: T, order: Ordering) -> T;
+    /// Compares and exchanges it.
+    fn compare_exchange(
+        &self,
+        current: T,
+        new: T,
+        success: Ordering,
+        failure: Ordering,
+    ) -> Result<T, T>;
+    /// Compares and exchanges it; may fail while it holds `current`.
+    fn compare_exchange_weak(
+        &self,
+        current: T,
+        new: T,
+        success: Ordering,
+        failure: Ordering,
+    ) -> Result<T, T>;
+}
+
+/// An atomic word holding a count.
+pub(crate) trait CountingWord<T>: AtomicWord<T> {
+    /// Adds `value`, wrapping; the count before.
+    fn fetch_add(&self, value: T, order: Ordering) -> T;
+    /// Takes `value` off, wrapping; the count before.
+    fn fetch_sub(&self, value: T, order: Ordering) -> T;
+    /// Keeps the larger of the count and `value`; the count before.
+    fn fetch_max(&self, value: T, order: Ordering) -> T;
+}
+
+/// The atomics a protocol is built on.
+pub(crate) trait Atomics: Send + Sync + 'static {
+    /// A signed word of 64 bits.
+    type I64: AtomicWord<i64>;
+    /// A word of 64 bits.
+    type U64: CountingWord<u64>;
+    /// A word of 32 bits.
+    type U32: CountingWord<u32>;
+    /// A flag.
+    type Bool: AtomicWord<bool>;
+    /// A fence.
+    fn fence(order: Ordering);
+    /// A pause in a loop that waits for another thread: a hint to the processor here, a turn
+    /// given to the other threads under the model checker.
+    fn relax();
+}
+
+/// Implements `AtomicWord<$value>` for `$atomic`, by its own methods.
+macro_rules! atomic_word {
+    ($atomic:ty, $value:ty) => {
+        impl AtomicWord<$value> for $atomic {
+            #[inline]
+            fn new(value: $value) -> Self {
+                <$atomic>::new(value)
+            }
+
+            #[inline]
+            fn load(&self, order: Ordering) -> $value {
+                <$atomic>::load(self, order)
+            }
+
+            #[inline]
+            fn store(&self, value: $value, order: Ordering) {
+                <$atomic>::store(self, value, order);
+            }
+
+            #[inline]
+            fn swap(&self, value: $value, order: Ordering) -> $value {
+                <$atomic>::swap(self, value, order)
+            }
+
+            #[inline]
+            fn compare_exchange(
+                &self,
+                current: $value,
+                new: $value,
+                success: Ordering,
+                failure: Ordering,
+            ) -> Result<$value, $value> {
+                <$atomic>::compare_exchange(self, current, new, success, failure)
+            }
+
+            #[inline]
+            fn compare_exchange_weak(
+                &self,
+                current: $value,
+                new: $value,
+                success: Ordering,
+                failure: Ordering,
+            ) -> Result<$value, $value> {
+                <$atomic>::compare_exchange_weak(self, current, new, success, failure)
+            }
+        }
+    };
+}
+
+/// Implements `CountingWord<$value>` for `$atomic`, by its own methods.
+macro_rules! counting_word {
+    ($atomic:ty, $value:ty) => {
+        atomic_word!($atomic, $value);
+
+        impl CountingWord<$value> for $atomic {
+            #[inline]
+            fn fetch_add(&self, value: $value, order: Ordering) -> $value {
+                <$atomic>::fetch_add(self, value, order)
+            }
+
+            #[inline]
+            fn fetch_sub(&self, value: $value, order: Ordering) -> $value {
+                <$atomic>::fetch_sub(self, value, order)
+            }
+
+            #[inline]
+            fn fetch_max(&self, value: $value, order: Ordering) -> $value {
+                <$atomic>::fetch_max(self, value, order)
+            }
+        }
+    };
+}
+
+atomic_word!(AtomicBool, bool);
+atomic_word!(AtomicI64, i64);
+counting_word!(AtomicU32, u32);
+counting_word!(AtomicU64, u64);
+
+/// The atomics of the hardware.
+pub(crate) struct Hardware;
+
+impl Atomics for Hardware {
+    type I64 = AtomicI64;
+    type U64 = AtomicU64;
+    type U32 = AtomicU32;
+    type Bool = AtomicBool;
+
+    #[inline]
+    fn fence(order: Ordering) {
+        core::sync::atomic::fence(order);
+    }
+
+    #[inline]
+    fn relax() {
+        core::hint::spin_loop();
+    }
+}
+
+/// The atomics of the model checker: every interleaving, and the values a relaxed load may
+/// see, are explored.
+#[cfg(test)]
+pub(crate) struct Explored;
+
+#[cfg(test)]
+atomic_word!(loom::sync::atomic::AtomicBool, bool);
+#[cfg(test)]
+atomic_word!(loom::sync::atomic::AtomicI64, i64);
+#[cfg(test)]
+counting_word!(loom::sync::atomic::AtomicU32, u32);
+#[cfg(test)]
+counting_word!(loom::sync::atomic::AtomicU64, u64);
+
+#[cfg(test)]
+impl Atomics for Explored {
+    type I64 = loom::sync::atomic::AtomicI64;
+    type U64 = loom::sync::atomic::AtomicU64;
+    type U32 = loom::sync::atomic::AtomicU32;
+    type Bool = loom::sync::atomic::AtomicBool;
+
+    fn fence(order: Ordering) {
+        loom::sync::atomic::fence(order);
+    }
+
+    fn relax() {
+        loom::thread::yield_now();
+    }
+}

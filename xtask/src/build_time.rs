@@ -9,8 +9,9 @@
 //!   an untimed preparation its seed chooses: nothing, a build directory cloned from a tree
 //!   already built, or a compiler wrapper whose cache a first build filled.
 //!
-//! A series (`series`) runs one measure alone on a quiet machine, and writes its result with
-//! the conditions it ran in.
+//! A series (`series`, `dev.build_time.run_series`) runs one measure alone on a quiet machine,
+//! and writes its result with the conditions it ran in. The measure itself is the command
+//! `dev.build_time.measure` (`crate::commands`).
 //!
 //! Each runs a number of timed trials and reports their median, their extremes and every
 //! trial, with what makes the measure replayable: the machine, the command and the commit.
@@ -53,55 +54,88 @@ mod probe;
 mod result;
 pub mod series;
 
+/// The name in the identifier of a package Cargo writes in its messages, for the other tools of
+/// the crate that read them.
+pub(crate) use builder::package_name;
+
 use std::collections::BTreeSet;
 use std::env;
 use std::ffi::OsStr;
 use std::fmt;
+use std::io;
 use std::io::Write;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use self::builder::{Builder, Unit, Watch};
 pub(crate) use self::builder::{COLOR_OPTION, silences_cargo};
 pub use self::fresh::Seed;
+use self::layout::Layout;
 pub(crate) use self::layout::{IGNORE_FILE, IGNORE_TEXT};
-use self::layout::{Layout, Output};
 use self::probe::{Modification, Probe};
 use self::result::{Compiled, Outcome, ResultDocument, Trial, Trials};
-use crate::cli::{BUILD_TIME_COMMAND, MODIFIED_CRATE_OPTION};
+use crate::document;
 use crate::error::{Error, Result};
-use crate::json::Value;
 use crate::process;
 use crate::provenance::{self, Provenance};
 use crate::workspace::Workspace;
+use serde_json::Value;
 
-/// Number of timed builds of a measure, unless `--trials` says otherwise. The build-time
+/// The command a measure is: it starts each line of its progress.
+pub const MEASURE_COMMAND: &str = "dev.build_time.measure";
+
+/// The argument of `dev.build_time.measure` that names the measure.
+pub const MODE_ARGUMENT: &str = "mode";
+/// The argument that sets the number of timed builds.
+pub const TRIALS_ARGUMENT: &str = "trials";
+/// The argument that sets the Cargo profile of the measured build.
+pub const PROFILE_ARGUMENT: &str = "profile";
+/// The argument that keeps the directory of a measure when it ends.
+pub const KEEP_BUILD_DIR_ARGUMENT: &str = "keep_build_dir";
+/// The argument that sets what prepares each tree of `fresh-tree`.
+pub const SEED_ARGUMENT: &str = "seed";
+/// The argument that names the crate the incremental measure modifies.
+pub const MODIFIED_CRATE_ARGUMENT: &str = "modified_crate";
+/// The argument that accepts a modified crate other crates depend on.
+pub const ALLOW_DEPENDENTS_ARGUMENT: &str = "allow_dependents";
+/// The argument that sets where a measure works.
+pub const BUILD_DIR_ARGUMENT: &str = "build_dir";
+/// The argument that sets the longest time of a timed build, in seconds.
+pub const TRIAL_TIMEOUT_ARGUMENT: &str = "trial_timeout_seconds";
+/// The argument that sets the color of the timed builds.
+pub const CARGO_COLOR_ARGUMENT: &str = "cargo_color";
+/// The argument that carries more arguments for the measured `cargo build`.
+pub const CARGO_ARGS_ARGUMENT: &str = "cargo_args";
+
+/// Number of timed builds of a measure, unless the argument `trials` says otherwise. The build-time
 /// criterion of the project is defined on the median of five trials.
 pub const DEFAULT_TRIALS: NonZeroUsize = match NonZeroUsize::new(5) {
     Some(trials) => trials,
     None => panic!("the default number of trials must be at least 1"),
 };
 
-/// Cargo profile of the measured build, unless `--profile` says otherwise. The build-time
+/// Cargo profile of the measured build, unless the argument `profile` says otherwise. The build-time
 /// criterion of the project is defined on the development profile.
 pub const DEFAULT_PROFILE: &str = "dev";
 
-/// Crate modified by the incremental measure, unless `--modified-crate` says otherwise:
+/// Crate modified by the incremental measure, unless the argument `modified_crate` says otherwise:
 /// the facade that sits on top of the runtime crates. The measure refuses to run if other
 /// crates have come to depend on it.
 pub const DEFAULT_MODIFIED_CRATE: &str = "t3dd_engine";
 
 /// Where a measure works, under the target directory of the workspace, unless
-/// `--build-dir` says otherwise.
+/// the argument `build_dir` says otherwise.
 pub const DEFAULT_BUILD_SUBDIRECTORY: &str = "xtask/build-time";
 
-/// The color Cargo writes the timed builds in, unless `--cargo-color` says otherwise:
+/// The color Cargo writes the timed builds in, unless the argument `cargo_color`
+/// says otherwise:
 /// `never`, what a build without a terminal sees. The color of the environment (the CI sets
 /// `CARGO_TERM_COLOR=always`) then never changes what is timed.
 pub const DEFAULT_CARGO_COLOR: CargoColor = CargoColor::Never;
 
-/// The longest time a timed build may take, in seconds, unless `--trial-timeout-seconds`
-/// says otherwise: 0, none. A build stopped gives no figure, and the CI has the limits of its
+/// The longest time a timed build may take, in seconds, unless the argument
+/// `trial_timeout_seconds` says otherwise: 0, none. A build stopped gives no figure, and the CI has the limits of its
 /// own jobs.
 pub const DEFAULT_TRIAL_TIMEOUT_SECONDS: u64 = 0;
 
@@ -126,7 +160,8 @@ pub enum Measure {
 }
 
 impl Measure {
-    /// Every measure, in the order the help lists them.
+    /// Every measure.
+    #[cfg(test)]
     pub const ALL: [Self; 4] = [
         Self::Cold,
         Self::Incremental,
@@ -134,13 +169,24 @@ impl Measure {
         Self::FreshTree,
     ];
 
-    /// The name of the measure: on the command line, in the result and on disk.
+    /// The name of the measure: in the result and on disk.
     pub fn name(self) -> &'static str {
         match self {
             Self::Cold => "cold",
             Self::Incremental => "incremental",
             Self::NoChange => "no-change",
             Self::FreshTree => "fresh-tree",
+        }
+    }
+
+    /// The measure as the argument `mode` of `dev.build_time.measure` names it: a choice,
+    /// whose words join by `_`.
+    pub fn mode(self) -> &'static str {
+        match self {
+            Self::Cold => "cold",
+            Self::Incremental => "incremental",
+            Self::NoChange => "no_change",
+            Self::FreshTree => "fresh_tree",
         }
     }
 }
@@ -157,9 +203,6 @@ pub enum CargoColor {
 }
 
 impl CargoColor {
-    /// Every color, in the order the help lists them.
-    pub const ALL: [Self; 3] = [Self::Never, Self::Always, Self::Auto];
-
     /// The name of the color, as Cargo takes it.
     pub fn name(self) -> &'static str {
         match self {
@@ -187,8 +230,6 @@ pub struct Options {
     pub build_directory: Option<PathBuf>,
     /// Keep the directory of the measure when it ends, instead of deleting it.
     pub keep_build_directory: bool,
-    /// Where the result is written; `None` to write it on `answer`.
-    pub output: Option<PathBuf>,
     /// The color Cargo writes the timed builds in.
     pub cargo_color: CargoColor,
     /// The longest time a timed build may take; `None` for no limit.
@@ -199,22 +240,110 @@ pub struct Options {
     pub cargo_arguments: Vec<String>,
 }
 
+/// The arguments of `dev.build_time.measure` that ask for the measure `options` describe, every
+/// one spelled out: a replay does not depend on the defaults of the day. The build directory
+/// is `build_directory`, as seen from the root, whatever `options` say; the crate to modify
+/// only for the incremental measure, the seed only for `fresh-tree`, as the measure takes them.
+/// The home directory `home` is written as a label in every text.
+pub fn replay_arguments(options: &Options, build_directory: &str, home: Option<&Path>) -> Value {
+    let hidden = |text: &str| document::string(provenance::without_home(text, home));
+    let mut arguments = vec![
+        (MODE_ARGUMENT, document::string(options.measure.mode())),
+        (TRIALS_ARGUMENT, document::count(options.trials.get())),
+        (PROFILE_ARGUMENT, hidden(&options.profile)),
+    ];
+    match options.measure {
+        Measure::Incremental => {
+            arguments.push((MODIFIED_CRATE_ARGUMENT, hidden(&options.modified_crate)));
+            arguments.push((
+                ALLOW_DEPENDENTS_ARGUMENT,
+                Value::Bool(options.allow_dependents),
+            ));
+        }
+        Measure::FreshTree => arguments.push((SEED_ARGUMENT, hidden(&options.seed.written(None)))),
+        Measure::Cold | Measure::NoChange => {}
+    }
+    arguments.extend([
+        (
+            CARGO_COLOR_ARGUMENT,
+            document::string(options.cargo_color.name()),
+        ),
+        (
+            TRIAL_TIMEOUT_ARGUMENT,
+            Value::from(options.trial_timeout.map_or(0, NonZeroU64::get)),
+        ),
+        (BUILD_DIR_ARGUMENT, hidden(build_directory)),
+        (
+            KEEP_BUILD_DIR_ARGUMENT,
+            Value::Bool(options.keep_build_directory),
+        ),
+        (
+            CARGO_ARGS_ARGUMENT,
+            Value::Array(
+                options
+                    .cargo_arguments
+                    .iter()
+                    .map(|argument| hidden(argument))
+                    .collect(),
+            ),
+        ),
+    ]);
+    document::object(arguments)
+}
+
+/// The command that asks for the measure `options` describe, from the workspace root, every
+/// argument spelled out ([`replay_arguments`]).
+pub fn replay_command(options: &Options, build_directory: &str, home: Option<&Path>) -> String {
+    crate::commands::replay_line(
+        MEASURE_COMMAND,
+        &replay_arguments(options, build_directory, home),
+    )
+}
+
+/// What a measure says while it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgressEvent {
+    /// A timed build passed its check (`dev.build_time.trial_done`).
+    TrialDone {
+        /// Its number, from 1.
+        trial: usize,
+        /// The number of timed builds of the measure.
+        trials: NonZeroUsize,
+        /// How long it took.
+        duration: Duration,
+    },
+    /// A series waits for a quiet machine (`dev.bench.waiting`).
+    Waiting(bench_runner::WaitLook),
+}
+
+/// Where a measure says what it does: a line of text for each step, kept by a series for its
+/// log, and an event for each step a caller follows.
+pub struct Progress<'a> {
+    /// The lines of text.
+    pub lines: &'a mut dyn Write,
+    /// The events.
+    pub events: &'a mut dyn FnMut(ProgressEvent),
+}
+
+impl Write for Progress<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.lines.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.lines.flush()
+    }
+}
+
 /// Runs a measure of the workspace that contains `start`, and returns its result.
 ///
-/// Relative paths of the options are relative to `start`. The result is written to the
-/// output file, or to `answer` when there is none, or when the file cannot be written:
-/// a measure is never lost after its last trial. One line per step of the protocol is
-/// written to `progress`.
+/// Relative paths of the options are relative to `start`. One line per step of the protocol,
+/// and an event per trial, go to `progress`.
 ///
 /// Everything that can refuse the measure is checked before anything is built, and
 /// before the provenance is gathered.
-pub fn run(
-    options: &Options,
-    start: &Path,
-    answer: &mut dyn Write,
-    progress: &mut dyn Write,
-) -> Result<Value> {
-    run_with(options, start, &process::cargo_program(), answer, progress)
+pub fn run(options: &Options, start: &Path, progress: &mut Progress<'_>) -> Result<Value> {
+    run_with(options, start, &process::cargo_program(), progress)
 }
 
 /// What a measure will do, read from its options before anything is written: everything that
@@ -223,12 +352,11 @@ pub struct Planned {
     workspace: Workspace,
     protocol: Protocol,
     layout: Layout,
-    output: Option<Output>,
 }
 
 impl Planned {
-    /// The workspace that holds `start`, what the measure does, where it works, the seed of
-    /// `fresh-tree`, and where its result goes; relative paths are relative to `start`.
+    /// The workspace that holds `start`, what the measure does, where it works, and the seed of
+    /// `fresh-tree`; relative paths are relative to `start`.
     fn read(options: &Options, start: &Path) -> Result<Self> {
         let workspace = Workspace::load(start)?;
         let protocol = Protocol::plan(&workspace, options)?;
@@ -240,16 +368,10 @@ impl Planned {
                 &layout.resolved_measure_directories(),
             )?;
         }
-        let output = options
-            .output
-            .as_deref()
-            .map(|path| layout.locate_output(start, path))
-            .transpose()?;
         Ok(Self {
             workspace,
             protocol,
             layout,
-            output,
         })
     }
 }
@@ -266,32 +388,23 @@ pub fn run_with(
     options: &Options,
     start: &Path,
     cargo: &OsStr,
-    answer: &mut dyn Write,
-    progress: &mut dyn Write,
+    progress: &mut Progress<'_>,
 ) -> Result<Value> {
-    run_planned(
-        Planned::read(options, start)?,
-        options,
-        cargo,
-        answer,
-        progress,
-    )
+    run_planned(Planned::read(options, start)?, options, cargo, progress)
 }
 
 /// Runs the measure `planned`, which [`check`] read from `options`: the measured builds run by
-/// the Cargo `cargo`. The result goes where [`run`] says.
+/// the Cargo `cargo`. Gives its result.
 pub fn run_planned(
     planned: Planned,
     options: &Options,
     cargo: &OsStr,
-    answer: &mut dyn Write,
-    progress: &mut dyn Write,
+    progress: &mut Progress<'_>,
 ) -> Result<Value> {
     let Planned {
         workspace,
         protocol,
         layout,
-        output,
     } = planned;
     layout.prepare()?;
     // Held to the end of the run: another run on the same build directory is refused.
@@ -300,9 +413,6 @@ pub fn run_planned(
     let provenance = Provenance::collect(layout.root())?;
     for warning in provenance.condition_warnings() {
         announce(progress, format_args!("warning: {warning}"))?;
-    }
-    if let Some(output) = &output {
-        output.prepare()?;
     }
     layout.claim()?;
 
@@ -338,7 +448,6 @@ pub fn run_planned(
             return Err(error);
         }
     };
-    let published = publish(&result, output.as_ref(), answer, progress);
     if !options.keep_build_directory
         && let Err(error) = layout.release()
     {
@@ -352,7 +461,7 @@ pub fn run_planned(
             ),
         )?;
     }
-    published.map(|()| result)
+    Ok(result)
 }
 
 /// Cleans up after a measure that failed: what it built and copied is deleted, its logs
@@ -373,40 +482,9 @@ fn abandon(layout: &Layout, options: &Options, progress: &mut dyn Write) {
     );
 }
 
-/// Writes the result to its file, or to `answer`. When the file cannot be written, the
-/// result goes to `answer` all the same, and the error is returned.
-fn publish(
-    result: &Value,
-    output: Option<&Output>,
-    answer: &mut dyn Write,
-    progress: &mut dyn Write,
-) -> Result<()> {
-    let text = result.to_pretty_string();
-    let print = |answer: &mut dyn Write| {
-        answer
-            .write_all(text.as_bytes())
-            .map_err(Error::io("write", "standard output"))
-    };
-    let Some(output) = output else {
-        return print(answer);
-    };
-    match output.write(&text) {
-        Ok(()) => announce(
-            progress,
-            format_args!("result written to {}", output.shown.display()),
-        ),
-        Err(error) => {
-            // The error of the file is the one to report; the result is printed if it
-            // can be.
-            let _ = print(answer);
-            Err(error)
-        }
-    }
-}
-
 /// Writes one line of progress.
 fn announce(progress: &mut dyn Write, line: fmt::Arguments<'_>) -> Result<()> {
-    writeln!(progress, "{BUILD_TIME_COMMAND}: {line}")
+    writeln!(progress, "{MEASURE_COMMAND}: {line}")
         .map_err(Error::io("write", "the progress stream"))
 }
 
@@ -458,7 +536,7 @@ fn measure(
     builder: &Builder<'_>,
     workspace: &Workspace,
     protocol: &Protocol,
-    progress: &mut dyn Write,
+    progress: &mut Progress<'_>,
 ) -> Result<Outcome> {
     let layout = builder.layout;
     let copied = layout.snapshot()?;
@@ -518,7 +596,7 @@ fn measure(
 fn run_trials<'w>(
     builder: &Builder<'_>,
     watch: &mut Watch<'w>,
-    progress: &mut dyn Write,
+    progress: &mut Progress<'_>,
     mut prepare: impl FnMut(usize, &mut Watch<'w>) -> Result<()>,
     check: impl Fn(&str, &Watch<'w>, &BTreeSet<usize>) -> Result<Compiled>,
 ) -> Result<Trials> {
@@ -533,13 +611,19 @@ fn run_trials<'w>(
     })
 }
 
-/// Says the figure of the trial `index` of `count`, once it passed its check.
+/// Says the figure of the trial `index` of `count`, once it passed its check: its event, then
+/// its line.
 fn announce_trial(
-    progress: &mut dyn Write,
+    progress: &mut Progress<'_>,
     index: usize,
     count: NonZeroUsize,
-    duration: std::time::Duration,
+    duration: Duration,
 ) -> Result<()> {
+    (progress.events)(ProgressEvent::TrialDone {
+        trial: index,
+        trials: count,
+        duration,
+    });
     let (seconds, milliseconds) = (duration.as_secs(), duration.subsec_millis());
     announce(
         progress,
@@ -556,7 +640,7 @@ fn cold(
     builder: &Builder<'_>,
     units: usize,
     watch: &mut Watch<'_>,
-    progress: &mut dyn Write,
+    progress: &mut Progress<'_>,
 ) -> Result<Trials> {
     run_trials(
         builder,
@@ -600,7 +684,7 @@ fn check_cold(
 fn no_change(
     builder: &Builder<'_>,
     watch: &mut Watch<'_>,
-    progress: &mut dyn Write,
+    progress: &mut Progress<'_>,
 ) -> Result<Trials> {
     run_trials(
         builder,
@@ -634,7 +718,7 @@ fn incremental(
     units: &[Unit],
     owners: &[Option<usize>],
     watch: &mut Watch<'_>,
-    progress: &mut dyn Write,
+    progress: &mut Progress<'_>,
 ) -> Result<Trials> {
     // `owners` has one entry per unit, in the same order.
     let modified: BTreeSet<usize> = owners
@@ -660,7 +744,7 @@ fn incremental(
             "priming build",
             format!(
                 "it did not build `{}`. The measured command is `{}`: make it build that \
-                 crate, or name another one with {MODIFIED_CRATE_OPTION}",
+                 crate, or name another one with the argument {MODIFIED_CRATE_ARGUMENT}",
                 modification.crate_name,
                 builder.command_line(None)?
             ),
@@ -718,10 +802,9 @@ mod tests {
     use std::env;
     use std::path::MAIN_SEPARATOR_STR;
 
-    use super::fixture::{LEAF_SOURCE, described, fixture, options};
+    use super::fixture::{LEAF_SOURCE, fixture, options};
     use super::*;
     use crate::error::FailureOutput;
-    use crate::json;
     use crate::process;
     use crate::provenance;
     use crate::test_support::{self, TemporaryDirectory};
@@ -731,25 +814,34 @@ mod tests {
         path.replace('/', MAIN_SEPARATOR_STR)
     }
 
-    /// Runs a measure; what it prints as its answer comes back beside its result.
-    fn measure_printing(
+    /// Runs a measure; the events it said come back beside its result.
+    fn measure_saying(
         directory: &TemporaryDirectory,
         options: &Options,
-    ) -> (Result<Value>, String) {
-        let (mut answer, mut progress) = (Vec::new(), Vec::new());
-        let result = run(options, directory.path(), &mut answer, &mut progress);
+    ) -> (Result<Value>, Vec<ProgressEvent>) {
+        let mut lines = Vec::new();
+        let mut said = Vec::new();
+        let mut events = |event| said.push(event);
+        let result = run(
+            options,
+            directory.path(),
+            &mut Progress {
+                lines: &mut lines,
+                events: &mut events,
+            },
+        );
         // A result never shows the home directory of whoever ran it: hiding it again
         // changes nothing.
         if let Ok(result) = &result {
-            let text = result.to_pretty_string();
+            let text = document::pretty(result);
             let home = env::home_dir();
             assert_eq!(provenance::without_home(&text, home.as_deref()), text);
         }
-        (result, String::from_utf8_lossy(&answer).into_owned())
+        (result, said)
     }
 
     fn measure(directory: &TemporaryDirectory, options: &Options) -> Result<Value> {
-        measure_printing(directory, options).0
+        measure_saying(directory, options).0
     }
 
     fn text<'a>(value: &'a Value, key: &str) -> &'a str {
@@ -762,10 +854,22 @@ mod tests {
 
     /// A path of `tree_changes`, as a result writes it.
     fn tree_change(path: &str, fingerprint: Option<&str>) -> Value {
-        Value::object([
-            ("path", Value::string(path)),
-            ("fingerprint", Value::optional_string(fingerprint)),
+        document::object([
+            ("path", document::string(path)),
+            ("fingerprint", document::optional_string(fingerprint)),
         ])
+    }
+
+    /// The arguments of the command that replays the measure of `result`: the JSON word that
+    /// follows `--args`.
+    fn replayed(result: &Value) -> Value {
+        let words = process::shell_words(text(result, "command"));
+        words
+            .iter()
+            .position(|word| word == crate::commands::ARGS_OPTION)
+            .and_then(|at| words.get(at + 1))
+            .and_then(|args| serde_json::from_str(args).ok())
+            .unwrap_or_default()
     }
 
     fn parameter<'a>(result: &'a Value, key: &str) -> Option<&'a Value> {
@@ -777,6 +881,7 @@ mod tests {
         result
             .get("trials")
             .and_then(Value::as_array)
+            .map(Vec::as_slice)
             .unwrap_or_default()
             .iter()
             .map(|trial| trial.get(key))
@@ -799,12 +904,12 @@ mod tests {
             .collect()
     }
 
-    /// Microseconds of a number of seconds written with six decimals.
+    /// Microseconds of a number of seconds written to the microsecond.
     fn microseconds(value: Option<&Value>) -> Option<u64> {
-        let Some(Value::Number(text)) = value else {
-            return None;
-        };
-        let (seconds, fraction) = text.split_once('.')?;
+        let text = value?.as_number()?.to_string();
+        let (seconds, fraction) = text.split_once('.').unwrap_or((&text, "0"));
+        // The figures after the point, six of them once the zeros the writer drops are back.
+        let fraction = format!("{fraction:0<6}");
         Some(seconds.parse::<u64>().ok()? * 1_000_000 + fraction.parse::<u64>().ok()?)
     }
 
@@ -837,17 +942,17 @@ mod tests {
         assert_eq!(text(&result, "format"), "t3dd.build-time.v2");
         assert_eq!(
             parameter(&result, "cargo_color"),
-            Some(&Value::string("never"))
+            Some(&document::string("never"))
         );
         assert_eq!(
             parameter(&result, "trial_timeout_seconds"),
-            Some(&Value::count(0))
+            Some(&document::count(0))
         );
         // The linker: none of the fixture's configuration names one, the system's.
         let toolchain = result.get("toolchain");
         assert_eq!(
             toolchain.and_then(|toolchain| toolchain.get("linker_source")),
-            Some(&Value::string("system"))
+            Some(&document::string("system"))
         );
         assert_eq!(
             toolchain.and_then(|toolchain| toolchain.get("linker_program")),
@@ -881,9 +986,9 @@ mod tests {
         assert_eq!(rebuilt(&result), [None, None]);
         assert_eq!(
             of_trials(&result, "compiled_units"),
-            [Some(&Value::count(3)), Some(&Value::count(3))]
+            [Some(&document::count(3)), Some(&document::count(3))]
         );
-        assert_eq!(workspace_count(&result, "units"), Some(&Value::count(3)));
+        assert_eq!(workspace_count(&result, "units"), Some(&document::count(3)));
         for statistic in ["median", "min", "max"] {
             let seconds = result.get("seconds");
             assert!(
@@ -902,37 +1007,55 @@ mod tests {
     }
 
     #[test]
-    fn no_change_measure_rebuilds_nothing_and_writes_its_result() -> Result<()> {
+    fn no_change_measure_rebuilds_nothing_and_says_each_trial() -> Result<()> {
         let directory = fixture("no-change")?;
-        let mut options = two_trials(Measure::NoChange);
-        options.output = Some(PathBuf::from("results/no-change.json"));
-        let (result, printed) = measure_printing(&directory, &options);
+        let options = two_trials(Measure::NoChange);
+        let (result, said) = measure_saying(&directory, &options);
         let result = result?;
-        // A result written to a file is not printed too.
-        assert_eq!(printed, "");
+        // Each trial is said once it passed its check, in its order.
+        let trials: Vec<(usize, usize)> = said
+            .iter()
+            .filter_map(|event| match event {
+                ProgressEvent::TrialDone { trial, trials, .. } => Some((*trial, trials.get())),
+                ProgressEvent::Waiting(_) => None,
+            })
+            .collect();
+        assert_eq!(trials, [(1, 2), (2, 2)]);
 
         assert_eq!(rebuilt(&result), [Some(Vec::new()), Some(Vec::new())]);
         // Four members, of which the build covers the three default ones.
         for (count, expected) in [("members_total", 4), ("members_built", 3), ("units", 3)] {
             assert_eq!(
                 workspace_count(&result, count),
-                Some(&Value::count(expected)),
+                Some(&document::count(expected)),
                 "{count}"
             );
         }
 
-        // The two commands of the result: the one that replays the measure, without the
-        // output file, and the one that was timed.
+        // The two commands of the result: the one that replays the measure, and the one that
+        // was timed.
+        let replay = process::shell_words(text(&result, "command"));
         assert_eq!(
-            text(&result, "command"),
-            format!(
-                "cargo xtask build-time no-change --trials=2 --profile=dev --cargo-color=never \
-                 --trial-timeout-seconds=0 {}",
-                bench_runner::quote(&format!(
-                    "--build-dir={}",
-                    native("target/xtask/build-time")
-                )),
-            )
+            replay.get(..5).map(<[String]>::to_vec),
+            Some(
+                ["cargo", "xtask", "call", MEASURE_COMMAND, "--args"]
+                    .map(str::to_owned)
+                    .to_vec()
+            ),
+            "{replay:?}"
+        );
+        assert_eq!(
+            replayed(&result),
+            serde_json::json!({
+                "mode": "no_change",
+                "trials": 2,
+                "profile": "dev",
+                "cargo_color": "never",
+                "trial_timeout_seconds": 0,
+                "build_dir": native("target/xtask/build-time"),
+                "keep_build_dir": false,
+                "cargo_args": [],
+            })
         );
         let manifest = native("target/xtask/build-time/no-change/workspace/Cargo.toml");
         let target = native("target/xtask/build-time/no-change/target");
@@ -943,7 +1066,10 @@ mod tests {
                  never",
                 bench_runner::quote(&manifest),
                 bench_runner::quote(&target),
-                bench_runner::quote(&format!("build.build-dir={}", json::quote(&target)))
+                bench_runner::quote(&format!(
+                    "build.build-dir={}",
+                    builder::toml_basic_string(&target)
+                ))
             )
         );
 
@@ -966,24 +1092,18 @@ mod tests {
             "median {median:?}, trials {trials:?}"
         );
 
-        // The result is in the file, and the directory of the measure is gone.
-        assert_eq!(
-            directory.read("results/no-change.json")?,
-            result.to_pretty_string()
-        );
+        // The directory of the measure is gone, and the tree is as it was.
         let measure_directory = directory.path().join("target/xtask/build-time/no-change");
         assert!(!measure_directory.exists());
-        assert_eq!(provenance::tree_changes(directory.path())?, ["results/"]);
+        assert!(provenance::tree_changes(directory.path())?.is_empty());
 
         // The next measure says which path differs from the commit.
-        options.output = None;
-        let (result, printed) = measure_printing(&directory, &options);
-        let result = result?;
+        directory.write("results/kept.json", "{}\n")?;
+        let result = measure(&directory, &options)?;
         assert_eq!(
             result.get("tree_changes"),
             Some(&Value::Array(vec![tree_change("results/", None)]))
         );
-        assert_eq!(printed, result.to_pretty_string());
         Ok(())
     }
 
@@ -997,27 +1117,30 @@ mod tests {
         assert_eq!(rebuilt(&result), [Some(vec!["leaf"]), Some(vec!["leaf"])]);
         assert_eq!(
             parameter(&result, "modified_crate"),
-            Some(&Value::string("leaf"))
+            Some(&document::string("leaf"))
         );
         assert_eq!(
             parameter(&result, "modified_file"),
-            Some(&Value::string(native("crates/leaf/src/lib.rs")))
+            Some(&document::string(native("crates/leaf/src/lib.rs")))
         );
         assert_eq!(
             parameter(&result, "modified_crate_dependents"),
             Some(&Value::Array(Vec::new()))
         );
         assert_eq!(
-            text(&result, "command"),
-            format!(
-                "cargo xtask build-time incremental --trials=2 --profile=dev \
-                 --modified-crate=leaf --cargo-color=never --trial-timeout-seconds=0 {} \
-                 --keep-build-dir",
-                bench_runner::quote(&format!(
-                    "--build-dir={}",
-                    native("target/xtask/build-time")
-                ))
-            )
+            replayed(&result),
+            serde_json::json!({
+                "mode": "incremental",
+                "trials": 2,
+                "profile": "dev",
+                "modified_crate": "leaf",
+                "allow_dependents": false,
+                "cargo_color": "never",
+                "trial_timeout_seconds": 0,
+                "build_dir": native("target/xtask/build-time"),
+                "keep_build_dir": true,
+                "cargo_args": [],
+            })
         );
 
         // The copy holds the probe function, with the value of the last trial; the
@@ -1050,7 +1173,11 @@ mod tests {
             parameter(&result, "allow_dependents"),
             Some(&Value::Bool(true))
         );
-        assert!(text(&result, "command").contains("--modified-crate=base --allow-dependents"));
+        let replay = replayed(&result);
+        assert_eq!(
+            (&replay["modified_crate"], &replay["allow_dependents"]),
+            (&serde_json::json!("base"), &serde_json::json!(true))
+        );
         Ok(())
     }
 
@@ -1088,7 +1215,7 @@ mod tests {
         assert_eq!(rebuilt(&result), [Some(vec!["leaf", "tool"])]);
         assert_eq!(
             parameter(&result, "modified_crate_dependents"),
-            Some(&Value::strings(["tool"]))
+            Some(&document::strings(["tool"]))
         );
 
         // A build that leaves `tool` out does not publish it as a dependent.
@@ -1148,7 +1275,7 @@ mod tests {
             home: Some(home.path()),
         }
         .to_json()?;
-        let shown = |value: Option<&Value>| value.map(Value::to_pretty_string);
+        let shown = |value: Option<&Value>| value.map(document::pretty);
         for part in [
             shown(result.get("parameters")),
             shown(result.get("command")),
@@ -1159,15 +1286,11 @@ mod tests {
             assert!(!part.is_empty());
             assert!(!part.contains(&home_text), "{part}");
         }
-        // Pasted as it is, the replay command keeps the labelled directory one word.
-        let words = process::shell_words(text(&result, "command"));
-        assert!(
-            words.contains(&format!(
-                "--build-dir={}{}b",
-                provenance::HOME_LABEL,
-                std::path::MAIN_SEPARATOR
-            )),
-            "{words:?}"
+        // Pasted as it is, the replay command keeps the arguments one word, the labelled
+        // directory in it.
+        assert_eq!(
+            replayed(&result)["build_dir"],
+            format!("{}{}b", provenance::HOME_LABEL, std::path::MAIN_SEPARATOR)
         );
         Ok(())
     }
@@ -1228,23 +1351,6 @@ mod tests {
             Err(Error::NotADefaultMember { .. })
         ));
         assert!(!directory.path().join("target").exists());
-        Ok(())
-    }
-
-    #[test]
-    fn refuses_an_output_it_could_not_keep_before_building() -> Result<()> {
-        let directory = fixture("output-refused")?;
-        directory.write("results/kept.txt", "")?;
-        let measure_directory = directory.path().join("target/xtask/build-time/cold");
-        for output in ["results", "target/xtask/build-time/cold.json"] {
-            let mut options = options(Measure::Cold);
-            options.output = Some(PathBuf::from(output));
-            assert!(
-                matches!(measure(&directory, &options), Err(Error::Usage(_))),
-                "{output}"
-            );
-            assert!(!measure_directory.exists(), "{output}: a measure started");
-        }
         Ok(())
     }
 
@@ -1351,13 +1457,16 @@ mod tests {
         options.cargo_arguments.clone_from(&only_leaf);
         let result = measure(&directory, &options)?;
         // Only `leaf` and what it depends on are built: `app` is not a unit of the build.
-        assert_eq!(workspace_count(&result, "units"), Some(&Value::count(2)));
+        assert_eq!(workspace_count(&result, "units"), Some(&document::count(2)));
         assert_eq!(
             workspace_count(&result, "members_built"),
-            Some(&Value::count(2))
+            Some(&document::count(2))
         );
         assert!(text(&result, "measured_command").ends_with(" --package leaf"));
-        assert!(text(&result, "command").ends_with(" -- --package leaf"));
+        assert_eq!(
+            replayed(&result)["cargo_args"],
+            serde_json::json!(["--package", "leaf"])
+        );
 
         // An incremental measure whose build leaves the modified crate out is refused.
         options.measure = Measure::Incremental;
@@ -1366,24 +1475,6 @@ mod tests {
             measure(&directory, &options),
             Err(Error::UnexpectedWork { .. })
         ));
-        Ok(())
-    }
-
-    #[test]
-    fn a_result_that_cannot_be_written_is_printed() -> Result<()> {
-        let directory = TemporaryDirectory::create("publish")?;
-        let result = Value::object([("measure", Value::string("cold"))]);
-        let workspace = described(&directory)?;
-        let layout = Layout::locate(&workspace, directory.path(), &options(Measure::Cold))?;
-        let output = layout.locate_output(directory.path(), Path::new("gone/result.json"))?;
-        // The directory of the file was never prepared: the write fails.
-        let (mut answer, mut progress) = (Vec::new(), Vec::new());
-        assert!(matches!(
-            publish(&result, Some(&output), &mut answer, &mut progress),
-            Err(Error::Io { .. })
-        ));
-        assert_eq!(String::from_utf8_lossy(&answer), result.to_pretty_string());
-        assert!(!directory.path().join("gone").exists());
         Ok(())
     }
 
@@ -1409,7 +1500,7 @@ mod tests {
         let options = two_trials(Measure::FreshTree);
         let result = measure(&directory, &options)?;
         assert_eq!(text(&result, "measure"), "fresh-tree");
-        assert_eq!(parameter(&result, "seed"), Some(&Value::string("none")));
+        assert_eq!(parameter(&result, "seed"), Some(&document::string("none")));
         // With no seed, each trial compiles every package of the build.
         assert_eq!(
             compiled_packages(&result),
@@ -1418,7 +1509,7 @@ mod tests {
                 Some(vec!["app", "base", "leaf"])
             ]
         );
-        assert!(text(&result, "command").contains("--seed=none"));
+        assert_eq!(replayed(&result)["seed"], "none");
         // The command timed names the tree of the first trial; the result says where the
         // others are.
         let measured = text(&result, "measured_command");
@@ -1454,7 +1545,7 @@ mod tests {
         seeded.keep_build_directory = true;
         let result = measure(&directory, &seeded)?;
         let written = format!("clone:{}", built.display());
-        assert_eq!(parameter(&result, "seed"), Some(&Value::string(written)));
+        assert_eq!(parameter(&result, "seed"), Some(&document::string(written)));
         // Each trial had its own path, kept here.
         for trial in ["1", "2"] {
             let tree = directory

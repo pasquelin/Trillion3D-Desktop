@@ -12,14 +12,27 @@ use std::time::{Duration, Instant, SystemTime};
 
 use super::layout::{Layout, Tree, remove_if_present, text_of};
 use super::{Options, TRIAL_STEP};
+use crate::document::Shape;
 use crate::error::{Error, FailureOutput, Result};
-use crate::json::{self, Shape, Value};
 use crate::process;
 use crate::provenance::without_home;
 use crate::workspace::Workspace;
+use serde_json::Value;
 
 /// Cargo configuration key of the directory of intermediate build files.
 const BUILD_DIRECTORY_KEY: &str = "build.build-dir";
+
+/// The one character a basic string of TOML refuses bare and a string of JSON leaves bare:
+/// the deletion, written as its escape.
+const DELETION: (char, &str) = ('\u{7f}', "\\u007F");
+
+/// A text as a basic string of TOML: quoted with the escapes of JSON, which TOML shares (the
+/// quote, the backslash and the control characters), and the deletion escaped too.
+pub(crate) fn toml_basic_string(text: &str) -> String {
+    serde_json::to_string(text)
+        .unwrap_or_default()
+        .replace(DELETION.0, DELETION.1)
+}
 
 /// What asks Cargo to print, as JSON, what a build produced, and to leave the messages
 /// of the compiler on the error stream, where the log keeps them readable.
@@ -139,7 +152,7 @@ impl Builder<'_> {
             .args(["--target-dir", target])
             .args([
                 "--config",
-                &format!("{BUILD_DIRECTORY_KEY}={}", json::quote(target)),
+                &format!("{BUILD_DIRECTORY_KEY}={}", toml_basic_string(target)),
             ])
             .args([COLOR_OPTION, self.options.cargo_color.name()])
             .args(&self.options.cargo_arguments);
@@ -486,7 +499,7 @@ fn label(package: &str, name: &str, qualifiers: &[&str]) -> String {
 
 /// The name in the identifier of a package: `…#name@1.2.3`, or, when the name is the last
 /// part of the location, as in `path+file:///w/base#1.2.3`, that part.
-fn package_name(package: &str) -> Option<&str> {
+pub(crate) fn package_name(package: &str) -> Option<&str> {
     let (location, fragment) = package.rsplit_once('#')?;
     if let Some((name, _)) = fragment.rsplit_once('@') {
         return Some(name);

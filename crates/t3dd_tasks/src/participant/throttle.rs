@@ -34,6 +34,7 @@ use t3dd_topology::{
 use super::post::post_to_inbox;
 use super::scheduler::LevelMeasureReport;
 use super::{Shared, TaskContext, ThrottleConfig, lock};
+use crate::atomics::{AtomicWord, Atomics, Hardware};
 use crate::counters::Counter;
 use crate::fixed::{PooledTask, TaskKind, TaskPayload};
 use crate::queue::Band;
@@ -127,9 +128,29 @@ const SIGN_NO: u8 = 1;
 const SIGN_YES: u8 = 2;
 
 /// No measure runs.
-const NO_MEASURE: u64 = 0;
+pub(crate) const NO_MEASURE: u64 = 0;
 /// The measure that ran is being read by the one that closed it.
 const CLOSING: u64 = u64::MAX;
+
+/// The epoch of the measure that runs in `running_epoch`, if one runs.
+#[inline]
+fn epoch_running<A: Atomics>(running_epoch: &A::U64) -> Option<u64> {
+    let epoch = running_epoch.load(Ordering::Acquire);
+    (epoch != NO_MEASURE && epoch != CLOSING).then_some(epoch)
+}
+
+/// The epoch of the measure a worker may close, if one runs and the start does not read it:
+/// the epoch first, then whether the start reads it — the start says it reads before it
+/// publishes the measure, so whoever sees the measure sees that too, and a worker late on the
+/// window never closes the measure the start reads (amendment 17 point 1). Over the atomics
+/// `A`: the hardware's in the engine, the model checker's in its model.
+#[inline]
+pub(crate) fn epoch_to_close<A: Atomics>(
+    running_epoch: &A::U64,
+    start_reads: &A::Bool,
+) -> Option<u64> {
+    epoch_running::<A>(running_epoch).filter(|_| !start_reads.load(Ordering::Acquire))
+}
 
 /// The count of a measure, with its number in the high half.
 #[inline]
@@ -180,6 +201,10 @@ pub(crate) struct LevelMeasure {
     finished: AtomicU64,
     /// A lot was posted while it ran.
     cut: AtomicBool,
+    /// The starting thread waits for the measure and reads it itself: no worker closes it
+    /// then — a worker of a low class, kept off the cores by a loaded machine, would hold the
+    /// start for as long while it reads (amendment 17 point 1).
+    start_reads: AtomicBool,
     /// The measures cut, and when the last one cut ended (`Nanos`, 0 for none): written
     /// without a lock, a cut measure being closed while a frame is in flight.
     cuts: AtomicU32,
@@ -251,6 +276,7 @@ impl Throttle {
                 joined: AtomicU64::new(0),
                 finished: AtomicU64::new(0),
                 cut: AtomicBool::new(false),
+                start_reads: AtomicBool::new(false),
                 cuts: AtomicU32::new(0),
                 cut_ended: AtomicU64::new(0),
                 last_cut: AtomicBool::new(false),
@@ -585,8 +611,7 @@ impl Throttle {
     /// The epoch of the measure running, if one runs.
     #[inline]
     pub(crate) fn measure_epoch(&self) -> Option<u64> {
-        let epoch = self.level.running_epoch.load(Ordering::Acquire);
-        (epoch != NO_MEASURE && epoch != CLOSING).then_some(epoch)
+        epoch_running::<Hardware>(&self.level.running_epoch)
     }
 
     /// The measure running, when a participant that last joined `joined_epoch` has a place
@@ -606,7 +631,7 @@ impl Throttle {
     /// a place finished: whoever sees it closes it, so that a measure is always closed.
     pub(crate) fn close_if_due(&self, shared: &Shared) {
         let level = &self.level;
-        if let Some(epoch) = self.measure_epoch()
+        if let Some(epoch) = epoch_to_close::<Hardware>(&level.running_epoch, &level.start_reads)
             && shared.clock.now().0 >= level.deadline.load(Ordering::Acquire)
             && self.all_finished(epoch)
         {
@@ -637,27 +662,44 @@ impl Throttle {
         count_of(level.finished.load(Ordering::Acquire), epoch) >= joined
     }
 
-    /// The starting thread waits for the measure to close, closing it itself when it can.
+    /// The starting thread will read the measure it launches: from now until it read it, no
+    /// worker closes a measure.
+    pub(crate) fn start_reads(&self, reads: bool) {
+        self.level.start_reads.store(reads, Ordering::Release);
+    }
+
+    /// The starting thread waits for the measure to close, and closes and reads it itself
+    /// (amendment 17 point 1): at its deadline once every participant that took a place
+    /// finished, and one window later at the latest — a participant kept off the cores by a
+    /// loaded machine is not waited for longer; what it measured, still held, is left out.
     pub(crate) fn wait_measure(&self, shared: &Shared) {
         let level = &self.level;
-        // Until the measure is read, not only closed: its reading is the fact the start
-        // gives back.
-        while level.running_epoch.load(Ordering::Acquire) != NO_MEASURE {
-            self.close_if_due(shared);
-            let deadline = Nanos(level.deadline.load(Ordering::Acquire));
-            let now = shared.clock.now();
+        let window = self.settings().level_calibration.0;
+        loop {
             let running = level.running_epoch.load(Ordering::Acquire);
             if running == NO_MEASURE {
                 return;
             }
-            if running != CLOSING && now < deadline {
-                std::thread::park_timeout(core::time::Duration::from_nanos(
-                    deadline.saturating_since(now).0,
-                ));
+            let deadline = Nanos(level.deadline.load(Ordering::Acquire));
+            let latest = Nanos(deadline.0.saturating_add(window));
+            let now = shared.clock.now();
+            let until = if running == CLOSING {
+                // Being read by a closer of before the start: it wakes this thread once read.
+                None
+            } else if now < deadline {
+                Some(deadline)
+            } else if self.all_finished(running) || now >= latest {
+                self.close(shared, running);
+                continue;
             } else {
-                // Past the deadline, or being read: the one that closes it wakes this thread
-                // once it is read.
-                std::thread::park();
+                // A participant still plays: it wakes this thread when it finishes.
+                Some(latest)
+            };
+            match until {
+                Some(until) => std::thread::park_timeout(core::time::Duration::from_nanos(
+                    until.saturating_since(now).0,
+                )),
+                None => std::thread::park(),
             }
         }
     }
@@ -733,7 +775,10 @@ impl Throttle {
             }
         }
         let _counted = add_to(&level.finished, epoch);
-        if level.cut.load(Ordering::Acquire) && self.all_finished(epoch) {
+        if level.start_reads.load(Ordering::Acquire) {
+            // The starting thread reads it: told that one more finished.
+            super::scheduler::wake_waiter(shared);
+        } else if level.cut.load(Ordering::Acquire) && self.all_finished(epoch) {
             self.close(shared, epoch);
         } else {
             self.close_if_due(shared);
@@ -1026,6 +1071,64 @@ mod measure_tests {
                     .absent
                     .contains(&t3dd_topology::LevelRatioAbsence::MeasureCut)
         }));
+        Ok(())
+    }
+
+    /// The start reads the measure itself: a worker that would close it — and could then be
+    /// kept off the cores, mid-reading, by a loaded machine — leaves it alone (amendment 17
+    /// point 1).
+    #[test]
+    fn while_the_start_reads_no_worker_closes_the_measure() -> Result<(), TaskError> {
+        let scheduler = two_levels(NanoDuration(5_000_000))?;
+        let shared = &scheduler.shared;
+        let throttle = &shared.throttle;
+        throttle.start_reads(true);
+        assert!(throttle.launch_measure(shared, 2));
+        std::thread::sleep(Duration::from_millis(10));
+        throttle.close_if_due(shared);
+        assert!(
+            throttle.measure_epoch().is_some(),
+            "a worker closed the measure the start reads"
+        );
+        throttle.wait_measure(shared);
+        throttle.start_reads(false);
+        assert_eq!(throttle.measure_epoch(), None);
+        Ok(())
+    }
+
+    /// A participant that took a place and never finishes — kept off the cores — holds the
+    /// start one window past the deadline at most: the start closes the measure without it.
+    #[test]
+    fn a_participant_kept_off_the_cores_does_not_hold_the_start() -> Result<(), TaskError> {
+        let scheduler = two_levels(NanoDuration(5_000_000))?;
+        let shared = &scheduler.shared;
+        let throttle = &shared.throttle;
+        throttle.start_reads(true);
+        assert!(throttle.launch_measure(shared, 2));
+        let Some(epoch) = throttle.measure_epoch() else {
+            panic!("no measure");
+        };
+        // It took its place, and never comes back.
+        assert_eq!(super::add_to(&throttle.level.joined, epoch), Some(0));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let waiter = scope.spawn(|| {
+                throttle.wait_measure(shared);
+                let _ = sender.send(());
+            });
+            let ended = receiver.recv_timeout(Duration::from_secs(10)).is_ok();
+            if !ended {
+                // Let the waiter go, so that the test ends and says what it saw.
+                throttle.close(shared, epoch);
+                waiter.thread().unpark();
+            }
+            assert!(
+                ended,
+                "the start waited for a participant kept off the cores"
+            );
+        });
+        throttle.start_reads(false);
+        assert_eq!(throttle.measure_epoch(), None);
         Ok(())
     }
 }

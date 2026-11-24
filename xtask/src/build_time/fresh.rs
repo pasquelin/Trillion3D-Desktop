@@ -16,13 +16,12 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use super::builder::{Builder, Unit};
 use super::layout::remove_if_present;
 use super::result::{Compiled, Trial, Trials};
-use super::{TRIAL_STEP, announce, announce_trial, unexpected};
+use super::{Progress, TRIAL_STEP, announce, announce_trial, unexpected};
 use crate::error::{Error, Result};
 use crate::provenance::without_home;
 
@@ -146,7 +145,7 @@ impl Seed {
 pub(super) fn trials(
     builder: &Builder<'_>,
     units: &[Unit],
-    progress: &mut dyn Write,
+    progress: &mut Progress<'_>,
 ) -> Result<Trials> {
     let layout = builder.layout;
     let options = builder.options;

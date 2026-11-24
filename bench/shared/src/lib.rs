@@ -25,8 +25,8 @@
 //!    the bench's result, with the home directory and the user's name hidden.
 //!
 //! The same steps, but the build, the pause and the bench, are pieces of their own
-//! ([`Session`], [`MachineSettings`]): the series of the build-time tool (`cargo xtask
-//! build-time series`) takes them, and times its builds itself.
+//! ([`Session`], [`MachineSettings`]): the series of the build-time tool
+//! (`dev.build_time.run_series`) takes them, and times its builds itself.
 //!
 //! A trial (`--trial`) proves that a bench runs; it is not a measure. It does not pause nor
 //! wait, accepts a working tree with changes and a compiler running (its result lists them),
@@ -367,9 +367,10 @@ pub const SETTINGS: [SettingName; 9] = [
     THERMAL_LIMIT,
 ];
 
-/// The value of [`ALLOW_COMPILERS`] that allows them, and the one that does not.
+/// The value of [`ALLOW_COMPILERS`] that allows them.
 pub const ALLOWED: &str = "1";
-const NOT_ALLOWED: &str = "0";
+/// The value of [`ALLOW_COMPILERS`] that does not allow them, its default.
+pub const NOT_ALLOWED: &str = "0";
 
 /// Runs `bench` with the machine side around it; the exit status of the process.
 pub fn main(bench: &mut dyn Bench) -> ExitCode {
@@ -442,8 +443,9 @@ fn text_of(lookup: Lookup, setting: SettingName) -> Result<String, Stop> {
     Ok(lookup(setting.variable)?.unwrap_or_else(|| setting.default.to_owned()))
 }
 
-/// What separates the names of a setting that lists them.
-const LIST_SEPARATOR: &str = ",";
+/// What separates the names of a setting that lists them: the series of the build-time tool
+/// writes and reads its lists with it too.
+pub const LIST_SEPARATOR: &str = ",";
 
 /// A list setting: names separated by commas, none empty.
 fn list_setting(lookup: Lookup, setting: SettingName) -> Result<Vec<String>, Stop> {
@@ -759,7 +761,13 @@ impl Session {
     /// Waits for a quiet machine (not in a trial), refuses again what [`Session::open`]
     /// refuses, and reads the conditions before the run.
     pub fn settle(&self) -> Result<Settled, Stop> {
-        let wait = wait_for_quiet(&self.settings, self.trial)?;
+        self.settle_watched(&mut |_| {})
+    }
+
+    /// [`Session::settle`], each look at the load that makes the run wait given to `watch`
+    /// before the pause that follows it: what the caller shows of the wait.
+    pub fn settle_watched(&self, watch: &mut dyn FnMut(WaitLook)) -> Result<Settled, Stop> {
+        let wait = wait_for_quiet(&self.settings, self.trial, watch)?;
         let (before, running_before) = self.machine.read();
         refuse_unless_alone(
             self.trial,
@@ -1397,8 +1405,25 @@ impl Wait {
     }
 }
 
-/// Waits for the load under its limit, at most the longest wait; a trial does not wait.
-fn wait_for_quiet(settings: &MachineSettings, trial: bool) -> Result<Wait, Stop> {
+/// One look at the load that makes a run wait for a quiet machine: how long it waited so far,
+/// the load read, and the limit it waits under, in percent of one core.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WaitLook {
+    /// The seconds waited before this look.
+    pub waited_seconds: u64,
+    /// The load the other programs take, in percent of one core.
+    pub load_percent: u64,
+    /// The load limit, in percent of one core.
+    pub limit_percent: u64,
+}
+
+/// Waits for the load under its limit, at most the longest wait; a trial does not wait. Each
+/// look at a load that makes it wait goes to `watch`, before the pause.
+fn wait_for_quiet(
+    settings: &MachineSettings,
+    trial: bool,
+    watch: &mut dyn FnMut(WaitLook),
+) -> Result<Wait, Stop> {
     let read = || {
         processes().map(|listing| load(&listing)).map_err(|e| {
             Stop::Load(format!(
@@ -1411,6 +1436,11 @@ fn wait_for_quiet(settings: &MachineSettings, trial: bool) -> Result<Wait, Stop>
     let mut waited = 0;
     let mut load = read()?;
     while !trial && load >= limit && waited < settings.wait_limit {
+        watch(WaitLook {
+            waited_seconds: waited,
+            load_percent: load,
+            limit_percent: limit,
+        });
         thread::sleep(Duration::from_secs(settings.poll));
         waited += settings.poll;
         load = read()?;
