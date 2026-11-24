@@ -1,18 +1,45 @@
-//! The queries (docs/design/ecs.md §3.7, §3.19, §3.22.3, §12): incremental matching, filters,
-//! the ranges of the tasks, the reads by handle, the groups, the rows changed; and the walks
-//! of a frame allocate nothing.
-
-use std::collections::BTreeSet;
+//! The queries (docs/design/ecs.md §3.7, §3.19, §3.22.3, §12): incremental matching, what they
+//! declare, filters, the ranges of the tasks, the versions of a run, the reads by handle, the
+//! groups, the rows changed; and the walks of a frame allocate nothing.
 
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::{
-    AccessMode, AnyRowsChanged, Enabled, QueryRun, QueryState, RowsChanged, With, Without,
+    AccessMode, AnyRowsChanged, Enabled, QueryRun, QueryState, RowAccess, RowFilter, RowsChanged,
+    With, Without,
 };
-use t3dd_ecs::{EcsError, EntityHandle, World};
+use t3dd_ecs::{ComponentKey, EcsError, EntityHandle, World};
 
 use crate::support::{
-    Bundle, Cell, Frozen, Moving, Outcome, Position, Velocity, executed, step, types, world,
+    Bundle, Cell, Frozen, Gauge0, Gauge1, Gauge2, Gauge3, Gauge4, Gauge5, Gauge6, Gauge7, Gauge8,
+    Heading, Mood, Moving, Outcome, Position, STRIDE, Velocity, executed, in_node, step, types,
+    world,
 };
+
+/// Eight reads of a position: a tuple of the most a tuple holds.
+type EightReads<'a> = (
+    &'a Position,
+    &'a Position,
+    &'a Position,
+    &'a Position,
+    &'a Position,
+    &'a Position,
+    &'a Position,
+    &'a Position,
+);
+
+/// What `state` declares it borrows, in order.
+fn declared<D: RowAccess, F: RowFilter>(
+    state: &QueryState<D, F>,
+) -> Vec<(ComponentKey, AccessMode)> {
+    let mut out = Vec::new();
+    state.accesses(&mut |key, mode| out.push((key, mode)));
+    out
+}
+
+/// Whether `outcome` is the refusal of a query.
+fn refused<T>(outcome: Result<T, EcsError>) -> bool {
+    matches!(outcome, Err(EcsError::QueryRefused { .. }))
+}
 
 #[test]
 fn matching_follows_the_new_archetypes() -> Outcome {
@@ -30,16 +57,40 @@ fn matching_follows_the_new_archetypes() -> Outcome {
     assert_eq!(plan.blocks, 1);
     assert_eq!(plan.rows, Some(1));
     assert_eq!(frozen.matched_archetypes().count(), 1);
-    let mut accesses = Vec::new();
-    frozen.accesses(&mut |key, mode| accesses.push((key, mode)));
-    let types = world.types();
+    Ok(())
+}
+
+#[test]
+fn a_query_declares_what_it_borrows() -> Outcome {
+    let types = types()?;
     let key = |name| types.type_by_name(name);
+    // A filter by presence borrows no store: it declares nothing.
+    let frozen = QueryState::<(&Position, &Velocity), With<Frozen>>::new(&types)?;
     assert_eq!(
-        accesses,
+        declared(&frozen),
         [
             (key("move.position")?, AccessMode::Read),
             (key("move.velocity")?, AccessMode::Read),
-            (key("move.frozen")?, AccessMode::Read),
+        ]
+    );
+    // A type read twice, or read by a filter that tests its rows, is declared once.
+    let twice = QueryState::<
+        (&Position, &Position),
+        (RowsChanged<Velocity>, RowsChanged<Position>, Without<Cell>),
+    >::new(&types)?;
+    assert_eq!(
+        declared(&twice),
+        [
+            (key("move.position")?, AccessMode::Read),
+            (key("move.velocity")?, AccessMode::Read),
+        ]
+    );
+    let written = QueryState::<&mut Position, Enabled<Moving>>::new(&types)?;
+    assert_eq!(
+        declared(&written),
+        [
+            (key("move.position")?, AccessMode::Write),
+            (key("move.moving")?, AccessMode::Read),
         ]
     );
     Ok(())
@@ -48,15 +99,69 @@ fn matching_follows_the_new_archetypes() -> Outcome {
 #[test]
 fn a_query_that_cannot_run_is_refused() -> Outcome {
     let types = types()?;
-    let refused =
-        |outcome: Result<(), EcsError>| matches!(outcome, Err(EcsError::QueryRefused { .. }));
-    assert!(refused(
-        QueryState::<(&mut Position, &Position)>::new(&types).map(drop)
-    ));
-    assert!(refused(QueryState::<&Frozen>::new(&types).map(drop)));
-    assert!(refused(
-        QueryState::<&Position, Enabled<Velocity>>::new(&types).map(drop)
-    ));
+    assert!(refused(QueryState::<(&mut Position, &Position)>::new(
+        &types
+    )));
+    assert!(refused(QueryState::<&Frozen>::new(&types)));
+    assert!(refused(QueryState::<&Position, Enabled<Velocity>>::new(
+        &types
+    )));
+    // A keyed type has no column: refused until the queries read the keyed stores.
+    assert!(refused(QueryState::<&Mood>::new(&types)));
+    // Sixty-four types read at most.
+    QueryState::<(
+        EightReads<'_>,
+        EightReads<'_>,
+        EightReads<'_>,
+        EightReads<'_>,
+        EightReads<'_>,
+        EightReads<'_>,
+        EightReads<'_>,
+        EightReads<'_>,
+    )>::new(&types)?;
+    assert!(refused(QueryState::<(
+        (
+            EightReads<'_>,
+            EightReads<'_>,
+            EightReads<'_>,
+            EightReads<'_>,
+            EightReads<'_>,
+            EightReads<'_>,
+            EightReads<'_>,
+            EightReads<'_>,
+        ),
+        &Position,
+    )>::new(&types)));
+    // Eight types at most tested by a filter and not read.
+    QueryState::<
+        &Position,
+        (
+            RowsChanged<Gauge0>,
+            RowsChanged<Gauge1>,
+            RowsChanged<Gauge2>,
+            RowsChanged<Gauge3>,
+            RowsChanged<Gauge4>,
+            RowsChanged<Gauge5>,
+            RowsChanged<Gauge6>,
+            RowsChanged<Gauge7>,
+        ),
+    >::new(&types)?;
+    assert!(refused(QueryState::<
+        &Position,
+        (
+            (
+                RowsChanged<Gauge0>,
+                RowsChanged<Gauge1>,
+                RowsChanged<Gauge2>,
+                RowsChanged<Gauge3>,
+                RowsChanged<Gauge4>,
+                RowsChanged<Gauge5>,
+                RowsChanged<Gauge6>,
+                RowsChanged<Gauge7>,
+            ),
+            RowsChanged<Gauge8>,
+        ),
+    >::new(&types)));
     // Two reads of one type are no conflict.
     QueryState::<(&Position, &Position)>::new(&types)?;
     Ok(())
@@ -78,9 +183,8 @@ fn an_option_reads_the_type_where_it_is() -> Outcome {
 
 #[test]
 fn the_ranges_of_the_tasks_cover_the_query_once() -> Outcome {
-    let mut world = world(1024)?;
-    let mut all = Vec::new();
-    for rank in 0..2000_u16 {
+    let mut world = world(4096)?;
+    for rank in 0..4000_u16 {
         let mut bundle = Bundle::at(f32::from(rank));
         if rank % 3 == 0 {
             bundle = bundle.velocity(1.0);
@@ -88,29 +192,92 @@ fn the_ranges_of_the_tasks_cover_the_query_once() -> Outcome {
         if rank % 5 == 0 {
             bundle = bundle.frozen();
         }
-        all.push(world.create_now(&mut bundle)?);
+        world.create_now(&mut bundle)?;
     }
+    let version = world.version();
     let mut state = QueryState::<&Position>::new(world.types())?;
     let mut binding = world.storage_binding()?;
     let share = binding.share();
     let blocks = state.plan(&share)?.blocks;
     assert!(blocks > 8, "{blocks} chunks");
+    let run = |blocks| QueryRun {
+        version,
+        since: WorldVersion(0),
+        blocks,
+    };
+    let mut whole = Vec::new();
+    share
+        .query(&state, run(0..blocks))?
+        .for_each_chunk(|view| whole.extend_from_slice(view.entities()))?;
+    assert_eq!(whole.len(), 4000);
     // Three tasks, cut where the scheduler would cut: every row once, in the order of the
     // query.
     let mut seen = Vec::new();
     for range in [0..3, 3..blocks / 2, blocks / 2..blocks] {
-        let run = QueryRun {
-            version: WorldVersion(1),
-            since: WorldVersion(0),
-            blocks: range,
-        };
         share
-            .query(&state, run)?
+            .query(&state, run(range))?
             .for_each_chunk(|view| seen.extend_from_slice(view.entities()))?;
     }
-    let walked: BTreeSet<EntityHandle> = seen.iter().copied().collect();
-    assert_eq!(seen.len(), all.len());
-    assert_eq!(walked, all.iter().copied().collect());
+    assert_eq!(seen, whole);
+    Ok(())
+}
+
+#[test]
+fn groups_are_walked_once_across_the_ranges() -> Outcome {
+    let mut world = world(4096)?;
+    // Forty groups of two chunks each, and a chunk of rows without a group.
+    for rank in 0..12_000_u32 {
+        world.create_now(&mut Bundle::at(0.0).cell(rank % 40))?;
+    }
+    for _ in 0..100 {
+        world.create_now(&mut Bundle::at(1.0))?;
+    }
+    let version = world.version();
+    let mut state = QueryState::<&Position>::new(world.types())?;
+    let mut binding = world.storage_binding()?;
+    let share = binding.share();
+    let blocks = state.plan(&share)?.blocks;
+    assert!(blocks >= 80, "{blocks} chunks");
+    let run = |blocks| QueryRun {
+        version,
+        since: WorldVersion(0),
+        blocks,
+    };
+    let mut whole = Vec::new();
+    share
+        .query(&state, run(0..blocks))?
+        .for_each_chunk(|view| whole.extend_from_slice(view.entities()))?;
+    assert_eq!(whole.len(), 12_100);
+    // Tasks of three chunks: each chunk once, in order.
+    let ranges: Vec<_> = (0..blocks)
+        .step_by(3)
+        .map(|start| start..(start + 3).min(blocks))
+        .collect();
+    let mut seen = Vec::new();
+    for range in &ranges {
+        share
+            .query(&state, run(range.clone()))?
+            .for_each_chunk(|view| seen.extend_from_slice(view.entities()))?;
+    }
+    assert_eq!(seen, whole);
+    // One group, walked by the same tasks: its chunks once, nothing outside it.
+    for key in [0, 17, 39] {
+        let mut group = Vec::new();
+        share
+            .query(&state, run(0..blocks))?
+            .group(key)
+            .ok_or("group")?
+            .for_each_chunk(|view| group.extend_from_slice(view.entities()))?;
+        assert_eq!(group.len(), 300);
+        let mut by_tasks = Vec::new();
+        for range in &ranges {
+            let mut query = share.query(&state, run(range.clone()))?;
+            if let Some(mut view) = query.group(key) {
+                view.for_each_chunk(|view| by_tasks.extend_from_slice(view.entities()))?;
+            }
+        }
+        assert_eq!(by_tasks, group);
+    }
     Ok(())
 }
 
@@ -135,12 +302,10 @@ fn a_row_is_read_by_its_handle() -> Outcome {
 #[test]
 fn changed_rows_are_found_by_their_marks() -> Outcome {
     let mut world = world(4096)?;
-    let mut bodies = Vec::new();
     for rank in 0..500_u16 {
-        bodies.push(world.create_now(&mut Bundle::at(f32::from(rank)).velocity(0.0))?);
+        world.create_now(&mut Bundle::at(f32::from(rank)).velocity(0.0))?;
     }
-    world.open_step(step(10, 4))?;
-    world.enter_node(WorldVersion(12))?;
+    in_node(&mut world, 10, 2)?;
     let mut writer = QueryState::<&mut Position>::new(world.types())?;
     let mut rank = 0;
     world
@@ -170,12 +335,117 @@ fn changed_rows_are_found_by_their_marks() -> Outcome {
         .query(&mut read, WorldVersion(0))?
         .for_each_changed(WorldVersion(11), |_| count += 1)?;
     assert_eq!(count, 10);
-    // A reader of the step after sees none.
+    // A reader of the node after sees none.
     count = 0;
     world
         .query(&mut changed, WorldVersion(12))?
         .for_each(|_| count += 1)?;
     assert_eq!(count, 0);
+    Ok(())
+}
+
+#[test]
+fn a_filter_of_changes_and_the_walk_of_changes_both_hold() -> Outcome {
+    let mut world = world(4096)?;
+    for rank in 0..600_u16 {
+        world.create_now(&mut Bundle::at(f32::from(rank)).heading(0.0))?;
+    }
+    in_node(&mut world, 10, 2)?;
+    // Positions written one row in two, headings one row in three.
+    let mut writer = QueryState::<(&mut Position, &mut Heading)>::new(world.types())?;
+    let mut rank = 0;
+    world
+        .query(&mut writer, WorldVersion(0))?
+        .for_each(|(mut position, mut heading)| {
+            if rank % 2 == 0 {
+                position.y = -1.0;
+            }
+            if rank % 3 == 0 {
+                heading.angle = 1.0;
+            }
+            rank += 1;
+        })?;
+    // The rows whose heading changed, among those whose position changed: one in six.
+    let mut state = QueryState::<&Position, RowsChanged<Heading>>::new(world.types())?;
+    let mut count = 0;
+    world
+        .query(&mut state, WorldVersion(11))?
+        .for_each_changed(WorldVersion(11), |_| count += 1)?;
+    assert_eq!(count, 100);
+    Ok(())
+}
+
+#[test]
+fn any_rows_changed_needs_one_of_its_types() -> Outcome {
+    let mut world = world(4096)?;
+    for rank in 0..100_u16 {
+        // Velocity and position; velocity and heading; velocity alone.
+        world.create_now(&mut Bundle::default().velocity(f32::from(rank)).heading(0.0))?;
+        world.create_now(&mut Bundle::at(0.0).velocity(f32::from(rank)))?;
+        world.create_now(&mut Bundle::default().velocity(f32::from(rank)))?;
+    }
+    let mut state =
+        QueryState::<&Velocity, AnyRowsChanged<(Position, Heading)>>::new(world.types())?;
+    // The archetype of a velocity alone has neither type: it does not match.
+    let plan = state.plan_world(&world)?;
+    assert_eq!(state.matched_archetypes().count(), 2);
+    assert_eq!(plan.rows, Some(200));
+    in_node(&mut world, 10, 2)?;
+    let mut writer = QueryState::<&mut Position>::new(world.types())?;
+    let mut rank = 0;
+    world
+        .query(&mut writer, WorldVersion(0))?
+        .for_each(|mut row| {
+            if rank % 4 == 0 {
+                row.x = 1.0;
+            }
+            rank += 1;
+        })?;
+    // The changed rows of the type an archetype has: the positions written, nothing else.
+    let mut count = 0;
+    world
+        .query(&mut state, WorldVersion(11))?
+        .for_each(|_| count += 1)?;
+    assert_eq!(count, 25);
+    Ok(())
+}
+
+#[test]
+fn a_run_out_of_its_step_is_refused() -> Outcome {
+    let mut world = world(4096)?;
+    let position = world.types().key_of::<Position>().ok_or("position")?;
+    let first = world.create_now(&mut Bundle::at(0.0))?;
+    let place = world.place(first)?;
+    let mut state = QueryState::<&mut Position>::new(world.types())?;
+    let mut binding = world.storage_binding()?;
+    let share = binding.share();
+    drop(binding);
+    let blocks = state.plan(&share)?.blocks;
+    let run = |version, since| QueryRun {
+        version: WorldVersion(version),
+        since: WorldVersion(since),
+        blocks: 0..blocks,
+    };
+    let out_of_step =
+        |outcome: Result<(), EcsError>| matches!(outcome, Err(EcsError::VersionOutOfStep));
+    // Out of a step, the version of the boundary only.
+    share.query(&state, run(0, 0))?;
+    assert!(out_of_step(share.query(&state, run(1, 0)).map(drop)));
+    in_node(&mut world, 10, 2)?;
+    share.query(&state, run(12, 11))?;
+    share.query(&state, run(10, 0))?;
+    assert!(out_of_step(share.query(&state, run(14, 0)).map(drop)));
+    assert!(out_of_step(share.query(&state, run(9, 0)).map(drop)));
+    // A last run after the version of the run sees nothing it should.
+    assert!(out_of_step(share.query(&state, run(12, 13)).map(drop)));
+    // A raw slice is marked at a version of the step too.
+    let store = share.read_store(position)?;
+    assert!(out_of_step(
+        store
+            .block_mut::<Position>(place.archetype, place.block, WorldVersion(14))
+            .map(drop)
+    ));
+    drop(store.block_mut::<Position>(place.archetype, place.block, WorldVersion(12))?);
     Ok(())
 }
 
@@ -186,15 +456,17 @@ fn changed_rows_reads_nothing_when_unchanged() -> Outcome {
     for rank in 0..10_000_u16 {
         world.create_now(&mut Bundle::at(f32::from(rank)))?;
     }
-    world.open_step(step(10, 4))?;
-    world.enter_node(WorldVersion(12))?;
+    let mut writer = QueryState::<&mut Position>::new(world.types())?;
+    let chunks = u64::from(writer.plan_world(&world)?.blocks);
+    assert!(chunks > 1, "{chunks} chunks");
+    in_node(&mut world, 10, 2)?;
     // Nothing changed since the creations: not a chunk, not a row read.
     let report = world
         .changed_rows(position, WorldVersion(0))
         .for_each(&mut |_, _| {})?;
     assert_eq!((report.chunks_read, report.rows_read), (0, 0));
-    // One row in a hundred written: those hundred read, nothing else given.
-    let mut writer = QueryState::<&mut Position>::new(world.types())?;
+    // One row in a hundred written: those hundred read, nothing else given; the marks of
+    // each chunk of the column read once.
     let mut rank = 0;
     world
         .query(&mut writer, WorldVersion(0))?
@@ -212,16 +484,38 @@ fn changed_rows_reads_nothing_when_unchanged() -> Outcome {
                 values += 1;
             }
         })?;
-    assert_eq!(report.rows_read, 100);
+    assert_eq!((report.chunks_read, report.rows_read), (chunks, 100));
     assert_eq!(values, 100);
+    // A reader after the last write: nothing read.
+    let report = world
+        .changed_rows(position, WorldVersion(12))
+        .for_each(&mut |_, _| {})?;
+    assert_eq!((report.chunks_read, report.rows_read), (0, 0));
+    world.written_in(step(10, 4), &executed(&[2]));
+    // One row of one chunk written: that row given.
+    in_node(&mut world, 10 + STRIDE, 2)?;
+    let mut first = true;
+    world
+        .query(&mut writer, WorldVersion(0))?
+        .for_each(|mut row| {
+            if first {
+                row.z = -2.0;
+                first = false;
+            }
+        })?;
+    let report = world
+        .changed_rows(position, WorldVersion(12))
+        .for_each(&mut |_, _| {})?;
+    assert_eq!((report.chunks_read, report.rows_read), (chunks, 1));
     Ok(())
 }
 
-#[test]
-fn group_iteration_matches_filter() -> Outcome {
-    let mut world = world(4096)?;
-    for rank in 0..3000_u32 {
-        let mut bundle = Bundle::at(0.0).cell(rank % 7 * 3);
+/// The rows of each group, walked by the group and by a filter on the key, in a world of
+/// chunks of `target_bytes`: the same, each row once.
+fn groups_match_the_filter(target_bytes: u32) -> Outcome {
+    let mut world = world(target_bytes)?;
+    for rank in 0..6000_u32 {
+        let mut bundle = Bundle::at(0.0).cell(rank % 307 * 3);
         if rank % 4 == 0 {
             bundle = bundle.velocity(1.0);
         }
@@ -233,50 +527,63 @@ fn group_iteration_matches_filter() -> Outcome {
         .groups()
         .map(|group| (group.key, group.rows))
         .collect();
-    let keys: Vec<u128> = groups.iter().map(|(key, _)| *key).collect();
-    assert_eq!(keys, [0, 3, 6, 9, 12, 15, 18]);
-    assert_eq!(groups.iter().map(|(_, rows)| rows).sum::<u32>(), 3000);
-    // The rows of each group, by the group and by a filter on the key: the same.
+    assert_eq!(groups.len(), 307);
+    assert!(groups.windows(2).all(|pair| match pair {
+        [before, after] => before.0 < after.0,
+        _ => true,
+    }));
+    assert_eq!(groups.iter().map(|(_, rows)| rows).sum::<u32>(), 6000);
     for (key, rows) in groups {
-        let mut by_filter = BTreeSet::new();
+        let mut by_filter = Vec::new();
         query.for_each_chunk(|view| {
             let entities = view.entities();
             let (cells, _) = view.split();
             for (entity, cell) in entities.iter().zip(cells) {
                 if u128::from(cell.0) == key {
-                    by_filter.insert(*entity);
+                    by_filter.push(*entity);
                 }
             }
         })?;
-        let mut by_group = BTreeSet::new();
+        let mut by_group = Vec::new();
         query
             .group(key)
             .ok_or("group")?
-            .for_each_chunk(|view| by_group.extend(view.entities().iter().copied()))?;
-        assert_eq!(by_group, by_filter);
+            .for_each_chunk(|view| by_group.extend_from_slice(view.entities()))?;
+        // Every row once: no row given twice by the group.
         assert_eq!(by_group.len(), usize::try_from(rows)?);
+        by_group.sort_unstable();
+        by_filter.sort_unstable();
+        assert_eq!(by_group, by_filter);
     }
     assert!(query.group(1).is_none());
     Ok(())
 }
 
 #[test]
+fn group_iteration_matches_filter() -> Outcome {
+    groups_match_the_filter(4096)?;
+    groups_match_the_filter(16 * 1024)
+}
+
+#[test]
 fn the_walks_of_a_frame_allocate_nothing() -> Outcome {
     let mut world = world(4096)?;
     let position = world.types().key_of::<Position>().ok_or("position")?;
+    let mut bodies: Vec<EntityHandle> = Vec::new();
     for rank in 0..2000_u16 {
-        world.create_now(&mut Bundle::at(f32::from(rank)).velocity(1.0).moving())?;
+        bodies.push(world.create_now(&mut Bundle::at(f32::from(rank)).velocity(1.0).moving())?);
     }
+    bodies.truncate(100);
     let mut integrate = QueryState::<(&mut Position, &Velocity)>::new(world.types())?;
     let mut changed = QueryState::<&Position, RowsChanged<Position>>::new(world.types())?;
     let mut enabled = QueryState::<&mut Velocity, Enabled<Moving>>::new(world.types())?;
-    let ran = executed(4, &[1, 2]);
+    let mut reader = QueryState::<(&Position, &Velocity)>::new(world.types())?;
+    let ran = executed(&[1, 2]);
     let mut base = 10_u64;
     let mut frame = |world: &mut World, base: u64| -> Result<u64, EcsError> {
-        world.open_step(step(base, 4))?;
-        world.enter_node(WorldVersion(base + 1))?;
+        in_node(world, base, 1)?;
         world
-            .query(&mut integrate, WorldVersion(base - 4))?
+            .query(&mut integrate, WorldVersion(base - STRIDE))?
             .for_each_chunk(|view| {
                 let (mut positions, velocities) = view.split();
                 positions.write_tracked_with(velocities, |position, velocity| Position {
@@ -296,16 +603,24 @@ fn the_walks_of_a_frame_allocate_nothing() -> Outcome {
             .changed_rows(position, WorldVersion(base))
             .for_each(&mut |_, _| seen += 1)?;
         world.log_since(WorldVersion(base), &mut |_, _| seen += 1)?;
+        // Rows read by their handles: the table of the entities borrowed once.
+        {
+            let query = world.query(&mut reader, WorldVersion(base))?;
+            for &body in &bodies {
+                let (row, _) = query.get(body)?;
+                seen += u64::from(row.x >= 0.0);
+            }
+        }
         world.written_in(step(base, 4), &ran);
         Ok(seen)
     };
     for _ in 0..40 {
         frame(&mut world, base)?;
-        base += 4;
+        base += STRIDE;
     }
     let mut outcome = Ok(0);
     let allocations = allocation_counter::measure(|| outcome = frame(&mut world, base)).count_total;
-    assert_eq!(outcome?, 4000);
+    assert_eq!(outcome?, 4100);
     assert_eq!(allocations, 0);
     Ok(())
 }

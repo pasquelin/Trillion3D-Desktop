@@ -1,6 +1,7 @@
 //! The observers of debugging never change the simulation (docs/design/ecs.md §3.6, §12): the
-//! same game of 200 steps, with and without three observers reading every type, gives the same
-//! fingerprint `layout` at every step and the same counts of runs of each system.
+//! same game of 200 steps, with and without three observers reading every type in the steps
+//! and at the boundaries, gives the same fingerprint `layout` at every step, and its system
+//! that reacts to changes sees the same rows at every step.
 
 use t3dd_collections::ContentHash;
 use t3dd_ecs::change::WorldVersion;
@@ -8,15 +9,15 @@ use t3dd_ecs::query::{QueryState, RowsChanged};
 use t3dd_ecs::{ComponentKey, EcsError, EntityHandle, FingerprintForm, World};
 use t3dd_tasks::NodeRank;
 
-use crate::support::{Bundle, Outcome, Position, Velocity, changed, executed, step, world};
+use crate::support::{
+    Bundle, NODES, Outcome, Position, STRIDE, Velocity, changed, executed, step, world,
+};
 
-/// The nodes of a step: 1 writes the positions, 2 reacts to them, 3 changes the structure.
-const NODES: u32 = 4;
-
-/// What one game gives: the fingerprint of each step, and the runs of each system.
+/// What one game gives: the fingerprint of each step, and the rows the reacting system saw
+/// at each step (none when it slept).
 struct Played {
     fingerprints: Vec<ContentHash>,
-    runs: [u32; 2],
+    reacted: Vec<u64>,
 }
 
 /// An observer outside the game: its own version, and what it read.
@@ -26,11 +27,11 @@ struct Observer {
 }
 
 impl Observer {
-    /// Reads the rows of `keys` changed since its version, and the structure log, then moves
-    /// its version on.
+    /// Reads the rows of `keys` changed since its version, and the structure log, then keeps
+    /// the current version.
     fn observe(&mut self, world: &World, keys: &[ComponentKey]) -> Result<(), EcsError> {
         for &key in keys {
-            self.read += changed(world, key, self.since.0)?;
+            self.read += changed(world, key, self.since)?;
         }
         self.read += world.log_since(self.since, &mut |_, _| {})?.records;
         self.since = world.version();
@@ -38,7 +39,9 @@ impl Observer {
     }
 }
 
-/// Plays 200 steps; with `observers`, three observers read every type after each node.
+/// Plays 200 steps, a command at the boundary every seventh; with `observers`, three
+/// observers read every type after node 1, after node 3, and at the boundary after its
+/// commands.
 fn play(observers: bool) -> Result<Played, Box<dyn std::error::Error>> {
     let mut world = world(4096)?;
     let position = world.types().key_of::<Position>().ok_or("position")?;
@@ -59,11 +62,12 @@ fn play(observers: bool) -> Result<Played, Box<dyn std::error::Error>> {
     let mut last_react = WorldVersion(0);
     let mut played = Played {
         fingerprints: Vec::new(),
-        runs: [0, 0],
+        reacted: Vec::new(),
     };
+    let nodes = u64::from(NODES);
     let mut base = 10_u64;
     for round in 0..200_u64 {
-        world.open_step(step(base, 4))?;
+        world.open_step(step(base, nodes))?;
         // Node 1: every eleventh body moves, one step in three.
         world.enter_node(WorldVersion(base + 1))?;
         let mut rank = 0_u64;
@@ -75,26 +79,25 @@ fn play(observers: bool) -> Result<Played, Box<dyn std::error::Error>> {
                 }
                 rank += 1;
             })?;
-        played.runs[0] += 1;
         if observers {
             for watcher in &mut watchers {
                 watcher.observe(&world, &keys)?;
             }
             // A read-only query of its own, with its own version.
             world
-                .query(&mut watch, WorldVersion(0))?
+                .query(&mut watch, WorldVersion(base))?
                 .for_each_changed(WorldVersion(base), |_| {})?;
         }
-        // Node 2: reacts when the positions moved since its last run.
+        // Node 2: reacts when the positions moved since its last run, and keeps what it saw.
         world.enter_node(WorldVersion(base + 2))?;
+        let mut seen = 0;
         if world.type_version(position)? > last_react {
-            let mut seen = 0;
             world
                 .query(&mut react, last_react)?
                 .for_each(|_| seen += 1)?;
             last_react = world.version();
-            played.runs[1] += 1;
         }
+        played.reacted.push(seen);
         // Node 3: one body in five steps goes, a new one comes.
         world.enter_node(WorldVersion(base + 3))?;
         if round % 5 == 4
@@ -108,11 +111,29 @@ fn play(observers: bool) -> Result<Played, Box<dyn std::error::Error>> {
                 watcher.observe(&world, &keys)?;
             }
         }
-        world.written_in(step(base, 4), &executed(NODES, &[1, 2, 3]));
+        world.written_in(step(base, nodes), &executed(&[1, 2, 3]));
+        // The boundary: a command writes a body at once, then the readers outside the game.
+        if round % 7 == 6
+            && let Some(&body) = bodies.first()
+        {
+            world.insert_now(
+                body,
+                Position {
+                    x: -1.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+            )?;
+        }
+        if observers {
+            for watcher in &mut watchers {
+                watcher.observe(&world, &keys)?;
+            }
+        }
         played
             .fingerprints
             .push(world.fingerprint(FingerprintForm::Layout)?);
-        base += 4;
+        base += STRIDE;
     }
     if observers {
         assert!(watchers.iter().all(|watcher| watcher.read > 0));
@@ -124,8 +145,11 @@ fn play(observers: bool) -> Result<Played, Box<dyn std::error::Error>> {
 fn observer_changes_nothing() -> Outcome {
     let alone = play(false)?;
     let watched = play(true)?;
-    assert_eq!(alone.runs, watched.runs);
-    assert!(alone.runs[1] > 0 && alone.runs[1] < 200, "{:?}", alone.runs);
+    // The rows the system saw, step by step: an observer that marked or moved a mark, or
+    // raised a version, would change them.
+    assert_eq!(alone.reacted, watched.reacted);
+    let runs = alone.reacted.iter().filter(|&&seen| seen > 0).count();
+    assert!(runs > 0 && runs < 200, "{runs} runs");
     assert_eq!(alone.fingerprints, watched.fingerprints);
     Ok(())
 }

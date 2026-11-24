@@ -1,4 +1,4 @@
-//! The gate of the storage (docs/design/ecs.md §10, « La porte interne du stockage »).
+//! The gate of the storage (docs/design/ecs.md §10, the internal gate of the storage).
 //!
 //! Below the gate, and only here: the memory of the columns of each pair (archetype, dense
 //! type), in chunks; the chunks kept in reserve and what goes back at `trim`; where each row
@@ -148,7 +148,7 @@ pub(crate) struct Stores {
     /// Alone on its cache line: the borrow counter a share writes at `blocks` or `rows`
     /// never shares a line with the table of the stores every borrow reads.
     layouts: CacheAligned<AtomicRefCell<Vec<ArchetypeLayout>>>,
-    /// « A change of structure is being made », alone on its cache line, by mutual exclusion
+    /// "A change of structure is being made", alone on its cache line, by mutual exclusion
     /// in both directions: a change sets it, then (a full barrier) takes in exclusive mode
     /// the layouts and every store it touches, and keeps them until it ends; a share borrows
     /// its own cell, then (a full barrier) reads the flag, and gives its borrow back with
@@ -569,7 +569,8 @@ impl Change<'_> {
         Ok(row)
     }
 
-    /// Pushes the value staged in the store of `key` at `row` (just taken) of its column.
+    /// Pushes the value staged in the store of `key` at `row` (just taken) of its column. The
+    /// version of the type is raised by the `touch` of the archetype the row came into.
     pub(crate) fn push_staged(
         &mut self,
         key: ComponentKey,
@@ -577,9 +578,7 @@ impl Change<'_> {
         row: Row,
     ) -> Result<(), EcsError> {
         let version = self.version;
-        self.store(key)?.push_staged(archetype, row, version)?;
-        self.stores.raise_type_version(key, version);
-        Ok(())
+        self.store(key)?.push_staged(archetype, row, version)
     }
 
     /// Replaces the value of the row `row` of the column of `key` by the value staged.
@@ -774,6 +773,17 @@ impl LayoutsGuard<'_> {
     /// The count of rows of `archetype`.
     pub(crate) fn rows(&self, archetype: ArchetypeId) -> Result<u32, EcsError> {
         self.layout(archetype).map(ArchetypeLayout::len)
+    }
+
+    /// The chunk of `row` of `archetype`, and the row in the chunk: no borrow, the layouts
+    /// held already.
+    pub(crate) fn block_of(
+        &self,
+        archetype: ArchetypeId,
+        row: Row,
+    ) -> Result<(BlockIndex, u32), EcsError> {
+        let place = row.place(self.layout(archetype)?.shift());
+        Ok((BlockIndex(place.slot), place.offset))
     }
 
     /// The chunks of `archetype` in the order of its rows, with their count of rows.

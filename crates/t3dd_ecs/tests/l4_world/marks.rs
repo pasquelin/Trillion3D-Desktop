@@ -1,25 +1,39 @@
 //! The marks of the changes (docs/design/ecs.md §3.6, §12): a read marks nothing, a write that
 //! changes nothing marks nothing, a tracked slice marks only the rows that change, rows
 //! switched off are neither read nor marked; a chunk written far from its epoch rebases
-//! without losing a change, and a chunk never written is never touched.
+//! without losing a change; every change of structure raises the versions of its types; a
+//! chunk emptied then taken again starts without marks.
 
 use t3dd_ecs::change::WorldVersion;
-use t3dd_ecs::query::{Enabled, QueryState};
+use t3dd_ecs::query::{Enabled, QueryState, Without};
 use t3dd_ecs::{EcsError, EntityHandle, World};
 
-use crate::support::{Bundle, Moving, Outcome, Position, Velocity, changed, executed, step, world};
+use crate::support::{
+    Bundle, Frozen, Heading, Holds, Mood, Moving, Outcome, Position, Velocity, changed, executed,
+    in_node, step, world,
+};
 
 /// A world of `count` entities with a position and a velocity, those of an even rank moving
-/// at 1, the others still, made out of a step at version 0; then a step opened at 10.
+/// at 1, the others still, made out of a step at version 0; then the node 2 of a step opened
+/// at 10.
 fn moving_world(count: u16) -> Result<World, EcsError> {
     let mut world = world(4096)?;
     for rank in 0..count {
         let speed = if rank % 2 == 0 { 1.0 } else { 0.0 };
         world.create_now(&mut Bundle::at(f32::from(rank)).velocity(speed))?;
     }
-    world.open_step(step(10, 4))?;
-    world.enter_node(WorldVersion(12))?;
+    in_node(&mut world, 10, 2)?;
     Ok(world)
+}
+
+/// The count of rows of each chunk of the rows of `Position`, in the order of the query.
+fn chunk_lengths(world: &mut World) -> Result<Vec<usize>, EcsError> {
+    let mut state = QueryState::<&Position>::new(world.types())?;
+    let mut lengths = Vec::new();
+    world
+        .query(&mut state, WorldVersion(0))?
+        .for_each_chunk(|view| lengths.push(view.len()))?;
+    Ok(lengths)
 }
 
 #[test]
@@ -41,7 +55,7 @@ fn a_read_marks_nothing() -> Outcome {
             assert!(!row.set_if_changed(same));
         })?;
     assert_eq!(world.type_version(position)?, before);
-    assert_eq!(changed(&world, position, 11)?, 0);
+    assert_eq!(changed(&world, position, WorldVersion(11))?, 0);
     // A value that differs: its row only, and the version of the type, once.
     let mut first = true;
     world
@@ -53,13 +67,13 @@ fn a_read_marks_nothing() -> Outcome {
                 first = false;
             }
         })?;
-    assert_eq!(changed(&world, position, 11)?, 1);
+    assert_eq!(changed(&world, position, WorldVersion(11))?, 1);
     assert_eq!(world.type_version(position)?, WorldVersion(12));
     Ok(())
 }
 
 #[test]
-fn a_tracked_slice_marks_only_the_rows_that_change() -> Outcome {
+fn tracked_write_marks_only_changes() -> Outcome {
     let mut world = moving_world(1000)?;
     let position = world.types().key_of::<Position>().ok_or("position")?;
     let velocity = world.types().key_of::<Velocity>().ok_or("velocity")?;
@@ -74,7 +88,7 @@ fn a_tracked_slice_marks_only_the_rows_that_change() -> Outcome {
             });
         })?;
     // Half the bodies move: half the rows marked, the still ones not.
-    assert_eq!(changed(&world, position, 11)?, 500);
+    assert_eq!(changed(&world, position, WorldVersion(11))?, 500);
     // The same values written back: nothing more, and no version raised.
     let mut still = QueryState::<&mut Velocity>::new(world.types())?;
     let before = world.type_version(velocity)?;
@@ -82,7 +96,15 @@ fn a_tracked_slice_marks_only_the_rows_that_change() -> Outcome {
         .query(&mut still, WorldVersion(0))?
         .for_each_chunk(|view| view.split().write_tracked(|row| *row))?;
     assert_eq!(world.type_version(velocity)?, before);
-    assert_eq!(changed(&world, velocity, 11)?, 0);
+    assert_eq!(changed(&world, velocity, WorldVersion(11))?, 0);
+    // A type marked by chunk read row by row through its tracked reference: nothing marked.
+    let mut speed = 0.0;
+    world
+        .query(&mut still, WorldVersion(0))?
+        .for_each(|row| speed += row.x)?;
+    assert!(speed > 0.0);
+    assert_eq!(world.type_version(velocity)?, before);
+    assert_eq!(changed(&world, velocity, WorldVersion(11))?, 0);
     // A type marked by chunk: one row that changes marks its chunk, every row of it read as
     // changed by a reader that filters; every chunk holds a moving body here.
     world
@@ -96,7 +118,30 @@ fn a_tracked_slice_marks_only_the_rows_that_change() -> Outcome {
                 }
             });
         })?;
-    assert_eq!(changed(&world, velocity, 11)?, 1000);
+    assert_eq!(changed(&world, velocity, WorldVersion(11))?, 1000);
+    Ok(())
+}
+
+#[test]
+fn a_type_authored_alone_is_marked_by_row() -> Outcome {
+    let mut world = world(4096)?;
+    let heading = world.types().key_of::<Heading>().ok_or("heading")?;
+    for rank in 0..300_u16 {
+        world.create_now(&mut Bundle::at(f32::from(rank)).heading(0.0))?;
+    }
+    in_node(&mut world, 10, 2)?;
+    let mut state = QueryState::<&mut Heading>::new(world.types())?;
+    let mut first = true;
+    world
+        .query(&mut state, WorldVersion(0))?
+        .for_each(|mut row| {
+            if first {
+                row.angle = 1.0;
+                first = false;
+            }
+        })?;
+    // Its role marks it row by row: the row written, not its chunk.
+    assert_eq!(changed(&world, heading, WorldVersion(11))?, 1);
     Ok(())
 }
 
@@ -105,17 +150,29 @@ fn rows_switched_off_are_neither_read_nor_marked() -> Outcome {
     let mut world = world(4096)?;
     let position = world.types().key_of::<Position>().ok_or("position")?;
     let moving = world.types().key_of::<Moving>().ok_or("moving")?;
+    let switched = |rank: usize| !rank.is_multiple_of(3);
     let mut on = Vec::new();
     for rank in 0..300_u16 {
         let entity = world.create_now(&mut Bundle::at(f32::from(rank)).moving())?;
-        if rank % 3 == 0 {
-            world.set_enabled_now(entity, moving, false)?;
-        } else {
+        if switched(usize::from(rank)) {
             on.push(entity);
+        } else {
+            world.set_enabled_now(entity, moving, false)?;
         }
     }
-    world.open_step(step(10, 4))?;
-    world.enter_node(WorldVersion(12))?;
+    // The runs expected: one per stretch of rows switched on, cut where a chunk ends.
+    let mut expected = 0;
+    let mut first = 0;
+    for length in chunk_lengths(&mut world)? {
+        for rank in first..first + length {
+            if switched(rank) && (rank == first || !switched(rank - 1)) {
+                expected += 1;
+            }
+        }
+        first += length;
+    }
+    assert_eq!(first, 300);
+    in_node(&mut world, 10, 2)?;
     // A switch set to the state it has marks nothing.
     let before = world.type_version(moving)?;
     assert!(!world.set_enabled_now(*on.first().ok_or("on")?, moving, true)?);
@@ -132,10 +189,30 @@ fn rows_switched_off_are_neither_read_nor_marked() -> Outcome {
                 row.y += 1.0;
             }
         })?;
-    // One run per suite of rows switched on: two rows on, one off.
     assert_eq!(seen, on);
-    assert_eq!(runs, 100);
-    assert_eq!(changed(&world, position, 11)?, 200);
+    assert_eq!(runs, expected);
+    assert_eq!(changed(&world, position, WorldVersion(11))?, 200);
+    Ok(())
+}
+
+#[test]
+fn a_switch_flipped_marks_its_row() -> Outcome {
+    let mut world = world(4096)?;
+    let moving = world.types().key_of::<Moving>().ok_or("moving")?;
+    let mut bodies = Vec::new();
+    for rank in 0..10_u16 {
+        bodies.push(world.create_now(&mut Bundle::at(f32::from(rank)).moving())?);
+    }
+    in_node(&mut world, 10, 2)?;
+    assert!(world.set_enabled_now(*bodies.first().ok_or("body")?, moving, false)?);
+    // The version of the type and of its column, and the mark of the row's chunk (a switch is
+    // marked by chunk here): a reader since before sees the chunk, a reader since after none.
+    assert_eq!(world.type_version(moving)?, WorldVersion(12));
+    let report = world
+        .changed_rows(moving, WorldVersion(11))
+        .for_each(&mut |_, _| {})?;
+    assert_eq!((report.chunks_read, report.rows_read), (1, 10));
+    assert_eq!(changed(&world, moving, WorldVersion(12))?, 0);
     Ok(())
 }
 
@@ -148,63 +225,159 @@ fn a_raw_slice_marks_its_whole_chunk() -> Outcome {
         let entity = world.create_now(&mut Bundle::at(f32::from(rank)))?;
         first.get_or_insert(entity);
     }
+    let lengths = chunk_lengths(&mut world)?;
+    assert!(lengths.len() > 1, "{lengths:?}");
+    // A step gone: the boundary is at 5, the version a share writes at out of a step.
+    world.open_step(step(1, 4))?;
+    world.written_in(step(1, 4), &executed(&[]));
     let place = world.place(first.ok_or("first")?)?;
+    let version = world.version();
     {
         let mut binding = world.storage_binding()?;
         let share = binding.share();
         let store = share.read_store(position)?;
-        let mut rows =
-            store.block_mut::<Position>(place.archetype, place.block, WorldVersion(5))?;
+        let mut rows = store.block_mut::<Position>(place.archetype, place.block, version)?;
         if let Some(row) = rows.first_mut() {
             row.z = 9.0;
         }
     }
-    // Every row of the chunk, written whole; the other chunks not.
-    let chunk_rows = changed(&world, position, 4)?;
-    assert!((64..300).contains(&chunk_rows), "{chunk_rows}");
+    // Every row of the first chunk, written whole; the other chunks not.
+    let whole = u64::try_from(*lengths.first().ok_or("chunk")?)?;
+    assert_eq!(changed(&world, position, WorldVersion(4))?, whole);
     assert_eq!(world.type_version(position)?, WorldVersion(5));
     Ok(())
 }
 
 #[test]
-fn a_rebase_loses_no_change_and_touches_no_chunk_unwritten() -> Outcome {
+fn rebase_loses_nothing() -> Outcome {
     let mut world = world(4096)?;
     let position = world.types().key_of::<Position>().ok_or("position")?;
-    for rank in 0..1024_u16 {
-        world.create_now(&mut Bundle::at(f32::from(rank)))?;
+    let mut bodies = Vec::new();
+    for rank in 0..100_u16 {
+        bodies.push(world.create_now(&mut Bundle::at(f32::from(rank)))?);
+        // Rows of another archetype, never written.
+        world.create_now(&mut Bundle::at(f32::from(rank)).frozen())?;
     }
-    let mut state = QueryState::<&mut Position>::new(world.types())?;
-    let chunks = state.plan_world(&world)?.blocks;
-    assert!(chunks >= 4, "{chunks} chunks");
-    // Forty steps of a million versions each, 2²⁹ versions apart: the chunks written pass
-    // 2³² versions from their epoch several times over, and rebase.
-    let mut previous = 0_u64;
-    for round in 0..40_u64 {
-        let base = 10 + round * (1 << 29);
-        world.open_step(step(base, 1_000_000))?;
-        world.enter_node(WorldVersion(base + 1))?;
-        let mut walked = 0;
+    let (a, b) = (*bodies.first().ok_or("a")?, *bodies.get(1).ok_or("b")?);
+    assert_eq!(world.place(a)?.block, world.place(b)?.block);
+    let mut state = QueryState::<&mut Position, Without<Frozen>>::new(world.types())?;
+    let mut write_one = |world: &mut World, base: u64, which: EntityHandle| -> Outcome {
+        world.open_step(step(base, 4))?;
+        let mut rank = 0;
+        let place = world.place(which)?.row_in_block;
         world
             .query(&mut state, WorldVersion(0))?
-            .for_each_chunk(|view| {
-                // Only the first half of the chunks is written.
-                if walked < chunks / 2 {
-                    view.split().write_tracked(|row| Position {
-                        x: row.x + 1.0,
-                        ..*row
-                    });
+            .for_each(|mut row| {
+                if rank == place {
+                    row.x += 1.0;
                 }
-                walked += 1;
+                rank += 1;
             })?;
-        world.written_in(step(base, 1_000_000), &executed(4, &[]));
-        // No change lost: the reader of the last step, and a reader of the step before.
-        let written = changed(&world, position, base)?;
-        assert_eq!(written, 512, "round {round}");
-        assert_eq!(changed(&world, position, previous)?, 512, "round {round}");
-        assert_eq!(changed(&world, position, base + 1)?, 0, "round {round}");
-        previous = base;
+        world.written_in(step(base, 4), &executed(&[]));
+        Ok(())
+    };
+    // The row A written below 2³² versions from the epoch of its chunk, the row B of the
+    // same chunk past them: the chunk rebases at B, 2³¹ versions back, and keeps A exact.
+    let at_a = 3_u64 << 30;
+    let at_b = (1_u64 << 32) + (1 << 29);
+    write_one(&mut world, at_a, a)?;
+    write_one(&mut world, at_b, b)?;
+    // A reader from before A sees both; a reader from A sees B; a reader from B sees none.
+    assert_eq!(changed(&world, position, WorldVersion(at_a - 1))?, 2);
+    assert_eq!(changed(&world, position, WorldVersion(at_a))?, 1);
+    assert_eq!(changed(&world, position, WorldVersion(at_b))?, 0);
+    // Only the chunks of the column written are read; the rows never written, none of them.
+    let report = world
+        .changed_rows(position, WorldVersion(at_a - 1))
+        .for_each(&mut |_, _| {})?;
+    assert_eq!((report.chunks_read, report.rows_read), (1, 2));
+    Ok(())
+}
+
+#[test]
+fn type_versions_follow_the_structure() -> Outcome {
+    let mut world = world(4096)?;
+    let types = world.types();
+    let position = types.key_of::<Position>().ok_or("position")?;
+    let velocity = types.key_of::<Velocity>().ok_or("velocity")?;
+    let mood = types.key_of::<Mood>().ok_or("mood")?;
+    let holds = types.key_of::<Holds>().ok_or("holds")?;
+    let holder = world.create_now(&mut Bundle::at(0.0))?;
+    let target = world.create_now(&mut Bundle::at(1.0))?;
+    world.open_step(step(10, 10))?;
+    let at = |world: &mut World, node: u64| world.enter_node(WorldVersion(10 + node));
+    at(&mut world, 1)?;
+    world.insert_now(holder, Velocity::default())?;
+    assert_eq!(world.type_version(velocity)?, WorldVersion(11));
+    assert_eq!(world.type_version(position)?, WorldVersion(11));
+    at(&mut world, 2)?;
+    world.remove_now(holder, velocity)?;
+    assert_eq!(world.type_version(velocity)?, WorldVersion(12));
+    at(&mut world, 3)?;
+    world.relate_now(holds, holder, target, &Holds)?;
+    assert_eq!(world.type_version(holds)?, WorldVersion(13));
+    at(&mut world, 4)?;
+    assert!(world.unrelate_now(holds, holder, target)?);
+    assert_eq!(world.type_version(holds)?, WorldVersion(14));
+    at(&mut world, 5)?;
+    world.insert_now(holder, Mood { level: 1.0 })?;
+    assert_eq!(world.type_version(mood)?, WorldVersion(15));
+    at(&mut world, 6)?;
+    world.remove_now(holder, mood)?;
+    assert_eq!(world.type_version(mood)?, WorldVersion(16));
+    at(&mut world, 7)?;
+    world.destroy_now(target)?;
+    assert_eq!(world.type_version(position)?, WorldVersion(17));
+    at(&mut world, 8)?;
+    world.create_now(&mut Bundle::at(2.0))?;
+    assert_eq!(world.type_version(position)?, WorldVersion(18));
+    // A change refused changes nothing, and raises nothing.
+    at(&mut world, 9)?;
+    assert!(world.remove_now(holder, velocity).is_err());
+    assert_eq!(world.type_version(velocity)?, WorldVersion(12));
+    assert_eq!(world.type_version(position)?, WorldVersion(18));
+    Ok(())
+}
+
+#[test]
+fn a_chunk_emptied_then_taken_again_starts_unmarked() -> Outcome {
+    let mut world = world(4096)?;
+    let position = world.types().key_of::<Position>().ok_or("position")?;
+    let velocity = world.types().key_of::<Velocity>().ok_or("velocity")?;
+    // Bodies with a velocity, their positions last changed at 20.
+    in_node(&mut world, 20, 0)?;
+    let mut movers = Vec::new();
+    for rank in 0..50_u16 {
+        movers.push(world.create_now(&mut Bundle::at(f32::from(rank)).velocity(1.0))?);
     }
-    // The chunks never written read as never written, whatever the reader.
-    assert_eq!(changed(&world, position, 0)?, 512);
+    world.written_in(step(20, 4), &executed(&[]));
+    // Bodies without one, in one chunk, written whole by a raw slice at 500.
+    in_node(&mut world, 30, 1)?;
+    let mut still = Vec::new();
+    for rank in 0..50_u16 {
+        still.push(world.create_now(&mut Bundle::at(f32::from(rank)))?);
+    }
+    world.written_in(step(30, 4), &executed(&[]));
+    let mut raw = QueryState::<&mut Position, Without<Velocity>>::new(world.types())?;
+    in_node(&mut world, 500, 0)?;
+    world
+        .query(&mut raw, WorldVersion(0))?
+        .for_each_chunk(|view| {
+            view.split().write_all();
+        })?;
+    world.written_in(step(500, 4), &executed(&[]));
+    // That chunk empties, then the bodies with a velocity lose it and come into it, with
+    // the marks of their rows.
+    in_node(&mut world, 600, 0)?;
+    for &entity in &still {
+        world.destroy_now(entity)?;
+    }
+    for &entity in &movers {
+        world.remove_now(entity, velocity)?;
+    }
+    world.written_in(step(600, 4), &executed(&[]));
+    // A reader from 100 sees none of them: the write at 500 went with the rows it marked.
+    assert_eq!(changed(&world, position, WorldVersion(100))?, 0);
+    assert_eq!(changed(&world, position, WorldVersion(19))?, 50);
     Ok(())
 }

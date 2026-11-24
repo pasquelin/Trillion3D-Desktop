@@ -14,6 +14,11 @@ use crate::support::{
 const POSITION_BYTES: u64 = 12;
 /// The size of an entity in the list of the entities of a chunk.
 const HANDLE_BYTES: u64 = 8;
+/// The size of a record of the structure log (lot L4).
+const LOG_RECORD_BYTES: u64 = 16;
+/// What the table of the segments of the structure log may take when a reserve makes room
+/// for one more.
+const LOG_SEGMENT_SLACK: u64 = 256;
 
 /// Creates `count` entities with a position equal to their rank.
 fn populate(world: &mut World, count: u16) -> Result<Vec<EntityHandle>, EcsError> {
@@ -404,9 +409,8 @@ fn trim_keeps_reserve_when_memory_never_shrinks() -> Outcome {
 fn reserved_rows_make_no_chunk_later() -> Outcome {
     let mut world = World::new(&test_types()?, &rules_with_chunk(4096, 64))?;
     let position = world.types().key_of::<Position>().ok_or("position")?;
+    // The rows, and the records of their creations in the structure log (lot L4): one reserve.
     world.reserve_rows(&[position], 1024, None)?;
-    // The records of the creations in the structure log (lot L4), made room for as well.
-    world.reserve_log(1024)?;
     let chunks = world.status()?.chunks;
     let mut refused = 0;
     let allocations = allocation_counter::measure(|| {
@@ -427,7 +431,6 @@ fn reserved_rows_make_no_chunk_later() -> Outcome {
     assert!(allocations <= 1, "{allocations} allocations");
     // On an archetype that holds rows already: its group grows without any allocation.
     world.reserve_rows(&[position], 1024, None)?;
-    world.reserve_log(1024)?;
     let allocations = allocation_counter::measure(|| {
         for rank in 0..1024_u16 {
             if world
@@ -455,8 +458,6 @@ fn reserved_rows_of_a_group_allocate_nothing() -> Outcome {
     world.create_now(&mut Two(Some(at(0.0)), Some(Zone(1))))?;
     world.reserve_rows(&[position, zone], 1024, Some(Zone(5).group_value()))?;
     world.reserve_rows(&[position, zone], 1024, Some(Zone(7).group_value()))?;
-    // The records of the creations in the structure log (lot L4), made room for as well.
-    world.reserve_log(2048)?;
     let mut refused = 0;
     let allocations = allocation_counter::measure(|| {
         for zone in [5, 7] {
@@ -539,12 +540,15 @@ fn reserve_after_trim_takes_back_only_what_it_needs() -> Outcome {
     let mut report = TrimReport::new();
     world.trim(TrimScope::All, &mut report)?;
     let trimmed = world.status()?.resident_bytes;
-    // Room for 64 rows: the one chunk kept in reserve serves; the 15 given back stay so.
+    // Room for 64 rows: the one chunk kept in reserve serves; the 15 given back stay so. The
+    // reserve makes room for the records of their creations in the structure log too (lot
+    // L4): 16 bytes each, and the mark of a segment.
     world.reserve_rows(&[position], 64, None)?;
     let reserved = world.status()?.resident_bytes;
     let chunk = 256 * (POSITION_BYTES + HANDLE_BYTES);
+    let log = |records: u64| records * LOG_RECORD_BYTES + LOG_SEGMENT_SLACK;
     assert!(
-        reserved < trimmed + chunk,
+        reserved < trimmed + chunk + log(64),
         "{reserved} bytes after the reserve, {trimmed} after the trim"
     );
     // Room for 512 rows more, on top of the 64 promised: two chunks taken back, not the
@@ -552,7 +556,7 @@ fn reserve_after_trim_takes_back_only_what_it_needs() -> Outcome {
     world.reserve_rows(&[position], 512, None)?;
     let more = world.status()?.resident_bytes;
     assert!(
-        more >= trimmed + 2 * chunk && more < trimmed + 3 * chunk,
+        more >= trimmed + 2 * chunk && more < trimmed + 3 * chunk + log(64 + 512),
         "{more}"
     );
     Ok(())
@@ -618,7 +622,7 @@ fn steady_state_allocates_nothing() -> Outcome {
             })?;
             let block = first.ok_or(EcsError::NoSuchRow)?;
             drop(store.block::<Position>(archetype, block)?);
-            let mut written = store.block_mut::<Position>(archetype, block, WorldVersion(1))?;
+            let mut written = store.block_mut::<Position>(archetype, block, WorldVersion(0))?;
             if let Some(row) = written.first_mut() {
                 row.x += 0.0;
             }
@@ -627,8 +631,12 @@ fn steady_state_allocates_nothing() -> Outcome {
     };
     cycle(&mut world)?;
     cycle(&mut world)?;
+    // What this proves: a cycle of the storage allocates nothing once room is made for it.
     // A world that never steps keeps its records out of a step in one segment of the
-    // structure log (lot L4): room made for those of the cycle measured.
+    // structure log (lot L4), up to `ecs.log.max_bytes`: its ring grows with them, so room is
+    // made for the records of the cycle measured. The steady state of a world that steps, and
+    // writes its log without a reserve, is proven by the lot L4
+    // (`a_stepping_world_changes_its_structure_without_allocating`).
     world.reserve_log(1024)?;
     let mut outcome = Ok(());
     let allocations = allocation_counter::measure(|| outcome = cycle(&mut world)).count_total;

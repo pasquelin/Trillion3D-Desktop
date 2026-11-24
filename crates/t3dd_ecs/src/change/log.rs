@@ -2,18 +2,20 @@
 //! structure, in segments, one per step, never cut inside a step.
 //!
 //! In a step, its segment grows as much as needed and loses nothing: the readers of the same
-//! step read everything, whatever the rate. From one step to the next, the last
-//! `ecs.log.retained_ticks` segments are kept (or more, when a reader asks for a longer window,
-//! `World::require_log_window`), and at most `ecs.log.max_bytes` bytes of records: past that,
-//! the oldest segments go, never the segment of the step under way. A reader older than the
-//! oldest record kept receives a gap — the first and the last version lost —, never a silence,
-//! and the gap is counted. A segment that alone passes the bound is kept until its step ends,
-//! counted, and goes at the next step. Out of a step (a world that never steps: a tool, a
-//! test), the bound holds record by record.
+//! step read everything, whatever the rate. The changes made at once out of a step, at the
+//! version of the boundary, have a segment of their own at that version, which no step holds.
+//! From one step to the next, the segments of the last `ecs.log.retained_ticks` steps finished
+//! are kept (or more, when a reader asks for a longer window, `World::require_log_window`, at
+//! most the bound of that rule), and at most `ecs.log.max_bytes` bytes of records and of the
+//! table of the segments: past that, the oldest segments go, never the segment of the step
+//! under way. A reader older than the oldest record kept receives a gap — the first and the
+//! last version lost —, never a silence, and the gap is counted. A segment that alone passes
+//! the bound is kept until its step ends, counted, and goes at the next step. Out of a step (a
+//! world that never steps: a tool, a test), the bound holds record by record.
 //!
 //! The segments are marks in one ring of records whose room is kept: once its high mark is
 //! reached, the log allocates nothing, however many steps go by; a loader makes room before a
-//! batch (`World::reserve_log`).
+//! batch (`World::reserve_rows`, `World::reserve_log`).
 
 use std::collections::VecDeque;
 
@@ -21,18 +23,20 @@ use t3dd_alloc::MemoryAccount;
 
 use crate::change::{VersionRange, WorldVersion};
 use crate::entity::observer::StructureRecord;
+use crate::registry::rules::LOG_RETAINED_TICKS_MAX;
 
 /// The memory account of the structure log: the room of its ring of records.
 pub(crate) const LOG_ACCOUNT: &str = "ecs.log";
 
 /// The bytes of one record (§9: the format of the segments).
-const RECORD_BYTES: u64 = 16;
+const RECORD_BYTES: usize = 16;
 
-/// The bytes of `records` records.
-fn records_bytes(records: usize) -> u64 {
-    u64::try_from(records)
-        .unwrap_or(u64::MAX)
-        .saturating_mul(RECORD_BYTES)
+// The bound of the log counts the records at the size they have.
+const _: () = assert!(size_of::<StructureRecord>() == RECORD_BYTES);
+
+/// The bytes of `count` values of `size` bytes, in the width of the bound.
+fn bytes_of(count: usize, size: usize) -> u64 {
+    u64::try_from(count.saturating_mul(size)).unwrap_or(u64::MAX)
 }
 
 /// Who asks the log to keep a window: the replication, the rollback, a tool. A stable name, so
@@ -50,13 +54,17 @@ pub struct LogRead {
     pub records: u64,
 }
 
-/// One segment: the records of one step, and those made out of a step after it.
+/// One segment: the records of one step, or those made out of a step at one version of a
+/// boundary. Every version of a segment comes before the base of the next one.
 #[derive(Clone, Copy, Debug)]
 struct Segment {
-    /// The base of versions of the step: the version of a record is the base plus its node.
+    /// The base of versions of the segment: the version of a record is the base plus its
+    /// node (0 out of a step).
     base: u64,
     /// Its records, the first ones of the ring after those of the older segments.
     len: usize,
+    /// Whether it is the segment of a step, which the window counts.
+    step: bool,
 }
 
 impl Segment {
@@ -66,18 +74,28 @@ impl Segment {
     }
 }
 
+/// The newest of `versions` (given from the newest) below `end`: the first one met. The
+/// versions of the log only grow, so that the walk ends at the first record older than `end`.
+fn newest_before(mut versions: impl Iterator<Item = u64>, end: u64) -> Option<u64> {
+    versions.find(|&version| version < end)
+}
+
 /// The structure log of a world.
 pub(crate) struct StructureLog {
     /// The records of the segments kept, the oldest first.
     records: VecDeque<StructureRecord>,
     /// The segments kept, the oldest first.
     segments: VecDeque<Segment>,
+    /// The segments of steps among them, the step under way included.
+    steps: usize,
     /// The windows asked by the readers, in steps.
     windows: Vec<(LogReaderId, u32)>,
     /// The versions under this one are lost.
     lost_until: u64,
     /// The segments that passed the bound alone.
     oversized: u64,
+    /// The records a loader made room for, not written yet.
+    promised: usize,
     /// The bytes of the room of the ring the account holds now: one block.
     counted: usize,
     /// The memory account of the ring.
@@ -91,9 +109,11 @@ impl StructureLog {
         Self {
             records: VecDeque::new(),
             segments: VecDeque::new(),
+            steps: 0,
             windows: Vec::new(),
             lost_until: 0,
             oversized: 0,
+            promised: 0,
             counted: 0,
             account,
         }
@@ -111,6 +131,12 @@ impl StructureLog {
             )
     }
 
+    /// The bytes the bound counts: the records kept and the table of their segments.
+    fn bound_bytes(&self) -> u64 {
+        bytes_of(self.records.len(), RECORD_BYTES)
+            .saturating_add(bytes_of(self.segments.len(), size_of::<Segment>()))
+    }
+
     /// Counts the room again in the account, when it changed.
     fn count(&mut self) {
         let room = self.room();
@@ -121,7 +147,7 @@ impl StructureLog {
         }
     }
 
-    /// The window kept, in steps: the rule's, or a longer one a reader asked for.
+    /// The window kept, in steps finished: the rule's, or a longer one a reader asked for.
     fn window(&self, retained_ticks: u32) -> usize {
         let asked = self
             .windows
@@ -132,40 +158,44 @@ impl StructureLog {
         usize::try_from(retained_ticks.max(asked).max(1)).unwrap_or(usize::MAX)
     }
 
-    /// A reader asks for a window of `ticks` steps at least; 0 withdraws its request.
+    /// A reader asks for a window of `ticks` steps finished at least, at most the bound of
+    /// `ecs.log.retained_ticks`; 0 withdraws its request.
     pub(crate) fn require_window(&mut self, reader: LogReaderId, ticks: u32) {
         self.windows.retain(|(asked, _)| *asked != reader);
         if ticks > 0 {
-            self.windows.push((reader, ticks));
+            self.windows
+                .push((reader, ticks.min(LOG_RETAINED_TICKS_MAX)));
         }
     }
 
-    /// Makes room for `records` records more, without an allocation later: a loader before its
-    /// batch, out of a frame.
+    /// Makes room for `records` records more than those already made room for, without an
+    /// allocation later: a loader before its batch, out of a frame. The room asked, no more: a
+    /// large ring is not doubled for a small batch.
     pub(crate) fn reserve(&mut self, records: usize) {
-        self.records.reserve(records);
+        self.promised = self.promised.saturating_add(records);
+        self.records.reserve_exact(self.promised);
         // And the mark of the segment they may start.
         self.segments.reserve(1);
         self.count();
     }
 
-    /// A step opens at `base`: its segment starts (the segment of the changes made out of a
-    /// step at this very version, if any, becomes it), and the oldest segments past the window
-    /// or past `max_bytes` go, never the new one.
+    /// A step opens at `base`, after every version of the log: its segment starts, and the
+    /// oldest segments past the window of steps finished or past `max_bytes` go, never the
+    /// new one. The step before is counted when its segment alone passed `max_bytes`.
     pub(crate) fn open_step(&mut self, base: u64, retained_ticks: u32, max_bytes: u64) {
-        if self.segments.back().is_none_or(|last| last.base != base) {
-            if self
-                .segments
-                .back()
-                .is_some_and(|last| records_bytes(last.len) > max_bytes)
-            {
-                self.oversized += 1;
-            }
-            self.segments.push_back(Segment { base, len: 0 });
+        let last_step = self.segments.iter().rev().find(|segment| segment.step);
+        if last_step.is_some_and(|last| bytes_of(last.len, RECORD_BYTES) > max_bytes) {
+            self.oversized += 1;
         }
+        self.segments.push_back(Segment {
+            base,
+            len: 0,
+            step: true,
+        });
+        self.steps += 1;
         let window = self.window(retained_ticks);
-        while self.segments.len() > window
-            || (records_bytes(self.records.len()) > max_bytes && self.segments.len() > 1)
+        while self.steps > window.saturating_add(1)
+            || (self.bound_bytes() > max_bytes && self.segments.len() > 1)
         {
             self.drop_oldest();
         }
@@ -177,6 +207,9 @@ impl StructureLog {
         let Some(oldest) = self.segments.pop_front() else {
             return;
         };
+        if oldest.step {
+            self.steps -= 1;
+        }
         self.records.drain(..oldest.len.min(self.records.len()));
         // A segment goes only while another is kept after it: the versions lost end where the
         // next starts.
@@ -186,23 +219,25 @@ impl StructureLog {
             .map_or(self.lost_until.max(oldest.base), |next| next.base);
     }
 
-    /// Appends the records of one application, made at `version`: in the segment of the
-    /// step, or of the last step when out of one; a new segment when none can hold it. Out of
-    /// a step (`bound` given), the oldest records past the bound go, one by one when the
-    /// segment is alone.
+    /// Appends the records of one application, made at `version`: in the segment of the step
+    /// (`bound` none); out of a step (`bound` given), in the segment of that version of the
+    /// boundary, made when there is none, then the oldest records past the bound go, one by
+    /// one when the segment is alone.
     pub(crate) fn append(&mut self, version: u64, records: &[StructureRecord], bound: Option<u64>) {
         if records.is_empty() {
             return;
         }
-        let fits = self.segments.back().is_some_and(|last| {
-            version
+        let fits = self.segments.back().is_some_and(|last| match bound {
+            None => version
                 .checked_sub(last.base)
-                .is_some_and(|node| u32::try_from(node).is_ok())
+                .is_some_and(|node| u32::try_from(node).is_ok()),
+            Some(_) => last.base == version && !last.step,
         });
         if !fits {
             self.segments.push_back(Segment {
                 base: version,
                 len: 0,
+                step: false,
             });
         }
         let Some(last) = self.segments.back_mut() else {
@@ -212,6 +247,7 @@ impl StructureLog {
         last.len = last.len.saturating_add(records.len());
         self.records
             .extend(records.iter().map(|record| record.at_node(node)));
+        self.promised = self.promised.saturating_sub(records.len());
         if let Some(max_bytes) = bound {
             self.bound_out_of_step(max_bytes);
         }
@@ -221,7 +257,7 @@ impl StructureLog {
     /// Out of a step: the oldest segments past `max_bytes` go, then, the last one alone, its
     /// oldest records.
     fn bound_out_of_step(&mut self, max_bytes: u64) {
-        while records_bytes(self.records.len()) > max_bytes {
+        while self.bound_bytes() > max_bytes {
             if self.segments.len() > 1 {
                 self.drop_oldest();
                 continue;
@@ -248,25 +284,25 @@ impl StructureLog {
         })
     }
 
-    /// Whether a record of the log has its version in `range`.
-    pub(crate) fn any_in(&self, range: VersionRange) -> bool {
-        let start = range.start.0;
-        let mut first = self.records.len();
-        for segment in self.segments.iter().rev() {
-            first = first.saturating_sub(segment.len);
-            let found = self
-                .records
-                .range(first..first.saturating_add(segment.len))
+    /// The versions of the records, the newest first.
+    fn versions_newest_first(&self) -> impl Iterator<Item = u64> + '_ {
+        let mut end = self.records.len();
+        self.segments.iter().rev().flat_map(move |segment| {
+            let start = end.saturating_sub(segment.len);
+            end = start;
+            self.records
+                .range(start..start.saturating_add(segment.len).min(self.records.len()))
                 .rev()
-                .any(|record| range.contains(WorldVersion(segment.version_of(record))));
-            if found {
-                return true;
-            }
-            if segment.base < start {
-                break;
-            }
-        }
-        false
+                .map(move |record| segment.version_of(record))
+        })
+    }
+
+    /// Whether a record of the log has its version in `range`: the records from the newest,
+    /// those at or past its end skipped, the first one under its end answering. O(1) for the
+    /// step under way, whatever the steps before wrote.
+    pub(crate) fn any_in(&self, range: VersionRange) -> bool {
+        newest_before(self.versions_newest_first(), range.end.0)
+            .is_some_and(|version| version >= range.start.0)
     }
 
     /// Calls `f` with each record made after `since`, in the order of the log, with its
@@ -314,13 +350,14 @@ impl StructureLog {
         u64::try_from(self.room()).unwrap_or(u64::MAX)
     }
 
-    /// Gives back the room of the ring and of the table past what they hold; returns the bytes
-    /// given back. Out of a frame (`World::trim`).
+    /// Gives back the room of the ring and of the table past what they hold, the room made for
+    /// a loader with it; returns the bytes given back. Out of a frame (`World::trim`).
     pub(crate) fn trim(&mut self) -> u64 {
         let before = self.room();
         self.records.shrink_to_fit();
         self.segments.shrink_to_fit();
         self.windows.shrink_to_fit();
+        self.promised = 0;
         self.count();
         u64::try_from(before.saturating_sub(self.room())).unwrap_or(u64::MAX)
     }
@@ -335,6 +372,8 @@ impl Drop for StructureLog {
 
 #[cfg(test)]
 mod tests {
+    use core::cell::Cell;
+
     use super::*;
     use crate::entity::EntityHandle;
     use crate::entity::observer::StructureKind;
@@ -343,10 +382,21 @@ mod tests {
         StructureRecord::new(EntityHandle::DANGLING, None, StructureKind::Create, 0)
     }
 
+    fn log(name: &'static str) -> Result<StructureLog, t3dd_alloc::AccountsFull> {
+        Ok(StructureLog::new(t3dd_alloc::declare_account(name)?))
+    }
+
+    fn range(start: u64, end: u64) -> VersionRange {
+        VersionRange {
+            start: WorldVersion(start),
+            end: WorldVersion(end),
+        }
+    }
+
     #[test]
     fn a_step_reader_reads_everything_an_old_reader_a_gap() -> Result<(), t3dd_alloc::AccountsFull>
     {
-        let mut log = StructureLog::new(t3dd_alloc::declare_account("test.ecs.log")?);
+        let mut log = log("test.ecs.log")?;
         // Three steps of ten nodes, a window of two steps, a tiny bound of bytes.
         for step in 0..3_u64 {
             let base = step * 10;
@@ -358,40 +408,82 @@ mod tests {
         assert_eq!(seen, [24, 24, 24]);
         assert_eq!(read.gap, None);
         let read = log.read_since(WorldVersion(0), &mut |_, _| {});
-        assert_eq!(
-            read.gap,
-            Some(VersionRange {
-                start: WorldVersion(1),
-                end: WorldVersion(20),
-            })
-        );
-        assert!(log.any_in(VersionRange {
-            start: WorldVersion(20),
-            end: WorldVersion(30),
-        }));
-        assert!(!log.any_in(VersionRange {
-            start: WorldVersion(25),
-            end: WorldVersion(30),
-        }));
+        assert_eq!(read.gap, Some(range(1, 20)));
+        assert!(log.any_in(range(20, 30)));
+        assert!(!log.any_in(range(25, 30)));
         assert!(log.oversized() >= 1);
         Ok(())
     }
 
     #[test]
     fn out_of_a_step_the_bound_holds_record_by_record() -> Result<(), t3dd_alloc::AccountsFull> {
-        let mut log = StructureLog::new(t3dd_alloc::declare_account("test.ecs.log.bound")?);
+        let mut log = log("test.ecs.log.bound")?;
+        // Four records and the mark of their segment.
+        let bound = bytes_of(4, RECORD_BYTES) + bytes_of(1, size_of::<Segment>());
         for _ in 0..10 {
-            log.append(7, &[record(); 2], Some(4 * RECORD_BYTES));
+            log.append(7, &[record(); 2], Some(bound));
         }
         let read = log.read_since(WorldVersion(6), &mut |_, _| {});
         assert_eq!(read.records, 4);
-        assert_eq!(
-            read.gap,
-            Some(VersionRange {
-                start: WorldVersion(7),
-                end: WorldVersion(8),
-            })
-        );
+        assert_eq!(read.gap, Some(range(7, 8)));
+        Ok(())
+    }
+
+    #[test]
+    fn the_boundary_has_a_segment_of_its_own() -> Result<(), t3dd_alloc::AccountsFull> {
+        let mut log = log("test.ecs.log.boundary")?;
+        log.open_step(10, 2, u64::MAX);
+        log.append(12, &[record()], None);
+        // The step ends at 14: a change of the boundary, then the next step after it.
+        log.append(14, &[record()], Some(u64::MAX));
+        log.append(14, &[record()], Some(u64::MAX));
+        log.open_step(15, 2, u64::MAX);
+        log.append(16, &[record()], None);
+        let mut seen = Vec::new();
+        log.read_since(WorldVersion(13), &mut |version, _| seen.push(version.0));
+        assert_eq!(seen, [14, 14, 16]);
+        assert!(!log.any_in(range(15, 15)));
+        assert!(log.any_in(range(15, 19)));
+        assert!(log.any_in(range(14, 15)));
+        // A window of two steps finished: the first step goes, the boundary after it stays
+        // with the step it comes before.
+        log.open_step(20, 2, u64::MAX);
+        log.open_step(25, 2, u64::MAX);
+        let read = log.read_since(WorldVersion(13), &mut |_, _| {});
+        assert_eq!((read.gap, read.records), (None, 3));
+        // One step more: the boundary and the step 15 go; the gap ends where the log starts.
+        log.open_step(30, 2, u64::MAX);
+        let read = log.read_since(WorldVersion(13), &mut |_, _| {});
+        assert_eq!((read.gap, read.records), (Some(range(14, 20)), 0));
+        Ok(())
+    }
+
+    #[test]
+    fn any_in_stops_at_the_first_record_older_than_the_step() {
+        // A step of many records, then a step of none: one version read.
+        let read = Cell::new(0_u32);
+        let versions = (0..200_000_u64).rev().inspect(|_| {
+            read.set(read.get() + 1);
+        });
+        assert_eq!(newest_before(versions, 1_000_000), Some(199_999));
+        assert_eq!(read.get(), 1);
+        // Records past the end are skipped, the first one under it answers.
+        read.set(0);
+        let versions = [30_u64, 30, 25, 12, 3].into_iter().inspect(|_| {
+            read.set(read.get() + 1);
+        });
+        assert_eq!(newest_before(versions, 26), Some(25));
+        assert_eq!(read.get(), 3);
+    }
+
+    #[test]
+    fn a_window_asked_is_bounded_by_the_rule() -> Result<(), t3dd_alloc::AccountsFull> {
+        let mut log = log("test.ecs.log.window")?;
+        log.require_window(LogReaderId("test.reader"), u32::MAX);
+        let max = usize::try_from(LOG_RETAINED_TICKS_MAX).unwrap_or(usize::MAX);
+        assert_eq!(log.window(2), max);
+        log.require_window(LogReaderId("test.reader"), 0);
+        assert_eq!(log.window(2), 2);
         Ok(())
     }
 }

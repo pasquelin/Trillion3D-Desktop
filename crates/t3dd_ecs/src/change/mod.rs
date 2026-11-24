@@ -13,9 +13,12 @@
 //! A write that changes nothing marks nothing.
 //!
 //! **The step.** Node 1 of a step opens it (`World::open_step`), at the base of its versions;
-//! the bilan closes it (`World::written_in`), which says whether the step wrote; a run that
-//! fails leaves it by `World::abandon_step`. A share of the storage is never taken inside a
-//! step, and a step never opens while a binding of the storage lives.
+//! the end of the step closes it by its write summary (`World::written_in`), which says
+//! whether the step wrote; a run that fails leaves it by `World::abandon_step`. A share of the
+//! storage is never taken inside a step, and a step never opens while a binding of the storage
+//! lives. Between two steps, the boundary has a version of its own, the end of the step
+//! before, which the next step does not hold: the changes made at once there (the commands of
+//! the boundary, a loader) are marked at it.
 //!
 //! **What a reader outside the game reads** — an inspector, a subscription, a view of
 //! debugging — through `World::changed_rows`, `World::log_since` or a query that only reads:

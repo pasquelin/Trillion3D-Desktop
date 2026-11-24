@@ -1,4 +1,4 @@
-//! Writing, without making everything « changed » to the readers that follow
+//! Writing, without making everything "changed" to the readers that follow
 //! (docs/design/ecs.md §3.6): a row is marked only when it is really written, a tracked slice
 //! marks only the rows whose value changed, a raw slice marks the whole run and is declared.
 
@@ -115,52 +115,69 @@ impl<T> ChunkWrite<'_, T> {
         self.rows
     }
 
-    /// The offset a tracked write of the run sets, the chunk rebased first when the version
-    /// is past the span of its offsets; `None` when nothing changes, so that a chunk written
-    /// with its own values is never touched.
+    /// The offset a tracked write of the run sets, for a type marked by row: the chunk rebased
+    /// first when the version is past the span of its offsets; `None` when nothing changes, so
+    /// that a chunk written with its own values is never touched.
     fn offset(&mut self, changes: impl FnOnce(&[T]) -> bool) -> Option<u32> {
         if self.marks.rebases_at(self.version) && !changes(self.rows) {
             return None;
         }
         Some(self.marks.offset_for(self.version))
     }
+
+    /// Notes a change of the chunk when `any` row changed.
+    fn note(&mut self, any: bool) {
+        if any {
+            self.marks.note_changed(self.version);
+        }
+    }
 }
 
 impl<T: Copy + PartialEq> ChunkWrite<'_, T> {
     /// The tracked slice: writes `f` of each row, and marks only the rows whose value changed,
     /// by a selection without a branch (the loop vectorises); a run written with its own
-    /// values marks nothing, and raises no version.
+    /// values marks nothing, and raises no version. A type marked by chunk has no offset to
+    /// set: one pass, its chunk marked when a row changed.
     pub fn write_tracked(&mut self, f: impl Fn(&T) -> T) {
-        let Some(offset) = self.offset(|rows| rows.iter().any(|row| f(row) != *row)) else {
-            return;
-        };
-        let end = self.start.saturating_add(self.rows.len());
         let mut any = false;
-        if self.marks.by_row() {
-            let marks = self.marks.offsets_mut(self.start, end);
-            for (value, mark) in self.rows.iter_mut().zip(marks.iter_mut()) {
-                let new = f(value);
-                let changed = new != *value;
-                *value = new;
-                *mark = if changed { offset } else { *mark };
-                any |= changed;
-            }
-        } else {
+        if !self.marks.by_row() {
             for value in self.rows.iter_mut() {
                 let new = f(value);
                 any |= new != *value;
                 *value = new;
             }
+            self.note(any);
+            return;
         }
-        if any {
-            self.marks.note_changed(self.version);
+        let Some(offset) = self.offset(|rows| rows.iter().any(|row| f(row) != *row)) else {
+            return;
+        };
+        let end = self.start.saturating_add(self.rows.len());
+        let marks = self.marks.offsets_mut(self.start, end);
+        for (value, mark) in self.rows.iter_mut().zip(marks.iter_mut()) {
+            let new = f(value);
+            let changed = new != *value;
+            *value = new;
+            *mark = if changed { offset } else { *mark };
+            any |= changed;
         }
+        self.note(any);
     }
 
     /// The tracked slice, each row written from itself and the row of the same rank in
     /// `other` (another column of the same run): as `write_tracked`. Rows past the end of
     /// `other` are left as they are.
     pub fn write_tracked_with<U>(&mut self, other: &[U], f: impl Fn(&T, &U) -> T) {
+        let mut any = false;
+        if !self.marks.by_row() {
+            for (value, other) in self.rows.iter_mut().zip(other) {
+                let new = f(value, other);
+                any |= new != *value;
+                *value = new;
+            }
+            self.note(any);
+            return;
+        }
         let Some(offset) = self.offset(|rows| {
             rows.iter()
                 .zip(other)
@@ -169,26 +186,15 @@ impl<T: Copy + PartialEq> ChunkWrite<'_, T> {
             return;
         };
         let end = self.start.saturating_add(self.rows.len());
-        let mut any = false;
-        if self.marks.by_row() {
-            let marks = self.marks.offsets_mut(self.start, end);
-            for ((value, mark), other) in self.rows.iter_mut().zip(marks.iter_mut()).zip(other) {
-                let new = f(value, other);
-                let changed = new != *value;
-                *value = new;
-                *mark = if changed { offset } else { *mark };
-                any |= changed;
-            }
-        } else {
-            for (value, other) in self.rows.iter_mut().zip(other) {
-                let new = f(value, other);
-                any |= new != *value;
-                *value = new;
-            }
+        let marks = self.marks.offsets_mut(self.start, end);
+        for ((value, mark), other) in self.rows.iter_mut().zip(marks.iter_mut()).zip(other) {
+            let new = f(value, other);
+            let changed = new != *value;
+            *value = new;
+            *mark = if changed { offset } else { *mark };
+            any |= changed;
         }
-        if any {
-            self.marks.note_changed(self.version);
-        }
+        self.note(any);
     }
 }
 

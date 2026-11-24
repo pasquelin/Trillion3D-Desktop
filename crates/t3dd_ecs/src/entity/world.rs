@@ -25,7 +25,7 @@ use t3dd_collections::{BitSet, ContentHash, ContentHasher};
 use t3dd_reflect::{Reflect, Reflected, value_as};
 
 use crate::change::log::{LOG_ACCOUNT, StructureLog};
-use crate::change::step::NodeWrites;
+use crate::change::step::{NodeWrites, RunVersions};
 use crate::change::{VersionRange, WorldVersion};
 use crate::entity::EntityHandle;
 use crate::entity::bundle::{BundleVisitor, ComponentBundle};
@@ -129,6 +129,9 @@ pub(crate) struct WorldCells {
     /// The versions under this one may miss records the log could not take while it was read
     /// elsewhere: a gap for a reader older than it, never a silence.
     pub(crate) log_unwritten_until: AtomicU64,
+    /// The versions of the step open, or of the boundary out of a step: what a run of a share
+    /// is checked against.
+    pub(crate) run_versions: RunVersions,
     shares: AtomicU32,
     pub(crate) bindings: AtomicU32,
 }
@@ -386,6 +389,7 @@ impl World {
             log: AtomicRefCell::new(StructureLog::new(log_account)),
             log_gaps: AtomicU64::new(0),
             log_unwritten_until: AtomicU64::new(0),
+            run_versions: RunVersions::new(),
             shares: AtomicU32::new(0),
             bindings: AtomicU32::new(0),
         };
@@ -1008,7 +1012,8 @@ impl World {
     /// Makes room for `rows` more entities of the dense types `keys` (their archetype found or
     /// made), in whole chunks kept in reserve, and in the list of chunks of the group of key
     /// value `group` (`GroupKey::group_value`; the group of an archetype without a group key
-    /// when `None`): a loader before its batch, so that the batch allocates nothing for that
+    /// when `None`), and the room of their records of creation in the structure log: a loader
+    /// before its batch calls this one reserve, so that the batch allocates nothing for that
     /// group. `WrongType` for a group named for an archetype without a group key, or none for
     /// an archetype with one. Several new groups reserved one after the other each keep their
     /// room. Out of a frame.
@@ -1039,7 +1044,11 @@ impl World {
             archetype = step_archetype(cells, &mut change, &mut archetypes, archetype, key, true)?;
         }
         let columns = archetypes.get(archetype)?.columns();
-        change.reserve(archetype, columns, rows, group.unwrap_or(0))
+        change.reserve(archetype, columns, rows, group.unwrap_or(0))?;
+        // The record each row writes in the structure log when it is created: one reserve.
+        let records = usize::try_from(rows).map_err(|_| EcsError::Full)?;
+        cells.log.exclusive()?.reserve(records);
+        Ok(())
     }
 
     /// What the world gives back at the step `trim` (S5): the emptied chunks of each column
@@ -1059,6 +1068,7 @@ impl World {
             resident.saturating_sub(facts.memory_budget_bytes)
         };
         let mut given_back = 0_u64;
+        let mut log_given_back = 0_u64;
         if scope.covers_pools() && limit > 0 {
             given_back =
                 given_back.saturating_add(trim_stores(&self.cells, self.version, &mut limit)?);
@@ -1067,6 +1077,11 @@ impl World {
         // thing given, under what is left of the limit (all of it there).
         if scope.covers_buffers() && facts.returns_to_system && limit > 0 {
             given_back = given_back.saturating_add(self.trim_buffers()?);
+            // The structure log, unless a reader holds it now: its room goes at the next
+            // trim. Counted in its own account.
+            if let Ok(mut log) = self.cells.log.try_borrow_mut() {
+                log_given_back = log.trim();
+            }
         }
         self.trim_kept_bytes = if facts.returns_to_system {
             0
@@ -1074,6 +1089,9 @@ impl World {
             self.resident_bytes()
         };
         report.record(STORAGE_ACCOUNT, given_back);
+        if log_given_back > 0 {
+            report.record(LOG_ACCOUNT, log_given_back);
+        }
         Ok(())
     }
 
@@ -1112,8 +1130,6 @@ impl World {
         let mut slots = self.cells.hasher_slots.exclusive()?;
         given_back = given_back.saturating_add(capacity_bytes(slots.capacity(), size_of::<u32>()));
         *slots = Vec::new();
-        // The segments of the structure log past their records, and the spare ones.
-        given_back = given_back.saturating_add(self.cells.log.exclusive()?.trim());
         Ok(given_back)
     }
 
@@ -1190,8 +1206,6 @@ fn destroy_one(
     let location = cells.entities()?.locate(entity)?;
     let archetype = archetypes.get(location.archetype)?;
     let columns = archetype.columns();
-    // Every type of the entity loses a row.
-    change.touch(archetype.by_name());
     records.push(StructureRecord::new(
         entity,
         None,
@@ -1204,7 +1218,6 @@ fn destroy_one(
         if !cell.shared()?.has_targets(entity) {
             continue;
         }
-        change.touch(&[relation]);
         cell.exclusive()?.unlink_source(entity, &mut |target| {
             records.extend(link_records(
                 entity,
@@ -1213,6 +1226,8 @@ fn destroy_one(
                 StructureKind::Unrelate,
             ));
         });
+        // Each version raised once its change is made: a refusal raises nothing.
+        change.touch(&[relation]);
     }
     // Then, type by type, the pairs that target it: the rule of the type applies (a source to
     // destroy is in the cascade already).
@@ -1222,7 +1237,6 @@ fn destroy_one(
             continue;
         }
         let mut pairs = cell.exclusive()?;
-        change.touch(&[relation]);
         sources.clear();
         pairs.sources_of(entity, &mut |source, _| sources.push(source));
         let rule = cells
@@ -1248,6 +1262,7 @@ fn destroy_one(
                 StructureKind::Unrelate,
             ));
         }
+        change.touch(&[relation]);
     }
     // The keyed stores: an empty one is skipped, the others read in shared mode first.
     for &key in cells.keyed_keys.iter() {
@@ -1266,6 +1281,8 @@ fn destroy_one(
     }
     let mut entities = cells.entities_mut()?;
     let moved = change.swap_remove(location.archetype, columns, location.row)?;
+    // The row is gone: every type of the entity lost one.
+    change.touch(archetype.by_name());
     if let Some(moved) = moved {
         entities.relocate(
             moved.entity,
@@ -1570,9 +1587,6 @@ fn move_entity(
     let to_columns = to_archetype.columns();
     change.hold(from_columns)?;
     change.hold(to_columns)?;
-    // The types of both archetypes see a row leave or come.
-    change.touch(from_archetype.by_name());
-    change.touch(to_archetype.by_name());
     let mut entities = cells.entities_mut()?;
     let to_row = change.allocate_row(to, to_columns, group, entity)?;
     let moved = change.move_row(
@@ -1588,6 +1602,10 @@ fn move_entity(
         },
         staged,
     )?;
+    // The row moved: the types of both archetypes saw it leave or come, the type staged
+    // among them. A refusal before this point raised nothing.
+    change.touch(from_archetype.by_name());
+    change.touch(to_archetype.by_name());
     if let Some(key) = staged {
         change.push_staged(key, to, to_row)?;
     }
@@ -1726,14 +1744,14 @@ fn place_staged(
             return Err(error);
         }
     };
-    // Every value is accepted and the row is taken: nothing refuses past this point. Every
-    // type of the archetype, and every keyed type given, sees a row come.
+    // Every value is accepted and the row is taken: every type of the archetype sees a row
+    // come, and each keyed type given once its value is in.
     change.touch(archetypes.get(archetype)?.by_name());
-    change.touch(staged);
     for &key in staged {
         match cells.keyed(key) {
             Ok(keyed) => {
                 keyed.exclusive()?.insert_staged(handle)?;
+                change.touch(&[key]);
             }
             Err(_) => change.push_staged(key, archetype, row)?,
         }
@@ -1863,6 +1881,7 @@ impl StorageShare {
             types: &self.cells.types,
             stores: &self.cells.stores,
             indexed: Some(key) == self.cells.stable_key,
+            versions: &self.cells.run_versions,
             guard: self.cells.stores.borrow_store(key)?,
         })
     }
@@ -1938,6 +1957,8 @@ pub struct StoreRead<'s> {
     stores: &'s Stores,
     /// Whether the type is held by an index (`StableIdentity`): written by the world only.
     indexed: bool,
+    /// The versions a write may be marked at.
+    versions: &'s RunVersions,
     guard: StoreGuard<'s>,
 }
 
@@ -1965,11 +1986,13 @@ impl StoreRead<'_> {
     }
 
     /// The rows of the chunk `block` of the column of `archetype`, to write at `version` (the
-    /// version of the node of the task): `Busy` when the chunk is borrowed elsewhere.
-    /// `WrongType` for a type held by an index (`StableIdentity`): an identity changes only
-    /// through the world, which keeps the index. The raw slice of a chunk: the first write
-    /// through it marks every row of the chunk at `version` (docs/design/ecs.md §3.6, the raw
-    /// slice); a query marks only the rows that change.
+    /// version of the node of the task, `TaskContext::version`): `Busy` when the chunk is
+    /// borrowed elsewhere. `WrongType` for a type held by an index (`StableIdentity`): an
+    /// identity changes only through the world, which keeps the index. `VersionOutOfStep` for
+    /// a version out of the step open, or other than the version of the boundary out of a
+    /// step. The raw slice of a chunk: the first write through it marks every row of the
+    /// chunk at `version` (docs/design/ecs.md §3.6, the raw slice); a query marks only the
+    /// rows that change.
     pub fn block_mut<T: Component>(
         &self,
         archetype: ArchetypeId,
@@ -1980,6 +2003,7 @@ impl StoreRead<'_> {
         if self.indexed {
             return Err(EcsError::WrongType);
         }
+        self.versions.check(version, version)?;
         Ok(BlockWrite {
             chunk: self.guard.chunk_mut::<T>(archetype, block)?,
             stores: self.stores,

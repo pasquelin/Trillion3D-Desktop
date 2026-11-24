@@ -70,7 +70,8 @@ impl RowFilter for () {
     }
 }
 
-/// Keeps the entities that have the type `T`, without reading it.
+/// Keeps the entities that have the type `T`, without reading it: its store is not borrowed,
+/// and the query declares no access of it.
 pub struct With<T>(PhantomData<fn() -> T>);
 
 impl<T: Component> RowFilter for With<T> {
@@ -80,7 +81,7 @@ impl<T: Component> RowFilter for With<T> {
     }
 }
 
-/// Keeps the entities that do not have the type `T`.
+/// Keeps the entities that do not have the type `T`: no access declared either.
 pub struct Without<T>(PhantomData<fn() -> T>);
 
 impl<T: Component> RowFilter for Without<T> {
@@ -111,7 +112,7 @@ impl<T: Component> RowFilter for RowsChanged<T> {
 }
 
 /// Keeps the rows whose switch `T` is on: the chunks where none is are skipped in one
-/// comparison; a walk by runs gives one run per suite of rows switched on.
+/// comparison; a walk by runs gives one run per stretch of rows switched on.
 pub struct Enabled<T>(PhantomData<fn() -> T>);
 
 impl<T: Component> RowFilter for Enabled<T> {

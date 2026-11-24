@@ -94,11 +94,6 @@ impl ChunkMarks {
         self.whole.max(self.epoch.saturating_add(u64::from(offset)))
     }
 
-    /// Whether the row `row` changed after `since`.
-    pub(crate) fn row_changed_since(&self, row: usize, since: u64) -> bool {
-        self.row_version(row) > since
-    }
-
     /// The rows of the word `word` (rows `64 × word` on, under `len`) changed after `since`,
     /// one bit each: every comparison made, none cut short, so that the loop vectorises.
     pub(crate) fn word_changed_since(&self, word: usize, since: u64, len: usize) -> u64 {
@@ -188,6 +183,15 @@ impl ChunkMarks {
         self.rows.get_mut(start..end).unwrap_or_default()
     }
 
+    /// The first row of an empty chunk comes, last changed at `version`: the marks of the rows
+    /// that left go with them, so that a chunk taken again is never read as written by them.
+    pub(crate) fn restart(&mut self, version: u64) {
+        self.rows.clear();
+        self.epoch = version;
+        self.whole = 0;
+        self.changed = 0;
+    }
+
     /// A row pushed, last of the chunk, last changed at `version`.
     pub(crate) fn push(&mut self, version: u64) {
         if self.by_row {
@@ -214,6 +218,11 @@ impl ChunkMarks {
     }
 }
 
+/// The rank of the lowest bit set of `bits`.
+pub(crate) fn bit_rank(bits: u64) -> usize {
+    usize::try_from(bits.trailing_zeros()).unwrap_or(0)
+}
+
 /// The bits of the rows of the word `word` under `len`.
 pub(crate) fn word_rows(word: usize, len: usize) -> u64 {
     let start = word.saturating_mul(WORD_ROWS);
@@ -237,8 +246,8 @@ mod tests {
         }
         assert_eq!(marks.word_changed_since(0, 2, 4), 0b1100);
         marks.mark(0, 9);
-        assert!(marks.row_changed_since(0, 8));
-        assert!(!marks.row_changed_since(1, 8));
+        assert!(marks.row_version(0) > 8);
+        assert!(marks.row_version(1) <= 8);
         assert_eq!(marks.word_changed_since(0, 4, 4), 0b0001);
         marks.mark_whole(12);
         assert_eq!(marks.word_changed_since(0, 11, 4), 0b1111);
@@ -264,7 +273,7 @@ mod tests {
         assert_eq!(marks.row_version(1), recent);
         assert_eq!(marks.row_version(2), far);
         assert_eq!(marks.row_version(0), far - (1 << 31));
-        assert!(!marks.row_changed_since(1, recent));
-        assert!(marks.row_changed_since(1, recent - 1));
+        assert!(marks.row_version(1) <= recent);
+        assert!(marks.row_version(1) > recent - 1);
     }
 }

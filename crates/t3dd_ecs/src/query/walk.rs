@@ -6,20 +6,24 @@
 //! chunks in the order of their rows, groups by key — which depends only on the changes
 //! applied. A task walks the range of chunks the scheduler gave it, in that order. A type, a
 //! column or a chunk that a filter of changes says unchanged is skipped without reading its
-//! rows; a chunk where no switch is on is skipped in one comparison. The rows a filter keeps
-//! are found 64 at a time, by words of bits, and given by runs of consecutive rows: a chunk
-//! kept whole is one run.
+//! rows; a chunk where no switch is on is skipped in one comparison; the tests that read the
+//! chunks of the data come first, the stores of the filter are borrowed only for a chunk they
+//! keep. The rows a filter keeps are found 64 at a time, by words of bits, and given by runs
+//! of consecutive rows: a chunk kept whole is one run.
 
 use core::ops::Range;
 
+use atomic_refcell::AtomicRef;
+
 use crate::change::WorldVersion;
-use crate::change::marks::{WORD_ROWS, word_rows};
+use crate::change::marks::{WORD_ROWS, bit_rank, word_rows};
 use crate::entity::EntityHandle;
+use crate::entity::table::EntityTable;
 use crate::entity::world::{StorageShare, World, WorldCells};
 use crate::query::access::{RowAccess, rank_bit};
 use crate::query::fetch::{ChunkAt, MetaView, Source, TypedStore};
 use crate::query::filter::{RowFilter, TermKind};
-use crate::query::state::{FILTER_STORES_MAX, MetaSource, QueryState};
+use crate::query::state::{FILTER_STORES_MAX, MetaSource, QueryState, Test, TestGroup};
 use crate::registry::ArchetypeId;
 use crate::registry::error::EcsError;
 use crate::storage::{BlockIndex, LayoutsGuard, MetaShared};
@@ -29,20 +33,24 @@ use crate::storage::{BlockIndex, LayoutsGuard, MetaShared};
 /// task, in the order of the query.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct QueryRun {
-    /// The version of the node that runs the query.
+    /// The version of the node that runs the query: in the step open, or the version of the
+    /// boundary out of a step.
     pub version: WorldVersion,
-    /// The version of the last run: a row changed after it passes `RowsChanged`.
+    /// The version of the last run, at or before `version`: a row changed after it passes
+    /// `RowsChanged`.
     pub since: WorldVersion,
     /// The chunks of the task, by their rank in the order of the query.
     pub blocks: Range<u32>,
 }
 
-/// A query in a run: its stores borrowed in shared mode for its life, its chunks one at a
-/// time, without waiting; a borrow refused is a defect of declaration, `Busy`, never a wait.
-/// When it ends, the version of each type it changed is raised once.
+/// A query in a run: its stores, the table of the entities and the layouts borrowed in shared
+/// mode for its life, its chunks one at a time, without waiting; a borrow refused is a defect
+/// of declaration, `Busy`, never a wait. When it ends, the version of each type it changed is
+/// raised once.
 pub struct Query<'w, D: RowAccess, F: RowFilter = ()> {
     state: &'w QueryState<D, F>,
     cells: &'w WorldCells,
+    entities: AtomicRef<'w, EntityTable>,
     layouts: LayoutsGuard<'w>,
     stores: D::Lent<'w>,
     own: [Option<TypedStore<'w>>; FILTER_STORES_MAX],
@@ -122,15 +130,28 @@ enum Kept {
     All,
 }
 
+/// Which groups of tests a look at a chunk reads.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Pass {
+    /// Those that read the chunks of the data only, and the test of the walk of changes.
+    Data,
+    /// The others, once the stores of the filter are borrowed.
+    Own,
+}
+
 impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     /// The query `state`, planned on the world of `cells`, for the run `run`.
+    /// `VersionOutOfStep` for a version out of the step open (or other than the version of
+    /// the boundary out of a step), or a `since` after the version.
     fn open(
         state: &'w QueryState<D, F>,
         cells: &'w WorldCells,
         run: QueryRun,
     ) -> Result<Self, EcsError> {
         state.check_world(cells)?;
+        cells.run_versions.check(run.version, run.since)?;
         let source = Source { cells };
+        let entities = cells.entities()?;
         let layouts = cells.stores.read_layouts()?;
         let stores = D::stores(source, &state.data)?;
         let mut own: [Option<TypedStore<'w>>; FILTER_STORES_MAX] = Default::default();
@@ -140,6 +161,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         Ok(Self {
             state,
             cells,
+            entities,
             layouts,
             stores,
             own,
@@ -151,15 +173,15 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     }
 
     /// The runs of rows the query keeps, by chunk: a chunk kept whole is one run, otherwise
-    /// one run per suite of rows kept (under `Enabled<T>`, the rows switched on). Writes are
+    /// one run per stretch of rows kept (under `Enabled<T>`, the rows switched on). Writes are
     /// tracked: a row is marked only when its value changes.
     pub fn for_each_chunk(&mut self, f: impl FnMut(ChunkView<'_, D>)) -> Result<(), EcsError> {
         self.walk_runs(Walk::default(), f)
     }
 
-    /// The runs of rows the query keeps, one per suite of consecutive rows kept: under
-    /// `Enabled<T>`, a run per suite of rows switched on, the word of switches read 64 rows at
-    /// a time; a chunk switched on whole is one run, a chunk switched off is not read.
+    /// The runs of rows the query keeps, one per stretch of consecutive rows kept: under
+    /// `Enabled<T>`, a run per stretch of rows switched on, the word of switches read 64 rows
+    /// at a time; a chunk switched on whole is one run, a chunk switched off is not read.
     pub fn for_each_run(&mut self, f: impl FnMut(ChunkView<'_, D>)) -> Result<(), EcsError> {
         self.for_each_chunk(f)
     }
@@ -178,8 +200,8 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     ) -> Result<(), EcsError> {
         self.walk_rows(
             Walk {
-                group: None,
                 data_since: Some(since.0),
+                ..Walk::default()
             },
             f,
         )
@@ -210,12 +232,12 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         })
     }
 
-    /// The row of `entity`, read by its handle: the table of the entities, the chunk, the row.
-    /// `NoComponent` when its archetype does not match the query (the filters of the rows do
-    /// not apply), `Stale` for a handle whose entity is gone, `Busy` when its chunk is
-    /// borrowed to write.
+    /// The row of `entity`, read by its handle: the table of the entities and the layouts the
+    /// query holds, then the chunk and the row; no other borrow. `NoComponent` when its
+    /// archetype does not match the query (the filters of the rows do not apply), `Stale` for
+    /// a handle whose entity is gone, `Busy` when its chunk is borrowed to write.
     pub fn get(&self, entity: EntityHandle) -> Result<D::ReadItem<'_>, EcsError> {
-        let location = self.cells.entities()?.locate(entity)?;
+        let location = self.entities.locate(entity)?;
         let matched = self
             .state
             .matched
@@ -224,10 +246,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         if !matched {
             return Err(EcsError::NoComponent);
         }
-        let (block, offset) = self
-            .cells
-            .stores
-            .block_of(location.archetype, location.row)?;
+        let (block, offset) = self.layouts.block_of(location.archetype, location.row)?;
         D::read(
             &self.stores,
             ChunkAt {
@@ -238,8 +257,8 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         )
     }
 
-    /// The groups of the archetypes the query walks that group their rows by a key, in the
-    /// order of their keys, each once with its rows in all of them. No allocation.
+    /// The groups of the archetypes the query walks that group their rows by a key, each key
+    /// once, with its rows in all of them, in the order of the keys. No allocation.
     pub fn groups(&self) -> GroupIter<'_, 'w, D, F> {
         GroupIter {
             query: self,
@@ -261,12 +280,42 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         present.then_some(GroupView { query: self, key })
     }
 
+    /// Whether a row may pass the walk at all, from the versions of the types alone (one read
+    /// each): each group of tests of changes has a type that changed after the last run, and
+    /// so has a type read when the walk keeps changed rows only.
+    fn types_moved(&self, walk: Walk) -> bool {
+        let stores = &self.cells.stores;
+        let after = |key, since| {
+            stores
+                .type_version(key)
+                .is_ok_and(|version| version > since)
+        };
+        let state = self.state;
+        let groups = state
+            .groups
+            .iter()
+            .filter(|group| group.changes_only)
+            .all(|group| {
+                state
+                    .tests_of(group)
+                    .iter()
+                    .any(|test| after(test.key, self.since))
+            });
+        groups
+            && walk
+                .data_since
+                .is_none_or(|since| state.data.iter().any(|wanted| after(wanted.key, since)))
+    }
+
     /// Walks the chunks of the range of the task, those `walk` keeps, calling `visit` with
     /// each run of rows kept.
     fn walk<V>(&mut self, walk: Walk, visit: &mut V) -> Result<(), EcsError>
     where
         V: for<'r, 'c> FnMut(&'r mut D::Chunks<'c>, Range<usize>, bool, &'r [EntityHandle]),
     {
+        if !self.types_moved(walk) {
+            return Ok(());
+        }
         let Self {
             state,
             layouts,
@@ -389,34 +438,26 @@ impl<D: RowAccess, F: RowFilter> Walker<'_, '_, D, F> {
     /// Whether the archetype can hold a row the walk keeps: each group of tests of changes has
     /// a column that changed, and so has a type read when the walk keeps changed rows only.
     fn archetype_kept(&self, archetype: ArchetypeId) -> bool {
-        for group in 0..self.state.groups {
-            let mut tested = false;
-            let mut other = false;
-            let mut changed = false;
-            for (term, &source) in self.state.terms.iter().zip(&self.state.sources) {
-                if term.group != group {
-                    continue;
-                }
-                if term.kind == TermKind::Changed {
-                    tested = true;
-                    changed |= Self::column_changed(self.store_of(source), archetype, self.since);
-                } else {
-                    other = true;
-                }
-            }
-            if tested && !other && !changed {
-                return false;
-            }
-        }
-        match self.walk.data_since {
-            Some(since) => (0..self.state.data.len())
-                .any(|at| Self::column_changed(D::store(self.stores, at), archetype, since)),
-            None => true,
-        }
+        let state = self.state;
+        let groups = state
+            .groups
+            .iter()
+            .filter(|group| group.changes_only)
+            .all(|group| {
+                state.tests_of(group).iter().any(|test| {
+                    Self::column_changed(self.store_of(test.source), archetype, self.since)
+                })
+            });
+        groups
+            && self.walk.data_since.is_none_or(|since| {
+                (0..state.data.len())
+                    .any(|at| Self::column_changed(D::store(self.stores, at), archetype, since))
+            })
     }
 
-    /// Walks the chunk `at` of `rows` rows: its chunks borrowed, the rows the filters keep
-    /// found, `visit` called with each run, then the end of the chunk noted.
+    /// Walks the chunk `at` of `rows` rows: its chunks borrowed, the tests that read them
+    /// first, then the stores of the filter only for a chunk still kept; `visit` called with
+    /// each run kept, then the end of the chunk noted.
     fn chunk<V>(
         &self,
         at: ChunkAt,
@@ -432,18 +473,21 @@ impl<D: RowAccess, F: RowFilter> Walker<'_, '_, D, F> {
             .unwrap_or(usize::MAX)
             .min(entities.len());
         let mut metas: [Option<MetaShared<'_>>; FILTER_STORES_MAX] = Default::default();
-        for (meta, store) in metas.iter_mut().zip(self.own.iter()) {
-            if let Some(store) = store {
-                *meta = match store.meta(at) {
-                    Ok(meta) => Some(meta),
-                    // An archetype without the type: its tests keep no row.
-                    Err(EcsError::NoComponent) => None,
-                    Err(error) => return Err(error),
-                };
-            }
-        }
         let mut chunks = D::chunks(self.stores, at)?;
-        let kept = self.kept(&chunks, &metas, len);
+        let mut kept = self.kept(&chunks, &metas, len, Pass::Data);
+        if kept != Kept::None && self.state.groups.iter().any(|group| !group.data_only) {
+            for (meta, store) in metas.iter_mut().zip(self.own.iter()) {
+                if let Some(store) = store {
+                    *meta = match store.meta(at) {
+                        Ok(meta) => Some(meta),
+                        // An archetype without the type: its tests keep no row.
+                        Err(EcsError::NoComponent) => None,
+                        Err(error) => return Err(error),
+                    };
+                }
+            }
+            kept = kept.min(self.kept(&chunks, &metas, len, Pass::Own));
+        }
         match kept {
             Kept::None => {}
             Kept::All => visit(
@@ -487,27 +531,35 @@ impl<D: RowAccess, F: RowFilter> Walker<'_, '_, D, F> {
         }
     }
 
-    /// What the filters keep of a chunk of `len` rows, from the marks of the chunk alone.
+    /// The groups of tests `pass` reads.
+    fn groups_of(&self, pass: Pass) -> impl Iterator<Item = &[Test]> + '_ {
+        self.state
+            .groups
+            .iter()
+            .filter(move |group: &&TestGroup| group.data_only == (pass == Pass::Data))
+            .map(|group| self.state.tests_of(group))
+    }
+
+    /// What the groups of tests `pass` reads keep of a chunk of `len` rows, from the marks of
+    /// the chunk alone.
     fn kept(
         &self,
         chunks: &D::Chunks<'_>,
         metas: &[Option<MetaShared<'_>>; FILTER_STORES_MAX],
         len: usize,
+        pass: Pass,
     ) -> Kept {
         if len == 0 {
             return Kept::None;
         }
         let mut overall = Kept::All;
-        for group in 0..self.state.groups {
+        for tests in self.groups_of(pass) {
             let mut best = Kept::None;
-            for (term, &source) in self.state.terms.iter().zip(&self.state.sources) {
-                if term.group != group {
-                    continue;
-                }
-                let Some(meta) = Self::meta(source, chunks, metas) else {
+            for test in tests {
+                let Some(meta) = Self::meta(test.source, chunks, metas) else {
                     continue;
                 };
-                let kept = match term.kind {
+                let kept = match test.kind {
                     TermKind::Changed => changed_kept(meta, self.since),
                     TermKind::Enabled => match usize::try_from(meta.meta.switched_on()) {
                         Ok(0) => Kept::None,
@@ -519,7 +571,9 @@ impl<D: RowAccess, F: RowFilter> Walker<'_, '_, D, F> {
             }
             overall = overall.min(best);
         }
-        if let Some(since) = self.walk.data_since {
+        if pass == Pass::Data
+            && let Some(since) = self.walk.data_since
+        {
             let best = (0..self.state.data.len())
                 .filter_map(|at| D::meta(chunks, at))
                 .map(|meta| changed_kept(meta, since))
@@ -540,16 +594,13 @@ impl<D: RowAccess, F: RowFilter> Walker<'_, '_, D, F> {
     ) -> u64 {
         let rows = word_rows(word, len);
         let mut bits = rows;
-        for group in 0..self.state.groups {
+        for group in &self.state.groups {
             let mut any = 0_u64;
-            for (term, &source) in self.state.terms.iter().zip(&self.state.sources) {
-                if term.group != group {
-                    continue;
-                }
-                let Some(meta) = Self::meta(source, chunks, metas) else {
+            for test in self.state.tests_of(group) {
+                let Some(meta) = Self::meta(test.source, chunks, metas) else {
                     continue;
                 };
-                any |= match term.kind {
+                any |= match test.kind {
                     TermKind::Changed => {
                         meta.meta.marks().word_changed_since(word, self.since, len)
                     }
@@ -636,11 +687,6 @@ impl Runs {
     }
 }
 
-/// The rank of the lowest bit set of `bits`.
-fn bit_rank(bits: u64) -> usize {
-    usize::try_from(bits.trailing_zeros()).unwrap_or(0)
-}
-
 impl<D: RowAccess, F: RowFilter> GroupView<'_, '_, D, F> {
     /// The value of the key of the group.
     pub fn key(&self) -> u128 {
@@ -663,7 +709,7 @@ impl<D: RowAccess, F: RowFilter> GroupView<'_, '_, D, F> {
     fn walk(&self) -> Walk {
         Walk {
             group: Some(self.key),
-            data_since: None,
+            ..Walk::default()
         }
     }
 }
@@ -699,9 +745,10 @@ impl<D: RowAccess, F: RowFilter> Iterator for GroupIter<'_, '_, D, F> {
 }
 
 impl World {
-    /// Runs `state` on this world, at its current version, its filters of changes comparing
-    /// with `since`, over every chunk: for an exclusive node, a tool or a test. The archetypes
-    /// made since the last run are matched first.
+    /// Runs `state` on this world, at its current version, over every chunk: for an exclusive
+    /// node, a tool or a test. Its filters of changes (`RowsChanged`, `AnyRowsChanged`) keep
+    /// the rows changed after `since`, at or before the current version: the last version the
+    /// caller read at. The archetypes made since the last run are matched first.
     pub fn query<'w, D: RowAccess, F: RowFilter>(
         &'w mut self,
         state: &'w mut QueryState<D, F>,
@@ -720,11 +767,56 @@ impl World {
 impl StorageShare {
     /// Runs `state`, planned on this share by the node that holds it (`QueryState::plan`), for
     /// the run `run` of one task: its version, its last version, its range of chunks.
+    /// `VersionOutOfStep` for a version out of the step open (or other than the version of
+    /// the boundary out of a step), or a last version after it.
     pub fn query<'s, D: RowAccess, F: RowFilter>(
         &'s self,
         state: &'s QueryState<D, F>,
         run: QueryRun,
     ) -> Result<Query<'s, D, F>, EcsError> {
         Query::open(state, &self.cells, run)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every run of a chunk of `len` rows whose words are `words`: its first row and the row
+    /// past its last.
+    fn runs(words: &[u64], len: usize) -> Vec<(usize, usize)> {
+        let mut runs = Runs::new(len);
+        let mut found = Vec::new();
+        let word = |at: usize| words.get(at).copied().unwrap_or(0) & word_rows(at, len);
+        while let Some(run) = runs.next_run(word) {
+            found.push((run.start, run.end));
+        }
+        // Once past the end, nothing more.
+        assert_eq!(runs.next_run(word), None);
+        found
+    }
+
+    #[test]
+    fn runs_are_found_word_by_word() {
+        // A run across two words, 63 → 64.
+        assert_eq!(runs(&[1 << 63, 1], 128), [(63, 65)]);
+        // A run that ends at the bit 63.
+        assert_eq!(runs(&[0xF << 60, 0b10], 128), [(60, 64), (65, 66)]);
+        // A chunk whose length is not a multiple of 64: the run ends at the last row.
+        assert_eq!(runs(&[u64::MAX, u64::MAX], 100), [(0, 100)]);
+        // Bits one in two: 32 runs of one row in a word.
+        let alternate = runs(&[0x5555_5555_5555_5555], 64);
+        assert_eq!(alternate.len(), 32);
+        assert!(
+            alternate
+                .iter()
+                .enumerate()
+                .all(|(at, run)| *run == (2 * at, 2 * at + 1))
+        );
+        // An empty word between two full ones.
+        assert_eq!(runs(&[u64::MAX, 0, u64::MAX], 192), [(0, 64), (128, 192)]);
+        // Nothing set, nothing found.
+        assert_eq!(runs(&[0, 0], 128), []);
+        assert_eq!(runs(&[], 0), []);
     }
 }

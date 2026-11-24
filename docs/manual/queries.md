@@ -26,6 +26,11 @@ world.query(&mut movers, WorldVersion(0))?.for_each_chunk(|run| {
 })?;
 ```
 
+The second argument of `world.query` is the version the filters by change compare with:
+`RowsChanged` and `AnyRowsChanged` keep what changed after it. Give the version you last read
+at (`world.version()` then); it cannot be after the current version of the world. A query
+without such a filter ignores it: `WorldVersion(0)` is fine.
+
 What a query names:
 
 | You write | It means |
@@ -39,15 +44,17 @@ Its filter, the second type, keeps fewer rows:
 
 | Filter | Keeps |
 |--------|-------|
-| `With<T>`, `Without<T>` | the entities that have, or do not have, `T` (a marker too) |
+| `With<T>`, `Without<T>` | the entities that have, or do not have, `T` (a marker too); `T` is not read, and the query does not declare it, so it never keeps a system that writes `T` from running beside it |
 | `RowsChanged<T>` | the rows whose `T` changed since the version you give the run |
-| `AnyRowsChanged<(A, B)>` | the rows where one of the types changed |
-| `Enabled<T>` | the rows whose switch `T` is on (`T` declared `toggle`) |
+| `AnyRowsChanged<(A, B)>` | the rows where one of the types changed; an archetype with none of them is not walked |
+| `Enabled<T>` | the rows whose switch `T` is on: `T` declared with `ComponentDecl::toggled()` |
 | a tuple of filters | the rows every filter keeps |
 
 A query reads and writes the types stored in the columns of the archetypes. A keyed type, a
 link between entities or a marker is filtered by `With` and `Without`. A query that writes a
 type cannot read it a second time: it is refused when it is built, with `ecs.query_refused`.
+So is a query of more than 64 types, or whose filter tests more than eight types it does not
+read.
 
 ## Walks
 
@@ -56,8 +63,9 @@ type cannot read it a second time: it is refused when it is built, with `ecs.que
 | `for_each_chunk`, `for_each_run` | the rows kept, by runs of consecutive rows: one run per chunk kept whole, one per stretch of consecutive rows switched on under `Enabled<T>` |
 | `for_each` | each row kept, one at a time |
 | `for_each_changed(since, …)` | each row where a type the query reads changed after `since` |
-| `get(entity)` | the row of one entity, by its handle |
-| `groups()`, `group(key)` | the groups of an archetype grouped by a key (`group_key`), in the order of their keys, and the rows of one group only |
+| `get(entity)` | the row of one entity, by its handle: it checks that the entity's archetype matches the query, not the filters of the rows (`Enabled`, `RowsChanged`), and borrows nothing more for each call |
+| `groups()` | the groups of the archetypes walked that group their rows by a key (declared with `ComponentDecl::with_group_key::<K>()`), each key once with its rows in all of them, in the order of the keys |
+| `group(key)` | the rows of one group only |
 
 The order is always the same for the same changes: archetypes in the order they were made,
 then their rows in order. It never depends on the machine, the size of the chunks or the
@@ -73,13 +81,24 @@ number of threads.
 - **The raw slice** (`write_all`): every row of the run is marked. Use it when you know every
   row changes, a counter raised everywhere, for instance.
 
-A type is marked chunk by chunk unless it is marked row by row: a type of role `authored`, or
-declared `tracking = rows`, or, with the network options built in, a replicated or predicted
-type. A reader that filters by changes sees every row of a chunk that changed when the type is
-marked by chunk.
+A type is marked chunk by chunk unless it is marked row by row: a type of role `authored`
+(`ComponentDecl::with_role(Role::Authored)`), or declared
+`ComponentDecl::with_tracking(Tracking::Rows)`, or, with the network options built in, a
+replicated or predicted type. A reader that filters by changes sees every row of a chunk that
+changed when the type is marked by chunk.
 
 A row created, or a component given to an entity, counts as changed at the version it was
-made. A switch flipped marks its row; setting a switch to the state it has marks nothing.
+made. A row moved by a change of structure keeps its mark. A switch flipped marks its row;
+setting a switch to the state it has marks nothing.
+
+## Versions, steps and the boundary
+
+Inside a step, each node marks what it writes at its own version, the base of the step plus
+its rank. Between two steps, the boundary has a version of its own, the end of the step
+before, which the next step never holds: what changes at once there (a command of the
+boundary, a loader) is marked at it. A reader outside the game reads after the commands of the
+boundary and keeps `world.version()` as the version it read at: the next read neither misses
+nor repeats a change.
 
 ## Rows changed since a version
 
@@ -91,11 +110,17 @@ nothing at all: not a chunk, not a row. Its report says how many chunks and rows
 
 Every entity created or destroyed, every component added or removed, every link made or undone
 is written in the structure log, one record per change, with the version at which it was made.
-`world.log_since(since, …)` reads the records made after a version. The log keeps the steps of
-`ecs.log.retained_ticks` (or more, when a reader asks with `require_log_window`), and at most
-`ecs.log.max_bytes`. A reader older than what is kept is told the versions it lost: a gap,
-counted in `world.status` as `log_gaps`, never a silence. Before a large batch of changes, a
-loader makes room with `world.reserve_log(records)`.
+`world.log_since(since, …)` reads the records made after a version. The log keeps the last
+`ecs.log.retained_ticks` steps finished, or more when a reader asks with
+`require_log_window` (65 536 steps at most), within `ecs.log.max_bytes`. That bound is not a
+hard ceiling: a step that alone passes it is kept whole until it ends, then dropped, and
+counted in `world.status` as `log_oversized_steps`. A reader older than what is kept is told
+the versions it lost: a gap, counted in `world.status` as `log_gaps`, never a silence.
+
+Before a large batch of creations, a loader calls `world.reserve_rows(…)`: it makes room for
+the rows and for their records in the log, so the batch allocates nothing. For other changes
+of structure (destructions, components removed), `world.reserve_log(records)` makes room in
+the log alone.
 
 ## Observing without changing anything
 

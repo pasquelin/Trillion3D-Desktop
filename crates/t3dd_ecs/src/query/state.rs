@@ -1,16 +1,18 @@
 //! What a query keeps from one run to the next (docs/design/ecs.md §3.7): its types, resolved
-//! once when it is built, and the archetypes that match, brought up to date by the number of
-//! the archetype: at each plan, only the archetypes made since the last are tested. No
-//! lookup by name.
+//! once when it is built, the tests of its filter in their groups, and the archetypes that
+//! match, brought up to date by the number of the archetype: at each plan, only the
+//! archetypes made since the last are tested. No lookup by name.
 
 use core::marker::PhantomData;
+use core::ops::Range;
 
 use t3dd_tasks::WorkPlan;
 
 use crate::entity::world::{StorageShare, World, WorldCells, WorldId};
 use crate::query::access::{AccessMode, RowAccess};
 use crate::query::fetch::DataKey;
-use crate::query::filter::{FilterTerms, RowFilter, Term};
+use crate::query::filter::{FilterTerms, RowFilter, TermKind};
+use crate::registry::archetype::Archetype;
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::FrozenTypes;
 use crate::registry::{ArchetypeId, ComponentKey};
@@ -32,6 +34,28 @@ pub(crate) enum MetaSource {
     Own(usize),
 }
 
+/// One test of the rows, resolved: its type, what it asks, and where it reads the chunk.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Test {
+    pub(crate) key: ComponentKey,
+    pub(crate) kind: TermKind,
+    pub(crate) source: MetaSource,
+}
+
+/// A group of tests, one after the other in the list of tests: a row is kept by the group
+/// when one of them keeps it, by the filter when every group does.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct TestGroup {
+    /// Its tests, in the list of tests.
+    pub(crate) tests: Range<usize>,
+    /// Whether every test reads a chunk of the data, borrowed already: the group is tested
+    /// before the stores of the filter are borrowed.
+    pub(crate) data_only: bool,
+    /// Whether every test asks for a change: the group keeps nothing of a type, a column or a
+    /// chunk that did not change.
+    pub(crate) changes_only: bool,
+}
+
 /// An archetype that matches, and whether its rows are grouped by a key.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Matched {
@@ -46,10 +70,9 @@ pub struct QueryState<D: RowAccess, F: RowFilter = ()> {
     pub(crate) data: Vec<DataKey>,
     required: Vec<ComponentKey>,
     excluded: Vec<ComponentKey>,
-    pub(crate) terms: Vec<Term>,
-    pub(crate) groups: u32,
-    /// For each test, where it reads the chunk.
-    pub(crate) sources: Vec<MetaSource>,
+    /// The tests of the filter, group after group.
+    pub(crate) tests: Vec<Test>,
+    pub(crate) groups: Vec<TestGroup>,
     /// The types of the tests that the query does not read.
     pub(crate) own: Vec<ComponentKey>,
     /// The world the archetypes below are of.
@@ -113,7 +136,14 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
                 ));
             }
         }
-        let mut sources = Vec::with_capacity(filter.terms.len());
+        // Each filter opens its group, then adds its tests: the tests of a group follow.
+        debug_assert!(
+            filter
+                .terms
+                .windows(2)
+                .all(|pair| matches!(pair, [before, after] if before.group <= after.group))
+        );
+        let mut tests = Vec::with_capacity(filter.terms.len());
         let mut own: Vec<ComponentKey> = Vec::new();
         for term in &filter.terms {
             if !types.decl(term.key)?.has_column() {
@@ -132,7 +162,11 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
                     }
                 },
             };
-            sources.push(source);
+            tests.push(Test {
+                key: term.key,
+                kind: term.kind,
+                source,
+            });
         }
         if own.len() > FILTER_STORES_MAX {
             return Err(EcsError::QueryRefused {
@@ -140,14 +174,30 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
                 reason: "a filter tests eight types at most that the query does not read",
             });
         }
+        let mut groups = Vec::new();
+        let mut start = 0_usize;
+        for group in filter
+            .terms
+            .chunk_by(|before, after| before.group == after.group)
+        {
+            let end = start + group.len();
+            let members = tests.get(start..end).unwrap_or_default();
+            groups.push(TestGroup {
+                tests: start..end,
+                data_only: members
+                    .iter()
+                    .all(|test| matches!(test.source, MetaSource::Data(_))),
+                changes_only: members.iter().all(|test| test.kind == TermKind::Changed),
+            });
+            start = end;
+        }
         Ok(Self {
             stamp: types.stamp(),
             data,
             required,
             excluded: filter.excluded,
-            terms: filter.terms,
-            groups: filter.groups,
-            sources,
+            tests,
+            groups,
             own,
             world: None,
             matched: Vec::new(),
@@ -156,9 +206,20 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
         })
     }
 
-    /// The types the query reads and writes, with how: what the system that holds it declares.
+    /// The tests of the group `group`.
+    pub(crate) fn tests_of(&self, group: &TestGroup) -> &[Test] {
+        self.tests.get(group.tests.clone()).unwrap_or_default()
+    }
+
+    /// The stores the query borrows, with how, each type once: what the system that holds it
+    /// declares. A filter by presence (`With<T>`, `Without<T>`) borrows nothing and declares
+    /// nothing; a type a filter tests without the query reading it is read.
     pub fn accesses(&self, out: &mut dyn FnMut(ComponentKey, AccessMode)) {
-        for wanted in &self.data {
+        for (at, wanted) in self.data.iter().enumerate() {
+            let before = self.data.get(..at).unwrap_or_default();
+            if before.iter().any(|other| other.key == wanted.key) {
+                continue;
+            }
             let mode = if wanted.write {
                 AccessMode::Write
             } else {
@@ -166,11 +227,21 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
             };
             out(wanted.key, mode);
         }
-        for &key in self.required.iter().chain(&self.own) {
-            if !self.data.iter().any(|wanted| wanted.key == key) {
-                out(key, AccessMode::Read);
-            }
+        for &key in &self.own {
+            out(key, AccessMode::Read);
         }
+    }
+
+    /// Whether `archetype` holds the rows of the query: every type required, none excluded,
+    /// and a type of each group of tests.
+    fn matches(&self, archetype: &Archetype) -> bool {
+        self.required.iter().all(|key| archetype.has(*key))
+            && !self.excluded.iter().any(|key| archetype.has(*key))
+            && self.groups.iter().all(|group| {
+                self.tests_of(group)
+                    .iter()
+                    .any(|test| archetype.has(test.key))
+            })
     }
 
     /// Brings the archetypes that match up to date with the world of `cells`: only those made
@@ -189,9 +260,7 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
         }
         let archetypes = cells.archetypes.shared()?;
         for (id, archetype) in archetypes.iter().skip(self.checked) {
-            let matches = self.required.iter().all(|key| archetype.has(*key))
-                && !self.excluded.iter().any(|key| archetype.has(*key));
-            if matches {
+            if self.matches(archetype) {
                 self.matched.push(Matched {
                     archetype: id,
                     grouped: archetype.group_key().is_some(),
@@ -253,7 +322,7 @@ impl<D: RowAccess, F: RowFilter> core::fmt::Debug for QueryState<D, F> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("QueryState")
             .field("types", &self.data.len())
-            .field("tests", &self.terms.len())
+            .field("tests", &self.tests.len())
             .field("matched", &self.matched.len())
             .finish()
     }

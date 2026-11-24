@@ -1,7 +1,8 @@
 //! The rows of one type changed since a version (docs/design/ecs.md §3.22.3): a subscription
 //! to a field reads them, never a poll. A type whose version did not move reads nothing; a
-//! column whose version did not move is skipped, so is a chunk whose mark did not; a type
-//! marked by chunk gives every row of a chunk that changed. No allocation.
+//! column whose version did not move is skipped, so is a chunk whose mark did not; the rows of
+//! a chunk are found 64 at a time by their marks; a type marked by chunk gives every row of a
+//! chunk that changed. No allocation.
 
 use t3dd_reflect::Reflect;
 
@@ -30,8 +31,9 @@ pub struct ChangedRowsReport {
 impl ChangedRows<'_> {
     /// Calls `f` with the entity and the value of each row of the type changed after the
     /// version, archetype by archetype in their order of creation, then in the order of the
-    /// rows. The store is borrowed in shared mode once, each chunk read once. `QueryRefused`
-    /// for a type without a column of the archetypes (a marker, a keyed type, a link).
+    /// rows. The store is borrowed in shared mode once, each chunk read once; the walk stops at
+    /// the first error. `QueryRefused` for a type without a column of the archetypes (a marker,
+    /// a keyed type, a link).
     pub fn for_each(
         &self,
         f: &mut dyn FnMut(EntityHandle, &dyn Reflect),
@@ -56,33 +58,44 @@ impl ChangedRows<'_> {
             if !described.has(self.key) || store.column_version(archetype)? <= since {
                 continue;
             }
-            layouts.chunks_in_order(archetype, &mut |block, _| {
-                if failed.is_some() {
-                    return;
-                }
+            layouts.chunks_from(archetype, 0, &mut |block, _| {
                 report.chunks_read += 1;
-                let entities = match layouts.chunk_entities(archetype, block) {
-                    Ok(entities) => entities,
+                let given = layouts
+                    .chunk_entities(archetype, block)
+                    .and_then(|entities| {
+                        store.changed_rows(archetype, block, since, &mut |offset, value| {
+                            let at = usize::try_from(offset).unwrap_or(usize::MAX);
+                            if let Some(&entity) = entities.get(at) {
+                                f(entity, value);
+                            }
+                        })
+                    });
+                match given {
+                    Ok(given) => {
+                        report.rows_read += u64::from(given);
+                        true
+                    }
                     Err(error) => {
                         failed = Some(error);
-                        return;
+                        false
                     }
-                };
-                let given = store.changed_rows(archetype, block, since, &mut |offset, value| {
-                    let at = usize::try_from(offset).unwrap_or(usize::MAX);
-                    if let Some(&entity) = entities.get(at) {
-                        f(entity, value);
-                    }
-                });
-                match given {
-                    Ok(given) => report.rows_read += u64::from(given),
-                    Err(error) => failed = Some(error),
                 }
             })?;
+            if let Some(error) = failed {
+                return Err(error);
+            }
         }
-        match failed {
-            Some(error) => Err(error),
-            None => Ok(report),
+        Ok(report)
+    }
+}
+
+impl WorldCells {
+    /// The rows of the type of `key` changed after `since`, to walk.
+    pub(crate) fn changed_rows(&self, key: ComponentKey, since: WorldVersion) -> ChangedRows<'_> {
+        ChangedRows {
+            cells: self,
+            key,
+            since,
         }
     }
 }
@@ -92,21 +105,13 @@ impl World {
     /// binding of the interface subscribes to. Writes nothing: a reader outside the game keeps
     /// its own version.
     pub fn changed_rows(&self, key: ComponentKey, since: WorldVersion) -> ChangedRows<'_> {
-        ChangedRows {
-            cells: &self.cells,
-            key,
-            since,
-        }
+        self.cells.changed_rows(key, since)
     }
 }
 
 impl StorageShare {
     /// The rows of the type of `key` changed after `since`, as `World::changed_rows`.
     pub fn changed_rows(&self, key: ComponentKey, since: WorldVersion) -> ChangedRows<'_> {
-        ChangedRows {
-            cells: &self.cells,
-            key,
-            since,
-        }
+        self.cells.changed_rows(key, since)
     }
 }

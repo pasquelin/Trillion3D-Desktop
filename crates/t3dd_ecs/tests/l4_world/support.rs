@@ -4,8 +4,8 @@
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::{
     BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentKey,
-    ComponentSet, EcsError, EcsFacts, EcsRules, FrozenTypes, GroupKey, Role, Tracking,
-    TypeRegistry, World,
+    ComponentSet, EcsError, EcsRules, FrozenTypes, GroupKey, OnTargetDestroyed, RelationDecl,
+    RelationTargets, Role, Storage, Tracking, TypeRegistry, World,
 };
 use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
@@ -46,6 +46,26 @@ pub struct Frozen;
 #[reflect(name = "move.cell")]
 pub struct Cell(pub u32);
 
+/// A heading, of the role `authored` alone: marked row by row by its role, without a tracking
+/// declared.
+#[derive(Clone, Copy, PartialEq, Debug, Default, Reflect)]
+#[reflect(name = "move.heading")]
+pub struct Heading {
+    pub angle: f32,
+}
+
+/// A mood, kept by key, outside the archetypes.
+#[derive(Clone, Copy, PartialEq, Debug, Default, Reflect)]
+#[reflect(name = "move.mood")]
+pub struct Mood {
+    pub level: f32,
+}
+
+/// A link: the source holds its targets.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
+#[reflect(name = "move.holds")]
+pub struct Holds;
+
 impl GroupKey for Cell {
     fn group_value(&self) -> u128 {
         u128::from(self.0)
@@ -79,6 +99,26 @@ impl Component for Cell {
         &ComponentDecl::of_cloneable::<Cell>().with_group_key::<Cell>();
 }
 
+/// Marked row by row by its role only.
+impl Component for Heading {
+    const DECL: &'static ComponentDecl =
+        &ComponentDecl::of_cloneable::<Heading>().with_role(Role::Authored);
+}
+
+impl Component for Mood {
+    const DECL: &'static ComponentDecl =
+        &ComponentDecl::of_cloneable::<Mood>().with_storage(Storage::Keyed);
+}
+
+impl Component for Holds {
+    const DECL: &'static ComponentDecl =
+        &ComponentDecl::of::<Holds>().with_relation(RelationDecl {
+            targets: RelationTargets::Many,
+            on_target_destroyed: OnTargetDestroyed::Remove,
+            ordered: false,
+        });
+}
+
 /// The types of the module `move`.
 pub static MOVE_TYPES: ComponentSet = ComponentSet {
     module: "move",
@@ -88,44 +128,75 @@ pub static MOVE_TYPES: ComponentSet = ComponentSet {
         Moving::DECL,
         Frozen::DECL,
         Cell::DECL,
+        Heading::DECL,
+        Mood::DECL,
+        Holds::DECL,
     ],
 };
 
-/// The default rules on a machine of a cache of 128 KiB, its chunks aiming at `target_bytes`
-/// from 64 rows.
-pub fn rules(target_bytes: u32) -> EcsRules {
-    let mut rules = EcsRules::with_rules(EcsFacts {
-        l1d_bytes: Some(128 * 1024),
-        page_bytes: 4 * 1024,
-        allowed_bytes: 16 << 30,
-        returns_to_system: true,
-        memory_budget_bytes: 8 << 30,
-        max_backlog_ticks: 16,
-    });
-    rules.chunk_target_bytes = Some(target_bytes);
-    rules.chunk_min_rows = 64;
-    rules
+/// Gauges with a column each, for a filter that tests more types than a query holds beside
+/// the types it reads.
+macro_rules! gauges {
+    ($(($ty:ident, $name:literal)),+) => {
+        $(
+            /// A gauge with a column.
+            #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
+            #[reflect(name = $name)]
+            pub struct $ty(pub u32);
+
+            impl Component for $ty {
+                const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<$ty>();
+            }
+        )+
+
+        /// The types of the module `gauge`.
+        pub static GAUGE_TYPES: ComponentSet = ComponentSet {
+            module: "gauge",
+            components: &[$($ty::DECL),+],
+        };
+    };
 }
 
-/// The frozen types of the module `move`.
+gauges!(
+    (Gauge0, "gauge.g0"),
+    (Gauge1, "gauge.g1"),
+    (Gauge2, "gauge.g2"),
+    (Gauge3, "gauge.g3"),
+    (Gauge4, "gauge.g4"),
+    (Gauge5, "gauge.g5"),
+    (Gauge6, "gauge.g6"),
+    (Gauge7, "gauge.g7"),
+    (Gauge8, "gauge.g8")
+);
+
+/// The default rules on a machine of a cache of 128 KiB, its chunks aiming at `target_bytes`
+/// (a page at least: 4 KiB, 16 KiB) from 64 rows.
+pub fn rules(target_bytes: u32) -> EcsRules {
+    crate::machine::rules_with_chunk(target_bytes, 64)
+}
+
+/// The frozen types of the modules `move` and `gauge`.
 pub fn types() -> Result<FrozenTypes, EcsError> {
     let mut registry = TypeRegistry::new();
     registry.declare(&MOVE_TYPES);
+    registry.declare(&GAUGE_TYPES);
     registry.freeze()
 }
 
-/// A world of the module `move`, its chunks of `target_bytes` bytes.
+/// A world of the modules `move` and `gauge`, its chunks of `target_bytes` bytes.
 pub fn world(target_bytes: u32) -> Result<World, EcsError> {
     World::new(&types()?, &rules(target_bytes))
 }
 
 /// A bundle of values, moved: each `Some` is given.
+#[derive(Default)]
 pub struct Bundle {
     pub position: Option<Position>,
     pub velocity: Option<Velocity>,
     pub moving: Option<Moving>,
     pub frozen: Option<Frozen>,
     pub cell: Option<Cell>,
+    pub heading: Option<Heading>,
 }
 
 impl Bundle {
@@ -137,10 +208,7 @@ impl Bundle {
                 y: value,
                 z: value,
             }),
-            velocity: None,
-            moving: None,
-            frozen: None,
-            cell: None,
+            ..Self::default()
         }
     }
 
@@ -171,6 +239,12 @@ impl Bundle {
         self.cell = Some(Cell(cell));
         self
     }
+
+    /// With a heading.
+    pub fn heading(mut self, angle: f32) -> Self {
+        self.heading = Some(Heading { angle });
+        self
+    }
 }
 
 impl ComponentBundle for Bundle {
@@ -190,16 +264,26 @@ impl ComponentBundle for Bundle {
         if self.cell.is_some() {
             visitor.component(Cell::DECL, BundleValue::Moved(&mut self.cell));
         }
+        if self.heading.is_some() {
+            visitor.component(Heading::DECL, BundleValue::Moved(&mut self.heading));
+        }
     }
 }
 
 /// The rows of the type of `key` changed after `since`, as `changed_rows` reads them.
-pub fn changed(world: &World, key: ComponentKey, since: u64) -> Result<u64, EcsError> {
+pub fn changed(world: &World, key: ComponentKey, since: WorldVersion) -> Result<u64, EcsError> {
     Ok(world
-        .changed_rows(key, WorldVersion(since))
+        .changed_rows(key, since)
         .for_each(&mut |_, _| {})?
         .rows_read)
 }
+
+/// The nodes of the steps of these tests.
+pub const NODES: u32 = 4;
+
+/// The versions from the base of a step to the base of the next: its nodes, then the version
+/// of the boundary between the two, which no step holds.
+pub const STRIDE: u64 = NODES as u64 + 1;
 
 /// The versions of the step of base `base` and `nodes` nodes.
 pub fn step(base: u64, nodes: u64) -> VersionRange {
@@ -209,9 +293,15 @@ pub fn step(base: u64, nodes: u64) -> VersionRange {
     }
 }
 
-/// The set of the nodes of ranks `ranks`, in a graph of `nodes` nodes.
-pub fn executed(nodes: u32, ranks: &[u32]) -> NodeSet {
-    let mut set = NodeSet::with_capacity(nodes);
+/// Opens the step of base `base` and `NODES` nodes, then enters its node of rank `rank`.
+pub fn in_node(world: &mut World, base: u64, rank: u64) -> Result<(), EcsError> {
+    world.open_step(step(base, u64::from(NODES)))?;
+    world.enter_node(WorldVersion(base + rank))
+}
+
+/// The set of the nodes of ranks `ranks`, in a graph of `NODES` nodes.
+pub fn executed(ranks: &[u32]) -> NodeSet {
+    let mut set = NodeSet::with_capacity(NODES);
     for &rank in ranks {
         set.insert(NodeRank(rank));
     }

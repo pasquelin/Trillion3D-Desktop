@@ -2,6 +2,9 @@
 //! changes, the step and `written_in`, the structure log, the queries and their walks, the
 //! groups, the rows changed, and the observers that change nothing.
 
+#[path = "common/machine.rs"]
+mod machine;
+
 #[path = "l4_world/support.rs"]
 mod support;
 

@@ -115,11 +115,13 @@ pub mod codes {
     );
     t3dd_base::error_code!(
         /// A step opened, or the types its nodes write declared, while a step is open: the
-        /// bilan or `abandon_step` closes a step first.
+        /// step's write summary (`written_in`) or `abandon_step` closes a step first.
         pub STEP_OPEN = "ecs.step_open"
     );
     t3dd_base::error_code!(
-        /// A version behind the current version of the world, or past the step open: the
+        /// A version out of the step open (or past the version of the boundary out of a
+        /// step), a step that does not start after the boundary or holds no version, a node
+        /// entered out of a step, or a run that compares with a version after its own: the
         /// versions of a world never go back.
         pub VERSION_OUT_OF_STEP = "ecs.version_out_of_step"
     );
@@ -405,10 +407,10 @@ impl fmt::Display for EcsError {
                 f.write_str("a column passes the count of rows its addresses number")
             }
             Self::StepOpen => f.write_str(
-                "a step is open: it is closed by its bilan or left by `abandon_step` first",
+                "a step is open: it is closed by its write summary (`written_in`) or left by `abandon_step` first",
             ),
             Self::VersionOutOfStep => f.write_str(
-                "the version is behind the current version of the world, or past the step open",
+                "the version is out of the step open, or of the boundary out of a step: the versions of a world never go back",
             ),
             Self::QueryRefused { ty, reason } => {
                 write!(f, "the query is refused (`{ty}`): {reason}")

@@ -17,7 +17,7 @@ use atomic_refcell::{AtomicRef, AtomicRefCell};
 use t3dd_alloc::{CacheAligned, MemoryAccount};
 use t3dd_reflect::{Reflect, Reflected};
 
-use crate::change::marks::ChunkMarks;
+use crate::change::marks::{ChunkMarks, WORD_ROWS, bit_rank};
 use crate::registry::ArchetypeId;
 use crate::registry::decl::BundleValue;
 use crate::registry::detached::value_from_source;
@@ -452,6 +452,9 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         if as_index(offset) != chunk.rows.len() {
             return Err(EcsError::NoSuchRow);
         }
+        if chunk.rows.is_empty() {
+            chunk.meta.marks.restart(version);
+        }
         chunk.rows.push(value);
         chunk.meta.marks.push(version);
         if switched {
@@ -489,6 +492,9 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
                 .get_mut();
             if as_index(place.offset) != chunk.rows.len() {
                 return Err(EcsError::NoSuchRow);
+            }
+            if chunk.rows.is_empty() {
+                chunk.meta.marks.restart(taken.version);
             }
             chunk.rows.push(taken.value);
             // The row keeps the version of its last change: moving it changes nothing of it.
@@ -610,11 +616,18 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         if !marks.changed_since(since) {
             return Ok(0);
         }
+        // The rows changed, 64 at a time by the words of the marks, as the filters find them.
+        let len = chunk.rows.len();
         let mut given = 0_u32;
-        for (offset, value) in chunk.rows.iter().enumerate() {
-            if marks.row_changed_since(offset, since) {
-                f(u32::try_from(offset).unwrap_or(u32::MAX), value);
-                given += 1;
+        for word in 0..len.div_ceil(WORD_ROWS) {
+            let mut bits = marks.word_changed_since(word, since, len);
+            while bits != 0 {
+                let offset = word * WORD_ROWS + bit_rank(bits);
+                bits &= bits - 1;
+                if let Some(value) = chunk.rows.get(offset) {
+                    f(u32::try_from(offset).unwrap_or(u32::MAX), value);
+                    given += 1;
+                }
             }
         }
         Ok(given)
@@ -796,6 +809,30 @@ mod tests {
         store.stage(BundleValue::Reflected(&MachineId(7)))?;
         store.push_staged(archetype, Row::from_raw(0), 1)?;
         // What is left goes back with the store.
+        drop(store);
+        assert_eq!(account.stats().blocks, 0);
+        assert_eq!(account.stats().reserved_bytes, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn the_marks_by_row_are_counted_with_their_chunk() -> Result<(), EcsError> {
+        let account = t3dd_alloc::declare_account("test.ecs.chunks.by_row")
+            .map_err(|_| EcsError::NoMemoryAccount)?;
+        let archetype = ArchetypeId(0);
+        let mut store = DenseStore::<MachineId>::new(false, true, account);
+        store.add_column(archetype, 6);
+        store.ensure_chunk(archetype, 0);
+        let table = store
+            .columns
+            .first()
+            .map_or(0, |column| u64::try_from(column.table_room()).unwrap_or(0));
+        // The rows and their offsets of 32 bits, one block, counted once.
+        assert_eq!(account.stats().blocks, 2);
+        assert_eq!(account.stats().reserved_bytes, 64 * 4 + 64 * 4 + table);
+        assert_eq!(store.release_chunk(archetype, 0), 64 * 4 + 64 * 4);
+        assert_eq!(account.stats().blocks, 1);
+        assert_eq!(account.stats().reserved_bytes, table);
         drop(store);
         assert_eq!(account.stats().blocks, 0);
         assert_eq!(account.stats().reserved_bytes, 0);
