@@ -4073,6 +4073,20 @@ change pas : elle n'a pas de cible, chaque crate choisit la sienne ; seul son co
 | 4 | précise l'amendement 14 point 2 : l'entrée remise à un port de fin (`CompletionPort::finish`) qui panique part avec lui ; le worker survit et le défaut est écrit au journal | §3.24 |
 | 5 | précise l'amendement 5 point 8 : un worker de la famille lente qui prendrait le dernier lot d'un nœud de frame le rend à l'étagère globale pour la famille rapide, seulement s'il existe un worker de frame ; un nœud compte ses blocs pas encore pris | §3.7 |
 
+**Amendement 16 (2026-11-24, validé par DEC-233)** : ce que le tour 2 de la relecture de L3 a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | précise l'amendement 15 point 3 : le compteur des exécutions closes n'avance que par `fetch_max` ; `wait` et `is_done` savent qu'une exécution est finie par ce seul compteur ; l'issue se lit sans que le worker qui l'écrit attende jamais un lecteur (deux places alternées selon la génération, ou un compteur de séquence) : aucun verrou qui tourne sur le chemin d'une image | §4 |
+| 2 | précise l'amendement 14 point 7 : un signal de jalon porte le pas de son exécution, et un signal périmé est jeté ; un signal dont la pose est refusée ne compte pas ; `EndRun` remet à zéro les nœuds qui n'ont pas fini | §3.7, §4 |
+| 3 | la liste d'attente des départs et suites quand toutes les files sont pleines est réservée à la création du participant et agrandie au repos ; pleine, la tâche reste en main et se repose après la suivante : jamais d'allocation pendant une image | §3.7 |
+| 4 | précise l'amendement 15 point 5 : un worker lent ne rend le dernier lot d'un nœud que si un worker de frame dort ou cherche ; sinon il l'exécute (pas de va-et-vient) | §3.7 |
+| 5 | remplace la seconde moitié de l'amendement 14 point 8 : le cache des graphes d'un participant est indexé par numéro d'emplacement (version et corps par case), agrandi au repos avec la table : une lecture par tâche, sans parcours ; le réglage `task.graph_cache_entries` est retiré du §9 et de `GraphConfig` | §3.7, §9 |
+| 6 | un départ armé (`run_graph_after`) dont la pose échoue reprend aussi la suite armée après lui, par une boucle : aucune exécution armée n'est laissée occupée | §3.7 |
+| 7 | une tâche fixée par la réserve (`spawn_fixed_to`) vers un thread parti rend `task.bound_thread_gone`, comme un nœud lié | §4 |
+| 8 | `GraphError::ExclusiveUnordered` et son code, que plus rien ne produit (amendement 14), sortent de l'interface et de la liste fermée ; `AccessSet::conflicts` sort s'il n'a pas d'appelant | §4, §9 |
+| 9 | une panique pendant la liaison (`bind`) est écrite au journal avec son message, puis rendue `task.bind_failed` ; la recherche d'un nœud du cycle se fait en temps linéaire (un prédécesseur retenu par nœud) | §3.8 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.

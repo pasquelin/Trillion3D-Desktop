@@ -4959,6 +4959,12 @@ statut et le bloc « Validation » ne changent pas.
 | 1 | `t3dd_base::NAME_MAX_BYTES: usize = 64`, à côté de `is_name_segment` : la longueur maximale d'un nom de la grammaire commune (`commandes.md` §9.3), à un seul endroit pour toutes les crates ; écrite par le lot `reglages-L1`, son premier usager, dans `t3dd_base/src/label.rs` (seule retouche hors de sa crate) | §3.1, §4 |
 | 2 | à trancher en P8b : avant toute source donnée par l'hôte, `WallClock::sample` rend l'époque marquée `given` comme une vraie date (amendement 21 point 1) ; un état distinct ou `utc()` qui rend `None` tant que rien n'est donné | §3.3 |
 
+**Amendement 23 (2026-11-24, validé par DEC-233)** : ce que la correction d'un test instable de `t3dd_project` a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | précise l'amendement 17 point 3 : une création qui finit efface son fichier verrou avant de le relâcher. Une création qui ouvre ce fichier au même instant pourrait tenir un verrou sur un fichier effacé pendant qu'une troisième en crée un neuf, ou être refusée par la copie passagère que reçoit un programme lancé à ce moment. Donc, une fois le verrou pris ou refusé, la création vérifie que le chemin désigne toujours le fichier qu'elle a ouvert, et recommence sinon (au plus `LOCK_REOPEN_TRIES` = 8 fois, constante gardée en dur au §9 : chaque reprise suppose qu'une autre création du même jeu a fini entre l'ouverture et la vérification ; huit d'affilée ne se voient pas en pratique). Unix : même appareil et même numéro de fichier (`std::os::unix::fs::MetadataExt`). Windows : le fichier verrou s'ouvre sans partage de suppression (`std::os::windows::fs::OpenOptionsExt::share_mode`), si bien qu'il ne peut pas être effacé tant qu'une autre création le tient ouvert ; la création qui finit relâche d'abord, puis efface, et si l'effacement est refusé le fichier reste à la création qui le tient. Aucun `unsafe` | §3.15, §9 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
