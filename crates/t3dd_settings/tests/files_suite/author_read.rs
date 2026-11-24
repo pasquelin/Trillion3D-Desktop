@@ -1,7 +1,9 @@
 //! Reading the files of the author, in TOML (`docs/design/reglages.md` §3.11): every form
 //! of a value, one error per wrong entry with its line and column, unknown names, platforms.
 
-use crate::common::{effective, errors_at, index, key, origin, own, project, registry, setting};
+use crate::common::{
+    effective, errors_at, index, key, origin, own, platform, project, registry, setting,
+};
 use t3dd_base::{ColorSpace, Rate};
 use t3dd_settings::file::parse_settings_file;
 use t3dd_settings::{
@@ -183,10 +185,10 @@ fn unknown_name_in_file_reported_with_line() {
     assert!(parsed.values.is_empty());
     assert_eq!(parsed.errors[0].code, codes::FILE_VERSION_TOO_NEW);
     // A section the layer does not hold.
-    let platform = "format = \"t3dd.settings.v1\"\n[platforms]\norder = []\n";
+    let session = "format = \"t3dd.settings.v1\"\n[platforms]\norder = []\n";
     let parsed = parse_settings_file(
-        platform,
-        origin(FileLayer::Session, "session.toml", platform),
+        session,
+        origin(FileLayer::Session, "session.toml", session),
         &index,
         &own(),
     );
@@ -212,12 +214,7 @@ os = "macos"
 "shadow.cascades" = { min = 2, max = 9 }
 "#;
     let index = index();
-    let parsed = parse_settings_file(
-        text,
-        origin(FileLayer::Platform(key("small")), "small.toml", text),
-        &index,
-        &own(),
-    );
+    let parsed = platform(text, &index);
     assert_eq!(
         parsed.conditions,
         [

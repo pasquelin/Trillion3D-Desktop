@@ -7,11 +7,12 @@ use t3dd_base::{
 use t3dd_collections::{ContentHash, NameId, intern};
 use t3dd_math::Vec3;
 use t3dd_reflect::Reflect;
-use t3dd_settings::file::{FileLimits, KeptEntries, parse_player_file};
+use t3dd_settings::file::{FileLimits, KeptEntries, parse_player_file, write_player_file};
 use t3dd_settings::{
-    Address, DeclIndex, FactView, FileError, FileLayer, FileOrigin, KeyedSetting, Lookup,
-    ParsedSettingsFile, RegistrySettings, SettingChoice, SettingKey, SettingList, SettingValue,
-    Settings, SettingsBuilder, SettingsRegistry, SourceEntry, SourceSnapshot, ValueOrigin,
+    Address, DeclIndex, EntryValue, FactView, FileError, FileLayer, FileOrigin, KeyedSetting,
+    Lookup, ParsedSettingsFile, PreparedSource, RegistrySettings, SettingChoice, SettingKey,
+    SettingList, SettingValue, Settings, SettingsBuilder, SettingsRegistry, SourceEntry,
+    SourceSnapshot, ValueOrigin, prepare_source,
 };
 
 /// What a shadow looks like at its edge.
@@ -215,23 +216,59 @@ pub fn origin(layer: FileLayer, path: &str, text: &str) -> FileOrigin {
 
 /// The file of the player `text`, read as the file of the user.
 pub fn player(text: &str, index: &DeclIndex) -> (ParsedSettingsFile, KeptEntries) {
+    player_within(text, index, &FileLimits::default())
+}
+
+/// The file of the player `text`, read as the file of the user within `limits`.
+pub fn player_within(
+    text: &str,
+    index: &DeclIndex,
+    limits: &FileLimits,
+) -> (ParsedSettingsFile, KeptEntries) {
     parse_player_file(
         text,
         origin(FileLayer::User, "user:settings.json", text),
         index,
         &own(),
-        &FileLimits::default(),
+        limits,
     )
+}
+
+/// What `parsed` applies, from an empty source, and the file of the player written again
+/// from it with `kept`.
+pub fn written_again(
+    index: &DeclIndex,
+    parsed: ParsedSettingsFile,
+    kept: &KeptEntries,
+) -> (PreparedSource, String) {
+    let prepared = prepare_source(&SourceSnapshot::default(), parsed);
+    let mut written = String::new();
+    if let Err(error) = write_player_file(index, &prepared.snapshot, kept, &mut written) {
+        panic!("the file is written: {error}");
+    }
+    (prepared, written)
+}
+
+/// The file of the author `text`, read as a file of `layer` at `path`.
+#[cfg(feature = "author-files")]
+fn author(layer: FileLayer, path: &str, text: &str, index: &DeclIndex) -> ParsedSettingsFile {
+    t3dd_settings::file::parse_settings_file(text, origin(layer, path, text), index, &own())
 }
 
 /// The file of the author `text`, read as the file of the project.
 #[cfg(feature = "author-files")]
 pub fn project(text: &str, index: &DeclIndex) -> ParsedSettingsFile {
-    t3dd_settings::file::parse_settings_file(
+    author(FileLayer::Project, "settings/project.toml", text, index)
+}
+
+/// The file of the author `text`, read as the file of the platform `small`.
+#[cfg(feature = "author-files")]
+pub fn platform(text: &str, index: &DeclIndex) -> ParsedSettingsFile {
+    author(
+        FileLayer::Platform(key("small")),
+        "settings/platforms/small.toml",
         text,
-        origin(FileLayer::Project, "settings/project.toml", text),
         index,
-        &own(),
     )
 }
 
@@ -290,7 +327,7 @@ pub fn snapshot(
         snapshot.values.push((
             key,
             SourceEntry {
-                value: t3dd_settings::EntryValue::Value(value.clone()),
+                value: EntryValue::Value(value.clone()),
                 origin: ValueOrigin::Code,
             },
         ));

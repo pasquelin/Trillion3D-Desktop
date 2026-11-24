@@ -2,13 +2,13 @@
 //! lot L3, second pass): the comments and the order of the author kept, one line per change,
 //! TOML 1.0 written, three versions merged by name of setting.
 
-use crate::common::{SCHEMA, index, key, origin, own, project, setting};
+use crate::common::{SCHEMA, index, key, platform, project, setting};
 use t3dd_base::Rate;
 use t3dd_settings::file::{
     FileEdit, FileSection, edit_settings_file, merge_conflicts, merge3, new_settings_file,
-    parse_settings_file, schema_directive,
+    schema_directive,
 };
-use t3dd_settings::{ConditionTest, EntryValue, FactValue, FileLayer, SettingValue};
+use t3dd_settings::{ConditionTest, EntryValue, FactValue, SettingValue};
 
 /// A file of the project as an author writes it.
 const AUTHOR: &str = r#"# The settings of the demo.
@@ -225,12 +225,7 @@ os = "linux"   # the laptops
 "shadow.cascades" = { max = 2 }
 "#
     );
-    let parsed = parse_settings_file(
-        &edited,
-        origin(FileLayer::Platform(key("small")), "small.toml", &edited),
-        &index,
-        &own(),
-    );
+    let parsed = platform(&edited, &index);
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
     assert_eq!(parsed.limits.len(), 2);
 }
@@ -355,16 +350,7 @@ fn author_file_written_is_toml_1_0() {
     let mut sorted = values.clone();
     sorted.sort_unstable();
     assert_eq!(values, sorted);
-    let parsed = parse_settings_file(
-        &written,
-        origin(
-            FileLayer::Platform(key("small")),
-            "settings/platforms/small.toml",
-            &written,
-        ),
-        &index,
-        &own(),
-    );
+    let parsed = platform(&written, &index);
     assert!(parsed.errors.is_empty(), "{:?}\n{written}", parsed.errors);
     assert_eq!(parsed.values.len(), 5);
     assert_eq!(parsed.limits.len(), 1);

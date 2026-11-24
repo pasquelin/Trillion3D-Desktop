@@ -5,11 +5,10 @@
 use t3dd_command::{MemoryStorage, StorageCalls, StoragePath, StorageRoot};
 use t3dd_settings::file::{
     FileLimits, KeptReason, migrate_player_file, read_command_line, set_aside_unreadable,
-    write_player_file,
 };
-use t3dd_settings::{EntryValue, SettingValue, SourceSnapshot, codes, prepare_source};
+use t3dd_settings::{EntryValue, SettingValue, codes};
 
-use crate::common::{errors_at, index, own, player};
+use crate::common::{errors_at, index, own, player, written_again};
 
 #[test]
 fn a_deep_object_outside_the_values_does_not_lose_the_file() {
@@ -65,11 +64,7 @@ fn a_number_out_of_range_refuses_its_entry_only() {
         ["1e400", "100000000000000000000", "-9223372036854775809"]
     );
     // Written back as they were.
-    let prepared = prepare_source(&SourceSnapshot::default(), parsed);
-    let mut written = String::new();
-    if let Err(error) = write_player_file(&index, &prepared.snapshot, &kept, &mut written) {
-        panic!("the file is written: {error}");
-    }
+    let (_, written) = written_again(&index, parsed, &kept);
     assert!(written.contains("\"shadow.distance\": 1e400"), "{written}");
 }
 
@@ -101,11 +96,7 @@ fn a_key_or_an_object_written_twice_is_kept_and_said() {
         kept.entries()[0].reason,
         KeptReason::Refused(codes::FILE_INVALID)
     );
-    let prepared = prepare_source(&SourceSnapshot::default(), parsed);
-    let mut written = String::new();
-    if let Err(error) = write_player_file(&index, &prepared.snapshot, &kept, &mut written) {
-        panic!("the file is written: {error}");
-    }
+    let (_, written) = written_again(&index, parsed, &kept);
     assert!(written.contains("\"shadow.cascades\": 5"), "{written}");
     assert!(written.contains("\"shadow.distance\": 80.0"), "{written}");
     // The migration reports what it drops of the second object.

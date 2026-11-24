@@ -2,16 +2,16 @@
 //! §3.11, §3.12, §14 lot L3); and no text, of either syntax, makes a reader panic.
 
 use crate::common::{
-    Draws, effective, errors_at, index, key, name, origin, own, player, registry, snapshot,
+    Draws, effective, errors_at, index, key, name, own, player, player_within, registry, snapshot,
+    written_again,
 };
 use t3dd_base::{ColorSpace, Rate};
 use t3dd_settings::file::{
-    FileLimits, KeptReason, SettingsFileFormat, parse_player_file, read_command_line,
-    settings_file_format, write_player_file,
+    FileLimits, KeptReason, SettingsFileFormat, read_command_line, settings_file_format,
+    write_player_file,
 };
 use t3dd_settings::{
-    Address, EntryValue, FileLayer, SettingType, SettingValue, SourceSnapshot, codes,
-    prepare_source,
+    Address, EntryValue, SettingType, SettingValue, SourceSnapshot, codes, prepare_source,
 };
 
 /// A valid file of the player.
@@ -127,19 +127,10 @@ fn player_file_depth_within_schema() {
             "]".repeat(depth)
         )
     };
-    let read = |text: &str, limits: &FileLimits| {
-        parse_player_file(
-            text,
-            origin(FileLayer::User, "user:settings.json", text),
-            &index,
-            &own(),
-            limits,
-        )
-    };
     // At the limit, the file reads: the value deeper than its setting is refused by the
     // reflection, alone, and kept; the rest applies.
     let text = nested(4);
-    let (parsed, kept) = read(&text, &limits);
+    let (parsed, kept) = player_within(&text, &index, &limits);
     assert!(!parsed.errors.is_empty());
     assert!(
         parsed
@@ -154,7 +145,7 @@ fn player_file_depth_within_schema() {
     assert_eq!(kept.entries().len(), 1);
     // One level past it, the reader stops at the bracket of too many.
     let text = nested(5);
-    let (parsed, _) = read(&text, &limits);
+    let (parsed, _) = player_within(&text, &index, &limits);
     let first_bracket = u32::try_from(text.find('[').unwrap_or_default()).unwrap_or(0) + 1;
     assert_eq!(
         errors_at(&parsed.errors),
@@ -163,7 +154,7 @@ fn player_file_depth_within_schema() {
     assert!(parsed.values.is_empty());
     // Whatever the text, with the limits by default: one error, no stack past them.
     let text = nested(100_000);
-    let (parsed, _) = read(&text, &FileLimits::default());
+    let (parsed, _) = player(&text, &index);
     assert_eq!(parsed.errors.len(), 1);
     assert_eq!(parsed.errors[0].code, codes::FILE_INVALID);
     // A file past its size is refused before it is read.
@@ -171,7 +162,7 @@ fn player_file_depth_within_schema() {
         max_bytes: 16,
         ..FileLimits::default()
     };
-    let (parsed, _) = read(&nested(1), &small);
+    let (parsed, _) = player_within(&nested(1), &index, &small);
     assert_eq!(parsed.errors.len(), 1);
     assert!(parsed.errors[0].message.contains("setting.file_max_bytes"));
 }
@@ -329,11 +320,7 @@ fn player_file_keeps_unapplied_entries() {
     );
     // Written again from what was applied: every entry kept as it was written, the former
     // name kept, the order of the registry.
-    let prepared = prepare_source(&SourceSnapshot::default(), parsed);
-    let mut written = String::new();
-    if let Err(error) = write_player_file(&index, &prepared.snapshot, &kept, &mut written) {
-        panic!("the file is written: {error}");
-    }
+    let (prepared, written) = written_again(&index, parsed, &kept);
     let expected = r#"{
   "format": "t3dd.settings.v1",
   "meta": {"game_version": "1.0.0"},

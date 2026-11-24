@@ -3,10 +3,12 @@
 //! the bounds are strict, every edit settles its conflicts, the migration repairs what it
 //! can and says it, the floats that are not finite are written by hand.
 
-use t3dd_settings::file::{FileEdit, FileSection, edit_settings_file, merge_conflicts, merge3};
-use t3dd_settings::{ConditionTest, EntryValue, FileLayer, SettingValue, codes};
+use t3dd_settings::file::{
+    FileEdit, FileSection, edit_settings_file, merge_conflicts, merge3, migrate_settings_file,
+};
+use t3dd_settings::{ConditionTest, EntryValue, FactValue, SettingValue, codes};
 
-use crate::common::{errors_at, index, key, origin, own, project, setting};
+use crate::common::{errors_at, index, key, platform, project, setting};
 
 /// The common version of the merges of profiles.
 const PROFILES_BASE: &str = r#"format = "t3dd.settings.v1"
@@ -169,12 +171,7 @@ fn bounds_with_an_unknown_key_or_auto_are_refused() {
 "shadow.cascades" = { min = 2, max = 9 }
 "shadow.distance" = { min = 2.0, most = 9.0 }
 "#;
-    let parsed = t3dd_settings::file::parse_settings_file(
-        text,
-        origin(FileLayer::Platform(key("small")), "small.toml", text),
-        &index,
-        &own(),
-    );
+    let parsed = platform(text, &index);
     assert_eq!(
         errors_at(&parsed.errors),
         [
@@ -234,7 +231,7 @@ fn every_edit_settles_its_conflicts() {
             "os",
             FileEdit::SetCondition {
                 fact: Box::from("os"),
-                test: ConditionTest::Equals(t3dd_settings::FactValue::Text(Box::from("linux"))),
+                test: ConditionTest::Equals(FactValue::Text(Box::from("linux"))),
             },
         ),
     ] {
@@ -256,7 +253,7 @@ fn migration_adds_the_format_and_renames_a_selector_table() {
 [profiles."render.shadow_tier".small]
 "shadow.cascades" = 1
 "#;
-    let migrated = t3dd_settings::file::migrate_settings_file(text, &index);
+    let migrated = migrate_settings_file(text, &index);
     let Ok((written, report)) = migrated else {
         panic!("the file migrates: {migrated:?}");
     };

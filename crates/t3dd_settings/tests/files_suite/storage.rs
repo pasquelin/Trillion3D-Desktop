@@ -11,10 +11,9 @@ use t3dd_settings::file::{
 };
 use t3dd_settings::{
     Address, DeclIndex, EntryValue, FileLayer, SettingValue, SourceSnapshot, UserProfileId, codes,
-    prepare_source,
 };
 
-use crate::common::{effective, index, key, own, registry, snapshot};
+use crate::common::{effective, index, key, own, registry, snapshot, written_again};
 
 /// How the tests write: copies kept, as for every file of the project and of the user.
 fn options() -> PersistOptions {
@@ -255,14 +254,7 @@ fn user_profile_file_round_trips() {
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
     // The profile comes in with its file: its value is its own.
     let mut registry = registry(Vec::new());
-    let prepared = prepare_source(&SourceSnapshot::default(), parsed);
-    let rewritten = {
-        let mut out = String::new();
-        if let Err(error) = write_player_file(&index, &prepared.snapshot, &kept, &mut out) {
-            panic!("the file is written again: {error}");
-        }
-        out
-    };
+    let (prepared, rewritten) = written_again(&index, parsed, &kept);
     // Written again from what was read: the same text.
     assert_eq!(rewritten, text);
     registry.user_born(profile, Some(prepared));
