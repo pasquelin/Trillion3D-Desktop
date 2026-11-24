@@ -2811,25 +2811,23 @@ fn a_detachment_moves_the_objects_added_and_allocates_nothing_once_warm() -> Out
 
 // ---- the second review of L3 (amendment 16) ----
 
-/// A step of the crate from version 1: the weight is the mass.
-static CRATE_WEIGHT_IS_MASS: &[t3dd_scene::migrate::MigrationStep] = t3dd_scene::scene_migrations! {
-    "test.crate": 1 => 2, "the weight is the mass",
-        ops: [RenameField { from: "weight", to: "mass" }],
-        fixture: ("weight = 1.0", "mass = 1.0");
-};
-
-/// A step of another type.
-static OTHER_STEP: &[t3dd_scene::migrate::MigrationStep] = t3dd_scene::scene_migrations! {
-    "test.other": 1 => 2, "a count renamed",
-        ops: [RenameField { from: "n", to: "count" }],
-        fixture: ("n = 1", "count = 1");
-};
-
 /// The types and the migration steps are known by their stamps: two freezes never share one,
 /// a registry changes its own at each declaration; a registry put in place of another, of as
 /// many steps, reads every value again (amendment 16 point 1).
 #[test]
 fn the_decoded_values_follow_the_stamps_of_the_types_and_the_steps() -> Outcome {
+    // A step of the crate from version 1: the weight is the mass.
+    static CRATE_WEIGHT_IS_MASS: &[t3dd_scene::migrate::MigrationStep] = t3dd_scene::scene_migrations! {
+        "test.crate": 1 => 2, "the weight is the mass",
+            ops: [RenameField { from: "weight", to: "mass" }],
+            fixture: ("weight = 1.0", "mass = 1.0");
+    };
+    // A step of another type.
+    static OTHER_STEP: &[t3dd_scene::migrate::MigrationStep] = t3dd_scene::scene_migrations! {
+        "test.other": 1 => 2, "a count renamed",
+            ops: [RenameField { from: "n", to: "count" }],
+            fixture: ("n = 1", "count = 1");
+    };
     let first = types()?;
     let second = types()?;
     assert_ne!(first.stamp(), second.stamp(), "two freezes, two stamps");

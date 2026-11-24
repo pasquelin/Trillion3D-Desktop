@@ -59,13 +59,6 @@ pub struct ResolveContext<'a> {
     pub expanded: &'a [StableId],
 }
 
-/// Whether a document holds objects added under objects of compositions: not learnt yet.
-const WAITS_UNKNOWN: u8 = 0;
-/// It does.
-const WAITS_YES: u8 = 1;
-/// It does not.
-const WAITS_NO: u8 = 2;
-
 /// A document walked under a chain of instances.
 #[derive(Clone, Copy, Debug)]
 struct Scope {
@@ -213,8 +206,8 @@ pub struct Resolver {
     /// The scopes whose inclusions are being made.
     scope_work: Vec<u32>,
     /// By document of the resolution: whether its roots hold objects added under objects of
-    /// compositions (`WAITS_YES`, `WAITS_NO`), learnt once per resolution.
-    document_waits: Vec<u8>,
+    /// compositions, `None` until learnt, once per resolution.
+    document_waits: Vec<Option<bool>>,
     /// The buffer of the documents met, kept empty between two resolutions.
     spare_documents: Vec<&'static ()>,
 }
@@ -783,13 +776,14 @@ impl<'a> Walk<'_, 'a> {
                 let chain = chains
                     .get(at.chain.0 as usize..at.chain.1 as usize)
                     .unwrap_or_default();
-                let id = final_id(chain, origin);
                 let length = chain.len();
+                // Its final identity, made only when an object waits at some depth.
+                let mut id = None;
                 for depth in 0..=length {
                     if self.waits_at(depth) {
+                        let id = *id.get_or_insert_with(|| final_id(chain, origin));
                         let key = waiting_key(chain, depth, origin, id);
-                        let held = Release::Hold(hidden.parent);
-                        self.take_waiting(key, held, length);
+                        self.take_waiting(key, Release::Hold(hidden.parent), length);
                     }
                 }
                 for child in document.children(Some(slot)) {
@@ -917,7 +911,7 @@ impl<'a> Walk<'_, 'a> {
         work.clear();
         work.push(at);
         let mut made = Ok(());
-        while let Some(from) = work.pop() {
+        'work: while let Some(from) = work.pop() {
             let (Some(scope), Some(document)) = (self.scope(from), self.document_of(from)) else {
                 continue;
             };
@@ -926,11 +920,8 @@ impl<'a> Walk<'_, 'a> {
             for (key, _) in includes(document.head()) {
                 if let Err(error) = self.include(from, key) {
                     made = Err(error);
-                    break;
+                    break 'work;
                 }
-            }
-            if made.is_err() {
-                break;
             }
             let end = to_index(self.resolver.scopes.len());
             if let Some(scope) = self.resolver.scopes.get_mut(from as usize) {
@@ -959,13 +950,8 @@ impl<'a> Walk<'_, 'a> {
     /// already goes under it at once.
     fn list_waiting(&mut self, at: u32, scope: Scope, document: &Document) {
         // Most documents add nothing under compositions: learnt once per resolution.
-        let known = self
-            .resolver
-            .document_waits
-            .get(scope.document as usize)
-            .copied()
-            .unwrap_or(WAITS_UNKNOWN);
-        if known == WAITS_NO {
+        let known = self.resolver.document_waits.get(scope.document as usize);
+        if known == Some(&Some(false)) {
             return;
         }
         let mut any = false;
@@ -1009,10 +995,10 @@ impl<'a> Walk<'_, 'a> {
         }
         let waits = &mut self.resolver.document_waits;
         if waits.len() <= scope.document as usize {
-            waits.resize(scope.document as usize + 1, WAITS_UNKNOWN);
+            waits.resize(scope.document as usize + 1, None);
         }
         if let Some(known) = waits.get_mut(scope.document as usize) {
-            *known = if any { WAITS_YES } else { WAITS_NO };
+            *known = Some(any);
         }
     }
 

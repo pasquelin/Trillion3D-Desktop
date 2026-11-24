@@ -8,18 +8,18 @@
 //! (`DetachPlan::apply`), it inserts the copies under the instance, with what their origins
 //! hold by syntax; moves under them, after their copied children and in their order, the
 //! objects the document added under objects of the composition; gives the references of the
-//! other objects of the document to the copies; and takes away the keys of composition of the
-//! instance. Everything it changed goes into a `Detached` the step of an undo owns, and
-//! `Detached::revert` gives the document back its bytes (amendment 14 point 1, amendment 15
-//! points 4 and 6).
+//! other objects of the document, and of the overrides of its other instances, to the copies;
+//! and takes away the keys of composition of the instance. Everything it changed goes into a
+//! `Detached` the step of an undo owns, and `Detached::revert` gives the document back its
+//! bytes (amendment 14 point 1, amendment 15 points 4 and 6).
+
+use core::fmt::Write as _;
 
 use t3dd_base::{HasErrorCode, IdSource, RawHandle, StableId};
 use t3dd_collections::FastMap;
 use t3dd_ecs::{ComponentKey, FrozenTypes};
 
 use crate::compose::ComposeError;
-use core::fmt::Write as _;
-
 use crate::compose::overrides::{OverrideKind, OverrideState};
 use crate::compose::resolution::{AddedEntry, CompositionSources, Resolution, ValueScratch};
 use crate::document::{
@@ -163,8 +163,8 @@ impl DetachPlan {
         // A deferred object of the composition: not projected, not copied. One the document
         // added is moved, not copied: it need not be loaded (amendment 16 point 6).
         for (&deferred, &parent) in resolution.deferred.iter().zip(&resolution.deferred_parents) {
-            let own = || resolution.added.iter().any(|added| added.id == deferred);
-            if under(id_at(parent)) && !own() {
+            if under(id_at(parent)) && !resolution.added.iter().any(|added| added.id == deferred)
+            {
                 return Err(ComposeError::DetachDeferred(deferred));
             }
         }
@@ -178,8 +178,8 @@ impl DetachPlan {
         }
         // An object under a copy that is neither copied nor the document's to move: one a
         // document included adds there (amendment 16 point 6).
+        let copied = |id: StableId| self.copies.contains_key(&id);
         for (rank, object) in resolution.objects().enumerate() {
-            let copied = |id: StableId| self.copies.contains_key(&id);
             if copied(object.id()) || !object.parent().is_some_and(copied) {
                 continue;
             }
@@ -470,21 +470,15 @@ impl Detached {
         // The keys of before, the first one of an object winning: those of the objects put
         // back, then those renewed, in the order renewed; the copies renewed are gone.
         self.order_keys.clear();
-        for moved in &self.moved {
-            let (Some(slot), Some(key)) = (
-                document.find(moved.id),
-                self.moved_text
-                    .get(moved.order.0 as usize..moved.order.1 as usize),
-            ) else {
-                continue;
-            };
-            self.order_keys.push(slot, key);
-        }
-        for &(id, (start, end)) in &self.renewed {
-            let (Some(slot), Some(key)) = (
-                document.find(id),
-                self.renewed_text.get(start as usize..end as usize),
-            ) else {
+        let moved = self.moved.iter().map(|moved| (moved.id, &self.moved_text, moved.order));
+        let renewed = self
+            .renewed
+            .iter()
+            .map(|&(id, range)| (id, &self.renewed_text, range));
+        for (id, text, (start, end)) in moved.chain(renewed) {
+            let (Some(slot), Some(key)) =
+                (document.find(id), text.get(start as usize..end as usize))
+            else {
                 continue;
             };
             self.order_keys.push(slot, key);
