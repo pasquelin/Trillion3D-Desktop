@@ -365,7 +365,8 @@ const REGISTRY_SETTINGS: &[SettingDecl] = &[
         takes_effect: TakesEffect::Build {
             reason: "the reader of the files of the author is compiled in or left out",
         },
-        sources: SourceSet::of(&[Source::Project]),
+        // Fixed by the build: no file gives it a value.
+        sources: SourceSet::NONE,
         ..registry_setting(
             "setting.author_files",
             &[0],

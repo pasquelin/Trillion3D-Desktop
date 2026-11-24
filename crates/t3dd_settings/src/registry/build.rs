@@ -423,7 +423,7 @@ impl SettingsBuilder {
 }
 
 /// Nanoseconds in a millisecond.
-pub(super) const NS_PER_MS: u64 = 1_000_000;
+pub(crate) const NS_PER_MS: u64 = 1_000_000;
 
 /// Checks one declaration against the rules the derivation enforces; a declaration written by
 /// hand goes through them too.
@@ -443,7 +443,9 @@ fn check_declaration(
     {
         return Err(SettingsError::MachineUnstated(name));
     }
-    if !setting.sources.has_writable_source() {
+    // A setting fixed by the build is in no file: it needs no source a file writes.
+    let built = matches!(setting.takes_effect, TakesEffect::Build { .. });
+    if !built && !setting.sources.has_writable_source() {
         return Err(SettingsError::NoSource(name));
     }
     if setting.sources.contains(Source::Scene) && setting.scope != Scope::Track {

@@ -19,8 +19,8 @@ use t3dd_command::{
 use crate::address::{Address, UserProfileId, split_address};
 use crate::commands::declared::{FILE_SET, FileSettings};
 use crate::commands::topics::{
-    FACT_CHANGED, FILE_CHANGED, PENDING_CHANGED, PendingState, SETTING_CHANGED, Words, fact_words,
-    file_words, pending_words, setting_changed_words,
+    EventTarget, FACT_CHANGED, FILE_CHANGED, PENDING_CHANGED, PendingState, SETTING_CHANGED, Words,
+    fact_words, file_words, pending_words, setting_changed_words,
 };
 use crate::decl::Source;
 use crate::registry::publish::{PublishTarget, SettingsVersion, TrackDelta};
@@ -28,13 +28,10 @@ use crate::registry::types::{
     ClearWhat, ReplyOutcome, SettingTarget, SettingsBatch, SettingsEntry, SettingsReply,
     VersionOut, WriteStatus,
 };
-use crate::registry::{ProfileCompiler, SettingsRegistry};
+use crate::registry::{NS_PER_MS, ProfileCompiler, SettingsRegistry};
 
 /// The command that writes the file of the player or of one of its profiles.
 const USER_SAVE: &str = "setting.user.save";
-
-/// Nanoseconds in a millisecond.
-const NS_PER_MS: u64 = 1_000_000;
 
 /// A file of the player to write: the file of the user (`profile` empty) or that of one user
 /// profile, `setting.user_save_delay_ms` after the last change of its values.
@@ -75,7 +72,10 @@ pub struct SettingsService {
     posed: Vec<UserProfileId>,
     /// The values that began or ended to wait, taken from the registry at the end of each
     /// entry.
-    waits: Vec<(crate::index::SettingKey, bool, crate::decl::ReloadTarget)>,
+    waits: Vec<crate::registry::Wait>,
+    /// The last world, output or profile an event named, with its word: a name is hashed
+    /// once for a run of events about it.
+    last_place: Option<(PublishTarget, u64)>,
     /// The sets the last pass changed, as S3 took them: the output of the pass is emptied.
     changed_sets: Vec<usize>,
     /// The events of the pass besides `setting.changed`, emitted with it at its close.
@@ -100,6 +100,7 @@ impl SettingsService {
             users: Vec::new(),
             posed: Vec::new(),
             waits: Vec::new(),
+            last_place: None,
             changed_sets: Vec::new(),
             events: Vec::new(),
             listened: Listened::default(),
@@ -187,8 +188,8 @@ impl SettingsService {
     }
 
     /// Node S2: applies the entry of a command in the pass and answers it at once. A write of
-    /// the user source marks the file of its profile to write, even when the value stays: the
-    /// entry is new.
+    /// the user source marks the file of its profile to write when it poses something new,
+    /// even when the effective value stays (the entry is new: the person chose it).
     pub fn apply(&mut self, invocation: u64, entry: SettingsEntry) -> ReplyOutcome {
         self.open_pass();
         let user = user_target(&entry);
@@ -210,8 +211,10 @@ impl SettingsService {
         let outcome = self.registry.apply_entry(invocation, entry, &mut self.out);
         match &outcome {
             ReplyOutcome::Written(Ok(written))
-                if matches!(written.status, WriteStatus::Done | WriteStatus::Unchanged)
-                    && !written.dry_run =>
+                if !written.dry_run
+                    && (written.status == WriteStatus::Done
+                        || (written.status == WriteStatus::Unchanged
+                            && self.registry.wrote_new_entry())) =>
             {
                 if let Some(profiles) = user {
                     self.mark_users(profiles);
@@ -226,7 +229,7 @@ impl SettingsService {
                 if let Some(target) = reload {
                     self.note(
                         self.listened.pending,
-                        pending_words(None, PendingState::Ended, target, *applied),
+                        pending_words((None, 0), PendingState::Ended, target, *applied),
                     );
                 }
             }
@@ -250,17 +253,23 @@ impl SettingsService {
 
     /// The end of node S2: the one version of the pass, if anything changed, which the code of
     /// the service batch deposits in the dated queue of each track; `setting.changed` and the
-    /// other events of the pass go to their subscribers. `None` when no pass is open.
+    /// other events of the pass go to their subscribers. `None` when no pass is open; the
+    /// waits a context removed outside a pass ended are said all the same.
     pub fn close_pass(&mut self, commands: &Registry) -> Option<SettingsVersion> {
-        if !self.open {
-            return None;
-        }
+        let was_open = self.open;
         self.open = false;
-        let version = self.registry.close_pass(&mut self.out);
+        let version = if was_open {
+            self.registry.close_pass(&mut self.out)
+        } else {
+            None
+        };
         self.take_posed();
         self.take_waits();
-        if let Some(topic) = self.listened.changed {
-            for event in &self.out.events {
+        if was_open && let Some(topic) = self.listened.changed {
+            for at in 0..self.out.events.len() {
+                let place = self.out.events[at].target;
+                let word = place_word(&mut self.last_place, place);
+                let event = &self.out.events[at];
                 let track = match event.target {
                     Some(PublishTarget::Track(track)) => track,
                     _ => MAIN_TRACK,
@@ -270,7 +279,7 @@ impl SettingsService {
                     track,
                     TickIndex(0),
                     InvocationId::NONE,
-                    setting_changed_words(event),
+                    setting_changed_words(event, word),
                 );
             }
         }
@@ -444,13 +453,14 @@ impl SettingsService {
         self.registry.take_waits(&mut self.waits);
         let topic = self.listened.pending;
         for at in 0..self.waits.len() {
-            let (key, waits, target) = self.waits[at];
+            let (key, place, waits, target) = self.waits[at];
             let state = if waits {
                 PendingState::Waiting
             } else {
                 PendingState::Ended
             };
-            self.note(topic, pending_words(Some(key), state, target, 1));
+            let word = place_word(&mut self.last_place, place);
+            self.note(topic, pending_words((Some(key), word), state, target, 1));
         }
         self.waits.clear();
     }
@@ -485,6 +495,22 @@ impl SettingsService {
             .and_then(|set| value_as::<FileSettings>(set))
             .unwrap_or(&self.defaults)
     }
+}
+
+/// The word of the world, output or profile `place` (`EventTarget::word`): the name of the last
+/// one named, kept in `last`, is not hashed again.
+fn place_word(last: &mut Option<(PublishTarget, u64)>, place: Option<PublishTarget>) -> u64 {
+    let Some(place) = place else {
+        return 0;
+    };
+    if let Some((held, word)) = *last
+        && held == place
+    {
+        return word;
+    }
+    let word = EventTarget::word(Some(EventTarget::of(place)));
+    *last = Some((place, word));
+    word
 }
 
 /// The files of the player an entry of the user source writes to.

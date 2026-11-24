@@ -36,7 +36,9 @@ use crate::source::{
 };
 use crate::value::SettingValue;
 
+pub(crate) use build::NS_PER_MS;
 pub use build::{CommandLineSetting, FreezeReport, SettingsBuilder, SettingsError};
+pub(crate) use engine::Wait;
 use kind::SettingKind;
 use profiles::ProfileBook;
 use publish::{PublishTarget, PublishedCopies, TrackDelta};
@@ -171,6 +173,9 @@ pub(crate) struct Context {
     pub(crate) references: Vec<(usize, Box<dyn SettingSetValue>)>,
     /// Its buffer in the version being built.
     pub(crate) delta: Option<usize>,
+    /// The count of common changes of the passes its copies hold (`Pass::common_changes`):
+    /// equal, they hold every common value, and a check in the context catches up nothing.
+    pub(crate) seen: u64,
 }
 
 impl Context {

@@ -50,16 +50,14 @@ project fixed a value.
 The author's files are TOML, one key per line, the full name of each setting in quotes:
 
 ```toml
-#:schema ../.t3dd/schema/settings.schema.json
 format = "t3dd.settings.v1"
 
 [values]
 "setting.strict_files" = true
 ```
 
-The first line names the schema of the settings, `.t3dd/schema/settings.schema.json` in the
-project: a TOML editor that reads that line colours, completes and checks the file as you type.
-An unknown name, or a value of the wrong kind or out of its bounds, is reported with its line
+A file the engine writes starts with a comment that names the schema of the settings: a TOML
+editor that reads that line colours, completes and checks the file as you type. An unknown name, or a value of the wrong kind or out of its bounds, is reported with its line
 and column; with `setting.strict_files` on (in the CI), it stops the start.
 
 The player's file is JSON, so that a shipped game does not carry a TOML reader. It is written
@@ -127,7 +125,7 @@ of the registry itself. Each module adds its own.
 | `setting.user_file` | text | rule on `os.user_config_dir` | — | global | project, session | author | restart of the program |
 | `setting.user_save_delay_ms` | integer 0 to 60000 | `500` | ms | global | project, user, session | player | next step |
 
-- `setting.author_files`: Whether this build reads and edits the files of the author, in TOML. Off in a shipped game, which reads only its cooked table and the file of the player. Why this default: measured.
+- `setting.author_files`: Whether this build reads and edits the files of the author, in TOML. Off in a shipped game, which reads only its cooked table and the file of the player. Why this default: the value the benchmarks of the engine found best.
 - `setting.delta_capacity`: The fields of a version a buffer of one world holds without growing. Why this default: a first choice, to be measured.
 - `setting.dev_user_dir`: The folder, in the user's storage, that holds one user file per project for a development host, never inside the project. Empty when the system has no configuration folder. Why this default: it follows the machine (`os.user_config_dir`): outside the project, one file per project.
 - `setting.event_values`: Whether `setting.changed` carries the former and the new value of a scalar. Why this default: a client that follows the changes need not read each value again.

@@ -21,23 +21,23 @@ use t3dd_settings::{
     SettingValue, SettingsBuilder, SettingsRegistry, Shape, TakesEffect, codes, synthetic_machines,
 };
 
-/// Whether `value`, of `kind`, lies within `range`; `None` for a kind and a range that do not
-/// go together, which the check reports instead of passing over it.
+/// Whether `value`, of `kind`, lies within `range`, as the registry bounds it: a float of 32
+/// bits or the lane of a vector against the range narrowed to what such a float holds, a
+/// number of another kind than its bounds by its value, the empty value only for an optional
+/// setting. `None` for a value no bounds apply to, which the check reports instead of passing
+/// over it.
 fn within(value: &SettingValue, kind: SettingKind, range: NumericRange) -> Option<bool> {
-    match (value, range) {
-        // An optional setting left empty holds nothing to bound.
-        (SettingValue::Empty, _) => Some(true),
-        (SettingValue::Signed(value), NumericRange::Signed { min, max }) => {
-            Some((min..=max).contains(value))
-        }
-        (SettingValue::Unsigned(value), NumericRange::Unsigned { min, max }) => {
-            Some((min..=max).contains(value))
-        }
-        (SettingValue::Float(value), NumericRange::Float { min, max }) => {
-            Some((min..=max).contains(value))
-        }
+    let range = match kind.scalar {
+        ScalarKind::Float { bits: 32 } | ScalarKind::Vector { .. } => range.narrowed_to_f32(),
+        _ => range,
+    };
+    match value {
+        SettingValue::Empty => Some(kind.shape == Shape::Optional),
+        SettingValue::Signed(value) => Some(range.contains_signed(*value)),
+        SettingValue::Unsigned(value) => Some(range.contains_unsigned(*value)),
+        SettingValue::Float(value) => Some(range.contains_float(*value)),
         // The lanes a vector uses, each within the bounds.
-        (SettingValue::Vector(lanes), NumericRange::Float { min, max }) => {
+        SettingValue::Vector(lanes) => {
             let ScalarKind::Vector { lanes: used } = kind.scalar else {
                 return None;
             };
@@ -45,10 +45,10 @@ fn within(value: &SettingValue, kind: SettingKind, range: NumericRange) -> Optio
                 lanes
                     .iter()
                     .take(usize::from(used))
-                    .all(|lane| (min..=max).contains(&f64::from(*lane))),
+                    .all(|lane| range.contains_float(f64::from(*lane))),
             )
         }
-        (SettingValue::List(items), range) => {
+        SettingValue::List(items) => {
             let item = SettingKind {
                 shape: Shape::One,
                 ..kind
@@ -107,7 +107,9 @@ fn declaration_lacks(registry: &SettingsRegistry, key: SettingKey) -> Vec<&'stat
     {
         lacks.push("a group of one segment, or `group = none`");
     }
-    if !decl.sources.has_writable_source() {
+    // A setting fixed by the build is in no file: it has no source to write.
+    let built = matches!(decl.takes_effect, TakesEffect::Build { .. });
+    if !built && !decl.sources.has_writable_source() {
         lacks.push("a source besides its default");
     }
     let reason = match decl.takes_effect {
@@ -155,7 +157,7 @@ fn default_lacks(registry: &SettingsRegistry, key: SettingKey) -> Vec<&'static s
 }
 
 #[test]
-#[ignore = "run by the settings-coverage step, by hand until it exists"]
+#[ignore = "run by the settings-coverage step"]
 fn settings_coverage() {
     let mut incomplete = BTreeSet::new();
     let mut checked = BTreeSet::new();
@@ -266,7 +268,37 @@ fn coverage_reads_every_kind() {
         within(&SettingValue::Unsigned(9), unsigned, range),
         Some(false)
     );
-    assert_eq!(within(&SettingValue::Float(2.0), unsigned, range), None);
+    // A number of another kind than its bounds, by its value, as the registry reads it.
+    assert_eq!(
+        within(&SettingValue::Float(2.0), unsigned, range),
+        Some(true)
+    );
+    assert_eq!(
+        within(&SettingValue::Float(9.0), unsigned, range),
+        Some(false)
+    );
+    assert_eq!(
+        within(&SettingValue::Text(Box::from("2")), unsigned, range),
+        None
+    );
+    // The empty value only for an optional setting.
+    assert_eq!(within(&SettingValue::Empty, unsigned, range), Some(false));
+    let optional = SettingKind {
+        shape: Shape::Optional,
+        ..unsigned
+    };
+    assert_eq!(within(&SettingValue::Empty, optional, range), Some(true));
+    // A float of 32 bits against the bounds as such a float holds them: the value of 0.1 in
+    // 32 bits lies past 0.1 in 64.
+    let narrow = SettingKind {
+        scalar: ScalarKind::Float { bits: 32 },
+        shape: Shape::One,
+    };
+    let tenth = NumericRange::Float { min: 0.0, max: 0.1 };
+    assert_eq!(
+        within(&SettingValue::Float(f64::from(0.1_f32)), narrow, tenth),
+        Some(true)
+    );
     let vector = SettingKind {
         scalar: ScalarKind::Vector { lanes: 3 },
         shape: Shape::One,

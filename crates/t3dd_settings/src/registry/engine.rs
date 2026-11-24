@@ -15,9 +15,9 @@ use crate::decl::{
 };
 use crate::fact::{FactSet, FactValue, known_fact, name_matches};
 use crate::index::{Lookup, SettingKey};
-use crate::registry::build::NS_PER_MS;
+use crate::registry::NS_PER_MS;
 use crate::registry::kind::{KindRefusal, Shape};
-use crate::registry::publish::{PublishedCopies, SettingsVersion, TrackDelta};
+use crate::registry::publish::{PublishTarget, PublishedCopies, SettingsVersion, TrackDelta};
 use crate::registry::types::{
     Cause, ClearOutcome, ClearRequest, ClearWhat, FactsOutcome, Note, Position, ReadRequest,
     Refusal, ReplyOutcome, SettingChanged, SettingTarget, SettingsBatch, SettingsEntry,
@@ -58,8 +58,65 @@ pub(crate) struct Pass {
     /// written.
     users_posed: Vec<UserProfileId>,
     /// The values that began to wait for the reload of their target (`true`) or ended to wait
-    /// without it (`false`), in the order of the pass: `setting.pending.changed`.
-    waits: Vec<(SettingKey, bool, ReloadTarget)>,
+    /// without it (`false`), with the world, output or profile that waits, in their order:
+    /// `setting.pending.changed`. Kept until taken, from one pass to the next: the end of a
+    /// wait said outside a pass (a context removed) is not lost.
+    waits: Vec<Wait>,
+    /// The count of the changes of common values, over every pass: a copy of a context that
+    /// saw the same count holds every common value already.
+    common_changes: u64,
+    /// Whether the last write posed an entry its source did not hold (a new entry, or a new
+    /// value): the file of the player then has something new to write.
+    entry_changed: bool,
+}
+
+/// A value that began (`true`) or ended (`false`) to wait for the reload of its target, with
+/// the world, output or profile that waits (`None` for the common value).
+pub(crate) type Wait = (SettingKey, Option<PublishTarget>, bool, ReloadTarget);
+
+/// Whether a value at `position` follows its rule, so the facts of the platform: its derived
+/// default, or `"auto"` from a source the person does not write (the project, a platform
+/// file). What the person or the session chose is theirs, never posed for them.
+fn follows_rule(position: Position) -> bool {
+    match position {
+        Position::Default { derived } => derived,
+        Position::Direct { auto, source, .. } => {
+            auto && !matches!(source, Source::User | Source::Session)
+        }
+        _ => false,
+    }
+}
+
+/// What becomes of the wait of a value whose effective value changed: the decision of
+/// `settle_running`, which `tried` reads too.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum WaitAfter {
+    /// Nothing waits: the new value runs.
+    Runs,
+    /// The wait ends: the new value runs at once.
+    Ends,
+    /// The wait ends: the new value is the one that runs already.
+    Back,
+    /// The value still waits, for the target it waited for.
+    Keeps,
+    /// The value begins to wait for this target.
+    Begins(ReloadTarget),
+}
+
+/// The wait after a change of the effective value to `after`: `target` is the moment the new
+/// value waits for, `held` the value that waits already, if one does.
+fn wait_after(
+    target: Option<ReloadTarget>,
+    held: Option<&Pending>,
+    after: &SettingValue,
+) -> WaitAfter {
+    match (target, held) {
+        (None, None) => WaitAfter::Runs,
+        (None, Some(_)) => WaitAfter::Ends,
+        (Some(_), Some(held)) if held.running == *after => WaitAfter::Back,
+        (Some(_), Some(_)) => WaitAfter::Keeps,
+        (Some(target), None) => WaitAfter::Begins(target),
+    }
 }
 
 impl SettingsRegistry {
@@ -102,8 +159,8 @@ impl SettingsRegistry {
         self.pass.subscribed = subscribed;
         self.pass.number = None;
         self.pass.born.clear();
-        // What the former pass said and nobody took is not carried over.
-        self.pass.waits.clear();
+        // The profiles posed and not taken by the former pass are not carried over; the waits
+        // are, until the service takes them (an end said by a context removed outside a pass).
         self.pass.users_posed.clear();
         self.mature_facts(now, subscribed, out);
         self.drain(Cause::Imposed, 0, subscribed, out);
@@ -123,6 +180,12 @@ impl SettingsRegistry {
             self.open_pass(self.pass.now, false, out);
         }
         let (now, subscribed) = (self.pass.now, self.pass.subscribed);
+        // Values imposed or released since the last entry apply first, under their own cause:
+        // never under the call of an entry that does not touch them.
+        if self.dirty {
+            self.drain(Cause::Imposed, 0, subscribed, out);
+            self.dirty = false;
+        }
         let mut outcome = match entry {
             SettingsEntry::Write(request) => {
                 ReplyOutcome::Written(self.apply_write(request, invocation, subscribed, out))
@@ -218,8 +281,14 @@ impl SettingsRegistry {
 
     /// Moves into `into` the values that began (`true`) or ended (`false`) to wait for the
     /// reload of their target since the last call; a reload that applies them says it apart.
-    pub(crate) fn take_waits(&mut self, into: &mut Vec<(SettingKey, bool, ReloadTarget)>) {
+    pub(crate) fn take_waits(&mut self, into: &mut Vec<Wait>) {
         into.append(&mut self.pass.waits);
+    }
+
+    /// Whether the last write posed an entry its source did not hold: a new entry, or a new
+    /// value. An `Unchanged` write of the user source that did not saves nothing new.
+    pub(crate) fn wrote_new_entry(&self) -> bool {
+        self.pass.entry_changed
     }
 
     /// Whether values imposed or released by an authority wait for a pass.
@@ -339,7 +408,7 @@ impl SettingsRegistry {
     ) -> Result<(), Refusal> {
         let plan = self.check_plan(key, value, direct)?;
         let check = self.sets.get(plan.set).and_then(|state| state.decl.check);
-        self.catch_up_copy(plan.set, ctx);
+        self.catch_up_copy(ctx);
         let reference = self
             .reference_mut(plan.set, ctx)
             .ok_or(Refusal::WrongType {
@@ -654,11 +723,12 @@ impl SettingsRegistry {
                 .pending
                 .iter()
                 .find(|pending| pending.key == key && pending.ctx == ctx);
-            match (self.effect_for(key, ctx, Some(after.position)), held) {
-                (None, _) => Some(None),
-                (Some(_), Some(held)) if held.running == after.value => Some(None),
-                (Some(_), Some(held)) => Some(Some((held.target, held.running.clone()))),
-                (Some(target), None) => now.map(|now| Some((target, now.value.clone()))),
+            let target = self.effect_for(key, ctx, Some(after.position));
+            match (wait_after(target, held, &after.value), held) {
+                (WaitAfter::Runs | WaitAfter::Ends | WaitAfter::Back, _) => Some(None),
+                (WaitAfter::Keeps, Some(held)) => Some(Some((held.target, held.running.clone()))),
+                (WaitAfter::Keeps, None) => Some(None),
+                (WaitAfter::Begins(target), _) => now.map(|now| Some((target, now.value.clone()))),
             }
         } else {
             None
@@ -773,6 +843,8 @@ impl SettingsRegistry {
         // comes after every key it reads, so nothing marks it again behind it.
         let before = self.resolved_at(key, ctx).map(|held| held.changes);
         let former = self.pose(key, ctx, source, Some(entry));
+        self.pass.entry_changed = former.as_ref().map(|former| &former.value)
+            != self.entry_in(key, ctx, source).map(|posed| &posed.value);
         release_entry(former, out);
         self.mark_for(key, ctx);
         self.drain(Cause::Write, invocation, subscribed, out);
@@ -842,6 +914,17 @@ impl SettingsRegistry {
             value: after.value,
             version: None,
             dry_run: false,
+        }
+    }
+
+    /// The entry `source` holds for `key` in `ctx`, where `pose` puts it.
+    fn entry_in(&self, key: SettingKey, ctx: Ctx, source: Source) -> Option<&SourceEntry> {
+        match (source, ctx) {
+            (Source::Session, Ctx::Common) => self.session.get(key.index())?.as_ref(),
+            (Source::User, Ctx::Common) => self.user.get(key.index())?.as_ref(),
+            (Source::Session, _) => sorted_get(&self.context(ctx)?.session, key),
+            (Source::User, Ctx::User(_)) => self.context(ctx)?.own.get(key),
+            _ => None,
         }
     }
 
@@ -1754,43 +1837,44 @@ impl SettingsRegistry {
         previous: SettingValue,
         out: &mut VersionOut,
     ) {
-        let position = self.resolved_at(key, ctx).map(|held| held.position);
-        let target = self.effect_for(key, ctx, position);
+        let Some(after) = self.resolved_at(key, ctx) else {
+            release(previous, out);
+            return;
+        };
+        let target = self.effect_for(key, ctx, Some(after.position));
         let held = self
             .pending
             .iter()
             .position(|pending| pending.key == key && pending.ctx == ctx);
-        match (target, held) {
-            (None, Some(at)) => {
+        let decided = wait_after(
+            target,
+            held.and_then(|at| self.pending.get(at)),
+            &after.value,
+        );
+        let place = self.context(ctx).map(Context::target);
+        match (decided, held) {
+            (WaitAfter::Ends | WaitAfter::Back, Some(at)) => {
                 let pending = self.pending.swap_remove(at);
-                self.pass.waits.push((key, false, pending.target));
+                self.pass.waits.push((key, place, false, pending.target));
                 release(pending.running, out);
                 release(previous, out);
-                self.touch(key, ctx);
-            }
-            (None, None) => {
-                release(previous, out);
-                self.touch(key, ctx);
-            }
-            (Some(_), Some(at)) => {
-                let back = self
-                    .resolved_at(key, ctx)
-                    .is_some_and(|held| held.value == self.pending[at].running);
-                if back {
-                    let pending = self.pending.swap_remove(at);
-                    self.pass.waits.push((key, false, pending.target));
-                    release(pending.running, out);
+                if decided == WaitAfter::Ends {
+                    self.touch(key, ctx);
                 }
-                release(previous, out);
             }
-            (Some(target), None) => {
-                self.pass.waits.push((key, true, target));
+            (WaitAfter::Begins(target), _) => {
+                self.pass.waits.push((key, place, true, target));
                 self.pending.push(Pending {
                     key,
                     ctx,
                     running: previous,
                     target,
                 });
+            }
+            (WaitAfter::Keeps, _) => release(previous, out),
+            (WaitAfter::Runs | WaitAfter::Ends | WaitAfter::Back, _) => {
+                release(previous, out);
+                self.touch(key, ctx);
             }
         }
     }
@@ -1835,6 +1919,9 @@ impl SettingsRegistry {
     /// its former entry empties, and every context takes it once.
     fn touch(&mut self, key: SettingKey, ctx: Ctx) {
         self.settle_reference(key, ctx);
+        if self.ctx_for(key, ctx) == Ctx::Common {
+            self.pass.common_changes += 1;
+        }
         let Some(held) = self.resolved_at_mut(key, ctx) else {
             return;
         };
@@ -1909,13 +1996,12 @@ impl SettingsRegistry {
         }
     }
 
-    /// Writes into the copy the context `ctx` holds of `set` the common values of the set the
-    /// pass changed so far: a check in the context sees the earlier entries of the pass, as a
-    /// check on the common reference does. Nothing when the pass changed nothing.
-    fn catch_up_copy(&mut self, set: usize, ctx: Ctx) {
-        if self.touched.is_empty() {
-            return;
-        }
+    /// Writes into the copies the context `ctx` holds the common values the pass changed
+    /// since they last caught up: a check in the context sees the earlier entries of the pass,
+    /// as a check on the common reference does. Nothing when no common value changed since:
+    /// a run of writes in a context catches up once.
+    fn catch_up_copy(&mut self, ctx: Ctx) {
+        let changes = self.pass.common_changes;
         let Self {
             touched,
             settings,
@@ -1933,21 +2019,21 @@ impl SettingsRegistry {
             Ctx::Output(at) => (outputs, Scope::Output, at),
             Ctx::User(at) => (users, Scope::User, at),
         };
-        let Some(copy) = contexts.get_mut(at).and_then(|context| {
-            context
-                .references
-                .iter_mut()
-                .find(|(held, _)| *held == set)
-                .map(|(_, reference)| &mut **reference)
-        }) else {
+        let Some(context) = contexts.get_mut(at) else {
             return;
         };
-        catch_up(
-            copy,
-            (set, scope),
-            (touched, settings, pending, common),
-            leaving,
-        );
+        if context.seen == changes {
+            return;
+        }
+        context.seen = changes;
+        for (set, copy) in &mut context.references {
+            catch_up(
+                &mut **copy,
+                (*set, scope),
+                (touched, settings, pending, common),
+                leaving,
+            );
+        }
     }
 
     /// Whether the context `ctx` was born in the pass after the value listed at `entry` was
@@ -2000,12 +2086,15 @@ impl SettingsRegistry {
                 );
             }
         }
+        let changes = self.pass.common_changes;
         for context in self
             .tracks
             .iter_mut()
             .chain(self.outputs.iter_mut())
             .chain(self.users.iter_mut())
         {
+            // Every copy holds every common value of the pass now.
+            context.seen = changes;
             if let Some(at) = context.delta.take()
                 && let Some(tick) = context.apply_at.take()
                 && let Some(delta) = deltas.get_mut(at)
@@ -2108,6 +2197,7 @@ impl SettingsRegistry {
         (set, field, key_slot): (usize, FieldIndex, Option<u32>),
         value: &SettingValue,
     ) {
+        let changes = self.pass.common_changes;
         let Self {
             tracks,
             outputs,
@@ -2121,8 +2211,10 @@ impl SettingsRegistry {
             Ctx::User(at) => users.get_mut(at),
             Ctx::Common => None,
         };
-        if let Some((_, copy)) =
-            context.and_then(|context| context.references.iter_mut().find(|(held, _)| *held == set))
+        // A context that caught up with every common change holds the value already.
+        if let Some((_, copy)) = context
+            .filter(|context| context.seen != changes)
+            .and_then(|context| context.references.iter_mut().find(|(held, _)| *held == set))
         {
             let written = put_at(&mut **copy, field, key_slot, value, leaving);
             debug_assert!(written.is_ok(), "a running value fits its field");
@@ -2203,8 +2295,8 @@ impl SettingsRegistry {
     /// A world is removed: its entries and values go.
     pub fn track_removed(&mut self, track: TrackId) {
         if let Some(Ctx::Track(at)) = self.track_ctx(track) {
-            self.tracks.remove(at);
-            self.forget_context(Ctx::Track(at));
+            let gone = self.tracks.remove(at);
+            self.forget_context(Ctx::Track(at), gone.target());
         }
     }
 
@@ -2223,8 +2315,8 @@ impl SettingsRegistry {
     /// An output stage is removed.
     pub fn output_removed(&mut self, name: NameKey) {
         if let Some(Ctx::Output(at)) = self.context_of(Address::Output(name)) {
-            self.outputs.remove(at);
-            self.forget_context(Ctx::Output(at));
+            let gone = self.outputs.remove(at);
+            self.forget_context(Ctx::Output(at), gone.target());
         }
     }
 
@@ -2325,7 +2417,7 @@ impl SettingsRegistry {
             }
             let Some(value) = self
                 .resolved_at(key, ctx)
-                .filter(|held| held.position == Position::Default { derived: true })
+                .filter(|held| follows_rule(held.position))
                 .map(|held| held.value.clone())
             else {
                 continue;
@@ -2348,8 +2440,8 @@ impl SettingsRegistry {
     /// A user profile goes.
     pub fn user_removed(&mut self, id: UserProfileId) {
         if let Some(Ctx::User(at)) = self.context_of(Address::User(id)) {
-            self.users.remove(at);
-            self.forget_context(Ctx::User(at));
+            let gone = self.users.remove(at);
+            self.forget_context(Ctx::User(at), gone.target());
         }
     }
 
@@ -2381,6 +2473,8 @@ impl SettingsRegistry {
             apply_at: None,
             references,
             delta: None,
+            // Its copies are made from the common references: they hold every common value.
+            seen: self.pass.common_changes,
         };
         let ctx = match scope {
             Scope::Track => {
@@ -2436,15 +2530,24 @@ impl SettingsRegistry {
         copies_for(self, ctx)
     }
 
-    /// Forgets a context removed: its waiting values go, the contexts after it move down.
-    fn forget_context(&mut self, gone: Ctx) {
+    /// Forgets a context removed, which was `place`: its waiting values go and their waits end
+    /// (`setting.pending.changed`), the contexts after it move down.
+    fn forget_context(&mut self, gone: Ctx, place: PublishTarget) {
         let shift = |ctx: Ctx| match (ctx, gone) {
             (Ctx::Track(at), Ctx::Track(removed)) if at > removed => Ctx::Track(at - 1),
             (Ctx::Output(at), Ctx::Output(removed)) if at > removed => Ctx::Output(at - 1),
             (Ctx::User(at), Ctx::User(removed)) if at > removed => Ctx::User(at - 1),
             (other, _) => other,
         };
-        self.pending.retain(|pending| pending.ctx != gone);
+        // Each wait of the context gone ends with it, and says so.
+        let waits = &mut self.pass.waits;
+        self.pending.retain(|pending| {
+            let kept = pending.ctx != gone;
+            if !kept {
+                waits.push((pending.key, Some(place), false, pending.target));
+            }
+            kept
+        });
         for pending in &mut self.pending {
             pending.ctx = shift(pending.ctx);
         }

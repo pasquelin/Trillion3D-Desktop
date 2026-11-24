@@ -11,9 +11,9 @@ use t3dd_reflect::Reflect;
 use t3dd_settings::commands::{SettingsCatalog, declare_sets};
 use t3dd_settings::file::{FORMAT, FileLimits, parse_player_file};
 use t3dd_settings::{
-    FactView, FileLayer, FileOrigin, KeyedSetting, Lookup, SettingChoice, SettingList,
-    SettingTarget, SettingValue, Settings, SettingsBuilder, SettingsRegistry, Source,
-    SourceSnapshot, WriteRequest, prepare_source,
+    FactView, FileLayer, FileOrigin, KeyedSetting, Lookup, ScalarKind, SettingChoice, SettingKey,
+    SettingList, SettingTarget, SettingValue, Settings, SettingsBuilder, SettingsRegistry, Shape,
+    Source, SourceSnapshot, WriteRequest, prepare_source,
 };
 
 /// How a test edge is drawn.
@@ -58,7 +58,7 @@ pub struct ProbeSettings {
 
     /// A distance.
     #[reflect(range(0.5..=100.0), unit = "m")]
-    #[setting(default = 10.0, machine = none, origin = "reasoning: a test",
+    #[setting(default = 10.0, machine = none, origin = "trillion3d: docs/references/rendu.md §4",
               sources = "project, session", writer = author)]
     pub distance: f32,
 
@@ -229,7 +229,7 @@ fn toml_text(value: &Value) -> Option<String> {
 /// one function of every path. In a profile: read in a file of the project, then compiled. In
 /// a limit: read in a platform file. `None` when the value has no form in that file.
 fn validation_accepts(
-    registry: &SettingsRegistry,
+    (registry, compiler): (&SettingsRegistry, &mut t3dd_settings::ProfileCompiler),
     name: &str,
     value: &Value,
     place: Place,
@@ -264,9 +264,7 @@ fn validation_accepts(
                 return Some(false);
             }
             let mut prepared = prepare_source(&SourceSnapshot::default(), parsed);
-            registry
-                .profile_compiler()
-                .compile(&mut prepared, registry.registry_settings());
+            compiler.compile(&mut prepared, registry.registry_settings());
             return Some(
                 prepared
                     .shape
@@ -275,12 +273,6 @@ fn validation_accepts(
             );
         }
         Place::Limit => {
-            // The reader of a platform file does not bound the value of one key in a limit
-            // (the bounds lie on the list of the keys): the schema, which bounds it, is not
-            // compared there.
-            if index.key_slot(key).is_some() {
-                return None;
-            }
             let text = format!(
                 "format = \"{FORMAT}\"\n\n[limits]\n{quoted} = {{ min = {} }}\n",
                 toml_text(value)?
@@ -511,45 +503,46 @@ fn schema_matches_validation() {
         let Some(defs) = schema.get("$defs").and_then(Value::as_object) else {
             panic!("the schema has its definitions");
         };
-        // The settings a free profile of the probe sets, and those a limit bounds.
-        let members: Vec<&String> = defs
-            .get("profile:probe.extra")
-            .and_then(|profile| profile.get("properties"))
-            .and_then(Value::as_object)
-            .map(|members| {
-                members
-                    .keys()
-                    .filter(|name| !matches!(name.as_str(), "extends" | "after"))
-                    .collect()
-            })
-            .unwrap_or_default();
-        assert_eq!(probe, !members.is_empty());
-        let limited = schema["properties"]["limits"]["properties"]
-            .as_object()
-            .map(|limits| limits.keys().cloned().collect::<Vec<_>>())
-            .unwrap_or_default();
+        // Every setting of the registry, never the list the schema gives: a setting the schema
+        // forgot is compared all the same. The free profile of the probe sets any setting of
+        // the project; a limit bounds a number.
+        let index = registry.decl_index();
+        let mut compiler = registry.profile_compiler();
         let mut wrong = Vec::new();
         let mut compared = [0_usize; 3];
-        for (name, setting) in defs {
-            if name.starts_with("profile:") {
+        let mut members = 0_usize;
+        for key in (0..index.len()).filter_map(|at| u32::try_from(at).ok().map(SettingKey)) {
+            let (Some(decl), Some(kind)) = (index.decl(key), registry.kind(key)) else {
                 continue;
-            }
-            let selector = schema["properties"]["select"]["properties"]
-                .get(name)
-                .is_some();
+            };
+            let name = index.name(key);
+            let Some(setting) = defs.get(name) else {
+                wrong.push(format!("{name}: no definition in the schema"));
+                continue;
+            };
+            let selector = decl.selects.is_some();
+            let member = !selector && decl.sources.contains(Source::Project);
+            members += usize::from(member);
+            let numeric = kind.shape == Shape::One
+                && matches!(
+                    kind.scalar,
+                    ScalarKind::Int { .. } | ScalarKind::Float { .. }
+                );
             let mut values = Vec::new();
             samples(setting, caps, &mut values);
             let places = [
                 (Place::Values, true),
-                (Place::Profile, members.contains(&name)),
-                (Place::Limit, limited.contains(name)),
+                (Place::Profile, probe && member),
+                (Place::Limit, numeric),
             ];
             for (rank, (place, there)) in places.into_iter().enumerate() {
                 if !there {
                     continue;
                 }
                 for value in &values {
-                    let Some(validated) = validation_accepts(&registry, name, value, place) else {
+                    let Some(validated) =
+                        validation_accepts((&registry, &mut compiler), name, value, place)
+                    else {
                         continue;
                     };
                     compared[rank] += 1;
@@ -563,6 +556,7 @@ fn schema_matches_validation() {
                 }
             }
         }
+        assert!(members > 0);
         assert!(compared[0] > 100, "{compared:?} values compared");
         if probe && cfg!(feature = "author-files") {
             assert!(
@@ -659,7 +653,7 @@ fn manual_matches_schema() {
 
 /// A file of the author as JSON, for the validator.
 #[cfg(feature = "author-files")]
-fn toml_as_json(text: &str) -> Value {
+fn toml_as_json(text: &str) -> Option<Value> {
     fn value_json(value: &toml_edit::Value) -> Value {
         match value {
             toml_edit::Value::String(text) => Value::from(text.value().as_str()),
@@ -701,19 +695,25 @@ fn toml_as_json(text: &str) -> Value {
             ),
         }
     }
-    match text.parse::<toml_edit::DocumentMut>() {
-        Ok(document) => item_json(document.as_item()),
-        Err(error) => panic!("a file of the author is TOML: {error}"),
-    }
+    text.parse::<toml_edit::DocumentMut>()
+        .ok()
+        .map(|document| item_json(document.as_item()))
 }
 
-/// The files of settings of the repository, with their text: the `.toml` and `.json` files git
-/// follows whose root names the format.
-fn shipped_files(folder: &std::path::Path, out: &mut Vec<(std::path::PathBuf, String)>) {
+/// The files of settings of the repository, read: those git follows under a folder
+/// `settings/` (the files of a project), `.toml` or `.json`, whose root names the format. A
+/// file that is not TOML or JSON is no file of settings: left aside, never a panic.
+fn shipped_files(folder: &std::path::Path, out: &mut Vec<(std::path::PathBuf, Value)>) {
     let listed = std::process::Command::new("git")
         .arg("-C")
         .arg(folder)
-        .args(["ls-files", "-z", "--", "*.toml", "*.json"])
+        .args([
+            "ls-files",
+            "-z",
+            "--",
+            ":(glob)**/settings/**/*.toml",
+            ":(glob)**/settings/**/*.json",
+        ])
         .output();
     let listed = match listed {
         Ok(listed) if listed.status.success() => listed.stdout,
@@ -728,19 +728,19 @@ fn shipped_files(folder: &std::path::Path, out: &mut Vec<(std::path::PathBuf, St
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
-        // A file of settings names its format at its root: read whole, never by a line.
-        let root_format = if path
+        let json = path
             .extension()
-            .is_some_and(|extension| extension == "json")
-        {
-            serde_json::from_str::<Value>(&text)
-                .ok()
-                .and_then(|document| document.get("format").cloned())
+            .is_some_and(|extension| extension == "json");
+        let document = if json {
+            serde_json::from_str::<Value>(&text).ok()
         } else {
-            shipped_author_file(&text).and_then(|document| document.get("format").cloned())
+            shipped_author_file(&text)
         };
-        if root_format == Some(json!(FORMAT)) {
-            out.push((path, text));
+        // A file of settings names its format at its root.
+        if let Some(document) = document
+            && document.get("format") == Some(&json!(FORMAT))
+        {
+            out.push((path, document));
         }
     }
 }
@@ -791,7 +791,10 @@ fn written_author_file(index: &t3dd_settings::DeclIndex) -> Option<(String, Valu
             Err(error) => panic!("the file is written: {error}"),
         };
     assert!(author.starts_with("#:schema "));
-    Some(("a new file of the author".to_owned(), toml_as_json(&author)))
+    match toml_as_json(&author) {
+        Some(document) => Some(("a new file of the author".to_owned(), document)),
+        None => panic!("the file of the author written is TOML:\n{author}"),
+    }
 }
 
 /// Without the files of the author, none is written.
@@ -803,7 +806,7 @@ fn written_author_file(_index: &t3dd_settings::DeclIndex) -> Option<(String, Val
 /// A file of the author shipped, as JSON; `None` in a build without them.
 #[cfg(feature = "author-files")]
 fn shipped_author_file(text: &str) -> Option<Value> {
-    Some(toml_as_json(text))
+    toml_as_json(text)
 }
 
 /// Without the files of the author, a shipped one is not read.
@@ -864,21 +867,7 @@ fn schema_file_validates_all_shipped_files() {
     // Every file of settings the repository ships.
     let mut shipped = Vec::new();
     shipped_files(&repository(), &mut shipped);
-    for (path, text) in shipped {
-        let document = if path
-            .extension()
-            .is_some_and(|extension| extension == "toml")
-        {
-            let Some(document) = shipped_author_file(&text) else {
-                continue;
-            };
-            document
-        } else {
-            match serde_json::from_str(&text) {
-                Ok(document) => document,
-                Err(error) => panic!("{}: {error}", path.display()),
-            }
-        };
+    for (path, document) in shipped {
         written.push((path.display().to_string(), document));
     }
     for (what, document) in &written {
@@ -981,10 +970,19 @@ fn every_setting_of_the_schema_has_its_texts() {
             .and_then(|choices| choices.first())
             .filter(|_| setting.get("x-t3dd-default") == Some(&json!("auto")))
             .unwrap_or(setting);
-        let numeric = matches!(
-            inner.get("type").and_then(Value::as_str),
-            Some("integer" | "number")
-        ) || inner.get("x-t3dd-kind").and_then(Value::as_str) == Some("rate");
+        // A number alone, optional (`anyOf [number, null]`) or in a list, or a rate.
+        let numeric_type = |schema: &Value| {
+            matches!(
+                schema.get("type").and_then(Value::as_str),
+                Some("integer" | "number")
+            ) || schema.get("x-t3dd-kind").and_then(Value::as_str) == Some("rate")
+        };
+        let numeric = numeric_type(inner)
+            || inner
+                .get("anyOf")
+                .and_then(Value::as_array)
+                .is_some_and(|choices| choices.iter().any(numeric_type))
+            || inner.get("items").is_some_and(numeric_type);
         let unit = setting
             .get("x-t3dd-unit")
             .or_else(|| inner.get("x-t3dd-unit"));
@@ -1050,4 +1048,46 @@ fn schema_has_its_domains_and_selectors() {
             .is_none()
     );
     assert!(schema.get("x-t3dd-profiles").is_none());
+}
+
+/// A value per key out of its bounds in `[limits]` is refused at the reading, at its place,
+/// as the schema refuses it.
+#[cfg(feature = "author-files")]
+#[test]
+fn limit_of_a_key_is_bounded_at_the_reading() {
+    let registry = registry(HostProfile::Development, true);
+    let text = format!("format = \"{FORMAT}\"\n\n[limits]\n\"probe.level.sun\" = {{ min = 7 }}\n");
+    let platform = match NameKey::new("probe") {
+        Ok(platform) => platform,
+        Err(error) => panic!("probe is a key: {error:?}"),
+    };
+    let parsed = t3dd_settings::file::parse_settings_file(
+        &text,
+        FileOrigin {
+            layer: FileLayer::Platform(platform),
+            path: Box::from("settings/platforms/probe.toml"),
+            content: ContentHash::of(text.as_bytes()),
+        },
+        registry.decl_index(),
+        registry.registry_settings(),
+    );
+    assert!(parsed.limits.is_empty());
+    let [error] = parsed.errors.as_slice() else {
+        panic!("one error: {:?}", parsed.errors);
+    };
+    assert_eq!(error.code, t3dd_settings::codes::OUT_OF_RANGE);
+    assert_eq!(error.at.line, 4);
+}
+
+/// The page of the manual names no document of work: a default taken from the web engine, or
+/// measured, says so in words a person reads.
+#[test]
+fn manual_names_no_document_of_work() {
+    let catalog = SettingsCatalog::freeze(&registry(HostProfile::Development, true));
+    let page = t3dd_settings::commands::settings_manual(&catalog);
+    assert!(
+        !page.contains("docs/") && !page.contains("bench/"),
+        "a path in the manual:\n{page}"
+    );
+    assert!(page.contains("`probe.distance`: A distance. Why this default: chosen from the experience of the web engine."));
 }

@@ -115,7 +115,7 @@ impl EventTarget {
     }
 
     /// The word of the target; 0 for a common value.
-    fn word(target: Option<Self>) -> u64 {
+    pub(crate) fn word(target: Option<Self>) -> u64 {
         match target {
             None => 0,
             Some(Self::Track(track)) => (1 << TARGET_SHIFT) | u64::from(track.to_raw()),
@@ -189,8 +189,9 @@ const CAUSES: [Cause; 6] = [
     Cause::Imposed,
 ];
 
-/// The words of `event`.
-pub(crate) fn setting_changed_words(event: &SettingChanged) -> Words {
+/// The words of `event`, with the word of its target (`EventTarget::word`), made once per
+/// target by the caller.
+pub(crate) fn setting_changed_words(event: &SettingChanged, target: u64) -> Words {
     let cause = CAUSES
         .iter()
         .position(|cause| *cause == event.cause)
@@ -206,7 +207,6 @@ pub(crate) fn setting_changed_words(event: &SettingChanged) -> Words {
         | (u64::try_from(source).unwrap_or_default() << SOURCE_SHIFT)
         | (u64::from(old_tag) << OLD_SHIFT)
         | (u64::from(new_tag) << NEW_SHIFT);
-    let target = EventTarget::word(event.target.map(EventTarget::of));
     [head, event.version, event.invocation, old, new, target]
 }
 
@@ -250,9 +250,10 @@ pub(crate) enum PendingState {
 }
 
 /// The words of `setting.pending.changed`: the setting (none when a reload ends the wait of
-/// several), the state, the kind of the target and the count of values.
+/// several), the state, the kind of the target, the count of values, and the world, output
+/// or profile that waits (`EventTarget::word`, 0 for the common value or a reload).
 pub(crate) fn pending_words(
-    key: Option<SettingKey>,
+    (key, place): (Option<SettingKey>, u64),
     state: PendingState,
     target: ReloadTarget,
     count: u32,
@@ -268,9 +269,43 @@ pub(crate) fn pending_words(
         state as u64,
         target,
         u64::from(count),
-        0,
+        place,
         0,
     ]
+}
+
+/// `setting.pending.changed`, read back from its words.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PendingChangedEvent {
+    /// The setting; `None` when a reload ends the wait of several.
+    pub key: Option<SettingKey>,
+    /// Whether the wait ended (`false`: it began).
+    pub ended: bool,
+    /// The count of values: 1 for one setting, those a reload applies otherwise.
+    pub count: u32,
+    /// The world, output or profile that waits; `None` for the common value or a reload.
+    pub target: Option<EventTarget>,
+}
+
+impl PendingChangedEvent {
+    /// The event of `words`; `None` for words of another topic.
+    pub fn from_words(words: &[u64]) -> Option<Self> {
+        let [key, state, _, count, place, _] = *words else {
+            return None;
+        };
+        Some(Self {
+            key: (key != u64::MAX)
+                .then(|| u32::try_from(key).ok().map(SettingKey))
+                .flatten(),
+            ended: match state {
+                0 => false,
+                1 => true,
+                _ => return None,
+            },
+            count: u32::try_from(count).ok()?,
+            target: EventTarget::of_word(place),
+        })
+    }
 }
 
 /// The words of `setting.file.changed`: the source of the file, the first eight bytes of the

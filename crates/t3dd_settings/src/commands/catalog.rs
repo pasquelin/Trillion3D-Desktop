@@ -797,9 +797,10 @@ fn unit_text(unit: &str) -> &str {
     }
 }
 
-/// Why a default is what it is, for a person, from the origin the declaration gives: a
-/// default still to be measured, or measured, says so without naming the work behind it; the
-/// other origins are an explanation already.
+/// Why a default is what it is, for a person, from the origin the declaration gives. A default
+/// still to be measured, measured, or taken from the web engine says so without naming the
+/// work behind it; the other origins are an explanation already, but never a path of a
+/// document of work, which a person has not.
 fn origin_phrase(origin: &str) -> String {
     let (kind, text) = origin.split_once(": ").unwrap_or(("", origin));
     let sentence = |text: &str| {
@@ -810,15 +811,36 @@ fn origin_phrase(origin: &str) -> String {
             format!("{text}.")
         }
     };
+    let said = |text: &str, otherwise: &str| {
+        if names_work(text) || text.trim().is_empty() {
+            String::from(otherwise)
+        } else {
+            sentence(text)
+        }
+    };
     match kind {
         "to_measure" => String::from("a first choice, to be measured."),
-        "measure" => String::from("measured."),
+        "measure" => String::from("the value the benchmarks of the engine found best."),
+        "trillion3d" => String::from("chosen from the experience of the web engine."),
         "fact" => match text.split_once(": ") {
-            Some((fact, why)) => format!("it follows the machine (`{fact}`): {}", sentence(why)),
+            Some((fact, why)) if !names_work(why) => {
+                format!("it follows the machine (`{fact}`): {}", sentence(why))
+            }
+            Some((fact, _)) => format!("it follows the machine (`{fact}`)."),
             None => format!("it follows the machine (`{}`).", text.trim()),
         },
-        _ => sentence(text),
+        "standard" => said(text, "a standard value."),
+        _ => said(text, "a reasoned choice."),
     }
+}
+
+/// Whether `text` names a document of work: a path of the repository or of a file.
+fn names_work(text: &str) -> bool {
+    text.split_whitespace().any(|word| {
+        let word = word.trim_matches(|letter: char| !letter.is_alphanumeric());
+        word.contains('/')
+            && (word.starts_with("docs") || word.starts_with("bench") || word.contains('.'))
+    })
 }
 
 /// A list of texts, comma separated, each between two `mark`: a backtick for names as code,
