@@ -43,7 +43,11 @@ fn write(storage: &MemoryStorage, path: &StoragePath, text: &str) {
 
 /// Reads the text at `path`.
 fn read(storage: &MemoryStorage, path: &StoragePath) -> SettingsText {
-    match read_settings_text(&mut StorageCalls::immediate(storage), path) {
+    match read_settings_text(
+        &mut StorageCalls::immediate(storage),
+        path,
+        &FileLimits::default(),
+    ) {
         Ok(Some(read)) => read,
         other => panic!("{path} is read: {other:?}"),
     }
@@ -198,7 +202,11 @@ fn settings_round_trip_on_memory_storage() {
         Ok(())
     );
     assert_eq!(
-        read_settings_text(&mut StorageCalls::immediate(&storage), &absent),
+        read_settings_text(
+            &mut StorageCalls::immediate(&storage),
+            &absent,
+            &FileLimits::default()
+        ),
         Ok(None)
     );
     // Read absent, then made by another program: a conflict.
@@ -357,7 +365,11 @@ fn unreadable_user_file_is_set_aside() {
     if let Err(error) = storage.write(place.file(), b"{\n \xff}") {
         panic!("the file is written: {error:?}");
     }
-    let refused = read_settings_text(&mut StorageCalls::immediate(&storage), place.file());
+    let refused = read_settings_text(
+        &mut StorageCalls::immediate(&storage),
+        place.file(),
+        &FileLimits::default(),
+    );
     assert!(
         refused.is_err_and(|error| error.code() == codes::FILE_INVALID
             && error.to_string().contains("line 2, column 2"))

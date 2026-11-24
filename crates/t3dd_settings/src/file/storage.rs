@@ -14,7 +14,7 @@ use t3dd_command::{StorageCalls, StoragePath, StorageRoot};
 
 use crate::address::UserProfileId;
 use crate::codes;
-use crate::file::{LineIndex, SettingsFileError};
+use crate::file::{FileLimits, LineIndex, SettingsFileError, newer_format_in};
 use crate::source::{FileError, FileLayer, FileOrigin, FilePosition};
 
 /// The name of the file of the user: JSON (`prep-reglages-formats`, rule 2).
@@ -82,19 +82,30 @@ pub struct SettingsText {
 }
 
 /// Reads the file `path` as text; `None` when it does not exist. Off the frame: a background
-/// task, or the start of the host.
+/// task, or the start of the host. A file past `limits.max_bytes` is refused once read, before
+/// its hash and its UTF-8; a file of a newer engine stays known as such
+/// (`SettingsFileError::VersionTooNew`), so that it is never set aside nor written over.
 pub fn read_settings_text(
     storage: &mut StorageCalls<'_>,
     path: &StoragePath,
+    limits: &FileLimits,
 ) -> Result<Option<SettingsText>, SettingsFileError> {
     let bytes = match storage.read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.not_found => return Ok(None),
         Err(error) => return Err(SettingsFileError::Storage(error)),
     };
+    if let Some(error) = limits.too_big(bytes.len()) {
+        return Err(if newer_format_in(&bytes) {
+            SettingsFileError::VersionTooNew
+        } else {
+            SettingsFileError::Invalid(error)
+        });
+    }
     let content = ContentHash::of(&bytes);
     match String::from_utf8(bytes) {
         Ok(text) => Ok(Some(SettingsText { text, content })),
+        Err(error) if newer_format_in(error.as_bytes()) => Err(SettingsFileError::VersionTooNew),
         Err(error) => {
             // The place of the first wrong byte, from the valid text before it: no copy.
             let valid = error.utf8_error().valid_up_to();

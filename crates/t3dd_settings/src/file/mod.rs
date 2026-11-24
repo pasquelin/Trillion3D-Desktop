@@ -169,7 +169,9 @@ pub struct FileLimits {
     /// The most objects and lists nested in a file. The depth of each value is the
     /// reflection's to check, against its setting.
     pub max_depth: usize,
-    /// The most bytes of a file.
+    /// The most bytes of a file. Checked once the file is read, before its hash, its UTF-8 and
+    /// its parse: what it spares is the parse, its tokens and the index of its lines. The
+    /// storage reads a file whole, so a file past it still costs its size in memory, once.
     pub max_bytes: usize,
 }
 
@@ -177,7 +179,7 @@ impl Default for FileLimits {
     /// `max_depth`: standard, the depth `serde_json` accepts by default, 128, which the
     /// commands read their arguments with; `max_bytes`: reasoning, a file of the player holds
     /// some hundreds of settings, tens of kibibytes; 16 MiB is past any file of settings, and
-    /// keeps a background task from reading a file without end.
+    /// keeps a background task from parsing a file without end.
     fn default() -> Self {
         Self {
             max_depth: 128,
@@ -187,16 +189,15 @@ impl Default for FileLimits {
 }
 
 impl FileLimits {
-    /// The error of `text` when it is past `max_bytes`, at its start: given before its lines
-    /// are counted, so that a text past the limit costs nothing more.
-    fn too_big(&self, text: &str) -> Option<FileError> {
-        (text.len() > self.max_bytes).then(|| FileError {
+    /// The error of a text of `length` bytes when it is past `max_bytes`, at its start: given
+    /// before its lines are counted, so that a text past the limit costs nothing more.
+    fn too_big(&self, length: usize) -> Option<FileError> {
+        (length > self.max_bytes).then(|| FileError {
             code: codes::FILE_INVALID,
             at: FilePosition { line: 1, column: 1 },
             message: format!(
                 "{} bytes: past the size of a file of settings, {} bytes (setting.file_max_bytes)",
-                text.len(),
-                self.max_bytes
+                length, self.max_bytes
             )
             .into_boxed_str(),
         })
@@ -209,21 +210,81 @@ fn without_byte_order_mark(text: &str) -> &str {
     text.strip_prefix('\u{feff}').unwrap_or(text)
 }
 
-/// Whether `text` says, in its key `format`, that a newer engine wrote it: read when the text
-/// cannot be read whole, so that such a file is never written over.
-fn newer_format_in(text: &str) -> bool {
-    let key = "\"format\"";
-    text.match_indices(key).any(|(at, _)| {
-        let rest = text.get(at + key.len()..).unwrap_or_default().trim_start();
-        let Some(rest) = rest.strip_prefix(':') else {
-            return false;
-        };
-        let Some(rest) = rest.trim_start().strip_prefix('"') else {
-            return false;
-        };
-        rest.split_once('"')
-            .is_some_and(|(format, _)| check_format(format) == FormatCheck::TooNew)
-    })
+/// Whether `text` says, by the key `format` of its root, that a newer engine wrote it. Read
+/// only when the text cannot be read (past its size, not UTF-8, its syntax wrong), so that
+/// such a file is never written over; by its bytes, without parsing it.
+fn newer_format_in(text: &[u8]) -> bool {
+    root_format(text).is_some_and(|format| check_format(format) == FormatCheck::TooNew)
+}
+
+/// The text of the key `format` at the root of `text`, a JSON object or a TOML file: the
+/// first one written there.
+fn root_format(text: &[u8]) -> Option<&str> {
+    let text = text.strip_prefix("\u{feff}".as_bytes()).unwrap_or(text);
+    if text.trim_ascii_start().starts_with(b"{") {
+        json_root_format(text)
+    } else {
+        toml_root_format(text)
+    }
+}
+
+/// The text of a string that begins `rest`, after its spaces, up to its closing quote.
+fn quoted_at(rest: &[u8]) -> Option<&str> {
+    let rest = rest.trim_ascii_start().strip_prefix(b"\"")?;
+    let end = rest.iter().position(|byte| *byte == b'"')?;
+    core::str::from_utf8(rest.get(..end)?).ok()
+}
+
+/// The value of the key `format` of the outer object of a JSON text: its strings and depth
+/// followed byte by byte.
+fn json_root_format(text: &[u8]) -> Option<&str> {
+    let mut depth = 0usize;
+    let mut string_start = None;
+    let mut escaped = false;
+    for (at, byte) in text.iter().enumerate() {
+        if let Some(start) = string_start {
+            if escaped {
+                escaped = false;
+            } else if *byte == b'\\' {
+                escaped = true;
+            } else if *byte == b'"' {
+                string_start = None;
+                if depth == 1 && text.get(start..at) == Some(b"format".as_slice()) {
+                    let rest = text.get(at + 1..)?.trim_ascii_start();
+                    if let Some(rest) = rest.strip_prefix(b":") {
+                        return quoted_at(rest);
+                    }
+                }
+            }
+            continue;
+        }
+        match byte {
+            b'"' => string_start = Some(at + 1),
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The value of a line `format = "…"` before the first table of a TOML text.
+fn toml_root_format(text: &[u8]) -> Option<&str> {
+    for line in text.split(|byte| *byte == b'\n') {
+        let line = line.trim_ascii_start();
+        if line.starts_with(b"[") {
+            return None;
+        }
+        let rest = line
+            .strip_prefix(b"format")
+            .or_else(|| line.strip_prefix(b"\"format\""));
+        if let Some(rest) = rest.map(<[u8]>::trim_ascii_start)
+            && let Some(rest) = rest.strip_prefix(b"=")
+        {
+            return quoted_at(rest);
+        }
+    }
+    None
 }
 
 /// The message of an unknown name: the name, and the names near it (`setting.suggestions`
@@ -318,5 +379,23 @@ mod tests {
         assert_eq!(lines.position(10), FilePosition { line: 3, column: 1 });
         assert_eq!(lines.position(11), FilePosition { line: 4, column: 1 });
         assert_eq!(lines.position(99), FilePosition { line: 4, column: 2 });
+    }
+
+    #[test]
+    fn the_format_of_an_unreadable_text_is_read_at_its_root() {
+        for (text, format) in [
+            (r#"{"format": "a", "x": {,}}"#, Some("a")),
+            (r#"{"x": {"format": "b"}, "format": "a"}"#, Some("a")),
+            (r#"{"x": "\"format\": \"b\"", "format" : "a""#, Some("a")),
+            (r#"{"x": ["format", "b"]}"#, None),
+            (r#"{"format": 1, "format": "a"}"#, None),
+            ("\u{feff}# a file\nformat = \"a\"\n[values]\n", Some("a")),
+            ("\"format\"= \"a\"", Some("a")),
+            ("[values]\nformat = \"b\"\n", None),
+        ] {
+            assert_eq!(root_format(text.as_bytes()), format, "{text}");
+        }
+        assert!(newer_format_in(b"{\"format\": \"t3dd.settings.v9\", \xff"));
+        assert!(!newer_format_in(FORMAT.as_bytes()));
     }
 }

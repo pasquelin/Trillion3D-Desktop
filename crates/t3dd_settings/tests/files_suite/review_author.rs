@@ -8,7 +8,7 @@ use t3dd_settings::file::{
 };
 use t3dd_settings::{ConditionTest, EntryValue, FactValue, SettingValue, codes};
 
-use crate::common::{errors_at, index, key, platform, project, setting};
+use crate::common::{errors_at, index, key, name, platform, project, setting};
 
 /// The common version of the merges of profiles.
 const PROFILES_BASE: &str = r#"format = "t3dd.settings.v1"
@@ -142,12 +142,14 @@ fn merge_drops_a_conflict_they_settled_and_keeps_one_per_place() {
     };
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].theirs.as_deref(), Some("7"));
-    // The same conflict written another way is one conflict.
+    // The same conflict written another way is one conflict: compared by its fields, not
+    // by its text, though the common version holds none.
     let spaced = IN_CONFLICT.replace(
         "name = \"shadow.cascades\"",
         "name   =   \"shadow.cascades\"",
     );
-    let Ok(merged) = merge3(IN_CONFLICT, IN_CONFLICT, &spaced) else {
+    let without = "format = \"t3dd.settings.v1\"\n\n[values]\n\"shadow.cascades\" = 4\n";
+    let Ok(merged) = merge3(without, IN_CONFLICT, &spaced) else {
         panic!("the files merge");
     };
     assert_eq!(
@@ -190,13 +192,16 @@ fn bounds_with_an_unknown_key_or_auto_are_refused() {
 fn every_edit_settles_its_conflicts() {
     let index = index();
     let cascades = setting(&index, "shadow.cascades");
+    let level = setting(&index, "render.shadow_level");
     let conflict = |section: &str, name: &str| {
         format!(
             "\n[[merge_conflict]]\nsection = \"{section}\"\nname = \"{name}\"\nours = \"1\"\ntheirs = \"2\"\n"
         )
     };
-    let base = "format = \"t3dd.settings.v1\"\n\n[values]\n\"shadow.cascades\" = 4\n";
-    for (section, name, edit) in [
+    let base = "format = \"t3dd.settings.v1\"\n\n[values]\n\"shadow.cascades\" = 4\n\n[profiles.shadow_budget.small]\n\"shadow.cascades\" = 2\n";
+    let budget = || Box::from("shadow_budget");
+    let cases = [
+        // `setting.project.clear` is a removal.
         (
             "values",
             "shadow.cascades",
@@ -206,11 +211,28 @@ fn every_edit_settles_its_conflicts() {
             },
         ),
         (
+            "select",
+            "render.shadow_level",
+            FileEdit::Set {
+                section: FileSection::Select,
+                key: level,
+                value: EntryValue::Value(SettingValue::Name(name("small"))),
+            },
+        ),
+        (
+            "select",
+            "render.shadow_level",
+            FileEdit::Remove {
+                section: FileSection::Select,
+                key: level,
+            },
+        ),
+        (
             "profiles.shadow_budget.small",
             "shadow.cascades",
             FileEdit::Set {
                 section: FileSection::Profile {
-                    selector: Box::from("shadow_budget"),
+                    selector: budget(),
                     name: key("small"),
                 },
                 key: cascades,
@@ -227,6 +249,11 @@ fn every_edit_settles_its_conflicts() {
             },
         ),
         (
+            "limits",
+            "shadow.cascades",
+            FileEdit::RemoveLimit { key: cascades },
+        ),
+        (
             "match",
             "os",
             FileEdit::SetCondition {
@@ -234,13 +261,67 @@ fn every_edit_settles_its_conflicts() {
                 test: ConditionTest::Equals(FactValue::Text(Box::from("linux"))),
             },
         ),
-    ] {
-        let text = format!("{base}{}", conflict(section, name));
+        (
+            "match",
+            "os",
+            FileEdit::RemoveCondition {
+                fact: Box::from("os"),
+            },
+        ),
+        (
+            "platforms",
+            "order",
+            FileEdit::SetOrder {
+                order: vec![key("small")],
+            },
+        ),
+        (
+            "profiles.shadow_budget.small",
+            "extends",
+            FileEdit::SetProfileLinks {
+                selector: budget(),
+                name: key("small"),
+                extends: Some(key("medium")),
+                after: Vec::new(),
+            },
+        ),
+        (
+            "profiles.shadow_budget.small",
+            "shadow.cascades",
+            FileEdit::RemoveProfile {
+                selector: budget(),
+                name: key("small"),
+            },
+        ),
+        // A profile written inline holds its conflict under the selector.
+        (
+            "profiles.shadow_budget",
+            "small",
+            FileEdit::RemoveProfile {
+                selector: budget(),
+                name: key("small"),
+            },
+        ),
+    ];
+    for (section, name, edit) in cases {
+        // A conflict elsewhere, which no edit here touches, stays.
+        let text = format!(
+            "{base}{}{}",
+            conflict(section, name),
+            conflict("values", "shadow.label")
+        );
         let edited = edit_settings_file(&text, &[edit], &index);
         let Ok(edited) = edited else {
             panic!("{section}: the file is edited: {edited:?}");
         };
-        assert!(!edited.contains("merge_conflict"), "{section}: {edited}");
+        let Ok(kept) = merge_conflicts(&edited) else {
+            panic!("{section}: the conflicts are listed: {edited}");
+        };
+        let kept: Vec<(&str, &str)> = kept
+            .iter()
+            .map(|conflict| (&*conflict.section, &*conflict.name))
+            .collect();
+        assert_eq!(kept, [("values", "shadow.label")], "{section}: {edited}");
     }
 }
 

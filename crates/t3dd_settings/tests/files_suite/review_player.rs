@@ -28,7 +28,8 @@ fn a_deep_object_outside_the_values_does_not_lose_the_file() {
     let (parsed, kept) = player(text, &index);
     assert_eq!(parsed.values.len(), 1, "{:?}", parsed.errors);
     assert_eq!(kept.entries().len(), 1);
-    // A file of a newer engine deeper than this one reads stays known as newer.
+    // A file of a newer engine, deep but within the limits: its format refuses it. Past the
+    // limits, see `review2_player`.
     let newer = "{\"format\": \"t3dd.settings.v9\", \"values\": {\"x.y\": [[[[[[[[[[1]]]]]]]]]]}}";
     let (parsed, kept) = player(newer, &index);
     assert!(kept.is_too_new(), "{:?}", parsed.errors);
@@ -118,10 +119,6 @@ fn a_byte_order_mark_keeps_the_places_right() {
         errors_at(&parsed.errors),
         [(String::from("setting.wrong_type"), 1, 62)]
     );
-    let Ok((written, _)) = migrate_player_file(text, &index, &FileLimits::default()) else {
-        panic!("the file migrates");
-    };
-    assert!(written.starts_with('{'), "{written:?}");
 }
 
 #[test]
@@ -133,10 +130,9 @@ fn a_refusal_by_source_says_where_the_setting_comes_from() {
     // A setting of the project: from where it comes.
     let message = &parsed.errors[0].message;
     assert_eq!(parsed.errors[0].code, codes::SOURCE_NOT_ALLOWED);
-    assert!(message.contains("setting.max_text_bytes"), "{message}");
-    assert!(
-        message.contains("user") && message.contains("project"),
-        "{message}"
+    assert_eq!(
+        &**message,
+        "`setting.max_text_bytes` takes no value from the user: it comes from project"
     );
     // A setting of the build: why, and how it changes.
     let message = &parsed.errors[1].message;

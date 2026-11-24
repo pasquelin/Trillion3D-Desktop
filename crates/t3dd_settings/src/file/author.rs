@@ -12,7 +12,7 @@ use crate::codes;
 use crate::fact::FactValue;
 use crate::file::meaning::{AUTO, EventSink, ValueReader, ValueSyntax};
 use crate::file::merge::MergeConflict;
-use crate::file::migrate::MigrationReport;
+use crate::file::migrate::{MigrationReport, RenamedEntry};
 use crate::file::text::FLOAT_64_BITS;
 use crate::file::toml_text::{toml_float, toml_value};
 use crate::file::{
@@ -28,7 +28,7 @@ use crate::source::{
 use crate::value::SettingValue;
 
 /// The key of the identifier of the format.
-const FORMAT_KEY: &str = "format";
+pub(crate) const FORMAT_KEY: &str = "format";
 /// The values.
 const VALUES: &str = "values";
 /// The choices of profiles.
@@ -38,7 +38,7 @@ const PLATFORMS: &str = "platforms";
 /// The key of the order, in `[platforms]`.
 const ORDER: &str = "order";
 /// The profiles.
-const PROFILES: &str = "profiles";
+pub(crate) const PROFILES: &str = "profiles";
 /// The parent of a profile.
 const EXTENDS: &str = "extends";
 /// The free profiles a profile comes after.
@@ -890,7 +890,7 @@ fn toml_of(
 
 /// The table at `path` under `root`, created when `create`: the tables on the way are
 /// implicit, so that the file shows one header, `[profiles.<selector>.<name>]`.
-pub(crate) fn table_at<'d, S: AsRef<str>>(
+fn table_at<'d, S: AsRef<str>>(
     root: &'d mut Table,
     path: &[S],
     create: bool,
@@ -984,7 +984,7 @@ fn section_table<'d>(
 
 /// Puts `value` under `name` in `table`, keeping the place, the spaces and the comment of the
 /// value it replaces; a new entry takes the spaces of the file, not those `value` came with.
-pub(crate) fn put_value(table: &mut Table, name: &str, mut value: Value) {
+pub(crate) fn put_value(table: &mut dyn TableLike, name: &str, mut value: Value) {
     match table.get_mut(name) {
         Some(Item::Value(former)) => {
             *value.decor_mut() = former.decor().clone();
@@ -1153,8 +1153,12 @@ fn apply(
             if let Some(table) = section_table(document, &[PROFILES, &**selector], false)? {
                 table.remove(name.as_str());
             }
+            // The conflicts in the profile, and the one on the profile itself, kept when
+            // it was written inline.
             let section = [PROFILES, &**selector, name.as_str()].join(".");
             settle_conflicts(document, &section, None);
+            let selector_section = [PROFILES, &**selector].join(".");
+            settle_conflicts(document, &selector_section, Some(&[name.as_str()]));
         }
     }
     Ok(())
@@ -1379,7 +1383,9 @@ fn migrate_table(
 }
 
 /// Renames, at their place, the tables `[profiles."<former name>"]` of a selector renamed
-/// (amendment 14, point 5).
+/// (amendment 14, point 5). A table whose current name the file holds already, or another
+/// table renamed before it, keeps its former name, said in the report: both read, nothing is
+/// lost, whatever the order of the file.
 fn rename_selectors(
     selectors: &mut dyn TableLike,
     index: &DeclIndex,
@@ -1401,19 +1407,24 @@ fn rename_selectors(
         .filter_map(|(name, item)| Some((selectors.key(name)?.clone(), item.clone())))
         .collect();
     selectors.clear();
-    for (key, item) in entries {
-        match renamed(key.get()) {
-            Some(current) if !selectors.contains_key(current) => {
-                report.renamed.push(crate::file::migrate::RenamedEntry {
-                    from: Box::from(key.get()),
-                    to: Box::from(current),
-                });
-                let fresh = Key::new(current).with_leaf_decor(key.leaf_decor().clone());
-                selectors.entry_format(&fresh).or_insert(item);
-            }
-            _ => {
-                selectors.entry_format(&key).or_insert(item);
-            }
+    for (key, item) in &entries {
+        let Some(current) = renamed(key.get()) else {
+            selectors.entry_format(key).or_insert(item.clone());
+            continue;
+        };
+        let entry = RenamedEntry {
+            from: Box::from(key.get()),
+            to: Box::from(current),
+        };
+        let taken = selectors.contains_key(current)
+            || entries.iter().any(|(held, _)| held.get() == current);
+        if taken {
+            report.left_unrenamed.push(entry);
+            selectors.entry_format(key).or_insert(item.clone());
+        } else {
+            report.renamed.push(entry);
+            let fresh = Key::new(current).with_leaf_decor(key.leaf_decor().clone());
+            selectors.entry_format(&fresh).or_insert(item.clone());
         }
     }
 }

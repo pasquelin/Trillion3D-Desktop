@@ -129,8 +129,9 @@ impl JsonDocument {
                 JsonKind::Bool(value) => out(ValueEvent::Bool(value), span),
                 JsonKind::Null => out(ValueEvent::Null, span),
                 // A caller refuses such a value before it reads it (`out_of_range`); given
-                // anyway, the reader refuses a float that is not finite.
-                JsonKind::OutOfRange => out(ValueEvent::Float(f64::INFINITY), span),
+                // anyway, it is NaN, which the bounds of every float refuse: never an infinity
+                // read for a number too big.
+                JsonKind::OutOfRange => out(ValueEvent::Float(f64::NAN), span),
             }
             at += 1;
         }
@@ -198,18 +199,14 @@ enum Expect {
     End,
 }
 
-/// Reads `text`, never deeper than `max_depth` objects and arrays.
+/// Reads `text`, never deeper than `max_depth` objects and arrays. A byte-order mark is the
+/// caller's to take away, once, before the positions are counted.
 pub(crate) fn parse(text: &str, max_depth: usize) -> Result<JsonDocument, JsonSyntaxError> {
     let bytes = text.as_bytes();
     let mut document = JsonDocument::default();
     // The containers open: the index of their token.
     let mut open: Vec<usize> = Vec::new();
-    // A byte-order mark may begin the text (RFC 8259 §8.1): passed over.
-    let mut at = if text.starts_with('\u{feff}') {
-        '\u{feff}'.len_utf8()
-    } else {
-        0
-    };
+    let mut at = 0;
     let mut expect = Expect::Value;
     let fail = |at: usize, message: &'static str| JsonSyntaxError { at, message };
     loop {
@@ -618,6 +615,25 @@ mod tests {
             Some(TextSpan { start: 4, end: 9 })
         );
         assert_eq!(document.out_of_range(1), None);
+        // Given anyway, it is NaN, never an infinity a float would hold.
+        let mut floats = Vec::new();
+        document.emit(0, &mut |event, _| {
+            if let ValueEvent::Float(value) = event {
+                floats.push(value);
+            }
+        });
+        assert_eq!(floats.len(), 1);
+        assert!(floats[0].is_nan(), "{floats:?}");
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_the_callers_to_take_away() {
+        assert_eq!(
+            parse("\u{feff}{}", DEEP)
+                .map(|_| ())
+                .map_err(|error| error.at),
+            Err(0)
+        );
     }
 
     #[test]

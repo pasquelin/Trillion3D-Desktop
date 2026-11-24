@@ -21,6 +21,9 @@ use crate::source::{
 };
 use t3dd_reflect::TextSpan;
 
+/// The message of a file of a newer engine.
+const TOO_NEW: &str = "written by a newer engine: neither read nor written";
+
 /// The object of the file an entry is in.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PlayerSection {
@@ -136,7 +139,13 @@ pub fn parse_player_file(
     let mut kept = KeptEntries::default();
     // Positions count from after a byte-order mark, as an editor shows them.
     let text = without_byte_order_mark(text);
-    if let Some(error) = limits.too_big(text) {
+    if let Some(mut error) = limits.too_big(text.len()) {
+        // A file of a newer engine stays known as such, whatever its size.
+        if newer_format_in(text.as_bytes()) {
+            error.code = codes::FILE_VERSION_TOO_NEW;
+            error.message = Box::from(TOO_NEW);
+            kept.too_new = true;
+        }
         parsed.errors.push(error);
         return (parsed, kept);
     }
@@ -150,12 +159,10 @@ pub fn parse_player_file(
                 end: error.at,
             };
             // A file of a newer engine stays known as such, whatever this engine reads of it.
-            if newer_format_in(text) {
-                parsed.errors.push(lines.error(
-                    codes::FILE_VERSION_TOO_NEW,
-                    span,
-                    "written by a newer engine: neither read nor written",
-                ));
+            if newer_format_in(text.as_bytes()) {
+                parsed
+                    .errors
+                    .push(lines.error(codes::FILE_VERSION_TOO_NEW, span, TOO_NEW));
                 kept.too_new = true;
             } else {
                 parsed
@@ -189,11 +196,9 @@ pub fn parse_player_file(
         Some(value) if value.kind == JsonKind::Text => match check_format(document.text(value)) {
             FormatCheck::Readable => {}
             FormatCheck::TooNew => {
-                parsed.errors.push(lines.error(
-                    codes::FILE_VERSION_TOO_NEW,
-                    value.span,
-                    "written by a newer engine: neither read nor written",
-                ));
+                parsed
+                    .errors
+                    .push(lines.error(codes::FILE_VERSION_TOO_NEW, value.span, TOO_NEW));
                 kept.too_new = true;
                 return (parsed, kept);
             }

@@ -93,10 +93,15 @@ fn edit_keeps_comments_and_order() {
         let Ok(edited) = edit_settings_file(AUTHOR, &edits, &index) else {
             panic!("{name} is written");
         };
-        // One line added; every line of the author there, in its order, comments included.
+        // One line added, in `[values]` after its last entry; every line of the author there,
+        // in its order, comments included.
         let lines: Vec<&str> = edited.lines().collect();
         assert_eq!(lines.len(), AUTHOR.lines().count() + 1, "{edited}");
-        assert!(lines.contains(&line), "{edited}");
+        let at = lines.iter().position(|text| *text == line);
+        let last = lines
+            .iter()
+            .position(|text| *text == "\"shadow.distance\" = 120.0");
+        assert_eq!(at, last.map(|last| last + 1), "{edited}");
         let others: Vec<&str> = lines.into_iter().filter(|text| *text != line).collect();
         assert_eq!(others, AUTHOR.lines().collect::<Vec<_>>(), "{edited}");
     }
@@ -140,7 +145,7 @@ format = "t3dd.settings.v1"
 "shadow.cascades" = 2
 "#
     );
-    // A profile, a limit, a condition and the order of the platforms.
+    // A profile, its links and the order of the platforms.
     let small = key("small");
     let Ok(more) = edit_settings_file(
         AUTHOR,
@@ -279,9 +284,10 @@ fn author_file_written_is_toml_1_0() {
             fact: Box::from("os"),
             test: ConditionTest::Equals(FactValue::Text(Box::from("macos"))),
         },
-        // A key outside ASCII, which TOML 1.0 never leaves bare.
+        // A key outside ASCII, which TOML 1.0 never leaves bare; no dot, which alone would
+        // quote it.
         FileEdit::SetCondition {
-            fact: Box::from("écran.hdr"),
+            fact: Box::from("écran"),
             test: ConditionTest::Equals(FactValue::Bool(true)),
         },
     ];
@@ -339,7 +345,7 @@ fn author_file_written_is_toml_1_0() {
         let key = line.split('=').next().unwrap_or_default().trim();
         assert!(key.is_ascii() || key.starts_with('"'), "{line}");
     }
-    assert!(written.contains("\"écran.hdr\" = true"), "{written}");
+    assert!(written.contains("\"écran\" = true"), "{written}");
     // The entries of a section sorted by name; what is written reads back without error.
     let values: Vec<&str> = written
         .lines()

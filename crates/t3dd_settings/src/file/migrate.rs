@@ -42,6 +42,9 @@ pub struct MigrationReport {
     pub renamed: Vec<RenamedEntry>,
     /// The entries dropped: no setting of this name, or a second entry of a setting.
     pub dropped: Vec<DroppedEntry>,
+    /// The tables left under their former name: the current name holds another already, in
+    /// the file or renamed before. Both read; the author joins them by hand.
+    pub left_unrenamed: Vec<RenamedEntry>,
 }
 
 impl MigrationReport {
@@ -96,18 +99,24 @@ pub fn migrate_player_file(
     limits: &FileLimits,
 ) -> Result<(String, MigrationReport), SettingsFileError> {
     let text = without_byte_order_mark(text);
-    if newer_format_in(text) {
-        return Err(SettingsFileError::VersionTooNew);
-    }
     // The lines are counted only for an error; a value is copied by its bytes.
     let invalid = |span: TextSpan, message: &'static str| {
         SettingsFileError::Invalid(LineIndex::new(text).error(codes::FILE_INVALID, span, message))
     };
     let slice = |span: TextSpan| text.get(span.start..span.end).unwrap_or("");
-    if let Some(error) = limits.too_big(text) {
-        return Err(SettingsFileError::Invalid(error));
+    // A text that cannot be read may still say a newer engine wrote it: then it is never
+    // migrated. Looked for only there; a text read gives its format by its root.
+    if let Some(error) = limits.too_big(text.len()) {
+        return Err(if newer_format_in(text.as_bytes()) {
+            SettingsFileError::VersionTooNew
+        } else {
+            SettingsFileError::Invalid(error)
+        });
     }
     let document = json::parse(text, limits.max_depth).map_err(|error| {
+        if newer_format_in(text.as_bytes()) {
+            return SettingsFileError::VersionTooNew;
+        }
         let span = TextSpan {
             start: error.at,
             end: error.at,

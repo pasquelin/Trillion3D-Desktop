@@ -7,8 +7,8 @@ use crate::common::{
 };
 use t3dd_base::{ColorSpace, Rate};
 use t3dd_settings::file::{
-    FileLimits, KeptReason, SettingsFileFormat, read_command_line, settings_file_format,
-    write_player_file,
+    FileLimits, KeptEntries, KeptReason, SettingsFileFormat, read_command_line,
+    settings_file_format, write_player_file,
 };
 use t3dd_settings::{
     Address, EntryValue, SettingType, SettingValue, SourceSnapshot, codes, prepare_source,
@@ -440,7 +440,19 @@ fn parse_never_panics() {
         let prepared = prepare_source(&SourceSnapshot::default(), parsed);
         let mut written = String::new();
         if write_player_file(&index, &prepared.snapshot, &kept, &mut written).is_ok() {
-            let (again, _) = player(&written, &index);
+            let (again, kept_again) = player(&written, &index);
+            // What was kept is kept again, as it was, and `meta` with it.
+            let entries = |kept: &KeptEntries| {
+                let mut entries: Vec<_> = kept
+                    .entries()
+                    .iter()
+                    .map(|entry| (entry.name.clone(), entry.text.clone(), entry.reason))
+                    .collect();
+                entries.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+                entries
+            };
+            assert_eq!(entries(&kept_again), entries(&kept), "{text:?}\n{written}");
+            assert_eq!(kept_again.meta(), kept.meta(), "{text:?}\n{written}");
             let again = prepare_source(&SourceSnapshot::default(), again);
             // The values, their places in the new text aside.
             let values = |snapshot: &SourceSnapshot| {
