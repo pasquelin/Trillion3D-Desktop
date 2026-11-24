@@ -129,16 +129,19 @@ impl Reach {
     /// Row `into` gets row `from` and the bit `from` itself.
     fn absorb(&mut self, into: usize, from: usize) {
         let words = self.words;
-        let source: Vec<u64> = self.row(from).to_vec();
-        let Some(slot) = self.rows.get_mut(into) else {
-            return;
-        };
-        let row = slot.get_or_insert_with(|| vec![0; words].into_boxed_slice());
-        for (target, value) in row.iter_mut().zip(source) {
-            *target |= value;
+        // Row `from` lent out for the time of the union, then put back: no copy per edge.
+        let source = self.rows.get_mut(from).and_then(Option::take);
+        if let Some(slot) = self.rows.get_mut(into) {
+            let row = slot.get_or_insert_with(|| vec![0; words].into_boxed_slice());
+            for (target, value) in row.iter_mut().zip(source.as_deref().unwrap_or(&[])) {
+                *target |= value;
+            }
+            if let Some(word) = row.get_mut(from / 64) {
+                *word |= 1 << (from % 64);
+            }
         }
-        if let Some(word) = row.get_mut(from / 64) {
-            *word |= 1 << (from % 64);
+        if let Some(slot) = self.rows.get_mut(from) {
+            *slot = source;
         }
     }
 

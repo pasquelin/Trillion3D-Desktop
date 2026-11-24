@@ -435,14 +435,7 @@ pub(crate) fn run_task(
     if let GraphTask::Child { node, pooled, .. } = task {
         // A child runs with its parent's node, at any depth: its own children count there;
         // a panic in it is one of the node's (amendment 14 points 2 and 3).
-        let of_node = body
-            .state
-            .get(node as usize)
-            .map(|node_state| super::NodeOfTask {
-                slot: index,
-                node,
-                units: &node_state.units_left,
-            });
+        let of_node = exec.node_of(node);
         if let Some(payload) = run_pooled(shared, place, band, scratch, pooled, of_node)
             && exec.panicked(node)
         {
@@ -587,6 +580,18 @@ struct Exec<'a> {
 const NO_NODE: u32 = u32::MAX;
 
 impl<'a> Exec<'a> {
+    /// Node `node` as the context of its tasks carries it: their children counted in it.
+    fn node_of(&self, node: u32) -> Option<super::NodeOfTask<'a>> {
+        self.body
+            .state
+            .get(node as usize)
+            .map(|state| super::NodeOfTask {
+                slot: self.index,
+                node,
+                units: &state.units_left,
+            })
+    }
+
     /// The context of a task of node `node`, in `band`, run by participant `place` with the
     /// arena lent as `scratch`: its children are counted in the node.
     fn node_context(
@@ -596,7 +601,7 @@ impl<'a> Exec<'a> {
         place: usize,
         scratch: &'a TaskScratch<'a>,
     ) -> TaskContext<'a> {
-        let (shared, body) = (self.shared, self.body);
+        let shared = self.shared;
         TaskContext {
             shared,
             participant: place,
@@ -606,14 +611,7 @@ impl<'a> Exec<'a> {
             started: (!band.is_frame()).then(|| shared.clock.now()),
             node_rank: NodeRank(node),
             version: self.version(node),
-            node: body
-                .state
-                .get(node as usize)
-                .map(|state| super::NodeOfTask {
-                    slot: self.index,
-                    node,
-                    units: &state.units_left,
-                }),
+            node: self.node_of(node),
         }
     }
 
@@ -621,31 +619,21 @@ impl<'a> Exec<'a> {
     /// what every queue refused meanwhile, by this same loop.
     fn run_chain(&mut self, first: GraphTask) {
         let mut next = Some(first);
-        loop {
-            while let Some(task) = next.take() {
-                next = self.step(task);
-                if let Some(cont) = next
-                    && self.higher_band_waits(self.band_of(cont))
-                {
-                    next = self.post(cont, true);
-                }
-            }
-            match self.spill.pop() {
-                Some(task) => next = Some(task),
-                None => return,
+        while let Some(task) = next.take().or_else(|| self.spill.pop()) {
+            next = self.step(task);
+            if let Some(cont) = next
+                && self.higher_band_waits(self.band_of(cont))
+            {
+                next = self.post(cont, true);
             }
         }
     }
 
-    /// Plays what every queue refused, for an engine with no chain of its own (a thread that
-    /// does not participate): each task posted again, or ended.
+    /// Ends what every queue refused, for an engine that runs nothing (a thread that does not
+    /// participate): each task counted out.
     fn play_spill(&mut self) {
         while let Some(task) = self.spill.pop() {
-            if self.scratch.is_some() {
-                self.run_chain(task);
-            } else {
-                self.refused(task);
-            }
+            self.refused(task);
         }
     }
 
@@ -850,13 +838,7 @@ impl<'a> Exec<'a> {
         if state.units_left.fetch_sub(units, Ordering::AcqRel) != units {
             return None;
         }
-        let is_exclusive = matches!(
-            body.nodes.get(node as usize).map(|spec| &spec.task),
-            Some(NodeTask::Exclusive(_))
-        );
-        if !is_exclusive {
-            return self.end_and_release(node, true);
-        }
+        // Only an exclusive node stores an outcome; any other node keeps `OUTCOME_CONTINUE`.
         match state.outcome.load(Ordering::Acquire) {
             OUTCOME_REPEAT if !self.failed() => self.rearm(node),
             OUTCOME_END => {
@@ -1149,33 +1131,29 @@ impl<'a> Exec<'a> {
             }
         }
         let blocks = end - start;
-        let left = state
-            .unclaimed
-            .fetch_sub(blocks, Ordering::AcqRel)
-            .saturating_sub(blocks);
-        if self.slow_helper && left == 0 && spec.band.is_frame() && spec.affinity.is_none() {
-            // The last batch of a node goes to the fast family (amendment 5 point 8): given
-            // back to the global shelf, where a slow helper leaves a lone task.
-            state.unclaimed.fetch_add(blocks, Ordering::AcqRel);
-            let task = GraphTask::Node {
-                slot: self.index,
-                node,
-                start,
-                end,
-            };
-            match post_ref(
+        // The last batch of a node goes to the fast family (amendment 5 point 8): a slow
+        // helper gives it back to the global shelf, where it leaves a lone task; refused
+        // there, it runs it.
+        if self.slow_helper
+            && spec.band.is_frame()
+            && spec.affinity.is_none()
+            && state.unclaimed.load(Ordering::Relaxed) <= blocks
+            && post_ref(
                 self.shared,
-                TaskRef::graph(task),
+                TaskRef::graph(GraphTask::Node {
+                    slot: self.index,
+                    node,
+                    start,
+                    end,
+                }),
                 spec.band,
                 Poster::Outside,
                 true,
-            ) {
-                Route::Queued => return None,
-                Route::RunNow | Route::Refused => {
-                    state.unclaimed.fetch_sub(blocks, Ordering::AcqRel);
-                }
-            }
+            ) == Route::Queued
+        {
+            return None;
         }
+        state.unclaimed.fetch_sub(blocks, Ordering::Relaxed);
         if !state.panicked.load(Ordering::Relaxed) {
             self.run_batch(node, task.as_ref(), start, end);
         }

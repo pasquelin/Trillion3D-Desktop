@@ -598,15 +598,14 @@ impl GraphRuntime {
                     body: Arc::clone(state.body.try_borrow().ok()?.as_ref()?),
                 };
                 // A full cache gives its oldest entry up: still installed elsewhere or
-                // retired, it is never the last reference.
-                if cache.len() == cache.capacity() && !cache.is_empty() {
+                // retired, it is never the last reference. It never grows here.
+                if cache.len() == cache.capacity() {
                     cache.pop();
                 }
-                if cache.len() < cache.capacity() {
-                    cache.insert(0, entry);
-                } else {
+                if cache.len() == cache.capacity() {
                     return None;
                 }
+                cache.insert(0, entry);
             }
         }
         cache.first().map(|entry| &entry.body)
