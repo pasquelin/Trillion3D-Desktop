@@ -104,7 +104,16 @@ impl Sequenced {
             outcome: AtomicU64::new(0),
         }
     }
+}
 
+/// How the outcome of a slot is kept and read: under a count of sequence, or in the two places
+/// of before.
+trait KeepsOutcome: Send + Sync + 'static {
+    fn keep(&self, generation: u64, outcome: u64);
+    fn read(&self, generation: u64) -> Option<u64>;
+}
+
+impl KeepsOutcome for Sequenced {
     /// The writer: odd count, the words, even count — never a wait.
     fn keep(&self, generation: u64, outcome: u64) {
         let sequence = self.sequence.load(Ordering::Relaxed);
@@ -139,44 +148,26 @@ impl Sequenced {
 /// Run 0 ended with outcome 10; a host still reads it while the worker ends runs 1 and 2
 /// (outcomes 11 and 12): it reads 10 or `Done`, never another run's; and the outcome of run 2
 /// is kept.
-fn old_reader(sequenced: bool) {
-    if sequenced {
-        let kept = Arc::new(Sequenced::new());
-        kept.keep(0, 10);
-        let writer = {
-            let kept = Arc::clone(&kept);
-            thread::spawn(move || {
-                kept.keep(1, 11);
-                kept.keep(2, 12);
-            })
-        };
-        let read = kept.read(0);
-        assert!(writer.join().is_ok());
-        assert!(matches!(read, Some(10) | None), "{read:?}");
-        assert_eq!(kept.read(2), Some(12), "the outcome of run 2 was lost");
-    } else {
-        let kept = Arc::new(Kept {
-            places: [Place::new(), Place::new()],
-        });
-        kept.keep(0, 10);
-        let writer = {
-            let kept = Arc::clone(&kept);
-            thread::spawn(move || {
-                kept.keep(1, 11);
-                kept.keep(2, 12);
-            })
-        };
-        let read = kept.read(0);
-        assert!(writer.join().is_ok());
-        assert!(matches!(read, Some(10) | None), "{read:?}");
-        assert_eq!(kept.read(2), Some(12), "the outcome of run 2 was lost");
-    }
+fn old_reader(kept: impl KeepsOutcome) {
+    let kept = Arc::new(kept);
+    kept.keep(0, 10);
+    let writer = {
+        let kept = Arc::clone(&kept);
+        thread::spawn(move || {
+            kept.keep(1, 11);
+            kept.keep(2, 12);
+        })
+    };
+    let read = kept.read(0);
+    assert!(writer.join().is_ok());
+    assert!(matches!(read, Some(10) | None), "{read:?}");
+    assert_eq!(kept.read(2), Some(12), "the outcome of run 2 was lost");
 }
 
 /// The outcome under a count of sequence: never lost, read whole, the writer never waits.
 #[test]
 fn graph_outcome_sequenced_never_lost() {
-    super::model::checker().check(|| old_reader(true));
+    super::model::checker().check(|| old_reader(Sequenced::new()));
 }
 
 /// The two places of before: an old reader makes the writer give the outcome up, and the
@@ -184,7 +175,11 @@ fn graph_outcome_sequenced_never_lost() {
 #[test]
 #[should_panic]
 fn graph_outcome_two_places_lose_it_is_found() {
-    super::model::checker().check(|| old_reader(false));
+    super::model::checker().check(|| {
+        old_reader(Kept {
+            places: [Place::new(), Place::new()],
+        });
+    });
 }
 
 /// What the start and a worker share about the measure at start.
@@ -265,7 +260,7 @@ struct Kept {
     places: [Place; 2],
 }
 
-impl Kept {
+impl KeepsOutcome for Kept {
     /// The worker that ends run `generation` keeps `outcome` once, and gives it up when a
     /// reader holds the place.
     fn keep(&self, generation: u64, outcome: u64) {

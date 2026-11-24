@@ -16,8 +16,8 @@ use std::time::Instant;
 use l2_common::{levels, one_level, quiet_config, until, within};
 use t3dd_base::NanoDuration;
 use t3dd_tasks::{
-    AttachedRole, Band, CoreOccupancy, Count, Counter, Scheduler, SchedulerConfig, SchedulerStatus,
-    TaskContext, TaskError, TaskKind, TaskPayload, TaskTraits,
+    AttachedRole, Band, CoreOccupancy, Count, Counter, NativeThreads, Scheduler, SchedulerConfig,
+    SchedulerStatus, TaskContext, TaskError, TaskKind, TaskPayload, TaskTraits, ThreadProvider,
 };
 fn nothing(_ctx: &TaskContext<'_>, _payload: TaskPayload) {}
 
@@ -269,7 +269,7 @@ struct LateService;
 /// How long the workers of service are kept off the cores.
 const KEPT_OFF: Duration = Duration::from_secs(5);
 
-impl t3dd_tasks::ThreadProvider for LateService {
+impl ThreadProvider for LateService {
     fn spawn(
         &self,
         name: &str,
@@ -277,27 +277,24 @@ impl t3dd_tasks::ThreadProvider for LateService {
         body: Box<dyn FnOnce() + Send>,
     ) -> Result<(), TaskError> {
         let late = name.starts_with("t3dd-service");
-        std::thread::Builder::new()
-            .name(name.to_owned())
-            .stack_size(stack_bytes)
-            .spawn(move || {
+        NativeThreads.spawn(
+            name,
+            stack_bytes,
+            Box::new(move || {
                 if late {
                     std::thread::sleep(KEPT_OFF);
                 }
                 body();
-            })
-            .map(drop)
-            .map_err(|_| TaskError::ThreadSpawnFailed {
-                reason: "the system refused a new thread",
-            })
+            }),
+        )
     }
 
     fn max_threads(&self) -> u32 {
-        u32::MAX
+        NativeThreads.max_threads()
     }
 
     fn caller_may_block(&self) -> bool {
-        true
+        NativeThreads.caller_may_block()
     }
 }
 

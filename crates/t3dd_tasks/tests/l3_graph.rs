@@ -69,6 +69,36 @@ fn counter() -> Arc<AtomicU64> {
     Arc::new(AtomicU64::new(0))
 }
 
+/// Whether the current thread is a worker whose name starts with `family`.
+fn on_worker(family: &str) -> bool {
+    std::thread::current()
+        .name()
+        .is_some_and(|name| name.starts_with(family))
+}
+
+/// Starts a run of the graph of `slot`, in the band of a frame, without input nor port.
+fn launch(
+    me: &mut t3dd_tasks::AttachedThread,
+    slot: t3dd_tasks::GraphSlot,
+) -> t3dd_tasks::RunTicket {
+    match me.run_graph(slot, Band::Frame, VersionBase(0)) {
+        Ok(ticket) => ticket,
+        Err(error) => panic!("{error}"),
+    }
+}
+
+/// Waits, sleeping, until `flag` is set or `LIMIT` passed: whether it was set.
+fn comes(flag: &AtomicBool) -> bool {
+    let started = Instant::now();
+    while !flag.load(Ordering::Acquire) {
+        if started.elapsed() > LIMIT {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    true
+}
+
 #[test]
 fn the_same_spec_gives_the_same_graph() {
     within(|| {
@@ -665,10 +695,7 @@ fn milestone_ends_when_signalled() {
                 excl("after", |_, _| ExclusiveOutcome::Finish),
             ],
         });
-        let ticket = match harness.me.run_graph(slot, Band::Frame, VersionBase(0)) {
-            Ok(ticket) => ticket,
-            Err(error) => panic!("{error}"),
-        };
+        let ticket = launch(&mut harness.me, slot);
         let started = Instant::now();
         while started.elapsed().as_millis() < 20 {
             harness.me.pump(NanoDuration(1_000));
@@ -677,22 +704,8 @@ fn milestone_ends_when_signalled() {
             harness.me.is_done(ticket).is_none(),
             "a milestone ended without its signal"
         );
-        let rank = match harness.scheduler.graph_nodes(slot) {
-            Ok(nodes) => nodes
-                .iter()
-                .find(|node| node.name == "loaded")
-                .map(|node| node.rank),
-            Err(error) => panic!("{error}"),
-        };
-        let Some(node) = rank else {
-            panic!("no milestone");
-        };
-        assert!(
-            harness
-                .scheduler
-                .signal_milestone(MilestoneRef { slot, node })
-                .is_ok()
-        );
+        let milestone = milestone_of(&harness, slot, "loaded");
+        assert!(harness.scheduler.signal_milestone(milestone).is_ok());
         assert_eq!(
             harness.me.wait(ticket),
             Ok(RunWait::Finished(RunOutcome::Done))
@@ -730,10 +743,7 @@ fn a_run_armed_after_another_starts_at_its_end() {
         });
         for _ in 0..20 {
             first_done.store(false, Ordering::Release);
-            let ticket = match harness.me.run_graph(first, Band::Frame, VersionBase(0)) {
-                Ok(ticket) => ticket,
-                Err(error) => panic!("{error}"),
-            };
+            let ticket = launch(&mut harness.me, first);
             let after = match harness.me.run_graph_after(second, Band::Frame, ticket) {
                 Ok(after) => after,
                 Err(error) => panic!("{error}"),
@@ -911,10 +921,7 @@ impl FrameTask for Counted {
 
 impl Drop for Counted {
     fn drop(&mut self) {
-        if std::thread::current()
-            .name()
-            .is_some_and(|name| name.starts_with("t3dd-frame"))
-        {
+        if on_worker("t3dd-frame") {
             DROPPED_ON_FRAME_WORKER.store(true, Ordering::Release);
         }
         DROPPED.fetch_add(1, Ordering::AcqRel);
@@ -1449,10 +1456,7 @@ fn an_attached_poster_always_wakes() {
             let back = harness.lot(slot, Band::Frame, VersionBase(0), steps(1));
             assert_eq!(back.outcome, RunOutcome::Done);
         }
-        let ticket = match harness.me.run_graph(slot, Band::Frame, VersionBase(0)) {
-            Ok(ticket) => ticket,
-            Err(error) => panic!("{error}"),
-        };
+        let ticket = launch(&mut harness.me, slot);
         // It runs the start, the gate and a first batch, then leaves its pump for good: what
         // it posted to its own queue meanwhile was told to a worker.
         harness.me.pump(NanoDuration(1));
@@ -1597,10 +1601,7 @@ fn a_thread_gone_between_runs_fails_its_bound_node() {
             // The thread leaves between two runs, the graph still installed.
             let _ = leave.send(());
             let _ = gone.recv();
-            let ticket = match me.run_graph(slot, Band::Frame, VersionBase(0)) {
-                Ok(ticket) => ticket,
-                Err(error) => panic!("{error}"),
-            };
+            let ticket = launch(me, slot);
             assert_eq!(
                 me.wait(ticket),
                 Ok(RunWait::Finished(RunOutcome::Failed {
@@ -1644,16 +1645,9 @@ fn a_thread_gone_with_its_bound_node_in_its_inbox_fails_it() {
                 panic!("no slot");
             };
             assert!(scheduler.install_graph(slot, graph).is_ok());
-            let ticket = match me.run_graph(slot, Band::Frame, VersionBase(0)) {
-                Ok(ticket) => ticket,
-                Err(error) => panic!("{error}"),
-            };
+            let ticket = launch(me, slot);
             // The node bound waits in the inbox of a thread that never pumps; it leaves.
-            let started = Instant::now();
-            while !posted.load(Ordering::Acquire) {
-                assert!(started.elapsed() < LIMIT);
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            assert!(comes(&posted));
             std::thread::sleep(Duration::from_millis(20));
             let _ = leave.send(());
             let _ = gone.recv();
@@ -1725,10 +1719,7 @@ fn a_participant_that_only_launches_lets_replaced_graphs_go() {
         // From here it only launches runs: never a pump, never a wait.
         let started = Instant::now();
         while DROPPED_UNPUMPED.load(Ordering::Acquire) == 0 {
-            let ticket = match harness.me.run_graph(other, Band::Frame, VersionBase(0)) {
-                Ok(ticket) => ticket,
-                Err(error) => panic!("{error}"),
-            };
+            let ticket = launch(&mut harness.me, other);
             assert_eq!(ended(&harness, ticket, 5_000), Some(RunOutcome::Done));
             assert!(
                 started.elapsed() < Duration::from_secs(5),
@@ -1787,10 +1778,7 @@ fn starts_posted_from_outside_wake_by_their_graph() {
                 for &slot in &slots {
                     // Every worker asleep before each start.
                     std::thread::sleep(Duration::from_millis(100));
-                    let ticket = match main.run_graph(slot, Band::Frame, VersionBase(0)) {
-                        Ok(ticket) => ticket,
-                        Err(error) => panic!("{error}"),
-                    };
+                    let ticket = launch(&mut main, slot);
                     let started = Instant::now();
                     while main.is_done(ticket).is_none() {
                         assert!(started.elapsed() < LIMIT);
@@ -1958,10 +1946,7 @@ fn a_milestone_takes_one_signal_per_step() {
             harness.scheduler.signal_milestone(milestone),
             Err(GraphError::MilestoneRefused)
         );
-        let ticket = match harness.me.run_graph(slot, Band::Frame, VersionBase(0)) {
-            Ok(ticket) => ticket,
-            Err(error) => panic!("{error}"),
-        };
+        let ticket = launch(&mut harness.me, slot);
         // Two signals in one step: the second refused; the milestone still waits for the node
         // before it.
         assert_eq!(harness.scheduler.signal_milestone(milestone), Ok(()));
@@ -2203,10 +2188,7 @@ fn a_run_without_port_tells_its_failure_to_its_wait() {
         let slot = harness.install(GraphSpec {
             nodes: vec![frontier],
         });
-        let ticket = match harness.me.run_graph(slot, Band::Frame, VersionBase(0)) {
-            Ok(ticket) => ticket,
-            Err(error) => panic!("{error}"),
-        };
+        let ticket = launch(&mut harness.me, slot);
         let failed = RunOutcome::Failed {
             node: "frontier",
             code: graph_codes::NODE_PANICKED,
@@ -2216,51 +2198,24 @@ fn a_run_without_port_tells_its_failure_to_its_wait() {
     });
 }
 
-/// The tasks that filled the queues, run.
-static FILLERS: AtomicU64 = AtomicU64::new(0);
-
-fn filler(_: &TaskContext<'_>, _: TaskPayload) {
-    FILLERS.fetch_add(1, Ordering::AcqRel);
-}
-
-static FILLER: TaskKind = TaskKind {
-    name: "test.filler",
-    run: filler,
-};
-
 #[test]
 fn a_start_that_finds_every_queue_full_runs_here() {
     within(|| {
-        let mut config = config(0);
-        config.local_queue_slots = 4;
-        config.global_queue_slots = t3dd_tasks::Count::Set(4);
-        let mut harness = Harness::with_provider(&config, &one_level(1), Box::new(NoThreads));
+        let mut harness =
+            Harness::with_provider(&small_queues(0), &one_level(1), Box::new(NoThreads));
         let slot = harness.install(GraphSpec {
             nodes: vec![excl("whole", |_, _| ExclusiveOutcome::Finish)],
         });
-        let room = harness.scheduler.local_queue_slots() + 4;
-        for _ in 0..room {
-            assert!(
-                harness
-                    .me
-                    .spawn_fixed(&FILLER, TaskPayload::default(), Band::Frame)
-                    .is_ok()
-            );
-        }
+        let filled = fill_queues(&mut harness, 3);
         assert_eq!(
-            FILLERS.load(Ordering::Acquire),
+            FILLED[3].load(Ordering::Acquire),
             0,
             "the queues hold the fillers"
         );
-        let ticket = match harness.me.run_graph(slot, Band::Frame, VersionBase(0)) {
-            Ok(ticket) => ticket,
-            Err(error) => panic!("{error}"),
-        };
+        let ticket = launch(&mut harness.me, slot);
         // Every queue full: the start ran here, at once.
         assert_eq!(harness.me.is_done(ticket), Some(RunOutcome::Done));
-        while FILLERS.load(Ordering::Acquire) < room as u64 {
-            harness.me.pump(NanoDuration(1_000_000));
-        }
+        drain_fillers(&mut harness, 3, filled);
     });
 }
 
@@ -2284,13 +2239,6 @@ static HOLD: TaskKind = TaskKind {
     run: hold,
 };
 
-/// Whether the current thread is a worker of the slow family.
-fn on_slow_worker() -> bool {
-    std::thread::current()
-        .name()
-        .is_some_and(|name| name.starts_with("t3dd-service"))
-}
-
 /// The settings of a test of the tail: one worker of each family, the slow one helping the
 /// frame under the rule of the last batch, batches of one block.
 fn tail_config() -> t3dd_tasks::SchedulerConfig {
@@ -2312,11 +2260,7 @@ fn held(harness: &mut Harness, at: u64) {
             .spawn_fixed(&HOLD, TaskPayload([at, 0, 0, 0]), Band::Frame)
             .is_ok()
     );
-    let started = Instant::now();
-    while !HOLD_STARTED[usize::from(at == 1)].load(Ordering::Acquire) {
-        assert!(started.elapsed() < LIMIT);
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    assert!(comes(&HOLD_STARTED[usize::from(at == 1)]));
 }
 
 /// Two runs from the queue of the test thread, which runs nothing: the slow helper takes the
@@ -2326,12 +2270,7 @@ fn two_runs(harness: &mut Harness, work: GraphSpec) -> [t3dd_tasks::RunTicket; 2
     let second = harness.install(GraphSpec {
         nodes: vec![excl("nothing", |_, _| ExclusiveOutcome::Finish)],
     });
-    [first, second].map(
-        |slot| match harness.me.run_graph(slot, Band::Frame, VersionBase(0)) {
-            Ok(ticket) => ticket,
-            Err(error) => panic!("{error}"),
-        },
-    )
+    [first, second].map(|slot| launch(&mut harness.me, slot))
 }
 
 #[test]
@@ -2353,7 +2292,7 @@ fn the_last_batch_of_a_node_goes_to_the_fast_family() {
                     ExclusiveOutcome::Continue
                 }),
                 par("work", TAIL_BLOCKS as u32, move |_, _| {
-                    if on_slow_worker() {
+                    if on_worker("t3dd-service") {
                         ran_on_slow.store(true, Ordering::Release);
                     }
                 }),
@@ -2443,10 +2382,7 @@ fn light_nodes_stay_on_one_worker() {
         for _ in 0..20 {
             seen.store(0, Ordering::Release);
             std::thread::sleep(Duration::from_millis(10));
-            let ticket = match harness.me.run_graph(slot, Band::Frame, VersionBase(0)) {
-                Ok(ticket) => ticket,
-                Err(error) => panic!("{error}"),
-            };
+            let ticket = launch(&mut harness.me, slot);
             assert_eq!(ended(&harness, ticket, 5_000), Some(RunOutcome::Done));
             if participants_of(&seen) > 1 {
                 spread += 1;
@@ -2493,10 +2429,7 @@ fn heavy_nodes_spread() {
         }
         seen.store(0, Ordering::Release);
         std::thread::sleep(Duration::from_millis(10));
-        let ticket = match harness.me.run_graph(slot, Band::Frame, VersionBase(0)) {
-            Ok(ticket) => ticket,
-            Err(error) => panic!("{error}"),
-        };
+        let ticket = launch(&mut harness.me, slot);
         assert_eq!(ended(&harness, ticket, 5_000), Some(RunOutcome::Done));
         assert!(
             participants_of(&seen) >= 2,
@@ -2529,10 +2462,7 @@ impl FrameTask for Serves {
 
 impl Drop for Serves {
     fn drop(&mut self) {
-        if std::thread::current()
-            .name()
-            .is_some_and(|name| name.starts_with("t3dd-frame"))
-        {
+        if on_worker("t3dd-frame") {
             SERVICE_DROPPED_ON_FRAME.store(true, Ordering::Release);
         }
         SERVICE_DROPPED.fetch_add(1, Ordering::AcqRel);
@@ -2586,10 +2516,7 @@ fn service_graph_replaced_between_lots() {
                     Err(error) => panic!("not attached: {error}"),
                 };
                 while !stop.load(Ordering::Acquire) {
-                    let ticket = match track.run_graph(other, Band::Frame, VersionBase(0)) {
-                        Ok(ticket) => ticket,
-                        Err(error) => panic!("{error}"),
-                    };
+                    let ticket = launch(&mut track, other);
                     assert_eq!(track.wait(ticket), Ok(RunWait::Finished(RunOutcome::Done)));
                 }
             });
@@ -2659,8 +2586,9 @@ fn service_graph_replaced_between_lots() {
     });
 }
 
-/// The tasks that filled the queues of a test of review 2, by the first word of the payload.
-static FILLED: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
+/// The tasks that filled the queues of a test, by the first word of the payload: one place per
+/// test that fills them.
+static FILLED: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 
 fn fill(_: &TaskContext<'_>, payload: TaskPayload) {
     if let Some(count) = usize::try_from(payload.0[0])
@@ -2722,10 +2650,7 @@ fn a_signal_refused_by_full_queues_does_not_count() {
         let milestone = milestone_of(&harness, slot, "loaded");
         let filled = fill_queues(&mut harness, 0);
         // Every queue full: the start runs here, and the milestone waits for its signal.
-        let ticket = match harness.me.run_graph(slot, Band::Frame, VersionBase(0)) {
-            Ok(ticket) => ticket,
-            Err(error) => panic!("{error}"),
-        };
+        let ticket = launch(&mut harness.me, slot);
         assert_eq!(harness.me.is_done(ticket), None);
         assert_eq!(
             harness.scheduler.signal_milestone(milestone),
@@ -2761,10 +2686,7 @@ fn a_milestone_ended_on_the_spot_drops_a_late_signal() {
             nodes: vec![
                 loaded,
                 excl("after", move |_, _| {
-                    let started = Instant::now();
-                    while !told.load(Ordering::Acquire) && started.elapsed() < LIMIT {
-                        std::thread::sleep(Duration::from_millis(1));
-                    }
+                    let _ = comes(&told);
                     ExclusiveOutcome::Finish
                 }),
             ],
@@ -2772,10 +2694,7 @@ fn a_milestone_ended_on_the_spot_drops_a_late_signal() {
         let milestone = milestone_of(&harness, slot, "loaded");
         // Its module absent, the milestone ends on the spot; the host signals it late, while
         // the run is still in flight.
-        let first = match harness.me.run_graph(slot, Band::Frame, VersionBase(0)) {
-            Ok(ticket) => ticket,
-            Err(error) => panic!("{error}"),
-        };
+        let first = launch(&mut harness.me, slot);
         std::thread::sleep(Duration::from_millis(30));
         let _late = harness.scheduler.signal_milestone(milestone);
         std::thread::sleep(Duration::from_millis(30));
@@ -2783,10 +2702,7 @@ fn a_milestone_ended_on_the_spot_drops_a_late_signal() {
         assert_eq!(ended(&harness, first, 5_000), Some(RunOutcome::Done));
         // The next run waits for its own signal.
         presence.set_present();
-        let second = match harness.me.run_graph(slot, Band::Frame, VersionBase(0)) {
-            Ok(ticket) => ticket,
-            Err(error) => panic!("{error}"),
-        };
+        let second = launch(&mut harness.me, slot);
         assert!(
             still_waits(&harness, second),
             "a signal of the run before ended the milestone of this one"
@@ -2813,10 +2729,7 @@ fn a_milestone_signalled_before_an_early_end_waits_again() {
                     }
                     // The first run ends here, once the milestone after the gate took its
                     // signal.
-                    let started = Instant::now();
-                    while !told.load(Ordering::Acquire) && started.elapsed() < LIMIT {
-                        std::thread::sleep(Duration::from_millis(1));
-                    }
+                    let _ = comes(&told);
                     ExclusiveOutcome::EndRun
                 }),
                 loaded,
@@ -2824,10 +2737,7 @@ fn a_milestone_signalled_before_an_early_end_waits_again() {
             ],
         });
         let milestone = milestone_of(&harness, slot, "loaded");
-        let first = match harness.me.run_graph(slot, Band::Frame, VersionBase(0)) {
-            Ok(ticket) => ticket,
-            Err(error) => panic!("{error}"),
-        };
+        let first = launch(&mut harness.me, slot);
         assert_eq!(harness.scheduler.signal_milestone(milestone), Ok(()));
         std::thread::sleep(Duration::from_millis(30));
         signalled.store(true, Ordering::Release);
@@ -2838,10 +2748,7 @@ fn a_milestone_signalled_before_an_early_end_waits_again() {
                 steps_completed: 0
             })
         );
-        let second = match harness.me.run_graph(slot, Band::Frame, VersionBase(0)) {
-            Ok(ticket) => ticket,
-            Err(error) => panic!("{error}"),
-        };
+        let second = launch(&mut harness.me, slot);
         assert!(
             still_waits(&harness, second),
             "a signal of the run ended early ended the milestone of the next one"
@@ -2864,10 +2771,7 @@ fn runs_armed_after_a_refused_start_are_never_left_busy() {
         let a = harness.install(GraphSpec {
             nodes: vec![excl("a", move |_, _| {
                 runs.store(true, Ordering::Release);
-                let started = Instant::now();
-                while !told.load(Ordering::Acquire) && started.elapsed() < LIMIT {
-                    std::thread::sleep(Duration::from_millis(1));
-                }
+                let _ = comes(&told);
                 ExclusiveOutcome::Finish
             })],
         });
@@ -2877,16 +2781,9 @@ fn runs_armed_after_a_refused_start_are_never_left_busy() {
         let c = harness.install(GraphSpec {
             nodes: vec![excl("c", |_, _| ExclusiveOutcome::Finish)],
         });
-        let first = match harness.me.run_graph(a, Band::Frame, VersionBase(0)) {
-            Ok(ticket) => ticket,
-            Err(error) => panic!("{error}"),
-        };
+        let first = launch(&mut harness.me, a);
         // The worker of frame runs A; B is armed after A, C after B.
-        let started = Instant::now();
-        while !running.load(Ordering::Acquire) {
-            assert!(started.elapsed() < LIMIT);
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        assert!(comes(&running));
         let after_a = match harness.me.run_graph_after(b, Band::Frame, first) {
             Ok(ticket) => ticket,
             Err(error) => panic!("{error}"),
@@ -2931,7 +2828,7 @@ fn a_task_bound_to_a_thread_gone_says_so() {
             let _ = leave.send(());
             let _ = gone.recv();
             assert_eq!(
-                scheduler.spawn_fixed_to(id, &FILL, TaskPayload([2, 0, 0, 0]), Band::Frame),
+                scheduler.spawn_fixed_to(id, &FILL, TaskPayload([4, 0, 0, 0]), Band::Frame),
                 Err(t3dd_tasks::TaskError::BoundThreadGone)
             );
         });
@@ -2966,10 +2863,7 @@ fn every_queue_full_through_a_long_chain_is_played_by_a_loop() {
         }
         let slot = harness.install(GraphSpec { nodes });
         let filled = fill_queues(&mut harness, 2);
-        let ticket = match harness.me.run_graph(slot, Band::Frame, VersionBase(0)) {
-            Ok(ticket) => ticket,
-            Err(error) => panic!("{error}"),
-        };
+        let ticket = launch(&mut harness.me, slot);
         assert_eq!(
             harness.me.wait(ticket),
             Ok(RunWait::Finished(RunOutcome::Done))
@@ -3033,10 +2927,7 @@ fn a_signal_still_to_play_keeps_a_new_graph_out() {
             nodes: vec![excl("gate", |_, _| ExclusiveOutcome::EndRun), loaded],
         });
         let milestone = milestone_of(&harness, slot, "loaded");
-        let ticket = match harness.me.run_graph(slot, Band::Frame, VersionBase(0)) {
-            Ok(ticket) => ticket,
-            Err(error) => panic!("{error}"),
-        };
+        let ticket = launch(&mut harness.me, slot);
         // Signalled, then the run ends early: the signal still waits on its shelf.
         assert_eq!(harness.scheduler.signal_milestone(milestone), Ok(()));
         assert!(matches!(

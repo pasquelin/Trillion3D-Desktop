@@ -2,8 +2,8 @@
 //! lots of steps re-armed, ranges cut, children, values per participant and outputs ranged by
 //! block; then rafales of resimulation between steps and services, on the three graphs of a
 //! track that predicts (`burst_rearms_and_never_overlaps`). The counting allocator of
-//! t3dd_alloc sees every allocation of the process; the two tests of this program take turns,
-//! so that a window never sees the other test.
+//! t3dd_alloc sees every allocation of the process; the tests of this program take turns, so
+//! that a window never sees another test.
 
 mod l3_common;
 
