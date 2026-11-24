@@ -5,7 +5,9 @@
 //! written on demand from the origin and the overrides that reach it. A change of a source
 //! finds the objects it touches in every instance through an index, never by a walk.
 
+use core::fmt::Write as _;
 use core::num::NonZeroU32;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use t3dd_base::{RawHandle, StableId};
 use t3dd_collections::{ContentHash, ContentHasher, FastMap};
@@ -17,7 +19,7 @@ use crate::compose::links::LinkKind;
 use crate::compose::overrides::{
     NONE, OverrideEntry, OverrideKind, OverrideState, OverrideView, Span,
 };
-use crate::document::walk::{holds_entities, map_handles};
+use crate::document::walk::{each_handle_at, holds_entities, map_handles};
 use crate::document::{Document, DocumentKey, ObjectSlot};
 use crate::format::syntax::SourceTree;
 use crate::format::{ComponentWriter, EntityIds, Remarks};
@@ -201,12 +203,38 @@ impl ValueScratch {
     }
 }
 
-/// What is known of each type: whether its values can hold a reference.
+/// What is known of each type: whether its values can hold a reference; and the identities
+/// each document of a resolution sees, for the references through nested instances.
 #[derive(Default)]
 struct TypeMarks {
     seen: Vec<&'static TypeDesc>,
     /// Per type: not yet known, or whether it holds a reference.
     holds: Vec<Option<bool>>,
+    /// The final identity of each object by the identity a document at a depth of its chain
+    /// names it, and the resolution it was built for.
+    composed: FastMap<StableId, u32>,
+    composed_for: u64,
+}
+
+/// The number the next resolution takes.
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+/// Where an object held lies: the rank of the parent of the object left out it follows
+/// (`NONE` for a root), and the first instance of the chain of its scope (`None` for the
+/// document resolved and its inclusions).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct HeldPlace {
+    pub(crate) parent: u32,
+    pub(crate) outer: Option<StableId>,
+}
+
+/// An object of the document resolved added under an object of a composition: its final
+/// identity, the rank of its parent, and its own rank (`NONE` when it is deferred).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AddedEntry {
+    pub(crate) id: StableId,
+    pub(crate) parent: u32,
+    pub(crate) rank: u32,
 }
 
 /// The buffers of the fingerprint of an object.
@@ -259,12 +287,14 @@ pub struct Resolution {
     /// The objects added under an object of a composition that is removed or deferred, by
     /// final identity: they follow it.
     pub(crate) held: Vec<StableId>,
-    /// For each object held, the rank of the parent of the object left out it follows,
-    /// `NONE` for a root.
-    pub(crate) held_parents: Vec<u32>,
-    /// The objects of the document resolved added under an object of a composition: their
-    /// ranks.
-    pub(crate) added: Vec<u32>,
+    /// For each object held, where it lies.
+    pub(crate) held_places: Vec<HeldPlace>,
+    /// The objects of the document resolved added under an object of a composition, in the
+    /// order met, a deferred one included.
+    pub(crate) added: Vec<AddedEntry>,
+    /// The number of this resolution, drawn at each `clear`: what a table built for it, kept
+    /// by a caller, is known by.
+    pub(crate) generation: u64,
     pub(crate) remarks: Remarks,
     /// The decoded values of the overrides, one column per type. Kept from one resolution to
     /// the next, with what refers to them: an override decoded once is not decoded again
@@ -305,10 +335,96 @@ impl Resolution {
         self.deferred.clear();
         self.deferred_parents.clear();
         self.held.clear();
-        self.held_parents.clear();
+        self.held_places.clear();
         self.added.clear();
         self.remarks.clear();
         self.collisions = 0;
+        self.generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The count of texts of overrides decoded since it was made: a text whose value is kept
+    /// from an earlier resolution is not read again (amendment 15 point 10).
+    pub fn decoded_reads(&self) -> u64 {
+        self.decoded.reads
+    }
+
+    /// The count of texts of overrides whose decoded values it keeps.
+    pub fn decoded_kept(&self) -> usize {
+        self.decoded.entries.len()
+    }
+
+    /// Keeps, of the decoded values, only those of the texts the last decoding used: their
+    /// rows copied into new columns by the reflection, their references numbered again, the
+    /// texts renumbered; no text is read again (amendment 16 point 2). `false`, nothing
+    /// changed, when a type cannot copy its values: the caller forgets them all.
+    pub(crate) fn compact_decoded(&mut self, types: &FrozenTypes) -> bool {
+        let epoch = self.decoded.epoch;
+        let mut columns: Vec<Option<Box<dyn DetachedColumn>>> = Vec::new();
+        columns.resize_with(self.values.len(), || None);
+        let mut keep = Vec::with_capacity(self.decoded.entries.len());
+        let mut kept = 0_u32;
+        let mut rows = Vec::with_capacity(self.decoded.entries.len());
+        for entry in &self.decoded.entries {
+            if entry.epoch != epoch {
+                keep.push(NONE);
+                rows.push(NONE);
+                continue;
+            }
+            keep.push(kept);
+            kept += 1;
+            let mut row = entry.row;
+            if let Some(key) = entry.key {
+                let index = usize::from(key.raw());
+                let old = self.values.get(index).and_then(Option::as_ref);
+                if let Some(old) = old.filter(|old| entry.row < old.len()) {
+                    let Ok(decl) = types.decl(key) else {
+                        return false;
+                    };
+                    let Some(new) = columns.get_mut(index) else {
+                        return false;
+                    };
+                    let new = new.get_or_insert_with(|| decl.detached());
+                    row = new.len();
+                    if old.copy_rows_to(&[entry.row], &mut **new).is_err() {
+                        return false;
+                    }
+                }
+            }
+            rows.push(row);
+        }
+        // The references of the rows kept, numbered again.
+        let mut refs = Vec::new();
+        let mut numbers = FastMap::default();
+        for column in columns.iter_mut().flatten() {
+            for row in 0..column.len() {
+                let Some(value) = column.row_mut(row) else {
+                    continue;
+                };
+                let mut numbered = NumberedIds {
+                    ids: &mut refs,
+                    numbers: &mut numbers,
+                };
+                let old = &self.value_refs;
+                let mapped = map_handles(value, &mut |handle| {
+                    (handle.generation() == VALUE_REFERENCE)
+                        .then(|| old.get(handle.index() as usize).copied())
+                        .flatten()
+                        .and_then(|id| numbered.handle_of(id))
+                        .unwrap_or(handle)
+                });
+                if mapped.is_err() {
+                    return false;
+                }
+            }
+        }
+        for (entry, &row) in self.decoded.entries.iter_mut().zip(&rows) {
+            entry.row = row;
+        }
+        self.decoded.retain(&keep);
+        self.values = columns;
+        self.value_refs = refs;
+        self.value_ref_numbers = numbers;
+        true
     }
 
     /// Forgets the decoded values of the overrides, kept from one resolution to the next: the
@@ -388,11 +504,40 @@ impl Resolution {
     }
 
     /// The objects of the document resolved added under an object of a composition (an
-    /// object whose parent is the derived identity of that object), by rank, in the order
-    /// met. Those of a document included, or of a composition, are not: they are not the
+    /// object whose parent is the derived identity of that object), by final identity, in
+    /// the order met; a deferred one too, which is not projected (amendment 16 point 6).
+    /// Those of a document included, or of a composition, are not: they are not the
     /// document's to move.
-    pub fn added(&self) -> &[u32] {
-        &self.added
+    pub fn added(&self) -> impl ExactSizeIterator<Item = StableId> + '_ {
+        self.added.iter().map(|added| added.id)
+    }
+
+    /// Calls `each` with each identity the decoded value of the override at `at` names, as
+    /// its text writes it; `buffers` are those of the walk of the value, kept by the caller.
+    pub(crate) fn override_names(
+        &self,
+        at: u32,
+        buffers: (&mut String, &mut Vec<usize>),
+        each: &mut dyn FnMut(StableId),
+    ) {
+        let Some(found) = self.overrides.get(at as usize) else {
+            return;
+        };
+        let Some(value) = found.key.and_then(|key| self.decoded(key, found.row)) else {
+            return;
+        };
+        each_handle_at(value, buffers, &mut |handle, _| {
+            if handle.generation() == VALUE_REFERENCE
+                && let Some(&id) = self.value_refs.get(handle.index() as usize)
+            {
+                each(id);
+            }
+        });
+    }
+
+    /// The override at `rank`, in the order of `overrides`.
+    pub fn override_at(&self, rank: u32) -> Option<OverrideView<'_>> {
+        self.view(rank)
     }
 
     /// Every override met, in the order met.
@@ -482,6 +627,37 @@ impl Resolution {
         self.write_value(from, key, &mut scratch.marks, out, ids)
     }
 
+    /// The final identity of the object the document at the depth of `chain` names `id`,
+    /// when `id` is derived: an object of an instance of its own, nested. Found in a table of
+    /// the identities each document sees, built in `marks` once per resolution, on the first
+    /// need (amendment 16 point 3).
+    fn composed_id(
+        &self,
+        chain: &[StableId],
+        id: StableId,
+        marks: &mut TypeMarks,
+    ) -> Option<StableId> {
+        if !id.is_derived() {
+            return None;
+        }
+        if marks.composed_for != self.generation {
+            marks.composed.clear();
+            for (index, entry) in self.objects.iter().enumerate() {
+                let seen = self.chain(entry.chain);
+                for depth in 1..seen.len() {
+                    let (prefix, rest) = seen.split_at(depth);
+                    let key = derived_id(prefix, derived_id(rest, entry.origin_id));
+                    marks
+                        .composed
+                        .insert(key, u32::try_from(index).unwrap_or(NONE));
+                }
+            }
+            marks.composed_for = self.generation;
+        }
+        let at = *marks.composed.get(&derived_id(chain, id))?;
+        self.objects.get(at as usize).map(|entry| entry.id)
+    }
+
     /// Writes the value of the component `key` of the object `from`.
     fn write_value(
         &self,
@@ -532,7 +708,7 @@ impl Resolution {
                         let id = document
                             .referenced(handle)
                             .ok_or(ComposeError::ReferenceUnmapped(None))?;
-                        mapped(ids, self.seen_through(chain, document, id))
+                        mapped(ids, self.seen_through(chain, document, id, marks))
                     })?;
                 }
             }
@@ -546,7 +722,7 @@ impl Resolution {
                     .ok_or(ComposeError::Stale(entry.id))?;
                 copy_value(out, value)?;
                 if holds {
-                    self.rewrite_decoded(out, found, chain, sources, ids)?;
+                    self.rewrite_decoded(out, found, (chain, sources), marks, ids)?;
                 }
             }
         }
@@ -563,7 +739,7 @@ impl Resolution {
             let field = resolve_mut(out, &found.path)?;
             field.set_from(resolve(value, &found.path)?)?;
             if holds {
-                self.rewrite_decoded(field, found, chain, sources, ids)?;
+                self.rewrite_decoded(field, found, (chain, sources), marks, ids)?;
             }
         }
         Ok(true)
@@ -578,8 +754,8 @@ impl Resolution {
         &self,
         value: &mut dyn Reflect,
         found: &OverrideEntry,
-        chain: &[StableId],
-        sources: &dyn CompositionSources,
+        (chain, sources): (&[StableId], &dyn CompositionSources),
+        marks: &mut TypeMarks,
         ids: &mut dyn EntityIds,
     ) -> Result<(), ComposeError> {
         let length = if found.variant {
@@ -610,7 +786,7 @@ impl Resolution {
                 .flatten()
                 .ok_or(ComposeError::ReferenceUnmapped(None))?;
             let id = match document {
-                Some(document) => self.seen_through(chain, document, id),
+                Some(document) => self.seen_through(chain, document, id, marks),
                 None => id,
             };
             mapped(ids, id)
@@ -621,16 +797,22 @@ impl Resolution {
     /// `chain`: an object of the same document is seen in the same instance, and so is an
     /// object of a document it includes, projected there; any other stays itself
     /// (amendment 14 point 6, amendment 15 point 2).
-    fn seen_through(&self, chain: &[StableId], document: &Document, id: StableId) -> StableId {
+    fn seen_through(
+        &self,
+        chain: &[StableId],
+        document: &Document,
+        id: StableId,
+        marks: &mut TypeMarks,
+    ) -> StableId {
         if chain.is_empty() {
             return id;
         }
         let derived = derived_id(chain, id);
         if document.find(id).is_some() || self.by_id.contains_key(&derived) {
-            derived
-        } else {
-            id
+            return derived;
         }
+        // An object of an instance nested in the document: its identity there is derived.
+        self.composed_id(chain, id, marks).unwrap_or(id)
     }
 
     /// The fingerprint of the content of the object at `index` (docs/design/scene.md §3.17):
@@ -928,9 +1110,11 @@ pub(crate) struct DecodedTexts {
     pub(crate) key: String,
     /// The count of decodings, to tell the entries used by the last one.
     pub(crate) epoch: u32,
-    /// What the values were decoded with: the types and the migration steps, by address and
-    /// size.
-    pub(crate) made_with: Option<(usize, usize, usize, usize)>,
+    /// What the values were decoded with: the stamps of the types and of the migration steps
+    /// (amendment 16 point 1).
+    pub(crate) made_with: Option<(u64, u64)>,
+    /// The count of texts read since it was made.
+    pub(crate) reads: u64,
 }
 
 impl DecodedTexts {
@@ -941,7 +1125,8 @@ impl DecodedTexts {
         self.key.clear();
     }
 
-    /// Writes into `key` the key of an override of kind `kind` and texts `texts`.
+    /// Writes into `key` the key of an override of kind `kind` and texts `texts`: each text
+    /// after its length, so that no two sets of texts share a key.
     pub(crate) fn key_of(&mut self, kind: OverrideKind, texts: [&str; 3]) {
         self.key.clear();
         self.key.push(match kind {
@@ -949,9 +1134,27 @@ impl DecodedTexts {
             _ => 'f',
         });
         for text in texts {
-            self.key.push('\u{1f}');
+            let _ = write!(self.key, "{}:", text.len());
             self.key.push_str(text);
         }
+    }
+
+    /// Keeps the entries `keep` says, the others gone, each renumbered: `keep` gives, by
+    /// entry, its new rank, or `NONE`.
+    fn retain(&mut self, keep: &[u32]) {
+        self.index.retain(|_, at| match keep.get(*at as usize) {
+            Some(&new) if new != NONE => {
+                *at = new;
+                true
+            }
+            _ => false,
+        });
+        let mut rank = 0;
+        self.entries.retain(|_| {
+            let kept = keep.get(rank).is_some_and(|&new| new != NONE);
+            rank += 1;
+            kept
+        });
     }
 
     /// The entry of the key written last.

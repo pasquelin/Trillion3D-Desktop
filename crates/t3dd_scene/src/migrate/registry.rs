@@ -2,21 +2,45 @@
 //! version to the current one, and the check of every example (EX-22): a step without its
 //! example, or whose example does not give the result written, fails the check.
 
+use core::sync::atomic::{AtomicU64, Ordering};
+
 use crate::format::syntax::events::{DriveMode, Driver};
 use crate::format::syntax::value::{NodeKind, ROOT, ValueTree, WalkFrame};
 use crate::migrate::block::{BlockValue, ObjectValue};
 use crate::migrate::step::{MigrationError, MigrationStep, StepAction};
 
 /// The steps of the present modules, sorted by type then by version.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct MigrationRegistry {
     steps: Vec<&'static MigrationStep>,
+    /// The number of its present steps.
+    stamp: u64,
+}
+
+/// The number the next registry, or the next change of one, takes.
+static NEXT_STAMP: AtomicU64 = AtomicU64::new(1);
+
+impl Default for MigrationRegistry {
+    fn default() -> Self {
+        Self {
+            steps: Vec::new(),
+            stamp: NEXT_STAMP.fetch_add(1, Ordering::Relaxed),
+        }
+    }
 }
 
 impl MigrationRegistry {
     /// No step.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The number of its present steps, drawn from a counter at its creation and at each
+    /// `declare` that succeeds: two registries, or one before and after a change, never share
+    /// it. What a cache that depends on the steps knows them by (scene.md amendment 16
+    /// point 1).
+    pub fn stamp(&self) -> u64 {
+        self.stamp
     }
 
     /// Declares the steps of a module, at its step `declare`. A step that does not go up by
@@ -35,6 +59,7 @@ impl MigrationRegistry {
                 return Err(MigrationError::DeclaredTwice);
             }
         }
+        self.stamp = NEXT_STAMP.fetch_add(1, Ordering::Relaxed);
         self.steps.extend(steps.iter());
         self.steps
             .sort_unstable_by(|a, b| a.type_name.cmp(b.type_name).then(a.from.cmp(&b.from)));

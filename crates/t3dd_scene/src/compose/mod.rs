@@ -133,6 +133,16 @@ pub mod codes {
         /// bring its parent back, first.
         pub DETACH_HELD = "scene.detach_held"
     );
+    t3dd_base::error_code!(
+        /// A detachment would cut from its parent an object a document included adds under
+        /// an object of the instance: move it first (amendment 16 point 6).
+        pub DETACH_FOREIGN_CHILD = "scene.detach_foreign_child"
+    );
+    t3dd_base::error_code!(
+        /// A detachment took away the orphaned overrides of the instance with its link: their
+        /// count and their targets; the undo gives them back (amendment 16 point 7).
+        pub DETACH_DROPPED_ORPHANS = "scene.detach_dropped_orphans"
+    );
 
     /// Every code of the compositions.
     pub static ALL: &[&ErrorCode] = &[
@@ -148,6 +158,8 @@ pub mod codes {
         &DETACH_DEFERRED,
         &DETACH_REVERT_FAILED,
         &DETACH_HELD,
+        &DETACH_FOREIGN_CHILD,
+        &DETACH_DROPPED_ORPHANS,
     ];
 }
 
@@ -200,6 +212,9 @@ pub enum ComposeError {
     /// A detachment would cut the object of the composition, removed or deferred, that the
     /// object added of this final identity waits under: it would come back as a root.
     DetachHeld(StableId),
+    /// A detachment would cut from its parent the object of this final identity, that a
+    /// document included adds under an object of the instance.
+    DetachForeignChild(StableId),
     /// A detachment applied without a plan, or with a plan refused.
     NotPlanned,
     /// A detachment refused midway, by the first error, could not be given back by the
@@ -260,6 +275,7 @@ impl HasErrorCode for ComposeError {
             Self::DetachWouldLose(_) | Self::NotPlanned => t3dd_command::codes::UNAVAILABLE,
             Self::DetachDeferred(_) => codes::DETACH_DEFERRED,
             Self::DetachHeld(_) => codes::DETACH_HELD,
+            Self::DetachForeignChild(_) => codes::DETACH_FOREIGN_CHILD,
             Self::DetachRevertFailed { .. } => codes::DETACH_REVERT_FAILED,
             Self::Scene(error) => error.code(),
             Self::Document(error) => error.code(),
@@ -328,6 +344,10 @@ impl fmt::Display for ComposeError {
                 f,
                 "{id} waits under an object of the composition removed or deferred, and would \
                  come back as a root: remove it, or bring its parent back, then detach"
+            ),
+            Self::DetachForeignChild(id) => write!(
+                f,
+                "a document included adds {id} under this instance: move it first, then detach"
             ),
             Self::NotPlanned => f.write_str("no detachment is planned: plan it first"),
             Self::DetachRevertFailed { first, revert } => write!(

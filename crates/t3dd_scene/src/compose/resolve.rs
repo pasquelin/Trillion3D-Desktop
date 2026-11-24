@@ -21,7 +21,8 @@ use crate::compose::overrides::{
     field_path, migrated_field, read_override, target_id, write_decode_item,
 };
 use crate::compose::resolution::{
-    CompositionSources, Decoded, MissingEntry, NumberedIds, ObjectEntry, Resolution, final_id,
+    AddedEntry, CompositionSources, Decoded, HeldPlace, MissingEntry, NumberedIds, ObjectEntry,
+    Resolution, final_id,
 };
 use crate::document::{Document, DocumentKey, ObjectSlot, OverrideTable};
 use crate::format::syntax::read::{VERSION_SEPARATOR, component_key};
@@ -35,6 +36,10 @@ use crate::migrate::MigrationRegistry;
 pub struct ResolveLimits {
     /// The deepest nesting of instances (`scene.composition.max_depth`).
     pub max_depth: u32,
+    /// How many texts of overrides no resolution uses any more the decoded values keep per
+    /// text used before they are compacted (`scene.composition.decoded_keep_ratio`, default
+    /// 1, from 1 to 16; amendment 16 point 2).
+    pub decoded_keep_ratio: u32,
 }
 
 /// What a resolution reads.
@@ -54,6 +59,13 @@ pub struct ResolveContext<'a> {
     pub expanded: &'a [StableId],
 }
 
+/// Whether a document holds objects added under objects of compositions: not learnt yet.
+const WAITS_UNKNOWN: u8 = 0;
+/// It does.
+const WAITS_YES: u8 = 1;
+/// It does not.
+const WAITS_NO: u8 = 2;
+
 /// A document walked under a chain of instances.
 #[derive(Clone, Copy, Debug)]
 struct Scope {
@@ -65,6 +77,9 @@ struct Scope {
     /// The scope it was opened from, `NONE` for the document resolved: what a cycle is looked
     /// for along (amendment 15 point 1).
     parent: u32,
+    /// The scopes of its inclusions, made with it: a range of the scopes (amendment 16
+    /// point 3).
+    includes: (u32, u32),
 }
 
 /// Where an override is met: its instance, the document it is written in, the chain the
@@ -97,8 +112,6 @@ enum Frame {
         parent: u32,
         added: bool,
     },
-    /// An inclusion of the document of a scope.
-    Include { scope: u32, key: DocumentKey },
     /// The composition of an instance, the object at `object` of the resolution.
     Instance {
         scope: u32,
@@ -136,7 +149,8 @@ struct Hidden {
 #[derive(Clone, Copy, Debug)]
 struct HiddenStep {
     document: u32,
-    slot: ObjectSlot,
+    /// The object; `None`: the roots of the document and those of its inclusions.
+    slot: Option<ObjectSlot>,
     chain: (u32, u32),
 }
 
@@ -193,6 +207,14 @@ pub struct Resolver {
     hidden_chains: Vec<StableId>,
     hidden_stack: Vec<HiddenStep>,
     spare_hidden: Vec<&'static ()>,
+    /// The documents walked under each chain of the walk of what is left out, by rank and
+    /// chain: an inclusion met twice is walked once.
+    hidden_seen: FastSet<(u32, u32)>,
+    /// The scopes whose inclusions are being made.
+    scope_work: Vec<u32>,
+    /// By document of the resolution: whether its roots hold objects added under objects of
+    /// compositions (`WAITS_YES`, `WAITS_NO`), learnt once per resolution.
+    document_waits: Vec<u8>,
     /// The buffer of the documents met, kept empty between two resolutions.
     spare_documents: Vec<&'static ()>,
 }
@@ -232,6 +254,7 @@ impl Resolver {
         self.removed.clear();
         self.hidden.clear();
         self.hidden_walked = 0;
+        self.document_waits.clear();
         self.expanded.clear();
         self.expanded.extend(context.expanded.iter().copied());
         let document = context
@@ -247,6 +270,7 @@ impl Resolver {
             chain: (0, 0),
             root_parent: NONE,
             parent: NONE,
+            includes: (0, 0),
         });
         self.frames.push(Frame::Scope(0));
         let mut walk = Walk {
@@ -272,24 +296,25 @@ impl Resolver {
     /// in an object of its own, its type at the version it carries (amendment 15 point 10).
     /// Nothing is read again, nor allocated, while the texts stay the same.
     fn decode(&mut self, context: &ResolveContext<'_>, out: &mut Resolution) {
-        let made_with = (
-            core::ptr::from_ref(context.types).addr(),
-            context.types.len(),
-            core::ptr::from_ref(context.migrations).addr(),
-            context.migrations.steps().len(),
-        );
+        // The types and the steps known by their stamps: others, and every value is read
+        // again (amendment 16 point 1).
+        let made_with = (context.types.stamp(), context.migrations.stamp());
         if out.decoded.made_with != Some(made_with) {
             out.forget_decoded();
             out.decoded.made_with = Some(made_with);
         }
         out.decoded.epoch = out.decoded.epoch.wrapping_add(1);
-        if self.take_decoded(out) {
-            // The texts no override uses any more outnumber those used: forgotten, and the
-            // ones used decoded again, once.
-            out.forget_decoded();
-            self.take_decoded(out);
+        if self.take_decoded(out, context.limits.decoded_keep_ratio) {
+            // The texts no override uses any more outnumber those used, by the ratio kept:
+            // the values used copied apart, the others gone, nothing read again.
+            if !out.compact_decoded(context.types) {
+                out.forget_decoded();
+            }
+            self.take_decoded(out, context.limits.decoded_keep_ratio);
         }
+        let mut read_whole = true;
         if !self.misses.is_empty() {
+            out.decoded.reads += u64::try_from(self.misses.len()).unwrap_or(u64::MAX);
             self.text.clear();
             self.text.push_str("format = \"");
             DocumentFormat::current(DocumentClass::Scene).write_text(&mut self.text);
@@ -331,10 +356,12 @@ impl Resolver {
                 current: None,
             };
             self.report.clear();
-            // A text that cannot be read at all leaves every value undecoded: said below.
-            let _ = self
+            // A text that cannot be read at all leaves every value undecoded, said below,
+            // and nothing kept: it is read again next time.
+            read_whole = self
                 .reader
-                .read(&self.text, &mut read, &mut sink, &mut self.report);
+                .read(&self.text, &mut read, &mut sink, &mut self.report)
+                .is_ok();
         }
         // The texts decoded now: their paths, then kept.
         for rank in 0..self.misses.len() {
@@ -346,7 +373,7 @@ impl Resolver {
                 continue;
             };
             out.key_decoded(&entry);
-            if out.decoded.find().is_some() {
+            if !read_whole || out.decoded.find().is_some() {
                 // The same text twice in this resolution: kept once.
                 continue;
             }
@@ -381,8 +408,8 @@ impl Resolver {
 
     /// Gives the overrides that apply the decoded values kept for their texts; those not
     /// decoded yet, into `misses`. Whether the texts kept that no override uses outnumber
-    /// those used, while some are to decode.
-    fn take_decoded(&mut self, out: &mut Resolution) -> bool {
+    /// those used times `ratio`, while some are to decode.
+    fn take_decoded(&mut self, out: &mut Resolution, ratio: u32) -> bool {
         self.misses.clear();
         let mut used = 0_usize;
         let epoch = out.decoded.epoch;
@@ -412,7 +439,8 @@ impl Resolver {
             }
         }
         let unused = out.decoded.entries.len().saturating_sub(used);
-        !self.misses.is_empty() && unused > used
+        let ratio = usize::try_from(ratio.max(1)).unwrap_or(usize::MAX);
+        !self.misses.is_empty() && unused > used.saturating_mul(ratio)
     }
 
     /// Gives the override at `at`, decoded now, the path of its field in the version of its
@@ -715,9 +743,10 @@ impl<'a> Walk<'_, 'a> {
             chains.extend_from_slice(self.out.chain(scope.chain));
             stack.push(HiddenStep {
                 document: rank_of(&mut documents, document),
-                slot: hidden.slot,
+                slot: Some(hidden.slot),
                 chain: (start, to_index(chains.len())),
             });
+            self.resolver.hidden_seen.clear();
             while let Some(at) = stack.pop() {
                 if self.resolver.waiting.is_empty() {
                     break;
@@ -725,25 +754,53 @@ impl<'a> Walk<'_, 'a> {
                 let Some(document) = documents.get(at.document as usize).copied() else {
                     continue;
                 };
-                let Some(origin) = document.id(at.slot) else {
+                let Some(slot) = at.slot else {
+                    // The roots of a composition, then those of its inclusions, under the
+                    // same chain (amendment 16 point 4).
+                    if !self.resolver.hidden_seen.insert((at.document, at.chain.0)) {
+                        continue;
+                    }
+                    for root in document.children(None) {
+                        stack.push(HiddenStep {
+                            slot: Some(root),
+                            ..at
+                        });
+                    }
+                    for (key, _) in includes(document.head()) {
+                        if let Some(included) = self.context.sources.document(key) {
+                            stack.push(HiddenStep {
+                                document: rank_of(&mut documents, included),
+                                slot: None,
+                                chain: at.chain,
+                            });
+                        }
+                    }
+                    continue;
+                };
+                let Some(origin) = document.id(slot) else {
                     continue;
                 };
                 let chain = chains
                     .get(at.chain.0 as usize..at.chain.1 as usize)
                     .unwrap_or_default();
+                let id = final_id(chain, origin);
                 let length = chain.len();
                 for depth in 0..=length {
                     if self.waits_at(depth) {
-                        let key = waiting_key(chain, depth, origin);
-                        self.take_waiting(key, Release::Hold(hidden.parent), length);
+                        let key = waiting_key(chain, depth, origin, id);
+                        let held = Release::Hold(hidden.parent);
+                        self.take_waiting(key, held, length);
                     }
                 }
-                for child in document.children(Some(at.slot)) {
-                    stack.push(HiddenStep { slot: child, ..at });
+                for child in document.children(Some(slot)) {
+                    stack.push(HiddenStep {
+                        slot: Some(child),
+                        ..at
+                    });
                 }
                 // The composition of an instance, under the bound of nesting.
                 let source = document
-                    .instance_of(at.slot)
+                    .instance_of(slot)
                     .and_then(|link| self.context.sources.document(link.document));
                 if let Some(source) = source
                     && length < self.context.limits.max_depth as usize
@@ -751,19 +808,11 @@ impl<'a> Walk<'_, 'a> {
                     let start = to_index(chains.len());
                     chains.extend_from_within(at.chain.0 as usize..at.chain.1 as usize);
                     chains.push(origin);
-                    let chain = (start, to_index(chains.len()));
-                    let source = rank_of(&mut documents, source);
-                    let roots = documents
-                        .get(source as usize)
-                        .into_iter()
-                        .flat_map(|found| found.children(None));
-                    for root in roots {
-                        stack.push(HiddenStep {
-                            document: source,
-                            slot: root,
-                            chain,
-                        });
-                    }
+                    stack.push(HiddenStep {
+                        document: rank_of(&mut documents, source),
+                        slot: None,
+                        chain: (start, to_index(chains.len())),
+                    });
                 }
             }
             stack.clear();
@@ -775,7 +824,7 @@ impl<'a> Walk<'_, 'a> {
 
     fn step(&mut self, frame: Frame) -> Result<(), ComposeError> {
         match frame {
-            Frame::Scope(scope) => self.begin_scope(scope),
+            Frame::Scope(scope) => self.begin_scope(scope)?,
             Frame::Siblings {
                 scope,
                 next,
@@ -802,7 +851,6 @@ impl<'a> Walk<'_, 'a> {
                 parent,
                 added,
             } => self.visit(scope, slot, parent, added),
-            Frame::Include { scope, key } => self.include(scope, key)?,
             Frame::Instance {
                 scope,
                 object,
@@ -822,14 +870,16 @@ impl<'a> Walk<'_, 'a> {
     }
 
     /// The roots of the document of `scope`, then its inclusions; settings of a document
-    /// other than the one resolved are said, once; the objects it adds under objects of
-    /// compositions are listed first, to wait for them wherever they are met.
-    fn begin_scope(&mut self, at: u32) {
+    /// other than the one resolved are said, once. The scope of the document resolved, or of
+    /// a composition, makes first the scopes of all its inclusions, and lists what they all
+    /// add under objects of compositions, to wait for them wherever they are met: before any
+    /// root is walked (amendment 16 point 3).
+    fn begin_scope(&mut self, at: u32) -> Result<(), ComposeError> {
         let Some(scope) = self.scope(at) else {
-            return;
+            return Ok(());
         };
         let Some(document) = self.document_of(at) else {
-            return;
+            return Ok(());
         };
         if scope.document != 0
             && has_settings(document.head())
@@ -837,9 +887,18 @@ impl<'a> Walk<'_, 'a> {
         {
             self.say_document(codes::SETTINGS_IGNORED, document);
         }
-        self.list_waiting(at, scope, document);
-        for (key, _) in includes(document.head()).rev() {
-            self.resolver.frames.push(Frame::Include { scope: at, key });
+        let head = scope.parent == NONE
+            || self
+                .scope(scope.parent)
+                .is_some_and(|parent| parent.chain != scope.chain);
+        if head {
+            self.make_inclusions(at)?;
+        }
+        let Some(scope) = self.scope(at) else {
+            return Ok(());
+        };
+        for included in (scope.includes.0..scope.includes.1).rev() {
+            self.resolver.frames.push(Frame::Scope(included));
         }
         if let Some(first) = document.children(None).next() {
             self.resolver.frames.push(Frame::Siblings {
@@ -848,6 +907,39 @@ impl<'a> Walk<'_, 'a> {
                 parent: scope.root_parent,
             });
         }
+        Ok(())
+    }
+
+    /// Makes the scopes of the inclusions of the scope `at`, and of theirs, each document
+    /// included once under one chain; lists what each of these documents waits for.
+    fn make_inclusions(&mut self, at: u32) -> Result<(), ComposeError> {
+        let mut work = core::mem::take(&mut self.resolver.scope_work);
+        work.clear();
+        work.push(at);
+        let mut made = Ok(());
+        while let Some(from) = work.pop() {
+            let (Some(scope), Some(document)) = (self.scope(from), self.document_of(from)) else {
+                continue;
+            };
+            self.list_waiting(from, scope, document);
+            let start = to_index(self.resolver.scopes.len());
+            for (key, _) in includes(document.head()) {
+                if let Err(error) = self.include(from, key) {
+                    made = Err(error);
+                    break;
+                }
+            }
+            if made.is_err() {
+                break;
+            }
+            let end = to_index(self.resolver.scopes.len());
+            if let Some(scope) = self.resolver.scopes.get_mut(from as usize) {
+                scope.includes = (start, end);
+            }
+            work.extend((start..end).rev());
+        }
+        self.resolver.scope_work = work;
+        made
     }
 
     /// Says `code` of `document`, its identity as the subject.
@@ -866,6 +958,17 @@ impl<'a> Walk<'_, 'a> {
     /// its parent has seen from this scope (amendment 15 point 3); one whose parent is met
     /// already goes under it at once.
     fn list_waiting(&mut self, at: u32, scope: Scope, document: &Document) {
+        // Most documents add nothing under compositions: learnt once per resolution.
+        let known = self
+            .resolver
+            .document_waits
+            .get(scope.document as usize)
+            .copied()
+            .unwrap_or(WAITS_UNKNOWN);
+        if known == WAITS_NO {
+            return;
+        }
+        let mut any = false;
         let depth = scope.chain.1 - scope.chain.0;
         let mut next = document.children(None).next();
         while let Some(slot) = next {
@@ -873,6 +976,7 @@ impl<'a> Walk<'_, 'a> {
             if !waits(document, slot) || !is_projected_occurrence(document, slot) {
                 continue;
             }
+            any = true;
             let Some(parent) = document.written_parent(slot) else {
                 continue;
             };
@@ -903,6 +1007,13 @@ impl<'a> Walk<'_, 'a> {
                 self.take_waiting(key, Release::Place(index), length);
             }
         }
+        let waits = &mut self.resolver.document_waits;
+        if waits.len() <= scope.document as usize {
+            waits.resize(scope.document as usize + 1, WAITS_UNKNOWN);
+        }
+        if let Some(known) = waits.get_mut(scope.document as usize) {
+            *known = if any { WAITS_YES } else { WAITS_NO };
+        }
     }
 
     /// Whether an object waits whose scope has a chain of length `depth`.
@@ -913,17 +1024,17 @@ impl<'a> Walk<'_, 'a> {
             .is_some_and(|&count| count > 0)
     }
 
-    /// The objects waiting for the object `origin` seen through `chain`: under it
-    /// (`Place`), or held with it (`Hold`). Looked for only at the lengths of chain where an
-    /// object waits: the identity of the object, seen from each.
-    fn release(&mut self, chain: (u32, u32), origin: StableId, into: Release) {
+    /// The objects waiting for the object `origin` seen through `chain`, of final identity
+    /// `id`: under it (`Place`), or held with it (`Hold`). Looked for only at the lengths of
+    /// chain where an object waits: the identity of the object, seen from each.
+    fn release(&mut self, chain: (u32, u32), (origin, id): (StableId, StableId), into: Release) {
         if self.resolver.waiting.is_empty() {
             return;
         }
         let length = (chain.1 - chain.0) as usize;
         for depth in 0..=length {
             if self.waits_at(depth) {
-                let key = waiting_key(self.out.chain(chain), depth, origin);
+                let key = waiting_key(self.out.chain(chain), depth, origin, id);
                 self.take_waiting(key, into, length);
             }
         }
@@ -960,9 +1071,18 @@ impl<'a> Walk<'_, 'a> {
                     });
                 }
                 Release::Hold(parent) => {
-                    self.out.held_parents.push(parent);
+                    let outer = self
+                        .scope(waiting.scope)
+                        .and_then(|scope| self.out.chain(scope.chain).first().copied());
+                    self.out.held_places.push(HeldPlace { parent, outer });
                     let id = self.waiting_id(waiting);
                     self.out.held.push(id);
+                    // What waits under it is held with it (amendment 16 point 4).
+                    self.resolver.hidden.push(Hidden {
+                        scope: waiting.scope,
+                        slot: waiting.slot,
+                        parent,
+                    });
                 }
             }
         }
@@ -993,6 +1113,14 @@ impl<'a> Walk<'_, 'a> {
         }
         let id = final_id(self.out.chain(scope.chain), origin_id);
         if document.load(slot) == LoadMode::Deferred && !self.resolver.expanded.contains(&id) {
+            if added {
+                // The document's own, deferred: a detachment moves it without loading it.
+                self.out.added.push(AddedEntry {
+                    id,
+                    parent,
+                    rank: NONE,
+                });
+            }
             self.out.deferred.push(id);
             self.out.deferred_parents.push(parent);
             self.resolver.hidden.push(Hidden {
@@ -1038,13 +1166,17 @@ impl<'a> Walk<'_, 'a> {
             instance,
         });
         if added {
-            self.out.added.push(index);
+            self.out.added.push(AddedEntry {
+                id,
+                parent,
+                rank: index,
+            });
         }
         if *self.out.by_id.entry(id).or_insert(index) != index {
             self.out.collisions += 1;
         }
         // Pushed first, walked last: the objects added under it, in the order they came.
-        self.release(scope.chain, origin_id, Release::Place(index));
+        self.release(scope.chain, (origin_id, id), Release::Place(index));
         if let Some(first) = document.children(Some(slot)).next() {
             self.resolver.frames.push(Frame::Siblings {
                 scope: at,
@@ -1104,8 +1236,9 @@ impl<'a> Walk<'_, 'a> {
         removed
     }
 
-    /// Opens the scope of an inclusion: the same chain, its roots beside the roots of the
+    /// Makes the scope of an inclusion: the same chain, its roots beside the roots of the
     /// document that includes it. A document included twice under one chain is walked once.
+    /// Walked when the scope that includes it is.
     fn include(&mut self, at: u32, key: DocumentKey) -> Result<(), ComposeError> {
         let Some(scope) = self.scope(at) else {
             return Ok(());
@@ -1134,9 +1267,10 @@ impl<'a> Walk<'_, 'a> {
             return Ok(());
         };
         let index = self.document_index(key, document);
-        self.push_scope(Scope {
+        self.resolver.scopes.push(Scope {
             document: index,
             parent: at,
+            includes: (0, 0),
             ..scope
         });
         Ok(())
@@ -1215,6 +1349,7 @@ impl<'a> Walk<'_, 'a> {
                     chain,
                     root_parent: object,
                     parent: at,
+                    includes: (0, 0),
                 });
             }
             _ => {
@@ -1341,8 +1476,12 @@ impl<'a> Walk<'_, 'a> {
 /// The identity the objects waiting in a scope whose chain is the first `depth` of `chain`
 /// wait for, for the object `origin` seen through `chain`: the object as the document of
 /// that scope names it, seen through its chain.
-fn waiting_key(chain: &[StableId], depth: usize, origin: StableId) -> StableId {
-    let (prefix, rest) = chain.split_at(depth.min(chain.len()));
+fn waiting_key(chain: &[StableId], depth: usize, origin: StableId, id: StableId) -> StableId {
+    // At the ends, the final identity itself: no hash made again (amendment 16 point 9).
+    if depth == 0 || depth >= chain.len() {
+        return id;
+    }
+    let (prefix, rest) = chain.split_at(depth);
     final_id(prefix, final_id(rest, origin))
 }
 
@@ -1494,7 +1633,10 @@ mod tests {
             sources: &shelf,
             types: &types,
             migrations: &migrations,
-            limits: ResolveLimits { max_depth: 32 },
+            limits: ResolveLimits {
+                max_depth: 32,
+                decoded_keep_ratio: 1,
+            },
             expanded: &[],
         };
         let mut out = Resolution::new();

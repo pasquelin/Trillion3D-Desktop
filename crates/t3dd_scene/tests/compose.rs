@@ -57,7 +57,50 @@ impl Component for Placement {
         &ComponentDecl::of_cloneable::<Placement>().with_role(Role::Authored);
 }
 
+/// A pin, inside a hinge.
+#[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+#[reflect(name = "test.pin")]
+struct Pin {
+    length: f32,
+}
+
+/// A hinge, whose pin a step renamed twice.
+#[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+#[reflect(name = "test.hinge", version = 3)]
+struct Hinge {
+    pin: Pin,
+}
+
+impl Component for Hinge {
+    const DECL: &'static ComponentDecl =
+        &ComponentDecl::of_cloneable::<Hinge>().with_role(Role::Authored);
+}
+
 static TEST_TYPES: ComponentSet = ComponentSet {
+    module: "test",
+    components: &[Crate::DECL, Placement::DECL, Hinge::DECL],
+};
+
+/// A type of a module that starts before the one of the tests.
+#[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+#[reflect(name = "early.thing")]
+struct EarlyThing {
+    level: u32,
+}
+
+impl Component for EarlyThing {
+    const DECL: &'static ComponentDecl =
+        &ComponentDecl::of_cloneable::<EarlyThing>().with_role(Role::Authored);
+}
+
+/// A module started first, of one type: as many types as the tests, other keys.
+static EARLY_TYPES: ComponentSet = ComponentSet {
+    module: "early",
+    components: &[EarlyThing::DECL],
+};
+
+/// The crate and the placement, in the module that starts after it.
+static LATE_TYPES: ComponentSet = ComponentSet {
     module: "test",
     components: &[Crate::DECL, Placement::DECL],
 };
@@ -66,6 +109,14 @@ static TEST_TYPES: ComponentSet = ComponentSet {
 fn types() -> Result<FrozenTypes, EcsError> {
     let mut registry = TypeRegistry::new();
     registry.declare(&TEST_TYPES);
+    registry.freeze()
+}
+
+/// The same types, frozen in another order: the key of the crate is another.
+fn reversed_types() -> Result<FrozenTypes, EcsError> {
+    let mut registry = TypeRegistry::new();
+    registry.declare(&EARLY_TYPES);
+    registry.declare(&LATE_TYPES);
     registry.freeze()
 }
 
@@ -90,7 +141,12 @@ struct Open {
     types: FrozenTypes,
     migrations: MigrationRegistry,
     documents: Vec<Document>,
+    /// `scene.composition.decoded_keep_ratio`.
+    keep_ratio: u32,
 }
+
+/// The default of `scene.composition.decoded_keep_ratio`.
+const KEEP_RATIO: u32 = 1;
 
 impl Open {
     fn new() -> Result<Self, Box<dyn std::error::Error>> {
@@ -98,6 +154,7 @@ impl Open {
             types: types()?,
             migrations: MigrationRegistry::new(),
             documents: Vec::new(),
+            keep_ratio: KEEP_RATIO,
         })
     }
 
@@ -148,7 +205,10 @@ impl Open {
             sources: self,
             types: &self.types,
             migrations: &self.migrations,
-            limits: ResolveLimits { max_depth },
+            limits: ResolveLimits {
+                max_depth,
+                decoded_keep_ratio: self.keep_ratio,
+            },
             expanded,
         };
         resolver.resolve(root, &context, out)
@@ -1497,7 +1557,7 @@ fn an_object_added_under_a_composition_object_goes_under_it() -> Outcome {
         .object(resolution.find(bracket()).ok_or("the bracket")?)
         .ok_or("an object")?;
     assert_eq!(object.parent(), None);
-    assert!(resolution.added().is_empty());
+    assert_eq!(resolution.added().len(), 0);
     assert!(resolution.held().is_empty(), "no parent left out: none");
     Ok(())
 }
@@ -1933,7 +1993,7 @@ fn an_object_added_in_a_composition_keeps_its_place_when_instanced() -> Outcome 
         )
         .ok_or("an object")?;
     assert_eq!(object.parent(), Some(derived_id(&[outer, inner], board())));
-    assert!(resolution.added().is_empty(), "the shelf's, not the top's");
+    assert_eq!(resolution.added().len(), 0, "the shelf's, not the top's");
     Ok(())
 }
 
@@ -1957,7 +2017,7 @@ fn an_object_under_an_object_included_is_not_listed_added() -> Outcome {
         )
         .ok_or("an object")?;
     assert_eq!(tree.parent(), Some(id(0x9898_0000_0000_0000, 0x10)));
-    assert!(resolution.added().is_empty());
+    assert_eq!(resolution.added().len(), 0);
     Ok(())
 }
 
@@ -2272,13 +2332,32 @@ fn an_override_changed_is_decoded_again() -> Outcome {
     open.open(ROOM)?;
     open.resolve_with(ROOM_KEY, MAX_DEPTH, &[], &mut resolver, &mut out)?;
     assert_eq!(label(&open, &out)?, "room");
-    // Other types: everything decoded again.
-    let mut other = Open::new()?;
-    other.open(BOARD)?;
-    other.open(SHELF)?;
-    other.open(ROOM)?;
-    other.resolve_with(ROOM_KEY, MAX_DEPTH, &[], &mut resolver, &mut out)?;
-    assert_eq!(label(&other, &out)?, "room");
+    // Resolved again: every value kept, nothing read.
+    let reads = out.decoded_reads();
+    open.resolve_with(ROOM_KEY, MAX_DEPTH, &[], &mut resolver, &mut out)?;
+    assert_eq!(out.decoded_reads(), reads, "kept, not read again");
+    // The same types frozen again in another order, in the same place: other keys, as many
+    // types. Every value read again (amendment 16 point 1, the review's point 17).
+    let texts: Vec<String> = open
+        .documents
+        .iter()
+        .map(written)
+        .collect::<Result<_, _>>()?;
+    let crate_before = open.key::<Crate>()?;
+    open.types = reversed_types()?;
+    assert_ne!(open.key::<Crate>()?, crate_before, "another key");
+    open.documents.clear();
+    for text in &texts {
+        let document = reread(&open, text)?;
+        open.documents.push(document);
+    }
+    open.resolve_with(ROOM_KEY, MAX_DEPTH, &[], &mut resolver, &mut out)?;
+    assert!(out.decoded_reads() > reads, "read again");
+    assert_eq!(label(&open, &out)?, "room");
+    let nail = open
+        .crate_of(&out, nail_seen, &mut Handles::default())?
+        .ok_or("a crate")?;
+    assert_eq!(nail.count, 4);
     Ok(())
 }
 
@@ -2727,5 +2806,596 @@ fn a_detachment_moves_the_objects_added_and_allocates_nothing_once_warm() -> Out
     result?;
     assert_eq!(counted, 0);
     assert_eq!(written(document)?, before);
+    Ok(())
+}
+
+// ---- the second review of L3 (amendment 16) ----
+
+/// A step of the crate from version 1: the weight is the mass.
+static CRATE_WEIGHT_IS_MASS: &[t3dd_scene::migrate::MigrationStep] = t3dd_scene::scene_migrations! {
+    "test.crate": 1 => 2, "the weight is the mass",
+        ops: [RenameField { from: "weight", to: "mass" }],
+        fixture: ("weight = 1.0", "mass = 1.0");
+};
+
+/// A step of another type.
+static OTHER_STEP: &[t3dd_scene::migrate::MigrationStep] = t3dd_scene::scene_migrations! {
+    "test.other": 1 => 2, "a count renamed",
+        ops: [RenameField { from: "n", to: "count" }],
+        fixture: ("n = 1", "count = 1");
+};
+
+/// The types and the migration steps are known by their stamps: two freezes never share one,
+/// a registry changes its own at each declaration; a registry put in place of another, of as
+/// many steps, reads every value again (amendment 16 point 1).
+#[test]
+fn the_decoded_values_follow_the_stamps_of_the_types_and_the_steps() -> Outcome {
+    let first = types()?;
+    let second = types()?;
+    assert_ne!(first.stamp(), second.stamp(), "two freezes, two stamps");
+    assert_eq!(first.clone().stamp(), first.stamp(), "a copy shares it");
+    let mut registry = MigrationRegistry::new();
+    let before = registry.stamp();
+    registry.declare(OTHER_STEP)?;
+    assert_ne!(registry.stamp(), before);
+    assert_ne!(
+        MigrationRegistry::new().stamp(),
+        MigrationRegistry::new().stamp()
+    );
+    // An override written at version 1 of the crate: no step brings it up, then one does.
+    let mut open = Open::new()?;
+    open.migrations.declare(OTHER_STEP)?;
+    open.open(BASE)?;
+    let key = open.open(
+        r#"format = "t3dd.scene.v1"
+id = "9c10000000000000-0000000000000001"
+
+[[object]]
+id = "9c10000000000000-0000000000000010"
+order = "a0"
+instance_of = { document = "eeee000000000000-0000000000000001" }
+
+[[object.override]]
+target = "eeee000000000000-0000000000000010"
+component = "test.crate@1"
+field = "weight"
+value = 4.0
+"#,
+    )?;
+    let mut resolver = Resolver::new();
+    let mut out = Resolution::new();
+    open.resolve_with(key, MAX_DEPTH, &[], &mut resolver, &mut out)?;
+    let state = |out: &Resolution| out.overrides().map(|view| view.state).collect::<Vec<_>>();
+    assert_ne!(
+        state(&out),
+        vec![OverrideState::Applied],
+        "no step for the crate"
+    );
+    // Another registry, in the same place, of as many steps.
+    open.migrations = MigrationRegistry::new();
+    open.migrations.declare(CRATE_WEIGHT_IS_MASS)?;
+    open.resolve_with(key, MAX_DEPTH, &[], &mut resolver, &mut out)?;
+    assert_eq!(state(&out), vec![OverrideState::Applied], "read again");
+    let value = open
+        .crate_of(
+            &out,
+            derived_id(&[id(0x9c10_0000_0000_0000, 0x10)], base_crate()),
+            &mut Handles::default(),
+        )?
+        .ok_or("a crate")?;
+    assert_eq!(value.mass, 4.0);
+    Ok(())
+}
+
+/// A user of the base with three overrides that stay and one that changes at each turn.
+fn user_changing(label: &str) -> String {
+    format!(
+        "format = \"t3dd.scene.v1\"\nid = \"9c20000000000000-0000000000000001\"\n\n[[object]]\nid = \"9c20000000000000-0000000000000010\"\norder = \"a0\"\ninstance_of = {{ document = \"eeee000000000000-0000000000000001\" }}\n\n[[object.override]]\ntarget = \"eeee000000000000-0000000000000010\"\ncomponent = \"test.crate@2\"\nfield = \"count\"\nvalue = 7\n\n[[object.override]]\ntarget = \"eeee000000000000-0000000000000010\"\ncomponent = \"test.crate@2\"\nfield = \"label\"\nvalue = \"{label}\"\n\n[[object.override]]\ntarget = \"eeee000000000000-0000000000000010\"\ncomponent = \"test.crate@2\"\nfield = \"mass\"\nvalue = 3.0\n\n[[object.override]]\ntarget = \"eeee000000000000-0000000000000010\"\ncomponent = \"test.placement@1\"\nadd = {{ position = [1.0, 2.0, 3.0], rotation = [0.0, 0.0, 0.0, 1.0], scale = [1.0, 1.0, 1.0] }}\n"
+    )
+}
+
+/// A text that changes at every resolution keeps the decoded values bounded: compacted by
+/// the ratio of the setting, the values used copied apart, no text read again but the new
+/// one; every value stays right (amendment 16 point 2).
+#[test]
+fn the_decoded_values_stay_bounded_and_a_compaction_reads_nothing() -> Outcome {
+    for ratio in [1, 3] {
+        let mut open = Open::new()?;
+        open.keep_ratio = ratio;
+        open.open(BASE)?;
+        let key = DocumentKey(id(0x9c20_0000_0000_0000, 1));
+        let target = derived_id(&[id(0x9c20_0000_0000_0000, 0x10)], base_crate());
+        let mut resolver = Resolver::new();
+        let mut out = Resolution::new();
+        let used = 4;
+        for turn in 0..40_u64 {
+            open.close(key);
+            open.open(&user_changing(&format!("turn {turn}")))?;
+            open.resolve_with(key, MAX_DEPTH, &[], &mut resolver, &mut out)?;
+            assert_eq!(
+                out.decoded_reads(),
+                used + turn,
+                "one text read per turn: the new one"
+            );
+            let bound = usize::try_from(used)? * (usize::try_from(ratio)? + 1) + 1;
+            assert!(
+                out.decoded_kept() <= bound,
+                "{} > {bound}",
+                out.decoded_kept()
+            );
+            let value = open
+                .crate_of(&out, target, &mut Handles::default())?
+                .ok_or("a crate")?;
+            assert_eq!(value.label, format!("turn {turn}"));
+            assert_eq!((value.count, value.mass), (7, 3.0));
+            let mut placement = Placement::default();
+            assert!(out.write_component(
+                out.find(target).ok_or("the crate")?,
+                open.key::<Placement>()?,
+                &open,
+                &mut ValueScratch::new(),
+                &mut placement,
+                &mut Handles::default(),
+            )?);
+            assert_eq!(placement.position, [1.0, 2.0, 3.0]);
+        }
+    }
+    Ok(())
+}
+
+/// A middle composition whose door names the nail of its own board, by a value of its own and
+/// by an override: the nail of the same instance, alone and instanced (amendment 16 point 3).
+const MID_DOOR: &str = r#"format = "t3dd.scene.v1"
+id = "9d10000000000000-0000000000000001"
+
+[[object]]
+id = "9d10000000000000-0000000000000020"
+name = "Mid board"
+order = "a0"
+instance_of = { document = "aaaa000000000000-0000000000000001" }
+
+[[object.override]]
+target = "aaaa000000000000-0000000000000010"
+component = "test.crate@2"
+field = "target"
+value = "@NAIL@"
+
+[[object]]
+id = "9d10000000000000-0000000000000021"
+name = "Door"
+order = "a1"
+
+[object."test.crate@2"]
+label = "door"
+mass = 1.0
+target = "@NAIL@"
+"#;
+
+#[test]
+fn a_reference_to_an_object_of_a_nested_instance_follows_its_instance() -> Outcome {
+    let mid_board = id(0x9d10_0000_0000_0000, 0x20);
+    let door = id(0x9d10_0000_0000_0000, 0x21);
+    let nail_in_mid = derived_id(&[mid_board], nail());
+    let mut open = Open::new()?;
+    open.open(BOARD)?;
+    let mid = open.open(&MID_DOOR.replace("@NAIL@", &nail_in_mid.to_string()))?;
+    let targets = |open: &Open,
+                   out: &Resolution,
+                   chain: &[StableId]|
+     -> Result<(Option<StableId>, Option<StableId>), Box<dyn std::error::Error>> {
+        let mut handles = Handles::default();
+        let door = open
+            .crate_of(out, final_of(chain, door), &mut handles)?
+            .ok_or("the door")?;
+        let mut seen = chain.to_vec();
+        seen.push(mid_board);
+        let board = open
+            .crate_of(out, derived_id(&seen, board()), &mut handles)?
+            .ok_or("the board")?;
+        Ok((handles.id(door.target), handles.id(board.target)))
+    };
+    let alone = open.resolve(mid)?;
+    assert_eq!(
+        targets(&open, &alone, &[])?,
+        (Some(nail_in_mid), Some(nail_in_mid))
+    );
+    let top = open.open(
+        "format = \"t3dd.scene.v1\"\nid = \"9d11000000000000-0000000000000001\"\n\n[[object]]\nid = \"9d11000000000000-0000000000000010\"\norder = \"a0\"\ninstance_of = { document = \"9d10000000000000-0000000000000001\" }\n",
+    )?;
+    let outer = id(0x9d11_0000_0000_0000, 0x10);
+    let resolution = open.resolve(top)?;
+    let nail_seen = derived_id(&[outer, mid_board], nail());
+    assert!(resolution.find(nail_seen).is_some());
+    assert_eq!(
+        targets(&open, &resolution, &[outer])?,
+        (Some(nail_seen), Some(nail_seen))
+    );
+    Ok(())
+}
+
+/// The final identity of the object `id` seen through `chain`.
+fn final_of(chain: &[StableId], id: StableId) -> StableId {
+    if chain.is_empty() {
+        id
+    } else {
+        derived_id(chain, id)
+    }
+}
+
+/// A shelf that holds a board and includes an accessory document that adds a wedge under that
+/// board: instanced, the wedge keeps its place (amendment 16 point 3).
+#[test]
+fn an_object_an_inclusion_adds_in_a_composition_keeps_its_place_when_instanced() -> Outcome {
+    let inner = id(0x9d20_0000_0000_0000, 0x20);
+    let wedge = id(0x9d21_0000_0000_0000, 0x10);
+    let mut open = Open::new()?;
+    open.open(BOARD)?;
+    open.open(&format!(
+        "format = \"t3dd.scene.v1\"\nid = \"9d21000000000000-0000000000000001\"\n\n[[object]]\nid = \"9d21000000000000-0000000000000010\"\nname = \"Wedge\"\nparent = \"{}\"\norder = \"a0\"\n",
+        derived_id(&[inner], board())
+    ))?;
+    let shelf = open.open(
+        "format = \"t3dd.scene.v1\"\nid = \"9d20000000000000-0000000000000001\"\n\n[[include]]\ndocument = \"9d21000000000000-0000000000000001\"\n\n[[object]]\nid = \"9d20000000000000-0000000000000020\"\nname = \"Shelf board\"\norder = \"a0\"\ninstance_of = { document = \"aaaa000000000000-0000000000000001\" }\n",
+    )?;
+    let alone = open.resolve(shelf)?;
+    let parent_of = |resolution: &Resolution, id: StableId| {
+        resolution
+            .find(id)
+            .and_then(|at| resolution.object(at))
+            .map(|object| object.parent())
+    };
+    assert_eq!(
+        parent_of(&alone, wedge),
+        Some(Some(derived_id(&[inner], board())))
+    );
+    let top = open.open(
+        "format = \"t3dd.scene.v1\"\nid = \"9d22000000000000-0000000000000001\"\n\n[[object]]\nid = \"9d22000000000000-0000000000000010\"\norder = \"a0\"\ninstance_of = { document = \"9d20000000000000-0000000000000001\" }\n",
+    )?;
+    let outer = id(0x9d22_0000_0000_0000, 0x10);
+    let resolution = open.resolve(top)?;
+    assert_eq!(
+        parent_of(&resolution, derived_id(&[outer], wedge)),
+        Some(Some(derived_id(&[outer, inner], board())))
+    );
+    Ok(())
+}
+
+/// A shelf that adds a shim under the nail of its board.
+fn shelf_with_a_shim() -> String {
+    format!(
+        "format = \"t3dd.scene.v1\"\nid = \"9d30000000000000-0000000000000001\"\n\n[[object]]\nid = \"9d30000000000000-0000000000000020\"\nname = \"Shelf board\"\norder = \"a0\"\ninstance_of = {{ document = \"aaaa000000000000-0000000000000001\" }}\n\n[[object]]\nid = \"9d30000000000000-0000000000000021\"\nname = \"Shim\"\nparent = \"{}\"\norder = \"a1\"\n",
+        derived_id(&[id(0x9d30_0000_0000_0000, 0x20)], nail())
+    )
+}
+
+/// A room that holds the shelf, removes the nail of its board, then `rest`.
+fn room_without_the_nail(rest: &str) -> String {
+    format!(
+        "format = \"t3dd.scene.v1\"\nid = \"9d31000000000000-0000000000000001\"\n\n[[object]]\nid = \"9d31000000000000-0000000000000010\"\nname = \"Shelf\"\norder = \"a0\"\ninstance_of = {{ document = \"9d30000000000000-0000000000000001\" }}\n\n[[object.override]]\ntarget = \"9d30000000000000-0000000000000020/aaaa000000000000-0000000000000011\"\nremove = true\n{rest}"
+    )
+}
+
+/// What waits under an object held is held with it: never a root (amendment 16 point 4). A
+/// detachment is refused over the object of the room that waits; the shim of the shelf follows
+/// its nail and refuses nothing (point 6).
+#[test]
+fn what_waits_under_an_object_held_is_held_too() -> Outcome {
+    let shelf = id(0x9d31_0000_0000_0000, 0x10);
+    let shim_seen = derived_id(&[shelf], id(0x9d30_0000_0000_0000, 0x21));
+    let washer = id(0x9d31_0000_0000_0000, 0x11);
+    let with_washer = room_without_the_nail(&format!(
+        "\n[[object]]\nid = \"9d31000000000000-0000000000000011\"\nname = \"Washer\"\nparent = \"{shim_seen}\"\norder = \"a1\"\n"
+    ));
+    let detaching = Detaching::new(&[BOARD, &shelf_with_a_shim()], &with_washer, &[])?;
+    let resolution = &detaching.resolution;
+    assert_eq!(resolution.find(washer), None, "not a root");
+    let mut held = resolution.held().to_vec();
+    held.sort_unstable();
+    let mut expected = vec![shim_seen, washer];
+    expected.sort_unstable();
+    assert_eq!(held, expected);
+    assert_eq!(
+        detaching.plan(shelf).map(drop),
+        Err(ComposeError::DetachHeld(washer))
+    );
+    // The shim alone, held in the composition: it follows its nail.
+    let detaching = Detaching::new(
+        &[BOARD, &shelf_with_a_shim()],
+        &room_without_the_nail(""),
+        &[],
+    )?;
+    assert_eq!(detaching.resolution.held(), &[shim_seen]);
+    assert!(detaching.plan(shelf).is_ok());
+    Ok(())
+}
+
+/// An object a document included adds under an object of an instance: the detachment of that
+/// instance is refused (amendment 16 point 6).
+#[test]
+fn a_detachment_over_a_child_an_inclusion_adds_is_refused() -> Outcome {
+    let holder = id(0x9d40, 0x10);
+    let lamp = id(0x9d41_0000_0000_0000, 0x10);
+    let layer = format!(
+        "format = \"t3dd.scene.v1\"\nid = \"9d41000000000000-0000000000000001\"\n\n[[object]]\nid = \"9d41000000000000-0000000000000010\"\nname = \"Lamp\"\nparent = \"{}\"\norder = \"a0\"\n",
+        derived_id(&[holder], board())
+    );
+    // The inclusion goes in the header, before the objects.
+    let room = holding_a_board(0x9d40, "").replacen(
+        "\n[[object]]",
+        "\n[[include]]\ndocument = \"9d41000000000000-0000000000000001\"\n\n[[object]]",
+        1,
+    );
+    let detaching = Detaching::new(&[BOARD, &layer], &room, &[])?;
+    let object = detaching
+        .resolution
+        .object(detaching.resolution.find(lamp).ok_or("the lamp")?)
+        .ok_or("an object")?;
+    assert_eq!(object.parent(), Some(derived_id(&[holder], board())));
+    let refused = detaching.plan(holder).map(drop);
+    assert_eq!(refused, Err(ComposeError::DetachForeignChild(lamp)));
+    assert_eq!(
+        refused.map_err(|error| error.code()),
+        Err(codes::DETACH_FOREIGN_CHILD)
+    );
+    Ok(())
+}
+
+/// An object the document adds under an object of the composition, deferred itself, is the
+/// document's: moved without being loaded (amendment 16 point 6).
+#[test]
+fn an_object_added_deferred_is_moved_without_loading() -> Outcome {
+    let holder = id(0x9d50, 0x10);
+    let lamp = id(0x9d50, 0x11);
+    let room = holding_a_board(
+        0x9d50,
+        &format!(
+            "\n[[object]]\nid = \"0000000000009d50-0000000000000011\"\nname = \"Lamp\"\nparent = \"{}\"\norder = \"a1\"\nload = \"deferred\"\n",
+            derived_id(&[holder], board())
+        ),
+    );
+    let mut detaching = Detaching::new(&[BOARD], &room, &[])?;
+    assert_eq!(detaching.resolution.deferred(), &[lamp]);
+    assert_eq!(detaching.resolution.added().collect::<Vec<_>>(), vec![lamp]);
+    let before = written(&detaching.document)?;
+    let plan = detaching.plan(holder)?;
+    let board_copy = plan
+        .new_id(derived_id(&[holder], board()))
+        .ok_or("the board copied")?;
+    let mut undo = Detached::new();
+    detaching.apply(&plan, &mut undo)?;
+    let document = &detaching.document;
+    let lamp_slot = document.find(lamp).ok_or("the lamp")?;
+    assert_eq!(document.parent(lamp_slot), document.find(board_copy));
+    assert_eq!(document.load(lamp_slot), LoadMode::Deferred, "not loaded");
+    undo.revert(&mut detaching.document, &detaching.open.types)?;
+    assert_eq!(written(&detaching.document)?, before);
+    Ok(())
+}
+
+/// The orphaned overrides of the instance go with its link, said by the plan, given back by
+/// the undo (amendment 16 point 7).
+#[test]
+fn a_detachment_says_the_orphans_it_drops() -> Outcome {
+    let user = USER.replace(
+        "value = \"base\"\n",
+        "value = \"base\"\n\n[[object.override]]\ntarget = \"eeee000000000000-0000000000000099\"\ncomponent = \"test.crate@2\"\nfield = \"label\"\nvalue = \"gone\"\n",
+    );
+    let mut detaching = Detaching::new(&[BASE], &user, &[])?;
+    let before = written(&detaching.document)?;
+    let plan = detaching.plan(user_copy())?;
+    let dropped: Vec<&str> = plan
+        .dropped_orphans()
+        .iter()
+        .filter_map(|&rank| detaching.resolution.override_at(rank))
+        .map(|view| view.target)
+        .collect();
+    assert_eq!(dropped, vec!["eeee000000000000-0000000000000099"]);
+    assert!(
+        codes::ALL.contains(&&codes::DETACH_DROPPED_ORPHANS),
+        "declared for the command to say"
+    );
+    let mut undo = Detached::new();
+    detaching.apply(&plan, &mut undo)?;
+    assert!(!written(&detaching.document)?.contains("0000000000000099"));
+    undo.revert(&mut detaching.document, &detaching.open.types)?;
+    assert_eq!(written(&detaching.document)?, before, "given back");
+    Ok(())
+}
+
+/// The override of another instance whose value names an object of the instance detached
+/// names its copy, and again the object when undone (amendment 16 point 5).
+#[test]
+fn a_detachment_gives_the_overrides_of_other_instances_to_the_copies() -> Outcome {
+    let shelf = id(0x9d60, 0x10);
+    let nail_seen = derived_id(&[shelf, shelf_board()], nail());
+    let room = format!(
+        "format = \"t3dd.scene.v1\"\nid = \"0000000000009d60-0000000000000001\"\n\n[[object]]\nid = \"0000000000009d60-0000000000000010\"\nname = \"Shelf\"\norder = \"a0\"\ninstance_of = {{ document = \"bbbb000000000000-0000000000000001\" }}\n\n[[object]]\nid = \"0000000000009d60-0000000000000011\"\nname = \"Door\"\norder = \"a1\"\ninstance_of = {{ document = \"aaaa000000000000-0000000000000001\" }}\n\n[[object.override]]\ntarget = \"aaaa000000000000-0000000000000010\"\ncomponent = \"test.crate@2\"\nfield = \"target\"\nvalue = \"{nail_seen}\"\n"
+    );
+    let mut detaching = Detaching::new(&[BOARD, SHELF], &room, &[])?;
+    let before = written(&detaching.document)?;
+    let plan = detaching.plan(shelf)?;
+    let nail_copy = plan.new_id(nail_seen).ok_or("the nail copied")?;
+    let mut undo = Detached::new();
+    detaching.apply(&plan, &mut undo)?;
+    let value_of = |document: &Document| -> Option<String> {
+        let door = document.find(id(0x9d60, 0x11))?;
+        let table = document.overrides(door).next()?;
+        table.value("value").map(str::to_owned)
+    };
+    assert_eq!(
+        value_of(&detaching.document),
+        Some(format!("\"{nail_copy}\""))
+    );
+    undo.revert(&mut detaching.document, &detaching.open.types)?;
+    assert_eq!(
+        value_of(&detaching.document),
+        Some(format!("\"{nail_seen}\""))
+    );
+    assert_eq!(written(&detaching.document)?, before);
+    Ok(())
+}
+
+/// An object added whose order key the file wrote badly is put back by the undo all the same,
+/// with that key (amendment 16 point 8).
+#[test]
+fn an_undo_puts_back_an_order_key_written_badly() -> Outcome {
+    let holder = id(0x9d70, 0x10);
+    let room = holding_a_board(
+        0x9d70,
+        &format!(
+            "\n[[object]]\nid = \"0000000000009d70-0000000000000011\"\nname = \"Tag\"\nparent = \"{}\"\norder = \"a b\"\n",
+            derived_id(&[holder], board())
+        ),
+    );
+    let mut detaching = Detaching::new(&[BOARD], &room, &[])?;
+    let before = written(&detaching.document)?;
+    assert!(before.contains("order = \"a b\""));
+    let plan = detaching.plan(holder)?;
+    let mut undo = Detached::new();
+    detaching.apply(&plan, &mut undo)?;
+    undo.revert(&mut detaching.document, &detaching.open.types)?;
+    assert_eq!(written(&detaching.document)?, before);
+    Ok(())
+}
+
+/// `set_written_parent` says its own refusals (amendment 16 point 10).
+#[test]
+fn a_parent_written_is_refused_with_its_own_errors() -> Outcome {
+    let mut open = Open::new()?;
+    let key = open.open(BOARD)?;
+    let board_doc = open.document_mut(key).ok_or("the board")?;
+    let nail_slot = board_doc.find(nail()).ok_or("the nail")?;
+    let board_slot = board_doc.find(board()).ok_or("the board object")?;
+    assert_eq!(
+        board_doc.set_written_parent(nail_slot, id(0x77, 1)),
+        Err(DocumentError::Stale),
+        "no longer a root"
+    );
+    let refused = board_doc.set_written_parent(board_slot, nail());
+    assert_eq!(refused, Err(DocumentError::ParentHeldByDocument(nail())));
+    assert_eq!(
+        refused.map_err(|error| error.code()),
+        Err(t3dd_scene::document::codes::PARENT_HELD_BY_DOCUMENT)
+    );
+    Ok(())
+}
+
+/// Two overrides of the same text, written in two documents at two depths, each name what
+/// their own document sees: one decoding, two readings (the review's guarantees).
+#[test]
+fn one_text_in_two_documents_names_what_each_sees() -> Outcome {
+    let peg = id(0x9d80_0000_0000_0000, 0x21);
+    let mid_board = id(0x9d80_0000_0000_0000, 0x20);
+    let peg_text = peg.to_string();
+    let mut open = Open::new()?;
+    open.open(BOARD)?;
+    open.open(&format!(
+        "format = \"t3dd.scene.v1\"\nid = \"9d80000000000000-0000000000000001\"\n\n[[object]]\nid = \"9d80000000000000-0000000000000020\"\nname = \"Mid board\"\norder = \"a0\"\ninstance_of = {{ document = \"aaaa000000000000-0000000000000001\" }}\n\n[[object.override]]\ntarget = \"aaaa000000000000-0000000000000010\"\ncomponent = \"test.crate@2\"\nfield = \"target\"\nvalue = \"{peg_text}\"\n\n[[object]]\nid = \"9d80000000000000-0000000000000021\"\nname = \"Peg\"\norder = \"a1\"\n"
+    ))?;
+    // The top includes the middle, which holds the peg itself, and instances it twice over:
+    // directly, and through a board of its own whose override names the peg as written.
+    let top = open.open(&format!(
+        "format = \"t3dd.scene.v1\"\nid = \"9d81000000000000-0000000000000001\"\n\n[[include]]\ndocument = \"9d80000000000000-0000000000000001\"\n\n[[object]]\nid = \"9d81000000000000-0000000000000010\"\nname = \"Mid\"\norder = \"a0\"\ninstance_of = {{ document = \"9d80000000000000-0000000000000001\" }}\n\n[[object]]\nid = \"9d81000000000000-0000000000000011\"\nname = \"Own board\"\norder = \"a1\"\ninstance_of = {{ document = \"aaaa000000000000-0000000000000001\" }}\n\n[[object.override]]\ntarget = \"aaaa000000000000-0000000000000010\"\ncomponent = \"test.crate@2\"\nfield = \"target\"\nvalue = \"{peg_text}\"\n"
+    ))?;
+    let resolution = open.resolve(top)?;
+    let mid = id(0x9d81_0000_0000_0000, 0x10);
+    let own = id(0x9d81_0000_0000_0000, 0x11);
+    let target_of = |board_seen: StableId| -> Result<Option<StableId>, Box<dyn std::error::Error>> {
+        let mut handles = Handles::default();
+        let value = open
+            .crate_of(&resolution, board_seen, &mut handles)?
+            .ok_or("a crate")?;
+        Ok(handles.id(value.target))
+    };
+    // Written in the middle, seen through the instance: its own peg there.
+    assert_eq!(
+        target_of(derived_id(&[mid, mid_board], board()))?,
+        Some(derived_id(&[mid], peg))
+    );
+    // Written in the top: the peg the top includes.
+    assert_eq!(target_of(derived_id(&[own], board()))?, Some(peg));
+    // The middle included: its board's override names the peg as it is.
+    assert_eq!(target_of(derived_id(&[mid_board], board()))?, Some(peg));
+    assert_eq!(resolution.decoded_kept(), 1, "one text, decoded once");
+    Ok(())
+}
+
+/// The field of an override followed through steps: nested, over two steps; and a field a step
+/// takes away is orphaned (the review's guarantees).
+#[test]
+fn a_field_is_followed_through_nested_names_and_several_steps() -> Outcome {
+    static HINGE_STEPS: &[t3dd_scene::migrate::MigrationStep] = t3dd_scene::scene_migrations! {
+        "test.hinge": 1 => 2, "the peg is a pivot",
+            ops: [RenameField { from: "peg", to: "pivot" }],
+            fixture: ("peg = { length = 1.0 }", "pivot = { length = 1.0 }");
+        "test.hinge": 2 => 3, "the pivot is a pin",
+            ops: [RenameField { from: "pivot", to: "pin" }],
+            fixture: ("pivot = { length = 1.0 }", "pin = { length = 1.0 }");
+    };
+    static CRATE_LOSES_WEIGHT: &[t3dd_scene::migrate::MigrationStep] = t3dd_scene::scene_migrations! {
+        "test.crate": 1 => 2, "the weight is gone",
+            ops: [RemoveField { name: "weight", keep: false }],
+            fixture: ("weight = 1.0", "");
+    };
+    let mut open = Open::new()?;
+    open.migrations.declare(HINGE_STEPS)?;
+    open.migrations.declare(CRATE_LOSES_WEIGHT)?;
+    open.open(
+        "format = \"t3dd.scene.v1\"\nid = \"9d90000000000000-0000000000000001\"\n\n[[object]]\nid = \"9d90000000000000-0000000000000010\"\nname = \"Door\"\norder = \"a0\"\n\n[object.\"test.hinge@3\"]\npin = { length = 1.0 }\n\n[object.\"test.crate@2\"]\nlabel = \"door\"\nmass = 1.0\n",
+    )?;
+    let key = open.open(
+        r#"format = "t3dd.scene.v1"
+id = "9d91000000000000-0000000000000001"
+
+[[object]]
+id = "9d91000000000000-0000000000000010"
+order = "a0"
+instance_of = { document = "9d90000000000000-0000000000000001" }
+
+[[object.override]]
+target = "9d90000000000000-0000000000000010"
+component = "test.hinge@1"
+field = "peg.length"
+value = 2.5
+
+[[object.override]]
+target = "9d90000000000000-0000000000000010"
+component = "test.crate@1"
+field = "weight"
+value = 4.0
+"#,
+    )?;
+    let resolution = open.resolve(key)?;
+    let mut states: Vec<(String, OverrideState)> = resolution
+        .overrides()
+        .map(|view| (view.field.to_owned(), view.state))
+        .collect();
+    states.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        states,
+        vec![
+            ("peg.length".to_owned(), OverrideState::Applied),
+            (
+                "weight".to_owned(),
+                OverrideState::Orphaned(OrphanReason::FieldMissing)
+            ),
+        ]
+    );
+    let index = resolution
+        .find(derived_id(
+            &[id(0x9d91_0000_0000_0000, 0x10)],
+            id(0x9d90_0000_0000_0000, 0x10),
+        ))
+        .ok_or("the door")?;
+    let mut hinge = Hinge::default();
+    assert!(resolution.write_component(
+        index,
+        open.key::<Hinge>()?,
+        &open,
+        &mut ValueScratch::new(),
+        &mut hinge,
+        &mut Handles::default(),
+    )?);
+    assert_eq!(hinge.pin.length, 2.5);
     Ok(())
 }

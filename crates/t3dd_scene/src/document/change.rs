@@ -458,8 +458,8 @@ impl Document {
     /// Gives `slot`, a root whose parent is not in the document, the parent `parent` its file
     /// writes: what a move to the roots took away from an object written under an object the
     /// document does not hold (an object of a composition, amendment 15 point 6). Refused for
-    /// an object under a parent of the document, or a parent the document holds
-    /// (`scene.order_anchor_invalid`).
+    /// an object that is no longer a root (`scene.object_stale`), and for a parent the
+    /// document holds (`scene.parent_held_by_document`, amendment 16 point 10).
     pub fn set_written_parent(
         &mut self,
         slot: ObjectSlot,
@@ -470,8 +470,12 @@ impl Document {
             .records
             .get(at as usize)
             .is_some_and(|record| record.parent == NONE);
-        if !root || self.index.contains_key(&parent) {
-            return Err(DocumentError::OrderAnchor);
+        if !root {
+            // No longer the root it was: what was noted of it is stale.
+            return Err(DocumentError::Stale);
+        }
+        if self.index.contains_key(&parent) {
+            return Err(DocumentError::ParentHeldByDocument(parent));
         }
         if let Some(aux) = self.aux_mut(at) {
             aux.written_parent = Some(parent);

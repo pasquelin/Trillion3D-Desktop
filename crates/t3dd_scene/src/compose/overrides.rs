@@ -326,8 +326,13 @@ impl RecordSink for DecodeSink<'_> {
 pub(crate) struct FieldProbe {
     /// The block that holds the field alone, its value as written.
     with_field: ValueTree,
-    /// The block that holds nothing: what the steps add by themselves.
+    /// The block that holds nothing: what the steps add by themselves. Kept for the type,
+    /// the versions and the steps it was made for (amendment 16 point 9), its node `NONE`
+    /// when a step refused it.
     empty: ValueTree,
+    empty_node: u32,
+    empty_type: String,
+    empty_for: Option<(u32, u32, u64)>,
     value: String,
 }
 
@@ -373,8 +378,16 @@ pub(crate) fn migrated_field(
     ) else {
         return false;
     };
-    let empty =
-        migrated_probe(migrations, type_name, (from, to), None, &mut probe.empty).unwrap_or(NONE);
+    let made_for = Some((from, to, migrations.stamp()));
+    if probe.empty_for != made_for || probe.empty_type != type_name {
+        probe.empty_node =
+            migrated_probe(migrations, type_name, (from, to), None, &mut probe.empty)
+                .unwrap_or(NONE);
+        probe.empty_type.clear();
+        probe.empty_type.push_str(type_name);
+        probe.empty_for = made_for;
+    }
+    let empty = probe.empty_node;
     let tree = &probe.with_field;
     let added = |key: &str| empty != NONE && probe.empty.find(empty, key).is_some();
     let mut found = NONE;
