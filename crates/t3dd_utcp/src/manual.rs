@@ -23,12 +23,15 @@
 //! The `cli` template is written for the system of the client (`UtcpEndpoints::system`).
 //! Under Unix, bash passes the arguments as one argument of `--args`. Under Windows, Windows
 //! PowerShell does not keep the quotes inside an argument of a native program: the arguments
-//! go through the standard input (`--args -`), in one called block `& { … }` that sets the
-//! input and the output to UTF-8, since the client captures one statement per line. `t3dd
-//! call` writes nothing on its error output when it succeeds: the client stops the call on
-//! the first line there. The client passes on to the program only the variables of the
-//! environment the template names (`inherit_env_vars`): its own default list, and where the
-//! tool finds its hosts.
+//! go through the standard input (`--args -`), in UTF-8, in one called block `& { … }`, since
+//! the client captures one statement per line; the program is called between apostrophes
+//! (`& '<program>'`), so that a name that reads as a number stays a name. The template leaves
+//! the code page of the console as it is: `t3dd call` answers in JSON all in ASCII (each
+//! character past it written `\uXXXX`), which reads the same under any code page. `t3dd
+//! call` writes its answer, success or failure, on its standard output only: the client
+//! stops the call on the first line of the error output, and the envelope would be lost.
+//! The client passes on to the program only the variables of the environment the template
+//! names (`inherit_env_vars`): its own default list, and where the tool finds its hosts.
 
 use serde_json::{Map, Value, json};
 use t3dd_base::MessageTemplate;
@@ -70,12 +73,12 @@ pub(crate) const ARGS_PLACEHOLDER: &str = "UTCP_ARG_args_UTCP_END";
 const STANDARD_INPUT: &str = "-";
 
 /// What the `cli` template of a Windows client runs before piping the arguments, inside its
-/// block. Windows PowerShell writes to the input of a native program in the encoding
-/// `$OutputEncoding`, and reads its output in `[Console]::OutputEncoding` (the code page of
-/// the machine); the client decodes that output as UTF-8. Both become UTF-8, without a
-/// byte-order mark, so that a text past ASCII crosses both ways intact under any code page.
-const WINDOWS_UTF8_STREAMS: &str = "$OutputEncoding = New-Object System.Text.UTF8Encoding \
-                                    $false; [Console]::OutputEncoding = $OutputEncoding";
+/// block: Windows PowerShell writes to the input of a native program in the encoding
+/// `$OutputEncoding`, a preference read in the scope of the block; this makes it UTF-8,
+/// without a byte-order mark. The output is left alone: `[Console]::OutputEncoding` would
+/// change the code page of the whole window, past the call, and the answer of `t3dd call` is
+/// all in ASCII.
+const WINDOWS_UTF8_INPUT: &str = "$OutputEncoding = New-Object System.Text.UTF8Encoding $false";
 
 /// The most tags a tool carries: its domain, its class of effect, its module.
 const TAGS_PER_TOOL: usize = 3;
@@ -468,9 +471,11 @@ fn call_template(call: Call, name: &str, endpoints: &UtcpEndpoints, protocols: &
                 }
                 // One expression, a called block: the reference client captures the output
                 // of one statement per line (`$CMD_0_OUTPUT = <command> 2>&1 | Out-String`).
-                // The program is called by `&`, so that no name of it reads as a value.
+                // The program is called by `&` between apostrophes, so that no name of it
+                // reads as a value (`0x10`, `007`): `plain_program` refuses an apostrophe,
+                // nothing closes it early.
                 ClientSystem::Windows => format!(
-                    "& {{ {WINDOWS_UTF8_STREAMS}; {ARGS_PLACEHOLDER} | & {program} call {name} \
+                    "& {{ {WINDOWS_UTF8_INPUT}; {ARGS_PLACEHOLDER} | & '{program}' call {name} \
                      --{ARGS_FIELD} {STANDARD_INPUT} }}"
                 ),
             };

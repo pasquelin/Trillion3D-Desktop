@@ -164,8 +164,7 @@ fn a_windows_client_pipes_the_arguments_in_utf8() -> Outcome {
     assert_eq!(
         call["commands"][0]["command"],
         "& { $OutputEncoding = New-Object System.Text.UTF8Encoding $false; \
-         [Console]::OutputEncoding = $OutputEncoding; \
-         UTCP_ARG_args_UTCP_END | & C:/tools/t3dd.exe call demo.sum.get --args - }"
+         UTCP_ARG_args_UTCP_END | & 'C:/tools/t3dd.exe' call demo.sum.get --args - }"
     );
     assert_eq!(call["inherit_env_vars"], json!(WINDOWS_INHERITED_VARIABLES));
     // A list chosen by the tool replaces the system's.
@@ -207,23 +206,34 @@ fn the_windows_cli_template_is_one_expression() -> Outcome {
     assert!(!one_called_block("a; & { b }"));
     assert!(!one_called_block("& { a }; b"));
     assert!(!one_called_block("& { a } ; & { b }"));
-    for program in [PROGRAM, "C:/tools/t3dd.exe", "1.5"] {
+    for program in [PROGRAM, "C:/tools/t3dd.exe", "1.5", "0x10", "007"] {
         let endpoints = UtcpEndpoints::new(asked(&[Template::Cli]))
             .with_system(ClientSystem::Windows)
             .with_program(program)?;
         let manual = manual_of(&endpoints)?;
-        for tool in manual["tools"].as_array().into_iter().flatten() {
+        let tools = manual["tools"].as_array().map_or(&[][..], Vec::as_slice);
+        assert_eq!(tools.len(), 2, "{manual}");
+        for tool in tools {
             let command = tool["tool_call_template"]["commands"][0]["command"]
                 .as_str()
                 .unwrap_or_default();
             assert!(one_called_block(command), "{command}");
-            // The program is called by `&`: a name that reads as a number stays a program.
+            // The program is called by `&` between apostrophes: a name that reads as a number
+            // (`0x10`, `007`) stays a name.
             assert!(
-                command.contains(&format!("| & {program} call ")),
+                command.contains(&format!("| & '{program}' call ")),
                 "{command}"
             );
+            // The code page of the console is left as it is.
+            assert!(!command.contains("[Console]"), "{command}");
         }
     }
+    // Nothing a program may be named closes its apostrophes.
+    assert!(
+        UtcpEndpoints::new(asked(&[Template::Cli]))
+            .with_program("t3dd'; rm")
+            .is_err()
+    );
     Ok(())
 }
 
