@@ -239,7 +239,7 @@ impl SettingsBuilder {
             host,
             profile,
             directory,
-            index: DeclIndex::new(directory),
+            index: DeclIndex::new(directory, DefaultContext { host, profile }),
             sets: Vec::new(),
             facts: FactSet::new(),
             derived_facts: Vec::new(),
