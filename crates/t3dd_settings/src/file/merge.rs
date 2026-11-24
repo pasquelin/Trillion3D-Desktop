@@ -109,10 +109,6 @@ impl Sections {
 /// One entry: the rank of its table and its name.
 type Place = (usize, String);
 
-/// What a table holds, at any depth: each entry (its table, its name, its canonical text) and
-/// each table under it.
-type Contents<'a> = (Vec<(&'a [String], &'a str, &'a str)>, Vec<&'a [String]>);
-
 /// The entries and the tables of one version: the canonical text of each entry, nothing else.
 #[derive(Default)]
 struct Leaves {
@@ -125,9 +121,9 @@ impl Leaves {
     /// stack: a file never decides the depth of a call.
     fn of(document: &DocumentMut, sections: &mut Sections) -> Self {
         let mut leaves = Self::default();
-        let mut stack: Vec<(Vec<String>, &Table)> = vec![(Vec::new(), document.as_table())];
-        while let Some((path, table)) = stack.pop() {
-            let rank = sections.rank(&path);
+        let mut stack: Vec<(Vec<String>, usize, &Table)> =
+            vec![(Vec::new(), sections.rank(&[]), document.as_table())];
+        while let Some((path, rank, table)) = stack.pop() {
             for (name, item) in table.iter() {
                 if path.is_empty() && name == MERGE_CONFLICT {
                     continue;
@@ -136,8 +132,9 @@ impl Leaves {
                     Item::Table(inner) => {
                         let mut deeper = path.clone();
                         deeper.push(String::from(name));
-                        leaves.tables.insert(sections.rank(&deeper));
-                        stack.push((deeper, inner));
+                        let deeper_rank = sections.rank(&deeper);
+                        leaves.tables.insert(deeper_rank);
+                        stack.push((deeper, deeper_rank, inner));
                     }
                     Item::None => {}
                     other => {
@@ -151,46 +148,47 @@ impl Leaves {
         leaves
     }
 
-    /// Everything under the table `path`, its own entries and those of its tables, with the
-    /// tables themselves: what says whether a version changed it.
-    fn under<'a>(&'a self, sections: &'a Sections, path: &'a [String]) -> Contents<'a> {
-        let mut entries: Vec<(&[String], &str, &str)> = self
-            .entries
+    /// Whether nothing under the table `path` differs from `other`: its own entries, those of
+    /// its tables at any depth, and the tables themselves. Both versions share `sections`, so
+    /// their entries come in the same order: compared as they come, nothing gathered.
+    fn same_under(&self, other: &Self, sections: &Sections, path: &[String]) -> bool {
+        let under = |rank: usize| sections.path(rank).starts_with(path);
+        self.entries
             .iter()
-            .filter(|((rank, _), _)| sections.path(*rank).starts_with(path))
-            .map(|((rank, name), text)| (sections.path(*rank), name.as_str(), text.as_str()))
-            .collect();
-        entries.sort_unstable();
-        let mut tables: Vec<&[String]> = self
-            .tables
-            .iter()
-            .map(|rank| sections.path(*rank))
-            .filter(|table| table.starts_with(path))
-            .collect();
-        tables.sort_unstable();
-        (entries, tables)
+            .filter(|((rank, _), _)| under(*rank))
+            .eq(other.entries.iter().filter(|((rank, _), _)| under(*rank)))
+            && self
+                .tables
+                .iter()
+                .filter(|rank| under(**rank))
+                .eq(other.tables.iter().filter(|rank| under(**rank)))
     }
 }
 
 /// The canonical text of an item: a value, or a list of tables.
 fn canonical_item(item: &Item) -> String {
     let mut out = String::new();
+    write_canonical_item(item, &mut out);
+    out
+}
+
+/// Writes the canonical text of an item, into `out`: nested items write into the same text.
+fn write_canonical_item(item: &Item, out: &mut String) {
     match item {
-        Item::Value(value) => write_canonical(value, &mut out),
+        Item::Value(value) => write_canonical(value, out),
         Item::ArrayOfTables(tables) => {
             out.push_str("[[");
             for (at, table) in tables.iter().enumerate() {
                 if at > 0 {
                     out.push_str(", ");
                 }
-                write_canonical_table(table, &mut out);
+                write_canonical_table(table, out);
             }
             out.push_str("]]");
         }
-        Item::Table(table) => write_canonical_table(table, &mut out),
+        Item::Table(table) => write_canonical_table(table, out),
         Item::None => {}
     }
-    out
 }
 
 /// Writes the canonical text of a table: its keys sorted, its values canonical.
@@ -204,7 +202,7 @@ fn write_canonical_table(table: &Table, out: &mut String) {
         }
         toml_string(key, out);
         out.push_str(" = ");
-        out.push_str(&canonical_item(item));
+        write_canonical_item(item, out);
     }
     out.push('}');
 }
@@ -342,7 +340,7 @@ pub fn merge3(base: &str, ours: &str, theirs: &str) -> Result<MergeOutcome, Sett
         if removed.iter().any(|above| path.starts_with(above)) {
             continue;
         }
-        if base_leaves.under(&sections, path) != our_leaves.under(&sections, path) {
+        if !base_leaves.same_under(&our_leaves, &sections, path) {
             continue;
         }
         if let Some((last, parent)) = path.split_last()

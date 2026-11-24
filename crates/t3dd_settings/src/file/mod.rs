@@ -186,6 +186,23 @@ impl Default for FileLimits {
     }
 }
 
+impl FileLimits {
+    /// The error of `text` when it is past `max_bytes`, at its start: given before its lines
+    /// are counted, so that a text past the limit costs nothing more.
+    fn too_big(&self, text: &str) -> Option<FileError> {
+        (text.len() > self.max_bytes).then(|| FileError {
+            code: codes::FILE_INVALID,
+            at: FilePosition { line: 1, column: 1 },
+            message: format!(
+                "{} bytes: past the size of a file of settings, {} bytes (setting.file_max_bytes)",
+                text.len(),
+                self.max_bytes
+            )
+            .into_boxed_str(),
+        })
+    }
+}
+
 /// `text` without its byte-order mark: positions count from after it, as an editor shows
 /// them.
 fn without_byte_order_mark(text: &str) -> &str {

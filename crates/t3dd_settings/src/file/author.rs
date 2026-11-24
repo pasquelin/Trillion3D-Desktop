@@ -792,11 +792,6 @@ impl FileSection {
             Self::Profile { selector, name } => vec![PROFILES, selector, name.as_str()],
         }
     }
-
-    /// Its name in a conflict: its tables joined by `.`.
-    fn conflict_section(&self) -> String {
-        self.path().join(".")
-    }
 }
 
 /// One change of a file of the author.
@@ -940,24 +935,23 @@ fn held_name(table: &Table, index: &DeclIndex, key: SettingKey) -> Option<String
         .map(String::from)
 }
 
-/// Removes from `table` the entries of `key`, under any of its names; gives the names removed.
+/// Removes from `table` the entries of `key`, under any of its names; gives the former names
+/// it held them by, searched only for a setting that has some.
 fn remove_held(table: &mut Table, index: &DeclIndex, key: SettingKey) -> Vec<String> {
-    let mut removed = Vec::new();
+    let current = index.name(key);
     if !has_former_names(index, key) {
-        let name = index.name(key);
-        if table.remove(name).is_some() {
-            removed.push(String::from(name));
-        }
-        return removed;
+        table.remove(current);
+        return Vec::new();
     }
+    let mut former = Vec::new();
     table.retain(|name, _| {
         let held = matches!(index.lookup(name), Lookup::Found { key: found, .. } if found == key);
-        if held {
-            removed.push(String::from(name));
+        if held && name != current {
+            former.push(String::from(name));
         }
         !held
     });
-    removed
+    former
 }
 
 /// The table of the section `path`, created when `create`. A section written as an inline
@@ -1024,6 +1018,44 @@ fn settle_conflicts(document: &mut DocumentMut, section: &str, names: Option<&[&
     }
 }
 
+/// Puts `value` as the entry of `key` in the section `path`, under the name the section holds
+/// it by already (its name or a former one), and settles the conflicts kept on either name.
+fn set_entry(
+    document: &mut DocumentMut,
+    index: &DeclIndex,
+    key: SettingKey,
+    path: &[&str],
+    value: Value,
+) -> Result<(), SettingsFileError> {
+    let table = section_table(document, path, true)?.ok_or_else(|| value_error(index, key))?;
+    let name = held_name(table, index, key).unwrap_or_else(|| String::from(index.name(key)));
+    put_value(table, &name, value);
+    settle_conflicts(
+        document,
+        &path.join("."),
+        Some(&[name.as_str(), index.name(key)]),
+    );
+    Ok(())
+}
+
+/// Removes the entries of `key` from the section `path`, under any of its names, and settles
+/// the conflicts kept on them.
+fn remove_entry(
+    document: &mut DocumentMut,
+    index: &DeclIndex,
+    key: SettingKey,
+    path: &[&str],
+) -> Result<(), SettingsFileError> {
+    let former = match section_table(document, path, false)? {
+        Some(table) => remove_held(table, index, key),
+        None => Vec::new(),
+    };
+    let mut names = vec![index.name(key)];
+    names.extend(former.iter().map(String::as_str));
+    settle_conflicts(document, &path.join("."), Some(&names));
+    Ok(())
+}
+
 /// Applies `edit` to `document`, and settles the conflicts kept on what it writes
 /// (amendment 14, point 3).
 fn apply(
@@ -1039,22 +1071,10 @@ fn apply(
             value,
         } => {
             let value = toml_of(values, *key, value)?;
-            let path = section.path();
-            let table =
-                section_table(document, &path, true)?.ok_or_else(|| value_error(index, *key))?;
-            let name =
-                held_name(table, index, *key).unwrap_or_else(|| String::from(index.name(*key)));
-            put_value(table, &name, value);
-            let names = [name.as_str(), index.name(*key)];
-            settle_conflicts(document, &section.conflict_section(), Some(&names));
+            set_entry(document, index, *key, &section.path(), value)?;
         }
         FileEdit::Remove { section, key } => {
-            let mut names = vec![String::from(index.name(*key))];
-            if let Some(table) = section_table(document, &section.path(), false)? {
-                names.extend(remove_held(table, index, *key));
-            }
-            let names: Vec<&str> = names.iter().map(String::as_str).collect();
-            settle_conflicts(document, &section.conflict_section(), Some(&names));
+            remove_entry(document, index, *key, &section.path())?;
         }
         FileEdit::SetLimit { key, min, max } => {
             let mut bounds = toml_edit::InlineTable::new();
@@ -1064,21 +1084,10 @@ fn apply(
                     bounds.insert(which, bound);
                 }
             }
-            let table = section_table(document, &[LIMITS], true)?
-                .ok_or_else(|| value_error(index, *key))?;
-            let name =
-                held_name(table, index, *key).unwrap_or_else(|| String::from(index.name(*key)));
-            put_value(table, &name, Value::InlineTable(bounds));
-            let names = [name.as_str(), index.name(*key)];
-            settle_conflicts(document, LIMITS, Some(&names));
+            set_entry(document, index, *key, &[LIMITS], Value::InlineTable(bounds))?;
         }
         FileEdit::RemoveLimit { key } => {
-            let mut names = vec![String::from(index.name(*key))];
-            if let Some(table) = section_table(document, &[LIMITS], false)? {
-                names.extend(remove_held(table, index, *key));
-            }
-            let names: Vec<&str> = names.iter().map(String::as_str).collect();
-            settle_conflicts(document, LIMITS, Some(&names));
+            remove_entry(document, index, *key, &[LIMITS])?;
         }
         FileEdit::SetCondition { fact, test } => {
             let value = match test {

@@ -134,12 +134,6 @@ impl<'i> ValueReader<'i> {
             .is_some_and(|(_, _, decl)| decl.selects.is_some())
     }
 
-    /// The deepest value any setting of the index holds: computed once, as the sets were
-    /// declared (amendment 14, point 8).
-    pub(crate) fn max_value_depth(&self) -> usize {
-        self.index.max_value_depth()
-    }
-
     /// Puts the field of `key` back to the default of the host: a value read starts from
     /// it, never from another host nor from the value read before (amendment 14, point 10).
     fn start_from_default(

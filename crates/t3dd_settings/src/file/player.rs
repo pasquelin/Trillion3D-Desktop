@@ -136,20 +136,12 @@ pub fn parse_player_file(
     let mut kept = KeptEntries::default();
     // Positions count from after a byte-order mark, as an editor shows them.
     let text = without_byte_order_mark(text);
-    let lines = LineIndex::new(text);
-    let mut values = ValueReader::new(index);
-    if text.len() > limits.max_bytes {
-        parsed.errors.push(lines.error(
-            codes::FILE_INVALID,
-            TextSpan::NONE,
-            format!(
-                "{} bytes: past the size of a file of settings, {} bytes (setting.file_max_bytes)",
-                text.len(),
-                limits.max_bytes
-            ),
-        ));
+    if let Some(error) = limits.too_big(text) {
+        parsed.errors.push(error);
         return (parsed, kept);
     }
+    let lines = LineIndex::new(text);
+    let mut values = ValueReader::new(index);
     let document = match json::parse(text, limits.max_depth) {
         Ok(document) => document,
         Err(error) => {
@@ -233,7 +225,7 @@ pub fn parse_player_file(
             parsed.errors.push(lines.error(
                 codes::FILE_INVALID,
                 key_token.span,
-                format!("`{name}` is written twice: the first is read, the second kept as written"),
+                written_twice(name),
             ));
             kept.others
                 .push((Box::from(name), Box::from(lines.slice(value.span))));
@@ -316,7 +308,7 @@ impl Reading<'_, '_> {
             parsed.errors.push(self.lines.error(
                 codes::FILE_INVALID,
                 key_token.span,
-                format!("`{name}` is written twice: the first is read, the second kept as written"),
+                written_twice(name),
             ));
             keep(KeptReason::Refused(codes::FILE_INVALID), None);
             return;
@@ -396,6 +388,11 @@ impl Reading<'_, '_> {
             }
         }
     }
+}
+
+/// The message of a key written twice in one object.
+fn written_twice(name: &str) -> String {
+    format!("`{name}` is written twice: the first is read, the second kept as written")
 }
 
 /// Why the setting `decl` takes no value from `source`, if it does not: the code, and a message

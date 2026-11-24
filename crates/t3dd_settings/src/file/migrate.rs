@@ -104,11 +104,8 @@ pub fn migrate_player_file(
         SettingsFileError::Invalid(LineIndex::new(text).error(codes::FILE_INVALID, span, message))
     };
     let slice = |span: TextSpan| text.get(span.start..span.end).unwrap_or("");
-    if text.len() > limits.max_bytes {
-        return Err(invalid(
-            TextSpan::NONE,
-            "past the size of a file of settings (setting.file_max_bytes)",
-        ));
+    if let Some(error) = limits.too_big(text) {
+        return Err(SettingsFileError::Invalid(error));
     }
     let document = json::parse(text, limits.max_depth).map_err(|error| {
         let span = TextSpan {

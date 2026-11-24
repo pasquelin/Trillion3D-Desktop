@@ -231,7 +231,7 @@ fn read_set(
         }
     };
     // A value nests no deeper than a setting.
-    let document = json::parse(text, values.max_value_depth()).ok();
+    let document = json::parse(text, index.max_value_depth()).ok();
     if let Some(span) = document
         .as_ref()
         .and_then(|document| document.out_of_range(0))
