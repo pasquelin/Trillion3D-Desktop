@@ -2509,6 +2509,7 @@ Ce que l'écriture de LT3 (commandes `dev.*`) a précisé.
 4. **Domaines.** Les domaines réservés se lisent dans `t3dd_command::grammar` ; le réglage `dev.crate_graph.socle_domains` disparaît ; `dev.crate_graph.check` gagne la violation `domain-reserved`. `bench-runner` expose ce qu'il faut pour l'événement `dev.bench.waiting`.
 5. **Schéma du catalogue.** Le schéma `t3dd.catalog.v1` vit dans `crates/t3dd_command/schema/catalog-v1.schema.json`, écrit par LT3 (exception écrite) ; l'étape `command-parity` valide le catalogue de `cargo xtask catalog` contre lui. Sans l'option `descriptions` de la réflexion, le catalogue porte `texts: absent`.
 6. **Raccords.** LT3 met à jour les mentions des anciennes formes de commande et de `gen-squelette.sh` dans `bench/README.md`, `bench/prep-commandes-compilation/README.md`, `deny.toml`, `rust-toolchain.toml`, `docs/architecture/crates.md`, `docs/references/etude-modeles-ia.md`, `docs/regles/04-stack-imposee.md`, `docs/regles/07-conventions-rust.md`, l'en-tête de `tools/crates.tsv` et `docs/plan/plan-action.md` (exceptions écrites, texte seulement) ; `tools/gen-carte-crates.sh` reste à LT4.
+7. **Parité.** L'étape `command-parity` passe par `dev.ignored_test.run` (le test de parité est marqué `#[ignore]`), plutôt que par une commande cargo directe (§15.8) : un seul chemin lance les tests ignorés.
 
 ## 16. Validation
 
