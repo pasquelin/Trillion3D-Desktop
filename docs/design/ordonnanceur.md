@@ -4120,6 +4120,20 @@ change pas : elle n'a pas de cible, chaque crate choisit la sienne ; seul son co
 | 6 | complète le point 3 : `install` et `release` lisent le compte des signaux en vol une première fois **avant** de prendre la cellule (refus `Busy` sans la toucher), puis encore cellule tenue ; un worker distingue « cellule tenue un instant » de « pas de corps » : sur une cellule tenue, la tâche (et une tâche orpheline) se repose ou se rejoue un instant plus tard, jamais jetée, et le compte « en vol » d'un signal revient toujours à zéro (un emplacement n'est jamais perdu) ; le modèle loom joue la tâche du signal par un worker qui emprunte en partagé et vérifie le retour à zéro | §3.7 |
 | 7 | une exécution finie tôt (`EndRun`) arme tous ses jalons au-delà de sa marque (`step_mark + 1`), comme la fin d'un nœud, et `install` arme de même les jalons du corps qu'il installe (un graphe jamais lancé refuse un signal), comme un départ refusé après l'ouverture de son pas (entrée refusée, tâche de départ refusée) avant de rendre l'emplacement libre ; la fin d'un nœud passe par la même fonction : un signal arrivé après ne joue plus rien de cette exécution (aucun système hors d'une exécution, aucune exécution fermée deux fois) ; le modèle loom vérifie qu'aucun signal n'est posé hors d'une exécution | §3.7 |
 
+**Amendement 20 (2026-11-24, validé par DEC-233)** : ce que la conformité de L3 a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | un port de fin reçoit toujours l'entrée de son exécution : l'enregistrement d'un port cherche une place libre en lecture partagée et ne prend en exclusif qu'une place vue libre ; la fin d'une exécution qui trouve la cellule de son port tenue relit un instant plus tard, jamais ne jette l'entrée ; un départ ne refuse pas un port bien enregistré (`UnknownPort`) pendant cet instant | §3.8 |
+| 2 | le type interne d'un travail de graphe s'appelle `GraphWork` | §3.7 |
+| 3 | `install` relit l'indicateur « exécution en vol » une fois la cellule tenue : un corps n'est jamais remplacé au milieu d'une exécution ; les noms des nœuds s'enregistrent avant la prise de la cellule (section exclusive courte, DEC-080) | §3.7 |
+| 4 | les modèles loom appellent `arm_past` et la règle « compté avant de libérer » de la fin d'un nœud (fonction générique sur `Atomics`) au lieu de la recopier | §3.7, §12 |
+| 5 | un départ armé refusé publie le code de l'erreur reçue (`task.busy`, `task.graph_unknown`…), pas toujours `task.queue_full` ; le message de `Busy` dit ses trois causes (exécution en vol, cellule tenue par un lecteur, signal encore à jouer) | §3.7, §9 |
+| 6 | quand la liste des corps retirés est pleine, l'installation est refusée (`InstallRefused`, code `task.graph_retired_full`) au lieu de lâcher le corps : la dernière référence d'un corps n'est jamais celle d'un participant | §3.7, §9 |
+| 7 | l'indicateur « rendu » d'un nœud ne s'écrit que s'il est levé (une lecture avant) ; l'inscription d'une attente d'exécution porte la génération attendue (une inscription laissée par l'exécution précédente ne fait pas refuser l'attente suivante) | §3.7 |
+| 8 | le code `NODE_UNBOUND`, que le type `BoundGraph` rend impossible, disparaît du §4 et du §9 | §4, §9 |
+| 9 | L3 touche aussi `tests/l2_common/mod.rs` (`within` relance la panique du fil du test avec son message) ; les constantes de structure des mots (demi-mot, masques) sont nommées une fois et réutilisées (`START_SHIFT`, `HALF_MASK`) ; une conversion qui tronque est masquée ou dite voulue ; les commentaires renvoient aux amendements, jamais aux comptes rendus de relecture | §14 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
