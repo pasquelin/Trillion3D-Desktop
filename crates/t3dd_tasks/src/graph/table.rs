@@ -491,8 +491,9 @@ impl GraphRuntime {
     /// generation moves so that old tickets and handles read it gone. Off the frame.
     pub(crate) fn release(&self, shared: &Shared, slot: GraphSlot) -> Result<(), GraphError> {
         let state = self.reserved(slot)?;
-        // `busy` written, then `signals` read, both `SeqCst`: a signal that read the slot
-        // free is counted here (amendment 19 point 3, see `accept_signal`); no model of `loom` proves it.
+        // `busy` written, then `signals` read, both `SeqCst`: a signal that read the slot free
+        // is counted here (amendment 19 point 3, see `accept_signal`); no model of `loom`
+        // proves it.
         if state
             .run
             .busy
@@ -541,8 +542,8 @@ impl GraphRuntime {
         };
         // A run in flight, or a signal of a milestone still to be played: it would read the
         // new body (amendment 18 point 2). `busy` read after `close_run` wrote it, then
-        // `signals`, both `SeqCst`: a signal that still read the run in flight is counted here (amendment 19
-        // point 3, see `accept_signal`); no model of `loom` proves it.
+        // `signals`, both `SeqCst`: a signal that still read the run in flight is counted here
+        // (amendment 19 point 3, see `accept_signal`); no model of `loom` proves it.
         if state.run.busy.load(Ordering::SeqCst) || state.run.signals.load(Ordering::SeqCst) != 0 {
             return Err((GraphError::Busy, body));
         }

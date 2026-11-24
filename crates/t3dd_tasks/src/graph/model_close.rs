@@ -47,16 +47,33 @@ struct Slot {
 }
 
 impl Slot {
+    /// A slot whose run 0 is in flight, with the run of mark `after` armed after it (0: none).
+    fn new(after: u64, engine: bool) -> Self {
+        Self {
+            generation: AtomicU64::new(0),
+            after: AtomicU64::new(after),
+            busy: AtomicBool::new(true),
+            closed: AtomicU64::new(0),
+            failure: AtomicU64::new(0),
+            engine,
+        }
+    }
+
+    /// Its words, as the engine's close takes them.
+    fn words(&self) -> RunWords<'_, Explored> {
+        RunWords {
+            generation: &self.generation,
+            after: &self.after,
+            busy: &self.busy,
+            closed: &self.closed,
+            failure: &self.failure,
+        }
+    }
+
     /// Ends the run in flight: the run armed after it, by its mark.
     fn end(&self) -> u64 {
         if self.engine {
-            return close_run(&RunWords::<Explored> {
-                generation: &self.generation,
-                after: &self.after,
-                busy: &self.busy,
-                closed: &self.closed,
-                failure: &self.failure,
-            });
+            return close_run(&self.words());
         }
         // Reconstruction of before: the count of closed runs stored.
         let closing = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -70,14 +87,7 @@ impl Slot {
 /// Run 0, with a run armed after it, ends on one worker; the host starts run 1 as soon as the
 /// slot is free, and another worker ends it.
 fn two_closes(engine: bool) {
-    let slot = Arc::new(Slot {
-        generation: AtomicU64::new(0),
-        after: AtomicU64::new(ARMED_AFTER),
-        busy: AtomicBool::new(true),
-        closed: AtomicU64::new(0),
-        failure: AtomicU64::new(0),
-        engine,
-    });
+    let slot = Arc::new(Slot::new(ARMED_AFTER, engine));
     let first = {
         let slot = Arc::clone(&slot);
         thread::spawn(move || slot.end())
@@ -256,40 +266,26 @@ fn graph_measure_flag_read_first_is_found() {
 /// No node named.
 const NO_NODE: u32 = u32::MAX;
 
-/// The words of the run of a slot, for a run armed and refused at its start.
+/// The run of a slot and its outcome, for a run armed and refused at its start; the refusal is
+/// written as the engine does when `run.engine`, else as before.
 struct Refused {
-    generation: AtomicU64,
-    after: AtomicU64,
-    busy: AtomicBool,
-    closed: AtomicU64,
-    failure: AtomicU64,
+    run: Slot,
     outcome: KeptOutcome<Explored>,
-    /// Whether the refusal is written as the engine does; else as before.
-    engine: bool,
 }
 
 impl Refused {
-    fn words(&self) -> RunWords<'_, Explored> {
-        RunWords {
-            generation: &self.generation,
-            after: &self.after,
-            busy: &self.busy,
-            closed: &self.closed,
-            failure: &self.failure,
-        }
-    }
-
     /// The run armed, refused at its start: failed at once, then closed.
     fn fail(&self) {
         let words = OutcomeWords::failed(NO_NODE, 21);
-        if self.engine {
-            let _ = fail_refused(&self.words(), &self.outcome, words);
+        let run = &self.run;
+        if run.engine {
+            let _ = fail_refused(&run.words(), &self.outcome, words);
             return;
         }
         // Reconstruction of before: the slot closed, then the fault written.
-        let generation = self.generation.load(Ordering::Acquire);
-        let _ = close_run(&self.words());
-        self.failure.store(1 << 32, Ordering::Release);
+        let generation = run.generation.load(Ordering::Acquire);
+        let _ = close_run(&run.words());
+        run.failure.store(1 << 32, Ordering::Release);
         self.outcome.write(generation, words);
     }
 }
@@ -298,21 +294,17 @@ impl Refused {
 /// run on the same slot meanwhile: refused while the slot is kept, and once it starts, its run
 /// never finds the fault of the run refused, nor is it seen ended (amendment 18 point 4).
 fn launch_during_refusal(engine: bool) {
-    let slot = Arc::new(Refused {
-        generation: AtomicU64::new(0),
-        after: AtomicU64::new(0),
-        busy: AtomicBool::new(true),
-        closed: AtomicU64::new(0),
-        failure: AtomicU64::new(0),
+    let refused = Arc::new(Refused {
+        run: Slot::new(0, engine),
         outcome: KeptOutcome::new(),
-        engine,
     });
     let refusal = {
-        let slot = Arc::clone(&slot);
-        thread::spawn(move || slot.fail())
+        let refused = Arc::clone(&refused);
+        thread::spawn(move || refused.fail())
     };
     // The host launches, as `start` does: the slot taken, the fault of the run cleared, its
     // ticket read.
+    let slot = &refused.run;
     let launched = slot
         .busy
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
