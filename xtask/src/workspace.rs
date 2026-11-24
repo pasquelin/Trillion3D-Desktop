@@ -9,9 +9,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::path::{Path, PathBuf};
 
+use crate::document::{self, Shape};
 use crate::error::Result;
-use crate::json::{Shape, Value};
 use crate::process;
+use serde_json::Value;
 
 /// Version of the description format asked from Cargo. An identifier of that format: the
 /// fields read are the ones this version defines.
@@ -466,10 +467,10 @@ pub fn repository_files(root: &Path) -> Result<String> {
     process::capture(process::git(root).args(LIST_REPOSITORY_FILES))
 }
 
-/// A value of a manifest as it is written, as JSON, on one line when it fits on one: what
-/// a message shows of a value of the wrong type.
+/// A value of a manifest as it is written, as JSON on one line: what a message shows of a
+/// value of the wrong type.
 pub fn written(value: &Value) -> String {
-    value.to_pretty_string().trim_end().to_owned()
+    value.to_string()
 }
 
 fn member(package: &Value) -> Result<Member> {
@@ -477,7 +478,7 @@ fn member(package: &Value) -> Result<Member> {
         .get("metadata")
         .and_then(|metadata| metadata.get(PROJECT_METADATA_TABLE))
         .and_then(|table| table.get(LAYER_KEY))
-        .map(|layer| match layer.as_u32() {
+        .map(|layer| match document::as_u32(layer) {
             Some(number) => DeclaredLayer::Number(number),
             None => DeclaredLayer::Malformed(written(layer)),
         });

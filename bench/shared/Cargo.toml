@@ -1,5 +1,5 @@
 # The machine side of a bench, shared by every bench that runs alone on the measuring
-# machine and by the series of the build-time tool (`cargo xtask build-time series`): lock,
+# machine and by the series of the build-time tool (`dev.build_time.run_series`): lock,
 # refusals, wait for a quiet machine, conditions before and after, personal paths hidden,
 # one JSON result. How a bench uses it: README.md.
 #

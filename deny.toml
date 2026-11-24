@@ -45,7 +45,7 @@ wildcards = "deny"
 # dependency, and the check of the licences skips an unpublished crate wherever it
 # lives (`[licenses.private]`). A path dependency on an unpublished crate outside the
 # repository would therefore pass here unchecked. That refusal is made by
-# `cargo xtask crate-graph`, which refuses any path dependency on a package that is not
+# `dev.crate_graph.check` (`cargo xtask call dev.crate_graph.check`), which refuses any path dependency on a package that is not
 # a member of the workspace, `[patch]` and `[replace]` included. A registry dependency
 # still needs a version, and a git source still has to be known (`[sources]`).
 allow-wildcard-paths = true

@@ -21,9 +21,10 @@ moteur (DEC-010).
 - Les scripts de lancement du dépôt sont en bash : `tools/check.sh` et
   `tools/check-conformite.sh` (DEC-100). `tools/check.sh` reste un lanceur, sans logique
   nouvelle, et la conformité passe en Rust (DEC-224). La logique du banc de temps de build est portée dans
-  `cargo xtask` en P1 (lot `core-LT2` : `cargo xtask build-time series`), et
-  `bench/temps-de-build/measure.sh` est retiré ; l'étape `bench` de `tools/check.sh` appelle
-  `cargo xtask bench-check`. Aucun autre outil ne s'écrit hors de Rust.
+  `cargo xtask` en P1 (lot `core-LT2`), et `bench/temps-de-build/measure.sh` est retiré ;
+  depuis le lot `core-LT3`, chaque outil de `cargo xtask` est une commande du domaine `dev`
+  (`cargo xtask call dev.build_time.run_series`, par exemple), et l'étape `bench` de
+  `tools/check.sh` appelle `dev.bench.check`. Aucun autre outil ne s'écrit hors de Rust.
 
 ## Dépendances imposées
 

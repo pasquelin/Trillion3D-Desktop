@@ -19,10 +19,11 @@ use std::panic;
 use std::path::{Path, PathBuf};
 use std::thread;
 
+use crate::document::Shape;
 use crate::error::Result;
-use crate::json::{Shape, Value};
 use crate::process;
 use crate::workspace::{DependencyKind, MANIFEST, METADATA_FORMAT_VERSION};
+use serde_json::Value;
 
 use super::maintainer_rules::EFFECT_CRATES;
 use super::manifest::{self, KIND_TOOL, Package};

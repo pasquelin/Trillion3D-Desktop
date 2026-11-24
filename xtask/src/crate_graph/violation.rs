@@ -4,8 +4,9 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use crate::json::Value;
+use crate::document;
 use crate::workspace::{DependencyKind, MANIFEST, PROJECT_METADATA_TABLE};
+use serde_json::Value;
 
 use super::modules::{FACT_LEAST_SEGMENTS, FACT_LONGEST_NAME, FACT_SEPARATOR, MARKS};
 use super::read::{ENGINE_DIRECTORY, LAYER_MAP, LAYER_TABLE, LOCK_FILE};
@@ -128,6 +129,16 @@ pub enum Violation {
         name: String,
         /// The module required, by its module name.
         module: String,
+    },
+    /// A module takes a domain reserved for another module (`RESERVED_DOMAINS` of the command
+    /// registry).
+    DomainReserved {
+        /// The crate of the module that takes it.
+        name: String,
+        /// The domain.
+        domain: String,
+        /// The module it is reserved for.
+        owner: String,
     },
     /// A domain of commands is owned more than once.
     DomainOwnedTwice {
@@ -320,6 +331,7 @@ impl Violation {
             Self::RequiresNotADependency { .. } => "requires-not-a-dependency",
             Self::RequiresUnknownModule { .. } => "requires-unknown-module",
             Self::DomainOwnedTwice { .. } => "domain-owned-twice",
+            Self::DomainReserved { .. } => "domain-reserved",
             Self::PublicDepNotADependency { .. } => "public-dep-not-a-dependency",
             Self::BuildScriptUnjustified { .. } => "build-script-unjustified",
             Self::JustificationNotFound { .. } => "justification-not-found",
@@ -348,10 +360,10 @@ impl Violation {
     /// dependency, the key, the file… as they apply.
     pub fn fields(&self) -> Value {
         fn text(value: &str) -> Value {
-            Value::string(value)
+            document::string(value)
         }
         fn layer(value: u32) -> Value {
-            Value::Number(value.to_string())
+            Value::from(value)
         }
         let fields: Vec<(&str, Value)> = match self {
             Self::MissingFromTable { name }
@@ -396,7 +408,7 @@ impl Violation {
             ],
             Self::PathOutsideWorkspace { from, path, kind } => vec![
                 ("crate", text(from)),
-                ("path", Value::string(path.display().to_string())),
+                ("path", document::string(path.display().to_string())),
                 ("dependency_kind", text(kind.label())),
             ],
             Self::PathPackageOutsideWorkspace { name, version } => vec![
@@ -405,7 +417,7 @@ impl Violation {
                 ("file", text(LOCK_FILE)),
             ],
             Self::Cycle { path } => {
-                vec![("crates", Value::strings(path.iter().map(String::as_str)))]
+                vec![("crates", document::strings(path.iter().map(String::as_str)))]
             }
             Self::MalformedMetadata { name, key, written } => vec![
                 ("crate", text(name)),
@@ -421,9 +433,21 @@ impl Violation {
                 ("key", text("module.requires")),
                 ("module", text(module)),
             ],
+            Self::DomainReserved {
+                name,
+                domain,
+                owner,
+            } => vec![
+                ("crate", text(name)),
+                ("domain", text(domain)),
+                ("owner", text(owner)),
+            ],
             Self::DomainOwnedTwice { domain, owners } => vec![
                 ("domain", text(domain)),
-                ("owners", Value::strings(owners.iter().map(String::as_str))),
+                (
+                    "owners",
+                    document::strings(owners.iter().map(String::as_str)),
+                ),
             ],
             Self::PublicDepNotADependency { name, dependency } => vec![
                 ("crate", text(name)),
@@ -437,7 +461,7 @@ impl Violation {
             } => vec![
                 ("crate", text(name)),
                 ("key", text(key)),
-                ("reference", Value::optional_string(reference.as_deref())),
+                ("reference", document::optional_string(reference.as_deref())),
             ],
             Self::ToolInGame { game, name }
             | Self::EditorModuleInGame { game, name }
@@ -491,7 +515,7 @@ impl Violation {
                 ("activates", text(activates)),
                 (
                     "platforms",
-                    Value::strings(platforms.iter().map(String::as_str)),
+                    document::strings(platforms.iter().map(String::as_str)),
                 ),
             ],
             Self::PlatformDependencyLeaks {
@@ -505,7 +529,7 @@ impl Violation {
                 ("activates", text(activates)),
                 (
                     "platforms",
-                    Value::strings(platforms.iter().map(String::as_str)),
+                    document::strings(platforms.iter().map(String::as_str)),
                 ),
             ],
             Self::RefusedDependency {
@@ -535,10 +559,10 @@ impl Violation {
             Self::UnstableFeatureAttribute { name, file, line } => vec![
                 ("crate", text(name)),
                 ("file", text(file)),
-                ("line", Value::count(*line)),
+                ("line", document::count(*line)),
             ],
         };
-        Value::object(fields)
+        document::object(fields)
     }
 }
 
@@ -657,6 +681,14 @@ impl fmt::Display for Violation {
                 formatter,
                 "`{name}` requires the module `{module}`, which no crate of the workspace \
                  declares"
+            ),
+            Self::DomainReserved {
+                name,
+                domain,
+                owner,
+            } => write!(
+                formatter,
+                "`{name}` takes the domain `{domain}`, reserved for the module `{owner}`"
             ),
             Self::DomainOwnedTwice { domain, owners } => write!(
                 formatter,
