@@ -1064,18 +1064,13 @@ impl FrameConductor {
         // To the end, whatever is refused: every place it can give back is given back, and the
         // first refusal is said.
         let mut first = Ok(());
-        let mut keep = |result: Result<(), FrameError>| {
-            if first.is_ok() {
-                first = result;
-            }
-        };
         for retired in self.retired.drain(..) {
-            keep(once_free(|| scheduler.unregister_port(retired.id)));
+            first = first.and(once_free(|| scheduler.unregister_port(retired.id)));
         }
-        keep(once_free(|| scheduler.unregister_port(self.port_id)));
+        first = first.and(once_free(|| scheduler.unregister_port(self.port_id)));
         for entry in self.entries.iter().flatten() {
             for slot in entry.slots.all() {
-                keep(once_free(|| scheduler.release_graph_slot(slot)));
+                first = first.and(once_free(|| scheduler.release_graph_slot(slot)));
             }
         }
         first.map(|()| self.status)
@@ -1109,20 +1104,21 @@ impl FrameConductor {
             return LotKinds::ALL;
         }
         let mut kinds = LotKinds::NONE;
-        // An image in flight that is awaited wakes the loop by its return, before its stage
-        // is due again: a lot of steps due only after that wakes nothing (point 17).
-        let images_back = self
-            .stages
-            .iter()
-            .filter(|stage| stage.launched.is_some())
-            .filter_map(|stage| stage.stage.next_due())
-            .filter(|next| deadline.is_none_or(|deadline| *next <= deadline))
-            .min();
-        let horizon = match (deadline, images_back) {
-            (Some(deadline), Some(back)) => Some(deadline.min(back)),
-            (deadline, None) => deadline,
-            (None, back) => back,
-        };
+        // One pass over the images in flight: an image awaited wakes the loop by its return,
+        // before its stage is due again, so a lot of steps due only after that wakes nothing
+        // (point 17).
+        let mut images_flying = false;
+        let mut images_back = None;
+        for stage in self.stages.iter().filter(|stage| stage.launched.is_some()) {
+            images_flying = true;
+            if let Some(next) = stage.stage.next_due()
+                && deadline.is_none_or(|deadline| next <= deadline)
+            {
+                images_back = earlier(images_back, next);
+            }
+        }
+        // `images_back` is never after `deadline`.
+        let horizon = images_back.or(deadline);
         for (id, track) in self.tracks.iter() {
             let Some(flight) = self.entry(id).and_then(|entry| entry.flight) else {
                 continue;
@@ -1146,14 +1142,7 @@ impl FrameConductor {
         }
         // A blocked track, or a beat whose image waits, waits on any image in flight.
         let blocked = self.any_blocked() || self.beat_image.is_some();
-        let image = self.stages.iter().any(|stage| {
-            stage.launched.is_some()
-                && (blocked
-                    || deadline.is_none_or(|deadline| {
-                        stage.stage.next_due().is_some_and(|next| next <= deadline)
-                    }))
-        });
-        if image {
+        if images_flying && (blocked || deadline.is_none() || images_back.is_some()) {
             kinds = kinds.with(LotKind::Image);
         }
         kinds
@@ -1289,13 +1278,8 @@ impl FrameConductor {
                 .tracks
                 .get(track)
                 .is_some_and(|track| track.clock.step_mode() == StepMode::Variable);
-            if !variable || !self.at_home(track) || self.port_flight >= self.port.capacity() {
-                continue;
-            }
-            match self.steps_rule(track) {
-                StepsRule::Play => self.launch_steps(track, now, false, report),
-                StepsRule::MailOnly => self.launch_steps(track, now, true, report),
-                StepsRule::Hold => {}
+            if variable && self.at_home(track) && self.port_flight < self.port.capacity() {
+                self.launch_steps(track, now, report);
             }
         }
     }
@@ -1765,12 +1749,8 @@ impl FrameConductor {
             };
             if wanted {
                 self.launch_service(services, track, demand, report);
-                continue;
-            }
-            match self.steps_rule(track) {
-                StepsRule::Play => self.launch_steps(track, now, false, report),
-                StepsRule::MailOnly => self.launch_steps(track, now, true, report),
-                StepsRule::Hold => {}
+            } else {
+                self.launch_steps(track, now, report);
             }
         }
     }
@@ -1924,15 +1904,15 @@ impl FrameConductor {
         Some(load)
     }
 
-    /// Launches the lot of steps of `track`, if steps are due and it may; with `mail_only`, a
-    /// lot of no step that empties its mailbox, if it is not empty.
-    fn launch_steps(
-        &mut self,
-        track: TrackId,
-        now: Nanos,
-        mail_only: bool,
-        report: &mut CycleReport,
-    ) {
+    /// Launches the lot of steps of `track`, if steps are due and it may (`steps_rule`, the one
+    /// rule of the fixed and of the variable steps); when the rule says so, a lot of no step
+    /// that empties its mailbox, if it is not empty.
+    fn launch_steps(&mut self, track: TrackId, now: Nanos, report: &mut CycleReport) {
+        let mail_only = match self.steps_rule(track) {
+            StepsRule::Play => false,
+            StepsRule::MailOnly => true,
+            StepsRule::Hold => return,
+        };
         let lockstep_phase = self.lockstep;
         let shown_by = self.shown_by;
         let retry_in = self.target_period;
@@ -2156,6 +2136,7 @@ impl FrameConductor {
             if stage.launched.is_some() || stage.carrier.is_none() {
                 continue;
             }
+            let from_beat = is_master && !lockstep && forced.is_none() && paced.beats;
             let request = if lockstep && is_master {
                 if self.lockstep != LockstepPhase::Image {
                     continue;
@@ -2167,7 +2148,7 @@ impl FrameConductor {
                 }))
             } else if is_master && forced.is_some() {
                 forced
-            } else if is_master && paced.beats {
+            } else if from_beat {
                 // In `external`, the master's image leaves at the beat, not at its schedule.
                 self.beat_image
             } else {
@@ -2188,11 +2169,12 @@ impl FrameConductor {
                 continue;
             }
             self.launch_image(output, request, now, report);
-            let left = self
-                .stages
-                .get(rank)
-                .is_some_and(|stage| stage.launched.is_some());
-            if is_master && paced.beats && !paced.lockstep && forced.is_none() && left {
+            if from_beat
+                && self
+                    .stages
+                    .get(rank)
+                    .is_some_and(|stage| stage.launched.is_some())
+            {
                 // Spent once it left; refused, the beat waits for the next cycle.
                 self.beat_image = None;
             }

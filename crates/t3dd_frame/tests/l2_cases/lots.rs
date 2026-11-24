@@ -210,7 +210,7 @@ fn lockstep_alternates_steps_and_images() {
         // cycle never rests: a lot is always in flight, steps or image.
         wait_for("fifty images", || {
             rig.cycle(start);
-            locked(&images.images).len() >= 50
+            images.images_count() >= 50
         });
         // Every lot in flight ends before anything is read; no cycle launches another.
         wait_for("the lots back", || {
@@ -391,8 +391,7 @@ fn workers_of(config: &t3dd_tasks::SchedulerConfig) -> u32 {
 /// takes, whichever the others took first.
 fn hold_workers(rig: &Rig, release: &Arc<core::sync::atomic::AtomicBool>, workers: u32) {
     let started = Arc::new(core::sync::atomic::AtomicU32::new(0));
-    let bands = [Band::Frame, Band::Deferred];
-    for band in bands
+    for band in [Band::Frame, Band::Deferred]
         .into_iter()
         .flat_map(|band| (0..workers).map(move |_| band))
     {

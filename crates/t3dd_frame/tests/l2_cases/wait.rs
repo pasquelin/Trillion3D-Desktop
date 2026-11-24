@@ -11,7 +11,7 @@ use t3dd_frame::conductor::{
 };
 use t3dd_tasks::Scheduler;
 
-use crate::l2_common::{MS, config, one_level, within};
+use crate::l2_common::{MS, config, one_level, wait_for, within};
 
 /// A waiter of `helpers` helpers on `scheduler`, at the slice of the defaults.
 fn helpers(scheduler: &Scheduler, helpers: u32, window: usize) -> HelperSleepWaiter {
@@ -224,13 +224,7 @@ fn sliced_helpers_keep_time_and_end_within_a_slice() {
         assert!(waker.join().is_ok());
         let stopped = Instant::now();
         waiter.stop();
-        while !waiter.helpers_ended() {
-            std::thread::sleep(Duration::from_millis(1));
-            assert!(
-                stopped.elapsed() < Duration::from_secs(10),
-                "the helper never ended"
-            );
-        }
+        wait_for("the helper ended", || waiter.helpers_ended());
         assert!(
             stopped.elapsed() < Duration::from_millis(500),
             "within a slice, not at the far deadline: {:?}",

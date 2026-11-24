@@ -7,14 +7,15 @@ use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
 
-use t3dd_base::{MonotonicClock, Rate, TimecodeFormat};
+use t3dd_base::{MonotonicClock, Nanos, Rate, TimecodeFormat};
 use t3dd_collections::SpscRing;
 use t3dd_frame::clock::ClockMode;
 use t3dd_frame::clock_source::{ClockSourceKind, ExternalClockSource, ExternalTick, StopToken};
 use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT, WakeHandle};
 
 use crate::l2_common::{
-    INNER_LIMIT, ImageProbe, Probe, Rig, TestStage, idle_service, image_graph, wait_for, within,
+    INNER_LIMIT, ImageProbe, Probe, Rig, STEP_120, TestStage, idle_service, image_graph, wait_for,
+    within,
 };
 
 /// The film's rate.
@@ -315,9 +316,7 @@ fn external_track_without_a_source_keeps_its_images() {
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         // No source posed: the stage keeps its own schedule (amendment 9, point 18).
         for step in 0..10 {
-            rig.settle(t3dd_base::Nanos(
-                start.0 + step * crate::l2_common::STEP_120,
-            ));
+            rig.settle(Nanos(start.0 + step * STEP_120));
         }
         assert!(
             images.images_count() >= 9,
