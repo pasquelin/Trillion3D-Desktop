@@ -39,16 +39,18 @@ cargo xtask help
 |-------------|--------------|
 | `catalog` | writes the catalogue of the commands on standard output: format `t3dd.catalog.v1`, each command with its class, the JSON schema of its arguments and of its result, its examples, its error codes. The format is described by the JSON schema `crates/t3dd_command/schema/catalog-v1.schema.json` |
 | `call <name>` | runs one command. Its arguments are one JSON object, given with `--args` (none: every argument takes its default). It writes its envelope on standard output, format `t3dd.result.v1`: `status`, `result`, `error` (`code`, `message`, `details`). What the command says while it runs goes to standard error: lines of progress, and its events, one line each |
-| `call <name> --result-text <field>` | the same, but writes only the text of one field of the result, for a script that passes it on (`tools/check.sh` reads `argument` of `dev.features.list` this way) |
+| `call <name> --result-text <field>` | the same, but writes only the text of one field of the result, for a script that passes it on (`tools/check.sh` reads `argument` of `dev.features.list` this way). A field the result of the command does not declare as text is refused (status `2`) before the command runs. When the command does not end well, nothing goes to standard output: its envelope goes to standard error, where a person reads it |
 | `help` (or `--help`, `-h`) | lists the commands with their class and their summary |
 
-Every command runs without interaction. A command that takes a path refuses one that still
-holds the label `<home>` (see [Replay a measure](#replay-a-measure)).
+Every command runs without interaction. A command that takes a path, or any argument a
+replayed command may hold one in, refuses one that still holds the label `<home>` (see
+[Replay a measure](#replay-a-measure)). A command that does not end well also writes
+`error: <name>: <message>` on standard error, whatever its envelope says.
 
 | Exit status | Meaning |
 |-------------|---------|
 | `0` | the command ran: `done`, or `unchanged` |
-| `1` | the command ran and failed; the error has the code of the domain `dev` that says why (`dev.crate_graph.violations`, `dev.build_time.measure_failed`…) |
+| `1` | the command ran and failed; the error has the code of the domain `dev` that says why (`dev.crate_graph.violations`, `dev.build_time.measure_failed`…). What fails before the work of the command (the folder the tool runs in cannot be read, or is in no git repository) has the code `command.internal` |
 | `2` | not understood: an unknown command (`command.unknown_command`), arguments that cannot be read or that ask what cannot be (`command.invalid_arguments`; a measure: see [When a measure refuses to run](#when-a-measure-refuses-to-run)) |
 | `3` | refused (`command.unavailable`): the reason is in `details.reason` of the error (a series, see [Run a series](#run-a-series-devbuild_timerun_series); a measure whose build directory another measure holds; a target not installed) |
 
@@ -64,7 +66,7 @@ each, `<topic> <field>=<value>…`:
 | `dev.build_time.trial_done` | `trial`, `trials`, `microseconds` | a timed build passed its check |
 | `dev.bench.waiting` | `waited_seconds`, `load_percent`, `limit_percent` | a series waits for a quiet machine |
 | `dev.bench.project_done` | `project`, `projects`, `verdict` (0 verified, 1 not verified, 2 failed) | a project of `bench/` was checked |
-| `dev.check.step_done` | `step`, `steps`, `passed` (1 or 0), `milliseconds` | a step of `tools/check.sh` ended |
+| `dev.check.step_done` | `step`, `steps` (the steps of the run, the default ones counted when none is named), `passed` (1 or 0), `milliseconds` | a step of `tools/check.sh` ended |
 
 ## Time a build: `dev.build_time.measure`
 
@@ -744,11 +746,15 @@ cargo xtask call dev.target.check --args '{"selection": "web"}'
 The targets must be installed. They are not installed by the tooling; only the CI installs
 them. A target that is missing is refused before anything is compiled (status `3`,
 `details.reason` = `target_missing`), with the command that installs it. When no crate is
-selected, the result says so (no crate in `crates`) and the command succeeds. A step that
-refuses fails the command (`dev.target.step_failed`, status `1`); the result names the step,
-`check`, the compilation, or `clippy`, the analysis for the web, the crates it refused, and,
-for the analysis, each call it refused, with its file and its line. The messages of the
-compiler are written on standard error as they come.
+selected, the result says so (no crate in `crates`, no target in `targets`) and the command
+succeeds. Each target is compiled on its own, so that what is refused belongs to its target.
+The result gives the `crates` selected and, in `targets`, one entry per target: the `target`,
+the `failed_step` when one failed (`check`, the compilation, or `clippy`, the analysis for
+the web), the `refused_crates`, named by their package (a build script that fails is its
+package's), and, for the analysis, the `refused_calls`, each with its file, its line and its
+lint. A step that refuses fails the command (`dev.target.step_failed`, status `1`). Cargo
+gives the messages of the compiler as JSON; the command writes their text on standard error
+as they come.
 
 The phone targets are compiled without linking, but a build script of the foundation
 compiles C: `t3dd_collections` depends on `t3dd_alloc`, whose allocator, mimalloc, is
@@ -773,12 +779,27 @@ cargo xtask call dev.math_api.check
 
 The maths crate, `t3dd_math`, keeps the libraries it wraps inside: `glam`, `wide` and
 `ultraviolet`. This command reads its source and refuses every public item whose signature
-names one of them: a function or a method (its parameters, its result, its bounds), a public
-field, the type of a public constant or static, a type alias, a variant of a public
-enumeration, an implementation of a public trait whose header names one, and a re-export.
-A name brought by `use` or a type alias of the same file is followed; a name brought from
-another file is not: it is a reading of the text. An item marked `pub` counts as public
-wherever it is; what only the tests compile is left out.
+names one of them:
+
+- a function or a method: its parameters, its result, its generic parameters, their bounds
+  and defaults, its `where` clause;
+- a public field of a structure or a union, a field of a variant of a public enumeration,
+  and the generic parameters of the type;
+- the type of a public constant or static, a type alias and its generic parameters;
+- an implementation: its header (the type and the trait of a trait implementation, the
+  generic parameters and their `where` clause), its associated types (`type Target =
+  glam::Vec3A` in an implementation of `Deref` opens the whole library), its associated
+  constants, its methods;
+- a public trait: its super-traits, its generic parameters, its associated types and
+  constants, its methods;
+- a re-export, `pub use glam::*` among them, and any glob import of a library, public or
+  not: what it brings cannot be followed.
+
+An implementation of a trait the crate keeps to itself is seen by no other crate: it is left
+out. A name brought by `use` or a type alias of the same file is followed, in its module and
+the modules written inside it; a name brought from another file, by `extern crate … as` or by
+a macro, is not: it is a reading of the text. An item marked `pub` counts as public wherever
+it is; what only the tests compile is left out.
 
 The result: the `files` read and each `exposed` signature (its file, the item, the library).
 The command fails (`dev.math_api.library_named`, status `1`) when one is found. It is the
@@ -796,7 +817,8 @@ elements of `t3dd_math` it names (types, functions, methods as `Type::method`, c
 and lists the public elements no crate names: candidates for removal. It is a reading of the
 text: a crate names an element when its source holds the identifier of the element, outside
 comments and literals, so a method named like a method of another type counts as named. A
-record for the report of a work package: no threshold, no step.
+record for the report of a work package: no threshold, no step. A source or a manifest that
+cannot be read fails the command (`dev.math_usage.read_failed`, status `1`).
 
 ## Run steps of the checks: `dev.check.run`
 
@@ -805,12 +827,16 @@ cargo xtask call dev.check.run
 cargo xtask call dev.check.run --args '{"steps": ["fmt", "crate-graph"], "tail_lines": 40}'
 ```
 
-It runs `tools/check.sh`, its default steps or the `steps` named, writes what they say on
-standard error as it comes, and answers one entry per step: its `name`, whether it
+It runs `tools/check.sh` through `bash`, on every system, with its default steps (read from
+the script, so that each event says how many there are) or the `steps` named. It writes what
+they say on standard error as it comes, and answers one entry per step: its `name`, whether it
 `passed`, how long it took (`milliseconds`), and the last `tail_lines` lines it wrote
 (`log_tail`, 20 by default). Each step that ends is the event `dev.check.step_done`. The
-command fails (`dev.check.step_failed`, status `1`) when a step fails; a step the script does
-not know is refused (status `2`). `tools/check.sh` stays the one list of the steps.
+command fails (`dev.check.step_failed`, status `1`) when a step fails, or when the script
+itself ends badly, stopped in the middle of a step. A step the script does not know is
+refused (status `2`), and so is a word it would take for an option or for its help (one that
+starts with `-`, or `help`): it would run no step. `tools/check.sh` stays the one list of the
+steps.
 
 ## Run one ignored test: `dev.ignored_test.run`
 

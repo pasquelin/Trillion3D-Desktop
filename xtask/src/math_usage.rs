@@ -296,7 +296,8 @@ fn after_string(characters: &[char], mut index: usize) -> usize {
 fn after_quote(characters: &[char], index: usize) -> usize {
     match (characters.get(index + 1), characters.get(index + 2)) {
         (Some('\\'), _) => {
-            let mut end = index + 2;
+            // The escaped character, which may be a quote itself, then up to the closing one.
+            let mut end = index + 3;
             while characters
                 .get(end)
                 .is_some_and(|character| *character != '\'')
@@ -346,6 +347,22 @@ mod tests {
             "Vec3", "Quat", "Mat4", "Ray", "Aabb", "u32", "Plane", "x", "y",
         ] {
             assert!(!found.contains(hidden), "{hidden}: {found:?}");
+        }
+    }
+
+    /// An escaped quote in a character literal ends at its own closing quote: what follows is
+    /// read, not taken for the inside of a literal.
+    #[test]
+    fn an_escaped_quote_ends_its_literal() {
+        let found = identifiers_of("let q = '\\''; let r = Sphere; let s = 'a'; Frustum");
+        for named in ["Sphere", "Frustum", "r", "s"] {
+            assert!(found.contains(named), "{named}: {found:?}");
+        }
+        // Close to it, a quote then a character then a quote: read as a literal of its own,
+        // it would open a string at `"` and hide the rest.
+        let found = identifiers_of("match c { '\\''|'\"' => Ray, _ => Plane }");
+        for named in ["Ray", "Plane"] {
+            assert!(found.contains(named), "{named}: {found:?}");
         }
     }
 

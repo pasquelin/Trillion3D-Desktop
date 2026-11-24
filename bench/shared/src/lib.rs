@@ -443,8 +443,9 @@ fn text_of(lookup: Lookup, setting: SettingName) -> Result<String, Stop> {
     Ok(lookup(setting.variable)?.unwrap_or_else(|| setting.default.to_owned()))
 }
 
-/// What separates the names of a setting that lists them.
-const LIST_SEPARATOR: &str = ",";
+/// What separates the names of a setting that lists them: the series of the build-time tool
+/// writes and reads its lists with it too.
+pub const LIST_SEPARATOR: &str = ",";
 
 /// A list setting: names separated by commas, none empty.
 fn list_setting(lookup: Lookup, setting: SettingName) -> Result<Vec<String>, Stop> {

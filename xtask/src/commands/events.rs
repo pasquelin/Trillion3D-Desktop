@@ -111,18 +111,24 @@ thread_local! {
 }
 
 /// Follows, for the call of `source`, every topic of `registry`: what is emitted while it runs
-/// is rendered on `lines` as it comes ([`announce`]). `false` when the registry gives no sorter
-/// or no subscription: the events are then emitted and not rendered.
-pub fn follow(registry: &Registry, source: SourceId, lines: Box<dyn Write>) -> bool {
+/// is rendered on `lines` as it comes ([`announce`]), until [`stop`] gives `lines` back. When
+/// the registry gives no sorter or no subscription, `lines` comes back at once: the events are
+/// then emitted and not rendered.
+pub fn follow(
+    registry: &Registry,
+    source: SourceId,
+    lines: Box<dyn Write>,
+) -> Result<(), Box<dyn Write>> {
     let topics: Vec<_> = topics::SET
         .topics
         .iter()
         .filter_map(|topic| registry.topic(topic.name))
         .collect();
-    let (Some(sorter), Some(subscription)) =
-        (registry.event_sorter(), registry.subscribe(source, &topics))
-    else {
-        return false;
+    let Some(sorter) = registry.event_sorter() else {
+        return Err(lines);
+    };
+    let Some(subscription) = registry.subscribe(source, &topics) else {
+        return Err(lines);
     };
     FOLLOWER.with(|follower| {
         *follower.borrow_mut() = Some(Follower {
@@ -133,16 +139,21 @@ pub fn follow(registry: &Registry, source: SourceId, lines: Box<dyn Write>) -> b
             lines,
         });
     });
-    true
+    Ok(())
 }
 
-/// Stops following: the subscription ends.
-pub fn stop(registry: &Registry) {
-    if let Some(follower) = FOLLOWER.with(|follower| follower.borrow_mut().take()) {
-        // A subscription of this source, made by `follow`: its end cannot be refused.
-        let _ended = registry
-            .unsubscribe(follower.source, follower.subscription)
-            .is_ok();
+/// Stops following: the subscription ends, and the stream the lines went to comes back. A
+/// thread that followed nothing gets a stream that drops what it is given.
+pub fn stop(registry: &Registry) -> Box<dyn Write> {
+    match FOLLOWER.with(|follower| follower.borrow_mut().take()) {
+        Some(follower) => {
+            // A subscription of this source, made by `follow`: its end cannot be refused.
+            let _ended = registry
+                .unsubscribe(follower.source, follower.subscription)
+                .is_ok();
+            follower.lines
+        }
+        None => Box::new(std::io::sink()),
     }
 }
 

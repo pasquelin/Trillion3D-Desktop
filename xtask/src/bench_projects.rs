@@ -33,7 +33,7 @@ const MEMBER: &str = "bench/shared";
 /// Folders under `bench/` that hold no project: the build directories and the results.
 const NOT_PROJECTS: [&str; 2] = ["target", "resultats"];
 /// Where the builds of the check go, under the target directory of the root.
-const CHECK_TARGET: &str = "target/bench/check";
+pub(crate) const CHECK_TARGET: &str = "target/bench/check";
 /// The configuration of cargo-deny at the root, whose licences each project is checked with.
 const DENY_CONFIGURATION: &str = "deny.toml";
 

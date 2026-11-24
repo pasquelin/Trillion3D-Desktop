@@ -113,7 +113,7 @@ fn machine_argument(setting: &bench_runner::SettingName, text: &str) -> serde_js
         return serde_json::Value::Bool(text == bench_runner::ALLOWED);
     }
     if is_list(setting) {
-        return document::strings(text.split(',').map(str::trim));
+        return document::strings(text.split(bench_runner::LIST_SEPARATOR).map(str::trim));
     }
     if *setting == bench_runner::LOAD_LIMIT {
         return document::string(text);

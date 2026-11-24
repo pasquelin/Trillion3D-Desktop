@@ -12,12 +12,13 @@
 //!   ([`KIT_COMPILER_TARGETS`]). A step that fails says which, with the crates it refused and,
 //!   for the analysis, the calls it refused (file and line).
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{self, Stdio};
 
 use serde_json::Value;
 
+use crate::build_time::package_name;
 use crate::crate_graph::manifest::{self, KIND_SOCLE, Package};
 use crate::crate_graph::platform_features::{Features, PLATFORMS};
 use crate::error::{Error, Result};
@@ -75,9 +76,10 @@ const ANALYSIS_CONFIGURATION_VARIABLE: &str = "CLIPPY_CONF_DIR";
 /// The lints of the analysis the web configuration feeds, refused.
 const WEB_ANALYSIS_LINTS: [&str; 2] = ["clippy::disallowed_methods", "clippy::disallowed_types"];
 
-/// What asks Cargo to print what the compiler says as JSON on its standard output, the
-/// messages themselves rendered on its error stream, where a person reads them.
-const MESSAGE_FORMAT: &str = "--message-format=json-render-diagnostics";
+/// What asks Cargo to print what the compiler says as JSON on its standard output, each
+/// message with its rendered text, which the tool writes on its error stream for a person:
+/// Cargo puts in its JSON only the messages it does not render itself.
+const MESSAGE_FORMAT: &str = "--message-format=json";
 
 /// The kind of a message of Cargo that carries a message of the compiler.
 const COMPILER_MESSAGE: &str = "compiler-message";
@@ -115,19 +117,47 @@ pub struct RefusedCall {
     pub lint: String,
 }
 
-/// What `dev.target.check` did for a selection.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct TargetReport {
-    /// The targets compiled for.
-    pub targets: Vec<&'static str>,
-    /// The crates selected, by name; empty when none is.
-    pub crates: Vec<String>,
+/// What `dev.target.check` did for one target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetOutcome {
+    /// The target.
+    pub target: &'static str,
     /// The step that failed, when one did.
     pub failed_step: Option<TargetStep>,
     /// The crates a step refused, by name.
     pub refused_crates: Vec<String>,
     /// The calls the analysis refused.
     pub refused_calls: Vec<RefusedCall>,
+}
+
+impl TargetOutcome {
+    /// Nothing done yet for `target`.
+    fn new(target: &'static str) -> Self {
+        Self {
+            target,
+            failed_step: None,
+            refused_crates: Vec::new(),
+            refused_calls: Vec::new(),
+        }
+    }
+}
+
+/// What `dev.target.check` did for a selection.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct TargetReport {
+    /// The crates selected, by name; empty when none is, and then nothing is compiled.
+    pub crates: Vec<String>,
+    /// Each target compiled for, in its order, with what it refused.
+    pub targets: Vec<TargetOutcome>,
+}
+
+impl TargetReport {
+    /// Whether a step failed for a target.
+    pub fn failed(&self) -> bool {
+        self.targets
+            .iter()
+            .any(|outcome| outcome.failed_step.is_some())
+    }
 }
 
 /// The system the tool runs on, as the marks of features name it; `None` for a system that
@@ -154,15 +184,22 @@ pub fn features_argument(permitted: &[String]) -> String {
 }
 
 /// Compiles a selection of the workspace that contains `directory` for its targets: the
-/// crates of the web target when `web`, the crates of the foundation otherwise.
-pub fn check_targets(directory: &Path, web: bool) -> Result<TargetReport> {
+/// crates of the web target when `web`, the crates of the foundation otherwise. What the
+/// compiler says is written on `echo` as it comes.
+pub fn check_targets(directory: &Path, web: bool, echo: &mut dyn Write) -> Result<TargetReport> {
     let (workspace, members) = manifest::read_workspace(directory)?;
-    target_check(&workspace.root, &members, web)
+    target_check(&workspace.root, &members, web, echo)
 }
 
-/// Compiles the selection of `dev.target.check` for its targets, then, for the web, analyses
-/// it. A selection that holds no crate passes, with nothing compiled.
-fn target_check(root: &Path, members: &[Package], web: bool) -> Result<TargetReport> {
+/// Compiles the selection of `dev.target.check` for each of its targets, then, for the web,
+/// analyses it. A selection that holds no crate passes, with nothing compiled. One compilation
+/// per target: what a message refuses belongs to the target it was compiled for.
+fn target_check(
+    root: &Path,
+    members: &[Package],
+    web: bool,
+    echo: &mut dyn Write,
+) -> Result<TargetReport> {
     let (crates, targets): (_, &[&'static str]) = if web {
         (selected(members, |member| member.web_target), &[WEB_TARGET])
     } else {
@@ -172,9 +209,8 @@ fn target_check(root: &Path, members: &[Package], web: bool) -> Result<TargetRep
         )
     };
     let mut report = TargetReport {
-        targets: targets.to_vec(),
         crates,
-        ..TargetReport::default()
+        targets: Vec::new(),
     };
     if report.crates.is_empty() {
         return Ok(report);
@@ -183,54 +219,56 @@ fn target_check(root: &Path, members: &[Package], web: bool) -> Result<TargetRep
         std::env::var_os(name).is_some_and(|value| !value.is_empty())
     })?;
     require_targets(root, targets)?;
-    let crates = report.crates.clone();
-    let selection: Vec<&str> = crates
+    let selection: Vec<&str> = report
+        .crates
         .iter()
         .flat_map(|name| ["--package", name.as_str()])
         .collect();
-    // One compilation for every target: Cargo builds them side by side.
-    let mut check = cargo_for_targets(root, TargetStep::Check, targets);
-    check.args(&selection);
-    run_step(TargetStep::Check, &mut check, &mut report)?;
-    if !web || report.failed_step.is_some() {
-        return Ok(report);
+    for target in targets {
+        let mut outcome = TargetOutcome::new(target);
+        let mut check = cargo_for_target(root, TargetStep::Check, target);
+        check.args(&selection);
+        run_step(TargetStep::Check, &mut check, &mut outcome, echo)?;
+        if web && outcome.failed_step.is_none() {
+            let mut analysis = cargo_for_target(root, TargetStep::Analysis, target);
+            analysis
+                .env(
+                    ANALYSIS_CONFIGURATION_VARIABLE,
+                    root.join(WEB_ANALYSIS_CONFIGURATION),
+                )
+                .arg("--no-deps")
+                .args(&selection)
+                .arg("--");
+            for lint in WEB_ANALYSIS_LINTS {
+                analysis.args(["--deny", lint]);
+            }
+            run_step(TargetStep::Analysis, &mut analysis, &mut outcome, echo)?;
+        }
+        report.targets.push(outcome);
     }
-    let mut analysis = cargo_for_targets(root, TargetStep::Analysis, targets);
-    analysis
-        .env(
-            ANALYSIS_CONFIGURATION_VARIABLE,
-            root.join(WEB_ANALYSIS_CONFIGURATION),
-        )
-        .arg("--no-deps")
-        .args(&selection)
-        .arg("--");
-    for lint in WEB_ANALYSIS_LINTS {
-        analysis.args(["--deny", lint]);
-    }
-    run_step(TargetStep::Analysis, &mut analysis, &mut report)?;
     Ok(report)
 }
 
-/// The Cargo command of `step`, run at `root` against the lock file, for every target of
-/// `targets`, its messages read as JSON.
-fn cargo_for_targets(root: &Path, step: TargetStep, targets: &[&str]) -> process::Command {
+/// The Cargo command of `step`, run at `root` against the lock file, for `target`, its
+/// messages read as JSON.
+fn cargo_for_target(root: &Path, step: TargetStep, target: &str) -> process::Command {
     let mut command = tool_process::cargo();
     command
         .current_dir(root)
-        .args([step.label(), "--locked", MESSAGE_FORMAT]);
-    for target in targets {
-        command.args(["--target", target]);
-    }
+        .args([step.label(), "--locked", MESSAGE_FORMAT, "--target", target]);
     command
 }
 
-/// Runs the command of `step` to its end, the messages of the compiler rendered on the error
-/// stream of the tool as they come, and their JSON read for the crates and the calls they
-/// refuse. A command that fails marks the step failed in `report`.
+/// Runs the command of `step` to its end, the rendered messages of the compiler written on
+/// `echo` as they come, and their JSON read for the crates and the calls they refuse. A
+/// command that fails marks the step failed in `outcome`. When the messages cannot be read,
+/// Cargo is stopped and waited for before the error: it never runs on behind the tool, holding
+/// the lock of its build directory.
 fn run_step(
     step: TargetStep,
     command: &mut process::Command,
-    report: &mut TargetReport,
+    outcome: &mut TargetOutcome,
+    echo: &mut dyn Write,
 ) -> Result<()> {
     let mut child = command
         .stdin(Stdio::null())
@@ -238,27 +276,60 @@ fn run_step(
         .spawn()
         .map_err(tool_process::spawn_error(command))?;
     if let Some(stdout) = child.stdout.take() {
-        for line in BufReader::new(stdout).lines() {
-            let line = line.map_err(Error::io("read", "the messages of Cargo"))?;
-            // A line that is not a message (none is expected) has nothing to say.
-            if let Ok(message) = serde_json::from_str::<Value>(&line) {
-                read_refusal(&message, report);
-            }
+        let read = read_messages(BufReader::new(stdout), outcome, echo);
+        if let Err(error) = read {
+            // Stopped or already ended, Cargo is waited for; the error read is the one said.
+            let _stopped = child.kill().is_ok();
+            let _waited = child.wait().is_ok();
+            return Err(error);
         }
     }
     let status = child
         .wait()
         .map_err(Error::io("wait for", tool_process::describe(command)))?;
     if !status.success() {
-        report.failed_step = Some(step);
+        outcome.failed_step = Some(step);
     }
     Ok(())
 }
 
-/// Records what a message of Cargo refuses: the crate of an error, and, for a lint of the
-/// analysis for the web, the call it names.
-fn read_refusal(message: &Value, report: &mut TargetReport) {
-    if message.get("reason").and_then(Value::as_str) != Some(COMPILER_MESSAGE) {
+/// Reads the messages of Cargo, one JSON object a line: what the compiler says is rendered on
+/// `echo`, and what it refuses is recorded in `outcome`.
+fn read_messages(
+    lines: impl BufRead,
+    outcome: &mut TargetOutcome,
+    echo: &mut dyn Write,
+) -> Result<()> {
+    for line in lines.lines() {
+        let line = line.map_err(Error::io("read", "the messages of Cargo"))?;
+        // A line that is not a message (none is expected) has nothing to say.
+        let Ok(message) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if let Some(rendered) = message
+            .get("message")
+            .filter(|_| is_compiler_message(&message))
+            .and_then(|compiler| compiler.get("rendered"))
+            .and_then(Value::as_str)
+        {
+            // An error stream that cannot be written loses the text, not the record.
+            let _echoed = echo.write_all(rendered.as_bytes()).is_ok();
+        }
+        read_refusal(&message, outcome);
+    }
+    Ok(())
+}
+
+/// Whether a message of Cargo carries a message of the compiler.
+fn is_compiler_message(message: &Value) -> bool {
+    message.get("reason").and_then(Value::as_str) == Some(COMPILER_MESSAGE)
+}
+
+/// Records what a message of Cargo refuses: the crate of an error, named by its package (a
+/// build script that fails is its package's), and, for a lint of the analysis for the web, the
+/// call it names.
+fn read_refusal(message: &Value, outcome: &mut TargetOutcome) {
+    if !is_compiler_message(message) {
         return;
     }
     let Some(compiler) = message.get("message") else {
@@ -268,12 +339,12 @@ fn read_refusal(message: &Value, report: &mut TargetReport) {
         return;
     }
     if let Some(name) = message
-        .get("target")
-        .and_then(|target| target.get("name"))
+        .get("package_id")
         .and_then(Value::as_str)
-        && !report.refused_crates.iter().any(|known| known == name)
+        .and_then(package_name)
+        && !outcome.refused_crates.iter().any(|known| known == name)
     {
-        report.refused_crates.push(name.to_owned());
+        outcome.refused_crates.push(name.to_owned());
     }
     let Some(lint) = compiler
         .get("code")
@@ -292,7 +363,7 @@ fn read_refusal(message: &Value, report: &mut TargetReport) {
                 .find(|span| span.get("is_primary").and_then(Value::as_bool) == Some(true))
         });
     if let Some(span) = primary {
-        report.refused_calls.push(RefusedCall {
+        outcome.refused_calls.push(RefusedCall {
             file: span
                 .get("file_name")
                 .and_then(Value::as_str)
@@ -465,7 +536,7 @@ mod tests {
                 .args(["generate-lockfile", "--offline"])
                 .current_dir(directory.path()),
         )?;
-        check_targets(directory.path(), web)
+        check_targets(directory.path(), web, &mut std::io::stderr())
     }
 
     /// Run by the `web-target` step, where the continuous integration installs the target:
@@ -481,11 +552,16 @@ mod tests {
         let file = "/// Read.\npub fn read() -> Vec<u8> {\n    \
                     std::fs::read(\"a\").unwrap_or_default()\n}\n";
         let passed = target_check_of("web-clean", true, marked, clean)?;
-        assert_eq!(passed.failed_step, None, "{passed:?}");
+        assert!(!passed.failed(), "{passed:?}");
         assert_eq!(passed.crates, ["witness"]);
+        assert_eq!(passed.targets.len(), 1);
         // Both compile for the web: the analysis refuses them, at the line of the call.
         for (label, source) in [("web-clock", clock), ("web-file", file)] {
-            let refused = target_check_of(label, true, marked, source)?;
+            let report = target_check_of(label, true, marked, source)?;
+            let [refused] = report.targets.as_slice() else {
+                panic!("{label}: one target, not {report:?}");
+            };
+            assert_eq!(refused.target, WEB_TARGET, "{label}");
             assert_eq!(refused.failed_step, Some(TargetStep::Analysis), "{label}");
             assert_eq!(refused.refused_crates, ["witness"], "{label}");
             assert!(
@@ -509,13 +585,20 @@ mod tests {
         let clean = "/// Twice.\npub fn twice(value: u32) -> u32 {\n    value * 2\n}\n";
         let unguarded = "/// What macOS adds to a file's metadata.\n\
                          pub use std::os::macos::fs::MetadataExt;\n";
-        assert_eq!(
-            target_check_of("phone-clean", false, socle, clean)?.failed_step,
-            None
-        );
-        let refused = target_check_of("phone-unguarded", false, socle, unguarded)?;
-        assert_eq!(refused.failed_step, Some(TargetStep::Check));
-        assert_eq!(refused.refused_crates, ["witness"]);
+        let passed = target_check_of("phone-clean", false, socle, clean)?;
+        assert!(!passed.failed(), "{passed:?}");
+        let report = target_check_of("phone-unguarded", false, socle, unguarded)?;
+        let targets: Vec<&str> = report
+            .targets
+            .iter()
+            .map(|outcome| outcome.target)
+            .collect();
+        assert_eq!(targets, PHONE_TARGETS);
+        // Neither phone system has what macOS adds: each target refuses the crate.
+        for refused in &report.targets {
+            assert_eq!(refused.failed_step, Some(TargetStep::Check), "{refused:?}");
+            assert_eq!(refused.refused_crates, ["witness"], "{refused:?}");
+        }
         Ok(())
     }
 
@@ -524,26 +607,32 @@ mod tests {
         crate::document::Shape::of("a message of a test").parse(text)
     }
 
+    /// A message of Cargo, as `--message-format=json` writes it: of the level `level`, the
+    /// lint `lint`, from the target `target` of the package `witness`.
+    fn compiler_message(level: &str, lint: &str, target: &str) -> String {
+        format!(
+            r#"{{"reason": "compiler-message", "package_id": "path+file:///w/witness#0.1.0",
+                "target": {{"name": "{target}"}},
+                "message": {{"level": "{level}", "code": {{"code": "{lint}"}},
+                "rendered": "{level}: refused\n",
+                "spans": [{{"file_name": "witness/src/lib.rs", "line_start": 7,
+                            "is_primary": true}}]}}}}"#
+        )
+    }
+
     /// A message of Cargo that refuses a call of the analysis names the crate, the file and
     /// the line; a warning and a message of another kind name nothing, and an error of
     /// another lint names the crate alone.
     #[test]
     fn reads_what_a_message_refuses() -> Result<()> {
-        let message = |level: &str, lint: &str| {
-            format!(
-                r#"{{"reason": "compiler-message", "target": {{"name": "witness"}},
-                    "message": {{"level": "{level}", "code": {{"code": "{lint}"}},
-                    "spans": [{{"file_name": "witness/src/lib.rs", "line_start": 7,
-                                "is_primary": true}}]}}}}"#
-            )
-        };
-        let mut report = TargetReport::default();
+        let message = |level: &str, lint: &str| compiler_message(level, lint, "witness");
+        let mut report = TargetOutcome::new(WEB_TARGET);
         read_refusal(
             &json(&message("warning", "clippy::disallowed_methods"))?,
             &mut report,
         );
         read_refusal(&json(r#"{"reason": "compiler-artifact"}"#)?, &mut report);
-        assert_eq!(report, TargetReport::default());
+        assert_eq!(report, TargetOutcome::new(WEB_TARGET));
         read_refusal(&json(&message("error", "E0425"))?, &mut report);
         assert_eq!(report.refused_crates, ["witness"]);
         assert!(report.refused_calls.is_empty());
@@ -560,6 +649,26 @@ mod tests {
                 lint: "clippy::disallowed_methods".to_owned(),
             }]
         );
+        Ok(())
+    }
+
+    /// The messages of Cargo read as they come: the text of each message of the compiler is
+    /// written for a person, and a build script that fails is named by its package, never
+    /// `build-script-build`. The format asked of Cargo is the one that puts the messages of the
+    /// compiler in its JSON.
+    #[test]
+    fn renders_the_messages_and_names_the_package() -> Result<()> {
+        assert_eq!(MESSAGE_FORMAT, "--message-format=json");
+        let lines = format!(
+            "{}\n{}\nnot a message\n",
+            compiler_message("error", "E0425", "build-script-build").replace('\n', " "),
+            r#"{"reason": "build-finished", "success": false}"#
+        );
+        let mut outcome = TargetOutcome::new(PHONE_TARGETS[0]);
+        let mut echoed = Vec::new();
+        read_messages(lines.as_bytes(), &mut outcome, &mut echoed)?;
+        assert_eq!(outcome.refused_crates, ["witness"]);
+        assert_eq!(String::from_utf8_lossy(&echoed), "error: refused\n");
         Ok(())
     }
 

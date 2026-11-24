@@ -499,7 +499,7 @@ fn label(package: &str, name: &str, qualifiers: &[&str]) -> String {
 
 /// The name in the identifier of a package: `…#name@1.2.3`, or, when the name is the last
 /// part of the location, as in `path+file:///w/base#1.2.3`, that part.
-fn package_name(package: &str) -> Option<&str> {
+pub(crate) fn package_name(package: &str) -> Option<&str> {
     let (location, fragment) = package.rsplit_once('#')?;
     if let Some((name, _)) = fragment.rsplit_once('@') {
         return Some(name);

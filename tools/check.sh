@@ -103,7 +103,8 @@ json_string() {
 }
 
 # Runs every measure of the build-time tool with one trial, all of them even when one
-# fails, and fails at the end if one failed. A failed measure keeps its logs.
+# fails, and fails at the end if one failed. A failed measure keeps its logs, and says its
+# reason on the error stream (`error: …`) as well as in its envelope.
 build_time_tool() {
     local measure failed=""
     mkdir -p "$build_time_folder/results" || return 1
@@ -123,7 +124,9 @@ build_time_tool() {
 # Runs the cargo command given with every feature permitted on this system turned on, in
 # place of `--all-features`: every feature, but those a manifest ties to other systems
 # (DEC-117), as `dev.features.list` reads them. One argument, or none when the workspace
-# has no feature. The list is read once per run, by the first step that needs it.
+# has no feature. The list is read once per run, by the first step that needs it. Only the
+# text is captured: when the command fails, its reason and its envelope go to the error
+# stream, and the step says them.
 permitted_features=""
 permitted_features_read=false
 with_permitted_features() {

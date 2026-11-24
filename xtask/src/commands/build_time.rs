@@ -9,8 +9,8 @@ use crate::build_time::series::{NAME_ARGUMENT, SeriesOptions, series_machine_set
 use crate::build_time::{
     ALLOW_DEPENDENTS_ARGUMENT, CARGO_ARGS_ARGUMENT, CargoColor, DEFAULT_CARGO_COLOR,
     DEFAULT_MODIFIED_CRATE, DEFAULT_PROFILE, DEFAULT_TRIAL_TIMEOUT_SECONDS, DEFAULT_TRIALS,
-    MODE_ARGUMENT, MODIFIED_CRATE_ARGUMENT, Measure, Options, ProgressEvent, SEED_ARGUMENT, Seed,
-    TRIALS_ARGUMENT, silences_cargo,
+    MODE_ARGUMENT, MODIFIED_CRATE_ARGUMENT, Measure, Options, PROFILE_ARGUMENT, ProgressEvent,
+    SEED_ARGUMENT, Seed, TRIALS_ARGUMENT, silences_cargo,
 };
 use crate::commands::events::{self, topics};
 use crate::error::{Error, Result};
@@ -132,20 +132,26 @@ impl Default for MeasureArgs {
     }
 }
 
-/// A path an argument names. A path that holds the label a result writes for the home
-/// directory is refused: it comes from a published command, where the label stands for a
-/// directory the user must write back.
+/// Refuses a value of `argument` that holds the label a result writes for the home directory:
+/// it comes from a published command, where the label stands for a directory the user must
+/// write back. Every argument the replay of a result may hide it in is read so.
+fn refuse_home_label(argument: &str, value: &str) -> Result<()> {
+    if value.contains(HOME_LABEL) {
+        return Err(Error::Usage(format!(
+            "`{argument}` names `{value}`: replace `{HOME_LABEL}` with your home directory"
+        )));
+    }
+    Ok(())
+}
+
+/// A path an argument names, not empty, the home label refused ([`refuse_home_label`]).
 fn path_of(argument: &str, value: &str) -> Result<PathBuf> {
     if value.is_empty() {
         return Err(Error::Usage(format!(
             "`{argument}` needs a value that is not empty"
         )));
     }
-    if value.contains(HOME_LABEL) {
-        return Err(Error::Usage(format!(
-            "`{argument}` names `{value}`: replace `{HOME_LABEL}` with your home directory"
-        )));
-    }
+    refuse_home_label(argument, value)?;
     Ok(PathBuf::from(value))
 }
 
@@ -190,28 +196,30 @@ impl MeasureArgs {
                 ))
             })?;
         if self.profile.is_empty() {
-            return Err(Error::Usage(
-                "`profile` needs a value that is not empty".to_owned(),
-            ));
+            return Err(Error::Usage(format!(
+                "`{PROFILE_ARGUMENT}` needs a value that is not empty"
+            )));
         }
+        refuse_home_label(PROFILE_ARGUMENT, &self.profile)?;
         let modified_crate = match &self.modified_crate {
             Some(name) if name.is_empty() => {
                 return Err(Error::Usage(format!(
                     "`{MODIFIED_CRATE_ARGUMENT}` needs a value that is not empty"
                 )));
             }
-            Some(name) => name.clone(),
+            Some(name) => {
+                refuse_home_label(MODIFIED_CRATE_ARGUMENT, name)?;
+                name.clone()
+            }
             None => DEFAULT_MODIFIED_CRATE.to_owned(),
         };
+        for argument in &self.cargo_args {
+            refuse_home_label(CARGO_ARGS_ARGUMENT, argument)?;
+        }
         let seed = match &self.seed {
             None => Seed::None,
             Some(text) => {
-                if text.contains(HOME_LABEL) {
-                    return Err(Error::Usage(format!(
-                        "`{SEED_ARGUMENT}` names `{text}`: replace `{HOME_LABEL}` with your home \
-                         directory"
-                    )));
-                }
+                refuse_home_label(SEED_ARGUMENT, text)?;
                 Seed::parse(text).ok_or_else(|| {
                     Error::Usage(format!(
                         "`{SEED_ARGUMENT}` must be one of {}: `{text}` is not",
@@ -375,7 +383,11 @@ impl SeriesArgs {
     /// The settings of the machine side given, as their variables would hold them, by the
     /// key of each.
     fn machine(&self) -> Vec<(&'static str, String)> {
-        let list = |names: &Option<Vec<String>>| names.as_ref().map(|names| names.join(","));
+        let list = |names: &Option<Vec<String>>| {
+            names
+                .as_ref()
+                .map(|names| names.join(bench_runner::LIST_SEPARATOR))
+        };
         let number = |value: Option<u32>| value.map(|value| value.to_string());
         let given = |setting: &bench_runner::SettingName| -> Option<String> {
             if *setting == bench_runner::LOAD_LIMIT {
@@ -454,6 +466,52 @@ pub struct SeriesResult {
     pub result: String,
 }
 
+/// What a measure of `options` does, every option it reads said: the plan of
+/// `dev.build_time.measure`, which a dry run answers.
+pub fn measure_summary(options: &Options) -> String {
+    let directory = options.build_directory.as_ref().map_or_else(
+        || "its build directory under the target directory".to_owned(),
+        |directory| directory.display().to_string(),
+    );
+    let mut text = format!(
+        "copies the workspace into {directory} and times {} builds of the measure {}, profile \
+         {}, color {}",
+        options.trials,
+        options.measure.mode(),
+        options.profile,
+        options.cargo_color.name()
+    );
+    if options.measure == Measure::Incremental {
+        text.push_str(&format!(
+            ", modified crate {} {} its dependents",
+            options.modified_crate,
+            if options.allow_dependents {
+                "with"
+            } else {
+                "without"
+            }
+        ));
+    }
+    if options.measure == Measure::FreshTree {
+        text.push_str(&format!(", seed {}", options.seed.written(None)));
+    }
+    match options.trial_timeout {
+        Some(limit) => text.push_str(&format!(", each build stopped past {limit} s")),
+        None => text.push_str(", no time limit"),
+    }
+    if options.keep_build_directory {
+        text.push_str(", its directory kept");
+    }
+    if !options.cargo_arguments.is_empty() {
+        text.push_str(&format!(
+            ", cargo arguments {}",
+            options.cargo_arguments.join(" ")
+        ));
+    }
+    text.push_str("; the working tree is not written");
+    text
+}
+
 /// Says an event of a measure: emitted to `registry` for the call `invocation`.
 fn announce(registry: &Registry, invocation: InvocationId, event: ProgressEvent) {
     match event {
@@ -487,10 +545,10 @@ pub mod commands {
 
     use t3dd_command::{CommandError, ControlCtx, ObserveCtx, PersistCtx, Plan};
 
-    use super::{MeasureArgs, MeasureResult, SeriesArgs, SeriesResult, announce};
+    use super::{MeasureArgs, MeasureResult, SeriesArgs, SeriesResult, announce, measure_summary};
     use crate::build_time::series::{self, Seat};
     use crate::build_time::{self, Progress};
-    use crate::commands::{command_error, start_directory};
+    use crate::commands::{command_error, repository_root, start_directory};
     use crate::process;
 
     t3dd_base::error_code!(
@@ -520,7 +578,7 @@ pub mod commands {
         let options = args
             .options()
             .map_err(|error| command_error(&error, MEASURE_FAILED))?;
-        let start = start_directory().map_err(|error| command_error(&error, MEASURE_FAILED))?;
+        let start = start_directory()?;
         let invocation = ctx.site().invocation();
         let registry = ctx.registry();
         let mut lines = io::stderr();
@@ -543,12 +601,7 @@ pub mod commands {
             .options()
             .map_err(|error| command_error(&error, MEASURE_FAILED))?;
         Ok(Plan {
-            summary: format!(
-                "copies the workspace into its build directory and times {} builds of the \
-                 measure {}; the working tree is not written",
-                options.trials,
-                options.measure.mode()
-            ),
+            summary: measure_summary(&options),
             ..Plan::default()
         })
     }
@@ -572,7 +625,8 @@ pub mod commands {
         let asked = args
             .series()
             .map_err(|error| command_error(&error, SERIES_FAILED))?;
-        let start = start_directory().map_err(|error| command_error(&error, SERIES_FAILED))?;
+        let start = start_directory()?;
+        let root = repository_root(&start)?;
         let site = ctx.site();
         let invocation = site.invocation();
         let registry = site.registry();
@@ -590,8 +644,6 @@ pub mod commands {
             events: &mut events,
         };
         let written = series::run(&asked, &start, &seat, &mut progress)
-            .map_err(|error| command_error(&error, SERIES_FAILED))?;
-        let root = process::repository_root(&start)
             .map_err(|error| command_error(&error, SERIES_FAILED))?;
         Ok(SeriesResult {
             result: series::shown_result(&written, &root),

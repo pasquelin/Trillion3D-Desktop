@@ -3,16 +3,30 @@
 //!
 //! The maths crate keeps its libraries inside: its wrappers hold them in private fields, and
 //! no other crate may name them. This check reads its source and refuses every public item
-//! whose signature names one of them: a function or a method (its parameters, its result, its
-//! bounds), a public field, the type of a public constant or static, a type alias, a variant of
-//! a public enumeration, an implementation of a trait whose header names one, and a re-export.
+//! whose signature names one of them:
+//!
+//! - a function or a method: its parameters, its result, its generic parameters, their bounds
+//!   and defaults, its `where` clause;
+//! - a public field of a structure or a union, any field of a variant of a public enumeration,
+//!   and the generic parameters of the type;
+//! - the type of a public constant or static, a type alias and its generic parameters;
+//! - an implementation: its header (the type, the trait, the generic parameters and their
+//!   `where` clause), its associated types, its associated constants (all of those of a trait,
+//!   the public ones of an inherent one) and its methods;
+//! - a public trait: its super-traits, its generic parameters, the bounds and defaults of its
+//!   associated types, the types of its associated constants, its methods;
+//! - a re-export, a glob one (`pub use glam::*`) among them; and any glob import of a library,
+//!   public or not, since a reading of the text cannot follow the names it brings.
+//!
 //! An implementation of a trait the crate keeps to itself (not `pub`) is seen by no other
 //! crate: it is not refused.
 //!
 //! It is a reading of the text, as `syn` parses each file: a name brought by `use` or a type
-//! alias of the same file is followed, not further. Every item marked `pub` counts as public,
-//! whatever module holds it: the check is stricter than the public interface, never looser.
-//! What a test compiles only (`#[cfg(test)]`) is left out.
+//! alias of the same file is followed, in the module that brings it and the modules written
+//! inside it; a name brought from another file, by `extern crate … as`, or by a macro, is not.
+//! Every item marked `pub` counts as public, whatever module holds it: within that reading, the
+//! check is stricter than the public interface, never looser. What a test compiles only
+//! (`#[cfg(test)]`) is left out.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -186,9 +200,16 @@ fn uses(tree: &UseTree, library: Option<&str>, names: &mut Vec<(String, String)>
                 uses(tree, library, names);
             }
         }
-        UseTree::Glob(_) => {}
+        UseTree::Glob(_) => {
+            if let Some(library) = library {
+                names.push((GLOB_NAME.to_owned(), library.to_owned()));
+            }
+        }
     }
 }
+
+/// The name a glob import binds, in the names of [`uses`]: every name of the library.
+const GLOB_NAME: &str = "*";
 
 /// The library a type names, through a path that starts with it or with a name of the file
 /// bound to it.
@@ -345,14 +366,37 @@ impl Reader<'_> {
         }
     }
 
+    /// Records `item` when its generic parameters, their bounds, their defaults or their
+    /// `where` clause name a wrapped library.
+    fn generics_of(&mut self, generics: &syn::Generics, item: &str) {
+        let mut found = None;
+        self.generics(generics, &mut found);
+        self.record(found, item);
+    }
+
+    /// Records `item` as naming `found`, when it names a library.
+    fn record(&mut self, found: Option<String>, item: &str) {
+        if let Some(library) = found {
+            self.exposed.push(Exposed {
+                file: self.file.to_owned(),
+                item: item.to_owned(),
+                library,
+            });
+        }
+    }
+
     /// Looks for a wrapped library in generic parameters and their bounds.
     fn generics(&self, generics: &syn::Generics, found: &mut Option<String>) {
         for parameter in &generics.params {
-            if let GenericParam::Type(parameter) = parameter {
-                visit_bounds(parameter.bounds.iter(), self.aliases, found);
-                if let Some((_, default)) = &parameter.default {
-                    visit_type(default, self.aliases, found);
+            match parameter {
+                GenericParam::Type(parameter) => {
+                    visit_bounds(parameter.bounds.iter(), self.aliases, found);
+                    if let Some((_, default)) = &parameter.default {
+                        visit_type(default, self.aliases, found);
+                    }
                 }
+                GenericParam::Const(parameter) => visit_type(&parameter.ty, self.aliases, found),
+                GenericParam::Lifetime(_) => {}
             }
         }
         if let Some(clause) = &generics.where_clause {
@@ -381,18 +425,30 @@ impl Reader<'_> {
             }
             Item::Struct(structure) if public(&structure.vis) && !for_tests(&structure.attrs) => {
                 let name = format!("struct {}", structure.ident);
+                self.generics_of(&structure.generics, &name);
                 self.fields(&structure.fields, &name, false);
+            }
+            Item::Union(union) if public(&union.vis) && !for_tests(&union.attrs) => {
+                let name = format!("union {}", union.ident);
+                self.generics_of(&union.generics, &name);
+                for field in &union.fields.named {
+                    if public(&field.vis) {
+                        self.found_in(&field.ty, &name);
+                    }
+                }
             }
             Item::Enum(enumeration)
                 if public(&enumeration.vis) && !for_tests(&enumeration.attrs) =>
             {
                 let name = format!("enum {}", enumeration.ident);
+                self.generics_of(&enumeration.generics, &name);
                 for variant in &enumeration.variants {
                     self.fields(&variant.fields, &name, true);
                 }
             }
             Item::Type(alias) if public(&alias.vis) && !for_tests(&alias.attrs) => {
                 let name = format!("type {}", alias.ident);
+                self.generics_of(&alias.generics, &name);
                 self.found_in(&alias.ty, &name);
             }
             Item::Const(constant) if public(&constant.vis) && !for_tests(&constant.attrs) => {
@@ -403,40 +459,79 @@ impl Reader<'_> {
                 let name = format!("static {}", stat.ident);
                 self.found_in(&stat.ty, &name);
             }
-            Item::Use(used) if public(&used.vis) && !for_tests(&used.attrs) => {
+            Item::Use(used) if !for_tests(&used.attrs) => {
                 let mut names = Vec::new();
                 uses(&used.tree, None, &mut names);
-                if let Some((name, library)) = names.into_iter().next() {
-                    self.exposed.push(Exposed {
-                        file: self.file.to_owned(),
-                        item: format!("use {name}"),
-                        library,
-                    });
+                // A re-export of a library; and a glob import of one, public or not: what it
+                // brings cannot be followed.
+                let exposed = names
+                    .into_iter()
+                    .find(|(name, _)| public(&used.vis) || name.as_str() == GLOB_NAME);
+                if let Some((name, library)) = exposed {
+                    self.record(Some(library), &format!("use {name}"));
                 }
             }
             Item::Impl(implementation) if !for_tests(&implementation.attrs) => {
                 self.implementation(implementation);
             }
             Item::Trait(definition) if public(&definition.vis) && !for_tests(&definition.attrs) => {
-                for inner in &definition.items {
-                    if let syn::TraitItem::Fn(method) = inner {
-                        let name = format!("fn {}::{}", definition.ident, method.sig.ident);
-                        self.signature(&method.sig, &name);
-                    }
-                }
+                self.public_trait(definition);
             }
             Item::Mod(module) if !for_tests(&module.attrs) => {
                 if let Some((_, items)) = &module.content {
-                    self.items(items);
+                    // The names the module brings join those of the modules around it.
+                    let mut aliases = self.aliases.to_vec();
+                    aliases.extend(library_names(items));
+                    let mut inner = Reader {
+                        file: self.file,
+                        aliases: &aliases,
+                        private_traits: self.private_traits,
+                        exposed: self.exposed,
+                    };
+                    inner.items(items);
                 }
             }
             _ => {}
         }
     }
 
-    /// An implementation: a header that names a library (the type or the trait), and the
-    /// public methods of an inherent one; every method of a trait implementation is public
-    /// when its header is.
+    /// A public trait: its super-traits, its generic parameters, the bounds and defaults of its
+    /// associated types, the types of its associated constants, its methods.
+    fn public_trait(&mut self, definition: &syn::ItemTrait) {
+        let name = format!("trait {}", definition.ident);
+        let mut found = None;
+        visit_bounds(definition.supertraits.iter(), self.aliases, &mut found);
+        self.generics(&definition.generics, &mut found);
+        self.record(found, &name);
+        for inner in &definition.items {
+            match inner {
+                syn::TraitItem::Fn(method) if !for_tests(&method.attrs) => {
+                    let item = format!("fn {}::{}", definition.ident, method.sig.ident);
+                    self.signature(&method.sig, &item);
+                }
+                syn::TraitItem::Type(associated) => {
+                    let item = format!("type {}::{}", definition.ident, associated.ident);
+                    let mut found = None;
+                    visit_bounds(associated.bounds.iter(), self.aliases, &mut found);
+                    self.generics(&associated.generics, &mut found);
+                    if let Some((_, default)) = &associated.default {
+                        visit_type(default, self.aliases, &mut found);
+                    }
+                    self.record(found, &item);
+                }
+                syn::TraitItem::Const(constant) => {
+                    let item = format!("const {}::{}", definition.ident, constant.ident);
+                    self.found_in(&constant.ty, &item);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// An implementation: a header that names a library (the type or the trait of a trait
+    /// implementation, the generic parameters and their `where` clause of any), its associated
+    /// types and constants, and its methods. Every item of a trait implementation is public
+    /// when its header is; an inherent one shows its public items.
     fn implementation(&mut self, implementation: &syn::ItemImpl) {
         let private_trait = implementation.trait_.as_ref().is_some_and(|(path, _)| {
             path.segments
@@ -446,32 +541,39 @@ impl Reader<'_> {
         if private_trait {
             return;
         }
-        let header = match &implementation.trait_ {
-            Some((path, _)) => {
-                let mut found = named_library(&implementation.self_ty, self.aliases);
-                if found.is_none() {
-                    visit_path(path, self.aliases, &mut found);
-                }
-                found
-            }
-            None => None,
-        };
-        if let Some(library) = header {
-            self.exposed.push(Exposed {
-                file: self.file.to_owned(),
-                item: "impl".to_owned(),
-                library,
-            });
+        let mut header = None;
+        if let Some((path, _)) = &implementation.trait_ {
+            visit_type(&implementation.self_ty, self.aliases, &mut header);
+            visit_path(path, self.aliases, &mut header);
+        }
+        self.generics(&implementation.generics, &mut header);
+        if header.is_some() {
+            self.record(header, "impl");
             return;
         }
         let inherent = implementation.trait_.is_none();
         for inner in &implementation.items {
-            if let syn::ImplItem::Fn(method) = inner
-                && (!inherent || public(&method.vis))
-                && !for_tests(&method.attrs)
-            {
-                let name = format!("fn {}", method.sig.ident);
-                self.signature(&method.sig, &name);
+            match inner {
+                syn::ImplItem::Fn(method)
+                    if (!inherent || public(&method.vis)) && !for_tests(&method.attrs) =>
+                {
+                    let name = format!("fn {}", method.sig.ident);
+                    self.signature(&method.sig, &name);
+                }
+                syn::ImplItem::Type(associated) if !inherent || public(&associated.vis) => {
+                    let name = format!("type {}", associated.ident);
+                    let mut found = None;
+                    self.generics(&associated.generics, &mut found);
+                    visit_type(&associated.ty, self.aliases, &mut found);
+                    self.record(found, &name);
+                }
+                syn::ImplItem::Const(constant)
+                    if (!inherent || public(&constant.vis)) && !for_tests(&constant.attrs) =>
+                {
+                    let name = format!("const {}", constant.ident);
+                    self.found_in(&constant.ty, &name);
+                }
+                _ => {}
             }
         }
     }
@@ -544,6 +646,73 @@ mod tests {
         );
         assert_eq!(found[1].1, "wide");
         assert_eq!(found[2].1, "ultraviolet");
+        Ok(())
+    }
+
+    /// Each way a library leaks through what surrounds a signature is refused, one witness
+    /// crate per way: the associated types and constants and the generic parameters of an
+    /// implementation, a glob re-export or import, the super-traits, generic parameters,
+    /// associated types and constants of a public trait, the generic parameters of a structure,
+    /// an enumeration and an alias, a public union, and a name a module of the file brings.
+    #[test]
+    fn every_way_around_a_signature_is_refused() -> Result<()> {
+        let witnesses = [
+            (
+                "impl Deref for Mine { type Target = glam::Vec3A; fn deref(&self) -> &Self::Target { todo!() } }",
+                "type Target",
+            ),
+            (
+                "impl Add for Mine { type Output = glam::Vec3; fn add(self, _: Self) -> Self::Output { todo!() } }",
+                "type Output",
+            ),
+            (
+                "impl Mine { pub const ORIGIN: glam::Vec3 = glam::Vec3::ZERO; }",
+                "const ORIGIN",
+            ),
+            (
+                "impl Space for Mine { const ORIGIN: glam::Vec3 = glam::Vec3::ZERO; }",
+                "const ORIGIN",
+            ),
+            (
+                "impl<T: Into<glam::Vec3>> Mine<T> { pub fn get(&self) {} }",
+                "impl",
+            ),
+            ("pub use glam::*;", "use *"),
+            ("use wide::*;", "use *"),
+            ("pub trait Lerp: Into<glam::Vec3> {}", "trait Lerp"),
+            ("pub trait Grid<T = glam::Vec3> {}", "trait Grid"),
+            (
+                "pub trait Space { const ORIGIN: glam::Vec3; }",
+                "const Space::ORIGIN",
+            ),
+            (
+                "pub trait Field { type Value: Into<glam::Vec3>; }",
+                "type Field::Value",
+            ),
+            (
+                "pub trait Field { type Value = glam::Vec3; }",
+                "type Field::Value",
+            ),
+            ("pub struct Grid<T = glam::Vec3>(T);", "struct Grid"),
+            ("pub enum Either<T = glam::Vec3> { One(T) }", "enum Either"),
+            ("pub type Pair<T = glam::Vec3> = (T, T);", "type Pair"),
+            ("pub union Bits { pub lane: wide::f32x4 }", "union Bits"),
+            (
+                "pub mod simd { use wide::f32x4; pub fn lanes() -> f32x4 { todo!() } }",
+                "fn lanes",
+            ),
+        ];
+        for (source, item) in witnesses {
+            let found = exposed_in(&format!("pub struct Mine;\n{source}\n"))?;
+            assert!(
+                found.iter().any(|(found, _)| found == item),
+                "{source}: {found:?}"
+            );
+        }
+        // A private trait keeps its implementations to the crate, associated types included.
+        let kept = "pub struct Mine;\ntrait Inner { type Raw; }\n\
+                    impl Inner for Mine { type Raw = glam::Vec3; }\n";
+        assert_eq!(exposed_in(kept)?, []);
         Ok(())
     }
 

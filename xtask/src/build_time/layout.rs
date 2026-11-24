@@ -252,7 +252,7 @@ pub(super) struct Layout {
     root: PathBuf,
     /// The build directory, resolved.
     resolved_build: PathBuf,
-    /// The directory given by `--build-dir`, shared by the three measures.
+    /// The directory given by the argument `build_dir`, shared by the three measures.
     pub(super) build: PathBuf,
     /// The directory of this measure: everything below is the measure's own.
     pub(super) measure: PathBuf,

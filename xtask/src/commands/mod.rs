@@ -33,7 +33,7 @@ mod tests;
 use std::collections::VecDeque;
 use std::env;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use serde_json::Value;
@@ -172,14 +172,14 @@ impl Tool {
     }
 
     /// Runs the command `name` with the arguments `args`, as JSON: its envelope, once the
-    /// command ended, its events rendered on `events` as they come. A call the registry would
-    /// answer later is a defect of the tool, said as such.
+    /// command ended, its events rendered on `events` as they come; `events` is given back. A
+    /// call the registry would answer later is a defect of the tool, said as such.
     pub fn call(
         &self,
         name: &str,
         args: &str,
         events: Box<dyn Write>,
-    ) -> Result<Box<Envelope>, String> {
+    ) -> (Result<Box<Envelope>, String>, Box<dyn Write>) {
         let mut source = call_source();
         let following = events::follow(&self.registry, source.id(), events);
         let ticket = self
@@ -192,10 +192,14 @@ impl Tool {
             // No command of the tool waits for a boundary.
             _ => None,
         };
-        if following {
-            events::stop(&self.registry);
-        }
-        answer.ok_or_else(|| format!("{name} did not end in the call: a defect of the tool"))
+        let events = match following {
+            Ok(()) => events::stop(&self.registry),
+            Err(unfollowed) => unfollowed,
+        };
+        (
+            answer.ok_or_else(|| format!("{name} did not end in the call: a defect of the tool")),
+            events,
+        )
     }
 }
 
@@ -271,9 +275,24 @@ pub fn command_error(error: &Error, failed: t3dd_base::ErrorCode) -> CommandErro
     }
 }
 
-/// The directory the tool was started from, where a command looks for the workspace.
-fn start_directory() -> Result<PathBuf, Error> {
-    env::current_dir().map_err(Error::io("read", "the current directory"))
+/// The directory the tool was started from, where a command looks for the workspace. What fails
+/// here comes before the work of the command: it answers `internal`, never the code that says
+/// its work failed.
+fn start_directory() -> Result<PathBuf, CommandError> {
+    env::current_dir()
+        .map_err(Error::io("read", "the current directory"))
+        .map_err(|error| command_error(&error, codes::INTERNAL))
+}
+
+/// The root of the repository that holds `start`; `internal` when there is none, as for
+/// [`start_directory`].
+fn repository_root(start: &Path) -> Result<PathBuf, CommandError> {
+    crate::process::repository_root(start).map_err(|error| command_error(&error, codes::INTERNAL))
+}
+
+/// The root of the repository that holds the directory the tool was started from.
+fn start_root() -> Result<PathBuf, CommandError> {
+    repository_root(&start_directory()?)
 }
 
 /// The line that runs the command `name` with the arguments `args` again, from the root of the
@@ -351,8 +370,10 @@ fn entry(arguments: &[String]) -> Result<Entry, String> {
 }
 
 /// Runs the process with `arguments`, its name left out: what it writes goes to `out` and
-/// `errors`; gives its exit status.
-pub fn run(arguments: &[String], out: &mut dyn Write, errors: &mut dyn Write) -> u8 {
+/// `errors`, the events of a call among it; gives its exit status. A command that does not
+/// end well says so on `errors` too, `error: <message>`, wherever its envelope goes.
+pub fn run(arguments: &[String], out: &mut dyn Write, errors: Box<dyn Write>) -> u8 {
+    let mut errors = errors;
     let entry = match entry(arguments) {
         Ok(entry) => entry,
         Err(message) => {
@@ -379,7 +400,21 @@ pub fn run(arguments: &[String], out: &mut dyn Write, errors: &mut dyn Write) ->
             args,
             result_text,
         } => {
-            let envelope = match tool.call(&name, &args, Box::new(std::io::stderr())) {
+            // A field the result cannot hold is refused before the command runs: a misspelt
+            // field never runs a command for nothing.
+            if let Some(field) = &result_text
+                && !holds_text_field(&tool.registry, &name, field)
+            {
+                let _written = writeln!(
+                    errors,
+                    "error: the result of {name} has no text field `{field}`"
+                )
+                .is_ok();
+                return EXIT_USAGE;
+            }
+            let (answer, events) = tool.call(&name, &args, errors);
+            errors = events;
+            let envelope = match answer {
                 Ok(envelope) => envelope,
                 Err(message) => {
                     let _written = writeln!(errors, "error: {message}").is_ok();
@@ -387,22 +422,28 @@ pub fn run(arguments: &[String], out: &mut dyn Write, errors: &mut dyn Write) ->
                 }
             };
             let status = exit_status(&envelope);
-            let text = result_text
-                .as_deref()
-                .filter(|_| status == 0)
-                .map(|field| result_field(&envelope, &tool.registry, field));
-            match text {
-                Some(Some(text)) => writeln!(out, "{text}").map(|()| status),
-                Some(None) => {
-                    let _written = writeln!(
-                        errors,
-                        "error: the result of {name} has no text field `{}`",
-                        result_text.unwrap_or_default()
-                    )
-                    .is_ok();
-                    Ok(EXIT_USAGE)
-                }
-                None => writeln!(out, "{}", envelope.to_json(&tool.registry)).map(|()| status),
+            let written = envelope.to_json(&tool.registry);
+            if status != 0 {
+                let _written =
+                    writeln!(errors, "error: {name}: {}", error_message(&written)).is_ok();
+            }
+            match result_text {
+                // The text alone, for a script that passes it on.
+                Some(field) if status == 0 => match result_field(&written, &field) {
+                    Some(text) => writeln!(out, "{text}").map(|()| status),
+                    None => {
+                        let _written = writeln!(
+                            errors,
+                            "error: the result of {name} has no text in `{field}`"
+                        )
+                        .is_ok();
+                        Ok(EXIT_FAILURE)
+                    }
+                },
+                // The script reads text, never an envelope: a failed one goes where a person
+                // reads it.
+                Some(_) => writeln!(errors, "{written}").map(|()| status),
+                None => writeln!(out, "{written}").map(|()| status),
             }
         }
     };
@@ -412,14 +453,43 @@ pub fn run(arguments: &[String], out: &mut dyn Write, errors: &mut dyn Write) ->
     })
 }
 
-/// The text of the field `field` of the result of `envelope`; `None` when it has none.
-fn result_field(envelope: &Envelope, registry: &Registry, field: &str) -> Option<String> {
-    let written: Value = serde_json::from_str(&envelope.to_json(registry)).ok()?;
+/// Whether the result of the command `name` declares a text field `field`, as its schema in
+/// the catalogue says. A command the registry does not know is left to the call, which answers
+/// it.
+fn holds_text_field(registry: &Registry, name: &str, field: &str) -> bool {
+    let Ok(described) = registry.describe(name) else {
+        return true;
+    };
+    let Ok(described) = serde_json::from_slice::<Value>(described) else {
+        return false;
+    };
+    let kind = &described["result_schema"]["properties"][field]["type"];
+    kind.as_str() == Some(TEXT_TYPE)
+        || kind
+            .as_array()
+            .is_some_and(|kinds| kinds.iter().any(|kind| kind.as_str() == Some(TEXT_TYPE)))
+}
+
+/// The type of a text in the schemas of the catalogue.
+const TEXT_TYPE: &str = "string";
+
+/// The text of the field `field` of the result of the envelope `written`; `None` when it has
+/// none.
+fn result_field(written: &str, field: &str) -> Option<String> {
+    let written: Value = serde_json::from_str(written).ok()?;
     written
         .get("result")?
         .get(field)?
         .as_str()
         .map(str::to_owned)
+}
+
+/// The message of the error of the envelope `written`, or what stands for it when it has none.
+fn error_message(written: &str) -> String {
+    serde_json::from_str::<Value>(written)
+        .ok()
+        .and_then(|envelope| envelope["error"]["message"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| "it did not end well; its envelope says how".to_owned())
 }
 
 /// The help: the entry points, the commands with their class and summary, the statuses.

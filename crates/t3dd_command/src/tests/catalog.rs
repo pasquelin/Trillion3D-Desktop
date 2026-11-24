@@ -75,8 +75,15 @@ fn the_catalogue_follows_its_schema() -> Outcome {
     let mut wrong = full.clone();
     wrong["commands"][0]["effect"] = serde_json::Value::from("write");
     assert!(!validator.is_valid(&wrong));
-    let mut wrong = full;
+    let mut wrong = full.clone();
     wrong["commands"][0]["name"] = serde_json::Value::from("Command");
+    assert!(!validator.is_valid(&wrong));
+    // With its texts, a command without its summary is refused.
+    let mut wrong = full;
+    wrong["texts"] = serde_json::Value::from("present");
+    if let Some(command) = wrong["commands"][0].as_object_mut() {
+        command.remove("summary");
+    }
     assert!(!validator.is_valid(&wrong));
     Ok(())
 }

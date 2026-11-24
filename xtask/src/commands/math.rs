@@ -102,10 +102,9 @@ pub mod commands {
     use t3dd_command::{CommandError, HandlerResult, NoArgs, ObserveCtx};
 
     use super::{MathApiResult, MathUsageResult};
-    use crate::commands::{command_error, start_directory};
+    use crate::commands::{command_error, start_directory, start_root};
     use crate::math_api::{self, MATH_SOURCE};
     use crate::math_usage;
-    use crate::process;
 
     t3dd_base::error_code!(
         /// A public signature of the maths crate names a library it wraps: the result lists
@@ -113,8 +112,12 @@ pub mod commands {
         pub LIBRARY_NAMED = "dev.math_api.library_named"
     );
     t3dd_base::error_code!(
-        /// The source could not be read.
+        /// The source of the maths crate could not be read.
         pub READ_FAILED = "dev.math_api.read_failed"
+    );
+    t3dd_base::error_code!(
+        /// The sources of the crates, or their metadata, could not be read.
+        pub USAGE_READ_FAILED = "dev.math_usage.read_failed"
     );
 
     /// Check that no public signature of the maths crate names a library it wraps.
@@ -132,9 +135,8 @@ pub mod commands {
         result: &mut MathApiResult,
         _ctx: &ObserveCtx<'_>,
     ) -> HandlerResult {
-        let report = start_directory()
-            .and_then(|start| process::repository_root(&start))
-            .and_then(|root| math_api::check(&root.join(MATH_SOURCE)))
+        let root = start_root()?;
+        let report = math_api::check(&root.join(MATH_SOURCE))
             .map_err(|error| command_error(&error, READ_FAILED))?;
         *result = MathApiResult::of(&report);
         if report.exposed.is_empty() {
@@ -154,11 +156,11 @@ pub mod commands {
     /// crate names, candidates for removal. A reading of the text, for the report of a work
     /// package: no threshold, no step.
     #[command(name = "dev.math_usage.measure", effect = observe, phase = immediate,
-              scope = global, idempotent, errors(READ_FAILED), example(args = "{}"))]
+              scope = global, idempotent, errors(USAGE_READ_FAILED), example(args = "{}"))]
     pub fn measure(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<MathUsageResult, CommandError> {
-        start_directory()
-            .and_then(|start| math_usage::measure(&start))
+        let start = start_directory()?;
+        math_usage::measure(&start)
             .map(MathUsageResult::of)
-            .map_err(|error| command_error(&error, READ_FAILED))
+            .map_err(|error| command_error(&error, USAGE_READ_FAILED))
     }
 }

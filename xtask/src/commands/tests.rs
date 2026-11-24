@@ -1,7 +1,9 @@
 //! The commands of the tool through its entry points: the catalogue, the call, the help, the
 //! statuses; and the parity of every command across them.
 
+use std::cell::RefCell;
 use std::io;
+use std::rc::Rc;
 
 use serde_json::Value;
 use t3dd_command::{Status, codes};
@@ -11,17 +13,38 @@ use crate::build_time::series::{SeriesOptions, replay_arguments as series_replay
 use crate::build_time::{CargoColor, DEFAULT_PROFILE, Measure, Options, Seed, replay_arguments};
 use crate::error::{Error, Result};
 
+/// An error stream of a test: what is written stays readable by the test once the process
+/// handed the stream on.
+#[derive(Clone, Default)]
+struct Captured(Rc<RefCell<Vec<u8>>>);
+
+impl Write for Captured {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// The answer of the process to `arguments`: its status, what it wrote out, what it wrote on
-/// its error stream.
+/// its error stream, the events of a call among it.
 fn process(arguments: &[&str]) -> (u8, String, String) {
     let arguments: Vec<String> = arguments.iter().map(|word| (*word).to_owned()).collect();
-    let (mut out, mut errors) = (Vec::new(), Vec::new());
-    let status = run(&arguments, &mut out, &mut errors);
-    (
-        status,
-        String::from_utf8_lossy(&out).into_owned(),
-        String::from_utf8_lossy(&errors).into_owned(),
-    )
+    let mut out = Vec::new();
+    let errors = Captured::default();
+    let status = run(&arguments, &mut out, Box::new(errors.clone()));
+    let written = String::from_utf8_lossy(&errors.0.borrow()).into_owned();
+    (status, String::from_utf8_lossy(&out).into_owned(), written)
+}
+
+/// The envelope of a call of `name` with `args` on `tool`, events dropped.
+fn call(tool: &Tool, name: &str, args: &str) -> Result<Box<Envelope>> {
+    tool.call(name, args, Box::new(io::sink()))
+        .0
+        .map_err(|message| Error::Failed { message })
 }
 
 /// A text of a test, read as JSON.
@@ -157,24 +180,20 @@ fn a_persist_command_runs_as_a_job_to_its_end() -> Result<()> {
         assert_eq!(effect, Some(t3dd_command::Effect::Persist), "{name}");
     }
     // A crate that exists: nothing made, from the job.
-    let envelope = tool
-        .call(
-            "dev.crate_skeleton.create",
-            r#"{"crate": "t3dd_base"}"#,
-            Box::new(io::sink()),
-        )
-        .map_err(|message| Error::Failed { message })?;
+    let envelope = call(
+        &tool,
+        "dev.crate_skeleton.create",
+        r#"{"crate": "t3dd_base"}"#,
+    )?;
     assert_eq!(envelope.status, Status::Unchanged, "{envelope:?}");
     assert!(envelope.job.is_some());
     assert_eq!(exit_status(&envelope), 0);
     // Refused in the job: its final envelope says why.
-    let envelope = tool
-        .call(
-            "dev.crate_skeleton.create",
-            r#"{"crate": "t3dd_absent"}"#,
-            Box::new(io::sink()),
-        )
-        .map_err(|message| Error::Failed { message })?;
+    let envelope = call(
+        &tool,
+        "dev.crate_skeleton.create",
+        r#"{"crate": "t3dd_absent"}"#,
+    )?;
     assert_eq!(envelope.status, Status::Failed);
     assert_eq!(exit_status(&envelope), EXIT_USAGE);
     // The tool answers each call once: no envelope left behind.
@@ -331,6 +350,103 @@ fn the_text_of_a_field_is_written_alone() -> Result<()> {
         "nothing",
     ]);
     assert_eq!(status, EXIT_USAGE, "{errors}");
+    // A field the result does not hold is refused before the command runs: had it run, the
+    // step would have been said.
+    let (status, out, errors) = process(&[
+        CALL_ENTRY,
+        "dev.check.run",
+        ARGS_OPTION,
+        r#"{"steps": ["fmt"]}"#,
+        RESULT_TEXT_OPTION,
+        "stepz",
+    ]);
+    assert_eq!(status, EXIT_USAGE, "{errors}");
+    assert!(out.is_empty(), "{out}");
+    assert!(errors.contains("no text field `stepz`"), "{errors}");
+    assert!(!errors.contains("dev.check.step_done"), "{errors}");
+    // A command that fails with a field asked: nothing on the output the script reads, the
+    // envelope and the reason where a person reads them.
+    let (status, out, errors) = process(&[
+        CALL_ENTRY,
+        "dev.features.list",
+        ARGS_OPTION,
+        r#"{"platform": "plan9"}"#,
+        RESULT_TEXT_OPTION,
+        "argument",
+    ]);
+    assert_eq!(status, EXIT_USAGE, "{errors}");
+    assert!(out.is_empty(), "{out}");
+    assert!(
+        errors.contains("error: dev.features.list: unknown platform `plan9`"),
+        "{errors}"
+    );
+    assert!(errors.contains(t3dd_command::RESULT_FORMAT), "{errors}");
+    Ok(())
+}
+
+/// A command that fails says why on the error stream too, its envelope on the output.
+#[test]
+fn a_failed_command_says_why_on_the_error_stream() -> Result<()> {
+    let (status, out, errors) = process(&[
+        CALL_ENTRY,
+        "dev.features.list",
+        ARGS_OPTION,
+        r#"{"platform": "plan9"}"#,
+    ]);
+    assert_eq!(status, EXIT_USAGE);
+    assert_eq!(json(&out)?["status"], "failed");
+    assert!(
+        errors.starts_with("error: dev.features.list: unknown platform"),
+        "{errors}"
+    );
+    Ok(())
+}
+
+/// The events of a call go to the error stream the process was given, one line each, and the
+/// steps are counted before they run.
+#[test]
+fn the_events_of_a_call_go_to_the_given_error_stream() {
+    let (status, _, errors) = process(&[
+        CALL_ENTRY,
+        "dev.check.run",
+        ARGS_OPTION,
+        r#"{"steps": ["fmt"], "tail_lines": 4000000000}"#,
+    ]);
+    assert!(
+        errors.contains("dev.check.step_done step=1 steps=1 passed="),
+        "{status}: {errors}"
+    );
+}
+
+/// A word the script takes for an option or its help is not a step: refused, nothing run.
+#[test]
+fn a_word_that_is_not_a_step_is_refused() -> Result<()> {
+    for word in ["--help", "help", "--cargo-deny-install"] {
+        let (status, out, errors) = process(&[
+            CALL_ENTRY,
+            "dev.check.run",
+            ARGS_OPTION,
+            &format!(r#"{{"steps": ["{word}"]}}"#),
+        ]);
+        assert_eq!(status, EXIT_USAGE, "{word}: {errors}");
+        assert_eq!(
+            json(&out)?["error"]["code"],
+            codes::INVALID_ARGUMENTS.as_str()
+        );
+        assert!(!errors.contains("step_done"), "{word}: {errors}");
+    }
+    Ok(())
+}
+
+/// What fails before a command works (no repository where the tool runs) answers `internal`,
+/// never the code that says its work failed.
+#[test]
+fn what_fails_before_the_work_is_internal() -> Result<()> {
+    let outside = crate::test_support::TemporaryDirectory::create("no-repository")?;
+    match repository_root(outside.path()) {
+        Err(error) => assert_eq!(error.code(), codes::INTERNAL),
+        Ok(root) => panic!("a temporary folder in a repository: {}", root.display()),
+    }
     Ok(())
 }
 
@@ -408,8 +524,8 @@ fn the_replay_of_a_measure_is_a_call_the_tool_accepts() -> Result<()> {
         allow_dependents: true,
         build_directory: None,
         keep_build_directory: false,
-        cargo_color: CargoColor::Never,
-        trial_timeout: None,
+        cargo_color: CargoColor::Always,
+        trial_timeout: std::num::NonZeroU64::new(30),
         seed: Seed::None,
         cargo_arguments: vec!["--package".to_owned(), "leaf".to_owned()],
     };
@@ -419,10 +535,8 @@ fn the_replay_of_a_measure_is_a_call_the_tool_accepts() -> Result<()> {
     assert_eq!(arguments["allow_dependents"], true);
     assert_eq!(arguments["build_dir"], "target/b");
     assert_eq!(arguments["cargo_args"][1], "leaf");
-    let replayed: build_time::MeasureArgs = measure_args(&arguments);
     let mut expected = options;
     expected.build_directory = Some(std::path::PathBuf::from("target/b"));
-    assert_eq!(replayed.options()?, expected);
     // The line quotes the arguments as one word, and the gate reads them.
     let line = replay_line("dev.build_time.measure", &arguments);
     let words = crate::process::shell_words(&line);
@@ -440,56 +554,58 @@ fn the_replay_of_a_measure_is_a_call_the_tool_accepts() -> Result<()> {
             .to_vec()
         )
     );
+    // The plan of the dry run says every option the gate read: those of the measure replayed.
     let plan = tool()?;
     let mut source = call_source();
-    let read = plan
+    let planned = plan
         .registry
         .call(
             &mut source,
             CallRequest::json("dev.build_time.measure", &words[5]).dry_run(),
         )
         .ready()
-        .map(|envelope| envelope.status);
-    assert_eq!(read, Some(Status::Done));
+        .ok_or_else(|| Error::Failed {
+            message: "a dry run answers at once".to_owned(),
+        })?;
+    assert_eq!(planned.status, Status::Done);
+    let planned = json(&planned.to_json(&plan.registry))?;
+    assert_eq!(
+        planned["result"]["summary"],
+        build_time::measure_summary(&expected)
+    );
     Ok(())
 }
 
-/// The arguments of a measure read from their JSON, as the gate reads them: every field of
-/// `MeasureArgs`, by its name.
-fn measure_args(value: &Value) -> build_time::MeasureArgs {
-    let text = |key: &str| value[key].as_str().map(str::to_owned);
-    let number = |key: &str| {
-        value[key]
-            .as_u64()
-            .and_then(|number| u32::try_from(number).ok())
-            .unwrap_or(0)
+/// What a published command still holds of the home directory is refused in every argument the
+/// replay may hide it in, before anything runs.
+#[test]
+fn the_label_of_the_home_directory_is_refused_in_every_argument() {
+    let incremental = || build_time::MeasureArgs {
+        mode: Some(build_time::MeasureMode::Incremental),
+        ..build_time::MeasureArgs::default()
     };
-    let mode = match value["mode"].as_str() {
-        Some("cold") => Some(build_time::MeasureMode::Cold),
-        Some("incremental") => Some(build_time::MeasureMode::Incremental),
-        Some("no_change") => Some(build_time::MeasureMode::NoChange),
-        Some("fresh_tree") => Some(build_time::MeasureMode::FreshTree),
-        _ => None,
-    };
-    build_time::MeasureArgs {
-        mode,
-        trials: number("trials"),
-        profile: text("profile").unwrap_or_default(),
-        modified_crate: text("modified_crate"),
-        allow_dependents: value["allow_dependents"].as_bool().unwrap_or(false),
-        build_dir: text("build_dir"),
-        keep_build_dir: value["keep_build_dir"].as_bool().unwrap_or(false),
-        cargo_color: build_time::ColorChoice::default(),
-        trial_timeout_seconds: number("trial_timeout_seconds"),
-        seed: text("seed"),
-        cargo_args: value["cargo_args"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect(),
+    for args in [
+        build_time::MeasureArgs {
+            profile: "<home>".to_owned(),
+            ..incremental()
+        },
+        build_time::MeasureArgs {
+            modified_crate: Some("<home>".to_owned()),
+            ..incremental()
+        },
+        build_time::MeasureArgs {
+            cargo_args: vec!["--config".to_owned(), "<home>/x.toml".to_owned()],
+            ..incremental()
+        },
+        build_time::MeasureArgs {
+            build_dir: Some("<home>/b".to_owned()),
+            ..incremental()
+        },
+    ] {
+        assert!(
+            matches!(args.options(), Err(Error::Usage(message)) if message.contains("<home>")),
+            "{args:?}"
+        );
     }
 }
 

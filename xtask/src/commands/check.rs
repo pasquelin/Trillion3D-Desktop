@@ -33,6 +33,20 @@ const FAILED_MARK: &str = ": FAILED";
 /// The exit status of the script for a command line it does not understand (an unknown step).
 const SCRIPT_USAGE_STATUS: i32 = 2;
 
+/// The program that runs the script, on every system: the script is bash, and a system that
+/// does not run it by its first line (Windows) runs it through this program, as the continuous
+/// integration does.
+const SCRIPT_SHELL: &str = "bash";
+
+/// What starts the line of the script that lists its default steps, between quotes.
+const DEFAULT_STEPS_LINE: &str = "default_steps=\"";
+
+/// What starts the words the script takes in the place of a step: its options, and its help.
+const SCRIPT_OPTION_MARK: char = '-';
+
+/// The word of the script that writes its help in the place of a step.
+const SCRIPT_HELP_WORD: &str = "help";
+
 /// The lines of a step kept for its entry, unless the argument `tail_lines` says otherwise.
 pub const DEFAULT_TAIL_LINES: u32 = 20;
 
@@ -150,10 +164,11 @@ pub fn read_steps(
                 current = None;
             }
             (Some(name), None, _) if !name.is_empty() && !name.contains(' ') => {
+                // Grown line by line: `tail_lines` is the caller's, never a size to reserve.
                 current = Some(Step {
                     name: name.to_owned(),
                     started: Instant::now(),
-                    tail: VecDeque::with_capacity(tail_lines),
+                    tail: VecDeque::new(),
                 });
             }
             (_, _, Some(step)) => {
@@ -200,18 +215,57 @@ fn run_merged<T>(
     Ok((read?, status))
 }
 
-/// Runs the steps `steps` of the script of the repository at `root` (its default steps when
-/// empty): each step that ended, in its order.
+/// The steps a run of the script of the repository at `root` takes: those `asked`, or, when none
+/// is, the default steps the script lists. A word the script takes in the place of a step (an
+/// option, its help) is refused: it would run no step.
+pub fn steps_to_run(root: &Path, asked: &[String]) -> Result<Vec<String>> {
+    if let Some(word) = asked
+        .iter()
+        .find(|word| word.starts_with(SCRIPT_OPTION_MARK) || *word == SCRIPT_HELP_WORD)
+    {
+        return Err(Error::Usage(format!(
+            "`{word}` is not a step of `{CHECK_SCRIPT}`: `{CHECK_SCRIPT} --help` lists them"
+        )));
+    }
+    if !asked.is_empty() {
+        return Ok(asked.to_vec());
+    }
+    let script = root.join(CHECK_SCRIPT);
+    let text = std::fs::read_to_string(&script).map_err(Error::io("read", &script))?;
+    default_steps(&text).ok_or_else(|| Error::Failed {
+        message: format!("`{CHECK_SCRIPT}` lists no default steps (`{DEFAULT_STEPS_LINE}…\"`)"),
+    })
+}
+
+/// The default steps the text of the script lists, on its line [`DEFAULT_STEPS_LINE`].
+fn default_steps(script: &str) -> Option<Vec<String>> {
+    let listed = script
+        .lines()
+        .find_map(|line| line.strip_prefix(DEFAULT_STEPS_LINE))?;
+    let (listed, _) = listed.split_once('"')?;
+    let steps: Vec<String> = listed.split_whitespace().map(str::to_owned).collect();
+    (!steps.is_empty()).then_some(steps)
+}
+
+/// What a run of the script gave.
+pub struct ScriptRun {
+    /// Each step that ended, in its order.
+    pub steps: Vec<StepEntry>,
+    /// Whether the script itself ended well: a script stopped in the middle of a step, by a
+    /// signal or by the system, did not, whatever its steps said before.
+    pub succeeded: bool,
+}
+
+/// Runs the steps `steps` of the script of the repository at `root`, through [`SCRIPT_SHELL`].
 pub fn run_steps(
     root: &Path,
     steps: &[String],
     tail_lines: usize,
     echo: &mut dyn Write,
     done: &mut dyn FnMut(&StepEntry),
-) -> Result<Vec<StepEntry>> {
-    let script = root.join(CHECK_SCRIPT);
-    let mut command = Command::new(&script);
-    command.args(steps).current_dir(root);
+) -> Result<ScriptRun> {
+    let mut command = Command::new(SCRIPT_SHELL);
+    command.arg(CHECK_SCRIPT).args(steps).current_dir(root);
     let (entries, status) = run_merged(&mut command, |lines| {
         read_steps(lines, tail_lines, echo, done)
     })?;
@@ -228,7 +282,10 @@ pub fn run_steps(
             FailureOutput::Captured(String::new()),
         ));
     }
-    Ok(entries)
+    Ok(ScriptRun {
+        steps: entries,
+        succeeded: status.success(),
+    })
 }
 
 /// Runs the ignored test `test` of the package `package` alone, with the arguments of Cargo
@@ -266,12 +323,11 @@ pub mod commands {
 
     use super::{
         CheckRunArgs, CheckRunReport, IgnoredTestArgs, IgnoredTestReport, run_ignored_test,
-        run_steps,
+        run_steps, steps_to_run,
     };
     use crate::commands::events::{self, topics};
-    use crate::commands::{command_error, start_directory};
+    use crate::commands::{command_error, start_root};
     use crate::error::Error;
-    use crate::process;
 
     t3dd_base::error_code!(
         /// A step of the checks failed: the result says which.
@@ -287,7 +343,8 @@ pub mod commands {
     /// `tools/check.sh` is the one list of the steps; without `steps`, it runs its default
     /// ones. Each entry: the step, whether it passed, how long it took, the end of what it
     /// wrote. Each step that ends is the event `dev.check.step_done`. Fails with
-    /// `dev.check.step_failed` when a step fails; a step the script does not know is refused.
+    /// `dev.check.step_failed` when a step fails or the script ends badly; a step the script
+    /// does not know, or a word it takes for an option or its help, is refused.
     #[command(name = "dev.check.run", effect = control, phase = immediate, scope = global,
               idempotent, errors(STEP_FAILED),
               example(args = r#"{"steps": ["fmt", "crate-graph"]}"#))]
@@ -298,30 +355,32 @@ pub mod commands {
     ) -> HandlerResult {
         let invocation = ctx.site().invocation();
         let registry = ctx.registry();
-        let total = events::word(args.steps.len());
+        let root = start_root()?;
+        let steps =
+            steps_to_run(&root, &args.steps).map_err(|error| command_error(&error, STEP_FAILED))?;
+        let total = events::word(steps.len());
         let mut rank = 0;
         let tail = usize::try_from(args.tail_lines).unwrap_or(usize::MAX);
-        let steps = start_directory()
-            .and_then(|start| process::repository_root(&start))
-            .and_then(|root| {
-                run_steps(&root, &args.steps, tail, &mut io::stderr(), &mut |step| {
-                    rank += 1;
-                    events::announce(
-                        registry,
-                        invocation,
-                        &topics::STEP_DONE,
-                        [
-                            rank,
-                            total,
-                            u64::from(step.passed),
-                            u64::from(step.milliseconds),
-                        ],
-                    );
-                })
-            })
-            .map_err(|error| command_error(&error, STEP_FAILED))?;
-        result.passed = steps.iter().all(|step| step.passed) && !steps.is_empty();
-        result.steps = steps;
+        let run = run_steps(&root, &steps, tail, &mut io::stderr(), &mut |step| {
+            rank += 1;
+            events::announce(
+                registry,
+                invocation,
+                &topics::STEP_DONE,
+                [
+                    rank,
+                    total,
+                    u64::from(step.passed),
+                    u64::from(step.milliseconds),
+                ],
+            );
+        })
+        .map_err(|error| command_error(&error, STEP_FAILED))?;
+        // Every step asked ran and passed, and the script ended well.
+        result.passed = run.succeeded
+            && run.steps.len() == steps.len()
+            && run.steps.iter().all(|step| step.passed);
+        result.steps = run.steps;
         if result.passed {
             Ok(t3dd_command::Applied::Done)
         } else {
@@ -365,9 +424,8 @@ pub mod commands {
                 NOT_RUN,
             ));
         }
-        result.passed = start_directory()
-            .and_then(|start| process::repository_root(&start))
-            .and_then(|root| run_ignored_test(&root, args, &mut io::stderr()))
+        let root = start_root()?;
+        result.passed = run_ignored_test(&root, args, &mut io::stderr())
             .map_err(|error| command_error(&error, NOT_RUN))?;
         if result.passed {
             Ok(t3dd_command::Applied::Done)
@@ -419,6 +477,67 @@ mod tests {
         );
         assert_eq!(heard, ["fmt", "clippy"]);
         assert_eq!(String::from_utf8_lossy(&echoed), lines);
+        Ok(())
+    }
+
+    /// The number of lines kept is the caller's: nothing is reserved from it, and the largest
+    /// keeps every line.
+    #[test]
+    fn keeps_any_number_of_lines_without_reserving_them() -> Result<()> {
+        let lines = "== fmt\none\ntwo\n== fmt: passed\n";
+        let steps = read_steps(lines.as_bytes(), usize::MAX, &mut io::sink(), &mut |_| {})?;
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].log_tail, "one\ntwo");
+        Ok(())
+    }
+
+    /// Without a step asked, the steps are the defaults the script lists, so that each event
+    /// says how many there are; a word the script takes for an option or its help is refused.
+    #[test]
+    fn knows_the_steps_before_it_runs_them() -> Result<()> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let defaults = steps_to_run(&root, &[])?;
+        assert_eq!(defaults.first().map(String::as_str), Some("fmt"));
+        assert!(defaults.iter().any(|step| step == "command-parity"));
+        assert_eq!(
+            default_steps("a=1\ndefault_steps=\"fmt  clippy\"\n"),
+            Some(vec!["fmt".to_owned(), "clippy".to_owned()])
+        );
+        assert_eq!(default_steps("default_steps=\"\"\n"), None);
+        let asked = vec!["deny".to_owned()];
+        assert_eq!(steps_to_run(&root, &asked)?, asked);
+        for word in ["--help", "-h", "help", "--cargo-deny-install"] {
+            assert!(
+                matches!(
+                    steps_to_run(&root, &[word.to_owned()]),
+                    Err(Error::Usage(_))
+                ),
+                "{word}"
+            );
+        }
+        Ok(())
+    }
+
+    /// The script runs through bash on every system (written here without the right to run
+    /// it), and a script that ends badly after a step passed is said: its steps alone do not
+    /// make the run pass.
+    #[test]
+    fn a_script_that_ends_badly_is_said() -> Result<()> {
+        let root = crate::test_support::TemporaryDirectory::create("check-script")?;
+        root.write(
+            CHECK_SCRIPT,
+            "printf '== fmt\\nformatted\\n== fmt: passed\\n'\nexit 9\n",
+        )?;
+        let run = run_steps(
+            root.path(),
+            &["fmt".to_owned()],
+            1,
+            &mut io::sink(),
+            &mut |_| {},
+        )?;
+        assert!(!run.succeeded);
+        assert_eq!(run.steps.len(), 1);
+        assert!(run.steps[0].passed);
         Ok(())
     }
 }

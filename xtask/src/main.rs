@@ -65,6 +65,6 @@ fn main() -> ExitCode {
     ExitCode::from(commands::run(
         &arguments,
         &mut io::stdout().lock(),
-        &mut io::stderr(),
+        Box::new(io::stderr()),
     ))
 }

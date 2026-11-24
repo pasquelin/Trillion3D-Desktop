@@ -70,10 +70,9 @@ pub mod commands {
     use t3dd_command::{CommandError, ControlCtx, HandlerResult, ObserveCtx, Plan};
 
     use super::{BenchCheckArgs, BenchCheckReport};
-    use crate::bench_projects::check as check_projects;
+    use crate::bench_projects::{CHECK_TARGET, check as check_projects};
     use crate::commands::events::{self, topics};
-    use crate::commands::{command_error, start_directory};
-    use crate::process;
+    use crate::commands::{command_error, repository_root, start_directory};
 
     t3dd_base::error_code!(
         /// A project of `bench/` failed: the result says which, and what failed.
@@ -98,25 +97,23 @@ pub mod commands {
         let invocation = ctx.site().invocation();
         let registry = ctx.registry();
         let named: Vec<PathBuf> = args.projects.iter().map(PathBuf::from).collect();
-        let report = start_directory()
-            .and_then(|start| {
-                let root = process::repository_root(&start)?;
-                check_projects(
-                    &root,
-                    &start,
-                    &named,
-                    &mut io::stderr(),
-                    &mut |rank, total, verdict| {
-                        events::announce(
-                            registry,
-                            invocation,
-                            &topics::PROJECT_DONE,
-                            [events::word(rank), events::word(total), verdict.code()],
-                        );
-                    },
-                )
-            })
-            .map_err(|error| command_error(&error, PROJECTS_FAILED))?;
+        let start = start_directory()?;
+        let root = repository_root(&start)?;
+        let report = check_projects(
+            &root,
+            &start,
+            &named,
+            &mut io::stderr(),
+            &mut |rank, total, verdict| {
+                events::announce(
+                    registry,
+                    invocation,
+                    &topics::PROJECT_DONE,
+                    [events::word(rank), events::word(total), verdict.code()],
+                );
+            },
+        )
+        .map_err(|error| command_error(&error, PROJECTS_FAILED))?;
         *result = BenchCheckReport::of(&report);
         report
             .outcome()
@@ -129,12 +126,13 @@ pub mod commands {
     pub fn check_plan(args: &BenchCheckArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         Ok(Plan {
             summary: if args.projects.is_empty() {
-                "checks every project of bench/ (format, lints, tests, licences); builds under \
-                 target/bench/check"
-                    .to_owned()
+                format!(
+                    "checks every project of bench/ (format, lints, tests, licences); builds \
+                     under {CHECK_TARGET}"
+                )
             } else {
                 format!(
-                    "checks {} (format, lints, tests, licences); builds under target/bench/check",
+                    "checks {} (format, lints, tests, licences); builds under {CHECK_TARGET}",
                     args.projects.join(", ")
                 )
             },

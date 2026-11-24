@@ -24,6 +24,11 @@
       "items": { "$ref": "#/$defs/command" }
     }
   },
+  "if": { "properties": { "texts": { "const": "present" } } },
+  "then": {
+    "description": "With its texts, each command has its summary.",
+    "properties": { "commands": { "items": { "required": ["summary"] } } }
+  },
   "$defs": {
     "segment": {
       "type": "string",

@@ -54,6 +54,10 @@ mod probe;
 mod result;
 pub mod series;
 
+/// The name in the identifier of a package Cargo writes in its messages, for the other tools of
+/// the crate that read them.
+pub(crate) use builder::package_name;
+
 use std::collections::BTreeSet;
 use std::env;
 use std::ffi::OsStr;

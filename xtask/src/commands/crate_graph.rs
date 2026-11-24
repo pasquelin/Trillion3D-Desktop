@@ -105,8 +105,8 @@ pub mod commands {
     ) -> HandlerResult {
         // The settings of the check take their defaults until the settings registry reaches
         // the tooling (docs/design/workspace.md, §15.4 and §15.12).
-        let report = start_directory()
-            .and_then(|start| verify_at(&start, &Settings::default()))
+        let start = start_directory()?;
+        let report = verify_at(&start, &Settings::default())
             .map_err(|error| command_error(&error, CHECK_FAILED))?;
         *result = CrateGraphReport::of(&report);
         if report.violations.is_empty() {

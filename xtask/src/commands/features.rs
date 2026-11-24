@@ -36,7 +36,8 @@ pub struct FeaturesList {
 pub enum TargetSelection {
     /// The crates of `kind = "socle"`, for an iOS and an Android target, without linking.
     #[default]
-    Socle,
+    #[reflect(rename = "socle")]
+    Foundation,
     /// The crates marked `web-target = true`, for `wasm32-unknown-unknown`, then analysed.
     Web,
 }
@@ -65,17 +66,14 @@ pub struct RefusedCallEntry {
     pub lint: String,
 }
 
-/// What `dev.target.check` did.
+/// What `dev.target.check` did for one target.
 #[command_result]
-#[reflect(name = "dev.target_check_report", default)]
+#[reflect(name = "dev.target_outcome", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct TargetCheckReport {
-    /// The targets compiled for.
+pub struct TargetEntry {
+    /// The target.
     #[reflect(trusted)]
-    pub targets: Vec<String>,
-    /// The crates selected; none means nothing to compile, and the check passes.
-    #[reflect(untrusted)]
-    pub crates: Vec<String>,
+    pub target: String,
     /// The step that failed, `check` or `clippy`; absent when none did.
     #[reflect(trusted)]
     pub failed_step: Option<String>,
@@ -84,6 +82,18 @@ pub struct TargetCheckReport {
     pub refused_crates: Vec<String>,
     /// The calls the analysis for the web refused.
     pub refused_calls: Vec<RefusedCallEntry>,
+}
+
+/// What `dev.target.check` did.
+#[command_result]
+#[reflect(name = "dev.target_check_report", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TargetCheckReport {
+    /// The crates selected; none means nothing to compile, and the check passes.
+    #[reflect(untrusted)]
+    pub crates: Vec<String>,
+    /// Each target compiled for, with what it refused.
+    pub targets: Vec<TargetEntry>,
 }
 
 impl TargetCheckReport {
@@ -95,15 +105,17 @@ impl TargetCheckReport {
             lint: call.lint.clone(),
         };
         Self {
+            crates: report.crates.clone(),
             targets: report
                 .targets
                 .iter()
-                .map(|target| (*target).to_owned())
+                .map(|outcome| TargetEntry {
+                    target: outcome.target.to_owned(),
+                    failed_step: outcome.failed_step.map(|step| step.label().to_owned()),
+                    refused_crates: outcome.refused_crates.clone(),
+                    refused_calls: outcome.refused_calls.iter().map(call).collect(),
+                })
                 .collect(),
-            crates: report.crates.clone(),
-            failed_step: report.failed_step.map(|step| step.label().to_owned()),
-            refused_crates: report.refused_crates.clone(),
-            refused_calls: report.refused_calls.iter().map(call).collect(),
         }
     }
 }
@@ -111,6 +123,8 @@ impl TargetCheckReport {
 /// The commands of the features and the targets.
 #[command_set]
 pub mod commands {
+    use std::io;
+
     use t3dd_command::{CommandError, ControlCtx, HandlerResult, ObserveCtx, Plan};
 
     use super::{
@@ -162,8 +176,8 @@ pub mod commands {
                 )
             })?,
         };
-        let features = start_directory()
-            .and_then(|start| permitted_features(&start, &platform))
+        let start = start_directory()?;
+        let features = permitted_features(&start, &platform)
             .map_err(|error| command_error(&error, LIST_FAILED))?;
         Ok(FeaturesList {
             argument: features_argument(&features),
@@ -203,7 +217,7 @@ pub mod commands {
         _ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
         let web = match args.selection {
-            Some(TargetSelection::Socle) => false,
+            Some(TargetSelection::Foundation) => false,
             Some(TargetSelection::Web) => true,
             None => {
                 return Err(command_error(
@@ -212,16 +226,17 @@ pub mod commands {
                 ));
             }
         };
-        let report = start_directory()
-            .and_then(|start| check_targets(&start, web))
+        let start = start_directory()?;
+        let report = check_targets(&start, web, &mut io::stderr())
             .map_err(|error| command_error(&error, STEP_FAILED))?;
         *result = TargetCheckReport::of(&report);
-        match report.failed_step {
-            None => Ok(t3dd_command::Applied::Done),
-            Some(_) => Err(CommandError::new(
+        if report.failed() {
+            Err(CommandError::new(
                 STEP_FAILED,
-                t3dd_base::message!("a step refused the selection"; hint = "the result names the step, the crates and the calls refused"),
-            )),
+                t3dd_base::message!("a step refused the selection"; hint = "the result names, per target, the step, the crates and the calls refused"),
+            ))
+        } else {
+            Ok(t3dd_command::Applied::Done)
         }
     }
 
@@ -230,7 +245,7 @@ pub mod commands {
     pub fn check_plan(args: &TargetCheckArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         let (selection, analysis) = match args.selection {
             Some(TargetSelection::Web) => ("web", ", then analyses it with `cargo clippy`"),
-            Some(TargetSelection::Socle) => ("socle", ""),
+            Some(TargetSelection::Foundation) => ("socle", ""),
             None => ("unnamed", ""),
         };
         Ok(Plan {

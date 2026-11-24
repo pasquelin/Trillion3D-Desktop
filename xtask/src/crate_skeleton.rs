@@ -6,8 +6,7 @@
 //! library that says it is empty until its design is validated. A crate whose manifest exists
 //! is left as it is: the command is safe to run again.
 
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::Path;
 
 use crate::error::{Error, Result};
@@ -137,25 +136,20 @@ pub fn create(root: &Path, only: Option<&str>) -> Result<Vec<String>> {
         if folder.join(MANIFEST).exists() {
             continue;
         }
-        let library = folder.join(LIBRARY);
-        if let Some(parent) = library.parent() {
-            fs::create_dir_all(parent).map_err(Error::io("create directory", parent))?;
-        }
         write_new(&folder.join(MANIFEST), &manifest_text(line))?;
-        write_new(&library, &library_text(line))?;
+        write_new(&folder.join(LIBRARY), &library_text(line))?;
         created.push(line.name.clone());
     }
     Ok(created)
 }
 
-/// Writes `text` into a file that must not exist: never one written over.
+/// Writes `text` into a file that must not exist, its folder made: never one written over. The
+/// one rule of the repository for it, `bench_runner::write_new`, which says its error with the
+/// path; the command answers it as a failure to make the crate, as an error of the system would.
 fn write_new(path: &Path, text: &str) -> Result<()> {
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .and_then(|mut file| file.write_all(text.as_bytes()))
-        .map_err(Error::io("create", path))
+    bench_runner::write_new(path, text).map_err(|message| Error::Failed {
+        message: format!("cannot create {message}"),
+    })
 }
 
 #[cfg(test)]

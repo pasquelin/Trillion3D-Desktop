@@ -29,9 +29,8 @@ pub mod commands {
     use t3dd_command::{Applied, CommandError, HandlerResult, ObserveCtx, PersistCtx, Plan};
 
     use super::{SkeletonArgs, SkeletonResult};
-    use crate::commands::{command_error, start_directory};
+    use crate::commands::{command_error, start_root};
     use crate::crate_skeleton::{self, CRATE_TABLE};
-    use crate::process;
 
     t3dd_base::error_code!(
         /// A crate could not be made.
@@ -52,9 +51,8 @@ pub mod commands {
         result: &mut SkeletonResult,
         _ctx: &mut PersistCtx<'_>,
     ) -> HandlerResult {
-        result.created = start_directory()
-            .and_then(|start| process::repository_root(&start))
-            .and_then(|root| crate_skeleton::create(&root, args.name.as_deref()))
+        let root = start_root()?;
+        result.created = crate_skeleton::create(&root, args.name.as_deref())
             .map_err(|error| command_error(&error, CREATE_FAILED))?;
         Ok(if result.created.is_empty() {
             Applied::Unchanged
