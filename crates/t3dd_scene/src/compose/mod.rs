@@ -29,8 +29,12 @@
 //!   demand from the origin and the overrides that reach it (`Resolution::write_component`).
 //!   A change of a source finds the objects it touches in every instance without a walk
 //!   (`Resolution::affected`).
-//! - **The detachment** (`DetachPlan`): the copies an instance becomes when its link is cut,
-//!   overrides applied, with identities newly drawn.
+//! - **The detachment** (`DetachPlan`, `Detached`): the copies an instance becomes when its
+//!   link is cut, overrides applied, with identities newly drawn; applied to the document and
+//!   undone to the same bytes.
+//! - **An object added under an object of a composition** is an object of the document of
+//!   the instance whose parent is the derived identity of that object: the resolution puts it
+//!   there (amendment 14 point 4).
 
 mod catalog;
 mod detach;
@@ -38,12 +42,11 @@ mod graph;
 mod keys;
 mod links;
 mod overrides;
-mod references;
 mod resolution;
 mod resolve;
 
 pub use catalog::{CatalogLimits, DocumentCatalog, Opened};
-pub use detach::{DetachEntry, DetachPlan, DetachedIds};
+pub use detach::{DetachEntry, DetachPlan, DetachSources, Detached, DetachedIds};
 pub use graph::{CompositionGraph, GraphReport};
 pub use links::{Link, LinkKind, each_link};
 pub use overrides::{OrphanReason, OverrideKind, OverrideState, OverrideView};
@@ -58,7 +61,7 @@ use t3dd_base::{ErrorCode, HasErrorCode, StableId};
 use t3dd_ecs::EcsError;
 use t3dd_reflect::ReflectError;
 
-use crate::document::DocumentKey;
+use crate::document::{DocumentError, DocumentKey};
 
 /// The codes of the compositions.
 pub mod codes {
@@ -94,6 +97,12 @@ pub mod codes {
         pub SETTINGS_IGNORED = "scene.settings_ignored"
     );
 
+    t3dd_base::error_code!(
+        /// An instance chooses a variant its composition does not declare: resolved without
+        /// it, said once per instance.
+        pub VARIANT_UNKNOWN = "scene.variant_unknown"
+    );
+
     /// Every code of the compositions.
     pub static ALL: &[&ErrorCode] = &[
         &COMPOSITION_CYCLE,
@@ -102,6 +111,7 @@ pub mod codes {
         &OVERRIDES_ORPHANED,
         &CATALOG_GROWN,
         &SETTINGS_IGNORED,
+        &VARIANT_UNKNOWN,
     ];
 }
 
@@ -144,10 +154,21 @@ pub enum ComposeError {
     /// A reference of a value could not be given a handle: the identity it names, when it
     /// names one.
     ReferenceUnmapped(Option<StableId>),
+    /// A detachment would lose blocks kept as they are or fields unknown to their types in
+    /// the objects of the composition, which a copy does not carry: their count.
+    DetachWouldLose(u32),
+    /// A change of the document refused.
+    Document(DocumentError),
     /// A value could not be written.
     Reflect(ReflectError),
     /// A type of the build refused.
     Ecs(EcsError),
+}
+
+impl From<DocumentError> for ComposeError {
+    fn from(error: DocumentError) -> Self {
+        Self::Document(error)
+    }
 }
 
 impl From<ReflectError> for ComposeError {
@@ -174,6 +195,8 @@ impl HasErrorCode for ComposeError {
             }
             Self::Stale(_) => crate::document::codes::OBJECT_STALE,
             Self::ReferenceUnmapped(_) => crate::format::codes::VALUE_INVALID,
+            Self::DetachWouldLose(_) => t3dd_command::codes::UNAVAILABLE,
+            Self::Document(error) => error.code(),
             Self::Reflect(error) => error.code(),
             Self::Ecs(error) => error.code(),
         }
@@ -218,6 +241,12 @@ impl fmt::Display for ComposeError {
             Self::ReferenceUnmapped(None) => {
                 f.write_str("a reference of a value names no identity the document knows")
             }
+            Self::DetachWouldLose(count) => write!(
+                f,
+                "{count} blocks kept or unknown fields of the composition would be lost by a copy: \
+                 detach after removing them, or keep the instance"
+            ),
+            Self::Document(error) => write!(f, "{error}"),
             Self::Reflect(error) => write!(f, "{error}"),
             Self::Ecs(error) => write!(f, "{error}"),
         }

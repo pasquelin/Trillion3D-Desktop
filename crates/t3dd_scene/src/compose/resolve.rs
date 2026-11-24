@@ -13,9 +13,7 @@ use t3dd_ecs::{ComponentKey, FrozenTypes};
 
 use crate::compose::ComposeError;
 use crate::compose::codes;
-use crate::compose::keys::{
-    ObjectKeys, has_settings, includes, is_projected_occurrence, next_sibling, variant_overrides,
-};
+use crate::compose::keys::{has_settings, includes, is_projected_occurrence, variant_overrides};
 use crate::compose::links::LinkKind;
 use crate::compose::overrides::{
     DecodeSink, NONE, OrphanReason, OverrideEntry, OverrideKind, OverrideState, Span, field_path,
@@ -24,9 +22,8 @@ use crate::compose::overrides::{
 use crate::compose::resolution::{
     CompositionSources, MissingEntry, NumberedIds, ObjectEntry, Resolution,
 };
-use crate::document::{Document, DocumentKey, ObjectSlot};
-use crate::format::codes as format_codes;
-use crate::format::syntax::{DocumentClass, DocumentFormat, LoadMode, SourceTree, Table};
+use crate::document::{Document, DocumentKey, ObjectSlot, OverrideTable};
+use crate::format::syntax::{DocumentClass, DocumentFormat, LoadMode};
 use crate::format::{ReadContext, ReadReport, RecordReader, SourceSpot};
 use crate::identity::derived_id;
 use crate::index::codes as index_codes;
@@ -90,6 +87,14 @@ enum Frame {
         next: ObjectSlot,
         parent: u32,
     },
+    /// One object, without its siblings: an object of a document added under an object of a
+    /// composition, once that object is met (`added`), or left a root when it never is.
+    Object {
+        scope: u32,
+        slot: ObjectSlot,
+        parent: u32,
+        added: bool,
+    },
     /// An inclusion of the document of a scope.
     Include { scope: u32, key: DocumentKey },
     /// The composition of an instance, the object at `object` of the resolution.
@@ -119,6 +124,21 @@ pub struct Resolver {
     keys: Vec<(ComponentKey, bool)>,
     /// The chain of the last refusal.
     chain: Vec<DocumentKey>,
+    /// The objects added under an object of a composition, each waiting for it: by the
+    /// identity they wait for, the first of a list in `waiting_list`.
+    waiting: FastMap<StableId, u32>,
+    /// Each object waiting: its scope, its slot, the identity it waits for, the next waiting
+    /// for the same.
+    waiting_list: Vec<Waiting>,
+}
+
+/// An object waiting for its parent, an object of a composition.
+#[derive(Clone, Copy, Debug)]
+struct Waiting {
+    scope: u32,
+    slot: ObjectSlot,
+    parent: StableId,
+    next: u32,
 }
 
 impl Resolver {
@@ -151,6 +171,8 @@ impl Resolver {
         self.included.clear();
         self.said_settings.clear();
         self.chain.clear();
+        self.waiting.clear();
+        self.waiting_list.clear();
         let document = context
             .sources
             .document(root)
@@ -364,38 +386,111 @@ struct Walk<'w, 'a> {
 
 impl<'a> Walk<'_, 'a> {
     fn run(&mut self) -> Result<(), ComposeError> {
-        while let Some(frame) = self.resolver.frames.pop() {
-            match frame {
-                Frame::Scope(scope) => self.begin_scope(scope),
-                Frame::EndScope => {
-                    self.resolver.active.pop();
-                }
-                Frame::Siblings {
-                    scope,
-                    next,
-                    parent,
-                } => {
-                    let document = self.document_of(scope);
-                    if let Some(following) =
-                        document.and_then(|document| next_sibling(document, next))
-                    {
-                        self.resolver.frames.push(Frame::Siblings {
-                            scope,
-                            next: following,
-                            parent,
-                        });
-                    }
-                    self.visit(scope, next, parent);
-                }
-                Frame::Include { scope, key } => self.include(scope, key)?,
-                Frame::Instance {
-                    scope,
-                    object,
-                    slot,
-                } => self.instance(scope, object, slot)?,
+        loop {
+            while let Some(frame) = self.resolver.frames.pop() {
+                self.step(frame)?;
             }
+            // The objects whose parent never came: roots of their scope, as a document
+            // projects an object whose parent it does not hold.
+            if self.resolver.waiting.is_empty() {
+                return Ok(());
+            }
+            let Resolver {
+                waiting,
+                waiting_list,
+                frames,
+                scopes,
+                ..
+            } = &mut *self.resolver;
+            for left in waiting_list.iter().rev() {
+                if waiting.contains_key(&left.parent) {
+                    let parent = scopes
+                        .get(left.scope as usize)
+                        .map_or(NONE, |scope| scope.root_parent);
+                    frames.push(Frame::Object {
+                        scope: left.scope,
+                        slot: left.slot,
+                        parent,
+                        added: false,
+                    });
+                }
+            }
+            waiting.clear();
+        }
+    }
+
+    fn step(&mut self, frame: Frame) -> Result<(), ComposeError> {
+        match frame {
+            Frame::Scope(scope) => self.begin_scope(scope),
+            Frame::EndScope => {
+                self.resolver.active.pop();
+            }
+            Frame::Siblings {
+                scope,
+                next,
+                parent,
+            } => {
+                let document = self.document_of(scope);
+                if let Some(following) = document.and_then(|document| document.sibling_after(next))
+                {
+                    self.resolver.frames.push(Frame::Siblings {
+                        scope,
+                        next: following,
+                        parent,
+                    });
+                }
+                if !self.hold(scope, next) {
+                    self.visit(scope, next, parent, false);
+                }
+            }
+            Frame::Object {
+                scope,
+                slot,
+                parent,
+                added,
+            } => self.visit(scope, slot, parent, added),
+            Frame::Include { scope, key } => self.include(scope, key)?,
+            Frame::Instance {
+                scope,
+                object,
+                slot,
+            } => self.instance(scope, object, slot)?,
         }
         Ok(())
+    }
+
+    /// Holds a root of the document of `scope` whose parent is not in that document: an object
+    /// added under an object of a composition, which waits for it (amendment 14 point 4).
+    /// Only where the document is seen as it is (no chain of instances): there, the parent it
+    /// writes is the final identity it waits for. Whether it is taken here: placed under its
+    /// parent already met, or held until it is.
+    fn hold(&mut self, at: u32, slot: ObjectSlot) -> bool {
+        let (Some(scope), Some(document)) = (self.scope(at), self.document_of(at)) else {
+            return false;
+        };
+        if scope.chain.0 != scope.chain.1 || document.parent(slot).is_some() {
+            return false;
+        }
+        let Some(parent) = document
+            .written_parent(slot)
+            .filter(|&parent| document.find(parent).is_none())
+        else {
+            return false;
+        };
+        // Its parent already met: under it at once.
+        if let Some(&index) = self.out.by_id.get(&parent) {
+            self.visit(at, slot, index, true);
+            return true;
+        }
+        let next = u32::try_from(self.resolver.waiting_list.len()).unwrap_or(NONE);
+        let previous = self.resolver.waiting.insert(parent, next).unwrap_or(NONE);
+        self.resolver.waiting_list.push(Waiting {
+            scope: at,
+            slot,
+            parent,
+            next: previous,
+        });
+        true
     }
 
     fn scope(&self, scope: u32) -> Option<Scope> {
@@ -447,8 +542,8 @@ impl<'a> Walk<'_, 'a> {
 
     /// Puts the object `slot` of the document of `scope` in the resolution, under `parent`,
     /// with the overrides aimed at it; then its children, after the composition of an
-    /// instance.
-    fn visit(&mut self, at: u32, slot: ObjectSlot, parent: u32) {
+    /// instance, then the objects added under it. `added`: it is itself one of these.
+    fn visit(&mut self, at: u32, slot: ObjectSlot, parent: u32, added: bool) {
         let (Some(scope), Some(document)) = (self.scope(at), self.document_of(at)) else {
             return;
         };
@@ -458,7 +553,6 @@ impl<'a> Walk<'_, 'a> {
         if !is_projected_occurrence(document, slot) {
             return;
         }
-        let keys = ObjectKeys::of(document, slot);
         let id = {
             let chain = self.out.chain(scope.chain);
             if chain.is_empty() {
@@ -467,9 +561,7 @@ impl<'a> Walk<'_, 'a> {
                 derived_id(chain, origin_id)
             }
         };
-        if keys.is_some_and(|keys| keys.load() == LoadMode::Deferred)
-            && !self.context.expanded.contains(&id)
-        {
+        if document.load(slot) == LoadMode::Deferred && !self.context.expanded.contains(&id) {
             self.out.deferred.push(id);
             return;
         }
@@ -490,7 +582,7 @@ impl<'a> Walk<'_, 'a> {
             .by_origin
             .insert((scope.document, origin_id), index)
             .unwrap_or(NONE);
-        let instance = keys.is_some_and(|keys| keys.instance_of().is_some());
+        let instance = document.instance_of(slot).is_some();
         self.out.objects.push(ObjectEntry {
             id,
             origin_id,
@@ -502,8 +594,24 @@ impl<'a> Walk<'_, 'a> {
             next_same_origin,
             instance,
         });
+        if added {
+            self.out.added.push(index);
+        }
         if *self.out.by_id.entry(id).or_insert(index) != index {
             self.out.collisions += 1;
+        }
+        // Pushed first, walked last: the objects added under it, in the order they came.
+        if !self.resolver.waiting.is_empty() {
+            let mut next = self.resolver.waiting.remove(&id).unwrap_or(NONE);
+            while let Some(&waiting) = self.resolver.waiting_list.get(next as usize) {
+                self.resolver.frames.push(Frame::Object {
+                    scope: waiting.scope,
+                    slot: waiting.slot,
+                    parent: index,
+                    added: true,
+                });
+                next = waiting.next;
+            }
         }
         if let Some(first) = document.children(Some(slot)).next() {
             self.resolver.frames.push(Frame::Siblings {
@@ -612,12 +720,10 @@ impl<'a> Walk<'_, 'a> {
         let (Some(scope), Some(document)) = (self.scope(at), self.document_of(at)) else {
             return Ok(());
         };
-        let Some(keys) = ObjectKeys::of(document, slot) else {
+        let Some(link) = document.instance_of(slot) else {
             return Ok(());
         };
-        let Some(source) = keys.instance_of() else {
-            return Ok(());
-        };
+        let source = link.document;
         let Some(origin_id) = document.id(slot) else {
             return Ok(());
         };
@@ -646,12 +752,12 @@ impl<'a> Walk<'_, 'a> {
             variant: false,
             source_missing: found.is_none(),
         };
-        for table in keys.overrides() {
-            self.add_override(keys.tree, table, place);
+        for table in document.overrides(slot) {
+            self.add_override(table, place);
         }
         match (found, source_index) {
             (Some(found), Some(source_index)) => {
-                if let Some(name) = keys.variant() {
+                if let Some(name) = document.variant(slot) {
                     match variant_overrides(found.head(), name) {
                         Some(tables) => {
                             let place = OverridePlace {
@@ -660,15 +766,15 @@ impl<'a> Walk<'_, 'a> {
                                 ..place
                             };
                             for table in tables {
-                                self.add_override(found.head(), table, place);
+                                self.add_override(table, place);
                             }
                         }
                         None => {
                             let id = self.out.objects.get(object as usize).map(|entry| entry.id);
                             self.resolver.text.clear();
-                            let _ = write!(self.resolver.text, "variant `{name}`");
+                            let _ = write!(self.resolver.text, "{name}");
                             self.out.remarks.add(
-                                format_codes::VALUE_INVALID,
+                                codes::VARIANT_UNKNOWN,
                                 SourceSpot {
                                     object: id,
                                     ..SourceSpot::default()
@@ -685,7 +791,7 @@ impl<'a> Walk<'_, 'a> {
                 });
             }
             _ => {
-                let hint = keys.instance_path().map(|hint| self.out.store(hint));
+                let hint = link.hint.map(|hint| self.out.store(hint));
                 let instance = self.out.objects.get(object as usize).map(|entry| entry.id);
                 self.out.missing.push(MissingEntry {
                     kind: LinkKind::Instance,
@@ -698,9 +804,9 @@ impl<'a> Walk<'_, 'a> {
         Ok(())
     }
 
-    /// Records the override `table` of `tree`, at `place`: aimed at its target, or kept as it
-    /// cannot apply.
-    fn add_override(&mut self, tree: &SourceTree, table: &Table, place: OverridePlace) {
+    /// Records the override `table`, at `place`: aimed at its target, or kept as it cannot
+    /// apply.
+    fn add_override(&mut self, table: OverrideTable<'_>, place: OverridePlace) {
         let OverridePlace {
             owner,
             document,
@@ -708,7 +814,7 @@ impl<'a> Walk<'_, 'a> {
             variant,
             source_missing,
         } = place;
-        let texts = read_override(tree, table);
+        let texts = read_override(table);
         let target = texts
             .target
             .and_then(|target| target_id(self.out.chain(chain), target, &mut self.resolver.ids));

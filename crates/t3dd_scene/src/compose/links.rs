@@ -6,7 +6,7 @@
 
 use t3dd_base::StableId;
 
-use crate::compose::keys::{ObjectKeys, deferred_here_or_above, includes, is_projected_occurrence};
+use crate::compose::keys::{deferred_here_or_above, includes, is_projected_occurrence};
 use crate::document::{Document, DocumentKey};
 
 /// What a link is.
@@ -44,19 +44,8 @@ pub fn each_link(document: &Document, each: &mut dyn FnMut(Link<'_>)) {
             object: None,
         });
     }
-    for (at, aux) in document.aux.iter().enumerate() {
-        // An entry left by a change is no longer its object's: each object is met once.
-        let Some(slot) = document.slot_at(aux.owner).filter(|&slot| {
-            document
-                .record(slot)
-                .is_some_and(|record| record.aux as usize == at)
-        }) else {
-            continue;
-        };
-        let Some(keys) = ObjectKeys::of(document, slot) else {
-            continue;
-        };
-        let Some(source) = keys.instance_of() else {
+    for slot in document.instances() {
+        let Some(source) = document.instance_of(slot) else {
             continue;
         };
         if !is_projected_occurrence(document, slot) || deferred_here_or_above(document, slot) {
@@ -64,8 +53,8 @@ pub fn each_link(document: &Document, each: &mut dyn FnMut(Link<'_>)) {
         }
         each(Link {
             kind: LinkKind::Instance,
-            document: source,
-            hint: keys.instance_path(),
+            document: source.document,
+            hint: source.hint,
             object: document.id(slot),
         });
     }

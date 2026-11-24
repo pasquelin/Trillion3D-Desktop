@@ -17,7 +17,7 @@ use crate::compose::links::LinkKind;
 use crate::compose::overrides::{
     NONE, OverrideEntry, OverrideKind, OverrideState, OverrideView, Span,
 };
-use crate::compose::references::{holds_references, rewrite_references};
+use crate::document::walk::{holds_entities, map_handles};
 use crate::document::{Document, DocumentKey, ObjectSlot};
 use crate::format::syntax::SourceTree;
 use crate::format::{ComponentWriter, EntityIds, Remarks};
@@ -162,6 +162,42 @@ impl ValueScratch {
     pub fn new() -> Self {
         Self::default()
     }
+
+    /// A value of the type of `key` to write into: the one kept for that type, or a new one
+    /// the first time. `put_value` keeps it for the next.
+    pub(crate) fn take_value(
+        &mut self,
+        key: ComponentKey,
+        types: &FrozenTypes,
+    ) -> Result<Box<dyn Reflect>, ComposeError> {
+        let kept = self
+            .hash
+            .values
+            .get_mut(usize::from(key.raw()))
+            .and_then(Option::take);
+        match kept {
+            Some(value) => Ok(value),
+            None => {
+                let make = types
+                    .decl(key)?
+                    .desc
+                    .default_value
+                    .ok_or(ComposeError::Reflect(ReflectError::NoDefault))?;
+                Ok(make())
+            }
+        }
+    }
+
+    /// Keeps `value`, of the type of `key`, for the next writing.
+    pub(crate) fn put_value(&mut self, key: ComponentKey, value: Box<dyn Reflect>) {
+        let slot = usize::from(key.raw());
+        if self.hash.values.len() <= slot {
+            self.hash.values.resize_with(slot + 1, || None);
+        }
+        if let Some(kept) = self.hash.values.get_mut(slot) {
+            *kept = Some(value);
+        }
+    }
 }
 
 /// What is known of each type: whether its values can hold a reference.
@@ -195,7 +231,7 @@ impl TypeMarks {
             Some(YES) => true,
             Some(NO) => false,
             _ => {
-                let found = holds_references(desc, &mut self.seen);
+                let found = holds_entities(desc, &mut self.seen);
                 if let Some(mark) = self.holds.get_mut(index) {
                     *mark = if found { YES } else { NO };
                 }
@@ -223,6 +259,8 @@ pub struct Resolution {
     pub(crate) texts: String,
     pub(crate) missing: Vec<MissingEntry>,
     pub(crate) deferred: Vec<StableId>,
+    /// The objects of a document added under an object of a composition: their ranks.
+    pub(crate) added: Vec<u32>,
     pub(crate) remarks: Remarks,
     /// The decoded values of the overrides, one column per type.
     pub(crate) values: Vec<Option<Box<dyn DetachedColumn>>>,
@@ -255,6 +293,7 @@ impl Resolution {
         self.texts.clear();
         self.missing.clear();
         self.deferred.clear();
+        self.added.clear();
         self.remarks.clear();
         for column in self.values.iter_mut().flatten() {
             column.clear();
@@ -316,6 +355,12 @@ impl Resolution {
     /// The deferred objects skipped, with everything under them, by final identity.
     pub fn deferred(&self) -> &[StableId] {
         &self.deferred
+    }
+
+    /// The objects of a document added under an object of a composition (an object whose
+    /// parent is the derived identity of that object), by rank, in the order met.
+    pub fn added(&self) -> &[u32] {
+        &self.added
     }
 
     /// Every override met, in the order met.
@@ -446,7 +491,7 @@ impl Resolution {
                     .ok_or(ComposeError::Stale(entry.id))?;
                 copy_value(out, value)?;
                 if holds {
-                    rewrite_references(out, &mut |handle| {
+                    rewrite(out, &mut |handle| {
                         let id = document
                             .referenced(handle)
                             .ok_or(ComposeError::ReferenceUnmapped(None))?;
@@ -491,7 +536,7 @@ impl Resolution {
         document: &Document,
         ids: &mut dyn EntityIds,
     ) -> Result<(), ComposeError> {
-        rewrite_references(value, &mut |handle| {
+        rewrite(value, &mut |handle| {
             let id = (handle.generation() == VALUE_REFERENCE)
                 .then(|| self.value_refs.get(handle.index() as usize).copied())
                 .flatten()
@@ -514,10 +559,26 @@ impl Resolution {
         scratch: &mut ValueScratch,
     ) -> Result<ContentHash, ComposeError> {
         let (entry, document) = self.entry_and_document(index, sources)?;
-        let ValueScratch { marks, keys, hash } = scratch;
-        self.presence(entry, document, keys);
+        let mut keys = core::mem::take(&mut scratch.keys);
+        self.presence(entry, document, &mut keys);
         keys.retain(|&(_, present)| present);
         keys.sort_unstable_by(|(a, _), (b, _)| types.name_of(*a).cmp(types.name_of(*b)));
+        let hashed = self.hash_object(entry, document, &keys, types, scratch);
+        scratch.keys = keys;
+        hashed
+    }
+
+    /// The fingerprint of `entry`, whose origin lies in `document` and whose types are
+    /// `keys`, in their order.
+    fn hash_object(
+        &self,
+        entry: &ObjectEntry,
+        document: &Document,
+        keys: &[(ComponentKey, bool)],
+        types: &FrozenTypes,
+        scratch: &mut ValueScratch,
+    ) -> Result<ContentHash, ComposeError> {
+        let hash = &mut scratch.hash;
         hash.tree.clear();
         hash.refs.clear();
         hash.ref_numbers.clear();
@@ -531,41 +592,33 @@ impl Resolution {
             hash.tree
                 .push_text("parent", core::str::from_utf8(&text).unwrap_or_default());
         }
-        for &(key, _) in keys.iter() {
-            let slot = usize::from(key.raw());
-            if hash.values.len() <= slot {
-                hash.values.resize_with(slot + 1, || None);
-            }
-            let mut value = match hash.values.get_mut(slot).and_then(Option::take) {
-                Some(value) => value,
-                None => {
-                    let make = types
-                        .decl(key)?
-                        .desc
-                        .default_value
-                        .ok_or(ComposeError::Reflect(ReflectError::NoDefault))?;
-                    make()
-                }
-            };
+        for &(key, _) in keys {
+            let mut value = scratch.take_value(key, types)?;
+            let hash = &mut scratch.hash;
             let mut refs = NumberedIds {
                 ids: &mut hash.refs,
                 numbers: &mut hash.ref_numbers,
             };
             let written = self
-                .write_value(entry, document, key, marks, &mut *value, &mut refs)
+                .write_value(
+                    entry,
+                    document,
+                    key,
+                    &mut scratch.marks,
+                    &mut *value,
+                    &mut refs,
+                )
                 .and_then(|_| {
                     hash.writer
                         .write_component(&*value, &refs, &mut hash.tree)
                         .map(|_| ())
                         .map_err(|_| ComposeError::Stale(entry.id))
                 });
-            if let Some(kept) = hash.values.get_mut(slot) {
-                *kept = Some(value);
-            }
+            scratch.put_value(key, value);
             written?;
         }
         let mut hasher = ContentHasher::new();
-        hasher.update(hash.tree.text.as_bytes());
+        hasher.update(scratch.hash.tree.text.as_bytes());
         Ok(hasher.finish())
     }
 
@@ -726,6 +779,23 @@ fn seen_through(chain: &[StableId], document: &Document, id: StableId) -> Stable
     } else {
         derived_id(chain, id)
     }
+}
+
+/// Rewrites every reference to an entity `value` holds by what `map` gives for it, through
+/// the walk of the document; the first refusal of `map` is the answer.
+fn rewrite(
+    value: &mut dyn Reflect,
+    map: &mut dyn FnMut(RawHandle) -> Result<RawHandle, ComposeError>,
+) -> Result<(), ComposeError> {
+    let mut refused = None;
+    map_handles(value, &mut |handle| match map(handle) {
+        Ok(mapped) => mapped,
+        Err(error) => {
+            refused.get_or_insert(error);
+            handle
+        }
+    })?;
+    refused.map_or(Ok(()), Err)
 }
 
 /// The handle `ids` gives for `id`.

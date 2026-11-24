@@ -8,9 +8,8 @@ use t3dd_base::{FieldPath, StableId};
 use t3dd_ecs::{ComponentKey, DetachedColumn, FrozenTypes};
 use t3dd_reflect::{FieldDesc, Reflect, TypeDesc, TypeKind};
 
-use crate::document::DocumentKey;
+use crate::document::{DocumentKey, OverrideTable};
 use crate::format::syntax::scalars::write_key;
-use crate::format::syntax::{SourceTree, Table};
 use crate::format::{KeptBlock, ObjectHead, RecordSink, SceneError};
 use crate::identity::derived_id;
 
@@ -130,11 +129,11 @@ pub(crate) struct OverrideTexts<'t> {
     pub(crate) kind: Option<OverrideKind>,
 }
 
-/// Reads the texts of the override `table` of `tree`. `kind` is `None` when the table says
+/// Reads the texts of the override `table`. `kind` is `None` when the table says
 /// no change this version knows, or says one without what it needs.
-pub(crate) fn read_override<'t>(tree: &'t SourceTree, table: &Table) -> OverrideTexts<'t> {
-    let text = |key: &str| tree.entry(table, key).and_then(|entry| tree.text(entry));
-    let value = |key: &str| tree.entry(table, key).map(|entry| tree.value(entry));
+pub(crate) fn read_override(table: OverrideTable<'_>) -> OverrideTexts<'_> {
+    let text = |key: &str| table.text(key);
+    let value = |key: &str| table.value(key);
     let component = text("component");
     let field = text("field");
     let remove = value("remove") == Some("true");

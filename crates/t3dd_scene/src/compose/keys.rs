@@ -1,67 +1,18 @@
-//! What a document holds of its compositions, read by syntax: the keys `instance_of`,
-//! `variant` and `load` of an object and its `[[object.override]]` tables, the
-//! `[[include]]` and `[[variant]]` tables of the header. The document keeps them as it read
-//! them (docs/design/scene.md §3.4, §3.9, §3.10); nothing here changes a document.
+//! What a document says of its compositions, read through its public readings: when an
+//! object is projected, the `[[include]]` and `[[variant]]` tables of the header
+//! (docs/design/scene.md §3.4, §3.9, §3.10, amendment 14 point 1). Nothing here changes a
+//! document.
 
 use t3dd_base::StableId;
 
-use crate::document::{Document, DocumentKey, ObjectSlot};
-use crate::format::syntax::{LoadMode, ObjectNode, SourceTree, Table, TableKind};
+use crate::document::{Document, DocumentKey, ObjectSlot, OverrideTable};
+use crate::format::syntax::{LoadMode, SourceTree, TableKind};
 
-/// The keys and tables of an object the document holds by syntax.
-#[derive(Clone, Copy)]
-pub(crate) struct ObjectKeys<'d> {
-    pub(crate) tree: &'d SourceTree,
-    pub(crate) node: &'d ObjectNode,
-}
-
-impl<'d> ObjectKeys<'d> {
-    /// The keys of `slot`; `None` when the record says all (no instance, no override, loaded
-    /// with its document).
-    pub(crate) fn of(document: &'d Document, slot: ObjectSlot) -> Option<Self> {
-        let record = document.record(slot)?;
-        let aux = document.aux_of(record)?;
-        let node = document.syntax.objects().get(aux.syntax as usize)?;
-        Some(Self {
-            tree: &document.syntax,
-            node,
-        })
-    }
-
-    /// The document it is an instance of.
-    pub(crate) fn instance_of(self) -> Option<DocumentKey> {
-        self.node.instance_of().map(DocumentKey)
-    }
-
-    /// The path hint of that document.
-    pub(crate) fn instance_path(self) -> Option<&'d str> {
-        self.tree.instance_path(self.node)
-    }
-
-    /// The variant it chooses.
-    pub(crate) fn variant(self) -> Option<&'d str> {
-        self.tree.object_variant(self.node)
-    }
-
-    /// When it is projected.
-    pub(crate) fn load(self) -> LoadMode {
-        self.node.load()
-    }
-
-    /// Its `[[object.override]]` tables, in canonical order.
-    pub(crate) fn overrides(self) -> impl Iterator<Item = &'d Table> {
-        self.tree
-            .tables(self.node)
-            .iter()
-            .filter(|table| table.kind() == TableKind::ObjectOverride)
-    }
-}
-
-/// When `slot` is projected: `Deferred` when it or one of its ancestors is.
+/// Whether `slot` or one of its ancestors is deferred.
 pub(crate) fn deferred_here_or_above(document: &Document, slot: ObjectSlot) -> bool {
     let mut at = Some(slot);
     while let Some(slot) = at {
-        if ObjectKeys::of(document, slot).is_some_and(|keys| keys.load() == LoadMode::Deferred) {
+        if document.load(slot) == LoadMode::Deferred {
             return true;
         }
         at = document.parent(slot);
@@ -75,12 +26,6 @@ pub(crate) fn is_projected_occurrence(document: &Document, slot: ObjectSlot) -> 
     document
         .id(slot)
         .is_some_and(|id| document.find(id) == Some(slot))
-}
-
-/// The next sibling of `slot`, in its order.
-pub(crate) fn next_sibling(document: &Document, slot: ObjectSlot) -> Option<ObjectSlot> {
-    let record = document.record(slot)?;
-    document.slot_at(record.next_sibling)
 }
 
 /// The documents the header of `tree` includes, in their order, with their path hints.
@@ -112,7 +57,7 @@ pub(crate) fn has_settings(tree: &SourceTree) -> bool {
 pub(crate) fn variant_overrides<'t>(
     tree: &'t SourceTree,
     name: &str,
-) -> Option<impl Iterator<Item = &'t Table>> {
+) -> Option<impl Iterator<Item = OverrideTable<'t>>> {
     let tables = tree.head_tables();
     let start = tables.iter().position(|table| {
         table.kind() == TableKind::Variant
@@ -123,6 +68,7 @@ pub(crate) fn variant_overrides<'t>(
             .get(start + 1..)
             .unwrap_or_default()
             .iter()
-            .take_while(|table| table.kind() == TableKind::VariantOverride),
+            .take_while(|table| table.kind() == TableKind::VariantOverride)
+            .map(move |table| OverrideTable { tree, table }),
     )
 }

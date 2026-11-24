@@ -27,6 +27,10 @@
 //!   unknown fields it dropped, a component removed its unknown fields and comments, into a
 //!   `Replaced` its caller keeps (given back by `restore_component`); the order keys a
 //!   renewal replaced come back by `restore_order_keys`.
+//! - **The keys of composition** (`Document::instance_of`, `variant`, `load`, `overrides`;
+//!   `set_instance`, `set_override`, `remove_override`, written by the lot scene-L3): a
+//!   writing takes the old keys of the object, whole, into a `KeysReplaced` its caller keeps,
+//!   given back by `restore_keys`.
 //! - **The buffers stay bounded** (`Document::compact`): each buffer a change leaves mostly
 //!   dead — texts, links, kept pieces, references — is rebuilt as soon as its dead room
 //!   outweighs its live room, alone, walking its own entries; before a save, each one with
@@ -34,6 +38,7 @@
 
 mod change;
 mod compact;
+mod composition;
 mod error;
 mod query;
 mod read;
@@ -44,10 +49,13 @@ mod splice;
 mod store;
 mod syntax_copy;
 mod values;
-mod walk;
+pub(crate) mod walk;
 mod write;
 
 pub use change::{DroppedBlock, DroppedField, Replaced};
+pub use composition::{
+    InstanceLink, KeysReplaced, OverrideChange, OverrideSelector, OverrideTable,
+};
 pub use error::{DocumentError, codes};
 pub use read::{DocumentLimits, DocumentRead};
 pub use removed::{DanglingReference, Removed};

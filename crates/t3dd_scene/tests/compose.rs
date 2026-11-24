@@ -13,16 +13,19 @@ use t3dd_ecs::{
     Component, ComponentDecl, ComponentKey, ComponentSet, EcsError, FrozenTypes, Role, TypeRegistry,
 };
 use t3dd_scene::compose::{
-    CatalogLimits, ComposeError, CompositionGraph, CompositionSources, DetachPlan, DocumentCatalog,
-    LinkKind, OrphanReason, OverrideKind, OverrideState, Resolution, ResolveContext, ResolveLimits,
-    Resolver, ValueScratch, codes, each_link,
+    CatalogLimits, ComposeError, CompositionGraph, CompositionSources, DetachPlan, DetachSources,
+    Detached, DocumentCatalog, LinkKind, OrphanReason, OverrideKind, OverrideState, Resolution,
+    ResolveContext, ResolveLimits, Resolver, ValueScratch, codes, each_link,
 };
 use t3dd_scene::document::{
-    Document, DocumentKey, DocumentLimits, DocumentRead, DocumentWriter, Removed, Replaced,
+    Document, DocumentError, DocumentKey, DocumentLimits, DocumentRead, DocumentWriter,
+    InstanceLink, KeysReplaced, OverrideChange, OverrideSelector, Removed, Replaced,
 };
+use t3dd_scene::format::syntax::LoadMode;
 use t3dd_scene::format::{EntityIds, ReadReport, RecordReader};
 use t3dd_scene::index::codes as index_codes;
 use t3dd_scene::migrate::MigrationRegistry;
+use t3dd_scene::state::SceneCatalog;
 
 /// A crate: a label, a mass, a count, and a reference to another object.
 #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
@@ -132,6 +135,15 @@ impl Open {
     fn close(&mut self, key: DocumentKey) {
         self.documents
             .retain(|document| document.key() != Some(key));
+    }
+
+    /// Takes the document `key` out of the open ones, to change it alone.
+    fn take(&mut self, key: DocumentKey) -> Option<Document> {
+        let at = self
+            .documents
+            .iter()
+            .position(|document| document.key() == Some(key))?;
+        Some(self.documents.remove(at))
     }
 
     fn resolve_with(
@@ -750,13 +762,12 @@ fn a_variant_unknown_is_said_and_the_instance_resolved() -> Outcome {
     open.open(&ROOM.replace("variant = \"loaded\"", "variant = \"empty\""))?;
     let resolution = open.resolve(ROOM_KEY)?;
     assert_eq!(resolution.len(), 4);
-    assert_eq!(
-        resolution
-            .remarks()
-            .of(t3dd_scene::format::codes::VALUE_INVALID)
-            .count(),
-        1
-    );
+    let said: Vec<&str> = resolution
+        .remarks()
+        .of(codes::VARIANT_UNKNOWN)
+        .map(|remark| resolution.remarks().subject(remark))
+        .collect();
+    assert_eq!(said, vec!["empty"], "said once for the instance");
     let derived_board = t3dd_scene::identity::derived_id(&[room_shelf(), shelf_board()], board());
     let value = open
         .crate_of(&resolution, derived_board, &mut Handles::default())?
@@ -956,7 +967,10 @@ fn catalog_grows_past_capacity() -> Outcome {
         capacity: 16,
         limit: 40,
     };
-    let mut catalog = DocumentCatalog::new(limits);
+    // The catalog of the state of the module, its room reserved when it is switched on.
+    let mut state = SceneCatalog::new(limits);
+    assert_eq!(state.documents.capacity(), 16);
+    let catalog: &mut DocumentCatalog = &mut state.documents;
     // Within its room, an opening allocates nothing.
     let mut opened = Vec::with_capacity(64);
     let mut result = Ok(());
@@ -1184,5 +1198,364 @@ fn a_detachment_copies_the_instance_with_its_overrides() -> Outcome {
         plan.plan(&resolution, &open, derived_board, &mut ids),
         Err(ComposeError::NotAnInstance(derived_board))
     );
+    Ok(())
+}
+
+// ---- the keys of composition, read and written by the document ----
+
+#[test]
+fn the_document_reads_and_writes_the_keys_of_composition() -> Outcome {
+    let mut open = three_levels()?;
+    let mut room = open.take(ROOM_KEY).ok_or("the room")?;
+    let before = written(&room)?;
+    let shelf = room.find(room_shelf()).ok_or("the shelf")?;
+    // Read.
+    assert_eq!(
+        room.instance_of(shelf),
+        Some(InstanceLink {
+            document: SHELF_KEY,
+            hint: Some("scenes/shelf.scene.toml")
+        })
+    );
+    assert_eq!(room.variant(shelf), Some("loaded"));
+    assert_eq!(room.load(shelf), LoadMode::Eager);
+    let targets: Vec<Option<&str>> = room
+        .overrides(shelf)
+        .map(|table| table.text("target"))
+        .collect();
+    assert_eq!(
+        targets,
+        vec![Some(
+            "bbbb000000000000-0000000000000020/aaaa000000000000-0000000000000010"
+        )]
+    );
+    assert_eq!(room.instances().collect::<Vec<_>>(), vec![shelf]);
+    // Another source, no variant: written, then given back to the same bytes.
+    let mut replaced = KeysReplaced::default();
+    room.set_instance(
+        shelf,
+        Some(InstanceLink {
+            document: BOARD_KEY,
+            hint: Some("scenes/board.scene.toml"),
+        }),
+        None,
+        &mut replaced,
+    )?;
+    assert_eq!(replaced.variant(), Some("loaded"));
+    assert_eq!(
+        replaced.instance_of().map(|link| link.document),
+        Some(SHELF_KEY)
+    );
+    assert_eq!(replaced.override_count(), 1);
+    let changed = written(&room)?;
+    assert!(changed.contains(
+        "instance_of = { document = \"aaaa000000000000-0000000000000001\", path = \"scenes/board.scene.toml\" }"
+    ));
+    assert!(!changed.contains("variant ="));
+    assert_eq!(room.overrides(shelf).count(), 1, "its overrides stay");
+    // What it wrote reads back as it is.
+    assert_eq!(written(&reread(&open, &changed)?)?, changed);
+    room.restore_keys(shelf, &replaced)?;
+    assert_eq!(written(&room)?, before);
+    // An override set, then set again in its place, then removed.
+    room.set_override(
+        shelf,
+        "bbbb000000000000-0000000000000020/aaaa000000000000-0000000000000011",
+        Some("test.crate@2"),
+        Some("label"),
+        OverrideChange::Value("\"bent\""),
+        &mut replaced,
+    )?;
+    let mut again = KeysReplaced::default();
+    room.set_override(
+        shelf,
+        "bbbb000000000000-0000000000000020/aaaa000000000000-0000000000000011",
+        Some("test.crate@2"),
+        Some("label"),
+        OverrideChange::Value("\"straight\""),
+        &mut again,
+    )?;
+    assert_eq!(room.overrides(shelf).count(), 2, "set again in its place");
+    let set = written(&room)?;
+    assert!(set.contains("value = \"straight\"") && !set.contains("\"bent\""));
+    assert_eq!(written(&reread(&open, &set)?)?, set);
+    open.documents.push(reread(&open, &set)?);
+    let nail_seen = t3dd_scene::identity::derived_id(&[room_shelf(), shelf_board()], nail());
+    let value = open
+        .crate_of(&open.resolve(ROOM_KEY)?, nail_seen, &mut Handles::default())?
+        .ok_or("a crate")?;
+    assert_eq!(value.label, "straight");
+    open.close(ROOM_KEY);
+    let mut removed = KeysReplaced::default();
+    room.remove_override(
+        shelf,
+        OverrideSelector::Matching {
+            target: "bbbb000000000000-0000000000000020/aaaa000000000000-0000000000000011",
+            component: None,
+            field: None,
+        },
+        &mut removed,
+    )?;
+    assert_eq!(removed.removed(), 1);
+    room.remove_override(shelf, OverrideSelector::All, &mut removed)?;
+    assert_eq!(removed.removed(), 1);
+    assert_eq!(room.overrides(shelf).count(), 0);
+    room.restore_keys(shelf, &replaced)?;
+    assert_eq!(written(&room)?, before, "given back whole, the first keys");
+    // A component removed by an override, and the object removed.
+    room.set_override(
+        shelf,
+        "bbbb000000000000-0000000000000020/aaaa000000000000-0000000000000011",
+        None,
+        None,
+        OverrideChange::Remove,
+        &mut replaced,
+    )?;
+    assert!(written(&room)?.contains("remove = true"));
+    room.restore_keys(shelf, &replaced)?;
+    assert_eq!(written(&room)?, before);
+    // A removal of nothing changes nothing, and giving it back neither.
+    room.remove_override(
+        shelf,
+        OverrideSelector::Matching {
+            target: "nothing",
+            component: None,
+            field: None,
+        },
+        &mut removed,
+    )?;
+    assert_eq!(removed.removed(), 0);
+    room.restore_keys(shelf, &removed)?;
+    assert_eq!(written(&room)?, before);
+    Ok(())
+}
+
+#[test]
+fn an_object_read_only_keeps_its_keys() -> Outcome {
+    let mut open = Open::new()?;
+    // The shelf twice: its identity twice in the document makes it read only.
+    let block = ROOM.split_once("[[object]]").ok_or("an object")?.1;
+    let key = open.open(&format!("{ROOM}\n[[object]]{block}"))?;
+    let room = open.document_mut(key).ok_or("the room")?;
+    let shelf = room.find(room_shelf()).ok_or("the shelf")?;
+    assert!(room.is_read_only(shelf));
+    let refused = room.set_instance(shelf, None, None, &mut KeysReplaced::default());
+    assert_eq!(refused, Err(DocumentError::ReadOnly));
+    Ok(())
+}
+
+#[test]
+fn writing_the_keys_allocates_nothing_once_warm() -> Outcome {
+    let mut open = three_levels()?;
+    let mut room = open.take(ROOM_KEY).ok_or("the room")?;
+    let shelf = room.find(room_shelf()).ok_or("the shelf")?;
+    let mut replaced = KeysReplaced::default();
+    let mut result: Result<(), DocumentError> = Ok(());
+    let cycle = |room: &mut Document, replaced: &mut KeysReplaced| -> Result<(), DocumentError> {
+        room.set_instance(
+            shelf,
+            Some(InstanceLink {
+                document: BOARD_KEY,
+                hint: Some("scenes/board.scene.toml"),
+            }),
+            Some("plain"),
+            replaced,
+        )?;
+        room.restore_keys(shelf, replaced)?;
+        room.set_override(
+            shelf,
+            "aaaa000000000000-0000000000000010",
+            Some("test.crate@2"),
+            Some("mass"),
+            OverrideChange::Value("3.0"),
+            replaced,
+        )?;
+        room.restore_keys(shelf, replaced)?;
+        room.remove_override(shelf, OverrideSelector::All, replaced)?;
+        room.restore_keys(shelf, replaced)
+    };
+    for _ in 0..64 {
+        cycle(&mut room, &mut replaced)?;
+    }
+    let counted = allocation_counter::measure(|| {
+        for _ in 0..64 {
+            if let Err(error) = cycle(&mut room, &mut replaced) {
+                result = Err(error);
+            }
+        }
+    })
+    .count_total;
+    result?;
+    assert_eq!(counted, 0);
+    assert_eq!(written(&room)?, ROOM);
+    Ok(())
+}
+
+/// Reads `text` with the types of `open`, as a document of its own.
+fn reread(open: &Open, text: &str) -> Result<Document, Box<dyn std::error::Error>> {
+    let context = DocumentRead {
+        types: &open.types,
+        migrations: &open.migrations,
+        limits: LIMITS,
+    };
+    let mut document = Document::new();
+    document.read(
+        text,
+        &context,
+        &mut RecordReader::new(),
+        &mut ReadReport::new(),
+    )?;
+    Ok(document)
+}
+
+// ---- an object added under an object of a composition ----
+
+/// The room, with a lamp of its own under the shelf and a bracket added under the board two
+/// levels down: its parent is the identity the board has in the room.
+fn room_with_additions() -> String {
+    let board_seen = t3dd_scene::identity::derived_id(&[room_shelf(), shelf_board()], board());
+    format!(
+        "{ROOM}\n[[object]]\nid = \"cccc000000000000-0000000000000040\"\nname = \"Lamp\"\nparent = \"cccc000000000000-0000000000000030\"\norder = \"a0\"\n\n[[object]]\nid = \"cccc000000000000-0000000000000041\"\nname = \"Bracket\"\nparent = \"{board_seen}\"\norder = \"a0\"\n\n[object.\"test.crate@2\"]\nlabel = \"bracket\"\nmass = 0.5\n"
+    )
+}
+
+#[test]
+fn an_object_added_under_a_composition_object_goes_under_it() -> Outcome {
+    let mut open = three_levels()?;
+    open.close(ROOM_KEY);
+    open.open(&room_with_additions())?;
+    let resolution = open.resolve(ROOM_KEY)?;
+    let board_seen = t3dd_scene::identity::derived_id(&[room_shelf(), shelf_board()], board());
+    let lamp = id(0xcccc_0000_0000_0000, 0x40);
+    let bracket = id(0xcccc_0000_0000_0000, 0x41);
+    let ids: Vec<StableId> = resolution.objects().map(|object| object.id()).collect();
+    // The composition first under the instance, then its own child; the bracket, a root of
+    // its document met after them, under the board it names.
+    let at = |wanted: StableId| ids.iter().position(|&found| found == wanted);
+    assert!(at(board_seen) < at(bracket));
+    assert!(at(board_seen) < at(lamp) && at(lamp) < at(bracket));
+    let object = resolution
+        .object(resolution.find(bracket).ok_or("the bracket")?)
+        .ok_or("an object")?;
+    assert_eq!(object.parent(), Some(board_seen));
+    assert_eq!(resolution.added().len(), 1);
+    // A parent that never comes leaves it a root, as the document does.
+    open.close(BOARD_KEY);
+    let resolution = open.resolve(ROOM_KEY)?;
+    let object = resolution
+        .object(resolution.find(bracket).ok_or("the bracket")?)
+        .ok_or("an object")?;
+    assert_eq!(object.parent(), None);
+    assert!(resolution.added().is_empty());
+    Ok(())
+}
+
+// ---- the detachment, applied and undone ----
+
+#[test]
+fn a_detachment_is_undone_byte_for_byte() -> Outcome {
+    let mut open = three_levels()?;
+    open.close(ROOM_KEY);
+    open.open(&room_with_additions())?;
+    let resolution = open.resolve(ROOM_KEY)?;
+    let mut room = open.take(ROOM_KEY).ok_or("the room")?;
+    let before = written(&room)?;
+    let mut ids = IdSource::new(SessionSeed(0x0123_4567), 1)?;
+    let mut plan = DetachPlan::new();
+    plan.plan(&resolution, &open, room_shelf(), &mut ids)?;
+    let from = DetachSources {
+        resolution: &resolution,
+        sources: &open,
+        types: &open.types,
+    };
+    let mut undo = Detached::new();
+    let mut scratch = ValueScratch::new();
+    plan.apply(&from, &mut room, &mut scratch, &mut undo)?;
+    let shelf = room.find(room_shelf()).ok_or("the shelf")?;
+    assert_eq!(room.instance_of(shelf), None, "the link is cut");
+    assert_eq!(room.variant(shelf), None);
+    assert_eq!(room.overrides(shelf).count(), 0);
+    let entries = plan.entries();
+    let copy_of = |rank: usize| entries.get(rank).map(|entry| entry.id).ok_or("a copy");
+    let (shelf_board_copy, board_copy, nail_copy) = (copy_of(0)?, copy_of(1)?, copy_of(2)?);
+    assert_eq!(undo.tops(), &[shelf_board_copy]);
+    // The composition's roots first under the instance, then its own child.
+    let children: Vec<StableId> = room
+        .children(Some(shelf))
+        .filter_map(|child| room.id(child))
+        .collect();
+    assert_eq!(
+        children,
+        vec![shelf_board_copy, id(0xcccc_0000_0000_0000, 0x40)]
+    );
+    // The copies hold their values, overrides applied, references to the copies.
+    let board_slot = room.find(board_copy).ok_or("the board copy")?;
+    let crate_key = open.key::<Crate>()?;
+    let value = room
+        .component(board_slot, crate_key)
+        .and_then(|value| t3dd_reflect::value_as::<Crate>(value))
+        .ok_or("the crate of the board")?;
+    assert_eq!(value.label, "room");
+    assert_eq!(value.mass, 9.0);
+    assert_eq!(
+        value.target.and_then(|handle| room.referenced(handle)),
+        Some(nail_copy)
+    );
+    assert_eq!(room.name(board_slot), Some("Board"));
+    // The bracket moved under the copy of the board.
+    let bracket = room
+        .find(id(0xcccc_0000_0000_0000, 0x41))
+        .ok_or("the bracket")?;
+    assert_eq!(room.parent(bracket), Some(board_slot));
+    let detached = written(&room)?;
+    assert!(!detached.contains("instance_of"));
+    assert_eq!(
+        written(&reread(&open, &detached)?)?,
+        detached,
+        "a document like any other"
+    );
+    // Undone: the same bytes.
+    undo.revert(&mut room, &open.types)?;
+    assert_eq!(written(&room)?, before);
+    assert!(room.find(board_copy).is_none());
+    // Done again, undone again: the buffers kept.
+    plan.apply(&from, &mut room, &mut scratch, &mut undo)?;
+    undo.revert(&mut room, &open.types)?;
+    assert_eq!(written(&room)?, before);
+    Ok(())
+}
+
+#[test]
+fn a_detachment_that_would_lose_kept_blocks_is_refused() -> Outcome {
+    let mut open = Open::new()?;
+    open.open(&BASE.replace(
+        "[object.\"test.crate@2\"]",
+        "[object.\"absent.thing@1\"]\nlevel = 1\n\n[object.\"test.crate@2\"]",
+    ))?;
+    open.open(USER)?;
+    let resolution = open.resolve(USER_KEY)?;
+    let mut user = open.take(USER_KEY).ok_or("the user")?;
+    let before = written(&user)?;
+    let mut plan = DetachPlan::new();
+    plan.plan(
+        &resolution,
+        &open,
+        user_copy(),
+        &mut IdSource::new(SessionSeed(7), 1)?,
+    )?;
+    assert_eq!(plan.kept(), 1);
+    let from = DetachSources {
+        resolution: &resolution,
+        sources: &open,
+        types: &open.types,
+    };
+    let refused = plan.apply(
+        &from,
+        &mut user,
+        &mut ValueScratch::new(),
+        &mut Detached::new(),
+    );
+    assert_eq!(refused, Err(ComposeError::DetachWouldLose(1)));
+    assert_eq!(written(&user)?, before, "nothing changed");
     Ok(())
 }
