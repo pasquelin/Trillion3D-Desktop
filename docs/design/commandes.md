@@ -4373,6 +4373,16 @@ Lot `commandes-L11` :
 | 6 | le contexte de trace (`traceparent`) entre dans la zone du profileur : `t3dd_profiling` gagne une fonction qui attache un court texte à une zone ouverte, sans allocation quand le profileur est éteint (écrite par `commandes-L4`, exception) ; test `trace_context_reaches_profiler_zone` | §3.3 |
 | 7 | l'API du §4 : `McpServer::new(Box<dyn McpHost>, McpSettings)`, puis `serve_rmcp`, `serve_lines` et `answer_http` ; le trait `McpHost` (version du catalogue, catalogue, appel) remplace `CommandPort`, et `commandes-L6` l'implémente sur le lien de l'hôte ; les défauts et bornes des réglages `mcp.*` sont des constantes publiques de `t3dd_mcp`, que `commandes-L6` déclare ; un message d'erreur qui cite un texte venu de données (une ligne de fichier) est marqué non fiable comme le reste | §4, §9.4 |
 
+**Amendement 27 (2026-11-24, validé par DEC-233)** : ce que la fin de `commandes-L4` a laissé ouvert. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | toute commande qui attend sur demande (`job.wait`, `event.read` avec `wait_ms`, et toute commande à venir qui porte une attente) est servie hors de la boucle de lecture, dans la borne `mcp.followed_jobs` ; au-delà, elle est servie tout de suite avec une attente nulle : une attente ne bloque jamais les autres requêtes ; écrit par `commandes-L4` | §3.3 |
+| 2 | `McpHost` prend `&self` et est `Send + Sync` (le serveur appelle l'hôte de plusieurs fils) ; `commandes-L6` sert les échanges HTTP de `answer_http` sans tenir de verrou pendant une attente | §4, §14 |
+| 3 | plan B : si la sortie casse, le serveur s'arrête quand l'entrée se ferme (le fil de lecture ne s'interrompt pas sans `unsafe` ; un client parti ferme les deux) | §3.3 |
+| 4 | le schéma de l'enveloppe de réponse marque `error.message` et `error.help` non fiables quand ils citent des données, comme le bloc texte MCP ; écrit par `commandes-L4` dans `t3dd_command` (exception à la propriété des lots déjà fusionnés) | §3.3, §14 |
+| 5 | `t3dd_profiling` gagne `CpuZone::attach_text(&self, &str)` et `ZONE_TEXT_MAX_BYTES` (1 024 octets, coupé au dernier bord de caractère) ; profileur éteint, fonction vide prouvée par `zero_cost` | §3.3, point 6 de l'amendement 26 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
