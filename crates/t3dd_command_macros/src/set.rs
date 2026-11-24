@@ -908,7 +908,7 @@ fn check_game_action(command: &Command, refusals: &mut Refusals) {
     }
 }
 
-/// What a `#[cfg_attr(…)]` poses that a set refuses.
+/// What an attribute poses that a set refuses.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Posed {
     /// A condition, `cfg(…)`.
@@ -917,29 +917,28 @@ enum Posed {
     Mark,
 }
 
-/// What `attr`, a `#[cfg_attr(predicate, …)]`, poses that a set refuses; the attributes it
-/// poses are read whole, a nested `cfg_attr` too. An attribute that does not read is left to
-/// the compiler.
-fn posed_by(attr: &Attribute) -> Option<Posed> {
-    let posed = attr
-        .parse_args_with(Punctuated::<syn::Meta, Token![,]>::parse_terminated)
-        .ok()?;
-    posed.iter().skip(1).find_map(|meta| {
-        let path = meta.path();
-        if path.is_ident("cfg") {
-            Some(Posed::Condition)
-        } else if Mark::named(path).is_some() {
-            Some(Posed::Mark)
-        } else if path.is_ident("cfg_attr") {
-            let syn::Meta::List(list) = meta else {
-                return None;
-            };
-            let nested: Attribute = syn::parse_quote!(#[#list]);
-            posed_by(&nested)
-        } else {
-            None
-        }
-    })
+/// What `meta`, an attribute of an item, poses that a set refuses: a condition, or a mark of
+/// the set, itself or by a `cfg_attr(predicate, …)`, whose attributes are read whole, a nested
+/// `cfg_attr` too. A `cfg_attr` that does not read is left to the compiler.
+fn posed(meta: &syn::Meta) -> Option<Posed> {
+    let path = meta.path();
+    if path.is_ident("cfg") {
+        return Some(Posed::Condition);
+    }
+    if Mark::named(path).is_some() {
+        return Some(Posed::Mark);
+    }
+    let syn::Meta::List(list) = meta else {
+        return None;
+    };
+    if !path.is_ident("cfg_attr") {
+        return None;
+    }
+    list.parse_args_with(Punctuated::<syn::Meta, Token![,]>::parse_terminated)
+        .ok()?
+        .iter()
+        .skip(1)
+        .find_map(posed)
 }
 
 /// Refuses the conditions of compilation of `item` that a set cannot follow (amendment 21
@@ -953,15 +952,9 @@ fn check_conditions(item: &Item, marked: bool, refusals: &mut Refusals) {
         Item::Type(alias) => &alias.attrs,
         _ => return,
     };
+    // The marks are already taken out of `attrs`: a mark found is one a `cfg_attr` poses.
     for attr in attrs {
-        let posed = if attr.path().is_ident("cfg") {
-            Some(Posed::Condition)
-        } else if attr.path().is_ident("cfg_attr") {
-            posed_by(attr)
-        } else {
-            None
-        };
-        match posed {
+        match posed(&attr.meta) {
             Some(Posed::Condition) if marked => refusals.at(
                 attr.span(),
                 "a command, a plan or a topic is not conditioned by `cfg`: its declaration \

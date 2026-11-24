@@ -349,18 +349,7 @@ impl RegistryBuilder {
                 )
             })?;
             check_owner(topic.name, module, extra, self.host.kind)?;
-            if topic.summary.is_empty()
-                || topic.summary.chars().count() > grammar::SUMMARY_MAX_CHARS
-            {
-                return Err(refused(
-                    codes::DECLARATION_INVALID,
-                    format!(
-                        "the topic {}: its summary is one line of 1 to {} characters",
-                        topic.name,
-                        grammar::SUMMARY_MAX_CHARS
-                    ),
-                ));
-            }
+            check_summary("topic", topic.name, topic.summary)?;
             if self.topics.contains(topic.name) || !topics.insert(topic.name) {
                 return Err(refused(
                     codes::NAME_DUPLICATE,
@@ -694,6 +683,20 @@ fn check_owner(
     }
 }
 
+/// Checks the summary of the `what` (a command or a topic) `name` against its bound.
+fn check_summary(what: &str, name: &str, summary: &str) -> Result<(), RegistrationError> {
+    if summary.is_empty() || summary.chars().count() > grammar::SUMMARY_MAX_CHARS {
+        return Err(refused(
+            codes::DECLARATION_INVALID,
+            format!(
+                "the {what} {name}: its summary is one line of 1 to {} characters",
+                grammar::SUMMARY_MAX_CHARS
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// Checks a declaration against the rules of the registry.
 fn check_decl(decl: &'static CommandDecl) -> Result<(), RegistrationError> {
     let invalid = |reason: &str| {
@@ -702,12 +705,7 @@ fn check_decl(decl: &'static CommandDecl) -> Result<(), RegistrationError> {
             format!("the command {}: {reason}", decl.name),
         )
     };
-    if decl.summary.is_empty() || decl.summary.chars().count() > grammar::SUMMARY_MAX_CHARS {
-        return Err(invalid(&format!(
-            "its summary is one line of 1 to {} characters",
-            grammar::SUMMARY_MAX_CHARS
-        )));
-    }
+    check_summary("command", decl.name, decl.summary)?;
     if !decl.details.is_empty() && decl.details == decl.summary {
         return Err(invalid("its details say more than its summary"));
     }

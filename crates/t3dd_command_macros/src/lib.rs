@@ -62,8 +62,8 @@
 //!
 //! A command is a free function of the module, without generic parameter: a lifetime is
 //! written `'_`, the shims giving its arguments, its result and its context lifetimes of their
-//! own. It takes its arguments by reference (or by value for a `Copy` type)
-//! and the context of its class, and either answers its result, `Result<R, CommandError>` (the
+//! own. It takes its arguments by reference (or by value for a `Copy` type) and the context
+//! of its class, and either answers its result, `Result<R, CommandError>` (the
 //! call is then `Done`), or takes its result in place before its context, `result: &mut R`,
 //! and answers `HandlerResult`, to say `Unchanged` or `Pending`. A background job
 //! (`phase = background`) takes its result in place and answers
@@ -141,10 +141,10 @@
 //! At the expansion, each refusal naming the command and the rule: a command without name,
 //! class, description or example; a class other than `observe` without its plan; a plan
 //! without its command; a context that is not the one of its class; a handler of another
-//! shape, generic (a named lifetime too) or `async`; a key out of its place (`gesture` off an edit, `destructive` off
-//! an external command, `rate` off a game action, `priority`, `resumable` or
-//! `applied_at_boundary` off a background job of class `edit`, `persist` or `destroy`); an
-//! edit `immediate`; a game action against one of its rules; two commands or two topics of
+//! shape, generic (a named lifetime too) or `async`; a key out of its place (`gesture` off an
+//! edit, `destructive` off an external command, `rate` off a game action, `priority`,
+//! `resumable` or `applied_at_boundary` off a background job of class `edit`, `persist` or
+//! `destroy`); an edit `immediate`; a game action against one of its rules; two commands or two topics of
 //! one name in a set; two functions that would name one type (`foo_bar` and `foo__bar`), or a
 //! function whose type would be a topic alias, a topic whose static would be `SET`; a command,
 //! a plan or a topic under `#[cfg(…)]`, or a `#[cfg_attr(…)]` that poses a `cfg` on one or a
