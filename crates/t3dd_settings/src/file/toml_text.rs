@@ -6,28 +6,8 @@ use core::fmt::Write as _;
 
 use crate::file::text::{Plain, float_text};
 
-/// Writes `text` as a basic string of TOML 1.0: `"`, `\` and the control characters escaped,
-/// by the escapes of 1.0 only (never `\e` nor `\x`, which are of 1.1).
-pub(crate) fn toml_string(text: &str, out: &mut String) {
-    out.push('"');
-    for letter in text.chars() {
-        match letter {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            control if control < ' ' || control == '\u{7f}' => {
-                // Writing into a `String` cannot fail.
-                let _ = write!(out, "\\u{:04X}", u32::from(control));
-            }
-            other => out.push(other),
-        }
-    }
-    out.push('"');
-}
+/// Writes `text` as a basic string of TOML 1.0: the escapes it shares with JSON only.
+pub(crate) use crate::file::text::json_string as toml_string;
 
 /// Writes a key of TOML 1.0: bare when it is made of ASCII letters, digits, `_` and `-`
 /// only, quoted otherwise (a setting name, with its dots, is always quoted).

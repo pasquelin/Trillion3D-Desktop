@@ -190,9 +190,12 @@ fn split_assignment(given: &str, argument: u32) -> Result<(&str, &str), Argument
         })
 }
 
-/// The JSON of a value given, when it is JSON; a value nests no deeper than a setting.
-fn value_document(text: &str, depth: usize) -> Option<JsonDocument> {
-    json::parse(text, depth).ok()
+/// The first token of a value read as JSON, and its text: the whole value when it is a
+/// scalar.
+fn first_token(document: Option<&JsonDocument>) -> Option<(JsonKind, &str)> {
+    let document = document?;
+    let token = document.tokens.first()?;
+    Some((token.kind, document.text(token)))
 }
 
 /// Reads `--set name=value`.
@@ -227,8 +230,8 @@ fn read_set(
             ));
         }
     };
-    let depth = values.max_value_depth();
-    let document = value_document(text, depth);
+    // A value nests no deeper than a setting.
+    let document = json::parse(text, values.max_value_depth()).ok();
     let whole = TextSpan {
         start: 0,
         end: text.len(),
@@ -237,17 +240,14 @@ fn read_set(
         Some(document) => document.emit(0, out),
         None => out(ValueEvent::Text(text), whole),
     };
-    let is_text = document
-        .as_ref()
-        .and_then(|document| document.tokens.first())
-        .is_none_or(|token| token.kind == JsonKind::Text);
-    let as_text = document
-        .as_ref()
-        .and_then(|document| document.tokens.first().map(|token| document.text(token)))
-        .unwrap_or(text);
+    let is_auto = match first_token(document.as_ref()) {
+        Some((JsonKind::Text, quoted)) => quoted == AUTO,
+        Some(_) => false,
+        None => text == AUTO,
+    };
     let syntax = ValueSyntax {
         span: whole,
-        is_auto: is_text && as_text == AUTO,
+        is_auto,
         is_empty_table: false,
         emit: &emit,
     };
@@ -275,13 +275,8 @@ fn read_set(
 fn read_fact(given: &str, argument: u32) -> Result<(Box<str>, FactValue), ArgumentError> {
     let (name, text) = split_assignment(given, argument)?;
     // A fact is one scalar: nothing nests.
-    let document = value_document(text, 0);
-    let value = match document.as_ref().and_then(|document| {
-        document
-            .tokens
-            .first()
-            .map(|token| (token.kind, document.text(token)))
-    }) {
+    let document = json::parse(text, 0).ok();
+    let value = match first_token(document.as_ref()) {
         Some((JsonKind::Bool(value), _)) => FactValue::Bool(value),
         Some((JsonKind::Unsigned(value), _)) => FactValue::Unsigned(value),
         Some((JsonKind::Int(value), _)) => match u64::try_from(value) {

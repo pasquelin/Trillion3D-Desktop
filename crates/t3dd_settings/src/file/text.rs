@@ -187,9 +187,11 @@ impl ValueVisitor for PlainVisitor {
     }
 
     fn world_position(&mut self, value: [f64; 3]) {
-        let bits = FLOAT_64_BITS;
         self.put(Plain::List(
-            value.iter().map(|lane| Plain::Float(*lane, bits)).collect(),
+            value
+                .iter()
+                .map(|lane| Plain::Float(*lane, FLOAT_64_BITS))
+                .collect(),
         ));
     }
 
@@ -243,7 +245,9 @@ pub(crate) fn float_text(value: f64, bits: u8, out: &mut String) {
     }
 }
 
-/// Writes `text` as a JSON string (RFC 8259): `"`, `\` and the control characters escaped.
+/// Writes `text` as a JSON string (RFC 8259), which is also a basic string of TOML 1.0: `"`,
+/// `\`, the control characters and DEL escaped, by the escapes the two formats share only
+/// (never `\e` nor `\x`, which are of TOML 1.1).
 pub(crate) fn json_string(text: &str, out: &mut String) {
     out.push('"');
     for letter in text.chars() {
@@ -255,9 +259,9 @@ pub(crate) fn json_string(text: &str, out: &mut String) {
             '\t' => out.push_str("\\t"),
             '\u{8}' => out.push_str("\\b"),
             '\u{c}' => out.push_str("\\f"),
-            control if control < ' ' => {
+            control if control < ' ' || control == '\u{7f}' => {
                 // Writing into a `String` cannot fail.
-                let _ = write!(out, "\\u{:04x}", u32::from(control));
+                let _ = write!(out, "\\u{:04X}", u32::from(control));
             }
             other => out.push(other),
         }
@@ -332,7 +336,7 @@ mod tests {
     #[test]
     fn texts_are_escaped() {
         let text = Plain::Text(String::from("a\"b\\c\n\u{1}\u{7f}é"));
-        assert_eq!(json(&text), "\"a\\\"b\\\\c\\n\\u0001\u{7f}é\"");
+        assert_eq!(json(&text), "\"a\\\"b\\\\c\\n\\u0001\\u007Fé\"");
     }
 
     #[test]

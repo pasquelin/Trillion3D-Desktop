@@ -244,8 +244,8 @@ pub(crate) fn parse(text: &str, max_depth: usize) -> Result<JsonDocument, JsonSy
             (Expect::CommaOrClose, _) => return Err(fail(at, "`,` or a closing expected")),
             (Expect::KeyOrClose | Expect::Key, b'"') => {
                 let start = at;
-                let text = read_string(bytes, &mut at, &mut document.texts)?;
-                push(&mut document, JsonKind::Key, start, at, text);
+                let unescaped = read_string(text, &mut at, &mut document.texts)?;
+                push(&mut document, JsonKind::Key, start, at, unescaped);
                 expect = Expect::Colon;
             }
             (Expect::KeyOrClose | Expect::Key, _) => {
@@ -271,8 +271,8 @@ pub(crate) fn parse(text: &str, max_depth: usize) -> Result<JsonDocument, JsonSy
             }
             (Expect::Value | Expect::ItemOrClose, _) => {
                 let start = at;
-                let (kind, text) = read_scalar(bytes, &mut at, &mut document.texts)?;
-                push(&mut document, kind, start, at, text);
+                let (kind, unescaped) = read_scalar(text, &mut at, &mut document.texts)?;
+                push(&mut document, kind, start, at, unescaped);
                 expect = after_value(&open);
             }
         }
@@ -308,10 +308,11 @@ fn push(
 
 /// Reads a scalar at `at`: a string, a number, `true`, `false` or `null`.
 fn read_scalar(
-    bytes: &[u8],
+    text: &str,
     at: &mut usize,
     texts: &mut String,
 ) -> Result<(JsonKind, (usize, usize)), JsonSyntaxError> {
+    let bytes = text.as_bytes();
     let start = *at;
     let word = |at: &mut usize, word: &[u8], kind| {
         if bytes.get(start..start + word.len()) == Some(word) {
@@ -325,11 +326,11 @@ fn read_scalar(
         }
     };
     match bytes.get(start) {
-        Some(b'"') => read_string(bytes, at, texts).map(|text| (JsonKind::Text, text)),
+        Some(b'"') => read_string(text, at, texts).map(|text| (JsonKind::Text, text)),
         Some(b't') => word(at, b"true", JsonKind::Bool(true)),
         Some(b'f') => word(at, b"false", JsonKind::Bool(false)),
         Some(b'n') => word(at, b"null", JsonKind::Null),
-        Some(b'-' | b'0'..=b'9') => read_number(bytes, at).map(|kind| (kind, (0, 0))),
+        Some(b'-' | b'0'..=b'9') => read_number(text, at).map(|kind| (kind, (0, 0))),
         _ => Err(JsonSyntaxError {
             at: start,
             message: "a value expected",
@@ -338,7 +339,8 @@ fn read_scalar(
 }
 
 /// Reads a number: `-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?`.
-fn read_number(bytes: &[u8], at: &mut usize) -> Result<JsonKind, JsonSyntaxError> {
+fn read_number(text: &str, at: &mut usize) -> Result<JsonKind, JsonSyntaxError> {
+    let bytes = text.as_bytes();
     let start = *at;
     let fail = |at: usize, message| JsonSyntaxError { at, message };
     let digits = |at: &mut usize| {
@@ -378,8 +380,8 @@ fn read_number(bytes: &[u8], at: &mut usize) -> Result<JsonKind, JsonSyntaxError
         }
     }
     *at = cursor;
-    // ASCII only, checked above.
-    let text = core::str::from_utf8(bytes.get(start..cursor).unwrap_or_default()).unwrap_or("");
+    // ASCII only, checked above: the bounds are those of characters.
+    let text = text.get(start..cursor).unwrap_or_default();
     if whole {
         if let Ok(value) = text.parse::<i64>() {
             return Ok(JsonKind::Int(value));
@@ -397,10 +399,11 @@ fn read_number(bytes: &[u8], at: &mut usize) -> Result<JsonKind, JsonSyntaxError
 
 /// Reads a string at `at` (its opening quote), unescaped into `texts`.
 fn read_string(
-    bytes: &[u8],
+    text: &str,
     at: &mut usize,
     texts: &mut String,
 ) -> Result<(usize, usize), JsonSyntaxError> {
+    let bytes = text.as_bytes();
     let fail = |at: usize, message| JsonSyntaxError { at, message };
     let from = texts.len();
     let mut cursor = *at + 1;
@@ -412,12 +415,12 @@ fn read_string(
         };
         match byte {
             b'"' => {
-                copy_run(bytes, run, cursor, texts);
+                copy_run(text, run, cursor, texts);
                 *at = cursor + 1;
                 return Ok((from, texts.len()));
             }
             b'\\' => {
-                copy_run(bytes, run, cursor, texts);
+                copy_run(text, run, cursor, texts);
                 let escape = cursor;
                 cursor += 1;
                 let letter = match bytes.get(cursor) {
@@ -473,25 +476,23 @@ const SURROGATE_BITS: u32 = 10;
 /// The first code point past the basic plane, which a pair of surrogates starts from.
 const SUPPLEMENTARY_START: u32 = 0x1_0000;
 
-/// Copies the plain bytes `from..to` of a string: whole characters, the text being UTF-8.
-fn copy_run(bytes: &[u8], from: usize, to: usize, texts: &mut String) {
-    if let Some(run) = bytes
-        .get(from..to)
-        .and_then(|run| core::str::from_utf8(run).ok())
-    {
-        texts.push_str(run);
-    }
+/// Copies the plain bytes `from..to` of a string: whole characters, since a run starts and
+/// ends at an ASCII quote or backslash, so nothing is checked again.
+fn copy_run(text: &str, from: usize, to: usize, texts: &mut String) {
+    texts.push_str(text.get(from..to).unwrap_or_default());
 }
 
 /// The value of four hexadecimal digits at `at`.
 fn read_hex4(bytes: &[u8], at: usize) -> Option<u32> {
-    let digits = bytes.get(at..at + 4)?;
-    let text = core::str::from_utf8(digits).ok()?;
-    if !digits.iter().all(u8::is_ascii_hexdigit) {
-        return None;
-    }
-    u32::from_str_radix(text, 16).ok()
+    bytes.get(at..at + 4)?.iter().try_fold(0, |code, digit| {
+        Some((code << HEX_DIGIT_BITS) | char::from(*digit).to_digit(HEX_RADIX)?)
+    })
 }
+
+/// The base of the digits of a `\u` escape.
+const HEX_RADIX: u32 = 16;
+/// The bits one hexadecimal digit carries.
+const HEX_DIGIT_BITS: u32 = 4;
 
 /// Marks each key written a second time in the same object, at its own place: sorted by
 /// text, then by place, the later of two equal keys is the duplicate.

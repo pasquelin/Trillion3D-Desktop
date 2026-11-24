@@ -173,67 +173,58 @@ impl<'i> ValueReader<'i> {
         let path = decl.path;
         let target = self.set_of(set);
         let before = errors.len();
-        let root_desc = target.type_desc();
-        match slot {
-            None => {
-                let reflected: &mut dyn Reflect = &mut *target;
-                let mut reader =
-                    ReflectReader::new(reflected, UnknownFields::Refuse, NameRule::Intern);
-                let mut desc = root_desc;
-                let span = syntax.span;
-                let mut feed = |event: ValueEvent<'_>, at: TextSpan| {
-                    if let Err(error) = reader.push(event, at) {
-                        errors.push(value_error(&error, root_desc, kind));
-                    }
-                };
-                let mut depth = 0;
-                for rank in path {
-                    let Some(found) = desc.fields.get(*rank as usize) else {
-                        break;
+        // The value read: the set, entered by the path of the field; for a setting per key,
+        // the item of its key, entered directly.
+        let (reflected, root_desc, prefix): (&mut dyn Reflect, &'static TypeDesc, &[u32]) =
+            match slot {
+                None => {
+                    let root_desc = target.type_desc();
+                    let reflected: &mut dyn Reflect = target;
+                    (reflected, root_desc, path)
+                }
+                Some(slot) => {
+                    let Some(item) = keyed_item(target, path, slot as usize) else {
+                        errors.push(ValueError {
+                            code: codes::WRONG_TYPE,
+                            span: syntax.span,
+                            message: String::from("a setting per key without its list of keys"),
+                        });
+                        return None;
                     };
-                    feed(ValueEvent::TableStart, span);
-                    feed(ValueEvent::Key(found.name), span);
-                    desc = found.type_desc();
-                    depth += 1;
+                    let item_desc = item.type_desc();
+                    (item, item_desc, &[])
                 }
-                if empty {
-                    feed(ValueEvent::Null, span);
-                } else {
-                    (syntax.emit)(&mut feed);
-                }
-                for _ in 0..depth {
-                    feed(ValueEvent::TableEnd, span);
-                }
-                drop(feed);
-                drain(&mut reader, errors, root_desc, kind);
-                if let Err(error) = reader.finish() {
-                    errors.push(value_error(&error, root_desc, kind));
-                }
+            };
+        let mut reader = ReflectReader::new(reflected, UnknownFields::Refuse, NameRule::Intern);
+        let span = syntax.span;
+        let mut feed = |event: ValueEvent<'_>, at: TextSpan| {
+            if let Err(error) = reader.push(event, at) {
+                errors.push(value_error(&error, root_desc, kind));
             }
-            Some(slot) => {
-                let slot = slot as usize;
-                let Some(item) = keyed_item(target, path, slot) else {
-                    errors.push(ValueError {
-                        code: codes::WRONG_TYPE,
-                        span: syntax.span,
-                        message: String::from("a setting per key without its list of keys"),
-                    });
-                    return None;
-                };
-                let item_desc = item.type_desc();
-                let mut reader = ReflectReader::new(item, UnknownFields::Refuse, NameRule::Intern);
-                let mut feed = |event: ValueEvent<'_>, at: TextSpan| {
-                    if let Err(error) = reader.push(event, at) {
-                        errors.push(value_error(&error, item_desc, kind));
-                    }
-                };
-                (syntax.emit)(&mut feed);
-                drop(feed);
-                drain(&mut reader, errors, item_desc, kind);
-                if let Err(error) = reader.finish() {
-                    errors.push(value_error(&error, item_desc, kind));
-                }
-            }
+        };
+        let mut desc = root_desc;
+        let mut depth = 0;
+        for rank in prefix {
+            let Some(found) = desc.fields.get(*rank as usize) else {
+                break;
+            };
+            feed(ValueEvent::TableStart, span);
+            feed(ValueEvent::Key(found.name), span);
+            desc = found.type_desc();
+            depth += 1;
+        }
+        if empty {
+            feed(ValueEvent::Null, span);
+        } else {
+            (syntax.emit)(&mut feed);
+        }
+        for _ in 0..depth {
+            feed(ValueEvent::TableEnd, span);
+        }
+        drop(feed);
+        drain(&mut reader, errors, root_desc, kind);
+        if let Err(error) = reader.finish() {
+            errors.push(value_error(&error, root_desc, kind));
         }
         if errors.len() > before {
             return None;
