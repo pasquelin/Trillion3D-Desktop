@@ -43,39 +43,67 @@ impl Blocks {
 pub fn cut_blocks(text: &str, out: &mut Blocks) {
     let bytes = text.as_bytes();
     out.objects.clear();
-    out.schema = None;
-    let mut header_start = 0;
-    if text.starts_with(SCHEMA_PREFIX) {
-        let end = memchr::memchr(b'\n', bytes).unwrap_or(bytes.len());
-        let line_end = if end > 0 && bytes.get(end - 1) == Some(&b'\r') {
-            end - 1
-        } else {
-            end
-        };
-        out.schema = Some(0..line_end);
-        header_start = (end + 1).min(bytes.len());
-    }
+    let (schema, header_start) = schema_line(text);
+    out.schema = schema;
     // The starts first, each as an empty range; the ends once the next start is known.
-    if bytes
-        .get(header_start..)
-        .is_some_and(|rest| rest.starts_with(OBJECT_LINE))
-    {
-        out.objects.push(header_start..header_start);
-    }
-    let finder = memmem::Finder::new(OBJECT_SEARCH);
-    for found in finder.find_iter(bytes.get(header_start..).unwrap_or_default()) {
-        let line = header_start + found + 1;
-        if line_ends_after_object(bytes, line) {
-            let start = comments_above(bytes, line, header_start);
-            out.objects.push(start..start);
-        }
-    }
+    each_block_start(bytes, header_start, |start| {
+        out.objects.push(start..start);
+        true
+    });
     let first = out.objects.first().map_or(bytes.len(), |block| block.start);
     out.header = header_start..first;
     let mut end = bytes.len();
     for block in out.objects.iter_mut().rev() {
         block.end = end;
         end = block.start;
+    }
+}
+
+/// The end of the header of `text`, its schema directive included: the start of its first
+/// block, or the end of the text. The search stops there: no block after it is looked for.
+#[cfg(feature = "engine")]
+pub(crate) fn cut_header(text: &str) -> usize {
+    let (_, header_start) = schema_line(text);
+    let mut end = text.len();
+    each_block_start(text.as_bytes(), header_start, |start| {
+        end = start;
+        false
+    });
+    end
+}
+
+/// The schema directive of `text`, its line break excluded, when it has one; and where the
+/// header starts, after it.
+fn schema_line(text: &str) -> (Option<Range<usize>>, usize) {
+    if !text.starts_with(SCHEMA_PREFIX) {
+        return (None, 0);
+    }
+    let bytes = text.as_bytes();
+    let end = memchr::memchr(b'\n', bytes).unwrap_or(bytes.len());
+    let line_end = if end > 0 && bytes.get(end - 1) == Some(&b'\r') {
+        end - 1
+    } else {
+        end
+    };
+    (Some(0..line_end), (end + 1).min(bytes.len()))
+}
+
+/// Calls `each` with the start of each block of `bytes` after `header_start`, in order, while
+/// it answers `true`.
+fn each_block_start(bytes: &[u8], header_start: usize, mut each: impl FnMut(usize) -> bool) {
+    if bytes
+        .get(header_start..)
+        .is_some_and(|rest| rest.starts_with(OBJECT_LINE))
+        && !each(header_start)
+    {
+        return;
+    }
+    let finder = memmem::Finder::new(OBJECT_SEARCH);
+    for found in finder.find_iter(bytes.get(header_start..).unwrap_or_default()) {
+        let line = header_start + found + 1;
+        if line_ends_after_object(bytes, line) && !each(comments_above(bytes, line, header_start)) {
+            return;
+        }
     }
 }
 
@@ -135,6 +163,15 @@ mod tests {
         cut_blocks(text, &mut blocks);
         assert_eq!(blocks.header, 0..0);
         assert_eq!(blocks.objects, vec![0..text.len()]);
+    }
+
+    #[cfg(feature = "engine")]
+    #[test]
+    fn the_header_ends_at_its_first_block() {
+        let text = "#:schema s.json\nid = \"x\"\n# a crate\n[[object]]\nid = \"a\"\n[[object]]\n";
+        assert_eq!(&text[..cut_header(text)], "#:schema s.json\nid = \"x\"\n");
+        assert_eq!(cut_header("id = \"x\"\n"), 9);
+        assert_eq!(cut_header("[[object]]\n"), 0);
     }
 
     #[test]
