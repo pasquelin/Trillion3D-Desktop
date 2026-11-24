@@ -3400,6 +3400,10 @@ Constantes gardées en dur :
 | version du format de l'annuaire des modules | `t3dd.modules.v1` | identifiant de format |
 | version du format de la marque de construction | `t3dd.build_mark.v1` | identifiant de format (§3.6) |
 | découpage d'un `MemoryAccount` | 16 bits | 65 536 étiquettes déclarées : format d'identifiant, bien au-delà d'une par module |
+| `MAX_MARK_BYTES` (`t3dd_project`) | 64 Kio | limite du format de la marque de construction (amendement 17 point 5) |
+| `READ_BLOCK_BYTES` (`t3dd_project`) | 1 Mio | pas de lecture du binaire par un outil, hors image (amendement 17 point 5) |
+| `APART_NAME_HASH_BYTES` (`t3dd_project`) | 8 | longueur de l'empreinte dans le nom de la copie de travail (amendement 17 point 5) |
+| `LOCK_REOPEN_TRIES` (`t3dd_project`) | 8 | chaque reprise suppose qu'une autre création du même jeu a fini entre l'ouverture et la vérification ; huit d'affilée ne se voient pas (amendement 23) |
 
 ### Dans l'éditeur
 
