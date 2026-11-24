@@ -116,7 +116,7 @@ pub use catalog::{
 pub use commands::{CORE_SET, JobReport, NoArgs, NoResult};
 pub use context::{
     CallSite, ControlCtx, DestroyCtx, EditCtx, ExternalCtx, JobCtx, ObserveCtx, PersistCtx,
-    PlayCtx, WorldAccess, WorldRead, with_resource, with_resource_mut,
+    PlayCtx, WorldAccess, WorldRead, published, with_resource, with_resource_mut,
 };
 pub use decl::{
     Applied, ApplyFn, AvailableFn, Capabilities, CommandDecl, CommandId, CommandRef, CommandSet,
@@ -170,7 +170,7 @@ pub use schema::{
     unclassified_text_fields,
 };
 pub use scripts::{ExportArgs, ExportResult, ScriptReport, ScriptRunArgs, ScriptTiming};
-pub use search::{SHIPPED_SYNONYMS, SynonymError, parse_synonyms};
+pub use search::{FIELDS, Hit, SHIPPED_SYNONYMS, SearchIndex, SynonymError, parse_synonyms};
 pub use settings::{BoundaryBudget, CommandSettingsChanged, CommandSettingsValues, PersistSync};
 
 /// The macros that declare commands, topics and their types: a crate that declares commands

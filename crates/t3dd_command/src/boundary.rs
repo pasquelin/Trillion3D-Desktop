@@ -1326,7 +1326,9 @@ pub struct GlobalInput<'w> {
 }
 
 /// The work of node S2: the global commands accepted at the boundary of the main track,
-/// run on a worker of the service lot, never in a boundary nor on the conductor.
+/// run on a worker of the service lot, never in a boundary nor on the conductor, in the
+/// order of the main track whatever their class: the reads see what the lot lends, after
+/// every command before them; a dry run is planned here, on the same state, in its rank.
 pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> BoundaryReport {
     let GlobalInput {
         lent,
@@ -1383,6 +1385,13 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
             put_out(registry, waiting, envelope, &mut woke);
             continue;
         }
+        if envelope.dry_run {
+            // Planned here, in its rank, on what the lot lends: read, never written.
+            registry.plan_now(&mut envelope, decl, Some(&*lent));
+            report.applied += 1;
+            put_out(registry, waiting, envelope, &mut woke);
+            continue;
+        }
         let (Some(args), Some(mut result)) = (envelope.args.take(), envelope.result.take()) else {
             continue;
         };
@@ -1400,6 +1409,14 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
             spawned: None,
         };
         let outcome = match decl.entry {
+            Entry::Observe(handler) => handler(
+                args.as_ref(),
+                result.as_mut(),
+                &mut ObserveCtx {
+                    site,
+                    world: Some(&*lent),
+                },
+            ),
             Entry::Control(handler) => handler(
                 args.as_ref(),
                 result.as_mut(),

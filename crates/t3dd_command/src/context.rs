@@ -67,6 +67,15 @@ pub fn with_resource_mut<T: 'static, R>(
     out.ok_or_else(missing_state)
 }
 
+/// The state `T` a module published with the registry (`RegistryBuilder::publish`): frozen,
+/// read without a lock by any command, at once on the caller's thread as in a plan, a job or
+/// the end of a job. `None` when no state of that type was published.
+pub fn published<T: Any>(registry: &Registry) -> Option<&T> {
+    registry
+        .published(TypeId::of::<T>())
+        .and_then(|state| state.downcast_ref::<T>())
+}
+
 /// The error of a state the world does not hold.
 fn missing_state() -> CommandError {
     CommandError::new(

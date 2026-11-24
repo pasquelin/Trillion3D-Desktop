@@ -929,7 +929,11 @@ impl Registry {
         source: Option<&mut CallSource>,
         wait_ms: u32,
     ) -> CallTicket {
-        if envelope.dry_run && (decl.phase != Phase::FrameBoundary || decl.scope == Scope::Global) {
+        // A dry run is planned at once when the call itself would run at once or as a job of
+        // its track; a global one is planned at node S2, in its rank, with what the lot lends.
+        let plan_at_once = decl.phase == Phase::Immediate
+            || (decl.phase == Phase::Background && decl.scope == Scope::Track);
+        if envelope.dry_run && plan_at_once {
             self.plan_now(&mut envelope, decl, None);
             return CallTicket::Ready(envelope);
         }

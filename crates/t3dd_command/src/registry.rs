@@ -4,6 +4,7 @@
 //! without linking an absent module. Switching a module on or off changes only the state the
 //! gate reads, never the catalogue.
 
+use core::any::{Any, TypeId};
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::OnceLock;
@@ -235,6 +236,10 @@ pub struct Registry {
     /// The rank of each code in `error_codes`, made at the freeze: one lookup, at a
     /// boundary too.
     pub(crate) code_ranks: FastMap<t3dd_base::ErrorCode, u32>,
+    /// The states the modules published before the freeze, one per type: frozen with the
+    /// registry, read without a lock by every command (`published`). None holds a value
+    /// that changes: what changes is read at node S2.
+    pub(crate) published: Box<[Box<dyn Any + Send + Sync>]>,
 }
 
 /// The only thing the frame calls to tell the endpoint that envelopes wait: implemented by
@@ -259,6 +264,8 @@ pub struct RegistryBuilder {
     storage: Option<Box<dyn StorageBackend>>,
     /// The registry this one replaces: its generation, and each name with its own.
     previous: Option<(u64, Vec<(&'static str, u64)>)>,
+    /// The states published, one per type.
+    published: Vec<Box<dyn Any + Send + Sync>>,
 }
 
 impl RegistryBuilder {
@@ -279,7 +286,28 @@ impl RegistryBuilder {
             time_bases: Vec::new(),
             storage: None,
             previous: None,
+            published: Vec::new(),
         }
+    }
+
+    /// Publishes a state frozen with the registry: the commands read it by `published`,
+    /// without a lock, wherever they run (at once on the caller's thread, in a plan, a job or
+    /// the end of a job). One state per type: a second is refused (`command.name_duplicate`).
+    /// It holds nothing that changes after the freeze.
+    pub fn publish(&mut self, state: Box<dyn Any + Send + Sync>) -> Result<(), RegistrationError> {
+        let ty = Any::type_id(state.as_ref());
+        if self
+            .published
+            .iter()
+            .any(|known| Any::type_id(known.as_ref()) == ty)
+        {
+            return Err(refused(
+                codes::NAME_DUPLICATE,
+                "a state of this type is published already: one per type".to_owned(),
+            ));
+        }
+        self.published.push(state);
+        Ok(())
     }
 
     /// The storage every file goes through; `MemoryStorage` when none is given.
@@ -547,6 +575,7 @@ impl RegistryBuilder {
                 .filter_map(|(rank, code)| Some((*code, u32::try_from(rank).ok()?)))
                 .collect(),
             error_codes: error_codes.into_boxed_slice(),
+            published: self.published.into_boxed_slice(),
         };
         registry
             .counters
@@ -900,6 +929,15 @@ impl Registry {
     /// The generation of the catalogue: one more at each reload.
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// The state of type `ty` published before the freeze (`RegistryBuilder::publish`),
+    /// read without a lock; `published::<T>` gives it typed.
+    pub fn published(&self, ty: TypeId) -> Option<&(dyn Any + Send + Sync)> {
+        self.published
+            .iter()
+            .map(Box::as_ref)
+            .find(|state| Any::type_id(*state) == ty)
     }
 
     /// The facts of the host.
