@@ -4237,6 +4237,7 @@ impl Scheduler {
 | 5 | (DEC-080) les voies arrêtées sont tenues dans un masque de bits : la fermeture d'une exécution ne lit que les voies qui attendent, jamais toute la table (le point 11 de l'amendement 21 se lit ainsi) | §3.7 |
 | 6 | `end_fire` et `retime_timer` changent l'état d'une case par comparaison-échange (états `REARMED`, `CANCELLING`, `SETTING`), avec un modèle loom de ces états ; une période de 0 est refusée (`task.timer_period_invalid`) ; `task.max_lanes`, `task.max_timers` et `tolerance_fraction` sont bornés par les valeurs du §9 (2²⁰ cases au plus) | §3.12, §9 |
 | 7 | `LaneReading.dropped` compte les éléments lâchés ; un minuteur en cours de départ reste dans `timer_list` et dans le compte des armés, la case réservée de `wake_service_at` n'y est pas | §4 |
+| 8 | (zone C) l'arène d'un participant se remet aussi à zéro quand il va dormir (au repos), dans `worker.rs` et `attached.rs` : les pas de travaux et les éléments de voie qui écrivent dans `scratch()` ne la font pas grossir sans frame ; le test de zéro allocation a une phase sans `advance_stage` ni autre travail (arène initiale de 4 Kio, minuteur périodique de 1 ms, tolérance 0, environ 1 s, au moins 500 départs, 0 octet) et une phase avec pas, voies, travaux de commande (`JobRunner::spawn`, `wake_job`) et reprise après pause d'énergie | §3.12, §14 |
 
 ## 16. Validation
 
