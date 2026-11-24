@@ -50,6 +50,8 @@ serde_json = { workspace = true }
 [dev-dependencies]
 allocation-counter = { workspace = true }
 jsonschema = { workspace = true }
+# A position in the world, for the test that its bounds reach the published schema.
+t3dd_math = { path = "../t3dd_math" }
 
 [lints]
 workspace = true

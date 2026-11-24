@@ -30,7 +30,7 @@ mod decl;
 #[cfg(doctest)]
 mod derive_refusals;
 mod fact;
-mod file;
+pub mod file;
 mod index;
 mod own;
 mod registry;

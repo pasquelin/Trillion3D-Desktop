@@ -514,8 +514,25 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
       réflexion nommées par une constante) : **fusionné** (`aaa2c421`) après trois tours, la
       conformité et la relecture de ses corrections (`commandes.md` amendements 20 à 23,
       `ecs.md` amendement 19) ; `reglages-L4` peut partir ;
-    - en écriture depuis la fusion de `commandes-L1` : `reglages-L3` (fichiers de réglages ; ajoute `t3dd_command`, `toml_edit`, `zmij` à son
-      manifeste, DEC-234) ; `ordonnanceur-L3` (graphe ; `ordonnanceur.md` amendement 12) ;
+    - `reglages-L3` (fichiers de réglages : fichier du joueur, fichiers d'auteur, fusion à trois
+      voies, migration, stockage ; `t3dd_command`, `toml_edit`, `zmij` au manifeste, DEC-234) :
+      **fusionné** (`a0daeef2`) après trois tours (les corrections du troisième non relues par un
+      quatrième), la conformité et ses 12 corrections (`7e6c2c0a`) ; `reglages.md` amendements 13
+      à 15 ; `reglages-L4` part ;
+    - `commandes-L5` (`t3dd_utcp` : le manuel UTCP, gabarits `http`, `sse` et `cli` par système
+      du client, schémas des outils) : **fusionné** (`c0711fae`) après trois tours (les
+      corrections du troisième non relues par un quatrième), la conformité et ses corrections
+      (`796c1cd0`) ; `commandes.md` amendement 24 points 1 à 16 ; le gabarit Windows est conçu
+      sans avoir tourné : l'essai sous Windows sera son premier passage ; à suivre : l'étape
+      `command-parity` couvre `t3dd_utcp/manual`, `core-L7` lit les mêmes variables de dossiers
+      (`UNIX_/WINDOWS_FOLDER_VARIABLES`), `commandes-L6` tient la sortie ASCII sur la sortie
+      standard seule et déclare `utcp.cli.program` et `utcp.cli.inherited_variables` ;
+    - `reglages-L4` : arrêté avant le code, le design ne disait pas comment une commande
+      `setting.*` atteint le registre ; amendement en écriture (`reglages-L4a` tout de suite, un
+      lot de `t3dd_command`, puis `reglages-L4b`) ;
+    - en conformité : `ordonnanceur-L3` (graphe ; `ordonnanceur.md` amendements 12 à 19), `core-LT3` ;
+      en relecture : `scene-L3` ; DEC-235 : les lots
+      de bancs passent après tous les lots du moteur, seuls `ecs-L9` et `frame-L8` avant la porte ;
     - `ordonnanceur-L2` (noyau d'exécution) : **fusionné** (`c11bfd30`) après trois tours et huit
       passages de conformité ; protocole de recherche et de sommeil écrit une fois
       (`ordonnanceur.md` amendements 9 à 11), modèle loom fidèle, un scénario ciblé par mécanisme ;
@@ -769,3 +786,4 @@ Ce que les décisions des 2026-11-17 et 2026-11-18 laissent à faire, sans atten
 | 2026-11-19 | Passe de cohérence des designs de P1 (quatrième passe), faite par leurs architectes : `fbc4886` (`ordonnanceur.md`, `frame.md`, `ecs.md`), `2fac2a7` (`core.md`, `commandes.md`, `reglages.md`, `scene.md`, `workspace.md`), `7875b83` (domaines `task.*` et `setting.*` au singulier dans les trois premiers), `11d31d1` (accords entre designs, `P1-lots.md` et `ETAT.md`). Règles, consignes des agents et gabarits alignés sur les décisions déjà prises : `36d5a81`, puis sa contre-relecture `d776eb5`. La relecture de conformité de ces amendements est faite : deux contre-relectures, puis une dernière lecture « prêt » (`67ce740`, `40f6081`, `1dfc499` ; le repli chiffré du rapport entre niveaux retiré, la sonde bloquée sans mesure, DEC-142). |
 | 2026-11-19 | Cinq lots de correction des bancs fusionnés dans `develop` et poussés, chacun après sa relecture complète, sa conformité et les contrôles : `9bface5` (ecs et memoire, règle du bruit commune), `7a9cf41` (scene, maths, reglages : seuils DEC-130 retirés, règle 3 selon `b769cd3`), `88394dc` (niveau de CPU lu sur la machine, `CpuLevel`, `native` et son écart, DEC-148), `d3264fc` (commandes : règles (a) et (b) par DEC-130, niveau lu), `29bf5cf` (ordonnanceur : rapport entre niveaux mesuré par la sonde, comparé en `calm` à un étalonnage long, bloqué sans lui, DEC-142). Points laissés aux architectes et au lot de nettoyage notés pour la suite (retrait des boucles interrompues absent de §3.25 et de reglages.md, points ouverts DEC-148 de la coupure en deux groupes, 4,8 % contre 4,7 % dans `scene.md`, doublons de `bench/shared`). L'arbre de mesure est à `29bf5cf` pour la série de nuit complète. |
 | 2026-11-19 | Lot `lot/P1-bancs-nettoyage-commun` fusionné dans `develop` (`b7f9e29`) et poussé : deux tours de relecture complète, puis trois conformités (un majeur à chaque fois : la règle du bruit encore réécrite à la main dans quatre textes publiés, puis une fiche qui en promettait trop), une relecture ciblée, contrôles passés. Aucun verdict ni seuil ne change. L'arbre de mesure passe à `b7f9e29` pour la série de nuit. |
+| 2026-11-24 | Décision du mainteneur (DEC-235) : les lots de bancs du code final de P1 passent après tous les lots du moteur ; seuls `ecs-L9` et `frame-L8` précèdent la porte, les sept autres sont reportés et mesurés quand la machine est libre. |

@@ -5,7 +5,9 @@
 use t3dd_base::{KnownModule, ModuleName, NAME_MAX_BYTES, NameKey};
 use t3dd_collections::{FastMap, FastSet};
 
-use crate::decl::{FieldIndex, SettingDecl, SettingSetDecl};
+use t3dd_reflect::{FieldDesc, TypeDesc, TypeKind, ValueKind};
+
+use crate::decl::{DefaultContext, FieldIndex, SettingDecl, SettingSetDecl};
 
 /// The most names an unknown name is answered with (the upper bound of
 /// `setting.suggestions`).
@@ -103,6 +105,12 @@ pub struct DeclIndex {
     former: FastMap<Box<str>, SettingKey>,
     directory: &'static [KnownModule],
     present: Vec<ModuleName>,
+    /// The host the registry is built for: the defaults a value read from a text starts from
+    /// (`docs/design/reglages.md`, amendment 14, point 10).
+    host: Option<DefaultContext>,
+    /// The deepest value a declared setting holds, in nested tables and lists: computed once,
+    /// as each set is declared, for the readers of the files (amendment 14, point 8).
+    value_depth: usize,
 }
 
 /// Why a declaration cannot enter the index.
@@ -115,10 +123,56 @@ pub(crate) enum IndexRefusal {
 }
 
 impl DeclIndex {
-    pub(crate) fn new(directory: &'static [KnownModule]) -> Self {
+    pub(crate) fn new(directory: &'static [KnownModule], host: DefaultContext) -> Self {
         Self {
             directory,
+            host: Some(host),
             ..Self::default()
+        }
+    }
+
+    /// The host the registry is built for: the defaults a value read from a text starts from.
+    pub fn host(&self) -> Option<DefaultContext> {
+        self.host
+    }
+
+    /// The deepest value a declared setting holds, in nested tables and lists (a list of
+    /// vectors is 2); for a setting per key, the depth of one key.
+    pub fn max_value_depth(&self) -> usize {
+        self.value_depth
+    }
+
+    /// The depth of the values of the settings of `set` that enter, once, from the
+    /// descriptors of the reflection.
+    fn note_depth(&mut self, set: &'static SettingSetDecl, planned: &[Planned]) {
+        let Some(host) = self.host else {
+            return;
+        };
+        let desc = (set.new_default)(&host).type_desc();
+        for plan in planned {
+            let Some(setting) = set.settings.get(plan.field.index()) else {
+                continue;
+            };
+            let mut at: &'static TypeDesc = desc;
+            let mut found = true;
+            for rank in setting.path {
+                match usize::try_from(*rank)
+                    .ok()
+                    .and_then(|rank| at.fields.get(rank))
+                {
+                    Some(field) => at = field.type_desc(),
+                    None => found = false,
+                }
+            }
+            if !found {
+                continue;
+            }
+            let mut depth = type_depth(at, 0);
+            // A key of a setting per key holds one item of its list.
+            if plan.slot.is_some() {
+                depth = depth.saturating_sub(1);
+            }
+            self.value_depth = self.value_depth.max(depth);
         }
     }
 
@@ -195,6 +249,7 @@ impl DeclIndex {
             }
         }
         drop(seen);
+        self.note_depth(set, &planned);
         let mut added = Vec::with_capacity(planned.len());
         for plan in planned {
             let number = u32::try_from(self.entries.len())
@@ -318,6 +373,49 @@ impl DeclIndex {
             .filter(|(distance, _)| *distance != usize::MAX)
             .for_each(|(_, key)| suggestions.push(*key));
         suggestions
+    }
+}
+
+/// How deep a value of `desc` nests tables and lists. `guard` stops a type that would hold
+/// itself (none of the admitted types does).
+fn type_depth(desc: &'static TypeDesc, guard: usize) -> usize {
+    if guard > t3dd_base::FIELD_PATH_BYTES {
+        return guard;
+    }
+    let fields_depth = |fields: &'static [FieldDesc]| {
+        fields
+            .iter()
+            .map(|field| type_depth(field.type_desc(), guard + 1))
+            .max()
+            .unwrap_or(0)
+    };
+    match (desc.kind, desc.value_kind) {
+        (_, ValueKind::Optional) => desc
+            .item()
+            .map_or(0, |item| type_depth(item.type_desc(), guard + 1)),
+        (_, ValueKind::List { .. }) => {
+            1 + desc
+                .item()
+                .map_or(0, |item| type_depth(item.type_desc(), guard + 1))
+        }
+        (_, ValueKind::WorldPosition) => 1,
+        (TypeKind::Enum, _) => desc
+            .variants
+            .iter()
+            .map(|variant| {
+                if variant.fields.is_empty() {
+                    0
+                } else if variant.is_wrapper() {
+                    1 + fields_depth(variant.fields)
+                } else {
+                    2 + fields_depth(variant.fields)
+                }
+            })
+            .max()
+            .unwrap_or(0),
+        (TypeKind::Struct | TypeKind::Tuple, _) if desc.is_wrapper() => fields_depth(desc.fields),
+        (TypeKind::Struct | TypeKind::Tuple, _) => 1 + fields_depth(desc.fields),
+        (TypeKind::Opaque, _) => 0,
     }
 }
 
