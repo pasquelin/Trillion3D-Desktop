@@ -562,6 +562,26 @@ impl TimerTable {
     }
 }
 
+/// The largest `task.service.timer_slack_us` (§9: 0 to 100 000).
+pub const TIMER_SLACK_US_MOST: u32 = 100_000;
+
+/// `task.service.timer_slack_us` held to its bounds of §9, written to the journal outside
+/// (amendment 24 point 13).
+pub(crate) fn bounded_timer_slack(micros: u32) -> u32 {
+    let kept = micros.min(TIMER_SLACK_US_MOST);
+    if kept != micros {
+        t3dd_journal::journal!(
+            warn,
+            "task",
+            "task.service.timer_slack_us = {} is out of 0 to {}: {} kept",
+            micros,
+            TIMER_SLACK_US_MOST,
+            kept
+        );
+    }
+    kept
+}
+
 /// `task.timer.tolerance_fraction` held to 0 to 1/2 (§9), written to the journal outside.
 fn bounded_fraction(fraction: f64) -> f64 {
     let bounded = if fraction.is_nan() {
@@ -1041,6 +1061,15 @@ mod tests {
                 assert_eq!(case.tolerance.load(Ordering::SeqCst), 2);
             }
         });
+    }
+
+    #[test]
+    fn the_timer_slack_is_held_to_its_bound() {
+        assert_eq!(
+            super::bounded_timer_slack(u32::MAX),
+            super::TIMER_SLACK_US_MOST
+        );
+        assert_eq!(super::bounded_timer_slack(50), 50);
     }
 
     #[test]

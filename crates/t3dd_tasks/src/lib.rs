@@ -50,8 +50,9 @@ pub use graph::{
     SuspendedSystem, TaskFault, VersionBase, WorkPlan, codes as graph_codes,
 };
 pub use job::{
-    JOB_SLOTS_MAX, JOB_SLOTS_MIN, JOB_SLOTS_PER_PARTICIPANT, JobConfig, JobHandle, JobRunner,
-    JobSpawner, JobStatus, JobTraits, SteppedJob, SteppedJobState,
+    JOB_SLOTS_LEAST, JOB_SLOTS_MAX, JOB_SLOTS_MIN, JOB_SLOTS_PER_PARTICIPANT, JobConfig, JobHandle,
+    JobRunner, JobSpawner, JobStatus, JobTraits, PAUSE_AT_THERMAL_LEAST, STEP_OVERRUNS_LEAST,
+    STEP_OVERRUNS_MOST, SteppedJob, SteppedJobState,
 };
 pub use lane::{Lane, LaneClosed, LaneConfig, LaneReading, LaneSpec, MAX_LANES_MOST};
 pub use local::WorkerLocal;
@@ -73,6 +74,6 @@ pub use threads::{
     NoThreads, PinState, ThreadKind, ThreadProvider, ThreadRecord, ThreadState,
 };
 pub use timer::{
-    MAX_TIMERS_MOST, TOLERANCE_FRACTION_MOST, TimerConfig, TimerHandle, TimerReading, TimerSpec,
-    TimerStatus,
+    MAX_TIMERS_MOST, TIMER_SLACK_US_MOST, TOLERANCE_FRACTION_MOST, TimerConfig, TimerHandle,
+    TimerReading, TimerSpec, TimerStatus,
 };

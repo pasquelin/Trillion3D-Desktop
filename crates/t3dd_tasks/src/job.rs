@@ -34,6 +34,58 @@ use crate::queue::{Band, Shelf, TOKEN_GENERATION_MASK, TaskRef, Token};
 pub const JOB_SLOTS_PER_PARTICIPANT: u32 = 16;
 /// ...and at least `JOB_SLOTS_MIN`.
 pub const JOB_SLOTS_MIN: u32 = 256;
+/// The fewest places of the jobs in steps `task.job_slots` may give (§9).
+pub const JOB_SLOTS_LEAST: u32 = 16;
+/// The fewest overruns in a row `task.step_overruns_before_demotion` may give (§9)...
+pub const STEP_OVERRUNS_LEAST: u32 = 1;
+/// ...and the most.
+pub const STEP_OVERRUNS_MOST: u32 = 1_000;
+/// The lowest `task.background.pause_at_thermal` (§9: `warm`, `hot`, `overheat`).
+pub const PAUSE_AT_THERMAL_LEAST: ThermalLevel = ThermalLevel::Warm;
+
+/// The settings of the jobs held to their bounds of §9, a value outside written to the
+/// journal (amendment 24 point 13).
+fn bounded(config: &JobConfig) -> JobConfig {
+    let mut held = *config;
+    if let Count::Set(slots) = config.job_slots {
+        let kept = slots.clamp(JOB_SLOTS_LEAST, JOB_SLOTS_MAX);
+        if kept != slots {
+            t3dd_journal::journal!(
+                warn,
+                "task",
+                "task.job_slots = {} is out of {} to {}: {} kept",
+                slots,
+                JOB_SLOTS_LEAST,
+                JOB_SLOTS_MAX,
+                kept
+            );
+        }
+        held.job_slots = Count::Set(kept);
+    }
+    let overruns = config.step_overruns_before_demotion;
+    held.step_overruns_before_demotion = overruns.clamp(STEP_OVERRUNS_LEAST, STEP_OVERRUNS_MOST);
+    if held.step_overruns_before_demotion != overruns {
+        t3dd_journal::journal!(
+            warn,
+            "task",
+            "task.step_overruns_before_demotion = {} is out of {} to {}: {} kept",
+            overruns,
+            STEP_OVERRUNS_LEAST,
+            STEP_OVERRUNS_MOST,
+            held.step_overruns_before_demotion
+        );
+    }
+    if config.pause_at_thermal < PAUSE_AT_THERMAL_LEAST {
+        t3dd_journal::journal!(
+            warn,
+            "task",
+            "task.background.pause_at_thermal = cool is not warm, hot nor overheat: warm kept"
+        );
+        held.pause_at_thermal = PAUSE_AT_THERMAL_LEAST;
+    }
+    held
+}
+
 /// The most places of each reserve of jobs: the bound of `task.job_slots` and of
 /// `job.max_running`.
 pub const JOB_SLOTS_MAX: u32 = 65_536;
@@ -563,6 +615,7 @@ impl JobTable {
     /// The reserves of `config`, for `participants` possible participants and `lanes` lanes.
     /// Off the frame: at start.
     pub(crate) fn new(config: &JobConfig, participants: usize, lanes: u32) -> Self {
+        let config = &bounded(config);
         let participants = u32::try_from(participants).unwrap_or(u32::MAX);
         let stepped = match config.job_slots {
             Count::Auto => participants
@@ -605,6 +658,7 @@ impl JobTable {
 
     /// The settings that move while it runs (`Scheduler::apply`).
     pub(crate) fn apply(shared: &Shared, config: &JobConfig) {
+        let config = &bounded(config);
         let table = &shared.jobs;
         table
             .respect_energy
@@ -1105,18 +1159,26 @@ impl JobRunner {
     }
 }
 
+/// What a refusal of `JobRunner::spawn` says: one message per cause (amendment 24 point 13).
+fn refusal(error: &TaskError) -> CommandError {
+    let message = match error {
+        TaskError::Stopping => {
+            t3dd_base::message!("the scheduler refused the job: it stops")
+        }
+        _ => t3dd_base::message!(
+            "the scheduler refused the job: the reserve of the jobs of the commands is full"
+        ),
+    };
+    CommandError::new(error.code(), message)
+}
+
 impl BackgroundRunner for JobRunner {
     fn spawn(&self, job: JobTask) -> Result<(), Box<SpawnRefused>> {
         let shared = &self.shared;
         let refuse = |task: JobTask, error: TaskError| {
             Box::new(SpawnRefused {
                 task,
-                error: CommandError::new(
-                    error.code(),
-                    t3dd_base::message!(
-                        "the scheduler refused the job: its reserve is full or it stops"
-                    ),
-                ),
+                error: refusal(&error),
             })
         };
         if shared.stopping.load(Ordering::Acquire) {
@@ -1414,5 +1476,62 @@ mod tests {
                 "a place stays paused after the lift"
             );
         });
+    }
+}
+
+#[cfg(test)]
+mod bound_tests {
+    use t3dd_topology::ThermalLevel;
+
+    use super::{
+        JOB_SLOTS_LEAST, JOB_SLOTS_MAX, JobConfig, PAUSE_AT_THERMAL_LEAST, STEP_OVERRUNS_LEAST,
+        STEP_OVERRUNS_MOST, bounded, refusal,
+    };
+    use crate::participant::{Count, TaskError};
+
+    #[test]
+    fn the_settings_of_the_jobs_are_held_to_their_bounds() {
+        let held = |config: JobConfig| bounded(&config);
+        let base = JobConfig::default();
+        let slots = |slots| JobConfig {
+            job_slots: Count::Set(slots),
+            ..base
+        };
+        assert_eq!(held(slots(1)).job_slots, Count::Set(JOB_SLOTS_LEAST));
+        assert_eq!(held(slots(u32::MAX)).job_slots, Count::Set(JOB_SLOTS_MAX));
+        assert_eq!(held(slots(64)).job_slots, Count::Set(64));
+        let overruns = |row| JobConfig {
+            step_overruns_before_demotion: row,
+            ..base
+        };
+        assert_eq!(
+            held(overruns(0)).step_overruns_before_demotion,
+            STEP_OVERRUNS_LEAST
+        );
+        assert_eq!(
+            held(overruns(5_000)).step_overruns_before_demotion,
+            STEP_OVERRUNS_MOST
+        );
+        let thermal = |level| JobConfig {
+            pause_at_thermal: level,
+            ..base
+        };
+        assert_eq!(
+            held(thermal(ThermalLevel::Cool)).pause_at_thermal,
+            PAUSE_AT_THERMAL_LEAST
+        );
+        assert_eq!(
+            held(thermal(ThermalLevel::Overheat)).pause_at_thermal,
+            ThermalLevel::Overheat
+        );
+    }
+
+    #[test]
+    fn a_refused_job_says_its_cause() {
+        let stops = refusal(&TaskError::Stopping).to_string();
+        let full = refusal(&TaskError::JobTableFull).to_string();
+        assert!(stops.contains("it stops"), "{stops}");
+        assert!(full.contains("is full"), "{full}");
+        assert_ne!(stops, full);
     }
 }

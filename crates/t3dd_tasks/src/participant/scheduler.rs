@@ -405,7 +405,9 @@ fn creation_rules(config: &SchedulerConfig) -> CreationRules {
         stack_bytes_dedicated: config.stack_bytes_dedicated,
         stack_bytes: [config.stack_bytes_frame, config.stack_bytes_service],
         inbox_slots: config.attached_inbox_slots,
-        service_timer_slack_us: config.timers.service_timer_slack_us,
+        service_timer_slack_us: crate::timer::bounded_timer_slack(
+            config.timers.service_timer_slack_us,
+        ),
     }
 }
 

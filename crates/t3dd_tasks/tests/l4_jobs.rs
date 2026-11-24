@@ -550,13 +550,18 @@ fn overflowed_token_comes_back() {
 fn the_reserve_of_the_jobs_refuses_when_full() {
     within(|| {
         let mut config = workers(0, 1);
+        // Below its bound of §9: held to it (amendment 24 point 13).
         config.jobs.job_slots = Count::Set(2);
         let scheduler = Scheduler::start(&config, &one_level(4))?;
+        assert_eq!(
+            scheduler.status().jobs.stepped_places,
+            t3dd_tasks::JOB_SLOTS_LEAST
+        );
         let spawner = scheduler.job_spawner();
         let release = Arc::new(AtomicBool::new(false));
         let _released = Released(Arc::clone(&release));
         let busy = hold(&scheduler, Band::Service, &release)?;
-        for _ in 0..2 {
+        for _ in 0..t3dd_tasks::JOB_SLOTS_LEAST {
             spawner.spawn_job(steps(1).0, traits(JobPriority::Normal))?;
         }
         assert_eq!(

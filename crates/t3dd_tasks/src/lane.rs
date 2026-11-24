@@ -448,6 +448,28 @@ pub(crate) fn drain<A: Atomics, O: LaneOps>(words: &LaneWords<'_, A>, ops: &O) -
     }
 }
 
+/// The bit of the case taken out of the mask of the lanes that wait, a barrier, then the stop
+/// of the case read again — whatever its generation: the bit is the case's, and a lane opened
+/// again in it since may have stopped — and the bit put back if it is (amendment 24 points 12
+/// and 13). Either a new stop sets its bit after this clears it, or this read sees that stop.
+pub(crate) fn clear_stop_bit<A: Atomics>(words: &LaneWords<'_, A>, ops: &impl LaneOps) {
+    ops.note_stopped(false);
+    A::fence(Ordering::SeqCst);
+    if places_of(words.stopped.load(Ordering::SeqCst)) == STOPPED_HEAD {
+        ops.note_stopped(true);
+    }
+}
+
+/// A bit of the mask seen for the lane of `words` that is not stopped: cleared by the one rule
+/// of the bit (`clear_stop_bit`). Whether it was such a bit.
+pub(crate) fn forget_stale_bit<A: Atomics>(words: &LaneWords<'_, A>, ops: &impl LaneOps) -> bool {
+    if words.is_stopped() {
+        return false;
+    }
+    clear_stop_bit(words, ops);
+    true
+}
+
 /// A head stopped goes on: the one exchange that wins — on the stop of this generation only —
 /// takes it out of the lanes that wait. Its bit cleared, the stop is read again: stopped anew
 /// meanwhile (a drain that ran the head and stopped on the next), the bit is put back
@@ -466,13 +488,7 @@ pub(crate) fn resume_stopped<A: Atomics>(words: &LaneWords<'_, A>, ops: &impl La
     {
         return false;
     }
-    ops.note_stopped(false);
-    A::fence(Ordering::SeqCst);
-    // Stopped in any generation: the bit is the case's, and the lane opened again in it since
-    // may have stopped (amendment 24 point 12).
-    if places_of(words.stopped.load(Ordering::SeqCst)) == STOPPED_HEAD {
-        ops.note_stopped(true);
-    }
+    clear_stop_bit(words, ops);
     words.waiting.fetch_sub(1, Ordering::SeqCst);
     true
 }
@@ -686,14 +702,16 @@ pub(crate) fn runs_closed(shared: &Shared) {
             };
             let generation = case.word.load(Ordering::Acquire) >> PHASE_BITS;
             let words = case.words(&table.waiting, generation);
-            if !words.is_stopped() {
-                // A bit left for a lane no longer stopped (amendment 24 point 12): cleared, a
-                // barrier, the stop read again, the bit put back if the lane stopped meanwhile.
-                table.stopped.remove(index, Ordering::SeqCst);
-                core::sync::atomic::fence(Ordering::SeqCst);
-                if words.is_stopped() {
-                    table.stopped.insert(index, Ordering::SeqCst);
-                }
+            let bit = EngineLane {
+                shared,
+                case,
+                index: u32::try_from(index).unwrap_or(u32::MAX),
+                generation,
+                queue: None,
+                ctx: None,
+            };
+            // A bit left for a lane no longer stopped (amendment 24 points 12 and 13).
+            if forget_stale_bit(&words, &bit) {
                 return true;
             }
             if !crate::graph::run_closed(shared, head_ticket(case)) {
@@ -931,8 +949,8 @@ mod tests {
     use loom::thread;
 
     use super::{
-        DrainEnd, LaneOps, LaneWords, RUNNING_HEAD, STOPPED_HEAD, drain, give_place_back,
-        leave_place, places_word, resume_stopped, start_drain,
+        DrainEnd, LaneOps, LaneWords, RUNNING_HEAD, STOPPED_HEAD, drain, forget_stale_bit,
+        give_place_back, leave_place, places_word, resume_stopped, start_drain,
     };
     use crate::atomics::{Explored, checker};
 
@@ -1291,6 +1309,36 @@ mod tests {
             assert!(
                 lane.marked.load(Ordering::SeqCst),
                 "the lane opened again left the mask of the lanes that wait"
+            );
+            assert_eq!(lane.waiting.load(Ordering::SeqCst), 1);
+        });
+    }
+
+    /// The close of a run visits a bit left for a lane no longer stopped, as the lane closes,
+    /// its case opens again and the new lane stops (amendment 24 point 13): the bit of the new
+    /// lane is never taken away.
+    #[test]
+    fn lane_stale_bit_never_takes_the_bit_of_the_new_lane() {
+        checker().check(|| {
+            let lane = Arc::new(ModelLane::new(1, &[], false));
+            // Generation 1, not stopped, its bit left set.
+            lane.marked.store(true, Ordering::SeqCst);
+            let visit = {
+                let lane = Arc::clone(&lane);
+                thread::spawn(move || forget_stale_bit(&lane.words_of(1), lane.as_ref()))
+            };
+            // Closed, opened again in generation 2, which stops: its stop, a barrier, its bit.
+            lane.stopped
+                .swap(places_word(2, RUNNING_HEAD), Ordering::SeqCst);
+            lane.stopped
+                .store(places_word(2, STOPPED_HEAD), Ordering::SeqCst);
+            loom::sync::atomic::fence(Ordering::SeqCst);
+            lane.note_stopped(true);
+            lane.waiting.fetch_add(1, Ordering::SeqCst);
+            assert!(visit.join().is_ok());
+            assert!(
+                lane.marked.load(Ordering::SeqCst),
+                "the bit of the lane opened again was taken away"
             );
             assert_eq!(lane.waiting.load(Ordering::SeqCst), 1);
         });
