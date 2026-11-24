@@ -609,7 +609,9 @@ pub static USER_SET: SettingSetDecl = SettingSetDecl {
 /// The declaration of `setting.user.follow_platform`, by which the registry knows it without
 /// a name.
 pub(crate) fn follow_platform_decl() -> &'static SettingDecl {
-    &USER_SETTINGS[0]
+    // Through the static, the address the registry holds: two uses of a `const` slice are not
+    // promised the same address.
+    &USER_SET.settings[0]
 }
 
 /// A field of a set, as an object: what lets one `match` serve every way of reaching a field

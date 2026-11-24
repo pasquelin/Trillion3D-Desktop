@@ -539,10 +539,9 @@ fn pointer_escaped(name: &str) -> String {
 }
 
 /// The first sentence of a documentation: up to its first full stop followed by a space or
-/// the end, or its first line.
+/// the end, or the whole text without one, its spaces folded.
 fn first_sentence(doc: &str) -> String {
     let doc = doc.trim();
-    let line = doc.lines().next().unwrap_or_default();
     let mut end = doc.len();
     for (at, _) in doc.match_indices('.') {
         let next = doc[at + 1..].chars().next();
@@ -551,12 +550,7 @@ fn first_sentence(doc: &str) -> String {
             break;
         }
     }
-    let sentence = doc[..end].split_whitespace().collect::<Vec<_>>().join(" ");
-    if sentence.is_empty() {
-        line.to_owned()
-    } else {
-        sentence
-    }
+    doc[..end].split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 // ----- the page of the manual --------------------------------------------------------------

@@ -186,11 +186,8 @@ impl SettingsRegistry {
         {
             self.refresh_own();
         }
-        if let Some(number) = version
-            .as_ref()
-            .map(SettingsVersion::number)
-            .or(self.pass.number)
-        {
+        // The number of the pass: reserved by its first write, or by `publish`.
+        if let Some(number) = self.pass.number {
             for event in &mut out.events {
                 event.version = number;
             }
