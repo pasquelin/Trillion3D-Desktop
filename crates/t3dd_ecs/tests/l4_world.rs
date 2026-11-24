@@ -1,0 +1,18 @@
+//! The tests of the lot L4 of `docs/design/ecs.md` (§12): the versions and the marks of the
+//! changes, the step and `written_in`, the structure log, the queries and their walks, the
+//! groups, the rows changed, and the observers that change nothing.
+
+#[path = "l4_world/support.rs"]
+mod support;
+
+#[path = "l4_world/step.rs"]
+mod step;
+
+#[path = "l4_world/marks.rs"]
+mod marks;
+
+#[path = "l4_world/queries.rs"]
+mod queries;
+
+#[path = "l4_world/observers.rs"]
+mod observers;
