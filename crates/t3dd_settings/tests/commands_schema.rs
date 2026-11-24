@@ -703,7 +703,7 @@ fn toml_as_json(text: &str) -> Option<Value> {
 /// The files of settings of the repository, read: those git follows under a folder
 /// `settings/` (the files of a project), `.toml` or `.json`, whose root names the format. A
 /// file that is not TOML or JSON is no file of settings: left aside, never a panic.
-fn shipped_files(folder: &std::path::Path, out: &mut Vec<(std::path::PathBuf, Value)>) {
+fn shipped_files(folder: &std::path::Path, out: &mut Vec<(String, Value)>) {
     let listed = std::process::Command::new("git")
         .arg("-C")
         .arg(folder)
@@ -740,7 +740,7 @@ fn shipped_files(folder: &std::path::Path, out: &mut Vec<(std::path::PathBuf, Va
         if let Some(document) = document
             && document.get("format") == Some(&json!(FORMAT))
         {
-            out.push((path, document));
+            out.push((path.display().to_string(), document));
         }
     }
 }
@@ -865,11 +865,7 @@ fn schema_file_validates_all_shipped_files() {
         Err(error) => panic!("the file of the player is JSON: {error}"),
     }
     // Every file of settings the repository ships.
-    let mut shipped = Vec::new();
-    shipped_files(&repository(), &mut shipped);
-    for (path, document) in shipped {
-        written.push((path.display().to_string(), document));
-    }
+    shipped_files(&repository(), &mut written);
     for (what, document) in &written {
         let errors: Vec<String> = validator
             .iter_errors(document)

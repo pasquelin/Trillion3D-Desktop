@@ -57,8 +57,9 @@ format = "t3dd.settings.v1"
 ```
 
 A file the engine writes starts with a comment that names the schema of the settings: a TOML
-editor that reads that line colours, completes and checks the file as you type. An unknown name, or a value of the wrong kind or out of its bounds, is reported with its line
-and column; with `setting.strict_files` on (in the CI), it stops the start.
+editor that reads that line colours, completes and checks the file as you type. An unknown
+name, or a value of the wrong kind or out of its bounds, is reported with its line and column;
+with `setting.strict_files` on (in the CI), it stops the start.
 
 The player's file is JSON, so that a shipped game does not carry a TOML reader. It is written
 back whole, one key per line. An entry the engine did not apply (an unknown name, a refused

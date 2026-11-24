@@ -90,9 +90,12 @@ fn file_settings(registry: &SettingsRegistry) -> t3dd_settings::commands::FileSe
     }
 }
 
+/// Nanoseconds in a millisecond, for the delays the settings give in milliseconds.
+const NS_PER_MS: u64 = 1_000_000;
+
 /// `setting.user_save_delay_ms` of `registry`, in nanoseconds.
 fn save_delay(registry: &SettingsRegistry) -> u64 {
-    u64::from(file_settings(registry).user_save_delay_ms) * 1_000_000
+    u64::from(file_settings(registry).user_save_delay_ms) * NS_PER_MS
 }
 
 /// The set of the tests.
@@ -1264,7 +1267,7 @@ fn failed_save_waits_the_delay() {
     let generation = service.user_generation(Some(profile("player")));
     // The write fails at a later lot, past the first delay.
     let delay = save_delay(service.registry());
-    let failed = delay + 100 * 1_000_000;
+    let failed = delay + 100 * NS_PER_MS;
     service.begin_lot(Nanos(failed), &commands);
     service.user_saved(Some(profile("player")), generation, false);
     let [save] = *service.user_saves() else {
@@ -1375,7 +1378,7 @@ fn s1_applies_facts_and_answers() {
 fn a_fact_that_settles_is_due() {
     // A fact that gives means back waits `setting.fact_settle_ms` before it applies.
     let registry = registry(FactSet::new().with("cpu.available_total", FactValue::Unsigned(4)));
-    let settle = u64::from(registry.registry_settings().fact_settle_ms) * 1_000_000;
+    let settle = u64::from(registry.registry_settings().fact_settle_ms) * NS_PER_MS;
     let (mut service, commands) = service_of(registry);
     let more = FactSet::new().with("cpu.available_total", FactValue::Unsigned(8));
     assert!(service.push(SettingsEntry::Facts(more)).is_ok());
@@ -1590,7 +1593,7 @@ fn context_writes(writes: usize) -> u64 {
         let mut entries = vec![write(
             demo_ref(5),
             Address::Common,
-            SettingValue::Text(Box::from(format!("title {round}").as_str())),
+            SettingValue::Text(format!("title {round}").into_boxed_str()),
         )];
         for at in 0..writes {
             entries.push(write(

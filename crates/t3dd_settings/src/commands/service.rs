@@ -266,10 +266,8 @@ impl SettingsService {
         self.take_posed();
         self.take_waits();
         if was_open && let Some(topic) = self.listened.changed {
-            for at in 0..self.out.events.len() {
-                let place = self.out.events[at].target;
-                let word = place_word(&mut self.last_place, place);
-                let event = &self.out.events[at];
+            for event in &self.out.events {
+                let word = place_word(&mut self.last_place, event.target);
                 let track = match event.target {
                     Some(PublishTarget::Track(track)) => track,
                     _ => MAIN_TRACK,

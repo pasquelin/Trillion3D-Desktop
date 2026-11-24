@@ -182,10 +182,7 @@ impl SettingsRegistry {
         let (now, subscribed) = (self.pass.now, self.pass.subscribed);
         // Values imposed or released since the last entry apply first, under their own cause:
         // never under the call of an entry that does not touch them.
-        if self.dirty {
-            self.drain(Cause::Imposed, 0, subscribed, out);
-            self.dirty = false;
-        }
+        self.drain_imposed(out);
         let mut outcome = match entry {
             SettingsEntry::Write(request) => {
                 ReplyOutcome::Written(self.apply_write(request, invocation, subscribed, out))
@@ -237,11 +234,7 @@ impl SettingsRegistry {
             return None;
         }
         // Values imposed or released after the last entry go in this version, at their step.
-        if self.dirty {
-            let subscribed = self.pass.subscribed;
-            self.drain(Cause::Imposed, 0, subscribed, out);
-            self.dirty = false;
-        }
+        self.drain_imposed(out);
         let version = self.publish(out);
         out.released_values.append(&mut self.leaving);
         // A step given by an authority dates only the buffer of this pass: the next change
@@ -294,6 +287,16 @@ impl SettingsRegistry {
     /// Whether values imposed or released by an authority wait for a pass.
     pub(crate) fn has_imposed_work(&self) -> bool {
         self.dirty
+    }
+
+    /// Applies, in the open pass, the values imposed or released since the last drain, under
+    /// their own cause and without invocation.
+    fn drain_imposed(&mut self, out: &mut VersionOut) {
+        if self.dirty {
+            let subscribed = self.pass.subscribed;
+            self.drain(Cause::Imposed, 0, subscribed, out);
+            self.dirty = false;
+        }
     }
 
     /// The number of the version of the pass, reserved at its first use.
@@ -724,11 +727,10 @@ impl SettingsRegistry {
                 .iter()
                 .find(|pending| pending.key == key && pending.ctx == ctx);
             let target = self.effect_for(key, ctx, Some(after.position));
-            match (wait_after(target, held, &after.value), held) {
-                (WaitAfter::Runs | WaitAfter::Ends | WaitAfter::Back, _) => Some(None),
-                (WaitAfter::Keeps, Some(held)) => Some(Some((held.target, held.running.clone()))),
-                (WaitAfter::Keeps, None) => Some(None),
-                (WaitAfter::Begins(target), _) => now.map(|now| Some((target, now.value.clone()))),
+            match wait_after(target, held, &after.value) {
+                WaitAfter::Runs | WaitAfter::Ends | WaitAfter::Back => Some(None),
+                WaitAfter::Keeps => Some(held.map(|held| (held.target, held.running.clone()))),
+                WaitAfter::Begins(target) => now.map(|now| Some((target, now.value.clone()))),
             }
         } else {
             None
@@ -1851,10 +1853,10 @@ impl SettingsRegistry {
             held.and_then(|at| self.pending.get(at)),
             &after.value,
         );
-        let place = self.context(ctx).map(Context::target);
         match (decided, held) {
             (WaitAfter::Ends | WaitAfter::Back, Some(at)) => {
                 let pending = self.pending.swap_remove(at);
+                let place = self.target_of(ctx);
                 self.pass.waits.push((key, place, false, pending.target));
                 release(pending.running, out);
                 release(previous, out);
@@ -1863,6 +1865,7 @@ impl SettingsRegistry {
                 }
             }
             (WaitAfter::Begins(target), _) => {
+                let place = self.target_of(ctx);
                 self.pass.waits.push((key, place, true, target));
                 self.pending.push(Pending {
                     key,

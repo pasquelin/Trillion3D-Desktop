@@ -128,24 +128,23 @@ impl<'i> ValueReader<'i> {
         SettingKind::of_field(field)
     }
 
-    /// The refusal of the value just read for the setting per key `key` when it lies out of
-    /// the bounds of its list, at `span`; `None` within them.
+    /// The refusal of the value just read for the setting per key `key`, declared by `decl`
+    /// in `set` and holding `kind`, when it lies out of the bounds of its list, at `span`;
+    /// `None` within them.
     fn keyed_bounds(
         &mut self,
-        set: &'static SettingSetDecl,
-        key: SettingKey,
+        (set, key, decl): (&'static SettingSetDecl, SettingKey, &'static SettingDecl),
+        kind: Option<SettingKind>,
         span: TextSpan,
         item: &'static TypeDesc,
     ) -> Option<ValueError> {
         let field = self.field_desc(key)?;
         let range = field.range?;
-        let (_, _, decl) = self.locate(key)?;
         let mut list: &dyn Reflect = self.set_of(set)?;
         for rank in decl.path {
             list = list.field(usize::try_from(*rank).ok()?)?;
         }
         let error = t3dd_reflect::check_bounds(field, list).err()?;
-        let kind = self.kind(key);
         Some(value_error(
             &ReadError {
                 error,
@@ -270,7 +269,7 @@ impl<'i> ValueReader<'i> {
         // The bounds of a setting per key lie on its list of keys, never on the item read
         // alone: the list is checked whole, the other keys at their defaults.
         if slot.is_some()
-            && let Some(error) = self.keyed_bounds(set, key, syntax.span, root_desc)
+            && let Some(error) = self.keyed_bounds((set, key, decl), kind, span, root_desc)
         {
             errors.push(error);
             return None;
