@@ -456,7 +456,7 @@ pub(crate) fn export_script(
         text: script.to_text(),
     }));
     envelope.result = Some(Box::new(crate::commands::NoResult::default()));
-    registry.start_job(&mut envelope, &WRITE_TEXT, 0);
+    registry.start_job(&mut envelope, &WRITE_TEXT);
     if let Some(error) = envelope.error {
         return Err(error);
     }

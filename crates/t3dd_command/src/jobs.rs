@@ -560,19 +560,33 @@ pub enum WaitOn {
     Prepared(PreparedWait),
 }
 
-/// What node S2 tells the caller waiting for a prepared command, read without a lock: the
-/// job once started, or that the call ended without one. Shared by the call and the wait
-/// only; the last of the two to go frees it, off every frame.
+/// What node S2 and the caller waiting for a prepared command tell each other, without a
+/// lock: one word, changed by compare-and-swap only, so that the deadline, the start of the job
+/// and the end of the call are each decided once, in one order. Shared by the call and the
+/// wait only: the last of the two to let go frees it, the call's end at node S2 included.
 #[derive(Clone, Debug)]
-pub struct PreparedWait(std::sync::Arc<PreparedWaitWords>);
+pub struct PreparedWait(std::sync::Arc<PreparedWaitWord>);
 
-/// The words of a wait on a prepared command.
+/// The word of a wait on a prepared command: `WAIT_PENDING`, `WAIT_ANSWERED`, `WAIT_OVER`,
+/// or the wake word of its job (`wake_of`), which is never one of those (its generation, in
+/// the high half, is never 0).
 #[derive(Debug, Default)]
-struct PreparedWaitWords {
-    /// The wake word of its job (`wake_of`), 0 before it starts.
-    job: AtomicU64,
-    /// The call ended: its final envelope is out.
-    over: AtomicBool,
+struct PreparedWaitWord(AtomicU64);
+
+/// No job started, the deadline not passed.
+const WAIT_PENDING: u64 = 0;
+/// The deadline was answered by `pending`: the caller waits no more.
+const WAIT_ANSWERED: u64 = 1;
+/// The call ended: its final envelope goes out.
+const WAIT_OVER: u64 = 2;
+
+/// What the deadline of a wait on a prepared command answers.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum AtDeadline {
+    /// `pending`, with the job once one started.
+    Pending(Option<JobId>),
+    /// Nothing: the call ended, its final envelope is the answer.
+    Nothing,
 }
 
 impl PartialEq for PreparedWait {
@@ -590,27 +604,56 @@ impl PreparedWait {
         Self(std::sync::Arc::default())
     }
 
-    /// Its job started: the wait follows it. Told before the job can run.
-    pub(crate) fn started(&self, job: JobId) {
-        self.0.job.store(wake_of(job).0, Ordering::Release);
+    /// Its job starts, before it can run: `true` when the caller still waits (it follows the
+    /// job from now); `false` when its deadline was answered already, without the job (the
+    /// caller is then told the job by a second `pending`).
+    pub(crate) fn started(&self, job: JobId) -> bool {
+        self.0
+            .0
+            .compare_exchange(
+                WAIT_PENDING,
+                wake_of(job).0,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
     }
 
-    /// The call ended; its final envelope goes out after this.
+    /// The call ended; its final envelope goes out after this. A deadline not answered by
+    /// now is never answered.
     pub(crate) fn finished(&self) {
-        self.0.over.store(true, Ordering::Release);
+        self.0.0.store(WAIT_OVER, Ordering::Release);
     }
 
-    /// The job, once started.
-    fn job(&self) -> Option<JobId> {
-        match self.0.job.load(Ordering::Acquire) {
-            0 => None,
-            word => job_of(StorageWake(word)),
+    /// Whether the caller still waits on the call: it did not end, and its job, when one
+    /// started, is not over (`job_over` says).
+    fn waits(&self, job_over: impl Fn(JobId) -> bool) -> bool {
+        match self.0.0.load(Ordering::Acquire) {
+            WAIT_PENDING => true,
+            WAIT_ANSWERED | WAIT_OVER => false,
+            word => job_of(StorageWake(word)).is_some_and(|job| !job_over(job)),
         }
     }
 
-    /// Whether the call ended.
-    fn is_over(&self) -> bool {
-        self.0.over.load(Ordering::Acquire)
+    /// The deadline passed: decided once, against the start of the job and the end of the
+    /// call, so that no `pending` ever follows the final answer.
+    pub(crate) fn at_deadline(&self) -> AtDeadline {
+        let mut word = self.0.0.load(Ordering::Acquire);
+        loop {
+            if word == WAIT_ANSWERED || word == WAIT_OVER {
+                return AtDeadline::Nothing;
+            }
+            match self.0.0.compare_exchange_weak(
+                word,
+                WAIT_ANSWERED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) if word == WAIT_PENDING => return AtDeadline::Pending(None),
+                Ok(_) => return AtDeadline::Pending(job_of(StorageWake(word))),
+                Err(now) => word = now,
+            }
+        }
     }
 }
 
@@ -844,12 +887,7 @@ pub struct Checkpoint {
 
 impl Registry {
     /// Starts the job of a call: `pending` and its id, or, when nothing runs jobs, a failure.
-    pub(crate) fn start_job(
-        &self,
-        envelope: &mut Envelope,
-        decl: &'static CommandDecl,
-        _wait_ms: u32,
-    ) {
+    pub(crate) fn start_job(&self, envelope: &mut Envelope, decl: &'static CommandDecl) {
         let resumed = (0, Vec::new());
         self.start_job_from(envelope, decl, resumed);
     }
@@ -941,12 +979,23 @@ impl Registry {
             // What its preparation warned of goes with its final answer too.
             job_envelope.warnings = envelope.warnings.clone();
             // A caller waiting on the invocation follows the job from now, before it can run.
+            // Its deadline answered already, without the job: a second `pending` tells it the
+            // job, sent before the job can end, never after its final answer.
             if let Some(wait) = job_envelope
                 .prepared
                 .as_ref()
                 .and_then(|prepared| prepared.wait.as_ref())
+                && !wait.started(id)
             {
-                wait.started(id);
+                let mut told = Box::new(Envelope::new(
+                    envelope.invocation,
+                    envelope.track,
+                    envelope.origin,
+                    envelope.author,
+                ));
+                told.command = envelope.command;
+                told.job = Some(id);
+                self.deliver(told);
             }
         }
         let mut storage = Box::new(StorageLog::new(wake_of(id)));
@@ -1343,7 +1392,7 @@ impl Registry {
     pub(crate) fn continue_as_job(&self, envelope: &mut Envelope, decl: &'static CommandDecl) {
         envelope.result = decl.result.default_value.map(|make| make());
         envelope.warnings = Warnings::default();
-        self.start_job(envelope, decl, 0);
+        self.start_job(envelope, decl);
     }
 
     fn finish_job(&self, slot: &JobSlot, mut task: JobTask, state: JobState) {
@@ -1374,7 +1423,7 @@ impl Registry {
         // The dry run of a prepared command answers its plan; what its preparation handed on
         // goes now, never kept in an envelope waiting to be read.
         task.envelope.settle_dry_run();
-        task.envelope.prepared = None;
+        task.envelope.release_prepared();
         slot.progress.store(PERMILLE_DONE, Ordering::Release);
         self.keep_job_error(slot, &task.envelope);
         if task.control.answers_pending && state == JobState::Finished {
@@ -2560,24 +2609,21 @@ impl Registry {
                     false
                 }
                 WaitOn::Prepared(wait) => {
-                    if wait.is_over() {
-                        // Its final envelope is the one answer.
-                        return false;
-                    }
-                    let job = wait.job();
-                    let job_over = job.is_some_and(|job| {
-                        self.job_info(job).is_none_or(|info| info.state.is_over())
-                    });
-                    if job_over {
+                    // Over, its final envelope is the one answer.
+                    if !wait.waits(|job| self.job_info(job).is_none_or(|info| info.state.is_over()))
+                    {
                         return false;
                     }
                     if !late {
                         return true;
                     }
-                    // `pending`, with its job only once one started.
-                    let mut envelope = answer(waiting.invocation, Status::Pending);
-                    envelope.job = job;
-                    answered.push(envelope);
+                    // `pending`, with its job only once one started; nothing once the call
+                    // ended meanwhile.
+                    if let AtDeadline::Pending(job) = wait.at_deadline() {
+                        let mut envelope = answer(waiting.invocation, Status::Pending);
+                        envelope.job = job;
+                        answered.push(envelope);
+                    }
                     false
                 }
                 WaitOn::Events {

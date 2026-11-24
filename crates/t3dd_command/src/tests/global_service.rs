@@ -1216,6 +1216,23 @@ fn deadline_before_the_job_starts_names_no_job() -> Outcome {
     assert_eq!(pending.status, Status::Pending);
     // No number of a job that does not exist: `job.status` and `job.cancel` are never fooled.
     assert_eq!(pending.job, None, "{pending:?}");
+    drain(&host.registry);
+    // The tool comes back: its job starts after the deadline, and a second `pending` tells
+    // the caller the job.
+    host.runner.run_once(&host.registry);
+    host.lot();
+    let out = drain(&host.registry);
+    let told = answer_of(&out, call)?;
+    assert_eq!(told.status, Status::Pending, "{told:?}");
+    let job = told.job.ok_or("the job, told")?;
+    // Then the end, which the job tells as `job.wait` and `job.status` read it.
+    host.runner.run_once(&host.registry);
+    host.lot();
+    let done = answer_of(&drain(&host.registry), call)?.status;
+    assert_eq!(done, Status::Done);
+    assert_eq!(host.registry.job_report(job).state, "finished");
+    // Never a `pending` after the final answer.
+    assert!(host.registry.service_waits(&mut host.source).is_empty());
     Ok(())
 }
 
@@ -1242,8 +1259,9 @@ fn refused_at_the_gate_leaves_no_wait() -> Outcome {
     // Its place among the waits is free for the next call that waits.
     host.lot();
     let request = CallRequest::json("gi.save", "{\"value\":3}").wait(60_000);
-    queued(host.registry.call(&mut host.source, request))?;
+    let third = queued(host.registry.call(&mut host.source, request))?;
     assert_eq!(host.source.waits.len(), 1);
+    assert_eq!(host.source.waits[0].invocation, third);
     Ok(())
 }
 
@@ -1317,5 +1335,122 @@ fn handed_state_released_when_the_job_cannot_start() -> Outcome {
         answer_of(&drain(&host.registry), call)?.status,
         Status::Failed
     );
+    Ok(())
+}
+
+/// A job of test: the word of its handle in a wait.
+fn some_job() -> crate::ids::JobId {
+    crate::ids::JobId::from_raw(t3dd_base::RawHandle::new(3, core::num::NonZeroU32::MIN))
+}
+
+#[test]
+fn wait_on_a_prepared_command_decides_each_change_once() {
+    use crate::jobs::{AtDeadline, PreparedWait};
+    // The call ends before the deadline: nothing at the deadline.
+    let wait = PreparedWait::new();
+    wait.finished();
+    assert_eq!(wait.at_deadline(), AtDeadline::Nothing);
+    // The deadline before the job: `pending` without a job, then the start says it came late.
+    let wait = PreparedWait::new();
+    assert_eq!(wait.at_deadline(), AtDeadline::Pending(None));
+    assert!(!wait.started(some_job()));
+    assert_eq!(wait.at_deadline(), AtDeadline::Nothing);
+    // The job first: the deadline names it, once.
+    let wait = PreparedWait::new();
+    assert!(wait.started(some_job()));
+    assert_eq!(wait.at_deadline(), AtDeadline::Pending(Some(some_job())));
+    assert_eq!(wait.at_deadline(), AtDeadline::Nothing);
+    // The job, then the end: nothing at the deadline.
+    let wait = PreparedWait::new();
+    assert!(wait.started(some_job()));
+    wait.finished();
+    assert_eq!(wait.at_deadline(), AtDeadline::Nothing);
+}
+
+#[test]
+fn deadline_racing_the_end_never_answers_after_it() -> Outcome {
+    use crate::jobs::{AtDeadline, PreparedWait};
+    use core::sync::atomic::{AtomicBool, Ordering};
+    // Node S2 ends the call (its final envelope goes out after), while the caller's deadline
+    // passes, on two threads, again and again: a `pending` decided once the final envelope
+    // was out would be one after the final answer.
+    const ROUNDS: usize = 2_000;
+    for _ in 0..ROUNDS {
+        let wait = PreparedWait::new();
+        let final_out = AtomicBool::new(false);
+        let (ended_before, decided) = std::thread::scope(|scope| {
+            let caller = scope.spawn(|| {
+                let ended_before = final_out.load(Ordering::SeqCst);
+                (ended_before, wait.at_deadline())
+            });
+            wait.finished();
+            final_out.store(true, Ordering::SeqCst);
+            caller.join()
+        })
+        .map_err(|_| "the caller's thread ends")?;
+        if let AtDeadline::Pending(job) = decided {
+            assert!(!ended_before, "a `pending` after the final answer");
+            assert_eq!(job, None);
+        }
+        // Whatever the order, once the call ended no later deadline answers.
+        assert_eq!(wait.at_deadline(), AtDeadline::Nothing);
+    }
+    Ok(())
+}
+
+/// An edit applied over two boundaries, recording its step at the first only.
+fn gi_slice_set(
+    _raw: &dyn Reflect,
+    _out: &mut dyn Reflect,
+    ctx: &mut EditCtx<'_>,
+) -> HandlerResult {
+    let world = world_of(ctx.world())?;
+    if world.value == 0 {
+        world.value = 1;
+        ctx.pushed(UndoRef {
+            document: DocumentId::from_raw(t3dd_base::RawHandle::new(
+                0,
+                core::num::NonZeroU32::MIN,
+            )),
+            step: crate::ids::StepNumber(3),
+        });
+        ctx.again();
+    }
+    Ok(Applied::Done)
+}
+
+static GI_SLICE_SET: CommandDecl = CommandDecl::new(
+    "gi.slice.set",
+    "Set the value over two boundaries.",
+    desc!(crate::commands::NoArgs),
+    desc!(crate::commands::NoResult),
+    Entry::Edit(gi_slice_set),
+)
+.examples(ONE)
+.plan(plan)
+.undo(crate::decl::UndoKind::Step);
+
+static GI_SLICE_SET_OF: CommandSet = CommandSet {
+    module: Some(ModuleName("gi")),
+    commands: &[&GI_SLICE_SET],
+    topics: &[],
+};
+
+#[test]
+fn step_of_a_first_run_at_a_boundary_is_said_by_the_answer() -> Outcome {
+    let registry = registry_with(&settings(), host(true), |builder| {
+        builder.add_set(&GI_SLICE_SET_OF)
+    })?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    source.set_grants(crate::endpoint::Grants::interface().grant_all());
+    let envelope = call_on_track(
+        &registry,
+        &mut track,
+        &mut source,
+        CallRequest::json("gi.slice.set", "{}"),
+    )?;
+    assert_eq!(envelope.status, Status::Done, "{envelope:?}");
+    assert!(envelope.undo.is_some(), "{envelope:?}");
     Ok(())
 }

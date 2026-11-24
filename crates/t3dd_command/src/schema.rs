@@ -51,29 +51,36 @@ pub fn schema_of(desc: &'static TypeDesc, style: SchemaStyle) -> Value {
 /// The schema of the arguments of `decl`: that of `schema_of`, its nested arguments as
 /// objects, and the `default` of each field that has one, read from the value a call starts
 /// from (a field it does not give keeps its value there). A field a call must give (its
-/// starting value is refused by its own bounds) has none, and no `default` contradicts the
-/// schema it is written in. A result has no default: it is not read from a call.
+/// starting value is refused by its own bounds) has none and is listed in `required`; no
+/// `default` contradicts the schema it is written in. A result has no default: it is not read
+/// from a call.
 pub fn args_schema_of(decl: &'static CommandDecl, style: SchemaStyle) -> Value {
     let mut schema = schema_of(decl.args, style);
     crate::batch::nested_args_in_schema(decl, &mut schema);
     if let Some(make) = decl.args.default_value
         && let Ok(starting) = serde_json::to_value(ValueToSerde(make().as_ref()))
     {
-        write_defaults(decl, &mut schema, &starting, &mut Vec::new());
+        // The whole starting value read once: the reader checks field by field, so each
+        // field it takes needs no reading of its own; only a refusal is probed field by
+        // field.
+        let whole = crate::gate::read_args(decl, &starting.to_string()).is_ok();
+        write_defaults(decl, &mut schema, &starting, &mut Vec::new(), whole);
     }
     schema
 }
 
 /// Writes, on each property of `schema`, the `default` its field takes from `starting`, the
 /// value written the way a call reads it; within the properties that are objects in turn.
-/// `path`: the names from the arguments to `schema`. A field whose starting value is absent
-/// (`null`: an optional value with none), of another type than its schema says, or refused
-/// by the reader of the gate when given alone (a field a call must give), has none.
+/// `path`: the names from the arguments to `schema`; `taken`: the reader took the whole
+/// starting value. A field whose starting value is absent (`null`: an optional value with
+/// none) or of another type than its schema says has no default; one refused by the reader of
+/// the gate when given alone has none either, and is listed in `required`: a call gives it.
 fn write_defaults(
     decl: &'static CommandDecl,
     schema: &mut Value,
     starting: &Value,
     path: &mut Vec<String>,
+    taken: bool,
 ) {
     if path.len() > SCHEMA_DEPTH_MAX {
         return;
@@ -84,19 +91,30 @@ fn write_defaults(
     ) else {
         return;
     };
+    let mut required = Vec::new();
     for (name, property) in properties.iter_mut() {
         let Some(value) = values.get(name).filter(|value| !value.is_null()) else {
             continue;
         };
         path.push(name.clone());
-        write_defaults(decl, property, value, path);
-        if of_its_type(property, value)
-            && read_alone(decl, path, value)
-            && let Value::Object(map) = property
-        {
-            map.insert("default".to_owned(), value.clone());
+        write_defaults(decl, property, value, path, taken);
+        // Of another type than its schema (a value the wire writes otherwise, as the
+        // arguments nested in a call): neither a default nor a field a call must give.
+        if of_its_type(property, value) {
+            if taken || read_alone(decl, path, value) {
+                if let Value::Object(map) = property {
+                    map.insert("default".to_owned(), value.clone());
+                }
+            } else {
+                required.push(Value::from(name.as_str()));
+            }
         }
         path.pop();
+    }
+    if !required.is_empty()
+        && let Value::Object(map) = schema
+    {
+        map.insert("required".to_owned(), Value::Array(required));
     }
 }
 
@@ -969,11 +987,59 @@ mod tests {
             }
         }
         assert!(checked > 0);
-        // A field a call must give has none: the name `command.call` calls.
+        // A field a call must give has none, and is listed in `required`: the name
+        // `command.call` calls.
         let call: Value = serde_json::from_slice(registry.describe("command.call")?)?;
-        let properties = &call["input_schema"]["properties"];
+        let input = &call["input_schema"];
+        let properties = &input["properties"];
         assert!(properties["name"].get("default").is_none(), "{call}");
         assert!(properties["args"].get("default").is_none(), "{call}");
+        // Its arguments may be left out: a call without them names a command without any.
+        assert_eq!(input["required"], json!(["name"]), "{call}");
+        Ok(())
+    }
+
+    /// Every object schema of `schema` that lists `required`, at any depth.
+    fn required_in<'s>(schema: &'s Value, out: &mut Vec<&'s Value>) {
+        match schema {
+            Value::Object(map) => {
+                if map.contains_key("required") && map.contains_key("properties") {
+                    out.push(schema);
+                }
+                for inner in map.values() {
+                    required_in(inner, out);
+                }
+            }
+            Value::Array(items) => {
+                for inner in items {
+                    required_in(inner, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn every_required_field_of_the_catalogue_is_one_a_call_must_give()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let registry = crate::tests::registry()?;
+        let mut listed = 0;
+        for decl in registry.decls() {
+            let described: Value = serde_json::from_slice(registry.describe(decl.name)?)?;
+            let mut found = Vec::new();
+            required_in(&described["input_schema"], &mut found);
+            for object in found {
+                for name in object["required"].as_array().into_iter().flatten() {
+                    let field = name.as_str().ok_or("a name")?;
+                    let property = &object["properties"][field];
+                    // Declared, and without a default a call could leave it to.
+                    assert!(property.is_object(), "{}: {object}", decl.name);
+                    assert!(property.get("default").is_none(), "{}: {object}", decl.name);
+                    listed += 1;
+                }
+            }
+        }
+        assert!(listed > 0);
         Ok(())
     }
 
@@ -992,8 +1058,9 @@ mod tests {
         let desc = <Defaults as t3dd_reflect::Reflected>::TYPE_DESC;
         let schema = args_schema_of(&DEFAULTS_READ, SchemaStyle { texts: false });
         let properties = &schema["properties"];
-        // A field a call must give has none.
+        // A field a call must give has none, and is the one listed in `required`.
         assert!(properties["key"].get("default").is_none(), "{schema}");
+        assert_eq!(schema["required"], json!(["key"]), "{schema}");
         assert_eq!(properties["count"]["default"], 3, "{schema}");
         assert_eq!(
             properties["seed"]["default"],

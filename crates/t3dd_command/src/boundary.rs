@@ -873,7 +873,7 @@ fn apply_job_end(
     };
     let outcome = apply(args.as_ref(), result.as_mut(), &mut ctx);
     // The step a slice recorded is said whatever comes after: a later slice, an error, the
-    // failure of the job (as a boundary of a track keeps it).
+    // failure of the job; a call applied over several boundaries keeps it the same way.
     if ctx.undo.is_some() {
         envelope.undo = ctx.undo;
     }
@@ -1025,7 +1025,10 @@ fn apply_one(
         }
     };
     envelope.warnings = warnings;
-    envelope.undo = undo;
+    // The step a run recorded is said, whatever a later run of the same call does.
+    if undo.is_some() {
+        envelope.undo = undo;
+    }
     envelope.args = Some(args);
     if again && outcome.is_ok() {
         envelope.result = Some(result);
@@ -1649,7 +1652,7 @@ impl ServicePass<'_> {
             }
         }
         // Its place taken now, in the order of arrival at S2.
-        registry.start_job(&mut envelope, decl, 0);
+        registry.start_job(&mut envelope, decl);
         if envelope.status != Status::Failed {
             if waited {
                 // The end of the job gives the answer its caller waits for: no `pending`.

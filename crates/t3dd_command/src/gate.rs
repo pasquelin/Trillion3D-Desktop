@@ -928,7 +928,7 @@ impl Registry {
         &self,
         mut envelope: Box<Envelope>,
         decl: &'static CommandDecl,
-        source: Option<&mut CallSource>,
+        mut source: Option<&mut CallSource>,
         wait_ms: u32,
     ) -> CallTicket {
         // A dry run is planned at once when the call itself would run at once or as a job of
@@ -945,7 +945,7 @@ impl Registry {
             && (decl.phase == Phase::Background
                 || matches!(decl.entry, Entry::Persist(_) | Entry::Background { .. }));
         if to_job && !envelope.dry_run {
-            self.start_job(&mut envelope, decl, wait_ms);
+            self.start_job(&mut envelope, decl);
             // A caller that waits gets one answer: the final envelope when the job ends in
             // time, its `pending` at the deadline otherwise.
             if let (Some(job), Some(deadline), Some(source)) =
@@ -966,7 +966,6 @@ impl Registry {
             self.run_immediate(&mut envelope, decl, source);
             return CallTicket::Ready(envelope);
         }
-        let mut source = source;
         let waits = decl.prepare.is_some()
             && match (self.wait_deadline(wait_ms), source.as_deref_mut()) {
                 (Some(deadline), Some(source)) => {
