@@ -103,11 +103,14 @@ impl<T> ChunkWrite<'_, T> {
     pub fn write_all(&mut self) -> &mut [T] {
         if self.whole {
             self.marks.mark_whole(self.version);
-        } else {
-            let end = self.start.saturating_add(self.rows.len());
-            for row in self.start..end {
-                self.marks.mark(row, self.version);
+        } else if !self.rows.is_empty() {
+            // One offset for the run, set in one fill.
+            if self.marks.by_row() {
+                let offset = self.marks.offset_for(self.version);
+                let end = self.start.saturating_add(self.rows.len());
+                self.marks.offsets_mut(self.start, end).fill(offset);
             }
+            self.marks.note_changed(self.version);
         }
         self.rows
     }

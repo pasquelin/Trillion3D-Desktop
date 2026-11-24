@@ -16,7 +16,7 @@ use crate::change::WorldVersion;
 use crate::change::marks::{WORD_ROWS, word_rows};
 use crate::entity::EntityHandle;
 use crate::entity::world::{StorageShare, World, WorldCells};
-use crate::query::access::RowAccess;
+use crate::query::access::{RowAccess, rank_bit};
 use crate::query::fetch::{ChunkAt, MetaView, Source, TypedStore};
 use crate::query::filter::{RowFilter, TermKind};
 use crate::query::state::{FILTER_STORES_MAX, MetaSource, QueryState};
@@ -102,8 +102,8 @@ pub struct GroupView<'q, 'w, D: RowAccess, F: RowFilter> {
     key: u128,
 }
 
-/// What a walk keeps.
-#[derive(Clone, Copy, Debug)]
+/// What a walk keeps: every chunk of the range by default.
+#[derive(Clone, Copy, Default, Debug)]
 struct Walk {
     /// Only the chunks of this group.
     group: Option<u128>,
@@ -153,20 +153,8 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     /// The runs of rows the query keeps, by chunk: a chunk kept whole is one run, otherwise
     /// one run per suite of rows kept (under `Enabled<T>`, the rows switched on). Writes are
     /// tracked: a row is marked only when its value changes.
-    pub fn for_each_chunk(&mut self, mut f: impl FnMut(ChunkView<'_, D>)) -> Result<(), EcsError> {
-        let version = self.version;
-        self.walk(
-            Walk {
-                group: None,
-                data_since: None,
-            },
-            &mut |chunks, rows, whole, entities| {
-                f(ChunkView {
-                    run: D::run(chunks, rows, whole, version),
-                    entities,
-                });
-            },
-        )
+    pub fn for_each_chunk(&mut self, f: impl FnMut(ChunkView<'_, D>)) -> Result<(), EcsError> {
+        self.walk_runs(Walk::default(), f)
     }
 
     /// The runs of rows the query keeps, one per suite of consecutive rows kept: under
@@ -177,19 +165,8 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     }
 
     /// Each row the query keeps, one at a time: a row taken to write is marked, only then.
-    pub fn for_each(&mut self, mut f: impl FnMut(D::Item<'_>)) -> Result<(), EcsError> {
-        let version = self.version;
-        self.walk(
-            Walk {
-                group: None,
-                data_since: None,
-            },
-            &mut |chunks, rows, _, _| {
-                for row in rows {
-                    f(D::item(chunks, row, version));
-                }
-            },
-        )
+    pub fn for_each(&mut self, f: impl FnMut(D::Item<'_>)) -> Result<(), EcsError> {
+        self.walk_rows(Walk::default(), f)
     }
 
     /// Each row the query keeps where a type it reads changed after `since`: the types,
@@ -197,20 +174,40 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     pub fn for_each_changed(
         &mut self,
         since: WorldVersion,
-        mut f: impl FnMut(D::Item<'_>),
+        f: impl FnMut(D::Item<'_>),
     ) -> Result<(), EcsError> {
-        let version = self.version;
-        self.walk(
+        self.walk_rows(
             Walk {
                 group: None,
                 data_since: Some(since.0),
             },
-            &mut |chunks, rows, _, _| {
-                for row in rows {
-                    f(D::item(chunks, row, version));
-                }
-            },
+            f,
         )
+    }
+
+    /// The runs of rows `walk` keeps, given to `f` with their tracked writes.
+    fn walk_runs(
+        &mut self,
+        walk: Walk,
+        mut f: impl FnMut(ChunkView<'_, D>),
+    ) -> Result<(), EcsError> {
+        let version = self.version;
+        self.walk(walk, &mut |chunks, rows, whole, entities| {
+            f(ChunkView {
+                run: D::run(chunks, rows, whole, version),
+                entities,
+            });
+        })
+    }
+
+    /// The rows `walk` keeps, given to `f` one at a time.
+    fn walk_rows(&mut self, walk: Walk, mut f: impl FnMut(D::Item<'_>)) -> Result<(), EcsError> {
+        let version = self.version;
+        self.walk(walk, &mut |chunks, rows, _, _| {
+            for row in rows {
+                f(D::item(chunks, row, version));
+            }
+        })
     }
 
     /// The row of `entity`, read by its handle: the table of the entities, the chunk, the row.
@@ -304,7 +301,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
             if first <= blocks.start
                 || count == 0
                 || (walk.group.is_some() && !matched.grouped)
-                || !walker.archetype_kept(archetype)?
+                || !walker.archetype_kept(archetype)
             {
                 continue;
             }
@@ -354,10 +351,7 @@ impl<D: RowAccess, F: RowFilter> Drop for Query<'_, D, F> {
     /// The version of each type the query changed is raised once, read first.
     fn drop(&mut self) {
         for (rank, wanted) in self.state.data.iter().enumerate() {
-            let bit = 1_u64
-                .checked_shl(u32::try_from(rank).unwrap_or(u32::MAX))
-                .unwrap_or(0);
-            if self.changed & bit != 0 {
+            if self.changed & rank_bit(rank) != 0 {
                 self.cells
                     .stores
                     .raise_type_version(wanted.key, self.version);
@@ -394,35 +388,31 @@ impl<D: RowAccess, F: RowFilter> Walker<'_, '_, D, F> {
 
     /// Whether the archetype can hold a row the walk keeps: each group of tests of changes has
     /// a column that changed, and so has a type read when the walk keeps changed rows only.
-    fn archetype_kept(&self, archetype: ArchetypeId) -> Result<bool, EcsError> {
+    fn archetype_kept(&self, archetype: ArchetypeId) -> bool {
         for group in 0..self.state.groups {
             let mut tested = false;
+            let mut other = false;
             let mut changed = false;
             for (term, &source) in self.state.terms.iter().zip(&self.state.sources) {
-                if term.group != group || term.kind != TermKind::Changed {
+                if term.group != group {
                     continue;
                 }
-                tested = true;
-                changed |= Self::column_changed(self.store_of(source), archetype, self.since);
+                if term.kind == TermKind::Changed {
+                    tested = true;
+                    changed |= Self::column_changed(self.store_of(source), archetype, self.since);
+                } else {
+                    other = true;
+                }
             }
-            let only_changes = self
-                .state
-                .terms
-                .iter()
-                .filter(|term| term.group == group)
-                .all(|term| term.kind == TermKind::Changed);
-            if tested && only_changes && !changed {
-                return Ok(false);
+            if tested && !other && !changed {
+                return false;
             }
         }
-        if let Some(since) = self.walk.data_since {
-            let changed = (0..self.state.data.len())
-                .any(|at| Self::column_changed(D::store(self.stores, at), archetype, since));
-            if !changed {
-                return Ok(false);
-            }
+        match self.walk.data_since {
+            Some(since) => (0..self.state.data.len())
+                .any(|at| Self::column_changed(D::store(self.stores, at), archetype, since)),
+            None => true,
         }
-        Ok(true)
     }
 
     /// Walks the chunk `at` of `rows` rows: its chunks borrowed, the rows the filters keep
@@ -463,16 +453,15 @@ impl<D: RowAccess, F: RowFilter> Walker<'_, '_, D, F> {
                 entities.get(..len).unwrap_or_default(),
             ),
             Kept::Rows => {
-                let mut from = 0;
+                let mut runs = Runs::new(len);
                 loop {
                     let run = {
                         let word = |at: usize| self.word(&chunks, &metas, at, len);
-                        next_run(&word, from, len)
+                        runs.next_run(word)
                     };
                     let Some(run) = run else {
                         break;
                     };
-                    from = run.end;
                     let whole = run.start == 0 && run.end == len;
                     let in_run = entities.get(run.clone()).unwrap_or_default();
                     visit(&mut chunks, run, whole, in_run);
@@ -593,34 +582,58 @@ fn changed_kept(meta: MetaView<'_>, since: u64) -> Kept {
     }
 }
 
-/// The next run of rows kept at or after the row `from`, among `len` rows: the word of bits
-/// read 64 rows at a time, a run starting at the first bit set and ending at the first bit
-/// clear (two counts of zeros per run).
-fn next_run(word: &dyn Fn(usize) -> u64, from: usize, len: usize) -> Option<Range<usize>> {
-    let words = len.div_ceil(WORD_ROWS);
-    let mut at = from / WORD_ROWS;
-    if at >= words {
-        return None;
+/// The runs of rows kept among the `len` rows of a chunk: the words of bits read 64 rows at a
+/// time, each once, a run starting at the first bit set and ending at the first bit clear (two
+/// counts of zeros per run).
+struct Runs {
+    len: usize,
+    words: usize,
+    /// The word being read.
+    at: usize,
+    /// The bits of the word `at` not given yet; `None` while it is not read.
+    bits: Option<u64>,
+}
+
+impl Runs {
+    /// The runs of a chunk of `len` rows, none found yet.
+    fn new(len: usize) -> Self {
+        Self {
+            len,
+            words: len.div_ceil(WORD_ROWS),
+            at: 0,
+            bits: None,
+        }
     }
-    let mut bits = word(at) & (u64::MAX << (from % WORD_ROWS));
-    while bits == 0 {
-        at += 1;
-        if at >= words {
+
+    /// The next run, `word` giving the bits of the word of rows of its rank.
+    fn next_run(&mut self, word: impl Fn(usize) -> u64) -> Option<Range<usize>> {
+        if self.at >= self.words {
             return None;
         }
-        bits = word(at);
-    }
-    let start = at * WORD_ROWS + bit_rank(bits);
-    let mut clear = !bits & (u64::MAX << (start % WORD_ROWS));
-    let mut end_word = at;
-    while clear == 0 {
-        end_word += 1;
-        if end_word >= words {
-            return Some(start..len);
+        let mut bits = self.bits.take().unwrap_or_else(|| word(self.at));
+        while bits == 0 {
+            self.at += 1;
+            if self.at >= self.words {
+                return None;
+            }
+            bits = word(self.at);
         }
-        clear = !word(end_word);
+        let start = self.at * WORD_ROWS + bit_rank(bits);
+        let mut current = bits;
+        let mut clear = !current & (u64::MAX << (start % WORD_ROWS));
+        while clear == 0 {
+            self.at += 1;
+            if self.at >= self.words {
+                return Some(start..self.len);
+            }
+            current = word(self.at);
+            clear = !current;
+        }
+        let end = bit_rank(clear);
+        // The rows of the word from the end of the run on: those not given yet.
+        self.bits = Some(current & (u64::MAX << end));
+        Some(start..(self.at * WORD_ROWS + end).min(self.len))
     }
-    Some(start..(end_word * WORD_ROWS + bit_rank(clear)).min(len))
 }
 
 /// The rank of the lowest bit set of `bits`.
@@ -635,36 +648,23 @@ impl<D: RowAccess, F: RowFilter> GroupView<'_, '_, D, F> {
     }
 
     /// The runs of rows of the group the query keeps, as `Query::for_each_chunk`.
-    pub fn for_each_chunk(&mut self, mut f: impl FnMut(ChunkView<'_, D>)) -> Result<(), EcsError> {
-        let version = self.query.version;
-        self.query.walk(
-            Walk {
-                group: Some(self.key),
-                data_since: None,
-            },
-            &mut |chunks, rows, whole, entities| {
-                f(ChunkView {
-                    run: D::run(chunks, rows, whole, version),
-                    entities,
-                });
-            },
-        )
+    pub fn for_each_chunk(&mut self, f: impl FnMut(ChunkView<'_, D>)) -> Result<(), EcsError> {
+        let walk = self.walk();
+        self.query.walk_runs(walk, f)
     }
 
     /// Each row of the group the query keeps, as `Query::for_each`.
-    pub fn for_each(&mut self, mut f: impl FnMut(D::Item<'_>)) -> Result<(), EcsError> {
-        let version = self.query.version;
-        self.query.walk(
-            Walk {
-                group: Some(self.key),
-                data_since: None,
-            },
-            &mut |chunks, rows, _, _| {
-                for row in rows {
-                    f(D::item(chunks, row, version));
-                }
-            },
-        )
+    pub fn for_each(&mut self, f: impl FnMut(D::Item<'_>)) -> Result<(), EcsError> {
+        let walk = self.walk();
+        self.query.walk_rows(walk, f)
+    }
+
+    /// The walk of the chunks of the group.
+    fn walk(&self) -> Walk {
+        Walk {
+            group: Some(self.key),
+            data_since: None,
+        }
     }
 }
 

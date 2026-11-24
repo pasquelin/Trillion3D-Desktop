@@ -9,6 +9,7 @@ use t3dd_reflect::Reflected;
 use crate::query::fetch::{
     ChunkAt, DataKey, ExclusiveChunk, MetaView, SharedChunk, Source, TypedStore,
 };
+use crate::query::filter::key_of;
 use crate::query::write::{ChunkWrite, RowRef, TrackedMut};
 use crate::registry::decl::Component;
 use crate::registry::error::EcsError;
@@ -85,6 +86,14 @@ pub trait RowAccess {
     ) -> Result<Self::ReadItem<'q>, EcsError>;
 }
 
+/// The bit of the type of rank `rank` in the mask of the types a walk changed (none past 64,
+/// which `QueryState::new` refuses).
+pub(crate) fn rank_bit(rank: usize) -> u64 {
+    1_u64
+        .checked_shl(u32::try_from(rank).unwrap_or(u32::MAX))
+        .unwrap_or(0)
+}
+
 /// The key of `T`, declared with how it is touched.
 fn declare_one<T: Component>(
     types: &FrozenTypes,
@@ -92,9 +101,8 @@ fn declare_one<T: Component>(
     write: bool,
     optional: bool,
 ) -> Result<(), EcsError> {
-    let key = types.key_of::<T>().ok_or(EcsError::UnknownType)?;
     out.push(DataKey {
-        key,
+        key: key_of::<T>(types)?,
         write,
         optional,
     });
@@ -227,9 +235,7 @@ impl<T: Component> RowAccess for &mut T {
 
     fn finish(chunks: &Self::Chunks<'_>, version: u64, first: usize, changed: &mut u64) {
         if chunks.finish(version) {
-            *changed |= 1_u64
-                .checked_shl(u32::try_from(first).unwrap_or(u32::MAX))
-                .unwrap_or(0);
+            *changed |= rank_bit(first);
         }
     }
 

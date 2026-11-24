@@ -59,8 +59,8 @@ pub trait RowFilter {
     fn declare(types: &FrozenTypes, out: &mut FilterTerms) -> Result<(), EcsError>;
 }
 
-/// The key of `T`.
-fn key_of<T: Component>(types: &FrozenTypes) -> Result<ComponentKey, EcsError> {
+/// The key of `T`: `UnknownType` when the freeze does not know it.
+pub(super) fn key_of<T: Component>(types: &FrozenTypes) -> Result<ComponentKey, EcsError> {
     types.key_of::<T>().ok_or(EcsError::UnknownType)
 }
 
