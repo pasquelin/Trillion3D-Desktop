@@ -33,7 +33,7 @@ pub(crate) const fn phase_of(word: u64) -> u64 {
 /// nanoseconds —, which 64 turns of `spin_loop` cover on every processor; past them, the other
 /// thread was likely preempted, and spinning on would only hold its core (on a machine of one
 /// core, or under strict priorities, for a whole slice of time).
-pub(crate) const SPINS_BEFORE_YIELD: u32 = 64;
+const SPINS_BEFORE_YIELD: u32 = 64;
 
 /// A wait on another thread: `SPINS_BEFORE_YIELD` turns of spinning, then the hand given back
 /// at each turn.

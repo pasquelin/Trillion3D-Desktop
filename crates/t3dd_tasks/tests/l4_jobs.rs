@@ -174,7 +174,6 @@ fn registry_gone_drops_its_jobs() {
         let scheduler = Scheduler::start(&workers(1, 1), &one_level(4))?;
         let release = Arc::new(AtomicBool::new(false));
         let _released = Released(Arc::clone(&release));
-        let _released = Released(Arc::clone(&release));
         // The worker of service busy: the job of the command waits on its shelf.
         let busy = hold(&scheduler, Band::Service, &release)?;
         let registry = registry(&scheduler)?;
@@ -279,7 +278,6 @@ fn stepped_job_taken_by_service_while_a_run_is_open() {
         // they alone run this one.
         let release = Arc::new(AtomicBool::new(false));
         let _released = Released(Arc::clone(&release));
-        let _released = Released(Arc::clone(&release));
         let busy = hold(&scheduler, Band::Service, &release)?;
         let (job, ran, families) = steps(50);
         spawner.spawn_job(job, traits(JobPriority::Normal))?;
@@ -306,7 +304,6 @@ fn a_job_cancelled_before_its_first_step_never_runs_and_one_cancelled_later_ends
         let scheduler = Scheduler::start(&workers(1, 1), &one_level(4))?;
         let spawner = scheduler.job_spawner();
         let release = Arc::new(AtomicBool::new(false));
-        let _released = Released(Arc::clone(&release));
         let _released = Released(Arc::clone(&release));
         // Every worker busy: the job waits for its first step. The service first: on one
         // level it helps the frame, and would take the task of frame held.
@@ -525,7 +522,6 @@ fn overflowed_token_comes_back() {
         let spawner = scheduler.job_spawner();
         let release = Arc::new(AtomicBool::new(false));
         let _released = Released(Arc::clone(&release));
-        let _released = Released(Arc::clone(&release));
         // The one worker of service busy: the steps wait on a shelf of four places.
         let busy = hold(&scheduler, Band::Service, &release)?;
         let mut counts = Vec::new();
@@ -558,7 +554,6 @@ fn the_reserve_of_the_jobs_refuses_when_full() {
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         let spawner = scheduler.job_spawner();
         let release = Arc::new(AtomicBool::new(false));
-        let _released = Released(Arc::clone(&release));
         let _released = Released(Arc::clone(&release));
         let busy = hold(&scheduler, Band::Service, &release)?;
         for _ in 0..2 {
@@ -836,7 +831,6 @@ fn a_blocking_step_posted_before_the_service_goes_is_never_left_waiting() {
         let topology = one_level(4);
         let scheduler = Scheduler::start(&config, &topology)?;
         let release = Arc::new(AtomicBool::new(false));
-        let _released = Released(Arc::clone(&release));
         let _released = Released(Arc::clone(&release));
         // The worker of service busy: the first step of the job waits on its shelf.
         let busy = hold(&scheduler, Band::Service, &release)?;

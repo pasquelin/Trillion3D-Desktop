@@ -218,7 +218,6 @@ fn lane_resumes_when_its_run_closes() {
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
         let release = Arc::new(AtomicBool::new(false));
         let _released = Released(Arc::clone(&release));
-        let _released = Released(Arc::clone(&release));
         let ticket = held_run(&scheduler, &mut me, &release);
         let lane = scheduler.open_lane(spec("test.resumes", 1, 8, Band::Service))?;
         lane.push(&RESUMED_KIND, TaskPayload::default(), Some(ticket))?;
@@ -283,7 +282,6 @@ fn a_full_lane_refuses_and_a_closed_one_drops_what_waits() {
         let mut me = scheduler
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
         let release = Arc::new(AtomicBool::new(false));
-        let _released = Released(Arc::clone(&release));
         let _released = Released(Arc::clone(&release));
         let ticket = held_run(&scheduler, &mut me, &release);
         let lane = scheduler.open_lane(spec("test.full", 1, 4, Band::Deferred))?;

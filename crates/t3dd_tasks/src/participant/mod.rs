@@ -53,7 +53,7 @@ pub(crate) use throttle::{NO_MEASURE, epoch_to_close};
 pub(crate) use worker::run_pooled;
 pub(crate) use worker::unpark_participant;
 
-use crate::atomics::Hardware;
+use crate::atomics::{Backoff, Hardware};
 use crate::counters::Counters;
 use crate::fixed::TaskPool;
 use crate::queue::{Band, GlobalQueues, ParticipantMask, StealQueue};
@@ -400,7 +400,7 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// reader: readers hold it for one call (an `unpark`, a push) or one copy, so the write never
 /// fails and is never skipped.
 pub(crate) fn put_cell<T>(cell: &AtomicRefCell<Option<T>>, value: Option<T>) -> Option<T> {
-    let mut wait = crate::atomics::Backoff::default();
+    let mut wait = Backoff::default();
     loop {
         if let Ok(mut place) = cell.try_borrow_mut() {
             return core::mem::replace(&mut *place, value);
@@ -411,7 +411,7 @@ pub(crate) fn put_cell<T>(cell: &AtomicRefCell<Option<T>>, value: Option<T>) -> 
 
 /// A copy of what `cell` holds, waiting out a writer: writers hold it for one write.
 pub(crate) fn copy_cell<T: Copy>(cell: &AtomicRefCell<T>) -> T {
-    let mut wait = crate::atomics::Backoff::default();
+    let mut wait = Backoff::default();
     loop {
         if let Ok(held) = cell.try_borrow() {
             return *held;

@@ -678,12 +678,10 @@ pub(crate) fn runs_closed(shared: &Shared) {
                 return true;
             };
             let generation = case.word.load(Ordering::Acquire) >> PHASE_BITS;
-            if case.stopped.load(Ordering::SeqCst) != places_word(generation, STOPPED_HEAD)
-                || !crate::graph::run_closed(shared, head_ticket(case))
-            {
+            let words = case.words(&table.waiting, generation);
+            if !words.is_stopped() || !crate::graph::run_closed(shared, head_ticket(case)) {
                 return true;
             }
-            let words = case.words(&table.waiting, generation);
             let queue = case.queue.try_borrow().ok();
             let lane = EngineLane {
                 shared,
