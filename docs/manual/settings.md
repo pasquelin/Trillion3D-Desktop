@@ -1,0 +1,161 @@
+# Settings
+
+Every value that changes how the engine behaves is a **setting**. It is declared once in the
+code, with its default, its bounds, its unit, a description, the places it may come from, who
+may change it in a shipped game, and when a new value takes effect. Nothing is hard-coded: if a
+value matters, it is a setting, and this page lists them.
+
+## Where a value comes from
+
+A setting takes its value from the strongest place that gives one. From the weakest to the
+strongest:
+
+| Source | Where it lives | Who writes it |
+|--------|----------------|---------------|
+| default | the code of the engine or of the module | nobody: it is the declaration |
+| project | `settings/project.toml` | the author |
+| platform | `settings/platforms/<name>.toml`, when its conditions hold on the machine | the author |
+| scene | the root document of a world's scene (settings per world only) | the author |
+| user | the player's file, `settings.json`, and one file per user profile | the player, in the game or by hand |
+| session | the command line, the tools, the editor; lost when the program closes | whoever runs the program |
+
+Writing to a weaker source is never refused because a stronger one is set: the value is kept,
+masked, and the answer names what masks it. It takes effect as soon as the stronger value is
+removed.
+
+Each setting says which sources it accepts. In a shipped game, only the settings declared for
+the player can be changed, and only through the user and session sources.
+
+## Profiles and platforms
+
+A **profile** is a named set of values, chosen by a **selector**: a quality level, for
+instance, chosen in the project, in a platform file or by the player. A profile may extend
+another one. Profiles are written in `settings/profiles/*.toml` or in the project file, under
+`[profiles.<selector>.<name>]`.
+
+A **platform file** applies when its `[match]` conditions hold on the machine: an operating
+system, an amount of memory, a number of cores. It may set values and narrow the device's
+limits (`[limits]`). The project lists its platform files in `[platforms] order`; the later
+file wins.
+
+## Defaults that follow the machine
+
+A default that depends on the machine (a number of threads, a size of memory) is a **rule** on
+the facts of the machine, never a number measured on one computer. In any file, the value
+`"auto"` asks for the rule at that place: a platform file can go back to the rule even when the
+project fixed a value.
+
+## The files
+
+The author's files are TOML, one key per line, the full name of each setting in quotes:
+
+```toml
+format = "t3dd.settings.v1"
+
+[values]
+"setting.strict_files" = true
+```
+
+Unless `setting.schema_directive` is off, an author's file (TOML) the engine writes starts
+with a comment that names the schema of the settings: a TOML editor that reads that line
+colours, completes and checks the file as you type. An unknown name, or a value of the wrong
+kind or out of its bounds, is reported with its line and column; with `setting.strict_files` on
+(in the CI), it stops the start.
+
+The player's file is JSON, so that a shipped game does not carry a TOML reader. It is written
+back whole, one key per line. An entry the engine did not apply (an unknown name, a refused
+value) is copied back as it was, never lost. A file written by a newer engine is neither read
+nor written.
+
+Each time a file is written, the previous version is kept: a removed line can always be
+restored.
+
+## On the command line
+
+- `--set name=value` sets a value in the session; `name@world=value` aims at one world.
+- `--settings-file path.toml` or `path.json` reads a file into the session.
+- `--fact name=value` replaces a fact of the machine, to try another kind of machine.
+
+## User profiles
+
+A game may have several local players, each with a **user profile**. A profile starts from the
+platform's accessibility settings (text size, contrast, reduced motion, captions), which are
+written into the profile when it is made and then stay as the person leaves them.
+
+With `setting.user.follow_platform` on, the values the person has not chosen follow the
+platform while the game runs. When the person turns it off, the values of the moment are kept
+in their profile. A session value (a test, the CI) changes nothing in the profile.
+
+## When a new value takes effect
+
+- **next step**: at the next step of each world, and at the next image of the renderer;
+- **reload**: when the named resource, the scene or the module is loaded again, or when the
+  program restarts; until then the setting reports both the running and the waiting value;
+- **build**: fixed when the program is built; it is read, never written while the program runs,
+  and no file can set it.
+
+## Reference
+
+The table below is generated from the schema of the engine's settings; it lists the settings
+of the registry itself. Each module adds its own.
+
+<!-- BEGIN GENERATED: settings reference, from the schema; do not edit -->
+### `setting`
+
+| Setting | Type | Default | Unit | Scope | Sources | Writer | Takes effect |
+|---|---|---|---|---|---|---|---|
+| `setting.author_files` | boolean | `true` | — | global | build only | author | build |
+| `setting.delta_capacity` | integer 64 to 1048576 | `4096` | fields | global | project | author | restart of the program |
+| `setting.dev_user_dir` | text | rule on `os.user_config_dir` | — | global | session | author | reload of the settings files |
+| `setting.event_values` | boolean | `true` | — | global | session | author | next step |
+| `setting.fact_settle_ms` | integer 0 to 60000 | `2000` | ms | global | project, session | author | next step |
+| `setting.facts_override` | text | `""` | — | global | project, session | author | restart of the program |
+| `setting.file_max_bytes` | integer 65536 to 1073741824 | `16777216` | bytes | global | project, session | author | reload of the settings files |
+| `setting.file_max_depth` | integer 16 to 1024 | `128` | levels | global | project, session | author | reload of the settings files |
+| `setting.freeze_warn_ms` | integer 1 to 60000 | `100` | ms | global | project, session | author | restart of the program |
+| `setting.list_page_size` | integer 1 to 10000 | `100` | entries | global | project, user, session | player | next step |
+| `setting.max_list_items` | integer 1 to 1048576 | `1024` | items | global | project | author | next step |
+| `setting.max_profile_depth` | integer 1 to 64 | `8` | profiles | global | project | author | reload of the settings files |
+| `setting.max_text_bytes` | integer 16 to 1048576 | `4096` | bytes | global | project | author | next step |
+| `setting.profile_limit_policy` | one of `"clamp"`, `"refuse"` | `"clamp"` | — | global | project, session | author | reload of the settings files |
+| `setting.queue_capacity` | integer 16 to 65536 | `1024` | entries | global | project, session | author | restart of the program |
+| `setting.schema_directive` | boolean | `true` | — | global | project | author | next step |
+| `setting.strict_files` | boolean | `false` | — | global | project, session | author | reload of the settings files |
+| `setting.suggestion_max_distance` | integer 0 to 8 | `2` | edits | global | user, session | player | next step |
+| `setting.suggestions` | integer 0 to 16 | `3` | names | global | user, session | player | next step |
+| `setting.unreadable_user_file_suffix` | text, 1 to 32 characters | `".unreadable"` | — | global | project | author | next step |
+| `setting.user_file` | text | rule on `os.user_config_dir` | — | global | project, session | author | restart of the program |
+| `setting.user_save_delay_ms` | integer 0 to 60000 | `500` | ms | global | project, user, session | player | next step |
+
+- `setting.author_files`: Whether this build reads and edits the author's TOML files. Off in a shipped game, which reads only its prepared table and the player's file. Why this default: measured, reading the author's TOML files against reading the prepared table.
+- `setting.delta_capacity`: How many changed fields the buffer of one world holds without growing. Why this default: a first choice, to be measured.
+- `setting.dev_user_dir`: The folder, in the user's storage, that holds one user file per project for a development host, never inside the project. Empty when the system has no configuration folder. Why this default: it follows the machine (`os.user_config_dir`): outside the project, one file per project.
+- `setting.event_values`: Whether `setting.changed` carries the former and the new value of a scalar. Why this default: a client that follows the changes need not read each value again.
+- `setting.fact_settle_ms`: How long a fact that gives back resources (more cores, more memory) must hold before it applies; a fact that takes resources away applies at once. Why this default: a first choice, to be measured.
+- `setting.facts_override`: A file of facts read instead of the machine (tests, another kind of machine); empty to read the machine. Why this default: the facts are read on the machine unless a file is given.
+- `setting.file_max_bytes`: The largest settings file, checked before its text is parsed. Why this default: a file of the player holds some hundreds of settings, tens of kibibytes; 16 MiB is past any file of settings and keeps a task from parsing without end.
+- `setting.file_max_depth`: How deep objects and lists may nest in a settings file, checked before any value is read. Why this default: the depth serde_json accepts by default, 128, with which the commands read their arguments.
+- `setting.freeze_warn_ms`: Past this time, the journal names the slow steps of building the settings registry. A warning threshold, not a budget. Why this default: what a person perceives as immediate.
+- `setting.list_page_size`: How many entries a page of `setting.list` and `setting.search` holds when a call gives no limit. Why this default: a page an agent reads in one call without filling its context.
+- `setting.max_list_items`: The longest list a setting holds; a longer list is data, not a setting. Why this default: past a thousand items a list is data, not a setting.
+- `setting.max_profile_depth`: The longest chain of parents of a profile. Why this default: past eight parents an author no longer reads a chain.
+- `setting.max_text_bytes`: The longest text a setting holds; a longer text is data, not a setting. Why this default: PATH_MAX of Linux, 4096 bytes: the longest path of the systems aimed at.
+- `setting.profile_limit_policy`: What happens to a profile value beyond a device limit: brought to the limit with a warning, or refused. Why this default: a profile written for a big machine stays usable on a small one, and says so.
+- `setting.queue_capacity`: How many entries (facts, reloads) may wait for the settings task between two service batches; past it, a caller is told to try again. Why this default: a first choice, to be measured.
+- `setting.schema_directive`: Whether an author's file (TOML) the engine writes names its schema on its first line, so that any TOML editor colours, completes and checks it. The player's file, in JSON, has no such line. Why this default: one line of comment gives the schema to any editor of TOML.
+- `setting.strict_files`: Whether a wrong line in a settings file stops the start. Off for a game, which starts with the other lines; the CI turns it on with `--set`. Why this default: a game must not refuse to start for one wrong line; the CI must refuse it.
+- `setting.suggestion_max_distance`: How many edits of one letter still make a name a typo of another. Why this default: one forgotten letter and one swap of two neighbours.
+- `setting.suggestions`: How many names close to an unknown name an answer proposes, at most. Why this default: enough for a typo and a rename, read at a glance.
+- `setting.unreadable_user_file_suffix`: What an unreadable user file is renamed with, before the date: it is set aside, never read again, never removed. Why this default: the name of a file set aside says why: never read again, never removed.
+- `setting.user_file`: The player's file, in JSON, a path in the user's storage. Empty when the system has no configuration folder: nothing of the player is then written. Why this default: the folder of configuration of the user each system defines (Application Support on macOS, the known folder APPDATA on Windows, XDG_CONFIG_HOME of the XDG Base Directory specification on Linux).
+- `setting.user_save_delay_ms`: How long the player's values stay unchanged before their file is written: dragging a slider writes once, at the end of the gesture. Why this default: a first choice, to be measured.
+
+### `setting.user`
+
+| Setting | Type | Default | Unit | Scope | Sources | Writer | Takes effect |
+|---|---|---|---|---|---|---|---|
+| `setting.user.follow_platform` | boolean | `false` | — | user | platform, user, session | player | next step |
+
+- `setting.user.follow_platform`: Whether the accessibility settings of a profile follow the platform while the person has chosen nothing. Off, they are written into the profile when it is made, then stay as they are; turned off by the person, the values of the moment are kept. Why this default: a value of accessibility that changes alone during a game surprises: the platform gives the starting values, then the person decides.
+
+<!-- END GENERATED: settings reference -->

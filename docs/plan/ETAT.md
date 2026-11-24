@@ -527,9 +527,13 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
       `command-parity` couvre `t3dd_utcp/manual`, `core-L7` lit les mêmes variables de dossiers
       (`UNIX_/WINDOWS_FOLDER_VARIABLES`), `commandes-L6` tient la sortie ASCII sur la sortie
       standard seule et déclare `utcp.cli.program` et `utcp.cli.inherited_variables` ;
-    - `reglages-L4` : arrêté avant le code, le design ne disait pas comment une commande
-      `setting.*` atteint le registre ; amendement en écriture (`reglages-L4a` tout de suite, un
-      lot de `t3dd_command`, puis `reglages-L4b`) ;
+    - `reglages-L4a` (le service des réglages prêté, sa passe par lot de service, le catalogue
+      figé, les commandes `setting.*`, le schéma, le manuel `settings.md`) : **fusionné**
+      (`c8b9765d`) après trois tours, deux lectures de conformité et une dernière correction
+      relue par l'agent qui conduit ; `reglages.md` amendement 16 points 1 à 25 ; un bloquant
+      trouvé par la conformité (un contexte retiré dans la passe coupait les changements d'un
+      autre) corrigé et prouvé par trois tests ; `reglages-L4b` attend `commandes-L11` ; à
+      suivre : le test des fichiers livrés reçoit l'annuaire des modules de son projet avant L6 ;
     - `ordonnanceur-L3` (graphes : compilation, liaison, installation, lancement, nœuds
       exclusifs, jalons et signaux, ports de fin ; une famille de traits d'atomiques ; modèles
       loom sur le code du moteur) : **fusionné** (`719cc167`) après trois tours, trois
@@ -537,7 +541,9 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
       corrections (`2b0c58f2`, non relues par un tour de plus) ; `ordonnanceur.md` amendements 12
       à 20 ; corrige aussi `l2_probe` sous forte charge ; à surveiller :
       `l2_threads::a_keeper_costs_no_wake_for_a_task` a compté 2 réveils au lieu de 1 une fois,
-      sous une charge de 30 à 47, puis 14 passages verts ; `ordonnanceur-L4` part ;
+      sous une charge de 30 à 47, puis 14 passages verts ;
+      `l3_no_allocation::every_queue_full_during_a_run_allocates_nothing` a vu 158 octets une
+      fois, sous charge, puis 15 passages verts ; `ordonnanceur-L4` part ;
     - `commandes-L11` (état prêté et catalogue figé, lectures et essais à blanc à S2, commandes
       préparées ; `commandes.md` amendement 25) : première moitié faite, seconde en écriture
       après le point 14 ; `reglages-L4a` en écriture ; `reglages-L4b` attend les deux ;

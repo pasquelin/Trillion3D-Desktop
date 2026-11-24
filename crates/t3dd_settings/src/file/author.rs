@@ -632,6 +632,23 @@ impl AuthorReading<'_, '_> {
             let Some(key) = self.setting(name, span, &mut parsed.kept) else {
                 continue;
             };
+            // A limit of the device bounds one number: on any other setting it bounds nothing.
+            let numeric = self.values.kind(key).is_some_and(|kind| {
+                kind.shape == crate::registry::kind::Shape::One
+                    && matches!(
+                        kind.scalar,
+                        crate::registry::kind::ScalarKind::Int { .. }
+                            | crate::registry::kind::ScalarKind::Float { .. }
+                    )
+            });
+            if !numeric {
+                self.error(
+                    codes::WRONG_TYPE,
+                    span,
+                    format!("`{name}` is not one number: a limit of the device bounds a number"),
+                );
+                continue;
+            }
             let Some(bounds) = table_like(child) else {
                 self.error(
                     codes::FILE_INVALID,

@@ -25,6 +25,12 @@ use crate::value::SettingValue;
 /// The text an entry gives for the rule of a derived default (§3.3, `machine`).
 pub(crate) const AUTO: &str = "auto";
 
+/// The index a rank of a path or a slot of a key gives: a `u32` holds in a `usize` on every
+/// target the engine runs on; past it, an index no field has, which every read refuses.
+fn as_index(rank: u32) -> usize {
+    usize::try_from(rank).unwrap_or(usize::MAX)
+}
+
 /// What receives the events of a value, each with its span: the reader of the reflection.
 pub(crate) type EventSink<'s> = dyn FnMut(ValueEvent<'_>, TextSpan) + 's;
 
@@ -128,6 +134,37 @@ impl<'i> ValueReader<'i> {
         SettingKind::of_field(field)
     }
 
+    /// The refusal of the value just read at `slot` for the setting per key `key`, declared by
+    /// `decl` in `set` and holding `kind`, when it lies out of the bounds of its list, at
+    /// `span`; `None` within them. Only the value read is checked, against the bounds the list
+    /// gives each of its items: a key refused before never refuses this one, and reading N keys
+    /// costs N checks.
+    fn keyed_bounds(
+        &mut self,
+        (set, key, decl): (&'static SettingSetDecl, SettingKey, &'static SettingDecl),
+        (slot, kind): (usize, Option<SettingKind>),
+        span: TextSpan,
+        item: &'static TypeDesc,
+    ) -> Option<ValueError> {
+        let field = self.field_desc(key)?;
+        let range = field.range?;
+        let mut list: &dyn Reflect = self.set_of(set)?;
+        for rank in decl.path {
+            list = list.field(usize::try_from(*rank).ok()?)?;
+        }
+        let error = t3dd_reflect::check_bounds(field, list.field(slot)?).err()?;
+        Some(value_error(
+            &ReadError {
+                error,
+                path: t3dd_reflect::FieldPath::EMPTY,
+                span,
+                admitted: t3dd_reflect::Admitted::Range(range),
+            },
+            item,
+            kind,
+        ))
+    }
+
     /// Whether `key` is a selector: its entry goes in `select`.
     pub(crate) fn is_selector(&self, key: SettingKey) -> bool {
         self.locate(key)
@@ -149,10 +186,10 @@ impl<'i> ValueReader<'i> {
                 reading.working.write(field, &default).ok()
             }
             Some(slot) => {
-                let default = reading.defaults.read_keyed(field, slot as usize);
+                let default = reading.defaults.read_keyed(field, as_index(slot));
                 reading
                     .working
-                    .write_keyed(field, slot as usize, &default)
+                    .write_keyed(field, as_index(slot), &default)
                     .ok()
             }
         }
@@ -186,7 +223,7 @@ impl<'i> ValueReader<'i> {
                     (reflected, root_desc, path)
                 }
                 Some(slot) => {
-                    let Some(item) = keyed_item(target, path, slot as usize) else {
+                    let Some(item) = keyed_item(target, path, as_index(slot)) else {
                         errors.push(ValueError {
                             code: codes::WRONG_TYPE,
                             span: syntax.span,
@@ -208,7 +245,7 @@ impl<'i> ValueReader<'i> {
         let mut desc = root_desc;
         let mut depth = 0;
         for rank in prefix {
-            let Some(found) = desc.fields.get(*rank as usize) else {
+            let Some(found) = desc.fields.get(as_index(*rank)) else {
                 break;
             };
             feed(ValueEvent::TableStart, span);
@@ -237,10 +274,21 @@ impl<'i> ValueReader<'i> {
         if errors.len() > before {
             return None;
         }
+        // The bounds of a setting per key lie on its list of keys, never on the item read
+        // alone: the value read is checked against them, and put back to its default when
+        // refused, so that nothing of it stays in the set of the reading.
+        if let Some(at) = slot
+            && let Some(error) =
+                self.keyed_bounds((set, key, decl), (as_index(at), kind), span, root_desc)
+        {
+            errors.push(error);
+            self.start_from_default(set, field, slot);
+            return None;
+        }
         let target = self.set_of(set)?;
         let value = match slot {
             None => target.read(field),
-            Some(slot) => target.read_keyed(field, slot as usize),
+            Some(slot) => target.read_keyed(field, as_index(slot)),
         };
         Some(EntryValue::Value(value))
     }
@@ -253,14 +301,14 @@ impl<'i> ValueReader<'i> {
         let target = self.set_of(set)?;
         match slot {
             None => target.write(field, value).ok()?,
-            Some(slot) => target.write_keyed(field, slot as usize, value).ok()?,
+            Some(slot) => target.write_keyed(field, as_index(slot), value).ok()?,
         }
         let mut leaf: &dyn Reflect = &*target;
         for rank in decl.path {
-            leaf = leaf.field(*rank as usize)?;
+            leaf = leaf.field(as_index(*rank))?;
         }
         if let Some(slot) = slot {
-            leaf = leaf.field(slot as usize)?;
+            leaf = leaf.field(as_index(slot))?;
         }
         let mut visitor = PlainVisitor::default();
         leaf.visit(&mut visitor);
@@ -285,7 +333,7 @@ fn keyed_item<'s>(
 ) -> Option<&'s mut dyn Reflect> {
     let mut at: &mut dyn Reflect = set;
     for rank in path {
-        at = at.field_mut(*rank as usize)?;
+        at = at.field_mut(as_index(*rank))?;
     }
     if at.item_count() <= slot {
         at.resize_items(slot + 1).ok()?;
