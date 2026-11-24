@@ -131,6 +131,27 @@ impl NodeState {
             below: AtomicU32::new(u32::MAX),
         }
     }
+
+    /// Takes one unit of a milestone waiting in the step of mark `mark` — its readiness, or
+    /// its signal: a unit of a step gone is dropped. Whether it took the last one.
+    pub(crate) fn take_milestone_unit(&self, mark: u32) -> bool {
+        let mut word = self.milestone.load(Ordering::Acquire);
+        loop {
+            let (at, units) = milestone_parts(word);
+            if at != mark || units == 0 {
+                return false;
+            }
+            match self.milestone.compare_exchange_weak(
+                word,
+                milestone_word(mark, units - 1),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return units == 1,
+                Err(now) => word = now,
+            }
+        }
+    }
 }
 
 /// A compiled graph.

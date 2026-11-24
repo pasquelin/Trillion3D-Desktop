@@ -638,16 +638,7 @@ impl Scheduler {
         // The workers of frame only: they calibrate the spinning. A worker of service joins
         // the measure if it comes in time; the start never waits for a low class that a
         // loaded machine keeps off the cores (review 2 of L3, point 14).
-        let started = u32::try_from(
-            shared.slots[..shared.worker_places]
-                .iter()
-                .filter(|slot| slot.occupant() == Occupant::FrameWorker)
-                .count(),
-        )
-        .unwrap_or(u32::MAX);
-        if shared.provider.caller_may_block() {
-            park_until(|| shared.ready.load(Ordering::Acquire) >= started);
-        }
+        // Their places are taken before their threads are made: read once, here.
         let workers: Vec<usize> = (0..shared.worker_places)
             .filter(|place| shared.slots[*place].occupant() != Occupant::Free)
             .collect();
@@ -658,6 +649,10 @@ impl Scheduler {
             .copied()
             .filter(|place| shared.slots[*place].occupant() == Occupant::FrameWorker)
             .collect();
+        let started = u32::try_from(frame.len()).unwrap_or(u32::MAX);
+        if shared.provider.caller_may_block() {
+            park_until(|| shared.ready.load(Ordering::Acquire) >= started);
+        }
         let calibrating = frame.len() >= 2 && shared.rules.round_trips > 0;
         if let [pinger, ponger, ..] = frame[..]
             && calibrating

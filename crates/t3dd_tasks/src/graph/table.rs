@@ -164,7 +164,7 @@ impl SlotState {
     /// longer kept. Off the frame (the host): it waits out a write in progress, never the
     /// other way round.
     pub(crate) fn outcome_of(&self, generation: u64) -> Option<RunOutcome> {
-        if self.run.closed.load(Ordering::SeqCst) <= generation {
+        if !self.closed_past(generation) {
             return None;
         }
         let place = self.outcome_place(generation);
@@ -522,6 +522,7 @@ impl GraphRuntime {
         GraphCache {
             bodies: BodyCache {
                 entries,
+                spare_slot: u32::MAX,
                 spare: None,
             },
             spill: Vec::with_capacity(self.spill_room()),
@@ -541,15 +542,24 @@ impl GraphRuntime {
         if all {
             bodies.entries.iter_mut().for_each(|entry| *entry = None);
         } else {
-            for (index, entry) in (0_u32..).zip(bodies.entries.iter_mut()) {
-                let current = self
-                    .slot(index)
-                    .map(|slot| slot.version.load(Ordering::Acquire));
-                if entry
-                    .as_ref()
-                    .is_some_and(|kept| Some(kept.version) != current)
-                {
-                    *entry = None;
+            // A body a cache holds is replaced or released only by a retirement, which moves
+            // the epoch: a rest with no new one has nothing to drop, and never walks the
+            // places of every slot made.
+            let behind = self
+                .announced
+                .get(place)
+                .is_none_or(|announced| announced.load(Ordering::Relaxed) != epoch);
+            if behind {
+                for (index, entry) in (0_u32..).zip(bodies.entries.iter_mut()) {
+                    let current = self
+                        .slot(index)
+                        .map(|slot| slot.version.load(Ordering::Acquire));
+                    if entry
+                        .as_ref()
+                        .is_some_and(|kept| Some(kept.version) != current)
+                    {
+                        *entry = None;
+                    }
                 }
             }
             // A place for every slot made since, and room for as many waiting tasks as were
@@ -631,37 +641,26 @@ impl GraphRuntime {
     ) -> Option<&'c Arc<GraphBody>> {
         let state = self.slot(index)?;
         let version = state.version.load(Ordering::Acquire);
-        let at = index as usize;
-        let held =
-            |entry: &Option<CacheEntry>| entry.as_ref().is_some_and(|kept| kept.version == version);
-        let in_place = at < cache.entries.len();
-        let hit = if in_place {
-            cache.entries.get(at).is_some_and(held)
-        } else {
-            cache
-                .spare
-                .as_ref()
-                .is_some_and(|(slot, kept)| *slot == index && kept.version == version)
+        let place = match cache.entries.get_mut(index as usize) {
+            Some(place) => place,
+            None => {
+                if cache.spare_slot != index {
+                    cache.spare_slot = index;
+                    cache.spare = None;
+                }
+                &mut cache.spare
+            }
         };
-        if !hit {
+        if !place.as_ref().is_some_and(|kept| kept.version == version) {
             self.cache_misses.fetch_add(1, Ordering::Relaxed);
             // The entry it replaces is still installed elsewhere or retired: never the last
             // reference.
-            let entry = CacheEntry {
+            *place = Some(CacheEntry {
                 version,
                 body: Arc::clone(state.body.try_borrow().ok()?.as_ref()?),
-            };
-            if let Some(place) = cache.entries.get_mut(at) {
-                *place = Some(entry);
-            } else {
-                cache.spare = Some((index, entry));
-            }
+            });
         }
-        if in_place {
-            cache.entries.get(at)?.as_ref().map(|kept| &kept.body)
-        } else {
-            cache.spare.as_ref().map(|(_, kept)| &kept.body)
-        }
+        place.as_ref().map(|kept| &kept.body)
     }
 
     /// Records the code of the first fault of the run of slot `index`.
@@ -739,7 +738,9 @@ pub(crate) struct CacheEntry {
 /// spare place for a slot made since its last rest.
 pub(crate) struct BodyCache {
     entries: Vec<Option<CacheEntry>>,
-    spare: Option<(u32, CacheEntry)>,
+    /// The slot the spare place serves.
+    spare_slot: u32,
+    spare: Option<CacheEntry>,
 }
 
 /// What a participant keeps for the graphs it runs: its cache of bodies, reserved when the

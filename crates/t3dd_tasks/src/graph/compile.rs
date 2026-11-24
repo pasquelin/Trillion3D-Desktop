@@ -355,10 +355,8 @@ fn topological_order(nodes: &[NodeSpec], edges: &[Vec<usize>]) -> Result<Vec<usi
         }
         let mut seen = vec![false; count];
         let mut at = (0..count).find(|node| left(*node)).unwrap_or(0);
-        while let Some(false) = seen.get(at).copied() {
-            if let Some(mark) = seen.get_mut(at) {
-                *mark = true;
-            }
+        while let Some(mark) = seen.get_mut(at).filter(|mark| !**mark) {
+            *mark = true;
             match before.get(at).copied() {
                 Some(from) if from != usize::MAX => at = from,
                 _ => break,

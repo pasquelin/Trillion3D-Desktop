@@ -19,7 +19,7 @@ use t3dd_base::{ErrorCode, ModuleName, NanoDuration};
 use super::GraphTask;
 use super::body::{
     GraphBody, MILESTONE_UNITS, NodeTask, OUTCOME_CONTINUE, OUTCOME_END, OUTCOME_FINISH,
-    OUTCOME_REPEAT, milestone_parts, milestone_word,
+    OUTCOME_REPEAT, milestone_word,
 };
 use super::config::GraphTunables;
 use super::error::{GraphError, codes};
@@ -908,23 +908,11 @@ impl<'a> Exec<'a> {
     /// One unit of milestone `node` in the step of mark `mark` — its readiness, or its signal:
     /// a unit of a step gone is dropped; the last unit ends it and releases what follows.
     fn milestone_unit(&mut self, node: u32, mark: u32) -> Option<GraphTask> {
-        let state = &self.body.state.get(node as usize)?.0;
-        let mut word = state.milestone.load(Ordering::Acquire);
-        loop {
-            let (at, units) = milestone_parts(word);
-            if at != mark || units == 0 {
-                return None;
-            }
-            match state.milestone.compare_exchange_weak(
-                word,
-                milestone_word(mark, units - 1),
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) if units == 1 => return self.end_and_release(node, true),
-                Ok(_) => return None,
-                Err(now) => word = now,
-            }
+        let state = self.body.state.get(node as usize)?;
+        if state.take_milestone_unit(mark) {
+            self.end_and_release(node, true)
+        } else {
+            None
         }
     }
 
@@ -1046,27 +1034,10 @@ impl<'a> Exec<'a> {
         let task = match &spec.task {
             NodeTask::Milestone => {
                 let mark = self.state.run.step_mark.load(Ordering::Acquire);
-                let mut word = state.milestone.load(Ordering::Acquire);
-                loop {
-                    let (at, units) = milestone_parts(word);
-                    if at != mark || units == 0 {
-                        return;
-                    }
-                    match state.milestone.compare_exchange_weak(
-                        word,
-                        milestone_word(mark, units - 1),
-                        Ordering::AcqRel,
-                        Ordering::Acquire,
-                    ) {
-                        Ok(_) => {
-                            if units == 1 {
-                                self.end_node(node, true);
-                            }
-                            return;
-                        }
-                        Err(now) => word = now,
-                    }
+                if state.take_milestone_unit(mark) {
+                    self.end_node(node, true);
                 }
+                return;
             }
             NodeTask::Exclusive(_) => GraphTask::Node {
                 slot: self.index,
