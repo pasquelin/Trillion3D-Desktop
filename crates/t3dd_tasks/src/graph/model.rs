@@ -162,7 +162,7 @@ fn play(count_first: bool) {
 
 /// The checker: the switches where a thread could have gone on, two by default,
 /// `LOOM_MAX_PREEMPTIONS` up to three.
-fn checker() -> loom::model::Builder {
+pub(super) fn checker() -> loom::model::Builder {
     let mut model = loom::model::Builder::new();
     model.preemption_bound = Some(model.preemption_bound.map_or(2, |asked| asked.min(3)));
     model

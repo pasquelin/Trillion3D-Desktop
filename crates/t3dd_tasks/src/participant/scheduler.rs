@@ -424,10 +424,13 @@ fn begin_waiting(shared: &Shared) {
     core::sync::atomic::fence(Ordering::SeqCst);
 }
 
-/// A worker took its place and waits at the gate.
-pub(crate) fn worker_ready(shared: &Shared) {
-    shared.ready.fetch_add(1, Ordering::AcqRel);
-    wake_waiter(shared);
+/// A worker of `family` took its place and waits at the gate: the start waits for those of
+/// frame only.
+pub(crate) fn worker_ready(shared: &Shared, family: Family) {
+    if family == Family::Frame {
+        shared.ready.fetch_add(1, Ordering::AcqRel);
+        wake_waiter(shared);
+    }
 }
 
 /// The two halves of the roles of the calibration.
@@ -632,15 +635,31 @@ impl Scheduler {
     /// levels with every worker and this thread.
     fn calibrate_at_start(&self) {
         let shared = &self.shared;
-        let started = shared.live_workers.load(Ordering::Acquire);
+        // The workers of frame only: they calibrate the spinning. A worker of service joins
+        // the measure if it comes in time; the start never waits for a low class that a
+        // loaded machine keeps off the cores (review 2 of L3, point 14).
+        let started = u32::try_from(
+            shared.slots[..shared.worker_places]
+                .iter()
+                .filter(|slot| slot.occupant() == Occupant::FrameWorker)
+                .count(),
+        )
+        .unwrap_or(u32::MAX);
         if shared.provider.caller_may_block() {
             park_until(|| shared.ready.load(Ordering::Acquire) >= started);
         }
         let workers: Vec<usize> = (0..shared.worker_places)
             .filter(|place| shared.slots[*place].occupant() != Occupant::Free)
             .collect();
-        let calibrating = workers.len() >= 2 && shared.rules.round_trips > 0;
-        if let [pinger, ponger, ..] = workers[..]
+        // The spinning is calibrated between two workers of frame: never one of a low class,
+        // which the start would wait for as long as a loaded machine keeps it off the cores.
+        let frame: Vec<usize> = workers
+            .iter()
+            .copied()
+            .filter(|place| shared.slots[*place].occupant() == Occupant::FrameWorker)
+            .collect();
+        let calibrating = frame.len() >= 2 && shared.rules.round_trips > 0;
+        if let [pinger, ponger, ..] = frame[..]
             && calibrating
         {
             let roles = ((pinger as u64 + 1) << ROLE_SHIFT) | (ponger as u64 + 1);
@@ -662,12 +681,16 @@ impl Scheduler {
         {
             let wanted = level_ratio_participants(&lock(&shared.topology)).count;
             let joining = u32::try_from(workers.len() + 1).unwrap_or(u32::MAX);
+            // This thread reads the measure itself: never a worker of a low class kept off the
+            // cores of a loaded machine, which would hold the start (review 2 of L3, point 14).
+            shared.throttle.start_reads(true);
             if shared.throttle.launch_measure(shared, wanted.min(joining))
                 && let Some(epoch) = shared.throttle.measure_epoch()
             {
                 shared.throttle.join_measure(shared, epoch);
                 shared.throttle.wait_measure(shared);
             }
+            shared.throttle.start_reads(false);
         }
     }
 
@@ -978,7 +1001,7 @@ impl Scheduler {
     ///
     /// # Errors
     ///
-    /// `task.pool_full`, `task.inbox_full`.
+    /// `task.pool_full`, `task.inbox_full`, `task.bound_thread_gone` (the thread left).
     pub fn spawn_fixed_to(
         &self,
         to: AttachedId,

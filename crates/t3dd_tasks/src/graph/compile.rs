@@ -66,9 +66,19 @@ impl CompiledGraph {
                 NodeTask::Exclusive(task) => task.bind(binding),
                 NodeTask::Milestone => Ok(()),
             }))
-            .unwrap_or(Err(BindError {
-                code: codes::BIND_FAILED,
-            }));
+            .unwrap_or_else(|payload| {
+                // Written to the journal with its message, then refused (amendment 16 point 9).
+                t3dd_journal::journal!(
+                    error,
+                    "task",
+                    "the binding of the node `{}` panicked: {}",
+                    node.name,
+                    super::run::panic_message(payload.as_ref())
+                );
+                Err(BindError {
+                    code: codes::BIND_FAILED,
+                })
+            });
             if let Err(error) = bound {
                 refused = Some((node.name, error));
                 break;
@@ -329,15 +339,29 @@ fn topological_order(nodes: &[NodeSpec], edges: &[Vec<usize>]) -> Result<Vec<usi
         }
     }
     if order.len() < count {
+        // A node left has a predecessor left: one retained per node, in one pass over the
+        // edges, then the walk up those links comes back to a node already seen, which is on
+        // a cycle — linear in the graph (amendment 16 point 9).
         let left = |node: usize| indegree.get(node).is_some_and(|degree| *degree > 0);
+        let mut before = vec![usize::MAX; count];
+        for (from, next) in edges.iter().enumerate() {
+            if left(from) {
+                for &to in next {
+                    if let Some(slot) = before.get_mut(to) {
+                        *slot = from;
+                    }
+                }
+            }
+        }
         let mut seen = vec![false; count];
         let mut at = (0..count).find(|node| left(*node)).unwrap_or(0);
-        while !seen[at] {
-            seen[at] = true;
-            // A node left has a predecessor left: the walk never stops before a repeat.
-            match (0..count).find(|from| left(*from) && edges[*from].contains(&at)) {
-                Some(from) => at = from,
-                None => break,
+        while let Some(false) = seen.get(at).copied() {
+            if let Some(mark) = seen.get_mut(at) {
+                *mark = true;
+            }
+            match before.get(at).copied() {
+                Some(from) if from != usize::MAX => at = from,
+                _ => break,
             }
         }
         return Err(GraphError::Cycle {

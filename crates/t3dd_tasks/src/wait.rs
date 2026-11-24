@@ -4,7 +4,7 @@
 //! and to be told when it does, one waiter at a time.
 
 use crate::fixed::{Posted, WaitFor};
-use crate::graph::{RunTicket, run_done, wait_for_run};
+use crate::graph::{RunTicket, run_closed, wait_for_run};
 use crate::participant::Shared;
 
 /// What a wait waits for.
@@ -22,7 +22,7 @@ impl Awaited {
     pub(crate) fn finished(self, shared: &Shared) -> bool {
         match self {
             Self::Task(posted) => shared.pool.is_finished(posted),
-            Self::Run(ticket) => run_done(shared, ticket).is_some(),
+            Self::Run(ticket) => run_closed(shared, ticket),
         }
     }
 

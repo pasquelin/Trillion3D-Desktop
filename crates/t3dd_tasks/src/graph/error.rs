@@ -25,10 +25,6 @@ pub mod codes {
         pub GRAPH_BAND_INVERSION = "task.graph_band_inversion"
     );
     t3dd_base::error_code!(
-        /// Two exclusive nodes that are not ordered.
-        pub GRAPH_EXCLUSIVE_UNORDERED = "task.graph_exclusive_unordered"
-    );
-    t3dd_base::error_code!(
         /// A constraint of order names a node the graph does not have.
         pub GRAPH_UNKNOWN_NODE = "task.graph_unknown_node"
     );
@@ -114,7 +110,6 @@ pub mod codes {
         &GRAPH_BUSY,
         &GRAPH_CYCLE,
         &GRAPH_BAND_INVERSION,
-        &GRAPH_EXCLUSIVE_UNORDERED,
         &GRAPH_UNKNOWN_NODE,
         &GRAPH_TOO_LARGE,
         &UNKNOWN_GRAPH,
@@ -155,13 +150,6 @@ pub enum GraphError {
         /// The node of service or background it depends on.
         depends_on: &'static str,
     },
-    /// `task.graph_exclusive_unordered`.
-    ExclusiveUnordered {
-        /// One node.
-        first: &'static str,
-        /// The other.
-        second: &'static str,
-    },
     /// `task.graph_unknown_node`.
     UnknownNode {
         /// The node whose constraint names nothing.
@@ -198,7 +186,6 @@ impl HasErrorCode for GraphError {
             Self::Busy => codes::GRAPH_BUSY,
             Self::Cycle { .. } => codes::GRAPH_CYCLE,
             Self::BandInversion { .. } => codes::GRAPH_BAND_INVERSION,
-            Self::ExclusiveUnordered { .. } => codes::GRAPH_EXCLUSIVE_UNORDERED,
             Self::UnknownNode { .. } => codes::GRAPH_UNKNOWN_NODE,
             Self::TooLarge => codes::GRAPH_TOO_LARGE,
             Self::UnknownGraph => codes::UNKNOWN_GRAPH,
@@ -224,10 +211,6 @@ impl fmt::Display for GraphError {
             Self::BandInversion { node, depends_on } => write!(
                 f,
                 "`{node}`, of a band of a frame, depends on `{depends_on}`, of service or background: a frame never waits for the background"
-            ),
-            Self::ExclusiveUnordered { first, second } => write!(
-                f,
-                "the exclusive nodes `{first}` and `{second}` are not ordered: two exclusive nodes never run together"
             ),
             Self::UnknownNode { node } => write!(
                 f,

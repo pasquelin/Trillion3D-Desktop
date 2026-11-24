@@ -296,7 +296,8 @@ pub(crate) fn post(
 ///
 /// # Errors
 ///
-/// `task.pool_full`, `task.inbox_full` (no place is kept for a task of fixed payload).
+/// `task.pool_full`, `task.inbox_full` (no place is kept for a task of fixed payload),
+/// `task.bound_thread_gone` (the thread left).
 pub(crate) fn post_to_inbox(
     shared: &Shared,
     place: usize,
@@ -304,11 +305,15 @@ pub(crate) fn post_to_inbox(
     band: Band,
 ) -> Result<Posted, TaskError> {
     let posted = shared.pool.put(task).map_err(|_| TaskError::PoolFull)?;
-    if push_to_inbox(shared, place, TaskRef::pooled(posted.slot).to_bits(), band) != Inboxed::Pushed
-    {
+    let refused = match push_to_inbox(shared, place, TaskRef::pooled(posted.slot).to_bits(), band) {
+        Inboxed::Pushed => None,
+        Inboxed::Full => Some(TaskError::InboxFull),
+        Inboxed::Gone => Some(TaskError::BoundThreadGone),
+    };
+    if let Some(error) = refused {
         drop(shared.pool.take(posted.slot));
         shared.pool.finish(posted.slot);
-        return Err(TaskError::InboxFull);
+        return Err(error);
     }
     unpark_participant(shared, place);
     Ok(posted)

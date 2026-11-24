@@ -499,7 +499,9 @@ pub(crate) struct Shared {
     pub(crate) topology: Mutex<CpuTopology>,
     /// What the rule of §3.3 gave on it: the domains and the units of each worker.
     pub(crate) plan: Mutex<WorkerPlan>,
-    /// The workers that took their place and wait at the gate.
+    /// The workers of frame that took their place and wait at the gate: what the start waits
+    /// for — never a worker of a low class, which a loaded machine may keep off the cores for
+    /// long (review 2 of L3, point 14).
     pub(crate) ready: AtomicU32,
     /// The two workers of the calibration of the spinning: pinger plus one in the high
     /// half, ponger plus one in the low half; 0 when none.

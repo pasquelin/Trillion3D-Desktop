@@ -297,9 +297,7 @@ fn burst_rearms_and_never_overlaps() {
 fn the_first_run_of_a_graph_on_each_worker_allocates_nothing() {
     let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let allocated = within(|| {
-        let mut config = config(3);
-        config.graph.cache_entries = Some(4);
-        let mut harness = Harness::new(&config, &one_level(4));
+        let mut harness = Harness::new(&config(3), &one_level(4));
         let small = harness.install(GraphSpec {
             nodes: vec![par("small", BLOCKS, |_, _| {}), step_end("end")],
         });
@@ -321,10 +319,79 @@ fn the_first_run_of_a_graph_on_each_worker_allocates_nothing() {
         let mut nodes: Vec<NodeSpec> = (0..32).map(|_| par("wide", BLOCKS, |_, _| {})).collect();
         nodes.push(step_end("end"));
         let wide = harness.install(GraphSpec { nodes });
+        // The participants rest between the lots of the other graph: their caches make a place
+        // for the new slot there, at rest, never during the first run of the new graph.
+        for _ in 0..20 {
+            lot(&mut harness, small);
+        }
         std::thread::sleep(std::time::Duration::from_millis(20));
         let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
         lot(&mut harness, wide);
         window.allocated_bytes()
     });
     assert_eq!(allocated, 0, "bytes allocated by the first run of a graph");
+}
+
+/// The tasks that filled the queues of the test of a full engine.
+static FILLED: AtomicU64 = AtomicU64::new(0);
+
+fn fill(_: &TaskContext<'_>, _: TaskPayload) {
+    FILLED.fetch_add(1, Ordering::Relaxed);
+}
+
+static FILL: TaskKind = TaskKind {
+    name: "test.fill",
+    run: fill,
+};
+
+#[test]
+fn every_queue_full_during_a_run_allocates_nothing() {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let allocated = within(|| {
+        let mut config = config(0);
+        config.local_queue_slots = 4;
+        config.global_queue_slots = t3dd_tasks::Count::Set(4);
+        let mut harness = Harness::with_provider(&config, &one_level(1), Box::new(NoThreads));
+        // A narrow graph warms the participant — its arena, its cache, the port — with room in
+        // its queues; then the first run of a wide one, whose forty nodes released at once
+        // find every queue full: all but one wait in the list of the participant.
+        let narrow = harness.install(GraphSpec {
+            nodes: vec![par("narrow", 1, |_, _| {}), step_end("end")],
+        });
+        let mut nodes: Vec<NodeSpec> = (0..40).map(|_| par("wide", 4, |_, _| {})).collect();
+        nodes.push(step_end("end"));
+        let wide = harness.install(GraphSpec { nodes });
+        let mut input: Option<Box<dyn t3dd_tasks::RunInput>> = Some(Box::new(Track::default()));
+        let mut run = |harness: &mut Harness, slot, window: bool| {
+            let Some(mut taken) = input.take() else {
+                panic!("the input is lost");
+            };
+            rearm(track(taken.as_mut()), 3);
+            harness.scheduler.advance_stage();
+            let opened = window.then(|| AllocationWindow::open(&COUNTING_ALLOCATOR));
+            let back = harness.lot(slot, Band::Frame, VersionBase(0), taken);
+            let bytes = opened.map_or(0, |opened| opened.allocated_bytes());
+            assert_eq!(back.outcome, RunOutcome::Done);
+            input = Some(back.input);
+            bytes
+        };
+        for _ in 0..3 {
+            let _ = run(&mut harness, narrow, false);
+        }
+        let room = harness.scheduler.local_queue_slots() + 4;
+        for _ in 0..room {
+            assert!(
+                harness
+                    .me
+                    .spawn_fixed(&FILL, TaskPayload::default(), Band::Frame)
+                    .is_ok()
+            );
+        }
+        let allocated = run(&mut harness, wide, true);
+        while FILLED.load(Ordering::Acquire) < room as u64 {
+            harness.me.pump(t3dd_base::NanoDuration(1_000_000));
+        }
+        allocated
+    });
+    assert_eq!(allocated, 0, "bytes allocated while every queue was full");
 }

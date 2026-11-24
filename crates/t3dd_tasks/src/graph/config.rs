@@ -26,10 +26,6 @@ pub struct GraphConfig {
     pub graphs_limit: u32,
     /// `task.ports.max`: the places of port of end. Applied at start.
     pub ports_max: u32,
-    /// `task.graph_cache_entries`: the graphs a participant keeps in its cache; `None` (the
-    /// default, `auto`): as many as graphs live, its room grown at the rest of each
-    /// participant (amendment 14 point 8).
-    pub cache_entries: Option<u32>,
     /// `task.inline_plans_max`: past this many successors released at once, the rest form
     /// a range of nodes to plan that others steal.
     pub inline_plans_max: u32,
@@ -61,7 +57,6 @@ impl Default for GraphConfig {
             graphs_initial: 32,
             graphs_limit: MOST_GRAPHS,
             ports_max: 16,
-            cache_entries: None,
             inline_plans_max: 64,
             batches_per_participant: 4,
             min_blocks_per_batch: 1,

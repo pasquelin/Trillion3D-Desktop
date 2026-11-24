@@ -8,7 +8,7 @@ use std::sync::Arc;
 use t3dd_base::ModuleName;
 
 use super::GraphTask;
-use super::body::NodeTask;
+use super::body::{NodeTask, milestone_parts};
 use super::compile::{BoundGraph, CompiledGraph, compile};
 use super::error::GraphError;
 use super::run::{CompletionPort, MilestoneRef, NodeId, SuspendedSystem};
@@ -67,8 +67,8 @@ impl Scheduler {
     ///
     /// # Errors
     ///
-    /// `task.graph_cycle`, `task.graph_band_inversion`, `task.graph_exclusive_unordered`,
-    /// `task.graph_unknown_node`, `task.graph_too_large`,
+    /// `task.graph_cycle`, `task.graph_band_inversion`, `task.graph_unknown_node`,
+    /// `task.graph_too_large`,
     /// `task.gpu_variant_on_deterministic_node`.
     pub fn compile_graph(&self, spec: GraphSpec) -> Result<CompiledGraph, GraphError> {
         compile(spec)
@@ -147,34 +147,40 @@ impl Scheduler {
     pub fn signal_milestone(&self, milestone: MilestoneRef) -> Result<(), GraphError> {
         let shared = &self.shared;
         let state = shared.graphs.reserved(milestone.slot)?;
-        let band = {
-            let body = state.body.try_borrow().map_err(|_| GraphError::Busy)?;
-            let body = body.as_ref().ok_or(GraphError::UnknownGraph)?;
-            let index = milestone.node.0 as usize;
-            let node = body
-                .nodes
-                .get(index)
-                .filter(|node| matches!(node.task, NodeTask::Milestone))
-                .ok_or(GraphError::UnknownGraph)?;
-            let node_state = body.state.get(index).ok_or(GraphError::UnknownGraph)?;
-            // Only while a run is in flight, and once per step (amendment 14 point 7): the
-            // flag goes down when the milestone ends.
-            if !state.run.busy.load(Ordering::Acquire)
-                || node_state.signalled.swap(true, Ordering::AcqRel)
-            {
-                return Err(GraphError::MilestoneRefused);
-            }
-            node.band
-        };
+        let body = state.body.try_borrow().map_err(|_| GraphError::Busy)?;
+        let body = body.as_ref().ok_or(GraphError::UnknownGraph)?;
+        let index = milestone.node.0 as usize;
+        let node = body
+            .nodes
+            .get(index)
+            .filter(|node| matches!(node.task, NodeTask::Milestone))
+            .ok_or(GraphError::UnknownGraph)?;
+        let node_state = body.state.get(index).ok_or(GraphError::UnknownGraph)?;
+        // Only while a run is in flight, while the milestone still waits in the step in
+        // flight, and once per step (amendment 14 point 7, amendment 16 point 2): the signal
+        // carries the mark of its step, and a signal of a step gone is dropped.
+        let mark = state.run.step_mark.load(Ordering::Acquire);
+        let (waits_in, _) = milestone_parts(node_state.milestone.load(Ordering::Acquire));
+        if !state.run.busy.load(Ordering::Acquire)
+            || waits_in != mark
+            || node_state.signalled.swap(true, Ordering::AcqRel)
+        {
+            return Err(GraphError::MilestoneRefused);
+        }
         let word = TaskRef::graph(GraphTask::Node {
             slot: milestone.slot.index,
             node: milestone.node.0,
-            start: 0,
-            end: 0,
+            start: mark >> 16,
+            end: mark & 0xFFFF,
         });
-        match post_ref(shared, word, band, Poster::Outside, true) {
+        match post_ref(shared, word, node.band, Poster::Outside, true) {
             Route::Queued | Route::RunNow => Ok(()),
-            Route::Refused => Err(GraphError::Task(TaskError::QueueFull)),
+            Route::Refused => {
+                // Not posted: it does not count, the next signal is taken (amendment 16
+                // point 2).
+                node_state.signalled.store(false, Ordering::Release);
+                Err(GraphError::Task(TaskError::QueueFull))
+            }
         }
     }
 

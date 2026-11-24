@@ -42,6 +42,18 @@ pub(crate) struct NodeBody {
 /// The units a milestone waits for: its being made ready and its signal.
 pub(crate) const MILESTONE_UNITS: u32 = 2;
 
+/// The word of a milestone waiting in the step of mark `mark` with `units` units left.
+#[inline]
+pub(crate) const fn milestone_word(mark: u32, units: u32) -> u64 {
+    ((mark as u64) << 32) | units as u64
+}
+
+/// The mark of the step and the units left of a word of a milestone.
+#[inline]
+pub(crate) const fn milestone_parts(word: u64) -> (u32, u32) {
+    ((word >> 32) as u32, word as u32)
+}
+
 /// What moves while a node runs: on its own line.
 pub(crate) struct NodeState {
     /// The predecessors not ended yet in this step.
@@ -77,6 +89,10 @@ pub(crate) struct NodeState {
     pub(crate) outcome: AtomicU8,
     /// A milestone was signalled in this step: one signal per step (amendment 14 point 7).
     pub(crate) signalled: AtomicBool,
+    /// A milestone: the mark of the step it waits in (high half) and its units left (low
+    /// half), moved together, so that a signal of a step gone never counts (amendment 16
+    /// point 2).
+    pub(crate) milestone: AtomicU64,
     /// The node below it on the stack of the nodes ended whose successors wait to be released,
     /// by the one participant that ended it: the stack lives in the nodes, reserved by the
     /// compilation, and never grows (§3.7, point 2).
@@ -111,6 +127,7 @@ impl NodeState {
             unclaimed: AtomicU32::new(0),
             outcome: AtomicU8::new(OUTCOME_CONTINUE),
             signalled: AtomicBool::new(false),
+            milestone: AtomicU64::new(milestone_word(0, MILESTONE_UNITS)),
             below: AtomicU32::new(u32::MAX),
         }
     }
@@ -131,6 +148,8 @@ pub(crate) struct GraphBody {
     pub(crate) final_node: Option<u32>,
     /// The nodes bound to each attached thread, by (place, band): what its inbox keeps.
     pub(crate) bound: Box<[(usize, Band, u32)]>,
+    /// The milestones, by rank: armed for its step by each start of a run.
+    pub(crate) milestones: Box<[u32]>,
 }
 
 impl GraphBody {
@@ -146,6 +165,11 @@ impl GraphBody {
             .iter()
             .map(|node| CacheAligned(NodeState::new(node.preds, starting_units(&node.task))))
             .collect();
+        let milestones = (0_u32..)
+            .zip(nodes.iter())
+            .filter(|(_, node)| matches!(node.task, NodeTask::Milestone))
+            .map(|(rank, _)| rank)
+            .collect();
         Self {
             nodes: nodes.into_boxed_slice(),
             state,
@@ -153,6 +177,7 @@ impl GraphBody {
             succs: succs.into_boxed_slice(),
             final_node,
             bound: bound.into_boxed_slice(),
+            milestones,
         }
     }
 

@@ -261,3 +261,69 @@ fn a_measure_of_no_length_ends_at_once_and_leaves_no_worker_idle() {
     })
     .unwrap_or_else(|error| panic!("{error}"));
 }
+
+/// A provider of threads whose workers of service start late, as a loaded machine keeps a
+/// thread of a low class off the cores (review 2 of L3, point 14).
+struct LateService;
+
+/// How long the workers of service are kept off the cores.
+const KEPT_OFF: Duration = Duration::from_secs(5);
+
+impl t3dd_tasks::ThreadProvider for LateService {
+    fn spawn(
+        &self,
+        name: &str,
+        stack_bytes: usize,
+        body: Box<dyn FnOnce() + Send>,
+    ) -> Result<(), TaskError> {
+        let late = name.starts_with("t3dd-service");
+        std::thread::Builder::new()
+            .name(name.to_owned())
+            .stack_size(stack_bytes)
+            .spawn(move || {
+                if late {
+                    std::thread::sleep(KEPT_OFF);
+                }
+                body();
+            })
+            .map(drop)
+            .map_err(|_| TaskError::ThreadSpawnFailed {
+                reason: "the system refused a new thread",
+            })
+    }
+
+    fn max_threads(&self) -> u32 {
+        u32::MAX
+    }
+
+    fn caller_may_block(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_start_never_waits_for_workers_of_service_kept_off_the_cores() {
+    within(|| {
+        let mut config = SchedulerConfig {
+            frame_workers: Count::Set(2),
+            service_workers: Count::Set(2),
+            ..SchedulerConfig::default()
+        };
+        config.throttle.level_calibration = NanoDuration(100_000_000);
+        let started = Instant::now();
+        let scheduler = Scheduler::start_with(
+            &config,
+            &levels(&[("Performance", 2), ("Efficiency", 2)]),
+            Box::new(LateService),
+        )?;
+        let took = started.elapsed();
+        // The measure at start is read all the same, by the starting thread.
+        assert!(scheduler.status().calibration.level.ended.is_some());
+        assert!(
+            took < KEPT_OFF / 2,
+            "the start waited {took:?} for workers of service kept off the cores"
+        );
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}

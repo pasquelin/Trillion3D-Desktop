@@ -2260,14 +2260,17 @@ fn a_start_that_finds_every_queue_full_runs_here() {
     });
 }
 
-/// The worker of frame of the test of the tail is held, until told.
-static HOLD_STARTED: AtomicBool = AtomicBool::new(false);
-static HOLD_RELEASED: AtomicBool = AtomicBool::new(false);
+/// The worker of frame of a test of the tail is held, until told: one pair of flags per test,
+/// by the first word of the payload.
+static HOLD_STARTED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+static HOLD_RELEASED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
 
-fn hold(_: &TaskContext<'_>, _: TaskPayload) {
-    HOLD_STARTED.store(true, Ordering::Release);
+fn hold(_: &TaskContext<'_>, payload: TaskPayload) {
+    let at = usize::from(payload.0[0] == 1);
+    HOLD_STARTED[at].store(true, Ordering::Release);
     let started = Instant::now();
-    while !HOLD_RELEASED.load(Ordering::Acquire) && started.elapsed() < Duration::from_secs(10) {
+    while !HOLD_RELEASED[at].load(Ordering::Acquire) && started.elapsed() < Duration::from_secs(10)
+    {
         std::thread::sleep(Duration::from_millis(1));
     }
 }
@@ -2284,63 +2287,105 @@ fn on_slow_worker() -> bool {
         .is_some_and(|name| name.starts_with("t3dd-service"))
 }
 
+/// The settings of a test of the tail: one worker of each family, the slow one helping the
+/// frame under the rule of the last batch, batches of one block.
+fn tail_config() -> t3dd_tasks::SchedulerConfig {
+    let mut config = config(1);
+    config.service_helps_frame = t3dd_tasks::Choice::On;
+    config.tail_fast_only = t3dd_tasks::Choice::On;
+    config.graph.min_blocks_per_batch = 1;
+    config
+}
+
+/// The blocks of the node of a test of the tail.
+const TAIL_BLOCKS: u64 = 8;
+
+/// The worker of frame held by `hold` number `at`, once it runs it.
+fn held(harness: &mut Harness, at: u64) {
+    assert!(
+        harness
+            .me
+            .spawn_fixed(&HOLD, TaskPayload([at, 0, 0, 0]), Band::Frame)
+            .is_ok()
+    );
+    let started = Instant::now();
+    while !HOLD_STARTED[usize::from(at == 1)].load(Ordering::Acquire) {
+        assert!(started.elapsed() < LIMIT);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Two runs from the queue of the test thread, which runs nothing: the slow helper takes the
+/// first from a queue of two; the other is a node that does nothing.
+fn two_runs(harness: &mut Harness, work: GraphSpec) -> [t3dd_tasks::RunTicket; 2] {
+    let first = harness.install(work);
+    let second = harness.install(GraphSpec {
+        nodes: vec![excl("nothing", |_, _| ExclusiveOutcome::Finish)],
+    });
+    [first, second].map(
+        |slot| match harness.me.run_graph(slot, Band::Frame, VersionBase(0)) {
+            Ok(ticket) => ticket,
+            Err(error) => panic!("{error}"),
+        },
+    )
+}
+
 #[test]
 fn the_last_batch_of_a_node_goes_to_the_fast_family() {
     within(|| {
-        let mut config = config(1);
-        config.service_helps_frame = t3dd_tasks::Choice::On;
-        config.tail_fast_only = t3dd_tasks::Choice::On;
-        config.graph.min_blocks_per_batch = 1;
+        let mut config = tail_config();
+        // The node is one batch: the first is the last.
+        config.graph.min_blocks_per_batch = TAIL_BLOCKS as u32;
         let mut harness = Harness::new(&config, &one_level(4));
-        const BLOCKS: u64 = 8;
-        let graph = || {
-            let begun = counter();
-            let last_on_slow = Arc::new(AtomicBool::new(false));
-            let slow = Arc::clone(&last_on_slow);
-            let spec = GraphSpec {
-                nodes: vec![par("work", BLOCKS as u32, move |_, blocks| {
-                    // The batch that begins last is the last one taken: never by the slow one.
-                    let ran = u64::from(blocks.end - blocks.start);
-                    if begun.fetch_add(ran, Ordering::AcqRel) + ran == BLOCKS && on_slow_worker() {
-                        slow.store(true, Ordering::Release);
+        let on_slow = Arc::new(AtomicBool::new(false));
+        let ran_on_slow = Arc::clone(&on_slow);
+        let work = GraphSpec {
+            nodes: vec![
+                // On the slow helper: the worker of frame goes free, and has the time to run
+                // what waits for it and to fall asleep before the node comes.
+                excl("gate", |_, _| {
+                    HOLD_RELEASED[0].store(true, Ordering::Release);
+                    std::thread::sleep(Duration::from_millis(100));
+                    ExclusiveOutcome::Continue
+                }),
+                par("work", TAIL_BLOCKS as u32, move |_, _| {
+                    if on_slow_worker() {
+                        ran_on_slow.store(true, Ordering::Release);
                     }
-                    std::thread::sleep(Duration::from_millis(2));
-                })],
-            };
-            (spec, last_on_slow)
+                }),
+            ],
         };
-        let (first_spec, first_slow) = graph();
-        let (second_spec, second_slow) = graph();
-        let first = harness.install(first_spec);
-        let second = harness.install(second_spec);
-        // The worker of frame is held: only the slow helper may run, and it takes a start only
-        // from a queue of two.
-        assert!(
-            harness
-                .me
-                .spawn_fixed(&HOLD, TaskPayload::default(), Band::Frame)
-                .is_ok()
-        );
-        let started = Instant::now();
-        while !HOLD_STARTED.load(Ordering::Acquire) {
-            assert!(started.elapsed() < LIMIT);
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        let tickets = [first, second].map(|slot| {
-            match harness.me.run_graph(slot, Band::Frame, VersionBase(0)) {
-                Ok(ticket) => ticket,
-                Err(error) => panic!("{error}"),
-            }
-        });
-        std::thread::sleep(Duration::from_millis(100));
-        HOLD_RELEASED.store(true, Ordering::Release);
-        for ticket in tickets {
+        held(&mut harness, 0);
+        for ticket in two_runs(&mut harness, work) {
             assert_eq!(ended(&harness, ticket, 10_000), Some(RunOutcome::Done));
         }
         assert!(
-            !first_slow.load(Ordering::Acquire) && !second_slow.load(Ordering::Acquire),
-            "the last batch of a node ran on a slow helper"
+            !on_slow.load(Ordering::Acquire),
+            "the last batch of a node ran on a slow helper while a fast one slept"
         );
+    });
+}
+
+#[test]
+fn a_slow_helper_runs_the_last_batch_when_the_fast_ones_are_busy() {
+    within(|| {
+        let mut harness = Harness::new(&tail_config(), &one_level(4));
+        let work = GraphSpec {
+            nodes: vec![par("work", TAIL_BLOCKS as u32, |_, _| {
+                std::thread::sleep(Duration::from_millis(2));
+            })],
+        };
+        // The worker of frame stays held: no one to give the last batch to.
+        held(&mut harness, 1);
+        let [first, second] = two_runs(&mut harness, work);
+        let ran = ended(&harness, first, 5_000);
+        HOLD_RELEASED[1].store(true, Ordering::Release);
+        assert_eq!(
+            ran,
+            Some(RunOutcome::Done),
+            "the last batch went back and forth while every fast worker was busy"
+        );
+        assert_eq!(ended(&harness, second, 10_000), Some(RunOutcome::Done));
     });
 }
 
@@ -2604,5 +2649,369 @@ fn service_graph_replaced_between_lots() {
         }
         assert!(!SERVICE_DROPPED_ON_FRAME.load(Ordering::Acquire));
         assert!(served.load(Ordering::Acquire) > 0);
+    });
+}
+
+/// The tasks that filled the queues of a test of review 2, by the first word of the payload.
+static FILLED: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
+
+fn fill(_: &TaskContext<'_>, payload: TaskPayload) {
+    if let Some(count) = usize::try_from(payload.0[0])
+        .ok()
+        .and_then(|at| FILLED.get(at))
+    {
+        count.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+static FILL: TaskKind = TaskKind {
+    name: "test.fill",
+    run: fill,
+};
+
+/// The settings of a test whose queues are filled: four places each.
+fn small_queues(frame: u32) -> t3dd_tasks::SchedulerConfig {
+    let mut config = config(frame);
+    config.local_queue_slots = 4;
+    config.global_queue_slots = t3dd_tasks::Count::Set(4);
+    config
+}
+
+/// Fills the queue of the test thread and the global shelf of the bands of a frame with tasks
+/// counted at `at`; how many.
+fn fill_queues(harness: &mut Harness, at: u64) -> u64 {
+    let room = harness.scheduler.local_queue_slots() + 4;
+    for _ in 0..room {
+        assert!(
+            harness
+                .me
+                .spawn_fixed(&FILL, TaskPayload([at, 0, 0, 0]), Band::Frame)
+                .is_ok()
+        );
+    }
+    room as u64
+}
+
+/// Runs every task that filled the queues, at `at`.
+fn drain_fillers(harness: &mut Harness, at: usize, count: u64) {
+    let started = Instant::now();
+    while FILLED[at].load(Ordering::Acquire) < count {
+        harness.me.pump(NanoDuration(1_000_000));
+        assert!(started.elapsed() < LIMIT);
+    }
+}
+
+#[test]
+fn a_signal_refused_by_full_queues_does_not_count() {
+    within(|| {
+        let mut harness =
+            Harness::with_provider(&small_queues(0), &one_level(1), Box::new(NoThreads));
+        let slot = harness.install(GraphSpec {
+            nodes: vec![
+                NodeSpec::new("loaded", MODULE, NodeKind::Milestone),
+                excl("after", |_, _| ExclusiveOutcome::Finish),
+            ],
+        });
+        let milestone = milestone_of(&harness, slot, "loaded");
+        let filled = fill_queues(&mut harness, 0);
+        // Every queue full: the start runs here, and the milestone waits for its signal.
+        let ticket = match harness.me.run_graph(slot, Band::Frame, VersionBase(0)) {
+            Ok(ticket) => ticket,
+            Err(error) => panic!("{error}"),
+        };
+        assert_eq!(harness.me.is_done(ticket), None);
+        assert_eq!(
+            harness.scheduler.signal_milestone(milestone),
+            Err(GraphError::Task(t3dd_tasks::TaskError::QueueFull))
+        );
+        // Room again: the next signal is taken, and the milestone ends.
+        drain_fillers(&mut harness, 0, filled);
+        assert_eq!(harness.scheduler.signal_milestone(milestone), Ok(()));
+        assert_eq!(
+            harness.me.wait(ticket),
+            Ok(RunWait::Finished(RunOutcome::Done))
+        );
+    });
+}
+
+/// Waits a little, the test thread running nothing, and says whether the run of `ticket` is
+/// still in flight.
+fn still_waits(harness: &Harness, ticket: t3dd_tasks::RunTicket) -> bool {
+    std::thread::sleep(Duration::from_millis(50));
+    harness.me.is_done(ticket).is_none()
+}
+
+#[test]
+fn a_milestone_ended_on_the_spot_drops_a_late_signal() {
+    within(|| {
+        let mut harness = Harness::new(&config(2), &one_level(4));
+        let presence = ModulePresence::new_absent();
+        let go = Arc::new(AtomicBool::new(false));
+        let told = Arc::clone(&go);
+        let mut loaded = NodeSpec::new("loaded", MODULE, NodeKind::Milestone);
+        loaded.presence = Some(presence.clone());
+        let slot = harness.install(GraphSpec {
+            nodes: vec![
+                loaded,
+                excl("after", move |_, _| {
+                    let started = Instant::now();
+                    while !told.load(Ordering::Acquire) && started.elapsed() < LIMIT {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    ExclusiveOutcome::Finish
+                }),
+            ],
+        });
+        let milestone = milestone_of(&harness, slot, "loaded");
+        // Its module absent, the milestone ends on the spot; the host signals it late, while
+        // the run is still in flight.
+        let first = match harness.me.run_graph(slot, Band::Frame, VersionBase(0)) {
+            Ok(ticket) => ticket,
+            Err(error) => panic!("{error}"),
+        };
+        std::thread::sleep(Duration::from_millis(30));
+        let _late = harness.scheduler.signal_milestone(milestone);
+        std::thread::sleep(Duration::from_millis(30));
+        go.store(true, Ordering::Release);
+        assert_eq!(ended(&harness, first, 5_000), Some(RunOutcome::Done));
+        // The next run waits for its own signal.
+        presence.set_present();
+        let second = match harness.me.run_graph(slot, Band::Frame, VersionBase(0)) {
+            Ok(ticket) => ticket,
+            Err(error) => panic!("{error}"),
+        };
+        assert!(
+            still_waits(&harness, second),
+            "a signal of the run before ended the milestone of this one"
+        );
+        assert_eq!(harness.scheduler.signal_milestone(milestone), Ok(()));
+        assert_eq!(ended(&harness, second, 5_000), Some(RunOutcome::Done));
+    });
+}
+
+#[test]
+fn a_milestone_signalled_before_an_early_end_waits_again() {
+    within(|| {
+        let mut harness = Harness::new(&config(2), &one_level(4));
+        let signalled = Arc::new(AtomicBool::new(false));
+        let runs = counter();
+        let (told, played) = (Arc::clone(&signalled), Arc::clone(&runs));
+        let mut loaded = NodeSpec::new("loaded", MODULE, NodeKind::Milestone);
+        loaded.order = vec![OrderConstraint::After(0)];
+        let slot = harness.install(GraphSpec {
+            nodes: vec![
+                excl("gate", move |_, _| {
+                    if played.fetch_add(1, Ordering::AcqRel) > 0 {
+                        return ExclusiveOutcome::Continue;
+                    }
+                    // The first run ends here, once the milestone after the gate took its
+                    // signal.
+                    let started = Instant::now();
+                    while !told.load(Ordering::Acquire) && started.elapsed() < LIMIT {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    ExclusiveOutcome::EndRun
+                }),
+                loaded,
+                excl("end", |_, _| ExclusiveOutcome::Finish),
+            ],
+        });
+        let milestone = milestone_of(&harness, slot, "loaded");
+        let first = match harness.me.run_graph(slot, Band::Frame, VersionBase(0)) {
+            Ok(ticket) => ticket,
+            Err(error) => panic!("{error}"),
+        };
+        assert_eq!(harness.scheduler.signal_milestone(milestone), Ok(()));
+        std::thread::sleep(Duration::from_millis(30));
+        signalled.store(true, Ordering::Release);
+        assert_eq!(
+            ended(&harness, first, 5_000),
+            Some(RunOutcome::Ended {
+                node: "gate",
+                steps_completed: 0
+            })
+        );
+        let second = match harness.me.run_graph(slot, Band::Frame, VersionBase(0)) {
+            Ok(ticket) => ticket,
+            Err(error) => panic!("{error}"),
+        };
+        assert!(
+            still_waits(&harness, second),
+            "a signal of the run ended early ended the milestone of the next one"
+        );
+        assert_eq!(harness.scheduler.signal_milestone(milestone), Ok(()));
+        assert_eq!(ended(&harness, second, 5_000), Some(RunOutcome::Done));
+    });
+}
+
+#[test]
+fn runs_armed_after_a_refused_start_are_never_left_busy() {
+    within(|| {
+        // The worker of service never takes the work of a frame: the queues stay full.
+        let mut config = small_queues(1);
+        config.service_helps_frame = t3dd_tasks::Choice::Off;
+        let mut harness = Harness::new(&config, &one_level(2));
+        let go = Arc::new(AtomicBool::new(false));
+        let running = Arc::new(AtomicBool::new(false));
+        let (told, runs) = (Arc::clone(&go), Arc::clone(&running));
+        let a = harness.install(GraphSpec {
+            nodes: vec![excl("a", move |_, _| {
+                runs.store(true, Ordering::Release);
+                let started = Instant::now();
+                while !told.load(Ordering::Acquire) && started.elapsed() < LIMIT {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                ExclusiveOutcome::Finish
+            })],
+        });
+        let b = harness.install(GraphSpec {
+            nodes: vec![excl("b", |_, _| ExclusiveOutcome::Finish)],
+        });
+        let c = harness.install(GraphSpec {
+            nodes: vec![excl("c", |_, _| ExclusiveOutcome::Finish)],
+        });
+        let first = match harness.me.run_graph(a, Band::Frame, VersionBase(0)) {
+            Ok(ticket) => ticket,
+            Err(error) => panic!("{error}"),
+        };
+        // The worker of frame runs A; B is armed after A, C after B.
+        let started = Instant::now();
+        while !running.load(Ordering::Acquire) {
+            assert!(started.elapsed() < LIMIT);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let after_a = match harness.me.run_graph_after(b, Band::Frame, first) {
+            Ok(ticket) => ticket,
+            Err(error) => panic!("{error}"),
+        };
+        let after_b = match harness.me.run_graph_after(c, Band::Frame, after_a) {
+            Ok(ticket) => ticket,
+            Err(error) => panic!("{error}"),
+        };
+        // Every queue full when A ends: B cannot be posted.
+        let filled = fill_queues(&mut harness, 1);
+        go.store(true, Ordering::Release);
+        assert_eq!(ended(&harness, first, 5_000), Some(RunOutcome::Done));
+        let b_ended = ended(&harness, after_a, 5_000);
+        assert!(
+            matches!(b_ended, Some(RunOutcome::Failed { .. })),
+            "B: {b_ended:?}"
+        );
+        // C started or was closed, never left busy.
+        assert!(
+            ended(&harness, after_b, 5_000).is_some(),
+            "a run armed after a refused start was left busy"
+        );
+        drain_fillers(&mut harness, 1, filled);
+        let again = match harness.me.run_graph(c, Band::Frame, VersionBase(0)) {
+            Ok(ticket) => ticket,
+            Err(error) => panic!("the slot of C stayed busy: {error}"),
+        };
+        assert_eq!(
+            harness.me.wait(again),
+            Ok(RunWait::Finished(RunOutcome::Done))
+        );
+    });
+}
+
+#[test]
+fn a_task_bound_to_a_thread_gone_says_so() {
+    within(|| {
+        let harness = Harness::new(&config(1), &one_level(2));
+        let scheduler = &harness.scheduler;
+        std::thread::scope(|scope| {
+            let (id, leave, gone) = attach_elsewhere(scheduler, scope);
+            let _ = leave.send(());
+            let _ = gone.recv();
+            assert_eq!(
+                scheduler.spawn_fixed_to(id, &FILL, TaskPayload([2, 0, 0, 0]), Band::Frame),
+                Err(t3dd_tasks::TaskError::BoundThreadGone)
+            );
+        });
+    });
+}
+
+/// The leaves run in the test of the long chain.
+static CHAIN_LEAVES: AtomicU64 = AtomicU64::new(0);
+
+#[test]
+fn every_queue_full_through_a_long_chain_is_played_by_a_loop() {
+    // A caterpillar: each link has a leaf and the next link as successors; the leaf, ranked
+    // first, is kept, the next link posted — refused by full queues every time. A nested call
+    // per refusal would go as deep as the chain.
+    const LINKS: usize = 20_000;
+    within(|| {
+        let mut harness =
+            Harness::with_provider(&small_queues(0), &one_level(1), Box::new(NoThreads));
+        let mut nodes = Vec::with_capacity(2 * LINKS);
+        for link in 0..LINKS {
+            let mut leaf = par("leaf", 1, |_, _| {
+                CHAIN_LEAVES.fetch_add(1, Ordering::Relaxed);
+            });
+            let mut next = par("link", 1, |_, _| {});
+            if link > 0 {
+                // Both after the link before: the leaf declared first.
+                leaf.order = vec![OrderConstraint::After(2 * link - 1)];
+                next.order = vec![OrderConstraint::After(2 * link - 1)];
+            }
+            nodes.push(leaf);
+            nodes.push(next);
+        }
+        let slot = harness.install(GraphSpec { nodes });
+        let filled = fill_queues(&mut harness, 2);
+        let ticket = match harness.me.run_graph(slot, Band::Frame, VersionBase(0)) {
+            Ok(ticket) => ticket,
+            Err(error) => panic!("{error}"),
+        };
+        assert_eq!(
+            harness.me.wait(ticket),
+            Ok(RunWait::Finished(RunOutcome::Done))
+        );
+        assert_eq!(CHAIN_LEAVES.load(Ordering::Acquire), LINKS as u64);
+        drain_fillers(&mut harness, 2, filled);
+    });
+}
+
+#[test]
+fn a_long_cycle_is_named_at_once() {
+    within(|| {
+        let harness = Harness::new(&config(1), &one_level(2));
+        let long = t3dd_tasks::MOST_NODES as usize;
+        // A ring of the most nodes, each after the next; and the same chain, open, to time the
+        // compilation of a graph of that size on this machine as it is loaded now.
+        let ring = |closed: bool| -> Vec<NodeSpec> {
+            (0..long)
+                .map(|at| {
+                    let mut node = par("ring", 1, |_, _| {});
+                    if closed || at + 1 < long {
+                        node.order = vec![OrderConstraint::After((at + 1) % long)];
+                    }
+                    node
+                })
+                .collect()
+        };
+        let started = Instant::now();
+        assert!(
+            harness
+                .scheduler
+                .compile_graph(GraphSpec { nodes: ring(false) })
+                .is_ok()
+        );
+        let open = started.elapsed();
+        let started = Instant::now();
+        match harness
+            .scheduler
+            .compile_graph(GraphSpec { nodes: ring(true) })
+        {
+            Err(GraphError::Cycle { node }) => assert_eq!(node, "ring"),
+            Err(error) => panic!("{error}"),
+            Ok(_) => panic!("a cycle compiled"),
+        }
+        let closed = started.elapsed();
+        // Found in time linear in the graph: of the order of compiling it, never its square.
+        assert!(
+            closed < open * 4 + Duration::from_millis(200),
+            "the node of a cycle took {closed:?}, the graph open {open:?}"
+        );
     });
 }

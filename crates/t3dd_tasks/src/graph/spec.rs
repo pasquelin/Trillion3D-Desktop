@@ -57,13 +57,6 @@ impl AccessSet {
     pub fn writes(&self) -> &[AccessKey] {
         &self.writes
     }
-
-    /// Whether the two sets conflict: one writes what the other reads or writes.
-    pub fn conflicts(&self, other: &Self) -> bool {
-        meet(&self.writes, &other.writes)
-            || meet(&self.writes, &other.reads)
-            || meet(&self.reads, &other.writes)
-    }
 }
 
 /// Adds `key` to the sorted list `keys`, once.
@@ -71,19 +64,6 @@ fn insert_sorted(keys: &mut Vec<AccessKey>, key: AccessKey) {
     if let Err(at) = keys.binary_search(&key) {
         keys.insert(at, key);
     }
-}
-
-/// Whether two sorted lists share a key.
-fn meet(left: &[AccessKey], right: &[AccessKey]) -> bool {
-    let (mut at_left, mut at_right) = (0, 0);
-    while let (Some(a), Some(b)) = (left.get(at_left), right.get(at_right)) {
-        match a.cmp(b) {
-            core::cmp::Ordering::Less => at_left += 1,
-            core::cmp::Ordering::Greater => at_right += 1,
-            core::cmp::Ordering::Equal => return true,
-        }
-    }
-    false
 }
 
 /// A constraint of order, by the place of the other node in `GraphSpec::nodes`.

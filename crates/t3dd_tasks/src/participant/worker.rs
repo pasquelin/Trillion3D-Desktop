@@ -268,7 +268,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     let mut class_epoch = shared.tunables.class_epoch.load(Ordering::Acquire);
     let mut arena = WorkerArena::new(shared.account, shared.arena_initial_bytes);
     let mut stage = Stage::now(shared);
-    super::scheduler::worker_ready(shared);
+    super::scheduler::worker_ready(shared, family);
     while !shared.gate_open.load(Ordering::Acquire) && !shared.stopping.load(Ordering::Acquire) {
         std::thread::park();
     }
