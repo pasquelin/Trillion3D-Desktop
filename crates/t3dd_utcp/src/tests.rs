@@ -8,7 +8,7 @@ use t3dd_command::{CommandError, SCHEMA_DIALECT, codes};
 
 use crate::manual::{ARGS_FIELD, ARGS_PLACEHOLDER};
 use crate::{
-    ClientSystem, HttpEndpoint, STREAMED_COMMAND, TOKEN_VARIABLE, Template, TemplateSet,
+    ClientSystem, HttpEndpoint, PROGRAM, STREAMED_COMMAND, TOKEN_VARIABLE, Template, TemplateSet,
     UNIX_INHERITED_VARIABLES, UTCP_VERSION, UtcpEndpoints, WINDOWS_INHERITED_VARIABLES,
     utcp_manual,
 };
@@ -163,8 +163,9 @@ fn a_windows_client_pipes_the_arguments_in_utf8() -> Outcome {
     let call = &manual["tools"][1]["tool_call_template"];
     assert_eq!(
         call["commands"][0]["command"],
-        "$OutputEncoding = New-Object System.Text.UTF8Encoding $false; \
-         UTCP_ARG_args_UTCP_END | C:/tools/t3dd.exe call demo.sum.get --args -"
+        "& { $OutputEncoding = New-Object System.Text.UTF8Encoding $false; \
+         [Console]::OutputEncoding = $OutputEncoding; \
+         UTCP_ARG_args_UTCP_END | & C:/tools/t3dd.exe call demo.sum.get --args - }"
     );
     assert_eq!(call["inherit_env_vars"], json!(WINDOWS_INHERITED_VARIABLES));
     // A list chosen by the tool replaces the system's.
@@ -174,6 +175,55 @@ fn a_windows_client_pipes_the_arguments_in_utf8() -> Outcome {
         manual["tools"][1]["tool_call_template"]["inherit_env_vars"],
         json!(["PATH", "LOCALAPPDATA"])
     );
+    Ok(())
+}
+
+/// Whether `command` is one PowerShell expression: a block called by `& { … }` that spans the
+/// whole command, so that no `;` lies outside it. The reference client captures the output of
+/// one statement per line (`$CMD_0_OUTPUT = <command> 2>&1 | Out-String`).
+fn one_called_block(command: &str) -> bool {
+    let Some(inner) = command
+        .strip_prefix("& {")
+        .and_then(|rest| rest.strip_suffix('}'))
+    else {
+        return false;
+    };
+    // The block that opens first closes last: no brace of the inner text closes it early.
+    let mut depth = 0_u32;
+    for character in inner.chars() {
+        match character {
+            '{' => depth += 1,
+            '}' if depth == 0 => return false,
+            '}' => depth -= 1,
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
+#[test]
+fn the_windows_cli_template_is_one_expression() -> Outcome {
+    assert!(one_called_block("& { a; b | & c }"));
+    assert!(!one_called_block("a; & { b }"));
+    assert!(!one_called_block("& { a }; b"));
+    assert!(!one_called_block("& { a } ; & { b }"));
+    for program in [PROGRAM, "C:/tools/t3dd.exe", "1.5"] {
+        let endpoints = UtcpEndpoints::new(asked(&[Template::Cli]))
+            .with_system(ClientSystem::Windows)
+            .with_program(program)?;
+        let manual = manual_of(&endpoints)?;
+        for tool in manual["tools"].as_array().into_iter().flatten() {
+            let command = tool["tool_call_template"]["commands"][0]["command"]
+                .as_str()
+                .unwrap_or_default();
+            assert!(one_called_block(command), "{command}");
+            // The program is called by `&`: a name that reads as a number stays a program.
+            assert!(
+                command.contains(&format!("| & {program} call ")),
+                "{command}"
+            );
+        }
+    }
     Ok(())
 }
 
