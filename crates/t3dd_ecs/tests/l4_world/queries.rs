@@ -11,7 +11,7 @@ use t3dd_ecs::{ComponentKey, EcsError, EntityHandle, World};
 
 use crate::support::{
     Bundle, Cell, Frozen, Gauge0, Gauge1, Gauge2, Gauge3, Gauge4, Gauge5, Gauge6, Gauge7, Gauge8,
-    Heading, Mood, Moving, Outcome, Position, STRIDE, Velocity, executed, in_node, share_of, step,
+    Heading, Mood, Moving, Outcome, Position, STRIDE, Velocity, executed, in_node, nodes, share_of,
     types, world,
 };
 
@@ -108,7 +108,7 @@ fn a_query_that_cannot_run_is_refused() -> Outcome {
     )));
     // A keyed type has no column: refused until the queries read the keyed stores.
     assert!(refused(QueryState::<&Mood>::new(&types)));
-    // Sixty-four types read at most.
+    // Sixty-four reads or writes at most, the same type counted at each place.
     QueryState::<(
         EightReads<'_>,
         EightReads<'_>,
@@ -184,6 +184,7 @@ fn an_option_reads_the_type_where_it_is() -> Outcome {
 #[test]
 fn the_ranges_of_the_tasks_cover_the_query_once() -> Outcome {
     let mut world = world(4096)?;
+    let mut created = Vec::new();
     for rank in 0..4000_u16 {
         let mut bundle = Bundle::at(f32::from(rank));
         if rank % 3 == 0 {
@@ -192,7 +193,7 @@ fn the_ranges_of_the_tasks_cover_the_query_once() -> Outcome {
         if rank % 5 == 0 {
             bundle = bundle.frozen();
         }
-        world.create_now(&mut bundle)?;
+        created.push(world.create_now(&mut bundle)?);
     }
     let version = world.version();
     let mut state = QueryState::<&Position>::new(world.types())?;
@@ -209,7 +210,11 @@ fn the_ranges_of_the_tasks_cover_the_query_once() -> Outcome {
     share
         .query(&state, run(0..blocks))?
         .for_each_chunk(|view| whole.extend_from_slice(view.entities()))?;
-    assert_eq!(whole.len(), 4000);
+    // The whole range: every entity created, each once.
+    let mut sorted = whole.clone();
+    sorted.sort_unstable();
+    created.sort_unstable();
+    assert_eq!(sorted, created);
     // Three tasks, cut where the scheduler would cut: every row once, in the order of the
     // query.
     let mut seen = Vec::new();
@@ -489,7 +494,7 @@ fn changed_rows_reads_nothing_when_unchanged() -> Outcome {
         .changed_rows(position, WorldVersion(12))
         .for_each(&mut |_, _| {})?;
     assert_eq!((report.chunks_read, report.rows_read), (0, 0));
-    world.written_in(step(10, 4), &executed(&[2]));
+    world.written_in(nodes(10), &executed(&[2]));
     // One row of one chunk written: that row given.
     in_node(&mut world, 10 + STRIDE, 2)?;
     let mut first = true;
@@ -509,11 +514,19 @@ fn changed_rows_reads_nothing_when_unchanged() -> Outcome {
 }
 
 /// The rows of each group, walked by the group and by a filter on the key, in a world of
-/// chunks of `target_bytes`: the same, each row once.
+/// chunks of `target_bytes`: the same, each row once. Hundreds of small groups, one chunk each,
+/// and three of 3 000 rows, on several chunks.
 fn groups_match_the_filter(target_bytes: u32) -> Outcome {
     let mut world = world(target_bytes)?;
     for rank in 0..6000_u32 {
         let mut bundle = Bundle::at(0.0).cell(rank % 307 * 3);
+        if rank % 4 == 0 {
+            bundle = bundle.velocity(1.0);
+        }
+        world.create_now(&mut bundle)?;
+    }
+    for rank in 0..9000_u32 {
+        let mut bundle = Bundle::at(0.0).cell(5000 + rank % 3);
         if rank % 4 == 0 {
             bundle = bundle.velocity(1.0);
         }
@@ -525,9 +538,9 @@ fn groups_match_the_filter(target_bytes: u32) -> Outcome {
         .groups()
         .map(|group| (group.key, group.rows))
         .collect();
-    assert_eq!(groups.len(), 307);
+    assert_eq!(groups.len(), 310);
     assert!(groups.is_sorted_by(|before, after| before.0 < after.0));
-    assert_eq!(groups.iter().map(|(_, rows)| rows).sum::<u32>(), 6000);
+    assert_eq!(groups.iter().map(|(_, rows)| rows).sum::<u32>(), 15_000);
     for (key, rows) in groups {
         let mut by_filter = Vec::new();
         query.for_each_chunk(|view| {
@@ -558,6 +571,45 @@ fn groups_match_the_filter(target_bytes: u32) -> Outcome {
 fn group_iteration_matches_filter() -> Outcome {
     groups_match_the_filter(4096)?;
     groups_match_the_filter(16 * 1024)
+}
+
+#[test]
+fn a_second_walk_sees_the_writes_of_the_first() -> Outcome {
+    let mut world = world(4096)?;
+    for rank in 0..300_u16 {
+        world.create_now(&mut Bundle::at(f32::from(rank)))?;
+    }
+    let mut writer = QueryState::<&mut Position>::new(world.types())?;
+    let mut reader = QueryState::<&Position, RowsChanged<Position>>::new(world.types())?;
+    let share = share_of(&world)?;
+    let blocks = writer.plan(&share)?.blocks;
+    reader.plan(&share)?;
+    in_node(&mut world, 10, 2)?;
+    let run = |blocks| QueryRun {
+        version: WorldVersion(12),
+        since: WorldVersion(11),
+        blocks,
+    };
+    // One task of the node writes a row in three, then walks the rows changed again.
+    let mut query = share.query(&writer, run(0..blocks))?;
+    let mut rank = 0;
+    query.for_each(|mut row| {
+        if rank % 3 == 0 {
+            row.x = -1.0;
+        }
+        rank += 1;
+    })?;
+    let mut seen = 0;
+    query.for_each_changed(WorldVersion(11), |_| seen += 1)?;
+    assert_eq!(seen, 100);
+    // Another query of the node, the first still alive, sees them too.
+    let mut count = 0;
+    share
+        .query(&reader, run(0..blocks))?
+        .for_each(|_| count += 1)?;
+    assert_eq!(count, 100);
+    drop(query);
+    Ok(())
 }
 
 #[test]
@@ -606,7 +658,7 @@ fn the_walks_of_a_frame_allocate_nothing() -> Outcome {
                 seen += u64::from(row.x >= 0.0);
             }
         }
-        world.written_in(step(base, 4), &ran);
+        world.written_in(nodes(base), &ran);
         Ok(seen)
     };
     for _ in 0..40 {

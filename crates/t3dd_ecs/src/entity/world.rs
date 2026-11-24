@@ -19,7 +19,7 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
-use t3dd_alloc::{TrimReport, TrimScope, declare_account};
+use t3dd_alloc::{CacheAligned, TrimReport, TrimScope, declare_account};
 use t3dd_base::StableId;
 use t3dd_collections::{BitSet, ContentHash, ContentHasher};
 use t3dd_reflect::{Reflect, Reflected, value_as};
@@ -101,7 +101,9 @@ pub(crate) struct WorldCells {
     pub(crate) stores: Stores,
     pub(crate) keyed: Box<[Option<KeyedCell>]>,
     pub(crate) pairs: Box<[Option<PairCell>]>,
-    pub(crate) entities: AtomicRefCell<EntityTable>,
+    /// The table of the entities, alone on its cache line: the tasks that read it by handle
+    /// write its borrow counter, never the line of the cells beside it.
+    pub(crate) entities: CacheAligned<AtomicRefCell<EntityTable>>,
     pub(crate) archetypes: AtomicRefCell<ArchetypeGraph>,
     pub(crate) stable_index: AtomicRefCell<StableIndex>,
     /// The key of `StableIdentity` in this build.
@@ -139,12 +141,12 @@ pub(crate) struct WorldCells {
 impl WorldCells {
     /// The table of the entities, exclusive.
     pub(crate) fn entities_mut(&self) -> Result<AtomicRefMut<'_, EntityTable>, EcsError> {
-        self.entities.exclusive()
+        self.entities.0.exclusive()
     }
 
     /// The table of the entities, shared.
     pub(crate) fn entities(&self) -> Result<AtomicRef<'_, EntityTable>, EcsError> {
-        self.entities.shared()
+        self.entities.0.shared()
     }
 
     /// The graph of the archetypes, exclusive.
@@ -371,11 +373,11 @@ impl World {
             stores,
             keyed: keyed.into_boxed_slice(),
             pairs: pairs.into_boxed_slice(),
-            entities: AtomicRefCell::new(EntityTable::new(
+            entities: CacheAligned(AtomicRefCell::new(EntityTable::new(
                 rules.entity_max,
                 rules.entity_block_entries,
                 entities_account,
-            )),
+            ))),
             archetypes: AtomicRefCell::new(archetypes),
             stable_index: AtomicRefCell::new(StableIndex::default()),
             stable_key: types.key_of::<StableIdentity>(),
@@ -1037,6 +1039,10 @@ impl World {
         if grouped != group.is_some() {
             return Err(EcsError::WrongType);
         }
+        let records = usize::try_from(rows).map_err(|_| EcsError::Full)?;
+        // The log first: a reader that holds it refuses the reserve before any chunk is
+        // reserved, so that a loader that tries again reserves once.
+        let mut log = cells.log.exclusive()?;
         let mut change = cells.stores.begin_change(self.version)?;
         let mut archetypes = cells.archetypes_mut()?;
         let mut archetype = EMPTY_ARCHETYPE;
@@ -1046,9 +1052,7 @@ impl World {
         let columns = archetypes.get(archetype)?.columns();
         change.reserve(archetype, columns, rows, group.unwrap_or(0))?;
         // The record each row writes in the structure log when it is created: one reserve.
-        let records = usize::try_from(rows).map_err(|_| EcsError::Full)?;
-        cells.log.exclusive()?.reserve(records);
-        Ok(())
+        log.reserve(records, cells.rules.log_max_bytes)
     }
 
     /// What the world gives back at the step `trim` (S5): the emptied chunks of each column

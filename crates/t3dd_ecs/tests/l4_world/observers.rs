@@ -10,7 +10,7 @@ use t3dd_ecs::{ComponentKey, EcsError, EntityHandle, FingerprintForm, World};
 use t3dd_tasks::NodeRank;
 
 use crate::support::{
-    Bundle, NODES, Outcome, Position, STRIDE, Velocity, changed, executed, step, world,
+    Bundle, Outcome, Position, STRIDE, Velocity, changed, executed, nodes, world,
 };
 
 /// What one game gives: the fingerprint of each step, and the rows the reacting system saw
@@ -64,10 +64,9 @@ fn play(observers: bool) -> Result<Played, Box<dyn std::error::Error>> {
         fingerprints: Vec::new(),
         reacted: Vec::new(),
     };
-    let nodes = u64::from(NODES);
     let mut base = 10_u64;
     for round in 0..200_u64 {
-        world.open_step(step(base, nodes))?;
+        world.open_step(nodes(base))?;
         // Node 1: every eleventh body moves, one step in three.
         world.enter_node(WorldVersion(base + 1))?;
         let mut rank = 0_u64;
@@ -111,7 +110,7 @@ fn play(observers: bool) -> Result<Played, Box<dyn std::error::Error>> {
                 watcher.observe(&world, &keys)?;
             }
         }
-        world.written_in(step(base, nodes), &executed(&[1, 2, 3]));
+        world.written_in(nodes(base), &executed(&[1, 2, 3]));
         // The boundary: a command writes a body at once, then the readers outside the game.
         if round % 7 == 6
             && let Some(&body) = bodies.first()

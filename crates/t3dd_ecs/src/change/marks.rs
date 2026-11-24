@@ -185,9 +185,11 @@ impl ChunkMarks {
 
     /// The first row of an empty chunk comes, last changed at `version`: the marks of the rows
     /// that left go with them, so that a chunk taken again is never read as written by them.
+    /// The epoch starts 2³¹ versions before it, as a rebase keeps them: a row moved in after
+    /// it, last changed up to 2³¹ versions earlier, keeps its exact mark.
     pub(crate) fn restart(&mut self, version: u64) {
         self.rows.clear();
-        self.epoch = version;
+        self.epoch = version.saturating_sub(REBASE_KEEP);
         self.whole = 0;
         self.changed = 0;
     }

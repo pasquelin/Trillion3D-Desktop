@@ -11,6 +11,7 @@
 //! keep. The rows a filter keeps are found 64 at a time, by words of bits, and given by runs
 //! of consecutive rows: a chunk kept whole is one run.
 
+use core::cell::OnceCell;
 use core::ops::Range;
 
 use atomic_refcell::AtomicRef;
@@ -43,14 +44,17 @@ pub struct QueryRun {
     pub blocks: Range<u32>,
 }
 
-/// A query in a run: its stores, the table of the entities and the layouts borrowed in shared
-/// mode for its life, its chunks one at a time, without waiting; a borrow refused is a defect
-/// of declaration, `Busy`, never a wait. When it ends, the version of each type it changed is
-/// raised once.
+/// A query in a run: its stores and the layouts borrowed in shared mode for its life, the
+/// table of the entities from its first `get`, its chunks one at a time, without waiting; a
+/// borrow refused is a defect of declaration, `Busy`, never a wait. When a walk ends, the
+/// version of each type it changed is raised once: a second walk, or another query of the
+/// same node, sees the change.
 pub struct Query<'w, D: RowAccess, F: RowFilter = ()> {
     state: &'w QueryState<D, F>,
     cells: &'w WorldCells,
-    entities: AtomicRef<'w, EntityTable>,
+    /// The table of the entities, borrowed at the first `get` and kept: a query that never
+    /// reads by handle never touches its counter.
+    entities: OnceCell<AtomicRef<'w, EntityTable>>,
     layouts: LayoutsGuard<'w>,
     stores: D::Lent<'w>,
     own: [Option<TypedStore<'w>>; FILTER_STORES_MAX],
@@ -151,7 +155,6 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         state.check_world(cells)?;
         cells.run_versions.check(run.version, run.since)?;
         let source = Source { cells };
-        let entities = cells.entities()?;
         let layouts = cells.stores.read_layouts()?;
         let stores = D::stores(source, &state.data)?;
         let mut own: [Option<TypedStore<'w>>; FILTER_STORES_MAX] = Default::default();
@@ -161,7 +164,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         Ok(Self {
             state,
             cells,
-            entities,
+            entities: OnceCell::new(),
             layouts,
             stores,
             own,
@@ -232,12 +235,21 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         })
     }
 
-    /// The row of `entity`, read by its handle: the table of the entities and the layouts the
-    /// query holds, then the chunk and the row; no other borrow. `NoComponent` when its
-    /// archetype does not match the query (the filters of the rows do not apply), `Stale` for
-    /// a handle whose entity is gone, `Busy` when its chunk is borrowed to write.
+    /// The row of `entity`, read by its handle: the table of the entities (borrowed at the
+    /// first call, then kept) and the layouts the query holds, then the chunk and the row; no
+    /// other borrow. `NoComponent` when its archetype does not match the query: it must have
+    /// every type required and a type of each group of tests of the filter, but the values of
+    /// the tests are not read (a row switched off, or not changed, is still given). `Stale`
+    /// for a handle whose entity is gone, `Busy` when its chunk is borrowed to write.
     pub fn get(&self, entity: EntityHandle) -> Result<D::ReadItem<'_>, EcsError> {
-        let location = self.entities.locate(entity)?;
+        let entities = match self.entities.get() {
+            Some(entities) => entities,
+            None => {
+                let borrowed = self.cells.entities()?;
+                self.entities.get_or_init(|| borrowed)
+            }
+        };
+        let location = entities.locate(entity)?;
         let matched = self
             .state
             .matched
@@ -299,8 +311,35 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     }
 
     /// Walks the chunks of the range of the task, those `walk` keeps, calling `visit` with
-    /// each run of rows kept.
+    /// each run of rows kept; then raises the version of each type the walk changed, once,
+    /// whether the walk ended or failed.
     fn walk<V>(&mut self, walk: Walk, visit: &mut V) -> Result<(), EcsError>
+    where
+        V: for<'r, 'c> FnMut(&'r mut D::Chunks<'c>, Range<usize>, bool, &'r [EntityHandle]),
+    {
+        let walked = self.walk_chunks(walk, visit);
+        self.raise_changed();
+        walked
+    }
+
+    /// Raises the version of each type written whose rows changed since the last raise, read
+    /// first: one write per walk and per type, never per row.
+    fn raise_changed(&mut self) {
+        if self.changed == 0 {
+            return;
+        }
+        for (rank, wanted) in self.state.data.iter().enumerate() {
+            if self.changed & rank_bit(rank) != 0 {
+                self.cells
+                    .stores
+                    .raise_type_version(wanted.key, self.version);
+            }
+        }
+        self.changed = 0;
+    }
+
+    /// The walk of the chunks, without the raise of the versions of the types.
+    fn walk_chunks<V>(&mut self, walk: Walk, visit: &mut V) -> Result<(), EcsError>
     where
         V: for<'r, 'c> FnMut(&'r mut D::Chunks<'c>, Range<usize>, bool, &'r [EntityHandle]),
     {
@@ -388,15 +427,9 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
 }
 
 impl<D: RowAccess, F: RowFilter> Drop for Query<'_, D, F> {
-    /// The version of each type the query changed is raised once, read first.
+    /// What a walk left unraised (a closure that panicked in it) is raised with the query.
     fn drop(&mut self) {
-        for (rank, wanted) in self.state.data.iter().enumerate() {
-            if self.changed & rank_bit(rank) != 0 {
-                self.cells
-                    .stores
-                    .raise_type_version(wanted.key, self.version);
-            }
-        }
+        self.raise_changed();
     }
 }
 

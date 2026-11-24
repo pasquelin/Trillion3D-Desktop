@@ -14,11 +14,15 @@ use crate::support::{
 const POSITION_BYTES: u64 = 12;
 /// The size of an entity in the list of the entities of a chunk.
 const HANDLE_BYTES: u64 = 8;
-/// The size of a record of the structure log (lot L4).
-const LOG_RECORD_BYTES: u64 = 16;
-/// What the table of the segments of the structure log may take when a reserve makes room
-/// for one more.
-const LOG_SEGMENT_SLACK: u64 = 256;
+
+/// The bytes the structure log (lot L4) takes to make room for `records` records, measured on
+/// a world of its own: its records and the mark of a segment, at most.
+fn log_room(records: u32) -> Result<u64, EcsError> {
+    let mut witness = World::new(&test_types()?, &rules_with_chunk(4096, 64))?;
+    let before = witness.status()?.resident_bytes;
+    witness.reserve_log(records)?;
+    Ok(witness.status()?.resident_bytes - before)
+}
 
 /// Creates `count` entities with a position equal to their rank.
 fn populate(world: &mut World, count: u16) -> Result<Vec<EntityHandle>, EcsError> {
@@ -542,13 +546,12 @@ fn reserve_after_trim_takes_back_only_what_it_needs() -> Outcome {
     let trimmed = world.status()?.resident_bytes;
     // Room for 64 rows: the one chunk kept in reserve serves; the 15 given back stay so. The
     // reserve makes room for the records of their creations in the structure log too (lot
-    // L4): 16 bytes each, and the mark of a segment.
+    // L4), as much as a world of its own takes for them.
     world.reserve_rows(&[position], 64, None)?;
     let reserved = world.status()?.resident_bytes;
     let chunk = 256 * (POSITION_BYTES + HANDLE_BYTES);
-    let log = |records: u64| records * LOG_RECORD_BYTES + LOG_SEGMENT_SLACK;
     assert!(
-        reserved < trimmed + chunk + log(64),
+        reserved < trimmed + chunk + log_room(64)?,
         "{reserved} bytes after the reserve, {trimmed} after the trim"
     );
     // Room for 512 rows more, on top of the 64 promised: two chunks taken back, not the
@@ -556,7 +559,7 @@ fn reserve_after_trim_takes_back_only_what_it_needs() -> Outcome {
     world.reserve_rows(&[position], 512, None)?;
     let more = world.status()?.resident_bytes;
     assert!(
-        more >= trimmed + 2 * chunk && more < trimmed + 3 * chunk + log(64 + 512),
+        more >= trimmed + 2 * chunk && more < trimmed + 3 * chunk + log_room(64 + 512)?,
         "{more}"
     );
     Ok(())

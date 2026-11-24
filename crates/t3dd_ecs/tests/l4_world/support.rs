@@ -299,9 +299,15 @@ pub fn step(base: u64, nodes: u64) -> VersionRange {
     }
 }
 
+/// The versions of the step of base `base` and `NODES` nodes: every step of these tests but
+/// those that need another count.
+pub fn nodes(base: u64) -> VersionRange {
+    step(base, u64::from(NODES))
+}
+
 /// Opens the step of base `base` and `NODES` nodes, then enters its node of rank `rank`.
 pub fn in_node(world: &mut World, base: u64, rank: u64) -> Result<(), EcsError> {
-    world.open_step(step(base, u64::from(NODES)))?;
+    world.open_step(nodes(base))?;
     world.enter_node(WorldVersion(base + rank))
 }
 

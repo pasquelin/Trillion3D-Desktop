@@ -163,7 +163,9 @@ impl World {
     /// marked. In a step, the version of the node that runs (`enter_node`); out of a step, the
     /// end of the last step, the version of the boundary, which no step holds: a reader
     /// outside the game reads after the commands of the boundary and keeps it as its version,
-    /// so that it neither misses nor reads twice a change.
+    /// so that it neither misses nor reads twice a change of a world that steps. A world that
+    /// never steps stays at 0, every change marked at it: a tool that reads its own changes
+    /// moves the boundary on by a step of one node (`open_step`, then `written_in`).
     pub fn version(&self) -> WorldVersion {
         WorldVersion(self.version)
     }
@@ -265,10 +267,15 @@ impl World {
     }
 
     /// The step open ends: the current version is its end, the version of the boundary.
+    /// A step that alone passed `ecs.log.max_bytes` is counted here, once (`log_oversized_steps`).
     fn close_step(&mut self) {
         if let Some(step) = self.step.take() {
             self.version = self.version.max(step.end.0);
             self.cells.run_versions.set(boundary(self.version));
+            // Read shared: only the world writes the log, and it is here.
+            if let Ok(log) = self.cells.log.shared() {
+                log.end_step(self.cells.rules.log_max_bytes);
+            }
         }
     }
 
@@ -308,11 +315,12 @@ impl World {
 
     /// Makes room in the structure log for `records` records more, so that writing them
     /// allocates nothing: a loader before a batch of changes of structure that `reserve_rows`
-    /// does not cover (destructions, components removed), out of a frame.
+    /// does not cover (destructions, components removed), out of a frame. Never past the
+    /// records `ecs.log.max_bytes` holds; `Full` when the memory is refused.
     pub fn reserve_log(&mut self, records: u32) -> Result<(), EcsError> {
         let records = usize::try_from(records).map_err(|_| EcsError::Full)?;
-        self.cells.log.exclusive()?.reserve(records);
-        Ok(())
+        let max_bytes = self.cells.rules.log_max_bytes;
+        self.cells.log.exclusive()?.reserve(records, max_bytes)
     }
 
     /// Calls `f` with each record of the structure log made after `since`, in order, with its

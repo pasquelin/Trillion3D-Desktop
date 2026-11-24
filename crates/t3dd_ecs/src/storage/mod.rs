@@ -304,12 +304,9 @@ impl Stores {
         archetype: ArchetypeId,
         row: Row,
     ) -> Result<(BlockIndex, u32), EcsError> {
-        let layouts = self.layouts()?;
-        let layout = layouts
-            .get(archetype.index())
-            .ok_or(EcsError::UnknownArchetype)?;
-        let place = row.place(layout.shift());
-        Ok((BlockIndex(place.slot), place.offset))
+        // The layouts borrowed for this read alone: the world's own, without the check of a
+        // share.
+        LayoutsGuard(self.layouts()?).block_of(archetype, row)
     }
 
     /// The rank of `row` in `archetype`: (groups by key, then the rank in the group), the

@@ -5,19 +5,14 @@
 //! and never loses a record in silence.
 
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_ecs::change::{LogReaderId, VersionRange, WorldVersion};
+use t3dd_ecs::change::{LogReaderId, WorldVersion};
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::{EcsError, EntityHandle, World};
 use t3dd_tasks::NodeRank;
 
 use crate::support::{
-    Bundle, NODES, Outcome, Position, STRIDE, executed, in_node, share_of, step, world,
+    Bundle, Outcome, Position, STRIDE, executed, in_node, nodes, share_of, step, world,
 };
-
-/// The versions of the step of base `base`, of `NODES` nodes.
-fn nodes(base: u64) -> VersionRange {
-    step(base, u64::from(NODES))
-}
 
 #[test]
 fn storage_binding_refused_in_step() -> Outcome {
@@ -88,7 +83,7 @@ fn versions_never_go_back() -> Outcome {
         world.open_step(step(10, 0)),
         Err(EcsError::VersionOutOfStep)
     );
-    assert_eq!(world.open_step(step(0, 4)), Err(EcsError::VersionOutOfStep));
+    assert_eq!(world.open_step(nodes(0)), Err(EcsError::VersionOutOfStep));
     in_node(&mut world, 10, 2)?;
     assert_eq!(
         world.enter_node(WorldVersion(11)),
@@ -143,37 +138,33 @@ fn the_boundary_keeps_its_own_version() -> Outcome {
 fn a_reader_at_the_boundary_misses_nothing() -> Outcome {
     let mut world = world(4096)?;
     let position = world.types().key_of::<Position>().ok_or("position")?;
-    let body = world.create_now(&mut Bundle::at(0.0))?;
+    world.create_now(&mut Bundle::at(0.0))?;
     let mut cursor = world.version();
     let mut writer = QueryState::<&mut Position>::new(world.types())?;
     let mut base = 10;
-    for round in 0..3_u32 {
+    for round in 0..3_u64 {
         in_node(&mut world, base, 2)?;
         world
             .query(&mut writer, WorldVersion(0))?
             .for_each(|mut row| row.x += 1.0)?;
         world.create_now(&mut Bundle::at(1.0))?;
         world.written_in(nodes(base), &executed(&[2]));
-        // A command of the boundary, then the reader, which keeps the current version.
-        world.insert_now(
-            body,
-            Position {
-                x: -1.0,
-                y: 0.0,
-                z: 0.0,
-            },
-        )?;
+        // A command of the boundary creates, then the reader, which keeps the current version.
+        let boundary = world.version();
+        world.create_now(&mut Bundle::at(2.0))?;
         let mut records = Vec::new();
         world.log_since(cursor, &mut |version, _| records.push(version))?;
         let rows = world
             .changed_rows(position, cursor)
             .for_each(&mut |_, _| {})?
             .rows_read;
-        let boundary = world.version();
-        // The creation of the step, once; no record twice.
-        assert_eq!(records, [WorldVersion(base + 2)], "round {round}");
-        // Every row of the step and the row written at the boundary, each once.
-        assert_eq!(rows, u64::from(round) + 2, "round {round}");
+        // The creation of the step and the creation of the boundary, each once, at their
+        // versions.
+        assert_eq!(records, [WorldVersion(base + 2), boundary], "round {round}");
+        // Before the step, one entity and two per round before: the step writes them all and
+        // creates one, the boundary creates one; each row counted once.
+        assert_eq!(rows, 3 + 2 * round, "round {round}");
+        assert_eq!(world.version(), boundary);
         cursor = boundary;
         // The next step never holds the version of the boundary, which the reader keeps.
         assert_eq!(
@@ -203,6 +194,21 @@ fn written_in_cases() -> Outcome {
     // Nothing runs: no.
     world.open_step(nodes(base))?;
     assert!(!world.written_in(nodes(base), &executed(&[])));
+    base += STRIDE;
+
+    // The rank 3 runs, and a position is written in the step by another way: no, since the
+    // second declaration of the rank 3 replaced its position.
+    in_node(&mut world, base, 3)?;
+    let mut first = true;
+    world
+        .query(&mut writer, WorldVersion(0))?
+        .for_each(|mut row| {
+            if first {
+                row.y += 1.0;
+                first = false;
+            }
+        })?;
+    assert!(!world.written_in(nodes(base), &executed(&[3])));
     base += STRIDE;
 
     // A system writes the same values back by a tracked slice: no.
@@ -377,6 +383,14 @@ fn the_window_counts_the_steps_finished() -> Outcome {
     let read = world.log_since(WorldVersion(9), &mut |_, _| {})?;
     assert_eq!(read.gap, None);
     assert_eq!(read.records, 2);
+    // A third step finished: the oldest goes, a reader of it receives a gap; the two last
+    // stay whole.
+    world.written_in(nodes(base), &executed(&[]));
+    base += STRIDE;
+    world.open_step(nodes(base))?;
+    let read = world.log_since(WorldVersion(9), &mut |_, _| {})?;
+    assert!(read.gap.is_some_and(|gap| gap.contains(WorldVersion(13))));
+    assert_eq!(read.records, 1);
     Ok(())
 }
 
@@ -440,5 +454,74 @@ fn trim_leaves_a_log_read_elsewhere_and_counts_what_it_gives() -> Outcome {
     let mut report = TrimReport::new();
     world.trim(TrimScope::All, &mut report)?;
     assert!(log_given(&report), "{:?}", report.given_back());
+    Ok(())
+}
+
+/// A world of the modules of the tests whose structure log holds the smallest bound of its
+/// rule, 1 MiB: some 65 000 records.
+fn small_log_world() -> Result<World, EcsError> {
+    let mut rules = crate::support::rules(4096);
+    rules.log_max_bytes = 1 << 20;
+    World::new(&crate::support::types()?, &rules)
+}
+
+#[test]
+fn a_step_past_the_bound_is_counted_and_read_at_the_boundary() -> Outcome {
+    let mut world = small_log_world()?;
+    // A step of 80 000 records, past the bound alone.
+    in_node(&mut world, 10, 3)?;
+    for _ in 0..40_000 {
+        let entity = world.create_now(&mut Bundle::at(0.0))?;
+        world.destroy_now(entity)?;
+    }
+    world.written_in(nodes(10), &executed(&[3]));
+    // Counted when it ends.
+    assert_eq!(world.status()?.log_oversized_steps, 1);
+    // A command of the boundary: the step is cut record by record, its newest records kept;
+    // a reader of the boundary reads them, and the change of the boundary, after a gap.
+    world.create_now(&mut Bundle::at(1.0))?;
+    let mut last = None;
+    let read = world.log_since(WorldVersion(9), &mut |version, _| last = Some(version))?;
+    assert!(read.gap.is_some());
+    assert!(read.records > 60_000, "{} records", read.records);
+    assert_eq!(last, Some(WorldVersion(14)));
+    // Counted once: the next step does not count it again.
+    world.open_step(nodes(15))?;
+    world.written_in(nodes(15), &executed(&[]));
+    assert_eq!(world.status()?.log_oversized_steps, 1);
+    Ok(())
+}
+
+#[test]
+fn reserve_rows_reserves_nothing_while_the_log_is_read() -> Outcome {
+    let mut world = world(4096)?;
+    let position = world.types().key_of::<Position>().ok_or("position")?;
+    in_node(&mut world, 10, 3)?;
+    world.create_now(&mut Bundle::at(0.0))?;
+    world.written_in(nodes(10), &executed(&[3]));
+    let chunks = world.status()?.chunks;
+    let share = share_of(&world)?;
+    // A loader reserves while a service reads the log: refused, and nothing reserved, so that
+    // the loader that tries again reserves once.
+    let mut reserved = Vec::new();
+    share.log_since(WorldVersion(12), &mut |_, _| {
+        reserved.push(world.reserve_rows(&[position], 4096, None));
+    })?;
+    assert_eq!(reserved, [Err(EcsError::Busy)]);
+    assert_eq!(world.status()?.chunks, chunks);
+    drop(share);
+    world.reserve_rows(&[position], 4096, None)?;
+    assert!(world.status()?.chunks > chunks);
+    Ok(())
+}
+
+#[test]
+fn the_reserve_of_the_log_stays_under_its_bound() -> Outcome {
+    let mut world = small_log_world()?;
+    let before = world.status()?.resident_bytes;
+    // Ten million records asked, 160 MB: the log never keeps more than its bound.
+    world.reserve_log(10_000_000)?;
+    let grown = world.status()?.resident_bytes - before;
+    assert!(grown <= 2 << 20, "{grown} bytes for a bound of 1 MiB");
     Ok(())
 }

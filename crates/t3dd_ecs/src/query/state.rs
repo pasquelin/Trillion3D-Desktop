@@ -86,7 +86,7 @@ pub struct QueryState<D: RowAccess, F: RowFilter = ()> {
 impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
     /// The query of the types `types`, resolved and checked once, out of a frame: refused
     /// (`QueryRefused`) when a type it reads is outside the archetypes or has no column, when
-    /// it writes a type it also reads or writes elsewhere, when it reads more than 64 types or
+    /// it writes a type it also reads or writes elsewhere, when it holds more than 64 reads or writes or
     /// filters more than eight types it does not read.
     pub fn new(types: &FrozenTypes) -> Result<Self, EcsError> {
         let mut data = Vec::with_capacity(D::TYPES);
@@ -100,7 +100,7 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
         if data.len() > DATA_TYPES_MAX {
             return Err(EcsError::QueryRefused {
                 ty: "",
-                reason: "a query reads or writes 64 types at most",
+                reason: "a query holds 64 reads or writes at most, a type counted at each place",
             });
         }
         for (at, wanted) in data.iter().enumerate() {
