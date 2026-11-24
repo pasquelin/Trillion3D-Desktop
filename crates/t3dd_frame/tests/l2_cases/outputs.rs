@@ -5,15 +5,14 @@ use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use t3dd_base::{NanoDuration, Nanos, Rate};
-use t3dd_frame::conductor::{FrameSettings, LoadLimit, MAIN_OUTPUT};
-use t3dd_settings::SettingValue;
-
-use crate::l2_common::settings::key;
+use t3dd_frame::conductor::{ConductorDrive, FrameSettings, LoadLimit, MAIN_OUTPUT};
 use t3dd_frame::track::TrackState;
+use t3dd_settings::SettingValue;
 use t3dd_tasks::TaskFault;
 
+use crate::l2_common::settings::key;
 use crate::l2_common::{
-    ImageProbe, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, graph_of, idle_service,
+    ImageProbe, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, config, graph_of, idle_service,
     image_graph, locked, main_service, within,
 };
 
@@ -241,5 +240,33 @@ fn failed_image_is_counted_and_failed_service_pauses() {
             rig.conductor.tracks().get(track).map(|track| track.state),
             Some(TrackState::Paused { .. })
         ));
+    });
+}
+
+#[test]
+fn stage_refused_by_the_port_adds_nothing() {
+    within(|| {
+        // One place of port: the conductor's own. A second stage needs a larger port.
+        let mut config = config(2, None);
+        config.graph.ports_max = 1;
+        let mut rig = Rig::with(&config, &FrameSettings::default(), ConductorDrive::Owned);
+        let start = rig.conductor.time();
+        let images = Arc::new(ImageProbe::default());
+        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let main = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
+        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let refused = rig.conductor.add_output_stage(
+            &rig.scheduler,
+            key("wall"),
+            Box::new(TestStage::new(graph, 24, start)),
+        );
+        assert!(refused.is_err());
+        // Nothing of it is left: no second stage, the same master and period.
+        assert_eq!(rig.conductor.stage_count(), 1);
+        assert_eq!(rig.conductor.phase_master(), Some((main, false)));
+        assert_eq!(
+            rig.conductor.target_frame_period(),
+            Some(NanoDuration(8_333_333))
+        );
     });
 }

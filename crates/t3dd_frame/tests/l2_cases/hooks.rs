@@ -308,10 +308,34 @@ fn markers_of_one_image_carry_its_number() {
         assert!(!shown.is_empty());
         assert_eq!(numbers(PacingMarker::RenderPrepStart), shown);
         assert_eq!(numbers(PacingMarker::RenderPrepEnd), shown);
+        // Each lot of steps: its start and its end carry the image that shows its first step.
+        let shows = |tick: u64| -> Option<u64> {
+            locked(&images.images)
+                .iter()
+                .find(|image| {
+                    image
+                        .spans
+                        .iter()
+                        .any(|(first, ticks)| (*first..*first + u64::from(*ticks)).contains(&tick))
+                })
+                .map(|image| image.image)
+        };
+        let lots: Vec<Option<u64>> = locked(&probe.lots)
+            .iter()
+            .map(|lot| shows(lot.first))
+            .collect();
         let starts = numbers(PacingMarker::SimStart);
-        assert_eq!(starts.first(), Some(&0));
-        assert!(starts.windows(2).all(|pair| pair[0] <= pair[1]));
-        assert!(starts.iter().all(|image| *image <= shown.len() as u64));
+        let ends = numbers(PacingMarker::SimEnd);
+        assert_eq!(starts.len(), lots.len());
+        assert_eq!(ends.len(), lots.len());
+        for ((start, end), shown) in starts.iter().zip(&ends).zip(&lots) {
+            // The last lots may not be shown yet.
+            if let Some(shown) = shown {
+                assert_eq!(start, shown, "starts {starts:?}, shown {lots:?}");
+                assert_eq!(end, shown, "ends {ends:?}, shown {lots:?}");
+            }
+        }
+        assert!(lots.iter().filter(|shown| shown.is_some()).count() >= 10);
     });
 }
 

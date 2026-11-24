@@ -148,13 +148,23 @@ fn refused_run_is_retried() {
         // refused.
         let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
         let _lift = Lift::new(&release, true);
-        hold_workers(&rig, &release);
+        hold_workers(&rig, &release, workers_of(&config));
         while rig
             .scheduler
             .spawn_fixed(&FILL, TaskPayload::default(), Band::Frame)
             .is_ok()
         {}
-        rig.cycle(Nanos(start.0 + STEP_120));
+        let now = Nanos(start.0 + STEP_120);
+        let report = match rig.conductor.cycle(&rig.scheduler, &mut rig.services, now) {
+            Ok(report) => report,
+            Err(error) => panic!("{error}"),
+        };
+        // Refused, the lot is tried again within a period, or when a lot comes back: the
+        // loop never spins on a full queue.
+        assert!(
+            report.deadline.is_some_and(|deadline| deadline > now),
+            "{report:?}"
+        );
         let refused = rig
             .conductor
             .track_lots(track)
@@ -163,15 +173,10 @@ fn refused_run_is_retried() {
         assert_eq!(rig.conductor.status().run_refused[0], refused);
         assert!(!rig.conductor.in_flight_of(track), "the input came back");
         release.store(true, Ordering::Release);
-        let started = Instant::now();
-        while probe.count_of(track) < 2 {
+        wait_for("the lot retried", || {
             rig.settle(Nanos(start.0 + STEP_120));
-            assert!(
-                started.elapsed() < Duration::from_secs(60),
-                "the lot was never retried"
-            );
-            std::thread::yield_now();
-        }
+            probe.count_of(track) >= 2
+        });
         assert_eq!(
             probe.steps_of(track),
             vec![0, 1],
@@ -201,14 +206,12 @@ fn lockstep_alternates_steps_and_images() {
         let start = rig.conductor.time();
         let graph = rig.install(image_graph(&rig.scheduler, &images));
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
-        // Whatever the time, each image shows two steps, and the next steps wait for it.
-        let started = Instant::now();
-        // The cycle never rests: a lot is always in flight, steps or image.
-        while locked(&images.images).len() < 50 {
+        // Whatever the time, each image shows two steps, and the next steps wait for it. The
+        // cycle never rests: a lot is always in flight, steps or image.
+        wait_for("fifty images", || {
             rig.cycle(start);
-            std::thread::yield_now();
-            assert!(started.elapsed() < Duration::from_secs(60));
-        }
+            locked(&images.images).len() >= 50
+        });
         // Every lot in flight ends before anything is read; no cycle launches another.
         wait_for("the lots back", || {
             rig.conductor.lots_back() >= rig.conductor.in_flight()
@@ -240,17 +243,11 @@ fn conductor_never_runs_the_probe() {
         let probe = Arc::new(Probe::default());
         let service = idle_service(&rig.scheduler);
         let track = rig.add_track("l2.probe", Rate::whole(120), false, &probe, service);
-        let stop = rig.conductor.stop_handle();
+        // Stopped once the track played in real time: a state, not a pause.
         let counting = Arc::clone(&probe);
-        let stopper = std::thread::spawn(move || {
-            // Stopped once the track played in real time: a state, not a pause.
-            wait_for("eleven steps", || counting.count_of(track) > 10);
-            stop.request();
+        rig.run_until(Duration::from_secs(10), move || {
+            counting.count_of(track) > 10
         });
-        if let Err(error) = rig.conductor.run(&rig.scheduler, &mut rig.services) {
-            panic!("{error}");
-        }
-        assert!(stopper.join().is_ok());
         assert!(probe.count_of(track) > 10, "the track played in real time");
         let status = rig.scheduler.status();
         let probes = Counter::ALL
@@ -380,12 +377,25 @@ fn lockstep_raise_of_pending_ticks_is_journaled() {
     });
 }
 
-/// Holds every worker of `rig` (one of frame, one of service) with a task that turns until
-/// `release`, and waits until both hold: two tasks of each band, so that each worker finds
-/// one it takes, whichever the other took first.
-fn hold_workers(rig: &Rig, release: &Arc<core::sync::atomic::AtomicBool>) {
+/// The workers of `config`: those of frame and those of service, as the tests set them.
+fn workers_of(config: &t3dd_tasks::SchedulerConfig) -> u32 {
+    let count = |count: Count| match count {
+        Count::Set(count) => count,
+        Count::Auto => panic!("the tests set their workers"),
+    };
+    count(config.frame_workers) + count(config.service_workers)
+}
+
+/// Holds every worker of `rig`, `workers` of them, with a task that turns until `release`, and
+/// waits until each holds one: `workers` tasks in each band, so that each worker finds one it
+/// takes, whichever the others took first.
+fn hold_workers(rig: &Rig, release: &Arc<core::sync::atomic::AtomicBool>, workers: u32) {
     let started = Arc::new(core::sync::atomic::AtomicU32::new(0));
-    for band in [Band::Frame, Band::Frame, Band::Deferred, Band::Deferred] {
+    let bands = [Band::Frame, Band::Deferred];
+    for band in bands
+        .into_iter()
+        .flat_map(|band| (0..workers).map(move |_| band))
+    {
         let release = Arc::clone(release);
         let started = Arc::clone(&started);
         let held = rig.scheduler.spawn_boxed(
@@ -400,7 +410,9 @@ fn hold_workers(rig: &Rig, release: &Arc<core::sync::atomic::AtomicBool>) {
         );
         assert!(held.is_ok());
     }
-    wait_for("both workers held", || started.load(Ordering::Acquire) >= 2);
+    wait_for("every worker held", || {
+        started.load(Ordering::Acquire) >= workers
+    });
 }
 
 #[test]
@@ -426,7 +438,7 @@ fn refused_image_keeps_its_slots_in_order() {
         // Every worker held, every queue full: the image is refused, its slots go back.
         let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
         let _lift = Lift::new(&release, true);
-        hold_workers(&rig, &release);
+        hold_workers(&rig, &release, workers_of(&config));
         while rig
             .scheduler
             .spawn_fixed(&FILL, TaskPayload::default(), Band::Urgent)
@@ -447,13 +459,13 @@ fn refused_image_keeps_its_slots_in_order() {
         let Some(first) = seen.first() else {
             panic!("an image after the refusal");
         };
-        assert!(first.firsts.len() >= 2, "{first:?}");
+        let firsts: Vec<u64> = first.spans.iter().map(|(first, _)| *first).collect();
+        assert!(firsts.len() >= 2, "{first:?}");
         assert!(
-            first.firsts.windows(2).all(|pair| pair[0] < pair[1]),
-            "the slots in their order: {:?}",
-            first.firsts
+            firsts.windows(2).all(|pair| pair[0] < pair[1]),
+            "the slots in their order: {firsts:?}"
         );
-        assert_eq!(first.firsts.first(), Some(&0));
+        assert_eq!(firsts.first(), Some(&0));
     });
 }
 
@@ -566,5 +578,52 @@ fn two_stages_pass_each_slot_on_and_bound_the_pending_steps() {
         assert_eq!(ticks(&main_images), played);
         assert_eq!(ticks(&wall_images), played);
         assert_eq!(pending(&rig), 0);
+    });
+}
+
+/// Dropped without `close`, the conductor says in the journal what stays taken (`frame.md`
+/// amendment 9, point 11); closed, it says nothing.
+#[test]
+fn conductor_dropped_without_close_says_so() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let probe = Arc::new(Probe::default());
+        // Seven tracks: a count no other test of the program drops a conductor with.
+        for rank in 0..7 {
+            let service = idle_service(&rig.scheduler);
+            let _ = rig.add_track(
+                &format!("l2.dropped{rank}"),
+                Rate::whole(120),
+                false,
+                &probe,
+                service,
+            );
+        }
+        drop(rig);
+        assert!(in_journal(
+            "a frame conductor was dropped without close: its port of end and the slots of the graphs of its 7 tracks stay taken"
+        ));
+    });
+}
+
+/// A stop asked before `run` is kept: the loop takes back what is in flight and returns at
+/// once; the run after it goes on as usual.
+#[test]
+fn a_stop_asked_before_run_is_kept() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let probe = Arc::new(Probe::default());
+        let service = idle_service(&rig.scheduler);
+        let track = rig.add_track("l2.stopped", Rate::whole(120), false, &probe, service);
+        rig.conductor.stop_handle().request();
+        if let Err(error) = rig.conductor.run(&rig.scheduler, &mut rig.services) {
+            panic!("{error}");
+        }
+        assert!(probe.count_of(track) <= 1, "it returned at once");
+        let counting = Arc::clone(&probe);
+        rig.run_until(Duration::from_secs(10), move || {
+            counting.count_of(track) >= 3
+        });
+        assert!(probe.count_of(track) >= 3, "the next run played");
     });
 }

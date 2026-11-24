@@ -8,6 +8,9 @@ use crate::clock::{
     ticks_per_job_for_span,
 };
 
+/// Nanoseconds in a millisecond: a unit, for the settings counted in milliseconds.
+const NS_PER_MS: u64 = 1_000_000;
+
 /// How the conductor is driven (§3.17 point 9).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ConductorDrive {
@@ -29,7 +32,8 @@ pub const MAIN_OUTPUT: NameKey = match NameKey::new("main") {
 pub struct FrameSettings {
     /// `frame.tracks.initial`: the room of the table of tracks at start.
     pub tracks_initial: usize,
-    /// `frame.tracks.limit`: the most tracks; the port of end holds as many lots, plus one.
+    /// `frame.tracks.limit`: the most tracks; the port of end holds as many lots, plus one per
+    /// stage.
     pub tracks_limit: usize,
     /// `frame.pipeline.slots`: the slots of the ring of each track.
     pub pipeline_slots: usize,
@@ -62,6 +66,9 @@ pub struct FrameSettings {
     /// The wakes over which the precision of the wait is measured: a setting the design
     /// does not declare yet (frame-L2's report), at the value given here.
     pub wait_precision_window: usize,
+    /// `frame.wait.helper_slice_ms` (amendment 9, point 15): under Windows and Xbox, the
+    /// longest sleep of a helper of the wait, the stop read between two; 1 to 1 000.
+    pub wait_helper_slice_ms: u32,
 }
 
 impl Default for FrameSettings {
@@ -84,11 +91,17 @@ impl Default for FrameSettings {
             phase_master: MAIN_OUTPUT,
             pacing_markers: true,
             wait_precision_window: 1_024,
+            wait_helper_slice_ms: 50,
         }
     }
 }
 
 impl FrameSettings {
+    /// The longest sleep of a helper of the wait, from `frame.wait.helper_slice_ms`.
+    pub fn helper_slice(&self) -> t3dd_base::NanoDuration {
+        t3dd_base::NanoDuration(u64::from(self.wait_helper_slice_ms.max(1)) * NS_PER_MS)
+    }
+
     /// The bounds of catching up of a track at `rate`: the values set, or their `auto`
     /// rules (§3.6, §9).
     pub fn catchup_limits(&self, rate: Rate) -> CatchupLimits {

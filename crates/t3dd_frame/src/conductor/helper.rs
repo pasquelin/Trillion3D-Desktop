@@ -1,7 +1,10 @@
 //! The safe fallback of Windows (`docs/design/frame.md` §3.16 point 7, §10, amendment 9
-//! point 8): helpers park to the deadline (`std::thread::park_timeout`, which `close` and the
-//! drop of the waiter interrupt) and wake the conductor, which parks without a deadline and
-//! may be woken by anyone; when no helper is free, the conductor parks to the deadline itself.
+//! points 8 and 15): helpers sleep to the deadline by the most precise timer of the system
+//! and wake the conductor, which parks without a deadline and may be woken by anyone; when no
+//! helper is free, the conductor parks to the deadline itself. Under Windows and Xbox, where a
+//! park waits in whole milliseconds, a helper sleeps by `std::thread::sleep` (a timer of high
+//! resolution) in slices of at most `frame.wait.helper_slice_ms`, and reads the stop between
+//! two slices; elsewhere it parks (`std::thread::park_timeout`), which the stop interrupts.
 //! No `unsafe`, no spin: one wake of a thread more per deadline. Written and tested on every
 //! system; the default under Windows and Xbox until the boundary crate of P2 exists.
 
@@ -9,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::Thread;
 
-use t3dd_base::{MonotonicClock, Nanos};
+use t3dd_base::{MonotonicClock, NanoDuration, Nanos};
 use t3dd_tasks::{
     CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread, Scheduler,
 };
@@ -21,6 +24,25 @@ use crate::track::FrameError;
 
 /// The deadline word when the conductor waits without one.
 const NO_DEADLINE: u64 = u64::MAX;
+
+/// How a helper sleeps to its deadline (`frame.md` amendment 9, point 15).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum HelperSleep {
+    /// A park to the deadline, which the stop interrupts: where a park is precise.
+    Park,
+    /// Sleeps of at most one slice, the stop read between two: under Windows and Xbox, whose
+    /// park waits in whole milliseconds and whose sleep takes a timer of high resolution.
+    Slices,
+}
+
+impl HelperSleep {
+    /// The way of the platform: slices under Windows and Xbox, a park elsewhere.
+    pub const PLATFORM: HelperSleep = if cfg!(windows) {
+        HelperSleep::Slices
+    } else {
+        HelperSleep::Park
+    };
+}
 
 /// One helper: its thread, once it started, and whether it sleeps without a deadline to
 /// serve.
@@ -43,6 +65,8 @@ struct Shared {
     claimed: AtomicU64,
     stopping: AtomicBool,
     helpers: Vec<Helper>,
+    sleep: HelperSleep,
+    slice_ns: u64,
 }
 
 impl Shared {
@@ -88,8 +112,8 @@ impl Shared {
             if deadline == NO_DEADLINE {
                 continue;
             }
-            // It parks to the deadline, never sleeps: `close` and the drop of the waiter wake
-            // it (`frame.md` amendment 9, point 8).
+            // To the deadline, the stop and a wait that ended read at each return: a park is
+            // interrupted by the stop, a slice ends within `frame.wait.helper_slice_ms`.
             loop {
                 let now = self.clock.now().0;
                 if now >= deadline
@@ -98,7 +122,17 @@ impl Shared {
                 {
                     break;
                 }
-                std::thread::park_timeout(core::time::Duration::from_nanos(deadline - now));
+                let left = deadline - now;
+                match self.sleep {
+                    HelperSleep::Park => {
+                        std::thread::park_timeout(core::time::Duration::from_nanos(left));
+                    }
+                    HelperSleep::Slices => {
+                        std::thread::sleep(core::time::Duration::from_nanos(
+                            left.min(self.slice_ns),
+                        ));
+                    }
+                }
             }
             // Only the wait it slept for: a wait that began since has a helper of its own.
             if !self.stopping.load(Ordering::Acquire)
@@ -123,12 +157,34 @@ pub struct HelperSleepWaiter {
 impl HelperSleepWaiter {
     /// A waiter for the calling thread, which must be the conductor's: `helpers` threads
     /// (`frame.wait.helper_threads`, at least one), made by `scheduler` as dedicated threads
-    /// that sleep; `window` the wakes its precision is measured over.
+    /// that sleep the way of the platform, in slices of `slice` where they slice
+    /// (`frame.wait.helper_slice_ms`); `window` the wakes its precision is measured over.
     ///
     /// # Errors
     ///
     /// The scheduler refused a thread (`task.too_many_threads`, `task.thread_spawn_failed`).
-    pub fn new(scheduler: &Scheduler, helpers: u32, window: usize) -> Result<Self, FrameError> {
+    pub fn new(
+        scheduler: &Scheduler,
+        helpers: u32,
+        slice: NanoDuration,
+        window: usize,
+    ) -> Result<Self, FrameError> {
+        Self::with_sleep(scheduler, helpers, HelperSleep::PLATFORM, slice, window)
+    }
+
+    /// The same, the helpers sleeping by `sleep`: a test of one platform plays the way of
+    /// another with it.
+    ///
+    /// # Errors
+    ///
+    /// The scheduler refused a thread (`task.too_many_threads`, `task.thread_spawn_failed`).
+    pub fn with_sleep(
+        scheduler: &Scheduler,
+        helpers: u32,
+        sleep: HelperSleep,
+        slice: NanoDuration,
+        window: usize,
+    ) -> Result<Self, FrameError> {
         let count = usize::try_from(helpers.max(1)).unwrap_or(1);
         let shared = Arc::new(Shared {
             conductor: std::thread::current(),
@@ -138,6 +194,8 @@ impl HelperSleepWaiter {
             claimed: AtomicU64::new(0),
             stopping: AtomicBool::new(false),
             helpers: (0..count).map(|_| Helper::default()).collect(),
+            sleep,
+            slice_ns: slice.0.max(1),
         });
         let mut threads = Vec::with_capacity(count);
         for rank in 0..count {
@@ -167,6 +225,17 @@ impl HelperSleepWaiter {
             handle: WakeHandle::of_current_thread(),
             window: LatenessWindow::new(window),
         })
+    }
+
+    /// Asks the helpers to stop, as the drop of the waiter does: each ends within a slice, or
+    /// at once where it parks.
+    pub fn stop(&self) {
+        stop(&self.shared, &self.threads);
+    }
+
+    /// Whether every helper ended: its place of dedicated thread is free again.
+    pub fn helpers_ended(&self) -> bool {
+        self.threads.iter().all(DedicatedThread::is_finished)
     }
 
     /// Gives the current wait to a helper that sleeps without a deadline, if one does: whether
@@ -214,6 +283,10 @@ impl ConductorWaiter for HelperSleepWaiter {
             }
             _ => std::thread::park(),
         }
+        // The wait ended: no helper wakes the conductor for it any more, which would leave a
+        // token that ends the next wait at once.
+        self.shared.deadline.store(NO_DEADLINE, Ordering::Release);
+        self.shared.generation.fetch_add(1, Ordering::SeqCst);
         let after = self.shared.clock.now();
         self.window.outcome(after, deadline)
     }

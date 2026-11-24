@@ -36,7 +36,7 @@ pub use cycle::{
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub use futex::FutexDeadlineWaiter;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-pub use helper::HelperSleepWaiter;
+pub use helper::{HelperSleep, HelperSleepWaiter};
 pub use hook::{LotChoice, TrackHook};
 pub use lot::{ImageInput, MainServiceLoad, ServiceLoad, SleepRequest, TrackLot};
 pub use mail::{RouteEntry, ServiceDue, SettingsMailbox, SettingsReturns, SettingsRoute};

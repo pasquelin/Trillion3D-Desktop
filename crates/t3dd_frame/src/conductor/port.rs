@@ -3,7 +3,7 @@
 //! per kind of lot, called on the worker before the lot is deposited.
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 use t3dd_collections::BoundedQueue;
 use t3dd_tasks::{CompletionPort, RunInput, RunOutcome, RunReport};
@@ -37,6 +37,29 @@ impl LotKind {
     }
 }
 
+/// A set of kinds of lots, one bit a kind.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub(crate) struct LotKinds(pub(crate) u8);
+
+impl LotKinds {
+    /// No kind.
+    pub(crate) const NONE: LotKinds = LotKinds(0);
+    /// Every kind.
+    pub(crate) const ALL: LotKinds = LotKinds(0b111);
+
+    /// The set with `kind` too.
+    #[inline]
+    pub(crate) const fn with(self, kind: LotKind) -> LotKinds {
+        LotKinds(self.0 | (1 << kind.rank()))
+    }
+
+    /// Whether `kind` is in the set.
+    #[inline]
+    pub(crate) const fn has(self, kind: LotKind) -> bool {
+        self.0 & (1 << kind.rank()) != 0
+    }
+}
+
 /// The hook of end of a run: called by the port on the worker that ends the run, before the
 /// input is deposited, when the run did not end `Done` (`frame.md` §3.7). The step lot's
 /// closes a step its world is still in (`World::abandon_step`); written by frame-L3.
@@ -57,7 +80,7 @@ pub struct FrameCompletionPort {
     returned: BoundedQueue<Returned>,
     wake: WakeHandle,
     hooks: [OnceLock<RunEndHook>; 3],
-    wake_on_return: AtomicBool,
+    wake_on_return: AtomicU8,
     lost: AtomicU64,
 }
 
@@ -69,7 +92,7 @@ impl FrameCompletionPort {
             returned: BoundedQueue::new(capacity),
             wake,
             hooks: [OnceLock::new(), OnceLock::new(), OnceLock::new()],
-            wake_on_return: AtomicBool::new(false),
+            wake_on_return: AtomicU8::new(0),
             lost: AtomicU64::new(0),
         }
     }
@@ -115,14 +138,14 @@ impl FrameCompletionPort {
         !self.returned.is_empty()
     }
 
-    /// Whether every lot that comes back wakes the conductor, whatever it asked at launch:
-    /// posed before the conductor sleeps when a lot in flight would change what it does
-    /// before its deadline (a late lot, a lot another waits on). The conductor poses it, then
-    /// looks at the queue once more; a lot deposits, then reads it: one of the two sees the
-    /// other.
+    /// The kinds of lots whose return wakes the conductor, whatever each asked at launch
+    /// (`LotKinds`, amendment 9 point 17): posed before the conductor sleeps when a lot in
+    /// flight of that kind would change what it does before its deadline (a late lot, a lot
+    /// another waits on, an image of a stage due again). The conductor poses it, then looks at
+    /// the queue once more; a lot deposits, then reads it: one of the two sees the other.
     #[inline]
-    pub(crate) fn set_wake_on_return(&self, wake: bool) {
-        self.wake_on_return.store(wake, Ordering::SeqCst);
+    pub(crate) fn set_wake_on_return(&self, kinds: LotKinds) {
+        self.wake_on_return.store(kinds.0, Ordering::SeqCst);
     }
 
     /// The lots the queue holds at most.
@@ -168,7 +191,8 @@ impl CompletionPort for FrameCompletionPort {
         {
             self.lost.fetch_add(1, Ordering::Relaxed);
         }
-        if notify || self.wake_on_return.load(Ordering::SeqCst) {
+        let kinds = LotKinds(self.wake_on_return.load(Ordering::SeqCst));
+        if notify || kind.is_none_or(|kind| kinds.has(kind)) {
             self.wake.wake();
         }
     }

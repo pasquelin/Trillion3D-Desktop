@@ -62,12 +62,12 @@ fn conductor_passages_allocate_nothing() {
                 .get(a)
                 .map_or(0, |track| track.clock.dropped().events)
         };
-        let images = |rig: &Rig| {
+        let made = |rig: &Rig| {
             rig.conductor
                 .output_images(stage)
                 .map_or(0, |(made, _)| made)
         };
-        let (dropped_before, images_before) = (dropped(&rig), images(&rig));
+        let (dropped_before, images_before) = (dropped(&rig), made(&rig));
         let allocations = allocation_counter::measure(|| play(&mut rig, 10_000));
         assert_eq!(
             allocations.count_total, 0,
@@ -75,7 +75,7 @@ fn conductor_passages_allocate_nothing() {
         );
         // Each passage took place in the window measured.
         assert!(dropped(&rig) > dropped_before, "time was dropped");
-        assert!(images(&rig) > images_before, "images were made");
+        assert!(made(&rig) > images_before, "images were made");
         assert_eq!(paused, 11, "the track paused at each thousand cycles");
         assert!(first.steps_of(a).len() > 1_000);
         assert!(!second.steps_of(b).is_empty());

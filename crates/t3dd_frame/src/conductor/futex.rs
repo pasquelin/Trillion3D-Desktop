@@ -141,10 +141,12 @@ mod tests {
         let clock = MonotonicClock::start();
         let mut waiter = FutexDeadlineWaiter::new(clock, 16);
         let handle = waiter.wake_handle();
-        handle.wake();
-        assert_eq!(waiter.wait_until(None), WakeCause::Woken);
-        handle.wake();
+        // A far deadline, not none: a wait that missed the wake fails at it, never hangs.
         let far = Nanos(clock.now().0 + 10_000_000_000);
+        handle.wake();
+        assert_eq!(waiter.wait_until(Some(far)), WakeCause::Woken);
+        assert!(clock.now() < far);
+        handle.wake();
         assert_eq!(waiter.wait_until(Some(far)), WakeCause::Woken);
         assert!(clock.now() < far);
         // At a deadline, without a wake: on time, and measured (a signal may end a wait

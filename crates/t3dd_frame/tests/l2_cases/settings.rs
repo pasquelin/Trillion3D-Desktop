@@ -3,16 +3,17 @@
 //! once, a paused track that takes its settings, and the back-pressure of a full mailbox.
 
 use core::sync::atomic::{AtomicBool, Ordering};
+use core::time::Duration;
 use std::sync::Arc;
 
-use t3dd_base::{Nanos, Rate, TrackId};
-use t3dd_frame::conductor::{FrameSettings, LotChoice, MAIN_OUTPUT, TrackHook};
+use t3dd_base::{Nanos, Rate};
+use t3dd_frame::clock::StepMode;
+use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT};
 use t3dd_frame::track::TrackState;
-use t3dd_tasks::GraphSlot;
 
 use crate::l2_common::{
-    ImageProbe, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, idle_service, image_graph,
-    locked, main_service, wait_for, within,
+    Holding, ImageProbe, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, idle_service,
+    image_graph, locked, main_service, spec, within,
 };
 
 #[test]
@@ -88,19 +89,11 @@ fn service_due_wakes_the_conductor_once() {
         let due = Nanos(rig.scheduler.clock().now().0 + 80 * MS);
         locked(&script.dues).push_back(Some(due));
         rig.ask_service(main);
-        let stop = rig.conductor.stop_handle();
+        // Stopped once the second lot of service ran: a state, not a pause.
         let lots = Arc::clone(&script);
-        let stopper = std::thread::spawn(move || {
-            // Stopped once the second lot of service ran: a state, not a pause.
-            wait_for("the second lot of service", || {
-                locked(&lots.lots).len() >= 2
-            });
-            stop.request();
+        rig.run_until(Duration::from_secs(10), move || {
+            locked(&lots.lots).len() >= 2
         });
-        if let Err(error) = rig.conductor.run(&rig.scheduler, &mut rig.services) {
-            panic!("{error}");
-        }
-        assert!(stopper.join().is_ok());
         // The track fell asleep after its first lot, and the loop slept until the deadline:
         // one wake at it, which launched the second lot of service, at the deadline or after.
         assert!(matches!(
@@ -119,7 +112,9 @@ fn service_due_wakes_the_conductor_once() {
             .track_lots(main)
             .map_or(0, |(lots, _)| lots[0] + lots[1]);
         assert!(status.wakes_woken <= launched + 1, "{status:?}");
-        assert!(status.cycles <= status.waits + 1, "{status:?}");
+        // A cycle per wait, or per lot already back when the loop went to sleep, plus the
+        // last: whatever the order of the returns.
+        assert!(status.cycles <= status.waits + launched + 1, "{status:?}");
         assert_eq!(status.service_due_lots, 1);
     });
 }
@@ -162,28 +157,6 @@ fn paused_track_takes_its_settings() {
         );
         assert_eq!(rig.conductor.status().settings_only_lots, 1);
     });
-}
-
-/// A hook that holds its track at home while `holding`.
-struct Holding {
-    graph: GraphSlot,
-    wake_on: TrackId,
-    holding: Arc<AtomicBool>,
-}
-
-impl TrackHook for Holding {
-    fn next_lot(&mut self, _track: TrackId) -> LotChoice {
-        if self.holding.load(Ordering::Acquire) {
-            LotChoice::NotYet {
-                wake_on: self.wake_on,
-            }
-        } else {
-            LotChoice::Run {
-                graph: self.graph,
-                max_ticks: u32::MAX,
-            }
-        }
-    }
 }
 
 #[test]
@@ -303,6 +276,122 @@ fn sleeping_track_is_woken_by_its_settings() {
         assert!(
             sleeping_probe.count_of(sleeping) > before,
             "it played once woken"
+        );
+    });
+}
+
+/// The versions written so far, and those a probe applied, in order.
+fn versions_of(script: &ServiceScript, probe: &Probe) -> (Vec<u64>, Vec<u64>) {
+    let made = locked(&script.versions).clone();
+    let applied = locked(&probe.applied)
+        .iter()
+        .map(|(_, version, _)| *version)
+        .collect();
+    (made, applied)
+}
+
+#[test]
+fn main_track_own_full_mailbox_never_holds_its_service_for_ever() {
+    within(|| {
+        let settings = FrameSettings {
+            settings_mailbox_slots: 2,
+            ..FrameSettings::default()
+        };
+        let mut rig = Rig::new(2, &settings);
+        let probe = Arc::new(Probe::default());
+        let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
+        let service = main_service(&rig.scheduler, &script);
+        let main = rig.add_track("l2.main", Rate::whole(120), false, &probe, service);
+        let _ = locked(&script.settings).track_born(main, "main");
+        for value in 1..=3 {
+            script.write("trial.track.weight@main", value);
+        }
+        // Three lots of service at the same instant, no step due between them: two versions
+        // fill the main track's own mailbox, the third waits on the route for it.
+        let start = rig.conductor.time();
+        rig.settle(start);
+        for _ in 0..3 {
+            rig.ask_service(main);
+            rig.settle(start);
+        }
+        assert_eq!(locked(&script.lots).len(), 3);
+        assert!(
+            rig.conductor
+                .track_lot(main)
+                .is_some_and(|lot| lot.mailbox.is_full())
+        );
+        // Its lot asks for its service again (a lot of service refused by the scheduler asks
+        // the same): its steps wait for it, and only its own lots empty its mailbox. A lot of
+        // no step empties it: the route, then the service, go on (amendment 9, point 16).
+        rig.ask_service(main);
+        let (lots, applying) = (Arc::clone(&script), Arc::clone(&probe));
+        rig.run_until(Duration::from_secs(10), move || {
+            locked(&lots.lots).len() >= 4 && locked(&applying.applied).len() >= 3
+        });
+        assert!(locked(&script.lots).len() >= 4, "the service went on");
+        let (made, applied) = versions_of(&script, &probe);
+        assert_eq!(applied, made, "every version applied, in order");
+        assert!(rig.conductor.status().settings_only_lots >= 1);
+    });
+}
+
+#[test]
+fn variable_main_track_waiting_for_its_service_plays_nothing() {
+    within(|| {
+        let settings = FrameSettings {
+            settings_mailbox_slots: 2,
+            ..FrameSettings::default()
+        };
+        let mut rig = Rig::new(2, &settings);
+        let main_probe = Arc::new(Probe::default());
+        let held_probe = Arc::new(Probe::default());
+        let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
+        let service = main_service(&rig.scheduler, &script);
+        let spec = spec("l2.main", Rate::whole(120), StepMode::Variable, false);
+        let main = rig.add_track_with(spec, &main_probe, service, Vec::new());
+        let service = idle_service(&rig.scheduler);
+        let held = rig.add_track("l2.held", Rate::whole(120), false, &held_probe, service);
+        let _ = locked(&script.settings).track_born(held, "held");
+        let start = rig.conductor.time();
+        let images = Arc::new(ImageProbe::default());
+        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
+        let Some(graph) = rig.conductor.track_slots(held).map(|slots| slots.step) else {
+            panic!("the slots");
+        };
+        let hook = Holding {
+            graph,
+            wake_on: main,
+            holding: Arc::new(AtomicBool::new(true)),
+        };
+        if let Err(error) = rig.conductor.set_track_hook(held, Some(Box::new(hook))) {
+            panic!("{error}");
+        }
+        // The held track's mailbox fills, a third version waits on the route: the main
+        // service is held back by the held track, not by the main one.
+        for value in 1..=3 {
+            script.write("trial.track.weight@held", value);
+        }
+        let mut step = 0;
+        for _ in 0..6 {
+            step += 1;
+            rig.ask_service(main);
+            rig.settle(Nanos(start.0 + step * STEP_120));
+        }
+        assert_eq!(locked(&script.lots).len(), 3);
+        // The main track asks for its service: neither the passage of the fixed steps nor the
+        // one after the master's image lets it play, though images leave.
+        rig.ask_service(main);
+        let (played, made) = (main_probe.count_of(main), images.images_count());
+        for _ in 0..6 {
+            step += 1;
+            rig.settle(Nanos(start.0 + step * STEP_120));
+        }
+        assert!(images.images_count() > made, "images left");
+        assert_eq!(
+            main_probe.count_of(main),
+            played,
+            "no step before its service"
         );
     });
 }

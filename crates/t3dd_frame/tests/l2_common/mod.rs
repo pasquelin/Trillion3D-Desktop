@@ -18,7 +18,8 @@ use t3dd_ecs::{EcsFacts, EcsRules, TypeRegistry, World};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{
     ConductorDrive, ConductorWaiter, FrameConductor, FrameSettings, ImageInput, ImageReport,
-    ImageRequest, NoServices, OutputId, OutputStage, ParkWaiter, TrackGraphs, TrackLot,
+    ImageRequest, LotChoice, NoServices, OutputId, OutputStage, ParkWaiter, TrackGraphs, TrackHook,
+    TrackLot,
 };
 use t3dd_frame::track::{TrackRole, TrackSpec};
 use t3dd_settings::PublishedCopies;
@@ -35,34 +36,35 @@ pub const LIMIT: Duration = Duration::from_secs(120);
 /// seen.
 pub const INNER_LIMIT: Duration = Duration::from_secs(60);
 
-/// Yields until `done`, failing with `what` past `INNER_LIMIT`: a test waits for a state,
+/// How often `wait_for` looks at its state: it sleeps between two looks, so that it leaves
+/// the cores to the workers of the tests that run in real time.
+const LOOK: Duration = Duration::from_micros(200);
+
+/// Waits until `done`, failing with `what` past `INNER_LIMIT`: a test waits for a state,
 /// never for a fixed time.
 pub fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     let started = Instant::now();
     while !done() {
-        std::thread::yield_now();
+        std::thread::sleep(LOOK);
         assert!(started.elapsed() < INNER_LIMIT, "never came: {what}");
     }
 }
 
 /// Sets a flag to `value` when dropped: a block a test placed is lifted even when one of its
 /// assertions fails first.
-pub struct Lift {
-    flag: Arc<AtomicBool>,
+pub struct Lift<'a> {
+    flag: &'a AtomicBool,
     value: bool,
 }
 
-impl Lift {
+impl<'a> Lift<'a> {
     /// Sets `flag` to `value` at the drop.
-    pub fn new(flag: &Arc<AtomicBool>, value: bool) -> Self {
-        Self {
-            flag: Arc::clone(flag),
-            value,
-        }
+    pub fn new(flag: &'a AtomicBool, value: bool) -> Self {
+        Self { flag, value }
     }
 }
 
-impl Drop for Lift {
+impl Drop for Lift<'_> {
     fn drop(&mut self) {
         self.flag.store(self.value, Ordering::Release);
     }
@@ -234,8 +236,10 @@ pub struct Probe {
     pub empty_lots: Mutex<Vec<(TrackId, u64)>>,
     /// The version of each step played, in order (`TaskContext::version`).
     pub versions: Mutex<Vec<u64>>,
+    /// The steps played, by track (the tracks of a test are fewer than its places).
+    pub counts: [AtomicU64; 16],
     /// While set, a step waits before it ends.
-    pub hold: Arc<AtomicBool>,
+    pub hold: AtomicBool,
     /// Nanoseconds each step turns for.
     pub spin_ns: AtomicU64,
     /// When set, each lot ends with the track asleep, as a balance that found nothing written.
@@ -250,12 +254,13 @@ pub fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Probe {
-    /// The count of the steps played by `track`, without a list.
+    /// The count of the steps played by `track`: one read, no lock.
     pub fn count_of(&self, track: TrackId) -> usize {
-        locked(&self.ticks)
-            .iter()
-            .filter(|(of, _)| *of == track)
-            .count()
+        self.counts
+            .get(usize::from(track.to_raw()))
+            .map_or(0, |count| {
+                usize::try_from(count.load(Ordering::Acquire)).unwrap_or(usize::MAX)
+            })
     }
 
     /// The steps played by `track`.
@@ -320,6 +325,9 @@ pub fn step_graph(scheduler: &Scheduler, probe: &Arc<Probe>) -> BoundGraph {
         }
         locked(&probe.ticks).push((track, first + u64::from(done)));
         locked(&probe.versions).push(ctx.version());
+        if let Some(count) = probe.counts.get(usize::from(track.to_raw())) {
+            count.fetch_add(1, Ordering::AcqRel);
+        }
         if done == 0 {
             locked(&probe.lots).push(LotSeen {
                 track,
@@ -369,7 +377,7 @@ pub struct ServiceScript {
     /// The buffers a lot found left on the route, given back.
     pub route_leftovers: AtomicU64,
     /// While set, a lot of service waits before it ends.
-    pub hold: Arc<AtomicBool>,
+    pub hold: AtomicBool,
     /// The engine's clock.
     pub clock: t3dd_base::MonotonicClock,
 }
@@ -386,7 +394,7 @@ impl ServiceScript {
             versions: Mutex::new(Vec::new()),
             route_refused: AtomicU64::new(0),
             route_leftovers: AtomicU64::new(0),
-            hold: Arc::new(AtomicBool::new(false)),
+            hold: AtomicBool::new(false),
             clock,
         }
     }
@@ -469,8 +477,8 @@ pub struct ImageSeen {
     pub image: u64,
     /// The steps of the slots it took.
     pub ticks: u32,
-    /// The first step of each slot it took, in the order it took them.
-    pub firsts: Vec<u64>,
+    /// The first step and the steps of each slot it took, in the order it took them.
+    pub spans: Vec<(u64, u32)>,
     /// The buffers of settings it applied first.
     pub applied: u32,
     /// The value of `trial.output.rate` in its copies, after it applied them.
@@ -485,9 +493,18 @@ pub struct ImageProbe {
     /// The time of the graphics card each image reports, when set.
     pub gpu_ns: AtomicU64,
     /// While set, an image waits before it ends.
-    pub hold: Arc<AtomicBool>,
+    pub hold: AtomicBool,
+    /// Nanoseconds each image turns for.
+    pub spin_ns: AtomicU64,
     /// While set, an image fails.
     pub fail: AtomicBool,
+}
+
+impl ImageProbe {
+    /// The images made.
+    pub fn images_count(&self) -> usize {
+        locked(&self.images).len()
+    }
 }
 
 /// The graph of the image of a test stage: its root node applies the stage's settings first,
@@ -502,18 +519,27 @@ pub fn image_graph(scheduler: &Scheduler, probe: &Arc<ImageProbe>) -> BoundGraph
             .iter()
             .map(t3dd_frame::ring::FrameSlot::ticks)
             .sum();
-        let firsts = image.taken.iter().map(|slot| slot.first().0).collect();
+        let spans = image
+            .taken
+            .iter()
+            .map(|slot| (slot.first().0, slot.ticks()))
+            .collect();
         let rate_setting = settings::value_of(&image.copies, &settings::TRIAL_OUTPUT_SET);
         locked(&probe.images).push(ImageSeen {
             image: image.image.0,
             ticks,
-            firsts,
+            spans,
             applied,
             rate_setting,
         });
         let gpu = probe.gpu_ns.load(Ordering::Acquire);
         if gpu > 0 {
             image.gpu_ns = Some(gpu);
+        }
+        let started = Instant::now();
+        let spin = Duration::from_nanos(probe.spin_ns.load(Ordering::Acquire));
+        while started.elapsed() < spin {
+            core::hint::spin_loop();
         }
         while probe.hold.load(Ordering::Acquire) {
             std::thread::yield_now();
@@ -537,6 +563,9 @@ pub struct TestStage {
     pub stalled: Arc<AtomicBool>,
     /// Whether its images are drawn even without news.
     pub redraw: bool,
+    /// Whether a late image is still asked for, one period after the other, rather than
+    /// skipped: its images then count periods, whatever the load of the machine.
+    pub catch_up: bool,
 }
 
 impl TestStage {
@@ -548,6 +577,7 @@ impl TestStage {
             rate: Rate::whole(hz),
             stalled: Arc::new(AtomicBool::new(false)),
             redraw: false,
+            catch_up: false,
         }
     }
 }
@@ -560,7 +590,8 @@ impl OutputStage for TestStage {
         let period = u64::try_from(self.rate.instant_ns(1))
             .unwrap_or(u64::MAX)
             .max(1);
-        while self.next <= now.0 {
+        self.next += period;
+        while !self.catch_up && self.next <= now.0 {
             self.next += period;
         }
         Some(ImageRequest {
@@ -738,8 +769,8 @@ impl Rig {
     }
 
     /// Runs the conductor's own loop until `done` holds, or `bound` passed (the test then
-    /// says what it misses): the stop is asked again until the loop has ended, so that a stop
-    /// asked before the loop began is never lost.
+    /// says what it misses), or the loop ended by itself (an error, said at once): the stop is
+    /// asked once, and kept by the loop even when it comes before the loop began.
     pub fn run_until(&mut self, bound: Duration, done: impl Fn() -> bool + Send + 'static) {
         let stop = self.conductor.stop_handle();
         let ended = Arc::new(AtomicBool::new(false));
@@ -747,12 +778,11 @@ impl Rig {
         let stopper = std::thread::spawn(move || {
             let started = Instant::now();
             // Looked at each millisecond: `done` takes the locks the workers record under.
-            while !done() && started.elapsed() < bound {
+            while !done() && !seen.load(Ordering::Acquire) && started.elapsed() < bound {
                 std::thread::sleep(Duration::from_millis(1));
             }
-            while !seen.load(Ordering::Acquire) {
+            if !seen.load(Ordering::Acquire) {
                 stop.request();
-                std::thread::sleep(Duration::from_millis(1));
             }
         });
         let ran = self.conductor.run(&self.scheduler, &mut self.services);
@@ -767,6 +797,32 @@ impl Rig {
     pub fn ask_service(&mut self, track: TrackId) {
         if let Some(lot) = self.conductor.track_lot(track) {
             lot.wants_service = true;
+        }
+    }
+}
+
+/// A hook that holds its track at home while `holding`, waiting on `wake_on`, then plays
+/// `graph`.
+pub struct Holding {
+    /// The graph it plays once let go.
+    pub graph: GraphSlot,
+    /// The track whose lots ask it again.
+    pub wake_on: TrackId,
+    /// While set, it answers « not yet ».
+    pub holding: Arc<AtomicBool>,
+}
+
+impl TrackHook for Holding {
+    fn next_lot(&mut self, _track: TrackId) -> LotChoice {
+        if self.holding.load(Ordering::Acquire) {
+            LotChoice::NotYet {
+                wake_on: self.wake_on,
+            }
+        } else {
+            LotChoice::Run {
+                graph: self.graph,
+                max_ticks: u32::MAX,
+            }
         }
     }
 }

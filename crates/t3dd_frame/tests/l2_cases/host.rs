@@ -2,14 +2,12 @@
 //! never a wait.
 
 use std::sync::Arc;
-use std::time::Instant;
 
 use t3dd_base::{Nanos, Rate};
 use t3dd_frame::conductor::{ConductorDrive, FrameSettings, MAIN_OUTPUT, codes};
 
 use crate::l2_common::{
-    INNER_LIMIT, ImageProbe, Probe, Rig, TestStage, config, idle_service, image_graph, locked,
-    within,
+    ImageProbe, Probe, Rig, TestStage, config, idle_service, image_graph, locked, wait_for, within,
 };
 
 /// The period of an image at 60 per second, in nanoseconds, rounded up.
@@ -54,11 +52,9 @@ fn host_driven_image_never_waits() {
             );
             steps += u64::from(outcome.steps);
             // Between two calls, the page does its own work; the lots end meanwhile.
-            let started = Instant::now();
-            while rig.conductor.lots_back() < rig.conductor.in_flight() {
-                std::thread::yield_now();
-                assert!(started.elapsed() < INNER_LIMIT);
-            }
+            wait_for("the lots back", || {
+                rig.conductor.lots_back() >= rig.conductor.in_flight()
+            });
         }
         assert_eq!(
             rig.conductor.status().waits,

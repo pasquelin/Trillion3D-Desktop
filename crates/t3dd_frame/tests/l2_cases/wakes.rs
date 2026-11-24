@@ -2,7 +2,7 @@
 //! in flight whatever the mode of the tracks, a lot another track waits on, never a service
 //! held back; and a lot that comes back just before a wait, for each way of waiting.
 
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
@@ -16,8 +16,8 @@ use t3dd_frame::conductor::{
 use t3dd_tasks::{GraphSlot, Scheduler};
 
 use crate::l2_common::{
-    ImageProbe, LotSeen, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, config, idle_service,
-    image_graph, locked, main_service, spec, within,
+    Holding, ImageProbe, LotSeen, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, config,
+    idle_service, image_graph, locked, main_service, spec, within,
 };
 
 /// The bound of a loop of these tests: long past what each needs.
@@ -61,7 +61,10 @@ fn stage_faster_than_steps_keeps_its_rate() {
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
         let graph = rig.install(image_graph(&rig.scheduler, &images));
-        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 240, start));
+        // A late image is still asked for: the images count periods, whatever the load.
+        let mut stage = TestStage::new(graph, 240, start);
+        stage.catch_up = true;
+        rig.add_stage(MAIN_OUTPUT, stage);
         let counting = Arc::clone(&probe);
         rig.run_until(BOUND, move || counting.count_of(track) >= 10);
         // Eight images a step at those cadences: each image that comes back wakes the loop
@@ -98,12 +101,13 @@ fn paused_tracks_never_stop_a_redrawing_stage() {
 struct OnceNotYet {
     graph: GraphSlot,
     wake_on: TrackId,
-    asked: Arc<AtomicU64>,
+    asked: u64,
 }
 
 impl TrackHook for OnceNotYet {
     fn next_lot(&mut self, _track: TrackId) -> LotChoice {
-        if self.asked.fetch_add(1, Ordering::AcqRel) == 0 {
+        self.asked += 1;
+        if self.asked == 1 {
             LotChoice::NotYet {
                 wake_on: self.wake_on,
             }
@@ -138,7 +142,7 @@ fn returned_lot_wakes_the_conductor_in_run() {
         let hook = OnceNotYet {
             graph,
             wake_on: b,
-            asked: Arc::new(AtomicU64::new(0)),
+            asked: 0,
         };
         if let Err(error) = rig.conductor.set_track_hook(a, Some(Box::new(hook))) {
             panic!("{error}");
@@ -158,28 +162,6 @@ fn returned_lot_wakes_the_conductor_in_run() {
             "played {after:?} after the start"
         );
     });
-}
-
-/// A hook that holds its track at home while asked to, waiting on `wake_on`.
-struct Holding {
-    graph: GraphSlot,
-    wake_on: TrackId,
-    holding: Arc<AtomicBool>,
-}
-
-impl TrackHook for Holding {
-    fn next_lot(&mut self, _track: TrackId) -> LotChoice {
-        if self.holding.load(Ordering::Acquire) {
-            LotChoice::NotYet {
-                wake_on: self.wake_on,
-            }
-        } else {
-            LotChoice::Run {
-                graph: self.graph,
-                max_ticks: u32::MAX,
-            }
-        }
-    }
 }
 
 #[test]
@@ -280,9 +262,12 @@ fn close_takes_back_a_lot_back_before_its_wait() {
                 16,
             ))
         });
-        close_with_a_lot_coming_back(|scheduler| match HelperSleepWaiter::new(scheduler, 2, 16) {
-            Ok(waiter) => Box::new(waiter),
-            Err(error) => panic!("{error}"),
+        close_with_a_lot_coming_back(|scheduler| {
+            match HelperSleepWaiter::new(scheduler, 2, FrameSettings::default().helper_slice(), 16)
+            {
+                Ok(waiter) => Box::new(waiter),
+                Err(error) => panic!("{error}"),
+            }
         });
         #[cfg(any(target_os = "linux", target_os = "android"))]
         close_with_a_lot_coming_back(|scheduler| {
@@ -291,5 +276,51 @@ fn close_takes_back_a_lot_back_before_its_wait() {
                 16,
             ))
         });
+    });
+}
+
+/// The waits of the loop per image, with `tracks` tracks at 120 steps a second whose lots
+/// turn 300 µs each, and a stage at 240 images a second whose images turn 2 ms: the lots of
+/// steps come back while an image is in flight.
+fn waits_per_image(tracks: u16) -> f64 {
+    let mut rig = Rig::new(2, &FrameSettings::default());
+    let probe = Arc::new(Probe::default());
+    probe.spin_ns.store(300_000, Ordering::Release);
+    for rank in 0..tracks {
+        let service = idle_service(&rig.scheduler);
+        let _ = rig.add_track(
+            &format!("l2.many{rank}"),
+            Rate::whole(120),
+            false,
+            &probe,
+            service,
+        );
+    }
+    let start = rig.conductor.time();
+    let images = Arc::new(ImageProbe::default());
+    images.spin_ns.store(2 * MS, Ordering::Release);
+    let graph = rig.install(image_graph(&rig.scheduler, &images));
+    let mut stage = TestStage::new(graph, 240, start);
+    stage.catch_up = true;
+    rig.add_stage(MAIN_OUTPUT, stage);
+    let seen = Arc::clone(&images);
+    rig.run_until(BOUND, move || seen.images_count() >= 240);
+    let made = images.images_count();
+    assert!(made >= 240);
+    rig.conductor.status().waits as f64 / made as f64
+}
+
+/// While the loop waits for an image, a lot of steps that comes back, not due before its
+/// deadline, wakes nothing: the waits do not grow with the lots of steps (`frame.md`
+/// amendment 9, point 17).
+#[test]
+fn step_lots_do_not_wake_a_conductor_waiting_for_an_image() {
+    within(|| {
+        let one = waits_per_image(1);
+        let eight = waits_per_image(8);
+        assert!(
+            eight <= one * 1.5 + 0.25,
+            "{eight:.2} waits an image with eight tracks, {one:.2} with one"
+        );
     });
 }
