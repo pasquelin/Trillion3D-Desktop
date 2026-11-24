@@ -143,10 +143,11 @@ jobs:
       - name: Clippy
         run: tools/check.sh clippy
       # Every feature permitted on the system of the job on: every feature, but those a
-      # manifest ties to other systems (DEC-117), as `dev.features.list` reads them. Today none is tied to one: the features of t3dd_profiling, relayed by the
-      # example, compile the profiler client (C++, built by its crate) on the three systems.
-      # A feature off by default is otherwise never compiled nor tested here; deny.toml
-      # reads the graph with every feature, whatever the system.
+      # manifest ties to other systems (DEC-117), as `dev.features.list` reads them. Today
+      # none is tied to one: the features of t3dd_profiling, relayed by the example, compile
+      # the profiler client (C++, built by its crate) on the three systems. A feature off by
+      # default is otherwise never compiled nor tested here; deny.toml reads the graph with
+      # every feature, whatever the system.
       - name: Clippy, all features
         run: tools/check.sh clippy-all-features
       - name: Tests

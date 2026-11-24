@@ -1,12 +1,13 @@
 //! The error type shared by every command of the tool.
 
+use std::fmt;
+use std::io;
+use std::path::{Path, PathBuf};
+
 use crate::build_time::{
     ALLOW_DEPENDENTS_ARGUMENT, BUILD_DIR_ARGUMENT, IGNORE_FILE, IGNORE_TEXT,
     MODIFIED_CRATE_ARGUMENT, TRIAL_TIMEOUT_ARGUMENT,
 };
-use std::fmt;
-use std::io;
-use std::path::{Path, PathBuf};
 
 /// Result of an operation of the tool.
 pub type Result<T> = std::result::Result<T, Error>;

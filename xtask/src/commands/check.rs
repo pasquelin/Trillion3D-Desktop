@@ -143,7 +143,7 @@ pub fn read_steps(
                     name: name.to_owned(),
                     passed,
                     milliseconds: milliseconds(step.started.elapsed()),
-                    log_tail: step.tail.iter().cloned().collect::<Vec<_>>().join("\n"),
+                    log_tail: Vec::from(std::mem::take(&mut step.tail)).join("\n"),
                 };
                 done(&entry);
                 steps.push(entry);
@@ -298,7 +298,7 @@ pub mod commands {
     ) -> HandlerResult {
         let invocation = ctx.site().invocation();
         let registry = ctx.registry();
-        let total = u64::try_from(args.steps.len()).unwrap_or(u64::MAX);
+        let total = events::word(args.steps.len());
         let mut rank = 0;
         let tail = usize::try_from(args.tail_lines).unwrap_or(usize::MAX);
         let steps = start_directory()

@@ -228,20 +228,15 @@ pub mod commands {
     /// What `dev.target.check` would do.
     #[plan]
     pub fn check_plan(args: &TargetCheckArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        let (selection, analysis) = match args.selection {
+            Some(TargetSelection::Web) => ("web", ", then analyses it with `cargo clippy`"),
+            Some(TargetSelection::Socle) => ("socle", ""),
+            None => ("unnamed", ""),
+        };
         Ok(Plan {
             summary: format!(
-                "compiles the {} selection for its targets with `cargo check`{}; changes nothing \
-                 in the workspace",
-                match args.selection {
-                    Some(TargetSelection::Web) => "web",
-                    Some(TargetSelection::Socle) => "socle",
-                    None => "unnamed",
-                },
-                if args.selection == Some(TargetSelection::Web) {
-                    ", then analyses it with `cargo clippy`"
-                } else {
-                    ""
-                }
+                "compiles the {selection} selection for its targets with `cargo check`{analysis}; \
+                 changes nothing in the workspace"
             ),
             ..Plan::default()
         })

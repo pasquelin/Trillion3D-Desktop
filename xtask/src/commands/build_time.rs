@@ -456,7 +456,6 @@ pub struct SeriesResult {
 
 /// Says an event of a measure: emitted to `registry` for the call `invocation`.
 fn announce(registry: &Registry, invocation: InvocationId, event: ProgressEvent) {
-    let count = |number: usize| u64::try_from(number).unwrap_or(u64::MAX);
     match event {
         ProgressEvent::TrialDone {
             trial,
@@ -467,8 +466,8 @@ fn announce(registry: &Registry, invocation: InvocationId, event: ProgressEvent)
             invocation,
             &topics::TRIAL_DONE,
             [
-                count(trial),
-                count(trials.get()),
+                events::word(trial),
+                events::word(trials.get()),
                 u64::try_from(duration.as_micros()).unwrap_or(u64::MAX),
             ],
         ),

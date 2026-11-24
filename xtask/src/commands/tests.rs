@@ -294,13 +294,7 @@ fn a_call_answers_its_envelope_and_its_status() -> Result<()> {
     );
     // A dry run answers the plan of a command that changes something, and runs nothing.
     let plan = tool()?;
-    let mut source = CallSource::new(
-        SOURCE_NUMBER,
-        CallOrigin::Local,
-        Grants::NONE.grant_all(),
-        (AuthorKind::Person, 0),
-        true,
-    );
+    let mut source = call_source();
     let planned = plan
         .registry
         .call(
@@ -447,13 +441,7 @@ fn the_replay_of_a_measure_is_a_call_the_tool_accepts() -> Result<()> {
         )
     );
     let plan = tool()?;
-    let mut source = CallSource::new(
-        SOURCE_NUMBER,
-        CallOrigin::Local,
-        Grants::NONE.grant_all(),
-        (AuthorKind::Person, 0),
-        true,
-    );
+    let mut source = call_source();
     let read = plan
         .registry
         .call(

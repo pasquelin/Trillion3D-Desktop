@@ -107,12 +107,11 @@ pub mod commands {
                     &named,
                     &mut io::stderr(),
                     &mut |rank, total, verdict| {
-                        let count = |number: usize| u64::try_from(number).unwrap_or(u64::MAX);
                         events::announce(
                             registry,
                             invocation,
                             &topics::PROJECT_DONE,
-                            [count(rank), count(total), verdict.code()],
+                            [events::word(rank), events::word(total), verdict.code()],
                         );
                     },
                 )

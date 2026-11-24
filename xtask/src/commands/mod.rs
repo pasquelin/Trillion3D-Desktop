@@ -180,13 +180,7 @@ impl Tool {
         args: &str,
         events: Box<dyn Write>,
     ) -> Result<Box<Envelope>, String> {
-        let mut source = CallSource::new(
-            SOURCE_NUMBER,
-            CallOrigin::Local,
-            Grants::NONE.grant_all(),
-            (AuthorKind::Person, 0),
-            true,
-        );
+        let mut source = call_source();
         let following = events::follow(&self.registry, source.id(), events);
         let ticket = self
             .registry
@@ -203,6 +197,17 @@ impl Tool {
         }
         answer.ok_or_else(|| format!("{name} did not end in the call: a defect of the tool"))
     }
+}
+
+/// The one source of calls of the process: local, every grant, a person.
+fn call_source() -> CallSource {
+    CallSource::new(
+        SOURCE_NUMBER,
+        CallOrigin::Local,
+        Grants::NONE.grant_all(),
+        (AuthorKind::Person, 0),
+        true,
+    )
 }
 
 /// The exit status of an envelope (docs/design/commandes.md §3.12.1).

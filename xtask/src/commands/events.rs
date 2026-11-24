@@ -99,6 +99,8 @@ struct Follower {
     source: SourceId,
     subscription: SubscriptionId,
     sorter: EventSorter,
+    /// The topics of the registry, by their number: read once, the registry being frozen.
+    declared: Vec<&'static TopicDecl>,
     /// Where the lines go: the error stream of the call.
     lines: Box<dyn Write>,
 }
@@ -127,6 +129,7 @@ pub fn follow(registry: &Registry, source: SourceId, lines: Box<dyn Write>) -> b
             source,
             subscription,
             sorter,
+            declared: registry.topic_decls().map(|(topic, _)| topic).collect(),
             lines,
         });
     });
@@ -141,6 +144,11 @@ pub fn stop(registry: &Registry) {
             .unsubscribe(follower.source, follower.subscription)
             .is_ok();
     }
+}
+
+/// A count as a word of a payload.
+pub fn word(count: usize) -> u64 {
+    u64::try_from(count).unwrap_or(u64::MAX)
 }
 
 /// The words of a payload, in the order of its fields, the others zero.
@@ -180,9 +188,8 @@ fn render(registry: &Registry) {
         else {
             return;
         };
-        let declared: Vec<(&'static TopicDecl, u32)> = registry.topic_decls().collect();
         for record in read.events {
-            let Some((topic, _)) = declared.get(usize::from(record.topic)) else {
+            let Some(topic) = follower.declared.get(usize::from(record.topic)) else {
                 continue;
             };
             let mut line = topic.name.to_owned();
@@ -192,7 +199,7 @@ fn render(registry: &Registry) {
             let _written = writeln!(follower.lines, "{line}").is_ok();
         }
         for (topic, lost) in read.gaps {
-            if let Some((topic, _)) = declared.get(usize::from(topic)) {
+            if let Some(topic) = follower.declared.get(usize::from(topic)) {
                 let _written =
                     writeln!(follower.lines, "{}: {lost} events lost", topic.name).is_ok();
             }
