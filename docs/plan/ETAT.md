@@ -541,7 +541,16 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
     - `commandes-L11` (état prêté et catalogue figé, lectures et essais à blanc à S2, commandes
       préparées ; `commandes.md` amendement 25) : première moitié faite, seconde en écriture
       après le point 14 ; `reglages-L4a` en écriture ; `reglages-L4b` attend les deux ;
-    - `core-LT3` : conformité corrigée, relecture de ses corrections en cours ;
+    - `core-LT3` (commandes `dev.*` d'`xtask` par la macro, `cargo xtask catalog|call|help` avec
+      `--arg`, `dev.check.run` et son shell déclaré, `dev.target.check` par cible,
+      `dev.math_api.check` et `dev.math_usage.measure` sur les listes du mainteneur, mesure du
+      temps de build) : **fusionné** (`a62fc81a`) après trois tours, la conformité, ses
+      corrections relues par un tour de plus, puis six dernières corrections relues par l'agent
+      qui conduit ; `workspace.md` amendement 14 points 1 à 12 ; Windows (Git Bash, lanceur de WSL)
+      conçu sans avoir tourné : la CI de la porte sera son premier passage ; deux tests ignorés de
+      `dev.target.check` à voir à la CI ;
+    - `ordonnanceur-L4` : arrêté avant le code (branchement sur L2 et L3, `JobRunner` vers
+      `Registry::step_job` sans cycle, réglages, codes, état d'énergie) ; amendement 21 en écriture ;
       `scene-L3` : corrections du tour 1 (`scene.md` amendement 15) en cours ; DEC-235 : les lots
       de bancs passent après tous les lots du moteur, seuls `ecs-L9` et `frame-L8` avant la porte ;
     - `ordonnanceur-L2` (noyau d'exécution) : **fusionné** (`c11bfd30`) après trois tours et huit
