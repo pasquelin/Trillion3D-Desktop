@@ -59,6 +59,13 @@ struct Segment {
     len: usize,
 }
 
+impl Segment {
+    /// The version of `record`, one of the records of this segment.
+    fn version_of(&self, record: &StructureRecord) -> u64 {
+        self.base.saturating_add(u64::from(record.node()))
+    }
+}
+
 /// The structure log of a world.
 pub(crate) struct StructureLog {
     /// The records of the segments kept, the oldest first.
@@ -226,7 +233,7 @@ impl StructureLog {
                 return;
             };
             segment.len = segment.len.saturating_sub(1);
-            let version = segment.base.saturating_add(u64::from(record.node()));
+            let version = segment.version_of(&record);
             self.lost_until = self.lost_until.max(version.saturating_add(1));
         }
     }
@@ -243,7 +250,7 @@ impl StructureLog {
 
     /// Whether a record of the log has its version in `range`.
     pub(crate) fn any_in(&self, range: VersionRange) -> bool {
-        let (start, end) = (range.start.0, range.end.0);
+        let start = range.start.0;
         let mut first = self.records.len();
         for segment in self.segments.iter().rev() {
             first = first.saturating_sub(segment.len);
@@ -251,10 +258,7 @@ impl StructureLog {
                 .records
                 .range(first..first.saturating_add(segment.len))
                 .rev()
-                .any(|record| {
-                    let version = segment.base.saturating_add(u64::from(record.node()));
-                    version >= start && version < end
-                });
+                .any(|record| range.contains(WorldVersion(segment.version_of(record))));
             if found {
                 return true;
             }
@@ -290,7 +294,7 @@ impl StructureLog {
                 continue;
             }
             for record in self.records.range(first..first.saturating_add(segment.len)) {
-                let version = segment.base.saturating_add(u64::from(record.node()));
+                let version = segment.version_of(record);
                 if version > since.0 {
                     f(WorldVersion(version), record);
                     read.records += 1;

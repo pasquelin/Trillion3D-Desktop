@@ -133,8 +133,7 @@ impl ChunkMarks {
     /// The offset of `version` from the epoch, the chunk rebased first when the version is
     /// past the span of the offsets: what a tracked write of this chunk at `version` sets.
     pub(crate) fn offset_for(&mut self, version: u64) -> u32 {
-        let past = version.saturating_sub(self.epoch);
-        if past >= REBASE_SPAN {
+        if self.rebases_at(version) {
             self.rebase(version);
         }
         u32::try_from(version.saturating_sub(self.epoch)).unwrap_or(u32::MAX)
@@ -207,21 +206,11 @@ impl ChunkMarks {
         version
     }
 
-    /// The row `row` given the version of the last change of the row that takes its place.
+    /// The row `row` given the version of the last change of the row that takes its place: a
+    /// mark at that version. Older than the epoch, it reads as the epoch (`offset_for` gives
+    /// 0): a change seen once more by a reader idle for 2³¹ versions, never a change lost.
     pub(crate) fn set(&mut self, row: usize, version: u64) {
-        if self.by_row {
-            let offset = if version < self.epoch {
-                // Older than the epoch: it reads as the epoch, a change seen once more by a
-                // reader idle for 2³¹ versions, never a change lost.
-                0
-            } else {
-                self.offset_for(version)
-            };
-            if let Some(slot) = self.rows.get_mut(row) {
-                *slot = offset;
-            }
-        }
-        self.changed = self.changed.max(version);
+        self.mark(row, version);
     }
 }
 
