@@ -287,6 +287,14 @@ impl Envelope {
         self.error = Some(error);
     }
 
+    /// What a prepared call holds goes, once it is answered: the wait of its caller is told,
+    /// and what its preparation handed on is dropped.
+    pub(crate) fn release_prepared(&mut self) {
+        if let Some(wait) = self.prepared.take().and_then(|prepared| prepared.wait) {
+            wait.finished();
+        }
+    }
+
     /// The call handed over to who carries it on (a job, a confirmation): its arguments
     /// and its result move into a pending envelope of the same call; this one keeps the rest.
     pub(crate) fn hand_over(&mut self) -> Box<Envelope> {

@@ -568,7 +568,7 @@ pub struct PreparedWait(std::sync::Arc<PreparedWaitWords>);
 
 /// The words of a wait on a prepared command.
 #[derive(Debug, Default)]
-pub struct PreparedWaitWords {
+struct PreparedWaitWords {
     /// The wake word of its job (`wake_of`), 0 before it starts.
     job: AtomicU64,
     /// The call ended: its final envelope is out.

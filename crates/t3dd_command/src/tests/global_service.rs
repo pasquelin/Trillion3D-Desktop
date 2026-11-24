@@ -889,7 +889,10 @@ fn pose_in_slices_survives_a_full_global_queue() -> Outcome {
     assert!(host.registry.global_queue.is_full());
     host.lot();
     let out = drain(&host.registry);
-    assert_eq!(answer_of(&out, call)?.status, Status::Done);
+    let done = answer_of(&out, call)?;
+    assert_eq!(done.status, Status::Done);
+    // The step its first slice recorded is said by the answer after the last.
+    assert!(done.undo.is_some(), "{done:?}");
     // Never lost: the tool is back.
     assert_eq!(host.slot()?.0, Some(7));
     Ok(())
@@ -1314,21 +1317,5 @@ fn handed_state_released_when_the_job_cannot_start() -> Outcome {
         answer_of(&drain(&host.registry), call)?.status,
         Status::Failed
     );
-    Ok(())
-}
-
-#[test]
-fn step_of_a_first_slice_is_said_by_the_answer() -> Outcome {
-    let mut host = Prepared3::new()?;
-    let call = host.save(SLICED, false)?;
-    host.lot();
-    drain(&host.registry);
-    host.runner.run_once(&host.registry);
-    host.lot();
-    host.lot();
-    let out = drain(&host.registry);
-    let done = answer_of(&out, call)?;
-    assert_eq!(done.status, Status::Done);
-    assert!(done.undo.is_some(), "{done:?}");
     Ok(())
 }

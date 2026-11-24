@@ -995,7 +995,7 @@ impl Registry {
         };
         // Refused at the gate: the caller hears it now, and its wait goes at once.
         envelope.fail(refused);
-        self.release_prepared(&mut envelope);
+        envelope.release_prepared();
         if waits && let Some(source) = source {
             let invocation = envelope.invocation;
             source
@@ -1024,14 +1024,6 @@ impl Registry {
         prepared.wait = Some(wait);
         envelope.prepared = Some(Box::new(prepared));
         true
-    }
-
-    /// What a prepared call holds goes, once it is answered: the wait of its caller is told,
-    /// and what its preparation handed on is dropped.
-    pub(crate) fn release_prepared(&self, envelope: &mut Envelope) {
-        if let Some(wait) = envelope.prepared.take().and_then(|prepared| prepared.wait) {
-            wait.finished();
-        }
     }
 
     /// `busy`, with the delay advised from the step of the main track.

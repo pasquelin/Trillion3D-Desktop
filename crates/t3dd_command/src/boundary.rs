@@ -345,7 +345,7 @@ impl Registry {
                 continue;
             }
             left.fail(crate::gate::unknown_track(track));
-            self.release_prepared(&mut left);
+            left.release_prepared();
             self.deliver(left);
         }
         // Its record, reserved now; the readers of the session read it from its birth.
@@ -560,7 +560,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
                 Ok(()) => report.global += 1,
                 Err(mut envelope) => {
                     envelope.fail(registry.busy());
-                    registry.release_prepared(&mut envelope);
+                    envelope.release_prepared();
                     put_out(registry, &mut commands.waiting, envelope, &mut woke);
                 }
             }
@@ -1460,7 +1460,7 @@ impl ServicePass<'_> {
     fn out(&mut self, mut envelope: Box<Envelope>) {
         self.applied(&envelope);
         if envelope.status != Status::Pending {
-            self.registry.release_prepared(&mut envelope);
+            envelope.release_prepared();
         }
         put_out(self.registry, self.waiting, envelope, &mut self.woke);
     }
