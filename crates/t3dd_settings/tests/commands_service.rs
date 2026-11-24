@@ -13,7 +13,7 @@ use t3dd_reflect::Reflect;
 use t3dd_settings::SettingSetValue as _;
 use t3dd_settings::commands::{
     EventTarget, PENDING_CHANGED, PendingChangedEvent, SETTING_CHANGED, SettingChangedEvent,
-    SettingsService, TOPICS, WaitMoment, declare_sets, invocation_word,
+    SettingsService, TOPICS, WaitMoment, declare_sets, invocation_of, invocation_word,
 };
 use t3dd_settings::{
     Address, ClearRequest, ClearWhat, EntryValue, FactSet, FactValue, FactView, FieldBits,
@@ -72,11 +72,12 @@ pub struct DemoSettings {
               sources = "project, session", writer = author)]
     pub title: String,
 
-    /// A detail per world, read when its scene loads.
+    /// A detail per world, read when its scene loads; the simulation reads it.
     #[reflect(range(1..=4), unit = "count(levels)")]
     #[setting(default = 1, machine = none, origin = "reasoning: a test", scope = track,
               sources = "project, scene, session", writer = author,
-              takes_effect = reload(scene, reason = "the scene is built with it"))]
+              takes_effect = reload(scene, reason = "the scene is built with it"),
+              simulation)]
     pub detail: u32,
 
     /// A subtitle.
@@ -2027,8 +2028,9 @@ fn three_profiles() -> ThreeContexts {
 fn three_outputs() -> ThreeContexts {
     ThreeContexts {
         field: 8,
+        // Never the default of the exposure (1): each write changes the value.
         value: |small| {
-            SettingValue::Float(0.25 * f64::from(u32::try_from(small).unwrap_or_default()))
+            SettingValue::Float(0.125 + 0.25 * f64::from(u32::try_from(small).unwrap_or_default()))
         },
         born: |registry, at| {
             registry.output_born(stage(at));
@@ -2057,19 +2059,26 @@ fn removal_keeps_every_change(kind: &ThreeContexts) {
         (kind.born)(&mut registry, at);
     }
     let mut out = VersionOut::new();
-    let write_at =
-        |registry: &mut SettingsRegistry, at: usize, small: u64, out: &mut VersionOut| {
-            let reply = registry.apply_entry(
-                1,
-                write(
-                    demo_ref(kind.field),
-                    (kind.address)(at),
-                    (kind.value)(small),
-                ),
-                out,
-            );
-            assert!(matches!(reply, ReplyOutcome::Written(Ok(_))), "{reply:?}");
-        };
+    let write_at = |registry: &mut SettingsRegistry,
+                    at: usize,
+                    small: u64,
+                    out: &mut VersionOut| {
+        let reply = registry.apply_entry(
+            1,
+            write(
+                demo_ref(kind.field),
+                (kind.address)(at),
+                (kind.value)(small),
+            ),
+            out,
+        );
+        // Done, never unchanged: a write that changes nothing lists nothing, and would
+        // leave the scenario without a position to keep.
+        assert!(
+            matches!(&reply, ReplyOutcome::Written(Ok(written)) if written.status == WriteStatus::Done),
+            "{reply:?}"
+        );
+    };
     registry.open_pass(Nanos(1), false, &mut out);
     write_at(&mut registry, 0, 3, &mut out);
     write_at(&mut registry, 1, 4, &mut out);
@@ -2151,17 +2160,61 @@ fn events_carry_the_call_that_caused_them() {
             Source::Session,
         )),
     );
+    // A change of an effective value: `setting.changed` names its call too.
+    let _ = service.apply(
+        invocation_word(call),
+        write(demo_ref(0), Address::Common, SettingValue::Unsigned(21)),
+    );
     let _ = service.close_pass(&commands);
-    let Some(topic) = commands.topic(PENDING_CHANGED.name) else {
-        panic!("setting.pending.changed is registered");
+    let (Some(pending), Some(changed)) = (
+        commands.topic(PENDING_CHANGED.name),
+        commands.topic(SETTING_CHANGED.name),
+    ) else {
+        panic!("the topics are registered");
     };
     let Some(mut sorter) = commands.event_sorter() else {
         panic!("the sorter of the events");
     };
     commands.sort_events(&mut sorter);
-    let read = commands.read_events(&[topic], 0, 16);
-    let calls: Vec<(u64, u32)> = read.events.iter().map(|record| record.invocation).collect();
-    assert_eq!(calls, [(call.source.to_word(), call.seq)]);
+    let expected = (call.source.to_word(), call.seq);
+    for topic in [pending, changed] {
+        let read = commands.read_events(&[topic], 0, 16);
+        let calls: Vec<(u64, u32)> = read.events.iter().map(|record| record.invocation).collect();
+        assert!(
+            !calls.is_empty() && calls.iter().all(|said| *said == expected),
+            "{calls:?}"
+        );
+    }
+}
+
+#[test]
+fn invocation_word_goes_and_comes_back() {
+    use t3dd_command::{InvocationId, SourceId};
+
+    let live = InvocationId {
+        source: SourceId::live(5),
+        seq: 42,
+    };
+    let system = InvocationId {
+        source: SourceId::SYSTEM,
+        seq: 3,
+    };
+    for call in [live, system, InvocationId::NONE] {
+        assert_eq!(invocation_of(invocation_word(call)), call);
+    }
+    assert_eq!(invocation_word(InvocationId::NONE), 0);
+    // A replayed call comes back as the live call it copies: its run is not carried.
+    let replayed = InvocationId {
+        source: SourceId::replay(2, SourceId::live(5)),
+        seq: 7,
+    };
+    assert_eq!(
+        invocation_of(invocation_word(replayed)),
+        InvocationId {
+            source: SourceId::live(5),
+            seq: 7
+        }
+    );
 }
 
 #[test]
@@ -2176,4 +2229,109 @@ fn waiting_entries_are_due_now() {
     });
     assert!(service.push(reloaded).is_ok());
     assert_eq!(service.next_due(), Some(Nanos(7)));
+}
+
+#[test]
+fn each_wait_carries_its_own_call() {
+    let mut registry = registry(FactSet::new());
+    for (raw, name) in [(1, "a"), (2, "b"), (3, "c")] {
+        registry.track_born(track(raw), Some(world_name(name)), None);
+    }
+    let detail = key(&registry, "demo.detail");
+    let mut imposed_detail = t3dd_settings::ImposedValues::new(track(3));
+    imposed_detail.push(detail, SettingValue::Unsigned(4));
+    let (mut service, commands) = service_of(registry);
+    let first = t3dd_command::InvocationId {
+        source: t3dd_command::SourceId::live(5),
+        seq: 1,
+    };
+    let second = t3dd_command::InvocationId {
+        source: t3dd_command::SourceId::live(5),
+        seq: 2,
+    };
+    let write_detail = |service: &mut SettingsService, world: &str, call| {
+        let reply = service.apply(
+            invocation_word(call),
+            SettingsEntry::Write(write_named(
+                &format!("demo.detail@{world}"),
+                SettingValue::Unsigned(3),
+                Source::Session,
+            )),
+        );
+        assert!(matches!(reply, ReplyOutcome::Written(Ok(_))), "{reply:?}");
+    };
+    service.begin_lot(Nanos(1), &commands);
+    write_detail(&mut service, "a", first);
+    let _ = service.close_pass(&commands);
+    // The next lot: world a goes, and world b takes a value its authority imposes, both off
+    // any call; then a call writes world c.
+    service.begin_lot(Nanos(2), &commands);
+    service.registry_mut().track_removed(track(1));
+    if let Err(error) =
+        service
+            .registry_mut()
+            .impose(track(2), &imposed_detail, t3dd_settings::TickIndex(9))
+    {
+        panic!("the value is imposed: {error}");
+    }
+    write_detail(&mut service, "c", second);
+    let _ = service.close_pass(&commands);
+    let Some(topic) = commands.topic(PENDING_CHANGED.name) else {
+        panic!("setting.pending.changed is registered");
+    };
+    let Some(mut sorter) = commands.event_sorter() else {
+        panic!("the sorter of the events");
+    };
+    commands.sort_events(&mut sorter);
+    let read = commands.read_events(&[topic], 0, 16);
+    let said: Vec<(Option<EventTarget>, bool, (u64, u32))> = read
+        .events
+        .iter()
+        .filter_map(|record| {
+            PendingChangedEvent::from_words(&record.payload)
+                .map(|event| (event.target, event.ended, record.invocation))
+        })
+        .collect();
+    let world = |raw| Some(EventTarget::of(PublishTarget::Track(track(raw))));
+    let call = |id: t3dd_command::InvocationId| (id.source.to_word(), id.seq);
+    let none = call(t3dd_command::InvocationId::NONE);
+    assert_eq!(
+        said,
+        [
+            (world(1), false, call(first)),
+            (world(1), true, none),
+            (world(2), false, none),
+            (world(3), false, call(second)),
+        ]
+    );
+}
+
+#[test]
+fn file_entry_of_the_build_says_build_time() {
+    // An entry of a file that sets a setting fixed by the build reaches the registry (a file
+    // prepared off the readers): it is refused as such, before any source.
+    let mut registry = registry(FactSet::new());
+    let index = registry.decl_index().clone();
+    let mut parsed = ParsedSettingsFile::new(FileOrigin {
+        layer: FileLayer::Project,
+        path: Box::from("settings/project.toml"),
+        content: t3dd_collections::ContentHash::of(b"build"),
+    });
+    parsed.push_value(
+        &index,
+        "setting.author_files",
+        EntryValue::Value(SettingValue::Bool(false)),
+        t3dd_settings::FilePosition { line: 5, column: 1 },
+    );
+    let prepared = prepare_source(&SourceSnapshot::default(), parsed);
+    let (reply, _) = alone(&mut registry, SettingsEntry::SwapSource(Box::new(prepared)));
+    let ReplyOutcome::Swapped(swapped) = reply else {
+        panic!("{reply:?}");
+    };
+    let codes: Vec<(t3dd_base::ErrorCode, u32)> = swapped
+        .errors
+        .iter()
+        .map(|error| (error.code, error.at.line))
+        .collect();
+    assert_eq!(codes, [(t3dd_settings::codes::BUILD_TIME, 5)]);
 }

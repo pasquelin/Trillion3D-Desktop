@@ -71,9 +71,21 @@ pub(crate) struct Pass {
     entry_changed: bool,
 }
 
-/// A value that began (`true`) or ended (`false`) to wait for the reload of its target, with
-/// the world, output or profile that waits (`None` for the common value).
-pub(crate) type Wait = (SettingKey, Option<PublishTarget>, bool, ReloadTarget);
+/// A value that began or ended to wait for the reload of its target: `setting.pending.changed`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct Wait {
+    /// The setting.
+    pub(crate) key: SettingKey,
+    /// The world, output or profile that waits; `None` for the common value.
+    pub(crate) place: Option<PublishTarget>,
+    /// Whether the wait begins (`false`: it ends).
+    pub(crate) begins: bool,
+    /// The moment the value waits for.
+    pub(crate) target: ReloadTarget,
+    /// The call that made it begin or end: 0 for none (a value an authority imposed or
+    /// released, a context removed), never the call of a later entry.
+    pub(crate) invocation: u64,
+}
 
 /// Whether a value at `position` follows its rule, so the facts of the platform: its derived
 /// default, or `"auto"` from a source the person does not write (the project, a platform
@@ -214,7 +226,7 @@ impl SettingsRegistry {
                 ReplyOutcome::Facts(self.take_facts(facts, now, invocation, subscribed, out))
             }
             SettingsEntry::Reloaded(reloaded) => ReplyOutcome::Reloaded {
-                applied: self.apply_reload(reloaded, out),
+                applied: self.apply_reload(reloaded, invocation, out),
             },
             SettingsEntry::Read(request) => {
                 let read = self.read(&request, out);
@@ -1286,11 +1298,12 @@ impl SettingsRegistry {
         value: &mut EntryValue,
     ) -> Option<t3dd_base::ErrorCode> {
         let info = self.info(key)?;
-        if !info.decl.sources.contains(source) {
-            return Some(codes::SOURCE_NOT_ALLOWED);
-        }
+        // Fixed by the build, it has no source: the refusal says how to change it instead.
         if matches!(info.decl.takes_effect, TakesEffect::Build { .. }) {
             return Some(codes::BUILD_TIME);
+        }
+        if !info.decl.sources.contains(source) {
+            return Some(codes::SOURCE_NOT_ALLOWED);
         }
         if crate::registry::build::is_shipped(self.profile)
             && source == Source::User
@@ -1600,6 +1613,7 @@ impl SettingsRegistry {
     fn apply_reload(
         &mut self,
         reloaded: crate::registry::types::Reloaded,
+        invocation: u64,
         out: &mut VersionOut,
     ) -> u32 {
         let mut applied = 0;
@@ -1631,9 +1645,13 @@ impl SettingsRegistry {
                 let pending = self.pending.swap_remove(at);
                 // The end of this wait, with the context that waited.
                 let place = self.target_of(pending.ctx);
-                self.pass
-                    .waits
-                    .push((pending.key, place, false, pending.target));
+                self.pass.waits.push(Wait {
+                    key: pending.key,
+                    place,
+                    begins: false,
+                    target: pending.target,
+                    invocation,
+                });
                 self.touch(pending.key, pending.ctx);
                 release(pending.running, out);
                 applied += 1;
@@ -1794,7 +1812,7 @@ impl SettingsRegistry {
                 self.stop_following(ctx);
             }
             if value_changed {
-                self.settle_running(key, ctx, previous, out);
+                self.settle_running(key, ctx, (previous, invocation), out);
             } else {
                 release(previous, out);
             }
@@ -1857,7 +1875,7 @@ impl SettingsRegistry {
         &mut self,
         key: SettingKey,
         ctx: Ctx,
-        previous: SettingValue,
+        (previous, invocation): (SettingValue, u64),
         out: &mut VersionOut,
     ) {
         let Some(after) = self.resolved_at(key, ctx) else {
@@ -1878,7 +1896,13 @@ impl SettingsRegistry {
             (WaitAfter::Ends | WaitAfter::Back, Some(at)) => {
                 let pending = self.pending.swap_remove(at);
                 let place = self.target_of(ctx);
-                self.pass.waits.push((key, place, false, pending.target));
+                self.pass.waits.push(Wait {
+                    key,
+                    place,
+                    begins: false,
+                    target: pending.target,
+                    invocation,
+                });
                 release(pending.running, out);
                 release(previous, out);
                 if decided == WaitAfter::Ends {
@@ -1887,7 +1911,13 @@ impl SettingsRegistry {
             }
             (WaitAfter::Begins(target), _) => {
                 let place = self.target_of(ctx);
-                self.pass.waits.push((key, place, true, target));
+                self.pass.waits.push(Wait {
+                    key,
+                    place,
+                    begins: true,
+                    target,
+                    invocation,
+                });
                 self.pending.push(Pending {
                     key,
                     ctx,
@@ -2578,7 +2608,13 @@ impl SettingsRegistry {
         self.pending.retain(|pending| {
             let kept = pending.ctx != gone;
             if !kept {
-                waits.push((pending.key, Some(place), false, pending.target));
+                waits.push(Wait {
+                    key: pending.key,
+                    place: Some(place),
+                    begins: false,
+                    target: pending.target,
+                    invocation: 0,
+                });
             }
             kept
         });

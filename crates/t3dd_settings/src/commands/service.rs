@@ -141,7 +141,9 @@ impl SettingsService {
     /// Their identities are found once, at the first batch, by name; then only their counts of
     /// subscribers are read, by rank, without a name compared. `t3dd_command` gives no read of
     /// one topic's subscribers by its identity yet: the one walk of the topics, reading the
-    /// counts, is the cheapest read there is.
+    /// counts, is the cheapest read there is. It counts on the rank of a topic in
+    /// `topic_decls()` being its identity (`TopicId`), true in `t3dd_command` today; L4b reads
+    /// the count by identity instead (`commandes-L11`), and this walk goes.
     pub fn begin_lot(&mut self, now: Nanos, commands: &Registry) {
         self.now = now;
         let topics = *self.topics.get_or_insert_with(|| Listened::of(commands));
@@ -259,7 +261,7 @@ impl SettingsService {
             _ => {}
         }
         self.take_posed();
-        self.take_waits(invocation);
+        self.take_waits();
         outcome
     }
 
@@ -276,7 +278,7 @@ impl SettingsService {
             None
         };
         self.take_posed();
-        self.take_waits(0);
+        self.take_waits();
         if was_open && let Some(topic) = self.listened.changed {
             for event in &self.out.events {
                 let word = place_word(&mut self.last_place, event.target);
@@ -461,19 +463,23 @@ impl SettingsService {
     }
 
     /// The values that began or ended to wait: `setting.pending.changed`, once each, with the
-    /// call of the entry that caused them (`invocation`, 0 for none).
-    fn take_waits(&mut self, invocation: u64) {
+    /// call that made each begin or end (none for an authority or a context removed).
+    fn take_waits(&mut self) {
         self.registry.take_waits(&mut self.waits);
         let topic = self.listened.pending;
         for at in 0..self.waits.len() {
-            let (key, place, waits, target) = self.waits[at];
-            let state = if waits {
+            let wait = self.waits[at];
+            let state = if wait.begins {
                 PendingState::Waiting
             } else {
                 PendingState::Ended
             };
-            let word = place_word(&mut self.last_place, place);
-            self.note(topic, pending_words((key, word), state, target), invocation);
+            let word = place_word(&mut self.last_place, wait.place);
+            self.note(
+                topic,
+                pending_words((wait.key, word), state, wait.target),
+                wait.invocation,
+            );
         }
         self.waits.clear();
     }
@@ -531,8 +537,9 @@ fn place_word(last: &mut Option<(PublishTarget, u64)>, place: Option<PublishTarg
 const CALL_SOURCE_SHIFT: u32 = 32;
 
 /// The number an entry of the settings carries for the call `call`: the number of its live
-/// source above, its rank below; 0 for no call. The run of a replay is not carried: a replayed
-/// call is said as the live call it copies.
+/// source above, its rank below; 0 for no call. The word 0 is also the call of rank 0 of the
+/// source 0, which never exists: the rank of a call starts at 1. The run of a replay is not
+/// carried: a replayed call is said as the live call it copies.
 pub fn invocation_word(call: InvocationId) -> u64 {
     if call == InvocationId::NONE {
         return 0;
