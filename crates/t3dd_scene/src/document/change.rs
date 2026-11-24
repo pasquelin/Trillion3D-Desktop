@@ -290,8 +290,9 @@ impl Document {
     /// Writes into `out` an order key for a new child of `parent` (`None`: a root), placed
     /// right after the sibling `after` (`None`: before every sibling). When no key lies there
     /// (siblings without keys, or of equal keys), the siblings tied at that place get new keys,
-    /// in the order they had, with room for the new one (`Renewed`); `renewed_order_keys`
-    /// then gives their former keys.
+    /// in the order they had, with room for the new one, and so do the groups of siblings above
+    /// taken in until the keys fit (`Renewed`); `renewed_order_keys` then gives the former key
+    /// of every sibling renewed. Under a parent read only, nothing is renewed: refused.
     pub fn order_key_for(
         &mut self,
         parent: Option<ObjectSlot>,
@@ -328,6 +329,7 @@ impl Document {
         if placement != OrderPlacement::Tied {
             return Ok(placement);
         }
+        self.writable_at(parent_at)?;
         if !self.renew_orders(parent_at, after_at, out)? {
             return Ok(OrderPlacement::Tied);
         }
@@ -394,8 +396,9 @@ impl Document {
     /// written into `out`. The run renewed holds the siblings of the key before and of the key
     /// after, then takes in the siblings above, key by key, until the keys fit (with no bound
     /// above, they always do); its keys are spread by halves between its bounds, so that their
-    /// length grows as the logarithm of their count. `false`, nothing changed, when no key
-    /// fits even among all the siblings.
+    /// length grows as the logarithm of their count. Every key renewed is recorded for
+    /// `renewed_order_keys`. `false`, nothing changed, when no key fits even with every group
+    /// above taken in.
     fn renew_orders(
         &mut self,
         parent_at: u32,
@@ -462,9 +465,10 @@ impl Document {
             if end < count {
                 // The siblings of the bound above join the run.
                 end = group_end(end);
-            } else if first > 0 {
-                first = 0;
             } else {
+                // Without a bound above, keys always fit after a key of the digits, and after
+                // any other the key made is cut into the digits: a defence, never reached but
+                // for a key before above every digit.
                 break false;
             }
         };
@@ -712,9 +716,15 @@ impl Document {
     /// unknown fields of `key` that lay inside its value; gives them back.
     fn drop_extras(&mut self, at: u32, key: ComponentKey, name: &str) -> Replaced {
         let mut replaced = Replaced::default();
-        let Some(aux_at) = self.records.get(at as usize).map(|record| record.aux) else {
+        let Some((aux_at, shared)) = self
+            .records
+            .get(at as usize)
+            .map(|record| (record.aux, record.has(flag::SHARED_TEXTS)))
+        else {
             return replaced;
         };
+        // Texts shared with a copy, or with the source of one, still live.
+        let dead = |len: u32| if shared { 0 } else { len as usize };
         let Some(aux) = self.aux.get(aux_at as usize).copied() else {
             return replaced;
         };
@@ -734,7 +744,7 @@ impl Document {
                 version: entry.version,
                 text: self.text(entry.text).to_owned(),
             });
-            self.waste.texts += (entry.type_name.len + entry.text.len) as usize;
+            self.waste.texts += dead(entry.type_name.len + entry.text.len);
             self.waste.kept += 1;
             if let Some(rest) = self.kept.get_mut(index as usize..end as usize) {
                 rest.rotate_left(1);
@@ -758,7 +768,7 @@ impl Document {
                 name: self.text(entry.name).to_owned(),
                 text: self.text(entry.text).to_owned(),
             });
-            self.waste.texts += (entry.name.len + entry.text.len) as usize;
+            self.waste.texts += dead(entry.name.len + entry.text.len);
             self.waste.unknown += 1;
             if let Some(rest) = self.unknown.get_mut(index as usize..end as usize) {
                 rest.rotate_left(1);
@@ -791,6 +801,7 @@ impl Document {
             self.waste.kept += kept.len();
             self.waste.unknown += unknown.len();
             self.waste.comments += comments.len();
+            let shared = record.has(flag::SHARED_TEXTS);
             let texts = kept
                 .iter()
                 .map(|entry| entry.type_name.len + entry.text.len)
@@ -802,7 +813,9 @@ impl Document {
                 )
                 .map(|len| len as usize)
                 .sum::<usize>();
-            self.waste.texts += texts;
+            if !shared {
+                self.waste.texts += texts;
+            }
         }
         let Some(record) = self.records.get_mut(at as usize) else {
             return;
@@ -936,7 +949,13 @@ impl Document {
                 };
                 self.copy_component(copy_at, link, types, work)?;
             }
-            self.copy_aux(&record, copy_at, new_id, &mut work.syntax);
+            if self.copy_aux(&record, copy_at, new_id, &mut work.syntax) {
+                for shared in [at, copy_at] {
+                    if let Some(record) = self.records.get_mut(shared as usize) {
+                        record.flags |= flag::SHARED_TEXTS;
+                    }
+                }
+            }
             if is_top {
                 out.push(copy);
             }
@@ -1028,9 +1047,15 @@ impl Document {
     /// Copies what the record `record` has besides its record to the record `to`, of identity
     /// `id`: its kept blocks, unknown fields and comments (their texts shared), its keys and
     /// tables held by syntax but its key of source, which names the object of origin.
-    fn copy_aux(&mut self, record: &ObjectRecord, to: u32, id: StableId, scratch: &mut SourceTree) {
+    fn copy_aux(
+        &mut self,
+        record: &ObjectRecord,
+        to: u32,
+        id: StableId,
+        scratch: &mut SourceTree,
+    ) -> bool {
         let Some(aux) = self.aux_of(record).copied() else {
-            return;
+            return false;
         };
         let kept = copy_within(&mut self.kept, aux.kept);
         let unknown = copy_within(&mut self.unknown, aux.unknown);
@@ -1056,6 +1081,10 @@ impl Document {
                 source_key: None,
             };
         }
+        // Kept blocks, unknown fields or comments: their texts are now shared.
+        [aux.kept, aux.unknown, aux.comments]
+            .iter()
+            .any(|&(start, end)| end > start)
     }
 }
 
@@ -1090,7 +1119,21 @@ fn spread(
             .copied()
             .filter(|_| at != top || upper.is_some())
     };
-    spans.push((0, top));
+    // A bound below outside the digits: no key of the digits lies between it and the key
+    // made from it (`a_1`: `aa`), which is then the first key, and the bound of the others.
+    let mut first = 0;
+    if !is_order_key(lower) && count > 0 {
+        if order_key_between(lower, upper, key) != OrderPlacement::Between {
+            return false;
+        }
+        let start = to_u32(text.len());
+        text.push_str(key);
+        if let Some(place) = keys.get_mut(1) {
+            *place = (start, to_u32(text.len()));
+        }
+        first = 1;
+    }
+    spans.push((first, top));
     while let Some((low, high)) = spans.pop() {
         if high - low < 2 {
             continue;
@@ -1146,7 +1189,81 @@ fn copy_within<T: Clone>(list: &mut Vec<T>, (start, end): (u32, u32)) -> (u32, u
 
 #[cfg(test)]
 mod tests {
+    use t3dd_base::SessionSeed;
+    use t3dd_ecs::{Component, ComponentDecl, ComponentSet, Role, TypeRegistry};
+
     use super::*;
+    use crate::document::DocumentRead;
+    use crate::document::read::DocumentLimits;
+    use crate::format::{ReadReport, RecordReader};
+    use crate::migrate::MigrationRegistry;
+
+    /// A value of one number.
+    #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.thing")]
+    struct Thing {
+        level: u32,
+    }
+
+    impl Component for Thing {
+        const DECL: &'static ComponentDecl =
+            &ComponentDecl::of_cloneable::<Thing>().with_role(Role::Authored);
+    }
+
+    static THINGS: ComponentSet = ComponentSet {
+        module: "test",
+        components: &[Thing::DECL],
+    };
+
+    /// A small document of one object, its value invalid and kept, of 4 KiB; its copy.
+    fn copied() -> Result<(Document, FrozenTypes, ObjectSlot), Box<dyn std::error::Error>> {
+        let large = "x".repeat(4096);
+        let text = format!(
+            "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\n\n[object.\"test.thing@1\"]\nlevel = \"{large}\"\n"
+        );
+        let mut registry = TypeRegistry::new();
+        registry.declare(&THINGS);
+        let types = registry.freeze()?;
+        let migrations = MigrationRegistry::new();
+        let context = DocumentRead {
+            types: &types,
+            migrations: &migrations,
+            limits: DocumentLimits {
+                source_key_max_bytes: 256,
+            },
+        };
+        let mut document = Document::new();
+        let mut report = ReadReport::new();
+        document.read(&text, &context, &mut RecordReader::new(), &mut report)?;
+        assert_eq!(document.kept.len(), 1, "the invalid value kept");
+        let source = document
+            .find(StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, 1))
+            .ok_or("the object")?;
+        let mut ids = IdSource::new(SessionSeed(41), 1)?;
+        let mut copies = Vec::new();
+        document.copy_subtrees(&[source], None, &types, &mut ids, &mut copies)?;
+        let copy = *copies.first().ok_or("the copy")?;
+        Ok((document, types, copy))
+    }
+
+    #[test]
+    fn a_copy_removed_leaves_the_texts_it_shared_alive() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut document, _, copy) = copied()?;
+        document.remove_subtree(copy)?;
+        // No compaction: the dead entry of the copy is still counted.
+        assert_eq!(document.waste.kept, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_copy_given_a_new_value_leaves_the_texts_it_shared_alive()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (mut document, types, copy) = copied()?;
+        let replaced = document.set_component(copy, &types, &Thing { level: 1 })?;
+        assert_eq!(replaced.blocks.len(), 1, "the kept block taken away");
+        assert_eq!(document.waste.kept, 1, "no compaction");
+        Ok(())
+    }
 
     #[test]
     fn a_thousand_renames_keep_the_texts_bounded() -> Result<(), DocumentError> {
@@ -1167,11 +1284,6 @@ mod tests {
     #[test]
     fn a_removed_object_counts_the_texts_of_its_kept_blocks_dead()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::document::DocumentRead;
-        use crate::document::read::DocumentLimits;
-        use crate::format::{ReadReport, RecordReader};
-        use crate::migrate::MigrationRegistry;
-
         // Four objects, each with a block of a module absent; the first one's is large.
         let large = "x".repeat(4096);
         let mut text = "format = \"t3dd.scene.v1\"\n".to_owned();
@@ -1181,7 +1293,7 @@ mod tests {
                 "\n[[object]]\nid = \"1f2c4a1b7e3d5f60-{rank:016x}\"\n\n[object.\"gone.thing@1\"]\nnote = \"{note}\"\n"
             ));
         }
-        let types = t3dd_ecs::TypeRegistry::new().freeze()?;
+        let types = TypeRegistry::new().freeze()?;
         let migrations = MigrationRegistry::new();
         let context = DocumentRead {
             types: &types,

@@ -97,6 +97,19 @@ struct Gallery {
     meshes: Vec<Option<MeshRef>>,
 }
 
+/// An album: assets in an optional list, and in lists of lists.
+#[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+#[reflect(name = "test.album")]
+struct Album {
+    maybe: Option<Vec<AssetId>>,
+    rows: Vec<Vec<AssetId>>,
+}
+
+impl Component for Album {
+    const DECL: &'static ComponentDecl =
+        &ComponentDecl::of_cloneable::<Album>().with_role(Role::Authored);
+}
+
 impl Component for Shelf {
     const DECL: &'static ComponentDecl =
         &ComponentDecl::of_cloneable::<Shelf>().with_role(Role::Authored);
@@ -144,6 +157,7 @@ static TEST_TYPES: ComponentSet = ComponentSet {
         Owned::DECL,
         Shelf::DECL,
         Gallery::DECL,
+        Album::DECL,
     ],
 };
 
@@ -1821,5 +1835,67 @@ fn an_asset_path_inside_an_optional_item_is_refused() -> Outcome {
         said(&report, format_codes::ASSET_PATH_REFUSED),
         vec!["asset"]
     );
+    Ok(())
+}
+
+#[test]
+fn an_asset_path_in_a_list_inside_a_list_or_an_option_is_refused() -> Outcome {
+    let text = one_object(
+        "\n[object.\"test.album@1\"]\nmaybe = [\"meshes/a.mesh\"]\nrows = [[\"meshes/b.mesh\"]]\n",
+    );
+    let (_, report) = open(&text)?;
+    let mut refused = said(&report, format_codes::ASSET_PATH_REFUSED);
+    refused.sort_unstable();
+    assert_eq!(refused, vec!["maybe", "rows"]);
+    Ok(())
+}
+
+#[test]
+fn keys_made_after_a_key_outside_the_digits_are_of_the_digits() -> Outcome {
+    let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\nname = \"A\"\norder = \"a_1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"\nname = \"B\"\norder = \"b\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000003\"\nname = \"C\"\norder = \"b\"\n";
+    let (mut document, _) = open(text)?;
+    let slot = |document: &Document, rank: u64| -> Result<ObjectSlot, Box<dyn std::error::Error>> {
+        let found = document.find(id(&format!("1f2c4a1b7e3d5f60-{rank:016x}"))?);
+        Ok(found.ok_or("an object")?)
+    };
+    let (a, b) = (slot(&document, 1)?, slot(&document, 2)?);
+    // A probe under another parent takes each key made: `set_order` refuses any other.
+    let probe =
+        document.insert_object(id("1f2c4a1b7e3d5f60-00000000000000ee")?, Some(b), None, "")?;
+    let mut order = String::new();
+    document.order_key_for(None, Some(a), &mut order)?;
+    document.set_order(probe, &order)?;
+    assert_eq!(
+        document.order_key_for(None, Some(b), &mut order)?,
+        OrderPlacement::Renewed
+    );
+    document.set_order(probe, &order)?;
+    let renewed: Vec<String> = document
+        .renewed_order_keys()
+        .filter_map(|(slot, _)| document.order(slot).map(str::to_owned))
+        .collect();
+    assert!(!renewed.is_empty());
+    for key in renewed {
+        document.set_order(probe, &key)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn no_key_is_renewed_under_a_parent_read_only() -> Outcome {
+    let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000007\"\nname = \"Parent\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000007\"\nname = \"Twin\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\nname = \"One\"\nparent = \"1f2c4a1b7e3d5f60-0000000000000007\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"\nname = \"Two\"\nparent = \"1f2c4a1b7e3d5f60-0000000000000007\"\n";
+    let (mut document, _) = open(text)?;
+    let parent = document
+        .find(id("1f2c4a1b7e3d5f60-0000000000000007")?)
+        .ok_or("the parent")?;
+    let one = document
+        .find(id("1f2c4a1b7e3d5f60-0000000000000001")?)
+        .ok_or("the first child")?;
+    let before = written(&document)?;
+    let mut order = String::new();
+    let refused = document.order_key_for(Some(parent), Some(one), &mut order);
+    assert_eq!(refused.map_err(|error| error.code()), Err(codes::READ_ONLY));
+    assert_eq!(document.renewed_order_keys().count(), 0, "nothing renewed");
+    assert_eq!(written(&document)?, before, "the document unchanged");
     Ok(())
 }

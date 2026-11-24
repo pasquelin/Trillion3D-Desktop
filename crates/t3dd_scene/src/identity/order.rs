@@ -45,8 +45,9 @@ pub enum OrderPlacement {
     /// No key lies strictly between (two equal keys, or `a` before `a0`): the new key is the
     /// key after, and the identities of the siblings order them.
     Tied,
-    /// The keys of the siblings tied at that place were renewed, in the order they had, and
-    /// the new key lies among them (`Document::order_key_for`).
+    /// The keys of the siblings around that place were renewed, in the order they had — the
+    /// siblings tied there, and every group above taken in until the keys fit — and the new
+    /// key lies among them; `Document::renewed_order_keys` gives every key renewed.
     Renewed,
 }
 
@@ -74,7 +75,8 @@ fn digit_byte(value: usize) -> u8 {
 /// Writes into `out` (emptied first) a key that sorts after `before` (empty: no key before)
 /// and before `after` (`None`: after every key). Two keys of the form of this module give a
 /// key of that form, as short as the room allows; any other key is used by its bytes alone.
-/// `Tied` when no key lies strictly between: `out` is then the key after.
+/// The key made is always of the digits `0-9A-Za-z`. `Tied` when no such key lies strictly
+/// between: `out` is then the key after.
 pub fn order_key_between(before: &str, after: Option<&str>, out: &mut String) -> OrderPlacement {
     out.clear();
     if let Some(after) = after
@@ -295,6 +297,24 @@ fn fraction_between(low: &str, high: Option<&str>, out: &mut String) -> bool {
 /// Writes into `out` a key between `low` and `high` by their bytes: `Tied` (and `high`) when
 /// none lies between.
 fn bytes_between(low: &str, high: Option<&str>, out: &mut String) -> OrderPlacement {
+    // A key made stays of the digits: a key before that holds another byte is cut there, the
+    // byte replaced by the lowest digit above it (`a_1`: `aa`), which sorts after it.
+    if let Some(at) = low.bytes().position(|byte| digit(byte).is_none()) {
+        let above = low
+            .as_bytes()
+            .get(at)
+            .and_then(|&byte| DIGITS.iter().find(|&&digit| digit > byte));
+        if let (Some(&above), Some(kept)) = (above, low.get(..at)) {
+            out.push_str(kept);
+            out.push(char::from(above));
+            if high.is_none_or(|high| out.as_str() < high) {
+                return OrderPlacement::Between;
+            }
+        }
+        out.clear();
+        out.push_str(high.unwrap_or(low));
+        return OrderPlacement::Tied;
+    }
     let Some(high) = high else {
         // Any key that starts with the key before, and goes on, sorts after it.
         out.push_str(low);
@@ -400,11 +420,17 @@ mod tests {
         // A key outside the digits, before and after.
         assert_eq!(
             between("a_1", None),
-            (OrderPlacement::Between, "a_1V".to_owned())
+            (OrderPlacement::Between, "aa".to_owned())
         );
         let (placement, found) = between("a_1", Some("b"));
         assert_eq!(placement, OrderPlacement::Between);
         assert!("a_1" < found.as_str() && found.as_str() < "b");
+        assert!(is_order_key(&found), "{found}");
+        // Above the lowest digit over `_`, no key of the digits lies under the key after.
+        assert_eq!(
+            between("a_1", Some("a5")),
+            (OrderPlacement::Tied, "a5".to_owned())
+        );
         let (placement, found) = between("x", Some("x5"));
         assert_eq!(placement, OrderPlacement::Between);
         assert!("x" < found.as_str() && found.as_str() < "x5");

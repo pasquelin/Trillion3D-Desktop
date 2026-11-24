@@ -518,16 +518,16 @@ impl Finish<'_> {
             ));
             while let Some((node, level, named)) = stack.pop() {
                 let level = ValueReader::skip_optional(level);
-                if let Level::Value(_, kind, _) = level
+                // A text is tested; a list or a table of such texts is walked down.
+                if let Some(text) = tree.text_of(node)
+                    && let Level::Value(_, kind, _) = level
                     && let Some(code) = refusal(kind, screen)
                 {
-                    let refused = tree.text_of(node).is_some_and(|text| {
-                        if code == codes::LITERAL_TEXT_REFUSED {
-                            !is_text_key(text)
-                        } else {
-                            is_a_path(text)
-                        }
-                    });
+                    let refused = if code == codes::LITERAL_TEXT_REFUSED {
+                        !is_text_key(text)
+                    } else {
+                        is_a_path(text)
+                    };
                     if refused {
                         let at = tree.node(node).map_or(0, |found| found.value_start);
                         let mut spot = kept.spot;

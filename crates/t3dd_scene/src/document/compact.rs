@@ -159,6 +159,10 @@ impl Document {
         work.spare_syntax = core::mem::replace(&mut self.syntax, syntax);
         self.compact_references();
         self.waste = Waste::default();
+        // Each record has its own texts again.
+        for record in &mut self.records {
+            record.flags &= !flag::SHARED_TEXTS;
+        }
     }
 
     /// Numbers again the identities the values refer to, keeping only those a value holds.

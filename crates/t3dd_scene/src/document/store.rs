@@ -46,6 +46,10 @@ pub(crate) mod flag {
     pub(crate) const DUPLICATE: u32 = 1 << 2;
     /// The slot reached its last generation: never given again.
     pub(crate) const RETIRED: u32 = 1 << 3;
+    /// The texts of its kept blocks, unknown fields and comments are shared with a copy, or
+    /// with its source: they live while the other does, and are no dead room when it goes.
+    /// Set by a copy, cleared by the compaction, which gives each its own.
+    pub(crate) const SHARED_TEXTS: u32 = 1 << 4;
 }
 
 /// One object: about eighty bytes, its values in the columns.

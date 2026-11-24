@@ -219,10 +219,41 @@ impl ValueReader {
     }
 
     /// The node and the level the step `step` leads to from `node` of `level`.
+    /// A field or a variant is taken by its rank first, then found among the children by its
+    /// name or a former name: one pass over them per step.
     pub(crate) fn enter(&self, node: u32, level: Level, step: u32) -> Option<(u32, Level)> {
-        self.inner(node, level)
-            .find(|inner| inner.step == step)
-            .map(|inner| (inner.node, inner.level))
+        let rank = step as usize;
+        let level = Self::skip_optional(level);
+        let field = |fields: &'static [FieldDesc]| {
+            let field = fields.get(rank)?;
+            let found = self.named_child(node, field.name, field.aliases)?;
+            Some((found, Level::of_field(field)))
+        };
+        match level {
+            Level::Value(desc, _, _) if desc.kind == TypeKind::Struct => field(desc.fields),
+            Level::Value(desc, _, _) if desc.kind == TypeKind::Enum => {
+                let variant = desc.variants.get(rank)?;
+                let found = self.named_child(node, variant.name, variant.aliases)?;
+                Some((found, Level::of_variant(variant)))
+            }
+            Level::Fields(variant) => field(variant.fields),
+            // Items and fields by rank: the item of that rank.
+            _ => self
+                .inner(node, level)
+                .find(|inner| inner.step == step)
+                .map(|inner| (inner.node, inner.level)),
+        }
+    }
+
+    /// The child of `node` keyed `name`, or else one of the former names `aliases`.
+    fn named_child(&self, node: u32, name: &str, aliases: &[&str]) -> Option<u32> {
+        let tree = &self.tree;
+        tree.children(node)
+            .find(|&child| tree.key(child) == name)
+            .or_else(|| {
+                tree.children(node)
+                    .find(|&child| aliases.contains(&tree.key(child)))
+            })
     }
 
     /// The level of the value an optional value holds, as its node: an optional value takes
