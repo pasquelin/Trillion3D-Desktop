@@ -242,7 +242,7 @@ fn the_reflection_is_named_by_the_path_the_type_gives() -> Result<(), String> {
             return Err(format!("`t3dd_reflect` is named in: {code}"));
         }
     }
-    let refused_paths: [DeriveInput; 3] = [
+    let refused_paths: [DeriveInput; 8] = [
         parse_quote! {
             #[reflect(name = "demo.report", crate = "")]
             struct Report { count: u32 }
@@ -255,12 +255,45 @@ fn the_reflection_is_named_by_the_path_the_type_gives() -> Result<(), String> {
             #[reflect(name = "demo.report", crate = "commands reflect")]
             struct Report { count: u32 }
         },
+        // The keywords of a path out of their place.
+        parse_quote! {
+            #[reflect(name = "demo.report", crate = "commands::crate::reflect")]
+            struct Report { count: u32 }
+        },
+        parse_quote! {
+            #[reflect(name = "demo.report", crate = "commands::self::reflect")]
+            struct Report { count: u32 }
+        },
+        parse_quote! {
+            #[reflect(name = "demo.report", crate = "commands::Self")]
+            struct Report { count: u32 }
+        },
+        parse_quote! {
+            #[reflect(name = "demo.report", crate = "commands::super::reflect")]
+            struct Report { count: u32 }
+        },
+        parse_quote! {
+            #[reflect(name = "demo.report", crate = "self::super::reflect")]
+            struct Report { count: u32 }
+        },
     ];
     for input in &refused_paths {
         holds(
             &refused(input)?,
             "`crate` names the path the reflection is reached by",
         )?;
+    }
+    // In their place, the same keywords are taken.
+    for path in [
+        "crate::support::reflect",
+        "self::reflect",
+        "super::super::reflect",
+    ] {
+        let input: DeriveInput = parse_quote! {
+            #[reflect(name = "demo.report", crate = #path)]
+            struct Report { count: u32 }
+        };
+        written(&input)?;
     }
     Ok(())
 }

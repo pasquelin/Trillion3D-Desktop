@@ -46,7 +46,7 @@ Beside `name`, `version` and `alias(…)`, the type takes:
 |-----------|--------|
 | `relation` | the type is the payload of a link between two entities |
 | `default` | its starting value is its `Default`, checked (see below) |
-| `crate = "::path"` | the path the derived code names the reflection by, `::t3dd_reflect` when not said: a crate that re-exports the reflection (as the commands do) passes it, so that your crate depends on that crate alone |
+| `crate = "::path"` | the path the derived code names the reflection by, `::t3dd_reflect` when not said: a crate that re-exports the reflection passes it, so that your crate depends on that crate alone |
 | `editor(title = "…", category = "…", display = "…", hidden)` | how the editor lists and shows it: its title, the category of the menu that adds a component, its form of display |
 
 ## Fields

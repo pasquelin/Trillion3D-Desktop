@@ -612,8 +612,9 @@ pub struct ReaderStacks {
     /// made at the first text that has a pattern to match, so that a value without one pays
     /// nothing for them.
     patterns: Option<Box<PatternTable>>,
-    /// Copies of variants and lists no longer needed, reused for the next of their type: one
-    /// allocation per type for all the values read with these stacks, not one per value.
+    /// Copies of variants and lists no longer needed, reused for the next of their type: as
+    /// many copies per type as were open at once; none made again from one value to the
+    /// next.
     spare_copies: Vec<(&'static TypeDesc, Box<dyn Reflect>)>,
     /// The errors an event brought after the one `push` returned.
     further_errors: VecDeque<ReadError>,

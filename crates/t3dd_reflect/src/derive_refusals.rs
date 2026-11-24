@@ -200,8 +200,10 @@ mod derived_flags_equal_handwritten {}
 mod refused_examples_have_twins {}
 
 /// A type derived through a crate that re-exports the reflection, which names it by
-/// `crate = "…"` (docs/design/ecs.md, amendment 18, point 6): the code written names that
-/// path, never `t3dd_reflect`.
+/// `crate = "…"` (docs/design/ecs.md, amendment 18, point 6): it compiles through that
+/// path. That the code written never names `t3dd_reflect` is proven by the test
+/// `the_reflection_is_named_by_the_path_the_type_gives` of `t3dd_reflect_macros`, which reads
+/// the code itself; this example still derives with `t3dd_reflect` at hand.
 ///
 /// ```
 /// mod support {

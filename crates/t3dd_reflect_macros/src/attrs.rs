@@ -92,17 +92,28 @@ fn crate_path_value(meta: &ParseNestedMeta) -> syn::Result<syn::Path> {
             text.span(),
             "`crate` names the path the reflection is reached by, as `::t3dd_reflect` or \
              `::my_crate::reflect`: segments of identifiers joined by `::`, without generic \
-             arguments",
+             arguments; `crate`, `self` and `Self` only first, `super` only first or after \
+             other `super`",
         )
     };
-    // A path parsed has one segment at least: only generic arguments are left to refuse.
+    // A path parsed has one segment at least; left to refuse are generic arguments and the
+    // keywords of a path out of their place, which only the compiler would refuse, with its
+    // own words, in the code written.
     let path: syn::Path = text.parse().map_err(|_| refused())?;
-    if path
-        .segments
-        .iter()
-        .any(|segment| !segment.arguments.is_none())
-    {
-        return Err(refused());
+    let mut supers = true;
+    for (at, segment) in path.segments.iter().enumerate() {
+        let ident = &segment.ident;
+        let first = at == 0 && path.leading_colon.is_none();
+        let is_super = ident == "super";
+        let out_of_place = if is_super {
+            !supers || path.leading_colon.is_some()
+        } else {
+            (ident == "crate" || ident == "self" || ident == "Self") && !first
+        };
+        supers &= is_super;
+        if !segment.arguments.is_none() || out_of_place {
+            return Err(refused());
+        }
     }
     Ok(path)
 }
