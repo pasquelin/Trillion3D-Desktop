@@ -484,6 +484,10 @@ pub(crate) fn visit_stopped<A: Atomics>(
         return first && clear_stop_bit(words, ops);
     }
     if !first {
+        // Redundant in the memory model of the language — the bit put back and the read of
+        // the end of the run are sequentially consistent, in one total order with the barrier
+        // of the close — and kept so the checker, which treats such accesses as acquire and
+        // release only, can prove it.
         A::fence(Ordering::SeqCst);
     }
     if !ops.head_closed() {
@@ -787,8 +791,10 @@ pub(crate) fn open_lane(shared: &Arc<Shared>, spec: LaneSpec) -> Result<Lane, Ta
             continue;
         }
         let capacity = NonZeroUsize::new(spec.capacity.get() as usize).unwrap_or(NonZeroUsize::MIN);
-        // A drain that just left, or a resume that came late (`runs_closed`), may hold the old
-        // queue a moment: the new one waits out that borrow.
+        // A drain that just left, a deposit, a close or a listing may hold the old queue a
+        // moment: the new one waits out those borrows. A visit of `runs_closed` holds none: a
+        // late resume never touches the lane opened again, its stop and its places carrying its
+        // generation.
         drop(put_cell(&case.queue, Some(BoundedQueue::new(capacity))));
         put_cell(&case.name, Some(spec.name));
         while case.head.pop().is_some() {}
@@ -1138,7 +1144,12 @@ mod tests {
     /// barrier: one of the two sees the other. The checker treats such accesses as acquire and
     /// release only; the read of the count is an exchange that adds nothing here, which gives
     /// the same either-or (it reads the latest count) and no barrier: the walk of the mask
-    /// keeps only the barrier of the engine.
+    /// keeps only the barrier of the engine. In the checker the exchange makes a link — read
+    /// from, or read by, the exchange of the drain — that the engine has from the one total
+    /// order of sequentially consistent accesses. Two conditions keep the model true to the
+    /// engine: every write of the count is a sequentially consistent exchange (the drain that
+    /// stops, the resume that takes the lane out), and every read of the end of a run is
+    /// sequentially consistent (`closed_past` of the table of the graphs).
     fn close_run(lane: &ModelLane) {
         lane.closed.store(true, Ordering::SeqCst);
         if lane.waiting.fetch_add(0, Ordering::SeqCst) == 0 {
