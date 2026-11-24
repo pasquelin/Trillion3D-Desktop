@@ -913,8 +913,19 @@ impl t3dd_journal::JournalSink for Holding<'_> {
 #[test]
 fn a_setting_brought_back_to_its_bounds_is_written_to_the_journal() {
     within(|| {
+        // A value no other test asks for, below the least: the line is this test's own.
+        let asked = t3dd_tasks::JOB_SLOTS_LEAST - 1;
+        let expected = format!(
+            "task.job_slots = {asked} is out of {} to {}: {} kept",
+            t3dd_tasks::JOB_SLOTS_LEAST,
+            t3dd_tasks::JOB_SLOTS_MAX,
+            t3dd_tasks::JOB_SLOTS_LEAST
+        );
+        // Only the records written from now on are read.
+        let _ = t3dd_journal::drain();
+        let before = t3dd_journal::newest_sequence();
         let mut config = workers(1, 1);
-        config.jobs.job_slots = Count::Set(2);
+        config.jobs.job_slots = Count::Set(asked);
         let _scheduler = Scheduler::start(&config, &one_level(4))?;
         let filter = t3dd_journal::JournalFilter {
             channel: Some("task"),
@@ -923,10 +934,10 @@ fn a_setting_brought_back_to_its_bounds_is_written_to_the_journal() {
         let written = until(|| {
             let _ = t3dd_journal::drain();
             let mut holding = Holding {
-                text: "task.job_slots = 2 is out of 16 to 65536: 16 kept",
+                text: &expected,
                 found: false,
             };
-            let _ = t3dd_journal::read_after(0, &filter, &mut holding);
+            let _ = t3dd_journal::read_after(before, &filter, &mut holding);
             holding.found
         });
         assert!(written, "the bound was kept without a word in the journal");

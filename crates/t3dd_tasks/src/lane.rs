@@ -469,9 +469,12 @@ pub(crate) fn clear_stop_bit<A: Atomics>(words: &LaneWords<'_, A>, ops: &impl La
 /// visit only. A lane stopped whose condition is closed goes on: resumed, its drain posted.
 /// Whether to look again, the generation of the case read again: the bit was put back for a
 /// stop seen anew, which nobody else may look at — a close that walked the mask meanwhile did
-/// not see it. Before the look at the condition, a barrier: facing a close — its run written
-/// closed, a barrier, its walk of the mask — either the close sees the bit, or this look sees
-/// the run closed.
+/// not see it. On a look again only, before the look at the condition, a barrier: facing the
+/// close of that run — its run written closed, the lanes that wait counted, a barrier, its walk
+/// of the mask (`runs_closed`) — either the close sees the bit put back, or this look sees the
+/// run closed. The first look needs none: whoever set the bit it found — the drain that
+/// stopped, or a visit that put it back and looks again itself — pays that barrier. The common
+/// visit, a lane stopped on a run still open, is two reads.
 pub(crate) fn visit_stopped<A: Atomics>(
     words: &LaneWords<'_, A>,
     ops: &impl LaneOps,
@@ -480,7 +483,9 @@ pub(crate) fn visit_stopped<A: Atomics>(
     if !words.is_stopped() {
         return first && clear_stop_bit(words, ops);
     }
-    A::fence(Ordering::SeqCst);
+    if !first {
+        A::fence(Ordering::SeqCst);
+    }
     if !ops.head_closed() {
         return false;
     }
@@ -714,33 +719,39 @@ pub(crate) fn run_drain(
 }
 
 /// After the close of a run (amendment 21 point 11, amendment 24 point 5): one read when no
-/// lane waits; otherwise only the lanes that wait are walked, and each whose prerequisite
-/// ended goes on, by one exchange, and a drain is posted — of its own generation, read before
-/// the exchange: a lane closed meanwhile and opened again never takes the place.
+/// lane waits; otherwise a barrier, then only the lanes that wait are walked. The run written
+/// closed, the barrier, the walk: facing a visit that puts a bit back, a barrier, then looks at
+/// the condition, either this walk sees the bit or that look sees the run closed. Each case
+/// found is visited (amendment 24 points 12 to 14): a bit left for a lane no longer stopped —
+/// closed, or opened again since — is cleared, on the first visit only, the stop of the case
+/// read again after; a lane whose prerequisite ended goes on, by one exchange, and a drain is
+/// posted — of its own generation, read before the exchange: a lane closed meanwhile and
+/// opened again never takes the place. A bit put back by the visit is a stop seen anew that a
+/// walk meanwhile missed: the case is visited again, its generation read again, until none is.
 pub(crate) fn runs_closed(shared: &Shared) {
     let table = &shared.lanes;
     if table.waiting.load(Ordering::SeqCst) == 0 {
         return;
     }
+    Hardware::fence(Ordering::SeqCst);
     table
         .stopped
         .each_from(0, usize::MAX, Within::All, |index| {
             let Some(case) = table.cases.get(index) else {
                 return true;
             };
-            // The case visited until no stop seen anew is left to nobody (amendment 24 points
-            // 12 to 14), the generation read again at each look.
             let mut first = true;
             loop {
                 let generation = case.word.load(Ordering::Acquire) >> PHASE_BITS;
                 let words = case.words(&table.waiting, generation);
-                let queue = case.queue.try_borrow().ok();
+                // A visit never reads the queue: the stop, the mask, the count of the lanes
+                // that wait, the places and the token posted. No borrow paid for it.
                 let lane = EngineLane {
                     shared,
                     case,
                     index: u32::try_from(index).unwrap_or(u32::MAX),
                     generation,
-                    queue: queue.as_ref().and_then(|queue| queue.as_ref()),
+                    queue: None,
                     ctx: None,
                 };
                 if !visit_stopped(&words, &lane, first) {
@@ -1119,19 +1130,22 @@ mod tests {
         }
     }
 
-    /// What a run that closes does for the lanes (`runs_closed`): one read when none waits.
-    /// The engine moves the count of closed runs by a sequentially consistent `fetch_max`,
-    /// then reads the lanes that wait sequentially consistent: in the one total order of those
-    /// operations, with the barrier of the drain that stops. The checker treats such accesses
-    /// as acquire and release only; the barrier here stands for that order.
+    /// What a run that closes does for the lanes (`runs_closed`), in the orders of the engine:
+    /// the run written closed, the lanes that wait read — none, nothing more —, a barrier, the
+    /// walk of the mask by acquiring reads, each bit read once. In the engine the write of the
+    /// run and the read of the count are both sequentially consistent, so one total order
+    /// holds them with the count moved by the drain that stops, which reads the run after a
+    /// barrier: one of the two sees the other. The checker treats such accesses as acquire and
+    /// release only; the read of the count is an exchange that adds nothing here, which gives
+    /// the same either-or (it reads the latest count) and no barrier: the walk of the mask
+    /// keeps only the barrier of the engine.
     fn close_run(lane: &ModelLane) {
         lane.closed.store(true, Ordering::SeqCst);
-        loom::sync::atomic::fence(Ordering::SeqCst);
-        if lane.waiting.load(Ordering::SeqCst) == 0 {
+        if lane.waiting.fetch_add(0, Ordering::SeqCst) == 0 {
             return;
         }
-        // The walk of the mask: the bit read once.
-        if lane.marked.load(Ordering::SeqCst) {
+        loom::sync::atomic::fence(Ordering::SeqCst);
+        if lane.marked.load(Ordering::Acquire) {
             visit(lane);
         }
     }
@@ -1401,6 +1415,9 @@ mod tests {
                 !lane.words().is_stopped(),
                 "a lane stays stopped although its condition closed"
             );
+            assert_eq!(lane.waiting.load(Ordering::SeqCst), 0);
+            let ran = lane.ran.lock().map(|ran| ran.clone()).unwrap_or_default();
+            assert_eq!(ran, [0], "a head forgotten or resumed twice");
         });
     }
 }
