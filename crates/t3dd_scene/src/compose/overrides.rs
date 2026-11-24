@@ -13,8 +13,8 @@ use crate::format::syntax::scalars::write_key;
 use crate::format::{KeptBlock, ObjectHead, RecordSink, SceneError};
 use crate::identity::derived_id;
 
-/// No index.
-pub(crate) const NONE: u32 = u32::MAX;
+// No index: the one of the syntax tree.
+pub(crate) use crate::format::syntax::value::NONE;
 
 /// What an override changes.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -132,31 +132,28 @@ pub(crate) struct OverrideTexts<'t> {
 /// Reads the texts of the override `table`. `kind` is `None` when the table says
 /// no change this version knows, or says one without what it needs.
 pub(crate) fn read_override(table: OverrideTable<'_>) -> OverrideTexts<'_> {
-    let text = |key: &str| table.text(key);
-    let value = |key: &str| table.value(key);
-    let component = text("component");
-    let field = text("field");
-    let remove = value("remove") == Some("true");
-    let (kind, value) = if let Some(value) = value("value") {
+    let component = table.text("component");
+    let field = table.text("field");
+    let (kind, value) = if let Some(value) = table.value("value") {
         (
             (component.is_some() && field.is_some()).then_some(OverrideKind::Field),
             Some(value),
         )
-    } else if let Some(added) = value("add") {
+    } else if let Some(added) = table.value("add") {
         (component.map(|_| OverrideKind::AddComponent), Some(added))
-    } else if remove {
+    } else if table.value("remove") == Some("true") {
         let kind = match component {
             Some(_) => OverrideKind::RemoveComponent,
             None => OverrideKind::RemoveObject,
         };
         (Some(kind), None)
-    } else if text("parent").is_some() {
+    } else if table.text("parent").is_some() {
         (Some(OverrideKind::Parent), None)
     } else {
         (None, None)
     };
     OverrideTexts {
-        target: text("target"),
+        target: table.text("target"),
         component,
         field,
         value,

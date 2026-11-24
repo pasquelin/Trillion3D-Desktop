@@ -23,6 +23,7 @@ use t3dd_scene::document::{
 };
 use t3dd_scene::format::syntax::LoadMode;
 use t3dd_scene::format::{EntityIds, ReadReport, RecordReader};
+use t3dd_scene::identity::derived_id;
 use t3dd_scene::index::codes as index_codes;
 use t3dd_scene::migrate::MigrationRegistry;
 use t3dd_scene::state::SceneCatalog;
@@ -102,18 +103,7 @@ impl Open {
 
     /// Opens `text`; its key.
     fn open(&mut self, text: &str) -> Result<DocumentKey, Box<dyn std::error::Error>> {
-        let context = DocumentRead {
-            types: &self.types,
-            migrations: &self.migrations,
-            limits: LIMITS,
-        };
-        let mut document = Document::new();
-        document.read(
-            text,
-            &context,
-            &mut RecordReader::new(),
-            &mut ReadReport::new(),
-        )?;
+        let document = reread(self, text)?;
         let key = document.key().ok_or("a document with an identity")?;
         self.documents.push(document);
         Ok(key)
@@ -363,14 +353,14 @@ fn nested_override_any_depth() -> Outcome {
     let resolution = open.resolve(ROOM_KEY)?;
     // The room's shelf, the shelf's board seen through it, the board and its nail two levels
     // down: parents first.
-    let derived_board = t3dd_scene::identity::derived_id(&[room_shelf(), shelf_board()], board());
-    let derived_nail = t3dd_scene::identity::derived_id(&[room_shelf(), shelf_board()], nail());
+    let derived_board = derived_id(&[room_shelf(), shelf_board()], board());
+    let derived_nail = derived_id(&[room_shelf(), shelf_board()], nail());
     let ids: Vec<StableId> = resolution.objects().map(|object| object.id()).collect();
     assert_eq!(
         ids,
         vec![
             room_shelf(),
-            t3dd_scene::identity::derived_id(&[room_shelf()], shelf_board()),
+            derived_id(&[room_shelf()], shelf_board()),
             derived_board,
             derived_nail,
         ]
@@ -496,7 +486,7 @@ fn pinned_value_survives_base_change() -> Outcome {
     let mut open = Open::new()?;
     open.open(BASE)?;
     open.open(USER)?;
-    let target = t3dd_scene::identity::derived_id(&[user_copy()], base_crate());
+    let target = derived_id(&[user_copy()], base_crate());
     let mut handles = Handles::default();
     let before = open
         .crate_of(&open.resolve(USER_KEY)?, target, &mut handles)?
@@ -579,7 +569,7 @@ fn orphan_overrides_survive_base_change() -> Outcome {
             .next()
             .is_none()
     );
-    let target = t3dd_scene::identity::derived_id(&[user_copy()], base_crate());
+    let target = derived_id(&[user_copy()], base_crate());
     let value = open
         .crate_of(&resolution, target, &mut Handles::default())?
         .ok_or("a crate")?;
@@ -638,8 +628,8 @@ add = 3.5
     let key = open.open(user)?;
     let resolution = open.resolve(key)?;
     let instance = id(0x1111_0000_0000_0000, 0x10);
-    let derived_board = t3dd_scene::identity::derived_id(&[instance], board());
-    let derived_nail = t3dd_scene::identity::derived_id(&[instance], nail());
+    let derived_board = derived_id(&[instance], board());
+    let derived_nail = derived_id(&[instance], nail());
     assert!(resolution.find(derived_board).is_some());
     assert!(resolution.find(derived_nail).is_none(), "the nail removed");
     let index = resolution.find(derived_board).ok_or("the board")?;
@@ -709,7 +699,7 @@ value = [2.0, 2.0, 2.0]
 "#;
     let key = open.open(user)?;
     let resolution = open.resolve(key)?;
-    let target = t3dd_scene::identity::derived_id(&[id(0x2222_0000_0000_0000, 0x10)], base_crate());
+    let target = derived_id(&[id(0x2222_0000_0000_0000, 0x10)], base_crate());
     let index = resolution.find(target).ok_or("the crate")?;
     let mut placement = Placement::default();
     assert!(resolution.write_component(
@@ -768,7 +758,7 @@ fn a_variant_unknown_is_said_and_the_instance_resolved() -> Outcome {
         .map(|remark| resolution.remarks().subject(remark))
         .collect();
     assert_eq!(said, vec!["empty"], "said once for the instance");
-    let derived_board = t3dd_scene::identity::derived_id(&[room_shelf(), shelf_board()], board());
+    let derived_board = derived_id(&[room_shelf(), shelf_board()], board());
     let value = open
         .crate_of(&resolution, derived_board, &mut Handles::default())?
         .ok_or("a crate")?;
@@ -1130,8 +1120,8 @@ fn the_resolved_form_has_a_stable_fingerprint_per_object_and_its_types() -> Outc
     open.close(ROOM_KEY);
     open.open(&ROOM.replace("value = \"room\"", "value = \"hall\""))?;
     let second = hashes(&open)?;
-    let derived_board = t3dd_scene::identity::derived_id(&[room_shelf(), shelf_board()], board());
-    let derived_nail = t3dd_scene::identity::derived_id(&[room_shelf(), shelf_board()], nail());
+    let derived_board = derived_id(&[room_shelf(), shelf_board()], board());
+    let derived_nail = derived_id(&[room_shelf(), shelf_board()], nail());
     let of = |all: &[(StableId, t3dd_collections::ContentHash)], id: StableId| {
         all.iter()
             .find(|(found, _)| *found == id)
@@ -1193,7 +1183,7 @@ fn a_detachment_copies_the_instance_with_its_overrides() -> Outcome {
     assert_eq!(handles.id(value.target), Some(nail_copy.id));
     assert_eq!(plan.kept(), 0);
     // An object that is no instance of the document resolved is refused.
-    let derived_board = t3dd_scene::identity::derived_id(&[room_shelf(), shelf_board()], board());
+    let derived_board = derived_id(&[room_shelf(), shelf_board()], board());
     assert_eq!(
         plan.plan(&resolution, &open, derived_board, &mut ids),
         Err(ComposeError::NotAnInstance(derived_board))
@@ -1278,9 +1268,10 @@ fn the_document_reads_and_writes_the_keys_of_composition() -> Outcome {
     assert_eq!(room.overrides(shelf).count(), 2, "set again in its place");
     let set = written(&room)?;
     assert!(set.contains("value = \"straight\"") && !set.contains("\"bent\""));
-    assert_eq!(written(&reread(&open, &set)?)?, set);
-    open.documents.push(reread(&open, &set)?);
-    let nail_seen = t3dd_scene::identity::derived_id(&[room_shelf(), shelf_board()], nail());
+    let set_read = reread(&open, &set)?;
+    assert_eq!(written(&set_read)?, set);
+    open.documents.push(set_read);
+    let nail_seen = derived_id(&[room_shelf(), shelf_board()], nail());
     let value = open
         .crate_of(&open.resolve(ROOM_KEY)?, nail_seen, &mut Handles::default())?
         .ok_or("a crate")?;
@@ -1413,7 +1404,7 @@ fn reread(open: &Open, text: &str) -> Result<Document, Box<dyn std::error::Error
 /// The room, with a lamp of its own under the shelf and a bracket added under the board two
 /// levels down: its parent is the identity the board has in the room.
 fn room_with_additions() -> String {
-    let board_seen = t3dd_scene::identity::derived_id(&[room_shelf(), shelf_board()], board());
+    let board_seen = derived_id(&[room_shelf(), shelf_board()], board());
     format!(
         "{ROOM}\n[[object]]\nid = \"cccc000000000000-0000000000000040\"\nname = \"Lamp\"\nparent = \"cccc000000000000-0000000000000030\"\norder = \"a0\"\n\n[[object]]\nid = \"cccc000000000000-0000000000000041\"\nname = \"Bracket\"\nparent = \"{board_seen}\"\norder = \"a0\"\n\n[object.\"test.crate@2\"]\nlabel = \"bracket\"\nmass = 0.5\n"
     )
@@ -1425,7 +1416,7 @@ fn an_object_added_under_a_composition_object_goes_under_it() -> Outcome {
     open.close(ROOM_KEY);
     open.open(&room_with_additions())?;
     let resolution = open.resolve(ROOM_KEY)?;
-    let board_seen = t3dd_scene::identity::derived_id(&[room_shelf(), shelf_board()], board());
+    let board_seen = derived_id(&[room_shelf(), shelf_board()], board());
     let lamp = id(0xcccc_0000_0000_0000, 0x40);
     let bracket = id(0xcccc_0000_0000_0000, 0x41);
     let ids: Vec<StableId> = resolution.objects().map(|object| object.id()).collect();

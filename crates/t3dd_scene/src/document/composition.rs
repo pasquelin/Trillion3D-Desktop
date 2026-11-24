@@ -103,11 +103,7 @@ impl KeysReplaced {
 
     /// The document the object was an instance of.
     pub fn instance_of(&self) -> Option<InstanceLink<'_>> {
-        let node = self.node()?;
-        Some(InstanceLink {
-            document: DocumentKey(node.instance_of()?),
-            hint: self.syntax.instance_path(node),
-        })
+        instance_link(&self.syntax, self.node()?)
     }
 
     /// The variant the object chose.
@@ -117,13 +113,7 @@ impl KeysReplaced {
 
     /// The count of overrides the object had.
     pub fn override_count(&self) -> usize {
-        self.node().map_or(0, |node| {
-            self.syntax
-                .tables(node)
-                .iter()
-                .filter(|table| table.kind() == TableKind::ObjectOverride)
-                .count()
-        })
+        override_tables(&self.syntax, self.node()).count()
     }
 
     /// The count of overrides the writing removed (`remove_override`).
@@ -148,11 +138,7 @@ impl Document {
 
     /// The document `slot` is an instance of.
     pub fn instance_of(&self, slot: ObjectSlot) -> Option<InstanceLink<'_>> {
-        let node = self.held_keys(slot)?;
-        Some(InstanceLink {
-            document: DocumentKey(node.instance_of()?),
-            hint: self.syntax.instance_path(node),
-        })
+        instance_link(&self.syntax, self.held_keys(slot)?)
     }
 
     /// The variant `slot` chooses, as an instance.
@@ -168,16 +154,10 @@ impl Document {
 
     /// The overrides of `slot`, in canonical order.
     pub fn overrides(&self, slot: ObjectSlot) -> impl Iterator<Item = OverrideTable<'_>> + '_ {
-        let tables = self
-            .held_keys(slot)
-            .map_or(&[][..], |node| self.syntax.tables(node));
-        tables
-            .iter()
-            .filter(|table| table.kind() == TableKind::ObjectOverride)
-            .map(|table| OverrideTable {
-                tree: &self.syntax,
-                table,
-            })
+        override_tables(&self.syntax, self.held_keys(slot)).map(|table| OverrideTable {
+            tree: &self.syntax,
+            table,
+        })
     }
 
     /// The sibling right after `slot`, in its order.
@@ -193,7 +173,12 @@ impl Document {
             // An entry a change left behind is no longer its object's.
             let slot = self.slot_at(aux.owner)?;
             let record = self.record(slot)?;
-            (record.aux as usize == at && self.instance_of(slot).is_some()).then_some(slot)
+            let instance = self
+                .syntax
+                .objects()
+                .get(aux.syntax as usize)
+                .is_some_and(|node| node.instance_of().is_some());
+            (record.aux as usize == at && instance).then_some(slot)
         })
     }
 
@@ -208,16 +193,9 @@ impl Document {
         variant: Option<&str>,
         replaced: &mut KeysReplaced,
     ) -> Result<(), DocumentError> {
-        let at = self.writable(slot)?;
-        self.take_keys(at, replaced);
-        let id = self.record(slot).map(|record| record.id);
-        let Some(id) = id else {
-            return Err(DocumentError::Stale);
-        };
+        let (at, held) = self.begin_keys(slot, INSTANCE_KEYS, replaced)?;
         let old = &replaced.syntax;
-        let held = replaced.node().copied();
         let to = &mut self.syntax;
-        begin_from(old, held.as_ref(), id, INSTANCE_KEYS, to);
         if let Some(link) = link {
             // The inline table, written in place in the buffer of the tree: no copy.
             let key = to.store("instance_of");
@@ -241,11 +219,7 @@ impl Document {
         if let Some(variant) = variant {
             to.push_text("variant", variant);
         }
-        if let Some(held) = held {
-            for table in old.tables(&held).iter().skip(1) {
-                copy_table(old, table, to);
-            }
-        }
+        copy_tables(old, held.as_ref(), None, to);
         self.end_keys(at);
         Ok(())
     }
@@ -262,28 +236,14 @@ impl Document {
         change: OverrideChange<'_>,
         replaced: &mut KeysReplaced,
     ) -> Result<(), DocumentError> {
-        let at = self.writable(slot)?;
-        self.take_keys(at, replaced);
-        let id = self
-            .record(slot)
-            .map(|record| record.id)
-            .ok_or(DocumentError::Stale)?;
-        let old = &replaced.syntax;
-        let held = replaced.node().copied();
+        let (at, held) = self.begin_keys(slot, &[], replaced)?;
         let to = &mut self.syntax;
-        begin_from(old, held.as_ref(), id, &[], to);
-        if let Some(held) = held {
-            let selector = OverrideSelector::Matching {
-                target,
-                component: Some(component.unwrap_or_default()),
-                field: Some(field.unwrap_or_default()),
-            };
-            for table in old.tables(&held).iter().skip(1) {
-                if !selects(old, table, selector) {
-                    copy_table(old, table, to);
-                }
-            }
-        }
+        let selector = OverrideSelector::Matching {
+            target,
+            component: Some(component.unwrap_or_default()),
+            field: Some(field.unwrap_or_default()),
+        };
+        copy_tables(&replaced.syntax, held.as_ref(), Some(selector), to);
         to.begin_table(TableKind::ObjectOverride, "", 0);
         to.push_text("target", target);
         if let Some(component) = component {
@@ -309,9 +269,6 @@ impl Document {
         selector: OverrideSelector<'_>,
         replaced: &mut KeysReplaced,
     ) -> Result<(), DocumentError> {
-        let at = self.writable(slot)?;
-        // Taken even when nothing goes: giving them back is then harmless.
-        self.take_keys(at, replaced);
         let removed = self.held_keys(slot).map_or(0, |node| {
             self.syntax
                 .tables(node)
@@ -320,23 +277,19 @@ impl Document {
                 .count()
         });
         if removed == 0 {
+            // Taken even when nothing goes: giving them back is then harmless.
+            self.writable(slot)?;
+            let id = self.id(slot).ok_or(DocumentError::Stale)?;
+            self.take_keys(slot, id, replaced);
             return Ok(());
         }
-        let id = self
-            .record(slot)
-            .map(|record| record.id)
-            .ok_or(DocumentError::Stale)?;
-        let old = &replaced.syntax;
-        let held = replaced.node().copied();
-        let to = &mut self.syntax;
-        begin_from(old, held.as_ref(), id, &[], to);
-        if let Some(held) = held {
-            for table in old.tables(&held).iter().skip(1) {
-                if !selects(old, table, selector) {
-                    copy_table(old, table, to);
-                }
-            }
-        }
+        let (at, held) = self.begin_keys(slot, &[], replaced)?;
+        copy_tables(
+            &replaced.syntax,
+            held.as_ref(),
+            Some(selector),
+            &mut self.syntax,
+        );
         self.end_keys(at);
         replaced.removed = u32::try_from(removed).unwrap_or(u32::MAX);
         Ok(())
@@ -350,29 +303,37 @@ impl Document {
         replaced: &KeysReplaced,
     ) -> Result<(), DocumentError> {
         let at = self.writable(slot)?;
-        let id = self
-            .record(slot)
-            .map(|record| record.id)
-            .ok_or(DocumentError::Stale)?;
-        let held = match replaced.node().copied() {
-            Some(node) => copy_object(&replaced.syntax, &node, id, &[], &mut self.syntax),
+        let id = self.id(slot).ok_or(DocumentError::Stale)?;
+        let held = match replaced.node() {
+            Some(node) => copy_object(&replaced.syntax, node, id, &[], &mut self.syntax),
             None => NONE,
         };
         self.put_keys(at, held);
         Ok(())
     }
 
-    /// Copies the keys `at` holds by syntax into `replaced`, emptied first.
-    fn take_keys(&mut self, at: u32, replaced: &mut KeysReplaced) {
+    /// Takes the keys of `slot` into `replaced` and begins, from them, its new keys: all but
+    /// `skip`. The record of `slot`, and the keys taken.
+    fn begin_keys(
+        &mut self,
+        slot: ObjectSlot,
+        skip: &[&str],
+        replaced: &mut KeysReplaced,
+    ) -> Result<(u32, Option<ObjectNode>), DocumentError> {
+        let at = self.writable(slot)?;
+        let id = self.id(slot).ok_or(DocumentError::Stale)?;
+        self.take_keys(slot, id, replaced);
+        let held = replaced.node().copied();
+        begin_from(&replaced.syntax, held.as_ref(), id, skip, &mut self.syntax);
+        Ok((at, held))
+    }
+
+    /// Copies the keys `slot`, of identity `id`, holds by syntax into `replaced`, emptied
+    /// first.
+    fn take_keys(&self, slot: ObjectSlot, id: StableId, replaced: &mut KeysReplaced) {
         replaced.clear();
-        let Some(slot) = self.slot_at(at) else {
-            return;
-        };
-        let Some(id) = self.id(slot) else {
-            return;
-        };
-        if let Some(node) = self.held_keys(slot).copied() {
-            copy_object(&self.syntax, &node, id, &[], &mut replaced.syntax);
+        if let Some(node) = self.held_keys(slot) {
+            copy_object(&self.syntax, node, id, &[], &mut replaced.syntax);
             replaced.held = true;
         }
     }
@@ -389,7 +350,7 @@ impl Document {
         let had = self
             .records
             .get(at as usize)
-            .and_then(|record| self.aux.get(record.aux as usize))
+            .and_then(|record| self.aux_of(record))
             .is_some_and(|aux| aux.syntax != NONE);
         if held == NONE && !had {
             return;
@@ -435,6 +396,42 @@ fn begin_from(
     }
 }
 
+/// Copies, to the object being built in `to`, the tables after the keys of those `held` in
+/// `old`, but the overrides `skip` names.
+fn copy_tables(
+    old: &SourceTree,
+    held: Option<&ObjectNode>,
+    skip: Option<OverrideSelector<'_>>,
+    to: &mut SourceTree,
+) {
+    let Some(held) = held else {
+        return;
+    };
+    for table in old.tables(held).iter().skip(1) {
+        if !skip.is_some_and(|selector| selects(old, table, selector)) {
+            copy_table(old, table, to);
+        }
+    }
+}
+
+/// The document the object `node` of `tree` is an instance of.
+fn instance_link<'t>(tree: &'t SourceTree, node: &ObjectNode) -> Option<InstanceLink<'t>> {
+    Some(InstanceLink {
+        document: DocumentKey(node.instance_of()?),
+        hint: tree.instance_path(node),
+    })
+}
+
+/// The override tables of the object `node` of `tree`, in canonical order.
+fn override_tables<'t>(
+    tree: &'t SourceTree,
+    node: Option<&ObjectNode>,
+) -> impl Iterator<Item = &'t Table> + 't {
+    node.map_or(&[][..], |node| tree.tables(node))
+        .iter()
+        .filter(|table| table.kind() == TableKind::ObjectOverride)
+}
+
 /// Whether `selector` names the override `table` of `tree`.
 fn selects(tree: &SourceTree, table: &Table, selector: OverrideSelector<'_>) -> bool {
     if table.kind() != TableKind::ObjectOverride {
@@ -447,11 +444,12 @@ fn selects(tree: &SourceTree, table: &Table, selector: OverrideSelector<'_>) -> 
             component,
             field,
         } => {
-            let text = |key: &str| tree.entry(table, key).and_then(|entry| tree.text(entry));
-            text("target") == Some(target)
-                && component
-                    .is_none_or(|component| text("component").unwrap_or_default() == component)
-                && field.is_none_or(|field| text("field").unwrap_or_default() == field)
+            let table = OverrideTable { tree, table };
+            table.text("target") == Some(target)
+                && component.is_none_or(|component| {
+                    table.text("component").unwrap_or_default() == component
+                })
+                && field.is_none_or(|field| table.text("field").unwrap_or_default() == field)
         }
     }
 }

@@ -77,7 +77,7 @@ impl DetachPlan {
         }
         let origin = object.origin_id();
         // The composition follows its instance, its objects seen through it.
-        for rank in at.saturating_add(1)..u32::try_from(resolution.len()).unwrap_or(u32::MAX) {
+        for rank in at.saturating_add(1)..to_u32(resolution.len()) {
             let Some(copied) = resolution.object(rank) else {
                 break;
             };
@@ -336,7 +336,7 @@ impl DetachPlan {
             .find(instance)
             .ok_or(ComposeError::ObjectNotFound(instance))?;
         undo.instance = Some(instance);
-        let applied = self.apply_steps(from, document, scratch, slot, undo);
+        let applied = self.apply_steps(from, document, scratch, (instance, slot), undo);
         if let Err(error) = applied {
             // Given back as far as it went: the error said is the first one.
             let _ = undo.revert(document, from.types);
@@ -350,10 +350,9 @@ impl DetachPlan {
         from: &DetachSources<'_>,
         document: &mut Document,
         scratch: &mut ValueScratch,
-        slot: ObjectSlot,
+        (instance, slot): (StableId, ObjectSlot),
         undo: &mut Detached,
     ) -> Result<(), ComposeError> {
-        let instance = document.id(slot).ok_or(ComposeError::NoSuchObject(0))?;
         for entry in &self.entries {
             let (parent_id, parent) = match entry.parent {
                 None => (instance, slot),
