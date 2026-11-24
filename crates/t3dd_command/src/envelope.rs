@@ -178,10 +178,10 @@ pub(crate) struct PreparedCall {
     /// The files a run of a step of its job in a dry run would have written: added to the
     /// plan once the step is over, never twice for a step run again.
     pub(crate) staged: Vec<crate::persist::WrittenFile>,
-    /// A caller waits for its final answer (`wait_ms`): the place of its job, taken at the gate
-    /// and waited on there, until node S2 starts the job in it (its `pending` then not sent)
-    /// or gives it back.
-    pub(crate) place: Option<crate::jobs::ReservedPlace>,
+    /// A caller waits for its final answer (`wait_ms`) on the invocation: what node S2 tells
+    /// it, the job once started (its `pending` then not sent), or the end of a call that
+    /// started none.
+    pub(crate) wait: Option<crate::jobs::PreparedWait>,
 }
 
 impl PreparedCall {
@@ -192,7 +192,7 @@ impl PreparedCall {
             outcome: crate::jobs::JobState::Finished,
             plan: None,
             staged: Vec::new(),
-            place: None,
+            wait: None,
         }
     }
 

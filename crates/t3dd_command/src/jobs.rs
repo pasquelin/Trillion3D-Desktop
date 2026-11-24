@@ -554,6 +554,64 @@ pub enum WaitOn {
         /// The events at most.
         limit: usize,
     },
+    /// A prepared command, on its invocation: no job is known until node S2 starts it, in
+    /// the order of arrival. Its final envelope is the answer when it comes in time; at the
+    /// deadline, `pending`, with the job once it started, without one before.
+    Prepared(PreparedWait),
+}
+
+/// What node S2 tells the caller waiting for a prepared command, read without a lock: the
+/// job once started, or that the call ended without one. Shared by the call and the wait
+/// only; the last of the two to go frees it, off every frame.
+#[derive(Clone, Debug)]
+pub struct PreparedWait(std::sync::Arc<PreparedWaitWords>);
+
+/// The words of a wait on a prepared command.
+#[derive(Debug, Default)]
+pub struct PreparedWaitWords {
+    /// The wake word of its job (`wake_of`), 0 before it starts.
+    job: AtomicU64,
+    /// The call ended: its final envelope is out.
+    over: AtomicBool,
+}
+
+impl PartialEq for PreparedWait {
+    /// One wait is itself only.
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for PreparedWait {}
+
+impl PreparedWait {
+    /// A wait whose job has not started.
+    pub(crate) fn new() -> Self {
+        Self(std::sync::Arc::default())
+    }
+
+    /// Its job started: the wait follows it. Told before the job can run.
+    pub(crate) fn started(&self, job: JobId) {
+        self.0.job.store(wake_of(job).0, Ordering::Release);
+    }
+
+    /// The call ended; its final envelope goes out after this.
+    pub(crate) fn finished(&self) {
+        self.0.over.store(true, Ordering::Release);
+    }
+
+    /// The job, once started.
+    fn job(&self) -> Option<JobId> {
+        match self.0.job.load(Ordering::Acquire) {
+            0 => None,
+            word => job_of(StorageWake(word)),
+        }
+    }
+
+    /// Whether the call ended.
+    fn is_over(&self) -> bool {
+        self.0.over.load(Ordering::Acquire)
+    }
 }
 
 /// What `job.status` reads of a job.
@@ -811,25 +869,6 @@ impl Registry {
         }
     }
 
-    /// Starts the job of a call in the place taken for it before (the place a waiting caller
-    /// of a prepared command waits on); refused, the place goes back free.
-    pub(crate) fn start_job_in(
-        &self,
-        envelope: &mut Envelope,
-        decl: &'static CommandDecl,
-        place: ReservedPlace,
-    ) {
-        // Refused, the envelope says why; the state given back has nothing to keep.
-        let _given_back = self.launch_reserved(envelope, decl, place, (0, Vec::new()));
-    }
-
-    /// Whether `id` names a place taken and not yet started: a job about to be.
-    pub(crate) fn job_reserved(&self, id: JobId) -> bool {
-        self.jobs
-            .slot(id)
-            .is_some_and(|slot| slot.state.load(Ordering::Acquire) == RESERVED)
-    }
-
     /// Takes the place of a job before it starts, hidden until then: refused when nothing
     /// runs jobs or the table is full (`busy`).
     pub(crate) fn reserve_job(&self) -> Result<ReservedPlace, CommandError> {
@@ -898,6 +937,18 @@ impl Registry {
         job_envelope.stamp = None;
         // Only a prepared command runs its job in a dry run: its storage refuses every change.
         job_envelope.dry_run = decl.prepare.is_some() && job_envelope.dry_run;
+        if decl.prepare.is_some() {
+            // What its preparation warned of goes with its final answer too.
+            job_envelope.warnings = envelope.warnings.clone();
+            // A caller waiting on the invocation follows the job from now, before it can run.
+            if let Some(wait) = job_envelope
+                .prepared
+                .as_ref()
+                .and_then(|prepared| prepared.wait.as_ref())
+            {
+                wait.started(id);
+            }
+        }
         let mut storage = Box::new(StorageLog::new(wake_of(id)));
         storage.reads_only = job_envelope.dry_run;
         let task = JobTask {
@@ -2482,13 +2533,10 @@ impl Registry {
             let late = now >= waiting.deadline_ns;
             match &waiting.on {
                 WaitOn::Job { job, report } => {
-                    // A report waits for the result kept, not only for the end. A place taken
-                    // and not yet started (a prepared command waiting for node S2) is a job to
-                    // come: not over.
-                    let over = !self.job_reserved(*job)
-                        && self.job_info(*job).is_none_or(|info| {
-                            info.state.is_over() && (!*report || self.has_job_outcome(*job))
-                        });
+                    // A report waits for the result kept, not only for the end.
+                    let over = self.job_info(*job).is_none_or(|info| {
+                        info.state.is_over() && (!*report || self.has_job_outcome(*job))
+                    });
                     if over && !report {
                         // The final envelope of the job is the one answer.
                         return false;
@@ -2508,6 +2556,27 @@ impl Registry {
                     if *report {
                         envelope.result = Some(Box::new(self.job_report(*job)));
                     }
+                    answered.push(envelope);
+                    false
+                }
+                WaitOn::Prepared(wait) => {
+                    if wait.is_over() {
+                        // Its final envelope is the one answer.
+                        return false;
+                    }
+                    let job = wait.job();
+                    let job_over = job.is_some_and(|job| {
+                        self.job_info(job).is_none_or(|info| info.state.is_over())
+                    });
+                    if job_over {
+                        return false;
+                    }
+                    if !late {
+                        return true;
+                    }
+                    // `pending`, with its job only once one started.
+                    let mut envelope = answer(waiting.invocation, Status::Pending);
+                    envelope.job = job;
                     answered.push(envelope);
                     false
                 }

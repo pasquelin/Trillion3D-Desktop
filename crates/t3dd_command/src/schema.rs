@@ -13,6 +13,8 @@ use t3dd_reflect::{
     FieldDesc, FieldFlags, NumericRange, TypeDesc, TypeKind, ValueKind, ValueToSerde,
 };
 
+use crate::decl::CommandDecl;
+
 /// The dialect of the schemas.
 pub const SCHEMA_DIALECT: &str = "https://json-schema.org/draft/2020-12/schema";
 
@@ -46,24 +48,34 @@ pub fn schema_of(desc: &'static TypeDesc, style: SchemaStyle) -> Value {
     schema
 }
 
-/// The schema of the arguments `desc`: that of `schema_of`, with the `default` of each field
-/// that has one, read from the value a call starts from (a field it does not give keeps its
-/// value there). A result has no default: it is not read from a call.
-pub fn args_schema_of(desc: &'static TypeDesc, style: SchemaStyle) -> Value {
-    let mut schema = schema_of(desc, style);
-    if let Some(make) = desc.default_value
+/// The schema of the arguments of `decl`: that of `schema_of`, its nested arguments as
+/// objects, and the `default` of each field that has one, read from the value a call starts
+/// from (a field it does not give keeps its value there). A field a call must give (its
+/// starting value is refused by its own bounds) has none, and no `default` contradicts the
+/// schema it is written in. A result has no default: it is not read from a call.
+pub fn args_schema_of(decl: &'static CommandDecl, style: SchemaStyle) -> Value {
+    let mut schema = schema_of(decl.args, style);
+    crate::batch::nested_args_in_schema(decl, &mut schema);
+    if let Some(make) = decl.args.default_value
         && let Ok(starting) = serde_json::to_value(ValueToSerde(make().as_ref()))
     {
-        write_defaults(&mut schema, &starting, 0);
+        write_defaults(decl, &mut schema, &starting, &mut Vec::new());
     }
     schema
 }
 
 /// Writes, on each property of `schema`, the `default` its field takes from `starting`, the
-/// value written the way a call reads it; within the properties that are objects in turn. A
-/// field whose starting value is absent (`null`: an optional value with none) has none.
-fn write_defaults(schema: &mut Value, starting: &Value, depth: usize) {
-    if depth > SCHEMA_DEPTH_MAX {
+/// value written the way a call reads it; within the properties that are objects in turn.
+/// `path`: the names from the arguments to `schema`. A field whose starting value is absent
+/// (`null`: an optional value with none), of another type than its schema says, or refused
+/// by the reader of the gate when given alone (a field a call must give), has none.
+fn write_defaults(
+    decl: &'static CommandDecl,
+    schema: &mut Value,
+    starting: &Value,
+    path: &mut Vec<String>,
+) {
+    if path.len() > SCHEMA_DEPTH_MAX {
         return;
     }
     let (Some(properties), Value::Object(values)) = (
@@ -76,11 +88,41 @@ fn write_defaults(schema: &mut Value, starting: &Value, depth: usize) {
         let Some(value) = values.get(name).filter(|value| !value.is_null()) else {
             continue;
         };
-        write_defaults(property, value, depth + 1);
-        if let Value::Object(map) = property {
+        path.push(name.clone());
+        write_defaults(decl, property, value, path);
+        if of_its_type(property, value)
+            && read_alone(decl, path, value)
+            && let Value::Object(map) = property
+        {
             map.insert("default".to_owned(), value.clone());
         }
+        path.pop();
     }
+}
+
+/// Whether `value` is of the JSON type `schema` says, when it says one.
+fn of_its_type(schema: &Value, value: &Value) -> bool {
+    match schema.get("type").and_then(Value::as_str) {
+        Some("string") => value.is_string(),
+        Some("integer") => value.is_i64() || value.is_u64(),
+        Some("number") => value.is_number(),
+        Some("boolean") => value.is_boolean(),
+        Some("array") => value.is_array(),
+        Some("object") => value.is_object(),
+        _ => true,
+    }
+}
+
+/// Whether the reader of the gate takes `value` for the field at `path`, given alone: the
+/// same bounds, lengths and patterns as a call, by the one reader.
+fn read_alone(decl: &'static CommandDecl, path: &[String], value: &Value) -> bool {
+    let mut call = value.clone();
+    for name in path.iter().rev() {
+        let mut map = Map::new();
+        map.insert(name.clone(), call);
+        call = Value::Object(map);
+    }
+    crate::gate::read_args(decl, &call.to_string()).is_ok()
 }
 
 /// The text fields of a result type that carry neither `FieldFlags::UNTRUSTED` nor
@@ -845,6 +887,9 @@ mod tests {
         inner: Limit,
         /// A structure within.
         nested: WrappedLimit,
+        /// A key a call must give: its starting value is refused by its own bounds.
+        #[reflect(length(1..=16))]
+        key: String,
     }
 
     impl Default for Defaults {
@@ -858,8 +903,78 @@ mod tests {
                 nested: WrappedLimit {
                     limit: Limit(Some(200)),
                 },
+                key: String::new(),
             }
         }
+    }
+
+    fn read_defaults(
+        _args: &dyn t3dd_reflect::Reflect,
+        _out: &mut dyn t3dd_reflect::Reflect,
+        _ctx: &mut crate::context::ObserveCtx<'_>,
+    ) -> crate::decl::HandlerResult {
+        Ok(crate::decl::Applied::Done)
+    }
+
+    /// A command that takes `Defaults`.
+    static DEFAULTS_READ: CommandDecl = CommandDecl::new(
+        "test.defaults.read",
+        "Read the defaults.",
+        <Defaults as t3dd_reflect::Reflected>::TYPE_DESC,
+        <Defaults as t3dd_reflect::Reflected>::TYPE_DESC,
+        crate::decl::Entry::Observe(read_defaults),
+    );
+
+    /// Every `default` of `schema`, with the schema it is written in, at any depth.
+    fn defaults_in<'s>(schema: &'s Value, out: &mut Vec<(&'s Value, &'s Value)>) {
+        match schema {
+            Value::Object(map) => {
+                if let Some(default) = map.get("default") {
+                    out.push((schema, default));
+                }
+                for inner in map.values() {
+                    defaults_in(inner, out);
+                }
+            }
+            Value::Array(items) => {
+                for inner in items {
+                    defaults_in(inner, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether `value` passes `schema`, written alone.
+    fn passes(schema: &Value, value: &Value) -> bool {
+        let mut alone = schema.clone();
+        if let Value::Object(map) = &mut alone {
+            map.remove("default");
+        }
+        jsonschema::validator_for(&alone).is_ok_and(|validator| validator.is_valid(value))
+    }
+
+    #[test]
+    fn every_default_of_the_catalogue_passes_its_own_schema()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let registry = crate::tests::registry()?;
+        let mut checked = 0;
+        for decl in registry.decls() {
+            let described: Value = serde_json::from_slice(registry.describe(decl.name)?)?;
+            let mut found = Vec::new();
+            defaults_in(&described["input_schema"], &mut found);
+            for (schema, default) in found {
+                assert!(passes(schema, default), "{}: {schema}", decl.name);
+                checked += 1;
+            }
+        }
+        assert!(checked > 0);
+        // A field a call must give has none: the name `command.call` calls.
+        let call: Value = serde_json::from_slice(registry.describe("command.call")?)?;
+        let properties = &call["input_schema"]["properties"];
+        assert!(properties["name"].get("default").is_none(), "{call}");
+        assert!(properties["args"].get("default").is_none(), "{call}");
+        Ok(())
     }
 
     #[test]
@@ -875,8 +990,10 @@ mod tests {
     #[test]
     fn every_field_with_a_default_writes_it() {
         let desc = <Defaults as t3dd_reflect::Reflected>::TYPE_DESC;
-        let schema = args_schema_of(desc, SchemaStyle { texts: false });
+        let schema = args_schema_of(&DEFAULTS_READ, SchemaStyle { texts: false });
         let properties = &schema["properties"];
+        // A field a call must give has none.
+        assert!(properties["key"].get("default").is_none(), "{schema}");
         assert_eq!(properties["count"]["default"], 3, "{schema}");
         assert_eq!(
             properties["seed"]["default"],
@@ -892,10 +1009,18 @@ mod tests {
         );
         // Without a value at the start, no default.
         assert!(properties["limit"].get("default").is_none(), "{schema}");
-        // Each default is a value the schema accepts and the reader reads.
-        let validator = jsonschema::validator_for(&schema).map_err(|error| error.to_string());
-        let starting = serde_json::to_value(ValueToSerde(&Defaults::default())).unwrap_or_default();
-        assert!(validator.is_ok_and(|validator| validator.is_valid(&starting)));
+        // Each default is a value its own schema accepts, and the reader reads the whole.
+        let mut found = Vec::new();
+        defaults_in(&schema, &mut found);
+        assert!(found.len() >= 5, "{schema}");
+        for (property, default) in found {
+            assert!(passes(property, default), "{property}");
+        }
+        let mut starting =
+            serde_json::to_value(ValueToSerde(&Defaults::default())).unwrap_or_default();
+        if let Value::Object(map) = &mut starting {
+            map.remove("key");
+        }
         assert!(reads(desc, &starting.to_string()));
     }
 

@@ -872,7 +872,11 @@ fn apply_job_end(
         again: false,
     };
     let outcome = apply(args.as_ref(), result.as_mut(), &mut ctx);
-    let undo = ctx.undo;
+    // The step a slice recorded is said whatever comes after: a later slice, an error, the
+    // failure of the job (as a boundary of a track keeps it).
+    if ctx.undo.is_some() {
+        envelope.undo = ctx.undo;
+    }
     envelope.warnings = warnings;
     envelope.args = Some(args);
     envelope.result = Some(result);
@@ -884,13 +888,8 @@ fn apply_job_end(
         .is_some_and(|prepared| prepared.outcome != crate::jobs::JobState::Finished);
     let ran = match outcome {
         Ok(crate::decl::JobStep::Continue) => return Ran::Again,
-        Ok(crate::decl::JobStep::Done) if job_failed => {
-            // The step it recorded is said: the failure of the job stays.
-            envelope.undo = undo;
-            Ran::Over
-        }
+        Ok(crate::decl::JobStep::Done) if job_failed => Ran::Over,
         Ok(crate::decl::JobStep::Done) => {
-            envelope.undo = undo;
             finish(envelope, Ok(crate::decl::Applied::Done));
             Ran::Over
         }
@@ -1457,8 +1456,7 @@ struct ServicePass<'w> {
 impl ServicePass<'_> {
     /// A call done at this pass goes out: `command.applied` says its rank at S2 (the record
     /// of the global commands is the service lot's, `frame-L3`), then the outbound queue. A
-    /// finished call lets go of what it held; the `pending` of a job whose caller waits for
-    /// its final answer is not sent.
+    /// finished call lets go of what it held and tells the wait of its caller.
     fn out(&mut self, mut envelope: Box<Envelope>) {
         self.applied(&envelope);
         if envelope.status != Status::Pending {
@@ -1640,21 +1638,18 @@ impl ServicePass<'_> {
         state: Box<dyn core::any::Any + Send>,
     ) {
         let registry = self.registry;
-        let mut place = None;
+        let mut waited = false;
         if let Some(prepared) = envelope.prepared.as_mut() {
             prepared.handed = Some(state);
-            place = prepared.place.take();
+            // A caller waits on the invocation for the final answer.
+            waited = prepared.wait.is_some();
             // The real call starts a job: its plan says so, whatever the job writes.
             if let Some(plan) = prepared.plan.as_deref_mut() {
                 plan.starts_job = true;
             }
         }
-        // A place taken at the gate: a caller waits on it for the final answer.
-        let waited = place.is_some();
-        match place {
-            Some(place) => registry.start_job_in(&mut envelope, decl, place),
-            None => registry.start_job(&mut envelope, decl, 0),
-        }
+        // Its place taken now, in the order of arrival at S2.
+        registry.start_job(&mut envelope, decl, 0);
         if envelope.status != Status::Failed {
             if waited {
                 // The end of the job gives the answer its caller waits for: no `pending`.

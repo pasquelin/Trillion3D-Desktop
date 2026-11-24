@@ -371,11 +371,15 @@ struct ToolSlot {
     prepares: Vec<i64>,
     /// The slices of the end applied in several, played so far.
     slices: u32,
+    /// The count of the states `gi.save_as` hands on, dropped: one per host test.
+    witnesses: &'static core::sync::atomic::AtomicUsize,
 }
 
 /// The value whose end applied goes in two slices, the first filling the global queue as
-/// jobs ending on their threads would.
+/// jobs ending on their threads would; its first slice records a step.
 const SLICED: i64 = 50;
+/// The value whose preparation warns.
+const WARNS: i64 = 8;
 /// The value whose job fails and whose end applied records a step anyway.
 const FAILS_WITH_A_STEP: i64 = -2;
 /// The value whose job writes, then fails.
@@ -410,6 +414,9 @@ fn gi_write_prepare(
         .value;
     if value == 0 {
         return Ok(Prepared::Answered(Applied::Unchanged));
+    }
+    if value == WARNS {
+        ctx.site().warn(codes::DUPLICATE);
     }
     let dry_run = ctx.site().dry_run();
     let taken = ctx.with_module_state::<ToolSlot, _>(|slot| {
@@ -502,6 +509,14 @@ fn gi_write_apply(
                     break;
                 }
             }
+            // A step recorded by the first slice: said by the answer after the last.
+            ctx.pushed(UndoRef {
+                document: DocumentId::from_raw(t3dd_base::RawHandle::new(
+                    0,
+                    core::num::NonZeroU32::MIN,
+                )),
+                step: crate::ids::StepNumber(2),
+            });
             return Ok(JobStep::Continue);
         }
     }
@@ -606,10 +621,15 @@ static WITNESSES_DROPPED: core::sync::atomic::AtomicUsize = core::sync::atomic::
 fn gi_keep_prepare(
     _raw: &dyn Reflect,
     _out: &mut dyn Reflect,
-    _ctx: &mut ControlCtx<'_>,
+    ctx: &mut ControlCtx<'_>,
 ) -> Result<Prepared, CommandError> {
-    Ok(Prepared::Job(Box::new(Witness(&WITNESSES_DROPPED))))
+    let witnesses = ctx.with_module_state::<ToolSlot, _>(|slot| slot.witnesses)?;
+    Ok(Prepared::Job(Box::new(Witness(witnesses))))
 }
+
+/// How many states handed on by `gi.save_as` were dropped, in the host without a runner.
+static WITNESSES_DROPPED_UNSTARTED: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
 
 fn gi_keep(
     _raw: &dyn Reflect,
@@ -654,14 +674,26 @@ struct Prepared3 {
 
 impl Prepared3 {
     fn new() -> Result<Self, Box<dyn std::error::Error>> {
+        Self::with(&settings(), true, &WITNESSES_DROPPED)
+    }
+
+    /// A host with these settings, a runner of jobs or none, and the counter of the states
+    /// `gi.save_as` hands on.
+    fn with(
+        settings: &crate::settings::CommandSettingsValues,
+        runs_jobs: bool,
+        witnesses: &'static core::sync::atomic::AtomicUsize,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let storage = std::sync::Arc::new(MemoryStorage::new());
         let shared = SharedStorage(std::sync::Arc::clone(&storage));
-        let registry = registry_with(&settings(), host(true), |builder| {
+        let registry = registry_with(settings, host(true), |builder| {
             builder.with_storage(Box::new(shared));
             builder.add_set(&GI_WRITE_SET)
         })?;
         let runner = std::sync::Arc::new(RecordingRunner::default());
-        registry.set_runner(Box::new(SharedRunner(std::sync::Arc::clone(&runner))));
+        if runs_jobs {
+            registry.set_runner(Box::new(SharedRunner(std::sync::Arc::clone(&runner))));
+        }
         let main = Track::open(&registry, MAIN)?;
         let mut lent = TestWorld::new(&main.limits, 16);
         lent.resources.push(Box::new(ToolSlot {
@@ -669,6 +701,7 @@ impl Prepared3 {
             poses: Vec::new(),
             prepares: Vec::new(),
             slices: 0,
+            witnesses,
         }));
         let mut source = interface();
         source.set_grants(crate::endpoint::Grants::interface().grant_all());
@@ -1153,5 +1186,149 @@ fn dry_run_job_writes_no_file() -> Outcome {
     // Nothing written, by `replace_files` nor by hand; the end applied knew the dry run.
     assert_eq!(host.storage.snapshot(), before);
     assert_eq!(host.slot()?, (Some(7), vec![(9, JobState::Finished, true)]));
+    Ok(())
+}
+
+/// Settings with `change` made.
+fn settings_with(
+    change: impl FnOnce(&mut crate::settings::CommandSettingsValues),
+) -> crate::settings::CommandSettingsValues {
+    let mut values = settings();
+    change(&mut values);
+    values
+}
+
+#[test]
+fn deadline_before_the_job_starts_names_no_job() -> Outcome {
+    let mut host = Prepared3::new()?;
+    // The tool is held: the next call waits at S2, its job not started.
+    host.save(1, false)?;
+    let request = CallRequest::json("gi.save", "{\"value\":2}").wait(1);
+    let call = queued(host.registry.call(&mut host.source, request))?;
+    host.lot();
+    assert_eq!(host.registry.later.len(), 1);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let answered = host.registry.service_waits(&mut host.source);
+    let pending = answer_of(&answered, call)?;
+    assert_eq!(pending.status, Status::Pending);
+    // No number of a job that does not exist: `job.status` and `job.cancel` are never fooled.
+    assert_eq!(pending.job, None, "{pending:?}");
+    Ok(())
+}
+
+#[test]
+fn refused_at_the_gate_leaves_no_wait() -> Outcome {
+    let mut host = Prepared3::with(
+        &settings_with(|values| {
+            values.inbound_capacity = 1;
+            values.max_waiting_calls = 1;
+        }),
+        true,
+        &WITNESSES_DROPPED,
+    )?;
+    // The queue of the main track is full: the waiting call is refused at once.
+    host.save(1, false)?;
+    let request = CallRequest::json("gi.save", "{\"value\":2}").wait(60_000);
+    let refused = host
+        .registry
+        .call(&mut host.source, request)
+        .ready()
+        .ok_or("refused at once")?;
+    assert_eq!(refused.error_code(), Some(codes::BUSY));
+    assert!(host.source.waits.is_empty(), "{:?}", host.source.waits);
+    // Its place among the waits is free for the next call that waits.
+    host.lot();
+    let request = CallRequest::json("gi.save", "{\"value\":3}").wait(60_000);
+    queued(host.registry.call(&mut host.source, request))?;
+    assert_eq!(host.source.waits.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn oldest_call_takes_the_last_place_of_job() -> Outcome {
+    let mut host = Prepared3::with(
+        &settings_with(|values| values.job_max_running = 1),
+        true,
+        &WITNESSES_DROPPED,
+    )?;
+    // One place of job: the call that came first takes it at S2, whether the later one
+    // waits or not.
+    let first = host.save(1, false)?;
+    let request = CallRequest::json("gi.save", "{\"value\":2}").wait(60_000);
+    let second = queued(host.registry.call(&mut host.source, request))?;
+    host.lot();
+    let out = drain(&host.registry);
+    let started = answer_of(&out, first)?;
+    assert_eq!(started.status, Status::Pending, "{started:?}");
+    assert!(started.job.is_some());
+    assert!(answer_of(&out, second).is_err());
+    assert_eq!(host.registry.later.len(), 1);
+    // Then the second, once the first gave the tool and its place back.
+    host.runner.run_once(&host.registry);
+    host.lot();
+    host.runner.run_once(&host.registry);
+    host.lot();
+    assert_eq!(
+        answer_of(&drain(&host.registry), second)?.status,
+        Status::Done
+    );
+    Ok(())
+}
+
+#[test]
+fn preparation_warnings_reach_the_final_answer() -> Outcome {
+    let mut host = Prepared3::new()?;
+    let args = format!("{{\"value\":{WARNS}}}");
+    let request = CallRequest::json("gi.save", &args).wait(60_000);
+    let call = queued(host.registry.call(&mut host.source, request))?;
+    host.lot();
+    host.runner.run_once(&host.registry);
+    host.lot();
+    let out = drain(&host.registry);
+    let done = answer_of(&out, call)?;
+    assert_eq!(done.status, Status::Done);
+    assert!(
+        done.warnings.codes().contains(&codes::DUPLICATE),
+        "{:?}",
+        done.warnings
+    );
+    Ok(())
+}
+
+#[test]
+fn handed_state_released_when_the_job_cannot_start() -> Outcome {
+    // No runner of jobs: the job of `gi.save_as` cannot start, and it has no end applied.
+    let mut host = Prepared3::with(&settings(), false, &WITNESSES_DROPPED_UNSTARTED)?;
+    let before = WITNESSES_DROPPED_UNSTARTED.load(core::sync::atomic::Ordering::SeqCst);
+    let call = queued(
+        host.registry
+            .call(&mut host.source, CallRequest::json("gi.save_as", "{}")),
+    )?;
+    host.lot();
+    // Answered and not yet read: what the preparation handed on is gone already.
+    assert_eq!(
+        WITNESSES_DROPPED_UNSTARTED.load(core::sync::atomic::Ordering::SeqCst),
+        before + 1
+    );
+    assert_eq!(
+        answer_of(&drain(&host.registry), call)?.status,
+        Status::Failed
+    );
+    Ok(())
+}
+
+#[test]
+fn step_of_a_first_slice_is_said_by_the_answer() -> Outcome {
+    let mut host = Prepared3::new()?;
+    let call = host.save(SLICED, false)?;
+    host.lot();
+    drain(&host.registry);
+    host.runner.run_once(&host.registry);
+    host.lot();
+    host.lot();
+    let out = drain(&host.registry);
+    let done = answer_of(&out, call)?;
+    assert_eq!(done.status, Status::Done);
+    assert!(done.undo.is_some(), "{done:?}");
     Ok(())
 }
