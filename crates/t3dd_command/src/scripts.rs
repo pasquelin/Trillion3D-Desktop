@@ -7,7 +7,7 @@ use core::sync::atomic::Ordering;
 use std::sync::Mutex;
 
 use t3dd_base::TickIndex;
-use t3dd_reflect::{FieldFlags, NumericRange, Reflect, value_as, value_as_mut};
+use t3dd_reflect::{Reflect, value_as};
 
 use crate::codes;
 use crate::context::{JobCtx, ObserveCtx, PersistCtx};
@@ -19,7 +19,6 @@ use crate::gate::MAIN_TRACK;
 use crate::ids::JobId;
 use crate::persist::{self, StoragePath};
 use crate::record::{Script, ScriptLine, ScriptRun};
-use crate::reflected::{reflected_choice, reflected_struct};
 use crate::registry::Registry;
 use crate::settings::LiveSettings;
 
@@ -132,48 +131,57 @@ impl Registry {
     }
 }
 
-reflected_choice! {
-    /// When the calls of a replayed script are given.
-    pub enum ScriptTiming = "script.timing" {
-        /// At their recorded step, counted from the start of the replay.
-        Recorded = "recorded",
-        /// Each as soon as the one before answered.
-        Asap = "asap",
-    }
+/// When the calls of a replayed script are given.
+#[crate::command_args]
+#[reflect(name = "script.timing", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ScriptTiming {
+    /// At their recorded step, counted from the start of the replay.
+    #[default]
+    Recorded,
+    /// Each as soon as the one before answered.
+    Asap,
 }
 
-reflected_struct! {
-    /// The arguments of `script.run`.
-    pub struct ScriptRunArgs = "script.run_args" {
-        /// The script, `t3dd.script.v1`; or empty, and `path` names it.
-        pub script: String,
-        /// A logical path `root:relative` of the script, when `script` is empty.
-        pub path: String [.with_length(0, 4096).with_flags(FieldFlags::PATH)],
-        /// Stop at the first failed call; `script.stop_on_error` when absent.
-        pub stop_on_error: Option<bool>,
-        /// When the calls are given.
-        pub timing: ScriptTiming,
-    }
+/// The arguments of `script.run`.
+#[crate::command_args]
+#[reflect(name = "script.run_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ScriptRunArgs {
+    /// The script, `t3dd.script.v1`; or empty, and `path` names it.
+    pub script: String,
+    /// A logical path `root:relative` of the script, when `script` is empty.
+    #[reflect(length(0..=4096), path)]
+    pub path: String,
+    /// Stop at the first failed call; `script.stop_on_error` when absent.
+    pub stop_on_error: Option<bool>,
+    /// When the calls are given.
+    pub timing: ScriptTiming,
 }
 
-reflected_struct! {
-    /// What a replay did.
-    pub struct ScriptReport = "script.report" {
-        /// `done`, or `stopped` at a failure.
-        pub status: String [.with_flags(FieldFlags::TRUSTED)],
-        /// The code that stopped it.
-        pub stopped: String [.with_flags(FieldFlags::TRUSTED)],
-        /// The envelope of each call, JSON, in the order they answered: at most
-        /// `command.list_limit_max`, the answer stays bounded.
-        pub lines: Vec<String> [.with_flags(FieldFlags::UNTRUSTED)],
-        /// The envelopes past that bound: counted, not given.
-        pub lines_dropped: u64 [.with_range(crate::commands::COUNTER_RANGE)],
-        /// The calls whose result differs from the one expected.
-        pub differs: u32,
-        /// The checkpoints met: the fingerprint of the world is checked by the host that
-        /// drives a replay, not by a job.
-        pub unchecked_checkpoints: u32,
-    }
+/// What a replay did.
+#[crate::command_result]
+#[reflect(name = "script.report", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ScriptReport {
+    /// `done`, or `stopped` at a failure.
+    #[reflect(trusted)]
+    pub status: String,
+    /// The code that stopped it.
+    #[reflect(trusted)]
+    pub stopped: String,
+    /// The envelope of each call, JSON, in the order they answered: at most
+    /// `command.list_limit_max`, the answer stays bounded.
+    #[reflect(untrusted)]
+    pub lines: Vec<String>,
+    /// The envelopes past that bound: counted, not given.
+    #[reflect(range(0..=crate::commands::COUNTER_MAX))]
+    pub lines_dropped: u64,
+    /// The calls whose result differs from the one expected.
+    pub differs: u32,
+    /// The checkpoints met: the fingerprint of the world is checked by the host that
+    /// drives a replay, not by a job.
+    pub unchecked_checkpoints: u32,
 }
 
 /// What the job of `script.run` keeps between its steps.
@@ -226,10 +234,9 @@ fn replay_grants(
 /// the grants of the caller; a script named by a path is checked line by line when it runs.
 pub(crate) fn check_script(
     registry: &Registry,
-    raw: &dyn Reflect,
+    args: &ScriptRunArgs,
     grants: Grants,
 ) -> Result<bool, CommandError> {
-    let args = value_as::<ScriptRunArgs>(raw).ok_or_else(crate::gate::internal)?;
     if args.script.is_empty() {
         if args.path.is_empty() {
             return Err(built(
@@ -256,11 +263,10 @@ pub(crate) fn check_script(
 
 /// `script.run`: one step of the replay.
 pub(crate) fn script_run(
-    raw: &dyn Reflect,
-    out: &mut dyn Reflect,
+    args: &ScriptRunArgs,
+    out: &mut ScriptReport,
     ctx: &mut JobCtx<'_>,
 ) -> Result<JobStep, CommandError> {
-    let args = value_as::<ScriptRunArgs>(raw).ok_or_else(crate::gate::internal)?;
     let registry = ctx.registry;
     let job = ctx.job();
     let caller = ctx.caller_grants();
@@ -357,48 +363,57 @@ pub(crate) fn script_run(
         differs: state.run.differs(),
         unchecked_checkpoints: state.unchecked,
     };
-    *value_as_mut::<ScriptReport>(out).ok_or_else(crate::gate::internal)? = report;
+    *out = report;
     Ok(JobStep::Done)
 }
 
-reflected_struct! {
-    /// The arguments of `session.export_script`.
-    pub struct ExportArgs = "session.export_args" {
-        /// The track; the main one when absent.
-        pub track: Option<u32> [.with_range(NumericRange::Unsigned { min: 0, max: 65_535 })],
-        /// The first step exported, included.
-        pub from: Option<u64> [.with_range(crate::commands::COUNTER_RANGE)],
-        /// The last step exported, included.
-        pub to: Option<u64> [.with_range(crate::commands::COUNTER_RANGE)],
-        /// A logical path `root:relative` to write the script to; given back when absent.
-        pub path: Option<String> [.with_length(1, 4096).with_flags(FieldFlags::PATH)],
-    }
+/// The arguments of `session.export_script`.
+#[crate::command_args]
+#[reflect(name = "session.export_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ExportArgs {
+    /// The track; the main one when absent.
+    #[reflect(range(0..=65_535))]
+    pub track: Option<u32>,
+    /// The first step exported, included.
+    #[reflect(range(0..=crate::commands::COUNTER_MAX))]
+    pub from: Option<u64>,
+    /// The last step exported, included.
+    #[reflect(range(0..=crate::commands::COUNTER_MAX))]
+    pub to: Option<u64>,
+    /// A logical path `root:relative` to write the script to; given back when absent.
+    #[reflect(length(1..=4096), path)]
+    pub path: Option<String>,
 }
 
-reflected_struct! {
-    /// A script exported.
-    pub struct ExportResult = "session.export_result" {
-        /// The script, `t3dd.script.v1`, when no path was given.
-        pub script: String [.with_flags(FieldFlags::UNTRUSTED)],
-        /// The path written.
-        pub path: String [.with_flags(FieldFlags::UNTRUSTED)],
-        /// The job that writes it.
-        pub job: String [.with_flags(FieldFlags::TRUSTED)],
-        /// The calls the ring of the record lost in the range exported: the script may miss
-        /// them (`session.calls_capacity` keeps more). At most: the ring keeps no trace of
-        /// the source of a call it lost, so the calls of other sources count too.
-        pub lost_calls: u64 [.with_range(crate::commands::COUNTER_RANGE)],
-    }
+/// A script exported.
+#[crate::command_result]
+#[reflect(name = "session.export_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ExportResult {
+    /// The script, `t3dd.script.v1`, when no path was given.
+    #[reflect(untrusted)]
+    pub script: String,
+    /// The path written.
+    #[reflect(untrusted)]
+    pub path: String,
+    /// The job that writes it.
+    #[reflect(trusted)]
+    pub job: String,
+    /// The calls the ring of the record lost in the range exported: the script may miss
+    /// them (`session.calls_capacity` keeps more). At most: the ring keeps no trace of
+    /// the source of a call it lost, so the calls of other sources count too.
+    #[reflect(range(0..=crate::commands::COUNTER_MAX))]
+    pub lost_calls: u64,
 }
 
 /// The check of the scopes of `session.export_script`: `observe`, and `persist` with a
 /// path.
 pub(crate) fn check_export(
     registry: &Registry,
-    raw: &dyn Reflect,
+    args: &ExportArgs,
     grants: Grants,
 ) -> Result<bool, CommandError> {
-    let args = value_as::<ExportArgs>(raw).ok_or_else(crate::gate::internal)?;
     let confirm = registry.admit_class(crate::decl::Effect::Observe, grants)?;
     if args.path.is_some() {
         return Ok(confirm | registry.admit_class(crate::decl::Effect::Persist, grants)?);
@@ -409,15 +424,11 @@ pub(crate) fn check_export(
 /// `session.export_script`: on the caller's thread, which holds the journal of its
 /// arguments; a path is written by a job.
 pub(crate) fn export_script(
-    raw: &dyn Reflect,
-    out: &mut dyn Reflect,
+    args: &ExportArgs,
+    result: &mut ExportResult,
     ctx: &mut ObserveCtx<'_>,
 ) -> HandlerResult {
-    let args = value_as::<ExportArgs>(raw).ok_or_else(crate::gate::internal)?;
-    let track = args
-        .track
-        .and_then(|track| u16::try_from(track).ok())
-        .map_or(MAIN_TRACK, t3dd_base::TrackId::from_raw);
+    let track = crate::commands::track_of(args.track);
     let registry = ctx.site.registry;
     let source = ctx.site.source.as_deref_mut().ok_or_else(|| {
         built(
@@ -427,7 +438,6 @@ pub(crate) fn export_script(
     })?;
     let seed = (registry.host.session_seed, 0);
     let (script, lost) = registry.export_script(source, track, seed, (args.from, args.to))?;
-    let result = value_as_mut::<ExportResult>(out).ok_or_else(crate::gate::internal)?;
     result.lost_calls = lost;
     let Some(path) = &args.path else {
         result.script = script.to_text();
@@ -455,14 +465,16 @@ pub(crate) fn export_script(
     Ok(Applied::Pending)
 }
 
-reflected_struct! {
-    /// A text to write.
-    pub struct WriteTextArgs = "session.write_text_args" {
-        /// The logical path.
-        pub path: String [.with_flags(FieldFlags::PATH)],
-        /// The text.
-        pub text: String,
-    }
+/// A text to write.
+#[crate::command_args]
+#[reflect(name = "session.write_text_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WriteTextArgs {
+    /// The logical path.
+    #[reflect(path)]
+    pub path: String,
+    /// The text.
+    pub text: String,
 }
 
 /// The write of an exported script: a `persist` job, not in the catalogue.

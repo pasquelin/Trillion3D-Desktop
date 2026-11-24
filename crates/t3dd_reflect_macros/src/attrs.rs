@@ -14,12 +14,25 @@ use crate::pattern::{PatternError, pattern_is_supported};
 const ATTRIBUTE: &str = "reflect";
 
 /// A bound of `range(a..=b)`, as written.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum Bound {
     /// An integer, its sign applied.
     Int(i128),
     /// A finite float, its sign applied.
     Float(f64),
+    /// The path of a constant of a number type, a minus sign before it or not: checked at
+    /// compile time, where its value is known (ecs.md amendment 19).
+    Named { path: syn::Path, negative: bool },
+}
+
+/// A bound of `length(a..=b)`, as written: a whole number, or the path of a constant `u32`,
+/// checked at compile time (ecs.md amendment 19).
+#[derive(Clone)]
+pub(crate) enum LengthBound {
+    /// A whole number.
+    Count(u32),
+    /// The path of a constant.
+    Named(syn::Path),
 }
 
 /// The forms of display of `editor(display = "…")`, and the word of each.
@@ -141,7 +154,7 @@ pub(crate) struct FieldAttrs {
     pub(crate) skip: bool,
     pub(crate) default: Option<FieldDefault>,
     pub(crate) range: Option<(Bound, Bound)>,
-    pub(crate) length: Option<(u32, u32)>,
+    pub(crate) length: Option<(LengthBound, LengthBound)>,
     pub(crate) pattern: Option<LitStr>,
     pub(crate) unit: Option<LitStr>,
     pub(crate) color_space: Option<LitStr>,
@@ -251,9 +264,19 @@ fn names_list(meta: &ParseNestedMeta) -> syn::Result<Vec<LitStr>> {
     Ok(names.into_iter().collect())
 }
 
-/// Reads one bound: an integer or a float, a minus sign before it or not.
+/// Reads one bound: an integer, a float, or the path of a constant, a minus sign before it or
+/// not.
 fn bound(input: ParseStream) -> syn::Result<Bound> {
     let negative = input.parse::<Option<Token![-]>>()?.is_some();
+    if !input.peek(LitFloat) && !input.peek(LitInt) {
+        let path = input.call(syn::Path::parse_mod_style).map_err(|error| {
+            syn::Error::new(
+                error.span(),
+                "a bound is a number, or the path of a constant of a number type",
+            )
+        })?;
+        return Ok(Bound::Named { path, negative });
+    }
     if input.peek(LitFloat) {
         let float: LitFloat = input.parse()?;
         let value: f64 = float.base10_parse()?;
@@ -277,14 +300,30 @@ fn range_value(meta: &ParseNestedMeta) -> syn::Result<(Bound, Bound)> {
     Ok((min, max))
 }
 
-/// Reads `(a..=b)` of lengths.
-fn length_value(meta: &ParseNestedMeta) -> syn::Result<(u32, u32)> {
+/// Reads one bound of a length: a whole number, or the path of a constant `u32`.
+fn length_bound(input: ParseStream) -> syn::Result<LengthBound> {
+    if input.peek(LitInt) {
+        return Ok(LengthBound::Count(input.parse::<LitInt>()?.base10_parse()?));
+    }
+    let path = input.call(syn::Path::parse_mod_style).map_err(|error| {
+        syn::Error::new(
+            error.span(),
+            "a bound of a length is a whole number, or the path of a constant `u32`",
+        )
+    })?;
+    Ok(LengthBound::Named(path))
+}
+
+/// Reads `(a..=b)` of lengths. Two numbers are checked here; a named bound at compile time.
+fn length_value(meta: &ParseNestedMeta) -> syn::Result<(LengthBound, LengthBound)> {
     let content;
     syn::parenthesized!(content in meta.input);
-    let min: u32 = content.parse::<LitInt>()?.base10_parse()?;
+    let min = length_bound(&content)?;
     content.parse::<Token![..=]>()?;
-    let max: u32 = content.parse::<LitInt>()?.base10_parse()?;
-    if min > max {
+    let max = length_bound(&content)?;
+    if let (LengthBound::Count(min), LengthBound::Count(max)) = (&min, &max)
+        && min > max
+    {
         return Err(meta.error("the least length is above the greatest"));
     }
     Ok((min, max))

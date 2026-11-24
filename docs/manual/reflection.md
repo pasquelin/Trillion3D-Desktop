@@ -70,6 +70,10 @@ Beside `name`, `version` and `alias(…)`, the type takes:
 | `default = expr`, `default` | the starting value of the field (see below) |
 | `editor(title, category, group, order, display, hidden, multi_edit)` | how the editor shows it |
 
+A bound of `range` or `length` is a number, or the name of a constant (`range(0..=COUNT_MAX)`;
+for a length, a constant `u32`): a bound shared by several fields is written once, and
+checked when the crate compiles, like a number written.
+
 `display` is one of `color`, `angle`, `length`, `slider`, `hidden`. References to entities,
 links and stable identities are never edited across several selected objects.
 

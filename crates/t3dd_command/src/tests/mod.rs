@@ -24,7 +24,7 @@ use t3dd_base::{
     HostKind, HostProfile, HostSet, KnownModule, ModuleName, Nanos, PlayerId, Rate, RationalTime,
     Rounding, SessionSeed, TickIndex, TrackId,
 };
-use t3dd_reflect::{FieldFlags, NumericRange, Reflect, Reflected, value_as, value_as_mut};
+use t3dd_reflect::{Reflect, Reflected, value_as, value_as_mut};
 
 use crate::boundary::{BoundaryInput, BoundaryReads, BoundaryReport, TrackCommands};
 use crate::context::{
@@ -44,7 +44,6 @@ use crate::history::{
 use crate::ids::{DocumentId, Revision};
 use crate::jobs::{BackgroundRunner, JobPoll, JobTask};
 use crate::play::{PlayLimits, PlayerTable, TimeBase, TimeBaseName};
-use crate::reflected::{reflected_choice, reflected_struct};
 use crate::registry::{HostFacts, Registry, RegistryBuilder, ShippedOutput};
 use crate::settings::{BoundaryBudget, CommandSettingsValues};
 
@@ -120,72 +119,87 @@ fn world_of(world: &mut dyn WorldAccess) -> Result<&mut TestWorld, CommandError>
         .ok_or_else(crate::gate::internal)
 }
 
-reflected_struct! {
-    /// A value to set.
-    pub struct ValueArgs = "demo.value_args" {
-        /// The value.
-        pub value: i64 [.with_range(NumericRange::Signed { min: -1_000_000, max: 1_000_000 })],
-    }
+/// A value to set.
+#[crate::command_args]
+#[reflect(name = "demo.value_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ValueArgs {
+    /// The value.
+    #[reflect(range(-1_000_000..=1_000_000))]
+    pub value: i64,
 }
 
-reflected_struct! {
-    /// A value read.
-    pub struct ValueResult = "demo.value_result" {
-        /// The value.
-        pub value: i64 [.with_range(NumericRange::Signed { min: -1_000_000, max: 1_000_000 })],
-    }
+/// A value read.
+#[crate::command_result]
+#[reflect(name = "demo.value_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ValueResult {
+    /// The value.
+    #[reflect(range(-1_000_000..=1_000_000))]
+    pub value: i64,
 }
 
-reflected_struct! {
-    /// A move of a player.
-    pub struct MoveArgs = "demo.move_args" {
-        /// The step of the move.
-        pub dx: i32 [.with_range(NumericRange::Signed { min: -100, max: 100 })],
-    }
+/// A move of a player.
+#[crate::command_args]
+#[reflect(name = "demo.move_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MoveArgs {
+    /// The step of the move.
+    #[reflect(range(-100..=100))]
+    pub dx: i32,
 }
 
-reflected_struct! {
-    /// Two integers of 64 bits.
-    pub struct WideArgs = "demo.wide_args" {
-        /// Any value.
-        pub seed: u64,
-        /// A value bounded under 2⁵³.
-        pub small: u64 [.with_range(NumericRange::Unsigned { min: 0, max: 1 << 53 })],
-    }
+/// Two integers of 64 bits.
+#[crate::command_args]
+#[reflect(name = "demo.wide_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WideArgs {
+    /// Any value.
+    pub seed: u64,
+    /// A value bounded under 2⁵³.
+    #[reflect(range(0..=crate::commands::COUNTER_MAX))]
+    pub small: u64,
 }
 
-reflected_struct! {
-    /// A text read from data.
-    pub struct NameResult = "demo.name_result" {
-        /// A name of an object of a document.
-        pub name: String [.with_flags(FieldFlags::UNTRUSTED)],
-        /// The command that answers.
-        pub command: String [.with_flags(FieldFlags::TRUSTED)],
-    }
+/// A text read from data.
+#[crate::command_result]
+#[reflect(name = "demo.name_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NameResult {
+    /// A name of an object of a document.
+    #[reflect(untrusted)]
+    pub name: String,
+    /// The command that answers.
+    #[reflect(trusted)]
+    pub command: String,
 }
 
-reflected_choice! {
-    /// The phase of a gesture.
-    pub enum GesturePhase = "demo.gesture_phase" {
-        /// Opens it.
-        Begin = "begin",
-        /// Feeds it.
-        Update = "update",
-        /// Closes it.
-        End = "end",
-    }
+/// The phase of a gesture.
+#[crate::command_args]
+#[reflect(name = "demo.gesture_phase", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum GesturePhase {
+    /// Opens it.
+    #[default]
+    Begin,
+    /// Feeds it.
+    Update,
+    /// Closes it.
+    End,
 }
 
-reflected_struct! {
-    /// An edit of a document of test.
-    pub struct EditArgs = "demo.edit_args" {
-        /// The document.
-        pub document: String,
-        /// The value.
-        pub value: i64 [.with_range(NumericRange::Signed { min: -1_000_000, max: 1_000_000 })],
-        /// The phase of the gesture.
-        pub phase: GesturePhase,
-    }
+/// An edit of a document of test.
+#[crate::command_args]
+#[reflect(name = "demo.edit_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EditArgs {
+    /// The document.
+    pub document: String,
+    /// The value.
+    #[reflect(range(-1_000_000..=1_000_000))]
+    pub value: i64,
+    /// The phase of the gesture.
+    pub phase: GesturePhase,
 }
 
 /// A document of test: a value, a revision.

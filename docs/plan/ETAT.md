@@ -508,16 +508,23 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
       réutilisable sans allocation, `#[reflect(crate = "…")]`) : **fusionné** (`2ca57588`) après
       deux tours et la conformité (`ecs.md` amendement 18) ; la dernière correction (`super` après
       un `self` en tête du chemin) relue par l'agent qui conduit ;
-    - en écriture depuis la fusion de `commandes-L1` : `commandes-L2` (macro des commandes ; tour 1
-      fait, en correction), `reglages-L3` (fichiers de réglages ; ajoute `t3dd_command`, `toml_edit`, `zmij` à son
+    - `commandes-L2` (macros `#[command_set]`, `#[command_args]`, `#[command_result]`,
+      `#[event_topic]` ; les 44 commandes du socle déclarées par la macro, identiques au
+      caractère près ; grammaire en `const fn` ; `phase` d'un geste vérifiée ; bornes de la
+      réflexion nommées par une constante) : **fusionné** (`aaa2c421`) après trois tours, la
+      conformité et la relecture de ses corrections (`commandes.md` amendements 20 à 23,
+      `ecs.md` amendement 19) ; `reglages-L4` peut partir ;
+    - en écriture depuis la fusion de `commandes-L1` : `reglages-L3` (fichiers de réglages ; ajoute `t3dd_command`, `toml_edit`, `zmij` à son
       manifeste, DEC-234) ; `ordonnanceur-L3` (graphe ; `ordonnanceur.md` amendement 12) ;
     - `ordonnanceur-L2` (noyau d'exécution) : **fusionné** (`c11bfd30`) après trois tours et huit
       passages de conformité ; protocole de recherche et de sommeil écrit une fois
       (`ordonnanceur.md` amendements 9 à 11), modèle loom fidèle, un scénario ciblé par mécanisme ;
       la dernière correction (une barrière à l'armement d'une échéance) relue par l'agent qui
       conduit ; `ordonnanceur-L3` (graphe) en écriture, `ordonnanceur-L4` attend `commandes-L1` ;
-    - `scene-L2` (document, identités, index) : trois tours faits (`scene.md` amendements 10 à
-      12), corrections du tour 3 en cours, puis conformité ;
+    - `scene-L2` (document, identités, clés d'ordre, index, retrait et remise sans perte, index
+      inverse des références) : **fusionné** (`0553921f`) après trois tours, une conformité, trois
+      tours sur ses corrections et une conformité finale (`scene.md` amendements 10 à 13, le 13 en
+      24 points ; `ecs.md` amendement 19 point 2) ; `scene-L3` (compositions) en écriture ;
   - `core-L8-fix` : **fusionné** (`614e9d39`) après trois tours et la conformité. Le test
     `a_creation_of_the_same_game_running_is_refused` est rendu déterministe (sous macOS, un
     programme lancé au même instant héritait un moment du fichier verrou fermé sans être
