@@ -6,9 +6,9 @@
 //! `t3dd.result.v1` around the result schema; both are the schemas of the catalogue, moved,
 //! only their `$schema` dropped where they nest, so the manual says what the gate reads. Its
 //! tags are its domain, its class of effect and its module (`core` for a command of the
-//! foundation or of the tool, as in OpenAPI). Its template is the first the endpoints offer for it: `sse` for the command that streams, then
-//! `http`, then `cli`. Every template names, in `allowed_communication_protocols` (UTCP 1.1),
-//! exactly the protocols the manual uses.
+//! foundation or of the tool, as in OpenAPI). Its template is the first the endpoints offer
+//! for it: `sse` for the command that streams, then `http`, then `cli`. Every template names,
+//! in `allowed_communication_protocols` (UTCP 1.1), exactly the protocols the manual uses.
 //!
 //! What the reference client does with arguments shapes two inputs. Its `cli` protocol
 //! passes each argument to the shell as the text of the value (a map becomes the text of a

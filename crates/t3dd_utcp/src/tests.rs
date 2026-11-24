@@ -76,6 +76,11 @@ fn manual(bytes: &[u8], endpoints: &UtcpEndpoints) -> Result<Value, Box<dyn std:
     )?)
 }
 
+/// The manual of the two commands with `endpoints`.
+fn manual_of(endpoints: &UtcpEndpoints) -> Result<Value, Box<dyn std::error::Error>> {
+    manual(&two_commands(), endpoints)
+}
+
 /// The type of the template of each tool, in order.
 fn template_types(manual: &Value) -> Vec<&str> {
     manual["tools"]
@@ -97,10 +102,7 @@ fn placeholder_names_the_args_field() {
 
 #[test]
 fn manual_declares_its_versions() -> Outcome {
-    let manual = manual(
-        &two_commands(),
-        &UtcpEndpoints::new(asked(&[Template::Cli])),
-    )?;
+    let manual = manual_of(&UtcpEndpoints::new(asked(&[Template::Cli])))?;
     assert_eq!(manual["utcp_version"], UTCP_VERSION);
     assert_eq!(manual["manual_version"], "1.0.0");
     assert_eq!(
@@ -149,7 +151,7 @@ fn cli_alone_without_http() -> Outcome {
 #[test]
 fn http_when_on_and_asked() -> Outcome {
     let endpoints = UtcpEndpoints::new(asked(&[Template::Cli, Template::Http])).with_http(http()?);
-    let manual = manual(&two_commands(), &endpoints)?;
+    let manual = manual_of(&endpoints)?;
     assert_eq!(template_types(&manual), ["http", "http"]);
     let call = &manual["tools"][1]["tool_call_template"];
     assert_eq!(
@@ -192,11 +194,6 @@ fn sse_only_for_the_streamed_command() -> Outcome {
     let endpoints = UtcpEndpoints::new(asked(&[Template::Cli, Template::Sse])).with_http(http()?);
     assert_eq!(template_types(&manual_of(&endpoints)?), ["sse", "cli"]);
     Ok(())
-}
-
-/// The manual of the two commands with `endpoints`.
-fn manual_of(endpoints: &UtcpEndpoints) -> Result<Value, Box<dyn std::error::Error>> {
-    manual(&two_commands(), endpoints)
 }
 
 #[test]

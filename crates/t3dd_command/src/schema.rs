@@ -614,20 +614,6 @@ mod tests {
         );
     }
 
-    /// Whether `schema` holds `$schema` anywhere below its root.
-    fn nests_dialect(schema: &Value) -> bool {
-        let below = |value: &Value| match value {
-            Value::Object(map) => map.contains_key("$schema") || nests_dialect(value),
-            Value::Array(_) => nests_dialect(value),
-            _ => false,
-        };
-        match schema {
-            Value::Object(map) => map.values().any(below),
-            Value::Array(items) => items.iter().any(below),
-            _ => false,
-        }
-    }
-
     #[test]
     fn wrapped_values_keep_the_bounds_of_their_field() {
         let schema = schema_of(
@@ -689,7 +675,11 @@ mod tests {
         assert_eq!(result["$schema"], SCHEMA_DIALECT);
         let envelope = envelope_schema(result);
         assert_eq!(envelope["$schema"], SCHEMA_DIALECT);
-        assert!(!nests_dialect(&envelope), "{envelope}");
+        // The result schema, the only one the envelope nests; every other nesting is checked
+        // over the whole OpenAPI document (tests/catalog.rs).
+        let nested = &envelope["properties"]["result"]["anyOf"][0];
+        assert_eq!(nested["properties"]["seed"]["type"], "string", "{envelope}");
+        assert!(nested.get("$schema").is_none(), "{envelope}");
         assert!(nested_schema(envelope).get("$schema").is_none());
     }
 
