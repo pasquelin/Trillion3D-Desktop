@@ -3792,6 +3792,8 @@ crate partagée, et la règle 7 de `prep-scene-formats` l'a retenue. Rien d'autr
 | 15 | code ajouté au §9 : `scene.order_anchor_invalid`, pour un `after` vivant qui n'est pas enfant du `parent` donné (au lieu de `scene.object_stale`, réservé à un objet retiré) | §4, §9 |
 | 16 | précise le point 11 (DEC-080) : dans l'index inverse, chaque liste est liée dans les deux sens et chaque maillon connaît sa cible ; les maillons d'une même valeur sont enchaînés, et une table (objet, type) donne le premier : oublier une valeur coûte le nombre de ses références, jamais la longueur de la liste d'une cible ni un parcours par réflexion | §6 |
 | 17 | précise les points 13 et 15 : `set_order` refuse une clé qui ne se range pas entre les voisins de l'objet, et une copie refuse s'il n'y a pas de place pour ses clés à l'endroit donné, toutes deux avec `scene.order_anchor_invalid` (rien n'est changé, aucune identité n'est tirée) ; déplacer un objet juste après lui-même ne fait rien | §4, §9 |
+| 18 | précise le point 7 : une marque par texte partagé — nom (`SHARED_NAME`), clé d'ordre (`SHARED_ORDER`), annexes (`SHARED_TEXTS`) —, posée seulement sur ce qu'une copie partage vraiment, levée dès que l'objet écrit un texte neuf à cette place, et par le compactage ; seul un texte encore marqué ne compte pas comme place morte | §6 |
+| 19 | précise le point 16 (DEC-080, mémoire) : un maillon de l'index inverse désigne sa cible par un numéro `u32` de case de tête, pas par l'identité (`u128`) ; la tête de la chaîne d'une valeur vit dans le lien de l'objet quand c'est possible, sinon dans une table : un maillon tient en 24 octets au plus | §6 |
 
 ## 16. Validation
 
