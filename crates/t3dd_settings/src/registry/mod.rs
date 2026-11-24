@@ -267,7 +267,9 @@ pub struct SettingsRegistry {
     pub(crate) pending: Vec<Pending>,
     // The work of a batch, kept from one to the next.
     pub(crate) work: BinaryHeap<Work>,
-    pub(crate) touched: Vec<(SettingKey, Ctx)>,
+    /// The values the pass changed, to publish: an entry empties when its value moves after a
+    /// context born in the pass.
+    pub(crate) touched: Vec<Option<(SettingKey, Ctx)>>,
     pub(crate) spare_deltas: Vec<TrackDelta>,
     pub(crate) spare_versions: Vec<Vec<TrackDelta>>,
     pub(crate) version: u64,
@@ -312,6 +314,17 @@ impl SettingsRegistry {
             .binary_search_by_key(&address, |(held, _)| *held)
             .ok()?;
         self.set_addresses.get(at).map(|(_, rank)| *rank)
+    }
+
+    /// The kind the registry froze for `key`: what a check of the declarations reads (C-9).
+    pub fn kind(&self, key: SettingKey) -> Option<SettingKind> {
+        self.info(key).map(|info| info.kind)
+    }
+
+    /// The descriptor of the field of `key`, by the reflection: its bounds, its length, its
+    /// unit and its description.
+    pub fn field_desc(&self, key: SettingKey) -> Option<&'static FieldDesc> {
+        self.info(key).map(|info| info.leaf)
     }
 
     /// The count of settings.

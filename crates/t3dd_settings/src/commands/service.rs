@@ -73,6 +73,11 @@ pub struct SettingsService {
     users: Vec<UserSave>,
     /// The profiles the registry posed itself, taken from it at the end of each entry.
     posed: Vec<UserProfileId>,
+    /// The values that began or ended to wait, taken from the registry at the end of each
+    /// entry.
+    waits: Vec<(crate::index::SettingKey, bool, crate::decl::ReloadTarget)>,
+    /// The sets the last pass changed, as S3 took them: the output of the pass is emptied.
+    changed_sets: Vec<usize>,
     /// The events of the pass besides `setting.changed`, emitted with it at its close.
     events: Vec<(TopicId, Words)>,
     listened: Listened,
@@ -94,6 +99,8 @@ impl SettingsService {
             saves,
             users: Vec::new(),
             posed: Vec::new(),
+            waits: Vec::new(),
+            changed_sets: Vec::new(),
             events: Vec::new(),
             listened: Listened::default(),
             now: Nanos(0),
@@ -155,14 +162,15 @@ impl SettingsService {
         self.batch.give_back_version(version);
     }
 
-    /// Node S1: applies the entries that wait and the facts whose wait is over, in a pass
-    /// opened for them. Their answers are in `replies`.
+    /// Node S1: applies the entries that wait, the facts whose wait is over and the values an
+    /// authority imposed or released, in a pass opened for them. Their answers are in
+    /// `replies`.
     pub fn apply_waiting(&mut self) {
         let due = self
             .registry
             .next_fact_due()
             .is_some_and(|due| due <= self.now);
-        if self.batch.entries.is_empty() && !due {
+        if self.batch.entries.is_empty() && !due && !self.registry.has_imposed_work() {
             return;
         }
         self.open_pass();
@@ -179,7 +187,8 @@ impl SettingsService {
     }
 
     /// Node S2: applies the entry of a command in the pass and answers it at once. A write of
-    /// the user source marks the file of its profile to write.
+    /// the user source marks the file of its profile to write, even when the value stays: the
+    /// entry is new.
     pub fn apply(&mut self, invocation: u64, entry: SettingsEntry) -> ReplyOutcome {
         self.open_pass();
         let user = user_target(&entry);
@@ -201,14 +210,9 @@ impl SettingsService {
         let outcome = self.registry.apply_entry(invocation, entry, &mut self.out);
         match &outcome {
             ReplyOutcome::Written(Ok(written))
-                if written.status == WriteStatus::Done && !written.dry_run =>
+                if matches!(written.status, WriteStatus::Done | WriteStatus::Unchanged)
+                    && !written.dry_run =>
             {
-                if let Some(target) = written.pending {
-                    self.note(
-                        self.listened.pending,
-                        pending_words(Some(written.key), PendingState::Waiting, target, 1),
-                    );
-                }
                 if let Some(profiles) = user {
                     self.mark_users(profiles);
                 }
@@ -222,7 +226,7 @@ impl SettingsService {
                 if let Some(target) = reload {
                     self.note(
                         self.listened.pending,
-                        pending_words(None, PendingState::Applied, target, *applied),
+                        pending_words(None, PendingState::Ended, target, *applied),
                     );
                 }
             }
@@ -240,6 +244,7 @@ impl SettingsService {
             _ => {}
         }
         self.take_posed();
+        self.take_waits();
         outcome
     }
 
@@ -253,6 +258,7 @@ impl SettingsService {
         self.open = false;
         let version = self.registry.close_pass(&mut self.out);
         self.take_posed();
+        self.take_waits();
         if let Some(topic) = self.listened.changed {
             for event in &self.out.events {
                 let track = match event.target {
@@ -279,10 +285,12 @@ impl SettingsService {
         &self.out.replies
     }
 
-    /// Node S3: the ranks of the sets whose common values the pass changed: the modules'
-    /// `settings_changed`.
+    /// Node S3: the ranks of the sets whose common values the last pass changed: the modules'
+    /// `settings_changed`. Taken once: the next call gives nothing until a pass changes a set.
     pub fn take_changed_sets(&mut self) -> &[usize] {
-        &self.out.changed_sets
+        self.changed_sets.clear();
+        core::mem::swap(&mut self.changed_sets, &mut self.out.changed_sets);
+        &self.changed_sets
     }
 
     /// Node S5, off the step: frees what the passes released.
@@ -290,9 +298,12 @@ impl SettingsService {
         self.out.free_released();
     }
 
-    /// When the service next has work without any entry: a fact that settles, a file of the
-    /// player to write.
+    /// When the service next has work without any entry: values an authority imposed or
+    /// released (now), a fact that settles, a file of the player to write.
     pub fn next_due(&self) -> Option<Nanos> {
+        if self.registry.has_imposed_work() {
+            return Some(self.now);
+        }
         let save = self
             .users
             .iter()
@@ -309,6 +320,12 @@ impl SettingsService {
     /// written, through the service's own source of calls. A call refused at once is tried
     /// again `setting.user_save_delay_ms` later.
     pub fn start_due_saves(&mut self, commands: &Registry, now: Nanos) {
+        // The wait of a profile removed goes with it.
+        let registry = &self.registry;
+        self.users.retain(|save| {
+            save.profile
+                .is_none_or(|profile| registry.context_of(Address::User(profile)).is_some())
+        });
         let delay = self.save_delay();
         for at in 0..self.users.len() {
             let save = self.users[at];
@@ -366,8 +383,10 @@ impl SettingsService {
     }
 
     /// The write of `profile` ended, made from its values at `generation`: written if nothing
-    /// changed since, due again otherwise; a write that failed leaves it due.
+    /// changed since, due again otherwise; a write that failed is tried again
+    /// `setting.user_save_delay_ms` later.
     pub fn user_saved(&mut self, profile: Option<UserProfileId>, generation: u64, written: bool) {
+        let delay = self.save_delay();
         let Some(at) = self.users.iter().position(|save| save.profile == profile) else {
             return;
         };
@@ -375,6 +394,9 @@ impl SettingsService {
             self.users.swap_remove(at);
         } else if let Some(save) = self.users.get_mut(at) {
             save.writing = false;
+            if !written {
+                save.due = Nanos(self.now.0.saturating_add(delay));
+            }
         }
     }
 
@@ -415,6 +437,22 @@ impl SettingsService {
         while let Some(profile) = self.posed.pop() {
             self.mark_user_changed(Some(profile));
         }
+    }
+
+    /// The values that began or ended to wait: `setting.pending.changed`, once each.
+    fn take_waits(&mut self) {
+        self.registry.take_waits(&mut self.waits);
+        let topic = self.listened.pending;
+        for at in 0..self.waits.len() {
+            let (key, waits, target) = self.waits[at];
+            let state = if waits {
+                PendingState::Waiting
+            } else {
+                PendingState::Ended
+            };
+            self.note(topic, pending_words(Some(key), state, target, 1));
+        }
+        self.waits.clear();
     }
 
     /// Marks the files of `profiles` to write.

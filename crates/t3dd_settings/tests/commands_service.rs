@@ -11,7 +11,7 @@ use t3dd_command::{
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::{
-    SETTING_CHANGED, SettingChangedEvent, SettingsService, TOPICS, declare_sets,
+    EventTarget, SETTING_CHANGED, SettingChangedEvent, SettingsService, TOPICS, declare_sets,
 };
 use t3dd_settings::{
     Address, ClearRequest, ClearWhat, EntryValue, FactSet, FactValue, FactView, FieldBits,
@@ -56,6 +56,18 @@ pub struct DemoSettings {
               origin = "fact: platform.a11y.text_scale", scope = user,
               sources = "platform, user, session", writer = player)]
     pub text_scale: f64,
+
+    /// A speed per world that changes what the simulation computes.
+    #[reflect(range(1..=10), unit = "count(steps)")]
+    #[setting(default = 1, machine = none, origin = "reasoning: a test", scope = track,
+              sources = "project, scene, session", writer = author, simulation)]
+    pub speed: u32,
+
+    /// A title.
+    #[reflect(length(1..=64))]
+    #[setting(default = String::from("demo"), machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = author)]
+    pub title: String,
 }
 
 /// The set of the tests.
@@ -131,7 +143,7 @@ fn key(registry: &SettingsRegistry, name: &str) -> t3dd_settings::SettingKey {
 fn applied(version: &mut SettingsVersion, target: PublishTarget) -> Option<(usize, DemoSettings)> {
     let mut delta = version.take_delta(target)?;
     let mut copy = DemoSettings::default();
-    let mut changed = FieldBits::for_fields(4);
+    let mut changed = FieldBits::for_fields(6);
     for run in 0..delta.set_count() {
         assert!(delta.apply_set(run, &mut copy, &mut changed).is_ok());
     }
@@ -232,6 +244,35 @@ fn pass_equals_batch() {
         .map(|reply| reply.outcome.clone())
         .collect();
     assert_eq!(replies, batch_replies);
+    // What a pass answers, written out: the first write done, the same value unchanged, a
+    // ratio past its bounds refused, a step per world done, nothing to clear, a fact taken.
+    let statuses: Vec<Option<WriteStatus>> = replies
+        .iter()
+        .map(|reply| match reply {
+            ReplyOutcome::Written(Ok(written)) => Some(written.status),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        statuses,
+        [
+            Some(WriteStatus::Done),
+            Some(WriteStatus::Unchanged),
+            None,
+            Some(WriteStatus::Done),
+            None,
+            None
+        ]
+    );
+    assert!(matches!(
+        &replies[2],
+        ReplyOutcome::Written(Err(t3dd_settings::Refusal::OutOfRange { .. }))
+    ));
+    assert!(matches!(
+        &replies[4],
+        ReplyOutcome::Cleared(Ok(cleared)) if cleared.removed == 0
+    ));
+    assert!(matches!(&replies[5], ReplyOutcome::Facts(facts) if facts.applied == 1));
     let (Some(mut from_batch), Some(mut from_pass)) = (from_batch, from_pass) else {
         panic!("both give a version");
     };
@@ -243,9 +284,16 @@ fn pass_equals_batch() {
         .map(|delta| delta.target())
         .collect();
     for target in targets {
+        let by_pass = applied(&mut from_pass, target);
+        assert_eq!(applied(&mut from_batch, target), by_pass);
+        // The world takes the count, its step and the scale the fact gives, nothing else.
+        let Some((len, copy)) = by_pass else {
+            panic!("a buffer for {target:?}");
+        };
+        // The common value of a setting per profile goes to every world's copy too.
         assert_eq!(
-            applied(&mut from_batch, target),
-            applied(&mut from_pass, target)
+            (len, copy.count, copy.steps, copy.text_scale),
+            (3, 11, 5, 2.0)
         );
     }
     assert_eq!(batch_out.changed_sets, pass_out.changed_sets);
@@ -258,10 +306,21 @@ fn pass_allocates_nothing_in_steady_state() {
     registry.track_born(track(1), None, None);
     let settings = CommandSettingsValues::with_rules(None, 1 << 30);
     let commands = command_registry(&settings);
+    let Some(topic) = commands.topic(SETTING_CHANGED.name) else {
+        panic!("setting.changed is registered");
+    };
+    let listener = CallSource::interface(8);
+    if commands.subscribe(listener.id(), &[topic]).is_none() {
+        panic!("a subscription");
+    }
     let compiler = registry.profile_compiler();
     let mut service = SettingsService::new(registry, compiler, CallSource::interface(9));
     let mut entries: Vec<SettingsEntry> = Vec::new();
-    let round = |service: &mut SettingsService, value: u64, entries: &mut Vec<SettingsEntry>| {
+    let mut replies: Vec<ReplyOutcome> = Vec::with_capacity(4);
+    let mut sorter = commands.event_sorter();
+    let mut round = |service: &mut SettingsService,
+                     value: u64,
+                     entries: &mut Vec<SettingsEntry>| {
         entries.push(write(
             demo_ref(0),
             Address::Common,
@@ -277,10 +336,20 @@ fn pass_allocates_nothing_in_steady_state() {
             service.begin_lot(Nanos(value), &commands);
             service.apply_waiting();
             for entry in entries.drain(..) {
-                let _ = service.apply(1, entry);
+                replies.push(service.apply(1, entry));
             }
             version = service.close_pass(&commands);
         });
+        // Every write is done, every round gives a version.
+        assert!(
+            matches!(&replies[0], ReplyOutcome::Written(Ok(written)) if written.status == WriteStatus::Done),
+            "{replies:?}"
+        );
+        assert!(version.is_some());
+        replies.clear();
+        if let Some(sorter) = sorter.as_mut() {
+            commands.sort_events(sorter);
+        }
         if let Some(mut version) = version {
             for raw in 0..2 {
                 if let Some(delta) = version.take_delta(PublishTarget::Track(track(raw))) {
@@ -335,7 +404,7 @@ fn track_born_in_pass_gets_later_changes_only() {
     let Some((old_len, old)) = applied(&mut version, PublishTarget::Track(track(0))) else {
         panic!("the first world has a buffer");
     };
-    assert!(old_len >= 2);
+    assert_eq!(old_len, 2);
     assert_eq!((old.count, old.ratio), (31, 0.75));
     let Some((new_len, new)) = applied(&mut version, PublishTarget::Track(track(1))) else {
         panic!("the world born in the pass has a buffer");
@@ -387,8 +456,26 @@ fn try_write_matches_write() {
             value: EntryValue::Auto,
             ..write_named("demo.count", SettingValue::Empty, Source::Session)
         },
+        // A setting that waits for the files to be read again: the dry run says it waits, and
+        // what runs; then a second value that waits too, then the running one back.
+        write_named(
+            "setting.file_max_depth",
+            SettingValue::Unsigned(64),
+            Source::Session,
+        ),
+        write_named(
+            "setting.file_max_depth",
+            SettingValue::Unsigned(32),
+            Source::Session,
+        ),
+        write_named(
+            "setting.file_max_depth",
+            SettingValue::Unsigned(128),
+            Source::Session,
+        ),
     ];
     let mut out = VersionOut::new();
+    let mut waited = 0;
     for request in requests {
         // A session value above the user's masks what follows: the order of the requests
         // makes the masked case.
@@ -412,6 +499,11 @@ fn try_write_matches_write() {
             tried, dry,
             "the dry run of the task says what try_write says"
         );
+        if let Ok(written) = &written
+            && written.pending.is_some()
+        {
+            waited += 1;
+        }
         match (tried, written) {
             (Ok(tried), Ok(written)) => {
                 assert!(tried.dry_run && tried.version.is_none());
@@ -420,6 +512,9 @@ fn try_write_matches_write() {
                 assert_eq!(tried.position, written.position);
                 assert_eq!(tried.masked_by, written.masked_by);
                 assert_eq!(tried.pending, written.pending);
+                assert_eq!(tried.running, written.running);
+                assert_eq!(tried.module_off, written.module_off);
+                assert_eq!(tried.lost_at_close, written.lost_at_close);
                 assert_eq!(tried.clamped, written.clamped);
             }
             (Err(tried), Err(written)) => assert_eq!(tried, written),
@@ -427,6 +522,7 @@ fn try_write_matches_write() {
         }
     }
     let _ = registry.close_pass(&mut out);
+    assert_eq!(waited, 2, "two writes wait for the files to be read again");
     // A clear tried counts what the clear removes.
     let clear = ClearRequest {
         what: ClearWhat::Prefix(Box::from("demo.")),
@@ -459,12 +555,12 @@ fn alone(registry: &mut SettingsRegistry, entry: SettingsEntry) -> (ReplyOutcome
     (reply, out)
 }
 
-/// Sets `setting.user.follow_platform` in the session, for every profile or at `address`.
-fn follow(registry: &mut SettingsRegistry, on: bool, address: &str) -> VersionOut {
+/// Sets `setting.user.follow_platform` in `source`, for every profile or at `address`.
+fn follow(registry: &mut SettingsRegistry, on: bool, address: &str, source: Source) -> VersionOut {
     let name = format!("setting.user.follow_platform{address}");
     let (reply, out) = alone(
         registry,
-        SettingsEntry::Write(write_named(&name, SettingValue::Bool(on), Source::Session)),
+        SettingsEntry::Write(write_named(&name, SettingValue::Bool(on), source)),
     );
     let ReplyOutcome::Written(written) = reply else {
         panic!("a write");
@@ -483,7 +579,7 @@ fn user_profile_follows_platform_when_asked() {
     let mut registry =
         registry(FactSet::new().with("platform.a11y.text_scale", FactValue::Float(1.5)));
     let scale = key(&registry, "demo.text_scale");
-    follow(&mut registry, true, "");
+    follow(&mut registry, true, "", Source::Session);
     let Ok((_, written)) = registry.user_create(profile("player")) else {
         panic!("the profile is created");
     };
@@ -500,7 +596,7 @@ fn user_profile_follows_platform_when_asked() {
         Some(&SettingValue::Float(2.0))
     );
     // A profile made without following keeps its starting value.
-    follow(&mut registry, false, "");
+    follow(&mut registry, false, "", Source::Session);
     let Ok((_, written)) = registry.user_create(profile("guest")) else {
         panic!("the profile is created");
     };
@@ -517,15 +613,16 @@ fn follow_platform_off_poses_current_values() {
     let mut registry =
         registry(FactSet::new().with("platform.a11y.text_scale", FactValue::Float(1.25)));
     let scale = key(&registry, "demo.text_scale");
-    follow(&mut registry, true, "");
+    follow(&mut registry, true, "", Source::User);
     assert!(registry.user_create(profile("player")).is_ok());
     let person = Address::User(profile("player"));
     assert_eq!(
         registry.position(scale, person).map(|at| at.source()),
         Some(Source::Declared)
     );
-    // Off for this profile: its value of the moment is posed in it, nothing changes.
-    let out = follow(&mut registry, false, "@user:player");
+    // Off for this profile, by the person: its value of the moment is posed in it, nothing
+    // changes.
+    let out = follow(&mut registry, false, "@user:player", Source::User);
     assert_eq!(
         registry.effective(scale, person),
         Some(&SettingValue::Float(1.25))
@@ -546,7 +643,7 @@ fn follow_platform_off_poses_current_values() {
         Some(&SettingValue::Float(1.25))
     );
     // Back to on: nothing is removed, the entries are the person's choices.
-    follow(&mut registry, true, "@user:player");
+    follow(&mut registry, true, "@user:player", Source::User);
     alone(&mut registry, platform(2.5));
     assert_eq!(
         registry.effective(scale, person),
@@ -628,6 +725,7 @@ fn service_emits_changes_and_keeps_player_files_to_write() {
         events.iter().any(|event| event.key == scale
             && event.source == Source::User
             && event.invocation == 7
+            && event.target == Some(EventTarget::of(PublishTarget::User(profile("player"))))
             && event.new == Some(SettingValue::Float(2.0))),
         "{events:?}"
     );
@@ -763,19 +861,19 @@ fn service_writes_a_profile_the_registry_posed() {
     let commands = command_registry(&settings);
     let mut registry =
         registry(FactSet::new().with("platform.a11y.text_scale", FactValue::Float(1.5)));
-    follow(&mut registry, true, "");
+    follow(&mut registry, true, "", Source::User);
     assert!(registry.user_create(profile("player")).is_ok());
     let compiler = registry.profile_compiler();
     let mut service = SettingsService::new(registry, compiler, CallSource::interface(5));
     service.begin_lot(Nanos(10), &commands);
-    // Turning the following off poses the values of the moment: the profile's file is to
-    // be written, though the write named the session.
+    // The person turns the following off: the values of the moment are posed, the profile's
+    // file is to be written.
     let _ = service.apply(
         1,
         SettingsEntry::Write(write_named(
             "setting.user.follow_platform@user:player",
             SettingValue::Bool(false),
-            Source::Session,
+            Source::User,
         )),
     );
     let _ = service.close_pass(&commands);
@@ -787,4 +885,670 @@ fn service_writes_a_profile_the_registry_posed() {
         "{:?}",
         service.user_saves()
     );
+}
+
+/// A service over `registry`, with a registry of commands where every topic of the domain has
+/// a subscriber.
+fn service_of(registry: SettingsRegistry) -> (SettingsService, Registry) {
+    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
+    let commands = command_registry(&settings);
+    let listener = CallSource::interface(2);
+    let topics: Vec<_> = TOPICS
+        .iter()
+        .filter_map(|topic| commands.topic(topic.name))
+        .collect();
+    if commands.subscribe(listener.id(), &topics).is_none() {
+        panic!("a subscription");
+    }
+    let compiler = registry.profile_compiler();
+    (
+        SettingsService::new(registry, compiler, CallSource::interface(6)),
+        commands,
+    )
+}
+
+/// The words of the events of `topic` emitted since `after`, and the number to read after;
+/// once per registry of commands.
+fn events_of(commands: &Registry, topic: &str, after: u64) -> (Vec<[u64; 6]>, u64) {
+    let Some(topic) = commands.topic(topic) else {
+        panic!("{topic} is registered");
+    };
+    // The one sorter of the registry, taken here: each test reads its events once.
+    let Some(mut sorter) = commands.event_sorter() else {
+        panic!("the sorter of the events, taken once");
+    };
+    commands.sort_events(&mut sorter);
+    let read = commands.read_events(&[topic], after, 64);
+    (
+        read.events.iter().map(|record| record.payload).collect(),
+        read.last,
+    )
+}
+
+/// The values the authority `authority` imposes on the speed.
+fn imposed(
+    registry: &SettingsRegistry,
+    authority: TrackId,
+    speed: u64,
+) -> t3dd_settings::ImposedValues {
+    let mut values = t3dd_settings::ImposedValues::new(authority);
+    values.push(key(registry, "demo.speed"), SettingValue::Unsigned(speed));
+    values
+}
+
+#[test]
+fn imposed_values_reach_the_tracks_without_other_entry() {
+    let mut registry = registry(FactSet::new());
+    registry.track_born(track(0), None, None);
+    registry.track_born(track(1), None, None);
+    let values = imposed(&registry, track(1), 7);
+    let (mut service, commands) = service_of(registry);
+    if let Err(error) =
+        service
+            .registry_mut()
+            .impose(track(0), &values, t3dd_settings::TickIndex(40))
+    {
+        panic!("the values are imposed: {error}");
+    }
+    // The values wait: the service says it has work now.
+    service.begin_lot(Nanos(5), &commands);
+    assert!(service.next_due().is_some_and(|due| due <= Nanos(5)));
+    service.apply_waiting();
+    let Some(mut version) = service.close_pass(&commands) else {
+        panic!("the imposed values go out without any other entry");
+    };
+    let Some(delta) = version.take_delta(PublishTarget::Track(track(0))) else {
+        panic!("the world that does not decide has a buffer");
+    };
+    assert_eq!(delta.at(), Some(t3dd_settings::TickIndex(40)));
+    assert_eq!(
+        delta.value_of_key(demo(), FieldIndex(4), None),
+        Some(&SettingValue::Unsigned(7))
+    );
+    assert!(service.next_due().is_none());
+}
+
+#[test]
+fn imposed_values_keep_their_step_when_imposed_after_the_last_entry() {
+    let mut registry = registry(FactSet::new());
+    registry.track_born(track(0), None, None);
+    registry.track_born(track(1), None, None);
+    let values = imposed(&registry, track(1), 9);
+    let (mut service, commands) = service_of(registry);
+    service.begin_lot(Nanos(5), &commands);
+    let _ = service.apply(
+        1,
+        write(demo_ref(0), Address::Common, SettingValue::Unsigned(12)),
+    );
+    if let Err(error) =
+        service
+            .registry_mut()
+            .impose(track(0), &values, t3dd_settings::TickIndex(77))
+    {
+        panic!("the values are imposed: {error}");
+    }
+    let Some(mut version) = service.close_pass(&commands) else {
+        panic!("a version");
+    };
+    let Some(delta) = version.take_delta(PublishTarget::Track(track(0))) else {
+        panic!("a buffer");
+    };
+    assert_eq!(delta.at(), Some(t3dd_settings::TickIndex(77)));
+    assert_eq!(
+        delta.value_of_key(demo(), FieldIndex(4), None),
+        Some(&SettingValue::Unsigned(9))
+    );
+}
+
+/// A name of a world.
+fn world_name(text: &str) -> NameKey {
+    match NameKey::new(text) {
+        Ok(name) => name,
+        Err(error) => panic!("{text} is a key: {error:?}"),
+    }
+}
+
+#[test]
+fn track_removed_in_pass_keeps_births_right() {
+    let mut registry = registry(FactSet::new());
+    registry.track_born(track(1), Some(world_name("b")), None);
+    let mut out = VersionOut::new();
+    registry.open_pass(Nanos(1), false, &mut out);
+    // A value aimed at B, then A is born, then a common change, then B goes.
+    let _ = registry.apply_entry(
+        1,
+        SettingsEntry::Write(write_named(
+            "demo.steps@b",
+            SettingValue::Unsigned(6),
+            Source::Session,
+        )),
+        &mut out,
+    );
+    registry.track_born(track(2), Some(world_name("a")), None);
+    let _ = registry.apply_entry(
+        2,
+        write(demo_ref(0), Address::Common, SettingValue::Unsigned(50)),
+        &mut out,
+    );
+    registry.track_removed(track(1));
+    let Some(mut version) = registry.close_pass(&mut out) else {
+        panic!("a version");
+    };
+    let Some((len, copy)) = applied(&mut version, PublishTarget::Track(track(2))) else {
+        panic!("the world born in the pass takes the change made after its birth");
+    };
+    assert_eq!((len, copy.count), (1, 50));
+}
+
+/// What a pass that writes the title `times` times, with `worlds` worlds, allocates.
+fn title_writes(worlds: u16, times: usize) -> u64 {
+    let mut registry = registry(FactSet::new());
+    for raw in 0..worlds {
+        registry.track_born(track(raw), None, None);
+    }
+    let mut out = VersionOut::new();
+    let mut texts: Vec<SettingsEntry> = (0..times)
+        .map(|at| {
+            write(
+                demo_ref(5),
+                Address::Common,
+                SettingValue::Text(Box::from(format!("title {at}").as_str())),
+            )
+        })
+        .collect();
+    // The outputs reach their size first.
+    for _ in 0..2 {
+        registry.open_pass(Nanos(1), false, &mut out);
+        let _ = registry.apply_entry(
+            0,
+            write(
+                demo_ref(5),
+                Address::Common,
+                SettingValue::Text(Box::from("warm")),
+            ),
+            &mut out,
+        );
+        let _ = registry.close_pass(&mut out);
+        out.free_released();
+    }
+    let mut version = None;
+    let counted = allocation_counter::measure(|| {
+        registry.open_pass(Nanos(2), false, &mut out);
+        for entry in texts.drain(..) {
+            let _ = registry.apply_entry(1, entry, &mut out);
+        }
+        version = registry.close_pass(&mut out);
+    });
+    assert!(version.is_some());
+    counted.count_total
+}
+
+#[test]
+fn text_written_again_costs_nothing_per_world() {
+    // Each new write of a text costs the same with one world as with four: the copies of the
+    // references are written once, at the end of the pass.
+    let one = title_writes(1, 5) - title_writes(1, 1);
+    let four = title_writes(4, 5) - title_writes(4, 1);
+    assert_eq!(one, four, "one world: {one}, four worlds: {four}");
+}
+
+#[test]
+fn session_follow_off_poses_nothing() {
+    let mut registry =
+        registry(FactSet::new().with("platform.a11y.text_scale", FactValue::Float(1.25)));
+    let scale = key(&registry, "demo.text_scale");
+    follow(&mut registry, true, "", Source::Session);
+    assert!(registry.user_create(profile("player")).is_ok());
+    let person = Address::User(profile("player"));
+    // A session value of `false` (a test, the CI) is no choice of the person: nothing posed.
+    follow(&mut registry, false, "@user:player", Source::Session);
+    assert_eq!(
+        registry.position(scale, person).map(|at| at.source()),
+        Some(Source::Declared)
+    );
+    alone(&mut registry, platform(2.0));
+    assert_eq!(
+        registry.effective(scale, person),
+        Some(&SettingValue::Float(2.0))
+    );
+}
+
+#[test]
+fn follow_off_poses_only_what_followed() {
+    let mut registry =
+        registry(FactSet::new().with("platform.a11y.text_scale", FactValue::Float(1.25)));
+    let scale = key(&registry, "demo.text_scale");
+    follow(&mut registry, true, "", Source::User);
+    assert!(registry.user_create(profile("player")).is_ok());
+    let person = Address::User(profile("player"));
+    // A session value gives the scale for a while: it is not the person's.
+    let (reply, _) = alone(
+        &mut registry,
+        SettingsEntry::Write(write_named(
+            "demo.text_scale",
+            SettingValue::Float(3.0),
+            Source::Session,
+        )),
+    );
+    assert!(matches!(reply, ReplyOutcome::Written(Ok(_))));
+    follow(&mut registry, false, "@user:player", Source::User);
+    // The session goes: the profile poses nothing for the scale, its default comes back.
+    let (reply, _) = alone(
+        &mut registry,
+        SettingsEntry::Clear(ClearRequest {
+            what: ClearWhat::One(SettingTarget::Name(Box::from("demo.text_scale"))),
+            source: Source::Session,
+        }),
+    );
+    assert!(matches!(reply, ReplyOutcome::Cleared(Ok(_))));
+    assert_eq!(
+        registry.effective(scale, person),
+        Some(&SettingValue::Float(1.25))
+    );
+    assert_eq!(
+        registry.position(scale, person).map(|at| at.source()),
+        Some(Source::Declared)
+    );
+}
+
+#[test]
+fn user_write_of_the_default_is_saved() {
+    let mut registry =
+        registry(FactSet::new().with("platform.a11y.text_scale", FactValue::Float(1.5)));
+    registry.user_born(profile("player"), None);
+    let (mut service, commands) = service_of(registry);
+    service.begin_lot(Nanos(3), &commands);
+    // The person chooses exactly the value the platform gives: unchanged, but a choice.
+    let reply = service.apply(
+        1,
+        SettingsEntry::Write(write_named(
+            "demo.text_scale@user:player",
+            SettingValue::Float(1.5),
+            Source::User,
+        )),
+    );
+    assert!(
+        matches!(reply, ReplyOutcome::Written(Ok(ref written)) if written.status == WriteStatus::Unchanged),
+        "{reply:?}"
+    );
+    let _ = service.close_pass(&commands);
+    assert!(
+        service
+            .user_saves()
+            .iter()
+            .any(|save| save.profile == Some(profile("player")))
+    );
+}
+
+#[test]
+fn changed_sets_are_taken_once() {
+    let mut registry = registry(FactSet::new());
+    registry.track_born(track(0), None, None);
+    let (mut service, commands) = service_of(registry);
+    service.begin_lot(Nanos(1), &commands);
+    let _ = service.apply(
+        1,
+        write(demo_ref(0), Address::Common, SettingValue::Unsigned(60)),
+    );
+    let _ = service.close_pass(&commands);
+    assert_eq!(service.take_changed_sets().len(), 1);
+    // A lot without any pass: nothing changed, nothing to take.
+    service.begin_lot(Nanos(2), &commands);
+    service.apply_waiting();
+    let _ = service.close_pass(&commands);
+    assert!(service.take_changed_sets().is_empty());
+}
+
+#[test]
+fn pending_changed_once_and_at_the_end() {
+    let (mut service, commands) = service_of(registry(FactSet::new()));
+    let depth = key(service.registry(), "setting.file_max_depth");
+    let write_depth = |service: &mut SettingsService, depth: u64, now: u64| {
+        service.begin_lot(Nanos(now), &commands);
+        let _ = service.apply(
+            1,
+            SettingsEntry::Write(write_named(
+                "setting.file_max_depth",
+                SettingValue::Unsigned(depth),
+                Source::Session,
+            )),
+        );
+        let _ = service.close_pass(&commands);
+    };
+    write_depth(&mut service, 64, 1);
+    write_depth(&mut service, 32, 2);
+    write_depth(&mut service, 128, 3);
+    let (events, _) = events_of(&commands, "setting.pending.changed", 0);
+    // Once when the value begins to wait, once when the wait ends; nothing for the second
+    // value that waits too.
+    let states: Vec<(u64, u64)> = events.iter().map(|words| (words[0], words[1])).collect();
+    assert_eq!(
+        states,
+        [(u64::from(depth.0), 0), (u64::from(depth.0), 1)],
+        "{events:?}"
+    );
+}
+
+#[test]
+fn failed_save_waits_the_delay() {
+    let mut registry = registry(FactSet::new());
+    registry.user_born(profile("player"), None);
+    let (mut service, commands) = service_of(registry);
+    service.begin_lot(Nanos(0), &commands);
+    service.mark_user_changed(Some(profile("player")));
+    let generation = service.user_generation(Some(profile("player")));
+    // The write fails at a later lot, past the first delay.
+    service.begin_lot(Nanos(600 * 1_000_000), &commands);
+    service.user_saved(Some(profile("player")), generation, false);
+    let [save] = *service.user_saves() else {
+        panic!("still due");
+    };
+    // Tried again `setting.user_save_delay_ms` after the failure, never at once.
+    assert!(!save.writing);
+    assert_eq!(save.due, Nanos(1_100 * 1_000_000));
+}
+
+#[test]
+fn removed_profile_is_not_saved() {
+    let mut registry = registry(FactSet::new());
+    registry.user_born(profile("player"), None);
+    let (mut service, commands) = service_of(registry);
+    service.begin_lot(Nanos(0), &commands);
+    service.mark_user_changed(Some(profile("player")));
+    service.registry_mut().user_removed(profile("player"));
+    service.start_due_saves(&commands, Nanos(u64::MAX));
+    assert!(
+        service.user_saves().is_empty(),
+        "{:?}",
+        service.user_saves()
+    );
+    assert!(service.next_due().is_none());
+}
+
+#[test]
+fn skipped_number_is_never_given_twice() {
+    let mut registry = registry(FactSet::new());
+    let mut out = VersionOut::new();
+    // A write that only waits for a reload: done, numbered, but the pass gives no version.
+    registry.open_pass(Nanos(1), false, &mut out);
+    let ReplyOutcome::Written(Ok(waits)) = registry.apply_entry(
+        1,
+        SettingsEntry::Write(write_named(
+            "setting.file_max_depth",
+            SettingValue::Unsigned(64),
+            Source::Session,
+        )),
+        &mut out,
+    ) else {
+        panic!("the write is done");
+    };
+    assert!(registry.close_pass(&mut out).is_none());
+    let Some(skipped) = waits.version else {
+        panic!("the write announces the number of its pass");
+    };
+    // The next version takes the next number, never the skipped one.
+    registry.open_pass(Nanos(2), false, &mut out);
+    let _ = registry.apply_entry(
+        2,
+        write(demo_ref(0), Address::Common, SettingValue::Unsigned(9)),
+        &mut out,
+    );
+    let Some(version) = registry.close_pass(&mut out) else {
+        panic!("a version");
+    };
+    assert_eq!(version.number(), skipped + 1);
+}
+
+#[test]
+fn queue_capacity_bounds_the_waiting_entries() {
+    let (mut service, _commands) = service_of(registry(FactSet::new()));
+    // `setting.queue_capacity` is 1 024 by default.
+    for at in 0..1_024_u64 {
+        let reloaded = SettingsEntry::Reloaded(t3dd_settings::Reloaded {
+            target: t3dd_settings::ReloadTarget::Host,
+            module: None,
+            track: None,
+        });
+        assert!(service.push(reloaded).is_ok(), "entry {at}");
+    }
+    let one_more = SettingsEntry::Reloaded(t3dd_settings::Reloaded {
+        target: t3dd_settings::ReloadTarget::Host,
+        module: None,
+        track: None,
+    });
+    assert!(service.push(one_more).is_err());
+}
+
+#[test]
+fn s1_applies_facts_and_answers() {
+    let mut registry =
+        registry(FactSet::new().with("platform.a11y.text_scale", FactValue::Float(1.0)));
+    registry.user_born(profile("player"), None);
+    let scale = key(&registry, "demo.text_scale");
+    let (mut service, commands) = service_of(registry);
+    let facts = FactSet::new().with("platform.a11y.text_scale", FactValue::Float(2.5));
+    assert!(service.push(SettingsEntry::Facts(facts)).is_ok());
+    service.begin_lot(Nanos(1), &commands);
+    service.apply_waiting();
+    assert!(matches!(
+        service.replies(),
+        [reply] if matches!(&reply.outcome, ReplyOutcome::Facts(facts) if facts.applied == 1)
+    ));
+    assert!(service.close_pass(&commands).is_some());
+    assert_eq!(
+        service
+            .registry()
+            .effective(scale, Address::User(profile("player"))),
+        Some(&SettingValue::Float(2.5))
+    );
+    let (events, _) = events_of(&commands, "setting.fact.changed", 0);
+    assert_eq!(events.len(), 1);
+    assert_eq!((events[0][0], events[0][1]), (1, 0));
+}
+
+#[test]
+fn a_fact_that_settles_is_due() {
+    // A fact that gives means back waits `setting.fact_settle_ms` (2 s) before it applies.
+    let registry = registry(FactSet::new().with("cpu.available_total", FactValue::Unsigned(4)));
+    let (mut service, commands) = service_of(registry);
+    let more = FactSet::new().with("cpu.available_total", FactValue::Unsigned(8));
+    assert!(service.push(SettingsEntry::Facts(more)).is_ok());
+    service.begin_lot(Nanos(1_000), &commands);
+    service.apply_waiting();
+    let _ = service.close_pass(&commands);
+    assert_eq!(service.next_due(), Some(Nanos(1_000 + 2_000 * 1_000_000)));
+}
+
+#[test]
+fn player_file_waits_its_delay_and_its_generation() {
+    let mut registry = registry(FactSet::new());
+    registry.user_born(profile("player"), None);
+    let (mut service, commands) = service_of(registry);
+    let delay = 500 * 1_000_000;
+    service.begin_lot(Nanos(0), &commands);
+    service.mark_user_changed(Some(profile("player")));
+    // A change later starts the delay again.
+    service.begin_lot(Nanos(100), &commands);
+    service.mark_user_changed(Some(profile("player")));
+    let [save] = *service.user_saves() else {
+        panic!("one file");
+    };
+    assert_eq!(save.due, Nanos(100 + delay));
+    let copied = service.user_generation(Some(profile("player")));
+    // A write made from an older copy leaves the file due.
+    service.mark_user_changed(Some(profile("player")));
+    service.user_saved(Some(profile("player")), copied, true);
+    assert_eq!(service.user_saves().len(), 1);
+    // A write runs: no second one starts for the same profile.
+    service.start_due_saves(&commands, Nanos(u64::MAX));
+    let [save] = *service.user_saves() else {
+        panic!("one file");
+    };
+    assert!(
+        !save.writing,
+        "the command is absent here: refused, tried again later"
+    );
+}
+
+#[test]
+fn file_topic_says_what_was_read() {
+    use t3dd_settings::{
+        FileLayer, FileOrigin, ParsedSettingsFile, SourceSnapshot, prepare_source,
+    };
+
+    let registry = registry(FactSet::new());
+    let index = registry.decl_index().clone();
+    let (mut service, commands) = service_of(registry);
+    let content = t3dd_collections::ContentHash::of(b"project");
+    let mut parsed = ParsedSettingsFile::new(FileOrigin {
+        layer: FileLayer::Project,
+        path: Box::from("settings/project.toml"),
+        content,
+    });
+    parsed.push_value(
+        &index,
+        "demo.count",
+        EntryValue::Value(SettingValue::Unsigned(33)),
+        t3dd_settings::FilePosition { line: 4, column: 1 },
+    );
+    let prepared = prepare_source(&SourceSnapshot::default(), parsed);
+    service.begin_lot(Nanos(1), &commands);
+    let _ = service.apply(3, SettingsEntry::SwapSource(Box::new(prepared)));
+    let _ = service.close_pass(&commands);
+    let (events, _) = events_of(&commands, "setting.file.changed", 0);
+    let mut head = [0_u8; 8];
+    head.copy_from_slice(&content.0[..8]);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0][1], u64::from_le_bytes(head));
+    assert_eq!(events[0][2], 1);
+}
+
+#[test]
+fn file_limits_follow_their_settings() {
+    let mut registry = registry(FactSet::new());
+    let mut out = VersionOut::new();
+    registry.open_pass(Nanos(1), false, &mut out);
+    for (name, value) in [
+        ("setting.file_max_depth", 40),
+        ("setting.file_max_bytes", 1 << 20),
+    ] {
+        let _ = registry.apply_entry(
+            1,
+            SettingsEntry::Write(write_named(
+                name,
+                SettingValue::Unsigned(value),
+                Source::Session,
+            )),
+            &mut out,
+        );
+    }
+    let _ = registry.close_pass(&mut out);
+    // Read again with the files: the limits are those of the settings.
+    let _ = registry.apply_batch(
+        &mut {
+            let mut batch = t3dd_settings::SettingsBatch::new();
+            batch.push(
+                0,
+                SettingsEntry::Reloaded(t3dd_settings::Reloaded {
+                    target: t3dd_settings::ReloadTarget::Resource("settings_files"),
+                    module: None,
+                    track: None,
+                }),
+            );
+            batch
+        },
+        &mut out,
+    );
+    let Some(set) = registry.current(&t3dd_settings::commands::FILE_SET, None) else {
+        panic!("the settings of the files are declared");
+    };
+    let Some(files) = t3dd_reflect::value_as::<t3dd_settings::commands::FileSettings>(set) else {
+        panic!("the set is FileSettings");
+    };
+    let limits = files.file_limits();
+    assert_eq!((limits.max_depth, limits.max_bytes), (40, 1 << 20));
+}
+
+/// The arguments of the write of a file of the player the tests declare.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.user_save_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SaveArgs {
+    /// The profile; empty for the user's file.
+    #[reflect(length(0..=32))]
+    pub profile: String,
+}
+
+/// A write of the file of the player that runs in the background, as the one of the domain
+/// will: a call starts a job, its answer comes later.
+#[t3dd_command::command_set]
+mod saves {
+    use t3dd_command::{CommandError, JobCtx, JobStep, NoResult};
+
+    use super::SaveArgs;
+
+    /// Write the file of the player or of one of its profiles.
+    #[command(name = "setting.user.save", effect = observe, phase = background,
+              priority = background, resumable = checkpoint, scope = global,
+              example(args = "{}"))]
+    fn save(
+        _args: &SaveArgs,
+        _result: &mut NoResult,
+        _ctx: &mut JobCtx<'_>,
+    ) -> Result<JobStep, CommandError> {
+        Ok(JobStep::Done)
+    }
+}
+
+/// A runner of background jobs that takes them and never runs them.
+struct HeldJobs;
+
+impl t3dd_command::BackgroundRunner for HeldJobs {
+    fn spawn(&self, _job: t3dd_command::JobTask) -> Result<(), Box<t3dd_command::SpawnRefused>> {
+        Ok(())
+    }
+}
+
+#[test]
+fn one_write_per_profile_at_a_time() {
+    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
+    let mut builder = RegistryBuilder::new(&[], &settings, host());
+    if let Err(error) = builder.add_set(&saves::SET) {
+        panic!("the write is declared: {error}");
+    }
+    let commands = match builder.freeze() {
+        Ok(commands) => commands,
+        Err(error) => panic!("the registry of commands freezes: {error}"),
+    };
+    // The jobs are held, never run: a write that has begun and not ended.
+    if !commands.set_runner(Box::new(HeldJobs)) {
+        panic!("the runner is installed");
+    }
+    let mut registry = registry(FactSet::new());
+    registry.user_born(profile("player"), None);
+    let compiler = registry.profile_compiler();
+    let mut service = SettingsService::new(registry, compiler, CallSource::interface(7));
+    service.begin_lot(Nanos(0), &commands);
+    service.mark_user_changed(Some(profile("player")));
+    let copied = service.user_generation(Some(profile("player")));
+    service.start_due_saves(&commands, Nanos(u64::MAX));
+    let [save] = *service.user_saves() else {
+        panic!("one file");
+    };
+    assert!(save.writing, "the call started a write");
+    // While it writes, the profile is not due again, and no second write starts.
+    assert!(service.next_due().is_none());
+    service.mark_user_changed(Some(profile("player")));
+    service.start_due_saves(&commands, Nanos(u64::MAX));
+    let [save] = *service.user_saves() else {
+        panic!("one file");
+    };
+    assert!(save.writing);
+    // The write made from the older values ends: the profile is due again, for the change.
+    service.user_saved(Some(profile("player")), copied, true);
+    let [save] = *service.user_saves() else {
+        panic!("still due");
+    };
+    assert!(!save.writing);
+    assert_eq!(service.next_due(), Some(save.due));
 }

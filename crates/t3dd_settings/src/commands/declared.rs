@@ -139,21 +139,21 @@ const fn bounded_u32(
 
 const FILE_FIELDS: &[FieldDesc] = &[
     FieldDesc::of::<bool>("strict_files").with_texts(&FieldTexts::documented(
-        "Whether a wrong line of a file of settings refuses the start. Off for a game, which \
-         starts on the other lines; the CI turns it on with `--set`.",
+        "Whether a wrong line in a settings file stops the start. Off for a game, which starts \
+         with the other lines; the CI turns it on with `--set`.",
     )),
     FieldDesc::of::<bool>("schema_directive").with_texts(&FieldTexts::documented(
-        "Whether a file of settings the engine writes names its schema on its first line, so \
-         that any editor of TOML colours, completes and checks it.",
+        "Whether a settings file the engine writes names its schema on its first line, so that \
+         any TOML editor colours, completes and checks it.",
     )),
     FieldDesc::of::<String>("dev_user_dir").with_texts(&FieldTexts::documented(
-        "The folder, in the storage of the user, that holds one file of the user per project \
-         for a host of development, never inside the project. Empty when the system gives no \
-         folder of configuration.",
+        "The folder, in the user's storage, that holds one user file per project for a \
+         development host, never inside the project. Empty when the system has no \
+         configuration folder.",
     )),
     FieldDesc::of::<String>("user_file").with_texts(&FieldTexts::documented(
-        "The file of the player, a path in the storage of the user, in JSON. Empty when the \
-         system gives no folder of configuration: nothing of the player is then written.",
+        "The player's file, in JSON, a path in the user's storage. Empty when the system has \
+         no configuration folder: nothing of the player is then written.",
     )),
     bounded_u32(
         "user_save_delay_ms",
@@ -161,16 +161,16 @@ const FILE_FIELDS: &[FieldDesc] = &[
         60_000,
         Unit::Millisecond,
         &FieldTexts::documented(
-            "How long a profile of the player stays unchanged before its file is written: a \
-             slider dragged writes once, at the end of the gesture.",
+            "How long the player's values stay unchanged before their file is written: dragging a \
+             slider writes once, at the end of the gesture.",
         ),
     ),
     FieldDesc::of::<String>("unreadable_user_file_suffix")
         .with_length(1, 32)
         .with_pattern("^[^/:]+$")
         .with_texts(&FieldTexts::documented(
-            "What an unreadable file of the user is renamed with, before the date: it is set \
-             aside, never read again, never removed.",
+            "What an unreadable user file is renamed with, before the date: it is set aside, \
+             never read again, never removed.",
         )),
     bounded_u32(
         "list_page_size",
@@ -178,13 +178,13 @@ const FILE_FIELDS: &[FieldDesc] = &[
         10_000,
         Unit::Count("count(entries)"),
         &FieldTexts::documented(
-            "The entries of a page of `setting.list` and `setting.search` when a call gives no \
-             limit.",
+            "How many entries a page of `setting.list` and `setting.search` holds when a call \
+             gives no limit.",
         ),
     ),
     FieldDesc::of::<String>("facts_override").with_texts(&FieldTexts::documented(
-        "A file of facts read instead of the machine (tests, another shape of machine); \
-         empty to read the machine.",
+        "A file of facts read instead of the machine (tests, another kind of machine); empty \
+         to read the machine.",
     )),
     bounded_u32(
         "queue_capacity",
@@ -192,8 +192,8 @@ const FILE_FIELDS: &[FieldDesc] = &[
         65_536,
         Unit::Count("count(entries)"),
         &FieldTexts::documented(
-            "The entries that wait for the settings task between two service batches (facts, \
-             reloads); past it a caller is told to wait.",
+            "How many entries (facts, reloads) may wait for the settings task between two \
+             service batches; past it, a caller is told to try again.",
         ),
     ),
     bounded_u32(
@@ -202,8 +202,8 @@ const FILE_FIELDS: &[FieldDesc] = &[
         1_024,
         Unit::Count("count(levels)"),
         &FieldTexts::documented(
-            "The most objects and lists nested in a file of settings, checked before any value \
-             is read.",
+            "How deep objects and lists may nest in a settings file, checked before any value is \
+             read.",
         ),
     ),
     bounded_u32(
@@ -211,9 +211,7 @@ const FILE_FIELDS: &[FieldDesc] = &[
         65_536,
         1 << 30,
         Unit::Byte,
-        &FieldTexts::documented(
-            "The most bytes of a file of settings, checked before its text is parsed.",
-        ),
+        &FieldTexts::documented("The largest settings file, checked before its text is parsed."),
     ),
 ];
 
@@ -505,9 +503,9 @@ pub struct UserSettings {
 const USER_FIELDS: &[FieldDesc] =
     &[
         FieldDesc::of::<bool>("follow_platform").with_texts(&FieldTexts::documented(
-            "Whether the settings of a profile that start from the facts of accessibility of the \
-         platform follow them while the person has chosen nothing. Off, they are written into \
-         the profile when it is made, then stay as they are.",
+            "Whether the accessibility settings of a profile follow the platform while the \
+         person has chosen nothing. Off, they are written into the profile when it is made, \
+         then stay as they are; turned off by the person, the values of the moment are kept.",
         )),
     ];
 

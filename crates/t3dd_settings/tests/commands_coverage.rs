@@ -1,36 +1,64 @@
 //! C-9, the coverage of the settings (`docs/design/reglages.md` §3.15, §12): every setting
-//! declared, on every profile of host and every synthetic machine, has its default within its
-//! bounds and the origin of that default, bounds and a unit for a number, a description, a
-//! source besides its default, a reason for a moment of effect that waits, and says whether it
-//! depends on the machine. Here on the declarations present in this crate (the registry
-//! itself, its files, its user profiles); the round trip through the terminal, MCP and UTCP
-//! and `setting.describe` come with the commands.
+//! declared has the origin of its default, bounds and a unit for a number, a description, a
+//! group of levels or `group = none`, a source besides its default, a reason for a moment of
+//! effect that waits, and says whether it depends on the machine; on every profile of host
+//! and every synthetic machine, its default lies within its bounds and its length. Here on
+//! the declarations present in this crate (the registry itself, its files, its user
+//! profiles); the round trip through the terminal, MCP and UTCP and `setting.describe` come
+//! with the commands.
 //!
 //! Run by the step `settings-coverage` of `tools/check.sh` (`dev.settings_coverage.check`),
-//! not a second time by the step `test`.
+//! which a later lot adds; until then, by hand, at each check of a lot that declares settings:
+//! `cargo test -p t3dd_settings --test commands_coverage -- --ignored`.
+
+use std::collections::BTreeSet;
 
 use t3dd_base::{HostKind, HostProfile};
 use t3dd_reflect::NumericRange;
 use t3dd_settings::commands::declare_sets;
 use t3dd_settings::{
-    Address, DefaultOrigin, DefaultRule, MachineRule, ScalarKind, SettingValue, SettingsBuilder,
-    Shape, TakesEffect, codes, synthetic_machines,
+    DefaultOrigin, DefaultRule, GroupName, MachineRule, ScalarKind, SettingKey, SettingKind,
+    SettingValue, SettingsBuilder, SettingsRegistry, Shape, TakesEffect, codes, synthetic_machines,
 };
 
-/// Whether `value` lies within `range`.
-fn within(value: &SettingValue, range: NumericRange) -> bool {
+/// Whether `value`, of `kind`, lies within `range`; `None` for a kind and a range that do not
+/// go together, which the check reports instead of passing over it.
+fn within(value: &SettingValue, kind: SettingKind, range: NumericRange) -> Option<bool> {
     match (value, range) {
+        // An optional setting left empty holds nothing to bound.
+        (SettingValue::Empty, _) => Some(true),
         (SettingValue::Signed(value), NumericRange::Signed { min, max }) => {
-            (min..=max).contains(value)
+            Some((min..=max).contains(value))
         }
         (SettingValue::Unsigned(value), NumericRange::Unsigned { min, max }) => {
-            (min..=max).contains(value)
+            Some((min..=max).contains(value))
         }
         (SettingValue::Float(value), NumericRange::Float { min, max }) => {
-            (min..=max).contains(value)
+            Some((min..=max).contains(value))
         }
-        (SettingValue::List(items), range) => items.iter().all(|item| within(item, range)),
-        _ => true,
+        // The lanes a vector uses, each within the bounds.
+        (SettingValue::Vector(lanes), NumericRange::Float { min, max }) => {
+            let ScalarKind::Vector { lanes: used } = kind.scalar else {
+                return None;
+            };
+            Some(
+                lanes
+                    .iter()
+                    .take(usize::from(used))
+                    .all(|lane| (min..=max).contains(&f64::from(*lane))),
+            )
+        }
+        (SettingValue::List(items), range) => {
+            let item = SettingKind {
+                shape: Shape::One,
+                ..kind
+            };
+            items
+                .iter()
+                .map(|value| within(value, item, range))
+                .try_fold(true, |all, one| one.map(|one| all && one))
+        }
+        _ => None,
     }
 }
 
@@ -46,15 +74,98 @@ fn origin_text(origin: DefaultOrigin) -> &'static str {
     }
 }
 
+/// What the declaration of `key` lacks, the same on every machine.
+fn declaration_lacks(registry: &SettingsRegistry, key: SettingKey) -> Vec<&'static str> {
+    let mut lacks = Vec::new();
+    let index = registry.decl_index();
+    let (Some(decl), Some((set, field)), Some(kind), Some(leaf)) = (
+        index.decl(key),
+        index.location(key),
+        registry.kind(key),
+        registry.field_desc(key),
+    ) else {
+        return vec!["a declaration the registry knows"];
+    };
+    let numeric = matches!(
+        kind.scalar,
+        ScalarKind::Int { .. } | ScalarKind::Float { .. } | ScalarKind::Vector { .. }
+    );
+    if origin_text(decl.origin).trim().is_empty() {
+        lacks.push("the origin of its default");
+    }
+    if numeric && leaf.range.is_none() {
+        lacks.push("bounds");
+    }
+    if (numeric || kind.scalar == ScalarKind::Rate) && leaf.unit.is_none() {
+        lacks.push("a unit");
+    }
+    if leaf.texts.doc().is_none_or(|doc| doc.trim().is_empty()) {
+        lacks.push("a description");
+    }
+    if let GroupName::Named(group) = set.group_of(field)
+        && (group.is_empty() || group.contains('.'))
+    {
+        lacks.push("a group of one segment, or `group = none`");
+    }
+    if !decl.sources.has_writable_source() {
+        lacks.push("a source besides its default");
+    }
+    let reason = match decl.takes_effect {
+        TakesEffect::NextBoundary => "immediate",
+        TakesEffect::Reload { reason, .. } | TakesEffect::Build { reason } => reason,
+    };
+    if reason.trim().is_empty() {
+        lacks.push("the reason of its moment of effect");
+    }
+    let derived = matches!(decl.default, DefaultRule::Derived { .. });
+    if !derived && decl.machine != MachineRule::None {
+        lacks.push("`machine = none` or a derived default");
+    }
+    lacks
+}
+
+/// What the default of `key` on this machine lacks: to lie within its bounds and its length.
+fn default_lacks(registry: &SettingsRegistry, key: SettingKey) -> Vec<&'static str> {
+    let mut lacks = Vec::new();
+    let (Some(kind), Some(leaf), Some(value)) = (
+        registry.kind(key),
+        registry.field_desc(key),
+        registry.effective(key, t3dd_settings::Address::Common),
+    ) else {
+        return lacks;
+    };
+    if let Some(range) = leaf.range {
+        match within(value, kind, range) {
+            Some(true) => {}
+            Some(false) => lacks.push("a default within its bounds"),
+            None => lacks.push("bounds of the kind of its value"),
+        }
+    }
+    let length = match (value, kind.shape) {
+        (SettingValue::Text(text), Shape::One | Shape::Optional) => Some(text.chars().count()),
+        (SettingValue::List(items), Shape::List) => Some(items.len()),
+        _ => None,
+    };
+    if let (Some(length), Some(bounds)) = (length, leaf.length)
+        && !(bounds.min..=bounds.max).contains(&u32::try_from(length).unwrap_or(u32::MAX))
+    {
+        lacks.push("a default within its length");
+    }
+    lacks
+}
+
 #[test]
-#[ignore = "run by the settings-coverage step"]
+#[ignore = "run by the settings-coverage step, by hand until it exists"]
 fn settings_coverage() {
-    let mut incomplete = Vec::new();
-    let mut to_measure = Vec::new();
-    let mut measured_without_machine = Vec::new();
-    let mut checked = 0_usize;
+    let mut incomplete = BTreeSet::new();
+    let mut checked = BTreeSet::new();
+    let mut to_measure = BTreeSet::new();
+    let mut measured_without_machine = BTreeSet::new();
+    let mut machines = 0_usize;
     for profile in HostProfile::ALL {
-        for machine in synthetic_machines() {
+        for (rank, machine) in synthetic_machines().into_iter().enumerate() {
+            machines = machines.max(rank + 1);
+            let name_of_machine = machine.name;
             let mut builder = SettingsBuilder::new(&[], HostKind::Game, profile);
             if let Err(error) = declare_sets(&mut builder) {
                 panic!("the sets of the files are taken: {error}");
@@ -62,154 +173,119 @@ fn settings_coverage() {
             builder.add_facts(machine.facts);
             let (registry, report) = match builder.freeze() {
                 Ok(frozen) => frozen,
-                Err(error) => panic!("{} on {}: {error}", profile.as_str(), machine.name),
+                Err(error) => panic!("{} on {name_of_machine}: {error}", profile.as_str()),
             };
             for note in &report.notes {
                 if note.code == codes::warnings::DERIVED_OUT_OF_BOUNDS {
-                    incomplete.push(format!(
-                        "{} on {}, {}: its rule gives a value out of its bounds",
+                    incomplete.insert(format!(
+                        "{} on {name_of_machine}, {}: its rule gives a value out of its bounds",
                         note.message,
-                        machine.name,
                         profile.as_str()
                     ));
                 }
             }
             let index = registry.decl_index();
-            for key in (0..index.len()).filter_map(|at| u32::try_from(at).ok()) {
-                let key = t3dd_settings::SettingKey(key);
+            for key in (0..index.len()).filter_map(|at| u32::try_from(at).ok().map(SettingKey)) {
                 let (Some(decl), Some((set, _))) = (index.decl(key), index.location(key)) else {
                     continue;
                 };
-                checked += 1;
                 let name = index.name(key);
-                let mut lacks = Vec::new();
-                let leaf = registry_leaf(&registry, key);
-                let kind = leaf.map(kind_of);
-                let numeric = matches!(
-                    kind.map(|kind| kind.scalar),
-                    Some(ScalarKind::Int { .. } | ScalarKind::Float { .. })
-                );
-                if origin_text(decl.origin).trim().is_empty() {
-                    lacks.push("the origin of its default");
+                // The declaration once per setting: it is the same on every machine.
+                if checked.insert(name.to_owned()) {
+                    let lacks = declaration_lacks(&registry, key);
+                    if !lacks.is_empty() {
+                        incomplete.insert(format!(
+                            "{name} (set {}): lacks {}",
+                            set.type_name,
+                            lacks.join(", ")
+                        ));
+                    }
+                    if let DefaultOrigin::ToMeasure(bench) = decl.origin {
+                        to_measure.insert(format!("{name}: {bench}"));
+                    }
+                    if let (DefaultOrigin::Measure(result), MachineRule::None) =
+                        (decl.origin, decl.machine)
+                    {
+                        measured_without_machine.insert(format!("{name}: {result}"));
+                    }
                 }
-                if numeric && leaf.and_then(|leaf| leaf.range).is_none() {
-                    lacks.push("bounds");
-                }
-                if numeric && leaf.and_then(|leaf| leaf.unit).is_none() {
-                    lacks.push("a unit");
-                }
-                if leaf
-                    .and_then(|leaf| leaf.texts.doc())
-                    .is_none_or(|doc| doc.trim().is_empty())
-                {
-                    lacks.push("a description");
-                }
-                if !decl.sources.has_writable_source() {
-                    lacks.push("a source besides its default");
-                }
-                let reason = match decl.takes_effect {
-                    TakesEffect::NextBoundary => "immediate",
-                    TakesEffect::Reload { reason, .. } | TakesEffect::Build { reason } => reason,
-                };
-                if reason.trim().is_empty() {
-                    lacks.push("the reason of its moment of effect");
-                }
-                let derived = matches!(decl.default, DefaultRule::Derived { .. });
-                if !derived && decl.machine != MachineRule::None {
-                    lacks.push("`machine = none` or a derived default");
-                }
-                let value = registry.effective(key, Address::Common);
-                if let (Some(value), Some(range)) = (value, leaf.and_then(|leaf| leaf.range))
-                    && !within(value, range)
-                {
-                    lacks.push("a default within its bounds");
-                }
-                if let (Some(SettingValue::Text(text)), Some(length)) =
-                    (value, leaf.and_then(|leaf| leaf.length))
-                    && kind.is_some_and(|kind| kind.shape == Shape::One)
-                    && !(length.min..=length.max)
-                        .contains(&u32::try_from(text.chars().count()).unwrap_or(u32::MAX))
-                {
-                    lacks.push("a default within its length");
-                }
+                let lacks = default_lacks(&registry, key);
                 if !lacks.is_empty() {
-                    incomplete.push(format!(
-                        "{name} (set {}, {} on {}): lacks {}",
-                        set.type_name,
+                    incomplete.insert(format!(
+                        "{name}, {} on {name_of_machine}: lacks {}",
                         profile.as_str(),
-                        machine.name,
                         lacks.join(", ")
                     ));
-                }
-                if let DefaultOrigin::ToMeasure(bench) = decl.origin {
-                    to_measure.push(format!("{name}: {bench}"));
-                }
-                if let (DefaultOrigin::Measure(result), MachineRule::None) =
-                    (decl.origin, decl.machine)
-                {
-                    measured_without_machine.push(format!("{name}: {result}"));
                 }
             }
         }
     }
-    to_measure.sort();
-    to_measure.dedup();
-    measured_without_machine.sort();
-    measured_without_machine.dedup();
-    // The report that the report of each work package copies.
-    println!("settings checked: {checked}");
-    println!("to measure:\n  {}", to_measure.join("\n  "));
+    // What the report of each lot copies.
+    println!(
+        "settings checked: {}, each default on {} profiles of host and {machines} machines",
+        checked.len(),
+        HostProfile::ALL.len()
+    );
+    println!(
+        "to measure:\n  {}",
+        to_measure.into_iter().collect::<Vec<_>>().join("\n  ")
+    );
     println!(
         "machine = none from a measure on the machine of measure, to read again (DEC-105):\n  {}",
-        measured_without_machine.join("\n  ")
+        measured_without_machine
+            .into_iter()
+            .collect::<Vec<_>>()
+            .join("\n  ")
     );
-    assert!(checked > 0);
+    assert!(!checked.is_empty());
     assert!(
         incomplete.is_empty(),
         "settings incomplete:\n{}",
-        incomplete.join("\n")
+        incomplete.into_iter().collect::<Vec<_>>().join("\n")
     );
 }
 
-/// The descriptor of the field of `key`.
-fn registry_leaf(
-    registry: &t3dd_settings::SettingsRegistry,
-    key: t3dd_settings::SettingKey,
-) -> Option<&'static t3dd_reflect::FieldDesc> {
-    let (set, field) = registry.decl_index().location(key)?;
-    let decl = set.settings.get(usize::from(field.0))?;
-    let mut desc = registry.current(set, None)?.type_desc();
-    let mut leaf = None;
-    for &rank in decl.path {
-        let found = desc.fields.get(usize::try_from(rank).ok()?)?;
-        desc = found.type_desc();
-        leaf = Some(found);
-    }
-    leaf
-}
-
-/// The kind of the field `leaf`.
-fn kind_of(leaf: &t3dd_reflect::FieldDesc) -> t3dd_settings::SettingKind {
-    let desc = leaf.type_desc();
-    let scalar = |desc: &t3dd_reflect::TypeDesc| match desc.value_kind {
-        t3dd_reflect::ValueKind::Bool => Some(ScalarKind::Bool),
-        t3dd_reflect::ValueKind::Int { bits, signed } => Some(ScalarKind::Int { bits, signed }),
-        t3dd_reflect::ValueKind::Float { bits } => Some(ScalarKind::Float { bits }),
-        _ => None,
+#[test]
+fn coverage_reads_every_kind() {
+    // The kinds of values the check bounds: a pair it does not know is reported, never passed.
+    let unsigned = SettingKind {
+        scalar: ScalarKind::Int {
+            bits: 32,
+            signed: false,
+        },
+        shape: Shape::One,
     };
-    let (scalar, shape) = match desc.value_kind {
-        t3dd_reflect::ValueKind::Optional => (
-            desc.item().and_then(|item| scalar(item.type_desc())),
-            Shape::Optional,
-        ),
-        t3dd_reflect::ValueKind::List { fixed: None } => (
-            desc.item().and_then(|item| scalar(item.type_desc())),
-            Shape::List,
-        ),
-        _ => (scalar(desc), Shape::One),
+    let range = NumericRange::Unsigned { min: 1, max: 4 };
+    assert_eq!(
+        within(&SettingValue::Unsigned(2), unsigned, range),
+        Some(true)
+    );
+    assert_eq!(
+        within(&SettingValue::Unsigned(9), unsigned, range),
+        Some(false)
+    );
+    assert_eq!(within(&SettingValue::Float(2.0), unsigned, range), None);
+    let vector = SettingKind {
+        scalar: ScalarKind::Vector { lanes: 3 },
+        shape: Shape::One,
     };
-    t3dd_settings::SettingKind {
-        scalar: scalar.unwrap_or(ScalarKind::Text),
-        shape,
-    }
+    let unit = NumericRange::Float { min: 0.0, max: 1.0 };
+    // The fourth lane is unused: out of the bounds, it is not read.
+    assert_eq!(
+        within(&SettingValue::Vector([0.5, 0.5, 0.5, 7.0]), vector, unit),
+        Some(true)
+    );
+    assert_eq!(
+        within(&SettingValue::Vector([0.5, 1.5, 0.5, 0.0]), vector, unit),
+        Some(false)
+    );
+    let list = SettingKind {
+        shape: Shape::List,
+        ..unsigned
+    };
+    let items = SettingValue::List(Box::new([
+        SettingValue::Unsigned(1),
+        SettingValue::Unsigned(5),
+    ]));
+    assert_eq!(within(&items, list, range), Some(false));
 }

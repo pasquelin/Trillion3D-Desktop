@@ -9,6 +9,12 @@
 //! of settings: `format`, `values`, `select`, `profiles`, `platforms`, `match`, `limits`,
 //! `meta`, `merge_conflict`. The page of the manual is drawn from the same document
 //! (`settings_manual`): the help cannot drift from the code.
+//!
+//! What one schema for every file leaves unsaid: which source a file gives (a setting of the
+//! player alone is admitted in `values` of a file of the author), the empty table by which a
+//! file of the author empties an optional setting in `values` (admitted in a profile), the
+//! bytes of a text (`maxLength` counts characters), and the period of a rate under a
+//! nanosecond.
 
 use serde_json::{Map, Value, json};
 use t3dd_collections::ContentHash;
@@ -27,6 +33,13 @@ use crate::value::SettingValue;
 
 /// The value of a derived default in a file: the rule at this position.
 const AUTO: &str = "auto";
+
+/// The section of a file that gives values, and the one that gives the selectors.
+const VALUES: &str = "values";
+const SELECT: &str = "select";
+
+/// The texts a schema keeps from the form it replaces: its description and its unit.
+const KEPT_TEXTS: [&str; 2] = ["description", "x-t3dd-unit"];
 
 /// The schema of the settings, in its two forms, made once.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -51,18 +64,12 @@ pub struct SettingsCatalog {
 impl SettingsCatalog {
     /// The catalogue of `registry`, frozen: once, on the thread of the facade.
     pub fn freeze(registry: &SettingsRegistry) -> Self {
-        let defaults = default_values(registry);
-        let full = schema_document(registry, &defaults, true);
-        let index = schema_document(registry, &defaults, false);
-        let full = to_bytes(&full);
+        let mut builds = 0;
+        let schema = build_schema(registry, &mut builds);
         Self {
             index: registry.decl_index().clone(),
-            schema: SchemaBytes {
-                fingerprint: ContentHash::of(&full),
-                index: to_bytes(&index),
-                full,
-            },
-            builds: 1,
+            schema,
+            builds,
         }
     }
 
@@ -79,6 +86,19 @@ impl SettingsCatalog {
     /// How many times this catalogue built its schema: once, at its freeze.
     pub fn schema_builds(&self) -> u32 {
         self.builds
+    }
+}
+
+/// The schema of `registry` in its two forms, counted in `builds`: the one place it is made.
+fn build_schema(registry: &SettingsRegistry, builds: &mut u32) -> SchemaBytes {
+    *builds += 1;
+    let defaults = default_values(registry);
+    let full = to_bytes(&schema_document(registry, &defaults, true));
+    let index = to_bytes(&schema_document(registry, &defaults, false));
+    SchemaBytes {
+        fingerprint: ContentHash::of(&full),
+        index,
+        full,
     }
 }
 
@@ -124,7 +144,7 @@ fn default_values(registry: &SettingsRegistry) -> Map<String, Value> {
     };
     let mut values = Map::new();
     let mut take = |document: Value| {
-        for section in ["values", "select"] {
+        for section in [VALUES, SELECT] {
             if let Some(Value::Object(entries)) = document.get(section) {
                 for (name, value) in entries {
                     values.insert(name.clone(), value.clone());
@@ -155,6 +175,8 @@ fn schema_document(
     full: bool,
 ) -> Value {
     let index = registry.decl_index();
+    let own = registry.registry_settings();
+    let caps = (own.max_text_bytes, own.max_list_items);
     // The schema of each set, written once by the writer of the commands.
     let set_schemas: Vec<Value> = registry
         .sets
@@ -178,9 +200,13 @@ fn schema_document(
             .and_then(|set| field_schema(set, registry, info.set, decl.path))
             .unwrap_or_else(|| json!({}));
         if info.key_slot.is_some() {
-            schema = schema.get("items").cloned().unwrap_or_else(|| json!({}));
+            // One key holds one item; the texts are those of the setting.
+            let mut item = schema.get("items").cloned().unwrap_or_else(|| json!({}));
+            keep_texts(&schema, &mut item);
+            schema = item;
         }
         refine(&mut schema, info.kind.scalar);
+        cap(&mut schema, caps);
         // A derived default admits `"auto"`; the description and the annotations go on the
         // whole.
         if decl.default.is_derived() {
@@ -199,26 +225,24 @@ fn schema_document(
             annotate(map, registry, key, decl, defaults.get(name));
         }
         defs.insert(name.to_owned(), schema);
-        let reference = json!({"$ref": format!("#/$defs/{}", pointer_escaped(name))});
-        // A setting of the build is read, never written in a file.
-        let entry = match decl.takes_effect {
-            TakesEffect::Build { .. } => json!({
-                "not": {},
-                "description": "Fixed by the build: changed through the configuration of the build, never in a file."
-            }),
-            _ => reference.clone(),
-        };
+        let entry = entry_of(decl, name);
         let numeric = info.kind.shape == Shape::One
             && matches!(
                 info.kind.scalar,
                 ScalarKind::Int { .. } | ScalarKind::Float { .. }
             );
         if numeric {
+            // A limit is a value, never the rule: the schema without its `"auto"`.
+            let plain = if decl.default.is_derived() {
+                json!({"$ref": format!("#/$defs/{}/anyOf/0", pointer_escaped(name))})
+            } else {
+                json!({"$ref": format!("#/$defs/{}", pointer_escaped(name))})
+            };
             limits.insert(
                 name.to_owned(),
                 json!({
                     "type": "object",
-                    "properties": {"min": reference.clone(), "max": reference.clone()},
+                    "properties": {"min": plain.clone(), "max": plain},
                     "additionalProperties": false
                 }),
             );
@@ -257,8 +281,8 @@ fn schema_document(
         "type": "object",
         "properties": {
             "format": {"const": FORMAT},
-            "values": {"type": "object", "properties": values, "additionalProperties": false},
-            "select": {"type": "object", "properties": select, "additionalProperties": false},
+            VALUES: {"type": "object", "properties": values, "additionalProperties": false},
+            SELECT: {"type": "object", "properties": select, "additionalProperties": false},
             "profiles": {"type": "object", "properties": profiles, "additionalProperties": false},
             "platforms": {
                 "type": "object",
@@ -277,6 +301,62 @@ fn schema_document(
         "x-t3dd-selectors": selector_list,
         "$defs": defs
     })
+}
+
+/// How a setting is written in a section of a file: a reference to its schema; a setting of
+/// the build is read, never written in a file.
+fn entry_of(decl: &SettingDecl, name: &str) -> Value {
+    match decl.takes_effect {
+        TakesEffect::Build { .. } => json!({
+            "not": {},
+            "description": "Fixed by the build: changed through the configuration of the build, never in a file."
+        }),
+        _ => json!({"$ref": format!("#/$defs/{}", pointer_escaped(name))}),
+    }
+}
+
+/// Copies into `into` the description and the unit of `from`, when `from` has them.
+fn keep_texts(from: &Value, into: &mut Value) {
+    if let Value::Object(into) = into {
+        for key in KEPT_TEXTS {
+            if let Some(text) = from.get(key) {
+                into.insert(key.to_owned(), text.clone());
+            }
+        }
+    }
+}
+
+/// The caps every text and list of the registry obeys (`setting.max_text_bytes`,
+/// `setting.max_list_items`, as frozen), on every text and list of `schema` that does not
+/// say a tighter bound. What stays unsaid: the cap of a text counts bytes, `maxLength`
+/// counts characters, so a text of characters of several bytes may pass the schema and be
+/// refused.
+fn cap(schema: &mut Value, (text, items): (u32, u32)) {
+    match schema {
+        Value::Object(map) => {
+            let bound = match map.get("type").and_then(Value::as_str) {
+                Some("string") => Some(("maxLength", text)),
+                Some("array") => Some(("maxItems", items)),
+                _ => None,
+            };
+            if let Some((key, most)) = bound {
+                let tighter = map
+                    .get(key)
+                    .and_then(Value::as_u64)
+                    .map_or(u64::from(most), |own| own.min(u64::from(most)));
+                map.insert(key.to_owned(), Value::from(tighter));
+            }
+            for value in map.values_mut() {
+                cap(value, (text, items));
+            }
+        }
+        Value::Array(values) => {
+            for value in values {
+                cap(value, (text, items));
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The most images per second a rate holds: one per nanosecond, the rule of `Rate`.
@@ -300,13 +380,15 @@ fn refine(schema: &mut Value, scalar: ScalarKind) {
     };
     if scalar == ScalarKind::Rate && map.get("x-t3dd-kind").and_then(Value::as_str) == Some("rate")
     {
-        *schema = json!({
+        let mut rate = json!({
             "anyOf": [
                 {"type": "integer", "minimum": 1, "maximum": RATE_WHOLE_MAX},
                 {"type": "string", "pattern": format!("^{RATE_TERM}(?:/{RATE_TERM})?$")}
             ],
             "x-t3dd-kind": "rate"
         });
+        keep_texts(schema, &mut rate);
+        *schema = rate;
         return;
     }
     if scalar == ScalarKind::ColorSpace
@@ -498,17 +580,23 @@ fn profile_schemas(
             let Some(info) = registry.info(key) else {
                 continue;
             };
+            // A profile lies in a file of the project: a setting it sets takes a value from
+            // the project.
             let member = info.decl.selects.is_none()
+                && info.decl.sources.contains(Source::Project)
                 && match selects {
                     Selects::Group(group) => info.group == GroupName::Named(group),
                     Selects::Free(_) => true,
                 };
             if member {
                 let name = index.name(key);
-                members.insert(
-                    name.to_owned(),
-                    json!({"$ref": format!("#/$defs/{}", pointer_escaped(name))}),
-                );
+                let mut entry = entry_of(info.decl, name);
+                // A file of the author writes the empty value of an optional setting as an
+                // empty table, TOML having no null.
+                if info.kind.shape == Shape::Optional && entry.get("$ref").is_some() {
+                    entry = json!({"anyOf": [entry, {"type": "object", "maxProperties": 0}]});
+                }
+                members.insert(name.to_owned(), entry);
             }
         }
         let profile_def = format!("profile:{selector_name}");
@@ -538,14 +626,18 @@ fn pointer_escaped(name: &str) -> String {
     name.replace('~', "~0").replace('/', "~1")
 }
 
-/// The first sentence of a documentation: up to its first full stop followed by a space or
-/// the end, or the whole text without one, its spaces folded.
+/// The first sentence of a documentation: up to its first full stop followed by the end, or
+/// by spaces and a capital (an abbreviation, `e.g.`, goes on), or the whole text without one,
+/// its spaces folded.
 fn first_sentence(doc: &str) -> String {
     let doc = doc.trim();
     let mut end = doc.len();
     for (at, _) in doc.match_indices('.') {
-        let next = doc[at + 1..].chars().next();
-        if next.is_none_or(char::is_whitespace) {
+        let rest = &doc[at + 1..];
+        let after = rest.trim_start();
+        let ends = rest.is_empty()
+            || (after.len() < rest.len() && after.chars().next().is_some_and(char::is_uppercase));
+        if ends {
             end = at + 1;
             break;
         }
@@ -594,26 +686,33 @@ pub fn settings_manual(catalog: &SettingsCatalog) -> String {
             let plain = plain_schema(schema);
             let field = |key: &str| schema.get(key).or_else(|| plain.get(key));
             let text = |key: &str| field(key).and_then(Value::as_str).unwrap_or("—");
+            let effect = field("x-t3dd-takes-effect");
+            // A setting of the build is in no file: it has no source a person writes.
+            let built = effect.and_then(|effect| effect.get("build")).is_some();
             out.push_str(&format!(
                 "| `{name}` | {} | {} | {} | {} | {} | {} | {} |\n",
                 type_text(plain),
                 match field("x-t3dd-default").and_then(Value::as_str) {
-                    Some(AUTO) => format!("rule on {}", list_text(field("x-t3dd-default-reads"))),
+                    Some(AUTO) => format!("rule on {}", code_list(field("x-t3dd-default-reads"))),
                     _ => code(field("x-t3dd-default")),
                 },
-                text("x-t3dd-unit"),
+                unit_text(text("x-t3dd-unit")),
                 text("x-t3dd-scope"),
-                list_text(field("x-t3dd-sources")),
+                if built {
+                    String::from("build only")
+                } else {
+                    list_text(field("x-t3dd-sources"))
+                },
                 text("x-t3dd-writer"),
-                effect_text(field("x-t3dd-takes-effect")),
+                effect_text(effect),
             ));
             let description = field("description")
                 .and_then(Value::as_str)
                 .unwrap_or("No description.");
             notes.push_str(&format!(
-                "- `{name}`: {} Default from {}.\n",
+                "- `{name}`: {} Why this default: {}\n",
                 description.split_whitespace().collect::<Vec<_>>().join(" "),
-                text("x-t3dd-default-origin")
+                origin_phrase(text("x-t3dd-default-origin"))
             ));
         }
         out.push('\n');
@@ -684,6 +783,57 @@ fn code(value: Option<&Value>) -> String {
     }
 }
 
+/// A list of names as code, comma separated.
+fn code_list(value: Option<&Value>) -> String {
+    value
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|item| format!("`{item}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_else(|| String::from("—"))
+}
+
+/// A unit, for a person: a count says what it counts; no unit is a dash.
+fn unit_text(unit: &str) -> &str {
+    match unit
+        .strip_prefix("count(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        Some(counted) => counted,
+        None if unit == "none" => "—",
+        None => unit,
+    }
+}
+
+/// Why a default is what it is, for a person, from the origin the declaration gives: a
+/// default still to be measured, or measured, says so without naming the work behind it; the
+/// other origins are an explanation already.
+fn origin_phrase(origin: &str) -> String {
+    let (kind, text) = origin.split_once(": ").unwrap_or(("", origin));
+    let sentence = |text: &str| {
+        let text = text.trim();
+        if text.ends_with('.') {
+            String::from(text)
+        } else {
+            format!("{text}.")
+        }
+    };
+    match kind {
+        "to_measure" => String::from("a first choice, to be measured."),
+        "measure" => String::from("measured."),
+        "fact" => match text.split_once(": ") {
+            Some((fact, why)) => format!("it follows the machine (`{fact}`): {}", sentence(why)),
+            None => format!("it follows the machine (`{}`).", text.trim()),
+        },
+        _ => sentence(text),
+    }
+}
+
 /// A list of texts, comma separated.
 fn list_text(value: Option<&Value>) -> String {
     value
@@ -703,7 +853,18 @@ fn effect_text(value: Option<&Value>) -> String {
     match value {
         Some(Value::String(moment)) if moment == "next_boundary" => String::from("next step"),
         Some(Value::Object(effect)) => match (effect.get("reload"), effect.get("build")) {
-            (Some(target), _) => format!("reload of {}", target.as_str().unwrap_or("?")),
+            (Some(target), _) => match target.as_str().unwrap_or_default() {
+                "host" => String::from("restart of the program"),
+                "scene" => String::from("reload of the scene"),
+                "module" => String::from("reload of the module"),
+                other => match other
+                    .strip_prefix("resource(")
+                    .and_then(|rest| rest.strip_suffix(')'))
+                {
+                    Some(resource) => format!("reload of the {}", resource.replace('_', " ")),
+                    None => format!("reload of {other}"),
+                },
+            },
             (_, Some(_)) => String::from("build"),
             _ => String::from("—"),
         },

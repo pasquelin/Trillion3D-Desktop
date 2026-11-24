@@ -12,7 +12,8 @@ use t3dd_settings::commands::{SettingsCatalog, declare_sets};
 use t3dd_settings::file::{FORMAT, FileLimits, parse_player_file};
 use t3dd_settings::{
     FactView, FileLayer, FileOrigin, KeyedSetting, Lookup, SettingChoice, SettingList,
-    SettingTarget, SettingValue, Settings, SettingsBuilder, SettingsRegistry, Source, WriteRequest,
+    SettingTarget, SettingValue, Settings, SettingsBuilder, SettingsRegistry, Source,
+    SourceSnapshot, WriteRequest, prepare_source,
 };
 
 /// How a test edge is drawn.
@@ -49,7 +50,7 @@ pub struct ProbeSettings {
               sources = "project, session", writer = author)]
     pub count: u32,
 
-    /// A signed offset.
+    /// A signed offset, e.g. a lag of the start. It moves every step.
     #[reflect(range(-10..=10), unit = "none")]
     #[setting(default = 0, machine = none, origin = "reasoning: a test",
               sources = "project, session", writer = author)]
@@ -77,6 +78,12 @@ pub struct ProbeSettings {
     #[setting(default = None, machine = none, origin = "reasoning: a test",
               sources = "project, session", writer = author)]
     pub rate: Option<Rate>,
+
+    /// A pace, always given.
+    #[reflect(unit = "Hz")]
+    #[setting(default = Rate::whole(60), machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = author)]
+    pub pace: Rate,
 
     /// A tint.
     #[reflect(range(0.0..=1.0), unit = "none")]
@@ -106,6 +113,17 @@ pub struct ProbeSettings {
     #[setting(default = derived(half_cores, reads = ["cpu.available_cores"]),
               origin = "fact: cpu.available_cores", sources = "project, session", writer = author)]
     pub workers: u32,
+
+    /// A free profile of the probe.
+    #[setting(default = false, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = author, selects = free("probe_extra"))]
+    pub extra: bool,
+
+    /// A switch fixed by the build.
+    #[setting(default = false, machine = none, origin = "reasoning: a test",
+              sources = "project", writer = author,
+              takes_effect = build(reason = "a test of the build"))]
+    pub fixed: bool,
 
     /// A note, for the tools only.
     #[reflect(length(1..=32))]
@@ -154,10 +172,29 @@ fn schema(catalog: &SettingsCatalog) -> Value {
     }
 }
 
-/// A file of settings that sets `name` to `value`, in JSON.
-fn file_of(name: &str, value: &Value, selector: bool) -> Value {
-    let section = if selector { "select" } else { "values" };
-    json!({"format": FORMAT, section: {name: value}})
+/// Where a sample is written in a file of settings.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Place {
+    /// `values`, or `select` for a selector.
+    Values,
+    /// The free profile of the probe.
+    Profile,
+    /// The least value of a limit of a platform file.
+    Limit,
+}
+
+/// A file of settings that sets `name` to `value` at `place`, in JSON.
+fn file_of(name: &str, value: &Value, selector: bool, place: Place) -> Value {
+    match place {
+        Place::Values => {
+            let section = if selector { "select" } else { "values" };
+            json!({"format": FORMAT, section: {name: value}})
+        }
+        Place::Profile => {
+            json!({"format": FORMAT, "profiles": {"probe_extra": {"probe_extra": {name: value}}}})
+        }
+        Place::Limit => json!({"format": FORMAT, "limits": {name: {"min": value}}}),
+    }
 }
 
 /// The value as TOML writes it, for the scalars, lists and tables a sample holds; `None` for
@@ -186,30 +223,84 @@ fn toml_text(value: &Value) -> Option<String> {
     })
 }
 
-/// What the validation of the registry says of `value` for `name`: read as a file of a source
-/// the setting admits (the session or the user, in JSON; the project, in TOML), then, for the
-/// session and the user, tried as a write (`try_write`): the one function of every path.
-/// `None` when the value has no form in that file.
-fn validation_accepts(registry: &SettingsRegistry, name: &str, value: &Value) -> Option<bool> {
+/// What the validation of the registry says of `value` for `name` at `place`. In `values`:
+/// read as a file of a source the setting admits (the session or the user, in JSON; the
+/// project, in TOML), then, for the session and the user, tried as a write (`try_write`): the
+/// one function of every path. In a profile: read in a file of the project, then compiled. In
+/// a limit: read in a platform file. `None` when the value has no form in that file.
+fn validation_accepts(
+    registry: &SettingsRegistry,
+    name: &str,
+    value: &Value,
+    place: Place,
+) -> Option<bool> {
     let index = registry.decl_index();
     let Lookup::Found { key, .. } = index.lookup(name) else {
         return None;
     };
     let decl = index.decl(key)?;
     let selector = decl.selects.is_some();
-    let source = [Source::Session, Source::User, Source::Project]
-        .into_iter()
-        .find(|source| decl.sources.contains(*source))?;
     let origin = |layer| FileOrigin {
         layer,
         path: Box::from("probe"),
         content: ContentHash::of(b""),
     };
+    let quoted = Value::from(name);
+    match place {
+        Place::Profile => {
+            // Read in a file of the project, then compiled as the task that reads the files
+            // compiles it: the checks of a value of a profile.
+            let text = format!(
+                "format = \"{FORMAT}\"\n\n[profiles.probe_extra.probe_extra]\n{quoted} = {}\n",
+                toml_text(value)?
+            );
+            let parsed = project_file(&text, origin(FileLayer::Project), registry)?;
+            if !parsed.errors.is_empty()
+                || parsed
+                    .profiles
+                    .first()
+                    .is_none_or(|profile| profile.values.len() != 1)
+            {
+                return Some(false);
+            }
+            let mut prepared = prepare_source(&SourceSnapshot::default(), parsed);
+            registry
+                .profile_compiler()
+                .compile(&mut prepared, registry.registry_settings());
+            return Some(
+                prepared
+                    .shape
+                    .as_ref()
+                    .is_some_and(|shape| shape.notes().is_empty()),
+            );
+        }
+        Place::Limit => {
+            // The reader of a platform file does not bound the value of one key in a limit
+            // (the bounds lie on the list of the keys): the schema, which bounds it, is not
+            // compared there.
+            if index.key_slot(key).is_some() {
+                return None;
+            }
+            let text = format!(
+                "format = \"{FORMAT}\"\n\n[limits]\n{quoted} = {{ min = {} }}\n",
+                toml_text(value)?
+            );
+            let platform = match NameKey::new("probe") {
+                Ok(platform) => platform,
+                Err(error) => panic!("probe is a key: {error:?}"),
+            };
+            let parsed = project_file(&text, origin(FileLayer::Platform(platform)), registry)?;
+            return Some(parsed.errors.is_empty() && parsed.limits.len() == 1);
+        }
+        Place::Values => {}
+    }
+    let source = [Source::Session, Source::User, Source::Project]
+        .into_iter()
+        .find(|source| decl.sources.contains(*source))?;
     let parsed = if source == Source::Project {
         let text = format!(
-            "format = \"{FORMAT}\"\n\n[{}]\n{} = {}\n",
+            "format = \"{FORMAT}\"\n\n[{}]\n{quoted} = {}\n",
             if selector { "select" } else { "values" },
-            Value::from(name),
             toml_text(value)?
         );
         project_file(&text, origin(FileLayer::Project), registry)?
@@ -219,7 +310,7 @@ fn validation_accepts(registry: &SettingsRegistry, name: &str, value: &Value) ->
         } else {
             FileLayer::Session
         };
-        let text = file_of(name, value, selector).to_string();
+        let text = file_of(name, value, selector, Place::Values).to_string();
         parse_player_file(
             &text,
             origin(layer),
@@ -248,7 +339,7 @@ fn validation_accepts(registry: &SettingsRegistry, name: &str, value: &Value) ->
     Some(registry.try_write(&request).is_ok())
 }
 
-/// A file of the project read, when this build reads the files of the author.
+/// A file of the author read, when this build reads the files of the author.
 #[cfg(feature = "author-files")]
 fn project_file(
     text: &str,
@@ -263,7 +354,7 @@ fn project_file(
     ))
 }
 
-/// Without the files of the author, a setting of the project alone is not compared.
+/// Without the files of the author, what only a file of the author holds is not compared.
 #[cfg(not(feature = "author-files"))]
 fn project_file(
     _text: &str,
@@ -273,8 +364,17 @@ fn project_file(
     None
 }
 
-/// Values drawn from `schema`: inside and outside its bounds, of its kind and of others.
-fn samples(schema: &Value, out: &mut Vec<Value>) {
+/// The caps of every text and list of the registry (`setting.max_text_bytes`,
+/// `setting.max_list_items`).
+#[derive(Clone, Copy)]
+struct Caps {
+    text: usize,
+    list: usize,
+}
+
+/// Values drawn from `schema`: inside and outside its bounds, of its kind and of others, past
+/// the caps of the registry too.
+fn samples(schema: &Value, caps: Caps, out: &mut Vec<Value>) {
     out.extend([
         json!(null),
         json!(true),
@@ -285,15 +385,15 @@ fn samples(schema: &Value, out: &mut Vec<Value>) {
         json!([]),
         json!({}),
     ]);
-    draw(schema, out);
+    draw(schema, caps, out);
 }
 
 /// The values a schema names: its bounds and their neighbours, its choices, its forms.
-fn draw(schema: &Value, out: &mut Vec<Value>) {
+fn draw(schema: &Value, caps: Caps, out: &mut Vec<Value>) {
     for key in ["anyOf", "oneOf"] {
         if let Some(choices) = schema.get(key).and_then(Value::as_array) {
             for choice in choices {
-                draw(choice, out);
+                draw(choice, caps, out);
             }
         }
     }
@@ -343,11 +443,14 @@ fn draw(schema: &Value, out: &mut Vec<Value>) {
                 out.push(json!(text));
             }
             out.push(json!(long));
+            // At the cap of the registry, and past it.
+            out.push(json!("a".repeat(caps.text)));
+            out.push(json!("a".repeat(caps.text + 1)));
         }
         Some("array") => {
             let mut items = Vec::new();
             if let Some(item) = schema.get("items") {
-                draw(item, &mut items);
+                draw(item, caps, &mut items);
             }
             let count = schema
                 .get("minItems")
@@ -364,13 +467,18 @@ fn draw(schema: &Value, out: &mut Vec<Value>) {
                 out.push(Value::Array(vec![item.clone(); count]));
                 out.push(Value::Array(vec![item.clone(); over]));
             }
+            // At the cap of the registry, and past it.
+            if let Some(item) = items.first() {
+                out.push(Value::Array(vec![item.clone(); caps.list]));
+                out.push(Value::Array(vec![item.clone(); caps.list + 1]));
+            }
             out.push(json!([]));
         }
         Some("object") => {
             if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
                 for (name, property) in properties {
                     let mut values = Vec::new();
-                    draw(property, &mut values);
+                    draw(property, caps, &mut values);
                     for value in values.into_iter().take(6) {
                         out.push(json!({name: value}));
                     }
@@ -389,6 +497,11 @@ fn draw(schema: &Value, out: &mut Vec<Value>) {
 fn schema_matches_validation() {
     for probe in [false, true] {
         let registry = registry(HostProfile::Development, probe);
+        let own = registry.registry_settings();
+        let caps = Caps {
+            text: usize::try_from(own.max_text_bytes).unwrap_or(usize::MAX),
+            list: usize::try_from(own.max_list_items).unwrap_or(usize::MAX),
+        };
         let catalog = SettingsCatalog::freeze(&registry);
         let schema = schema(&catalog);
         let validator = match jsonschema::validator_for(&schema) {
@@ -398,8 +511,25 @@ fn schema_matches_validation() {
         let Some(defs) = schema.get("$defs").and_then(Value::as_object) else {
             panic!("the schema has its definitions");
         };
+        // The settings a free profile of the probe sets, and those a limit bounds.
+        let members: Vec<&String> = defs
+            .get("profile:probe.extra")
+            .and_then(|profile| profile.get("properties"))
+            .and_then(Value::as_object)
+            .map(|members| {
+                members
+                    .keys()
+                    .filter(|name| !matches!(name.as_str(), "extends" | "after"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(probe, !members.is_empty());
+        let limited = schema["properties"]["limits"]["properties"]
+            .as_object()
+            .map(|limits| limits.keys().cloned().collect::<Vec<_>>())
+            .unwrap_or_default();
         let mut wrong = Vec::new();
-        let mut compared = 0_usize;
+        let mut compared = [0_usize; 3];
         for (name, setting) in defs {
             if name.starts_with("profile:") {
                 continue;
@@ -408,22 +538,49 @@ fn schema_matches_validation() {
                 .get(name)
                 .is_some();
             let mut values = Vec::new();
-            samples(setting, &mut values);
-            for value in values {
-                let Some(validated) = validation_accepts(&registry, name, &value) else {
+            samples(setting, caps, &mut values);
+            let places = [
+                (Place::Values, true),
+                (Place::Profile, members.contains(&name)),
+                (Place::Limit, limited.contains(name)),
+            ];
+            for (rank, (place, there)) in places.into_iter().enumerate() {
+                if !there {
                     continue;
-                };
-                compared += 1;
-                let said = validator.is_valid(&file_of(name, &value, selector));
-                if said != validated {
-                    wrong.push(format!(
-                        "{name} = {value}: schema {said}, validation {validated}"
-                    ));
+                }
+                for value in &values {
+                    let Some(validated) = validation_accepts(&registry, name, value, place) else {
+                        continue;
+                    };
+                    compared[rank] += 1;
+                    let said = validator.is_valid(&file_of(name, value, selector, place));
+                    if said != validated {
+                        wrong.push(format!(
+                            "{place:?} {name} = {}: schema {said}, validation {validated}",
+                            shortened(value)
+                        ));
+                    }
                 }
             }
         }
-        assert!(compared > 100, "{compared} values compared");
+        assert!(compared[0] > 100, "{compared:?} values compared");
+        if probe && cfg!(feature = "author-files") {
+            assert!(
+                compared[1] > 50 && compared[2] > 50,
+                "{compared:?} values compared"
+            );
+        }
         assert!(wrong.is_empty(), "the schema lies:\n{}", wrong.join("\n"));
+    }
+}
+
+/// A sample as a message shows it: a long one cut.
+fn shortened(value: &Value) -> String {
+    let text = value.to_string();
+    if text.len() > 80 {
+        format!("{}… ({} bytes)", &text[..60], text.len())
+    } else {
+        text
     }
 }
 
@@ -550,33 +707,39 @@ fn toml_as_json(text: &str) -> Value {
     }
 }
 
-/// The files of settings of the repository, with their text: every `.toml` and `.json` whose
-/// root names the format, outside the folders of builds.
+/// The files of settings of the repository, with their text: the `.toml` and `.json` files git
+/// follows whose root names the format.
 fn shipped_files(folder: &std::path::Path, out: &mut Vec<(std::path::PathBuf, String)>) {
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return;
+    let listed = std::process::Command::new("git")
+        .arg("-C")
+        .arg(folder)
+        .args(["ls-files", "-z", "--", "*.toml", "*.json"])
+        .output();
+    let listed = match listed {
+        Ok(listed) if listed.status.success() => listed.stdout,
+        Ok(listed) => panic!("git ls-files: {}", String::from_utf8_lossy(&listed.stderr)),
+        Err(error) => panic!("git ls-files: {error}"),
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if path.is_dir() {
-            if !matches!(&*name, "target" | ".git" | ".claude" | "node_modules") {
-                shipped_files(&path, out);
-            }
-            continue;
-        }
-        let toml = name.ends_with(".toml") && name != "Cargo.toml";
-        if !toml && !name.ends_with(".json") {
-            continue;
-        }
+    for path in listed
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+    {
+        let path = folder.join(String::from_utf8_lossy(path).as_ref());
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
-        if text.lines().any(|line| {
-            let line = line.trim_start();
-            (line.starts_with("format") || line.starts_with("\"format\"")) && line.contains(FORMAT)
-        }) {
+        // A file of settings names its format at its root: read whole, never by a line.
+        let root_format = if path
+            .extension()
+            .is_some_and(|extension| extension == "json")
+        {
+            serde_json::from_str::<Value>(&text)
+                .ok()
+                .and_then(|document| document.get("format").cloned())
+        } else {
+            shipped_author_file(&text).and_then(|document| document.get("format").cloned())
+        };
+        if root_format == Some(json!(FORMAT)) {
             out.push((path, text));
         }
     }
@@ -793,4 +956,98 @@ fn schema_file_writes_the_catalogue() {
     };
     assert_eq!(elsewhere.path.relative, "tools/settings.schema.json");
     assert!(schema_file(&catalog, Some("../outside.json")).is_err());
+}
+
+#[test]
+fn every_setting_of_the_schema_has_its_texts() {
+    let catalog = SettingsCatalog::freeze(&registry(HostProfile::Development, true));
+    let schema = schema(&catalog);
+    let Some(defs) = schema.get("$defs").and_then(Value::as_object) else {
+        panic!("the schema has its definitions");
+    };
+    let mut missing = Vec::new();
+    for (name, setting) in defs {
+        if name.starts_with("profile:") {
+            continue;
+        }
+        let description = setting.get("description").and_then(Value::as_str);
+        if description.is_none_or(|text| text.trim().is_empty()) {
+            missing.push(format!("{name}: no description"));
+        }
+        // A number, a rate, a setting per key of numbers: its unit, on the setting.
+        let inner = setting
+            .get("anyOf")
+            .and_then(Value::as_array)
+            .and_then(|choices| choices.first())
+            .filter(|_| setting.get("x-t3dd-default") == Some(&json!("auto")))
+            .unwrap_or(setting);
+        let numeric = matches!(
+            inner.get("type").and_then(Value::as_str),
+            Some("integer" | "number")
+        ) || inner.get("x-t3dd-kind").and_then(Value::as_str) == Some("rate");
+        let unit = setting
+            .get("x-t3dd-unit")
+            .or_else(|| inner.get("x-t3dd-unit"));
+        if numeric && unit.is_none() {
+            missing.push(format!("{name}: no unit"));
+        }
+    }
+    assert!(missing.is_empty(), "{}", missing.join("\n"));
+    // A rate and a setting per key keep theirs.
+    assert_eq!(defs["probe.rate"]["x-t3dd-unit"], json!("Hz"));
+    assert_eq!(defs["probe.pace"]["x-t3dd-unit"], json!("Hz"));
+    assert_eq!(
+        defs["probe.pace"]["description"],
+        json!("A pace, always given.")
+    );
+    assert_eq!(defs["probe.level.sun"]["x-t3dd-unit"], json!("none"));
+    assert_eq!(
+        defs["probe.level.sun"]["description"],
+        json!("A level per kind.")
+    );
+}
+
+#[test]
+fn short_description_keeps_its_abbreviations() {
+    let catalog = SettingsCatalog::freeze(&registry(HostProfile::Development, true));
+    let index: Value = match serde_json::from_slice(&catalog.schema().index) {
+        Ok(index) => index,
+        Err(error) => panic!("the index is JSON: {error}"),
+    };
+    assert_eq!(
+        index["$defs"]["probe.offset"]["description"],
+        json!("A signed offset, e.g. a lag of the start.")
+    );
+    assert_eq!(
+        schema(&catalog)["$defs"]["probe.offset"]["description"],
+        json!("A signed offset, e.g. a lag of the start. It moves every step.")
+    );
+}
+
+#[test]
+fn schema_has_its_domains_and_selectors() {
+    let catalog = SettingsCatalog::freeze(&registry(HostProfile::Development, true));
+    let schema = schema(&catalog);
+    let probe = &schema["x-t3dd-domains"]["probe"];
+    assert_eq!(probe["groups"], json!(["probe_level"]));
+    assert!(
+        probe["settings"]
+            .as_array()
+            .is_some_and(|settings| settings.contains(&json!("probe.count")))
+    );
+    assert_eq!(
+        schema["x-t3dd-domains"]["setting.user"]["settings"],
+        json!(["setting.user.follow_platform"])
+    );
+    assert_eq!(
+        schema["x-t3dd-selectors"],
+        json!([{"name": "probe.extra", "free": "probe_extra"}])
+    );
+    // What each profile writes is read at S2, never frozen in the schema.
+    assert!(
+        schema["$defs"]["profile:probe.extra"]
+            .get("x-t3dd-profiles")
+            .is_none()
+    );
+    assert!(schema.get("x-t3dd-profiles").is_none());
 }

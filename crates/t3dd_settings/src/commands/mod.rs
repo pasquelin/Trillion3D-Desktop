@@ -32,7 +32,7 @@ pub use declared::{
 };
 pub use service::{SettingsService, UserSave};
 pub use topics::{
-    FACT_CHANGED, FILE_CHANGED, PENDING_CHANGED, SETTING_CHANGED, SettingChangedEvent,
+    EventTarget, FACT_CHANGED, FILE_CHANGED, PENDING_CHANGED, SETTING_CHANGED, SettingChangedEvent,
     SettingEventWords, TOPICS,
 };
 pub use work::{

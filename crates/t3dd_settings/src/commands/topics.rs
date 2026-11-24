@@ -8,8 +8,12 @@
 use t3dd_command::{EVENT_PAYLOAD_WORDS, TopicDecl};
 use t3dd_reflect::Reflected;
 
+use t3dd_base::TrackId;
+use t3dd_collections::ContentHash;
+
 use crate::decl::{ReloadTarget, Source};
 use crate::index::SettingKey;
+use crate::registry::publish::PublishTarget;
 use crate::registry::types::{Cause, SettingChanged};
 use crate::source::FileLayer;
 use crate::value::SettingValue;
@@ -27,7 +31,7 @@ pub struct SettingEventWords {
 /// The payload of every topic of the domain.
 const PAYLOAD: &t3dd_reflect::TypeDesc = <SettingEventWords as Reflected>::TYPE_DESC;
 
-/// A setting changed its effective value: `{name, track?, source, cause, version,
+/// A setting changed its effective value: `{name, target?, source, cause, version,
 /// invocation, old?, new?}`, the former and the new value only for a scalar.
 pub static SETTING_CHANGED: TopicDecl = TopicDecl {
     name: "setting.changed",
@@ -76,11 +80,71 @@ const NEW_SHIFT: u32 = 56;
 /// One byte.
 const BYTE: u64 = 0xff;
 
+/// Where, in the last word of `setting.changed`, the kind of the target lies; below it, the
+/// number of a world or the head of the hash of a name.
+const TARGET_SHIFT: u32 = 56;
+/// The bits below the kind of the target.
+const TARGET_BITS: u64 = (1 << TARGET_SHIFT) - 1;
+
+/// The world, output or user profile a `setting.changed` names. A name travels as the first
+/// seven bytes of the hash of its text, which `EventTarget::of` gives for a name known.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EventTarget {
+    /// A world.
+    Track(TrackId),
+    /// An output stage, by the head of the hash of its name.
+    Output(u64),
+    /// A user profile, by the head of the hash of its name.
+    User(u64),
+}
+
+impl EventTarget {
+    /// The target `target` as an event names it.
+    pub fn of(target: PublishTarget) -> Self {
+        let head = |name: &str| {
+            let hash = ContentHash::of(name.as_bytes());
+            let mut head = [0_u8; 8];
+            head[..7].copy_from_slice(&hash.0[..7]);
+            u64::from_le_bytes(head)
+        };
+        match target {
+            PublishTarget::Track(track) => Self::Track(track),
+            PublishTarget::Output(name) => Self::Output(head(name.as_str())),
+            PublishTarget::User(profile) => Self::User(head(profile.0.as_str())),
+        }
+    }
+
+    /// The word of the target; 0 for a common value.
+    fn word(target: Option<Self>) -> u64 {
+        match target {
+            None => 0,
+            Some(Self::Track(track)) => (1 << TARGET_SHIFT) | u64::from(track.to_raw()),
+            Some(Self::Output(head)) => (2 << TARGET_SHIFT) | (head & TARGET_BITS),
+            Some(Self::User(head)) => (3 << TARGET_SHIFT) | (head & TARGET_BITS),
+        }
+    }
+
+    /// The target of `word`.
+    fn of_word(word: u64) -> Option<Self> {
+        let below = word & TARGET_BITS;
+        match word >> TARGET_SHIFT {
+            1 => u16::try_from(below)
+                .ok()
+                .map(|raw| Self::Track(TrackId::from_raw(raw))),
+            2 => Some(Self::Output(below)),
+            3 => Some(Self::User(below)),
+            _ => None,
+        }
+    }
+}
+
 /// `setting.changed`, read back from its words.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingChangedEvent {
     /// The setting: `SettingsCatalog::index().name(key)` gives its name.
     pub key: SettingKey,
+    /// The world, output or profile whose value changed; `None` for the common value.
+    pub target: Option<EventTarget>,
     /// Why it changed.
     pub cause: Cause,
     /// The source of the position that gives the new value.
@@ -98,12 +162,13 @@ pub struct SettingChangedEvent {
 impl SettingChangedEvent {
     /// The event of `words`; `None` for words of another topic.
     pub fn from_words(words: &[u64]) -> Option<Self> {
-        let [head, version, invocation, old, new, ..] = *words else {
+        let [head, version, invocation, old, new, target] = *words else {
             return None;
         };
         let byte = |shift: u32| u8::try_from((head >> shift) & BYTE).unwrap_or_default();
         Some(Self {
             key: SettingKey(u32::try_from(head & u64::from(u32::MAX)).ok()?),
+            target: EventTarget::of_word(target),
             cause: *CAUSES.get(usize::from(byte(CAUSE_SHIFT)))?,
             source: *Source::ALL.get(usize::from(byte(SOURCE_SHIFT)))?,
             version,
@@ -141,7 +206,8 @@ pub(crate) fn setting_changed_words(event: &SettingChanged) -> Words {
         | (u64::try_from(source).unwrap_or_default() << SOURCE_SHIFT)
         | (u64::from(old_tag) << OLD_SHIFT)
         | (u64::from(new_tag) << NEW_SHIFT);
-    [head, event.version, event.invocation, old, new, 0]
+    let target = EventTarget::word(event.target.map(EventTarget::of));
+    [head, event.version, event.invocation, old, new, target]
 }
 
 /// The tag and the word of a scalar an event carries; tag 0 when there is none, or when it is
@@ -177,14 +243,14 @@ fn scalar_of(tag: u8, word: u64) -> Option<SettingValue> {
 /// What a value waiting for its reload did, in `setting.pending.changed`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum PendingState {
-    /// It waits for its target.
+    /// It began to wait for its target.
     Waiting = 0,
-    /// Its target reloaded: the values that waited for it run.
-    Applied = 1,
+    /// The wait ended: its target reloaded, or a new value brought back the one that runs.
+    Ended = 1,
 }
 
-/// The words of `setting.pending.changed`: the setting (none when a reload applies several),
-/// the state, the kind of the target and, for a reload, the count of values that run.
+/// The words of `setting.pending.changed`: the setting (none when a reload ends the wait of
+/// several), the state, the kind of the target and the count of values.
 pub(crate) fn pending_words(
     key: Option<SettingKey>,
     state: PendingState,
