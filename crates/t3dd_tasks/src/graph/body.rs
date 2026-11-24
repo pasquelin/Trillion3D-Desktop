@@ -435,6 +435,15 @@ impl GraphBody {
         self.succs.get(start..end).unwrap_or(&[])
     }
 
+    /// The words of its milestones, by rank.
+    #[inline]
+    pub(crate) fn milestone_words(&self) -> impl Iterator<Item = &MilestoneWord> {
+        self.milestones
+            .iter()
+            .filter_map(|&milestone| self.state.get(milestone as usize))
+            .map(|node| &node.milestone)
+    }
+
     /// Sets the counters of `node` back to their starting value, for its next step.
     #[inline]
     pub(crate) fn reset(&self, node: u32) {

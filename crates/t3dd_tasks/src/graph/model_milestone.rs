@@ -537,22 +537,20 @@ impl Slot {
     }
 
     /// The body given away, by the engine's order — the signals read before the cell is
-    /// taken and again with it held — or, before, read only first: whether it was.
-    fn give_away(&self) -> bool {
+    /// taken and again with it held — or, before, read only first.
+    fn give_away(&self) {
         let signals = &self.run.signals;
         let held = if self.order == Order::SignalsFirst {
             if signals.load(Ordering::Acquire) != 0 {
-                return false;
+                return;
             }
             self.cell.hold()
         } else {
             hold_without_signals::<Explored, _>(signals, || self.cell.hold())
         };
-        let Some(_held) = held else {
-            return false;
-        };
-        self.body.store(2, Ordering::Release);
-        true
+        if let Some(_held) = held {
+            self.body.store(2, Ordering::Release);
+        }
     }
 
     /// Whether the task of a signal of body 1 was played on another body: posted to a body
@@ -582,7 +580,7 @@ fn release_during_signal(order: Order) {
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_ok()
     {
-        let _ = slot.give_away();
+        slot.give_away();
         run.busy.store(false, Ordering::Release);
     }
     assert!(host.join().is_ok());
@@ -637,7 +635,7 @@ fn install_during_signal(order: Order) {
         })
     };
     if !slot.run.busy.load(Ordering::Acquire) {
-        let _ = slot.give_away();
+        slot.give_away();
     }
     assert!(closer.join().is_ok());
     assert!(host.join().is_ok());

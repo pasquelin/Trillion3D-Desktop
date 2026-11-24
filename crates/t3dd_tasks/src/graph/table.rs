@@ -558,13 +558,7 @@ impl GraphRuntime {
         }
         // Its milestones armed past the mark of the slot: none takes a signal before a run of
         // it opens a step (amendment 19 point 7).
-        arm_past(
-            body.milestones
-                .iter()
-                .filter_map(|&milestone| body.state.get(milestone as usize))
-                .map(|node| &node.milestone),
-            &state.run.step_mark,
-        );
+        arm_past(body.milestone_words(), &state.run.step_mark);
         let old = cell.replace(body);
         drop(cell);
         state.version.fetch_add(1, Ordering::AcqRel);

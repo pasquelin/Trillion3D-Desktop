@@ -215,14 +215,7 @@ pub(crate) fn start(
     let mark = run.step_mark.load(Ordering::Acquire).wrapping_add(1);
     let opened = state.body.try_borrow().ok().is_some_and(|body| {
         body.as_ref().is_some_and(|body| {
-            open_step(
-                body.milestones
-                    .iter()
-                    .filter_map(|&milestone| body.state.get(milestone as usize))
-                    .map(|node| &node.milestone),
-                &run.step_mark,
-                mark,
-            );
+            open_step(body.milestone_words(), &run.step_mark, mark);
             true
         })
     });
@@ -1547,13 +1540,7 @@ impl<'a> Exec<'a> {
             for node in 0..body.len() {
                 body.reset(node);
             }
-            arm_past(
-                body.milestones
-                    .iter()
-                    .filter_map(|&milestone| body.state.get(milestone as usize))
-                    .map(|node| &node.milestone),
-                &run.step_mark,
-            );
+            arm_past(body.milestone_words(), &run.step_mark);
         }
         let mut batches = 0_u32;
         let mut overruns = 0_u32;
