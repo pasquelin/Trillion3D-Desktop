@@ -35,15 +35,8 @@ fn nudge(scheduler: &Scheduler) -> bool {
     true
 }
 
-fn counter(status: &SchedulerStatus, which: Counter) -> u64 {
-    Counter::ALL
-        .iter()
-        .position(|counter| *counter == which)
-        .map_or(0, |at| status.counters[at])
-}
-
 fn probes(status: &SchedulerStatus) -> u64 {
-    counter(status, Counter::ProbesRun)
+    status.counter(Counter::ProbesRun)
 }
 
 /// The settings of a probe that runs every `interval_ms`.
@@ -338,9 +331,9 @@ fn a_measure_of_no_length_ends_at_once_and_leaves_no_worker_idle() {
         // machine makes it — none searches in vain for a whole window. A worker that turned
         // without work would never let the count rest.
         let settled = until(|| {
-            let before = counter(&scheduler.status(), Counter::EmptySearches);
+            let before = scheduler.status().counter(Counter::EmptySearches);
             std::thread::sleep(Duration::from_millis(200));
-            counter(&scheduler.status(), Counter::EmptySearches) == before
+            scheduler.status().counter(Counter::EmptySearches) == before
         });
         assert!(settled, "a worker turns without work");
         Ok::<(), TaskError>(())

@@ -708,6 +708,7 @@ impl<'a> Exec<'a> {
             node_rank: NodeRank(node),
             version: self.version(node),
             node: self.node_of(node),
+            job: None,
         }
     }
 
@@ -1625,6 +1626,8 @@ impl<'a> Exec<'a> {
         self.state.outcome.write(generation, words);
         let after = close_run(&RunWords::of(run));
         wake_run_waiter(shared, run, generation);
+        // A lane stopped on this run goes on (amendment 21 point 11): one read when none waits.
+        crate::lane::runs_closed(shared);
         if band.is_frame() {
             close_frame_run(shared);
         }
@@ -1738,6 +1741,7 @@ fn start_armed(shared: &Shared, first: u64) {
         let generation = run.generation.load(Ordering::Acquire);
         mark = fail_refused(&RunWords::of(run), &state.outcome, words);
         wake_run_waiter(shared, run, generation);
+        crate::lane::runs_closed(shared);
     }
 }
 

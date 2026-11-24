@@ -543,13 +543,24 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
       `l2_threads::a_keeper_costs_no_wake_for_a_task` a compté 2 réveils au lieu de 1 une fois,
       sous une charge de 30 à 47, puis 14 passages verts ;
       `l3_no_allocation::every_queue_full_during_a_run_allocates_nothing` a vu 158 octets une
-      fois, sous charge, puis 15 passages verts ; `ordonnanceur-L4` part ;
+      fois, sous charge, puis 15 passages verts ;
+      `t3dd_journal::the_file_of_the_journal_receives_each_record` a échoué une fois, trois
+      contrôles complets tournant ensemble, puis 3 passages verts ; `ordonnanceur-L4` part ;
     - `commandes-L11` (état publié et catalogue figé, lectures et essais à blanc à S2,
       commandes préparées, relevé global des appels, réveil du conducteur, échéance de S2) :
       **fusionné** (`f5087db3`) après trois tours, cinq lectures de conformité et une dernière
       correction relue par l'agent qui conduit ; `commandes.md` amendement 25 points 13 à 21 ;
       `reglages-L4b` part ; à suivre : l'export d'un script fusionnera l'anneau global avec
       celui de la piste principale (point 19) ;
+    - `ordonnanceur-L4` (voies ordonnées, minuteurs groupés, travaux de commande en pas, gardien
+      du temps, travaux de fond qui cèdent à la chaleur) : **fusionné** (`a06b737e`) après trois
+      tours (le dernier sans tour de plus), quatre lectures de conformité et une dernière
+      correction de commentaires relue par l'agent qui conduit ; `ordonnanceur.md` amendements
+      21 à 24 (points 1 à 14) ; deux défauts graves trouvés et prouvés par des modèles loom (une
+      file ordonnée bloquée ; une voie arrêtée jamais reprise au repos, par la course d'une
+      visite du masque) ; un écart assumé : un modèle lit `waiting` par `fetch_add(0)`, loom ne
+      modélisant pas l'ordre total SeqCst (limite écrite de loom 0.7.3) ; `core-L6` attend
+      encore `ecs-L6` et `frame-L3` ;
     - `core-LT3` (commandes `dev.*` d'`xtask` par la macro, `cargo xtask catalog|call|help` avec
       `--arg`, `dev.check.run` et son shell déclaré, `dev.target.check` par cible,
       `dev.math_api.check` et `dev.math_usage.measure` sur les listes du mainteneur, mesure du

@@ -232,6 +232,12 @@ pub struct SchedulerConfig {
     pub throttle: ThrottleConfig,
     /// The graphs (lot L3, amendment 12 point 1).
     pub graph: crate::graph::GraphConfig,
+    /// The lanes (lot L4, amendment 21 point 1).
+    pub lanes: crate::lane::LaneConfig,
+    /// The timers (lot L4).
+    pub timers: crate::timer::TimerConfig,
+    /// The background jobs (lot L4).
+    pub jobs: crate::job::JobConfig,
 }
 
 /// Bytes in a mebibyte.
@@ -287,6 +293,9 @@ impl Default for SchedulerConfig {
             initial_frame_period: DEFAULT_FRAME_PERIOD,
             throttle: ThrottleConfig::default(),
             graph: crate::graph::GraphConfig::default(),
+            lanes: crate::lane::LaneConfig::default(),
+            timers: crate::timer::TimerConfig::default(),
+            jobs: crate::job::JobConfig::default(),
         }
     }
 }
