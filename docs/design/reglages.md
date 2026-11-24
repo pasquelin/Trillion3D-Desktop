@@ -3219,6 +3219,23 @@ le bloc « Validation » ne changent pas.
 | 5 | sur la ligne de commande, une valeur est lue comme du JSON si elle en est (`4`, `true`, `"4"`), comme un texte sinon (`fast`, `24000/1001`) ; dans un fichier existant, une clé nouvelle s'ajoute en fin de section (un diff d'une ligne), seul un fichier neuf est trié | §3.11 |
 | 6 | `shipped_build_links_no_toml` se vérifie par l'étape de `tools/check.sh` qui construit `t3dd_settings` sans ses options par défaut, ajoutée par le prochain lot d'outillage (`core-LT`) avec l'étape « sans engine » de la scène | §12, §14 |
 
+
+**Amendement 14 (2026-11-24, validé par DEC-233)** : ce que le tour 1 de la relecture de L3 a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | fusion à trois voies (`setting.file.merge`, `t3dd merge-driver`) : une table retirée par les leurs n'est retirée que si tout son contenu (entrées et sous-tables) est inchangé chez nous ; les valeurs se comparent sous une forme canonique et se recopient telles quelles (une liste de tables reste une liste de tables) ; un fichier d'un format plus récent n'est jamais réécrit (les trois textes passent par le contrôle d'édition) ; un conflit présent dans la base et réglé par les leurs disparaît ; un seul conflit par couple (section, nom) | §3.11 |
+| 2 | une clé de bornes autre que `min` et `max` est refusée (`setting.file_invalid`), comme une borne `auto` dans une limite | §3.11 |
+| 3 | toute édition d'un réglage règle ses conflits, où qu'ils soient (`[values]`, `[select]`, profils, `[limits]`, `[match]`, et `setting.project.clear`) | §3.11 |
+| 4 | une copie mise de côté n'écrase jamais une copie déjà mise de côté (un compteur s'ajoute au nom) | §3.11 |
+| 5 | la migration verse dans son rapport les entrées d'un objet de premier niveau écrit deux fois, ajoute `format` quand il manque, et renomme aussi les tables de profil d'un sélecteur renommé | §3.12 |
+| 6 | un sélecteur écrit dans `[values]`, ou un réglage ordinaire dans `[select]`, d'un fichier d'auteur est refusé avec un message | §3.11 |
+| 7 | `inf`, `-inf` et `nan` s'écrivent à la main dans un fichier d'auteur (jamais par une fonction qui ne les définit pas) | §3.11 |
+| 8 | la profondeur maximale des valeurs déclarées est calculée une fois, au gel, et rangée dans l'index des déclarations ; L3 touche pour cela le fichier de L1 qui le tient (exception) | §3.11, §14 |
+| 9 | le fichier du joueur : la profondeur et la taille d'un fichier sont bornées par des limites données en paramètres (`FileLimits`, défauts écrits par L3, réglages `setting.file_max_depth` et `setting.file_max_bytes` déclarés par L4), jamais par la profondeur du schéma appliquée au fichier entier ; la profondeur de chaque valeur reste vérifiée par la réflexion ; un nombre hors des limites (64 bits, plage des flottants) refuse son entrée seule, gardée telle quelle ; une clé écrite deux fois, ou un second objet `values`/`select`, est gardée telle quelle et signalée ; un champ optionnel vide n'est pas écrit (clé absente = vide), un vide dans une liste est refusé ; une marque d'ordre des octets en tête est retirée avant la lecture (positions justes) ; un fait entier au-delà de ±2⁵³ est refusé | §3.11, §3.13 |
+| 10 | une valeur lue d'un fichier ou de la ligne de commande part des défauts de l'hôte réel, jamais de ceux d'un autre hôte ni de la lecture précédente | §3.11 |
+| 11 | `schema_directive` reçoit le chemin du schéma en paramètre (`setting.schema.generate {path?}`) | §3.11 |
+| 12 | un refus `SOURCE_NOT_ALLOWED` ou `BUILD_TIME` dit pourquoi et de quelles sources le réglage peut venir | §3.11 |
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
