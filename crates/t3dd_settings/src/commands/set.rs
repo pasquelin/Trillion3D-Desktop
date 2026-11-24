@@ -1,19 +1,20 @@
 //! The commands `setting.*` (`docs/design/reglages.md` §9, amendment 16): generic, never one per
 //! setting, declared once by the macro of `t3dd_command`, in the domain `setting` of the
-//! foundation. Each runs where amendment 16 places it:
+//! foundation. Each runs where amendments 16 and 17 place it:
 //!
 //! | Where | Commands |
 //! |-------|----------|
 //! | at once, on the caller's thread | `search`, `get_schema`, `coverage.check` |
 //! | a job the gate starts | `schema.generate` |
-//! | S2, reading | `list`, `describe`, `get`, `source.list`, `pending.list`, `selector.list`, `profile.list`, `profile.describe`, `profile.diff`, `profile.check`, `platform.list`, `fact.list`, `file.list`, `get_fingerprint`, `user.list` |
+//! | S2, reading | `list`, `describe`, `get` without facts, `source.list`, `pending.list`, `selector.list`, `profile.list`, `profile.describe`, `profile.diff`, `platform.list`, `fact.list`, `file.list`, `get_fingerprint`, `user.list` |
 //! | S2, in the pass | `set`, `clear`, `fact.simulate`, `fact.clear` |
 //! | S2, in the pass, class `persist`, answered by the preparation | `user.set`, `user.clear`, `user.create` |
 //! | S2, a job, S2 | the writes of `project.*`, `platform.*`, `profile.*`, `file.migrate`, `file.reload`, `import {path}` |
-//! | S2, then a job that answers | `user.save`, `user.remove`, `export {path}`, `file.merge`, `file.check {path}`, `diff` with a file, `machine.check` |
+//! | S2, then a job that answers | `user.save`, `export {path}`, `file.merge`, `file.check {path}`, `diff` with a file, `machine.check`, `get {facts}`, `profile.check` |
+//! | S2, a job, then S2 for the profile | `user.remove` |
 //!
 //! `setting.save`, `setting.export`, `setting.import`, `setting.diff` and `setting.file.check`
-//! answer from their preparation when they read no file. Every handler here is a thin call to
+//! answer from their preparation when they read no file, `setting.get` when it is given no facts. Every handler here is a thin call to
 //! the module that does the work; a system never sends one of them (their scope is `global`,
 //! `SystemSendable` is not theirs).
 
@@ -105,8 +106,11 @@ pub mod commands {
         })
     }
 
-    /// The answer of a handler that runs only as the job of a preparation that never starts
-    /// one: its preparation answers at S2.
+    /// The answer of the `persist` handlers of `setting.user.set`, `user.clear` and
+    /// `user.create`, which are never called: the macro asks a handler of a `persist` command,
+    /// but these commands pose their value at S2, in their preparation, which always answers
+    /// and never starts a job; the file is written later by `setting.user.save`
+    /// (`docs/design/reglages.md`, amendment 17, point 11). Reached, it is a fault of ours.
     fn answered_at_preparation() -> CommandError {
         failure(
             t3dd_command::codes::INTERNAL,
@@ -226,11 +230,28 @@ pub mod commands {
     ///
     /// A setting of a scope read without an address gives its common value then one row per
     /// world, output or user profile; `name@world` reads one.
-    #[command(name = "setting.get", effect = observe, scope = global,
+    ///
+    /// With `facts`, a preview on another device: the values the files of the project would
+    /// give there, resolved in a job without changing anything.
+    #[command(name = "setting.get", effect = observe, phase = background, scope = global,
+              priority = interactive, prepared_at_boundary = get_prepare,
               example(args = r#"{"names":["setting.list_page_size"]}"#),
+              example(args = r#"{"prefix":"setting.","facts":[{"name":"cpu.allowed_units","value":"2"}]}"#),
               errors(codes::UNKNOWN, codes::UNKNOWN_TRACK, codes::ADDRESS_INVALID))]
-    fn get(args: &GetArgs, ctx: &ObserveCtx<'_>) -> Result<GetResult, CommandError> {
-        read_service(ctx, |service| observe::get(service, args))
+    fn get(
+        _args: &GetArgs,
+        result: &mut GetResult,
+        ctx: &mut JobCtx<'_>,
+    ) -> Result<JobStep, CommandError> {
+        files::get_run(result, ctx)
+    }
+
+    fn get_prepare(
+        args: &GetArgs,
+        result: &mut GetResult,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<Prepared, CommandError> {
+        files::get_prepare(args, result, ctx)
     }
 
     /// Give the full provenance of a setting: every source that has a value, the one that wins.
@@ -297,13 +318,25 @@ pub mod commands {
     }
 
     /// Check the profiles: overlaps, cycles, absent parents, depth, writes outside their group.
-    #[command(name = "setting.profile.check", effect = observe, scope = global,
-              example(args = "{}"))]
+    ///
+    /// The profiles are compiled again in a job, on copies made at S2.
+    #[command(name = "setting.profile.check", effect = observe, phase = background,
+              scope = global, priority = interactive,
+              prepared_at_boundary = profile_check_prepare, example(args = "{}"))]
     fn profile_check(
         _args: &t3dd_command::NoArgs,
-        ctx: &ObserveCtx<'_>,
-    ) -> Result<CheckResult, CommandError> {
-        read_service(ctx, |service| Ok(observe::profile_check(service)))
+        result: &mut CheckResult,
+        ctx: &mut JobCtx<'_>,
+    ) -> Result<JobStep, CommandError> {
+        files::profile_check_run(result, ctx)
+    }
+
+    fn profile_check_prepare(
+        _args: &t3dd_command::NoArgs,
+        result: &mut CheckResult,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<Prepared, CommandError> {
+        files::profile_check_prepare(result, ctx)
     }
 
     /// List the platform files in the order of the project, and whether each applies here.
@@ -604,16 +637,18 @@ pub mod commands {
         player::user_save_apply(result, ctx)
     }
 
-    /// Remove a user profile; its file goes, its last version kept.
-    #[command(name = "setting.user.remove", effect = persist, scope = global,
+    /// Remove a user profile: its file goes first, its last version kept, then the profile.
+    #[command(name = "setting.user.remove", effect = persist, phase = background,
+              scope = global, priority = interactive,
               prepared_at_boundary = user_remove_prepare,
+              applied_at_boundary = user_remove_apply,
               example(args = r#"{"profile":"guest"}"#), errors(codes::UNKNOWN_USER))]
     fn user_remove(
-        args: &UserArgs,
+        _args: &UserArgs,
         result: &mut UserSaved,
-        ctx: &mut PersistCtx<'_>,
-    ) -> HandlerResult {
-        player::user_remove_run(args, result, ctx)
+        ctx: &mut JobCtx<'_>,
+    ) -> Result<JobStep, CommandError> {
+        player::user_remove_run(result, ctx)
     }
 
     /// The profile removed and its file.
@@ -623,6 +658,14 @@ pub mod commands {
             "removes the user profile {}",
             args.profile.as_deref().unwrap_or_default()
         ))
+    }
+
+    fn user_remove_apply(
+        _args: &UserArgs,
+        result: &mut UserSaved,
+        ctx: &mut EditCtx<'_>,
+    ) -> Result<JobStep, CommandError> {
+        player::user_remove_apply(result, ctx)
     }
 
     fn user_remove_prepare(

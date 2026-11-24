@@ -3,8 +3,9 @@
 //! `setting.user_save_delay_ms` after the last change; a replayed call writes no file.
 
 use t3dd_base::Nanos;
-use t3dd_command::{Status, StoragePath, StorageRoot};
-use t3dd_settings::commands::forms::{GetResult, UserSaved};
+use t3dd_command::persist::copies_of;
+use t3dd_command::{Status, StorageCalls, StoragePath, StorageRoot};
+use t3dd_settings::commands::forms::{GetResult, UserList, UserSaved};
 
 use crate::host::{Host, Outcome, Start, queued};
 
@@ -145,4 +146,63 @@ fn user_write_by_call_allocates_nothing_in_steady_state() {
     }
     // The first rounds size the buffers; then nothing is allocated.
     assert!(counts[4..].iter().all(|count| *count == 0), "{counts:?}");
+}
+
+/// A host with the user profile `guest` and its file written; the path of the file.
+fn guest_written() -> Result<(Host, StoragePath), Box<dyn std::error::Error>> {
+    let mut host = Host::new(Start {
+        user_place: true,
+        ..Start::default()
+    });
+    let created = host.run("setting.user.create", r#"{"profile":"guest"}"#);
+    assert_eq!(created.status, Status::Done, "{created:?}");
+    let saved = host.run("setting.user.save", r#"{"profile":"guest"}"#);
+    let written = saved.result_as::<UserSaved>().ok_or("the file written")?;
+    let path = StoragePath::parse(&written.path).ok_or("a path")?;
+    assert!(host.file(&path).is_some(), "{saved:?}");
+    Ok((host, path))
+}
+
+/// Whether the registry holds the user profile `guest`.
+fn guest_alive(host: &mut Host) -> Result<bool, Box<dyn std::error::Error>> {
+    let list = host.run("setting.user.list", "{}");
+    Ok(list
+        .result_as::<UserList>()
+        .ok_or("the profiles")?
+        .profiles
+        .iter()
+        .any(|row| row.profile == "guest"))
+}
+
+#[test]
+fn user_remove_takes_the_file_then_the_profile() -> Outcome {
+    let (mut host, path) = guest_written()?;
+    let before = host.file(&path).ok_or("the file")?;
+    let removed = host.run("setting.user.remove", r#"{"profile":"guest"}"#);
+    assert_eq!(removed.status, Status::Done, "{removed:?}");
+    assert!(host.file(&path).is_none());
+    assert!(!guest_alive(&mut host)?);
+    // The last version of the file is kept in the common store of copies.
+    let copies = copies_of(&mut StorageCalls::immediate(host.storage.as_ref()), &path)?;
+    let last = copies.last().ok_or("a copy kept")?;
+    assert_eq!(host.file(last).ok_or("the copy")?, before);
+    Ok(())
+}
+
+#[test]
+fn user_remove_that_fails_keeps_the_profile() -> Outcome {
+    let (mut host, path) = guest_written()?;
+    // The storage refuses to remove the file of the profile.
+    host.storage.fail_removes_ending(Some("guest.json"));
+    let removed = host.run("setting.user.remove", r#"{"profile":"guest"}"#);
+    assert_eq!(removed.status, Status::Failed, "{removed:?}");
+    // The profile stays, with its file: nothing would bring back a profile that left.
+    assert!(guest_alive(&mut host)?);
+    assert!(host.file(&path).is_some());
+    // The file is let go: a later write of the profile runs.
+    host.storage.fail_removes_ending(None);
+    let saved = host.run("setting.user.save", r#"{"profile":"guest"}"#);
+    assert_eq!(saved.status, Status::Done, "{saved:?}");
+    assert!(saved.result_as::<UserSaved>().ok_or("the answer")?.written);
+    Ok(())
 }

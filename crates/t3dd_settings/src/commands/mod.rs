@@ -43,7 +43,7 @@ pub(crate) use declared::follow_platform_decl;
 pub use declared::{
     DEV_USER_FOLDER, FILE_SET, FileSettings, SETTING_MODULE, USER_SET, UserSettings, declare_sets,
 };
-pub use search::SettingsSearch;
+pub use search::{SettingsSearch, declaration_lacks};
 pub use service::{SettingsService, UserSave, invocation_of, invocation_word};
 pub use set::{SETTING_COMMANDS, commands};
 pub use topics::{

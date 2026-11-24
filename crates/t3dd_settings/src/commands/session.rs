@@ -295,7 +295,10 @@ pub(crate) fn clear_plan(
 }
 
 /// The facts `facts` read as on the command line (`--fact name=value`).
-fn facts_of(registry: &SettingsRegistry, facts: &[FactArg]) -> Result<FactSet, CommandError> {
+pub(crate) fn facts_of(
+    registry: &SettingsRegistry,
+    facts: &[FactArg],
+) -> Result<FactSet, CommandError> {
     let arguments: Vec<String> = facts
         .iter()
         .map(|fact| format!("--fact={}={}", fact.name, fact.value))

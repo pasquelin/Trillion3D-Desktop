@@ -3,15 +3,15 @@
 //! `save {to: user}` pose their value at once, at S2, in the user source (the person hears the
 //! volume change while dragging the slider) and mark the file to write; `setting.user.save`
 //! writes it later, `setting.user_save_delay_ms` after the last change, one write per profile
-//! at a time; `setting.user.remove` takes the profile out at S2 and its file away in a job,
-//! its last version kept.
+//! at a time; `setting.user.remove` takes its file away in a job, its last version kept, then
+//! the profile out at S2 once the file is gone.
 //!
 //! A replayed call writes no file (`docs/design/frame.md`, amendment 7, point 7): its writes
 //! mark nothing, and a `setting.user.save` it makes answers « not written » without a job.
 
 use t3dd_command::{
     Applied, CommandError, ControlCtx, EditCtx, FileWrite, InvocationId, JobCtx, JobState, JobStep,
-    PersistCtx, Prepared, StoragePath, StorageRoot, published,
+    Prepared, StoragePath, StorageRoot, published,
 };
 
 use crate::address::{Address, UserProfileId};
@@ -456,72 +456,113 @@ pub(crate) fn user_save_apply(
     Ok(JobStep::Done)
 }
 
-/// What `setting.user.remove` carries to its job: the file of the profile.
+/// What `setting.user.remove` carries to its job and to its end applied: the profile and its
+/// file.
 pub(crate) struct UserRemoval {
+    profile: UserProfileId,
     path: StoragePath,
     limits: FileLimits,
 }
 
-/// `setting.user.remove`, prepared at S2: the profile goes from the registry; its file goes in
-/// the job, its last version kept.
+/// `setting.user.remove`, prepared at S2: the profile must be alive; nothing changes yet. Its
+/// file goes first, in the job; the profile leaves the registry at the end applied, once the
+/// file is gone (`docs/design/reglages.md`, amendment 17, point 7): a profile never leaves its
+/// file behind, which would bring it back at the next start. Its file is held meanwhile, so
+/// that no write of it starts; a write that runs is waited for.
 pub(crate) fn user_remove_prepare(
     args: &UserArgs,
     _result: &mut UserSaved,
     ctx: &mut ControlCtx<'_>,
 ) -> Result<Prepared, CommandError> {
+    let profile = UserProfileId(name_key(args.profile.as_deref().unwrap_or_default())?);
     let dry_run = ctx.site().dry_run();
-    let id = UserProfileId(name_key(args.profile.as_deref().unwrap_or_default())?);
     let published = published_place(ctx);
     let removal = ctx
         .with_module_state::<SettingsService, _>(|service| {
-            if service.registry().context_of(Address::User(id)).is_none() {
+            if service
+                .registry()
+                .context_of(Address::User(profile))
+                .is_none()
+            {
                 return Err(refusal_error(
                     service.registry(),
-                    &id.to_string(),
+                    &profile.to_string(),
                     &crate::registry::types::Refusal::UnknownUser,
                 ));
             }
             let place = user_place(published, service)?;
-            let path = place.profile_file(id).ok_or_else(internal)?;
-            if !dry_run {
-                service.remove_user(id);
+            let path = place.profile_file(profile).ok_or_else(internal)?;
+            if !dry_run && !service.hold_user_file(profile) {
+                return Ok(None);
             }
-            Ok(UserRemoval {
+            Ok(Some(UserRemoval {
+                profile,
                 path,
                 limits: service.file_settings().file_limits(),
-            })
+            }))
         })
         .map_err(|_| no_service())??;
-    Ok(Prepared::Job(Box::new(removal)))
+    Ok(match removal {
+        Some(removal) => Prepared::Job(Box::new(removal)),
+        None => Prepared::Later,
+    })
 }
 
-/// The job of `setting.user.remove`: the file of the profile written again as it is, which
-/// keeps its last version in the common store of copies, then removed.
+/// The job of `setting.user.remove`: the file of the profile removed, its last version kept in
+/// the common store of copies (written again as it is, which keeps the former one, then
+/// removed).
 pub(crate) fn user_remove_run(
-    _args: &UserArgs,
     result: &mut UserSaved,
-    ctx: &mut PersistCtx<'_>,
-) -> Result<Applied, CommandError> {
+    ctx: &mut JobCtx<'_>,
+) -> Result<JobStep, CommandError> {
     let (path, limits) = ctx
         .handed()
         .and_then(|handed| handed.downcast_ref::<UserRemoval>())
         .map(|removal| (removal.path.clone(), removal.limits))
         .ok_or_else(internal)?;
     result.path = path.to_text();
-    let read = read_settings_text(&mut ctx.files()?, &path, &limits)
+    let read = read_settings_text(&mut ctx.files(), &path, &limits)
         .map_err(|error| settings_file_error(&error))?;
     let Some(read) = read else {
-        return Ok(Applied::Done);
+        return Ok(JobStep::Done);
     };
     let written = ctx.replace_files(&[FileWrite {
         path: &path,
         bytes: read.text.as_bytes(),
     }])?;
     if !written.dry_run {
-        ctx.files()?
+        ctx.files()
             .remove(&path)
             .map_err(crate::commands::answer::storage_error)?;
         result.written = true;
     }
-    Ok(Applied::Done)
+    Ok(JobStep::Done)
+}
+
+/// The end applied of `setting.user.remove`, at S2: the profile leaves the registry once its
+/// file is gone; a job that failed leaves it alive, its file let go, and the envelope keeps
+/// the failure.
+pub(crate) fn user_remove_apply(
+    _result: &mut UserSaved,
+    ctx: &mut EditCtx<'_>,
+) -> Result<JobStep, CommandError> {
+    let Some(Ok(removal)) = ctx
+        .take_handed()
+        .map(|handed| handed.downcast::<UserRemoval>())
+    else {
+        return Err(internal());
+    };
+    if ctx.dry_run() {
+        return Ok(JobStep::Done);
+    }
+    let removed = ctx.job_outcome() == JobState::Finished;
+    ctx.with_module_state::<SettingsService, _>(|service| {
+        if removed {
+            service.remove_user(removal.profile);
+        } else {
+            service.release_user_file(removal.profile);
+        }
+    })
+    .map_err(|_| no_service())?;
+    Ok(JobStep::Done)
 }

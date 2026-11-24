@@ -119,7 +119,7 @@ t3dd call setting.get --args '{"names": ["setting.list_page_size"]}'
 | change the project | `setting.project.set`, `setting.project.clear`; `setting.save` moves values of the session to a file |
 | describe a device | `setting.platform.list`, `setting.platform.create`, `setting.platform.set` (a value, or a limit of the device), `setting.platform.clear`, `setting.platform.remove`, `setting.platform.match.set` and `match.clear` (its conditions), `setting.platform.order.set` |
 | edit the levels | `setting.selector.list`, `setting.profile.list`, `setting.profile.describe`, `setting.profile.diff`, `setting.profile.check`, `setting.profile.create`, `setting.profile.set`, `setting.profile.clear`, `setting.profile.remove` |
-| check another machine | `setting.fact.list`, `setting.machine.check` (what each synthetic machine would run), `setting.fact.simulate` and `setting.fact.clear` (development only) |
+| check another machine | `setting.fact.list`, `setting.machine.check` (what each synthetic machine would run), `setting.get` with `facts` (what another device would run: the facts you give in place of this machine's, nothing changed), `setting.fact.simulate` and `setting.fact.clear` (development only) |
 | look after the files | `setting.file.list`, `setting.file.check`, `setting.file.reload`, `setting.file.migrate`, `setting.file.merge`, `setting.schema.generate`, `setting.get_schema` |
 | compare and move values | `setting.export`, `setting.import`, `setting.diff` |
 | check the declarations | `setting.coverage.check`; `setting.get_fingerprint` for the values that change what a world simulates |
@@ -132,7 +132,13 @@ settings, keeps that order. The search, the schema and the coverage report answe
 **The player's file is written shortly after.** `setting.user.set` changes the value at once
 (the volume changes while you drag the slider); the file is written
 `setting.user_save_delay_ms` after the last change of the profile, once, its former version
-kept. A script replayed never writes the player's file.
+kept. A script replayed never writes the player's file. `setting.user.remove` removes the
+file of the profile first, its last version kept, then the profile: if the file cannot be
+removed, the profile stays and the answer says why.
+
+**Checks that take time run in the background.** `setting.machine.check`, `setting.profile.check`
+and a preview by `setting.get` with `facts` work on a copy, away from the frame; the answer
+comes when the work is done.
 
 **The files of the author keep their form.** A command that writes `settings/project.toml`, a
 platform file or a file of profiles edits only the lines it changes, keeps the comments and the

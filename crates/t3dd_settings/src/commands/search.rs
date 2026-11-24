@@ -171,70 +171,12 @@ fn coverage(registry: &SettingsRegistry) -> CoverageResult {
         settings: u32::try_from(index.len()).unwrap_or(u32::MAX),
         ..CoverageResult::default()
     };
-    let descriptions = t3dd_command::texts_present();
     for key in (0..index.len()).filter_map(crate::registry::key_at) {
         let name = index.name(key);
-        let (Some(decl), Some((set, field)), Some(kind), Some(leaf)) = (
-            index.decl(key),
-            index.location(key),
-            registry.kind(key),
-            registry.field_desc(key),
-        ) else {
-            continue;
-        };
-        let mut lacks = Vec::new();
-        let numeric = matches!(
-            kind.scalar,
-            ScalarKind::Int { .. } | ScalarKind::Float { .. } | ScalarKind::Vector { .. }
-        );
-        let origin = match decl.origin {
-            DefaultOrigin::Measure(text)
-            | DefaultOrigin::Trillion3d(text)
-            | DefaultOrigin::Standard(text)
-            | DefaultOrigin::Fact(text)
-            | DefaultOrigin::Reasoning(text) => text,
-            DefaultOrigin::ToMeasure(text) => {
-                result.to_measure.push(format!("{name}: {text}"));
-                text
-            }
-        };
-        if origin.trim().is_empty() {
-            lacks.push("the origin of its default");
+        if let Some(DefaultOrigin::ToMeasure(text)) = index.decl(key).map(|decl| decl.origin) {
+            result.to_measure.push(format!("{name}: {text}"));
         }
-        if numeric && leaf.range.is_none() {
-            lacks.push("bounds");
-        }
-        if (numeric || kind.scalar == ScalarKind::Rate) && leaf.unit.is_none() {
-            lacks.push("a unit");
-        }
-        // Without the texts of the reflection in this build, a description cannot be read.
-        if descriptions && leaf.texts.doc().is_none_or(|doc| doc.trim().is_empty()) {
-            lacks.push("a description");
-        }
-        if let GroupName::Named(group) = set.group_of(field)
-            && (group.is_empty() || group.contains('.'))
-        {
-            lacks.push("a group of one segment, or `group = none`");
-        }
-        let built = matches!(decl.takes_effect, TakesEffect::Build { .. });
-        if built == decl.sources.has_writable_source() {
-            lacks.push(if built {
-                "no source: it is fixed by the build"
-            } else {
-                "a source besides its default"
-            });
-        }
-        let reason = match decl.takes_effect {
-            TakesEffect::NextBoundary => "immediate",
-            TakesEffect::Reload { reason, .. } | TakesEffect::Build { reason } => reason,
-        };
-        if reason.trim().is_empty() {
-            lacks.push("the reason of its moment of effect");
-        }
-        if !matches!(decl.default, DefaultRule::Derived { .. }) && decl.machine != MachineRule::None
-        {
-            lacks.push("`machine = none` or a derived default");
-        }
+        let lacks = declaration_lacks(registry, key);
         if !lacks.is_empty() {
             result.incomplete.push(CoverageRow {
                 name: String::from(name),
@@ -243,4 +185,76 @@ fn coverage(registry: &SettingsRegistry) -> CoverageResult {
         }
     }
     result
+}
+
+/// What the declaration of `key` lacks for the coverage of the settings (C-9), the same on
+/// every machine: the origin of its default, bounds and a unit for a number, a description, a
+/// group of one segment or `group = none`, a source besides its default (none for a setting
+/// fixed by the build), the reason of its moment of effect, `machine = none` or a derived
+/// default. The one rule of the declarations: `setting.coverage.check` and the test
+/// `settings_coverage` both read it (`docs/design/reglages.md`, amendment 17, point 9); what
+/// only shows while running (a default within its bounds on each machine) is checked there.
+/// Without the texts of the reflection in this build, a description cannot be read and is not
+/// asked.
+pub fn declaration_lacks(registry: &SettingsRegistry, key: SettingKey) -> Vec<&'static str> {
+    let index = registry.decl_index();
+    let (Some(decl), Some((set, field)), Some(kind), Some(leaf)) = (
+        index.decl(key),
+        index.location(key),
+        registry.kind(key),
+        registry.field_desc(key),
+    ) else {
+        return vec!["a declaration the registry knows"];
+    };
+    let mut lacks = Vec::new();
+    let numeric = matches!(
+        kind.scalar,
+        ScalarKind::Int { .. } | ScalarKind::Float { .. } | ScalarKind::Vector { .. }
+    );
+    let origin = match decl.origin {
+        DefaultOrigin::Measure(text)
+        | DefaultOrigin::Trillion3d(text)
+        | DefaultOrigin::Standard(text)
+        | DefaultOrigin::Fact(text)
+        | DefaultOrigin::Reasoning(text)
+        | DefaultOrigin::ToMeasure(text) => text,
+    };
+    if origin.trim().is_empty() {
+        lacks.push("the origin of its default");
+    }
+    if numeric && leaf.range.is_none() {
+        lacks.push("bounds");
+    }
+    if (numeric || kind.scalar == ScalarKind::Rate) && leaf.unit.is_none() {
+        lacks.push("a unit");
+    }
+    if t3dd_command::texts_present() && leaf.texts.doc().is_none_or(|doc| doc.trim().is_empty()) {
+        lacks.push("a description");
+    }
+    if let GroupName::Named(group) = set.group_of(field)
+        && (group.is_empty() || group.contains('.'))
+    {
+        lacks.push("a group of one segment, or `group = none`");
+    }
+    // A setting fixed by the build is in no file: it has no source to write, and must say
+    // none; any other has one at least.
+    let built = matches!(decl.takes_effect, TakesEffect::Build { .. });
+    if built == decl.sources.has_writable_source() {
+        lacks.push(if built {
+            "no source: it is fixed by the build"
+        } else {
+            "a source besides its default"
+        });
+    }
+    let reason = match decl.takes_effect {
+        TakesEffect::NextBoundary => "immediate",
+        TakesEffect::Reload { reason, .. } | TakesEffect::Build { reason } => reason,
+    };
+    if reason.trim().is_empty() {
+        lacks.push("the reason of its moment of effect");
+    }
+    if !matches!(decl.default, DefaultRule::Derived { .. }) && decl.machine != MachineRule::None {
+        lacks.push("`machine = none` or a derived default");
+    }
+    lacks
 }

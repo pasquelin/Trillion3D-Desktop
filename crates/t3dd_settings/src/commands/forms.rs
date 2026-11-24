@@ -243,6 +243,10 @@ pub struct GetArgs {
     pub names: Vec<String>,
     /// Every setting whose name starts with this text.
     pub prefix: Option<String>,
+    /// A preview on another device: these facts in place of the machine's, resolved in a job
+    /// from the files of the project, its platforms and its profiles, without changing
+    /// anything; the common values only.
+    pub facts: Vec<FactArg>,
 }
 
 /// The state of one setting, in one world, output or profile, or common.

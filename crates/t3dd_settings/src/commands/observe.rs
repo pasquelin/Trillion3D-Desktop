@@ -25,10 +25,14 @@ use crate::commands::service::SettingsService;
 use crate::decl::{GroupName, Selects, Source, TakesEffect, Writer};
 use crate::fact::KNOWN_FACTS;
 use crate::index::{Lookup, SettingKey};
+use crate::own::RegistrySettings;
+use crate::registry::ProfileCompiler;
 use crate::registry::profiles::CompiledProfile;
 use crate::registry::types::{Candidate, ProvenanceRow, Refusal};
 use crate::registry::{ContextName, Ctx, SettingsRegistry};
-use crate::source::{ConditionTest, FileLayer, ProfileDef, SourceSnapshot, ValueOrigin};
+use crate::source::{
+    ConditionTest, FileLayer, PreparedSource, ProfileDef, SourceSnapshot, ValueOrigin,
+};
 use crate::value::SettingValue;
 
 /// The key of the setting `name` (without its address), or the refusal the registry gives.
@@ -290,14 +294,23 @@ pub(crate) fn describe(
 /// `setting.get`: the state of the settings named, or under a prefix: for a setting of a scope
 /// without an address, the common value then one per world, output or profile.
 pub(crate) fn get(service: &SettingsService, args: &GetArgs) -> Result<GetResult, CommandError> {
-    let registry = service.registry();
+    get_in(service.registry(), &args.names, args.prefix.as_deref())
+}
+
+/// The states of `names` and of the settings whose name starts with `prefix`, in `registry`:
+/// the registry of the service, or one frozen for a preview on another device.
+pub(crate) fn get_in(
+    registry: &SettingsRegistry,
+    names: &[String],
+    prefix: Option<&str>,
+) -> Result<GetResult, CommandError> {
     let mut texts = ValueTexts::new(registry.decl_index());
     let mut states = Vec::new();
-    for target in &args.names {
+    for target in names {
         let (key, address) = target_of(registry, target)?;
         states_of(registry, &mut texts, key, address, target, &mut states)?;
     }
-    if let Some(prefix) = args.prefix.as_deref() {
+    if let Some(prefix) = prefix {
         for key in named_keys(registry, &[], Some(prefix))? {
             let name = String::from(registry.name(key));
             states_of(
@@ -310,7 +323,7 @@ pub(crate) fn get(service: &SettingsService, args: &GetArgs) -> Result<GetResult
             )?;
         }
     }
-    if args.names.is_empty() && args.prefix.is_none() {
+    if names.is_empty() && prefix.is_none() {
         return Err(failure(
             t3dd_command::codes::INVALID_ARGUMENTS,
             String::from("name the settings: `names` or `prefix`"),
@@ -621,16 +634,40 @@ pub(crate) fn differences(
     }
 }
 
-/// `setting.profile.check`: what the compilation of the profiles says (overlaps, cycles,
-/// absent parents, depth, writes outside their group, profiles of the project that replace
-/// those of the engine), compiled again from the files the registry holds, on a copy.
-pub(crate) fn profile_check(service: &SettingsService) -> CheckResult {
+/// What `setting.profile.check` carries from S2 to its job: a copy of the form of the profiles
+/// (the compiler), the source of the project and the settings of the registry. The compilation
+/// costs, and S2 is on the path of the boundary: it runs in the job, never at S2
+/// (`docs/design/reglages.md`, amendment 17, point 6).
+pub(crate) struct ProfileCheckWork {
+    compiler: ProfileCompiler,
+    prepared: PreparedSource,
+    own: RegistrySettings,
+}
+
+/// `setting.profile.check`, prepared at S2: the copies the job compiles.
+pub(crate) fn profile_check_work(service: &SettingsService) -> ProfileCheckWork {
     let registry = service.registry();
-    let mut compiler = registry.profile_compiler();
-    let mut prepared = crate::source::PreparedSource::empty(FileLayer::Project);
+    let mut prepared = PreparedSource::empty(FileLayer::Project);
     prepared.snapshot = registry.project.clone();
     prepared.shape_changed = true;
-    compiler.compile(&mut prepared, registry.registry_settings());
+    ProfileCheckWork {
+        compiler: registry.profile_compiler(),
+        prepared,
+        own: registry.registry_settings().clone(),
+    }
+}
+
+/// The job of `setting.profile.check`: what the compilation of the profiles says (overlaps,
+/// cycles, absent parents, depth, writes outside their group, profiles of the project that
+/// replace those of the engine), compiled again from the files the registry holds, on the
+/// copies made at S2.
+pub(crate) fn profile_check(work: &mut ProfileCheckWork) -> CheckResult {
+    let ProfileCheckWork {
+        compiler,
+        prepared,
+        own,
+    } = work;
+    compiler.compile(prepared, own);
     let findings = prepared
         .shape
         .as_ref()

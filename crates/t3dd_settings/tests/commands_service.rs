@@ -357,7 +357,7 @@ fn pass_allocates_nothing_in_steady_state() {
         panic!("a subscription");
     }
     let compiler = registry.profile_compiler();
-    let mut service = SettingsService::new(registry, compiler, CallSource::interface(9));
+    let mut service = SettingsService::new(registry, compiler, CallSource::interface(9).id());
     let mut entries: Vec<SettingsEntry> = Vec::new();
     let mut replies: Vec<ReplyOutcome> = Vec::with_capacity(4);
     let Some(mut sorter) = commands.event_sorter() else {
@@ -742,7 +742,7 @@ fn service_emits_changes_and_keeps_player_files_to_write() {
     let scale = key(&registry, "demo.text_scale");
     registry.user_born(profile("player"), None);
     let compiler = registry.profile_compiler();
-    let mut service = SettingsService::new(registry, compiler, CallSource::interface(4));
+    let mut service = SettingsService::new(registry, compiler, CallSource::interface(4).id());
     service.begin_lot(Nanos(1_000), &commands);
     let _ = service.apply(
         7,
@@ -781,7 +781,7 @@ fn service_emits_changes_and_keeps_player_files_to_write() {
     assert_eq!(service.next_due(), Some(save.due));
     // No command `setting.user.save` in this registry: the call is refused and tried again
     // later.
-    service.start_due_saves(&commands, save.due);
+    service.start_due_saves(&commands, &mut saves_source(), save.due);
     let [again] = *service.user_saves() else {
         panic!("still one file to write");
     };
@@ -907,7 +907,7 @@ fn service_writes_a_profile_the_registry_posed() {
     follow(&mut registry, true, "", Source::User);
     assert!(registry.user_create(profile("player")).is_ok());
     let compiler = registry.profile_compiler();
-    let mut service = SettingsService::new(registry, compiler, CallSource::interface(5));
+    let mut service = SettingsService::new(registry, compiler, CallSource::interface(5).id());
     service.begin_lot(Nanos(10), &commands);
     // The person turns the following off: the values of the moment are posed, the profile's
     // file is to be written.
@@ -945,9 +945,15 @@ fn service_of(registry: SettingsRegistry) -> (SettingsService, Registry) {
     }
     let compiler = registry.profile_compiler();
     (
-        SettingsService::new(registry, compiler, CallSource::interface(6)),
+        SettingsService::new(registry, compiler, CallSource::interface(6).id()),
         commands,
     )
+}
+
+/// The local source the facade keeps for the writes of the player's files, lent to
+/// `start_due_saves` (amendment 17, point 1).
+fn saves_source() -> CallSource {
+    CallSource::interface(6)
 }
 
 /// The words of the events of `topic` emitted since `after`, and the number to read after;
@@ -1301,7 +1307,7 @@ fn removed_profile_is_not_saved() {
     service.begin_lot(Nanos(0), &commands);
     service.mark_user_changed(Some(profile("player")));
     service.registry_mut().user_removed(profile("player"));
-    service.start_due_saves(&commands, Nanos(u64::MAX));
+    service.start_due_saves(&commands, &mut saves_source(), Nanos(u64::MAX));
     assert!(
         service.user_saves().is_empty(),
         "{:?}",
@@ -1425,7 +1431,7 @@ fn player_file_waits_its_delay_and_its_generation() {
     assert_eq!(service.user_saves().len(), 1);
     // Without a command `setting.user.save` here, the call is refused and tried again later
     // (`one_write_per_profile_at_a_time` proves one write at a time).
-    service.start_due_saves(&commands, Nanos(u64::MAX));
+    service.start_due_saves(&commands, &mut saves_source(), Nanos(u64::MAX));
     let [save] = *service.user_saves() else {
         panic!("one file");
     };
@@ -1568,11 +1574,12 @@ fn one_write_per_profile_at_a_time() {
     let mut registry = registry(FactSet::new());
     registry.user_born(profile("player"), None);
     let compiler = registry.profile_compiler();
-    let mut service = SettingsService::new(registry, compiler, CallSource::interface(7));
+    let mut saves = saves_source();
+    let mut service = SettingsService::new(registry, compiler, saves.id());
     service.begin_lot(Nanos(0), &commands);
     service.mark_user_changed(Some(profile("player")));
     let copied = service.user_generation(Some(profile("player")));
-    service.start_due_saves(&commands, Nanos(u64::MAX));
+    service.start_due_saves(&commands, &mut saves, Nanos(u64::MAX));
     let [save] = *service.user_saves() else {
         panic!("one file");
     };
@@ -1580,7 +1587,7 @@ fn one_write_per_profile_at_a_time() {
     // While it writes, the profile is not due again, and no second write starts.
     assert!(service.next_due().is_none());
     service.mark_user_changed(Some(profile("player")));
-    service.start_due_saves(&commands, Nanos(u64::MAX));
+    service.start_due_saves(&commands, &mut saves, Nanos(u64::MAX));
     let [save] = *service.user_saves() else {
         panic!("one file");
     };

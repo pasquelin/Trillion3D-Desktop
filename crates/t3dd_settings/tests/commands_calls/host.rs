@@ -24,12 +24,12 @@ use t3dd_settings::commands::{
     SETTING_COMMANDS, SettingsCatalog, SettingsSearch, SettingsService, declare_sets,
 };
 use t3dd_settings::file::UserFilePlace;
-use t3dd_settings::{Settings, SettingsBuilder};
+use t3dd_settings::{FactView, SettingValue, Settings, SettingsBuilder};
 
 pub type Outcome = Result<(), Box<dyn std::error::Error>>;
 
 /// The settings of the tests: a count the player writes everywhere, a title of the author,
-/// a step per world.
+/// a step per world, workers by a rule on the machine.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "calls.settings", version = 1, default)]
 #[settings(domain = "calls", group = none)]
@@ -51,6 +51,20 @@ pub struct CallSettings {
     #[setting(default = 2, machine = none, origin = "reasoning: a test", scope = track,
               sources = "project, scene, session", writer = author)]
     pub steps: u8,
+
+    /// Workers, a rule on the machine: half its units.
+    #[reflect(range(1..=256), unit = "count(threads)")]
+    #[setting(default = derived(half_units, reads = ["cpu.allowed_units"]),
+              origin = "fact: cpu.allowed_units", sources = "project, session", writer = author)]
+    pub workers: u32,
+}
+
+/// Half the units the machine allows, one at least.
+fn half_units(view: &FactView<'_>) -> SettingValue {
+    SettingValue::Unsigned(
+        view.unsigned("cpu.allowed_units")
+            .map_or(1, |units| (units / 2).max(1)),
+    )
 }
 
 /// The module of the settings of the tests.
@@ -160,21 +174,16 @@ impl WorldAccess for MainWorld {
     }
 }
 
-/// What the service batch of the main track lends: the settings service. A world lent is read
-/// from several threads (`WorldRead: Sync`); the service holds its source of calls, whose
-/// envelopes are not, so the test keeps it behind a lock, taken only by a read from another
-/// thread. The engine does not: see the report of the lot.
+/// What the service batch of the main track lends: the settings service, as `frame-L3` lends
+/// it, shared with the threads that read it (`WorldRead: Sync`), without a lock.
 pub struct Lent {
-    service: Mutex<SettingsService>,
+    service: SettingsService,
 }
 
 impl Lent {
     /// The service, to read or write between two batches.
     pub fn service(&mut self) -> &mut SettingsService {
-        match self.service.get_mut() {
-            Ok(service) => service,
-            Err(poisoned) => poisoned.into_inner(),
-        }
+        &mut self.service
     }
 }
 
@@ -183,10 +192,7 @@ impl WorldRead for Lent {
         if id != TypeId::of::<SettingsService>() {
             return false;
         }
-        match self.service.lock() {
-            Ok(service) => f(&*service),
-            Err(poisoned) => f(&*poisoned.into_inner()),
-        }
+        f(&self.service);
         true
     }
     fn as_any(&self) -> &dyn Any {
@@ -199,7 +205,7 @@ impl WorldAccess for Lent {
         if id != TypeId::of::<SettingsService>() {
             return false;
         }
-        f(self.service());
+        f(&mut self.service);
         true
     }
     fn as_any_mut(&mut self) -> &mut dyn Any {
@@ -233,6 +239,8 @@ pub struct Host {
     pub storage: Arc<MemoryStorage>,
     pub jobs: Arc<Jobs>,
     pub lent: Lent,
+    /// The local source the facade keeps for the writes of the player's files.
+    saves: CallSource,
     main: TrackCommands,
     world: MainWorld,
     history: HistoryStore,
@@ -332,7 +340,7 @@ impl Host {
         let compiler = registry.profile_compiler();
         let mut saves = CallSource::interface(SAVES_SOURCE);
         saves.set_grants(t3dd_command::Grants::interface().grant_all());
-        let service = SettingsService::new(registry, compiler, saves);
+        let service = SettingsService::new(registry, compiler, saves.id());
         let record = commands.open_global_record();
         let mut source = CallSource::interface(1);
         source.set_grants(t3dd_command::Grants::interface().grant_all());
@@ -340,9 +348,8 @@ impl Host {
             commands,
             storage,
             jobs,
-            lent: Lent {
-                service: Mutex::new(service),
-            },
+            lent: Lent { service },
+            saves,
             main,
             world,
             history: HistoryStore::new(HistoryBounds {
@@ -384,7 +391,7 @@ impl Host {
         let service = self.lent.service();
         service.begin_lot(self.now, &self.commands);
         service.apply_waiting();
-        service.start_due_saves(&self.commands, self.now);
+        service.start_due_saves(&self.commands, &mut self.saves, self.now);
         t3dd_command::apply_surface_writes(
             &self.commands,
             BoundaryInput {

@@ -82,8 +82,11 @@ pub struct SettingsService {
     batch: SettingsBatch,
     out: VersionOut,
     compiler: Option<ProfileCompiler>,
-    /// The local source by which the service calls `setting.user.save`.
-    saves: CallSource,
+    /// The identity of the local source by which the service calls `setting.user.save`: the
+    /// facade keeps the source itself and lends it to `start_due_saves`, so that the service,
+    /// lent to S2 to every thread, holds nothing that cannot be shared
+    /// (`docs/design/reglages.md`, amendment 17, point 1).
+    saves: SourceId,
     users: Vec<UserSave>,
     /// The profiles the registry posed itself, taken from it at the end of each entry.
     posed: Vec<UserProfileId>,
@@ -110,9 +113,9 @@ pub struct SettingsService {
 }
 
 impl SettingsService {
-    /// The service of `registry`, frozen, with the compiler of its profiles and the source of
-    /// calls the facade gives it.
-    pub fn new(registry: SettingsRegistry, compiler: ProfileCompiler, saves: CallSource) -> Self {
+    /// The service of `registry`, frozen, with the compiler of its profiles and the identity of
+    /// the local source of calls the facade keeps for it (`start_due_saves`).
+    pub fn new(registry: SettingsRegistry, compiler: ProfileCompiler, saves: SourceId) -> Self {
         Self {
             registry,
             batch: SettingsBatch::new(),
@@ -361,9 +364,10 @@ impl SettingsService {
     }
 
     /// Node S1: calls `setting.user.save` for each file of the player that is due and not being
-    /// written, through the service's own source of calls. A call refused at once is tried
-    /// again `setting.user_save_delay_ms` later.
-    pub fn start_due_saves(&mut self, commands: &Registry, now: Nanos) {
+    /// written, through `source`, the local source the facade keeps for the service (the one
+    /// whose identity it gave `new`). A call refused at once is tried again
+    /// `setting.user_save_delay_ms` later.
+    pub fn start_due_saves(&mut self, commands: &Registry, source: &mut CallSource, now: Nanos) {
         // The wait of a profile removed goes with it.
         let registry = &self.registry;
         self.users.retain(|save| {
@@ -380,7 +384,7 @@ impl SettingsService {
                 Some(profile) => format!("{{\"profile\":\"{}\"}}", profile.0.as_str()),
                 None => String::from("{}"),
             };
-            let ticket = commands.call(&mut self.saves, CallRequest::json(USER_SAVE, &args));
+            let ticket = commands.call(source, CallRequest::json(USER_SAVE, &args));
             let refused = match ticket {
                 CallTicket::Ready(envelope) => envelope.status == Status::Failed,
                 CallTicket::Queued(_) => false,
@@ -444,10 +448,56 @@ impl SettingsService {
         }
     }
 
+    /// Node S2, `setting.user.remove`: holds the file of `profile` while the job removes it, so
+    /// that no write starts on it and brings it back; `false` while a write of it runs, the
+    /// removal then waiting for its end.
+    pub fn hold_user_file(&mut self, profile: UserProfileId) -> bool {
+        match self
+            .users
+            .iter_mut()
+            .find(|save| save.profile == Some(profile))
+        {
+            Some(save) if save.writing => false,
+            Some(save) => {
+                save.writing = true;
+                true
+            }
+            None => {
+                // Held without a change to write: nothing is due once it is let go.
+                self.users.push(UserSave {
+                    profile: Some(profile),
+                    due: Nanos(u64::MAX),
+                    generation: 0,
+                    writing: true,
+                });
+                true
+            }
+        }
+    }
+
+    /// Node S2, the removal of the file of `profile` failed: the file is let go; changes made
+    /// to the profile in the meantime are due `setting.user_save_delay_ms` later.
+    pub fn release_user_file(&mut self, profile: UserProfileId) {
+        let delay = self.save_delay();
+        let Some(at) = self
+            .users
+            .iter()
+            .position(|save| save.profile == Some(profile))
+        else {
+            return;
+        };
+        if self.users[at].generation == 0 {
+            self.users.swap_remove(at);
+        } else if let Some(save) = self.users.get_mut(at) {
+            save.writing = false;
+            save.due = Nanos(self.now.0.saturating_add(delay));
+        }
+    }
+
     /// The source by which the service calls `setting.user.save`: its own calls are those
     /// whose write it marked as running.
     pub fn save_source(&self) -> SourceId {
-        self.saves.id()
+        self.saves
     }
 
     /// Node S2, `setting.user.create`: the user profile `id` comes in, in the pass, its file to
@@ -688,3 +738,11 @@ fn user_target(entry: &SettingsEntry) -> Option<UserTargets> {
         _ => None,
     }
 }
+
+/// The service is lent to node S2 as a resource of what the service batch lends
+/// (`GlobalInput::lent`), which threads share: checked when compiling
+/// (`docs/design/reglages.md`, amendment 17, point 1).
+const _: fn() = || {
+    fn assert_sync<T: Send + Sync>() {}
+    assert_sync::<SettingsService>();
+};

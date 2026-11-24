@@ -1,7 +1,8 @@
 //! The commands whose work reads or writes files and answers from a job (`docs/design/reglages.md`
 //! §9, amendment 16, point 10): `setting.export {path}`, `setting.import {path}`,
 //! `setting.diff` with a file, `setting.file.check {path}`, `setting.file.merge`,
-//! `setting.machine.check`, `setting.schema.generate`; and what `setting.file.migrate` and
+//! `setting.machine.check`, `setting.get {facts}`, `setting.profile.check`,
+//! `setting.schema.generate`; and what `setting.file.migrate` and
 //! `setting.file.reload` prepare for the work on the files (`edit.rs`).
 //!
 //! The preparation at S2 copies what the command reads of the state (the values, the settings
@@ -22,13 +23,13 @@ use crate::commands::answer::{
 use crate::commands::edit::{AuthorWork, FileChange, FileWork, storage_path};
 use crate::commands::forms::{
     CheckResult, ConflictRow, DiffArgs, DiffResult, DiffSide, ExportArgs, ExportInclude,
-    ExportResult, Exported, FileWritten, Finding, ImportArgs, ImportResult, MachineCheck,
-    MachineCheckArgs, MachineRow, MergeArgs, MergeResult, MigrateResult, MigratedEntry, PathArgs,
-    RefusedEntry, SchemaGenerateArgs, SchemaWritten,
+    ExportResult, Exported, FileWritten, Finding, GetArgs, GetResult, ImportArgs, ImportResult,
+    MachineCheck, MachineCheckArgs, MachineRow, MergeArgs, MergeResult, MigrateResult,
+    MigratedEntry, PathArgs, RefusedEntry, SchemaGenerateArgs, SchemaWritten,
 };
-use crate::commands::observe::differences;
+use crate::commands::observe::{self, ProfileCheckWork, differences};
 use crate::commands::service::SettingsService;
-use crate::commands::session::internal;
+use crate::commands::session::{facts_of, internal};
 use crate::commands::work::{merge_files, schema_file};
 use crate::decl::Source;
 use crate::file::{
@@ -1041,31 +1042,84 @@ pub(crate) fn machine_prepare(
     }
     let work = ctx
         .with_module_state::<SettingsService, _>(|service| {
-            let registry = service.registry();
-            let files = known_files(registry, None)
-                .into_iter()
-                .filter(|file| {
-                    matches!(
-                        file.layer,
-                        FileLayer::Project
-                            | FileLayer::Platform(_)
-                            | FileLayer::EngineProfiles
-                            | FileLayer::ProjectProfiles
-                    )
-                })
-                .map(|file| (file.layer, file.path))
-                .collect();
-            MachineWork {
-                machines,
-                prefix: args.prefix.clone(),
-                profile: registry.profile,
-                derived: registry.derived_facts.clone(),
-                files,
-                read: FileRead::of(service, Vec::new()),
-            }
+            MachineWork::of(service, machines, args.prefix.clone())
         })
         .map_err(|_| no_service())?;
     Ok(Prepared::Job(Box::new(work)))
+}
+
+impl MachineWork {
+    /// The form of the registry of `service` a registry is frozen from for each of `machines`:
+    /// its profile of host, its derived facts and the files of the project, its platforms and
+    /// its profiles, read again by the job. Copied at S2 by `setting.machine.check` and by
+    /// `setting.get {facts}`, which freeze the same way.
+    fn of(
+        service: &SettingsService,
+        machines: Vec<crate::synthetic::SyntheticMachine>,
+        prefix: Option<String>,
+    ) -> Self {
+        let registry = service.registry();
+        let files = known_files(registry, None)
+            .into_iter()
+            .filter(|file| {
+                matches!(
+                    file.layer,
+                    FileLayer::Project
+                        | FileLayer::Platform(_)
+                        | FileLayer::EngineProfiles
+                        | FileLayer::ProjectProfiles
+                )
+            })
+            .map(|file| (file.layer, file.path))
+            .collect();
+        Self {
+            machines,
+            prefix,
+            profile: registry.profile,
+            derived: registry.derived_facts.clone(),
+            files,
+            read: FileRead::of(service, Vec::new()),
+        }
+    }
+
+    /// The work handed to a job, taken out of it: the job then reads its files.
+    fn take(&mut self) -> Self {
+        Self {
+            machines: core::mem::take(&mut self.machines),
+            prefix: self.prefix.take(),
+            profile: self.profile,
+            derived: core::mem::take(&mut self.derived),
+            files: core::mem::take(&mut self.files),
+            read: FileRead {
+                paths: Vec::new(),
+                own: self.read.own.clone(),
+                limits: self.read.limits,
+            },
+        }
+    }
+
+    /// The files of the form, read and parsed by the job.
+    fn read_files(
+        &self,
+        ctx: &mut JobCtx<'_>,
+        index: &DeclIndex,
+    ) -> Result<Vec<ParsedSettingsFile>, CommandError> {
+        let mut files = Vec::with_capacity(self.files.len());
+        for (layer, path) in &self.files {
+            if let Some(text) = read_settings_text(&mut ctx.files(), path, &self.read.limits)
+                .map_err(|error| settings_file_error(&error))?
+            {
+                files.push(parse_file(
+                    path,
+                    *layer,
+                    &text.text,
+                    text.content,
+                    (index, &self.read.own, &self.read.limits),
+                )?);
+            }
+        }
+        Ok(files)
+    }
 }
 
 /// The directory a registry of a check is built with: none, every domain admitted, the sets
@@ -1142,33 +1196,9 @@ pub(crate) fn machine_run(
     let work = ctx
         .handed()
         .and_then(|handed| handed.downcast_mut::<MachineWork>())
-        .map(|work| MachineWork {
-            machines: core::mem::take(&mut work.machines),
-            prefix: work.prefix.take(),
-            profile: work.profile,
-            derived: core::mem::take(&mut work.derived),
-            files: core::mem::take(&mut work.files),
-            read: FileRead {
-                paths: Vec::new(),
-                own: work.read.own.clone(),
-                limits: work.read.limits,
-            },
-        })
+        .map(MachineWork::take)
         .ok_or_else(internal)?;
-    let mut files = Vec::with_capacity(work.files.len());
-    for (layer, path) in &work.files {
-        if let Some(text) = read_settings_text(&mut ctx.files(), path, &work.read.limits)
-            .map_err(|error| settings_file_error(&error))?
-        {
-            files.push(parse_file(
-                path,
-                *layer,
-                &text.text,
-                text.content,
-                (&index, &work.read.own, &work.read.limits),
-            )?);
-        }
-    }
+    let files = work.read_files(ctx, &index)?;
     for machine in &work.machines {
         let mut row = MachineRow {
             machine: String::from(machine.name),
@@ -1227,6 +1257,113 @@ pub(crate) fn machine_run(
         }
         result.machines.push(row);
     }
+    Ok(JobStep::Done)
+}
+
+// ----- setting.get {facts} -----------------------------------------------------------------
+
+/// The name of the machine of a preview, in the errors of its freeze.
+const PREVIEW_MACHINE: &str = "preview";
+
+/// What `setting.get {facts}` carries to its job: the form of the registry, as
+/// `setting.machine.check` copies it, the facts of the machine with those given in their place,
+/// and the names asked.
+pub(crate) struct PreviewWork {
+    form: MachineWork,
+    names: Vec<String>,
+}
+
+/// `setting.get`, prepared at S2: without facts, the states answered at once from the
+/// registry; with facts, a preview on another device (`docs/design/reglages.md` §3.6,
+/// amendment 17, point 5): the facts of the machine with those given in their place, frozen in
+/// a job as `setting.machine.check` freezes a machine, the registry left as it is.
+pub(crate) fn get_prepare(
+    args: &GetArgs,
+    result: &mut GetResult,
+    ctx: &mut ControlCtx<'_>,
+) -> Result<Prepared, CommandError> {
+    if args.facts.is_empty() {
+        *result = ctx
+            .with_module_state::<SettingsService, _>(|service| observe::get(service, args))
+            .map_err(|_| no_service())??;
+        return Ok(Prepared::Answered(Applied::Unchanged));
+    }
+    if args.names.is_empty() && args.prefix.is_none() {
+        return Err(failure(
+            t3dd_command::codes::INVALID_ARGUMENTS,
+            String::from("name the settings: `names` or `prefix`"),
+        ));
+    }
+    let work = ctx
+        .with_module_state::<SettingsService, _>(|service| {
+            let registry = service.registry();
+            let given = facts_of(registry, &args.facts)?;
+            let mut facts = registry.facts().clone();
+            for (name, value) in given.iter() {
+                facts.set(name, value.clone());
+            }
+            let machine = crate::synthetic::SyntheticMachine {
+                name: PREVIEW_MACHINE,
+                facts,
+            };
+            Ok::<_, CommandError>(PreviewWork {
+                form: MachineWork::of(service, vec![machine], args.prefix.clone()),
+                names: args.names.clone(),
+            })
+        })
+        .map_err(|_| no_service())??;
+    Ok(Prepared::Job(Box::new(work)))
+}
+
+/// The job of `setting.get {facts}`: a registry frozen from the form and the facts, read as
+/// `setting.get` reads the registry; nothing is applied.
+pub(crate) fn get_run(
+    result: &mut GetResult,
+    ctx: &mut JobCtx<'_>,
+) -> Result<JobStep, CommandError> {
+    let index = catalog(ctx.registry())?.index().clone();
+    let (form, names) = ctx
+        .handed()
+        .and_then(|handed| handed.downcast_mut::<PreviewWork>())
+        .map(|work| (work.form.take(), core::mem::take(&mut work.names)))
+        .ok_or_else(internal)?;
+    let files = form.read_files(ctx, &index)?;
+    let [machine] = form.machines.as_slice() else {
+        return Err(internal());
+    };
+    let (registry, _) = freeze_for(&index, &form, machine, &files).map_err(|error| {
+        failure(
+            error.code().unwrap_or(t3dd_command::codes::INTERNAL),
+            format!("{PREVIEW_MACHINE}: {error}"),
+        )
+    })?;
+    *result = observe::get_in(&registry, &names, form.prefix.as_deref())?;
+    Ok(JobStep::Done)
+}
+
+// ----- setting.profile.check ---------------------------------------------------------------
+
+/// `setting.profile.check`, prepared at S2: the copies its job compiles.
+pub(crate) fn profile_check_prepare(
+    _result: &mut CheckResult,
+    ctx: &mut ControlCtx<'_>,
+) -> Result<Prepared, CommandError> {
+    let work = ctx
+        .with_module_state::<SettingsService, _>(|service| observe::profile_check_work(service))
+        .map_err(|_| no_service())?;
+    Ok(Prepared::Job(Box::new(work)))
+}
+
+/// The job of `setting.profile.check`: the profiles compiled on the copies.
+pub(crate) fn profile_check_run(
+    result: &mut CheckResult,
+    ctx: &mut JobCtx<'_>,
+) -> Result<JobStep, CommandError> {
+    let work = ctx
+        .handed()
+        .and_then(|handed| handed.downcast_mut::<ProfileCheckWork>())
+        .ok_or_else(internal)?;
+    *result = observe::profile_check(work);
     Ok(JobStep::Done)
 }
 
