@@ -232,9 +232,10 @@ pub(crate) fn in_new_project(module: &CatalogModule, host: HostKind, platform: &
 
 /// Why a copy of a new game did not take its place.
 enum ClaimError {
-    /// The place cannot be written: the copy goes apart.
+    /// The place cannot be written, or its system takes no lock on a file: the copy goes
+    /// apart, in the system's temporary directory.
     Unwritable(EngineError),
-    /// The creation stops: another one runs, or the lock cannot be taken or read.
+    /// The creation stops: another one runs, or the lock fails otherwise, or cannot be read.
     Stopped(EngineError),
 }
 
@@ -287,7 +288,7 @@ fn still_named(opened: &File, lock_path: &Path) -> Result<bool, EngineError> {
 
 /// Whether `lock_path` still names `opened`: always on Windows, where a lock file cannot be
 /// removed while it is open; a system with neither Unix files nor Windows ones takes no
-/// lock on a file, and refuses the creation before.
+/// lock on a file, which [`lock_answer`] has already sent apart.
 #[cfg(not(unix))]
 fn still_named(_opened: &File, _lock_path: &Path) -> Result<bool, EngineError> {
     Ok(true)
@@ -321,6 +322,23 @@ fn creation_running(path: &Path) -> EngineError {
     )
 }
 
+/// What the answer `answer` of the lock of the lock file at `lock_path` means: whether the
+/// lock is taken, or refused because another creation holds it. A system that takes no lock
+/// on a file (some network shares, a system without locks) sends the copy apart, to the
+/// system's temporary directory, which takes them; any other failure stops the creation.
+fn lock_answer(answer: Result<(), TryLockError>, lock_path: &Path) -> Result<bool, ClaimError> {
+    match answer {
+        Ok(()) => Ok(true),
+        Err(TryLockError::WouldBlock) => Ok(false),
+        Err(TryLockError::Error(error)) if error.kind() == std::io::ErrorKind::Unsupported => {
+            Err(ClaimError::Unwritable(io_failed("lock", lock_path, &error)))
+        }
+        Err(TryLockError::Error(error)) => {
+            Err(ClaimError::Stopped(io_failed("lock", lock_path, &error)))
+        }
+    }
+}
+
 /// Takes the lock of the lock file at `lock_path`, which reserves the copy at `path`,
 /// starting from `first`, what opening it gave: the file locked, which the path still
 /// names. Refused while another creation holds it. Opened again by `reopen` when the path
@@ -341,13 +359,7 @@ fn hold_place(
         let Some(file) = opened.take() else {
             continue;
         };
-        let taken = match file.try_lock() {
-            Ok(()) => true,
-            Err(TryLockError::WouldBlock) => false,
-            Err(TryLockError::Error(error)) => {
-                return Err(ClaimError::Stopped(io_failed("lock", lock_path, &error)));
-            }
-        };
+        let taken = lock_answer(file.try_lock(), lock_path)?;
         if still_named(&file, lock_path).map_err(ClaimError::Stopped)? {
             return if taken {
                 Ok(file)
@@ -906,6 +918,27 @@ mod tests {
         }
         drop(removal);
         Ok(())
+    }
+
+    #[test]
+    fn a_system_that_takes_no_lock_sends_the_copy_apart() {
+        let lock = Path::new("game.t3dd-creating.lock");
+        let unsupported = std::io::Error::from(std::io::ErrorKind::Unsupported);
+        assert!(matches!(
+            lock_answer(Err(TryLockError::Error(unsupported)), lock),
+            Err(ClaimError::Unwritable(_))
+        ));
+        // Any other failure of the lock stops the creation.
+        let failed = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert!(matches!(
+            lock_answer(Err(TryLockError::Error(failed)), lock),
+            Err(ClaimError::Stopped(_))
+        ));
+        assert!(matches!(
+            lock_answer(Err(TryLockError::WouldBlock), lock),
+            Ok(false)
+        ));
+        assert!(matches!(lock_answer(Ok(()), lock), Ok(true)));
     }
 
     #[test]
