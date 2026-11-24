@@ -192,11 +192,19 @@ pub(crate) struct TopicAttrs {
 }
 
 /// The word of `value` among `words`.
-fn word_of<T: Copy + PartialEq>(words: Words<T>, value: T) -> &'static str {
+pub(crate) fn word_of<T: Copy + PartialEq>(words: Words<T>, value: T) -> &'static str {
     words
         .iter()
         .find(|(_, known)| *known == value)
         .map_or("", |(word, _)| word)
+}
+
+/// The value the word `text` names among `words`.
+pub(crate) fn word_named<T: Copy>(words: Words<T>, text: &str) -> Option<T> {
+    words
+        .iter()
+        .find(|(word, _)| *word == text)
+        .map(|(_, value)| *value)
 }
 
 /// Sets `slot` once; a second time is refused.
@@ -223,13 +231,9 @@ fn word_value<T: Copy>(
     expected: &str,
 ) -> syn::Result<At<T>> {
     let ident: Ident = meta.value()?.parse()?;
-    // One text of the word, compared to each.
-    let text = ident.to_string();
-    words
-        .iter()
-        .find(|(word, _)| *word == text)
-        .map(|(_, value)| At {
-            value: *value,
+    word_named(words, &ident.to_string())
+        .map(|value| At {
+            value,
             span: ident.span(),
         })
         .ok_or_else(|| syn::Error::new(ident.span(), format!("this is {expected}")))
@@ -570,7 +574,7 @@ fn doc_line(attr: &Attribute) -> Option<String> {
 
 /// The keys of the reflection that say how far a text is to be trusted: a result's, never
 /// an argument's.
-pub(crate) const TRUST_KEYS: [&str; 2] = ["untrusted", "trusted"];
+const TRUST_KEYS: [&str; 2] = ["untrusted", "trusted"];
 
 /// The keys of `#[reflect(…)]` that say how far a text is to be trusted, with where each is
 /// written; every other key is the reflection's, and passed over.

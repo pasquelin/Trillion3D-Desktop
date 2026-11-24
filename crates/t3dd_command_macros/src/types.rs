@@ -7,8 +7,9 @@
 use proc_macro2::{Span, TokenStream};
 use quote::{quote, quote_spanned};
 use syn::spanned::Spanned;
-use syn::{Data, DeriveInput, Fields, LitStr};
+use syn::{Data, DeriveInput, LitStr};
 
+use crate::Refusals;
 use crate::attrs::trust_keys;
 
 /// What the type is to its command.
@@ -64,11 +65,7 @@ fn all_fields(data: &Data) -> Vec<&syn::Field> {
         Data::Enum(data) => data
             .variants
             .iter()
-            .flat_map(|variant| match &variant.fields {
-                Fields::Named(named) => named.named.iter().collect::<Vec<_>>(),
-                Fields::Unnamed(unnamed) => unnamed.unnamed.iter().collect(),
-                Fields::Unit => Vec::new(),
-            })
+            .flat_map(|variant| &variant.fields)
             .collect(),
         Data::Union(_) => Vec::new(),
     }
@@ -118,10 +115,10 @@ pub(crate) fn command_type(
         ));
     }
     if role == Role::Args {
-        let mut refused: Option<syn::Error> = None;
+        let mut refusals = Refusals::default();
         for field in all_fields(&input.data) {
             for (key, at) in trust_keys(&field.attrs)? {
-                let error = syn::Error::new(
+                refusals.at(
                     at,
                     format!(
                         "`{key}` says how far a text of a result is to be trusted by an agent \
@@ -129,15 +126,9 @@ pub(crate) fn command_type(
                          shown as data: remove it"
                     ),
                 );
-                match &mut refused {
-                    Some(all) => all.combine(error),
-                    None => refused = Some(error),
-                }
             }
         }
-        if let Some(refused) = refused {
-            return Err(refused);
-        }
+        refusals.finish()?;
     }
     let refusal = LitStr::new(
         &format!(

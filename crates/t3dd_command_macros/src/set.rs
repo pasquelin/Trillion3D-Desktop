@@ -24,9 +24,11 @@ use syn::{
     PathArguments, ReturnType, Type,
 };
 
+use crate::Refusals;
 use crate::attrs::{
     CommandAttrs, Description, EffectWord, ExampleAttr, ModuleOffWord, PhaseWord, PlayWord,
-    PriorityWord, ResumableWord, ScopeWord, SetAttrs, TopicAttrs, UndoWord, check_plan_attribute,
+    PriorityWord, ResumableWord, ScopeWord, SetAttrs, TopicAttrs, UndoWord, Words,
+    check_plan_attribute, word_named, word_of,
 };
 
 /// The name of the static list of a set.
@@ -61,30 +63,6 @@ fn check_at(span: Span, condition: &TokenStream, text: &str) -> TokenStream {
     quote_spanned!(span => ::core::assert!(#condition, "{}", #text);)
 }
 
-/// The refusals of a set, gathered so that one compilation names them all.
-#[derive(Default)]
-struct Refusals(Option<syn::Error>);
-
-impl Refusals {
-    /// Adds a refusal at `span`.
-    fn at(&mut self, span: Span, text: impl core::fmt::Display) {
-        self.push(syn::Error::new(span, text));
-    }
-
-    /// Adds `error`: a rule broken (by `at`), or an attribute that does not read.
-    fn push(&mut self, error: syn::Error) {
-        match &mut self.0 {
-            Some(all) => all.combine(error),
-            None => self.0 = Some(error),
-        }
-    }
-
-    /// The refusals, if any.
-    fn finish(self) -> syn::Result<()> {
-        self.0.map_or(Ok(()), Err)
-    }
-}
-
 /// The attributes a set reads on its items.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mark {
@@ -95,10 +73,10 @@ enum Mark {
 
 impl Mark {
     /// Every mark, with the name of its attribute.
-    const NAMES: [(&'static str, Mark); 3] = [
-        ("command", Mark::Command),
-        ("plan", Mark::Plan),
-        ("event_topic", Mark::Topic),
+    const NAMES: Words<Self> = &[
+        ("command", Self::Command),
+        ("plan", Self::Plan),
+        ("event_topic", Self::Topic),
     ];
 
     /// The mark `attr` is: `#[command(…)]`, or `#[t3dd_command::command(…)]`.
@@ -113,34 +91,26 @@ impl Mark {
         if !in_place || !last.arguments.is_none() {
             return None;
         }
-        // One text of the name, compared to each mark.
-        let name = last.ident.to_string();
-        Self::NAMES
-            .iter()
-            .find(|(mark, _)| *mark == name)
-            .map(|(_, mark)| *mark)
+        word_named(Self::NAMES, &last.ident.to_string())
     }
 
     /// The attribute, as written.
     fn name(self) -> &'static str {
-        Self::NAMES
-            .iter()
-            .find(|(_, mark)| *mark == self)
-            .map_or("", |(name, _)| name)
+        word_of(Self::NAMES, self)
     }
 }
 
-/// Takes the marks out of `attrs`, the other attributes left in place.
+/// Takes the marks out of `attrs`, the other attributes left in place: an item without a mark
+/// keeps its list as it is.
 fn take_marks(attrs: &mut Vec<Attribute>) -> Vec<(Mark, Attribute)> {
     let mut marks = Vec::new();
-    let mut kept = Vec::with_capacity(attrs.len());
-    for attr in attrs.drain(..) {
-        match Mark::of(&attr) {
-            Some(mark) => marks.push((mark, attr)),
-            None => kept.push(attr),
+    let mut rank = 0;
+    while let Some(attr) = attrs.get(rank) {
+        match Mark::of(attr) {
+            Some(mark) => marks.push((mark, attrs.remove(rank))),
+            None => rank += 1,
         }
     }
-    *attrs = kept;
     marks
 }
 
@@ -988,17 +958,17 @@ fn topic_static(alias: &Ident) -> Ident {
     Ident::new(&screaming, alias.span())
 }
 
-/// The variant of `Effect` of a class.
-fn effect_variant(effect: EffectWord) -> TokenStream {
-    let c = command_crate();
-    match effect {
-        EffectWord::Observe => quote!(#c::Effect::Observe),
-        EffectWord::Control => quote!(#c::Effect::Control),
-        EffectWord::Edit => quote!(#c::Effect::Edit),
-        EffectWord::Persist => quote!(#c::Effect::Persist),
-        EffectWord::Destroy => quote!(#c::Effect::Destroy),
-        EffectWord::External => quote!(#c::Effect::External),
-    }
+/// The variant of a class, the same in `Effect` and in `Entry`.
+fn effect_variant(effect: EffectWord) -> Ident {
+    let variant = match effect {
+        EffectWord::Observe => "Observe",
+        EffectWord::Control => "Control",
+        EffectWord::Edit => "Edit",
+        EffectWord::Persist => "Persist",
+        EffectWord::Destroy => "Destroy",
+        EffectWord::External => "External",
+    };
+    Ident::new(variant, Span::call_site())
 }
 
 /// The expression that passes the arguments, downcast in `args`, to a typed function.
@@ -1076,20 +1046,13 @@ fn write_shims(command: &Command) -> (TokenStream, TokenStream) {
             #call
         }
     };
+    let variant = effect_variant(command.effect);
     let entry = if background {
-        let effect = effect_variant(command.effect);
-        quote!(#c::Entry::Background { effect: #effect, run: #run })
+        quote!(#c::Entry::Background { effect: #c::Effect::#variant, run: #run })
     } else if command.play == PlayWord::Input {
         quote!(#c::Entry::Play(#run))
     } else {
-        match command.effect {
-            EffectWord::Observe => quote!(#c::Entry::Observe(#run)),
-            EffectWord::Control => quote!(#c::Entry::Control(#run)),
-            EffectWord::Edit => quote!(#c::Entry::Edit(#run)),
-            EffectWord::Persist => quote!(#c::Entry::Persist(#run)),
-            EffectWord::Destroy => quote!(#c::Entry::Destroy(#run)),
-            EffectWord::External => quote!(#c::Entry::External(#run)),
-        }
+        quote!(#c::Entry::#variant(#run))
     };
     let mut extra = quote!(entry: #entry,);
 
