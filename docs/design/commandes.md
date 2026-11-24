@@ -2770,7 +2770,7 @@ notre moteur entier tourne dans le navigateur avec WebGPU.
 | `event.read` | `topics`, `after?`, `limit?` (défaut `event.read_limit`, au plus `event.read_limit_max`), `wait_ms?` (au plus `event.read_wait_max_ms`) | événements, dernier numéro, trous signalés | `observe` | non | — |
 | `event.subscribe` / `event.unsubscribe` | `topics` / `subscription` | identifiant d'abonnement (lié à la connexion) | `control` | non | — |
 | `session.info` | — | hôte (genre, projet, version, build, sortie de la préparation : `development`, `test` ou `production`, mode, capacités), transport, portées, versions de protocole, niveau d'API, empreinte du catalogue | `observe` | non | — |
-| `session.list_calls` | `from?`, `limit?`, `track?`, `scope?` (`track` ou `global`) | appels appliqués, chacun avec sa passe | `observe` | non | — |
+| `session.list_calls` | `from?`, `limit?`, `track?` (refusé avec `scope = global`), `scope?` (`track` ou `global`) | appels appliqués, chacun avec sa passe | `observe` | non | — |
 | `session.export_script` | `from?`, `to?`, `path?` | script, ou chemin écrit | `observe` sans `path`, `persist` avec | non | — |
 | `script.validate` | `path` ou `steps` | erreurs par ligne : nom, module absent, arguments | `observe` | non | — |
 | `script.run` | `path` ou `steps`, `stop_on_error?`, `timing: recorded\|asap`, `dry_run?` | rapport : résultats, écarts aux attendus, statut | la plus forte des classes du script | selon le script | ceux des appels, `job.*` |
