@@ -3444,6 +3444,21 @@ Ce que cet amendement demande aux autres lots (à écrire par leurs designs) :
 | 11 | `FutexDeadlineWaiter` (Linux, Android) attend une échéance absolue sur l'horloge monotone : la clé `rustix` du workspace gagne l'option `time` (même crate, même licence), `frame-L2` l'écrit ; les instants du moteur sont convertis une fois par attente vers l'horloge du système | §3.5, §10 |
 | 12 | renvoyés à d'autres lots : le réveil anticipé des workers avant un lot de pas (`prewake`) à `frame-L8`, avec ses mesures ; le saut des pas vides d'une piste endormie jusqu'à un pas à `frame-L5` ; la naissance et le retrait d'une piste au nœud S2 à `frame-L3` ; les 2 µs du cycle au banc `bench/frame-pipeline` | §14 |
 
+**Amendement 9 (2026-11-24, validé par DEC-233)** : ce que la relecture complète de `frame-L2` a tranché. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | une image en vol compte dans ce qui réveille le conducteur, quel que soit le mode de la piste : son retour le réveille dès qu'un étage a une image en vol et que son échéance suivante tombe avant celle du conducteur (ou qu'il n'en a pas) ; des pistes toutes en pause n'empêchent jamais un étage de redessiner ; un étage plus rapide que les pas rend ses images à sa cadence (DEC-069) | §3.5 |
+| 2 | un pas variable devient dû dès le cycle où l'image du maître de phase part, avec une échéance : pas d'image de retard en plus | §3.16 |
+| 3 | un service dû mais retenu (un tampon de la route attend une piste en vol) ne compte pas dans l'échéance du conducteur ; le retour des lots qui le retiennent le réveille ; tant que le service est retenu, la piste principale qui l'attend (`wants_service`) ne joue pas ses pas | §3.5, §3.8 |
+| 4 | les réserves (`returned`, `first_unplanned`, la route, les listes de lots) se taillent par une seule règle, « au moins n en tout » (`reserve_exact(n - len)`), refaite à chaque ajout de piste ou d'étage, ce qui est en vol compris : aucune allocation dans un cycle, aucune piste refusée par la route ; le port tient `tracks_limit` lots plus un par étage | §3.5, §6 |
+| 5 | en `lockstep`, le nombre de pas par image est recalculé à chaque ajout ou retrait d'étage (une piste ajoutée avant son étage ne tourne pas à demi-vitesse) | §3.16 |
+| 6 | un `add_track` qui échoue rend tout ce qu'il a pris (emplacements de graphe de l'ordonnanceur, entrée, réserves) avant de rendre son erreur ; la ligne du journal du point 9 de l'amendement 8 s'écrit après le succès ; le conducteur rend aussi le port et les emplacements de graphe s'il est lâché sans `close` (`Drop`) ; un second `run` après un arrêt repart (le drapeau d'arrêt est remis à faux au départ) | §3.5, §4 |
+| 7 | une image refusée rend ses emplacements dans leur ordre ; les marqueurs `RenderPrepStart`/`RenderPrepEnd` portent le numéro de l'image qu'ils encadrent ; `service_back` applique `version_base_end` (§3.6) | §3.6, §3.9 |
+| 8 | l'attente par futex garde le compte de réveils vu au dernier retour (un réveil arrivé pendant que le conducteur était éveillé n'est jamais perdu) ; quand aucune aide n'est libre, le conducteur attend sur son propre fil par `park_timeout` au lieu d'attendre qu'une aide se libère ; une aide dort par `park_timeout`, jamais par `sleep`, pour que `close` la réveille et rende sa place de fil ; une attente dont l'échéance est déjà passée à l'appel ne note aucun retard (la précision publiée ne mesure que de vrais réveils) | §3.5, §3.16 point 7 |
+| 9 | la source d'horloge extérieure compte son délai de perte à partir du moment où elle est posée (`ExternalClockFeed::start` lit l'horloge), jamais du dernier cycle | §3.16 |
+| 10 | la marge de minuterie du système (§3.16 point 7) est posée par `frame-L6`, avec les réglages de l'attente | §3.16, §14 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
