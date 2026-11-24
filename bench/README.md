@@ -58,7 +58,7 @@ Détail : `docs/regles/05-criteres-chiffres.md` et `docs/regles/08-machine-de-re
   workspace depuis le lot `core-LT2`, que les étapes du workspace contrôlent) : aucune étape
   par défaut de `tools/check.sh` ne les voit. L'étape nommée `tools/check.sh bench` les
   contrôle (format, lints déclarés et appliqués, tests, licences) ; depuis `core-LT2`, elle
-  appelle `cargo xtask bench-check`, écrit en Rust (`docs/manual/workspace-tools.md`,
+  appelle un outil écrit en Rust, la commande `dev.bench.check` depuis `core-LT3` (`docs/manual/workspace-tools.md`,
   « Check the benches »), qui a remplacé la fonction bash d'avant. Un membre d'un workspace
   de `bench/` (les 17 feuilles de `prep-commandes-compilation/leaves`) est contrôlé avec son
   workspace, pas une seconde fois seul. L'étape ne tourne jamais en CI : seule la machine
@@ -67,8 +67,9 @@ Détail : `docs/regles/05-criteres-chiffres.md` et `docs/regles/08-machine-de-re
   Le format est contrôlé pour tous les projets. Un projet qui n'a pas son lien vers la
   bibliothèque de Trillion3D est dit « NOT VERIFIED » pour le reste ; tout autre échec à
   lire ses dépendances fait échouer l'étape.
-- Le banc de temps de build se lance par `cargo xtask build-time series` depuis
-  `core-LT2` ; le script bash `bench/temps-de-build/measure.sh` de P0, qui le lançait
+- Le banc de temps de build se lance par la commande `dev.build_time.run_series`
+  (`cargo xtask call dev.build_time.run_series --args '{…}'`) depuis `core-LT3`, par
+  `cargo xtask build-time series` en `core-LT2` ; le script bash `bench/temps-de-build/measure.sh` de P0, qui le lançait
   avant, est retiré (`bench/temps-de-build/README.md`).
 
 ## Bancs prévus

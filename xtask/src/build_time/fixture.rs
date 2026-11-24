@@ -74,7 +74,6 @@ pub(super) fn options(measure: Measure) -> Options {
         allow_dependents: false,
         build_directory: None,
         keep_build_directory: false,
-        output: None,
         cargo_color: DEFAULT_CARGO_COLOR,
         trial_timeout: None,
         seed: Seed::None,

@@ -2,7 +2,7 @@
 
 Ce que tout banc qui tourne seul sur la machine de mesure doit faire, écrit une fois, en
 Rust (DEC-100). Une bibliothèque, pas un banc : elle ne mesure rien. Elle sert aussi la
-série de l'outil de temps de build (`cargo xtask build-time series`,
+série de l'outil de temps de build (`dev.build_time.run_series`,
 `docs/design/workspace.md` §15.5), qui en prend les pièces au lieu de les réécrire.
 
 **Membre du workspace** depuis le lot `core-LT2` de P1 : hors des couches, comme `xtask`
@@ -11,7 +11,7 @@ mesure C-1, ne la construit pas). Ses lints et sa version de `serde_json` sont c
 workspace ; ses tests passent avec ceux du workspace (`tools/check.sh`). Les projets de
 `bench/`, hors du workspace, la prennent toujours par son chemin : Cargo lit les champs
 qu'elle hérite dans son workspace à elle, ce que vérifie un build `--locked` de chaque banc
-(`cargo xtask bench-check`). Depuis ce lot, seul le lot d'outillage LT écrit ici ; un banc
+(`dev.bench.check`). Depuis ce lot, seul le lot d'outillage LT écrit ici ; un banc
 qui a besoin d'y changer quelque chose le lui demande.
 
 ## Comment un banc s'en sert

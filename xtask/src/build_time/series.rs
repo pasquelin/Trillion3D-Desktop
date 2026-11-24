@@ -1,6 +1,5 @@
-//! A series of the build-time measure (`dev.build_time.run_series`, run until the commands of
-//! the tooling as `cargo xtask build-time series`): one measure, run alone on a quiet machine,
-//! its result written with the conditions it ran in.
+//! A series of the build-time measure (`dev.build_time.run_series`): one measure, run alone on a
+//! quiet machine, its result written with the conditions it ran in.
 //!
 //! The machine side is the one of the benches (`bench_runner`): the lock of the machine, the
 //! refusals, the wait for a quiet machine, the conditions before and after, the personal
@@ -10,7 +9,7 @@
 //! 1. reads its arguments and the settings of the machine side, and checks the measure as the
 //!    measure checks itself (its workspace, its crate, its build directory, its seed); refuses
 //!    (2) what it does not understand, and a variable of the machine side set in the
-//!    environment (the series reads its options alone), before any lock, any wait and any
+//!    environment (the series reads its arguments alone), before any lock, any wait and any
 //!    file written;
 //! 2. refuses (3) a file of the series that exists already, and a folder of results git sees
 //!    (neither ignored nor outside the repository): a measure copies the tree as git sees it,
@@ -18,7 +17,8 @@
 //! 3. takes the lock of the machine, and refuses when another bench, a compiler (unless
 //!    allowed) runs, or when the tree has changes (out of a trial);
 //! 4. waits for a quiet machine (no pause before: no build comes before the wait, the build
-//!    that primes the measure is in it), then refuses again what step 3 refuses;
+//!    that primes the measure is in it), each look that makes it wait said as an event
+//!    (`dev.bench.waiting`), then refuses again what step 3 refuses;
 //! 5. reads the conditions, runs the measure, reads the conditions again;
 //! 6. reads the commit, the tree and the programs again: what changed sets the result aside;
 //! 7. writes one result, `<name>.json` (`t3dd.bench-run.v1`, the result of the measure,
@@ -41,14 +41,23 @@ use std::time::Instant;
 use bench_runner::serde_json;
 use bench_runner::{About, MachineSettings, Reason, Session, Stop, Written, refused};
 
-use super::Options;
-use crate::cli;
+use super::{Options, Progress, ProgressEvent};
+use crate::document;
 use crate::error::{Error, Result};
-use crate::json::Value;
 use crate::process;
 
 /// The bench the series is: its folder under `bench/`, and its name in a result.
 const BENCH: &str = "temps-de-build";
+
+/// The command a series is: it starts each line of its progress.
+pub const SERIES_COMMAND: &str = "dev.build_time.run_series";
+
+/// The argument of `dev.build_time.run_series` that names the series.
+pub const NAME_ARGUMENT: &str = "name";
+/// The argument that sets the folder of the files of the series.
+pub const RESULTS_DIR_ARGUMENT: &str = "results_dir";
+/// The argument that makes the series a trial.
+pub const TRIAL_ARGUMENT: &str = "trial";
 
 /// Where the files of a series go by default, relative to the root of the repository, in a
 /// folder of the date: ignored by git, so that no measure copies them.
@@ -76,8 +85,41 @@ pub struct SeriesOptions {
     pub results_dir: Option<PathBuf>,
     /// Whether it is a trial: it proves the series runs, it is not a measure.
     pub trial: bool,
-    /// The settings of the machine side given, by their variables (`bench_runner::SETTINGS`).
+    /// Every setting of the machine side of a series, its default when the call gave none, by
+    /// their variables (`bench_runner::SETTINGS`), as their variables would hold them.
     pub machine: Vec<(&'static str, String)>,
+}
+
+/// The settings of the machine side a series reads: all but the pause after the builds of a
+/// bench, which a series does not make (no build comes before its wait). Each is an argument of
+/// `dev.build_time.run_series`, named by its key.
+pub fn series_machine_settings() -> impl Iterator<Item = &'static bench_runner::SettingName> {
+    bench_runner::SETTINGS
+        .iter()
+        .filter(|setting| **setting != bench_runner::COOLDOWN)
+}
+
+/// The setting of the machine side whose value is a list of names, written in a variable with
+/// commas between them.
+fn is_list(setting: &bench_runner::SettingName) -> bool {
+    [bench_runner::COMPILERS, bench_runner::TOOLS].contains(setting)
+}
+
+/// The setting `setting` of the machine side as the argument of a series holds it, from the
+/// text its variable would hold: a choice of compilers allowed as a flag, a list as an array of
+/// names, a whole number as a number, the load limit as its text (`auto` or a number).
+fn machine_argument(setting: &bench_runner::SettingName, text: &str) -> serde_json::Value {
+    if *setting == bench_runner::ALLOW_COMPILERS {
+        return serde_json::Value::Bool(text == bench_runner::ALLOWED);
+    }
+    if is_list(setting) {
+        return document::strings(text.split(bench_runner::LIST_SEPARATOR).map(str::trim));
+    }
+    if *setting == bench_runner::LOAD_LIMIT {
+        return document::string(text);
+    }
+    text.parse::<u64>()
+        .map_or_else(|_| document::string(text), serde_json::Value::from)
 }
 
 impl SeriesOptions {
@@ -129,23 +171,20 @@ impl Files {
     }
 }
 
-/// Runs the series `series` of the workspace that holds `start`, on the seat `seat`; gives the
-/// file of its result. What it says goes to `progress`, and into its log.
+/// Runs the series `series` of the workspace that holds `start`, in the repository whose root
+/// is `root`, read once by the caller, on the seat `seat`; gives the file of its result. What
+/// it says goes to `progress`, and into its log.
 pub fn run(
     series: &SeriesOptions,
     start: &Path,
+    root: &Path,
     seat: &Seat,
-    progress: &mut dyn Write,
+    progress: &mut Progress<'_>,
 ) -> Result<PathBuf> {
     // 1. The settings and the measure, before any lock: nothing held, nothing written.
     refuse_bench_variables(seat.is_set)?;
     let settings = series.machine_settings()?;
     let machine_written = settings.written();
-    let root = process::repository_root(start).map_err(|error| {
-        Error::Usage(format!(
-            "cannot find the repository of the workspace: {error}"
-        ))
-    })?;
     // A refusal of the options exits with status 2 (`Error::exit_status`).
     let planned = super::check(&series.measure, start)?;
 
@@ -177,7 +216,7 @@ pub fn run(
             .into());
         }
     }
-    if bench_runner::in_repository(&root, &files.folder) && !all_ignored(&root, &written) {
+    if bench_runner::in_repository(root, &files.folder) && !all_ignored(root, &written) {
         return Err(refused(
             Reason::ResultsDirSeenByGit,
             format!(
@@ -191,21 +230,25 @@ pub fn run(
     }
 
     // 3 and 4. The machine, alone and quiet.
-    let session = Session::open(&root, series.trial, settings, &[], seat.lock)?;
+    let session = Session::open(root, series.trial, settings, &[], seat.lock)?;
     announce(progress, "the machine is held; waiting for it to be quiet")?;
-    let settled = session.settle()?;
+    let settled =
+        session.settle_watched(&mut |look| (progress.events)(ProgressEvent::Waiting(look)))?;
     fs::create_dir_all(&files.folder).map_err(Error::io("create directory", &files.folder))?;
 
     // 5. The measure, in this process.
     let mut journal = Vec::new();
-    let mut answer = Vec::new();
     let measured = Instant::now();
     let outcome = {
         let mut both = Both {
-            shown: progress,
+            shown: &mut *progress.lines,
             kept: &mut journal,
         };
-        super::run_planned(planned, &series.measure, seat.cargo, &mut answer, &mut both)
+        let mut measure_progress = Progress {
+            lines: &mut both,
+            events: &mut *progress.events,
+        };
+        super::run_planned(planned, &series.measure, seat.cargo, &mut measure_progress)
     };
     let run_seconds = measured.elapsed().as_secs_f64();
     let journal = bench_runner::hide_personal(&String::from_utf8_lossy(&journal));
@@ -228,16 +271,14 @@ pub fn run(
         });
     let shown_folder = files
         .folder
-        .strip_prefix(&root)
+        .strip_prefix(root)
         .unwrap_or(&files.folder)
         .display()
         .to_string();
-    let result = outcome
-        .map_err(|error| Stop::Failed(error.to_string()))
-        .and_then(|result| result_json(&result));
+    let result = outcome.map_err(|error| Stop::Failed(error.to_string()));
     let about = About {
         bench: BENCH,
-        command: cli::series_replay_command(
+        command: replay_command(
             series,
             &machine_written,
             &build_directory,
@@ -291,32 +332,75 @@ pub fn shown_result(written: &Path, root: &Path) -> String {
 }
 
 /// Refuses (2) a variable of the machine side that a series reads, set in the environment
-/// (`is_set` says whether one is): a series reads its settings from its options alone, and a
-/// variable would be taken for one. The message names the option that replaces it. The
+/// (`is_set` says whether one is): a series reads its settings from its arguments alone, and a
+/// variable would be taken for one. The message names the argument that replaces it. The
 /// variable of the pause after builds, which a series does not make, is left alone.
 fn refuse_bench_variables(is_set: &dyn Fn(&str) -> bool) -> Result<()> {
-    let set: Vec<String> = bench_runner::SETTINGS
-        .iter()
+    let set: Vec<String> = series_machine_settings()
         .filter(|setting| is_set(setting.variable))
-        .filter_map(|setting| {
-            cli::series_machine_option(setting)
-                .map(|option| format!("{} (give {option})", setting.variable))
-        })
+        .map(|setting| format!("{} (give the argument {})", setting.variable, setting.key))
         .collect();
     if set.is_empty() {
         return Ok(());
     }
     Err(Error::Usage(format!(
-        "a series reads the settings of the machine from its options, not from the \
+        "a series reads the settings of the machine from its arguments, not from the \
          environment; unset {}",
         set.join(", ")
     )))
 }
 
-/// The result of the measure, as the result of the series holds it.
-fn result_json(result: &Value) -> std::result::Result<serde_json::Value, Stop> {
-    serde_json::from_str(&result.to_pretty_string())
-        .map_err(|error| Stop::Failed(format!("the result of the measure: {error}")))
+/// The arguments of `dev.build_time.run_series` that run the series `series` again: its name,
+/// its measure as [`super::replay_arguments`] writes it, its folder of results `results_dir` as
+/// seen from the root when one was given (`None`: the default folder, of a new date, so that
+/// the replay is never refused for a series that exists), whether it is a trial, and every
+/// setting of the machine side it read, `machine` (`MachineSettings::written`), spelled out as
+/// the measure is: a replay does not depend on the defaults of the day.
+pub fn replay_arguments(
+    series: &SeriesOptions,
+    machine: &[(bench_runner::SettingName, String)],
+    build_directory: &str,
+    results_dir: Option<&str>,
+    home: Option<&Path>,
+) -> serde_json::Value {
+    let mut arguments = super::replay_arguments(&series.measure, build_directory, home);
+    if let serde_json::Value::Object(members) = &mut arguments {
+        members.insert(
+            NAME_ARGUMENT.to_owned(),
+            document::string(series.name.as_str()),
+        );
+        if let Some(results_dir) = results_dir {
+            members.insert(
+                RESULTS_DIR_ARGUMENT.to_owned(),
+                document::string(crate::provenance::without_home(results_dir, home)),
+            );
+        }
+        members.insert(
+            TRIAL_ARGUMENT.to_owned(),
+            serde_json::Value::Bool(series.trial),
+        );
+        for setting in series_machine_settings() {
+            if let Some((_, text)) = machine.iter().find(|(written, _)| written == setting) {
+                members.insert(setting.key.to_owned(), machine_argument(setting, text));
+            }
+        }
+    }
+    arguments
+}
+
+/// The command that runs the series `series` again, from the workspace root
+/// ([`replay_arguments`]).
+pub fn replay_command(
+    series: &SeriesOptions,
+    machine: &[(bench_runner::SettingName, String)],
+    build_directory: &str,
+    results_dir: Option<&str>,
+    home: Option<&Path>,
+) -> String {
+    crate::commands::replay_line(
+        SERIES_COMMAND,
+        &replay_arguments(series, machine, build_directory, results_dir, home),
+    )
 }
 
 /// Whether git ignores every one of `files`, under the root of the repository `root`: one
@@ -328,7 +412,7 @@ fn all_ignored(root: &Path, files: &[&PathBuf]) -> bool {
 
 /// Writes one line of the series on `progress`.
 fn announce(progress: &mut dyn Write, line: &str) -> Result<()> {
-    writeln!(progress, "{}: {line}", cli::SERIES_COMMAND)
+    writeln!(progress, "{SERIES_COMMAND}: {line}")
         .map_err(Error::io("write", "the progress stream"))
 }
 
@@ -382,7 +466,7 @@ mod variables {
             panic!("a variable set is refused (2): {refused:?}");
         };
         assert!(
-            message.contains("T3DD_BENCH_POLL_SECONDS (give --poll-seconds)"),
+            message.contains("T3DD_BENCH_POLL_SECONDS (give the argument poll_seconds)"),
             "{message}"
         );
         // The pause after builds, which a series does not make, is not its setting: left alone.
@@ -460,7 +544,14 @@ mod tests {
             cargo: cargo.as_os_str(),
             is_set: &|_| false,
         };
-        run(series, workspace.path(), &seat, &mut Vec::new())
+        let mut lines = io::sink();
+        let mut events = |_: ProgressEvent| {};
+        let mut progress = Progress {
+            lines: &mut lines,
+            events: &mut events,
+        };
+        let root = process::repository_root(workspace.path())?;
+        run(series, workspace.path(), &root, &seat, &mut progress)
     }
 
     fn json_of(file: &Path) -> Result<serde_json::Value> {
@@ -513,10 +604,10 @@ mod tests {
         // The command runs the same series again, the measure spelled out.
         let command = result["command"].as_str().unwrap_or_default();
         assert!(
-            command.starts_with("cargo xtask build-time series moteur-no-change no-change "),
+            command.starts_with("cargo xtask call dev.build_time.run_series --args "),
             "{command}"
         );
-        assert!(command.contains("--allow-compilers"), "{command}");
+        assert!(command.contains(r#""allow_compilers":true"#), "{command}");
         // The log holds what the measure said; the fake Cargo, what it received.
         let log = results.read("moteur-no-change.log")?;
         assert!(log.contains("trial 1/1"), "{log}");
@@ -595,9 +686,16 @@ mod tests {
             is_set: &|name| name == bench_runner::POLL.variable,
         };
         let asked = series("s", Measure::NoChange, results.path());
-        let from_environment = run(&asked, workspace.path(), &exported, &mut Vec::new());
+        let mut lines = io::sink();
+        let mut events = |_: ProgressEvent| {};
+        let mut progress = Progress {
+            lines: &mut lines,
+            events: &mut events,
+        };
+        let root = process::repository_root(workspace.path())?;
+        let from_environment = run(&asked, workspace.path(), &root, &exported, &mut progress);
         assert!(
-            matches!(&from_environment, Err(Error::Usage(message)) if message.contains("--poll-seconds")),
+            matches!(&from_environment, Err(Error::Usage(message)) if message.contains("argument poll_seconds")),
             "{from_environment:?}"
         );
 
