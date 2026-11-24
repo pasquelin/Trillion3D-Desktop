@@ -233,11 +233,12 @@ fn schema_document(
             );
         if numeric {
             // A limit is a value, never the rule: the schema without its `"auto"`.
-            let plain = if decl.default.is_derived() {
-                json!({"$ref": format!("#/$defs/{}/anyOf/0", pointer_escaped(name))})
+            let rule = if decl.default.is_derived() {
+                "/anyOf/0"
             } else {
-                json!({"$ref": format!("#/$defs/{}", pointer_escaped(name))})
+                ""
             };
+            let plain = json!({"$ref": format!("#/$defs/{}{rule}", pointer_escaped(name))});
             limits.insert(
                 name.to_owned(),
                 json!({
@@ -693,7 +694,8 @@ pub fn settings_manual(catalog: &SettingsCatalog) -> String {
                 "| `{name}` | {} | {} | {} | {} | {} | {} | {} |\n",
                 type_text(plain),
                 match field("x-t3dd-default").and_then(Value::as_str) {
-                    Some(AUTO) => format!("rule on {}", code_list(field("x-t3dd-default-reads"))),
+                    Some(AUTO) =>
+                        format!("rule on {}", list_text(field("x-t3dd-default-reads"), "`")),
                     _ => code(field("x-t3dd-default")),
                 },
                 unit_text(text("x-t3dd-unit")),
@@ -701,7 +703,7 @@ pub fn settings_manual(catalog: &SettingsCatalog) -> String {
                 if built {
                     String::from("build only")
                 } else {
-                    list_text(field("x-t3dd-sources"))
+                    list_text(field("x-t3dd-sources"), "")
                 },
                 text("x-t3dd-writer"),
                 effect_text(effect),
@@ -783,21 +785,6 @@ fn code(value: Option<&Value>) -> String {
     }
 }
 
-/// A list of names as code, comma separated.
-fn code_list(value: Option<&Value>) -> String {
-    value
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(|item| format!("`{item}`"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        })
-        .unwrap_or_else(|| String::from("—"))
-}
-
 /// A unit, for a person: a count says what it counts; no unit is a dash.
 fn unit_text(unit: &str) -> &str {
     match unit
@@ -834,14 +821,16 @@ fn origin_phrase(origin: &str) -> String {
     }
 }
 
-/// A list of texts, comma separated.
-fn list_text(value: Option<&Value>) -> String {
+/// A list of texts, comma separated, each between two `mark`: a backtick for names as code,
+/// nothing for words.
+fn list_text(value: Option<&Value>, mark: &str) -> String {
     value
         .and_then(Value::as_array)
         .map(|items| {
             items
                 .iter()
                 .filter_map(Value::as_str)
+                .map(|item| format!("{mark}{item}{mark}"))
                 .collect::<Vec<_>>()
                 .join(", ")
         })

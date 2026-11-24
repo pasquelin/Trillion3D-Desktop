@@ -1302,21 +1302,18 @@ fn skipped_number_is_never_given_twice() {
 #[test]
 fn queue_capacity_bounds_the_waiting_entries() {
     let (mut service, _commands) = service_of(registry(FactSet::new()));
-    // `setting.queue_capacity` is 1 024 by default.
-    for at in 0..1_024_u64 {
-        let reloaded = SettingsEntry::Reloaded(t3dd_settings::Reloaded {
+    let reloaded = || {
+        SettingsEntry::Reloaded(t3dd_settings::Reloaded {
             target: t3dd_settings::ReloadTarget::Host,
             module: None,
             track: None,
-        });
-        assert!(service.push(reloaded).is_ok(), "entry {at}");
+        })
+    };
+    // `setting.queue_capacity` is 1 024 by default.
+    for at in 0..1_024_u64 {
+        assert!(service.push(reloaded()).is_ok(), "entry {at}");
     }
-    let one_more = SettingsEntry::Reloaded(t3dd_settings::Reloaded {
-        target: t3dd_settings::ReloadTarget::Host,
-        module: None,
-        track: None,
-    });
-    assert!(service.push(one_more).is_err());
+    assert!(service.push(reloaded()).is_err());
 }
 
 #[test]

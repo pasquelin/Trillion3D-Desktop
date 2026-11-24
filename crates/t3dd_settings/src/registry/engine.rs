@@ -25,8 +25,8 @@ use crate::registry::types::{
 };
 use crate::registry::{
     CandidateRef, Context, ContextName, Ctx, ImposedValues, Limit, Pending, Resolved,
-    SettingsError, SettingsRegistry, WaitingFact, beyond, copies_for, put_at, read_at, sorted_get,
-    write_at,
+    SettingsError, SettingsRegistry, WaitingFact, beyond, copies_for, put_at, read_at, running_of,
+    sorted_get, write_at,
 };
 use crate::source::{
     ConditionTest, EntryValue, FileError, FileLayer, PreparedSource, SourceEntry, SourceSnapshot,
@@ -1876,13 +1876,9 @@ impl SettingsRegistry {
             leaving,
             ..
         } = self;
-        let running = pending
-            .iter()
-            .find(|pending| pending.key == key && pending.ctx == ctx)
-            .map(|pending| &pending.running);
         let (value, reference) = match ctx {
             Ctx::Common => (
-                running.or_else(|| common.get(key.index()).map(|held| &held.value)),
+                running_of(pending, key, ctx, common.get(key.index())),
                 sets.get_mut(set).map(|state| &mut *state.reference),
             ),
             Ctx::Track(at) | Ctx::Output(at) | Ctx::User(at) => {
@@ -1898,7 +1894,7 @@ impl SettingsRegistry {
                     return;
                 };
                 (
-                    running.or_else(|| values.get(slot).map(|held| &held.value)),
+                    running_of(pending, key, ctx, values.get(slot)),
                     references
                         .iter_mut()
                         .find(|(held, _)| *held == set)
@@ -2049,31 +2045,37 @@ impl SettingsRegistry {
                     }
                     state.changed.mark(field);
                 }
-                self.copy_common(key, (set, field, key_slot, scope), entry);
+                // Each target reached, and whether its contexts hold a copy of the set.
                 let reach = [
                     (
                         scope != Scope::Track,
+                        scoped[0],
                         self.tracks.len(),
                         Ctx::Track as fn(usize) -> Ctx,
                     ),
                     (
                         scope != Scope::Output && scoped[1],
+                        true,
                         self.outputs.len(),
                         Ctx::Output,
                     ),
                     (
                         scope != Scope::User && scoped[2],
+                        true,
                         self.users.len(),
                         Ctx::User,
                     ),
                 ];
-                for (reached, count, make) in reach {
+                for (reached, copies, count, make) in reach {
                     if !reached {
                         continue;
                     }
                     for at in 0..count {
                         if self.born_after(make(at), entry) {
                             continue;
+                        }
+                        if copies {
+                            self.copy_common(make(at), (set, field, key_slot), &value);
                         }
                         self.push_delta(
                             make(at),
@@ -2097,63 +2099,33 @@ impl SettingsRegistry {
         }
     }
 
-    /// Writes the running common value of `key` into the copy each context holds of its set,
-    /// when the set has fields of the context's scope and `key` is of another: once per pass,
-    /// a context born after the value listed at `entry` holding it already.
+    /// Writes `value`, the running common value of a field of `set` the pass changed, into the
+    /// copy the context `ctx` holds of the set, if it holds one: once per pass, at its
+    /// publication (`publish_one`).
     fn copy_common(
         &mut self,
-        key: SettingKey,
-        (set, field, key_slot, scope): (usize, FieldIndex, Option<u32>, Scope),
-        entry: usize,
+        ctx: Ctx,
+        (set, field, key_slot): (usize, FieldIndex, Option<u32>),
+        value: &SettingValue,
     ) {
-        for (kind, make) in [
-            (Scope::Track, Ctx::Track as fn(usize) -> Ctx),
-            (Scope::Output, Ctx::Output),
-            (Scope::User, Ctx::User),
-        ] {
-            let held = crate::registry::scope_rank(kind)
-                .is_some_and(|rank| self.sets.get(set).is_some_and(|state| state.scoped[rank]));
-            if kind == scope || !held {
-                continue;
-            }
-            let count = match kind {
-                Scope::Track => self.tracks.len(),
-                Scope::Output => self.outputs.len(),
-                _ => self.users.len(),
-            };
-            for at in 0..count {
-                if self.born_after(make(at), entry) {
-                    continue;
-                }
-                let Self {
-                    pending,
-                    common,
-                    tracks,
-                    outputs,
-                    users,
-                    leaving,
-                    ..
-                } = self;
-                let value = pending
-                    .iter()
-                    .find(|pending| pending.key == key && pending.ctx == Ctx::Common)
-                    .map(|pending| &pending.running)
-                    .or_else(|| common.get(key.index()).map(|held| &held.value));
-                let contexts = match kind {
-                    Scope::Track => tracks,
-                    Scope::Output => outputs,
-                    _ => users,
-                };
-                if let (Some(value), Some((_, copy))) = (
-                    value,
-                    contexts.get_mut(at).and_then(|context| {
-                        context.references.iter_mut().find(|(held, _)| *held == set)
-                    }),
-                ) {
-                    let written = put_at(&mut **copy, field, key_slot, value, leaving);
-                    debug_assert!(written.is_ok(), "a running value fits its field");
-                }
-            }
+        let Self {
+            tracks,
+            outputs,
+            users,
+            leaving,
+            ..
+        } = self;
+        let context = match ctx {
+            Ctx::Track(at) => tracks.get_mut(at),
+            Ctx::Output(at) => outputs.get_mut(at),
+            Ctx::User(at) => users.get_mut(at),
+            Ctx::Common => None,
+        };
+        if let Some((_, copy)) =
+            context.and_then(|context| context.references.iter_mut().find(|(held, _)| *held == set))
+        {
+            let written = put_at(&mut **copy, field, key_slot, value, leaving);
+            debug_assert!(written.is_ok(), "a running value fits its field");
         }
     }
 
@@ -2612,12 +2584,7 @@ fn catch_up(
         else {
             continue;
         };
-        let value = pending
-            .iter()
-            .find(|pending| pending.key == key && pending.ctx == Ctx::Common)
-            .map(|pending| &pending.running)
-            .or_else(|| common.get(key.index()).map(|held| &held.value));
-        if let Some(value) = value {
+        if let Some(value) = running_of(pending, key, Ctx::Common, common.get(key.index())) {
             let written = put_at(copy, info.field, info.key_slot, value, leaving);
             debug_assert!(written.is_ok(), "a running value fits its field");
         }

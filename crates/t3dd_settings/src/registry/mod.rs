@@ -656,14 +656,7 @@ impl SettingsRegistry {
     }
 
     pub(crate) fn running_at(&self, key: SettingKey, ctx: Ctx) -> Option<&SettingValue> {
-        if let Some(pending) = self
-            .pending
-            .iter()
-            .find(|pending| pending.key == key && pending.ctx == ctx)
-        {
-            return Some(&pending.running);
-        }
-        self.resolved_at(key, ctx).map(|resolved| &resolved.value)
+        running_of(&self.pending, key, ctx, self.resolved_at(key, ctx))
     }
 
     pub(crate) fn limit_of(&self, key: SettingKey) -> Option<&Limit> {
@@ -1139,6 +1132,21 @@ pub(crate) fn read_at(
         Some(slot) => set.read_keyed(field, slot),
         None => set.read(field),
     }
+}
+
+/// The running value of `key` in `ctx`: the one a value waiting for its reload keeps, or the
+/// resolved one, `resolved`. Reads fields apart, so that a caller may write elsewhere meanwhile.
+pub(crate) fn running_of<'a>(
+    pending: &'a [Pending],
+    key: SettingKey,
+    ctx: Ctx,
+    resolved: Option<&'a Resolved>,
+) -> Option<&'a SettingValue> {
+    pending
+        .iter()
+        .find(|pending| pending.key == key && pending.ctx == ctx)
+        .map(|pending| &pending.running)
+        .or_else(|| resolved.map(|held| &held.value))
 }
 
 /// Puts `value` in the setting at `field` of `set`, or in the key `slot` of a setting per

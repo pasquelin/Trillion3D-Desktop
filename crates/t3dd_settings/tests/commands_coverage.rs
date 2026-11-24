@@ -161,10 +161,8 @@ fn settings_coverage() {
     let mut checked = BTreeSet::new();
     let mut to_measure = BTreeSet::new();
     let mut measured_without_machine = BTreeSet::new();
-    let mut machines = 0_usize;
     for profile in HostProfile::ALL {
-        for (rank, machine) in synthetic_machines().into_iter().enumerate() {
-            machines = machines.max(rank + 1);
+        for machine in synthetic_machines() {
             let name_of_machine = machine.name;
             let mut builder = SettingsBuilder::new(&[], HostKind::Game, profile);
             if let Err(error) = declare_sets(&mut builder) {
@@ -222,27 +220,31 @@ fn settings_coverage() {
     }
     // What the report of each lot copies.
     println!(
-        "settings checked: {}, each default on {} profiles of host and {machines} machines",
+        "settings checked: {}, each default on {} profiles of host and {} machines",
         checked.len(),
-        HostProfile::ALL.len()
+        HostProfile::ALL.len(),
+        synthetic_machines().len()
     );
-    println!(
-        "to measure:\n  {}",
-        to_measure.into_iter().collect::<Vec<_>>().join("\n  ")
-    );
+    println!("to measure:\n  {}", joined(&to_measure, "\n  "));
     println!(
         "machine = none from a measure on the machine of measure, to read again (DEC-105):\n  {}",
-        measured_without_machine
-            .into_iter()
-            .collect::<Vec<_>>()
-            .join("\n  ")
+        joined(&measured_without_machine, "\n  ")
     );
     assert!(!checked.is_empty());
     assert!(
         incomplete.is_empty(),
         "settings incomplete:\n{}",
-        incomplete.into_iter().collect::<Vec<_>>().join("\n")
+        joined(&incomplete, "\n")
     );
+}
+
+/// The lines of `lines`, in order, joined by `separator`.
+fn joined(lines: &BTreeSet<String>, separator: &str) -> String {
+    lines
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(separator)
 }
 
 #[test]
