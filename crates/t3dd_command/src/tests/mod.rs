@@ -175,7 +175,7 @@ pub struct NameResult {
 }
 
 /// The phase of a gesture.
-#[crate::command_result]
+#[crate::command_args]
 #[reflect(name = "demo.gesture_phase", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum GesturePhase {

@@ -268,8 +268,13 @@ mod refused_examples_have_twins {}
 ///     offset: i32,
 ///     #[reflect(range(0.0..=MASS_MAX))]
 ///     mass: f32,
-///     #[reflect(length(1..=NAME_MAX))]
+///     #[reflect(length(1..=Self::NAME_MAX))]
 ///     name: String,
+/// }
+///
+/// impl Named {
+///     /// A bound named in the type itself.
+///     const NAME_MAX: u32 = NAME_MAX;
 /// }
 ///
 /// let (written, named) = (Written::TYPE_DESC, Named::TYPE_DESC);

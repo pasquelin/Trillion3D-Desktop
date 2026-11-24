@@ -338,7 +338,7 @@ fn probe_unavailable(_ctx: &ObserveCtx<'_>) -> Result<(), CommandError> {
 }
 
 /// A move that names a file.
-#[crate::command_result]
+#[crate::command_args]
 #[reflect(name = "gi.path_move", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PathMove {

@@ -12,7 +12,7 @@ use core::marker::PhantomData;
 pub use t3dd_base::is_name_segment;
 use t3dd_base::{ColorSpace, Rate, TimecodeFormat};
 
-use crate::desc::{NumericRange, TypeDesc, TypeKind, ValueKind};
+use crate::desc::{FieldDesc, NumericRange, TypeDesc, TypeKind, ValueKind};
 use crate::error::ReflectError;
 use crate::reflect::{Reflect, Reflected, boxed_default};
 use crate::text_form::dotted_segments;
@@ -167,6 +167,25 @@ pub const fn checked_range(
         Some(range) => range,
         None => panic!("{}", refusal),
     }
+}
+
+/// `field` with the bounds `length(min..=max)` named by constants; at compile time, a refusal
+/// that says `refusal` when `min` is above `max` (ecs.md amendment 19). Two numbers written
+/// are checked at the expansion, and given to `FieldDesc::with_length` directly.
+///
+/// # Panics
+///
+/// When `min` is above `max`: in a constant, a compile error.
+pub const fn checked_length(
+    field: FieldDesc,
+    min: u32,
+    max: u32,
+    refusal: &'static str,
+) -> FieldDesc {
+    if min > max {
+        panic!("{}", refusal);
+    }
+    field.with_length(min, max)
 }
 
 /// Whether `length(a..=b)` fits a field of these kinds: a text, a list, or an optional text;

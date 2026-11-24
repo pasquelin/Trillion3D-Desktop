@@ -132,7 +132,7 @@ impl Registry {
 }
 
 /// When the calls of a replayed script are given.
-#[crate::command_result]
+#[crate::command_args]
 #[reflect(name = "script.timing", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ScriptTiming {

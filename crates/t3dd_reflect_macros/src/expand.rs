@@ -391,15 +391,23 @@ fn field_code(
             LengthBound::Count(count) => quote!(#count),
             LengthBound::Named(path) => quote!(#path),
         });
-        // Two numbers are in order, checked at the expansion; a named bound, here.
         if named {
-            checks.extend(check_at(
-                span,
-                &quote!(#min <= #max),
-                &format!("the least length of {label} is above the greatest"),
+            // A named bound: in order, checked where its value is known, in the descriptor,
+            // as `checked_range` checks a range (`Self::…` reads there too).
+            let refusal = panic_text(&format!(
+                "the least length of {label} is above the greatest"
             ));
+            let r_at = reflect_crate_at(r, span);
+            desc = quote_spanned!(span => #r_at::derive_support::checked_length(
+                #desc,
+                #min,
+                #max,
+                #refusal
+            ));
+        } else {
+            // Two numbers are in order, checked at the expansion.
+            desc.extend(quote!(.with_length(#min, #max)));
         }
-        desc.extend(quote!(.with_length(#min, #max)));
     }
     if let Some(pattern) = &attrs.pattern {
         checks.extend(check_at(

@@ -57,7 +57,7 @@ pub struct CallByNameArgs {
 }
 
 /// One step of a batch.
-#[crate::command_result]
+#[crate::command_args]
 #[reflect(name = "command.batch_step", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BatchStep {

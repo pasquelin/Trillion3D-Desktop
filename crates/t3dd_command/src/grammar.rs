@@ -215,6 +215,13 @@ pub const GESTURE_UPDATE: usize = 1;
 /// The rank of `end` among `GESTURE_PHASES`.
 pub const GESTURE_END: usize = 2;
 
+// The ranks the boundary reads are those of the variants, or the crate does not build.
+const _: () = assert!(
+    t3dd_base::same_text(GESTURE_PHASES[GESTURE_UPDATE].as_bytes(), b"update")
+        && t3dd_base::same_text(GESTURE_PHASES[GESTURE_END].as_bytes(), b"end"),
+    "GESTURE_UPDATE and GESTURE_END are the ranks of `update` and `end` in GESTURE_PHASES",
+);
+
 /// Whether `desc`, the type of the argument `phase` of a gesture command, is a choice of
 /// exactly the variants of `GESTURE_PHASES`, without data, in their order. A constant
 /// function: the macros of the commands check it at compile time, the registry again when a

@@ -36,9 +36,10 @@ mod declared {
     use crate::settings::LiveSettings;
 
     /// The greatest counter given in arguments or in results (an event, a step, a batch, a
-    /// gesture, a subscription): 2⁵³, so that it is a JSON number, as the schema says. The one
-    /// bound of every such field, `#[reflect(range(0..=COUNTER_MAX))]`.
-    pub(crate) const COUNTER_MAX: u64 = 1 << 53;
+    /// gesture, a subscription): the greatest integer a JSON number holds exactly, the one
+    /// limit the schema and the reader know, so that a counter is a JSON number. The one bound
+    /// of every such field, `#[reflect(range(0..=COUNTER_MAX))]`.
+    pub(crate) const COUNTER_MAX: i64 = t3dd_reflect::EXACT_JSON_INTEGER;
 
     /// The track named by a number, or the main one.
     pub(crate) fn track_of(track: Option<u32>) -> TrackId {
@@ -312,7 +313,7 @@ mod declared {
     }
 
     /// The form of the catalogue.
-    #[crate::command_result]
+    #[crate::command_args]
     #[reflect(name = "command.catalog_format", default)]
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
     pub enum CatalogFormat {

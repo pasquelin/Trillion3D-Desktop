@@ -458,6 +458,8 @@ fn bounds_named_by_constants_are_checked_at_compile_time() -> Result<(), String>
             offset: i32,
             #[reflect(length(NAME_MIN..=64))]
             name: String,
+            #[reflect(length(1..=Self::TAG_MAX))]
+            tag: String,
         }
     })?;
     let compact: String = code.chars().filter(|c| !c.is_whitespace()).collect();
@@ -465,10 +467,11 @@ fn bounds_named_by_constants_are_checked_at_compile_time() -> Result<(), String>
         // The value of the constant, made a bound by its type, checked with the written one.
         "derive_support::Bound::Int(0i128),::t3dd_reflect::derive_support::NamedBound(limits::COUNT_MAX).bound()",
         "::t3dd_reflect::derive_support::NamedBound(-OFFSET_MAX).bound(),::t3dd_reflect::derive_support::NamedBound(OFFSET_MAX).bound()",
-        // A named length: written as its constant, its order checked by a constant.
-        ".with_length(NAME_MIN,64u32)",
-        "NAME_MIN<=64u32",
-        "theleastlengthofthefield`name`of`Counter`isabovethegreatest",
+        // A named length: its order checked in the descriptor, where its value is known.
+        "::t3dd_reflect::derive_support::checked_length(::t3dd_reflect::FieldDesc::of::<String>(\"name\")",
+        ",NAME_MIN,64u32,\"theleastlengthofthefield`name`of`Counter`isabovethegreatest\")",
+        // Read in the descriptor, inside the implementation: `Self::…` names the type.
+        ",1u32,Self::TAG_MAX,\"theleastlengthofthefield`tag`of`Counter`isabovethegreatest\")",
         // The refusal of a range says every rule a named bound is checked against.
         "integerboundswithinwhatitsintegerholds,finiteboundsforafloat,theleastfirst",
     ] {
@@ -484,7 +487,7 @@ fn bounds_named_by_constants_are_checked_at_compile_time() -> Result<(), String>
     })?;
     let compact: String = code.chars().filter(|c| !c.is_whitespace()).collect();
     holds(&compact, ".with_length(1u32,64u32)")?;
-    if compact.contains("isabovethegreatest") {
+    if compact.contains("isabovethegreatest") || compact.contains("checked_length") {
         return Err(format!("a check of order for two numbers: {code}"));
     }
     let text = refused(&parse_quote! {
