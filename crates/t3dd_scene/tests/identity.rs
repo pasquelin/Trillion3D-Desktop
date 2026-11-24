@@ -1,5 +1,6 @@
 //! The tests of the document, the identities and the index (docs/design/scene.md §3.6, §3.8,
-//! §3.10, §3.20, §3.22.2, §12, « identités », « inconnues », lot scene-L2): a document read
+//! §3.10, §3.20, §3.22.2, §12, the tests of the identities and of what the code does not
+//! know, lot scene-L2): a document read
 //! then written gives its bytes back; what the code does not know is kept, written back, and
 //! read again when its module returns; identities drawn, derived, duplicated, dangling,
 //! copied; paths, names and order keys; assets by identity, never by path; keys of source;
@@ -11,6 +12,7 @@
 mod common;
 
 use t3dd_base::{AssetId, HasErrorCode, IdSource, RawHandle, SessionSeed, StableId};
+use t3dd_command::Revision;
 use t3dd_ecs::{Component, ComponentDecl, ComponentSet, EcsError, FrozenTypes, Role, TypeRegistry};
 use t3dd_math::WorldPosition;
 use t3dd_reflect::value_as;
@@ -432,8 +434,8 @@ scale = [1.0, 1.0, 1.0]
         1,
     );
     assert_eq!(written(&document)?, expected);
-    assert_eq!(document.object_revision(crate_slot), Some(1));
-    assert_eq!(document.object_revision(smoke), Some(0));
+    assert_eq!(document.object_revision(crate_slot), Some(Revision(1)));
+    assert_eq!(document.object_revision(smoke), Some(Revision(0)));
     Ok(())
 }
 
@@ -683,9 +685,10 @@ target = "1f2c4a1b7e3d5f60-00000000000000fe"
     assert_eq!(
         said(&report, codes::REFERENCE_DANGLING),
         vec![
-            "1f2c4a1b7e3d5f60-00000000000000ff".to_owned(),
-            "1f2c4a1b7e3d5f60-00000000000000fe".to_owned()
-        ]
+            "parent 1f2c4a1b7e3d5f60-00000000000000ff".to_owned(),
+            "test.crate.target 1f2c4a1b7e3d5f60-00000000000000fe".to_owned()
+        ],
+        "the field, the type and the identity named"
     );
     let first = document
         .find(id("1f2c4a1b7e3d5f60-000000000000002a")?)
@@ -861,8 +864,14 @@ fn paths_names_and_references_find_their_objects() -> Outcome {
     document.set_parent(crate_b, None)?;
     assert_eq!(document.descendants(level), Some(3));
     assert_eq!(document.descendants(props), Some(1));
-    assert!(document.set_parent(level, Some(crate_a)).is_err());
-    assert_eq!(document.remove_subtree(props)?, 2);
+    assert_eq!(
+        document
+            .set_parent(level, Some(crate_a))
+            .map_err(|error| error.code()),
+        Err(codes::HIERARCHY_CYCLE),
+        "a cycle refused"
+    );
+    assert_eq!(document.remove_subtree(props, &types(true)?)?.len(), 2);
     assert_eq!(document.descendants(level), Some(1));
     assert_eq!(document.id(crate_a), None, "a removed slot is stale");
     Ok(())
@@ -1446,8 +1455,13 @@ fn a_read_only_object_neither_gains_nor_loses_children() -> Outcome {
     Ok(())
 }
 
+/// What a removal of an object without values allocates: the list of its objects and the
+/// buffer of their texts, which the step of the undo owns.
+const REMOVAL_ALLOCATIONS: u64 = 2;
+
 #[test]
 fn a_second_lookup_removal_and_free_name_allocate_nothing() -> Outcome {
+    let types = types(true)?;
     let (mut document, mut ids) = drawn(26)?;
     let level = document.insert_object(ids.next(), None, Some("Level"), "a0")?;
     let mut items = Vec::new();
@@ -1461,18 +1475,24 @@ fn a_second_lookup_removal_and_free_name_allocate_nothing() -> Outcome {
     document.free_name(Some(level), "Item", &mut name);
     let first = *items.first().ok_or("an item")?;
     let second = *items.get(1).ok_or("an item")?;
-    document.remove_subtree(first)?;
-    let mut result = Ok(0);
+    drop(document.remove_subtree(first, &types)?);
     let counted = allocation_counter::measure(|| {
         let _ = document.find_path("/Level/Item", &mut found);
         document.free_name(Some(level), "Item", &mut name);
-        result = document.remove_subtree(second);
     })
     .count_total;
-    result?;
+    assert_eq!(counted, 0, "lookups");
+    // A removal allocates only what it hands back to the step of the undo: the list of its
+    // objects and their texts.
+    let mut result = None;
+    let counted = allocation_counter::measure(|| {
+        result = Some(document.remove_subtree(second, &types));
+    })
+    .count_total;
+    assert_eq!(result.ok_or("a removal")??.len(), 1);
     assert_eq!(found.len(), 19);
     assert_eq!(name, "Item 2");
-    assert_eq!(counted, 0);
+    assert!(counted <= REMOVAL_ALLOCATIONS, "{counted}");
     Ok(())
 }
 
@@ -1897,5 +1917,345 @@ fn no_key_is_renewed_under_a_parent_read_only() -> Outcome {
     assert_eq!(refused.map_err(|error| error.code()), Err(codes::READ_ONLY));
     assert_eq!(document.renewed_order_keys().count(), 0, "nothing renewed");
     assert_eq!(written(&document)?, before, "the document unchanged");
+    Ok(())
+}
+
+// ---- conformity of the lot: siblings, removals given back, infinities, read only ----
+
+/// The slot of the object of identity `rank` (`1f2c4a1b7e3d5f60-<rank>`) of `document`.
+fn object(document: &Document, rank: u64) -> Result<ObjectSlot, Box<dyn std::error::Error>> {
+    let found = document.find(id(&format!("1f2c4a1b7e3d5f60-{rank:016x}"))?);
+    Ok(found.ok_or("an object")?)
+}
+
+/// A document of `count` roots, keyed in their order, read from its text.
+fn roots(count: u64) -> Result<Document, Box<dyn std::error::Error>> {
+    let mut text = "format = \"t3dd.scene.v1\"\n".to_owned();
+    let (mut last, mut key) = (String::new(), String::new());
+    for rank in 1..=count {
+        order_key_between(&last, None, &mut key);
+        text.push_str(&format!(
+            "\n[[object]]\nid = \"1f2c4a1b7e3d5f60-{rank:016x}\"\norder = \"{key}\"\n"
+        ));
+        core::mem::swap(&mut last, &mut key);
+    }
+    Ok(open(&text)?.0)
+}
+
+/// The shortest time of `repeats` runs of `each`, given the rank of the run.
+fn shortest(
+    repeats: u64,
+    each: &mut dyn FnMut(u64) -> Result<(), Box<dyn std::error::Error>>,
+) -> Result<std::time::Duration, Box<dyn std::error::Error>> {
+    let mut best = std::time::Duration::MAX;
+    for rank in 0..repeats {
+        let start = std::time::Instant::now();
+        each(rank)?;
+        best = best.min(start.elapsed());
+    }
+    Ok(best)
+}
+
+#[test]
+fn moves_removals_and_insertions_do_not_walk_the_siblings() -> Outcome {
+    // The same edits among 100 000 roots and among 100: a walk of the siblings would cost a
+    // thousand times more on the large level; without one, both cost the same.
+    let types = types(true)?;
+    const REPEATS: u64 = 15;
+    let timed = |count: u64| -> Result<[std::time::Duration; 3], Box<dyn std::error::Error>> {
+        let mut document = roots(count)?;
+        let middle = count / 2;
+        let holder = object(&document, 1)?;
+        let mut key = String::new();
+        let insert = shortest(REPEATS, &mut |rank| {
+            let after = object(&document, middle + rank)?;
+            document.order_key_for(None, Some(after), &mut key)?;
+            let new = id(&format!("1f2c4a1b7e3d5f60-{:016x}", 0xff_0000 + rank))?;
+            document.insert_object(new, None, None, &key)?;
+            Ok(())
+        })?;
+        let moved = shortest(REPEATS, &mut |rank| {
+            let slot = object(&document, middle - 1 - rank)?;
+            document.set_parent(slot, Some(holder))?;
+            Ok(())
+        })?;
+        let removed = shortest(REPEATS, &mut |rank| {
+            let slot = object(&document, middle - 1 - REPEATS - rank)?;
+            drop(document.remove_subtree(slot, &types)?);
+            Ok(())
+        })?;
+        Ok([insert, moved, removed])
+    };
+    let small = timed(100)?;
+    let large = timed(100_000)?;
+    for ((small, large), what) in small.iter().zip(&large).zip(["insert", "move", "remove"]) {
+        // A margin for the caches of a larger document and a loaded machine, far below what
+        // a walk of 100 000 siblings costs.
+        let bound = small.saturating_mul(SIBLING_WALK_RATIO) + std::time::Duration::from_micros(40);
+        assert!(
+            *large <= bound,
+            "{what}: {large:?} among 100 000, {small:?} among 100"
+        );
+    }
+    Ok(())
+}
+
+/// How much slower an edit among 100 000 siblings may be than among 100: a walk of them would
+/// be about a thousand times slower.
+const SIBLING_WALK_RATIO: u32 = 20;
+
+#[test]
+fn removing_then_restoring_gives_the_same_bytes() -> Outcome {
+    let types = types(true)?;
+    let (mut document, _) = open(WAREHOUSE)?;
+    let before = written(&document)?;
+    // The floor with both crates under it, a crate with a block of an absent module, an
+    // unknown field, comments and a track, a crate with a key of source and metadata.
+    for rank in [0x07_u64, 0x2a, 0x2b] {
+        let slot = object(&document, rank)?;
+        let removed = document.remove_subtree(slot, &types)?;
+        assert_ne!(written(&document)?, before, "{rank:x} removed");
+        // The numbers of the references change at a compaction: the removal keeps its own.
+        document.compact();
+        let restored = document.restore_subtree(&removed, &types)?;
+        assert_eq!(
+            document.id(restored),
+            Some(id(&format!("1f2c4a1b7e3d5f60-{rank:016x}"))?)
+        );
+        assert_eq!(written(&document)?, before, "{rank:x} given back");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_removal_lists_the_references_it_leaves_dangling() -> Outcome {
+    let types = types(true)?;
+    let (mut document, _) = open(WAREHOUSE)?;
+    let removed = document.remove_subtree(object(&document, 0x2b)?, &types)?;
+    let dangling: Vec<(StableId, String, StableId)> = removed
+        .dangling()
+        .map(|reference| {
+            (
+                reference.owner,
+                reference.field.to_owned(),
+                reference.target,
+            )
+        })
+        .collect();
+    assert_eq!(
+        dangling,
+        vec![(
+            id("1f2c4a1b7e3d5f60-000000000000002a")?,
+            "test.crate.target".to_owned(),
+            id("1f2c4a1b7e3d5f60-000000000000002b")?
+        )]
+    );
+    Ok(())
+}
+
+#[test]
+fn replacing_then_restoring_a_component_gives_the_same_bytes() -> Outcome {
+    let types = types(true)?;
+    // An unknown field inside the value.
+    let text = one_object(
+        "\n[object.\"test.rack@1\"]\nall = [\n  { x = 1.0 },\n  { x = 2.0, extra = 1 },\n]\n",
+    );
+    let (mut document, _) = open(&text)?;
+    let slot = object(&document, 0x2a)?;
+    let key = types.key_of::<Rack>().ok_or("the key of a rack")?;
+    let old = document
+        .component(slot, key)
+        .and_then(|value| value_as::<Rack>(value))
+        .cloned()
+        .ok_or("the rack")?;
+    let replaced = document.set_component(slot, &types, &Rack::default())?;
+    assert_eq!(replaced.fields.len(), 1);
+    document.set_component(slot, &types, &old)?;
+    document.restore_component(slot, &replaced)?;
+    assert_eq!(written(&document)?, text, "the unknown field given back");
+    // A value kept as it was, invalid.
+    let text = one_object("\n[object.\"test.rack@1\"]\nall = \"none\"\n");
+    let (mut document, _) = open(&text)?;
+    let slot = object(&document, 0x2a)?;
+    let replaced = document.set_component(slot, &types, &Rack::default())?;
+    assert_eq!(replaced.blocks.len(), 1);
+    document.remove_component(slot, key)?;
+    document.restore_component(slot, &replaced)?;
+    assert_eq!(written(&document)?, text, "the kept block given back");
+    Ok(())
+}
+
+#[test]
+fn a_kept_block_is_removed_by_its_name_and_given_back() -> Outcome {
+    let (mut document, _) = open(WAREHOUSE)?;
+    let before = written(&document)?;
+    let slot = object(&document, 0x2a)?;
+    let replaced = document.remove_kept_blocks(slot, "audio.emitter")?;
+    assert_eq!(replaced.blocks.len(), 1);
+    assert!(!written(&document)?.contains("audio.emitter"));
+    document.restore_component(slot, &replaced)?;
+    assert_eq!(written(&document)?, before);
+    Ok(())
+}
+
+#[test]
+fn infinities_in_a_component_round_trip() -> Outcome {
+    let text = one_object(
+        "\n[object.\"test.numbers@1\"]\nsingle = -inf\ndouble = inf\nbig = 0\nsmall = 0\n",
+    );
+    assert_eq!(canonical(&text)?, text);
+    let (document, report) = open(&text)?;
+    assert_eq!(report.remarks.list().len(), 0, "read without a remark");
+    let key = types(true)?
+        .key_of::<Numbers>()
+        .ok_or("the key of numbers")?;
+    let numbers = document
+        .component(object(&document, 0x2a)?, key)
+        .and_then(|value| value_as::<Numbers>(value))
+        .cloned()
+        .ok_or("the numbers")?;
+    assert_eq!(
+        (numbers.single, numbers.double),
+        (f32::NEG_INFINITY, f64::INFINITY)
+    );
+    assert_eq!(written(&document)?, text, "written again to the byte");
+    // Not a number stays refused.
+    let text = one_object(
+        "\n[object.\"test.numbers@1\"]\nsingle = nan\ndouble = 0.0\nbig = 0\nsmall = 0\n",
+    );
+    let (_, report) = open(&text)?;
+    assert!(report.remarks.of(format_codes::VALUE_INVALID).count() > 0);
+    Ok(())
+}
+
+#[test]
+fn a_parent_cycle_read_from_a_file_is_broken_and_said() -> Outcome {
+    let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\nparent = \"1f2c4a1b7e3d5f60-0000000000000002\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"\nparent = \"1f2c4a1b7e3d5f60-0000000000000001\"\n";
+    let (document, report) = open(text)?;
+    assert_eq!(said(&report, format_codes::VALUE_INVALID), vec!["parent"]);
+    assert_eq!(
+        document.children(None).count(),
+        1,
+        "one object of the cycle made a root"
+    );
+    assert_eq!(
+        written(&document)?,
+        canonical(text)?,
+        "both parents kept as written"
+    );
+    Ok(())
+}
+
+#[test]
+fn warm_lookups_and_a_copy_allocate_nothing() -> Outcome {
+    let types = types(true)?;
+    let (mut document, mut ids) = drawn(33)?;
+    let level = document.insert_object(ids.next(), None, Some("Level"), "a0")?;
+    let mut items = Vec::new();
+    for rank in 0..8_u32 {
+        let order = format!("a{rank}");
+        items.push(document.insert_object(
+            ids.next(),
+            Some(level),
+            Some(&format!("Item {rank}")),
+            &order,
+        )?);
+    }
+    let reference = ObjectRef::parse("/Level/Item 3")?;
+    let first = *items.first().ok_or("an item")?;
+    let second = *items.get(1).ok_or("an item")?;
+    let mut path = String::with_capacity(256);
+    let mut copies = Vec::with_capacity(4);
+    // Warm: each once, and a copy taken away, its slot and room left free.
+    document.resolve(&reference)?;
+    document.write_path(first, &mut path);
+    document.write_stable_path(first, &mut path);
+    document.copy_subtrees(&[first], Some(level), &types, &mut ids, &mut copies)?;
+    let copy = *copies.first().ok_or("a copy")?;
+    drop(document.remove_subtree(copy, &types)?);
+    copies.clear();
+    let mut outcome = Ok(());
+    let counted = allocation_counter::measure(|| {
+        let found = document.resolve(&reference).map(|_| ());
+        path.clear();
+        document.write_path(second, &mut path);
+        path.clear();
+        document.write_stable_path(second, &mut path);
+        let copied = document.copy_subtrees(&[second], Some(level), &types, &mut ids, &mut copies);
+        outcome = found
+            .map_err(|error| error.code())
+            .and(copied.map_err(|error| error.code()));
+    })
+    .count_total;
+    assert_eq!(outcome, Ok(()));
+    assert_eq!(copies.len(), 1);
+    assert_eq!(counted, 0);
+    Ok(())
+}
+
+#[test]
+fn renewed_keys_include_the_groups_taken_in() -> Outcome {
+    let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\nname = \"A\"\norder = \"x\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"\nname = \"B\"\norder = \"x0\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000003\"\nname = \"C\"\norder = \"x0\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000004\"\nname = \"D\"\norder = \"x00\"\n";
+    let (mut document, _) = open(text)?;
+    let b = object(&document, 2)?;
+    let mut order = String::new();
+    assert_eq!(
+        document.order_key_for(None, Some(b), &mut order)?,
+        OrderPlacement::Renewed
+    );
+    let renewed: Vec<(Option<&str>, String)> = document
+        .renewed_order_keys()
+        .map(|(slot, old)| (document.name(slot), old.to_owned()))
+        .collect();
+    assert!(
+        renewed.contains(&(Some("D"), "x00".to_owned())),
+        "the group above taken in: {renewed:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn nothing_is_removed_under_nor_copied_under_an_object_read_only() -> Outcome {
+    let types = types(true)?;
+    let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000007\"\nname = \"Parent\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000007\"\nname = \"Twin\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\nname = \"Child\"\nparent = \"1f2c4a1b7e3d5f60-0000000000000007\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"\nname = \"Other\"\n";
+    let (mut document, _) = open(text)?;
+    let before = written(&document)?;
+    let child = object(&document, 1)?;
+    let parent = object(&document, 7)?;
+    let other = object(&document, 2)?;
+    assert_eq!(
+        document
+            .remove_subtree(child, &types)
+            .map(|_| ())
+            .map_err(|error| error.code()),
+        Err(codes::READ_ONLY),
+        "a child of an object read only"
+    );
+    let mut ids = IdSource::new(SessionSeed(34), 1)?;
+    let mut copies = Vec::new();
+    assert_eq!(
+        document
+            .copy_subtrees(&[other], Some(parent), &types, &mut ids, &mut copies)
+            .map_err(|error| error.code()),
+        Err(codes::READ_ONLY),
+        "a copy under an object read only"
+    );
+    assert_eq!(written(&document)?, before);
+    Ok(())
+}
+
+#[test]
+fn an_identity_taken_is_refused_as_a_conflict() -> Outcome {
+    let (mut document, mut ids) = drawn(35)?;
+    let taken = ids.next();
+    document.insert_object(taken, None, None, "a0")?;
+    assert_eq!(
+        document
+            .insert_object(taken, None, None, "a1")
+            .map(|_| ())
+            .map_err(|error| error.code()),
+        Err(t3dd_command::codes::ID_CONFLICT),
+        "an error of a change, not the warning of an opening"
+    );
     Ok(())
 }

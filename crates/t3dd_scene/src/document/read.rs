@@ -15,14 +15,14 @@ use crate::document::store::{
 };
 use crate::document::syntax_copy::{copy_comments, copy_object, copy_table, says_more};
 use crate::document::values::{Level, ValueReader};
-use crate::document::walk::{each_handle, holds_entities};
+use crate::document::walk::{each_handle_at, holds_entities};
 use crate::format::codes as format_codes;
 use crate::format::syntax::read::is_a_path;
 use crate::format::syntax::value::{ROOT, to_u32};
-use crate::format::syntax::{DocumentFormat, SourceTree};
+use crate::format::syntax::{DocumentFormat, SourceTree, TreeWriter};
 use crate::format::{
-    CommentPlace, KeptBlock, KeptReason, ObjectHead, ReadContext, ReadReport, RecordReader,
-    RecordSink, Remarks, SceneError, SourceSpot,
+    CommentPlace, ComponentWriter, EntityIds, KeptBlock, KeptReason, NoEntities, ObjectHead,
+    ReadContext, ReadReport, RecordReader, RecordSink, Remarks, SceneError, SourceSpot,
 };
 use crate::identity::is_order_key;
 use crate::migrate::MigrationRegistry;
@@ -77,6 +77,7 @@ impl Document {
             spots: Vec::new(),
             started: (0, 0, 0),
             last_object: None,
+            refused: Vec::new(),
             remarks: Remarks::new(),
         };
         let mut read_context = ReadContext {
@@ -88,11 +89,18 @@ impl Document {
         let Builder {
             parents,
             spots,
+            refused,
             remarks,
             ..
         } = builder;
         self.references = references;
         let format = read?;
+        // A value its column refused is kept as a block, in canonical text: never lost.
+        let references = core::mem::take(&mut self.references);
+        for (at, value, spot) in refused {
+            self.keep_refused_value(at, &*value, spot, &references);
+        }
+        self.references = references;
         let mut finish = Finish {
             parents: &parents,
             spots: &spots,
@@ -125,6 +133,9 @@ struct Builder<'d> {
     started: (u32, u32, u32),
     /// The last object read: a block kept outside any object follows it.
     last_object: Option<StableId>,
+    /// The values a column refused, each with its record and where it started: kept as
+    /// blocks once the references of the reading are known.
+    refused: Vec<(u32, Box<dyn Reflect>, SourceSpot)>,
     remarks: Remarks,
 }
 
@@ -205,6 +216,7 @@ impl RecordSink for Builder<'_> {
             parent: NONE,
             first_child: NONE,
             next_sibling: NONE,
+            prev_sibling: NONE,
             descendants: 0,
             links: (links, links),
             aux: NONE,
@@ -276,13 +288,26 @@ impl RecordSink for Builder<'_> {
             Err(EcsError::Full) => Err(SceneError::FileTooLarge),
             Err(_) => {
                 // The reader checked the value as its type does: a refusal of the column is
-                // said, the object read without it.
+                // said, and the value kept as a block, never lost. Its copy is written once
+                // the references of the reading are known; a type without a starting value
+                // is written at once, with none.
                 let spot = self.spots.get(open as usize).copied().unwrap_or_default();
                 self.remarks.add(
                     format_codes::VALUE_INVALID,
                     spot,
                     value.type_desc().stable_name,
                 );
+                let copy = value.type_desc().default_value.and_then(|make| {
+                    let mut copy = make();
+                    copy.set_from(value).ok().map(|()| copy)
+                });
+                match copy {
+                    Some(copy) => self.refused.push((open, copy, spot)),
+                    None => {
+                        self.document
+                            .keep_refused_value(open, value, spot, &NoEntities);
+                    }
+                }
                 Ok(())
             }
         }
@@ -384,18 +409,33 @@ impl Finish<'_> {
                         aux.written_parent = Some(written);
                     }
                     let mut text = [0_u8; STABLE_ID_TEXT_BYTES];
-                    let (code, subject) = match found {
-                        None => (codes::REFERENCE_DANGLING, id_text(written, &mut text)),
-                        Some(_) => (format_codes::VALUE_INVALID, "parent"),
-                    };
-                    self.remarks.add(code, self.spot(at), subject);
+                    match found {
+                        None => {
+                            // The field and the identity it names.
+                            let mut subject = String::from("parent ");
+                            subject.push_str(id_text(written, &mut text));
+                            self.remarks
+                                .add(codes::REFERENCE_DANGLING, self.spot(at), &subject);
+                        }
+                        Some(_) => {
+                            self.remarks
+                                .add(format_codes::VALUE_INVALID, self.spot(at), "parent");
+                        }
+                    }
                 }
             }
         }
-        // The lists of children, each in the order of the file.
-        for at in (0..count).rev() {
+        // The lists of children, each in its order: every record sorted once by its parent,
+        // its key and its identity, then each put last among its siblings.
+        let mut sorted: Vec<u32> = (0..count).collect();
+        sorted.sort_unstable_by(|&a, &b| {
+            let parent = |at: u32| document.records.get(at as usize).map_or(NONE, |r| r.parent);
+            (parent(a), document.sort_key(a)).cmp(&(parent(b), document.sort_key(b)))
+        });
+        for at in sorted {
             let parent = document.records.get(at as usize).map_or(NONE, |r| r.parent);
-            link_child(document, parent, at);
+            let last = document.last_child_of(parent);
+            document.link_after(parent, last, at);
         }
         let mut visited = vec![false; count as usize];
         let mut stack = Vec::new();
@@ -451,24 +491,30 @@ impl Finish<'_> {
             return;
         }
         let mut seen = Vec::new();
+        let (mut path, mut depths, mut subject) = (String::new(), Vec::new(), String::new());
         for column in document.columns.iter().flatten() {
-            if !holds_entities(column.values.desc(), &mut seen) {
+            let desc = column.values.desc();
+            if !holds_entities(desc, &mut seen) {
                 continue;
             }
             for (row, &owner) in column.owners.iter().enumerate() {
                 let Some(value) = column.values.row(u32::try_from(row).unwrap_or(NONE)) else {
                     continue;
                 };
-                each_handle(value, &mut |handle| {
+                each_handle_at(value, (&mut path, &mut depths), &mut |handle, field| {
                     if let Some(id) = document.references.id_of_handle(handle)
                         && !document.index.contains_key(&id)
                     {
+                        // The type, the field and the identity it names.
                         let mut text = [0_u8; STABLE_ID_TEXT_BYTES];
-                        self.remarks.add(
-                            codes::REFERENCE_DANGLING,
-                            self.spot(owner),
+                        dangling_subject(
+                            desc.stable_name,
+                            field,
                             id_text(id, &mut text),
+                            &mut subject,
                         );
+                        self.remarks
+                            .add(codes::REFERENCE_DANGLING, self.spot(owner), &subject);
                     }
                 });
             }
@@ -545,6 +591,66 @@ impl Finish<'_> {
     }
 }
 
+impl Document {
+    /// Keeps the value `value` of the record `at`, which its column refused, as a block of
+    /// canonical text (`scene.value_invalid` said it): written back as it came, never lost.
+    /// `entities` gives the identities of its references. Whether it could be written.
+    pub(crate) fn keep_refused_value(
+        &mut self,
+        at: u32,
+        value: &dyn Reflect,
+        spot: SourceSpot,
+        entities: &dyn EntityIds,
+    ) -> bool {
+        let Some(id) = self.records.get(at as usize).map(|record| record.id) else {
+            return false;
+        };
+        let mut tree = SourceTree::new();
+        tree.begin_object(id);
+        if ComponentWriter::new()
+            .write_component(value, entities, &mut tree)
+            .is_err()
+        {
+            return false;
+        }
+        let mut text = String::new();
+        TreeWriter::new().write(&tree, &mut text);
+        // The block alone: what follows the keys of its object.
+        let Some(block) = text
+            .find(BLOCK_START)
+            .and_then(|start| text.get(start + 1..))
+        else {
+            return false;
+        };
+        let desc = value.type_desc();
+        let entry = KeptEntry {
+            reason: KeptReason::ValueInvalid,
+            type_name: self.store_text(desc.stable_name),
+            version: desc.version,
+            text: self.store_text(block),
+            spot,
+        };
+        self.append_kept(at, entry);
+        true
+    }
+}
+
+/// What starts the block of a component, on its own line, in canonical text.
+const BLOCK_START: &str = "\n[object.";
+
+/// Writes into `subject` (emptied first) what a dangling reference of a value says: its type,
+/// its field and the identity it names (`test.crate.target 1f2c…`).
+pub(crate) fn dangling_subject(type_name: &str, field: &str, target: &str, subject: &mut String) {
+    subject.clear();
+    subject.push_str(type_name);
+    if !field.is_empty() {
+        subject.push('.');
+        subject.push_str(field);
+    }
+    subject.push(' ');
+    subject.push_str(target);
+}
+
 /// What a value of `kind` refuses in a text: a path where the identity of an asset is due,
 /// and, in a screen, a literal text where a key of text is due.
 fn refusal(kind: ValueKind, screen: bool) -> Option<ErrorCode> {
@@ -588,53 +694,9 @@ fn lines_before(block: &str, at: u32) -> u32 {
     to_u32(memchr::memchr_iter(b'\n', block.as_bytes().get(..end).unwrap_or_default()).count())
 }
 
-/// Puts the record `at` first in the children of `parent` (`NONE`: the roots).
-pub(crate) fn link_child(document: &mut Document, parent: u32, at: u32) {
-    let first = match document.records.get(parent as usize) {
-        Some(record) => record.first_child,
-        None => document.first_root,
-    };
-    if let Some(record) = document.records.get_mut(at as usize) {
-        record.next_sibling = first;
-    }
-    match document.records.get_mut(parent as usize) {
-        Some(record) => record.first_child = at,
-        None => document.first_root = at,
-    }
-}
-
-/// Takes the record `at` out of the children of its parent.
-pub(crate) fn unlink_child(document: &mut Document, at: u32) {
-    let (parent, next) = document
-        .records
-        .get(at as usize)
-        .map_or((NONE, NONE), |record| (record.parent, record.next_sibling));
-    let first = match document.records.get(parent as usize) {
-        Some(record) => record.first_child,
-        None => document.first_root,
-    };
-    if first == at {
-        match document.records.get_mut(parent as usize) {
-            Some(record) => record.first_child = next,
-            None => document.first_root = next,
-        }
-        return;
-    }
-    let mut before = first;
-    while let Some(record) = document.records.get(before as usize) {
-        if record.next_sibling == at {
-            if let Some(record) = document.records.get_mut(before as usize) {
-                record.next_sibling = next;
-            }
-            return;
-        }
-        before = record.next_sibling;
-    }
-}
-
 /// Makes the record `at`, in a cycle, a root: its parent kept as written.
 fn break_cycle(document: &mut Document, at: u32) {
-    unlink_child(document, at);
+    document.unlink(at);
     let parent = document.records.get(at as usize).map_or(NONE, |r| r.parent);
     let written = document
         .records
@@ -646,7 +708,7 @@ fn break_cycle(document: &mut Document, at: u32) {
     if let Some(aux) = document.aux_mut(at) {
         aux.written_parent = written;
     }
-    link_child(document, NONE, at);
+    document.link_in_order(NONE, at, NONE);
 }
 
 /// Counts the descendants of every object under `top`, `top` included, by a walk in post
@@ -695,7 +757,68 @@ fn count_descendants(
 
 #[cfg(test)]
 mod tests {
+    use t3dd_ecs::{Component, ComponentDecl, ComponentSet, Role, TypeRegistry};
+
     use super::*;
+    use crate::document::DocumentWriter;
+    use crate::format::RecordReader;
+
+    /// A value of one number.
+    #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.thing")]
+    struct Thing {
+        level: u32,
+    }
+
+    impl Component for Thing {
+        const DECL: &'static ComponentDecl =
+            &ComponentDecl::of_cloneable::<Thing>().with_role(Role::Authored);
+    }
+
+    static THINGS: ComponentSet = ComponentSet {
+        module: "test",
+        components: &[Thing::DECL],
+    };
+
+    fn opened(text: &str) -> Result<Document, Box<dyn std::error::Error>> {
+        let mut registry = TypeRegistry::new();
+        registry.declare(&THINGS);
+        let types = registry.freeze()?;
+        let migrations = MigrationRegistry::new();
+        let context = DocumentRead {
+            types: &types,
+            migrations: &migrations,
+            limits: DocumentLimits {
+                source_key_max_bytes: 256,
+            },
+        };
+        let mut document = Document::new();
+        let mut report = ReadReport::new();
+        document.read(text, &context, &mut RecordReader::new(), &mut report)?;
+        Ok(document)
+    }
+
+    #[test]
+    fn a_value_its_column_refuses_is_kept_and_written_back()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let head = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\n";
+        let whole = format!("{head}\n[object.\"test.thing@1\"]\nlevel = 3\n");
+        let mut written = String::new();
+        DocumentWriter::new().write_text(&opened(&whole)?, &mut written)?;
+        // The same value, refused by its column: kept as a block, written back the same.
+        let mut document = opened(head)?;
+        assert!(document.keep_refused_value(
+            0,
+            &Thing { level: 3 },
+            SourceSpot::default(),
+            &NoEntities
+        ));
+        let mut kept = String::new();
+        DocumentWriter::new().write_text(&document, &mut kept)?;
+        assert_eq!(kept, written);
+        assert_eq!(document.kept.len(), 1);
+        Ok(())
+    }
 
     #[test]
     fn the_lines_before_a_value_are_counted_from_the_block() {

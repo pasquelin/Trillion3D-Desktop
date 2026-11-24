@@ -9,6 +9,7 @@ use core::num::NonZeroU32;
 
 use t3dd_base::{FieldPath, RawHandle, STABLE_ID_TEXT_BYTES, StableId};
 use t3dd_collections::FastMap;
+use t3dd_command::Revision;
 use t3dd_ecs::{ComponentKey, DetachedColumn, EcsError, FrozenTypes};
 use t3dd_reflect::{Reflect, TypeDesc};
 
@@ -52,7 +53,7 @@ pub(crate) mod flag {
     pub(crate) const SHARED_TEXTS: u32 = 1 << 4;
 }
 
-/// One object: about eighty bytes, its values in the columns.
+/// One object: about eighty-four bytes, its values in the columns.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ObjectRecord {
     pub(crate) id: StableId,
@@ -63,8 +64,11 @@ pub(crate) struct ObjectRecord {
     pub(crate) order: TextRange,
     /// Its parent in the hierarchy, as projected; `NONE` for a root.
     pub(crate) parent: u32,
+    /// Its children, linked both ways in their order (`siblings`): the first child, the next
+    /// and the previous sibling — the first child's previous is the last child.
     pub(crate) first_child: u32,
     pub(crate) next_sibling: u32,
+    pub(crate) prev_sibling: u32,
     /// The count of objects under it, at any depth: an edit is estimated without a walk.
     pub(crate) descendants: u32,
     /// Its components: a range of `Document::links`.
@@ -160,8 +164,11 @@ pub(crate) struct Work {
     pub(crate) subtree: Vec<u32>,
     /// The sources of a copy that no other source holds.
     pub(crate) tops: Vec<u32>,
-    /// A mark per record.
-    pub(crate) marks: Vec<u8>,
+    /// The marks of a copy, by record: only the records of the copy have one.
+    pub(crate) marks: FastMap<u32, u8>,
+    /// Where the last order key was made: its parent and the sibling it comes after
+    /// (`NONE`: first). An object given that key is put there without a walk.
+    pub(crate) place_hint: Option<(u32, u32)>,
     /// The copy of each record copied.
     pub(crate) placed: FastMap<u32, u32>,
     /// The new identity of each object copied.
@@ -180,6 +187,10 @@ pub(crate) struct Work {
     pub(crate) syntax: SourceTree,
     /// The siblings whose order keys are renewed.
     pub(crate) siblings: Vec<u32>,
+    /// The path of a field, its depths, and a subject, for the walks of the references.
+    pub(crate) walk_path: String,
+    pub(crate) walk_depths: Vec<usize>,
+    pub(crate) walk_subject: String,
     /// The order keys a renewal replaced: the record, its generation, the old key in
     /// `renewed_text`.
     pub(crate) renewed: Vec<(u32, NonZeroU32, u32, u32)>,
@@ -360,7 +371,9 @@ impl Document {
         }
     }
 
-    /// Empties the document, keeping its capacity; the columns keep their types, emptied.
+    /// Empties the document, keeping the capacity of its buffers. The columns go with their
+    /// values, and what is known of their types: the next reading makes them again from the
+    /// types it is given, which may be others (a module reloaded).
     pub fn clear(&mut self) {
         self.head.clear();
         self.records.clear();
@@ -368,13 +381,10 @@ impl Document {
         self.index.clear();
         self.first_root = NONE;
         self.links.clear();
-        for column in self.columns.iter_mut().flatten() {
-            while !column.values.is_empty() {
-                // Rows come out from the last: no row moves.
-                let _ = column.values.swap_remove(column.values.len() - 1);
-            }
-            column.owners.clear();
-        }
+        self.columns.clear();
+        self.work.holds.clear();
+        self.work.copies.clear();
+        self.work.columns.clear();
         self.aux.clear();
         self.kept.clear();
         self.unknown.clear();
@@ -411,14 +421,14 @@ impl Document {
     }
 
     /// The revision of the document: the change it is at.
-    pub fn revision(&self) -> u64 {
-        self.revision
+    pub fn revision(&self) -> Revision {
+        Revision(self.revision)
     }
 
     /// Moves the document to its next revision, which the next changes carry.
-    pub fn advance_revision(&mut self) -> u64 {
+    pub fn advance_revision(&mut self) -> Revision {
         self.revision += 1;
-        self.revision
+        Revision(self.revision)
     }
 
     // ---- objects ----
@@ -508,7 +518,8 @@ impl Document {
         }
     }
 
-    /// The children of `slot` (`None`: the roots), in no particular order.
+    /// The children of `slot` (`None`: the roots), in their order: by order key, then by
+    /// identity.
     pub fn children(&self, slot: Option<ObjectSlot>) -> Children<'_> {
         let first = match slot {
             Some(slot) => self.record(slot).map_or(NONE, |record| record.first_child),
@@ -526,8 +537,8 @@ impl Document {
     }
 
     /// The revision of the document at the last change of `slot`.
-    pub fn object_revision(&self, slot: ObjectSlot) -> Option<u64> {
-        self.record(slot).map(|record| record.revision)
+    pub fn object_revision(&self, slot: ObjectSlot) -> Option<Revision> {
+        self.record(slot).map(|record| Revision(record.revision))
     }
 
     /// Whether `slot` is read only: its identity is twice in the document.

@@ -6,13 +6,14 @@ use t3dd_base::{BaseError, ErrorCode, HasErrorCode, StableId};
 use t3dd_ecs::EcsError;
 
 /// The codes of the document: what its reading says (each goes out by its channel,
-/// docs/design/scene.md §9, « Signalements »), and what its changes refuse.
+/// docs/design/scene.md §9, the table of the reports), and what its changes refuse.
 pub mod codes {
     use t3dd_base::ErrorCode;
 
     t3dd_base::error_code!(
-        /// An identity twice in a document: both blocks kept, the first projected, both read
-        /// only.
+        /// A warning of an opening: an identity twice in a document, both blocks kept, the
+        /// first projected, both read only. A change that would add an identity already there
+        /// is an error of its own, `command.id_conflict`.
         pub OBJECT_ID_DUPLICATE = "scene.object_id_duplicate"
     );
     t3dd_base::error_code!(
@@ -54,7 +55,7 @@ pub mod codes {
 pub enum DocumentError {
     /// `scene.object_stale`: the slot names an object removed since.
     Stale,
-    /// `scene.object_id_duplicate`: the identity is already an object of the document.
+    /// `command.id_conflict`: the identity is already an object of the document.
     IdTaken(StableId),
     /// `scene.read_only`: the object is read only (its identity is twice in the document).
     ReadOnly,
@@ -62,8 +63,8 @@ pub enum DocumentError {
     Cycle,
     /// A refusal of the world's types or columns, with its own code.
     Ecs(EcsError),
-    /// A text of a form the document refuses (an order key outside its digits), with its own
-    /// code.
+    /// `base.text_invalid`: a text of a form the document refuses (an order key outside its
+    /// digits).
     Text(BaseError),
 }
 
@@ -77,7 +78,8 @@ impl HasErrorCode for DocumentError {
     fn code(&self) -> ErrorCode {
         match self {
             Self::Stale => codes::OBJECT_STALE,
-            Self::IdTaken(_) => codes::OBJECT_ID_DUPLICATE,
+            // Refused as a command is: the general code of an identifier already taken.
+            Self::IdTaken(_) => t3dd_command::codes::ID_CONFLICT,
             Self::ReadOnly => codes::READ_ONLY,
             Self::Cycle => codes::HIERARCHY_CYCLE,
             Self::Ecs(error) => error.code(),

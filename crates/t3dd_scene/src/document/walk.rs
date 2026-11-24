@@ -42,6 +42,19 @@ pub(crate) fn each_handle(value: &dyn Reflect, each: &mut dyn FnMut(RawHandle)) 
     value.visit(&mut Handles { each });
 }
 
+/// Calls `each` with every reference to an entity `value` holds and the path of its field
+/// (`target`, `slots.target`; the items of a list share the path of the list), written into
+/// `path`, a buffer kept by the caller, with `depths`.
+pub(crate) fn each_handle_at(
+    value: &dyn Reflect,
+    (path, depths): (&mut String, &mut Vec<usize>),
+    each: &mut dyn FnMut(RawHandle, &str),
+) {
+    path.clear();
+    depths.clear();
+    value.visit(&mut PathHandles { each, path, depths });
+}
+
 /// Rewrites every reference to an entity `value` holds by what `map` gives for it.
 pub(crate) fn map_handles(
     value: &mut dyn Reflect,
@@ -70,6 +83,52 @@ pub(crate) fn map_handles(
         }
     }
     Ok(())
+}
+
+/// The visitor that gives the references of a walk with the path of their field.
+struct PathHandles<'f> {
+    each: &'f mut dyn FnMut(RawHandle, &str),
+    path: &'f mut String,
+    /// The length of the path at the start of each composite open.
+    depths: &'f mut Vec<usize>,
+}
+
+impl ValueVisitor for PathHandles<'_> {
+    fn begin_composite(&mut self, _desc: &'static TypeDesc) {
+        self.depths.push(self.path.len());
+    }
+    fn variant(&mut self, _variant: &'static VariantDesc, _rank: usize) {}
+    fn field(&mut self, field: &'static FieldDesc, _rank: usize) {
+        let base = self.depths.last().copied().unwrap_or(0);
+        self.path.truncate(base);
+        if base > 0 {
+            self.path.push('.');
+        }
+        self.path.push_str(field.name);
+    }
+    fn end_composite(&mut self) {
+        let base = self.depths.pop().unwrap_or(0);
+        self.path.truncate(base);
+    }
+    fn begin_list(&mut self, _count: usize) {}
+    fn end_list(&mut self) {}
+    fn none(&mut self) {}
+    fn bool(&mut self, _value: bool) {}
+    fn signed(&mut self, _value: i64, _bits: u8) {}
+    fn unsigned(&mut self, _value: u64, _bits: u8) {}
+    fn float(&mut self, _value: f64, _bits: u8) {}
+    fn text(&mut self, _value: &str) {}
+    fn name(&mut self, _value: &str) {}
+    fn stable_id(&mut self, _value: StableId) {}
+    fn entity(&mut self, value: RawHandle) {
+        (self.each)(value, self.path);
+    }
+    fn world_position(&mut self, _value: [f64; 3]) {}
+    fn asset_ref(&mut self, _value: AssetId) {}
+    fn rate(&mut self, _value: Rate) {}
+    fn timecode(&mut self, _value: Timecode, _format: Option<TimecodeFormat>) {}
+    fn cell_key(&mut self, _value: CellCoords) {}
+    fn text_key(&mut self, _value: &str) {}
 }
 
 /// The visitor that gives the references of a walk.
