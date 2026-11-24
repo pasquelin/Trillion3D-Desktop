@@ -1,0 +1,1028 @@
+//! What each command that edits a file of the author validates and changes, at S2, before its
+//! job (`docs/design/reglages.md` §9, amendment 16, point 8): `setting.project.set` and
+//! `clear`, `setting.platform.*` that write, `setting.profile.*` that write, and
+//! `setting.save {to: project|platform}`. Each gives the work its job carries out
+//! (`edit.rs`); a build without the files of the author has none of them.
+
+use t3dd_base::NameKey;
+use t3dd_collections::intern;
+use t3dd_command::{CommandError, StoragePath, StorageRoot};
+
+use crate::codes;
+use crate::commands::answer::{failure, read_value, refusal_error};
+use crate::commands::edit::{
+    AUTHOR_EXTENSION, AuthorWork, FileChange, FileWork, name_key, storage_path,
+};
+use crate::commands::forms::{
+    ConditionArg, MatchClearArgs, MatchSetArgs, NamesArgs, OrderArgs, PlatformArgs,
+    PlatformClearArgs, PlatformCreateArgs, PlatformSetArgs, ProfileArgs, ProfileClearArgs,
+    ProfileWriteArgs, ProjectSetArgs, SaveArgs, SaveTarget,
+};
+use crate::commands::observe::key_named;
+use crate::commands::service::SettingsService;
+use crate::commands::session::session_keys;
+use crate::decl::{Selects, Source, TakesEffect, Writer};
+use crate::fact::{FactValue, KNOWN_FACTS};
+use crate::file::{FileEdit, FileSection};
+use crate::index::SettingKey;
+use crate::registry::types::Refusal;
+use crate::registry::{Ctx, SettingsRegistry};
+use crate::source::{ConditionTest, EntryValue, FileLayer, ProfileDef, SourceSnapshot};
+use crate::value::SettingValue;
+
+/// The file of the project, in the project: a name of format, the one every project has.
+pub(crate) const PROJECT_FILE: &str = "settings/project.toml";
+/// The folder of the platform files, in the project.
+pub(crate) const PLATFORMS_FOLDER: &str = "settings/platforms";
+/// The folder of the files of profiles of the project.
+pub(crate) const PROFILES_FOLDER: &str = "settings/profiles";
+
+/// The path of a file of the project.
+pub(crate) fn project_path(relative: &str) -> Result<StoragePath, CommandError> {
+    StoragePath::new(StorageRoot::Project, relative).ok_or_else(|| {
+        failure(
+            t3dd_command::codes::INVALID_ARGUMENTS,
+            format!("{relative}: not a path in the project"),
+        )
+    })
+}
+
+/// The path of the platform file `platform`.
+pub(crate) fn platform_path(platform: NameKey) -> Result<StoragePath, CommandError> {
+    project_path(&format!(
+        "{PLATFORMS_FOLDER}/{}{AUTHOR_EXTENSION}",
+        platform.as_str()
+    ))
+}
+
+/// The value `text` of `name` checked by the registry for a file of `source`, as a command
+/// would write it (`docs/design/reglages.md` §3.8): a common value, the source admits it, the
+/// build does not fix it, its kind, its bounds, the limits of the device, the check of the
+/// set (`direct`; a value of a profile is checked as a file reads it, without them).
+pub(crate) fn checked_value(
+    registry: &mut SettingsRegistry,
+    name: &str,
+    text: &str,
+    source: Source,
+    direct: bool,
+) -> Result<(SettingKey, EntryValue), CommandError> {
+    if name.contains('@') {
+        return Err(failure(
+            t3dd_command::codes::INVALID_ARGUMENTS,
+            format!(
+                "{name}: a file of the author gives the common value; write the name without `@`"
+            ),
+        ));
+    }
+    let key = key_named(registry, name)?;
+    let info = registry
+        .info(key)
+        .ok_or_else(|| refusal_error(registry, name, &registry.unknown(name)))?;
+    let decl = info.decl;
+    if let TakesEffect::Build { .. } = decl.takes_effect {
+        return Err(refusal_error(registry, name, &Refusal::BuildTime));
+    }
+    if !decl.sources.contains(source) {
+        return Err(refusal_error(
+            registry,
+            name,
+            &Refusal::SourceNotAllowed {
+                allowed: decl.sources,
+            },
+        ));
+    }
+    if crate::commands::answer::shipped(registry) && decl.writer == Writer::Author {
+        return Err(refusal_error(registry, name, &Refusal::NotWritableByPlayer));
+    }
+    let mut value = read_value(
+        registry.decl_index(),
+        registry.registry_settings(),
+        name,
+        text,
+    )?;
+    if let EntryValue::Value(value) = &mut value {
+        registry
+            .check_value(key, Ctx::Common, value, direct)
+            .map_err(|refusal| refusal_error(registry, name, &refusal))?;
+    }
+    Ok((key, value))
+}
+
+/// The section of a file that holds `key`: `[select]` for a selector, `[values]` otherwise.
+fn section_of(registry: &SettingsRegistry, key: SettingKey) -> FileSection {
+    if registry
+        .info(key)
+        .is_some_and(|info| info.decl.selects.is_some())
+    {
+        FileSection::Select
+    } else {
+        FileSection::Values
+    }
+}
+
+/// An edit of a file of the author.
+fn edits(edits: Vec<FileEdit>, create: bool) -> FileChange {
+    FileChange::Edit { edits, create }
+}
+
+/// The work on the file of the project, as the registry holds it; made when absent.
+fn project_file(
+    registry: &SettingsRegistry,
+    change: Vec<FileEdit>,
+) -> Result<FileWork, CommandError> {
+    Ok(FileWork::of(
+        FileLayer::Project,
+        project_path(PROJECT_FILE)?,
+        Some(&registry.project),
+        edits(change, true),
+    ))
+}
+
+/// The snapshot of the platform file `platform`, which must exist.
+fn platform_snapshot(
+    registry: &SettingsRegistry,
+    platform: NameKey,
+) -> Result<&SourceSnapshot, CommandError> {
+    registry
+        .platforms
+        .iter()
+        .find(|state| state.name == platform)
+        .map(|state| &state.snapshot)
+        .ok_or_else(|| {
+            failure(
+                codes::PLATFORM_UNKNOWN,
+                format!(
+                    "{platform}: no platform file of this name; setting.platform.list lists them"
+                ),
+            )
+        })
+}
+
+/// The work on the platform file `platform`, which must exist.
+fn platform_file(
+    registry: &SettingsRegistry,
+    platform: NameKey,
+    change: Vec<FileEdit>,
+) -> Result<FileWork, CommandError> {
+    Ok(FileWork::of(
+        FileLayer::Platform(platform),
+        platform_path(platform)?,
+        Some(platform_snapshot(registry, platform)?),
+        edits(change, false),
+    ))
+}
+
+/// The keys of `snapshot` that `names`, `prefix` or `all` name; an unknown name is refused.
+fn keys_in(
+    registry: &SettingsRegistry,
+    snapshot: &SourceSnapshot,
+    names: &[String],
+    prefix: Option<&str>,
+    all: bool,
+) -> Result<Vec<SettingKey>, CommandError> {
+    let mut keys = Vec::new();
+    for name in names {
+        keys.push(key_named(registry, name)?);
+    }
+    keys.extend(
+        snapshot.values.iter().map(|(key, _)| *key).filter(|key| {
+            all || prefix.is_some_and(|prefix| registry.name(*key).starts_with(prefix))
+        }),
+    );
+    keys.sort_unstable();
+    keys.dedup();
+    Ok(keys)
+}
+
+/// `setting.project.set`: a value of `settings/project.toml`, or the choice of a profile.
+pub(crate) fn project_set(
+    service: &mut SettingsService,
+    args: &ProjectSetArgs,
+) -> Result<AuthorWork, CommandError> {
+    let (key, value) = checked_value(
+        service.registry_mut(),
+        &args.name,
+        &args.value,
+        Source::Project,
+        true,
+    )?;
+    let registry = service.registry();
+    let section = section_of(registry, key);
+    let file = project_file(
+        registry,
+        vec![FileEdit::Set {
+            section,
+            key,
+            value,
+        }],
+    )?;
+    Ok(AuthorWork::new(service, vec![file]).writes(vec![key]))
+}
+
+/// `setting.project.clear`: values removed from `settings/project.toml`.
+pub(crate) fn project_clear(
+    service: &mut SettingsService,
+    args: &NamesArgs,
+) -> Result<AuthorWork, CommandError> {
+    let registry = service.registry();
+    let keys = keys_in(
+        registry,
+        &registry.project,
+        &args.names,
+        args.prefix.as_deref(),
+        args.all,
+    )?;
+    let change = keys
+        .iter()
+        .map(|key| FileEdit::Remove {
+            section: section_of(registry, *key),
+            key: *key,
+        })
+        .collect();
+    let file = project_file(registry, change)?;
+    Ok(AuthorWork::new(service, vec![file]).writes(keys))
+}
+
+/// A limit of the device given as text: a number, never `auto`.
+fn limit_value(
+    registry: &SettingsRegistry,
+    name: &str,
+    text: Option<&str>,
+) -> Result<Option<SettingValue>, CommandError> {
+    let Some(text) = text else {
+        return Ok(None);
+    };
+    match read_value(
+        registry.decl_index(),
+        registry.registry_settings(),
+        name,
+        text,
+    )? {
+        EntryValue::Value(value) if value.as_float().is_some() => Ok(Some(value)),
+        _ => Err(failure(
+            codes::WRONG_TYPE,
+            format!("{name}: a limit is a number, never `auto`"),
+        )),
+    }
+}
+
+/// `setting.platform.set`: a value, or a limit of the device, of a platform file.
+pub(crate) fn platform_set(
+    service: &mut SettingsService,
+    args: &PlatformSetArgs,
+) -> Result<AuthorWork, CommandError> {
+    let platform = name_key(&args.platform)?;
+    let mut change = Vec::new();
+    let mut written = Vec::new();
+    if let Some(value) = &args.value {
+        let (key, value) = checked_value(
+            service.registry_mut(),
+            &args.name,
+            value,
+            Source::Platform,
+            true,
+        )?;
+        let section = section_of(service.registry(), key);
+        change.push(FileEdit::Set {
+            section,
+            key,
+            value,
+        });
+        written.push(key);
+    }
+    let registry = service.registry();
+    if let Some(limit) = &args.limit {
+        let key = key_named(registry, &args.name)?;
+        let min = limit_value(registry, &args.name, limit.min.as_deref())?;
+        let max = limit_value(registry, &args.name, limit.max.as_deref())?;
+        change.push(FileEdit::SetLimit { key, min, max });
+    }
+    if change.is_empty() {
+        return Err(failure(
+            t3dd_command::codes::INVALID_ARGUMENTS,
+            String::from("give a `value`, a `limit`, or both"),
+        ));
+    }
+    let file = platform_file(registry, platform, change)?;
+    Ok(AuthorWork::new(service, vec![file]).writes(written))
+}
+
+/// `setting.platform.clear`: values and limits removed from a platform file.
+pub(crate) fn platform_clear(
+    service: &mut SettingsService,
+    args: &PlatformClearArgs,
+) -> Result<AuthorWork, CommandError> {
+    let registry = service.registry();
+    let platform = name_key(&args.platform)?;
+    let snapshot = platform_snapshot(registry, platform)?;
+    let keys = keys_in(registry, snapshot, &args.names, None, args.all)?;
+    let mut change: Vec<FileEdit> = keys
+        .iter()
+        .map(|key| FileEdit::Remove {
+            section: section_of(registry, *key),
+            key: *key,
+        })
+        .collect();
+    let mut limits = Vec::new();
+    for name in &args.limits {
+        limits.push(key_named(registry, name)?);
+    }
+    if args.all {
+        limits.extend(snapshot.limits.iter().map(|limit| limit.key));
+    }
+    limits.sort_unstable();
+    limits.dedup();
+    change.extend(limits.into_iter().map(|key| FileEdit::RemoveLimit { key }));
+    let file = platform_file(registry, platform, change)?;
+    Ok(AuthorWork::new(service, vec![file]).writes(keys))
+}
+
+/// A condition on a fact, as a call gives it: the fact must be known.
+fn condition(registry: &SettingsRegistry, given: &ConditionArg) -> Result<FileEdit, CommandError> {
+    let known = KNOWN_FACTS.iter().any(|fact| {
+        fact.name == given.fact
+            || fact
+                .name
+                .strip_suffix('*')
+                .is_some_and(|family| given.fact.starts_with(family))
+    }) || registry
+        .derived_facts
+        .iter()
+        .any(|(name, _)| *name == given.fact);
+    if !known {
+        return Err(failure(
+            codes::FACT_UNKNOWN,
+            format!(
+                "{}: no fact of this name; setting.fact.list lists them",
+                given.fact
+            ),
+        ));
+    }
+    let test = match &given.equals {
+        Some(text) => ConditionTest::Equals(fact_value(text)),
+        None if given.min.is_some() || given.max.is_some() => ConditionTest::Within {
+            min: given.min,
+            max: given.max,
+        },
+        None => {
+            return Err(failure(
+                t3dd_command::codes::INVALID_ARGUMENTS,
+                format!("{}: give `equals`, or `min` and `max`", given.fact),
+            ));
+        }
+    };
+    Ok(FileEdit::SetCondition {
+        fact: Box::from(given.fact.as_str()),
+        test,
+    })
+}
+
+/// A value of a fact given as text: a boolean, a count, a real, or a text.
+fn fact_value(text: &str) -> FactValue {
+    match text {
+        "true" => FactValue::Bool(true),
+        "false" => FactValue::Bool(false),
+        _ => text
+            .parse::<u64>()
+            .map(FactValue::Unsigned)
+            .unwrap_or_else(|_| {
+                text.parse::<f64>()
+                    .ok()
+                    .filter(|value| value.is_finite())
+                    .map_or_else(|| FactValue::Text(Box::from(text)), FactValue::Float)
+            }),
+    }
+}
+
+/// Whether every condition is on a fact that names a machine rather than describes it.
+fn by_name_only(conditions: &[ConditionArg]) -> bool {
+    !conditions.is_empty()
+        && conditions.iter().all(|given| {
+            KNOWN_FACTS
+                .iter()
+                .any(|fact| fact.name == given.fact && fact.names_machine)
+        })
+}
+
+/// The order of the platforms the project holds now: its `[platforms] order`.
+fn current_order(registry: &SettingsRegistry) -> Vec<NameKey> {
+    registry.project.platform_order.clone().unwrap_or_default()
+}
+
+/// `setting.platform.create`: a platform file made, its name put in the order of the project.
+pub(crate) fn platform_create(
+    service: &mut SettingsService,
+    args: &PlatformCreateArgs,
+) -> Result<AuthorWork, CommandError> {
+    let registry = service.registry();
+    let platform = name_key(&args.platform)?;
+    if registry
+        .platforms
+        .iter()
+        .any(|state| state.name == platform)
+    {
+        return Err(failure(
+            codes::PLATFORM_EXISTS,
+            format!(
+                "{platform}: a platform file of this name exists; setting.platform.set writes it"
+            ),
+        ));
+    }
+    let conditions = args
+        .conditions
+        .iter()
+        .map(|given| condition(registry, given))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut order = current_order(registry);
+    order.retain(|held| *held != platform);
+    let position = &args.position;
+    let at = if position.first {
+        0
+    } else if let Some(before) = &position.before {
+        let before = name_key(before)?;
+        order
+            .iter()
+            .position(|held| *held == before)
+            .ok_or_else(|| unlisted(before))?
+    } else if let Some(after) = &position.after {
+        let after = name_key(after)?;
+        order
+            .iter()
+            .position(|held| *held == after)
+            .ok_or_else(|| unlisted(after))?
+            + 1
+    } else {
+        order.len()
+    };
+    order.insert(at, platform);
+    let new = FileWork::of(
+        FileLayer::Platform(platform),
+        platform_path(platform)?,
+        None,
+        edits(conditions, true),
+    );
+    let project = project_file(registry, vec![FileEdit::SetOrder { order }])?;
+    let mut work = AuthorWork::new(service, vec![new, project]);
+    if by_name_only(&args.conditions) {
+        work = work.warn(codes::warnings::PLATFORM_MATCHES_BY_NAME_ONLY);
+    }
+    Ok(work)
+}
+
+/// The refusal of a platform the order does not list.
+fn unlisted(platform: NameKey) -> CommandError {
+    failure(
+        codes::PLATFORM_UNKNOWN,
+        format!("{platform}: not in the order of the platforms of the project"),
+    )
+}
+
+/// `setting.platform.remove`: a platform file removed, its last version kept, its name taken
+/// out of the order.
+pub(crate) fn platform_remove(
+    service: &mut SettingsService,
+    args: &PlatformArgs,
+) -> Result<AuthorWork, CommandError> {
+    let registry = service.registry();
+    let platform = name_key(&args.platform)?;
+    let snapshot = platform_snapshot(registry, platform)?;
+    let removed = FileWork::of(
+        FileLayer::Platform(platform),
+        platform_path(platform)?,
+        Some(snapshot),
+        FileChange::Remove,
+    );
+    let mut order = current_order(registry);
+    order.retain(|held| *held != platform);
+    let project = project_file(registry, vec![FileEdit::SetOrder { order }])?;
+    Ok(AuthorWork::new(service, vec![removed, project]))
+}
+
+/// `setting.platform.match.set`: conditions of a platform file.
+pub(crate) fn match_set(
+    service: &mut SettingsService,
+    args: &MatchSetArgs,
+) -> Result<AuthorWork, CommandError> {
+    let registry = service.registry();
+    let platform = name_key(&args.platform)?;
+    let change = args
+        .conditions
+        .iter()
+        .map(|given| condition(registry, given))
+        .collect::<Result<Vec<_>, _>>()?;
+    let file = platform_file(registry, platform, change)?;
+    let mut work = AuthorWork::new(service, vec![file]);
+    if by_name_only(&args.conditions) {
+        work = work.warn(codes::warnings::PLATFORM_MATCHES_BY_NAME_ONLY);
+    }
+    Ok(work)
+}
+
+/// `setting.platform.match.clear`: conditions removed; a file without any applies everywhere.
+pub(crate) fn match_clear(
+    service: &mut SettingsService,
+    args: &MatchClearArgs,
+) -> Result<AuthorWork, CommandError> {
+    let registry = service.registry();
+    let platform = name_key(&args.platform)?;
+    let snapshot = platform_snapshot(registry, platform)?;
+    let mut facts: Vec<Box<str>> = args
+        .facts
+        .iter()
+        .map(|fact| Box::from(fact.as_str()))
+        .collect();
+    if args.all {
+        facts.extend(
+            snapshot
+                .conditions
+                .iter()
+                .map(|condition| condition.fact.clone()),
+        );
+    }
+    facts.sort();
+    facts.dedup();
+    let change = facts
+        .into_iter()
+        .map(|fact| FileEdit::RemoveCondition { fact })
+        .collect();
+    let file = platform_file(registry, platform, change)?;
+    Ok(AuthorWork::new(service, vec![file]))
+}
+
+/// `setting.platform.order.set`: the whole order of the platforms of the project.
+pub(crate) fn order_set(
+    service: &mut SettingsService,
+    args: &OrderArgs,
+) -> Result<AuthorWork, CommandError> {
+    let registry = service.registry();
+    let mut order = Vec::with_capacity(args.order.len());
+    for name in &args.order {
+        let platform = name_key(name)?;
+        platform_snapshot(registry, platform)?;
+        order.push(platform);
+    }
+    let missing: Vec<&str> = registry
+        .platforms
+        .iter()
+        .filter(|state| !order.contains(&state.name))
+        .map(|state| state.name.as_str())
+        .collect();
+    if !missing.is_empty() {
+        return Err(failure(
+            codes::PLATFORM_NOT_LISTED,
+            format!(
+                "{}: platform files the order does not list; give the whole order",
+                missing.join(", ")
+            ),
+        ));
+    }
+    let file = project_file(registry, vec![FileEdit::SetOrder { order }])?;
+    Ok(AuthorWork::new(service, vec![file]))
+}
+
+/// A profile definition, and the file and layer that hold it.
+fn profile_def(
+    registry: &SettingsRegistry,
+    selector: SettingKey,
+    name: NameKey,
+) -> Option<(&ProfileDef, FileLayer, &SourceSnapshot)> {
+    let in_project = registry
+        .project
+        .profiles
+        .iter()
+        .find(|def| def.selector == selector && def.name == name)
+        .map(|def| (def, FileLayer::Project, &registry.project));
+    in_project.or_else(|| {
+        [FileLayer::ProjectProfiles, FileLayer::EngineProfiles]
+            .into_iter()
+            .find_map(|wanted| {
+                registry.profile_files.iter().find_map(|(layer, snapshot)| {
+                    (*layer == wanted)
+                        .then(|| {
+                            snapshot
+                                .profiles
+                                .iter()
+                                .find(|def| def.selector == selector && def.name == name)
+                        })
+                        .flatten()
+                        .map(|def| (def, *layer, snapshot))
+                })
+            })
+    })
+}
+
+/// The selector named by a call, which must be one, and the profile.
+fn selector_named(
+    registry: &SettingsRegistry,
+    selector: &str,
+    profile: &str,
+) -> Result<(SettingKey, Selects, NameKey), CommandError> {
+    let key = key_named(registry, selector)?;
+    let selects = registry
+        .info(key)
+        .and_then(|info| info.decl.selects)
+        .ok_or_else(|| {
+            failure(
+                codes::PROFILE_UNKNOWN,
+                format!("{selector}: not a selector; setting.selector.list lists them"),
+            )
+        })?;
+    Ok((key, selects, name_key(profile)?))
+}
+
+/// The file a new profile of the project goes to: the one given, or
+/// `settings/profiles/<selector>.toml`; the snapshot the registry holds for it.
+fn profile_file<'r>(
+    registry: &'r SettingsRegistry,
+    selector: &str,
+    given: Option<&str>,
+) -> Result<
+    (
+        FileLayer,
+        t3dd_command::StoragePath,
+        Option<&'r SourceSnapshot>,
+    ),
+    CommandError,
+> {
+    let path = match given {
+        Some(text) => storage_path(text)?,
+        None => project_path(&format!("{PROFILES_FOLDER}/{selector}{AUTHOR_EXTENSION}"))?,
+    };
+    let text = path.to_text();
+    if path.relative == PROJECT_FILE {
+        return Ok((FileLayer::Project, path, Some(&registry.project)));
+    }
+    let held = registry.profile_files.iter().find_map(|(layer, snapshot)| {
+        (*layer == FileLayer::ProjectProfiles
+            && snapshot
+                .origin
+                .as_ref()
+                .is_some_and(|origin| *origin.path == *text))
+        .then_some(snapshot)
+    });
+    Ok((FileLayer::ProjectProfiles, path, held))
+}
+
+/// The values of a profile given by a call, each checked as a file reads it, within the group
+/// of its selector.
+fn profile_values(
+    service: &mut SettingsService,
+    (selector, selects, profile): (SettingKey, Selects, NameKey),
+    selector_name: &str,
+    values: &[crate::commands::forms::NamedValue],
+) -> Result<(Vec<FileEdit>, Vec<SettingKey>), CommandError> {
+    let mut change = Vec::new();
+    let mut keys = Vec::new();
+    for given in values {
+        let (key, value) = checked_value(
+            service.registry_mut(),
+            &given.name,
+            &given.value,
+            Source::Project,
+            false,
+        )?;
+        let registry = service.registry();
+        if matches!(selects, Selects::Group(_))
+            && registry.info(key).and_then(|info| info.group_selector) != Some(selector)
+        {
+            return Err(failure(
+                codes::PROFILE_OUTSIDE_GROUP,
+                format!(
+                    "{}: outside the group {selector_name} chooses; a profile sets only the settings of its group",
+                    given.name
+                ),
+            ));
+        }
+        change.push(FileEdit::Set {
+            section: FileSection::Profile {
+                selector: Box::from(selector_name),
+                name: profile,
+            },
+            key,
+            value,
+        });
+        keys.push(key);
+    }
+    Ok((change, keys))
+}
+
+/// The names a call gives a profile as its parent and the free profiles it comes after.
+fn links(
+    extends: Option<&str>,
+    after: Option<&[String]>,
+    def: Option<&ProfileDef>,
+) -> Result<(Option<NameKey>, Vec<NameKey>), CommandError> {
+    let extends = match extends {
+        Some("") => None,
+        Some(parent) => Some(name_key(parent)?),
+        None => def.and_then(|def| def.extends),
+    };
+    let after = match after {
+        Some(after) => after
+            .iter()
+            .map(|name| name_key(name))
+            .collect::<Result<_, _>>()?,
+        None => def.map_or_else(Vec::new, |def| def.after.clone()),
+    };
+    Ok((extends, after))
+}
+
+/// `setting.profile.create`: a profile written in its file, keeping the form of the file.
+pub(crate) fn profile_create(
+    service: &mut SettingsService,
+    args: &ProfileWriteArgs,
+) -> Result<AuthorWork, CommandError> {
+    let registry = service.registry();
+    let named = selector_named(registry, &args.selector, &args.profile)?;
+    let (selector, _, profile) = named;
+    if profile_def(registry, selector, profile).is_some() {
+        return Err(failure(
+            codes::PROFILE_EXISTS,
+            format!(
+                "{}: a profile {} of this selector exists; setting.profile.set writes it",
+                args.selector, args.profile
+            ),
+        ));
+    }
+    let (extends, after) = links(args.extends.as_deref(), args.after.as_deref(), None)?;
+    let (layer, path, held) = profile_file(registry, &args.selector, args.file.as_deref())?;
+    let held = held.cloned();
+    let mut change = vec![FileEdit::SetProfileLinks {
+        selector: Box::from(args.selector.as_str()),
+        name: profile,
+        extends,
+        after,
+    }];
+    let (values, keys) = profile_values(service, named, &args.selector, &args.values)?;
+    change.extend(values);
+    let file = FileWork::of(layer, path, held.as_ref(), edits(change, true));
+    Ok(AuthorWork::new(service, vec![file]).writes(keys))
+}
+
+/// `setting.profile.set`: a profile that exists, changed; a profile shipped by the engine is
+/// never changed: the project gets a profile of the same name, which replaces it.
+pub(crate) fn profile_set(
+    service: &mut SettingsService,
+    args: &ProfileWriteArgs,
+) -> Result<AuthorWork, CommandError> {
+    let registry = service.registry();
+    let named = selector_named(registry, &args.selector, &args.profile)?;
+    let (selector, _, profile) = named;
+    let (def, layer, snapshot) = profile_def(registry, selector, profile)
+        .ok_or_else(|| unknown_profile(args.selector.as_str(), args.profile.as_str()))?;
+    let (extends, after) = links(args.extends.as_deref(), args.after.as_deref(), Some(def))?;
+    let replaced = layer == FileLayer::EngineProfiles;
+    let (layer, path, held) = if replaced {
+        let (layer, path, held) = profile_file(registry, &args.selector, args.file.as_deref())?;
+        (layer, path, held.cloned())
+    } else {
+        let path = snapshot
+            .origin
+            .as_ref()
+            .and_then(|origin| t3dd_command::StoragePath::parse(&origin.path))
+            .ok_or_else(|| unknown_profile(args.selector.as_str(), args.profile.as_str()))?;
+        (layer, path, Some(snapshot.clone()))
+    };
+    let mut change = vec![FileEdit::SetProfileLinks {
+        selector: Box::from(args.selector.as_str()),
+        name: profile,
+        extends,
+        after,
+    }];
+    let (values, keys) = profile_values(service, named, &args.selector, &args.values)?;
+    change.extend(values);
+    let file = FileWork::of(layer, path, held.as_ref(), edits(change, true));
+    let mut work = AuthorWork::new(service, vec![file]).writes(keys);
+    if replaced {
+        work = work.warn(codes::warnings::PROFILE_REPLACED);
+    }
+    Ok(work)
+}
+
+/// The refusal of a profile no file declares.
+fn unknown_profile(selector: &str, profile: &str) -> CommandError {
+    failure(
+        codes::PROFILE_UNKNOWN,
+        format!(
+            "{selector}: no profile {profile} of this selector; setting.profile.list lists them"
+        ),
+    )
+}
+
+/// The file of the project that holds the profile `profile` of `selector`; a profile of the
+/// engine is never edited.
+fn editable_profile<'r>(
+    registry: &'r SettingsRegistry,
+    selector: SettingKey,
+    profile: NameKey,
+    names: (&str, &str),
+) -> Result<
+    (
+        &'r ProfileDef,
+        FileLayer,
+        &'r SourceSnapshot,
+        t3dd_command::StoragePath,
+    ),
+    CommandError,
+> {
+    let (def, layer, snapshot) = profile_def(registry, selector, profile)
+        .filter(|(_, layer, _)| *layer != FileLayer::EngineProfiles)
+        .ok_or_else(|| unknown_profile(names.0, names.1))?;
+    let path = snapshot
+        .origin
+        .as_ref()
+        .and_then(|origin| t3dd_command::StoragePath::parse(&origin.path))
+        .ok_or_else(|| unknown_profile(names.0, names.1))?;
+    Ok((def, layer, snapshot, path))
+}
+
+/// `setting.profile.clear`: values removed from a profile of the project.
+pub(crate) fn profile_clear(
+    service: &mut SettingsService,
+    args: &ProfileClearArgs,
+) -> Result<AuthorWork, CommandError> {
+    let registry = service.registry();
+    let (selector, _, profile) = selector_named(registry, &args.selector, &args.profile)?;
+    let (def, layer, snapshot, path) =
+        editable_profile(registry, selector, profile, (&args.selector, &args.profile))?;
+    let mut keys = Vec::new();
+    for name in &args.names {
+        keys.push(key_named(registry, name)?);
+    }
+    if args.all {
+        keys.extend(def.values.iter().map(|entry| entry.key));
+    }
+    keys.sort_unstable();
+    keys.dedup();
+    let change = keys
+        .iter()
+        .map(|key| FileEdit::Remove {
+            section: FileSection::Profile {
+                selector: Box::from(args.selector.as_str()),
+                name: profile,
+            },
+            key: *key,
+        })
+        .collect();
+    let file = FileWork::of(layer, path, Some(snapshot), edits(change, false));
+    Ok(AuthorWork::new(service, vec![file]).writes(keys))
+}
+
+/// Who uses the profile `profile` of `selector`: the sources that choose it, the profiles that
+/// extend it.
+fn users_of(registry: &SettingsRegistry, selector: SettingKey, profile: NameKey) -> Vec<String> {
+    let mut users = Vec::new();
+    let chosen = intern(profile.as_str()).ok().map(SettingValue::Name);
+    let chooses = |entry: Option<&crate::source::SourceEntry>| {
+        entry.is_some_and(|entry| matches!(&entry.value, EntryValue::Value(value) if Some(value) == chosen.as_ref()))
+    };
+    if chooses(
+        registry
+            .session
+            .get(selector.index())
+            .and_then(Option::as_ref),
+    ) {
+        users.push(String::from("the session"));
+    }
+    if chooses(registry.user.get(selector.index()).and_then(Option::as_ref)) {
+        users.push(String::from("the file of the user"));
+    }
+    if chooses(registry.project.get(selector)) {
+        users.push(String::from(PROJECT_FILE));
+    }
+    for platform in &registry.platforms {
+        if chooses(platform.snapshot.get(selector)) {
+            users.push(format!("the platform {}", platform.name));
+        }
+    }
+    for context in registry.tracks.iter().chain(&registry.users) {
+        let own = context.own.get(selector);
+        let session = context
+            .session
+            .binary_search_by_key(&selector, |(key, _)| *key)
+            .ok()
+            .and_then(|at| context.session.get(at))
+            .map(|(_, entry)| entry);
+        if chooses(own) || chooses(session) {
+            users.push(crate::commands::answer::target_text(Some(context_target(
+                context,
+            ))));
+        }
+    }
+    let defs = registry.project.profiles.iter().chain(
+        registry
+            .profile_files
+            .iter()
+            .flat_map(|(_, file)| &file.profiles),
+    );
+    for def in defs {
+        if def.selector == selector && def.extends == Some(profile) {
+            users.push(format!("the profile {} extends it", def.name));
+        }
+    }
+    users
+}
+
+/// The target of a live context.
+fn context_target(context: &crate::registry::Context) -> crate::registry::publish::PublishTarget {
+    use crate::registry::ContextName;
+    use crate::registry::publish::PublishTarget;
+    match context.name {
+        ContextName::Track(id, _) => PublishTarget::Track(id),
+        ContextName::Output(name) => PublishTarget::Output(name),
+        ContextName::User(id) => PublishTarget::User(id),
+    }
+}
+
+/// `setting.profile.remove`: a profile removed from its file; refused while a source chooses it
+/// or a profile extends it.
+pub(crate) fn profile_remove(
+    service: &mut SettingsService,
+    args: &ProfileArgs,
+) -> Result<AuthorWork, CommandError> {
+    let registry = service.registry();
+    let (selector, _, profile) = selector_named(registry, &args.selector, &args.profile)?;
+    let (_, layer, snapshot, path) =
+        editable_profile(registry, selector, profile, (&args.selector, &args.profile))?;
+    let users = users_of(registry, selector, profile);
+    if !users.is_empty() {
+        return Err(failure(
+            codes::PROFILE_IN_USE,
+            format!(
+                "{} {}: in use by {}",
+                args.selector,
+                args.profile,
+                users.join(", ")
+            ),
+        ));
+    }
+    let change = vec![FileEdit::RemoveProfile {
+        selector: Box::from(args.selector.as_str()),
+        name: profile,
+    }];
+    let file = FileWork::of(layer, path, Some(snapshot), edits(change, false));
+    Ok(AuthorWork::new(service, vec![file]))
+}
+
+/// `setting.save {to: project|platform}`: values of the session moved to a file of the author.
+pub(crate) fn save_to_file(
+    service: &mut SettingsService,
+    args: &SaveArgs,
+) -> Result<AuthorWork, CommandError> {
+    let keys = session_keys(service.registry(), args)?;
+    let source = match args.to {
+        SaveTarget::Platform => Source::Platform,
+        SaveTarget::Project | SaveTarget::User => Source::Project,
+    };
+    let mut change = Vec::with_capacity(keys.len());
+    for key in &keys {
+        let registry = service.registry();
+        let name = String::from(registry.name(*key));
+        let Some(entry) = registry.session.get(key.index()).and_then(Option::as_ref) else {
+            continue;
+        };
+        let mut value = entry.value.clone();
+        let decl = registry.info(*key).map(|info| info.decl);
+        if decl.is_none_or(|decl| !decl.sources.contains(source)) {
+            return Err(refusal_error(
+                registry,
+                &name,
+                &crate::registry::types::Refusal::SourceNotAllowed {
+                    allowed: decl.map_or(crate::decl::SourceSet::NONE, |decl| decl.sources),
+                },
+            ));
+        }
+        if let EntryValue::Value(held) = &mut value {
+            service
+                .registry_mut()
+                .check_value(*key, crate::registry::Ctx::Common, held, true)
+                .map_err(|refusal| refusal_error(service.registry(), &name, &refusal))?;
+        }
+        change.push(FileEdit::Set {
+            section: section_of(service.registry(), *key),
+            key: *key,
+            value,
+        });
+    }
+    let registry = service.registry();
+    let file = match args.to {
+        SaveTarget::Platform => {
+            let platform = args.platform.as_deref().ok_or_else(|| {
+                failure(
+                    t3dd_command::codes::INVALID_ARGUMENTS,
+                    String::from("`to: platform` names its `platform`"),
+                )
+            })?;
+            platform_file(registry, name_key(platform)?, change)?
+        }
+        SaveTarget::Project | SaveTarget::User => project_file(registry, change)?,
+    };
+    let clear = if args.keep_in_session {
+        Vec::new()
+    } else {
+        keys.clone()
+    };
+    Ok(AuthorWork::new(service, vec![file])
+        .writes(keys)
+        .then_clear_session(clear))
+}

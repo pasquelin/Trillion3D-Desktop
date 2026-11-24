@@ -16,12 +16,25 @@
 //!   `setting.fact.changed`, emitted by the service at the end of a pass.
 //! - **The work** of `setting.schema.generate`, `setting.file.merge` and
 //!   `setting.file.migrate`, without the registry of commands.
-//!
-//! The commands themselves are declared by the macro of `t3dd_command`, next to these modules.
+//! - **The commands** `setting.*` (`SETTING_COMMANDS`, with the topics), declared by the
+//!   macro of `t3dd_command`, each where amendment 16 places it (`set.rs`): at once on the
+//!   frozen catalogue and its search (`SettingsSearch`), at S2 on the service, or prepared at
+//!   S2, carried out by a job and applied at S2.
 
+mod answer;
 mod catalog;
 mod declared;
+mod edit;
+mod files;
+pub mod forms;
+mod observe;
+mod player;
+#[cfg(feature = "author-files")]
+mod project;
+mod search;
 mod service;
+mod session;
+mod set;
 mod topics;
 mod work;
 
@@ -30,7 +43,9 @@ pub(crate) use declared::follow_platform_decl;
 pub use declared::{
     DEV_USER_FOLDER, FILE_SET, FileSettings, SETTING_MODULE, USER_SET, UserSettings, declare_sets,
 };
+pub use search::SettingsSearch;
 pub use service::{SettingsService, UserSave, invocation_of, invocation_word};
+pub use set::{SETTING_COMMANDS, commands};
 pub use topics::{
     EventTarget, FACT_CHANGED, FILE_CHANGED, PENDING_CHANGED, PendingChangedEvent, SETTING_CHANGED,
     SettingChangedEvent, SettingEventWords, TOPICS, WaitMoment,

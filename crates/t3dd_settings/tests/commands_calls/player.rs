@@ -1,0 +1,99 @@
+//! The file of the player (`docs/design/reglages.md`, amendment 16, point 9;
+//! `docs/design/frame.md`, amendment 7, point 7): a value posed at once, the file written once,
+//! `setting.user_save_delay_ms` after the last change; a replayed call writes no file.
+
+use t3dd_base::Nanos;
+use t3dd_command::{Status, StoragePath, StorageRoot};
+use t3dd_settings::commands::forms::{GetResult, UserSaved};
+
+use crate::host::{Host, Outcome, Start, queued};
+
+/// Nanoseconds in a millisecond.
+const NS_PER_MS: u64 = 1_000_000;
+
+/// The file of the player the host publishes.
+fn player_file() -> Result<StoragePath, Box<dyn std::error::Error>> {
+    Ok(StoragePath::new(StorageRoot::User, "player/settings.json").ok_or("a path")?)
+}
+
+/// `setting.user_save_delay_ms` as the registry runs it.
+fn save_delay_ms(host: &mut Host) -> Result<u32, Box<dyn std::error::Error>> {
+    let set = host
+        .lent
+        .service()
+        .registry()
+        .current(&t3dd_settings::commands::FILE_SET, None)
+        .ok_or("the settings of the files")?;
+    Ok(
+        t3dd_reflect::value_as::<t3dd_settings::commands::FileSettings>(set)
+            .ok_or("the set of the files")?
+            .user_save_delay_ms,
+    )
+}
+
+#[test]
+fn user_file_written_once_after_the_delay() -> Outcome {
+    let mut host = Host::new(Start {
+        user_place: true,
+        ..Start::default()
+    });
+    let delay = u64::from(save_delay_ms(&mut host)?) * NS_PER_MS;
+    // A slider dragged: three values, each posed at once.
+    for value in ["1", "2", "3"] {
+        let envelope = host.run(
+            "setting.user.set",
+            &format!(r#"{{"name":"calls.count","value":"{value}"}}"#),
+        );
+        assert_eq!(envelope.status, Status::Done, "{envelope:?}");
+        host.now = Nanos(host.now.0 + delay / 4);
+    }
+    let get = host.run("setting.get", r#"{"names":["calls.count"]}"#);
+    assert_eq!(
+        get.result_as::<GetResult>().ok_or("a state")?.states[0].value,
+        "3"
+    );
+    // Before the delay after the last change, nothing is written.
+    host.settle();
+    assert_eq!(host.spawned("setting.user.save"), 0);
+    assert!(host.file(&player_file()?).is_none());
+    // Past it, one write.
+    host.now = Nanos(host.now.0 + delay);
+    host.settle();
+    host.settle();
+    assert_eq!(host.spawned("setting.user.save"), 1);
+    let text = host.file(&player_file()?).ok_or("the player's file")?;
+    assert!(text.contains("\"calls.count\": 3"), "{text}");
+    assert!(host.lent.service().user_saves().is_empty(), "nothing waits");
+    Ok(())
+}
+
+#[test]
+fn replayed_user_writes_write_no_file() -> Outcome {
+    let mut host = Host::new(Start {
+        user_place: true,
+        ..Start::default()
+    });
+    let mut replay = host.replay_source();
+    let write = queued(host.call_from(
+        &mut replay,
+        "setting.user.set",
+        r#"{"name":"calls.count","value":"9"}"#,
+    ));
+    host.settle();
+    assert_eq!(host.answer(write).status, Status::Done);
+    // The value is posed; no file of the player is marked to write.
+    assert!(host.lent.service().user_saves().is_empty());
+    // A write of the file asked by a replayed call answers « not written », without a job.
+    let save = queued(host.call_from(&mut replay, "setting.user.save", "{}"));
+    host.settle();
+    let envelope = host.answer(save);
+    let saved = envelope.result_as::<UserSaved>().ok_or("the answer")?;
+    assert!(!saved.written, "{envelope:?}");
+    assert_eq!(host.spawned("setting.user.save"), 0);
+    assert!(host.file(&player_file()?).is_none());
+    // A live write during the replay is saved as ever.
+    let live = host.run("setting.user.set", r#"{"name":"calls.count","value":"5"}"#);
+    assert_eq!(live.status, Status::Done);
+    assert_eq!(host.lent.service().user_saves().len(), 1);
+    Ok(())
+}

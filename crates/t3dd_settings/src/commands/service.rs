@@ -13,7 +13,8 @@ use t3dd_base::{Nanos, TickIndex};
 use t3dd_reflect::value_as;
 
 use t3dd_command::{
-    CallRequest, CallSource, CallTicket, InvocationId, MAIN_TRACK, Registry, Status, TopicId,
+    CallRequest, CallSource, CallTicket, InvocationId, MAIN_TRACK, Registry, SourceId, Status,
+    TopicId,
 };
 
 use crate::address::{Address, UserProfileId, split_address};
@@ -23,12 +24,15 @@ use crate::commands::topics::{
     SETTING_CHANGED, Words, fact_words, file_words, pending_words, setting_changed_words,
 };
 use crate::decl::Source;
+use crate::fact::{FactSet, FactValue};
+use crate::index::SettingKey;
 use crate::registry::publish::{PublishTarget, SettingsVersion, TrackDelta};
 use crate::registry::types::{
     ClearWhat, ReplyOutcome, SettingTarget, SettingsBatch, SettingsEntry, SettingsReply,
     VersionOut, WriteStatus,
 };
-use crate::registry::{NS_PER_MS, ProfileCompiler, SettingsRegistry};
+use crate::registry::{NS_PER_MS, ProfileCompiler, SettingsError, SettingsRegistry};
+use crate::value::SettingValue;
 
 /// The command that writes the file of the player or of one of its profiles.
 const USER_SAVE: &str = "setting.user.save";
@@ -100,6 +104,9 @@ pub struct SettingsService {
     open: bool,
     /// The defaults of the settings of the files, read when their set is not declared.
     defaults: FileSettings,
+    /// The facts a call simulates (`setting.fact.simulate`), each with the value of the
+    /// machine it replaces, given back by `setting.fact.clear`.
+    simulated: Vec<(Box<str>, FactValue)>,
 }
 
 impl SettingsService {
@@ -123,6 +130,7 @@ impl SettingsService {
             now: Nanos(0),
             open: false,
             defaults: FileSettings::default(),
+            simulated: Vec::new(),
         }
     }
 
@@ -139,27 +147,18 @@ impl SettingsService {
 
     /// The start of a service batch, at `now`: which topics of the domain have a subscriber.
     /// Their identities are found once, at the first batch, by name; then only their counts of
-    /// subscribers are read, by rank, without a name compared. `t3dd_command` gives no read of
-    /// one topic's subscribers by its identity yet: the one walk of the topics, reading the
-    /// counts, is the cheapest read there is. It counts on the rank of a topic in
-    /// `topic_decls()` being its identity (`TopicId`), true in `t3dd_command` today; L4b reads
-    /// the count by identity instead (`commandes-L11`), and this walk goes.
+    /// subscribers are read, by identity (`Registry::subscribers`), four reads and no name
+    /// compared.
     pub fn begin_lot(&mut self, now: Nanos, commands: &Registry) {
         self.now = now;
         let topics = *self.topics.get_or_insert_with(|| Listened::of(commands));
-        let mut listened = Listened::default();
-        for (rank, (_, subscribers)) in commands.topic_decls().enumerate() {
-            if subscribers == 0 {
-                continue;
-            }
-            let at = u16::try_from(rank).ok();
-            let is = |topic: Option<TopicId>| topic.filter(|topic| Some(topic.0) == at);
-            listened.changed = listened.changed.or(is(topics.changed));
-            listened.pending = listened.pending.or(is(topics.pending));
-            listened.file = listened.file.or(is(topics.file));
-            listened.fact = listened.fact.or(is(topics.fact));
-        }
-        self.listened = listened;
+        let heard = |topic: Option<TopicId>| topic.filter(|topic| commands.subscribers(*topic) > 0);
+        self.listened = Listened {
+            changed: heard(topics.changed),
+            pending: heard(topics.pending),
+            file: heard(topics.file),
+            fact: heard(topics.fact),
+        };
     }
 
     /// Adds an entry that comes from no command (facts, a target reloaded), applied at the next
@@ -212,6 +211,24 @@ impl SettingsService {
     /// the user source marks the file of its profile to write when it poses something new,
     /// even when the effective value stays (the entry is new: the person chose it).
     pub fn apply(&mut self, invocation: u64, entry: SettingsEntry) -> ReplyOutcome {
+        self.apply_entry(invocation, entry, true)
+    }
+
+    /// Node S2: applies the entry of the call `call` in the pass, as `apply` does with its word
+    /// (`invocation_word`). A call replayed (its source derived for a replay) marks no file of
+    /// the player to write, neither for its own write nor for what the registry posed because
+    /// of it: a replay writes no file (`docs/design/frame.md`, amendment 7, point 7).
+    pub fn apply_call(&mut self, call: InvocationId, entry: SettingsEntry) -> ReplyOutcome {
+        self.apply_entry(invocation_word(call), entry, call.source.run == 0)
+    }
+
+    /// Applies `entry`, marking the files of the player it changes when `marks_files`.
+    fn apply_entry(
+        &mut self,
+        invocation: u64,
+        entry: SettingsEntry,
+        marks_files: bool,
+    ) -> ReplyOutcome {
         self.open_pass();
         let user = user_target(&entry);
         let file = match &entry {
@@ -233,12 +250,12 @@ impl SettingsService {
                         || (written.status == WriteStatus::Unchanged
                             && self.registry.wrote_new_entry())) =>
             {
-                if let Some(profiles) = user {
+                if let Some(profiles) = user.filter(|_| marks_files) {
                     self.mark_users(profiles);
                 }
             }
             ReplyOutcome::Cleared(Ok(cleared)) if cleared.removed > 0 => {
-                if let Some(profiles) = user {
+                if let Some(profiles) = user.filter(|_| marks_files) {
                     self.mark_users(profiles);
                 }
             }
@@ -260,7 +277,11 @@ impl SettingsService {
             }
             _ => {}
         }
-        self.take_posed();
+        if marks_files {
+            self.take_posed();
+        } else {
+            self.drop_posed();
+        }
         self.take_waits();
         outcome
     }
@@ -423,6 +444,74 @@ impl SettingsService {
         }
     }
 
+    /// The source by which the service calls `setting.user.save`: its own calls are those
+    /// whose write it marked as running.
+    pub fn save_source(&self) -> SourceId {
+        self.saves.id()
+    }
+
+    /// Node S2, `setting.user.create`: the user profile `id` comes in, in the pass, its file to
+    /// write; gives the starting values written from the facts of the platform. A replayed
+    /// call marks no file to write.
+    pub fn create_user(
+        &mut self,
+        call: InvocationId,
+        id: UserProfileId,
+    ) -> Result<Vec<(SettingKey, SettingValue)>, SettingsError> {
+        self.open_pass();
+        // No owner holds copies of a user profile yet (`docs/design/frame.md`, amendment 7,
+        // point 5): they go at once.
+        let (_copies, posed) = self.registry.user_create(id)?;
+        if call.source.run == 0 {
+            self.mark_user_changed(Some(id));
+            self.take_posed();
+        } else {
+            self.drop_posed();
+        }
+        self.take_waits();
+        Ok(posed)
+    }
+
+    /// Node S2, `setting.user.remove`: the user profile `id` goes, in the pass; a write of its
+    /// file that waits goes with it.
+    pub fn remove_user(&mut self, id: UserProfileId) {
+        self.open_pass();
+        self.registry.user_removed(id);
+        self.users.retain(|save| save.profile != Some(id));
+        self.take_waits();
+    }
+
+    /// The facts a call simulates, each with the value of the machine it replaces.
+    pub fn simulated_facts(&self) -> &[(Box<str>, FactValue)] {
+        &self.simulated
+    }
+
+    /// Node S2, `setting.fact.simulate`: `facts` replace those of the machine, in the pass; the
+    /// values of the machine are kept, to give back.
+    pub fn simulate_facts(&mut self, call: InvocationId, facts: FactSet) -> ReplyOutcome {
+        for (name, _) in facts.iter() {
+            if !self.simulated.iter().any(|(held, _)| &**held == name) {
+                let real = self.registry.facts().get(name).clone();
+                self.simulated.push((Box::from(name), real));
+            }
+        }
+        self.apply_call(call, SettingsEntry::Facts(facts))
+    }
+
+    /// Node S2, `setting.fact.clear`: the facts `names` (every simulated fact when empty) take
+    /// back the values of the machine.
+    pub fn clear_simulated(&mut self, call: InvocationId, names: &[String]) -> ReplyOutcome {
+        let mut facts = FactSet::new();
+        self.simulated.retain(|(name, real)| {
+            let given = names.is_empty() || names.iter().any(|wanted| **wanted == **name);
+            if given {
+                facts.set(name, real.clone());
+            }
+            !given
+        });
+        self.apply_call(call, SettingsEntry::Facts(facts))
+    }
+
     /// The compiler of the profiles, taken by a work on the files of the author: one at a
     /// time; `None` while one runs.
     pub fn take_compiler(&mut self) -> Option<ProfileCompiler> {
@@ -460,6 +549,12 @@ impl SettingsService {
         while let Some(profile) = self.posed.pop() {
             self.mark_user_changed(Some(profile));
         }
+    }
+
+    /// The profiles the registry posed itself because of a replayed call: not written.
+    fn drop_posed(&mut self) {
+        self.registry.take_users_posed(&mut self.posed);
+        self.posed.clear();
     }
 
     /// The values that began or ended to wait: `setting.pending.changed`, once each, with the
@@ -508,7 +603,7 @@ impl SettingsService {
 
     /// The settings of the files as the registry runs them; their defaults when the facade
     /// did not declare their set.
-    fn file_settings(&self) -> &FileSettings {
+    pub(crate) fn file_settings(&self) -> &FileSettings {
         self.registry
             .current(&FILE_SET, None)
             .and_then(|set| value_as::<FileSettings>(set))

@@ -14,7 +14,7 @@ use t3dd_command::{StorageCalls, StoragePath, StorageRoot};
 
 use crate::address::UserProfileId;
 use crate::codes;
-use crate::file::{FileLimits, LineIndex, SettingsFileError, newer_format_in};
+use crate::file::{BYTE_ORDER_MARK, FileLimits, LineIndex, SettingsFileError, newer_format_in};
 use crate::source::{FileError, FileLayer, FileOrigin, FilePosition};
 
 /// The name of the file of the user: JSON (`prep-reglages-formats`, rule 2).
@@ -82,19 +82,23 @@ pub struct SettingsText {
 }
 
 /// Reads the file `path` as text; `None` when it does not exist. Off the frame: a background
-/// task, or the start of the host. A file past `limits.max_bytes` is refused once read, before
-/// its hash and its UTF-8; a file of a newer engine stays known as such
+/// task, or the start of the host. A file past `limits.max_bytes` is refused from its first
+/// bytes, never read whole, before its hash and its UTF-8; a file of a newer engine stays known as such
 /// (`SettingsFileError::VersionTooNew`), so that it is never set aside nor written over.
 pub fn read_settings_text(
     storage: &mut StorageCalls<'_>,
     path: &StoragePath,
     limits: &FileLimits,
 ) -> Result<Option<SettingsText>, SettingsFileError> {
-    let bytes = match storage.read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.not_found => return Ok(None),
-        Err(error) => return Err(SettingsFileError::Storage(error)),
-    };
+    // A bounded read (amendment 16, point 13): a file past the limit is known as such from its
+    // first bytes, never read whole. A byte-order mark is not counted by the limit: it may
+    // come on top, so that a file just at the limit is still read to its end.
+    let bytes =
+        match storage.read_at_most(path, limits.max_bytes.saturating_add(BYTE_ORDER_MARK.len())) {
+            Ok(bytes) => bytes,
+            Err(error) if error.not_found => return Ok(None),
+            Err(error) => return Err(SettingsFileError::Storage(error)),
+        };
     limits.check_size(&bytes)?;
     let content = ContentHash::of(&bytes);
     match String::from_utf8(bytes) {

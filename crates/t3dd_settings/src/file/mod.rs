@@ -68,6 +68,12 @@ pub use storage::{
     origin_of, read_settings_text, set_aside_unreadable,
 };
 
+// The one writer of the values of the settings, for the commands (lot L4b): a value answered
+// is written as the player's file writes it, the same text a command, a file and the command
+// line read.
+pub(crate) use meaning::ValueReader;
+pub(crate) use text::json_value;
+
 /// The identifier of the format of every file of settings, in its first key `format`.
 pub const FORMAT: &str = "t3dd.settings.v1";
 
@@ -186,9 +192,9 @@ pub struct FileLimits {
     /// The most objects and lists nested in a file. The depth of each value is the
     /// reflection's to check, against its setting.
     pub max_depth: usize,
-    /// The most bytes of a file. Checked once the file is read, before its hash, its UTF-8 and
-    /// its parse: what it spares is the parse, its tokens and the index of its lines. The
-    /// storage reads a file whole, so a file past it still costs its size in memory, once.
+    /// The most bytes of a file. Checked before its hash, its UTF-8 and its parse; the storage
+    /// reads at most this many bytes and a few more (`read_settings_text`), so a file past it
+    /// costs neither its size in memory nor its parse.
     pub max_bytes: usize,
 }
 

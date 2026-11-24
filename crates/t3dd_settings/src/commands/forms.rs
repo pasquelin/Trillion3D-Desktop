@@ -1,0 +1,1347 @@
+//! The arguments and the results of the commands `setting.*` (`docs/design/reglages.md` §9):
+//! reflected types, read from the surfaces and written back by the reflection, the same for the
+//! terminal, MCP and UTCP.
+//!
+//! A value of a setting travels as text (`answer.rs`): written as on the command line, read back
+//! as the player's file writes it. Every text of a result says where it comes from: `trusted`
+//! for what the code of the engine wrote (a name declared, a source, a kind), `untrusted` for
+//! what a person or a file wrote (a value, a path, an entry of a file, a message about a file):
+//! an agent never takes the second for an instruction.
+
+/// The arguments of a command that reads or changes some settings: by name, by prefix, or all.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.names_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NamesArgs {
+    /// The settings, by name, each with its address when it has one (`name@world`).
+    pub names: Vec<String>,
+    /// Every setting whose name starts with this text.
+    pub prefix: Option<String>,
+    /// Every setting.
+    pub all: bool,
+}
+
+/// The arguments of a command that names one setting.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.name_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NameArgs {
+    /// The setting, with its address when it has one (`name@world`).
+    #[reflect(length(1..=256))]
+    pub name: String,
+}
+
+/// The arguments of `setting.list`.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.list_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ListArgs {
+    /// Only the settings whose name starts with this text.
+    pub prefix: Option<String>,
+    /// Only the settings of this module.
+    pub module: Option<String>,
+    /// Only the settings of this group of levels.
+    pub group: Option<String>,
+    /// Only the settings whose effective value differs from their default.
+    pub changed_only: bool,
+    /// Only the settings whose value waits for a reload.
+    pub pending_only: bool,
+    /// The name to start after, from the `next` of a former page.
+    pub cursor: Option<String>,
+    /// The rows at most; `setting.list_page_size` when 0.
+    #[reflect(range(0..=10_000))]
+    pub limit: u32,
+}
+
+/// One setting of a list.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.row", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SettingRow {
+    /// Its name.
+    #[reflect(trusted)]
+    pub name: String,
+    /// What it holds.
+    #[reflect(trusted)]
+    pub kind: String,
+    /// Its effective value, as the player's file writes it.
+    #[reflect(untrusted)]
+    pub value: String,
+    /// The source that gives it.
+    #[reflect(trusted)]
+    pub source: String,
+    /// Its unit.
+    #[reflect(trusted)]
+    pub unit: String,
+    /// Whether its module is on.
+    pub module_on: bool,
+    /// Whether a value waits for a reload.
+    pub pending: bool,
+}
+
+/// A page of settings.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.list_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ListResult {
+    /// The settings, in the order of their names.
+    pub rows: Vec<SettingRow>,
+    /// The cursor of the next page; none on the last.
+    #[reflect(trusted)]
+    pub next: Option<String>,
+}
+
+/// The arguments of `setting.search`.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.search_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SearchArgs {
+    /// What the setting does, in common words.
+    #[reflect(length(1..=1024))]
+    pub query: String,
+    /// The hits at most; the page of `setting.list_page_size` frozen with the catalogue when
+    /// 0.
+    #[reflect(range(0..=10_000))]
+    pub limit: u32,
+}
+
+/// One setting found.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.search_hit", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SearchHit {
+    /// Its name.
+    #[reflect(trusted)]
+    pub name: String,
+    /// The first line of its description.
+    #[reflect(trusted)]
+    pub summary: String,
+    /// Its score: higher is closer.
+    pub score: f64,
+}
+
+/// The settings found, best first.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.search_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SearchResult {
+    /// The hits.
+    pub hits: Vec<SearchHit>,
+}
+
+/// The declaration of one setting, and what applies to it on this device.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.description", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Description {
+    /// Its name.
+    #[reflect(trusted)]
+    pub name: String,
+    /// What it holds.
+    #[reflect(trusted)]
+    pub kind: String,
+    /// Its schema, JSON Schema 2020-12.
+    #[reflect(trusted)]
+    pub schema: String,
+    /// Its default on this host, or `"auto"` for a rule.
+    #[reflect(trusted)]
+    pub default: String,
+    /// Where the default comes from.
+    #[reflect(trusted)]
+    pub default_origin: String,
+    /// The facts and settings its rule reads, for a derived default.
+    #[reflect(trusted)]
+    pub default_reads: Vec<String>,
+    /// The least value of the device, from a platform file.
+    #[reflect(untrusted)]
+    pub limit_min: Option<String>,
+    /// The greatest value of the device, from a platform file.
+    #[reflect(untrusted)]
+    pub limit_max: Option<String>,
+    /// Its unit.
+    #[reflect(trusted)]
+    pub unit: String,
+    /// What it does.
+    #[reflect(trusted)]
+    pub description: String,
+    /// The sources that may give it a value.
+    #[reflect(trusted)]
+    pub sources: Vec<String>,
+    /// Who may change it in a shipped game.
+    #[reflect(trusted)]
+    pub writer: String,
+    /// One value for what: the host, each world, each output, each user profile.
+    #[reflect(trusted)]
+    pub scope: String,
+    /// When a new value takes effect.
+    #[reflect(trusted)]
+    pub takes_effect: String,
+    /// Why it waits, when it waits.
+    #[reflect(trusted)]
+    pub reason: String,
+    /// Its group of render levels.
+    #[reflect(trusted)]
+    pub group: String,
+    /// What a change makes its consumers redo.
+    #[reflect(trusted)]
+    pub rebuilds: Vec<String>,
+    /// Its module.
+    #[reflect(trusted)]
+    pub module: String,
+    /// Whether its module is on.
+    pub module_on: bool,
+    /// The version that brought it.
+    #[reflect(trusted)]
+    pub since: Option<String>,
+    /// Its former names.
+    #[reflect(trusted)]
+    pub renamed_from: Vec<String>,
+}
+
+/// The form of the schema.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.schema_format", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SchemaFormat {
+    /// Names, types, bounds and one line of description.
+    #[default]
+    Index,
+    /// Every description.
+    Full,
+}
+
+/// The arguments of `setting.get_schema`.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.schema_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SchemaArgs {
+    /// The form.
+    pub format: SchemaFormat,
+    /// Only the fingerprint: a client that holds the schema checks it is the same.
+    pub fingerprint_only: bool,
+}
+
+/// The schema of the settings, and its fingerprint.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.schema_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SchemaResult {
+    /// The hash of the full form.
+    #[reflect(trusted)]
+    pub fingerprint: String,
+    /// The schema, JSON Schema 2020-12; empty when only the fingerprint was asked.
+    #[reflect(trusted)]
+    pub schema: String,
+}
+
+/// The arguments of `setting.get`.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.get_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GetArgs {
+    /// The settings, each with its address when it has one (`name@world`).
+    pub names: Vec<String>,
+    /// Every setting whose name starts with this text.
+    pub prefix: Option<String>,
+}
+
+/// The state of one setting, in one world, output or profile, or common.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.state", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SettingState {
+    /// Its name.
+    #[reflect(trusted)]
+    pub name: String,
+    /// The world, output or profile (`@<world>`, `@output:<stage>`, `@user:<profile>`); empty
+    /// for the common value.
+    #[reflect(trusted)]
+    pub target: String,
+    /// Its effective value.
+    #[reflect(untrusted)]
+    pub value: String,
+    /// The value that runs, when the effective one waits for a reload.
+    #[reflect(untrusted)]
+    pub running: Option<String>,
+    /// What the effective value waits for.
+    #[reflect(trusted)]
+    pub waits_for: Option<String>,
+    /// What gives the effective value.
+    #[reflect(trusted)]
+    pub position: String,
+    /// The limit of the device, least and greatest.
+    #[reflect(untrusted)]
+    pub limit: Vec<String>,
+    /// Whether the value was brought within that limit.
+    pub clamped: bool,
+    /// For a derived default: what its rule reads.
+    #[reflect(trusted)]
+    pub derived_reads: Vec<String>,
+    /// Whether its module is on.
+    pub module_on: bool,
+}
+
+/// The states asked.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.get_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GetResult {
+    /// One state per setting, and per world, output or profile for a setting of such a scope.
+    pub states: Vec<SettingState>,
+}
+
+/// One position that gives a value.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.candidate", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CandidateRow {
+    /// What gives it.
+    #[reflect(trusted)]
+    pub position: String,
+    /// The value.
+    #[reflect(untrusted)]
+    pub value: String,
+    /// Where it was posed: a line of a file, a call, an argument.
+    #[reflect(trusted)]
+    pub origin: String,
+    /// Whether a stronger position wins over it.
+    pub masked: bool,
+}
+
+/// The provenance of a setting in one world, output or profile, or common.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.provenance_row", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProvenanceOut {
+    /// The state.
+    pub state: SettingState,
+    /// Every position that has a value, from the strongest.
+    pub candidates: Vec<CandidateRow>,
+    /// What would give the value if the winning position went.
+    pub would_return: Option<CandidateRow>,
+}
+
+/// The provenance of a setting (`setting.source.list`).
+#[t3dd_command::command_result]
+#[reflect(name = "setting.provenance", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProvenanceResult {
+    /// One row for the common value, then one per world, output or profile of its scope.
+    pub rows: Vec<ProvenanceOut>,
+}
+
+/// One value that waits for its target to reload.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.pending_row", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PendingRow {
+    /// The setting.
+    #[reflect(trusted)]
+    pub name: String,
+    /// The world, output or profile; empty for the common value.
+    #[reflect(trusted)]
+    pub target: String,
+    /// What it waits for.
+    #[reflect(trusted)]
+    pub waits_for: String,
+    /// The value that runs.
+    #[reflect(untrusted)]
+    pub running: String,
+    /// The value that waits.
+    #[reflect(untrusted)]
+    pub waiting: String,
+}
+
+/// The values that wait.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.pending_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PendingResult {
+    /// One row per value that waits.
+    pub rows: Vec<PendingRow>,
+}
+
+/// The arguments of a write of a value.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.set_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SetArgs {
+    /// The setting, with its address when it has one (`name@world`, `name@user:<profile>`).
+    #[reflect(length(1..=256))]
+    pub name: String,
+    /// The value, as on the command line: JSON (`4`, `true`, `"fast"`, `[1, 2]`), a plain text
+    /// (`fast`, `24000/1001`), or `auto` for the rule of a derived default.
+    pub value: String,
+}
+
+/// The state read back after a write.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.written", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Written {
+    /// The state of the setting now.
+    pub state: SettingState,
+    /// The version the change goes out in; none when nothing changed or in a dry run.
+    pub version: Option<u64>,
+    /// What wins over the value written, when it is masked.
+    #[reflect(trusted)]
+    pub masked_by: Option<String>,
+}
+
+/// What a clear did.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.cleared", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Cleared {
+    /// The entries removed.
+    pub removed: u32,
+    /// The settings named, and the value that shows again.
+    pub states: Vec<SettingState>,
+}
+
+/// A fact given, by name.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.fact_value", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FactArg {
+    /// The fact.
+    #[reflect(length(1..=128))]
+    pub name: String,
+    /// Its value, as on the command line: `true`, `8`, `0.5`, `macos`.
+    pub value: String,
+}
+
+/// The arguments of `setting.fact.simulate`.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.fact_simulate_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FactSimulateArgs {
+    /// The facts to give in place of the machine's.
+    pub facts: Vec<FactArg>,
+}
+
+/// The arguments of `setting.fact.clear`.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.fact_clear_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FactClearArgs {
+    /// The facts given back to the machine; every simulated fact when empty.
+    pub names: Vec<String>,
+}
+
+/// What facts given did.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.facts_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FactsResult {
+    /// The facts applied now.
+    pub applied: u32,
+    /// The facts that give means back, held until they settle.
+    pub waiting: u32,
+    /// The facts the engine does not know.
+    #[reflect(untrusted)]
+    pub unknown: Vec<String>,
+}
+
+/// One fact of the machine.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.fact_row", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FactRow {
+    /// Its name.
+    #[reflect(trusted)]
+    pub name: String,
+    /// Its value.
+    #[reflect(untrusted)]
+    pub value: String,
+    /// Who gives it.
+    #[reflect(trusted)]
+    pub provider: String,
+    /// Whether it changes while the program runs.
+    pub changes: bool,
+    /// Whether a call simulates it.
+    pub simulated: bool,
+}
+
+/// The facts of the machine.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.fact_list_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FactList {
+    /// The facts, by name.
+    pub facts: Vec<FactRow>,
+}
+
+/// A value of a setting, by name.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.named_value", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NamedValue {
+    /// The setting.
+    #[reflect(length(1..=256))]
+    pub name: String,
+    /// Its value, as on the command line.
+    pub value: String,
+}
+
+/// The arguments of `setting.import`: a file, or values.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.import_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ImportArgs {
+    /// A file of settings, `.json` or `.toml`, as `root:path` (`project:settings/a.toml`).
+    pub path: Option<String>,
+    /// Values, when no file is named.
+    pub values: Vec<NamedValue>,
+}
+
+/// One entry refused, with its place.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.refused_entry", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RefusedEntry {
+    /// The setting or the entry, as written.
+    #[reflect(untrusted)]
+    pub name: String,
+    /// The code of the refusal.
+    #[reflect(trusted)]
+    pub code: String,
+    /// Why, with the place in the file when there is one.
+    #[reflect(untrusted)]
+    pub message: String,
+}
+
+/// What an import did.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.import_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ImportResult {
+    /// The values posed in the session.
+    pub posed: u32,
+    /// The entries refused, each with why.
+    pub refused: Vec<RefusedEntry>,
+}
+
+/// The arguments of `setting.user.create`.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.user_create_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UserCreateArgs {
+    /// The profile, a name `[a-z][a-z0-9_]*`.
+    #[reflect(length(1..=64))]
+    pub profile: String,
+    /// Whether its starting values come from the facts of accessibility of the platform.
+    pub from_platform: Option<bool>,
+}
+
+/// The arguments of `setting.user.remove` and `setting.user.save`.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.user_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UserArgs {
+    /// The profile; the file of the user itself when absent (`setting.user.save`).
+    pub profile: Option<String>,
+}
+
+/// What `setting.user.create` did.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.user_created", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UserCreated {
+    /// The profile.
+    #[reflect(untrusted)]
+    pub profile: String,
+    /// Its starting values, from the platform.
+    pub values: Vec<SettingState>,
+}
+
+/// One user profile.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.user_row", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UserRow {
+    /// The profile.
+    #[reflect(untrusted)]
+    pub profile: String,
+    /// Its file.
+    #[reflect(untrusted)]
+    pub file: String,
+    /// Whether its file waits to be written.
+    pub to_write: bool,
+}
+
+/// The user profiles alive.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.user_list_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UserList {
+    /// The profiles, by name.
+    pub profiles: Vec<UserRow>,
+}
+
+/// What a write of a file of the player did.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.user_saved", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UserSaved {
+    /// The file.
+    #[reflect(untrusted)]
+    pub path: String,
+    /// Whether it was written: never by a replayed call, nor in a dry run.
+    pub written: bool,
+}
+
+/// Which file a save writes to.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.save_target", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SaveTarget {
+    /// The file of the player.
+    #[default]
+    User,
+    /// `settings/project.toml`.
+    Project,
+    /// The file of a platform.
+    Platform,
+}
+
+/// The arguments of `setting.save`.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.save_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SaveArgs {
+    /// The settings of the session to save.
+    pub names: Vec<String>,
+    /// Every setting of the session whose name starts with this text.
+    pub prefix: Option<String>,
+    /// Every setting of the session.
+    pub all: bool,
+    /// The file.
+    pub to: SaveTarget,
+    /// The platform, for `to: platform`.
+    pub platform: Option<String>,
+    /// Whether the values stay in the session too.
+    pub keep_in_session: bool,
+}
+
+/// What a write of a file did.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.file_written", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FileWritten {
+    /// The files written, as `root:path`.
+    #[reflect(untrusted)]
+    pub files: Vec<String>,
+    /// The settings whose entry changed.
+    pub changed: u32,
+    /// The entries of the files refused once read, each with why.
+    pub refused: Vec<RefusedEntry>,
+    /// The version the change goes out in; none when nothing changed or in a dry run.
+    pub version: Option<u64>,
+    /// The values the call posed or removed, read back.
+    pub states: Vec<SettingState>,
+}
+
+/// The arguments of `setting.project.set`.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.project_set_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProjectSetArgs {
+    /// The setting; a selector to choose a profile.
+    #[reflect(length(1..=256))]
+    pub name: String,
+    /// The value, as on the command line.
+    pub value: String,
+}
+
+/// The least and the greatest value of a limit of the device.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.limit_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LimitArg {
+    /// The least value, as on the command line.
+    pub min: Option<String>,
+    /// The greatest value, as on the command line.
+    pub max: Option<String>,
+}
+
+/// The arguments of `setting.platform.set`.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.platform_set_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlatformSetArgs {
+    /// The platform.
+    #[reflect(length(1..=64))]
+    pub platform: String,
+    /// The setting.
+    #[reflect(length(1..=256))]
+    pub name: String,
+    /// The value, as on the command line; none to set a limit only.
+    pub value: Option<String>,
+    /// A limit of the device on the setting.
+    pub limit: Option<LimitArg>,
+}
+
+/// The arguments of `setting.platform.clear`.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.platform_clear_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlatformClearArgs {
+    /// The platform.
+    #[reflect(length(1..=64))]
+    pub platform: String,
+    /// The settings whose value is removed.
+    pub names: Vec<String>,
+    /// The settings whose limit is removed.
+    pub limits: Vec<String>,
+    /// Every value and every limit.
+    pub all: bool,
+}
+
+/// A condition of a platform file on a fact.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.condition_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ConditionArg {
+    /// The fact.
+    #[reflect(length(1..=128))]
+    pub fact: String,
+    /// The value it equals, as on the command line; or bounds.
+    pub equals: Option<String>,
+    /// The least value of a number.
+    pub min: Option<f64>,
+    /// The greatest value of a number.
+    pub max: Option<f64>,
+}
+
+/// Where a platform goes in the order of the project.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.platform_position", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlatformPosition {
+    /// First: every later platform wins over it.
+    pub first: bool,
+    /// Before this platform.
+    pub before: Option<String>,
+    /// After this platform; last when nothing is said.
+    pub after: Option<String>,
+}
+
+/// The arguments of `setting.platform.create`.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.platform_create_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlatformCreateArgs {
+    /// The platform, a name `[a-z][a-z0-9_]*`.
+    #[reflect(length(1..=64))]
+    pub platform: String,
+    /// Its conditions on the facts, written in its `[match]`.
+    pub conditions: Vec<ConditionArg>,
+    /// Where it goes in the order.
+    pub position: PlatformPosition,
+}
+
+/// The arguments of `setting.platform.remove`.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.platform_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlatformArgs {
+    /// The platform.
+    #[reflect(length(1..=64))]
+    pub platform: String,
+}
+
+/// The arguments of `setting.platform.match.set`.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.match_set_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MatchSetArgs {
+    /// The platform.
+    #[reflect(length(1..=64))]
+    pub platform: String,
+    /// Its conditions on the facts.
+    pub conditions: Vec<ConditionArg>,
+}
+
+/// The arguments of `setting.platform.match.clear`.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.match_clear_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MatchClearArgs {
+    /// The platform.
+    #[reflect(length(1..=64))]
+    pub platform: String,
+    /// The facts whose condition is removed.
+    pub facts: Vec<String>,
+    /// Every condition.
+    pub all: bool,
+}
+
+/// The arguments of `setting.platform.order.set`.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.order_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OrderArgs {
+    /// Every platform of the project, in order: the later wins.
+    pub order: Vec<String>,
+}
+
+/// The arguments of `setting.profile.create` and `setting.profile.set`.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.profile_write_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProfileWriteArgs {
+    /// The selector that chooses it.
+    #[reflect(length(1..=256))]
+    pub selector: String,
+    /// The profile.
+    #[reflect(length(1..=64))]
+    pub profile: String,
+    /// The file, as `root:path`; `settings/profiles/<selector>.toml` of the project when absent.
+    pub file: Option<String>,
+    /// Its parent; `""` removes it.
+    pub extends: Option<String>,
+    /// The free profiles it comes after, the whole list.
+    pub after: Option<Vec<String>>,
+    /// Its values.
+    pub values: Vec<NamedValue>,
+}
+
+/// The arguments of `setting.profile.clear`.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.profile_clear_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProfileClearArgs {
+    /// The selector.
+    #[reflect(length(1..=256))]
+    pub selector: String,
+    /// The profile.
+    #[reflect(length(1..=64))]
+    pub profile: String,
+    /// The settings whose value is removed.
+    pub names: Vec<String>,
+    /// Every value.
+    pub all: bool,
+}
+
+/// The arguments of `setting.profile.remove` and `setting.profile.describe`.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.profile_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProfileArgs {
+    /// The selector.
+    #[reflect(length(1..=256))]
+    pub selector: String,
+    /// The profile.
+    #[reflect(length(1..=64))]
+    pub profile: String,
+}
+
+/// The arguments of `setting.profile.list`.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.profile_list_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProfileListArgs {
+    /// Only the profiles of this selector.
+    pub selector: Option<String>,
+}
+
+/// The arguments of `setting.profile.diff`.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.profile_diff_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProfileDiffArgs {
+    /// The selector.
+    #[reflect(length(1..=256))]
+    pub selector: String,
+    /// One profile.
+    #[reflect(length(1..=64))]
+    pub a: String,
+    /// The other.
+    #[reflect(length(1..=64))]
+    pub b: String,
+}
+
+/// One value of a profile.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.profile_value", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProfileValue {
+    /// The setting.
+    #[reflect(trusted)]
+    pub name: String,
+    /// Its value.
+    #[reflect(untrusted)]
+    pub value: String,
+    /// Where it is written.
+    #[reflect(trusted)]
+    pub origin: String,
+}
+
+/// One profile.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.profile_row", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProfileRow {
+    /// Its selector.
+    #[reflect(trusted)]
+    pub selector: String,
+    /// Its name.
+    #[reflect(untrusted)]
+    pub profile: String,
+    /// Its file.
+    #[reflect(untrusted)]
+    pub file: String,
+    /// Its parent.
+    #[reflect(untrusted)]
+    pub extends: Option<String>,
+    /// The free profiles it comes after.
+    #[reflect(untrusted)]
+    pub after: Vec<String>,
+    /// The line of its table.
+    pub line: u32,
+    /// Its values, its parents resolved; empty in a list.
+    pub values: Vec<ProfileValue>,
+}
+
+/// Profiles.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.profile_list_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProfileList {
+    /// The profiles, by selector and name.
+    pub profiles: Vec<ProfileRow>,
+}
+
+/// One setting whose value differs between two sides.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.difference", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Difference {
+    /// The setting, or the entry as written.
+    #[reflect(untrusted)]
+    pub name: String,
+    /// Its value on the first side; none when it has none there.
+    #[reflect(untrusted)]
+    pub a: Option<String>,
+    /// Its value on the second side.
+    #[reflect(untrusted)]
+    pub b: Option<String>,
+}
+
+/// The settings whose value differs.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.diff_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DiffResult {
+    /// The differences, by name.
+    pub differences: Vec<Difference>,
+}
+
+/// One finding of a check: an error or a warning, with its place.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.finding", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Finding {
+    /// The code.
+    #[reflect(trusted)]
+    pub code: String,
+    /// The file, as `root:path`; empty when it is not about one file.
+    #[reflect(untrusted)]
+    pub file: String,
+    /// The line, from 1; 0 when it has none.
+    pub line: u32,
+    /// The column, from 1; 0 when it has none.
+    pub column: u32,
+    /// What, for a person.
+    #[reflect(untrusted)]
+    pub message: String,
+}
+
+/// What a check found.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.check_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CheckResult {
+    /// The findings, in order.
+    pub findings: Vec<Finding>,
+}
+
+/// One selector.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.selector_row", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SelectorRow {
+    /// The selector.
+    #[reflect(trusted)]
+    pub name: String,
+    /// What it chooses: a group of levels, or a free profile.
+    #[reflect(trusted)]
+    pub chooses: String,
+    /// Its profiles.
+    #[reflect(untrusted)]
+    pub profiles: Vec<String>,
+    /// The profile chosen in common, or `true`/`false` for a free one.
+    #[reflect(untrusted)]
+    pub chosen: String,
+    /// The source of the choice.
+    #[reflect(trusted)]
+    pub source: String,
+    /// The worlds, outputs or profiles that choose another profile.
+    #[reflect(trusted)]
+    pub departing: Vec<String>,
+}
+
+/// The selectors.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.selector_list_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SelectorList {
+    /// The selectors, by name.
+    pub selectors: Vec<SelectorRow>,
+}
+
+/// One platform file.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.platform_row", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlatformRow {
+    /// The platform.
+    #[reflect(untrusted)]
+    pub platform: String,
+    /// Its file.
+    #[reflect(untrusted)]
+    pub file: String,
+    /// Its rank in the order of the project; none when the project does not list it.
+    pub rank: Option<u32>,
+    /// Whether its conditions hold on this machine.
+    pub applies: bool,
+    /// Why it applies or not: each condition and the fact.
+    #[reflect(untrusted)]
+    pub reasons: Vec<String>,
+    /// Its limits of the device.
+    #[reflect(untrusted)]
+    pub limits: Vec<String>,
+}
+
+/// The platform files.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.platform_list_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlatformList {
+    /// The platforms, in the order of the project, those not listed after.
+    pub platforms: Vec<PlatformRow>,
+}
+
+/// One file the registry read.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.file_row", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FileRow {
+    /// The source it feeds.
+    #[reflect(trusted)]
+    pub source: String,
+    /// Its path, as `root:path`.
+    #[reflect(untrusted)]
+    pub path: String,
+    /// Its format.
+    #[reflect(trusted)]
+    pub format: String,
+    /// The hash of its content as read.
+    #[reflect(trusted)]
+    pub fingerprint: String,
+    /// The entries it holds.
+    pub entries: u32,
+}
+
+/// The files read.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.file_list_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FileList {
+    /// The files.
+    pub files: Vec<FileRow>,
+}
+
+/// The arguments of `setting.file.check`, `setting.file.migrate` and `setting.file.reload`.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.path_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PathArgs {
+    /// The file, as `root:path` (`project:settings/project.toml`).
+    pub path: Option<String>,
+}
+
+/// The arguments of `setting.file.merge`.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.merge_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MergeArgs {
+    /// The common version, as `root:path`.
+    #[reflect(length(1..=4096))]
+    pub base: String,
+    /// Our version.
+    #[reflect(length(1..=4096))]
+    pub ours: String,
+    /// Their version.
+    #[reflect(length(1..=4096))]
+    pub theirs: String,
+    /// Where the merge is written; nothing is written when absent.
+    pub out: Option<String>,
+}
+
+/// One conflict of a merge.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.conflict", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ConflictRow {
+    /// The section.
+    #[reflect(untrusted)]
+    pub section: String,
+    /// The setting.
+    #[reflect(untrusted)]
+    pub name: String,
+    /// The common value.
+    #[reflect(untrusted)]
+    pub base: Option<String>,
+    /// Ours.
+    #[reflect(untrusted)]
+    pub ours: Option<String>,
+    /// Theirs.
+    #[reflect(untrusted)]
+    pub theirs: Option<String>,
+}
+
+/// What a merge found and wrote.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.merge_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MergeResult {
+    /// The conflicts kept in the file.
+    pub conflicts: Vec<ConflictRow>,
+    /// The file written.
+    #[reflect(untrusted)]
+    pub written: Option<String>,
+}
+
+/// One entry a migration renamed or dropped.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.migrated_entry", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MigratedEntry {
+    /// The name read.
+    #[reflect(untrusted)]
+    pub from: String,
+    /// The name written; empty for an entry dropped.
+    #[reflect(untrusted)]
+    pub to: String,
+    /// The value of an entry dropped, as written.
+    #[reflect(untrusted)]
+    pub value: String,
+}
+
+/// What a migration did.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.migrate_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MigrateResult {
+    /// The file written.
+    #[reflect(untrusted)]
+    pub path: String,
+    /// The entries renamed.
+    pub renamed: Vec<MigratedEntry>,
+    /// The entries dropped, each with its value.
+    pub dropped: Vec<MigratedEntry>,
+    /// The file written and what the registry took of it.
+    pub file: FileWritten,
+}
+
+/// What `setting.export` gives.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.export_include", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExportInclude {
+    /// Every effective value.
+    #[default]
+    Effective,
+    /// Only the values written in a source, the defaults left out.
+    Explicit,
+}
+
+/// The arguments of `setting.export`.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.export_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ExportArgs {
+    /// Where the export is written, as `root:path` ending in `.json`; answered when absent.
+    pub path: Option<String>,
+    /// Which values.
+    pub include: ExportInclude,
+    /// Whether each value says what gives it.
+    pub with_provenance: bool,
+}
+
+/// One value exported.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.exported", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Exported {
+    /// The setting.
+    #[reflect(trusted)]
+    pub name: String,
+    /// Its value.
+    #[reflect(untrusted)]
+    pub value: String,
+    /// What gives it, when asked.
+    #[reflect(trusted)]
+    pub position: Option<String>,
+}
+
+/// The set of values (REG-10), or where it was written.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.export_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ExportResult {
+    /// The values, by name; empty when written to a file.
+    pub values: Vec<Exported>,
+    /// The file written.
+    #[reflect(untrusted)]
+    pub written: Option<String>,
+}
+
+/// One side of a comparison.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.diff_side", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DiffSide {
+    /// A source of the registry: `effective`, `default`, `project`, `user`, `session`, or
+    /// `platform:<name>`.
+    pub source: Option<String>,
+    /// A file of settings, as `root:path`.
+    pub file: Option<String>,
+    /// An export, as `setting.export` answers it: the values by name.
+    pub export: Vec<NamedValue>,
+}
+
+/// The arguments of `setting.diff`.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.diff_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DiffArgs {
+    /// The first side.
+    pub a: DiffSide,
+    /// The second side.
+    pub b: DiffSide,
+}
+
+/// The arguments of `setting.machine.check`.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.machine_check_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MachineCheckArgs {
+    /// The synthetic machines, by name; every one when empty.
+    pub machines: Vec<String>,
+    /// Only the settings whose name starts with this text.
+    pub prefix: Option<String>,
+}
+
+/// What one machine would run.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.machine_row", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MachineRow {
+    /// The machine.
+    #[reflect(trusted)]
+    pub machine: String,
+    /// The platform files that apply on it.
+    #[reflect(untrusted)]
+    pub platforms: Vec<String>,
+    /// The effective values.
+    pub values: Vec<Exported>,
+    /// The values brought within a limit.
+    #[reflect(trusted)]
+    pub clamped: Vec<String>,
+    /// The errors.
+    pub errors: Vec<Finding>,
+}
+
+/// What each machine would run.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.machine_check_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MachineCheck {
+    /// One row per machine.
+    pub machines: Vec<MachineRow>,
+}
+
+/// The arguments of `setting.get_fingerprint`.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.fingerprint_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FingerprintArgs {
+    /// The world, by number; the main one when absent.
+    #[reflect(range(0..=65_535))]
+    pub track: Option<u32>,
+}
+
+/// The fingerprint of the `simulation` settings of a world (DEC-136).
+#[t3dd_command::command_result]
+#[reflect(name = "setting.fingerprint_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FingerprintResult {
+    /// The hash of the values by name.
+    #[reflect(trusted)]
+    pub fingerprint: String,
+    /// The settings it covers, by name.
+    #[reflect(trusted)]
+    pub names: Vec<String>,
+}
+
+/// The arguments of `setting.schema.generate`.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.schema_generate_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SchemaGenerateArgs {
+    /// Where, in the project; `.t3dd/schema/settings.schema.json` when absent.
+    pub path: Option<String>,
+}
+
+/// Where the schema was written.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.schema_written", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SchemaWritten {
+    /// The file.
+    #[reflect(untrusted)]
+    pub path: String,
+    /// The hash of the schema.
+    #[reflect(trusted)]
+    pub fingerprint: String,
+}
+
+/// One setting that misses part of its declaration (C-9).
+#[t3dd_command::command_result]
+#[reflect(name = "setting.coverage_row", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CoverageRow {
+    /// The setting.
+    #[reflect(trusted)]
+    pub name: String,
+    /// What its declaration lacks.
+    #[reflect(trusted)]
+    pub lacks: Vec<String>,
+}
+
+/// The report of the coverage of the settings (C-9).
+#[t3dd_command::command_result]
+#[reflect(name = "setting.coverage_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CoverageResult {
+    /// The settings declared.
+    pub settings: u32,
+    /// The settings incomplete.
+    pub incomplete: Vec<CoverageRow>,
+    /// The defaults still to measure, with the bench that measures them.
+    #[reflect(trusted)]
+    pub to_measure: Vec<String>,
+}
