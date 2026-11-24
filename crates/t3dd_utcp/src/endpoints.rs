@@ -1,10 +1,10 @@
 //! How a client reaches the commands of a manual (docs/design/commandes.md §3.12.3): the
 //! templates asked for (`cli`, `http`, `sse`), the address of the HTTP server of the tool when
 //! it is on, and the program the `cli` template runs. Each value is checked once, when it is
-//! made, so that a manual is never written with an address off the loopback or a program the
+//! made, so that a manual is never written with an address other than `127.0.0.1` or a program the
 //! shell of a client would read as more than one word.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use t3dd_base::MessageTemplate;
 use t3dd_command::{CommandError, codes};
@@ -81,18 +81,19 @@ impl TemplateSet {
     }
 }
 
-/// The HTTP server of the tool: an address of the loopback, written literally in each
-/// template, the only plain HTTP the reference client accepts (§3.9.1: HTTP is local in P1).
+/// The HTTP server of the tool: a port of `127.0.0.1`, written literally in each template,
+/// as the OpenAPI form of the catalogue names it, and plain HTTP that the reference client
+/// accepts (docs/design/commandes.md §3.9.1, §3.12.3: HTTP is local in P1).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct HttpEndpoint {
     address: SocketAddr,
 }
 
-/// The refusal of an address off the loopback, or of no port.
+/// The refusal of an address other than `127.0.0.1`, or of no port.
 static NOT_LOOPBACK: MessageTemplate = MessageTemplate::checked(
-    "the HTTP server of the tool is not on a port of the loopback: {address}",
+    "the HTTP server of the tool is not on a port of 127.0.0.1: {address}",
     &["address"],
-    Some("the tool serves HTTP on the loopback only; read its address from http.status"),
+    Some("the tool serves HTTP on 127.0.0.1 only; read its address from http.status"),
     Some("http.status"),
 );
 
@@ -115,11 +116,34 @@ static VARIABLE_NOT_A_NAME: MessageTemplate = MessageTemplate::checked(
     None,
 );
 
+/// The variables of the environment the engine reads under Unix to find the folders of the
+/// user, written once here (the facade reads them, `core.md` §3.7; no crate publishes them):
+/// the configuration, the data, the cache (`reglages.md` §3.6, `os.user_*_dir`: under Linux
+/// `$XDG_CONFIG_HOME`, `$XDG_DATA_HOME`, `$XDG_CACHE_HOME`, else under `$HOME`; under macOS
+/// under `$HOME`), the private folder where the tool finds its hosts (`commandes.md` §3.9.1:
+/// `$XDG_RUNTIME_DIR` under Linux, `$TMPDIR` under macOS). The `cli` template passes on each:
+/// without them, `t3dd call` run by a client of UTCP would read other folders than the
+/// terminal does.
+pub const UNIX_FOLDER_VARIABLES: &[&str] = &[
+    "HOME",
+    "TMPDIR",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_RUNTIME_DIR",
+];
+
+/// The variables the engine reads under Windows to find the folders of the user
+/// (`reglages.md` §3.6: `%APPDATA%` for the configuration, `%LOCALAPPDATA%` for the data, the
+/// cache and the private folder of `commandes.md` §3.9.1).
+pub const WINDOWS_FOLDER_VARIABLES: &[&str] = &["APPDATA", "LOCALAPPDATA"];
+
 /// The variables of the environment the reference client of UTCP passes to a `cli` command
 /// under Unix when the template names none (`python-utcp`,
 /// `cli_communication_protocol.py`, `_DEFAULT_INHERITED_KEYS_UNIX`, read on 2026-11-24), and
-/// those where the tool finds its hosts (docs/design/commandes.md §3.9.1): `TMPDIR` (macOS),
-/// `XDG_RUNTIME_DIR` (Linux). A list given replaces the client's: it is complete.
+/// every variable the engine reads to find the folders of the user (`UNIX_FOLDER_VARIABLES`:
+/// `TMPDIR`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_RUNTIME_DIR`, `HOME`
+/// already there). A list given replaces the client's: it is complete.
 pub const UNIX_INHERITED_VARIABLES: &[&str] = &[
     "PATH",
     "HOME",
@@ -132,6 +156,9 @@ pub const UNIX_INHERITED_VARIABLES: &[&str] = &[
     "TZ",
     "TERM",
     "TMPDIR",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
     "XDG_RUNTIME_DIR",
 ];
 
@@ -187,7 +214,9 @@ pub enum ClientSystem {
 }
 
 impl ClientSystem {
-    /// The system this tool is built for: the client of a manual runs beside it.
+    /// The system this tool is built for: the client of a manual runs beside it. The default
+    /// of `UtcpEndpoints`, and the one choice of this crate made by the platform: both
+    /// branches compile everywhere, and another system is chosen by `with_system`.
     pub const fn of_this_build() -> Self {
         if cfg!(windows) {
             Self::Windows
@@ -196,8 +225,16 @@ impl ClientSystem {
         }
     }
 
-    /// The variables the reference client passes on, completed by where the tool finds its
-    /// hosts.
+    /// The variables the engine reads on this system to find the folders of the user.
+    pub const fn folder_variables(self) -> &'static [&'static str] {
+        match self {
+            Self::Unix => UNIX_FOLDER_VARIABLES,
+            Self::Windows => WINDOWS_FOLDER_VARIABLES,
+        }
+    }
+
+    /// The variables the reference client passes on, completed by every variable the engine
+    /// reads to find its folders (`folder_variables`).
     pub const fn inherited_variables(self) -> &'static [&'static str] {
         match self {
             Self::Unix => UNIX_INHERITED_VARIABLES,
@@ -222,9 +259,10 @@ fn plain_program(program: &str) -> bool {
 }
 
 impl HttpEndpoint {
-    /// The server at `address`, refused unless it is a port of the loopback.
+    /// The server at `address`, refused unless it is a port of `127.0.0.1`: another form of
+    /// the loopback (`127.x.y.z`, `::1`) is refused too.
     pub fn loopback(address: SocketAddr) -> Result<Self, CommandError> {
-        if address.ip().is_loopback() && address.port() != 0 {
+        if address.ip() == IpAddr::V4(Ipv4Addr::LOCALHOST) && address.port() != 0 {
             Ok(Self { address })
         } else {
             Err(refusal(
@@ -351,7 +389,7 @@ impl UtcpEndpoints {
 
 #[cfg(test)]
 mod tests {
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    use std::net::Ipv6Addr;
 
     use super::*;
 
@@ -373,20 +411,20 @@ mod tests {
     }
 
     #[test]
-    fn http_endpoint_is_on_the_loopback_only() {
+    fn http_endpoint_is_on_127_0_0_1_only() {
         let port = 7400;
-        for loopback in [
-            IpAddr::V4(Ipv4Addr::LOCALHOST),
-            IpAddr::V4(Ipv4Addr::new(127, 3, 2, 1)),
-            IpAddr::V6(Ipv6Addr::LOCALHOST),
-        ] {
-            let endpoint = HttpEndpoint::loopback(SocketAddr::new(loopback, port));
-            assert_eq!(
-                endpoint.map(HttpEndpoint::address).ok(),
-                Some(SocketAddr::new(loopback, port))
-            );
-        }
+        let local = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+        assert_eq!(
+            HttpEndpoint::loopback(local)
+                .map(HttpEndpoint::address)
+                .ok(),
+            Some(local)
+        );
         for refused in [
+            // Other forms of the loopback: the reference client and the OpenAPI form of the
+            // catalogue name 127.0.0.1 only.
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 3, 2, 1)), port),
+            SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port),
             SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port),
             SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 2)), port),
             SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), port),
@@ -441,6 +479,29 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn the_cli_template_passes_on_every_folder_the_engine_reads() {
+        for system in [ClientSystem::Unix, ClientSystem::Windows] {
+            for variable in system.folder_variables() {
+                assert!(
+                    system.inherited_variables().contains(variable),
+                    "{system:?}: {variable}"
+                );
+            }
+        }
+        for variable in [
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_RUNTIME_DIR",
+        ] {
+            assert!(UNIX_FOLDER_VARIABLES.contains(&variable), "{variable}");
+        }
+        for variable in ["APPDATA", "LOCALAPPDATA"] {
+            assert!(WINDOWS_FOLDER_VARIABLES.contains(&variable), "{variable}");
+        }
     }
 
     #[test]

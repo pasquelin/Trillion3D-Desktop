@@ -364,6 +364,14 @@ fn inputs_wrap_the_arguments_by_template() -> Outcome {
         "application/json"
     );
     assert_eq!(inputs["properties"]["args"]["contentSchema"], schema);
+    // No field `dry_run` under `cli`: the manual says to go through `command.call`.
+    assert!(inputs["properties"].get("dry_run").is_none());
+    assert!(
+        inputs["properties"]["args"]["description"]
+            .as_str()
+            .is_some_and(|text| text.contains("command.call") && text.contains("dry_run")),
+        "{inputs}"
+    );
     let http = manual_of(&UtcpEndpoints::new(asked(&[Template::Http])).with_http(http()?))?;
     let inputs = &http["tools"][1]["inputs"];
     assert_eq!(inputs["properties"]["args"], schema);

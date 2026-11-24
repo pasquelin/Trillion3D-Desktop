@@ -308,7 +308,10 @@ impl Writer {
                 self.field_schema(field, FieldFlags::NONE, Within::default(), depth + 1, false)
             })
             .collect();
-        json!({"type": "array", "prefixItems": items, "items": false})
+        // Closed by its count, not by `items: false`: the same meaning in JSON Schema 2020-12,
+        // and the model of the reference client of UTCP refuses a boolean `items`.
+        let count = items.len();
+        json!({"type": "array", "prefixItems": items, "minItems": count, "maxItems": count})
     }
 
     fn object(&self, fields: &'static [FieldDesc], depth: usize) -> Value {
@@ -594,6 +597,56 @@ mod tests {
                 (r#"{"name": null}"#, true),
                 (r#"{"names": ["rose", "lily"]}"#, true),
                 (r#"{"names": ["rose", "Lily"]}"#, false),
+            ],
+        );
+    }
+
+    /// Two numbers in a row: a tuple.
+    #[crate::command_args]
+    #[reflect(name = "test.span", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    struct Span(f32, f32);
+
+    /// A tuple, and a list of tuples.
+    #[crate::command_args]
+    #[reflect(name = "test.spans", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    struct Spans {
+        /// One span.
+        span: Span,
+        /// Several.
+        spans: Vec<Span>,
+    }
+
+    #[test]
+    fn a_tuple_is_closed_by_its_count_never_by_items_false() {
+        let desc = <Spans as t3dd_reflect::Reflected>::TYPE_DESC;
+        let schema = schema_of(desc, SchemaStyle { texts: false });
+        for tuple in [
+            &schema["properties"]["span"],
+            &schema["properties"]["spans"]["items"],
+        ] {
+            assert_eq!(tuple["type"], "array", "{schema}");
+            assert_eq!(tuple["prefixItems"].as_array().map(Vec::len), Some(2));
+            assert_eq!(
+                (tuple["minItems"].clone(), tuple["maxItems"].clone()),
+                (2.into(), 2.into())
+            );
+            // The model of the reference client of UTCP refuses `items: false`.
+            assert!(tuple.get("items").is_none(), "{schema}");
+        }
+        agree(
+            desc,
+            &schema,
+            &[
+                (
+                    r#"{"span": [1.0, 2.0], "spans": [[0.0, 1.0], [2.0, 3.0]]}"#,
+                    true,
+                ),
+                (r#"{"span": [1.0]}"#, false),
+                (r#"{"span": [1.0, 2.0, 3.0]}"#, false),
+                (r#"{"spans": [[0.0, 1.0, 2.0]]}"#, false),
+                (r#"{"span": [1.0, "two"]}"#, false),
             ],
         );
     }

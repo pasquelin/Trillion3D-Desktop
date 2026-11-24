@@ -3,14 +3,14 @@
 //!
 //! - `utcp_manual_conforms`: every manual, whatever the templates asked for, validates
 //!   against our schema of the manual 1.1; each tool has its two schemas, each a valid
-//!   schema; each HTTP template aims at a literal address of the loopback; the names of the
+//!   schema; each HTTP template aims at 127.0.0.1, written literally; the names of the
 //!   tools are those of the catalogue; each example of a command, sent as a client sends it,
 //!   is accepted by the inputs of its tool exactly when the catalogue's schema accepts it.
 //! - `parity_utcp` (C-8, run by the command-parity step): for three compositions of modules,
 //!   each command present is a tool with the schemas of the catalogue, and no command of an
 //!   absent module is one.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use serde_json::{Value, json};
 use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, SessionSeed};
@@ -44,7 +44,17 @@ pub struct MoveArgs {
     pub meters: f32,
     /// A seed: any 64-bit value.
     pub seed: u64,
+    /// The row and the column of the new place: a tuple.
+    pub place: Place,
+    /// The places it passes by: a list of tuples.
+    pub path: Vec<Place>,
 }
+
+/// A row and a column: a tuple of two numbers.
+#[command_args]
+#[reflect(name = "garden.place", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Place(pub u32, pub u32);
 
 /// A count.
 #[command_result]
@@ -83,7 +93,8 @@ mod garden {
 
     /// Move a plant.
     #[command(name = "garden.plant.move", effect = edit, undo = step,
-              example(args = r#"{"plant": "rose", "meters": 2.5, "seed": "18446744073709551615"}"#))]
+              example(args = r#"{"plant": "rose", "meters": 2.5, "seed": "18446744073709551615",
+                                   "place": [3, 4], "path": [[1, 1], [2, 3]]}"#))]
     fn move_plant(_args: &MoveArgs, _ctx: &mut EditCtx<'_>) -> Result<NoResult, CommandError> {
         Ok(NoResult::default())
     }
@@ -204,10 +215,9 @@ fn asked(templates: &[Template]) -> TemplateSet {
         .fold(TemplateSet::EMPTY, |set, template| set.with(*template))
 }
 
-/// Every way of asking for a manual the tests try: HTTP off, then on, on both loopbacks.
+/// Every way of asking for a manual the tests try: HTTP off, then on, for both client systems.
 fn every_endpoint() -> Result<Vec<UtcpEndpoints>, Box<dyn std::error::Error>> {
     let v4 = http(IpAddr::V4(Ipv4Addr::LOCALHOST))?;
-    let v6 = http(IpAddr::V6(Ipv6Addr::LOCALHOST))?;
     Ok(vec![
         UtcpEndpoints::new(asked(&[Template::Cli])).with_system(ClientSystem::Unix),
         UtcpEndpoints::new(asked(&[Template::Cli])).with_system(ClientSystem::Windows),
@@ -215,7 +225,7 @@ fn every_endpoint() -> Result<Vec<UtcpEndpoints>, Box<dyn std::error::Error>> {
         UtcpEndpoints::new(asked(&[Template::Http])).with_http(v4),
         UtcpEndpoints::new(asked(&[Template::Cli, Template::Http])).with_http(v4),
         UtcpEndpoints::new(asked(&[Template::Cli, Template::Sse])).with_http(v4),
-        UtcpEndpoints::new(asked(&Template::ALL)).with_http(v6),
+        UtcpEndpoints::new(asked(&Template::ALL)).with_http(v4),
     ])
 }
 
@@ -248,8 +258,8 @@ fn client_inputs(tool: &Value, args: &Value) -> Value {
     }
 }
 
-/// Whether `url` aims at a literal address of the loopback with the route of the command.
-fn literal_loopback(url: &str, name: &str) -> bool {
+/// Whether `url` aims at 127.0.0.1, written literally, with the route of the command.
+fn literal_local(url: &str, name: &str) -> bool {
     let Some(rest) = url.strip_prefix("http://") else {
         return false;
     };
@@ -258,7 +268,7 @@ fn literal_loopback(url: &str, name: &str) -> bool {
     };
     authority
         .parse::<SocketAddr>()
-        .is_ok_and(|address| address.ip().is_loopback())
+        .is_ok_and(|address| address.ip() == IpAddr::V4(Ipv4Addr::LOCALHOST))
         && route == format!("v1/commands/{name}")
 }
 
@@ -285,6 +295,14 @@ fn utcp_manual_conforms() -> Outcome {
             .collect();
         assert_eq!(names, declared, "{endpoints:?}");
         assert_eq!(written.tool_count(), registry.len());
+        // A tuple and a list of tuples are in the manual the schema validated.
+        let moved = tools
+            .iter()
+            .find(|tool| tool["name"] == "garden.plant.move")
+            .ok_or("garden.plant.move")?;
+        let args = &args_schema(moved)["properties"];
+        assert!(args["place"]["prefixItems"].is_array(), "{moved}");
+        assert!(args["path"]["items"]["prefixItems"].is_array(), "{moved}");
         for (tool, command) in tools.iter().zip(list(&catalogue, "commands")) {
             let name = tool["name"].as_str().unwrap_or_default();
             for field in ["inputs", "outputs"] {
@@ -293,7 +311,7 @@ fn utcp_manual_conforms() -> Outcome {
             }
             let call = &tool["tool_call_template"];
             if let Some(url) = call["url"].as_str() {
-                assert!(literal_loopback(url, name), "{name}: {url}");
+                assert!(literal_local(url, name), "{name}: {url}");
             }
             // The inputs say what the catalogue says: an example is accepted as a client sends
             // it exactly when it is valid against the schema of the arguments of the catalogue.

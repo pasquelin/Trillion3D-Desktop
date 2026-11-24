@@ -14,7 +14,9 @@
 //! What the reference client does with arguments shapes two inputs. Its `cli` protocol
 //! passes each argument to the shell as the text of the value (a map becomes the text of a
 //! Python map, not JSON), and `--args` reads strict JSON only: under `cli`, `args` is
-//! therefore a string holding JSON, its schema given by `contentSchema`. Its `http` protocol
+//! therefore a string holding JSON, its schema given by `contentSchema`; a tool under `cli`
+//! has no `dry_run`: a dry run of it goes through the tool `command.call` (`dry_run: true`),
+//! as its `args` says. Its `http` protocol
 //! sends every argument not in the body as a query parameter, which refuses a boolean: under
 //! `http`, `dry_run` is the text `true` or `false`, as the query of the route reads it. Its
 //! `sse` protocol sends the body as JSON only when a header of the template says so: the
@@ -79,6 +81,10 @@ const STANDARD_INPUT: &str = "-";
 /// change the code page of the whole window, past the call, and the answer of `t3dd call` is
 /// all in ASCII.
 const WINDOWS_UTF8_INPUT: &str = "$OutputEncoding = New-Object System.Text.UTF8Encoding $false";
+
+/// What the field `args` of a tool under `cli` says: the text it holds, and how to ask for
+/// a dry run, which the template has no field for.
+const CLI_ARGS_DESCRIPTION: &str = "The arguments of the command, as the text of a JSON                                     object. For a dry run, call the tool command.call with                                     dry_run: true.";
 
 /// The most tags a tool carries: its domain, its class of effect, its module.
 const TAGS_PER_TOOL: usize = 3;
@@ -420,7 +426,7 @@ fn inputs(template: Template, args: Value) -> Value {
                 ARGS_FIELD.to_owned(),
                 json!({
                     "type": "string",
-                    "description": "The arguments of the command, as the text of a JSON object.",
+                    "description": CLI_ARGS_DESCRIPTION,
                     "contentMediaType": JSON_MEDIA_TYPE,
                     "contentSchema": args,
                 }),

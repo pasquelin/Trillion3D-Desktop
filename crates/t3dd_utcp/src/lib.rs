@@ -8,7 +8,7 @@
 //! the command, with the schema of its arguments and the envelope `t3dd.result.v1` of its
 //! result, and a template that says how to call it — `cli` (`t3dd call <name> --args
 //! <json>`, always; for a Windows client, the arguments through the standard input), `http`
-//! (`POST /v1/commands/<name>` on the loopback, when the HTTP server of the tool is on), `sse`
+//! (`POST /v1/commands/<name>` on `127.0.0.1`, when the HTTP server of the tool is on), `sse`
 //! (the same route, read as a stream, for `event.read`).
 //!
 //! - [`utcp_manual`]: the manual of a catalogue, a pure function of its bytes and of the
@@ -42,8 +42,8 @@ mod manual;
 mod refusal;
 
 pub use endpoints::{
-    ClientSystem, HttpEndpoint, PROGRAM, Template, TemplateSet, UNIX_INHERITED_VARIABLES,
-    UtcpEndpoints, WINDOWS_INHERITED_VARIABLES,
+    ClientSystem, HttpEndpoint, PROGRAM, Template, TemplateSet, UNIX_FOLDER_VARIABLES,
+    UNIX_INHERITED_VARIABLES, UtcpEndpoints, WINDOWS_FOLDER_VARIABLES, WINDOWS_INHERITED_VARIABLES,
 };
 pub use manual::{STREAMED_COMMAND, TOKEN_VARIABLE, UTCP_VERSION, UtcpManual, utcp_manual};
 
