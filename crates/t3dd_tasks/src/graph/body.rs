@@ -1,0 +1,527 @@
+//! The body of a compiled graph (§3.7): its nodes in the order of their ranks, flat arrays of
+//! successors, and the counters of each node on its own line, set back to their starting
+//! value by each node as it ends. Made by the compilation, off the frame; shared by the slot
+//! it is installed in and by the cache of each participant that runs it.
+
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+
+use t3dd_alloc::CacheAligned;
+use t3dd_base::ModuleName;
+
+use super::spec::NodeOrigin;
+use super::spec::{AccessSet, Determinism, ExclusiveTask, FrameTask, GpuVariantId, ModulePresence};
+use crate::atomics::{AtomicWord, Atomics, CountingWord, Hardware};
+use crate::queue::{Band, HALF_WORD, START_SHIFT};
+
+/// What a node runs.
+pub(crate) enum NodeTask {
+    /// A parallel node.
+    Parallel(Box<dyn FrameTask>),
+    /// An exclusive node.
+    Exclusive(Box<dyn ExclusiveTask>),
+    /// A milestone.
+    Milestone,
+}
+
+/// A node, as compiled.
+pub(crate) struct NodeBody {
+    pub(crate) name: &'static str,
+    pub(crate) module: ModuleName,
+    pub(crate) band: Band,
+    /// The place of the attached thread it is bound to.
+    pub(crate) affinity: Option<usize>,
+    pub(crate) access: AccessSet,
+    pub(crate) task: NodeTask,
+    pub(crate) presence: Option<ModulePresence>,
+    pub(crate) origin: NodeOrigin,
+    pub(crate) determinism: Determinism,
+    pub(crate) gpu_variant: Option<GpuVariantId>,
+    /// Its predecessors after the transitive reduction (a root counts the virtual source).
+    pub(crate) preds: u32,
+}
+
+/// The units a milestone waits for: its being made ready and its signal.
+pub(crate) const MILESTONE_UNITS: u32 = 2;
+
+/// The bit of a word of a milestone that says a signal was taken in its step.
+const SIGNALLED: u64 = 1 << 31;
+
+/// The bits of the units left in a word of a milestone.
+const UNITS: u64 = SIGNALLED - 1;
+
+/// The word of a milestone armed for the step of mark `mark`: its units all left, no signal
+/// taken. The mark, the signal and the units live in one word, so that a signal is taken,
+/// given back and dropped in one exchange that checks the mark (amendment 18 point 1).
+#[inline]
+pub(crate) const fn armed_milestone(mark: u32) -> u64 {
+    ((mark as u64) << HALF_WORD) | MILESTONE_UNITS as u64
+}
+
+/// The mark of the step, the units left, and whether a signal was taken, of a word of a
+/// milestone.
+#[inline]
+pub(crate) const fn milestone_parts(word: u64) -> (u32, u32, bool) {
+    (
+        (word >> HALF_WORD) as u32,
+        (word & UNITS) as u32,
+        word & SIGNALLED != 0,
+    )
+}
+
+/// A signal taken by word `word` for the step of mark `mark`: the word with its bit set, or
+/// `None` — another step, the milestone already ended in this one, or a signal already taken.
+#[inline]
+pub(crate) const fn signal_taken(word: u64, mark: u32) -> Option<u64> {
+    let (at, units, signalled) = milestone_parts(word);
+    if at == mark && units > 0 && !signalled {
+        Some(word | SIGNALLED)
+    } else {
+        None
+    }
+}
+
+/// The signal of the step of mark `mark` given back (its post refused): the word with its bit
+/// cleared, or `None` when the word moved on since.
+#[inline]
+pub(crate) const fn signal_given_back(word: u64, mark: u32) -> Option<u64> {
+    let (at, units, signalled) = milestone_parts(word);
+    if at == mark && units > 0 && signalled {
+        Some(word & !SIGNALLED)
+    } else {
+        None
+    }
+}
+
+/// One unit of the step of mark `mark` taken from word `word`: the new word, and whether it
+/// was the last; `None` for a unit of a step gone.
+#[inline]
+pub(crate) const fn unit_taken(word: u64, mark: u32) -> Option<(u64, bool)> {
+    let (at, units, _) = milestone_parts(word);
+    if at == mark && units > 0 {
+        Some((word - 1, units == 1))
+    } else {
+        None
+    }
+}
+
+/// The low half of a mark of 32 bits, as the end of a range carries it.
+const LOW_HALF: u32 = (1 << START_SHIFT) - 1;
+
+/// The mark of a step as the range of a task of a node carries it: its high and low halves.
+#[inline]
+pub(crate) const fn mark_as_range(mark: u32) -> (u32, u32) {
+    (mark >> START_SHIFT, mark & LOW_HALF)
+}
+
+/// The mark of a step from the range of a task of a node.
+#[inline]
+pub(crate) const fn mark_of_range(start: u32, end: u32) -> u32 {
+    (start << START_SHIFT) | (end & LOW_HALF)
+}
+
+/// The word of a milestone: the mark of the step it waits in (high half), whether a signal
+/// was taken in it, and its units left — moved by exchanges that check the mark, so that a
+/// signal of a step gone never counts and one step takes one signal (amendment 18 point 1).
+/// Over the atomics `A`: the hardware's in the engine, the model checker's in its model.
+pub(crate) struct MilestoneWord<A: Atomics = Hardware>(A::U64);
+
+impl<A: Atomics> MilestoneWord<A> {
+    /// A word armed for the step of mark `mark`.
+    pub(crate) fn new(mark: u32) -> Self {
+        Self(A::U64::new(armed_milestone(mark)))
+    }
+
+    /// Moves the word by `step`, in one exchange: what `step` gave, or `None` when it refuses
+    /// the word as it is.
+    #[inline]
+    fn advance<T>(&self, step: impl Fn(u64) -> Option<(u64, T)>) -> Option<T> {
+        let mut word = self.0.load(Ordering::Acquire);
+        loop {
+            let (next, given) = step(word)?;
+            match self
+                .0
+                .compare_exchange_weak(word, next, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return Some(given),
+                Err(now) => word = now,
+            }
+        }
+    }
+
+    /// Takes one unit of the step of mark `mark` — the readiness, or the signal: a unit of a
+    /// step gone is dropped. Whether it took the last one.
+    #[inline]
+    pub(crate) fn take_unit(&self, mark: u32) -> bool {
+        self.advance(|word| unit_taken(word, mark)).unwrap_or(false)
+    }
+
+    /// Takes the signal of the step of mark `mark`: whether it was taken.
+    #[inline]
+    fn take_signal(&self, mark: u32) -> bool {
+        self.advance(|word| signal_taken(word, mark).map(|next| (next, ())))
+            .is_some()
+    }
+
+    /// Gives back the signal of the step of mark `mark`, whose post was refused.
+    #[inline]
+    fn give_signal_back(&self, mark: u32) {
+        let _ = self.advance(|word| signal_given_back(word, mark).map(|next| (next, ())));
+    }
+
+    /// Arms the milestone for the step of mark `mark`: one exchange, ordered with every
+    /// exchange of a signal — no window where a signal of another step could count.
+    #[inline]
+    pub(crate) fn arm(&self, mark: u32) {
+        let _ = self.0.swap(armed_milestone(mark), Ordering::AcqRel);
+    }
+
+    /// The mark of its step, its units left, and whether a signal was taken.
+    #[cfg(test)]
+    pub(crate) fn parts(&self) -> (u32, u32, bool) {
+        milestone_parts(self.0.load(Ordering::Acquire))
+    }
+}
+
+/// A step opened at mark `mark`: every milestone of `milestones` armed for it first, then the
+/// mark published in `step_mark` — a signal of an earlier step never counts, and none finds a
+/// milestone half armed (amendment 18 point 1).
+pub(crate) fn open_step<'a, A: Atomics>(
+    milestones: impl Iterator<Item = &'a MilestoneWord<A>>,
+    step_mark: &A::U32,
+    mark: u32,
+) {
+    for milestone in milestones {
+        milestone.arm(mark);
+    }
+    step_mark.store(mark, Ordering::Release);
+}
+
+/// A signal of the host, taken for the step in flight: its mark, or `None` — no run in flight
+/// (`busy` clear), or the milestone does not wait for a signal in the step of the mark
+/// published. Counted in `signals` until it is played or given back (amendment 18 point 2).
+///
+/// The caller holds the cell of the body of the slot, shared, from before this call until
+/// its task is posted or the signal withdrawn: a release or an installation reads `signals`
+/// with the cell held exclusively (`hold_without_signals`), so it sees every signal that took
+/// the cell before it, and every later one finds the cell taken (amendment 19 point 3).
+#[inline]
+pub(crate) fn accept_signal<A: Atomics>(
+    signals: &A::U32,
+    busy: &A::Bool,
+    step_mark: &A::U32,
+    milestone: &MilestoneWord<A>,
+) -> Option<u32> {
+    signals.fetch_add(1, Ordering::AcqRel);
+    let mark = step_mark.load(Ordering::Acquire);
+    if busy.load(Ordering::Acquire) && milestone.take_signal(mark) {
+        Some(mark)
+    } else {
+        signals.fetch_sub(1, Ordering::AcqRel);
+        None
+    }
+}
+
+/// The cell of the body of a slot, taken by `hold` exclusively for a release or an
+/// installation, then the signals in flight read under it: the cell held, when none is in
+/// flight. A signal holds the cell, shared, from before it is counted until its task is posted
+/// (`accept_signal`): one that took the cell before gave it back counted — taking the cell
+/// acquires that — and a later one finds it taken. Read only before the cell is taken, a
+/// signal could come between the two, see the slot taken by a release as a run in flight, and
+/// post a task to a body given away, counted for ever (amendment 19 point 3).
+///
+/// The signals are read a first time before the cell is taken: a signal already counted is
+/// refused without touching the cell, so that a worker that plays it is not held off the cell
+/// for nothing (amendment 19 point 6). A worker that meets the cell taken all the same plays
+/// its task a moment later, never drops it.
+#[inline]
+pub(crate) fn hold_without_signals<A: Atomics, G>(
+    signals: &A::U32,
+    hold: impl FnOnce() -> Option<G>,
+) -> Option<G> {
+    if signals.load(Ordering::Acquire) != 0 {
+        return None;
+    }
+    let held = hold()?;
+    (signals.load(Ordering::Acquire) == 0).then_some(held)
+}
+
+/// Every milestone of `milestones` armed past the step published in `step_mark`, for a run
+/// that ended early or a body not run yet: a signal that reads that mark finds none waiting
+/// in it, and plays nothing out of a run (amendment 19 point 7).
+pub(crate) fn arm_past<'a, A: Atomics>(
+    milestones: impl Iterator<Item = &'a MilestoneWord<A>>,
+    step_mark: &A::U32,
+) {
+    let past = step_mark.load(Ordering::Acquire).wrapping_add(1);
+    for milestone in milestones {
+        milestone.arm(past);
+    }
+}
+
+/// A node that ended counts itself out of its step, then — unless it was the last — gives
+/// `release` the release of its successors: counted out first, so that whoever runs the node
+/// it releases finds every node before it counted (§3.7 point 4, amendment 12 point 1).
+/// Whether it was the last of its step, which ends the step. Over the atomics `A`: the
+/// hardware's in the engine, the model checker's in its model.
+#[inline]
+pub(crate) fn end_then_release<A: Atomics>(remaining: &A::U32, release: impl FnOnce()) -> bool {
+    if remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
+        return true;
+    }
+    release();
+    false
+}
+
+/// One predecessor of a node released: whether it was the last, which makes the node ready.
+#[inline]
+pub(crate) fn release_one<A: Atomics>(preds_left: &A::U32) -> bool {
+    preds_left.fetch_sub(1, Ordering::AcqRel) == 1
+}
+
+/// A step armed again with `nodes` nodes: set by an exchange, which acquires every count out of
+/// the step before it.
+#[inline]
+pub(crate) fn rearm_count<A: Atomics>(remaining: &A::U32, nodes: u32) {
+    let _ = remaining.swap(nodes, Ordering::AcqRel);
+}
+
+/// A signal of mark `mark` whose post was refused: given back, so that the next signal of the
+/// step is taken, and no longer counted.
+#[inline]
+pub(crate) fn withdraw_signal<A: Atomics>(
+    signals: &A::U32,
+    milestone: &MilestoneWord<A>,
+    mark: u32,
+) {
+    milestone.give_signal_back(mark);
+    signals.fetch_sub(1, Ordering::AcqRel);
+}
+
+/// A signal of mark `mark`, played by a worker: its unit taken (dropped for a step gone), then
+/// no longer counted — even without the word of its milestone (`None`: no state for its node).
+/// Whether it took the last unit of the milestone.
+#[inline]
+pub(crate) fn play_signal<A: Atomics>(
+    signals: &A::U32,
+    milestone: Option<&MilestoneWord<A>>,
+    mark: u32,
+) -> bool {
+    let last = milestone.is_some_and(|milestone| milestone.take_unit(mark));
+    signals.fetch_sub(1, Ordering::AcqRel);
+    last
+}
+
+/// What moves while a node runs: on its own line.
+pub(crate) struct NodeState {
+    /// The predecessors not ended yet in this step.
+    pub(crate) preds_left: AtomicU32,
+    /// The units of work left: blocks and children of a parallel node, 1 for an exclusive
+    /// node; none for a milestone, whose units are in its word.
+    pub(crate) units_left: AtomicU32,
+    /// The blocks of a batch of this run.
+    pub(crate) batch: AtomicU32,
+    /// The blocks and rows of this run, as its plan gave them (`u32::MAX`: rows unknown).
+    pub(crate) blocks: AtomicU32,
+    pub(crate) rows: AtomicU32,
+    /// A batch panicked in this step: the batches not begun are not taken.
+    pub(crate) panicked: AtomicBool,
+    /// Suspended after a panic (§3.24): its plan is nothing until it is resumed.
+    pub(crate) suspended: AtomicBool,
+    /// The mark of the step it panicked at, given by the owner of the input.
+    pub(crate) suspended_step: AtomicU64,
+    /// The cost learnt per row, in nanoseconds, as the bits of an `f64`; 0: not learnt.
+    pub(crate) cost_per_row: AtomicU64,
+    /// The batches that went past the budget of a batch, and the longest one.
+    pub(crate) overruns: AtomicU32,
+    pub(crate) longest_ns: AtomicU64,
+    /// The batches run in this run.
+    pub(crate) batches: AtomicU32,
+    /// The overruns of this run, for its report; `overruns` keeps the total.
+    pub(crate) overruns_run: AtomicU32,
+    /// The blocks of this run no batch has begun: a slow helper leaves the last ones to the
+    /// fast family (amendment 5 point 8).
+    pub(crate) unclaimed: AtomicU32,
+    /// What an exclusive node gave, applied at its last unit, once its children ended
+    /// (amendment 14 point 6): `OUTCOME_*`.
+    pub(crate) outcome: AtomicU8,
+    /// A milestone: the mark of the step it waits in (high half), whether a signal was taken
+    /// in it, and its units left — one word, moved by exchanges that check the mark, so that
+    /// a signal of a step gone never counts and one step takes one signal (amendment 18
+    /// point 1).
+    pub(crate) milestone: MilestoneWord,
+    /// The last batch of this node was given back to the fast family in this step: whoever
+    /// takes it again runs it (amendment 18 point 5).
+    pub(crate) handed_back: AtomicBool,
+    /// The number of its name in the table of names, given at its installation: how an
+    /// outcome kept in words names it (`NO_TEXT` before).
+    pub(crate) name: AtomicU32,
+    /// The node below it on the stack of the nodes ended whose successors wait to be released,
+    /// by the one participant that ended it: the stack lives in the nodes, reserved by the
+    /// compilation, and never grows (§3.7, point 2).
+    pub(crate) below: AtomicU32,
+}
+
+/// What an exclusive node gave (`ExclusiveOutcome`), kept in its state.
+pub(crate) const OUTCOME_CONTINUE: u8 = 0;
+/// `RepeatStep`.
+pub(crate) const OUTCOME_REPEAT: u8 = 1;
+/// `Finish`.
+pub(crate) const OUTCOME_FINISH: u8 = 2;
+/// `EndRun`.
+pub(crate) const OUTCOME_END: u8 = 3;
+
+impl NodeState {
+    fn new(preds: u32, units: u32) -> Self {
+        Self {
+            preds_left: AtomicU32::new(preds),
+            units_left: AtomicU32::new(units),
+            batch: AtomicU32::new(1),
+            blocks: AtomicU32::new(0),
+            rows: AtomicU32::new(u32::MAX),
+            panicked: AtomicBool::new(false),
+            suspended: AtomicBool::new(false),
+            suspended_step: AtomicU64::new(0),
+            cost_per_row: AtomicU64::new(0),
+            overruns: AtomicU32::new(0),
+            longest_ns: AtomicU64::new(0),
+            batches: AtomicU32::new(0),
+            overruns_run: AtomicU32::new(0),
+            unclaimed: AtomicU32::new(0),
+            outcome: AtomicU8::new(OUTCOME_CONTINUE),
+            milestone: MilestoneWord::new(0),
+            handed_back: AtomicBool::new(false),
+            name: AtomicU32::new(super::table::NO_TEXT),
+            below: AtomicU32::new(u32::MAX),
+        }
+    }
+}
+
+/// A compiled graph.
+pub(crate) struct GraphBody {
+    /// The nodes, by rank.
+    pub(crate) nodes: Box<[NodeBody]>,
+    /// Their counters, by rank.
+    pub(crate) state: Box<[CacheAligned<NodeState>]>,
+    /// Where the successors of each node start in `succs`; the last node is the virtual
+    /// source, whose successors are the roots: `nodes.len() + 2` offsets.
+    pub(crate) succ_start: Box<[u32]>,
+    /// The successors, by rank, in the order of their ranks.
+    pub(crate) succs: Box<[u32]>,
+    /// The final node: the only sink, when it is exclusive.
+    pub(crate) final_node: Option<u32>,
+    /// The nodes bound to each attached thread, by (place, band): what its inbox keeps.
+    pub(crate) bound: Box<[(usize, Band, u32)]>,
+    /// The milestones, by rank: armed for its step by each start of a run.
+    pub(crate) milestones: Box<[u32]>,
+}
+
+impl GraphBody {
+    /// A body of `nodes` in rank order with their successors.
+    pub(crate) fn new(
+        nodes: Vec<NodeBody>,
+        succ_start: Vec<u32>,
+        succs: Vec<u32>,
+        final_node: Option<u32>,
+        bound: Vec<(usize, Band, u32)>,
+    ) -> Self {
+        let state = nodes
+            .iter()
+            .map(|node| CacheAligned(NodeState::new(node.preds, starting_units(&node.task))))
+            .collect();
+        let milestones = (0_u32..)
+            .zip(nodes.iter())
+            .filter(|(_, node)| matches!(node.task, NodeTask::Milestone))
+            .map(|(rank, _)| rank)
+            .collect();
+        Self {
+            nodes: nodes.into_boxed_slice(),
+            state,
+            succ_start: succ_start.into_boxed_slice(),
+            succs: succs.into_boxed_slice(),
+            final_node,
+            bound: bound.into_boxed_slice(),
+            milestones,
+        }
+    }
+
+    /// The nodes.
+    #[inline]
+    pub(crate) fn len(&self) -> u32 {
+        u32::try_from(self.nodes.len()).unwrap_or(u32::MAX)
+    }
+
+    /// The place of the virtual source in the lists of successors.
+    #[inline]
+    pub(crate) fn source(&self) -> u32 {
+        self.len()
+    }
+
+    /// The successors of `node` (the virtual source included).
+    #[inline]
+    pub(crate) fn successors(&self, node: u32) -> &[u32] {
+        let at = node as usize;
+        let start = self.succ_start.get(at).copied().unwrap_or(0) as usize;
+        let end = self.succ_start.get(at + 1).copied().unwrap_or(0) as usize;
+        self.succs.get(start..end).unwrap_or(&[])
+    }
+
+    /// The words of its milestones, by rank.
+    #[inline]
+    pub(crate) fn milestone_words(&self) -> impl Iterator<Item = &MilestoneWord> {
+        self.milestones
+            .iter()
+            .filter_map(|&milestone| self.state.get(milestone as usize))
+            .map(|node| &node.milestone)
+    }
+
+    /// Sets the counters of `node` back to their starting value, for its next step.
+    #[inline]
+    pub(crate) fn reset(&self, node: u32) {
+        if let (Some(body), Some(state)) =
+            (self.nodes.get(node as usize), self.state.get(node as usize))
+        {
+            state.preds_left.store(body.preds, Ordering::Relaxed);
+            state
+                .units_left
+                .store(starting_units(&body.task), Ordering::Relaxed);
+            state.panicked.store(false, Ordering::Relaxed);
+            state.outcome.store(OUTCOME_CONTINUE, Ordering::Relaxed);
+            state.handed_back.store(false, Ordering::Relaxed);
+        }
+    }
+}
+
+/// The units of work a node waits for before it starts: an exclusive node, its one run; a
+/// parallel node, set by its plan; a milestone, none — its readiness and its signal are
+/// counted in its word.
+pub(crate) fn starting_units(task: &NodeTask) -> u32 {
+    match task {
+        NodeTask::Milestone => 0,
+        NodeTask::Exclusive(_) | NodeTask::Parallel(_) => 1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{mark_as_range, mark_of_range};
+
+    /// The mark of a step crosses the range of a task of a node and comes back whole, at every
+    /// width: past the low half, and at the last mark before it wraps (amendment 16 point 2).
+    #[test]
+    fn a_mark_comes_back_from_its_range() {
+        for mark in [
+            0,
+            1,
+            0xFFFF,
+            0x1_0000,
+            0x1_0001,
+            0x1234_5678,
+            0xFFFF_0000,
+            u32::MAX - 1,
+            u32::MAX,
+        ] {
+            let (start, end) = mark_as_range(mark);
+            assert_eq!(mark_of_range(start, end), mark, "{mark:#x}");
+        }
+    }
+}
