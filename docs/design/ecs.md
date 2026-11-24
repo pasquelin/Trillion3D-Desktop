@@ -5334,6 +5334,7 @@ statut et le bloc « Validation » ne changent pas.
 | 4 | une plage posée sur un champ flottant refuse un infini qu'elle ne contient pas ; une position dans le monde reste finie ; l'écriture par chemin et la sortie JSON refusent un infini (amendement 3) | §3.7 |
 | 5 | une valeur venue d'une scène garde ses infinis jusque dans le monde : `insert_reflected` vérifie les bornes en mode « infini gardé » (la plage s'applique, un infini hors plage est refusé) ; l'écriture par chemin et la sortie JSON gardent leur refus. La règle d'un infini face à une plage vit à un seul endroit, `Ranges::check_infinity` de `bounds.rs`, que le lecteur appelle ; `bounds.rs` et `crates/t3dd_ecs/src/registry/frozen.rs` (l'appel de l'insertion) entrent dans les fichiers d'`ecs-L2b` | §3.7, §14 |
 | 6 | `#[derive(Reflect)]` accepte `#[reflect(crate = "chemin")]` : le code produit nomme ce chemin au lieu de `::t3dd_reflect` ; les macros des commandes le passent (`t3dd_command::__macro_support`), et une crate qui déclare ses types d'arguments ne dépend que de `t3dd_command` (`commandes.md` amendement 20 point 2). Écrit par `ecs-L2b` | §3.14, §14 |
+| 7 | entrent au §4 `check_bounds_keeping_infinities(field, value)` (la vérification des bornes de l'insertion venue d'une scène) et son export dans `lib.rs` ; entrent dans les fichiers d'`ecs-L2b` `crates/t3dd_reflect/src/reader.rs`, `tests/reflection/allocation.rs`, `tests/reflection/refusals.rs` et `TypeDesc::same_type` de `desc.rs` (l'adresse et la forme comparées avant le nom) | §4, §14 |
 
 ## 16. Validation
 
