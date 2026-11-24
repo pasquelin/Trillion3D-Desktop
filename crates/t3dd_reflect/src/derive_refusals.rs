@@ -1,8 +1,15 @@
-//! The refusals of `#[derive(Reflect)]` at compile time (docs/design/ecs.md §14, lot L2):
-//! each an example of documentation that must not compile, in a module named after its
-//! test. Read only by the tests of the documentation (`cfg(doctest)`). They live here, and
-//! not in `t3dd_reflect_macros`, because they need the reflection, which that crate may not
-//! depend on: the reflection depends on it.
+//! The refusals of `#[derive(Reflect)]` at compile time (docs/design/ecs.md §14, lots L2
+//! and L2b): each an example of documentation that must not compile, in a module named after
+//! its test. Read only by the tests of the documentation (`cfg(doctest)`). They live here,
+//! and not in `t3dd_reflect_macros`, because they need the reflection, which that crate may
+//! not depend on: the reflection depends on it.
+//!
+//! A refusal of the syntax has no error code, so an example that does not compile proves
+//! its refusal only beside a twin that compiles: `refused_examples_have_twins` holds, in a
+//! module named after each refused example without a code, the same text with its one
+//! defect corrected. A refusal at compile time carries its code (`E0080`, a check of a
+//! constant), which proves it alone. The texts of the refusals are proven by the tests of
+//! `t3dd_reflect_macros`.
 
 /// A type that derives, as a crate that depends on `t3dd_reflect` alone writes it.
 ///
@@ -24,6 +31,201 @@
 /// assert!(RigidBody::starting().is_some());
 /// ```
 mod derived_type_compiles {}
+
+/// A field marked `untrusted`, `trusted` or `path` carries the very flag a descriptor written
+/// by hand sets with `FieldFlags` (docs/design/ecs.md, amendments 8 and 13), beside the flags
+/// of the other keys, on a field of a structure as on a field of a variant.
+///
+/// ```
+/// use t3dd_reflect::{FieldDesc, FieldFlags, Reflected};
+///
+/// #[derive(Default, t3dd_reflect::Reflect)]
+/// #[reflect(name = "demo.report")]
+/// struct Report {
+///     #[reflect(untrusted)]
+///     object_name: String,
+///     #[reflect(trusted, read_only)]
+///     code: String,
+///     #[reflect(path)]
+///     file: Option<String>,
+///     #[reflect(untrusted, path, saved = false)]
+///     given: Vec<String>,
+///     plain: String,
+/// }
+///
+/// #[derive(t3dd_reflect::Reflect)]
+/// #[reflect(name = "demo.source")]
+/// enum Source {
+///     Engine,
+///     File(#[reflect(path, trusted)] String),
+/// }
+///
+/// let by_hand = [
+///     FieldDesc::of::<String>("object_name").with_flags(FieldFlags::UNTRUSTED),
+///     FieldDesc::of::<String>("code")
+///         .with_flags(FieldFlags::READ_ONLY)
+///         .with_flags(FieldFlags::TRUSTED),
+///     FieldDesc::of::<Option<String>>("file").with_flags(FieldFlags::PATH),
+///     FieldDesc::of::<Vec<String>>("given")
+///         .with_flags(FieldFlags::UNTRUSTED.union(FieldFlags::PATH))
+///         .without_flags(FieldFlags::SAVED),
+///     FieldDesc::of::<String>("plain"),
+/// ];
+/// let derived = Report::TYPE_DESC.fields;
+/// assert_eq!(derived.len(), by_hand.len());
+/// for (derived, by_hand) in derived.iter().zip(&by_hand) {
+///     assert_eq!(derived.name, by_hand.name);
+///     assert_eq!(derived.flags, by_hand.flags, "{}", derived.name);
+/// }
+///
+/// let file = &Source::TYPE_DESC.variants[1].fields[0];
+/// let by_hand =
+///     FieldDesc::of::<String>("0").with_flags(FieldFlags::PATH.union(FieldFlags::TRUSTED));
+/// assert_eq!(file.flags, by_hand.flags);
+/// ```
+mod derived_flags_equal_handwritten {}
+
+/// The twins of the examples refused below without an error code, each in a module named
+/// after it: the same text, its one defect corrected. They compile. Only
+/// `type_with_parameter_refused` changes its type: without its parameter, its field takes a
+/// type.
+///
+/// ```
+/// mod color_field_without_space_refused {
+///     #[derive(t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.light")]
+///     struct Light {
+///         #[reflect(color_space = "linear_srgb", editor(display = "color"))]
+///         tint: [f32; 4],
+///     }
+/// }
+///
+/// mod pattern_outside_the_subset_refused {
+///     #[derive(t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.tag")]
+///     struct Tag {
+///         #[reflect(pattern = "^word")]
+///         text: String,
+///     }
+/// }
+///
+/// mod type_without_name_refused {
+///     #[derive(t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.level")]
+///     struct Level {
+///         value: u8,
+///     }
+/// }
+///
+/// mod field_name_twice_refused {
+///     #[derive(t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.twice")]
+///     struct Twice {
+///         count: u8,
+///         amount: u8,
+///     }
+/// }
+///
+/// mod former_name_of_another_field_refused {
+///     #[derive(t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.twice")]
+///     struct Twice {
+///         count: u8,
+///         #[reflect(alias("number"))]
+///         amount: u8,
+///     }
+/// }
+///
+/// mod variant_name_twice_refused {
+///     #[derive(t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.twice")]
+///     enum Twice {
+///         FooBar,
+///         Other,
+///     }
+/// }
+///
+/// mod skip_with_a_description_refused {
+///     #[derive(t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.cache")]
+///     struct Cache {
+///         #[reflect(skip)]
+///         hits: u32,
+///     }
+/// }
+///
+/// mod type_with_parameter_refused {
+///     #[derive(t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.boxed")]
+///     struct Boxed {
+///         value: u32,
+///     }
+/// }
+///
+/// mod text_both_untrusted_and_trusted_refused {
+///     #[derive(t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.report")]
+///     struct Report {
+///         #[reflect(untrusted)]
+///         object_name: String,
+///     }
+/// }
+///
+/// mod path_given_twice_refused {
+///     #[derive(t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.report")]
+///     struct Report {
+///         #[reflect(path)]
+///         file: String,
+///     }
+/// }
+///
+/// mod skip_with_a_mark_of_trust_refused {
+///     #[derive(t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.report")]
+///     struct Report {
+///         #[reflect(skip)]
+///         cache: String,
+///     }
+/// }
+///
+/// mod empty_path_of_the_reflection_refused {
+///     #[derive(t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.report", crate = "::t3dd_reflect")]
+///     struct Report {
+///         count: u32,
+///     }
+/// }
+/// ```
+mod refused_examples_have_twins {}
+
+/// A type derived through a crate that re-exports the reflection, which names it by
+/// `crate = "…"` (docs/design/ecs.md, amendment 18, point 6): it compiles through that
+/// path. That the code written never names `t3dd_reflect` is proven by the test
+/// `the_reflection_is_named_by_the_path_the_type_gives` of `t3dd_reflect_macros`, which reads
+/// the code itself; this example still derives with `t3dd_reflect` at hand.
+///
+/// ```
+/// mod support {
+///     pub mod reflect {
+///         pub use t3dd_reflect::*;
+///     }
+/// }
+///
+/// #[derive(Default, t3dd_reflect::Reflect)]
+/// #[reflect(name = "demo.report", crate = "crate::support::reflect")]
+/// struct Report {
+///     #[reflect(untrusted, length(0..=64))]
+///     name: String,
+/// }
+///
+/// fn main() {
+///     use t3dd_reflect::{FieldFlags, Reflected};
+///     assert_eq!(Report::TYPE_DESC.stable_name, "demo.report");
+///     assert!(Report::TYPE_DESC.fields[0].flags.contains(FieldFlags::UNTRUSTED));
+/// }
+/// ```
+mod derived_through_a_reexport {}
 
 mod timecode_field_without_format_refused {
     //! A field of a time code that does not say where its format comes from
@@ -346,6 +548,57 @@ mod type_with_parameter_refused {
     //! #[reflect(name = "demo.boxed")]
     //! struct Boxed<T> {
     //!     value: T,
+    //! }
+    //! ```
+}
+
+mod text_both_untrusted_and_trusted_refused {
+    //! A text said to come both from outside the engine and from the engine itself:
+    //!
+    //! ```compile_fail
+    //! #[derive(t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.report")]
+    //! struct Report {
+    //!     #[reflect(untrusted, trusted)]
+    //!     object_name: String,
+    //! }
+    //! ```
+}
+
+mod path_given_twice_refused {
+    //! The mark of a path given twice:
+    //!
+    //! ```compile_fail
+    //! #[derive(t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.report")]
+    //! struct Report {
+    //!     #[reflect(path, path)]
+    //!     file: String,
+    //! }
+    //! ```
+}
+
+mod skip_with_a_mark_of_trust_refused {
+    //! A skipped field marked as a text of a client:
+    //!
+    //! ```compile_fail
+    //! #[derive(t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.report")]
+    //! struct Report {
+    //!     #[reflect(skip, untrusted)]
+    //!     cache: String,
+    //! }
+    //! ```
+}
+
+mod empty_path_of_the_reflection_refused {
+    //! An empty path to the reflection:
+    //!
+    //! ```compile_fail
+    //! #[derive(t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.report", crate = "")]
+    //! struct Report {
+    //!     count: u32,
     //! }
     //! ```
 }

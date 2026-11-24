@@ -202,7 +202,7 @@ fn write_field(out: &mut dyn Write, field: &FieldDesc) -> fmt::Result {
     }
     out.write_str(",\"flags\":[")?;
     let mut first = true;
-    for (flag, word) in FLAG_WORDS {
+    for (flag, word) in FieldFlags::WORDS {
         if field.flags.contains(flag) {
             if !first {
                 out.write_char(',')?;
@@ -230,15 +230,6 @@ fn write_field(out: &mut dyn Write, field: &FieldDesc) -> fmt::Result {
     )?;
     out.write_char('}')
 }
-
-/// The flags of a field and their words, in the order they are written.
-const FLAG_WORDS: [(FieldFlags, &str); 5] = [
-    (FieldFlags::SAVED, "saved"),
-    (FieldFlags::REPLICATED, "replicated"),
-    (FieldFlags::READ_ONLY, "read_only"),
-    (FieldFlags::ENTITY_REF, "entity_ref"),
-    (FieldFlags::WORLD_POSITION, "world_position"),
-];
 
 /// The word of a shape.
 fn type_kind_label(kind: TypeKind) -> &'static str {
@@ -428,6 +419,35 @@ mod tests {
             },
         )?;
         assert_eq!(text, "{\"min\":null,\"max\":1000.0}");
+        Ok(())
+    }
+
+    #[test]
+    fn every_flag_is_written_by_its_word() -> fmt::Result {
+        let words = |flags: FieldFlags| -> Result<String, fmt::Error> {
+            let mut text = String::new();
+            write_field(
+                &mut text,
+                &FieldDesc::of::<String>("file").with_flags(flags),
+            )?;
+            Ok(text)
+        };
+        // A field is saved unless said otherwise: each flag after it, in the order of
+        // `FieldFlags::WORDS`.
+        for (flag, word) in FieldFlags::WORDS {
+            let text = words(flag)?;
+            let expected = if flag == FieldFlags::SAVED {
+                String::from("\"flags\":[\"saved\"]")
+            } else {
+                format!("\"flags\":[\"saved\",\"{word}\"]")
+            };
+            assert!(text.contains(&expected), "{text}");
+        }
+        let text = words(FieldFlags::UNTRUSTED.union(FieldFlags::PATH))?;
+        assert!(
+            text.contains("\"flags\":[\"saved\",\"untrusted\",\"path\"]"),
+            "{text}"
+        );
         Ok(())
     }
 
