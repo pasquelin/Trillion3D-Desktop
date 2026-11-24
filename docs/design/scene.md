@@ -3843,6 +3843,7 @@ crate partagée, et la règle 7 de `prep-scene-formats` l'a retenue. Rien d'autr
 | 8 | l'annulation d'un objet ajouté le remet à sa place avec une clé faite pour elle, puis lui rend sa clé d'origine sans contrôle (`restore_order_keys`) : une clé mal écrite dans le fichier ne fait jamais échouer l'annulation | §3.9 |
 | 9 | (DEC-080) `release` reprend l'identité que `visit` vient de calculer (aucun hachage refait aux profondeurs 0 et finale) ; un document retient une fois par résolution s'il a des racines en attente, et ses portées sautent le parcours sinon ; la migration du bloc vide de `migrated_field` se garde par (type, version de départ, version d'arrivée) | §3.9, §10 |
 | 10 | `set_written_parent` rend ses propres erreurs (`Stale` pour un objet qui n'est plus une racine ; `scene.parent_held_by_document` pour un parent tenu par le document), jamais `scene.order_anchor_invalid` | §4, §9 |
+| 11 | ce que les corrections du tour 2 ont précisé : réglage `scene.composition.decoded_keep_ratio` (entier, défaut 1, de 1 à 16 ; déclaré par L7, lu par `ResolveLimits::decoded_keep_ratio`) ; `Resolution::added()` rend des identités ; lectures neuves `Resolution::decoded_reads`, `decoded_kept` (compteurs lus par les tests) et `override_at` ; `DetachPlan::dropped_orphans` ; la clé de la réserve écrit chaque texte précédé de sa longueur, et une lecture qui échoue n'y garde rien | §4, §9 |
 
 ## 16. Validation
 
