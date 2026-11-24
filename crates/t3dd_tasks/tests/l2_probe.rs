@@ -349,7 +349,7 @@ fn a_measure_of_no_length_ends_at_once_and_leaves_no_worker_idle() {
 }
 
 /// A provider of threads whose workers of service start late, as a loaded machine keeps a
-/// thread of a low class off the cores (review 2 of L3, point 14): kept off until the test
+/// thread of a low class off the cores (amendment 17 point 1): kept off until the test
 /// lets them go.
 struct LateService(Arc<KeptOff>);
 

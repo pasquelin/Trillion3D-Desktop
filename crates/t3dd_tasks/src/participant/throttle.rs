@@ -142,7 +142,7 @@ fn epoch_running<A: Atomics>(running_epoch: &A::U64) -> Option<u64> {
 /// The epoch of the measure a worker may close, if one runs and the start does not read it:
 /// the epoch first, then whether the start reads it — the start says it reads before it
 /// publishes the measure, so whoever sees the measure sees that too, and a worker late on the
-/// window never closes the measure the start reads (review 3 of L3, point 7). Over the atomics
+/// window never closes the measure the start reads (amendment 17 point 1). Over the atomics
 /// `A`: the hardware's in the engine, the model checker's in its model.
 #[inline]
 pub(crate) fn epoch_to_close<A: Atomics>(
@@ -203,7 +203,7 @@ pub(crate) struct LevelMeasure {
     cut: AtomicBool,
     /// The starting thread waits for the measure and reads it itself: no worker closes it
     /// then — a worker of a low class, kept off the cores by a loaded machine, would hold the
-    /// start for as long while it reads (review 2 of L3, point 14).
+    /// start for as long while it reads (amendment 17 point 1).
     start_reads: AtomicBool,
     /// The measures cut, and when the last one cut ended (`Nanos`, 0 for none): written
     /// without a lock, a cut measure being closed while a frame is in flight.
@@ -669,7 +669,7 @@ impl Throttle {
     }
 
     /// The starting thread waits for the measure to close, and closes and reads it itself
-    /// (review 2 of L3, point 14): at its deadline once every participant that took a place
+    /// (amendment 17 point 1): at its deadline once every participant that took a place
     /// finished, and one window later at the latest — a participant kept off the cores by a
     /// loaded machine is not waited for longer; what it measured, still held, is left out.
     pub(crate) fn wait_measure(&self, shared: &Shared) {
@@ -1075,8 +1075,8 @@ mod measure_tests {
     }
 
     /// The start reads the measure itself: a worker that would close it — and could then be
-    /// kept off the cores, mid-reading, by a loaded machine — leaves it alone (review 2 of L3,
-    /// point 14).
+    /// kept off the cores, mid-reading, by a loaded machine — leaves it alone (amendment 17
+    /// point 1).
     #[test]
     fn while_the_start_reads_no_worker_closes_the_measure() -> Result<(), TaskError> {
         let scheduler = two_levels(NanoDuration(5_000_000))?;

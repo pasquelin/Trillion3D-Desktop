@@ -331,12 +331,16 @@ pub(crate) struct GraphRuntime {
     /// The slots of the first segment; each next one is twice the size of the one before.
     initial: u32,
     book: Mutex<SlotBook>,
-    ports: Box<[PortCell]>,
+    pub(super) ports: Box<[PortCell]>,
     /// Moved by each installation.
     install_epoch: CacheAligned<AtomicU64>,
     /// Per place of participant: the installation its cache was clean of, at its last rest.
     announced: Box<[CacheAligned<AtomicU64>]>,
     retired: BoundedQueue<Retired>,
+    /// The places of `retired` taken: reserved before a body is replaced, given back when it
+    /// is freed — so that a body retired always finds its place, and the task of retirement,
+    /// which takes one out and may put it back, always finds room.
+    retired_taken: AtomicU32,
     /// A task of retirement is posted and has not run yet.
     retire_posted: AtomicBool,
     /// Per place of participant and band: the places of its inbox kept for bound nodes.
@@ -400,6 +404,7 @@ impl GraphRuntime {
                 .map(|_| CacheAligned(AtomicU64::new(0)))
                 .collect(),
             retired: BoundedQueue::new(retired),
+            retired_taken: AtomicU32::new(0),
             retire_posted: AtomicBool::new(false),
             kept_inbox: (0..places * Band::COUNT)
                 .map(|_| AtomicU32::new(0))
@@ -506,6 +511,13 @@ impl GraphRuntime {
             state.run.busy.store(false, Ordering::Release);
             return Err(GraphError::Busy);
         };
+        // A body given away goes to the retired ones: a place there first, never a body
+        // dropped while a participant may hold it (amendment 20 point 6).
+        if cell.is_some() && !self.reserve_retirement() {
+            drop(cell);
+            state.run.busy.store(false, Ordering::Release);
+            return Err(GraphError::RetiredFull);
+        }
         let old = cell.take();
         drop(cell);
         state.version.fetch_add(1, Ordering::AcqRel);
@@ -534,6 +546,16 @@ impl GraphRuntime {
             Ok(state) => state,
             Err(error) => return Err((error, body)),
         };
+        // The names of its nodes kept by the table of names, off the frame and before the cell
+        // is taken, which stays held only for the swap: an outcome names its node by that
+        // number (amendment 18 point 3, amendment 20 point 3).
+        for (node, node_state) in body.nodes.iter().zip(body.state.iter()) {
+            if node_state.name.load(Ordering::Relaxed) == NO_TEXT
+                && let Ok(name) = t3dd_collections::intern(node.name)
+            {
+                node_state.name.store(name.raw(), Ordering::Relaxed);
+            }
+        }
         // A run in flight, or a signal of a milestone still to be played, read with the cell
         // held: it would read the new body (amendment 18 point 2, amendment 19 point 3).
         if state.run.busy.load(Ordering::Acquire) {
@@ -544,17 +566,22 @@ impl GraphRuntime {
         }) else {
             return Err((GraphError::Busy, body));
         };
-        if !self.keep_inbox(shared, &body, cell.as_deref()) {
-            return Err((GraphError::InboxTooSmall, body));
+        // A run started between the first reading and the cell taken: never a body replaced
+        // in the middle of a run (amendment 20 point 3).
+        if state.run.busy.load(Ordering::Acquire) {
+            return Err((GraphError::Busy, body));
         }
-        // The names of its nodes kept by the table of names, off the frame: an outcome names
-        // its node by that number (amendment 18 point 3).
-        for (node, node_state) in body.nodes.iter().zip(body.state.iter()) {
-            if node_state.name.load(Ordering::Relaxed) == NO_TEXT
-                && let Ok(name) = t3dd_collections::intern(node.name)
-            {
-                node_state.name.store(name.raw(), Ordering::Relaxed);
+        // The body replaced goes to the retired ones: a place there first, never a body
+        // dropped while a participant may hold it (amendment 20 point 6).
+        let replaces = cell.is_some();
+        if replaces && !self.reserve_retirement() {
+            return Err((GraphError::RetiredFull, body));
+        }
+        if !self.keep_inbox(shared, &body, cell.as_deref()) {
+            if replaces {
+                self.retired_taken.fetch_sub(1, Ordering::AcqRel);
             }
+            return Err((GraphError::InboxTooSmall, body));
         }
         // Its milestones armed past the mark of the slot: none takes a signal before a run of
         // it opens a step (amendment 19 point 7).
@@ -622,14 +649,25 @@ impl GraphRuntime {
         }
     }
 
-    /// Retires `old`: kept until every participant's cache is clean of it. Full — more
-    /// replacements in flight than `task.graphs.limit` — it is dropped here, off the run of
-    /// any participant that holds it, since the installer is never one that runs it.
+    /// Reserves a place in the list of the retired bodies: whether one was free — never more
+    /// than its size, `task.graphs.limit` at start, taken at once.
+    fn reserve_retirement(&self) -> bool {
+        let places = u32::try_from(self.retired.capacity()).unwrap_or(u32::MAX);
+        self.retired_taken
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |taken| {
+                (taken < places).then_some(taken + 1)
+            })
+            .is_ok()
+    }
+
+    /// Retires `old`, in the place reserved for it (`reserve_retirement`): kept until every
+    /// participant's cache is clean of it, then freed by a task of service — the last
+    /// reference is never a participant's.
     fn retire(&self, shared: &Shared, old: Arc<GraphBody>) {
         let epoch = self.install_epoch.fetch_add(1, Ordering::AcqRel) + 1;
-        if let Err(back) = self.retired.push(Retired { epoch, body: old }) {
-            drop(back);
-        }
+        // Never refused: every body in the list holds a place reserved, and no more places are
+        // reserved than the list has.
+        let _kept = self.retired.push(Retired { epoch, body: old });
         self.post_retirement(shared, None);
     }
 
@@ -756,10 +794,12 @@ impl GraphRuntime {
             };
             if retired.epoch <= clean {
                 // Every cache is clean of it: this is the last reference, here, in a task of
-                // service.
+                // service; its place is free again.
                 drop(retired.body);
-            } else if let Err(back) = self.retired.push(retired) {
-                drop(back);
+                self.retired_taken.fetch_sub(1, Ordering::AcqRel);
+            } else {
+                // Put back in the place it just left, still reserved for it: never refused.
+                let _kept = self.retired.push(retired);
             }
         }
         if self.retired.is_empty() {
@@ -857,8 +897,13 @@ impl GraphRuntime {
         &self,
         port: Arc<dyn CompletionPort>,
     ) -> Result<PortId, GraphError> {
+        // A place seen free in a shared reading, then taken exclusively and seen free again:
+        // a place in use is never taken, even for an instant, from the run that ends through
+        // it (amendment 20 point 1).
         for (at, cell) in self.ports.iter().enumerate() {
-            if let Ok(mut place) = cell.try_borrow_mut()
+            let free = cell.try_borrow().is_ok_and(|place| place.is_none());
+            if free
+                && let Ok(mut place) = cell.try_borrow_mut()
                 && place.is_none()
             {
                 *place = Some(port);
@@ -880,18 +925,24 @@ impl GraphRuntime {
 
     /// Whether `port` is registered.
     pub(crate) fn has_port(&self, port: PortId) -> bool {
-        self.ports
-            .get(usize::from(port.0))
-            .and_then(|cell| cell.try_borrow().ok())
+        self.port(u32::from(port.0))
             .is_some_and(|place| place.is_some())
     }
 
-    /// The port of place `at`, lent for one call.
+    /// The port of place `at`, lent for one call. Held an instant by a registration or an
+    /// unregistration, its cell is read again: a port registered is never taken for one
+    /// absent, and the input of a run is never dropped for it (amendment 20 point 1).
     pub(crate) fn port(
         &self,
         at: u32,
     ) -> Option<atomic_refcell::AtomicRef<'_, Option<Arc<dyn CompletionPort>>>> {
-        self.ports.get(at as usize)?.try_borrow().ok()
+        let cell = self.ports.get(at as usize)?;
+        loop {
+            if let Ok(place) = cell.try_borrow() {
+                return Some(place);
+            }
+            core::hint::spin_loop();
+        }
     }
 
     /// Every slot handed out, for a reading off the frame.
@@ -927,7 +978,7 @@ pub(crate) struct BodyCache {
 /// timed ones.
 pub(crate) struct GraphCache {
     pub(crate) bodies: BodyCache,
-    pub(crate) spill: Vec<crate::graph::GraphTask>,
+    pub(crate) spill: Vec<crate::graph::GraphWork>,
     pub(crate) spill_high: usize,
     pub(crate) sampler: u32,
 }

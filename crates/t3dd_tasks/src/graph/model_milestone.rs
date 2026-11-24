@@ -135,8 +135,9 @@ impl Protocol for Engine {
         play_signal(&self.run.signals, Some(&self.milestone), mark)
     }
 
-    fn end(&self, mark: u32) {
-        self.milestone.arm(mark + 1);
+    /// As `end_node` does: armed past the step published.
+    fn end(&self, _: u32) {
+        arm_past(core::iter::once(&self.milestone), &self.run.step_mark);
     }
 
     fn start(&self, mark: u32) {

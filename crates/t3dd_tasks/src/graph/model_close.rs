@@ -18,7 +18,7 @@
 //! parity, a writer that gives up when a reader of the run before the one before holds its
 //! place — loses it.
 //!
-//! The start reads the measure it launches (review 3 of L3, point 7): it says so, then
+//! The start reads the measure it launches (amendment 17 point 1): it says so, then
 //! publishes the measure; a worker reads the measure, then whether the start reads it, and
 //! never closes it then. Read in the other order (before), a worker may close it under the
 //! start.

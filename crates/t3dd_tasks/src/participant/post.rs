@@ -191,7 +191,7 @@ pub(crate) fn route(
                 // Spread over the sleepers: by the slot of the reserve, or of the graph.
                 Poster::Outside => task
                     .pool_slot()
-                    .or_else(|| task.graph_task().map(|graph| graph.slot()))
+                    .or_else(|| task.graph_work().map(|graph| graph.slot()))
                     .map_or(0, |slot| slot as usize),
             };
             notify_shelf(shared, shelf, start, false);

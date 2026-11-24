@@ -645,7 +645,7 @@ impl Scheduler {
         let shared = &self.shared;
         // The workers of frame only: they calibrate the spinning. A worker of service joins
         // the measure if it comes in time; the start never waits for a low class that a
-        // loaded machine keeps off the cores (review 2 of L3, point 14).
+        // loaded machine keeps off the cores (amendment 17 point 1).
         // Their places are taken before their threads are made: read once, here.
         let workers: Vec<usize> = (0..shared.worker_places)
             .filter(|place| shared.slots[*place].occupant() != Occupant::Free)
@@ -685,7 +685,7 @@ impl Scheduler {
             let wanted = level_ratio_participants(&lock(&shared.topology)).count;
             let joining = u32::try_from(workers.len() + 1).unwrap_or(u32::MAX);
             // This thread reads the measure itself: never a worker of a low class kept off the
-            // cores of a loaded machine, which would hold the start (review 2 of L3, point 14).
+            // cores of a loaded machine, which would hold the start (amendment 17 point 1).
             shared.throttle.start_reads(true);
             if shared.throttle.launch_measure(shared, wanted.min(joining))
                 && let Some(epoch) = shared.throttle.measure_epoch()

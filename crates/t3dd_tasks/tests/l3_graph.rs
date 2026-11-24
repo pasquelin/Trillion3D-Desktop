@@ -3018,6 +3018,78 @@ fn a_long_cycle_is_named_at_once() {
     });
 }
 
+/// A port of end that counts the inputs that came back.
+struct CountsInputs(Arc<AtomicU64>);
+
+impl t3dd_tasks::CompletionPort for CountsInputs {
+    fn finish(&self, _: Box<dyn t3dd_tasks::RunInput>, _: &t3dd_tasks::RunReport, _: RunOutcome) {
+        self.0.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+/// The runs a test of the ports plays while another thread registers ports.
+const PORT_RUNS: u64 = 300;
+
+#[test]
+fn ports_registered_meanwhile_never_take_an_input() {
+    within(|| {
+        let mut harness = Harness::new(&config(2), &one_level(4));
+        let slot = harness.install(GraphSpec {
+            nodes: vec![par("work", 4, |_, _| {})],
+        });
+        let back = counter();
+        let port = match harness
+            .scheduler
+            .register_port(Arc::new(CountsInputs(Arc::clone(&back))))
+        {
+            Ok(port) => port,
+            Err(error) => panic!("{error}"),
+        };
+        let scheduler = &harness.scheduler;
+        let me = &mut harness.me;
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            // Another thread registers and unregisters ports without end: its search passes
+            // the place of the port the runs end through (amendment 20 point 1).
+            scope.spawn(|| {
+                while !done.load(Ordering::Acquire) {
+                    if let Ok(other) = scheduler.register_port(Arc::new(CountsInputs(counter()))) {
+                        let _ = scheduler.unregister_port(other);
+                    }
+                }
+            });
+            // The registrations stop with the runs, failed or not.
+            let _stop = Stops(&done);
+            for run in 0..PORT_RUNS {
+                let ticket = match me.run_graph_owned(
+                    slot,
+                    Band::Frame,
+                    VersionBase(0),
+                    Box::new(Track::default()),
+                    port,
+                ) {
+                    Ok(ticket) => ticket,
+                    Err(refused) => panic!("run {run} refused: {}", refused.error),
+                };
+                assert_eq!(ended(me, ticket), Some(RunOutcome::Done));
+                assert!(
+                    until(|| back.load(Ordering::Acquire) > run),
+                    "the input of run {run} never came back"
+                );
+            }
+        });
+    });
+}
+
+/// Sets its flag when dropped: a thread told to stop, even by a panic.
+struct Stops<'a>(&'a AtomicBool);
+
+impl Drop for Stops<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
 #[test]
 fn a_signal_still_to_play_keeps_a_new_graph_out() {
     within(|| {

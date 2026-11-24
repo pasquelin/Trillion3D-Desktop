@@ -164,7 +164,7 @@ pub(crate) fn run_found(
     if let Some(pooled) = found.task.pool_slot() {
         let scratch = arena.lend();
         run_pooled(shared, place, found.band, &scratch, pooled, None);
-    } else if let Some(task) = found.task.graph_task() {
+    } else if let Some(task) = found.task.graph_work() {
         let scratch = arena.lend();
         crate::graph::run_task(shared, place, &scratch, &mut stage.graphs, task, found.band);
     }

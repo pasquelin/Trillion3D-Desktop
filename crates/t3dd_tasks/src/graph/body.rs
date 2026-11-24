@@ -11,7 +11,7 @@ use t3dd_base::ModuleName;
 use super::spec::NodeOrigin;
 use super::spec::{AccessSet, Determinism, ExclusiveTask, FrameTask, GpuVariantId, ModulePresence};
 use crate::atomics::{AtomicWord, Atomics, CountingWord, Hardware};
-use crate::queue::Band;
+use crate::queue::{Band, HALF_WORD, START_SHIFT};
 
 /// What a node runs.
 pub(crate) enum NodeTask {
@@ -54,7 +54,7 @@ const UNITS: u64 = SIGNALLED - 1;
 /// given back and dropped in one exchange that checks the mark (amendment 18 point 1).
 #[inline]
 pub(crate) const fn armed_milestone(mark: u32) -> u64 {
-    ((mark as u64) << 32) | MILESTONE_UNITS as u64
+    ((mark as u64) << HALF_WORD) | MILESTONE_UNITS as u64
 }
 
 /// The mark of the step, the units left, and whether a signal was taken, of a word of a
@@ -62,7 +62,7 @@ pub(crate) const fn armed_milestone(mark: u32) -> u64 {
 #[inline]
 pub(crate) const fn milestone_parts(word: u64) -> (u32, u32, bool) {
     (
-        (word >> 32) as u32,
+        (word >> HALF_WORD) as u32,
         (word & UNITS) as u32,
         word & SIGNALLED != 0,
     )
@@ -104,16 +104,19 @@ pub(crate) const fn unit_taken(word: u64, mark: u32) -> Option<(u64, bool)> {
     }
 }
 
+/// The low half of a mark of 32 bits, as the end of a range carries it.
+const LOW_HALF: u32 = (1 << START_SHIFT) - 1;
+
 /// The mark of a step as the range of a task of a node carries it: its high and low halves.
 #[inline]
 pub(crate) const fn mark_as_range(mark: u32) -> (u32, u32) {
-    (mark >> 16, mark & 0xFFFF)
+    (mark >> START_SHIFT, mark & LOW_HALF)
 }
 
 /// The mark of a step from the range of a task of a node.
 #[inline]
 pub(crate) const fn mark_of_range(start: u32, end: u32) -> u32 {
-    (start << 16) | (end & 0xFFFF)
+    (start << START_SHIFT) | (end & LOW_HALF)
 }
 
 /// The word of a milestone: the mark of the step it waits in (high half), whether a signal
@@ -253,6 +256,33 @@ pub(crate) fn arm_past<'a, A: Atomics>(
     for milestone in milestones {
         milestone.arm(past);
     }
+}
+
+/// A node that ended counts itself out of its step, then — unless it was the last — gives
+/// `release` the release of its successors: counted out first, so that whoever runs the node
+/// it releases finds every node before it counted (§3.7 point 4, amendment 12 point 1).
+/// Whether it was the last of its step, which ends the step. Over the atomics `A`: the
+/// hardware's in the engine, the model checker's in its model.
+#[inline]
+pub(crate) fn end_then_release<A: Atomics>(remaining: &A::U32, release: impl FnOnce()) -> bool {
+    if remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
+        return true;
+    }
+    release();
+    false
+}
+
+/// One predecessor of a node released: whether it was the last, which makes the node ready.
+#[inline]
+pub(crate) fn release_one<A: Atomics>(preds_left: &A::U32) -> bool {
+    preds_left.fetch_sub(1, Ordering::AcqRel) == 1
+}
+
+/// A step armed again with `nodes` nodes: set by an exchange, which acquires every count out of
+/// the step before it.
+#[inline]
+pub(crate) fn rearm_count<A: Atomics>(remaining: &A::U32, nodes: u32) {
+    let _ = remaining.swap(nodes, Ordering::AcqRel);
 }
 
 /// A signal of mark `mark` whose post was refused: given back, so that the next signal of the
@@ -476,7 +506,7 @@ mod tests {
     use super::{mark_as_range, mark_of_range};
 
     /// The mark of a step crosses the range of a task of a node and comes back whole, at every
-    /// width: past the low half, and at the last mark before it wraps (amendment 18 point 9).
+    /// width: past the low half, and at the last mark before it wraps (amendment 16 point 2).
     #[test]
     fn a_mark_comes_back_from_its_range() {
         for mark in [

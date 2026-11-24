@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use t3dd_base::ModuleName;
 
-use super::GraphTask;
+use super::GraphWork;
 use super::body::{NodeTask, accept_signal, mark_as_range, withdraw_signal};
 use super::compile::{BoundGraph, CompiledGraph, compile};
 use super::error::GraphError;
@@ -174,7 +174,7 @@ impl Scheduler {
             return Err(GraphError::MilestoneRefused);
         };
         let (start, end) = mark_as_range(mark);
-        let word = TaskRef::graph(GraphTask::Node {
+        let word = TaskRef::graph(GraphWork::Node {
             slot: milestone.slot.index,
             node: milestone.node.0,
             start,
@@ -314,7 +314,7 @@ pub(crate) fn spawn_child(
             return Err(TaskError::PoolFull);
         }
     };
-    let word = TaskRef::graph(GraphTask::Child {
+    let word = TaskRef::graph(GraphWork::Child {
         slot,
         node,
         pooled: posted.slot,

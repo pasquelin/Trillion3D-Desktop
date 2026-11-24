@@ -13,7 +13,9 @@ pub mod codes {
     use t3dd_base::ErrorCode;
 
     t3dd_base::error_code!(
-        /// A run of this graph is in flight, or the slot is taken: a fault named, never a wait.
+        /// The slot is busy: a run of this graph is in flight, its body is read at this
+        /// instant, or a signal of a milestone is still to be played — a fault named, never a
+        /// wait.
         pub GRAPH_BUSY = "task.graph_busy"
     );
     t3dd_base::error_code!(
@@ -90,9 +92,10 @@ pub mod codes {
         pub BOUND_THREAD_GONE = "task.bound_thread_gone"
     );
     t3dd_base::error_code!(
-        /// A node whose binding is empty met by a run: a graph not bound is never installed,
-        /// so this names a fault of the engine, never a wait.
-        pub NODE_UNBOUND = "task.node_unbound"
+        /// The list of the bodies replaced and not freed yet is full (`task.graphs.limit`):
+        /// the installation or the release is refused rather than drop a body a participant
+        /// may still hold.
+        pub GRAPH_RETIRED_FULL = "task.graph_retired_full"
     );
     t3dd_base::error_code!(
         /// An output ranged by block has fewer cases than a round asks: whoever holds it in
@@ -126,7 +129,7 @@ pub mod codes {
         &NODE_PANICKED,
         &SYSTEM_NOT_SUSPENDED,
         &BOUND_THREAD_GONE,
-        &NODE_UNBOUND,
+        &GRAPH_RETIRED_FULL,
         &OUTPUT_NEEDS_GROWTH,
         &MILESTONE_REFUSED,
     ];
@@ -176,6 +179,8 @@ pub enum GraphError {
     SystemNotSuspended,
     /// `task.milestone_refused`: no run in flight, or a signal already in this step.
     MilestoneRefused,
+    /// `task.graph_retired_full`.
+    RetiredFull,
     /// An error of the core of the scheduler (a queue full, the stop).
     Task(TaskError),
 }
@@ -196,6 +201,7 @@ impl HasErrorCode for GraphError {
             Self::GpuVariantOnDeterministicNode { .. } => codes::GPU_VARIANT_ON_DETERMINISTIC_NODE,
             Self::SystemNotSuspended => codes::SYSTEM_NOT_SUSPENDED,
             Self::MilestoneRefused => codes::MILESTONE_REFUSED,
+            Self::RetiredFull => codes::GRAPH_RETIRED_FULL,
             Self::Task(error) => error.code(),
         }
     }
@@ -205,7 +211,7 @@ impl fmt::Display for GraphError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Busy => f.write_str(
-                "a run of this graph is in flight: a graph runs once at a time, and is replaced only between two runs",
+                "the slot of this graph is busy: a run of it is in flight, its body is read at this instant, or a signal of a milestone is still to be played; a graph runs once at a time and is replaced only between two runs — retry",
             ),
             Self::Cycle { node } => write!(f, "the constraints of order make a cycle through `{node}`"),
             Self::BandInversion { node, depends_on } => write!(
@@ -237,6 +243,9 @@ impl fmt::Display for GraphError {
             Self::SystemNotSuspended => f.write_str("this system is not suspended"),
             Self::MilestoneRefused => f.write_str(
                 "this milestone is signalled with no run of its graph in flight, or a second time in this step",
+            ),
+            Self::RetiredFull => f.write_str(
+                "too many bodies replaced are not freed yet (`task.graphs.limit`): retry once the participants rested",
             ),
             Self::Task(error) => fmt::Display::fmt(error, f),
         }

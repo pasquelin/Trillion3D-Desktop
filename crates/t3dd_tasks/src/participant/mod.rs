@@ -504,7 +504,7 @@ pub(crate) struct Shared {
     pub(crate) plan: Mutex<WorkerPlan>,
     /// The workers of frame that took their place and wait at the gate: what the start waits
     /// for — never a worker of a low class, which a loaded machine may keep off the cores for
-    /// long (review 2 of L3, point 14).
+    /// long (amendment 17 point 1).
     pub(crate) ready: AtomicU32,
     /// The two workers of the calibration of the spinning: pinger plus one in the high
     /// half, ponger plus one in the low half; 0 when none.

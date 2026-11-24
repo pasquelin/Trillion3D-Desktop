@@ -1,7 +1,9 @@
 //! A model of the end of a node (§3.7, point 4; amendment 12 point 1), explored by the model
-//! checker (`loom`), as the protocol of sleep is in `wake_model`. It keeps the orders of the
-//! engine: the units of a node and the count of the run decremented with `AcqRel`, the count
-//! of the run set again by the final node with a swap that acquires every decrement before it.
+//! checker (`loom`), as the protocol of sleep is in `wake_model`. It runs the engine's own
+//! moves, over the checker's atomics (`crate::atomics`): a node counted out of its step before
+//! it releases its successors (`end_then_release`), a predecessor released (`release_one`), and
+//! the count of the step set again by an exchange that acquires every count out before it
+//! (`rearm_count`). The units of a batch and the queue of the tasks are the model's.
 //!
 //! The graph is the smallest that shows the rule: a parallel node `A` of two batches, then the
 //! final exclusive node `F`, which arms one more step. Two workers take the batches from a
@@ -18,6 +20,9 @@ use std::collections::VecDeque;
 use loom::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use loom::sync::{Arc, Mutex};
 use loom::thread;
+
+use super::body::{end_then_release, rearm_count, release_one};
+use crate::atomics::Explored;
 
 /// A task of the model.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -77,17 +82,24 @@ impl World {
         }
     }
 
-    /// `A` ends: its counter set back, then counted out and its successor released, in the
-    /// order of the rule — or in the other one, to show the checker finds the fault.
+    /// Releases `F`, as `drain` does: its last predecessor posts it.
+    fn release_final(&self) {
+        if release_one::<Explored>(&self.preds) {
+            self.post(Task::Final);
+        }
+    }
+
+    /// `A` ends: its counter set back, then counted out and its successor released by the
+    /// engine's own rule (`end_then_release`) — or, a reconstruction of the order of before,
+    /// released first, to show the checker finds the fault.
     fn end_a(&self) {
         self.units.store(BATCHES, Ordering::Relaxed);
         if self.count_first {
-            self.count_out();
-        }
-        if self.preds.fetch_sub(1, Ordering::AcqRel) == 1 {
-            self.post(Task::Final);
-        }
-        if !self.count_first {
+            if end_then_release::<Explored>(&self.remaining, || self.release_final()) {
+                self.done.store(true, Ordering::Release);
+            }
+        } else {
+            self.release_final();
             self.count_out();
         }
     }
@@ -102,7 +114,7 @@ impl World {
         );
         if self.steps.fetch_add(1, Ordering::AcqRel) + 1 < STEPS {
             // Arms the next step: the count set again, then the root planned and posted.
-            self.remaining.swap(NODES, Ordering::AcqRel);
+            rearm_count::<Explored>(&self.remaining, NODES);
             for _ in 0..BATCHES {
                 self.post(Task::Batch);
             }

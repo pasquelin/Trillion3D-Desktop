@@ -155,7 +155,7 @@ impl<T: Send> BlockOutput<T> {
     }
 
     /// Grows to `cases` cases, the new ones made by `make`: one allocation, out of the steady
-    /// state (counted as such, like a new archetype).
+    /// state.
     pub fn grow(&mut self, cases: u32, mut make: impl FnMut() -> T) {
         let have = self.cases.len();
         let wanted = cases as usize;

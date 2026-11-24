@@ -46,7 +46,7 @@ pub(crate) use table::{GraphCache, GraphRuntime};
 
 /// A task of a graph, as its reference carries it (§3.5).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(crate) enum GraphTask {
+pub(crate) enum GraphWork {
     /// Blocks `start..end` of node `node` of graph `slot`; `start == end`: the whole node.
     Node {
         /// The slot of the graph.
@@ -81,7 +81,7 @@ pub(crate) enum GraphTask {
     },
 }
 
-impl GraphTask {
+impl GraphWork {
     /// The slot of its graph.
     #[inline]
     pub(crate) fn slot(self) -> u32 {
