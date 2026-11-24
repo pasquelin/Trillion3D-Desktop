@@ -1,0 +1,394 @@
+//! The manual UTCP 1.1 of a catalogue (docs/design/commandes.md §3.12.3), written by a pure
+//! function: the same catalogue and the same endpoints give the same bytes.
+//!
+//! One tool per command, named as the command, in the order of the catalogue. Its `inputs`
+//! hold the arguments of the command under one field, `args`, its `outputs` the envelope
+//! `t3dd.result.v1` around the result schema; both are the schemas of the catalogue, moved,
+//! only their `$schema` dropped where they nest, so the manual says what the gate reads. Its
+//! template is the first the endpoints offer for it: `sse` for the command that streams, then
+//! `http`, then `cli`. Every template names, in `allowed_communication_protocols` (UTCP 1.1),
+//! exactly the protocols the manual uses.
+//!
+//! What the reference client does with arguments shapes two inputs. Its `cli` protocol
+//! passes each argument to the shell as the text of the value (a map becomes the text of a
+//! Python map, not JSON), and `--args` reads strict JSON only: under `cli`, `args` is
+//! therefore a string holding JSON, its schema given by `contentSchema`. Its `http` protocol
+//! sends every argument not in the body as a query parameter, which refuses a boolean: under
+//! `http`, `dry_run` is the text `true` or `false`, as the query of the route reads it.
+
+use serde_json::{Map, Value, json};
+use t3dd_base::MessageTemplate;
+use t3dd_command::{CATALOG_FORMAT, CommandError, SCHEMA_DIALECT, codes, envelope_schema, grammar};
+
+use crate::endpoints::{HttpEndpoint, Template, TemplateSet, UtcpEndpoints};
+use crate::refusal::refusal;
+
+/// The version of UTCP the manual declares: 1.1, the last published version of the
+/// specification (docs/design/commandes.md §9.4, constants).
+pub const UTCP_VERSION: &str = "1.1.0";
+
+/// The variable a client reads the session token from, sent as `Authorization: Bearer
+/// <token>` to the HTTP server of the tool. A client namespaces it by the name it gives the
+/// manual (a manual named `t3dd` reads `t3dd_T3DD_TOKEN`).
+pub const TOKEN_VARIABLE: &str = "T3DD_TOKEN";
+
+/// The command whose answer is a stream: the one the `sse` template serves.
+pub const STREAMED_COMMAND: &str = "event.read";
+
+/// The name of every call template: a provider name of UTCP takes letters, digits and
+/// underscores only; written so that the manual is the same bytes each time.
+const PROVIDER_NAME: &str = "t3dd";
+
+/// The route of the commands on the HTTP server of the tool, followed by the name.
+const COMMANDS_ROUTE: &str = "/v1/commands/";
+
+/// The field of the inputs that holds the arguments of the command: the body of the `http`
+/// and `sse` templates, the placeholder of the `cli` template.
+pub(crate) const ARGS_FIELD: &str = "args";
+
+/// The placeholder of [`ARGS_FIELD`] in the command of the `cli` template, as UTCP spells it.
+pub(crate) const ARGS_PLACEHOLDER: &str = "UTCP_ARG_args_UTCP_END";
+
+/// The field of the inputs of the `http` template that asks for a dry run, sent in the query.
+const DRY_RUN_FIELD: &str = "dry_run";
+
+/// The scheme of the session token in the header `Authorization`, as the OpenAPI form of the
+/// catalogue declares it (`bearer`).
+const AUTH_SCHEME: &str = "Bearer";
+
+/// The media type of the arguments: the body of the routes, the text of `--args`.
+const JSON_MEDIA_TYPE: &str = "application/json";
+
+/// A manual, as bytes of JSON: what `utcp.get_manual` answers, `utcp.export_manual` writes and
+/// `GET /utcp` serves.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct UtcpManual {
+    bytes: Vec<u8>,
+    tools: usize,
+    protocols: TemplateSet,
+}
+
+impl UtcpManual {
+    /// The bytes of the manual.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// The bytes of the manual, given up.
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+
+    /// The number of tools: one per command of the catalogue.
+    pub const fn tool_count(&self) -> usize {
+        self.tools
+    }
+
+    /// The templates the tools use, named by `allowed_communication_protocols`.
+    pub const fn protocols(&self) -> TemplateSet {
+        self.protocols
+    }
+}
+
+/// The refusal of bytes that are not a full catalogue.
+static CATALOG_UNREADABLE: MessageTemplate = MessageTemplate::checked(
+    "the bytes given are not a full catalogue t3dd.catalog.v1: {reason}",
+    &["reason"],
+    Some("give the full form of the catalogue"),
+    Some("command.get_catalog"),
+);
+
+/// The refusal of a catalogue that names a command off the grammar of names.
+static NAME_OFF_GRAMMAR: MessageTemplate = MessageTemplate::checked(
+    "the catalogue names a command off the grammar of names: {name}",
+    &["name"],
+    None,
+    None,
+);
+
+/// The refusal of a command that no template asked for can call.
+static NO_TEMPLATE: MessageTemplate = MessageTemplate::checked(
+    "no template asked for can call {name}",
+    &["name"],
+    Some("ask for the cli template, or turn the HTTP server of the tool on for http"),
+    Some("http.enable"),
+);
+
+/// The refusal of a catalogue whose command lacks a field.
+static FIELD_MISSING: MessageTemplate = MessageTemplate::checked(
+    "a command of the catalogue lacks a field: {field}",
+    &["field"],
+    Some("give the full form of the catalogue"),
+    Some("command.get_catalog"),
+);
+
+/// How one tool is called: its template, with the HTTP server it reaches.
+#[derive(Clone, Copy)]
+enum Call {
+    /// The `cli` template.
+    Cli,
+    /// The `http` template, on this server.
+    Http(HttpEndpoint),
+    /// The `sse` template, on this server.
+    Sse(HttpEndpoint),
+}
+
+impl Call {
+    /// The template.
+    const fn template(self) -> Template {
+        match self {
+            Self::Cli => Template::Cli,
+            Self::Http(_) => Template::Http,
+            Self::Sse(_) => Template::Sse,
+        }
+    }
+}
+
+/// The manual UTCP 1.1 of `catalog_full`, the bytes of the full form of a catalogue
+/// (`t3dd.catalog.v1`, `Catalog::full`), with the templates of `endpoints`. A pure function.
+///
+/// Refused, with `command.invalid_arguments`, when the bytes are not a full catalogue or name
+/// a command off the grammar (a name enters the command of the `cli` template); with
+/// `command.unavailable`, when no template asked for can call a command (`http` alone with
+/// the HTTP server off).
+pub fn utcp_manual(
+    catalog_full: &[u8],
+    endpoints: &UtcpEndpoints,
+) -> Result<UtcpManual, CommandError> {
+    let mut catalog: Value =
+        serde_json::from_slice(catalog_full).map_err(|error| unreadable(error.to_string()))?;
+    if catalog["format"] != CATALOG_FORMAT {
+        return Err(unreadable(format!("its format is not {CATALOG_FORMAT}")));
+    }
+    let api_level = catalog["api_level"]
+        .as_u64()
+        .ok_or_else(|| unreadable("it gives no level of API".to_owned()))?;
+    let commands = match catalog.get_mut("commands").map(Value::take) {
+        Some(Value::Array(commands)) => commands,
+        _ => return Err(unreadable("it holds no list of commands".to_owned())),
+    };
+    // The calls first, so that each template names the protocols of the whole manual.
+    let mut calls = Vec::with_capacity(commands.len());
+    let mut used = TemplateSet::EMPTY;
+    for command in &commands {
+        let name = text_field(command, "name")?;
+        if grammar::check_command_name(name).is_err() {
+            return Err(refusal(
+                codes::INVALID_ARGUMENTS,
+                &NAME_OFF_GRAMMAR,
+                "name",
+                name.to_owned(),
+            ));
+        }
+        let call = call_for(name, endpoints)?;
+        used = used.with(call.template());
+        calls.push(call);
+    }
+    let protocols = Value::from(
+        Template::ALL
+            .into_iter()
+            .filter(|template| used.contains(*template))
+            .map(Template::as_str)
+            .collect::<Vec<_>>(),
+    );
+    let tools = commands
+        .into_iter()
+        .zip(calls)
+        .map(|(command, call)| tool(command, call, endpoints.program(), &protocols))
+        .collect::<Result<Vec<_>, _>>()?;
+    let count = tools.len();
+    let manual = json!({
+        "utcp_version": UTCP_VERSION,
+        "manual_version": format!("{api_level}.0.0"),
+        "tools": tools,
+    });
+    Ok(UtcpManual {
+        bytes: manual.to_string().into_bytes(),
+        tools: count,
+        protocols: used,
+    })
+}
+
+/// The refusal of bytes that are not a full catalogue, for `reason`.
+fn unreadable(reason: String) -> CommandError {
+    refusal(
+        codes::INVALID_ARGUMENTS,
+        &CATALOG_UNREADABLE,
+        "reason",
+        reason,
+    )
+}
+
+/// The refusal of a command of the catalogue that lacks `field`.
+fn missing(field: &'static str) -> CommandError {
+    refusal(
+        codes::INVALID_ARGUMENTS,
+        &FIELD_MISSING,
+        "field",
+        field.to_owned(),
+    )
+}
+
+/// The text of the field `field` of a command of the catalogue.
+fn text_field<'c>(command: &'c Value, field: &'static str) -> Result<&'c str, CommandError> {
+    command[field].as_str().ok_or_else(|| missing(field))
+}
+
+/// How the command `name` is called: the first template the endpoints offer for it, in the
+/// order `sse` (for the command that streams), `http`, `cli`.
+fn call_for(name: &str, endpoints: &UtcpEndpoints) -> Result<Call, CommandError> {
+    let asked = endpoints.templates();
+    match endpoints.http() {
+        Some(http) if name == STREAMED_COMMAND && asked.contains(Template::Sse) => {
+            Ok(Call::Sse(http))
+        }
+        Some(http) if asked.contains(Template::Http) => Ok(Call::Http(http)),
+        _ if asked.contains(Template::Cli) => Ok(Call::Cli),
+        _ => Err(refusal(
+            codes::UNAVAILABLE,
+            &NO_TEMPLATE,
+            "name",
+            name.to_owned(),
+        )),
+    }
+}
+
+/// The tool of one command of the catalogue, its schemas moved out of it.
+fn tool(
+    mut command: Value,
+    call: Call,
+    program: &str,
+    protocols: &Value,
+) -> Result<Value, CommandError> {
+    let input = take_schema(&mut command, "input_schema")?;
+    let result = take_schema(&mut command, "result_schema")?;
+    let name = text_field(&command, "name")?;
+    let effect = text_field(&command, "effect")?;
+    let undo = text_field(&command, "undo")?;
+    let mut tags = vec![grammar::domain_of(name), effect];
+    if let Some(module) = command["module"].as_str()
+        && !tags.contains(&module)
+    {
+        tags.push(module);
+    }
+    Ok(json!({
+        "name": name,
+        "description": description(&command, effect, undo),
+        "inputs": inputs(call.template(), input),
+        "outputs": envelope_schema(result),
+        "tags": tags,
+        "tool_call_template": call_template(call, name, program, protocols),
+    }))
+}
+
+/// The schema `field` of `command`, without its `$schema`: it is nested in another schema,
+/// where the keyword may not appear (JSON Schema 2020-12, Core, §8.1.1).
+fn take_schema(command: &mut Value, field: &'static str) -> Result<Value, CommandError> {
+    match command.get_mut(field).map(Value::take) {
+        Some(Value::Object(mut schema)) => {
+            schema.remove("$schema");
+            Ok(Value::Object(schema))
+        }
+        _ => Err(missing(field)),
+    }
+}
+
+/// What the tool does, for a reader: the summary, the details, the class of effect and the
+/// undo of the command. A catalogue without texts gives the class and the undo only.
+fn description(command: &Value, effect: &str, undo: &str) -> String {
+    let mut text = String::new();
+    for part in [&command["summary"], &command["details"]] {
+        if let Some(part) = part.as_str().filter(|part| !part.is_empty()) {
+            text.push_str(part);
+            text.push_str("\n\n");
+        }
+    }
+    text.push_str("Effect: ");
+    text.push_str(effect);
+    text.push_str("; undo: ");
+    text.push_str(undo);
+    text.push('.');
+    text
+}
+
+/// The inputs of the tool under `template`, around the schema of the arguments.
+fn inputs(template: Template, args: Value) -> Value {
+    let mut properties = Map::new();
+    match template {
+        Template::Cli => {
+            properties.insert(
+                ARGS_FIELD.to_owned(),
+                json!({
+                    "type": "string",
+                    "description": "The arguments of the command, as the text of a JSON object.",
+                    "contentMediaType": JSON_MEDIA_TYPE,
+                    "contentSchema": args,
+                }),
+            );
+        }
+        Template::Http => {
+            properties.insert(ARGS_FIELD.to_owned(), args);
+            properties.insert(
+                DRY_RUN_FIELD.to_owned(),
+                json!({
+                    "type": "string",
+                    "enum": ["true", "false"],
+                    "description": "\"true\": describe what the command would change, and change nothing.",
+                }),
+            );
+        }
+        Template::Sse => {
+            properties.insert(ARGS_FIELD.to_owned(), args);
+        }
+    }
+    json!({
+        "$schema": SCHEMA_DIALECT,
+        "type": "object",
+        "properties": properties,
+        "required": [ARGS_FIELD],
+        "additionalProperties": false,
+    })
+}
+
+/// The call template of the command `name`.
+fn call_template(call: Call, name: &str, program: &str, protocols: &Value) -> Value {
+    let mut template = Map::new();
+    template.insert("name".to_owned(), Value::from(PROVIDER_NAME));
+    template.insert(
+        "call_template_type".to_owned(),
+        Value::from(call.template().as_str()),
+    );
+    template.insert(
+        "allowed_communication_protocols".to_owned(),
+        protocols.clone(),
+    );
+    match call {
+        Call::Cli => {
+            template.insert(
+                "commands".to_owned(),
+                json!([{
+                    "command": format!("{program} call {name} --{ARGS_FIELD} {ARGS_PLACEHOLDER}"),
+                }]),
+            );
+        }
+        Call::Http(http) | Call::Sse(http) => {
+            let url = format!("http://{}{COMMANDS_ROUTE}{name}", http.address());
+            template.insert("url".to_owned(), Value::from(url));
+            if let Call::Http(_) = call {
+                template.insert("http_method".to_owned(), Value::from("POST"));
+                template.insert("content_type".to_owned(), Value::from(JSON_MEDIA_TYPE));
+            }
+            template.insert("body_field".to_owned(), Value::from(ARGS_FIELD));
+            template.insert(
+                "auth".to_owned(),
+                json!({
+                    "auth_type": "api_key",
+                    "api_key": format!("{AUTH_SCHEME} ${{{TOKEN_VARIABLE}}}"),
+                    "var_name": "Authorization",
+                    "location": "header",
+                }),
+            );
+        }
+    }
+    Value::Object(template)
+}

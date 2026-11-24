@@ -1518,6 +1518,12 @@ version = "0.0.0"
 [[package]]
 name = "t3dd_utcp"
 version = "0.0.0"
+dependencies = [
+ "jsonschema",
+ "serde_json",
+ "t3dd_base",
+ "t3dd_command",
+]
 
 [[package]]
 name = "t3dd_virtual_geometry"
