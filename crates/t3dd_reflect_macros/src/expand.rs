@@ -22,27 +22,39 @@
 use std::collections::HashSet;
 
 use proc_macro2::{Span, TokenStream};
-use quote::{quote, quote_spanned};
+use quote::{ToTokens, quote, quote_spanned};
 use syn::ext::IdentExt;
 use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, Fields, Ident, Index, LitStr, Member, Type};
 
 use crate::attrs::{
-    Bound, Display, Editor, FieldAttrs, FieldDefault, TimecodeSource, TypeAttrs, VariantAttrs,
+    Bound, Display, Editor, FieldAttrs, FieldDefault, TimecodeSource, Trust, TypeAttrs,
+    VariantAttrs,
 };
 
 /// The version of a type that does not say its own: its first.
 const FIRST_VERSION: u32 = 1;
 
-/// The path of the reflection, as the expansion names it.
-fn reflect_crate() -> TokenStream {
-    reflect_crate_at(Span::call_site())
+/// The path of the reflection, as the expansion names it: `::t3dd_reflect`, or the path the
+/// type gives by `crate = "…"` (a crate that re-exports the reflection, so that its users
+/// depend on it alone).
+fn reflect_crate(attrs: &TypeAttrs) -> TokenStream {
+    match &attrs.crate_path {
+        Some(path) => path.to_token_stream(),
+        None => quote!(::t3dd_reflect),
+    }
 }
 
-/// The path of the reflection, written at `span`: a call through it is placed there whole,
-/// so that a refusal at compile time points at the attribute it checks.
-fn reflect_crate_at(span: Span) -> TokenStream {
-    quote_spanned!(span => ::t3dd_reflect)
+/// The path of the reflection `r`, written at `span`: a call through it is placed there
+/// whole, so that a refusal at compile time points at the attribute it checks.
+fn reflect_crate_at(r: &TokenStream, span: Span) -> TokenStream {
+    r.clone()
+        .into_iter()
+        .map(|mut token| {
+            token.set_span(span);
+            token
+        })
+        .collect()
 }
 
 /// A name the expansion makes, invisible to the code of the crate that derives.
@@ -277,7 +289,7 @@ fn field_code(
                          bits, and dropped frame numbers only at 30000/1001 and 60000/1001"
                     ));
                     // Written at the attribute, so that a refusal points at the format.
-                    let r_at = reflect_crate_at(*at);
+                    let r_at = reflect_crate_at(r, *at);
                     let checked = quote_spanned!(*at =>
                         #r_at::derive_support::checked_timecode_format(
                             #num, #den, #drop_frame, #refusal
@@ -340,7 +352,7 @@ fn field_code(
             "the range of {label} is refused: a field of numbers or a wrapper of one number, \
              integer bounds within what its integer holds, the least first"
         ));
-        let r_at = reflect_crate_at(span);
+        let r_at = reflect_crate_at(r, span);
         desc.extend(
             quote_spanned!(span => .with_range(#r_at::derive_support::checked_range(
                 #r::derive_support::number_kind(#item_kind, <#ty as #r::Reflected>::TYPE_DESC),
@@ -380,7 +392,7 @@ fn field_code(
              `count(<noun>)`",
             unit.value()
         ));
-        let r_at = reflect_crate_at(unit.span());
+        let r_at = reflect_crate_at(r, unit.span());
         desc.extend(quote_spanned!(unit.span() => .with_unit(
             #r_at::derive_support::checked_unit(#unit, #refusal)
         )));
@@ -391,7 +403,7 @@ fn field_code(
              known space, or `named:<key>`, as `ColorSpace::parse` reads it",
             space.value()
         ));
-        let r_at = reflect_crate_at(space.span());
+        let r_at = reflect_crate_at(r, space.span());
         desc.extend(quote_spanned!(space.span() => .with_color_space(
             #r_at::derive_support::checked_color_space(#space, #refusal)
         )));
@@ -406,6 +418,14 @@ fn field_code(
     }
     if attrs.read_only {
         desc.extend(quote!(.with_flags(#r::FieldFlags::READ_ONLY)));
+    }
+    match attrs.trust {
+        Some(Trust::Untrusted) => desc.extend(quote!(.with_flags(#r::FieldFlags::UNTRUSTED))),
+        Some(Trust::Trusted) => desc.extend(quote!(.with_flags(#r::FieldFlags::TRUSTED))),
+        None => {}
+    }
+    if attrs.path {
+        desc.extend(quote!(.with_flags(#r::FieldFlags::PATH)));
     }
     match attrs.replicate {
         Some(true) => desc.extend(quote!(.with_flags(#r::FieldFlags::REPLICATED))),
@@ -591,7 +611,7 @@ fn derive_struct(
     stable_name: &LitStr,
     fields: &Fields,
 ) -> syn::Result<TokenStream> {
-    let r = reflect_crate();
+    let r = reflect_crate(attrs);
     let ident = &input.ident;
     let owner = ident.to_string();
     let (shape, fields) = read_fields(fields)?;
@@ -778,7 +798,7 @@ fn derive_enum(
     stable_name: &LitStr,
     data: &syn::DataEnum,
 ) -> syn::Result<TokenStream> {
-    let r = reflect_crate();
+    let r = reflect_crate(attrs);
     let ident = &input.ident;
     let owner = ident.to_string();
     if data.variants.is_empty() {
