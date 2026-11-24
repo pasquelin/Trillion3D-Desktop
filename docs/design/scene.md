@@ -3790,6 +3790,8 @@ crate partagée, et la règle 7 de `prep-scene-formats` l'a retenue. Rien d'autr
 | 13 | précise le point 1 (DEC-080) : toute opération qui place un objet reçoit sa place explicitement — `insert_object`, `set_parent`, `copy_subtrees` et `restore_subtree` prennent le frère d'après (`after`, ou rien pour la tête), comme `order_key_for` ; aucune place n'est gardée en mémoire cachée d'un appel à l'autre ; aucune opération d'édition ne cherche sa place en parcourant les frères (seule la lecture d'un fichier trie, une fois) | §4, §6 |
 | 14 | un retrait n'alloue rien en régime établi : `remove_subtree` remplit un `Removed` donné par l'appelant, dont les tampons gardent leur capacité (l'historique de L5 les recycle) ; le budget d'allocation d'un pas ne change pas | §4, §6 |
 | 15 | code ajouté au §9 : `scene.order_anchor_invalid`, pour un `after` vivant qui n'est pas enfant du `parent` donné (au lieu de `scene.object_stale`, réservé à un objet retiré) | §4, §9 |
+| 16 | précise le point 11 (DEC-080) : dans l'index inverse, chaque liste est liée dans les deux sens et chaque maillon connaît sa cible ; les maillons d'une même valeur sont enchaînés, et une table (objet, type) donne le premier : oublier une valeur coûte le nombre de ses références, jamais la longueur de la liste d'une cible ni un parcours par réflexion | §6 |
+| 17 | précise les points 13 et 15 : `set_order` refuse une clé qui ne se range pas entre les voisins de l'objet, et une copie refuse s'il n'y a pas de place pour ses clés à l'endroit donné, toutes deux avec `scene.order_anchor_invalid` (rien n'est changé, aucune identité n'est tirée) ; déplacer un objet juste après lui-même ne fait rien | §4, §9 |
 
 ## 16. Validation
 
