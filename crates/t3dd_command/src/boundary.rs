@@ -1372,8 +1372,9 @@ pub struct GlobalInput<'w> {
     /// The ring of the record of the global commands (`Registry::open_global_record`): one
     /// entry per call applied, its rank counted in the pass.
     pub record: &'w mut SequencedRing<CallRecordEntry>,
-    /// The end of the budget of the lot, on the registry's clock: what is not begun by then
-    /// stays for the next pass, in its order, nothing lost.
+    /// The end of the budget of the lot, on the registry's clock. The first element of a pass
+    /// always begins, the budget spent or not, so that each pass moves on; what is not begun
+    /// by then after it stays for the next pass, in its order, nothing lost.
     pub deadline: Nanos,
 }
 
@@ -1381,8 +1382,9 @@ pub struct GlobalInput<'w> {
 /// run on a worker of the service lot, never in a boundary nor on the conductor, in the
 /// order of the main track whatever their class: the reads see what the lot lends, after
 /// every command before them; a dry run is planned here, on the same state, in its rank.
-/// Each call applied is written once to the global record. What is not begun by the
-/// deadline stays, in its order, for the next pass.
+/// Each call applied is written once to the global record. The first element of a pass
+/// always begins; past the deadline, what is not begun stays, in its order, for the next
+/// pass. A preparation due always comes before a newer prepared command.
 pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> BoundaryReport {
     let GlobalInput {
         lent,
@@ -1423,12 +1425,15 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         woke,
         rank: 0,
         retry_due: registry.retry_carried.swap(false, Ordering::AcqRel),
+        retry_skip: registry.retry_done.swap(0, Ordering::AcqRel),
         record,
         deadline,
         number: registry.service_passes.fetch_add(1, Ordering::Relaxed) + 1,
         begun: false,
         left,
     };
+    // A retry the last deadline cut goes on first: it takes the first element of the pass.
+    pass.retry_later();
     // The ends applied in several slices go on first, each once per pass.
     let mut left = registry.poses.len();
     while left > 0 {
@@ -1449,15 +1454,20 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
     // The starts held for room, before any newer call.
     pass.restart_held();
     // Each envelope of the queue is taken once per pass, while the budget lasts: the others
-    // stay at its head, in their order.
-    let mut left = registry.global_queue.len();
+    // stay at its head, in their order; its head first, a newer prepared command a cut retry
+    // held back.
+    let mut left = registry.global_front.len() + registry.global_queue.len();
     while left > 0 {
         if !pass.may_begin() {
             pass.left[LEFT_GLOBAL].left = Some(left);
             break;
         }
         left -= 1;
-        let Some(envelope) = registry.global_queue.pop() else {
+        let Some(envelope) = registry
+            .global_front
+            .pop()
+            .or_else(|| registry.global_queue.pop())
+        else {
             break;
         };
         pass.left[LEFT_GLOBAL].taken += 1;
@@ -1472,6 +1482,13 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
             // oldest first, before a newer one; so do the starts held for room.
             pass.restart_held();
             pass.retry_later();
+            if pass.retry_due {
+                // The deadline cut the retry: the newer one waits at the head, after it.
+                pass.left[LEFT_GLOBAL].taken -= 1;
+                pass.left[LEFT_GLOBAL].left = Some(left + 1);
+                pass.hold_at_head(envelope);
+                break;
+            }
             pass.prepare(envelope, decl);
         } else {
             pass.run(envelope, decl);
@@ -1480,6 +1497,14 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
     pass.restart_held();
     pass.retry_later();
     pass.count_left();
+    // A retry the deadline cut goes on at the next pass, from where it stopped.
+    registry
+        .retry_carried
+        .store(pass.retry_due, Ordering::Release);
+    registry.retry_done.store(
+        if pass.retry_due { pass.retry_skip } else { 0 },
+        Ordering::Release,
+    );
     let ServicePass {
         mut report,
         woke,
@@ -1548,6 +1573,9 @@ struct ServicePass<'w> {
     /// pass left that for this one): the commands that wait are prepared again, once, before
     /// the next prepared command of the queue or at the end of the pass.
     retry_due: bool,
+    /// How many commands at the head of `later` this retry prepared again already, before
+    /// a deadline cut it: passed over, not prepared again.
+    retry_skip: usize,
     /// The record of the global commands.
     record: &'w mut SequencedRing<CallRecordEntry>,
     /// The end of the budget of the lot.
@@ -1608,17 +1636,19 @@ impl ServicePass<'_> {
         put_out(self.registry, self.waiting, envelope, &mut self.woke);
     }
 
-    /// A call applied at this pass: `command.applied` with its rank at S2, counted, and its
-    /// entry in the record, the first time S2 applies it (`Envelope::recorded`), with the
-    /// same rank and the number of the pass.
+    /// A call applied at this pass, once per call (`Envelope::recorded`): its rank at S2,
+    /// its entry in the record with the number of the pass, `command.applied`, counted. A
+    /// prepared command whose job started is applied at its preparation, not again at its
+    /// end.
     fn applied(&mut self, envelope: &mut Envelope) {
+        if core::mem::replace(&mut envelope.recorded, true) {
+            return;
+        }
         let rank = self.rank;
         self.rank += 1;
-        if !core::mem::replace(&mut envelope.recorded, true) {
-            let mut entry = CallRecordEntry::of(self.registry, envelope, self.tick, rank);
-            entry.pass = self.number;
-            self.record.push(entry);
-        }
+        let mut entry = CallRecordEntry::of(self.registry, envelope, self.tick, rank);
+        entry.pass = self.number;
+        self.record.push(entry);
         self.registry.emit_core(
             CoreTopic::Applied,
             crate::gate::MAIN_TRACK,
@@ -1665,34 +1695,42 @@ impl ServicePass<'_> {
             return;
         }
         registry.job_applied(&envelope);
-        self.retry_due |= decl.prepare.is_some();
+        if decl.prepare.is_some() {
+            // Something given back: every command that waits is due again, from the first.
+            self.retry_due = true;
+            self.retry_skip = 0;
+        }
         self.out(envelope);
     }
 
     /// Prepares again, in their order of arrival, the commands that wait for what a job
     /// holds, when an end applied gave something back since the last time (`retry_due`);
-    /// otherwise nothing. Each counts as an element: past the deadline, the others are
-    /// prepared at the next pass, their order kept.
+    /// otherwise nothing. Each counts as an element: past the deadline, the retry stops, and
+    /// the next pass goes on from the first command it did not prepare again, those it did
+    /// passed over (`retry_skip`), their order kept.
     fn retry_later(&mut self) {
         if !core::mem::take(&mut self.retry_due) {
             return;
         }
         let registry = self.registry;
         let count = registry.later.len();
-        for done in 0..count {
+        // Those this retry prepared again before a deadline cut it: behind, not again.
+        let skip = core::mem::take(&mut self.retry_skip).min(count);
+        self.rotate_later(skip);
+        let rest = count - skip;
+        for done in 0..rest {
             if !self.may_begin() {
-                registry.retry_carried.store(true, Ordering::Release);
-                // Those prepared again and still waiting went behind: the others follow them,
-                // so that the list keeps its order of arrival.
-                for _ in done..count {
-                    let Some(envelope) = registry.later.pop() else {
-                        break;
-                    };
-                    if let Err(mut back) = registry.later.push(envelope) {
-                        back.fail(registry.busy());
-                        self.out(back);
-                    }
-                }
+                // Those not prepared again go behind those that were: the list keeps its
+                // order of arrival, and the next pass begins where this one stopped. An end
+                // applied meanwhile that gave something back makes them all due again.
+                let left = rest - done;
+                self.rotate_later(left);
+                self.retry_skip = if self.retry_due {
+                    0
+                } else {
+                    registry.later.len().saturating_sub(left)
+                };
+                self.retry_due = true;
                 return;
             }
             let Some(envelope) = registry.later.pop() else {
@@ -1702,6 +1740,30 @@ impl ServicePass<'_> {
                 Some(decl) => self.prepare(envelope, decl),
                 None => self.lost(envelope),
             }
+        }
+    }
+
+    /// Moves the first `count` commands of `later` behind the others, in their order.
+    fn rotate_later(&mut self, count: usize) {
+        let registry = self.registry;
+        for _ in 0..count {
+            let Some(envelope) = registry.later.pop() else {
+                return;
+            };
+            if let Err(mut back) = registry.later.push(envelope) {
+                back.fail(registry.busy());
+                self.out(back);
+            }
+        }
+    }
+
+    /// A newer prepared command waits at the head of the global queue for a retry the
+    /// deadline cut: it is the first taken at the next pass, after the retry.
+    fn hold_at_head(&mut self, envelope: Box<Envelope>) {
+        // One place, for the one held back: filled only when empty, never full.
+        if let Err(mut back) = self.registry.global_front.push(envelope) {
+            back.fail(self.registry.busy());
+            self.out(back);
         }
     }
 
@@ -1876,21 +1938,27 @@ impl ServicePass<'_> {
     /// `pending` in `held_starts`, and is spawned once room is made.
     fn start_prepared(&mut self, mut envelope: Box<Envelope>, decl: &'static CommandDecl) {
         let registry = self.registry;
-        // Applied at its preparation: its rank in this pass, its entry in the record and
-        // `command.applied` now, whenever its `pending` goes out. Its job takes the mark of
-        // the record with it: its end is not recorded again.
-        envelope.status = Status::Pending;
-        self.applied(&mut envelope);
-        // Its place taken now, in the order of arrival at S2, the job visible at once.
+        // Its place taken now, in the order of arrival at S2, the job visible at once. No
+        // place, its end is applied in this pass and recorded with its failure.
         let Some(ready) = registry.ready_prepared(&mut envelope, decl) else {
             self.not_started(envelope, decl);
             return;
         };
         if ready.decide_followed() {
-            // The end of the job gives the answer its caller waits for: no `pending`.
-            self.launch(ready);
+            // The end of the job gives the answer its caller waits for: no `pending`. Spawned
+            // in this pass, it is applied as started; refused, with its failure.
+            match registry.launch_prepared(ready) {
+                Ok(()) => self.applied(&mut envelope),
+                Err(mut back) => {
+                    back.recorded = false;
+                    self.not_started(back, decl);
+                }
+            }
             return;
         }
+        // Applied at its preparation, in this pass, whenever its `pending` goes out: its job
+        // carries the mark of the record, its end is not applied again.
+        self.applied(&mut envelope);
         let held = HeldStart {
             pending: envelope,
             ready,

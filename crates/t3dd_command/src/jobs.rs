@@ -1053,8 +1053,6 @@ impl Registry {
         if decl.prepare.is_some() {
             // What its preparation warned of goes with its final answer too.
             job_envelope.warnings = envelope.warnings.clone();
-            // Recorded at its preparation at node S2: its end is not recorded again.
-            job_envelope.recorded = envelope.recorded;
         }
         let mut storage = Box::new(StorageLog::new(wake_of(id)));
         storage.reads_only = job_envelope.dry_run;
@@ -1121,7 +1119,10 @@ impl Registry {
             }
         };
         let resumed = (0, Vec::new());
-        let ReadyJob { place, task } = self.ready_job(envelope, decl, place, resumed).ok()?;
+        let ReadyJob { place, mut task } = self.ready_job(envelope, decl, place, resumed).ok()?;
+        // Node S2 applies the call at its preparation, in this pass: its end is not applied
+        // again.
+        task.envelope.recorded = true;
         if self.jobs.start_reserved(place).is_none() {
             take_back(envelope, task.envelope);
             envelope.fail(crate::gate::internal());

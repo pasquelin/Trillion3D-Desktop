@@ -223,6 +223,12 @@ pub struct Registry {
     /// The preparations due again, not played before the deadline of the last pass: played
     /// at the next.
     pub(crate) retry_carried: AtomicBool,
+    /// How many commands at the head of `later` the retry the deadline cut prepared again
+    /// already: the next pass passes over them and goes on from the first after.
+    pub(crate) retry_done: core::sync::atomic::AtomicUsize,
+    /// A newer prepared command held back at the head of the global queue by a retry the
+    /// deadline cut: taken first at the next pass, after the retry. One place.
+    pub(crate) global_front: BoundedQueue<Box<Envelope>>,
     /// The number of the last pass of node S2, from 1: what orders the record of the global
     /// commands, where passes may share a step.
     pub(crate) service_passes: AtomicU64,
@@ -599,6 +605,8 @@ impl RegistryBuilder {
             room_wanted: AtomicBool::new(false),
             room_made: AtomicBool::new(false),
             retry_carried: AtomicBool::new(false),
+            retry_done: core::sync::atomic::AtomicUsize::new(0),
+            global_front: BoundedQueue::new(NonZeroUsize::MIN),
             service_passes: AtomicU64::new(0),
             left_counted: Default::default(),
             service_waker: OnceLock::new(),
@@ -1238,6 +1246,7 @@ impl Registry {
     /// lock. A command that waits for what a job holds (`Prepared::Later`) is no work.
     pub fn global_work(&self) -> bool {
         !self.global_queue.is_empty()
+            || !self.global_front.is_empty()
             || !self.poses.is_empty()
             || self.retry_carried.load(Ordering::Acquire)
             || self.room_made.load(Ordering::Acquire)

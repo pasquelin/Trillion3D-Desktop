@@ -407,6 +407,12 @@ const WRITES_THEN_FAILS: i64 = -3;
 const WRITES_NOTHING: i64 = 100;
 /// The value whose preparation answers `pending` alone, which no preparation may.
 const ANSWERS_PENDING: i64 = 11;
+/// The value whose preparation always waits: what it needs never comes.
+const WAITS_ALWAYS: i64 = 13;
+/// The value whose preparation takes long, and then waits.
+const SLOW_TO_PREPARE: i64 = 17;
+/// How long it takes, in milliseconds: past any deadline a test gives a pass.
+const SLOW_PREPARE_MS: u64 = 100;
 
 /// What a preparation hands on: the tool it took (none in a dry run), and the value.
 struct Handed {
@@ -445,6 +451,13 @@ fn gi_write_prepare(
     let dry_run = ctx.site().dry_run();
     let taken = ctx.with_module_state::<ToolSlot, _>(|slot| {
         slot.prepares.push(value);
+        if value == WAITS_ALWAYS {
+            return None;
+        }
+        if value == SLOW_TO_PREPARE {
+            std::thread::sleep(std::time::Duration::from_millis(SLOW_PREPARE_MS));
+            return None;
+        }
         if dry_run {
             // A dry run takes nothing: it checks that the tool is there.
             return slot.tool.map(|_| None);
@@ -2159,12 +2172,200 @@ fn preparations_due_past_the_deadline_come_first_at_the_next_pass() -> Outcome {
     );
     assert!(host.registry.global_work());
     assert_eq!(host.prepares()?, [1, 2]);
-    // At the next pass, the one that waited takes the tool before the newer one.
-    host.lot();
-    assert_eq!(host.prepares()?, [1, 2, 2, 3]);
+    // At the next pass, past its deadline too, the one that waited takes the tool first: the
+    // newer one waits at the head of the global queue, counted once.
+    let report = host.late_lot();
+    assert_eq!(report.deferred_by_budget, 1);
+    assert_eq!(host.prepares()?, [1, 2, 2]);
+    assert_eq!(deferred(&host.registry), 1);
     let out = drain(&host.registry);
     assert_eq!(answer_of(&out, waiting)?.status, Status::Pending);
     assert!(answer_of(&out, newer).is_err());
+    // Then the newer one, which finds the tool taken.
+    host.late_lot();
+    assert_eq!(host.prepares()?, [1, 2, 2, 3]);
+    assert_eq!(host.registry.later.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn newer_prepared_command_waits_for_a_retry_the_deadline_cut() -> Outcome {
+    let mut host = Prepared3::new()?;
+    host.save(1, false)?;
+    host.save(SLOW_TO_PREPARE, false)?;
+    let waiting = host.save(2, false)?;
+    host.lot();
+    assert_eq!(host.registry.later.len(), 2);
+    // The holder's end, then a newer prepared command, in a pass whose budget ends while the
+    // retry before the newer one prepares its first command: the retry is cut there.
+    host.runner.run_once(&host.registry);
+    let newer = host.save(3, false)?;
+    host.main.step(&host.registry);
+    let deadline = t3dd_base::Nanos(host.registry.clock.now().0 + SLOW_PREPARE_MS * 500_000);
+    crate::boundary::apply_global_writes(
+        &host.registry,
+        crate::boundary::GlobalInput {
+            lent: &mut host.lent,
+            steps: &mut host.main.history,
+            tick: TickIndex(host.main.tick),
+            waiting: &mut host.waiting,
+            ids: &mut host.main.commands.ids,
+            record: &mut host.record,
+            deadline,
+        },
+    );
+    // The newer one waits at the head of the global queue, behind the retry.
+    assert_eq!(host.prepares()?, [1, SLOW_TO_PREPARE, 2, SLOW_TO_PREPARE]);
+    assert_eq!(host.registry.global_front.len(), 1);
+    assert!(host.registry.global_work());
+    host.late_lot();
+    host.late_lot();
+    // In their order of arrival, whatever the budget: 2 takes the tool, 3 waits for it.
+    assert_eq!(
+        host.prepares()?,
+        [1, SLOW_TO_PREPARE, 2, SLOW_TO_PREPARE, 2, 3]
+    );
+    let out = drain(&host.registry);
+    assert_eq!(answer_of(&out, waiting)?.status, Status::Pending);
+    assert!(answer_of(&out, newer).is_err());
+    assert!(!host.registry.global_work());
+    Ok(())
+}
+
+#[test]
+fn retry_cut_by_the_deadline_goes_on_where_it_stopped() -> Outcome {
+    let mut host = Prepared3::new()?;
+    host.save(1, false)?;
+    // The first one that waits never finds what it waits for; the second waits for the tool.
+    host.save(WAITS_ALWAYS, false)?;
+    let second = host.save(2, false)?;
+    host.lot();
+    assert_eq!(host.registry.later.len(), 2);
+    host.runner.run_once(&host.registry);
+    // Each pass past its deadline: the end; then the first one prepared again; then the
+    // second, the first passed over, not prepared again.
+    for _ in 0..3 {
+        host.late_lot();
+    }
+    assert_eq!(host.prepares()?, [1, WAITS_ALWAYS, 2, WAITS_ALWAYS, 2]);
+    assert_eq!(
+        answer_of(&drain(&host.registry), second)?.status,
+        Status::Pending
+    );
+    // Nothing more to do: no lot after that.
+    assert!(!host.registry.global_work());
+    host.late_lot();
+    assert_eq!(host.prepares()?.len(), 5);
+    Ok(())
+}
+
+#[test]
+fn preparation_refused_at_its_start_is_recorded_with_its_failure() -> Outcome {
+    let mut host = Prepared3::with(
+        &settings_with(|values| values.job_max_running = 1),
+        true,
+        &WITNESSES_UNCOUNTED,
+    )?;
+    let applied = host
+        .registry
+        .topic("command.applied")
+        .ok_or("command.applied")?;
+    host.registry
+        .subscribe(crate::ids::SourceId::live(1), &[applied])
+        .ok_or("subscribed")?;
+    let mut sorter = host.registry.event_sorter().ok_or("a sorter")?;
+    // The one place of job taken by the first call: the second is refused when S2 starts it.
+    let call = |host: &mut Prepared3| {
+        queued(
+            host.registry
+                .call(&mut host.source, CallRequest::json("gi.save_as", "{}")),
+        )
+    };
+    let first = call(&mut host)?;
+    let second = call(&mut host)?;
+    let report = host.lot();
+    assert_eq!(report.applied, 2);
+    let out = drain(&host.registry);
+    assert_eq!(answer_of(&out, second)?.error_code(), Some(codes::BUSY));
+    // Recorded once each, the refused one with its failure.
+    let statuses: Vec<_> = host
+        .registry
+        .global_calls_page(0, usize::MAX)
+        .calls
+        .iter()
+        .map(|entry| (entry.invocation(), entry.status))
+        .collect();
+    assert_eq!(
+        statuses,
+        [
+            (first, Status::Pending as u8),
+            (second, Status::Failed as u8)
+        ]
+    );
+    // One `command.applied` per call.
+    host.registry.sort_events(&mut sorter);
+    let events = host.registry.read_events(&[applied], 0, 1024).events;
+    let of = |invocation: crate::ids::InvocationId| {
+        events
+            .iter()
+            .filter(|event| event.invocation == (invocation.source.to_word(), invocation.seq))
+            .count()
+    };
+    assert_eq!((of(first), of(second)), (1, 1));
+    Ok(())
+}
+
+#[test]
+fn list_calls_refuses_a_track_with_the_global_record() -> Outcome {
+    let mut host = Prepared3::new()?;
+    let refused = host
+        .registry
+        .call(
+            &mut host.source,
+            CallRequest::json("session.list_calls", r#"{"scope":"global","track":0}"#),
+        )
+        .ready()
+        .ok_or("answered at once")?;
+    assert_eq!(refused.error_code(), Some(codes::INVALID_ARGUMENTS));
+    Ok(())
+}
+
+#[test]
+fn ends_and_starts_left_two_passes_are_counted_once() -> Outcome {
+    // Three ends applied in slices: two passes past their deadline each leave the others.
+    let mut host = Prepared3::new()?;
+    for value in 1..=3 {
+        let args = format!("{{\"value\":{value}}}");
+        host.registry
+            .call(&mut host.source, CallRequest::json("gi.import", &args))
+            .ready()
+            .ok_or("a job")?;
+    }
+    host.runner.run_once(&host.registry);
+    host.lot();
+    assert_eq!(host.registry.poses.len(), 3);
+    assert_eq!(host.late_lot().deferred_by_budget, 2);
+    assert_eq!(host.late_lot().deferred_by_budget, 1);
+    assert_eq!(deferred(&host.registry), 2);
+    // Three starts held for room, room made for all: the same.
+    let mut host = Prepared3::with(
+        &settings_with(|values| values.outbound_capacity = 3),
+        true,
+        &WITNESSES_UNCOUNTED,
+    )?;
+    for _ in 0..3 {
+        fill_the_place_out(&host)?;
+        queued(
+            host.registry
+                .call(&mut host.source, CallRequest::json("gi.save_as", "{}")),
+        )?;
+    }
+    host.lot();
+    assert_eq!(host.registry.held_starts.len(), 3);
+    drain(&host.registry);
+    assert_eq!(host.late_lot().deferred_by_budget, 2);
+    assert_eq!(host.late_lot().deferred_by_budget, 1);
+    assert_eq!(deferred(&host.registry), 2);
     Ok(())
 }
 

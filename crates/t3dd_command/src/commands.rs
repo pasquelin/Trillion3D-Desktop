@@ -601,12 +601,20 @@ mod declared {
         effect = observe,
         phase = immediate,
         example(args = "{}"),
+        example(args = "{\"scope\":\"global\"}"),
     )]
     fn session_list_calls(
         args: &CallsArgs,
         page: &mut CallList,
         ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
+        // The global record belongs to no track: a track given with it would be ignored.
+        if args.scope == CallsScope::Global && args.track.is_some() {
+            return Err(built(
+                codes::INVALID_ARGUMENTS,
+                "`track` names the record of a track; remove it to read the global commands (`scope = global`)".to_owned(),
+            ));
+        }
         let track = track_of(args.track);
         let registry = ctx.registry();
         let limit = page_limit(
