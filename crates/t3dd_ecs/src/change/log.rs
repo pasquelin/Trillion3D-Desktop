@@ -231,8 +231,8 @@ impl StructureLog {
         }
     }
 
-    /// The segments with the range of their records in the ring.
-    fn spans(&self) -> impl DoubleEndedIterator<Item = (Segment, usize)> + '_ {
+    /// The segments, the oldest first, each with the rank of its first record in the ring.
+    fn spans(&self) -> impl Iterator<Item = (Segment, usize)> + '_ {
         let mut start = 0_usize;
         self.segments.iter().map(move |segment| {
             let first = start;
