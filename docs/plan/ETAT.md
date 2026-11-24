@@ -518,12 +518,17 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
       conduit ; `ordonnanceur-L3` (graphe) en écriture, `ordonnanceur-L4` attend `commandes-L1` ;
     - `scene-L2` (document, identités, index) : trois tours faits (`scene.md` amendements 10 à
       12), corrections du tour 3 en cours, puis conformité ;
-  - test instable vu par `reglages-L1` : `t3dd_project::window::a_creation_of_the_same_game_running_is_refused`
-    (`project.creation_running` sur un dossier temporaire), passé à la relance ; en correction
-    (`lot/P1-core-L8-fix`) ;
-  - tests trop lents sous forte charge (moyenne de charge 110, plusieurs `cargo` en même temps) :
-    trois tests de `t3dd_tasks` (`tests/l2_probe.rs`) dépassent leur garde de 60 s ; passés à la
-    relance ; à corriger ;
+  - `core-L8-fix` : **fusionné** (`614e9d39`) après trois tours et la conformité. Le test
+    `a_creation_of_the_same_game_running_is_refused` est rendu déterministe (sous macOS, un
+    programme lancé au même instant héritait un moment du fichier verrou fermé sans être
+    effacé) ; une faille rare du moteur corrigée (`core.md` amendement 23) : une création
+    vérifie que le chemin désigne toujours son fichier verrou et recommence sinon ; un volume
+    qui ne verrouille pas envoie la copie à l'écart ; Windows (partage, accès refusé) relu sur
+    la doc de std, **pas compilé sur la machine** : la CI Windows de la fin du chantier sera son
+    premier passage ;
+  - tests de `t3dd_tasks` (`tests/l2_probe.rs`) trop lents sous forte charge : un défaut du
+    moteur (le démarrage attendait des workers de service sans cœur), corrigé dans
+    `ordonnanceur-L3` (amendement 17), pas encore fusionné ;
   Puis `ordonnanceur-L1` (`dc047a1`, `t3dd_topology` : lecture du processeur), après trois tours,
   la conformité (amendement 4, `core.md` 18) et `tools/check.sh` ; le code Linux, Android et
   Windows n'est pas compilé sur la machine de mesure. Le 2026-11-23, la limite hebdomadaire
