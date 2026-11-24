@@ -1,0 +1,173 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:t3dd:utcp:manual:1.1",
+  "title": "A UTCP 1.1 manual, as the t3dd tool writes it",
+  "$comment": "The UTCP specification publishes no schema of its manual: this one is ours (docs/design/commandes.md §3.12.3). Written from the pages of version 1.1 of the specification, read on 2026-11-24 in versioned_docs/version-1.1 of https://github.com/universal-tool-calling-protocol/utcp-specification (versions.json: 1.1, 1.0, 0.1): api/core/utcp/data/utcp_manual.md, tool.md, call_template.md, auth_implementations/api_key_auth.md, basic_auth.md, oauth2_auth.md; api/plugins/communication_protocols/http/src/utcp_http/http_call_template.md and sse_call_template.md; api/plugins/communication_protocols/cli/src/utcp_cli/cli_call_template.md; migration-v1.0-to-v1.1.md (allowed_communication_protocols, on every call template). Fields the pages list are accepted, with their types; fields they do not list are refused, so that a mistake of ours shows.",
+  "type": "object",
+  "required": ["utcp_version", "manual_version", "tools"],
+  "additionalProperties": false,
+  "properties": {
+    "utcp_version": {"type": "string", "pattern": "^1\\.1\\.[0-9]+$"},
+    "manual_version": {"type": "string", "minLength": 1},
+    "tools": {"type": "array", "items": {"$ref": "#/$defs/tool"}}
+  },
+  "$defs": {
+    "tool": {
+      "type": "object",
+      "required": ["name", "description", "inputs", "outputs", "tags", "tool_call_template"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "description": {"type": "string"},
+        "inputs": {"$ref": "#/$defs/json_schema"},
+        "outputs": {"$ref": "#/$defs/json_schema"},
+        "tags": {"type": "array", "items": {"type": "string"}},
+        "average_response_size": {"type": ["integer", "null"], "minimum": 0},
+        "tool_call_template": {"$ref": "#/$defs/call_template"}
+      }
+    },
+    "json_schema": {
+      "$comment": "tool.md, class JsonSchema: every field optional; the typed ones are checked here. items is a schema or a list of schemas, never a boolean: the model of the reference client refuses items: false.",
+      "type": "object",
+      "properties": {
+        "$schema": {"type": "string"},
+        "$id": {"type": "string"},
+        "title": {"type": "string"},
+        "description": {"type": "string"},
+        "type": {"anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
+        "properties": {"type": "object", "additionalProperties": {"$ref": "#/$defs/json_schema"}},
+        "items": {"anyOf": [{"$ref": "#/$defs/json_schema"}, {"type": "array", "items": {"$ref": "#/$defs/json_schema"}}]},
+        "required": {"type": "array", "items": {"type": "string"}},
+        "enum": {"type": "array"},
+        "examples": {"type": "array"},
+        "format": {"type": "string"},
+        "additionalProperties": {"anyOf": [{"type": "boolean"}, {"$ref": "#/$defs/json_schema"}]},
+        "pattern": {"type": "string"},
+        "minimum": {"type": "number"},
+        "maximum": {"type": "number"},
+        "minLength": {"type": "integer", "minimum": 0},
+        "maxLength": {"type": "integer", "minimum": 0}
+      }
+    },
+    "template_name": {
+      "$comment": "call_template.md: letters, numbers and underscores only.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_]+$"
+    },
+    "protocols": {
+      "$comment": "migration-v1.0-to-v1.1.md: the protocol types the tools of the manual may use.",
+      "type": ["array", "null"],
+      "items": {"type": "string", "minLength": 1}
+    },
+    "texts_by_name": {"type": ["object", "null"], "additionalProperties": {"type": "string"}},
+    "names": {"type": ["array", "null"], "items": {"type": "string"}},
+    "auth": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["auth_type", "api_key", "var_name", "location"],
+          "additionalProperties": false,
+          "properties": {
+            "auth_type": {"const": "api_key"},
+            "api_key": {"type": "string"},
+            "var_name": {"type": "string", "minLength": 1},
+            "location": {"enum": ["header", "query", "cookie"]}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["auth_type", "username", "password"],
+          "additionalProperties": false,
+          "properties": {
+            "auth_type": {"const": "basic"},
+            "username": {"type": "string"},
+            "password": {"type": "string"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["auth_type", "token_url", "client_id", "client_secret"],
+          "additionalProperties": false,
+          "properties": {
+            "auth_type": {"const": "oauth2"},
+            "token_url": {"type": "string"},
+            "client_id": {"type": "string"},
+            "client_secret": {"type": "string"},
+            "scope": {"type": ["string", "null"]}
+          }
+        },
+        {"type": "null"}
+      ]
+    },
+    "call_template": {
+      "oneOf": [
+        {"$ref": "#/$defs/http_template"},
+        {"$ref": "#/$defs/cli_template"},
+        {"$ref": "#/$defs/sse_template"}
+      ]
+    },
+    "http_template": {
+      "type": "object",
+      "required": ["call_template_type", "http_method", "url"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"$ref": "#/$defs/template_name"},
+        "call_template_type": {"const": "http"},
+        "allowed_communication_protocols": {"$ref": "#/$defs/protocols"},
+        "http_method": {"enum": ["GET", "POST", "PUT", "DELETE", "PATCH"]},
+        "url": {"type": "string", "minLength": 1},
+        "content_type": {"type": "string"},
+        "auth": {"$ref": "#/$defs/auth"},
+        "auth_tools": {"$ref": "#/$defs/auth"},
+        "headers": {"$ref": "#/$defs/texts_by_name"},
+        "body_field": {"type": ["string", "null"]},
+        "header_fields": {"$ref": "#/$defs/names"}
+      }
+    },
+    "cli_template": {
+      "type": "object",
+      "required": ["call_template_type", "commands"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"$ref": "#/$defs/template_name"},
+        "call_template_type": {"const": "cli"},
+        "allowed_communication_protocols": {"$ref": "#/$defs/protocols"},
+        "commands": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["command"],
+            "additionalProperties": false,
+            "properties": {
+              "command": {"type": "string", "minLength": 1},
+              "append_to_final_output": {"type": ["boolean", "null"]}
+            }
+          }
+        },
+        "env_vars": {"$ref": "#/$defs/texts_by_name"},
+        "inherit_env_vars": {"$ref": "#/$defs/names"},
+        "working_dir": {"type": ["string", "null"]},
+        "auth": {"type": "null"}
+      }
+    },
+    "sse_template": {
+      "type": "object",
+      "required": ["call_template_type", "url"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"$ref": "#/$defs/template_name"},
+        "call_template_type": {"const": "sse"},
+        "allowed_communication_protocols": {"$ref": "#/$defs/protocols"},
+        "url": {"type": "string", "minLength": 1},
+        "event_type": {"type": ["string", "null"]},
+        "reconnect": {"type": "boolean"},
+        "retry_timeout": {"type": "integer", "minimum": 0},
+        "auth": {"$ref": "#/$defs/auth"},
+        "headers": {"$ref": "#/$defs/texts_by_name"},
+        "body_field": {"type": ["string", "null"]},
+        "header_fields": {"$ref": "#/$defs/names"}
+      }
+    }
+  }
+}

@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 use t3dd_collections::ContentHash;
 
 use crate::decl::{CommandDecl, Effect};
-use crate::schema::{SchemaStyle, envelope_schema, schema_of};
+use crate::schema::{SchemaStyle, envelope_schema, nested_schema, schema_of};
 
 /// The identifier of the format of the catalogue.
 pub const CATALOG_FORMAT: &str = "t3dd.catalog.v1";
@@ -17,6 +17,10 @@ pub const CATALOG_FORMAT: &str = "t3dd.catalog.v1";
 /// The level of API of this registry's general contract: a name, a code, a field never
 /// change meaning within a level.
 pub const API_LEVEL: u32 = 1;
+
+/// The module label of a command of the foundation or of the tool, which belongs to no module:
+/// the same on every surface (the tags of OpenAPI and of the manual UTCP).
+pub const CORE_MODULE_LABEL: &str = "core";
 
 /// One command, as the catalogue sees it.
 pub(crate) struct CatalogEntry<'a> {
@@ -198,7 +202,8 @@ pub(crate) fn build(entries: &[CatalogEntry<'_>], modules: &[&str]) -> Catalog {
 }
 
 /// The catalogue as OpenAPI 3.1: the routes of the tool (`POST /v1/commands/<name>`), their
-/// bodies and the envelope, from the same writer of schemas. A pure function.
+/// bodies and the envelope, from the same writer of schemas. A pure function. The document
+/// declares the dialect once (`jsonSchemaDialect`): no schema nested in it carries `$schema`.
 pub fn catalog_to_openapi(catalog_full: &[u8]) -> Result<Vec<u8>, serde_json::Error> {
     let catalog: Value = serde_json::from_slice(catalog_full)?;
     let mut paths = Map::new();
@@ -216,7 +221,7 @@ pub fn catalog_to_openapi(catalog_full: &[u8]) -> Result<Vec<u8>, serde_json::Er
             operation.insert(
                 "tags".to_owned(),
                 json!([
-                    command["module"].as_str().unwrap_or("core"),
+                    command["module"].as_str().unwrap_or(CORE_MODULE_LABEL),
                     command["effect"]
                 ]),
             );
@@ -228,18 +233,18 @@ pub fn catalog_to_openapi(catalog_full: &[u8]) -> Result<Vec<u8>, serde_json::Er
                 "requestBody".to_owned(),
                 json!({
                     "required": true,
-                    "content": {"application/json": {"schema": {
-                        "type": "object",
-                        "properties": {"args": command["input_schema"]},
-                        "required": ["args"]
-                    }}}
+                    // The body is the arguments themselves, as the template `http` of the
+                    // manual UTCP sends them (`body_field: args`).
+                    "content": {"application/json": {
+                        "schema": nested_schema(command["input_schema"].clone())
+                    }}
                 }),
             );
             operation.insert(
                 "responses".to_owned(),
                 json!({"200": {
                     "description": "the envelope t3dd.result.v1",
-                    "content": {"application/json": {"schema": envelope_schema(result)}}
+                    "content": {"application/json": {"schema": nested_schema(envelope_schema(result))}}
                 }}),
             );
             paths.insert(
