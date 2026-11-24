@@ -15,6 +15,7 @@
 //! No allocation per task in steady state, no lock on the path of a frame, nothing
 //! `unsafe`.
 
+mod atomics;
 mod commands;
 mod counters;
 mod diagnostics;
@@ -36,14 +37,23 @@ mod wake_model;
 
 pub use counters::Counter;
 pub use fixed::{TaskKind, TaskPayload, TaskTraits};
+pub use graph::{
+    AccessKey, AccessSet, BindError, BindRefused, BoundGraph, CompiledGraph, CompletionPort,
+    Determinism, ExclusiveOutcome, ExclusiveTask, FrameTask, GpuVariantId, GraphConfig, GraphError,
+    GraphSlot, GraphSpec, InstallRefused, MOST_BLOCKS, MOST_GRAPHS, MOST_NODES, MilestoneRef,
+    ModulePresence, NodeId, NodeKind, NodeOrigin, NodeReading, NodeSpec, OrderConstraint,
+    PanicPolicy, PlanInput, PortId, RunInput, RunOutcome, RunRefused, RunReport, RunTicket,
+    SuspendedSystem, TaskFault, VersionBase, WorkPlan, codes as graph_codes,
+};
 pub use local::WorkerLocal;
+pub use output::{BlockCase, BlockOutput, OutputError};
 pub use participant::{
     ApplyReport, AttachedId, AttachedRole, AttachedThread, CalibrationReport, Choice, Count,
     DEFAULT_FRAME_PERIOD, DEFAULT_LEVEL_CALIBRATION, DEFAULT_REREAD_INTERVAL, FIXED_TASKS_MIN,
     FIXED_TASKS_PER_PARTICIPANT, Family, FrameHelpsBackground, GLOBAL_SLOTS_MIN,
     GLOBAL_SLOTS_PER_PARTICIPANT, Hysteresis, LevelMeasureReport, NoPerfHint, NodeRank, OsThreadId,
     PERF_HINT_QUEUE_SLOTS_MAX, PERF_HINT_QUEUE_SLOTS_MIN, PROBE_AGE_INTERVALS, ParticipantIndex,
-    PerfHintSink, PerfHintState, PumpReport, Scheduler, SchedulerConfig, SchedulerStatus,
+    PerfHintSink, PerfHintState, PumpReport, RunWait, Scheduler, SchedulerConfig, SchedulerStatus,
     SpinCalibration, StopReport, TaskContext, TaskError, TaskHandle, ThrottleConfig,
     ThrottleReading, WaitReport, WakePolicy, WorkerCounts, codes,
 };
