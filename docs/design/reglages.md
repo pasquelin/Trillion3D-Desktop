@@ -3236,6 +3236,7 @@ le bloc « Validation » ne changent pas.
 | 10 | une valeur lue d'un fichier ou de la ligne de commande part des défauts de l'hôte réel, jamais de ceux d'un autre hôte ni de la lecture précédente | §3.11 |
 | 11 | `schema_directive` reçoit le chemin du schéma en paramètre (`setting.schema.generate {path?}`) | §3.11 |
 | 12 | un refus `SOURCE_NOT_ALLOWED` ou `BUILD_TIME` dit pourquoi et de quelles sources le réglage peut venir | §3.11 |
+| 13 | ce que les corrections ont précisé : `FileLimits` a pour défauts 128 niveaux et 16 Mio (réglages déclarés par L4) ; `parse_player_file` et `migrate_player_file` prennent un `&FileLimits` ; `schema_directive(file, schema)` prend le chemin du schéma ; `merge_conflicts` rend `Vec<MergeConflict>` (`MergeConflictEntry` disparaît) ; `DeclIndex::host()` et `DeclIndex::max_value_depth()` sont publics ; un réglage refusé à la fois par sa source et parce que le build le fixe reçoit `BUILD_TIME` ; l'exception du point 8 couvre aussi une ligne de `registry/build.rs` (l'index connaît l'hôte réel) | §3.11, §4, §14 |
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
