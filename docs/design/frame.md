@@ -3466,6 +3466,10 @@ Ce que cet amendement demande aux autres lots (à écrire par leurs designs) :
 | 16 | (précise le point 3) quand c'est la boîte pleine de la piste principale qui retient son service, le conducteur lui lance un lot sans pas, qui vide sa boîte : la piste et le service repartent ; une seule fonction décide si une piste joue ses pas, pour les pas fixes comme pour les pas variables | §3.5, §3.8 |
 | 17 | (précise le point 3 de l'amendement 8) le drapeau « tout lot qui rentre réveille » se tient par sorte de lot (pas, service, image) : quand le conducteur attend une image, seul le retour d'une image le réveille | §3.5 |
 | 18 | (précise le point 13) l'image suit les battements en mode `external` seulement quand une source est posée et pas perdue ; sinon elle suit sa cadence | §3.16 |
+| 19 | (précise le point 17) quand une image attendue est en vol, un lot de pas dû après le prochain passage de son étage ne réveille pas le conducteur à son retour | §3.5 |
+| 20 | (précise le point 16) le lot sans pas de la piste principale part dès que son service est retenu et que sa boîte n'est pas vide | §3.5, §3.8 |
+| 21 | un lot de pas refusé par l'ordonnanceur est retenté au plus tard une période plus tard, sans cycle à vide | §3.5 |
+| 22 | le marqueur `SimStart` porte le numéro de l'image qui montrera ses pas : la suivante, ou celle d'après si l'image du maître de phase part au même cycle | §3.9 |
 
 ## 16. Validation
 
