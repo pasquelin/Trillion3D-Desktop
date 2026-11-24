@@ -12,6 +12,26 @@ publish.workspace = true
 chantier = "P1"
 couche = 5
 design = "docs/design/commandes.md"
+# A crate of the `t3dd` tool, never in a program a host runs (docs/design/commandes.md §3.2).
+kind = "tool"
+# t3dd_command is public: every refusal is its error of a command, with a stable code.
+public-deps = ["t3dd_command"]
+
+# The manual UTCP 1.1 (docs/design/commandes.md §3.12.3), written by a pure function from the
+# catalogue `t3dd.catalog.v1` of the registry: its names, its schemas (the one writer of
+# schemas of t3dd_command, envelope included) and its texts. No UTCP crate (DEC-061). The
+# messages of its refusals are templates of the foundation.
+[dependencies]
+t3dd_base = { path = "../t3dd_base" }
+t3dd_command = { path = "../t3dd_command" }
+serde_json = { workspace = true }
+
+# For the tests only, never in what the crate ships: validates each manual against our schema
+# of the manual (schema/manual-1.1.schema.json) and each example against its tool's inputs;
+# draws the composition of modules of the parity test by the engine's draws.
+[dev-dependencies]
+jsonschema = { workspace = true }
+t3dd_math = { path = "../t3dd_math" }
 
 [lints]
 workspace = true

@@ -110,7 +110,9 @@ pub use boundary::{
     TrackCommands, apply_global_writes, apply_surface_writes, boundary_read_count, not_sendable,
     play_boundary_reads, run_sent, run_sent_erased, source_ended,
 };
-pub use catalog::{API_LEVEL, CATALOG_FORMAT, Catalog, catalog_to_openapi, texts_present};
+pub use catalog::{
+    API_LEVEL, CATALOG_FORMAT, CORE_MODULE_LABEL, Catalog, catalog_to_openapi, texts_present,
+};
 pub use commands::{CORE_SET, JobReport, NoArgs, NoResult};
 pub use context::{
     CallSite, ControlCtx, DestroyCtx, EditCtx, ExternalCtx, JobCtx, ObserveCtx, PersistCtx,
@@ -165,7 +167,8 @@ pub use record::{
 };
 pub use registry::{HostFacts, OutboundWaker, Registry, RegistryBuilder, ShippedOutput};
 pub use schema::{
-    SCHEMA_DIALECT, SchemaStyle, envelope_schema, schema_of, unclassified_text_fields,
+    SCHEMA_DIALECT, SchemaStyle, envelope_schema, nested_schema, schema_of,
+    unclassified_text_fields,
 };
 pub use scripts::{ExportArgs, ExportResult, ScriptReport, ScriptRunArgs, ScriptTiming};
 pub use search::{SHIPPED_SYNONYMS, SynonymError, parse_synonyms};
