@@ -179,9 +179,7 @@ pub struct Resolver {
     misses: Vec<u32>,
     /// By override, the entry of the decoded values kept for its text, `NONE` for none.
     slots: Vec<u32>,
-    /// The overrides not applied decoded for a detachment's plan, each with its state, and
-    /// by rank of type whether its values can hold a reference (0: not known yet, 1: no,
-    /// 2: yes), with the buffer of that walk.
+    /// The overrides not applied decoded for a detachment's plan, each with its state.
     unapplied: Vec<(u32, OverrideState)>,
     /// A field as a block writes it (`written_field`), and the text of one through a tuple
     /// of several fields; for one of an older version, its value and its type at the
@@ -317,10 +315,10 @@ impl Resolver {
             out.decoded.made_with = Some(made_with);
         }
         out.decoded.epoch = out.decoded.epoch.wrapping_add(1);
-        self.decode_unapplied(context, out);
+
         // First the texts are looked for and counted; then, compacted if need be, their
         // values given: no override keeps the row of a value moved since.
-        if self.mark_decoded(out, context.limits.decoded_keep_ratio) {
+        if self.mark_decoded(out, context.types, context.limits.decoded_keep_ratio) {
             // The texts no override uses any more outnumber those used, by the ratio kept:
             // the values used copied apart, the others gone, nothing read again.
             if out.compact_decoded() {
@@ -336,7 +334,7 @@ impl Resolver {
                 }
             } else {
                 out.forget_decoded();
-                self.mark_decoded(out, context.limits.decoded_keep_ratio);
+                self.mark_decoded(out, context.types, context.limits.decoded_keep_ratio);
             }
         }
         self.give_decoded(out);
@@ -385,14 +383,25 @@ impl Resolver {
                         // steps give its name and value at the version of the build, where
                         // it is written whole (amendment 16 point 15).
                         self.probe.write_found(&mut self.found);
-                        if let Some(first) = self.tuple.make(desc, &self.field, &self.found) {
+                        // A tuple of one field the same: as that field alone.
+                        let current =
+                            if let Some(first) = self.tuple.make(desc, &self.field, &self.found) {
+                                field = first;
+                                value = &self.tuple.value;
+                                true
+                            } else if written_field(desc, &self.field, &mut self.written) {
+                                field = &self.written;
+                                value = &self.found;
+                                true
+                            } else {
+                                false
+                            };
+                        if current {
                             self.current.clear();
                             self.current.push_str(desc.stable_name);
                             self.current.push(VERSION_SEPARATOR);
                             push_decimal(desc.version as usize, &mut self.current);
                             component = &self.current;
-                            field = first;
-                            value = &self.tuple.value;
                         }
                     }
                 }
@@ -445,7 +454,11 @@ impl Resolver {
             let Some(entry) = out.overrides.get(at as usize).copied() else {
                 continue;
             };
-            out.key_decoded(&entry);
+            let waiting = self
+                .unapplied
+                .binary_search_by_key(&at, |&(rank, _)| rank)
+                .is_ok();
+            out.key_decoded(&entry, waiting);
             if !read_whole || out.decoded.find().is_some() {
                 // The same text twice in this resolution: kept once.
                 continue;
@@ -492,7 +505,15 @@ impl Resolver {
     /// Gives the overrides that apply the decoded values kept for their texts; those not
     /// decoded yet, into `misses`. Whether the texts kept that no override uses outnumber
     /// those used times `ratio`, while some are to decode.
-    fn mark_decoded(&mut self, out: &mut Resolution, ratio: u32) -> bool {
+    fn mark_decoded(&mut self, out: &mut Resolution, types: &FrozenTypes, ratio: u32) -> bool {
+        // A second marking, after a compaction refused: the waiting overrides marked before
+        // are waiting again.
+        for &(at, state) in &self.unapplied {
+            if let Some(found) = out.overrides.get_mut(at as usize) {
+                found.state = state;
+            }
+        }
+        self.unapplied.clear();
         self.misses.clear();
         self.slots.clear();
         self.slots.resize(out.overrides.len(), NONE);
@@ -503,10 +524,12 @@ impl Resolver {
                 continue;
             };
             let decodable = matches!(entry.kind, OverrideKind::Field | OverrideKind::AddComponent);
-            if !decodable || entry.state != OverrideState::Applied {
+            let waiting = waits_for_plan(out, &entry);
+            if !decodable || (entry.state != OverrideState::Applied && !waiting) {
                 continue;
             }
-            out.key_decoded(&entry);
+            // One key per override and per resolution (amendment 16 point 17).
+            out.key_decoded(&entry, waiting);
             let found = out.decoded.find().filter(|&slot| {
                 out.decoded
                     .entries
@@ -517,6 +540,40 @@ impl Resolver {
                         true
                     })
             });
+            if waiting {
+                // A waiting override is decoded for a detachment's plan only when its type
+                // can hold a reference; the answer « nothing to keep » is kept too, so its
+                // type is looked for by its name once (amendment 16 points 15 and 17).
+                let kept = found
+                    .and_then(|slot| out.decoded.entries.get(slot as usize))
+                    .map(|kept| kept.key);
+                match kept {
+                    Some(None) => continue,
+                    Some(Some(_)) => {}
+                    None => {
+                        let key = types
+                            .type_by_name(type_name(out.text(entry.component)))
+                            .ok()
+                            .filter(|key| {
+                                out.type_marks.holds(usize::from(key.raw())) == Some(true)
+                            });
+                        if key.is_none() {
+                            out.decoded.insert(Decoded {
+                                key: None,
+                                row: NONE,
+                                path: t3dd_base::FieldPath::EMPTY,
+                                state: OverrideState::Unsupported,
+                                epoch,
+                            });
+                            continue;
+                        }
+                    }
+                }
+                self.unapplied.push((to_index(at), entry.state));
+                if let Some(marked) = out.overrides.get_mut(at) {
+                    marked.state = OverrideState::Applied;
+                }
+            }
             match (found, self.slots.get_mut(at)) {
                 (Some(found), Some(slot)) => *slot = found,
                 _ => self.misses.push(u32::try_from(at).unwrap_or(NONE)),
@@ -538,57 +595,6 @@ impl Resolver {
                 entry.row = kept.row;
                 entry.path = kept.path;
                 entry.state = kept.state;
-            }
-        }
-    }
-
-    /// Marks to decode, as if applied, the overrides of the document resolved and of its
-    /// inclusions that do not apply — their target missing or removed, their source missing
-    /// — and whose type can hold a reference: a detachment's plan reads what they name
-    /// (amendment 16 point 13). Their states are kept in `unapplied` and given back after.
-    fn decode_unapplied(&mut self, context: &ResolveContext<'_>, out: &mut Resolution) {
-        self.unapplied.clear();
-        for at in 0..out.overrides.len() {
-            let Some(entry) = out.overrides.get(at).copied() else {
-                continue;
-            };
-            let waiting = matches!(
-                entry.state,
-                OverrideState::Orphaned(OrphanReason::TargetMissing | OrphanReason::TargetRemoved)
-                    | OverrideState::SourceMissing
-            );
-            let decodable = matches!(entry.kind, OverrideKind::Field | OverrideKind::AddComponent);
-            let top = out
-                .objects
-                .get(entry.owner as usize)
-                .is_some_and(|owner| owner.chain.0 == owner.chain.1);
-            if !waiting || !decodable || entry.variant || !top {
-                continue;
-            }
-            // Its type: from the values kept for its text once read, by its name only the
-            // first time (amendment 16 point 15).
-            out.key_decoded(&entry);
-            let kept = out
-                .decoded
-                .find()
-                .and_then(|slot| out.decoded.entries.get(slot as usize))
-                .map(|kept| kept.key);
-            let key = match kept {
-                Some(key) => key,
-                None => context
-                    .types
-                    .type_by_name(type_name(out.text(entry.component)))
-                    .ok(),
-            };
-            let Some(key) = key else {
-                continue;
-            };
-            if out.type_marks.holds(usize::from(key.raw())) != Some(true) {
-                continue;
-            }
-            self.unapplied.push((to_index(at), entry.state));
-            if let Some(found) = out.overrides.get_mut(at) {
-                found.state = OverrideState::Applied;
             }
         }
     }
@@ -1643,6 +1649,24 @@ fn waiting_key(chain: &[StableId], depth: usize, origin: StableId, id: StableId)
     }
     let (prefix, rest) = chain.split_at(depth);
     final_id(prefix, final_id(rest, origin))
+}
+
+/// Whether `entry` is an override of the document resolved or of its inclusions, not of a
+/// variant, that does not apply yet — its target missing or removed, its source missing —
+/// and that a detachment's plan decodes when its type can hold a reference (amendment 16
+/// point 13).
+fn waits_for_plan(out: &Resolution, entry: &OverrideEntry) -> bool {
+    let waiting = matches!(
+        entry.state,
+        OverrideState::Orphaned(OrphanReason::TargetMissing | OrphanReason::TargetRemoved)
+            | OverrideState::SourceMissing
+    );
+    waiting
+        && !entry.variant
+        && out
+            .objects
+            .get(entry.owner as usize)
+            .is_some_and(|owner| owner.chain.0 == owner.chain.1)
 }
 
 /// A list of documents in the room of `spare`, a buffer kept empty between two walks: the

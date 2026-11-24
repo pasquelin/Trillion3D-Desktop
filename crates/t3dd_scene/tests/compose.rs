@@ -131,6 +131,33 @@ impl Component for EndsLink {
         &ComponentDecl::of_cloneable::<EndsLink>().with_role(Role::Authored);
 }
 
+/// A reference in a tuple of one field a step renamed: `hold` at version 1, `held` since
+/// version 2.
+#[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+#[reflect(name = "test.held_twin", version = 2)]
+struct HeldTwin {
+    held: Held,
+}
+
+impl Component for HeldTwin {
+    const DECL: &'static ComponentDecl =
+        &ComponentDecl::of_cloneable::<HeldTwin>().with_role(Role::Authored);
+}
+
+/// A reference beside a pair whose empty optional reference the format cannot write in a
+/// list: a value of its default cannot be written.
+#[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+#[reflect(name = "test.loose_link")]
+struct LooseLink {
+    to: Option<RawHandle>,
+    spare: Pair,
+}
+
+impl Component for LooseLink {
+    const DECL: &'static ComponentDecl =
+        &ComponentDecl::of_cloneable::<LooseLink>().with_role(Role::Authored);
+}
+
 /// A pair a step renamed: `couple` at version 1, `pair` since version 2.
 #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
 #[reflect(name = "test.twin_link", version = 2)]
@@ -171,6 +198,8 @@ static TEST_TYPES: ComponentSet = ComponentSet {
         PairLink::DECL,
         EndsLink::DECL,
         TwinLink::DECL,
+        HeldTwin::DECL,
+        LooseLink::DECL,
     ],
 };
 
@@ -204,6 +233,8 @@ static LATE_TYPES: ComponentSet = ComponentSet {
         PairLink::DECL,
         EndsLink::DECL,
         TwinLink::DECL,
+        HeldTwin::DECL,
+        LooseLink::DECL,
     ],
 };
 
@@ -4392,8 +4423,7 @@ fn room_with_two_ends() -> String {
 }
 
 /// A rank of a tuple whose other rank holds a reference: the override applies, the other
-/// rank keeps its reference, and the detachment reads only the field of the override — the
-/// default the text was decoded from names nothing.
+/// rank keeps its reference, and the detachment writes both overrides again for the copies.
 #[test]
 fn a_rank_beside_a_reference_applies_and_leaves_it() -> Outcome {
     let shelf = id(0x9e10, 0x10);
@@ -4560,5 +4590,199 @@ fn overrides_waiting_for_a_source_or_removed_follow_the_copy() -> Outcome {
     );
     undo.revert(&mut detaching.document, &detaching.open.types)?;
     assert_eq!(written(&detaching.document)?, before);
+    Ok(())
+}
+
+// ---- the third conformity review of L3 (amendment 16 point 17) ----
+
+/// An override waiting for its target whose type holds no reference is kept as « nothing to
+/// keep »: its type is looked for by its name once, not at every resolution.
+#[test]
+fn a_waiting_override_without_references_is_kept_as_nothing() -> Outcome {
+    let kept = |room: &str| -> Result<(usize, u64), Box<dyn std::error::Error>> {
+        let mut open = Open::new()?;
+        open.open(BOARD)?;
+        open.open(SHELF)?;
+        let key = open.open(room)?;
+        let mut resolver = Resolver::new();
+        let mut out = Resolution::new();
+        for _ in 0..3 {
+            open.resolve_with(key, MAX_DEPTH, &[], &mut resolver, &mut out)?;
+        }
+        Ok((out.decoded_kept(), out.decoded_reads()))
+    };
+    let without = kept(&room_with_a_door(""))?;
+    let with = kept(&room_with_a_door(
+        "\n[[object.override]]\ntarget = \"aaaa000000000000-0000000000000099\"\ncomponent = \"test.placement@1\"\nadd = { position = [1.0, 2.0, 3.0], rotation = [0.0, 0.0, 0.0, 1.0], scale = [1.0, 1.0, 1.0] }\n",
+    ))?;
+    assert_eq!(with.0, without.0 + 1, "the answer kept");
+    assert_eq!(with.1, without.1, "nothing read");
+    Ok(())
+}
+
+/// An override waiting for its target that cannot be read and whose text names an object
+/// copied refuses the plan; one that names an object not copied does not.
+#[test]
+fn a_waiting_override_unread_naming_a_copy_refuses_the_plan() -> Outcome {
+    let shelf = id(0x9e10, 0x10);
+    let nail_seen = derived_id(&[shelf, shelf_board()], nail());
+    let waiting = |named: StableId| {
+        room_with_a_door(&format!(
+            "\n[[object.override]]\ntarget = \"aaaa000000000000-0000000000000099\"\ncomponent = \"test.crate@2\"\nfield = \"target\"\nvalue = {{ to = \"{named}\" }}\n"
+        ))
+    };
+    let detaching = Detaching::new(&[BOARD, SHELF], &waiting(nail_seen), &[])?;
+    let states: Vec<OverrideState> = detaching
+        .resolution
+        .overrides()
+        .filter(|view| view.owner == id(0x9e10, 0x11))
+        .map(|view| view.state)
+        .collect();
+    assert_eq!(
+        states,
+        vec![OverrideState::Orphaned(OrphanReason::TargetMissing)]
+    );
+    let refused = detaching.plan(shelf).map(drop);
+    assert_eq!(
+        refused,
+        Err(ComposeError::DetachUnreadableReference {
+            owner: id(0x9e10, 0x11),
+            object: nail_seen
+        })
+    );
+    assert_eq!(
+        refused.map_err(|error| error.code()),
+        Err(codes::DETACH_UNREADABLE_REFERENCE)
+    );
+    // An object of the door's own board: not copied, nothing refused.
+    let door_board = derived_id(&[id(0x9e10, 0x11)], board());
+    let detaching = Detaching::new(&[BOARD, SHELF], &waiting(door_board), &[])?;
+    assert!(detaching.plan(shelf).is_ok());
+    Ok(())
+}
+
+/// An identity glued to other digits or dashes in an unread text is found all the same.
+#[test]
+fn an_identity_glued_in_an_unread_text_is_found() -> Outcome {
+    let shelf = id(0x9e10, 0x10);
+    let nail_seen = derived_id(&[shelf, shelf_board()], nail());
+    let room = room_with_a_door(&format!(
+        "\n[[object.override]]\ntarget = \"aaaa000000000000-0000000000000010\"\ncomponent = \"test.crate@2\"\nfield = \"target\"\nvalue = {{ to = \"ff{nail_seen}-1\" }}\n"
+    ));
+    let detaching = Detaching::new(&[BOARD, SHELF], &room, &[])?;
+    assert_eq!(
+        detaching.plan(shelf).map(drop),
+        Err(ComposeError::DetachUnreadableReference {
+            owner: id(0x9e10, 0x11),
+            object: nail_seen
+        })
+    );
+    Ok(())
+}
+
+/// A field through a tuple of one field, written at an older version of its type, decodes
+/// through the steps and applies.
+#[test]
+fn a_tuple_of_one_field_of_an_older_version_decodes() -> Outcome {
+    static HOLD_IS_HELD: &[t3dd_scene::migrate::MigrationStep] = t3dd_scene::scene_migrations! {
+        "test.held_twin": 1 => 2, "the hold is held",
+            ops: [RenameField { from: "hold", to: "held" }],
+            fixture: ("hold = \"0000000000000000-0000000000000001\"", "held = \"0000000000000000-0000000000000001\"");
+    };
+    let shelf = id(0x9e10, 0x10);
+    let nail_seen = derived_id(&[shelf, shelf_board()], nail());
+    let board_seen = derived_id(&[shelf, shelf_board()], board());
+    let mut open = Open::new()?;
+    open.migrations.declare(HOLD_IS_HELD)?;
+    open.open(BOARD)?;
+    open.open(SHELF)?;
+    let key = open.open(&room_with_a_door(&format!(
+        "\n[[object.override]]\ntarget = \"aaaa000000000000-0000000000000010\"\ncomponent = \"test.held_twin@1\"\nadd = {{ hold = \"{board_seen}\" }}\n\n[[object.override]]\ntarget = \"aaaa000000000000-0000000000000010\"\ncomponent = \"test.held_twin@1\"\nfield = \"hold.0\"\nvalue = \"{nail_seen}\"\n"
+    )))?;
+    let resolution = open.resolve(key)?;
+    let states: Vec<OverrideState> = resolution
+        .overrides()
+        .filter(|view| view.owner == id(0x9e10, 0x11))
+        .map(|view| view.state)
+        .collect();
+    assert_eq!(states, vec![OverrideState::Applied; 2]);
+    let door_board = derived_id(&[id(0x9e10, 0x11)], board());
+    let index = resolution.find(door_board).ok_or("the board")?;
+    let mut handles = Handles::default();
+    let mut twin = HeldTwin::default();
+    assert!(resolution.write_component(
+        index,
+        open.key::<HeldTwin>()?,
+        &open,
+        &mut ValueScratch::new(),
+        &mut twin,
+        &mut handles,
+    )?);
+    assert_eq!(handles.id(twin.held.0), Some(nail_seen));
+    Ok(())
+}
+
+/// An override of another instance whose value cannot be written again — the default it
+/// was decoded in holds what the format cannot write — refuses the plan, before `apply`.
+#[test]
+fn an_override_that_cannot_be_written_again_refuses_the_plan() -> Outcome {
+    let shelf = id(0x9e10, 0x10);
+    let nail_seen = derived_id(&[shelf, shelf_board()], nail());
+    let board_seen = derived_id(&[shelf, shelf_board()], board());
+    let room = room_with_a_door(&format!(
+        "\n[[object.override]]\ntarget = \"aaaa000000000000-0000000000000010\"\ncomponent = \"test.loose_link@1\"\nadd = {{ to = \"{board_seen}\", spare = [\"{board_seen}\", 1] }}\n\n[[object.override]]\ntarget = \"aaaa000000000000-0000000000000010\"\ncomponent = \"test.loose_link@1\"\nfield = \"to\"\nvalue = \"{nail_seen}\"\n"
+    ));
+    let detaching = Detaching::new(&[BOARD, SHELF], &room, &[])?;
+    let states: Vec<OverrideState> = detaching
+        .resolution
+        .overrides()
+        .filter(|view| view.owner == id(0x9e10, 0x11))
+        .map(|view| view.state)
+        .collect();
+    assert_eq!(states, vec![OverrideState::Applied; 2]);
+    let refused = detaching.plan(shelf).map(drop);
+    assert_eq!(
+        refused,
+        Err(ComposeError::OverrideUnwritable(id(0x9e10, 0x11)))
+    );
+    assert_eq!(
+        refused.map_err(|error| error.code()),
+        Err(t3dd_scene::format::codes::VALUE_UNWRITABLE)
+    );
+    Ok(())
+}
+
+/// A track added to the document after the plan, that targets no object copied: `apply`
+/// refuses it too, and the document is given back byte for byte.
+#[test]
+fn a_track_added_after_the_plan_is_refused_by_apply() -> Outcome {
+    let holder = id(0x9e60, 0x10);
+    let planned = Detaching::new(&[BOARD], &holding_a_board(0x9e60, ""), &[])?;
+    let plan = planned.plan(holder)?;
+    let mut tracked = Detaching::new(
+        &[BOARD],
+        &holding_a_board(
+            0x9e60,
+            "\n[[object.track]]\ntarget = \"aaaa000000000000-0000000000000099\"\ncomponent = \"test.crate@2\"\nfield = \"mass\"\ncurve = { kind = \"linear\", rate = \"30000/1001\", keys = [{ t = 0, v = 0.0 }, { t = 1001, v = 1.0 }] }\n",
+        ),
+        &[],
+    )?;
+    let before = written(&tracked.document)?;
+    let from = DetachSources {
+        resolution: &planned.resolution,
+        sources: &planned.open,
+        types: &planned.open.types,
+    };
+    let mut undo = Detached::new();
+    assert_eq!(
+        plan.apply(
+            &from,
+            &mut tracked.document,
+            &mut ValueScratch::new(),
+            &mut undo
+        ),
+        Err(ComposeError::TrackUnwritable(holder))
+    );
+    assert_eq!(written(&tracked.document)?, before);
     Ok(())
 }

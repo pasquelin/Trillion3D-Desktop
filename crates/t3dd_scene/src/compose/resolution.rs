@@ -569,9 +569,15 @@ impl Resolution {
         })?;
         hash.tree.clear();
         hash.tree.begin_object(StableId::from_bits(0));
-        hash.writer
+        // A value the format cannot write — an empty optional value in a list — cannot be
+        // written again: said by `false`, the override unwritable.
+        if hash
+            .writer
             .write_component(value, &numbered, &mut hash.tree)
-            .map_err(ComposeError::from)?;
+            .is_err()
+        {
+            return Ok(false);
+        }
         hash.tree.end_object();
         let tree = &hash.tree;
         let Some(table) = tree.objects().first().and_then(|object| {
@@ -720,12 +726,11 @@ impl Resolution {
             return;
         };
         // A field: only what it sets, never the rest of the value it was decoded in, whose
-        // fields stand at their default (amendment 16 point 15).
+        // fields stand at their default (amendment 16 point 15). A path that does not
+        // resolve walks the whole value: nothing is missed, and the defaults name only
+        // `PLACEHOLDER_ID`, never a copy (amendment 16 point 17).
         let value = if found.kind == OverrideKind::Field && !found.path.is_empty() {
-            match resolve(value, &found.path) {
-                Ok(field) => field,
-                Err(_) => return,
-            }
+            resolve(value, &found.path).unwrap_or(value)
         } else {
             value
         };
@@ -1212,8 +1217,9 @@ impl Resolution {
             .unwrap_or_default()
     }
 
-    /// Writes the key of the decoded value of `entry` into `decoded`.
-    pub(crate) fn key_decoded(&mut self, entry: &OverrideEntry) {
+    /// Writes the key of the decoded value of `entry` into `decoded`: one of its own for an
+    /// override waiting, decoded for a detachment's plan.
+    pub(crate) fn key_decoded(&mut self, entry: &OverrideEntry, waiting: bool) {
         let Self { texts, decoded, .. } = self;
         let text = |span: Span| {
             texts
@@ -1221,7 +1227,7 @@ impl Resolution {
                 .unwrap_or_default()
         };
         decoded.key_of(
-            entry.kind,
+            (entry.kind, waiting),
             [text(entry.component), text(entry.field), text(entry.value)],
         );
     }
@@ -1341,11 +1347,17 @@ impl DecodedTexts {
 
     /// Writes into `key` the key of an override of kind `kind` and texts `texts`: each text
     /// after its length, so that no two sets of texts share a key.
-    pub(crate) fn key_of(&mut self, kind: OverrideKind, [component, field, value]: [&str; 3]) {
+    pub(crate) fn key_of(
+        &mut self,
+        (kind, waiting): (OverrideKind, bool),
+        [component, field, value]: [&str; 3],
+    ) {
         self.key.clear();
-        self.key.push(match kind {
-            OverrideKind::AddComponent => 'a',
-            _ => 'f',
+        self.key.push(match (kind, waiting) {
+            (OverrideKind::AddComponent, false) => 'a',
+            (OverrideKind::AddComponent, true) => 'A',
+            (_, false) => 'f',
+            (_, true) => 'F',
         });
         // The last text runs to the end: only the first two need their length. Written
         // digit by digit, without the machinery of formatting (amendment 16 point 9).

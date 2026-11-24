@@ -383,8 +383,9 @@ impl FieldProbe {
     /// left it: the value an override of an older version has at the version of the build.
     pub(crate) fn write_found(&mut self, out: &mut String) {
         out.clear();
+        // What a step set aside is not the field's any more: left out.
         self.with_field
-            .write_value(self.leaf, true, &mut self.walk, out);
+            .write_value_with(self.leaf, true, true, &mut self.walk, out);
     }
 }
 

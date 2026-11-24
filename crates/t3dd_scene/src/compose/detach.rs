@@ -15,7 +15,7 @@
 //! `Detached` the step of an undo owns, and `Detached::revert` gives the document back its
 //! bytes (amendment 14 point 1, amendment 15 points 4 and 6).
 
-use t3dd_base::{HasErrorCode, IdSource, RawHandle, StableId};
+use t3dd_base::{HasErrorCode, IdSource, RawHandle, STABLE_ID_TEXT_BYTES, StableId};
 use t3dd_collections::{FastMap, FastSet};
 use t3dd_ecs::{ComponentKey, FrozenTypes};
 
@@ -156,15 +156,17 @@ impl DetachPlan {
                 return Err(ComposeError::OverrideUnwritable(owner));
             }
         }
-        // An override of another instance kept unread whose text names an object copied:
-        // its reference would hang, and nothing can write it again.
+        // An override of another instance without a decoded value — unreadable, not
+        // supported, waiting and not read, of a type the build lacks — whose text names an
+        // object copied: its reference would hang, and nothing can write it again
+        // (amendment 16 points 15 and 17).
         for entry in &resolution.overrides {
             let Some(owner) = resolution.objects.get(entry.owner as usize) else {
                 continue;
             };
             let top = owner.chain.0 == owner.chain.1;
             let outside = owner.id != instance && !copies.contains_key(&owner.id);
-            if entry.state != OverrideState::Unreadable || entry.variant || !top || !outside {
+            if entry.key.is_some() || entry.variant || !top || !outside {
                 continue;
             }
             if let Some(object) = named_identity(resolution.text(entry.value), copies) {
@@ -708,9 +710,13 @@ impl Detached {
     }
 }
 
-/// The first identity copied that the text `text` writes, as the format writes one: 16
-/// hexadecimal digits, a dash, 16 more.
+/// The first identity copied that the text `text` contains, as the format writes one: 16
+/// hexadecimal digits, a dash, 16 more — even glued to other digits or dashes, every window
+/// of that length whose middle byte is a dash tried, nothing allocated (amendment 16
+/// point 15).
 fn named_identity(text: &str, copies: &FastMap<StableId, StableId>) -> Option<StableId> {
+    // The rank of the dash in the text of an identity.
+    const DASH_AT: usize = STABLE_ID_TEXT_BYTES / 2;
     let is_part = |byte: u8| byte.is_ascii_hexdigit() || byte == b'-';
     let bytes = text.as_bytes();
     let mut start = 0;
@@ -719,13 +725,18 @@ fn named_identity(text: &str, copies: &FastMap<StableId, StableId>) -> Option<St
             .get(start..)
             .and_then(|rest| rest.iter().position(|&byte| !is_part(byte)))
             .map_or(bytes.len(), |length| start + length);
-        if end > start
-            && let Some(id) = text
-                .get(start..end)
-                .and_then(|word| StableId::parse(word).ok())
-            && copies.contains_key(&id)
-        {
-            return Some(id);
+        let mut at = start;
+        while at + STABLE_ID_TEXT_BYTES <= end {
+            let dash = bytes.get(at + DASH_AT) == Some(&b'-');
+            if dash
+                && let Some(id) = text
+                    .get(at..at + STABLE_ID_TEXT_BYTES)
+                    .and_then(|window| StableId::parse(window).ok())
+                && copies.contains_key(&id)
+            {
+                return Some(id);
+            }
+            at += 1;
         }
         start = end + 1;
     }
