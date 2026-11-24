@@ -4095,6 +4095,18 @@ change pas : elle n'a pas de cible, chaque crate choisit la sienne ; seul son co
 | 2 | précise l'amendement 16 point 3 : la liste d'attente des files pleines, réservée à la création du participant et agrandie au repos, grandit encore si elle est pleine pendant une image (aucun worker ne viderait les files sinon) ; cette allocation est comptée et se voit dans les compteurs | §3.7 |
 | 3 | complète l'amendement 12 : pour les points 10 et 14, L3 touche aussi `participant/error.rs` (`TaskError::BoundThreadGone`, `task.bound_thread_gone` pour `spawn_fixed_to`), `throttle.rs`, `scheduler.rs`, `worker.rs`, `participant/mod.rs` et `tests/l2_probe.rs` ; les modèles loom du compteur des exécutions closes et de l'issue vivent dans `src/graph/model_close.rs` | §14 |
 
+**Amendement 18 (2026-11-24, validé par DEC-233)** : ce que le tour 3 de la relecture de L3 a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | remplace le mécanisme de l'amendement 16 point 2 : « signalé » est un bit du mot du jalon, à côté de la marque de pas ; un signal le pose par un échange atomique qui vérifie la marque dans le même mot, un refus de pose l'enlève de la même façon ; `start` arme les jalons avant de publier la marque ; aucune fenêtre où un signal jeté compte pour un autre pas | §3.7, §4 |
+| 2 | un emplacement compte ses signaux de jalon en vol ; `install` et `release` rendent `Busy` tant qu'il n'est pas à zéro : un signal en retard n'est jamais lu avec un autre corps | §3.7 |
+| 3 | précise l'amendement 16 point 1 : l'issue d'une exécution est gardée en mots atomiques, relue avec la génération avant et après (compteur de séquence) : elle ne se perd plus quand un lecteur ancien tient une place | §4 |
+| 4 | un départ armé refusé ne rend son emplacement occupé qu'après avoir écrit l'échec, la génération et la clôture | §3.7 |
+| 5 | précise l'amendement 16 point 4 : un dernier lot rendu par un worker lent porte une marque ; celui qui le reprend l'exécute | §3.7 |
+| 6 | précise l'amendement 17 point 2 : les compteurs de croissance de la liste d'attente et des derniers lots rendus sont visibles dans `task.status` | §4, §9 |
+| 7 | le cache d'un participant ne dépasse jamais `MOST_GRAPHS` cases ; le repos ne parcourt le cache que si une installation a eu lieu depuis | §3.7 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
