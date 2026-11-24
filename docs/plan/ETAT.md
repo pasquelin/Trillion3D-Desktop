@@ -508,8 +508,13 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
       réutilisable sans allocation, `#[reflect(crate = "…")]`) : **fusionné** (`2ca57588`) après
       deux tours et la conformité (`ecs.md` amendement 18) ; la dernière correction (`super` après
       un `self` en tête du chemin) relue par l'agent qui conduit ;
-    - en écriture depuis la fusion de `commandes-L1` : `commandes-L2` (macro des commandes ; tour 1
-      fait, en correction), `reglages-L3` (fichiers de réglages ; ajoute `t3dd_command`, `toml_edit`, `zmij` à son
+    - `commandes-L2` (macros `#[command_set]`, `#[command_args]`, `#[command_result]`,
+      `#[event_topic]` ; les 44 commandes du socle déclarées par la macro, identiques au
+      caractère près ; grammaire en `const fn` ; `phase` d'un geste vérifiée ; bornes de la
+      réflexion nommées par une constante) : **fusionné** (`aaa2c421`) après trois tours, la
+      conformité et la relecture de ses corrections (`commandes.md` amendements 20 à 23,
+      `ecs.md` amendement 19) ; `reglages-L4` peut partir ;
+    - en écriture depuis la fusion de `commandes-L1` : `reglages-L3` (fichiers de réglages ; ajoute `t3dd_command`, `toml_edit`, `zmij` à son
       manifeste, DEC-234) ; `ordonnanceur-L3` (graphe ; `ordonnanceur.md` amendement 12) ;
     - `ordonnanceur-L2` (noyau d'exécution) : **fusionné** (`c11bfd30`) après trois tours et huit
       passages de conformité ; protocole de recherche et de sommeil écrit une fois
