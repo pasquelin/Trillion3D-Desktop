@@ -345,6 +345,7 @@ impl Registry {
                 continue;
             }
             left.fail(crate::gate::unknown_track(track));
+            self.release_prepared(&mut left);
             self.deliver(left);
         }
         // Its record, reserved now; the readers of the session read it from its birth.
@@ -559,6 +560,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
                 Ok(()) => report.global += 1,
                 Err(mut envelope) => {
                     envelope.fail(registry.busy());
+                    registry.release_prepared(&mut envelope);
                     put_out(registry, &mut commands.waiting, envelope, &mut woke);
                 }
             }
@@ -882,7 +884,11 @@ fn apply_job_end(
         .is_some_and(|prepared| prepared.outcome != crate::jobs::JobState::Finished);
     let ran = match outcome {
         Ok(crate::decl::JobStep::Continue) => return Ran::Again,
-        Ok(crate::decl::JobStep::Done) if job_failed => Ran::Over,
+        Ok(crate::decl::JobStep::Done) if job_failed => {
+            // The step it recorded is said: the failure of the job stays.
+            envelope.undo = undo;
+            Ran::Over
+        }
         Ok(crate::decl::JobStep::Done) => {
             envelope.undo = undo;
             finish(envelope, Ok(crate::decl::Applied::Done));
@@ -1164,6 +1170,12 @@ pub(crate) const GESTURE_CLOSED: u64 = 0;
 /// The reason of `gesture.closed`: past `gesture.max_duration_ms`.
 pub(crate) const GESTURE_EXPIRED: u64 = 1;
 
+/// The phase of `command.applied` (its fourth word): applied at the boundary of a track. The
+/// rank (third word) counts within its phase and step.
+pub(crate) const APPLIED_AT_BOUNDARY: u64 = 0;
+/// The phase of `command.applied`: applied at node S2 of the service lot.
+pub(crate) const APPLIED_AT_SERVICE: u64 = 1;
+
 /// Writes the fixed record of an applied call in the ring of its track.
 fn record_call(
     registry: &Registry,
@@ -1186,6 +1198,7 @@ fn record_call(
             envelope.command.map_or(u64::MAX, |id| u64::from(id.0)),
             envelope.status as u64,
             u64::from(rank),
+            APPLIED_AT_BOUNDARY,
         ],
     );
 }
@@ -1379,11 +1392,19 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         report: BoundaryReport::default(),
         woke,
         rank: 0,
+        retry_due: false,
     };
-    // The prepared commands that wait go first, in their order of arrival.
-    pass.retry_later();
-    // The ends of global jobs not over at this pass go on at the next one: each envelope
-    // of the queue is taken once per pass.
+    // The ends applied in several slices go on first, each once per pass.
+    for _ in 0..registry.poses.len() {
+        let Some(envelope) = registry.poses.pop() else {
+            break;
+        };
+        match envelope.command.and_then(|id| registry.decl(id)) {
+            Some(decl) => pass.end_applied(envelope, decl),
+            None => pass.lost(envelope),
+        }
+    }
+    // Each envelope of the queue is taken once per pass.
     let mut left = registry.global_queue.len();
     while left > 0 {
         left -= 1;
@@ -1396,10 +1417,18 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         if envelope.kind == CallKind::JobEnd {
             pass.end_applied(envelope, decl);
         } else if decl.prepare.is_some() {
+            // What an end applied gave back goes first to the commands that waited for it,
+            // oldest first, before a newer one.
+            if pass.retry_due {
+                pass.retry_later();
+            }
             pass.prepare(envelope, decl);
         } else {
             pass.run(envelope, decl);
         }
+    }
+    if pass.retry_due {
+        pass.retry_later();
     }
     let ServicePass {
         mut report, woke, ..
@@ -1423,12 +1452,27 @@ struct ServicePass<'w> {
     report: BoundaryReport,
     woke: bool,
     rank: u32,
+    /// An end applied of a prepared command gave back what its preparation took: the
+    /// commands that wait are prepared again, once, before the next prepared command of the
+    /// queue or at the end of the pass.
+    retry_due: bool,
 }
 
 impl ServicePass<'_> {
-    /// A call done at this pass goes out: `command.applied` says its rank (the record of the
-    /// global commands is the service lot's, `frame-L3`), then the outbound queue.
-    fn out(&mut self, envelope: Box<Envelope>) {
+    /// A call done at this pass goes out: `command.applied` says its rank at S2 (the record
+    /// of the global commands is the service lot's, `frame-L3`), then the outbound queue. A
+    /// finished call lets go of what it held; the `pending` of a job whose caller waits for
+    /// its final answer is not sent.
+    fn out(&mut self, mut envelope: Box<Envelope>) {
+        self.applied(&envelope);
+        if envelope.status != Status::Pending {
+            self.registry.release_prepared(&mut envelope);
+        }
+        put_out(self.registry, self.waiting, envelope, &mut self.woke);
+    }
+
+    /// A call applied at this pass: `command.applied` with its rank at S2, counted.
+    fn applied(&mut self, envelope: &Envelope) {
         let rank = self.rank;
         self.rank += 1;
         self.registry.emit_core(
@@ -1440,15 +1484,21 @@ impl ServicePass<'_> {
                 envelope.command.map_or(u64::MAX, |id| u64::from(id.0)),
                 envelope.status as u64,
                 u64::from(rank),
+                APPLIED_AT_SERVICE,
             ],
         );
         self.report.applied += 1;
-        put_out(self.registry, self.waiting, envelope, &mut self.woke);
+    }
+
+    /// An envelope whose command this registry does not know: answered, never dropped.
+    fn lost(&mut self, mut envelope: Box<Envelope>) {
+        envelope.fail(crate::gate::internal());
+        self.out(envelope);
     }
 
     /// Applies the end of `envelope`'s global job on what the lot lends; one slice per pass
-    /// while it goes on. Once over, the prepared commands that wait are tried again: this end
-    /// is what gives back, most often, what they wait for.
+    /// while it goes on, in the queue of the ends in slices. Once over, the end of a prepared
+    /// command gave back what its preparation took: the commands that wait are due again.
     fn end_applied(&mut self, mut envelope: Box<Envelope>, decl: &'static CommandDecl) {
         let registry = self.registry;
         let ran = apply_job_end(
@@ -1462,20 +1512,22 @@ impl ServicePass<'_> {
             &mut *self.ids,
         );
         if ran == Ran::Again {
-            if let Err(mut envelope) = registry.global_queue.push(envelope) {
+            // A place per job: full only when more ends go on than the table holds jobs.
+            if let Err(mut envelope) = registry.poses.push(envelope) {
                 envelope.fail(registry.busy());
                 registry.job_applied(&envelope);
-                self.waiting.push_back(envelope);
+                self.out(envelope);
             }
             return;
         }
         registry.job_applied(&envelope);
+        self.retry_due |= decl.prepare.is_some();
         self.out(envelope);
-        self.retry_later();
     }
 
     /// Prepares again, in their order of arrival, the commands that wait.
     fn retry_later(&mut self) {
+        self.retry_due = false;
         let registry = self.registry;
         for _ in 0..registry.later.len() {
             let Some(mut envelope) = registry.later.pop() else {
@@ -1592,37 +1644,41 @@ impl ServicePass<'_> {
         state: Box<dyn core::any::Any + Send>,
     ) {
         let registry = self.registry;
+        let mut place = None;
+        let mut waited = false;
         if let Some(prepared) = envelope.prepared.as_mut() {
             prepared.handed = Some(state);
-        }
-        registry.start_job(&mut envelope, decl, 0);
-        if envelope.status == Status::Failed {
-            if let Some(prepared) = envelope.prepared.as_mut() {
-                prepared.outcome = crate::jobs::JobState::Failed;
-            }
-            if decl.apply.is_some() {
-                let ran = apply_job_end(
-                    registry,
-                    &mut envelope,
-                    decl,
-                    &mut *self.lent,
-                    &mut *self.steps,
-                    self.tick,
-                    crate::gate::MAIN_TRACK,
-                    &mut *self.ids,
-                );
-                if ran == Ran::Again {
-                    // Goes on at the next pass, as the end of a job.
-                    envelope.kind = CallKind::JobEnd;
-                    if let Err(back) = registry.global_queue.push(envelope) {
-                        self.out(back);
-                    }
-                    return;
-                }
-            } else {
-                envelope.settle_dry_run();
+            place = prepared.place.take();
+            waited = prepared.waited;
+            // The real call starts a job: its plan says so, whatever the job writes.
+            if let Some(plan) = prepared.plan.as_deref_mut() {
+                plan.starts_job = true;
             }
         }
+        match place {
+            // The place its waiting caller waits on.
+            Some(place) => registry.start_job_in(&mut envelope, decl, place),
+            None => registry.start_job(&mut envelope, decl, 0),
+        }
+        if envelope.status != Status::Failed {
+            if waited {
+                // Its caller waits for the final answer, which the end of the job gives.
+                self.applied(&envelope);
+                return;
+            }
+            self.out(envelope);
+            return;
+        }
+        if let Some(prepared) = envelope.prepared.as_mut() {
+            prepared.outcome = crate::jobs::JobState::Failed;
+        }
+        if decl.apply.is_some() {
+            // The end is applied all the same, by the one path of the ends.
+            envelope.kind = CallKind::JobEnd;
+            self.end_applied(envelope, decl);
+            return;
+        }
+        envelope.settle_dry_run();
         self.out(envelope);
     }
 

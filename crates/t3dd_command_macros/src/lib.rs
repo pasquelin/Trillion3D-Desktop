@@ -149,7 +149,8 @@
 //!   `rate` off a game action, `priority` and `resumable` off a background job,
 //!   `applied_at_boundary` off a background job of class `edit`, `persist` or `destroy` (or a
 //!   prepared `control`), `prepared_at_boundary` off a global command of class `persist` or
-//!   `destroy` or a global background job, or on an `immediate` one;
+//!   `destroy` or a global background job, on an `immediate` one, or on a job resumable from
+//!   a checkpoint;
 //! - an edit `immediate`; a game action against one of its rules;
 //! - two commands or two topics of one name in a set; two functions that would name one type
 //!   (`foo_bar` and `foo__bar`); a function whose type would be a topic alias; a topic whose

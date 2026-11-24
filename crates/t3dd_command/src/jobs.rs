@@ -811,6 +811,25 @@ impl Registry {
         }
     }
 
+    /// Starts the job of a call in the place taken for it before (the place a waiting caller
+    /// of a prepared command waits on); refused, the place goes back free.
+    pub(crate) fn start_job_in(
+        &self,
+        envelope: &mut Envelope,
+        decl: &'static CommandDecl,
+        place: ReservedPlace,
+    ) {
+        // Refused, the envelope says why; the state given back has nothing to keep.
+        let _given_back = self.launch_reserved(envelope, decl, place, (0, Vec::new()));
+    }
+
+    /// Whether `id` names a place taken and not yet started: a job about to be.
+    pub(crate) fn job_reserved(&self, id: JobId) -> bool {
+        self.jobs
+            .slot(id)
+            .is_some_and(|slot| slot.state.load(Ordering::Acquire) == RESERVED)
+    }
+
     /// Takes the place of a job before it starts, hidden until then: refused when nothing
     /// runs jobs or the table is full (`busy`).
     pub(crate) fn reserve_job(&self) -> Result<ReservedPlace, CommandError> {
@@ -981,7 +1000,12 @@ impl Registry {
             return self.park(slot, task, false);
         }
         if let Some(prepared) = task.envelope.prepared.as_mut() {
-            prepared.commit_staged();
+            // Only a step that ended well says, in the plan of a dry run, what it would write.
+            if outcome.is_ok() {
+                prepared.commit_staged();
+            } else {
+                prepared.staged.clear();
+            }
         }
         task.control.storage.clear();
         for code in warnings.codes() {
@@ -1296,8 +1320,10 @@ impl Registry {
             [state as u64, 0],
         );
         task.envelope.args = None;
-        // The dry run of a prepared command answers its plan.
+        // The dry run of a prepared command answers its plan; what its preparation handed on
+        // goes now, never kept in an envelope waiting to be read.
         task.envelope.settle_dry_run();
+        task.envelope.prepared = None;
         slot.progress.store(PERMILLE_DONE, Ordering::Release);
         self.keep_job_error(slot, &task.envelope);
         if task.control.answers_pending && state == JobState::Finished {
@@ -2456,10 +2482,13 @@ impl Registry {
             let late = now >= waiting.deadline_ns;
             match &waiting.on {
                 WaitOn::Job { job, report } => {
-                    // A report waits for the result kept, not only for the end.
-                    let over = self.job_info(*job).is_none_or(|info| {
-                        info.state.is_over() && (!*report || self.has_job_outcome(*job))
-                    });
+                    // A report waits for the result kept, not only for the end. A place taken
+                    // and not yet started (a prepared command waiting for node S2) is a job to
+                    // come: not over.
+                    let over = !self.job_reserved(*job)
+                        && self.job_info(*job).is_none_or(|info| {
+                            info.state.is_over() && (!*report || self.has_job_outcome(*job))
+                        });
                     if over && !report {
                         // The final envelope of the job is the one answer.
                         return false;

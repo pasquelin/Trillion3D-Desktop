@@ -203,6 +203,9 @@ pub struct Registry {
     /// order of arrival: read by node S2 only, at the head of each pass and after each end
     /// applied there; bounded by the capacity of the global queue. They make no lot run.
     pub(crate) later: BoundedQueue<Box<Envelope>>,
+    /// The ends of global jobs applied in several slices, going on at the next pass of node
+    /// S2: a place per job of the table, so that one is never lost to a full global queue.
+    pub(crate) poses: BoundedQueue<Box<Envelope>>,
     /// The envelopes delivered off the frame while the outbound queue was full: read after
     /// it, never lost.
     pub(crate) overflow: std::sync::Mutex<std::collections::VecDeque<Box<Envelope>>>,
@@ -552,6 +555,7 @@ impl RegistryBuilder {
             outbound: BoundedQueue::new(outbound_capacity),
             global_queue: BoundedQueue::new(capacity(self.settings.inbound_capacity)),
             later: BoundedQueue::new(capacity(self.settings.inbound_capacity)),
+            poses: BoundedQueue::new(capacity(job_slots)),
             sleepers: BoundedQueue::new(capacity(self.settings.job_max_running)),
             refused: BoundedQueue::new(capacity(self.settings.job_max_running)),
             overflow: std::sync::Mutex::new(std::collections::VecDeque::new()),
@@ -773,6 +777,12 @@ fn check_decl(decl: &'static CommandDecl) -> Result<(), RegistrationError> {
         ) {
             return Err(invalid(
                 "a prepared command is of class persist or destroy, or a background job",
+            ));
+        }
+        if decl.resumable == crate::decl::Resumable::Checkpoint {
+            return Err(invalid(
+                "a prepared job does not resume from a checkpoint: a resume would skip its \
+                 preparation, and what it hands on lives in memory",
             ));
         }
     }

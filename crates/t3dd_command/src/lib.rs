@@ -167,7 +167,7 @@ pub use record::{
 };
 pub use registry::{HostFacts, OutboundWaker, Registry, RegistryBuilder, ShippedOutput};
 pub use schema::{
-    SCHEMA_DIALECT, SchemaStyle, envelope_schema, nested_schema, schema_of,
+    SCHEMA_DIALECT, SchemaStyle, args_schema_of, envelope_schema, nested_schema, schema_of,
     unclassified_text_fields,
 };
 pub use scripts::{ExportArgs, ExportResult, ScriptReport, ScriptRunArgs, ScriptTiming};

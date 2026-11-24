@@ -4,8 +4,9 @@
 //! 64-bit integers (a decimal text unless the declared range fits within ±2⁵³, the same in
 //! input and output, on every surface), marks `x-t3dd-untrusted` the text fields of a
 //! result whose value comes from data, and accepts the `x-t3dd-*` annotations of the
-//! settings. It writes the `default` of every field that has one, read from the starting
-//! value of its type. The terminal, MCP, UTCP and OpenAPI all read what it writes.
+//! settings. In a schema of arguments, it writes the `default` of every field that has one,
+//! read from the starting value of its type. The terminal, MCP, UTCP and OpenAPI all read
+//! what it writes.
 
 use serde_json::{Map, Value, json};
 use t3dd_reflect::{
@@ -39,14 +40,21 @@ pub struct SchemaStyle {
 pub fn schema_of(desc: &'static TypeDesc, style: SchemaStyle) -> Value {
     let mut schema =
         Writer { style }.type_schema(desc, None, FieldFlags::NONE, Within::default(), 0);
-    // The value a call starts from: a field it does not give keeps its value there.
+    if let Value::Object(map) = &mut schema {
+        map.insert("$schema".to_owned(), Value::from(SCHEMA_DIALECT));
+    }
+    schema
+}
+
+/// The schema of the arguments `desc`: that of `schema_of`, with the `default` of each field
+/// that has one, read from the value a call starts from (a field it does not give keeps its
+/// value there). A result has no default: it is not read from a call.
+pub fn args_schema_of(desc: &'static TypeDesc, style: SchemaStyle) -> Value {
+    let mut schema = schema_of(desc, style);
     if let Some(make) = desc.default_value
         && let Ok(starting) = serde_json::to_value(ValueToSerde(make().as_ref()))
     {
         write_defaults(&mut schema, &starting, 0);
-    }
-    if let Value::Object(map) = &mut schema {
-        map.insert("$schema".to_owned(), Value::from(SCHEMA_DIALECT));
     }
     schema
 }
@@ -855,9 +863,19 @@ mod tests {
     }
 
     #[test]
+    fn a_result_schema_writes_no_default() {
+        // The same type read as a result: its starting value is no default of a call.
+        let schema = schema_of(
+            <Defaults as t3dd_reflect::Reflected>::TYPE_DESC,
+            SchemaStyle { texts: false },
+        );
+        assert!(!schema.to_string().contains("\"default\""), "{schema}");
+    }
+
+    #[test]
     fn every_field_with_a_default_writes_it() {
         let desc = <Defaults as t3dd_reflect::Reflected>::TYPE_DESC;
-        let schema = schema_of(desc, SchemaStyle { texts: false });
+        let schema = args_schema_of(desc, SchemaStyle { texts: false });
         let properties = &schema["properties"];
         assert_eq!(properties["count"]["default"], 3, "{schema}");
         assert_eq!(

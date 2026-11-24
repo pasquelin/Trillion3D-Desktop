@@ -367,7 +367,21 @@ struct ToolSlot {
     tool: Option<u32>,
     /// What each end applied saw.
     poses: Vec<Seen>,
+    /// The preparations played, each value once per time.
+    prepares: Vec<i64>,
+    /// The slices of the end applied in several, played so far.
+    slices: u32,
 }
+
+/// The value whose end applied goes in two slices, the first filling the global queue as
+/// jobs ending on their threads would.
+const SLICED: i64 = 50;
+/// The value whose job fails and whose end applied records a step anyway.
+const FAILS_WITH_A_STEP: i64 = -2;
+/// The value whose job writes, then fails.
+const WRITES_THEN_FAILS: i64 = -3;
+/// From this value on, the job writes nothing.
+const WRITES_NOTHING: i64 = 100;
 
 /// What a preparation hands on: the tool it took (none in a dry run), and the value.
 struct Handed {
@@ -399,6 +413,7 @@ fn gi_write_prepare(
     }
     let dry_run = ctx.site().dry_run();
     let taken = ctx.with_module_state::<ToolSlot, _>(|slot| {
+        slot.prepares.push(value);
         if dry_run {
             // A dry run takes nothing: it checks that the tool is there.
             return slot.tool.map(|_| None);
@@ -422,11 +437,20 @@ fn gi_write_run(
         .and_then(|handed| handed.downcast_ref::<Handed>())
         .map(|handed| handed.value)
         .ok_or_else(crate::gate::internal)?;
-    if handed < 0 {
-        return Err(CommandError::new(
+    let fails = || {
+        CommandError::new(
             codes::IO_FAILED,
             t3dd_base::message!("the job of test fails"),
-        ));
+        )
+    };
+    if handed < 0 && handed != WRITES_THEN_FAILS {
+        return Err(fails());
+    }
+    if handed >= WRITES_NOTHING {
+        value_as_mut::<ValueResult>(out)
+            .ok_or_else(crate::gate::internal)?
+            .value = handed;
+        return Ok(JobStep::Done);
     }
     let path = value_file()?;
     let bytes = handed.to_string();
@@ -434,6 +458,9 @@ fn gi_write_run(
         path: &path,
         bytes: bytes.as_bytes(),
     }])?;
+    if handed == WRITES_THEN_FAILS {
+        return Err(fails());
+    }
     if written.dry_run {
         // A dry run refuses a write by hand too: nothing reaches the storage.
         let refused = ctx.files().write(&other_file()?, b"x", false).is_err();
@@ -456,6 +483,38 @@ fn gi_write_apply(
     let value = value_as::<ValueArgs>(raw)
         .ok_or_else(crate::gate::internal)?
         .value;
+    if value == SLICED {
+        let first = ctx.with_module_state::<ToolSlot, _>(|slot| {
+            slot.slices += 1;
+            slot.slices == 1
+        })?;
+        if first {
+            // Jobs ending on their threads fill the global queue meanwhile.
+            let registry = ctx.site().registry();
+            while !registry.global_queue.is_full() {
+                let filler = Box::new(Envelope::new(
+                    crate::ids::InvocationId::NONE,
+                    MAIN,
+                    crate::ids::CallOrigin::Local,
+                    crate::ids::Author::FIRST_PERSON,
+                ));
+                if registry.global_queue.push(filler).is_err() {
+                    break;
+                }
+            }
+            return Ok(JobStep::Continue);
+        }
+    }
+    if value == FAILS_WITH_A_STEP {
+        // The end of a failed job may record a step too: the envelope says it.
+        ctx.pushed(UndoRef {
+            document: DocumentId::from_raw(t3dd_base::RawHandle::new(
+                0,
+                core::num::NonZeroU32::MIN,
+            )),
+            step: crate::ids::StepNumber(1),
+        });
+    }
     let handed = ctx
         .take_handed()
         .and_then(|handed| handed.downcast::<Handed>().ok());
@@ -499,9 +558,85 @@ static GI_WRITE: CommandDecl = CommandDecl::new(
 .prepared_at_boundary(gi_write_prepare)
 .applied_at_boundary(gi_write_apply);
 
+/// A global job that is not prepared, whose end is applied at S2: it gives back nothing.
+fn gi_run_job(
+    _raw: &dyn Reflect,
+    _out: &mut dyn Reflect,
+    _ctx: &mut JobCtx<'_>,
+) -> Result<JobStep, CommandError> {
+    Ok(JobStep::Done)
+}
+
+fn gi_run_apply(
+    _raw: &dyn Reflect,
+    _out: &mut dyn Reflect,
+    _ctx: &mut EditCtx<'_>,
+) -> Result<JobStep, CommandError> {
+    Ok(JobStep::Done)
+}
+
+static GI_RUN: CommandDecl = CommandDecl::new(
+    "gi.run",
+    "Bake the module, then apply what the job made.",
+    desc!(crate::commands::NoArgs),
+    desc!(crate::commands::NoResult),
+    Entry::Background {
+        effect: crate::decl::Effect::Edit,
+        run: gi_run_job,
+    },
+)
+.examples(ONE)
+.plan(plan)
+.job(JobPriority::Normal, Resumable::None)
+.global()
+.applied_at_boundary(gi_run_apply);
+
+/// The state handed on by `gi.save_as`: counts its own end.
+struct Witness(&'static core::sync::atomic::AtomicUsize);
+
+impl Drop for Witness {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// How many states handed on by `gi.save_as` were dropped.
+static WITNESSES_DROPPED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+fn gi_keep_prepare(
+    _raw: &dyn Reflect,
+    _out: &mut dyn Reflect,
+    _ctx: &mut ControlCtx<'_>,
+) -> Result<Prepared, CommandError> {
+    Ok(Prepared::Job(Box::new(Witness(&WITNESSES_DROPPED))))
+}
+
+fn gi_keep(
+    _raw: &dyn Reflect,
+    _out: &mut dyn Reflect,
+    ctx: &mut crate::context::PersistCtx<'_>,
+) -> HandlerResult {
+    if ctx.handed().is_none() {
+        return Err(crate::gate::internal());
+    }
+    Ok(Applied::Done)
+}
+
+static GI_KEEP: CommandDecl = CommandDecl::new(
+    "gi.save_as",
+    "Save the module with a state its preparation hands on.",
+    desc!(crate::commands::NoArgs),
+    desc!(crate::commands::NoResult),
+    Entry::Persist(gi_keep),
+)
+.examples(ONE)
+.plan(plan)
+.global()
+.prepared_at_boundary(gi_keep_prepare);
+
 static GI_WRITE_SET: CommandSet = CommandSet {
     module: Some(ModuleName("gi")),
-    commands: &[&GI_WRITE],
+    commands: &[&GI_WRITE, &GI_RUN, &GI_KEEP],
     topics: &[],
 };
 
@@ -532,6 +667,8 @@ impl Prepared3 {
         lent.resources.push(Box::new(ToolSlot {
             tool: Some(7),
             poses: Vec::new(),
+            prepares: Vec::new(),
+            slices: 0,
         }));
         let mut source = interface();
         source.set_grants(crate::endpoint::Grants::interface().grant_all());
@@ -581,6 +718,263 @@ impl Prepared3 {
     fn jobs(&self) -> usize {
         self.runner.jobs.lock().map_or(0, |jobs| jobs.len())
     }
+
+    /// The preparations played so far, by value.
+    fn prepares(&mut self) -> Result<Vec<i64>, CommandError> {
+        self.lent
+            .resource::<ToolSlot>()
+            .map(|slot| slot.prepares.clone())
+            .ok_or_else(crate::gate::internal)
+    }
+}
+
+#[test]
+fn prepared_resumable_from_a_checkpoint_refused() {
+    static RESUMABLE: CommandDecl = CommandDecl::new(
+        "gi.save",
+        "Write the value, resumable from a checkpoint.",
+        desc!(ValueArgs),
+        desc!(ValueResult),
+        Entry::Background {
+            effect: crate::decl::Effect::Persist,
+            run: gi_write_run,
+        },
+    )
+    .examples(ONE)
+    .plan(gi_write_plan)
+    .job(JobPriority::Normal, Resumable::Checkpoint)
+    .global()
+    .prepared_at_boundary(gi_write_prepare)
+    .applied_at_boundary(gi_write_apply);
+    static RESUMABLE_SET: CommandSet = CommandSet {
+        module: Some(ModuleName("gi")),
+        commands: &[&RESUMABLE],
+        topics: &[],
+    };
+    // A resume from a checkpoint would skip the preparation: what it hands on lives in memory.
+    let refused = registry_with(&settings(), host(true), |builder| {
+        builder.add_set(&RESUMABLE_SET)
+    });
+    assert_eq!(
+        refused.err().map(|error| error.code()),
+        Some(codes::DECLARATION_INVALID)
+    );
+}
+
+#[test]
+fn pose_of_a_job_not_prepared_retries_nothing() -> Outcome {
+    let mut host = Prepared3::new()?;
+    let holder = host.save(1, false)?;
+    let waiter = host.save(2, false)?;
+    host.lot();
+    assert_eq!(
+        answer_of(&drain(&host.registry), holder)?.status,
+        Status::Pending
+    );
+    assert_eq!(host.registry.later.len(), 1);
+    // Lots where no end applied gives anything back: the waiting one is not prepared again.
+    host.lot();
+    host.lot();
+    // A global job that is not prepared ends, and its end is applied at S2; the holder's
+    // job, set aside, does not run yet.
+    let holding = host
+        .runner
+        .jobs
+        .lock()
+        .map_err(|_| "poisoned")?
+        .pop_front()
+        .ok_or("the holder's job")?;
+    let ticket = host
+        .registry
+        .call(&mut host.source, CallRequest::json("gi.run", "{}"));
+    assert!(matches!(ticket, CallTicket::Ready(_)));
+    host.runner.run_once(&host.registry);
+    host.lot();
+    host.runner
+        .jobs
+        .lock()
+        .map_err(|_| "poisoned")?
+        .push_back(holding);
+    // The waiting one was prepared once, when it came: nothing gave the tool back since.
+    assert_eq!(host.prepares()?, [1, 2]);
+    assert!(answer_of(&drain(&host.registry), waiter).is_err());
+    // The holder's end gives it back: the waiting one is prepared once more, and takes it.
+    host.runner.run_once(&host.registry);
+    host.lot();
+    assert_eq!(host.prepares()?, [1, 2, 2]);
+    assert_eq!(
+        answer_of(&drain(&host.registry), waiter)?.status,
+        Status::Pending
+    );
+    Ok(())
+}
+
+#[test]
+fn waiting_caller_gets_the_final_answer_of_a_prepared_command() -> Outcome {
+    let mut host = Prepared3::new()?;
+    // A caller that waits: one answer, the final one, once the job is over and its end
+    // applied; never `pending` then a second answer.
+    let request = CallRequest::json("gi.save", "{\"value\":4}").wait(60_000);
+    let call = queued(host.registry.call(&mut host.source, request))?;
+    host.lot();
+    assert!(answer_of(&drain(&host.registry), call).is_err());
+    assert!(host.registry.service_waits(&mut host.source).is_empty());
+    host.runner.run_once(&host.registry);
+    host.lot();
+    let out = drain(&host.registry);
+    let done = answer_of(&out, call)?;
+    assert_eq!(done.status, Status::Done, "{done:?}");
+    assert!(host.registry.service_waits(&mut host.source).is_empty());
+    // Past its deadline, the caller hears `pending` and the job, then the final answer.
+    let request = CallRequest::json("gi.save", "{\"value\":6}").wait(1);
+    let late = queued(host.registry.call(&mut host.source, request))?;
+    host.lot();
+    assert!(answer_of(&drain(&host.registry), late).is_err());
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let answered = host.registry.service_waits(&mut host.source);
+    let pending = answer_of(&answered, late)?;
+    assert_eq!(pending.status, Status::Pending);
+    assert!(pending.job.is_some());
+    host.runner.run_once(&host.registry);
+    host.lot();
+    assert_eq!(
+        answer_of(&drain(&host.registry), late)?.status,
+        Status::Done
+    );
+    Ok(())
+}
+
+#[test]
+fn pose_in_slices_survives_a_full_global_queue() -> Outcome {
+    let mut host = Prepared3::new()?;
+    let call = host.save(SLICED, false)?;
+    host.lot();
+    drain(&host.registry);
+    host.runner.run_once(&host.registry);
+    // Its first slice: the global queue fills meanwhile, the end goes on at the next pass.
+    host.lot();
+    assert!(host.registry.global_queue.is_full());
+    host.lot();
+    let out = drain(&host.registry);
+    assert_eq!(answer_of(&out, call)?.status, Status::Done);
+    // Never lost: the tool is back.
+    assert_eq!(host.slot()?.0, Some(7));
+    Ok(())
+}
+
+#[test]
+fn handed_state_released_once_the_call_is_over() -> Outcome {
+    let mut host = Prepared3::new()?;
+    let before = WITNESSES_DROPPED.load(core::sync::atomic::Ordering::SeqCst);
+    let ticket = host
+        .registry
+        .call(&mut host.source, CallRequest::json("gi.save_as", "{}"));
+    let call = queued(ticket)?;
+    host.lot();
+    drain(&host.registry);
+    host.runner.run_once(&host.registry);
+    // Delivered, not yet read: what the preparation handed on is gone already.
+    assert_eq!(
+        WITNESSES_DROPPED.load(core::sync::atomic::Ordering::SeqCst),
+        before + 1
+    );
+    assert_eq!(
+        answer_of(&drain(&host.registry), call)?.status,
+        Status::Done
+    );
+    Ok(())
+}
+
+#[test]
+fn failed_job_keeps_the_step_its_end_recorded() -> Outcome {
+    let mut host = Prepared3::new()?;
+    let call = host.save(FAILS_WITH_A_STEP, false)?;
+    host.lot();
+    drain(&host.registry);
+    host.runner.run_once(&host.registry);
+    host.lot();
+    let out = drain(&host.registry);
+    let failed = answer_of(&out, call)?;
+    assert_eq!(failed.status, Status::Failed);
+    assert!(failed.undo.is_some(), "{failed:?}");
+    Ok(())
+}
+
+#[test]
+fn dry_run_plan_says_a_job_starts_even_without_a_file() -> Outcome {
+    let mut host = Prepared3::new()?;
+    let call = host.save(WRITES_NOTHING, true)?;
+    host.lot();
+    drain(&host.registry);
+    host.runner.run_once(&host.registry);
+    host.lot();
+    let out = drain(&host.registry);
+    let plan = answer_of(&out, call)?
+        .result_as::<Plan>()
+        .ok_or("a plan")?
+        .clone();
+    assert!(plan.changes.is_empty());
+    assert!(plan.starts_job, "{plan:?}");
+    Ok(())
+}
+
+#[test]
+fn dry_run_plan_leaves_out_the_files_of_a_failed_step() -> Outcome {
+    let mut host = Prepared3::new()?;
+    let call = host.save(WRITES_THEN_FAILS, true)?;
+    host.lot();
+    drain(&host.registry);
+    host.runner.run_once(&host.registry);
+    host.lot();
+    let out = drain(&host.registry);
+    let answer = answer_of(&out, call)?;
+    assert_eq!(answer.status, Status::Failed);
+    let plan = answer.result_as::<Plan>().ok_or("a plan")?;
+    assert!(plan.changes.is_empty(), "{plan:?}");
+    assert_eq!(plan.bytes_written, 0);
+    Ok(())
+}
+
+#[test]
+fn applied_says_its_phase_and_counts_its_rank_by_phase() -> Outcome {
+    let mut host = Prepared3::new()?;
+    let applied = host
+        .registry
+        .topic("command.applied")
+        .ok_or("command.applied")?;
+    host.registry
+        .subscribe(crate::ids::SourceId::live(1), &[applied])
+        .ok_or("subscribed")?;
+    let mut sorter = host.registry.event_sorter().ok_or("a sorter")?;
+    // At the boundary of the main track, then at S2, in one lot.
+    let _ = host.registry.call(
+        &mut host.source,
+        CallRequest::json("demo.set", "{\"value\":3}"),
+    );
+    host.save(0, false)?;
+    host.lot();
+    host.registry.sort_events(&mut sorter);
+    let events = host.registry.read_events(&[applied], 0, 1024).events;
+    let word = |name: &str| -> Result<u64, Box<dyn std::error::Error>> {
+        Ok(u64::from(host.registry.find(name).ok_or("declared")?.0))
+    };
+    let (set, save) = (word("demo.set")?, word("gi.save")?);
+    let phase_of = |command: u64| {
+        events
+            .iter()
+            .find(|event| event.payload[0] == command)
+            .map(|event| (event.payload[2], event.payload[3]))
+    };
+    // Each first in its phase: the same rank, told apart by the phase.
+    assert_eq!(
+        phase_of(set),
+        Some((0, crate::boundary::APPLIED_AT_BOUNDARY))
+    );
+    assert_eq!(
+        phase_of(save),
+        Some((0, crate::boundary::APPLIED_AT_SERVICE))
+    );
+    Ok(())
 }
 
 #[test]

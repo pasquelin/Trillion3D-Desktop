@@ -121,7 +121,7 @@ pub(crate) fn describe(entry: &CatalogEntry<'_>, texts: bool) -> Value {
     if let Some(gesture) = decl.gesture {
         map.insert("gesture".to_owned(), Value::from(gesture));
     }
-    let mut input = schema_of(decl.args, SchemaStyle { texts });
+    let mut input = crate::schema::args_schema_of(decl.args, SchemaStyle { texts });
     crate::batch::nested_args_in_schema(decl, &mut input);
     map.insert("input_schema".to_owned(), input);
     map.insert(

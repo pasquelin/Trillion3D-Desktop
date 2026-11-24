@@ -521,6 +521,52 @@
 ///     }
 /// }
 ///
+/// mod prepared_resumable_from_a_checkpoint_refused {
+///     #[t3dd_command::command_set(module = "demo")]
+///     pub mod demo {
+///         use t3dd_command::{
+///             CommandError, ControlCtx, EditCtx, JobCtx, JobStep, NoArgs, NoResult, ObserveCtx,
+///             Plan, Prepared,
+///         };
+///
+///         /// Write the demo, step by step.
+///         #[command(name = "demo.state.save", effect = persist, phase = background,
+///                   scope = global, resumable = in_process,
+///                   prepared_at_boundary = save_prepare, applied_at_boundary = save_apply,
+///                   example(args = "{}"))]
+///         fn save(
+///             _args: &NoArgs,
+///             _result: &mut NoResult,
+///             _ctx: &mut JobCtx<'_>,
+///         ) -> Result<JobStep, CommandError> {
+///             Ok(JobStep::Done)
+///         }
+///
+///         /// What `demo.state.save` would change.
+///         #[plan]
+///         fn save_plan(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+///             Ok(Plan::default())
+///         }
+///
+///         fn save_prepare(
+///             _args: &NoArgs,
+///             _result: &mut NoResult,
+///             _ctx: &mut ControlCtx<'_>,
+///         ) -> Result<Prepared, CommandError> {
+///             Ok(Prepared::Job(Box::new(0_u32)))
+///         }
+///
+///         fn save_apply(
+///             _args: &NoArgs,
+///             _result: &mut NoResult,
+///             ctx: &mut EditCtx<'_>,
+///         ) -> Result<JobStep, CommandError> {
+///             let _given_back = ctx.take_handed();
+///             Ok(JobStep::Done)
+///         }
+///     }
+/// }
+///
 /// mod prepared_off_a_job_refused {
 ///     #[t3dd_command::command_set(module = "demo")]
 ///     pub mod demo {
@@ -1911,6 +1957,57 @@ mod prepared_immediate_refused {
     //!         _ctx: &mut ControlCtx<'_>,
     //!     ) -> Result<Prepared, CommandError> {
     //!         Ok(Prepared::Later)
+    //!     }
+    //! }
+    //! ```
+}
+
+mod prepared_resumable_from_a_checkpoint_refused {
+    //! A prepared job resumable from a checkpoint: a resume would skip its preparation, and
+    //! what it hands on lives in memory.
+    //!
+    //! ```compile_fail
+    //! #[t3dd_command::command_set(module = "demo")]
+    //! pub mod demo {
+    //!     use t3dd_command::{
+    //!         CommandError, ControlCtx, EditCtx, JobCtx, JobStep, NoArgs, NoResult, ObserveCtx,
+    //!         Plan, Prepared,
+    //!     };
+    //!
+    //!     /// Write the demo, step by step.
+    //!     #[command(name = "demo.state.save", effect = persist, phase = background,
+    //!               scope = global, resumable = checkpoint,
+    //!               prepared_at_boundary = save_prepare, applied_at_boundary = save_apply,
+    //!               example(args = "{}"))]
+    //!     fn save(
+    //!         _args: &NoArgs,
+    //!         _result: &mut NoResult,
+    //!         _ctx: &mut JobCtx<'_>,
+    //!     ) -> Result<JobStep, CommandError> {
+    //!         Ok(JobStep::Done)
+    //!     }
+    //!
+    //!     /// What `demo.state.save` would change.
+    //!     #[plan]
+    //!     fn save_plan(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+    //!         Ok(Plan::default())
+    //!     }
+    //!
+    //!     fn save_prepare(
+    //!         _args: &NoArgs,
+    //!         _result: &mut NoResult,
+    //!         _ctx: &mut ControlCtx<'_>,
+    //!     ) -> Result<Prepared, CommandError> {
+    //!         Ok(Prepared::Job(Box::new(0_u32)))
+    //!     }
+    //!
+    //!     fn save_apply(
+    //!         _args: &NoArgs,
+    //!         _result: &mut NoResult,
+    //!         ctx: &mut EditCtx<'_>,
+    //!     ) -> Result<JobStep, CommandError> {
+    //!         let _given_back = ctx.take_handed();
+    //!         Ok(JobStep::Done)
     //!     }
     //! }
     //! ```

@@ -178,6 +178,11 @@ pub(crate) struct PreparedCall {
     /// The files a run of a step of its job in a dry run would have written: added to the
     /// plan once the step is over, never twice for a step run again.
     pub(crate) staged: Vec<crate::persist::WrittenFile>,
+    /// A caller waits for its final answer (`wait_ms`): the place of its job, taken at the gate
+    /// and waited on there, until node S2 starts the job in it or gives it back.
+    pub(crate) place: Option<crate::jobs::ReservedPlace>,
+    /// A caller waits for its final answer: the `pending` of its job is not sent.
+    pub(crate) waited: bool,
 }
 
 impl PreparedCall {
@@ -188,10 +193,12 @@ impl PreparedCall {
             outcome: crate::jobs::JobState::Finished,
             plan: None,
             staged: Vec::new(),
+            place: None,
+            waited: false,
         }
     }
 
-    /// Adds the files a step staged to the plan of the dry run.
+    /// Adds the files a step that ended well staged to the plan of the dry run.
     pub(crate) fn commit_staged(&mut self) {
         let Some(plan) = self.plan.as_deref_mut() else {
             self.staged.clear();
@@ -201,7 +208,6 @@ impl PreparedCall {
             plan.changes
                 .push(format!("writes {} ({} bytes)", file.path, file.bytes));
             plan.bytes_written = plan.bytes_written.saturating_add(file.bytes);
-            plan.starts_job = true;
         }
     }
 }

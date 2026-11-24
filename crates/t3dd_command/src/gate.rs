@@ -966,6 +966,11 @@ impl Registry {
             self.run_immediate(&mut envelope, decl, source);
             return CallTicket::Ready(envelope);
         }
+        if decl.prepare.is_some()
+            && let (Some(deadline), Some(source)) = (self.wait_deadline(wait_ms), source)
+        {
+            self.wait_for_prepared(&mut envelope, source, deadline);
+        }
         let track = if decl.scope == Scope::Global {
             MAIN_TRACK
         } else {
@@ -973,6 +978,7 @@ impl Registry {
         };
         let Some(inbound) = self.track(track) else {
             envelope.fail(unknown_track(track));
+            self.release_prepared(&mut envelope);
             return CallTicket::Ready(envelope);
         };
         let invocation = envelope.invocation;
@@ -981,8 +987,41 @@ impl Registry {
             Err(mut envelope) => {
                 self.counters.busy_refusals.fetch_add(1, Ordering::Relaxed);
                 envelope.fail(self.busy());
+                self.release_prepared(&mut envelope);
                 CallTicket::Ready(envelope)
             }
+        }
+    }
+
+    /// A caller waits for the final answer of a prepared command: the place of its job is
+    /// taken now, and the caller waits on it until node S2 starts the job there (then until
+    /// the job is over and its end applied) or gives it back (the preparation answered alone).
+    /// Without a place, the caller hears `pending` when the job starts, then its end.
+    fn wait_for_prepared(&self, envelope: &mut Envelope, source: &mut CallSource, deadline: u64) {
+        let Ok(place) = self.reserve_job() else {
+            return;
+        };
+        let on = crate::jobs::WaitOn::Job {
+            job: place.id(),
+            report: false,
+        };
+        if !self.register_wait(source, envelope.invocation, deadline, on) {
+            self.free_reserved_place(place);
+            return;
+        }
+        let mut prepared = crate::envelope::PreparedCall::new();
+        prepared.place = Some(place);
+        prepared.waited = true;
+        envelope.prepared = Some(Box::new(prepared));
+    }
+
+    /// What a prepared call holds goes, once it is answered: the place a waiting caller took,
+    /// and what its preparation handed on.
+    pub(crate) fn release_prepared(&self, envelope: &mut Envelope) {
+        if let Some(mut prepared) = envelope.prepared.take()
+            && let Some(place) = prepared.place.take()
+        {
+            self.free_reserved_place(place);
         }
     }
 

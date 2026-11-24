@@ -838,6 +838,17 @@ fn check_prepared(command: &Command, path: &Path, refusals: &mut Refusals) {
             ),
         );
     }
+    if let Some(resumable) = command.attrs.resumable
+        && resumable.value == ResumableWord::Checkpoint
+    {
+        refusals.at(
+            resumable.span,
+            format!(
+                "the prepared job `{name}` does not resume from a checkpoint: a resume would \
+                 skip its preparation, and what it hands on lives in memory"
+            ),
+        );
+    }
 }
 
 /// The keys that belong to one class only.
