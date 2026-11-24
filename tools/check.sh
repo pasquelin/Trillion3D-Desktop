@@ -15,7 +15,9 @@
 #   - `profiler-capture` runs only when named, never in the CI: it needs the capture tools
 #     of Tracy, which the tooling does not install;
 #   - the CI also runs on Linux and Windows, which only it sees.
-# The CI calls this script step by step; it does not restate the command lines.
+# The CI calls this script step by step; it does not restate the command lines. A step that is
+# not a command of Cargo is a call of a command of the tooling, `cargo xtask call dev.<name>`
+# (docs/design/workspace.md §15.8): this script is a list of steps, its logic is in Rust.
 #
 # Usage:
 #   tools/check.sh              run the default steps; report at the end the ones that
@@ -45,7 +47,7 @@ export CARGO_BUILD_WARNINGS=deny
 
 # The steps a run without argument takes, in this order. They are what a lot passes
 # before its merge: none of them depends on data that changes without a commit.
-default_steps="fmt clippy clippy-all-features test test-all-features doc profiling-full conformity deny crate-graph release"
+default_steps="fmt clippy clippy-all-features test test-all-features doc profiling-full command-parity conformity deny crate-graph math-api release"
 
 # Steps that run only when named: `advisories`, `build-time-tool`, `web-target` and
 # `mobile-targets` each in a job of its own in the CI, `bench` never in the CI (see the
@@ -53,18 +55,20 @@ default_steps="fmt clippy clippy-all-features test test-all-features doc profili
 # registry, through the network: an advisory published on an unrelated dependency, or a
 # tree without network, would block a lot. `build-time-tool` builds a copy of the
 # workspace three times and holds the machine. `bench` checks the projects of bench/,
-# outside the workspace (`cargo xtask bench-check`); the loops of prep-maths read the maths
+# outside the workspace (`dev.bench.check`); the loops of prep-maths read the maths
 # library of Trillion3D, present on the machine of the maintainer only. `web-target` and
 # `mobile-targets` need targets that only the CI installs, and `mobile-targets` the C
 # compiler of the Android kit (see the head of this file). `profiler-capture` needs the
 # capture tools of Tracy on the PATH.
 on_demand_steps="advisories build-time-tool bench web-target mobile-targets profiler-capture"
 
-# The measures `build-time-tool` runs, one trial each. Their results are not measures.
-build_time_measures="cold incremental no-change"
+# The measures `build-time-tool` runs, one trial each, as the argument `mode` of
+# `dev.build_time.measure` names them. Their results are not measures.
+build_time_measures="cold incremental no_change"
 
-# The folder where `build-time-tool` builds (`build/`) and writes its results
-# (`results/<measure>.not-a-measure.json`); by default in the system's temporary folder.
+# The folder where `build-time-tool` builds (`build/`) and writes the envelopes of its
+# measures (`results/<measure>.not-a-measure.json`); by default in the system's temporary
+# folder.
 # The CI sets it under the runner's temporary folder, to keep what it holds.
 system_temporary="${TMPDIR:-/tmp}"
 build_time_folder="${T3DD_BUILD_TIME_TOOL_DIR:-${system_temporary%/}/t3dd-build-time-tool}"
@@ -91,15 +95,22 @@ require_cargo_deny() {
     fi
 }
 
+# A text as a string of JSON: its backslashes and quotes escaped, for a path given in the
+# arguments of a command (a folder of Windows holds backslashes).
+json_string() {
+    local text="${1//\\/\\\\}"
+    printf '"%s"' "${text//\"/\\\"}"
+}
+
 # Runs every measure of the build-time tool with one trial, all of them even when one
 # fails, and fails at the end if one failed. A failed measure keeps its logs.
 build_time_tool() {
     local measure failed=""
+    mkdir -p "$build_time_folder/results" || return 1
     for measure in $build_time_measures; do
-        cargo xtask build-time "$measure" \
-            --trials 1 \
-            --build-dir "$build_time_folder/build" \
-            --output "$build_time_folder/results/$measure.not-a-measure.json" \
+        cargo xtask call dev.build_time.measure \
+            --args "{\"mode\":\"$measure\",\"trials\":1,\"build_dir\":$(json_string "$build_time_folder/build")}" \
+            > "$build_time_folder/results/$measure.not-a-measure.json" \
             || failed="$failed $measure"
     done
     if [ -n "$failed" ]; then
@@ -111,13 +122,14 @@ build_time_tool() {
 
 # Runs the cargo command given with every feature permitted on this system turned on, in
 # place of `--all-features`: every feature, but those a manifest ties to other systems
-# (DEC-117), as `cargo xtask features-list` reads them. One argument, or none when the
-# workspace has no feature. The list is read once per run, by the first step that needs it.
+# (DEC-117), as `dev.features.list` reads them. One argument, or none when the workspace
+# has no feature. The list is read once per run, by the first step that needs it.
 permitted_features=""
 permitted_features_read=false
 with_permitted_features() {
     if [ "$permitted_features_read" = false ]; then
-        permitted_features="$(cargo xtask features-list)" || return 1
+        permitted_features="$(cargo xtask call dev.features.list --result-text argument)" \
+            || return 1
         permitted_features_read=true
     fi
     # shellcheck disable=SC2086 # one word, or none
@@ -135,40 +147,25 @@ profiling_full() {
             --features p0-profilage/instrumentation
 }
 
-# Runs the ignored test of the package `$1` whose whole path is `$2`, alone, with the
-# arguments of Cargo that follow, and fails unless it ran: a test renamed would otherwise
-# leave its step passing with nothing run. What the test
-# prints goes to the terminal as it comes, and to a file of the temporary folder of the
-# build directory, read once the test is over and removed, whatever the outcome. A
-# subshell: `pipefail`, the variables and the removal hold for this function only (the
-# variables are not `local`, which the removal, run as the subshell exits, would not see).
-run_ignored_test() (
-    set -o pipefail
-    folder="${CARGO_TARGET_DIR:-$root/target}/tmp"
-    mkdir -p "$folder" || exit 1
-    log="$(mktemp "$folder/ignored-test.XXXXXX")" || exit 1
-    trap 'rm -f "$log"' EXIT
-    package="$1" test="$2"
-    shift 2
-    cargo test --package "$package" --locked "$@" -- --ignored --exact "$test" 2>&1 \
-        | tee "$log" || exit 1
-    if ! grep -q '^test result: ok\. 1 passed' "$log"; then
-        printf 'the test %s did not run\n' "$test" >&2
-        exit 1
-    fi
-)
+# Runs the ignored test of the package `$1` whose whole path is `$2`, alone, and fails
+# unless it ran (`dev.ignored_test.run`): a test renamed would otherwise leave its step
+# passing with nothing run. The arguments of Cargo, a JSON array, may follow as `$3`.
+run_ignored_test() {
+    cargo xtask call dev.ignored_test.run \
+        --args "{\"package\":\"$1\",\"test\":\"$2\",\"cargo_args\":${3:-[]}}"
+}
 
 # The crates the web target compiles, compiled and analysed for it; then the test that
 # shows the analysis refuses a crate that reads the clock or a file.
 web_target() {
-    cargo xtask target-check web \
+    cargo xtask call dev.target.check --args '{"selection":"web"}' \
         && run_ignored_test xtask features::tests::web_target_refuses_what_fails_on_the_web
 }
 
 # The crates of the foundation compiled for the phone targets; then the test that shows the
 # compilation refuses a call of one system left unguarded.
 mobile_targets() {
-    cargo xtask target-check socle \
+    cargo xtask call dev.target.check --args '{"selection":"socle"}' \
         && run_ignored_test xtask features::tests::phone_targets_refuse_an_unguarded_system_call
 }
 
@@ -180,7 +177,14 @@ capture_features="p0-profilage/instrumentation,t3dd_profiling/instrumentation-on
 # records on demand: it receives zones, fewer than the run had.
 profiler_capture() {
     run_ignored_test p0-profilage capture_after_start::a_capture_started_after_the_start_receives_zones \
-        --test run --features "$capture_features"
+        "[\"--test\",\"run\",\"--features\",\"$capture_features\"]"
+}
+
+# The parity of the commands of the tooling: each is in its catalogue, its help and its gate
+# (criterion C-8; docs/design/workspace.md §15.8, request D2). The parity tests of the
+# surfaces of the tool `t3dd` join this list with the lots that write them.
+command_parity() {
+    run_ignored_test xtask commands::tests::parity_dev_commands_reach_every_surface_of_the_tool
 }
 
 # Describes the step `$1` when `$2` is `describe`; runs it when `$2` is `run`.
@@ -196,7 +200,7 @@ step() {
             set -- cargo clippy --workspace --all-targets ;;
         clippy-all-features)
             description="lints, every feature permitted on this system on (the profiler client, in C++, among them)"
-            shown="cargo clippy --workspace --all-targets \$(cargo xtask features-list)"
+            shown="cargo clippy --workspace --all-targets \$(cargo xtask call dev.features.list --result-text argument)"
             set -- with_permitted_features cargo clippy --workspace --all-targets ;;
         test)
             description="tests, default features"
@@ -204,11 +208,11 @@ step() {
         test-all-features)
             # `xtask` has no feature: its suite would only run a second time.
             description="tests, every feature permitted on this system on, without xtask"
-            shown="cargo test --workspace --exclude xtask \$(cargo xtask features-list)"
+            shown="cargo test --workspace --exclude xtask \$(cargo xtask call dev.features.list --result-text argument)"
             set -- with_permitted_features cargo test --workspace --exclude xtask ;;
         doc)
             description="documentation of the workspace's crates, every feature permitted on this system on, warnings refused"
-            shown="cargo doc --workspace --no-deps \$(cargo xtask features-list)"
+            shown="cargo doc --workspace --no-deps \$(cargo xtask call dev.features.list --result-text argument)"
             set -- with_permitted_features cargo doc --workspace --no-deps ;;
         profiling-full)
             description="lints and tests of the profiler recording from the start (instrumentation alone)"
@@ -225,30 +229,37 @@ step() {
             description="security advisories and yanked releases (live data)"
             set -- cargo deny check advisories ;;
         crate-graph)
-            description="rules of the crate graph: layers, cycles, modules, platform features, dependencies, games, compiler"
-            set -- cargo xtask crate-graph ;;
+            description="rules of the crate graph: layers, cycles, modules, domains, platform features, dependencies, games, compiler"
+            set -- cargo xtask call dev.crate_graph.check ;;
+        math-api)
+            description="no public signature of the maths crate names a library it wraps (glam, wide, ultraviolet)"
+            set -- cargo xtask call dev.math_api.check ;;
+        command-parity)
+            description="parity of the commands of the tooling: each in its catalogue, its help and its gate"
+            shown="cargo xtask call dev.ignored_test.run, test commands::tests::parity_dev_commands_reach_every_surface_of_the_tool of xtask"
+            set -- command_parity ;;
         release)
             description="the release profile compiles"
             set -- cargo build --workspace --release ;;
         build-time-tool)
             description="the build-time tool works end to end, one trial per measure (not a measure)"
-            shown="cargo xtask build-time <$(printf '%s' "$build_time_measures" | tr ' ' '|')> --trials 1, in \$T3DD_BUILD_TIME_TOOL_DIR"
+            shown="cargo xtask call dev.build_time.measure, mode <$(printf '%s' "$build_time_measures" | tr ' ' '|')>, one trial, in \$T3DD_BUILD_TIME_TOOL_DIR"
             set -- build_time_tool ;;
         web-target)
             description="the crates marked web-target compiled and analysed for wasm32-unknown-unknown (target installed by the CI)"
-            shown="cargo xtask target-check web; cargo test --package xtask -- --ignored --exact features::tests::web_target_refuses_what_fails_on_the_web"
+            shown="cargo xtask call dev.target.check (web); dev.ignored_test.run, test features::tests::web_target_refuses_what_fails_on_the_web of xtask"
             set -- web_target ;;
         mobile-targets)
             description="the crates of the foundation compiled for an iOS and an Android target (targets installed by the CI; the C compiler and archiver of the Android kit named by CC_aarch64_linux_android and AR_aarch64_linux_android, set by the CI)"
-            shown="cargo xtask target-check socle; cargo test --package xtask -- --ignored --exact features::tests::phone_targets_refuse_an_unguarded_system_call"
+            shown="cargo xtask call dev.target.check (socle); dev.ignored_test.run, test features::tests::phone_targets_refuse_an_unguarded_system_call of xtask"
             set -- mobile_targets ;;
         profiler-capture)
             description="a capture by tracy-capture started after the start of a run that records on demand receives zones (tracy-capture and tracy-csvexport on the PATH)"
-            shown="cargo test --package p0-profilage --test run --features $capture_features -- --ignored --exact capture_after_start::a_capture_started_after_the_start_receives_zones"
+            shown="cargo xtask call dev.ignored_test.run, test capture_after_start::a_capture_started_after_the_start_receives_zones of p0-profilage (--test run --features $capture_features)"
             set -- profiler_capture ;;
         bench)
             description="the projects of bench/, outside the workspace: format, lints of their manifests, lints, tests, licences"
-            set -- cargo xtask bench-check ;;
+            set -- cargo xtask call dev.bench.check ;;
         *)
             return 3 ;;
     esac

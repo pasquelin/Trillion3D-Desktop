@@ -18,6 +18,23 @@ design = "docs/design/workspace.md"
 # the lists of variables shared with the benches: written once, in the member that the
 # benches outside the workspace take by its path (docs/design/workspace.md, §15.5).
 bench-runner = { path = "../bench/shared" }
+# The one JSON of the workspace: the answers of Cargo read, the results written
+# (docs/design/workspace.md, §15.1).
+serde_json = { workspace = true }
+# The commands of the tooling, declared with the macro of the command registry: its catalogue,
+# its gate, its envelopes (docs/design/workspace.md, §15.8; docs/design/commandes.md §3.14).
+# The foundation for the facts of the host, the error codes and the messages the registry
+# takes, which are its types.
+t3dd_command = { path = "../crates/t3dd_command" }
+t3dd_base = { path = "../crates/t3dd_base" }
+# The source of the maths crate read item by item, for `dev.math_api.check` and
+# `dev.math_usage.measure` (docs/design/core.md §3.11.4).
+syn = { workspace = true }
+
+[dev-dependencies]
+# The examples of each command validated against the schema of its arguments in the
+# catalogue, by a validator that is not ours.
+jsonschema = { workspace = true }
 
 [lints]
 workspace = true

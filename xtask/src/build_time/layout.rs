@@ -1,15 +1,12 @@
-//! Where a measure works: its directories, the copy of the workspace it builds, the lock
-//! that keeps two runs apart, and the file its result goes to.
+//! Where a measure works: its directories, the copy of the workspace it builds, and the lock
+//! that keeps two runs apart.
 
 use std::collections::BTreeSet;
-use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process as system_process;
 
-use super::{DEFAULT_BUILD_SUBDIRECTORY, Options};
-use crate::cli::{BUILD_DIR_OPTION, BUILD_TIME_COMMAND, OUTPUT_OPTION, TOOL_ALIAS};
+use super::{BUILD_DIR_ARGUMENT, DEFAULT_BUILD_SUBDIRECTORY, MEASURE_COMMAND, Options};
 use crate::error::{Error, Result};
 use crate::process;
 use crate::workspace::{MANIFEST, Workspace, repository_files};
@@ -21,8 +18,8 @@ const MARKER_FILE: &str = ".xtask-build-time";
 /// What the marker file says to whoever opens it.
 fn marker_text() -> String {
     format!(
-        "Created by `cargo {TOOL_ALIAS} {BUILD_TIME_COMMAND}`. This directory is deleted when \
-         the measure starts again.\n"
+        "Created by `{MEASURE_COMMAND}`. This directory is deleted when the measure starts \
+         again.\n"
     )
 }
 
@@ -41,9 +38,6 @@ const LOCK_FILE: &str = ".xtask-build-time.lock";
 /// directory is first renamed, so that an interrupted deletion leaves a directory under
 /// this name, marker included, which the next run removes.
 const DELETION_SUFFIX: &str = ".deleting";
-
-/// What starts the name of the file a result is written to before it takes its place.
-const PARTIAL_RESULT_PREFIX: &str = ".partial-";
 
 /// Directory, in the directory of a measure, of the copy of the workspace.
 const SNAPSHOT_DIRECTORY: &str = "workspace";
@@ -248,48 +242,6 @@ impl Occupant {
     }
 }
 
-/// Where the result of a measure goes.
-#[derive(Debug)]
-pub(super) struct Output {
-    /// The file, as the tool reaches it.
-    file: PathBuf,
-    /// The file, as messages write it.
-    pub(super) shown: PathBuf,
-}
-
-impl Output {
-    /// Makes the directory of the file exist.
-    pub(super) fn prepare(&self) -> Result<()> {
-        match self.file.parent() {
-            Some(parent) => {
-                fs::create_dir_all(parent).map_err(Error::io("create directory", parent))
-            }
-            None => Ok(()),
-        }
-    }
-
-    /// Writes `text` to the file at once: it is written beside it, then takes its place,
-    /// so that the file holds either what it held or the whole of `text`.
-    pub(super) fn write(&self, text: &str) -> Result<()> {
-        let mut name = OsString::from(PARTIAL_RESULT_PREFIX);
-        name.push(system_process::id().to_string());
-        name.push("-");
-        name.push(self.file.file_name().unwrap_or_default());
-        let partial = self.file.with_file_name(name);
-        let written = fs::write(&partial, text)
-            .map_err(Error::io("write", &partial))
-            .and_then(|()| {
-                fs::rename(&partial, &self.file).map_err(Error::io("replace", &self.file))
-            });
-        if written.is_err() {
-            // What was written aside is of no use; a file that cannot be removed is left
-            // to the error, which says what went wrong.
-            let _ = fs::remove_file(&partial);
-        }
-        written
-    }
-}
-
 /// Where a measure works.
 ///
 /// Paths are kept in the form results and command lines write them: relative to the
@@ -298,8 +250,6 @@ impl Output {
 pub(super) struct Layout {
     /// The workspace root, as Cargo names it: every build runs from there.
     root: PathBuf,
-    /// The workspace root, resolved.
-    resolved_root: PathBuf,
     /// The build directory, resolved.
     resolved_build: PathBuf,
     /// The directory given by `--build-dir`, shared by the three measures.
@@ -340,7 +290,7 @@ impl Layout {
         };
         let not_text = |path: &Path| {
             Error::Usage(format!(
-                "{BUILD_DIR_OPTION} `{}` is not text: a result writes it, as text",
+                "the argument {BUILD_DIR_ARGUMENT} `{}` is not text: a result writes it, as text",
                 path.display()
             ))
         };
@@ -354,7 +304,7 @@ impl Layout {
             .filter(|path| !path.is_dir())
         {
             return Err(Error::Usage(format!(
-                "{BUILD_DIR_OPTION} `{}` goes through a file, `{}`: name a directory",
+                "the argument {BUILD_DIR_ARGUMENT} `{}` goes through a file, `{}`: name a directory",
                 given.display(),
                 file.display()
             )));
@@ -362,12 +312,15 @@ impl Layout {
         let new_build_directory =
             matches!(Occupant::of(&given)?, Occupant::Absent | Occupant::Empty);
         let resolved_build = resolve(&given).map_err(|reason| {
-            Error::Usage(format!("{BUILD_DIR_OPTION} `{}` {reason}", given.display()))
+            Error::Usage(format!(
+                "the argument {BUILD_DIR_ARGUMENT} `{}` {reason}",
+                given.display()
+            ))
         })?;
         let build = shown(&resolved_root, &given, &resolved_build);
         if build.as_os_str().is_empty() {
             return Err(Error::Usage(format!(
-                "{BUILD_DIR_OPTION} cannot be the workspace root: name a directory of its own"
+                "the argument {BUILD_DIR_ARGUMENT} cannot be the workspace root: name a directory of its own"
             )));
         }
         if build.to_str().is_none() {
@@ -386,7 +339,6 @@ impl Layout {
             measure,
             build,
             root,
-            resolved_root,
             resolved_build,
             new_build_directory,
         })
@@ -457,41 +409,6 @@ impl Layout {
     /// The directory of the trial whose tree is `tree`, which [`Layout::fresh_tree`] made.
     pub(super) fn trial_directory(&self, tree: &Tree) -> PathBuf {
         self.path(tree.workspace.parent().unwrap_or(&tree.workspace))
-    }
-
-    /// Where the result goes, checked before anything is built: a result that cannot be
-    /// written there would be lost after the last trial.
-    ///
-    /// Refused: a path that names no file, an existing directory, and a file inside the
-    /// build directory, which a measure deletes. Nothing is created.
-    pub(super) fn locate_output(&self, start: &Path, output: &Path) -> Result<Output> {
-        let file = start.join(output);
-        let refuse = |reason: &str| {
-            Err(Error::Usage(format!(
-                "{OUTPUT_OPTION} `{}` {reason}",
-                output.display()
-            )))
-        };
-        if output.as_os_str().is_empty() || file.file_name().is_none() {
-            return refuse("does not name a file");
-        }
-        let resolved = match resolve(&file) {
-            Ok(resolved) => resolved,
-            Err(reason) => return refuse(reason),
-        };
-        if resolved.is_dir() {
-            return refuse("is a directory: name a file");
-        }
-        if resolved.starts_with(&self.resolved_build) {
-            return refuse(
-                "lies in the build directory, which a measure deletes: write the result \
-                 elsewhere",
-            );
-        }
-        Ok(Output {
-            shown: shown(&self.resolved_root, &file, &resolved),
-            file,
-        })
     }
 
     /// Locks the build directory for as long as the returned file is open: a second run
@@ -866,47 +783,6 @@ mod tests {
         // share the open file for an instant, and closing it alone would not release it.
         held.unlock().map_err(Error::io("unlock", LOCK_FILE))?;
         layout.lock().map(drop)
-    }
-
-    #[test]
-    fn checks_the_output_before_anything_is_built() -> Result<()> {
-        let directory = TemporaryDirectory::create("layout-output")?;
-        let root = directory.path();
-        let layout = Layout::locate(&described(&directory)?, root, &options(Measure::Cold))?;
-
-        let output = layout.locate_output(root, Path::new("results/P0/cold.json"))?;
-        assert_eq!(
-            output.shown,
-            Path::new("results").join("P0").join("cold.json")
-        );
-        // Nothing is created until the measure is about to run.
-        assert!(!root.join("results").exists());
-        output.prepare()?;
-        assert!(root.join("results/P0").is_dir());
-        output.write("{}\n")?;
-        output.write("{\"a\": 1}\n")?;
-        assert_eq!(directory.read("results/P0/cold.json")?, "{\"a\": 1}\n");
-        let left: Vec<_> = fs::read_dir(root.join("results/P0"))
-            .map_err(Error::io("read directory", root))?
-            .collect();
-        assert_eq!(left.len(), 1, "a partial file was left");
-
-        for refused in [
-            "results/..",
-            "",
-            "results",
-            "target/xtask/build-time/cold/result.json",
-            "target/xtask/build-time/result.json",
-        ] {
-            assert!(
-                matches!(
-                    layout.locate_output(root, Path::new(refused)),
-                    Err(Error::Usage(_))
-                ),
-                "`{refused}` should be refused"
-            );
-        }
-        Ok(())
     }
 
     #[test]

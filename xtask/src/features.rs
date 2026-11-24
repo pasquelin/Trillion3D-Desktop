@@ -1,29 +1,26 @@
 //! The features and the targets a check builds, read from the manifests of the members.
 //!
-//! - `features-list` (`dev.features.list`): the features of the workspace permitted on a
-//!   system, in the form Cargo takes with `--workspace`. Every feature, but those tied to
-//!   other systems (DEC-117) and those that turn such a feature on. The steps of
-//!   `tools/check.sh` that built with `--all-features` pass this list instead.
-//! - `target-check` (`dev.target.check`, selection `socle` or `web`): the crates of the
-//!   foundation compiled for the phone targets, and the crates the web target compiles,
-//!   compiled and analysed for it (DEC-142, DEC-211). The targets are not installed by the
-//!   tooling; only the continuous integration installs them. A target that is missing
-//!   is said, before anything is compiled, and so is a phone target whose C compiler is
-//!   not named ([`KIT_COMPILER_TARGETS`]). A failure says the step that failed.
-//!
-//! Until the command registry reaches the tooling, these are commands of the command line
-//! (`cli.rs`), as `crate-graph` and `build-time` are; the lot that writes the commands of
-//! the tooling replaces them by the registered commands (`docs/design/workspace.md`,
-//! §15.12).
+//! - `dev.features.list`: the features of the workspace permitted on a system, in the form
+//!   Cargo takes with `--workspace`. Every feature, but those tied to other systems (DEC-117)
+//!   and those that turn such a feature on. The steps of `tools/check.sh` that built with
+//!   `--all-features` pass this list instead.
+//! - `dev.target.check`, selection `socle` or `web`: the crates of the foundation compiled for
+//!   the phone targets, and the crates the web target compiles, compiled and analysed for it
+//!   (DEC-142, DEC-211). The targets are not installed by the tooling; only the continuous
+//!   integration installs them. A target that is missing is refused, before anything is
+//!   compiled, and so is a phone target whose C compiler is not named
+//!   ([`KIT_COMPILER_TARGETS`]). A step that fails says which, with the crates it refused and,
+//!   for the analysis, the calls it refused (file and line).
 
-use std::io::{self, Write};
+use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::process;
+use std::process::{self, Stdio};
 
-use crate::cli::TARGET_CHECK_COMMAND;
+use serde_json::Value;
+
 use crate::crate_graph::manifest::{self, KIND_SOCLE, Package};
-use crate::crate_graph::platform_features::Features;
-use crate::error::{Error, FailureOutput, Result};
+use crate::crate_graph::platform_features::{Features, PLATFORMS};
+use crate::error::{Error, Result};
 use crate::process as tool_process;
 
 /// The option of Cargo the list is written for.
@@ -41,7 +38,7 @@ pub const PHONE_TARGETS: [&str; 2] = ["aarch64-apple-ios", "aarch64-linux-androi
 
 /// The targets whose C compiler and archiver are those of the target's own kit, which the
 /// build scripts do not find by themselves: each must be named by its variables
-/// ([`kit_variables`]), or `target-check` refuses before it compiles anything. The Android
+/// ([`kit_variables`]), or `dev.target.check` refuses before it compiles anything. The Android
 /// kit gives them (`toolchains/llvm/prebuilt/<host>/bin/`: `<target><API level>-clang` and
 /// `llvm-ar`); the continuous integration names those of the kit its runner holds.
 const KIT_COMPILER_TARGETS: [&str; 1] = ["aarch64-linux-android"];
@@ -78,9 +75,19 @@ const ANALYSIS_CONFIGURATION_VARIABLE: &str = "CLIPPY_CONF_DIR";
 /// The lints of the analysis the web configuration feeds, refused.
 const WEB_ANALYSIS_LINTS: [&str; 2] = ["clippy::disallowed_methods", "clippy::disallowed_types"];
 
-/// The step of `target-check` at which a selection failed.
-#[derive(Clone, Copy, Debug)]
-enum TargetStep {
+/// What asks Cargo to print what the compiler says as JSON on its standard output, the
+/// messages themselves rendered on its error stream, where a person reads them.
+const MESSAGE_FORMAT: &str = "--message-format=json-render-diagnostics";
+
+/// The kind of a message of Cargo that carries a message of the compiler.
+const COMPILER_MESSAGE: &str = "compiler-message";
+
+/// The level of a message of the compiler that refuses the build.
+const ERROR_LEVEL: &str = "error";
+
+/// The step of `dev.target.check` at which a selection failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TargetStep {
     /// The compilation for the targets.
     Check,
     /// The analysis for the web.
@@ -89,7 +96,7 @@ enum TargetStep {
 
 impl TargetStep {
     /// The step, as a message names it: the command of Cargo it runs.
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Check => "check",
             Self::Analysis => "clippy",
@@ -97,53 +104,96 @@ impl TargetStep {
     }
 }
 
-/// Prints the features permitted on `platform`, for the workspace that contains
-/// `directory`.
-pub fn list_features(directory: &Path, platform: &str) -> Result<()> {
+/// A call the analysis for the web refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefusedCall {
+    /// The file, as the compiler names it.
+    pub file: String,
+    /// The line, from 1.
+    pub line: u64,
+    /// The lint that refused it.
+    pub lint: String,
+}
+
+/// What `dev.target.check` did for a selection.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct TargetReport {
+    /// The targets compiled for.
+    pub targets: Vec<&'static str>,
+    /// The crates selected, by name; empty when none is.
+    pub crates: Vec<String>,
+    /// The step that failed, when one did.
+    pub failed_step: Option<TargetStep>,
+    /// The crates a step refused, by name.
+    pub refused_crates: Vec<String>,
+    /// The calls the analysis refused.
+    pub refused_calls: Vec<RefusedCall>,
+}
+
+/// The system the tool runs on, as the marks of features name it; `None` for a system that
+/// is none of them.
+pub fn current_platform() -> Option<&'static str> {
+    PLATFORMS
+        .into_iter()
+        .find(|platform| *platform == std::env::consts::OS)
+}
+
+/// The features permitted on `platform`, for the workspace that contains `directory`.
+pub fn permitted_features(directory: &Path, platform: &str) -> Result<Vec<String>> {
     let (_, members) = manifest::read_workspace(directory)?;
-    let line = format!("{}\n", features_argument(&members, platform));
-    io::stdout()
-        .write_all(line.as_bytes())
-        .map_err(Error::io("write", "standard output"))
+    Ok(Features::of(&members).permitted(platform))
+}
+
+/// The argument that turns on the features `permitted`, or nothing when there is none.
+pub fn features_argument(permitted: &[String]) -> String {
+    if permitted.is_empty() {
+        String::new()
+    } else {
+        format!("{FEATURES_OPTION}={}", permitted.join(FEATURE_SEPARATOR))
+    }
 }
 
 /// Compiles a selection of the workspace that contains `directory` for its targets: the
 /// crates of the web target when `web`, the crates of the foundation otherwise.
-pub fn check_targets(directory: &Path, web: bool) -> Result<()> {
+pub fn check_targets(directory: &Path, web: bool) -> Result<TargetReport> {
     let (workspace, members) = manifest::read_workspace(directory)?;
     target_check(&workspace.root, &members, web)
 }
 
-/// Compiles the selection of `target-check` for its targets, then, for the web, analyses
-/// it.
-fn target_check(root: &Path, members: &[Package], web: bool) -> Result<()> {
-    let (selected, targets, nothing): (_, &[&str], _) = if web {
-        (
-            selection(members, |member| member.web_target),
-            &[WEB_TARGET],
-            "no crate is marked `web-target = true`: nothing to compile",
-        )
+/// Compiles the selection of `dev.target.check` for its targets, then, for the web, analyses
+/// it. A selection that holds no crate passes, with nothing compiled.
+fn target_check(root: &Path, members: &[Package], web: bool) -> Result<TargetReport> {
+    let (crates, targets): (_, &[&'static str]) = if web {
+        (selected(members, |member| member.web_target), &[WEB_TARGET])
     } else {
         (
-            selection(members, |member| member.is_kind(KIND_SOCLE)),
+            selected(members, |member| member.is_kind(KIND_SOCLE)),
             &PHONE_TARGETS,
-            "no crate declares `kind = \"socle\"`: nothing to compile",
         )
     };
-    if selected.is_empty() {
-        return say(nothing);
+    let mut report = TargetReport {
+        targets: targets.to_vec(),
+        crates,
+        ..TargetReport::default()
+    };
+    if report.crates.is_empty() {
+        return Ok(report);
     }
     require_kit_compilers(targets, &|name| {
         std::env::var_os(name).is_some_and(|value| !value.is_empty())
     })?;
     require_targets(root, targets)?;
+    let crates = report.crates.clone();
+    let selection: Vec<&str> = crates
+        .iter()
+        .flat_map(|name| ["--package", name.as_str()])
+        .collect();
     // One compilation for every target: Cargo builds them side by side.
-    in_step(
-        TargetStep::Check,
-        run_to_its_end(cargo_for_targets(root, TargetStep::Check, targets).args(&selected)),
-    )?;
-    if !web {
-        return Ok(());
+    let mut check = cargo_for_targets(root, TargetStep::Check, targets);
+    check.args(&selection);
+    run_step(TargetStep::Check, &mut check, &mut report)?;
+    if !web || report.failed_step.is_some() {
+        return Ok(report);
     }
     let mut analysis = cargo_for_targets(root, TargetStep::Analysis, targets);
     analysis
@@ -152,34 +202,106 @@ fn target_check(root: &Path, members: &[Package], web: bool) -> Result<()> {
             root.join(WEB_ANALYSIS_CONFIGURATION),
         )
         .arg("--no-deps")
-        .args(&selected)
+        .args(&selection)
         .arg("--");
     for lint in WEB_ANALYSIS_LINTS {
         analysis.args(["--deny", lint]);
     }
-    in_step(TargetStep::Analysis, run_to_its_end(&mut analysis))
-}
-
-/// The failure of a command of `step` as a failure of that step; any other error as it is.
-fn in_step(step: TargetStep, result: Result<()>) -> Result<()> {
-    result.map_err(|error| match error {
-        failure @ Error::CommandFailed { .. } => Error::TargetStepFailed {
-            step: step.label(),
-            failure: Box::new(failure),
-        },
-        other => other,
-    })
+    run_step(TargetStep::Analysis, &mut analysis, &mut report)?;
+    Ok(report)
 }
 
 /// The Cargo command of `step`, run at `root` against the lock file, for every target of
-/// `targets`.
+/// `targets`, its messages read as JSON.
 fn cargo_for_targets(root: &Path, step: TargetStep, targets: &[&str]) -> process::Command {
     let mut command = tool_process::cargo();
-    command.current_dir(root).args([step.label(), "--locked"]);
+    command
+        .current_dir(root)
+        .args([step.label(), "--locked", MESSAGE_FORMAT]);
     for target in targets {
         command.args(["--target", target]);
     }
     command
+}
+
+/// Runs the command of `step` to its end, the messages of the compiler rendered on the error
+/// stream of the tool as they come, and their JSON read for the crates and the calls they
+/// refuse. A command that fails marks the step failed in `report`.
+fn run_step(
+    step: TargetStep,
+    command: &mut process::Command,
+    report: &mut TargetReport,
+) -> Result<()> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(tool_process::spawn_error(command))?;
+    if let Some(stdout) = child.stdout.take() {
+        for line in BufReader::new(stdout).lines() {
+            let line = line.map_err(Error::io("read", "the messages of Cargo"))?;
+            // A line that is not a message (none is expected) has nothing to say.
+            if let Ok(message) = serde_json::from_str::<Value>(&line) {
+                read_refusal(&message, report);
+            }
+        }
+    }
+    let status = child
+        .wait()
+        .map_err(Error::io("wait for", tool_process::describe(command)))?;
+    if !status.success() {
+        report.failed_step = Some(step);
+    }
+    Ok(())
+}
+
+/// Records what a message of Cargo refuses: the crate of an error, and, for a lint of the
+/// analysis for the web, the call it names.
+fn read_refusal(message: &Value, report: &mut TargetReport) {
+    if message.get("reason").and_then(Value::as_str) != Some(COMPILER_MESSAGE) {
+        return;
+    }
+    let Some(compiler) = message.get("message") else {
+        return;
+    };
+    if compiler.get("level").and_then(Value::as_str) != Some(ERROR_LEVEL) {
+        return;
+    }
+    if let Some(name) = message
+        .get("target")
+        .and_then(|target| target.get("name"))
+        .and_then(Value::as_str)
+        && !report.refused_crates.iter().any(|known| known == name)
+    {
+        report.refused_crates.push(name.to_owned());
+    }
+    let Some(lint) = compiler
+        .get("code")
+        .and_then(|code| code.get("code"))
+        .and_then(Value::as_str)
+        .filter(|code| WEB_ANALYSIS_LINTS.contains(code))
+    else {
+        return;
+    };
+    let primary = compiler
+        .get("spans")
+        .and_then(Value::as_array)
+        .and_then(|spans| {
+            spans
+                .iter()
+                .find(|span| span.get("is_primary").and_then(Value::as_bool) == Some(true))
+        });
+    if let Some(span) = primary {
+        report.refused_calls.push(RefusedCall {
+            file: span
+                .get("file_name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            line: span.get("line_start").and_then(Value::as_u64).unwrap_or(0),
+            lint: lint.to_owned(),
+        });
+    }
 }
 
 /// Refuses the first of `targets` whose standard library is not installed for the
@@ -238,52 +360,18 @@ fn target_installed(sysroot: &Path, target: &str) -> bool {
         .is_dir()
 }
 
-/// Says on standard error why a command had nothing to do.
-fn say(message: &str) -> Result<()> {
-    writeln!(io::stderr(), "{TARGET_CHECK_COMMAND}: {message}")
-        .map_err(Error::io("write", "standard error"))
-}
-
-/// The argument that turns on the features permitted on `platform`, or nothing when the
-/// workspace has no feature.
-fn features_argument(members: &[Package], platform: &str) -> String {
-    let permitted = Features::of(members).permitted(platform);
-    if permitted.is_empty() {
-        String::new()
-    } else {
-        format!("{FEATURES_OPTION}={}", permitted.join(FEATURE_SEPARATOR))
-    }
-}
-
-/// The arguments that select the members `chosen` keeps, by name.
-fn selection(members: &[Package], chosen: impl Fn(&Package) -> bool) -> Vec<String> {
+/// The names of the members `chosen` keeps.
+fn selected(members: &[Package], chosen: impl Fn(&Package) -> bool) -> Vec<String> {
     members
         .iter()
         .filter(|member| chosen(member))
-        .flat_map(|member| ["--package".to_owned(), member.name.clone()])
+        .map(|member| member.name.clone())
         .collect()
-}
-
-/// Runs a command with the streams of the tool, to its end; fails when it fails.
-fn run_to_its_end(command: &mut process::Command) -> Result<()> {
-    let status = command
-        .status()
-        .map_err(tool_process::spawn_error(command))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(tool_process::failure(
-            command,
-            status,
-            FailureOutput::Captured(String::new()),
-        ))
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crate_graph::platform_features::PLATFORMS;
     use crate::test_support::{TemporaryDirectory, package_manifest};
 
     /// The list on a workspace written for the test: a feature tied to macOS is in the
@@ -305,13 +393,15 @@ mod tests {
             ),
         )?;
         directory.write("gpu/src/lib.rs", "")?;
-        let (_, members) = manifest::read_workspace(directory.path())?;
         assert_eq!(
-            features_argument(&members, "macos"),
+            features_argument(&permitted_features(directory.path(), "macos")?),
             "--features=gpu/metal,gpu/plain"
         );
-        assert_eq!(features_argument(&members, "linux"), "--features=gpu/plain");
-        assert_eq!(features_argument(&[], "linux"), "");
+        assert_eq!(
+            features_argument(&permitted_features(directory.path(), "linux")?),
+            "--features=gpu/plain"
+        );
+        assert_eq!(features_argument(&[]), "");
         Ok(())
     }
 
@@ -321,7 +411,8 @@ mod tests {
     /// tests, then change it.
     #[test]
     fn on_this_workspace_the_list_is_every_feature() -> Result<()> {
-        let (_, members) = manifest::read_workspace(Path::new(env!("CARGO_MANIFEST_DIR")))?;
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let (_, members) = manifest::read_workspace(root)?;
         let every: Vec<String> = members
             .iter()
             .flat_map(|member| {
@@ -334,7 +425,7 @@ mod tests {
         assert!(!every.is_empty(), "the workspace has no feature");
         for platform in PLATFORMS {
             assert_eq!(
-                features_argument(&members, platform),
+                features_argument(&permitted_features(root, platform)?),
                 format!("{FEATURES_OPTION}={}", every.join(FEATURE_SEPARATOR)),
                 "{platform}"
             );
@@ -342,15 +433,15 @@ mod tests {
         Ok(())
     }
 
-    /// Runs `target-check` on a workspace of one crate, `witness`, whose manifest carries
-    /// `metadata` and whose library is `source`: `None` when it passes, the step that
-    /// refused it otherwise. Any other error, a missing target among them, is the test's.
-    fn target_check_refusal(
+    /// Runs `dev.target.check` on a workspace of one crate, `witness`, whose manifest carries
+    /// `metadata` and whose library is `source`: what it reports. Any error, a missing target
+    /// among them, is the test's.
+    fn target_check_of(
         label: &str,
         web: bool,
         metadata: &str,
         source: &str,
-    ) -> Result<Option<&'static str>> {
+    ) -> Result<TargetReport> {
         let directory = TemporaryDirectory::create(label)?;
         directory.write(
             "Cargo.toml",
@@ -374,16 +465,12 @@ mod tests {
                 .args(["generate-lockfile", "--offline"])
                 .current_dir(directory.path()),
         )?;
-        match check_targets(directory.path(), web) {
-            Ok(()) => Ok(None),
-            Err(Error::TargetStepFailed { step, .. }) => Ok(Some(step)),
-            Err(other) => Err(other),
-        }
+        check_targets(directory.path(), web)
     }
 
     /// Run by the `web-target` step, where the continuous integration installs the target:
-    /// a crate of the web target that reads the clock or a file is refused, a clean one
-    /// passes.
+    /// a crate of the web target that reads the clock or a file is refused, with the call and
+    /// its line; a clean one passes.
     #[test]
     #[ignore = "run by the web-target step: needs the wasm32-unknown-unknown target"]
     fn web_target_refuses_what_fails_on_the_web() -> Result<()> {
@@ -393,20 +480,22 @@ mod tests {
                      std::time::Instant::now()\n}\n";
         let file = "/// Read.\npub fn read() -> Vec<u8> {\n    \
                     std::fs::read(\"a\").unwrap_or_default()\n}\n";
-        let analysis = Some(TargetStep::Analysis.label());
-        assert_eq!(
-            target_check_refusal("web-clean", true, marked, clean)?,
-            None
-        );
-        // Both compile for the web: the analysis refuses them.
-        assert_eq!(
-            target_check_refusal("web-clock", true, marked, clock)?,
-            analysis
-        );
-        assert_eq!(
-            target_check_refusal("web-file", true, marked, file)?,
-            analysis
-        );
+        let passed = target_check_of("web-clean", true, marked, clean)?;
+        assert_eq!(passed.failed_step, None, "{passed:?}");
+        assert_eq!(passed.crates, ["witness"]);
+        // Both compile for the web: the analysis refuses them, at the line of the call.
+        for (label, source) in [("web-clock", clock), ("web-file", file)] {
+            let refused = target_check_of(label, true, marked, source)?;
+            assert_eq!(refused.failed_step, Some(TargetStep::Analysis), "{label}");
+            assert_eq!(refused.refused_crates, ["witness"], "{label}");
+            assert!(
+                refused
+                    .refused_calls
+                    .iter()
+                    .any(|call| call.file.ends_with("lib.rs") && call.line == 4),
+                "{label}: {refused:?}"
+            );
+        }
         Ok(())
     }
 
@@ -421,37 +510,57 @@ mod tests {
         let unguarded = "/// What macOS adds to a file's metadata.\n\
                          pub use std::os::macos::fs::MetadataExt;\n";
         assert_eq!(
-            target_check_refusal("phone-clean", false, socle, clean)?,
+            target_check_of("phone-clean", false, socle, clean)?.failed_step,
             None
         );
-        assert_eq!(
-            target_check_refusal("phone-unguarded", false, socle, unguarded)?,
-            Some(TargetStep::Check.label())
-        );
+        let refused = target_check_of("phone-unguarded", false, socle, unguarded)?;
+        assert_eq!(refused.failed_step, Some(TargetStep::Check));
+        assert_eq!(refused.refused_crates, ["witness"]);
         Ok(())
     }
 
+    /// A text of a test, read as JSON.
+    fn json(text: &str) -> Result<Value> {
+        crate::document::Shape::of("a message of a test").parse(text)
+    }
+
+    /// A message of Cargo that refuses a call of the analysis names the crate, the file and
+    /// the line; a warning and a message of another kind name nothing, and an error of
+    /// another lint names the crate alone.
     #[test]
-    fn a_failed_command_is_a_failure_of_its_step() {
-        let failed = || {
-            Err(Error::CommandFailed {
-                command: "cargo clippy".to_owned(),
-                code: Some(101),
-                output: FailureOutput::Captured(String::new()),
-            })
+    fn reads_what_a_message_refuses() -> Result<()> {
+        let message = |level: &str, lint: &str| {
+            format!(
+                r#"{{"reason": "compiler-message", "target": {{"name": "witness"}},
+                    "message": {{"level": "{level}", "code": {{"code": "{lint}"}},
+                    "spans": [{{"file_name": "witness/src/lib.rs", "line_start": 7,
+                                "is_primary": true}}]}}}}"#
+            )
         };
-        assert!(matches!(
-            in_step(TargetStep::Analysis, failed()),
-            Err(Error::TargetStepFailed { step: "clippy", .. })
-        ));
-        let missing = Error::TargetMissing {
-            target: WEB_TARGET.to_owned(),
-        };
-        assert!(matches!(
-            in_step(TargetStep::Check, Err(missing)),
-            Err(Error::TargetMissing { .. })
-        ));
-        assert!(in_step(TargetStep::Check, Ok(())).is_ok());
+        let mut report = TargetReport::default();
+        read_refusal(
+            &json(&message("warning", "clippy::disallowed_methods"))?,
+            &mut report,
+        );
+        read_refusal(&json(r#"{"reason": "compiler-artifact"}"#)?, &mut report);
+        assert_eq!(report, TargetReport::default());
+        read_refusal(&json(&message("error", "E0425"))?, &mut report);
+        assert_eq!(report.refused_crates, ["witness"]);
+        assert!(report.refused_calls.is_empty());
+        read_refusal(
+            &json(&message("error", "clippy::disallowed_methods"))?,
+            &mut report,
+        );
+        assert_eq!(report.refused_crates, ["witness"]);
+        assert_eq!(
+            report.refused_calls,
+            [RefusedCall {
+                file: "witness/src/lib.rs".to_owned(),
+                line: 7,
+                lint: "clippy::disallowed_methods".to_owned(),
+            }]
+        );
+        Ok(())
     }
 
     #[test]
@@ -512,12 +621,11 @@ mod tests {
                     "dependencies": [], "targets": [], "features": {{}},
                     "metadata": {{"t3dd": {{"web-target": {web}}}}}}}"#
             );
-            let value = crate::json::Shape::of("a test description").parse(&description)?;
-            members.push(manifest::read_package(&value)?);
+            members.push(manifest::read_package(&json(&description)?)?);
         }
         assert_eq!(
-            selection(&members, |member| member.web_target),
-            ["--package", "t3dd_base"]
+            selected(&members, |member| member.web_target),
+            ["t3dd_base"]
         );
         Ok(())
     }

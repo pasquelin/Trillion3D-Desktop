@@ -1,0 +1,424 @@
+//! `dev.check.run`, the steps of `tools/check.sh`, and `dev.ignored_test.run`, one test kept
+//! out of the plain run, run alone and proven run.
+//!
+//! `tools/check.sh` stays the one list of the steps (docs/design/workspace.md §15.8, question
+//! A1): `dev.check.run` runs it, reads where each step starts and ends from the lines it writes
+//! (`== <step>`, then `== <step>: passed` or `FAILED`), and answers one entry per step. The
+//! script calls `dev.ignored_test.run` for the tests it runs alone (amendment 5, point 5): a
+//! test renamed would otherwise leave its step passing with nothing run.
+
+use std::collections::VecDeque;
+use std::io::{self, BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use t3dd_command::{command_args, command_result, command_set};
+
+use crate::error::{Error, FailureOutput, Result};
+use crate::process;
+
+/// The script of the checks, relative to the root of the repository.
+pub const CHECK_SCRIPT: &str = "tools/check.sh";
+
+/// What starts a line of the script that marks a step.
+const STEP_MARK: &str = "== ";
+
+/// What ends the line of a step that passed.
+const PASSED_MARK: &str = ": passed";
+
+/// What ends the line of a step that failed.
+const FAILED_MARK: &str = ": FAILED";
+
+/// The exit status of the script for a command line it does not understand (an unknown step).
+const SCRIPT_USAGE_STATUS: i32 = 2;
+
+/// The lines of a step kept for its entry, unless the argument `tail_lines` says otherwise.
+pub const DEFAULT_TAIL_LINES: u32 = 20;
+
+/// What `cargo test` writes when exactly one test passed: the proof that the test asked for
+/// ran.
+const ONE_PASSED: &str = "test result: ok. 1 passed";
+
+/// The arguments of `dev.check.run`.
+#[command_args]
+#[reflect(name = "dev.check_run_args", default)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct CheckRunArgs {
+    /// The steps, in their order; the default steps of `tools/check.sh` when empty.
+    pub steps: Vec<String>,
+    /// The last lines of each step kept in its entry.
+    pub tail_lines: u32,
+}
+
+impl Default for CheckRunArgs {
+    fn default() -> Self {
+        Self {
+            steps: Vec::new(),
+            tail_lines: DEFAULT_TAIL_LINES,
+        }
+    }
+}
+
+/// One step that ran.
+#[command_result]
+#[reflect(name = "dev.check_step", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StepEntry {
+    /// The step.
+    #[reflect(trusted)]
+    pub name: String,
+    /// Whether it passed.
+    pub passed: bool,
+    /// How long it took, in milliseconds.
+    #[reflect(unit = "ms")]
+    pub milliseconds: u32,
+    /// The end of what it wrote.
+    #[reflect(untrusted)]
+    pub log_tail: String,
+}
+
+/// What `dev.check.run` found.
+#[command_result]
+#[reflect(name = "dev.check_run", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CheckRunReport {
+    /// Each step that ran, in its order.
+    pub steps: Vec<StepEntry>,
+    /// Whether every step passed.
+    pub passed: bool,
+}
+
+/// The arguments of `dev.ignored_test.run`.
+#[command_args]
+#[reflect(name = "dev.ignored_test_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct IgnoredTestArgs {
+    /// The package of the test.
+    pub package: String,
+    /// The whole path of the test, as `cargo test` names it.
+    pub test: String,
+    /// More arguments for `cargo test`, before `--`: a target, features.
+    pub cargo_args: Vec<String>,
+}
+
+/// What `dev.ignored_test.run` found.
+#[command_result]
+#[reflect(name = "dev.ignored_test", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct IgnoredTestReport {
+    /// Whether the test ran, and passed.
+    pub passed: bool,
+}
+
+/// Where a step is in the lines of the script.
+struct Step {
+    name: String,
+    started: Instant,
+    tail: VecDeque<String>,
+}
+
+/// Reads the lines of the script, echoes each on `echo`, and answers the steps that ended, in
+/// their order; `done` hears of each as it ends, with how long it took. `tail_lines` lines of
+/// each step are kept.
+pub fn read_steps(
+    lines: impl BufRead,
+    tail_lines: usize,
+    echo: &mut dyn Write,
+    done: &mut dyn FnMut(&StepEntry),
+) -> Result<Vec<StepEntry>> {
+    let mut steps = Vec::new();
+    let mut current: Option<Step> = None;
+    for line in lines.lines() {
+        let line = line.map_err(Error::io("read", "the lines of the checks"))?;
+        let _echoed = writeln!(echo, "{line}").is_ok();
+        let mark = line.strip_prefix(STEP_MARK);
+        let ended = mark.and_then(|rest| {
+            let passed = rest.strip_suffix(PASSED_MARK).map(|name| (name, true));
+            passed.or_else(|| rest.strip_suffix(FAILED_MARK).map(|name| (name, false)))
+        });
+        match (mark, ended, current.as_mut()) {
+            (_, Some((name, passed)), Some(step)) if step.name == name => {
+                let entry = StepEntry {
+                    name: name.to_owned(),
+                    passed,
+                    milliseconds: milliseconds(step.started.elapsed()),
+                    log_tail: step.tail.iter().cloned().collect::<Vec<_>>().join("\n"),
+                };
+                done(&entry);
+                steps.push(entry);
+                current = None;
+            }
+            (Some(name), None, _) if !name.is_empty() && !name.contains(' ') => {
+                current = Some(Step {
+                    name: name.to_owned(),
+                    started: Instant::now(),
+                    tail: VecDeque::with_capacity(tail_lines),
+                });
+            }
+            (_, _, Some(step)) => {
+                if step.tail.len() == tail_lines {
+                    step.tail.pop_front();
+                }
+                if tail_lines > 0 {
+                    step.tail.push_back(line);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(steps)
+}
+
+/// A duration in whole milliseconds.
+fn milliseconds(duration: Duration) -> u32 {
+    u32::try_from(duration.as_millis()).unwrap_or(u32::MAX)
+}
+
+/// Runs `command` with its two streams into one, read line by line by `read`; gives what
+/// `read` answered and the status of the command.
+fn run_merged<T>(
+    command: &mut Command,
+    read: impl FnOnce(BufReader<io::PipeReader>) -> Result<T>,
+) -> Result<(T, std::process::ExitStatus)> {
+    let (reader, writer) = io::pipe().map_err(Error::io("open a pipe for", "a command"))?;
+    let second = writer
+        .try_clone()
+        .map_err(Error::io("open a pipe for", "a command"))?;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(writer)
+        .stderr(second)
+        .spawn()
+        .map_err(process::spawn_error(command))?;
+    // The ends the child holds are its own now: closed here, the reading ends with it.
+    command.stdout(Stdio::null()).stderr(Stdio::null());
+    let read = read(BufReader::new(reader));
+    let status = child
+        .wait()
+        .map_err(Error::io("wait for", process::describe(command)))?;
+    Ok((read?, status))
+}
+
+/// Runs the steps `steps` of the script of the repository at `root` (its default steps when
+/// empty): each step that ended, in its order.
+pub fn run_steps(
+    root: &Path,
+    steps: &[String],
+    tail_lines: usize,
+    echo: &mut dyn Write,
+    done: &mut dyn FnMut(&StepEntry),
+) -> Result<Vec<StepEntry>> {
+    let script = root.join(CHECK_SCRIPT);
+    let mut command = Command::new(&script);
+    command.args(steps).current_dir(root);
+    let (entries, status) = run_merged(&mut command, |lines| {
+        read_steps(lines, tail_lines, echo, done)
+    })?;
+    if status.code() == Some(SCRIPT_USAGE_STATUS) {
+        return Err(Error::Usage(format!(
+            "`{CHECK_SCRIPT}` does not understand the steps {}: `{CHECK_SCRIPT} --help` lists them",
+            steps.join(", ")
+        )));
+    }
+    if entries.is_empty() && !status.success() {
+        return Err(process::failure(
+            &command,
+            status,
+            FailureOutput::Captured(String::new()),
+        ));
+    }
+    Ok(entries)
+}
+
+/// Runs the ignored test `test` of the package `package` alone, with the arguments of Cargo
+/// `cargo_args`, what it writes echoed on `echo`: whether it ran and passed. A test that does
+/// not exist, or was renamed, did not run.
+pub fn run_ignored_test(
+    root: &Path,
+    arguments: &IgnoredTestArgs,
+    echo: &mut dyn Write,
+) -> Result<bool> {
+    let mut command = process::cargo();
+    command
+        .current_dir(root)
+        .args(["test", "--package", &arguments.package, "--locked"])
+        .args(&arguments.cargo_args)
+        .args(["--", "--ignored", "--exact", &arguments.test]);
+    let (ran, status) = run_merged(&mut command, |lines| {
+        let mut ran = false;
+        for line in lines.lines() {
+            let line = line.map_err(Error::io("read", "the lines of the test"))?;
+            ran |= line.starts_with(ONE_PASSED);
+            let _echoed = writeln!(echo, "{line}").is_ok();
+        }
+        Ok(ran)
+    })?;
+    Ok(ran && status.success())
+}
+
+/// The commands of the checks.
+#[command_set]
+pub mod commands {
+    use std::io;
+
+    use t3dd_command::{CommandError, ControlCtx, HandlerResult, ObserveCtx, Plan};
+
+    use super::{
+        CheckRunArgs, CheckRunReport, IgnoredTestArgs, IgnoredTestReport, run_ignored_test,
+        run_steps,
+    };
+    use crate::commands::events::{self, topics};
+    use crate::commands::{command_error, start_directory};
+    use crate::error::Error;
+    use crate::process;
+
+    t3dd_base::error_code!(
+        /// A step of the checks failed: the result says which.
+        pub STEP_FAILED = "dev.check.step_failed"
+    );
+    t3dd_base::error_code!(
+        /// The test asked for did not run, or failed.
+        pub NOT_RUN = "dev.ignored_test.not_run"
+    );
+
+    /// Run steps of `tools/check.sh` and answer one entry per step.
+    ///
+    /// `tools/check.sh` is the one list of the steps; without `steps`, it runs its default
+    /// ones. Each entry: the step, whether it passed, how long it took, the end of what it
+    /// wrote. Each step that ends is the event `dev.check.step_done`. Fails with
+    /// `dev.check.step_failed` when a step fails; a step the script does not know is refused.
+    #[command(name = "dev.check.run", effect = control, phase = immediate, scope = global,
+              idempotent, errors(STEP_FAILED),
+              example(args = r#"{"steps": ["fmt", "crate-graph"]}"#))]
+    pub fn run(
+        args: &CheckRunArgs,
+        result: &mut CheckRunReport,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        let invocation = ctx.site().invocation();
+        let registry = ctx.registry();
+        let total = u64::try_from(args.steps.len()).unwrap_or(u64::MAX);
+        let mut rank = 0;
+        let tail = usize::try_from(args.tail_lines).unwrap_or(usize::MAX);
+        let steps = start_directory()
+            .and_then(|start| process::repository_root(&start))
+            .and_then(|root| {
+                run_steps(&root, &args.steps, tail, &mut io::stderr(), &mut |step| {
+                    rank += 1;
+                    events::announce(
+                        registry,
+                        invocation,
+                        &topics::STEP_DONE,
+                        [
+                            rank,
+                            total,
+                            u64::from(step.passed),
+                            u64::from(step.milliseconds),
+                        ],
+                    );
+                })
+            })
+            .map_err(|error| command_error(&error, STEP_FAILED))?;
+        result.passed = steps.iter().all(|step| step.passed) && !steps.is_empty();
+        result.steps = steps;
+        if result.passed {
+            Ok(t3dd_command::Applied::Done)
+        } else {
+            Err(CommandError::new(
+                STEP_FAILED,
+                t3dd_base::message!("a step of the checks failed"; hint = "the result names each step and how it ended"),
+            ))
+        }
+    }
+
+    /// What `dev.check.run` would do.
+    #[plan]
+    pub fn run_plan(args: &CheckRunArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        Ok(Plan {
+            summary: if args.steps.is_empty() {
+                "runs the default steps of tools/check.sh".to_owned()
+            } else {
+                format!("runs the steps {} of tools/check.sh", args.steps.join(", "))
+            },
+            ..Plan::default()
+        })
+    }
+
+    /// Run one ignored test alone, and fail unless it ran and passed.
+    ///
+    /// `cargo test --package <package> --locked <cargo_args> -- --ignored --exact <test>`,
+    /// what it writes on standard error as it comes; fails with `dev.ignored_test.not_run`
+    /// unless exactly that one test ran and passed: a test renamed would otherwise leave its
+    /// step passing with nothing run.
+    #[command(name = "dev.ignored_test.run", effect = control, phase = immediate,
+              scope = global, idempotent, errors(NOT_RUN),
+              example(args = r#"{"package": "xtask", "test": "features::tests::web_target_refuses_what_fails_on_the_web"}"#))]
+    pub fn run_ignored(
+        args: &IgnoredTestArgs,
+        result: &mut IgnoredTestReport,
+        _ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        if args.package.is_empty() || args.test.is_empty() {
+            return Err(command_error(
+                &Error::Usage("`package` and `test` must be given".to_owned()),
+                NOT_RUN,
+            ));
+        }
+        result.passed = start_directory()
+            .and_then(|start| process::repository_root(&start))
+            .and_then(|root| run_ignored_test(&root, args, &mut io::stderr()))
+            .map_err(|error| command_error(&error, NOT_RUN))?;
+        if result.passed {
+            Ok(t3dd_command::Applied::Done)
+        } else {
+            Err(CommandError::new(
+                NOT_RUN,
+                t3dd_base::message!("the test did not run, or failed"; hint = "a test renamed is not found by its whole path"),
+            ))
+        }
+    }
+
+    /// What `dev.ignored_test.run` would do.
+    #[plan]
+    pub fn run_ignored_plan(
+        args: &IgnoredTestArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        Ok(Plan {
+            summary: format!(
+                "runs the test {} of {} alone with `cargo test`",
+                args.test, args.package
+            ),
+            ..Plan::default()
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The lines of the script give one entry per step that ended, its tail kept.
+    #[test]
+    fn reads_the_steps_of_the_script() -> Result<()> {
+        let lines = "\n== fmt\nformatted\n== fmt: passed\n\n== clippy\none\ntwo\nthree\n\
+                     == clippy: FAILED\n\nFailed: clippy\n";
+        let mut echoed = Vec::new();
+        let mut heard = Vec::new();
+        let steps = read_steps(lines.as_bytes(), 2, &mut echoed, &mut |step| {
+            heard.push(step.name.clone());
+        })?;
+        let summary: Vec<(&str, bool, &str)> = steps
+            .iter()
+            .map(|step| (step.name.as_str(), step.passed, step.log_tail.as_str()))
+            .collect();
+        assert_eq!(
+            summary,
+            [("fmt", true, "formatted"), ("clippy", false, "two\nthree")]
+        );
+        assert_eq!(heard, ["fmt", "clippy"]);
+        assert_eq!(String::from_utf8_lossy(&echoed), lines);
+        Ok(())
+    }
+}

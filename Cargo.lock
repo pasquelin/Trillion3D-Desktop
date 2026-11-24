@@ -2174,6 +2174,11 @@ name = "xtask"
 version = "0.0.0"
 dependencies = [
  "bench-runner",
+ "jsonschema",
+ "serde_json",
+ "syn 3.0.10",
+ "t3dd_base",
+ "t3dd_command",
 ]
 
 [[package]]

@@ -1,15 +1,12 @@
 //! The error type shared by every command of the tool.
 
+use crate::build_time::{
+    ALLOW_DEPENDENTS_ARGUMENT, BUILD_DIR_ARGUMENT, IGNORE_FILE, IGNORE_TEXT,
+    MODIFIED_CRATE_ARGUMENT, TRIAL_TIMEOUT_ARGUMENT,
+};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
-
-use crate::build_time::{IGNORE_FILE, IGNORE_TEXT};
-use crate::cli::{
-    ALLOW_DEPENDENTS_OPTION, BUILD_DIR_OPTION, MODIFIED_CRATE_OPTION, TRIAL_TIMEOUT_OPTION,
-};
-use crate::json;
 
 /// Result of an operation of the tool.
 pub type Result<T> = std::result::Result<T, Error>;
@@ -66,7 +63,7 @@ pub enum Error {
         /// Where the document came from.
         origin: String,
         /// Where and why reading stopped.
-        source: json::ParseError,
+        source: serde_json::Error,
     },
     /// A JSON document was read, but a field is missing or has another type.
     UnexpectedShape {
@@ -174,13 +171,6 @@ pub enum Error {
         /// The variables that name its C compiler and its archiver.
         variables: [String; 2],
     },
-    /// A step of `target-check` failed: the compilation, or the analysis for the web.
-    TargetStepFailed {
-        /// The step, as the command of Cargo it runs.
-        step: &'static str,
-        /// The failure of that command.
-        failure: Box<Error>,
-    },
     /// The command refuses to run; the message ends with the reason.
     Refused {
         /// What refuses, and why.
@@ -258,23 +248,67 @@ impl fmt::Display for FailureOutput {
     }
 }
 
-impl Error {
-    /// The exit status that reports this error to the calling shell: the one set of statuses
-    /// of the tooling. 2 for what the options ask and cannot be ([`Error::refuses_the_options`]),
-    /// for a measure alone as for a series; 3 for a refusal whose reason ends the message (a
-    /// lock held among them); 1 for a failure.
-    pub fn exit_code(&self) -> ExitCode {
-        ExitCode::from(self.exit_status())
-    }
+/// How a command answers an error (docs/design/commandes.md §3.12.1, docs/design/workspace.md
+/// §15.12): what its arguments ask and cannot be, a refusal with its reason, or a failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    /// The arguments are refused (`command.invalid_arguments`, status 2).
+    Invalid,
+    /// The command refuses to run (`command.unavailable`, status 3), for the reason named.
+    Refused {
+        /// The reason, as `details.reason` names it.
+        reason: &'static str,
+    },
+    /// The command ran and failed (status 1).
+    Failed,
+}
 
-    /// [`Error::exit_code`], as a number.
-    pub fn exit_status(&self) -> u8 {
+/// The reason of a refusal whose message names none of the reasons of the benches.
+const REFUSED_WITHOUT_REASON: &str = "refused";
+
+/// The reason of a target not installed for the compiler of the workspace.
+pub const TARGET_MISSING: &str = "target_missing";
+
+/// The reason of a phone target whose C compiler or archiver is not named.
+pub const C_COMPILER_MISSING: &str = "c_compiler_missing";
+
+impl Error {
+    /// How a command answers this error: invalid for what the arguments ask and cannot be
+    /// ([`Error::refuses_the_options`]), for a measure alone as for a series; refused, with
+    /// its reason, for a refusal (a lock held among them, a target missing); failed otherwise.
+    pub fn answer(&self) -> Answer {
         if self.refuses_the_options() {
-            return EXIT_USAGE;
+            return Answer::Invalid;
         }
         match self {
-            Self::Refused { .. } | Self::BuildDirectoryInUse { .. } => EXIT_REFUSED,
-            _ => EXIT_FAILURE,
+            Self::Refused { message } => Answer::Refused {
+                reason: bench_runner::Reason::ALL
+                    .iter()
+                    .map(|reason| reason.name())
+                    .find(|name| message.ends_with(&format!("({name})")))
+                    .unwrap_or(REFUSED_WITHOUT_REASON),
+            },
+            Self::BuildDirectoryInUse { .. } => Answer::Refused {
+                reason: bench_runner::Reason::BuildDirectoryInUse.name(),
+            },
+            Self::TargetMissing { .. } => Answer::Refused {
+                reason: TARGET_MISSING,
+            },
+            Self::KitCompilerMissing { .. } => Answer::Refused {
+                reason: C_COMPILER_MISSING,
+            },
+            _ => Answer::Failed,
+        }
+    }
+
+    /// The exit status of [`Error::answer`]: the one set of statuses of the tooling, as the
+    /// terminal of the commands gives it.
+    #[cfg(test)]
+    pub fn exit_status(&self) -> u8 {
+        match self.answer() {
+            Answer::Invalid => EXIT_USAGE,
+            Answer::Refused { .. } => EXIT_REFUSED,
+            Answer::Failed => EXIT_FAILURE,
         }
     }
 
@@ -350,7 +384,7 @@ impl fmt::Display for Error {
             Self::NotALeaf { name, dependents } => write!(
                 formatter,
                 "`{name}` is not a leaf crate: {} depend(s) on it. Name a leaf crate with \
-                 {MODIFIED_CRATE_OPTION}, or pass {ALLOW_DEPENDENTS_OPTION} to measure the \
+                 the argument {MODIFIED_CRATE_ARGUMENT}, or set {ALLOW_DEPENDENTS_ARGUMENT} to measure the \
                  rebuild of its dependents too",
                 dependents.join(", ")
             ),
@@ -358,23 +392,23 @@ impl fmt::Display for Error {
                 formatter,
                 "`{name}` is not built by a plain `cargo build`: it is not a default member of \
                  the workspace. Name a crate the measured build covers with \
-                 {MODIFIED_CRATE_OPTION}"
+                 the argument {MODIFIED_CRATE_ARGUMENT}"
             ),
             Self::NoModifiableTarget { name } => write!(
                 formatter,
                 "`{name}` has no library or binary target to modify: name another crate with \
-                 {MODIFIED_CRATE_OPTION}"
+                 the argument {MODIFIED_CRATE_ARGUMENT}"
             ),
             Self::ForeignDirectory { path } => write!(
                 formatter,
                 "refusing to take over `{}`: it holds files and no measure created it. Remove \
-                 it, or choose another {BUILD_DIR_OPTION}",
+                 it, or give another {BUILD_DIR_ARGUMENT}",
                 path.display()
             ),
             Self::BuildDirectoryInUse { lock } => write!(
                 formatter,
                 "another measure is running in the same build directory: it holds `{}`. Wait \
-                 for it to end, or choose another {BUILD_DIR_OPTION} ({})",
+                 for it to end, or give another {BUILD_DIR_ARGUMENT} ({})",
                 lock.display(),
                 bench_runner::Reason::BuildDirectoryInUse.name()
             ),
@@ -383,7 +417,7 @@ impl fmt::Display for Error {
                 "git does not ignore `{file}` in the build directory `{}`, where a measure \
                  writes it: add there a `{IGNORE_FILE}` that holds `{}`, or empty the \
                  directory and let the measure create its own, or choose another \
-                 {BUILD_DIR_OPTION}",
+                 {BUILD_DIR_ARGUMENT}",
                 directory.display(),
                 IGNORE_TEXT.trim_end()
             ),
@@ -391,7 +425,7 @@ impl fmt::Display for Error {
                 formatter,
                 "refusing `{}` as the build directory: git tracks or lists files under it, \
                  such as `{file}`, and a measure deletes what it creates there. Choose another \
-                 {BUILD_DIR_OPTION}",
+                 {BUILD_DIR_ARGUMENT}",
                 directory.display()
             ),
             Self::UnsupportedEntry { path } => write!(
@@ -423,7 +457,7 @@ impl fmt::Display for Error {
             Self::TargetMissing { target } => write!(
                 formatter,
                 "the target `{target}` is not installed for the compiler of the workspace \
-                 (target_missing): it is not installed by the tooling; only the CI installs it, \
+                 ({TARGET_MISSING}): it is not installed by the tooling; only the CI installs it, \
                  with `rustup target add {target}`"
             ),
             Self::KitCompilerMissing {
@@ -432,24 +466,18 @@ impl fmt::Display for Error {
             } => write!(
                 formatter,
                 "the C compiler or the archiver of the target `{target}` is not named \
-                 (c_compiler_missing): a build script of the foundation compiles C for it, with \
+                 ({C_COMPILER_MISSING}): a build script of the foundation compiles C for it, with \
                  the compiler and the archiver of the target's kit. Set {compiler} and \
                  {archiver} to the clang and the llvm-ar of the Android kit \
                  (toolchains/llvm/prebuilt/<host>/bin/, the clang named \
                  {target}<API level>-clang); the CI sets them from the kit of its runner"
             ),
-            Self::TargetStepFailed { step, failure } => {
-                write!(
-                    formatter,
-                    "the step `{step}` refused the selection: {failure}"
-                )
-            }
             Self::Refused { message } => write!(formatter, "refused: {message}"),
             Self::Failed { message } => write!(formatter, "{message}"),
             Self::TrialTimedOut { build, seconds } => write!(
                 formatter,
                 "the {build} ran past {seconds} s and was stopped: a build stopped gives no \
-                 figure. Give more time with {TRIAL_TIMEOUT_OPTION}, or 0 for none"
+                 figure. Give more time with the argument {TRIAL_TIMEOUT_ARGUMENT}, or 0 for none"
             ),
             Self::BenchProjectsFailed { failed } => write!(
                 formatter,
@@ -465,7 +493,6 @@ impl std::error::Error for Error {
         match self {
             Self::Io { source, .. } | Self::Spawn { source, .. } => Some(source),
             Self::Json { source, .. } => Some(source),
-            Self::TargetStepFailed { failure, .. } => Some(failure.as_ref()),
             _ => None,
         }
     }

@@ -1,0 +1,201 @@
+//! The events of the tooling (docs/design/workspace.md §15.8): the progress of a long command
+//! as declared topics, whose records `cargo xtask call` renders as lines on its error stream.
+//!
+//! A command emits its event to the registry; the call that runs it follows every topic of the
+//! tool, sorts what was emitted and writes each record as one line, `<topic> <field>=<value>`,
+//! the fields named by the payload of the topic. The words of a record are the fields of its
+//! payload, in their order.
+
+use std::cell::RefCell;
+use std::io::Write;
+
+use t3dd_base::TickIndex;
+use t3dd_command::{
+    EVENT_PAYLOAD_WORDS, EventSorter, InvocationId, MAIN_TRACK, Registry, SourceId, SubscriptionId,
+    TopicDecl,
+};
+
+/// The topics of the tooling, with the types of their payloads.
+#[t3dd_command::command_set]
+pub mod topics {
+    use super::{BenchWaitingPayload, CheckStepPayload, ProjectDonePayload, TrialDonePayload};
+
+    /// A timed build of a build-time measure passed its check.
+    #[event_topic(name = "dev.build_time.trial_done")]
+    pub type TrialDone = TrialDonePayload;
+
+    /// A series waits for a quiet machine: the load of the other programs is over its limit.
+    #[event_topic(name = "dev.bench.waiting")]
+    pub type BenchWaiting = BenchWaitingPayload;
+
+    /// A project of `bench/` was checked.
+    #[event_topic(name = "dev.bench.project_done")]
+    pub type ProjectDone = ProjectDonePayload;
+
+    /// A step of `tools/check.sh` ended.
+    #[event_topic(name = "dev.check.step_done")]
+    pub type StepDone = CheckStepPayload;
+}
+
+/// The payload of `dev.build_time.trial_done`.
+#[t3dd_command::command_result]
+#[reflect(name = "dev.trial_done_payload", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TrialDonePayload {
+    /// The number of the trial, from 1.
+    pub trial: u64,
+    /// The number of timed builds of the measure.
+    pub trials: u64,
+    /// How long it took, in microseconds.
+    #[reflect(unit = "us")]
+    pub microseconds: u64,
+}
+
+/// The payload of `dev.bench.waiting`.
+#[t3dd_command::command_result]
+#[reflect(name = "dev.bench_waiting_payload", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BenchWaitingPayload {
+    /// The seconds waited so far.
+    #[reflect(unit = "s")]
+    pub waited_seconds: u64,
+    /// The load the other programs take, in percent of one core.
+    pub load_percent: u64,
+    /// The load limit, in percent of one core.
+    pub limit_percent: u64,
+}
+
+/// The payload of `dev.bench.project_done`.
+#[t3dd_command::command_result]
+#[reflect(name = "dev.bench_project_payload", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProjectDonePayload {
+    /// The number of the project, from 1.
+    pub project: u64,
+    /// The number of projects checked.
+    pub projects: u64,
+    /// 0 verified, 1 not verified, 2 failed.
+    pub verdict: u64,
+}
+
+/// The payload of `dev.check.step_done`.
+#[t3dd_command::command_result]
+#[reflect(name = "dev.check_step_payload", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CheckStepPayload {
+    /// The number of the step, from 1.
+    pub step: u64,
+    /// The number of steps run.
+    pub steps: u64,
+    /// 1 passed, 0 failed.
+    pub passed: u64,
+    /// How long it took, in milliseconds.
+    #[reflect(unit = "ms")]
+    pub milliseconds: u64,
+}
+
+/// What a call follows of the events of its registry.
+struct Follower {
+    source: SourceId,
+    subscription: SubscriptionId,
+    sorter: EventSorter,
+    /// Where the lines go: the error stream of the call.
+    lines: Box<dyn Write>,
+}
+
+thread_local! {
+    /// The events followed by the call that runs on this thread, if one does.
+    static FOLLOWER: RefCell<Option<Follower>> = const { RefCell::new(None) };
+}
+
+/// Follows, for the call of `source`, every topic of `registry`: what is emitted while it runs
+/// is rendered on `lines` as it comes ([`announce`]). `false` when the registry gives no sorter
+/// or no subscription: the events are then emitted and not rendered.
+pub fn follow(registry: &Registry, source: SourceId, lines: Box<dyn Write>) -> bool {
+    let topics: Vec<_> = topics::SET
+        .topics
+        .iter()
+        .filter_map(|topic| registry.topic(topic.name))
+        .collect();
+    let (Some(sorter), Some(subscription)) =
+        (registry.event_sorter(), registry.subscribe(source, &topics))
+    else {
+        return false;
+    };
+    FOLLOWER.with(|follower| {
+        *follower.borrow_mut() = Some(Follower {
+            source,
+            subscription,
+            sorter,
+            lines,
+        });
+    });
+    true
+}
+
+/// Stops following: the subscription ends.
+pub fn stop(registry: &Registry) {
+    if let Some(follower) = FOLLOWER.with(|follower| follower.borrow_mut().take()) {
+        // A subscription of this source, made by `follow`: its end cannot be refused.
+        let _ended = registry
+            .unsubscribe(follower.source, follower.subscription)
+            .is_ok();
+    }
+}
+
+/// The words of a payload, in the order of its fields, the others zero.
+fn words<const N: usize>(fields: [u64; N]) -> [u64; EVENT_PAYLOAD_WORDS] {
+    let mut words = [0; EVENT_PAYLOAD_WORDS];
+    for (word, field) in words.iter_mut().zip(fields) {
+        *word = field;
+    }
+    words
+}
+
+/// Emits the event `topic` of the call `invocation`, its payload `fields` in the order of the
+/// fields of its type, then renders what the call follows.
+pub fn announce<const N: usize>(
+    registry: &Registry,
+    invocation: InvocationId,
+    topic: &'static TopicDecl,
+    fields: [u64; N],
+) {
+    if let Some(id) = registry.topic(topic.name) {
+        registry.emit(id, MAIN_TRACK, TickIndex(0), invocation, words(fields));
+    }
+    render(registry);
+}
+
+/// Sorts what was emitted and writes each record the call follows as a line. An error stream
+/// that cannot be written loses the line, and nothing else: the command goes on.
+fn render(registry: &Registry) {
+    FOLLOWER.with(|follower| {
+        let mut follower = follower.borrow_mut();
+        let Some(follower) = follower.as_mut() else {
+            return;
+        };
+        registry.sort_events(&mut follower.sorter);
+        let Ok(read) =
+            registry.read_subscription(follower.source, follower.subscription, usize::MAX)
+        else {
+            return;
+        };
+        let declared: Vec<(&'static TopicDecl, u32)> = registry.topic_decls().collect();
+        for record in read.events {
+            let Some((topic, _)) = declared.get(usize::from(record.topic)) else {
+                continue;
+            };
+            let mut line = topic.name.to_owned();
+            for (field, word) in topic.payload.fields.iter().zip(record.payload) {
+                line.push_str(&format!(" {}={word}", field.name));
+            }
+            let _written = writeln!(follower.lines, "{line}").is_ok();
+        }
+        for (topic, lost) in read.gaps {
+            if let Some((topic, _)) = declared.get(usize::from(topic)) {
+                let _written =
+                    writeln!(follower.lines, "{}: {lost} events lost", topic.name).is_ok();
+            }
+        }
+    });
+}

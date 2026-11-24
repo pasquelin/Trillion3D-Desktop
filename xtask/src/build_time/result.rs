@@ -9,11 +9,11 @@ use super::Measure;
 use super::builder::Builder;
 use super::layout::{Layout, text_of};
 use super::probe::{Modification, names};
-use crate::cli;
+use crate::document;
 use crate::error::Result;
-use crate::json::Value;
 use crate::provenance::{Linker, Provenance, without_home};
 use crate::workspace::Workspace;
+use serde_json::Value;
 
 /// Identifier and version of the result format. A program that reads a result checks it.
 /// Version 2 writes the linker the build links with, the color of the timed builds, the
@@ -143,14 +143,14 @@ pub(super) struct ResultDocument<'a> {
 /// of a result.
 fn fresh_trees(layout: &Layout, home: Option<&Path>) -> Result<Value> {
     let trees = layout.fresh_tree_pattern();
-    Ok(Value::object([
+    Ok(document::object([
         (
             "workspace",
-            Value::string(without_home(text_of(&trees.workspace)?, home)),
+            document::string(without_home(text_of(&trees.workspace)?, home)),
         ),
         (
             "target",
-            Value::string(without_home(text_of(&trees.target)?, home)),
+            document::string(without_home(text_of(&trees.target)?, home)),
         ),
     ]))
 }
@@ -160,44 +160,46 @@ impl ResultDocument<'_> {
     fn replay_command(&self) -> Result<String> {
         // From the root, the build directory is the one the measure used, as it is shown.
         let build = text_of(&self.builder.layout.build)?;
-        Ok(cli::replay_command(self.builder.options, build, self.home))
+        Ok(super::replay_command(
+            self.builder.options,
+            build,
+            self.home,
+        ))
     }
 
     fn parameters(&self) -> Result<Value> {
         let home = self.home;
         let options = self.builder.options;
         let mut parameters = vec![
-            ("trials", Value::count(options.trials.get())),
-            ("profile", Value::string(options.profile.as_str())),
+            ("trials", document::count(options.trials.get())),
+            ("profile", document::string(options.profile.as_str())),
         ];
         if let Some(modification) = self.modification {
             let dependents = names(self.workspace, &self.outcome.dependents_built);
             parameters.extend([
                 (
                     "modified_crate",
-                    Value::string(modification.crate_name.as_str()),
+                    document::string(modification.crate_name.as_str()),
                 ),
-                ("modified_file", Value::string(text_of(&modification.file)?)),
+                (
+                    "modified_file",
+                    document::string(text_of(&modification.file)?),
+                ),
                 (
                     "modified_crate_dependents",
-                    Value::strings(dependents.iter().map(String::as_str)),
+                    document::strings(dependents.iter().map(String::as_str)),
                 ),
                 ("allow_dependents", Value::Bool(options.allow_dependents)),
             ]);
         }
         if options.measure == Measure::FreshTree {
-            parameters.push(("seed", Value::string(options.seed.written(home))));
+            parameters.push(("seed", document::string(options.seed.written(home))));
         }
         parameters.extend([
-            ("cargo_color", Value::string(options.cargo_color.name())),
+            ("cargo_color", document::string(options.cargo_color.name())),
             (
                 "trial_timeout_seconds",
-                Value::Number(
-                    options
-                        .trial_timeout
-                        .map_or(0, |limit| limit.get())
-                        .to_string(),
-                ),
+                Value::from(options.trial_timeout.map_or(0, |limit| limit.get())),
             ),
             (
                 "keep_build_directory",
@@ -205,7 +207,7 @@ impl ResultDocument<'_> {
             ),
             (
                 "build_directory",
-                Value::string(without_home(text_of(&self.builder.layout.build)?, home)),
+                document::string(without_home(text_of(&self.builder.layout.build)?, home)),
             ),
             (
                 "cargo_arguments",
@@ -213,12 +215,12 @@ impl ResultDocument<'_> {
                     options
                         .cargo_arguments
                         .iter()
-                        .map(|argument| Value::string(without_home(argument, home)))
+                        .map(|argument| document::string(without_home(argument, home)))
                         .collect(),
                 ),
             ),
         ]);
-        Ok(Value::object(parameters))
+        Ok(document::object(parameters))
     }
 
     /// The result, as a JSON document. The home directory of the user is written as a
@@ -232,24 +234,24 @@ impl ResultDocument<'_> {
             .0
             .iter()
             .map(|trial| {
-                let mut members = vec![("seconds", Value::seconds(trial.duration))];
+                let mut members = vec![("seconds", document::seconds(trial.duration))];
                 match &trial.compiled {
                     Compiled::Every => {
-                        members.push(("compiled_units", Value::count(outcome.units)));
+                        members.push(("compiled_units", document::count(outcome.units)));
                     }
                     Compiled::Named(units) => members.extend([
-                        ("compiled_units", Value::count(units.len())),
+                        ("compiled_units", document::count(units.len())),
                         (
                             "rebuilt_units",
-                            Value::strings(units.iter().map(String::as_str)),
+                            document::strings(units.iter().map(String::as_str)),
                         ),
                     ]),
                     Compiled::Packages(packages) => members.push((
                         "compiled_packages",
-                        Value::strings(packages.iter().map(String::as_str)),
+                        document::strings(packages.iter().map(String::as_str)),
                     )),
                 }
-                Value::object(members)
+                document::object(members)
             })
             .collect();
 
@@ -263,12 +265,12 @@ impl ResultDocument<'_> {
             }
         };
         let mut result = vec![
-            ("format", Value::string(RESULT_FORMAT)),
-            ("measure", Value::string(measure.name())),
-            ("command", Value::string(self.replay_command()?)),
+            ("format", document::string(RESULT_FORMAT)),
+            ("measure", document::string(measure.name())),
+            ("command", document::string(self.replay_command()?)),
             (
                 "measured_command",
-                Value::string(self.builder.command_line_in(&measured_tree, self.home)?),
+                document::string(self.builder.command_line_in(&measured_tree, self.home)?),
             ),
         ];
         if measure == Measure::FreshTree {
@@ -277,7 +279,7 @@ impl ResultDocument<'_> {
                 fresh_trees(self.builder.layout, self.home)?,
             ));
         }
-        result.push(("paths_relative_to", Value::string(PATH_ANCHOR)));
+        result.push(("paths_relative_to", document::string(PATH_ANCHOR)));
         // The linker as the result writes it: the home directory a label, as everywhere.
         let hidden =
             |text: &Option<String>| text.as_deref().map(|text| without_home(text, self.home));
@@ -291,40 +293,40 @@ impl ResultDocument<'_> {
             ("parameters", self.parameters()?),
             (
                 "workspace",
-                Value::object([
+                document::object([
                     (
                         "members_total",
-                        Value::count(self.workspace.members().len()),
+                        document::count(self.workspace.members().len()),
                     ),
-                    ("members_built", Value::count(outcome.members_built)),
-                    ("units", Value::count(outcome.units)),
+                    ("members_built", document::count(outcome.members_built)),
+                    ("units", document::count(outcome.units)),
                 ]),
             ),
             ("trials", Value::Array(trials)),
             (
                 "thermal_state",
-                Value::object([
+                document::object([
                     ("before_trials", lines(&outcome.thermal_state[0])),
                     ("after_trials", lines(&outcome.thermal_state[1])),
                 ]),
             ),
             (
                 "seconds",
-                Value::object([
-                    ("median", Value::seconds(summary.median)),
-                    ("min", Value::seconds(summary.min)),
-                    ("max", Value::seconds(summary.max)),
+                document::object([
+                    ("median", document::seconds(summary.median)),
+                    ("min", document::seconds(summary.min)),
+                    ("max", document::seconds(summary.max)),
                 ]),
             ),
         ]);
-        Ok(Value::object(result))
+        Ok(document::object(result))
     }
 }
 
 /// Lines read from the system, as they were printed; `null` when they were not read.
 fn lines(read: &Option<Vec<String>>) -> Value {
     read.as_ref().map_or(Value::Null, |lines| {
-        Value::strings(lines.iter().map(String::as_str))
+        document::strings(lines.iter().map(String::as_str))
     })
 }
 
