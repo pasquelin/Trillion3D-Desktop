@@ -206,6 +206,14 @@ impl StorageLock {
 pub enum StorageOp<'a> {
     /// The bytes of a file.
     Read(&'a StoragePath),
+    /// The first bytes of a file, at most `max_bytes + 1`: one more than the bound, so that
+    /// the reader knows the file is too big without reading it whole.
+    ReadAtMost {
+        /// The file.
+        path: &'a StoragePath,
+        /// The most bytes the reader takes.
+        max_bytes: usize,
+    },
     /// Writes a file whole, creating its folders; synced when `sync`.
     Write {
         /// Where.
@@ -537,6 +545,19 @@ impl<'a> StorageCalls<'a> {
         }
     }
 
+    /// The first bytes of a file, at most `max_bytes + 1`: more than `max_bytes` says the
+    /// file is too big, without it being read whole.
+    pub fn read_at_most(
+        &mut self,
+        path: &StoragePath,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, StorageError> {
+        match self.run(StorageOp::ReadAtMost { path, max_bytes })? {
+            StorageAnswer::Bytes(bytes) => Ok(bytes),
+            other => Err(unexpected(path, &other)),
+        }
+    }
+
     /// Writes a file whole, creating its folders; synced when `sync`.
     pub fn write(
         &mut self,
@@ -710,6 +731,13 @@ impl<'a> StorageCalls<'a> {
     pub(crate) fn batch_name(&mut self) -> String {
         format!("b{:032x}-{}", process_token(), self.batch_number())
     }
+}
+
+/// The first bytes of a read, at most `max_bytes + 1`.
+fn bounded(max_bytes: usize) -> u64 {
+    u64::try_from(max_bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1)
 }
 
 /// An answer of the wrong kind: a defect of the backend.
@@ -1838,6 +1866,10 @@ impl MemoryStorage {
     fn apply(&self, op: StorageOp<'_>) -> StorageResult {
         match op {
             StorageOp::Read(path) => self.read(path).map(StorageAnswer::Bytes),
+            StorageOp::ReadAtMost { path, max_bytes } => self.read(path).map(|mut bytes| {
+                bytes.truncate(usize::try_from(bounded(max_bytes)).unwrap_or(usize::MAX));
+                StorageAnswer::Bytes(bytes)
+            }),
             StorageOp::Write { path, bytes, .. } => {
                 self.write(path, bytes).map(|()| StorageAnswer::Done)
             }
@@ -1939,6 +1971,10 @@ enum HeldOp {
 /// An operation of storage with what it names copied.
 enum OwnedOp {
     Read(StoragePath),
+    ReadAtMost {
+        path: StoragePath,
+        max_bytes: usize,
+    },
     Write {
         path: StoragePath,
         bytes: Vec<u8>,
@@ -1965,6 +2001,10 @@ impl OwnedOp {
     fn of(op: StorageOp<'_>) -> Self {
         match op {
             StorageOp::Read(path) => Self::Read(path.clone()),
+            StorageOp::ReadAtMost { path, max_bytes } => Self::ReadAtMost {
+                path: path.clone(),
+                max_bytes,
+            },
             StorageOp::Write { path, bytes, sync } => Self::Write {
                 path: path.clone(),
                 bytes: bytes.to_vec(),
@@ -1991,6 +2031,10 @@ impl OwnedOp {
     fn as_op(&self) -> StorageOp<'_> {
         match self {
             Self::Read(path) => StorageOp::Read(path),
+            Self::ReadAtMost { path, max_bytes } => StorageOp::ReadAtMost {
+                path,
+                max_bytes: *max_bytes,
+            },
             Self::Write { path, bytes, sync } => StorageOp::Write {
                 path,
                 bytes,
@@ -2103,7 +2147,7 @@ mod native {
     //! of `persist.sync` per platform (`File::sync_all` is a full flush on Apple systems).
 
     use std::fs::{self, File, OpenOptions};
-    use std::io::Write;
+    use std::io::{Read, Write};
     use std::path::{Path, PathBuf};
 
     use super::{
@@ -2287,6 +2331,9 @@ mod native {
         fn run(&self, op: StorageOp<'_>) -> StorageResult {
             match op {
                 StorageOp::Read(path) => self.read(path).map(StorageAnswer::Bytes),
+                StorageOp::ReadAtMost { path, max_bytes } => {
+                    self.read_at_most(path, max_bytes).map(StorageAnswer::Bytes)
+                }
                 StorageOp::Write { path, bytes, sync } => {
                     self.write(path, bytes, sync).map(|()| StorageAnswer::Done)
                 }
@@ -2321,6 +2368,21 @@ mod native {
         fn read(&self, path: &StoragePath) -> Result<Vec<u8>, StorageError> {
             let real = self.path(path)?;
             fs::read(&real).map_err(|failure| error(&real, &failure))
+        }
+
+        /// At most `max_bytes + 1` bytes, by `Read::take`: a file too big is never read whole.
+        fn read_at_most(
+            &self,
+            path: &StoragePath,
+            max_bytes: usize,
+        ) -> Result<Vec<u8>, StorageError> {
+            let real = self.path(path)?;
+            let file = File::open(&real).map_err(|failure| error(&real, &failure))?;
+            let mut bytes = Vec::new();
+            file.take(super::bounded(max_bytes))
+                .read_to_end(&mut bytes)
+                .map_err(|failure| error(&real, &failure))?;
+            Ok(bytes)
         }
 
         fn write(&self, path: &StoragePath, bytes: &[u8], sync: bool) -> Result<(), StorageError> {
@@ -3113,7 +3175,45 @@ mod tests {
             for (file, old, new) in [(&a, b"a1", b"a2"), (&b, b"b1", b"b2")] {
                 let bytes = storage.read(file).map_err(io)?;
                 assert!(bytes == old || bytes == new, "cut at {fail_at}: {bytes:?}");
+                // A bounded read sees the same whole file, and no more than its bound.
+                let mut calls = StorageCalls::immediate(&storage);
+                assert_eq!(calls.read_at_most(file, 2).map_err(io)?, bytes);
+                assert_eq!(calls.read_at_most(file, 0).map_err(io)?.len(), 1);
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn read_at_most_stops_past_the_limit() -> Outcome {
+        for (storage, folder) in backends() {
+            let big = path("big.toml")?;
+            let small = path("small.toml")?;
+            let bytes: Vec<u8> = (0..=255).collect();
+            replace_files(
+                &mut StorageCalls::immediate(storage.as_ref()),
+                &[
+                    FileWrite {
+                        path: &big,
+                        bytes: &bytes,
+                    },
+                    FileWrite {
+                        path: &small,
+                        bytes: b"abc",
+                    },
+                ],
+                &options(PersistSync::Full, None),
+            )?;
+            let mut calls = StorageCalls::immediate(storage.as_ref());
+            // Past the bound: one byte more than it, the first ones, never the whole file.
+            assert_eq!(calls.read_at_most(&big, 16).map_err(io)?, bytes[..17]);
+            assert_eq!(calls.read_at_most(&big, 0).map_err(io)?, bytes[..1]);
+            // Within it: the whole file, which says it is not too big.
+            assert_eq!(calls.read_at_most(&small, 3).map_err(io)?, b"abc");
+            assert_eq!(calls.read_at_most(&small, usize::MAX).map_err(io)?, b"abc");
+            let missing = calls.read_at_most(&path("none.toml")?, 4);
+            assert!(missing.is_err_and(|error| error.not_found));
+            clean(folder);
         }
         Ok(())
     }

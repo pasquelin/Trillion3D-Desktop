@@ -4,10 +4,13 @@
 //! 64-bit integers (a decimal text unless the declared range fits within ±2⁵³, the same in
 //! input and output, on every surface), marks `x-t3dd-untrusted` the text fields of a
 //! result whose value comes from data, and accepts the `x-t3dd-*` annotations of the
-//! settings. The terminal, MCP, UTCP and OpenAPI all read what it writes.
+//! settings. It writes the `default` of every field that has one, read from the starting
+//! value of its type. The terminal, MCP, UTCP and OpenAPI all read what it writes.
 
 use serde_json::{Map, Value, json};
-use t3dd_reflect::{FieldDesc, FieldFlags, NumericRange, TypeDesc, TypeKind, ValueKind};
+use t3dd_reflect::{
+    FieldDesc, FieldFlags, NumericRange, TypeDesc, TypeKind, ValueKind, ValueToSerde,
+};
 
 /// The dialect of the schemas.
 pub const SCHEMA_DIALECT: &str = "https://json-schema.org/draft/2020-12/schema";
@@ -36,10 +39,40 @@ pub struct SchemaStyle {
 pub fn schema_of(desc: &'static TypeDesc, style: SchemaStyle) -> Value {
     let mut schema =
         Writer { style }.type_schema(desc, None, FieldFlags::NONE, Within::default(), 0);
+    // The value a call starts from: a field it does not give keeps its value there.
+    if let Some(make) = desc.default_value
+        && let Ok(starting) = serde_json::to_value(ValueToSerde(make().as_ref()))
+    {
+        write_defaults(&mut schema, &starting, 0);
+    }
     if let Value::Object(map) = &mut schema {
         map.insert("$schema".to_owned(), Value::from(SCHEMA_DIALECT));
     }
     schema
+}
+
+/// Writes, on each property of `schema`, the `default` its field takes from `starting`, the
+/// value written the way a call reads it; within the properties that are objects in turn. A
+/// field whose starting value is absent (`null`: an optional value with none) has none.
+fn write_defaults(schema: &mut Value, starting: &Value, depth: usize) {
+    if depth > SCHEMA_DEPTH_MAX {
+        return;
+    }
+    let (Some(properties), Value::Object(values)) = (
+        schema.get_mut("properties").and_then(Value::as_object_mut),
+        starting,
+    ) else {
+        return;
+    };
+    for (name, property) in properties.iter_mut() {
+        let Some(value) = values.get(name).filter(|value| !value.is_null()) else {
+            continue;
+        };
+        write_defaults(property, value, depth + 1);
+        if let Value::Object(map) = property {
+            map.insert("default".to_owned(), value.clone());
+        }
+    }
 }
 
 /// The text fields of a result type that carry neither `FieldFlags::UNTRUSTED` nor
@@ -784,6 +817,68 @@ mod tests {
         assert_eq!(schema["properties"]["count"]["maximum"], 1000);
         assert_eq!(schema["properties"]["small"]["maximum"], u32::MAX);
         assert_eq!(schema["$schema"], SCHEMA_DIALECT);
+    }
+
+    /// Arguments with defaults of every kind, and one without.
+    #[crate::command_args]
+    #[reflect(name = "test.defaults", default)]
+    #[derive(Clone, Debug, PartialEq)]
+    struct Defaults {
+        /// A count that starts at 3.
+        #[reflect(range(0..=10))]
+        count: u32,
+        /// A seed that starts at a value past 2⁵³: written as a text.
+        seed: u64,
+        /// A name that starts as `main`.
+        name: String,
+        /// Nothing until given: no default.
+        limit: Option<u32>,
+        /// Nested values, each with its own default.
+        inner: Limit,
+        /// A structure within.
+        nested: WrappedLimit,
+    }
+
+    impl Default for Defaults {
+        fn default() -> Self {
+            Self {
+                count: 3,
+                seed: u64::MAX,
+                name: "main".to_owned(),
+                limit: None,
+                inner: Limit(Some(7)),
+                nested: WrappedLimit {
+                    limit: Limit(Some(200)),
+                },
+            }
+        }
+    }
+
+    #[test]
+    fn every_field_with_a_default_writes_it() {
+        let desc = <Defaults as t3dd_reflect::Reflected>::TYPE_DESC;
+        let schema = schema_of(desc, SchemaStyle { texts: false });
+        let properties = &schema["properties"];
+        assert_eq!(properties["count"]["default"], 3, "{schema}");
+        assert_eq!(
+            properties["seed"]["default"],
+            u64::MAX.to_string(),
+            "{schema}"
+        );
+        assert_eq!(properties["name"]["default"], "main", "{schema}");
+        assert_eq!(properties["inner"]["default"], 7, "{schema}");
+        assert_eq!(properties["nested"]["default"]["limit"], 200, "{schema}");
+        assert_eq!(
+            properties["nested"]["properties"]["limit"]["default"], 200,
+            "{schema}"
+        );
+        // Without a value at the start, no default.
+        assert!(properties["limit"].get("default").is_none(), "{schema}");
+        // Each default is a value the schema accepts and the reader reads.
+        let validator = jsonschema::validator_for(&schema).map_err(|error| error.to_string());
+        let starting = serde_json::to_value(ValueToSerde(&Defaults::default())).unwrap_or_default();
+        assert!(validator.is_ok_and(|validator| validator.is_valid(&starting)));
+        assert!(reads(desc, &starting.to_string()));
     }
 
     #[test]
