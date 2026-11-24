@@ -244,7 +244,7 @@ impl FrameRing {
     pub fn read_by(&mut self, slot: FrameSlot, stage: u16, stages: usize) {
         let next = usize::from(stage) + 1;
         match u16::try_from(next) {
-            Ok(next) if next_is_a_stage(next, stages) => {
+            Ok(next) if usize::from(next) < stages => {
                 self.waiting.push_back(Waiting { slot, stage: next });
             }
             _ => self.free.push(slot),
@@ -266,12 +266,6 @@ impl FrameRing {
     pub fn track(&self) -> TrackId {
         self.track
     }
-}
-
-/// Whether `next` names a stage among `stages`.
-#[inline]
-fn next_is_a_stage(next: u16, stages: usize) -> bool {
-    usize::from(next) < stages
 }
 
 #[cfg(test)]

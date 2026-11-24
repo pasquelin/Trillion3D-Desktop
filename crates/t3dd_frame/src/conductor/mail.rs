@@ -44,7 +44,7 @@ impl SettingsMailbox {
         delta: TrackDelta,
         at: TickIndex,
     ) -> Result<(), (TrackDelta, TickIndex)> {
-        if self.slots.len() >= self.capacity {
+        if self.is_full() {
             return Err((delta, at));
         }
         self.slots.push_back((delta, at));

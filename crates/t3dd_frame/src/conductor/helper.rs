@@ -187,11 +187,13 @@ fn stop(shared: &Shared, threads: &[DedicatedThread]) {
 
 impl ConductorWaiter for HelperSleepWaiter {
     fn wait_until(&mut self, deadline: Option<Nanos>) -> WakeCause {
-        let word = deadline.map_or(NO_DEADLINE, |deadline| deadline.0.min(NO_DEADLINE - 1));
-        if deadline.is_some_and(|deadline| self.shared.clock.now() >= deadline) {
-            self.window.record(0);
-            return WakeCause::Deadline;
+        if let Some(deadline) = deadline {
+            let now = self.shared.clock.now();
+            if now >= deadline {
+                return self.window.outcome(now, Some(deadline));
+            }
         }
+        let word = deadline.map_or(NO_DEADLINE, |deadline| deadline.0.min(NO_DEADLINE - 1));
         self.shared.deadline.store(word, Ordering::Release);
         self.shared.generation.fetch_add(1, Ordering::SeqCst);
         if deadline.is_some() {
@@ -199,13 +201,7 @@ impl ConductorWaiter for HelperSleepWaiter {
         }
         std::thread::park();
         let after = self.shared.clock.now();
-        match deadline {
-            Some(deadline) if after >= deadline => {
-                self.window.record(after.0 - deadline.0);
-                WakeCause::Deadline
-            }
-            _ => WakeCause::Woken,
-        }
+        self.window.outcome(after, deadline)
     }
 
     fn wake_handle(&self) -> WakeHandle {

@@ -66,34 +66,37 @@ impl FutexDeadlineWaiter {
             window: LatenessWindow::new(window),
         }
     }
+}
 
-    /// The instant of the system's monotonic clock at the engine's `deadline`: one reading
-    /// of each clock, the gap carried over; at least the system's present.
-    fn system_deadline(&self, deadline: Nanos) -> Timespec {
-        let system = clock_gettime(ClockId::Monotonic);
-        let engine = self.clock.now();
-        let present = u128::try_from(system.tv_sec).unwrap_or(0) * NS_PER_SECOND
-            + u128::try_from(system.tv_nsec).unwrap_or(0);
-        let at = present + u128::from(deadline.0.saturating_sub(engine.0));
-        Timespec {
-            tv_sec: Secs::try_from(at / NS_PER_SECOND).unwrap_or(Secs::MAX),
-            tv_nsec: Nsecs::try_from(at % NS_PER_SECOND).unwrap_or(0),
-        }
+/// The instant `delay_ns` after `system`, an instant of the system's monotonic clock.
+fn system_after(system: &Timespec, delay_ns: u64) -> Timespec {
+    let present = u128::try_from(system.tv_sec).unwrap_or(0) * NS_PER_SECOND
+        + u128::try_from(system.tv_nsec).unwrap_or(0);
+    let at = present + u128::from(delay_ns);
+    Timespec {
+        tv_sec: Secs::try_from(at / NS_PER_SECOND).unwrap_or(Secs::MAX),
+        tv_nsec: Nsecs::try_from(at % NS_PER_SECOND).unwrap_or(0),
     }
 }
 
 impl ConductorWaiter for FutexDeadlineWaiter {
     fn wait_until(&mut self, deadline: Option<Nanos>) -> WakeCause {
-        if let Some(deadline) = deadline {
-            let now = self.clock.now();
-            if now >= deadline {
-                self.window.record(now.0 - deadline.0);
-                return WakeCause::Deadline;
+        // The deadline on the system's clock: one reading of each clock, back to back, the
+        // gap carried over. The engine's is read first, so that the system's deadline is
+        // never early: a wait never returns before the engine's deadline for that reason.
+        let timeout = match deadline {
+            Some(deadline) => {
+                let now = self.clock.now();
+                if now >= deadline {
+                    return self.window.outcome(now, Some(deadline));
+                }
+                let system = clock_gettime(ClockId::Monotonic);
+                Some(system_after(&system, deadline.0 - now.0))
             }
-        }
+            None => None,
+        };
         let seen = self.word.wakes.load(Ordering::SeqCst);
         self.word.sleeping.store(true, Ordering::SeqCst);
-        let timeout = deadline.map(|deadline| self.system_deadline(deadline));
         // Returns at the deadline (timed out), on a wake, when the count moved before the
         // call (the system compares it with `seen`), or on a signal: each is a return of the
         // wait, said by the clock below, so the error itself is not read.
@@ -106,13 +109,7 @@ impl ConductorWaiter for FutexDeadlineWaiter {
         );
         self.word.sleeping.store(false, Ordering::SeqCst);
         let after = self.clock.now();
-        match deadline {
-            Some(deadline) if after >= deadline => {
-                self.window.record(after.0 - deadline.0);
-                WakeCause::Deadline
-            }
-            _ => WakeCause::Woken,
-        }
+        self.window.outcome(after, deadline)
     }
 
     fn wake_handle(&self) -> WakeHandle {

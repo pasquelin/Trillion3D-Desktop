@@ -131,20 +131,21 @@ pub trait ConductorWaiter: Send {
 /// most a quarter of its value. A resolution of the measure, not a behaviour: the centiles it
 /// gives are rounded up to the top of their class, and the range covers every `u64`.
 const CLASSES_PER_OCTAVE_BITS: u32 = 2;
+/// The classes of an octave: four.
+const CLASSES_PER_OCTAVE: u64 = 1 << CLASSES_PER_OCTAVE_BITS;
 /// The classes of the lateness: four below four nanoseconds, then four per octave.
 const CLASSES: usize = (u64::BITS as usize + 1) << CLASSES_PER_OCTAVE_BITS;
 
 /// The class of `value`: its octave, then its two bits below the leading one.
 #[inline]
 fn class_of(value: u64) -> usize {
-    let per = 1_u64 << CLASSES_PER_OCTAVE_BITS;
-    if value < per {
+    if value < CLASSES_PER_OCTAVE {
         // The values below four have classes of their own.
         return usize::try_from(value).unwrap_or(0);
     }
     let octave = u64::BITS - 1 - value.leading_zeros();
     let shift = octave - CLASSES_PER_OCTAVE_BITS;
-    let sub = (value >> shift) & (per - 1);
+    let sub = (value >> shift) & (CLASSES_PER_OCTAVE - 1);
     let class = (u64::from(octave - CLASSES_PER_OCTAVE_BITS + 1) << CLASSES_PER_OCTAVE_BITS) + sub;
     usize::try_from(class).unwrap_or(CLASSES - 1)
 }
@@ -152,19 +153,19 @@ fn class_of(value: u64) -> usize {
 /// The largest value of `class`: what a centile in it is rounded up to.
 #[inline]
 fn class_top(class: usize) -> u64 {
-    let per = 1_usize << CLASSES_PER_OCTAVE_BITS;
-    if class < per {
-        return u64::try_from(class).unwrap_or(0);
+    let class = u64::try_from(class).unwrap_or(u64::MAX);
+    if class < CLASSES_PER_OCTAVE {
+        return class;
     }
     let octave = u32::try_from(class >> CLASSES_PER_OCTAVE_BITS).unwrap_or(u32::MAX)
         + CLASSES_PER_OCTAVE_BITS
         - 1;
-    let sub = u64::try_from(class & (per - 1)).unwrap_or(0);
+    let sub = class & (CLASSES_PER_OCTAVE - 1);
     let shift = octave - CLASSES_PER_OCTAVE_BITS;
-    let base = (u64::try_from(per).unwrap_or(4) + sub).checked_shl(shift);
-    let next = (u64::try_from(per).unwrap_or(4) + sub + 1).checked_shl(shift);
-    match (base, next) {
-        (Some(_), Some(next)) if next > 0 => next - 1,
+    // The first value of the next class, less one; past the top octave, the shift drops the
+    // leading bit and gives 0: the top class ends at `u64::MAX`.
+    match (CLASSES_PER_OCTAVE + sub + 1).checked_shl(shift) {
+        Some(next) if next > 0 => next - 1,
         _ => u64::MAX,
     }
 }
@@ -177,7 +178,7 @@ pub(crate) struct LatenessWindow {
     values: Vec<u64>,
     next: usize,
     filled: usize,
-    counts: Vec<u32>,
+    counts: [u32; CLASSES],
 }
 
 impl LatenessWindow {
@@ -188,7 +189,20 @@ impl LatenessWindow {
             values: vec![0; window],
             next: 0,
             filled: 0,
-            counts: vec![0; CLASSES],
+            counts: [0; CLASSES],
+        }
+    }
+
+    /// Says why a wait returned at `after`: at its `deadline`, whose lateness it records, or
+    /// woken before.
+    #[inline]
+    pub(crate) fn outcome(&mut self, after: Nanos, deadline: Option<Nanos>) -> WakeCause {
+        match deadline {
+            Some(deadline) if after >= deadline => {
+                self.record(after.0 - deadline.0);
+                WakeCause::Deadline
+            }
+            _ => WakeCause::Woken,
         }
     }
 
@@ -305,12 +319,7 @@ impl ConductorWaiter for ParkWaiter {
                 }
             }
         }
-        if after >= deadline {
-            self.window.record(after.0 - deadline.0);
-            WakeCause::Deadline
-        } else {
-            WakeCause::Woken
-        }
+        self.window.outcome(after, Some(deadline))
     }
 
     fn wake_handle(&self) -> WakeHandle {
