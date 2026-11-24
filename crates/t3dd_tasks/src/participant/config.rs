@@ -230,6 +230,8 @@ pub struct SchedulerConfig {
     pub initial_frame_period: NanoDuration,
     /// The speed probe.
     pub throttle: ThrottleConfig,
+    /// The graphs (lot L3, amendment 12 point 1).
+    pub graph: crate::graph::GraphConfig,
 }
 
 /// Bytes in a mebibyte.
@@ -284,6 +286,7 @@ impl Default for SchedulerConfig {
             clock_resolution: NanoDuration(1),
             initial_frame_period: DEFAULT_FRAME_PERIOD,
             throttle: ThrottleConfig::default(),
+            graph: crate::graph::GraphConfig::default(),
         }
     }
 }

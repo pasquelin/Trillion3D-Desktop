@@ -26,7 +26,7 @@ use t3dd_topology::{
     apply_class_to_current_thread, current_thread_class,
 };
 
-pub use attached::{AttachedId, AttachedRole, AttachedThread, PumpReport, WaitReport};
+pub use attached::{AttachedId, AttachedRole, AttachedThread, PumpReport, RunWait, WaitReport};
 pub use config::{
     Choice, Count, DEFAULT_FRAME_PERIOD, DEFAULT_LEVEL_CALIBRATION, DEFAULT_REREAD_INTERVAL,
     FIXED_TASKS_MIN, FIXED_TASKS_PER_PARTICIPANT, FrameHelpsBackground, GLOBAL_SLOTS_MIN,
@@ -43,14 +43,20 @@ pub use scheduler::{
 pub use throttle::{Hysteresis, ThrottleReading};
 
 pub(crate) use perf_hint::{PerfHintMessage, PerfHintSession};
+pub(crate) use post::{Inboxed, Poster, Route, post, post_ref, push_to_inbox};
+pub(crate) use scheduler::close_frame_run;
 pub(crate) use take::Seeker;
 pub(crate) use take::{SleeperWork, sleeper_work};
 pub(crate) use throttle::Throttle;
+#[cfg(test)]
+pub(crate) use throttle::{NO_MEASURE, epoch_to_close};
+pub(crate) use worker::run_pooled;
 pub(crate) use worker::unpark_participant;
 
+use crate::atomics::Hardware;
 use crate::counters::Counters;
 use crate::fixed::TaskPool;
-use crate::queue::{Band, GlobalQueues, Hardware, ParticipantMask, StealQueue};
+use crate::queue::{Band, GlobalQueues, ParticipantMask, StealQueue};
 use crate::sleep::Sleep;
 use crate::threads::{ThreadProvider, ThreadRegistry, ThreadState};
 
@@ -496,7 +502,9 @@ pub(crate) struct Shared {
     pub(crate) topology: Mutex<CpuTopology>,
     /// What the rule of §3.3 gave on it: the domains and the units of each worker.
     pub(crate) plan: Mutex<WorkerPlan>,
-    /// The workers that took their place and wait at the gate.
+    /// The workers of frame that took their place and wait at the gate: what the start waits
+    /// for — never a worker of a low class, which a loaded machine may keep off the cores for
+    /// long (amendment 17 point 1).
     pub(crate) ready: AtomicU32,
     /// The two workers of the calibration of the spinning: pinger plus one in the high
     /// half, ponger plus one in the low half; 0 when none.
@@ -505,6 +513,8 @@ pub(crate) struct Shared {
     pub(crate) rules: StartRules,
     /// The fact `clock.resolution_ns`.
     pub(crate) clock_resolution: NanoDuration,
+    /// The graphs and the ports of end (lot L3, amendment 12 point 1).
+    pub(crate) graphs: crate::graph::GraphRuntime,
 }
 
 impl Shared {

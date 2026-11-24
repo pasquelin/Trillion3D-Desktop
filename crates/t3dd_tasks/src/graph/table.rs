@@ -1,0 +1,1116 @@
+//! The table of the graphs and of the ports of end (§3.7, §3.8): it grows off the run, by
+//! segments of double size that never move, up to `task.graphs.limit`; a slot holds a version
+//! on its own line and the body installed, under a borrow that only the installation takes
+//! exclusively. Each participant keeps the bodies it runs in a cache of its own: one read per
+//! task in steady state, a clone of the shared ownership once per participant and per
+//! installation. A body replaced is kept in a list of retired ones, freed by a task of service
+//! once every participant has said, at its rest, that its cache no longer holds it: the last
+//! reference is never a participant's.
+
+use core::num::NonZeroUsize;
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use atomic_refcell::AtomicRefCell;
+use t3dd_alloc::CacheAligned;
+use t3dd_base::ErrorCode;
+use t3dd_collections::BoundedQueue;
+
+use super::body::{GraphBody, arm_past, hold_without_signals};
+use super::config::{GraphConfig, GraphTunables, MOST_GRAPHS};
+use super::error::GraphError;
+use super::run::{CompletionPort, RunOutcome};
+use super::spec::RunInput;
+use crate::atomics::{AtomicWord, Atomics, Hardware};
+use crate::participant::{Occupant, Shared, lock};
+use crate::queue::Band;
+
+/// The segments the table may ever have (§9, constant of structure): 32 segments doubled from
+/// two slots already pass what a reference of a task holds.
+const SEGMENTS: usize = 32;
+
+/// A port that is none.
+pub(crate) const NO_PORT: u32 = u32::MAX;
+
+/// A slot of graph, reserved off the frame.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct GraphSlot {
+    pub(crate) index: u32,
+    pub(crate) generation: u64,
+}
+
+impl GraphSlot {
+    /// Its place in the table.
+    pub fn index(self) -> u32 {
+        self.index
+    }
+}
+
+/// A port of end, registered once.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct PortId(pub(crate) u16);
+
+/// The state of a run in flight in a slot: on its own line.
+pub(crate) struct RunState {
+    /// A run of the slot is in flight (or armed after another).
+    pub(crate) busy: AtomicBool,
+    /// Moved by each run that ends: the ticket of the next run.
+    pub(crate) generation: AtomicU64,
+    /// The runs closed: moved once a run that ended has made its slot free again, so that
+    /// whoever reads it done may start the next one at once. A ticket is done once this is
+    /// past it.
+    pub(crate) closed: AtomicU64,
+    /// The nodes not ended in this step.
+    pub(crate) remaining: AtomicU32,
+    /// The steps played by `RepeatStep`.
+    pub(crate) steps: AtomicU32,
+    /// The mark of the step in flight: moved at each start and each step armed again. A
+    /// signal of a milestone carries the mark of its step; a signal of a step gone is dropped
+    /// (amendment 16 point 2).
+    pub(crate) step_mark: AtomicU32,
+    /// The signals of milestones posted and not played yet: the installation and the release
+    /// of the slot wait for none (amendment 18 point 2).
+    pub(crate) signals: AtomicU32,
+    /// The base of versions of the step.
+    pub(crate) version_base: AtomicU64,
+    /// The band of the run, by its place.
+    pub(crate) band: AtomicU8,
+    /// The port of end, `NO_PORT` for none.
+    pub(crate) port: AtomicU32,
+    /// The first fault: the node plus one in the high half, the place of its code in the
+    /// list of the run's codes in the low; 0: none.
+    pub(crate) failure: AtomicU64,
+    /// The node that ended the run by `EndRun`, plus one; 0: none.
+    pub(crate) ended_by: AtomicU32,
+    /// The participant that waits for the run, plus one; 0: none.
+    pub(crate) waiter: AtomicU64,
+    /// A run armed to start at the end of this one: its slot plus one in the high half, its
+    /// band in the low; 0: none.
+    pub(crate) after: AtomicU64,
+    /// The nodes run and skipped in this run.
+    pub(crate) nodes_run: AtomicU32,
+    pub(crate) nodes_skipped: AtomicU32,
+}
+
+/// A slot of the table.
+pub(crate) struct SlotState {
+    /// The version of the body installed: read once per task by each participant.
+    pub(crate) version: CacheAligned<AtomicU64>,
+    /// The body installed: borrowed exclusively only by the installation, when no run is in
+    /// flight; shared once per participant and per installation.
+    pub(crate) body: AtomicRefCell<Option<Arc<GraphBody>>>,
+    /// The run in flight.
+    pub(crate) run: CacheAligned<RunState>,
+    /// The input of the run in flight, in a queue of one place: an exclusive node takes it
+    /// out and puts it back — one take and one return, atomic, never a wait; found empty, it
+    /// is taken (`task.input_busy`). A box moves between threads, never shared: a queue gives
+    /// that without a lock.
+    pub(crate) input: BoundedQueue<Box<dyn RunInput>>,
+    /// The generation of the reservation: moved when the slot is released.
+    pub(crate) reservation: AtomicU64,
+    /// The code of the first fault of the run, in a queue of one place: the first that
+    /// records the fault writes it, without a lock.
+    pub(crate) fault: BoundedQueue<ErrorCode>,
+    /// How the last run of the slot ended, with its generation: what `wait` and `is_done` give
+    /// (amendment 14 point 9), until the next run of the slot ends.
+    pub(super) outcome: KeptOutcome,
+}
+
+/// The cell of the body of a slot, held an instant by an installation or a release.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct CellHeld;
+
+/// No text: a node without a name kept, or a code that could not be kept.
+pub(crate) const NO_TEXT: u32 = u32::MAX;
+
+/// How a run ended, in words: its kind, the name of its node and its steps or its code, the
+/// texts by the number the table of names gives them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct OutcomeWords {
+    kind: u32,
+    node: u32,
+    detail: u32,
+}
+
+/// The kinds of `OutcomeWords`.
+const DONE: u32 = 0;
+const ENDED: u32 = 1;
+const FAILED: u32 = 2;
+
+impl OutcomeWords {
+    /// Every node ended.
+    pub(crate) const DONE: Self = Self {
+        kind: DONE,
+        node: NO_TEXT,
+        detail: 0,
+    };
+
+    /// Ended early by the node named `node`, after `steps` steps.
+    pub(crate) const fn ended(node: u32, steps: u32) -> Self {
+        Self {
+            kind: ENDED,
+            node,
+            detail: steps,
+        }
+    }
+
+    /// Failed at the node named `node`, with the code named `code`.
+    pub(crate) const fn failed(node: u32, code: u32) -> Self {
+        Self {
+            kind: FAILED,
+            node,
+            detail: code,
+        }
+    }
+
+    /// The outcome these words keep.
+    fn outcome(self) -> RunOutcome {
+        match self.kind {
+            ENDED => RunOutcome::Ended {
+                node: text_of(self.node),
+                steps_completed: self.detail,
+            },
+            FAILED => {
+                let code = text_of(self.detail);
+                RunOutcome::Failed {
+                    node: text_of(self.node),
+                    code: if t3dd_base::is_valid_error_code(code) {
+                        ErrorCode::declare(code)
+                    } else {
+                        super::error::codes::NODE_PANICKED
+                    },
+                }
+            }
+            _ => RunOutcome::Done,
+        }
+    }
+}
+
+/// The text the table of names keeps under `raw`, read without a lock; empty for `NO_TEXT`.
+fn text_of(raw: u32) -> &'static str {
+    t3dd_collections::NameId::from_raw(raw).map_or("", t3dd_collections::NameId::text)
+}
+
+/// The outcome of the last run of a slot, in atomic words under a count of sequence
+/// (amendment 18 point 3): the worker that ends a run writes them, odd count while it writes,
+/// and never waits; a reader reads the count, the words, then the count again, and starts over
+/// when a write passed meanwhile. Nothing is ever lost to a reader held off its core. Over the
+/// atomics `A`: the hardware's in the engine, the model checker's in its model.
+pub(super) struct KeptOutcome<A: Atomics = Hardware> {
+    sequence: A::U64,
+    generation: A::U64,
+    kind: A::U32,
+    node: A::U32,
+    detail: A::U32,
+}
+
+impl<A: Atomics> KeptOutcome<A> {
+    pub(super) fn new() -> Self {
+        Self {
+            sequence: A::U64::new(0),
+            generation: A::U64::new(u64::MAX),
+            kind: A::U32::new(DONE),
+            node: A::U32::new(NO_TEXT),
+            detail: A::U32::new(0),
+        }
+    }
+
+    /// Writes the outcome of run `generation`: one writer at a time, the one that ends the
+    /// run of the slot.
+    pub(super) fn write(&self, generation: u64, words: OutcomeWords) {
+        let sequence = self.sequence.load(Ordering::Relaxed);
+        self.sequence
+            .store(sequence.wrapping_add(1), Ordering::Relaxed);
+        A::fence(Ordering::Release);
+        self.generation.store(generation, Ordering::Relaxed);
+        self.kind.store(words.kind, Ordering::Relaxed);
+        self.node.store(words.node, Ordering::Relaxed);
+        self.detail.store(words.detail, Ordering::Relaxed);
+        self.sequence
+            .store(sequence.wrapping_add(2), Ordering::Release);
+    }
+
+    /// The generation and the words of the last outcome written, read whole.
+    pub(super) fn read(&self) -> (u64, OutcomeWords) {
+        loop {
+            let before = self.sequence.load(Ordering::Acquire);
+            if before & 1 == 0 {
+                let generation = self.generation.load(Ordering::Relaxed);
+                let words = OutcomeWords {
+                    kind: self.kind.load(Ordering::Relaxed),
+                    node: self.node.load(Ordering::Relaxed),
+                    detail: self.detail.load(Ordering::Relaxed),
+                };
+                A::fence(Ordering::Acquire);
+                if self.sequence.load(Ordering::Relaxed) == before {
+                    return (generation, words);
+                }
+            }
+            // A write under way, or one passed meanwhile.
+            A::relax();
+        }
+    }
+}
+
+impl SlotState {
+    fn new() -> Self {
+        Self {
+            version: CacheAligned(AtomicU64::new(0)),
+            body: AtomicRefCell::new(None),
+            run: CacheAligned(RunState {
+                busy: AtomicBool::new(false),
+                generation: AtomicU64::new(0),
+                closed: AtomicU64::new(0),
+                remaining: AtomicU32::new(0),
+                steps: AtomicU32::new(0),
+                step_mark: AtomicU32::new(0),
+                signals: AtomicU32::new(0),
+                version_base: AtomicU64::new(0),
+                band: AtomicU8::new(0),
+                port: AtomicU32::new(NO_PORT),
+                failure: AtomicU64::new(0),
+                ended_by: AtomicU32::new(0),
+                waiter: AtomicU64::new(0),
+                after: AtomicU64::new(0),
+                nodes_run: AtomicU32::new(0),
+                nodes_skipped: AtomicU32::new(0),
+            }),
+            input: BoundedQueue::new(NonZeroUsize::MIN),
+            reservation: AtomicU64::new(0),
+            fault: BoundedQueue::new(NonZeroUsize::MIN),
+            outcome: KeptOutcome::new(),
+        }
+    }
+
+    /// How the run of generation `generation` ended, once it did: `Done` when a later run of
+    /// the slot ended since. Off the frame (the host): it reads again when a write passed,
+    /// never the other way round.
+    pub(crate) fn outcome_of(&self, generation: u64) -> Option<RunOutcome> {
+        if !self.closed_past(generation) {
+            return None;
+        }
+        let (kept, words) = self.outcome.read();
+        Some(if kept == generation {
+            words.outcome()
+        } else {
+            RunOutcome::Done
+        })
+    }
+
+    /// Whether the run of generation `generation` ended and its slot is free again: the count
+    /// of closed runs alone (amendment 16 point 1).
+    #[inline]
+    pub(crate) fn closed_past(&self, generation: u64) -> bool {
+        self.run.closed.load(Ordering::SeqCst) > generation
+    }
+}
+
+/// A body replaced, with the installation it was replaced at.
+struct Retired {
+    epoch: u64,
+    body: Arc<GraphBody>,
+}
+
+/// The place of a port of end: borrowed shared for the one call of an end of run, taken
+/// exclusively only to register or unregister, off the frame.
+type PortCell = AtomicRefCell<Option<Arc<dyn CompletionPort>>>;
+
+/// The slots handed out and given back: off the frame, under an ordinary lock.
+struct SlotBook {
+    /// The slots made.
+    made: u32,
+    /// The slots handed out now.
+    living: u32,
+    /// The slots given back, for reuse.
+    free: Vec<u32>,
+}
+
+/// The graphs and the ports of the scheduler: a field of `Shared` (amendment 12 point 1).
+pub(crate) struct GraphRuntime {
+    segments: [OnceLock<Box<[SlotState]>>; SEGMENTS],
+    /// The slots of the first segment; each next one is twice the size of the one before.
+    initial: u32,
+    book: Mutex<SlotBook>,
+    pub(super) ports: Box<[PortCell]>,
+    /// Moved by each installation.
+    install_epoch: CacheAligned<AtomicU64>,
+    /// Per place of participant: the installation its cache was clean of, at its last rest.
+    announced: Box<[CacheAligned<AtomicU64>]>,
+    retired: BoundedQueue<Retired>,
+    /// The places of `retired` taken: reserved before a body is replaced, given back when it
+    /// is freed — so that a body retired always finds its place, and the task of retirement,
+    /// which takes one out and may put it back, always finds room.
+    retired_taken: AtomicU32,
+    /// A task of retirement is posted and has not run yet.
+    retire_posted: AtomicBool,
+    /// Per place of participant and band: the places of its inbox kept for bound nodes.
+    kept_inbox: Box<[AtomicU32]>,
+    /// The values that change at once.
+    pub(crate) tunables: GraphTunables,
+    /// The slots of the segments made, handed out or not: what the cache of a participant,
+    /// indexed by slot, follows — from its making, then at its rest.
+    made: AtomicU32,
+    /// The cache of a participant missed a graph: a reading for the tests and `task.status`.
+    pub(crate) cache_misses: AtomicU64,
+    /// The participants woken to clean their cache after a replacement.
+    pub(crate) retire_wakes: AtomicU64,
+    /// The last batches a slow helper gave back to the fast family (amendment 16 point 4).
+    pub(crate) tail_handoffs: AtomicU64,
+    /// The lists of waiting tasks grown during a run: every queue full and the list full too.
+    pub(crate) spill_growths: AtomicU64,
+    /// The codes of the closed lists of the scheduler, with their number in the table of
+    /// names, given at start: an outcome keeps its code by that number, without a lock.
+    known_codes: Box<[(ErrorCode, u32)]>,
+}
+
+/// The segment and the place within it of slot `index`, for a first segment of `initial`.
+#[inline]
+fn locate(index: u32, initial: u32) -> (usize, usize) {
+    let initial = u64::from(initial.max(1));
+    let step = u64::from(index) / initial + 1;
+    let segment = 63 - step.leading_zeros();
+    let first = initial * ((1_u64 << segment) - 1);
+    (
+        segment as usize,
+        usize::try_from(u64::from(index) - first).unwrap_or(usize::MAX),
+    )
+}
+
+/// The slots of segment `segment`.
+#[inline]
+fn segment_size(segment: usize, initial: u32) -> usize {
+    (initial.max(1) as usize) << segment
+}
+
+impl GraphRuntime {
+    /// The table of `config`, for `places` places of participant; its first segment made now.
+    pub(crate) fn new(config: &GraphConfig, places: usize) -> Self {
+        let initial = config.graphs_initial.clamp(2, MOST_GRAPHS);
+        let retired = NonZeroUsize::new(config.graphs_limit.clamp(2, MOST_GRAPHS) as usize)
+            .unwrap_or(NonZeroUsize::MIN);
+        let runtime = Self {
+            segments: core::array::from_fn(|_| OnceLock::new()),
+            initial,
+            book: Mutex::new(SlotBook {
+                made: 0,
+                living: 0,
+                free: Vec::new(),
+            }),
+            ports: (0..config.ports_max.max(1))
+                .map(|_| AtomicRefCell::new(None))
+                .collect(),
+            install_epoch: CacheAligned(AtomicU64::new(0)),
+            announced: (0..places)
+                .map(|_| CacheAligned(AtomicU64::new(0)))
+                .collect(),
+            retired: BoundedQueue::new(retired),
+            retired_taken: AtomicU32::new(0),
+            retire_posted: AtomicBool::new(false),
+            kept_inbox: (0..places * Band::COUNT)
+                .map(|_| AtomicU32::new(0))
+                .collect(),
+            tunables: GraphTunables::new(config),
+            made: AtomicU32::new(initial),
+            cache_misses: AtomicU64::new(0),
+            retire_wakes: AtomicU64::new(0),
+            tail_handoffs: AtomicU64::new(0),
+            spill_growths: AtomicU64::new(0),
+            known_codes: super::error::codes::ALL
+                .iter()
+                .chain(crate::participant::codes::ALL.iter())
+                .filter_map(|code| {
+                    t3dd_collections::intern(code.as_str())
+                        .ok()
+                        .map(|name| (**code, name.raw()))
+                })
+                .collect(),
+        };
+        let _ = runtime.segments[0].set(Self::make_segment(0, initial));
+        runtime
+    }
+
+    fn make_segment(segment: usize, initial: u32) -> Box<[SlotState]> {
+        (0..segment_size(segment, initial))
+            .map(|_| SlotState::new())
+            .collect()
+    }
+
+    /// The slot of `index`, when its segment exists.
+    #[inline]
+    pub(crate) fn slot(&self, index: u32) -> Option<&SlotState> {
+        let (segment, at) = locate(index, self.initial);
+        self.segments.get(segment)?.get()?.get(at)
+    }
+
+    /// The slot of `slot`, when it is still the one reserved.
+    pub(crate) fn reserved(&self, slot: GraphSlot) -> Result<&SlotState, GraphError> {
+        let state = self.slot(slot.index).ok_or(GraphError::UnknownGraph)?;
+        if state.reservation.load(Ordering::Acquire) != slot.generation {
+            return Err(GraphError::UnknownGraph);
+        }
+        Ok(state)
+    }
+
+    /// Reserves a slot (§3.7): reuses one given back, or takes the next, growing the table by
+    /// a segment when it must. Off the frame.
+    pub(crate) fn reserve(&self) -> Result<GraphSlot, GraphError> {
+        let limit = self.tunables.graphs_limit.load(Ordering::Relaxed);
+        let mut book = lock(&self.book);
+        if book.living >= limit {
+            return Err(GraphError::TooManyGraphs);
+        }
+        let index = match book.free.pop() {
+            Some(index) => index,
+            None => {
+                if book.made >= MOST_GRAPHS {
+                    return Err(GraphError::TooManyGraphs);
+                }
+                let index = book.made;
+                let (segment, _) = locate(index, self.initial);
+                let cell = self
+                    .segments
+                    .get(segment)
+                    .ok_or(GraphError::TooManyGraphs)?;
+                let _ = cell.get_or_init(|| Self::make_segment(segment, self.initial));
+                book.made += 1;
+                // The slots of every segment up to this one: `initial` doubled each time.
+                // Never past what a reference of a task holds (amendment 18 point 7).
+                let slots = (u64::from(self.initial) * ((2_u64 << segment) - 1))
+                    .min(u64::from(MOST_GRAPHS));
+                self.made.fetch_max(
+                    u32::try_from(slots).unwrap_or(MOST_GRAPHS),
+                    Ordering::Release,
+                );
+                index
+            }
+        };
+        book.living += 1;
+        let state = self.slot(index).ok_or(GraphError::TooManyGraphs)?;
+        let generation = state.reservation.load(Ordering::Acquire);
+        Ok(GraphSlot { index, generation })
+    }
+
+    /// Gives a slot back (a track removed): no run may be in flight; its body is retired, its
+    /// generation moves so that old tickets and handles read it gone. Off the frame.
+    pub(crate) fn release(&self, shared: &Shared, slot: GraphSlot) -> Result<(), GraphError> {
+        let state = self.reserved(slot)?;
+        if state
+            .run
+            .busy
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err(GraphError::Busy);
+        }
+        // A reader that holds the cell (a reading of the nodes, a signal on its way), or a
+        // signal of a milestone still to be played, read with the cell held: nothing is given
+        // back by half (amendment 19 point 3).
+        let Some(mut cell) = hold_without_signals::<Hardware, _>(&state.run.signals, || {
+            state.body.try_borrow_mut().ok()
+        }) else {
+            state.run.busy.store(false, Ordering::Release);
+            return Err(GraphError::Busy);
+        };
+        // A body given away goes to the retired ones: a place there first, never a body
+        // dropped while a participant may hold it (amendment 20 point 6).
+        if cell.is_some() && !self.reserve_retirement() {
+            drop(cell);
+            state.run.busy.store(false, Ordering::Release);
+            return Err(GraphError::RetiredFull);
+        }
+        let old = cell.take();
+        drop(cell);
+        state.version.fetch_add(1, Ordering::AcqRel);
+        state.reservation.fetch_add(1, Ordering::AcqRel);
+        state.run.busy.store(false, Ordering::Release);
+        if let Some(old) = old {
+            self.unkeep_inbox(&old);
+            self.retire(shared, old);
+        }
+        let mut book = lock(&self.book);
+        book.living = book.living.saturating_sub(1);
+        book.free.push(slot.index);
+        Ok(())
+    }
+
+    /// Time 3 (§3.7): installs `body` in `slot`, no run of it in flight. An exclusive take of
+    /// the cell and a swap of pointer, no allocation; the version moves; the old body goes to
+    /// the retired ones. Refused, the body comes back.
+    pub(crate) fn install(
+        &self,
+        shared: &Shared,
+        slot: GraphSlot,
+        body: Arc<GraphBody>,
+    ) -> Result<(), (GraphError, Arc<GraphBody>)> {
+        let state = match self.reserved(slot) {
+            Ok(state) => state,
+            Err(error) => return Err((error, body)),
+        };
+        // The names of its nodes kept by the table of names, off the frame and before the cell
+        // is taken, which stays held only for the swap: an outcome names its node by that
+        // number (amendment 18 point 3, amendment 20 point 3).
+        for (node, node_state) in body.nodes.iter().zip(body.state.iter()) {
+            if node_state.name.load(Ordering::Relaxed) == NO_TEXT
+                && let Ok(name) = t3dd_collections::intern(node.name)
+            {
+                node_state.name.store(name.raw(), Ordering::Relaxed);
+            }
+        }
+        // A run in flight, or a signal of a milestone still to be played, read with the cell
+        // held: it would read the new body (amendment 18 point 2, amendment 19 point 3).
+        if state.run.busy.load(Ordering::Acquire) {
+            return Err((GraphError::Busy, body));
+        }
+        let Some(mut cell) = hold_without_signals::<Hardware, _>(&state.run.signals, || {
+            state.body.try_borrow_mut().ok()
+        }) else {
+            return Err((GraphError::Busy, body));
+        };
+        // A run started between the first reading and the cell taken: never a body replaced
+        // in the middle of a run (amendment 20 point 3).
+        if state.run.busy.load(Ordering::Acquire) {
+            return Err((GraphError::Busy, body));
+        }
+        // The body replaced goes to the retired ones: a place there first, never a body
+        // dropped while a participant may hold it (amendment 20 point 6).
+        let replaces = cell.is_some();
+        if replaces && !self.reserve_retirement() {
+            return Err((GraphError::RetiredFull, body));
+        }
+        if !self.keep_inbox(shared, &body, cell.as_deref()) {
+            if replaces {
+                self.retired_taken.fetch_sub(1, Ordering::AcqRel);
+            }
+            return Err((GraphError::InboxTooSmall, body));
+        }
+        // Its milestones armed past the mark of the slot: none takes a signal before a run of
+        // it opens a step (amendment 19 point 7).
+        arm_past(body.milestone_words(), &state.run.step_mark);
+        let old = cell.replace(body);
+        drop(cell);
+        state.version.fetch_add(1, Ordering::AcqRel);
+        if let Some(old) = old {
+            self.unkeep_inbox(&old);
+            self.retire(shared, old);
+        }
+        Ok(())
+    }
+
+    /// Keeps the places of the inboxes the bound nodes of `new` need, net of `old`: refused
+    /// when an inbox is too small or missing (`task.inbox_too_small`).
+    fn keep_inbox(&self, shared: &Shared, new: &GraphBody, old: Option<&GraphBody>) -> bool {
+        let held = |place: usize, band: Band| {
+            old.and_then(|old| {
+                old.bound
+                    .iter()
+                    .find(|(at, kept, _)| *at == place && *kept == band)
+                    .map(|entry| entry.2)
+            })
+            .unwrap_or(0)
+        };
+        for &(place, band, count) in new.bound.iter() {
+            let capacity = shared
+                .slots
+                .get(place)
+                .and_then(|slot| slot.inbox.try_borrow().ok())
+                .and_then(|inbox| {
+                    inbox
+                        .as_ref()
+                        .and_then(|queues| queues.get(band.index()).map(BoundedQueue::capacity))
+                });
+            let Some(capacity) = capacity else {
+                return false;
+            };
+            let kept = self
+                .kept_inbox
+                .get(place * Band::COUNT + band.index())
+                .map_or(0, |kept| kept.load(Ordering::Acquire));
+            let wanted = kept.saturating_sub(held(place, band)).saturating_add(count);
+            if wanted as usize > capacity {
+                return false;
+            }
+        }
+        for &(place, band, count) in new.bound.iter() {
+            if let Some(kept) = self.kept_inbox.get(place * Band::COUNT + band.index()) {
+                kept.fetch_add(count, Ordering::AcqRel);
+            }
+        }
+        true
+    }
+
+    /// Gives back the places the bound nodes of `old` kept.
+    fn unkeep_inbox(&self, old: &GraphBody) {
+        for &(place, band, count) in old.bound.iter() {
+            if let Some(kept) = self.kept_inbox.get(place * Band::COUNT + band.index()) {
+                let _ = kept.try_update(Ordering::AcqRel, Ordering::Acquire, |held| {
+                    Some(held.saturating_sub(count))
+                });
+            }
+        }
+    }
+
+    /// Reserves a place in the list of the retired bodies: whether one was free — never more
+    /// than its size, `task.graphs.limit` at start, taken at once.
+    fn reserve_retirement(&self) -> bool {
+        let places = u32::try_from(self.retired.capacity()).unwrap_or(u32::MAX);
+        self.retired_taken
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |taken| {
+                (taken < places).then_some(taken + 1)
+            })
+            .is_ok()
+    }
+
+    /// Retires `old`, in the place reserved for it (`reserve_retirement`): kept until every
+    /// participant's cache is clean of it, then freed by a task of service — the last
+    /// reference is never a participant's.
+    fn retire(&self, shared: &Shared, old: Arc<GraphBody>) {
+        let epoch = self.install_epoch.fetch_add(1, Ordering::AcqRel) + 1;
+        // Never refused: every body in the list holds a place reserved, and no more places are
+        // reserved than the list has.
+        let _kept = self.retired.push(Retired { epoch, body: old });
+        self.post_retirement(shared, None);
+    }
+
+    /// Posts the task of service that frees the retired bodies, if none is posted.
+    fn post_retirement(&self, shared: &Shared, place: Option<usize>) {
+        if self.retired.is_empty() || self.retire_posted.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let poster = match place {
+            Some(place) => crate::participant::Poster::Participant(place),
+            None => crate::participant::Poster::Outside,
+        };
+        let posted = crate::participant::post(
+            shared,
+            crate::fixed::PooledTask::Fixed {
+                kind: &RETIRE,
+                payload: crate::fixed::TaskPayload::default(),
+            },
+            Band::Service,
+            crate::fixed::TaskTraits::default(),
+            poster,
+        );
+        if posted.is_err() {
+            self.retire_posted.store(false, Ordering::Release);
+        }
+    }
+
+    /// The room of the list of waiting tasks of a participant: what one task posts at most
+    /// before its loop takes one back — the successors planned at once, and the halves of the
+    /// widest range of blocks.
+    fn spill_room(&self) -> usize {
+        self.tunables.inline_plans_max.load(Ordering::Relaxed) as usize
+            + (u32::BITS - super::run::MOST_BLOCKS.leading_zeros()) as usize
+    }
+
+    /// A cache for a participant made now: a place per slot made, and the list of waiting
+    /// tasks, reserved at once, never during an image (amendment 16 points 3 and 5).
+    pub(crate) fn new_cache(&self) -> GraphCache {
+        let mut entries = Vec::new();
+        entries.resize_with(self.made.load(Ordering::Acquire) as usize, || None);
+        GraphCache {
+            bodies: BodyCache {
+                entries,
+                spare_slot: u32::MAX,
+                spare: None,
+            },
+            spill: Vec::with_capacity(self.spill_room()),
+            spill_high: 0,
+            sampler: 0,
+        }
+    }
+
+    /// At the rest of participant `place`: drops from its cache the bodies no longer
+    /// installed, makes room for as many graphs as live, says its cache is clean up to now,
+    /// and posts the retirement when bodies wait for it. `all`: it leaves, its cache is
+    /// emptied.
+    pub(crate) fn at_rest(&self, shared: &Shared, place: usize, cache: &mut GraphCache, all: bool) {
+        let epoch = self.install_epoch.load(Ordering::Acquire);
+        let bodies = &mut cache.bodies;
+        bodies.spare = None;
+        if all {
+            bodies.entries.iter_mut().for_each(|entry| *entry = None);
+        } else {
+            // A body a cache holds is replaced or released only by a retirement, which moves
+            // the epoch: a rest with no new one has nothing to drop, and never walks the
+            // places of every slot made.
+            let behind = self
+                .announced
+                .get(place)
+                .is_none_or(|announced| announced.load(Ordering::Relaxed) != epoch);
+            if behind {
+                for (index, entry) in (0_u32..).zip(bodies.entries.iter_mut()) {
+                    let current = self
+                        .slot(index)
+                        .map(|slot| slot.version.load(Ordering::Acquire));
+                    if entry
+                        .as_ref()
+                        .is_some_and(|kept| Some(kept.version) != current)
+                    {
+                        *entry = None;
+                    }
+                }
+            }
+            // A place for every slot made since, and room for as many waiting tasks as were
+            // ever left at once: grown here, at rest, never during an image.
+            let made = self.made.load(Ordering::Acquire) as usize;
+            if bodies.entries.len() < made {
+                bodies.entries.resize_with(made, || None);
+            }
+            let room = self.spill_room().max(cache.spill_high);
+            if cache.spill.capacity() < room {
+                cache.spill.reserve_exact(room - cache.spill.len());
+            }
+        }
+        // Written only when it moves: a rest without a new installation writes nothing, and
+        // posts nothing — a participant behind never makes the others turn.
+        let now = if all { u64::MAX } else { epoch };
+        let moved = self.announced.get(place).is_some_and(|announced| {
+            announced.load(Ordering::Relaxed) != now && {
+                announced.store(now, Ordering::Release);
+                true
+            }
+        });
+        if moved && !self.retired.is_empty() {
+            self.post_retirement(shared, Some(place));
+        }
+    }
+
+    /// The task of retirement: frees the bodies every occupied participant has said its cache
+    /// is clean of; the others wait for the next rest.
+    fn retire_now(&self, shared: &Shared) {
+        self.retire_posted.store(false, Ordering::Release);
+        let clean = shared
+            .slots
+            .iter()
+            .zip(self.announced.iter())
+            .filter(|(slot, _)| slot.occupant() != Occupant::Free)
+            .map(|(_, announced)| announced.load(Ordering::Acquire))
+            .min()
+            .unwrap_or(u64::MAX);
+        for _ in 0..self.retired.len() {
+            let Some(retired) = self.retired.pop() else {
+                break;
+            };
+            if retired.epoch <= clean {
+                // Every cache is clean of it: this is the last reference, here, in a task of
+                // service; its place is free again.
+                drop(retired.body);
+                self.retired_taken.fetch_sub(1, Ordering::AcqRel);
+            } else {
+                // Put back in the place it just left, still reserved for it: never refused.
+                let _kept = self.retired.push(retired);
+            }
+        }
+        if self.retired.is_empty() {
+            return;
+        }
+        // A participant asleep since before the replacement may still hold a body in its
+        // cache, and would keep it until it next works: it is woken once, rests at once, and
+        // says its cache is clean — a wake per participant behind, only after a replacement,
+        // never in steady state.
+        let newest = self.install_epoch.load(Ordering::Acquire);
+        for (place, (slot, announced)) in shared.slots.iter().zip(self.announced.iter()).enumerate()
+        {
+            if slot.occupant() != Occupant::Free && announced.load(Ordering::Acquire) < newest {
+                self.retire_wakes.fetch_add(1, Ordering::Relaxed);
+                crate::participant::unpark_participant(shared, place);
+            }
+        }
+    }
+
+    /// The body of slot `index` for participant cache `cache`: one read of its place and one
+    /// comparison when it holds it at the version installed, whatever the number of graphs;
+    /// otherwise a clone, once per participant and per installation, in its place (amendment
+    /// 16 point 5). A slot made since the last rest of the participant uses the spare place,
+    /// until that rest makes it one: never a growth here.
+    ///
+    /// `Err(CellHeld)` when the body must be read and its cell is held an instant by an
+    /// installation or a release: the caller plays its task again a moment later, never drops
+    /// it (amendment 19 point 6); `Ok(None)` when no body is installed.
+    #[inline]
+    pub(crate) fn body<'c>(
+        &self,
+        cache: &'c mut BodyCache,
+        index: u32,
+    ) -> Result<Option<&'c Arc<GraphBody>>, CellHeld> {
+        let Some(state) = self.slot(index) else {
+            return Ok(None);
+        };
+        let version = state.version.load(Ordering::Acquire);
+        let place = match cache.entries.get_mut(index as usize) {
+            Some(place) => place,
+            None => {
+                if cache.spare_slot != index {
+                    cache.spare_slot = index;
+                    cache.spare = None;
+                }
+                &mut cache.spare
+            }
+        };
+        if !place.as_ref().is_some_and(|kept| kept.version == version) {
+            self.cache_misses.fetch_add(1, Ordering::Relaxed);
+            let cell = state.body.try_borrow().map_err(|_| CellHeld)?;
+            let Some(body) = cell.as_ref() else {
+                return Ok(None);
+            };
+            // The entry it replaces is still installed elsewhere or retired: never the last
+            // reference.
+            *place = Some(CacheEntry {
+                version,
+                body: Arc::clone(body),
+            });
+        }
+        Ok(place.as_ref().map(|kept| &kept.body))
+    }
+
+    /// The number of `code` in the table of names, for an outcome kept in words: a code of the
+    /// closed lists is found without a lock; another one — a fault a node of the owner gave
+    /// — is kept by the table of names, on the path of a failed run only.
+    pub(crate) fn code_text(&self, code: ErrorCode) -> u32 {
+        self.known_codes
+            .iter()
+            .find(|(known, _)| *known == code)
+            .map(|(_, raw)| *raw)
+            .or_else(|| {
+                t3dd_collections::intern(code.as_str())
+                    .ok()
+                    .map(|name| name.raw())
+            })
+            .unwrap_or(NO_TEXT)
+    }
+
+    /// Records the code of the first fault of the run of slot `index`.
+    pub(crate) fn set_failure_code(&self, index: u32, code: ErrorCode) {
+        if let Some(state) = self.slot(index) {
+            let _ = state.fault.push(code);
+        }
+    }
+
+    /// Takes the code of the fault of the run of slot `index`.
+    pub(crate) fn take_failure_code(&self, index: u32) -> Option<ErrorCode> {
+        self.slot(index)?.fault.pop()
+    }
+
+    /// Registers `port` (§3.8): once, off the frame.
+    pub(crate) fn register_port(
+        &self,
+        port: Arc<dyn CompletionPort>,
+    ) -> Result<PortId, GraphError> {
+        // A place seen free in a shared reading, then taken exclusively and seen free again:
+        // a place in use is never taken, even for an instant, from the run that ends through
+        // it (amendment 20 point 1).
+        for (at, cell) in self.ports.iter().enumerate() {
+            let free = cell.try_borrow().is_ok_and(|place| place.is_none());
+            if free
+                && let Ok(mut place) = cell.try_borrow_mut()
+                && place.is_none()
+            {
+                *place = Some(port);
+                return Ok(PortId(u16::try_from(at).unwrap_or(u16::MAX)));
+            }
+        }
+        Err(GraphError::PortTableFull)
+    }
+
+    /// Unregisters `port`: no run in flight may use it. Off the frame.
+    pub(crate) fn unregister_port(&self, port: PortId) -> Result<(), GraphError> {
+        let cell = self
+            .ports
+            .get(usize::from(port.0))
+            .ok_or(GraphError::UnknownPort)?;
+        let mut place = cell.try_borrow_mut().map_err(|_| GraphError::Busy)?;
+        place.take().map(drop).ok_or(GraphError::UnknownPort)
+    }
+
+    /// Whether `port` is registered.
+    pub(crate) fn has_port(&self, port: PortId) -> bool {
+        self.port(u32::from(port.0))
+            .is_some_and(|place| place.is_some())
+    }
+
+    /// The port of place `at`, lent for one call. Held an instant by a registration or an
+    /// unregistration, its cell is read again: a port registered is never taken for one
+    /// absent, and the input of a run is never dropped for it (amendment 20 point 1).
+    pub(crate) fn port(
+        &self,
+        at: u32,
+    ) -> Option<atomic_refcell::AtomicRef<'_, Option<Arc<dyn CompletionPort>>>> {
+        let cell = self.ports.get(at as usize)?;
+        loop {
+            if let Ok(place) = cell.try_borrow() {
+                return Some(place);
+            }
+            core::hint::spin_loop();
+        }
+    }
+
+    /// Every slot handed out, for a reading off the frame.
+    pub(crate) fn each_slot(&self, mut visit: impl FnMut(u32, &SlotState)) {
+        let made = lock(&self.book).made;
+        for index in 0..made {
+            if let Some(state) = self.slot(index) {
+                visit(index, state);
+            }
+        }
+    }
+}
+
+/// An entry of the cache of a participant: the body of a slot at a version.
+pub(crate) struct CacheEntry {
+    version: u64,
+    body: Arc<GraphBody>,
+}
+
+/// The bodies a participant holds: a place per slot made, by the number of the slot, and a
+/// spare place for a slot made since its last rest.
+pub(crate) struct BodyCache {
+    entries: Vec<Option<CacheEntry>>,
+    /// The slot the spare place serves.
+    spare_slot: u32,
+    spare: Option<CacheEntry>,
+}
+
+/// What a participant keeps for the graphs it runs: its cache of bodies, reserved when the
+/// participant is made and grown only at its rest; the tasks every queue refused while it
+/// ran, played by its loop rather than by a nested call (amendment 14 point 10), in room
+/// reserved the same way, with the most it ever held; and its count of batches between two
+/// timed ones.
+pub(crate) struct GraphCache {
+    pub(crate) bodies: BodyCache,
+    pub(crate) spill: Vec<crate::graph::GraphWork>,
+    pub(crate) spill_high: usize,
+    pub(crate) sampler: u32,
+}
+
+/// The task of service that frees the retired bodies.
+static RETIRE: crate::fixed::TaskKind = crate::fixed::TaskKind {
+    name: "task.graph.retire",
+    run: retire,
+};
+
+fn retire(ctx: &crate::participant::TaskContext<'_>, _: crate::fixed::TaskPayload) {
+    ctx.shared.graphs.retire_now(ctx.shared);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{locate, segment_size};
+
+    #[test]
+    fn the_segments_double_and_never_overlap() {
+        let initial = 32;
+        let mut next = 0_u32;
+        for segment in 0..10 {
+            for at in 0..segment_size(segment, initial) {
+                assert_eq!(locate(next, initial), (segment, at));
+                next += 1;
+            }
+        }
+    }
+
+    /// The cache of a participant reads the place of the slot, by its number: one read and
+    /// one comparison per task, whatever the number of graphs (amendment 16 point 5).
+    #[test]
+    fn the_cache_reads_the_place_of_its_slot() {
+        use core::sync::atomic::Ordering;
+
+        use crate::graph::{
+            ExclusiveOutcome, ExclusiveTask, GraphSpec, NodeKind, NodeSpec, RunInput, TaskFault,
+        };
+        use crate::participant::{Count, Scheduler, SchedulerConfig, TaskContext, given_machine};
+        use crate::threads::NoThreads;
+
+        struct Finishes;
+
+        impl ExclusiveTask for Finishes {
+            fn run(
+                &self,
+                _: &TaskContext<'_>,
+                _: &mut dyn RunInput,
+            ) -> Result<ExclusiveOutcome, TaskFault> {
+                Ok(ExclusiveOutcome::Finish)
+            }
+        }
+
+        const GRAPHS: u32 = 300;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(0);
+        config.service_workers = Count::Set(0);
+        let Ok(topology) = given_machine(&[("Performance", 1)]) else {
+            panic!("no topology");
+        };
+        let Ok(scheduler) = Scheduler::start_with(&config, &topology, Box::new(NoThreads)) else {
+            panic!("no scheduler");
+        };
+        for _ in 0..GRAPHS {
+            let Ok(slot) = scheduler.reserve_graph_slot() else {
+                panic!("no slot");
+            };
+            let Ok(compiled) = scheduler.compile_graph(GraphSpec {
+                nodes: vec![NodeSpec::new(
+                    "finishes",
+                    t3dd_base::ModuleName("test"),
+                    NodeKind::Exclusive(Box::new(Finishes)),
+                )],
+            }) else {
+                panic!("not compiled");
+            };
+            let Ok(bound) = compiled.bind(&mut ()) else {
+                panic!("not bound");
+            };
+            assert!(scheduler.install_graph(slot, bound).is_ok());
+        }
+        let graphs = &scheduler.shared.graphs;
+        let mut cache = graphs.new_cache();
+        assert!(
+            cache.bodies.entries.len() >= GRAPHS as usize,
+            "a place per slot made"
+        );
+        let misses = || graphs.cache_misses.load(Ordering::Relaxed);
+        for index in (0..GRAPHS).rev() {
+            assert!(matches!(graphs.body(&mut cache.bodies, index), Ok(Some(_))));
+        }
+        let met = misses();
+        // Each slot in its own place; read again, none is missed.
+        for index in 0..GRAPHS {
+            assert!(cache.bodies.entries[index as usize].is_some());
+            assert!(matches!(graphs.body(&mut cache.bodies, index), Ok(Some(_))));
+        }
+        assert_eq!(misses(), met);
+        assert!(cache.bodies.spare.is_none());
+    }
+
+    /// The cache of a participant never passes `MOST_GRAPHS` places, however many segments
+    /// the table made (amendment 18 point 7).
+    #[test]
+    fn the_cache_never_passes_the_most_graphs() {
+        use crate::graph::MOST_GRAPHS;
+        use crate::participant::{Count, Scheduler, SchedulerConfig, given_machine};
+        use crate::threads::NoThreads;
+
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(0);
+        config.service_workers = Count::Set(0);
+        config.graph.graphs_limit = MOST_GRAPHS;
+        let Ok(topology) = given_machine(&[("Performance", 1)]) else {
+            panic!("no topology");
+        };
+        let Ok(scheduler) = Scheduler::start_with(&config, &topology, Box::new(NoThreads)) else {
+            panic!("no scheduler");
+        };
+        let mut reserved = 0_u32;
+        while scheduler.reserve_graph_slot().is_ok() {
+            reserved += 1;
+        }
+        assert!(reserved > MOST_GRAPHS / 2, "{reserved} slots reserved");
+        let cache = scheduler.shared.graphs.new_cache();
+        assert!(
+            cache.bodies.entries.len() <= MOST_GRAPHS as usize,
+            "{} places in a cache",
+            cache.bodies.entries.len()
+        );
+    }
+}

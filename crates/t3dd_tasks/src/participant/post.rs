@@ -127,6 +127,121 @@ pub(crate) fn frame_shelf_orphaned(shared: &Shared) -> bool {
         && shared.globals.len(Shelf::DeferredForFrame) > 0
 }
 
+/// Where a reference of a task went (`route`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Route {
+    /// In a queue.
+    Queued,
+    /// Every queue full: the poster, which serves the band, runs it now.
+    RunNow,
+    /// The global shelf full, for a poster that does not run it: refused.
+    Refused,
+}
+
+/// Routes the reference `task` of `band` on `shelf` from `poster` (§3.6): the one place where
+/// the rules of the queues and of the wakes are written, for the tasks of the reserve and for
+/// those of a graph (amendment 12 point 1). `wake`: tell a sleeper of a task put in the
+/// poster's own queue — a task of a graph not worth a wake (§3.20) is not told, its poster
+/// takes it; a task on a global shelf always tells, and so does a task an attached thread
+/// puts in its own queue, which it may never come back to (amendment 14 point 1).
+pub(crate) fn route(
+    shared: &Shared,
+    task: TaskRef,
+    band: Band,
+    shelf: Shelf,
+    poster: Poster,
+    wake: bool,
+) -> Route {
+    match poster {
+        Poster::Participant(place) if band.is_frame() && serves_frame(shared, place) => {
+            let slot = &shared.slots[place];
+            if slot.queues[band.index()].push(task).is_ok() {
+                shared.band_masks[band.index()].insert_owned(place);
+                if wake
+                    || !matches!(
+                        slot.occupant(),
+                        Occupant::FrameWorker | Occupant::ServiceWorker
+                    )
+                {
+                    notify_shelf(shared, shelf, place, true);
+                }
+                return Route::Queued;
+            }
+            if shared.globals.push(shelf, task).is_ok() {
+                notify_shelf(shared, shelf, place, false);
+                return Route::Queued;
+            }
+            if shared.counting() {
+                slot.counters.add(Counter::OverflowInline, 1);
+            }
+            Route::RunNow
+        }
+        _ => {
+            if shared.globals.push(shelf, task).is_err() {
+                if let Poster::Participant(place) = poster
+                    && shared.counting()
+                    && let Some(slot) = shared.slots.get(place)
+                {
+                    slot.counters.add(Counter::QueueFullRefused, 1);
+                }
+                return Route::Refused;
+            }
+            let start = match poster {
+                Poster::Participant(place) => place,
+                // Spread over the sleepers: by the slot of the reserve, or of the graph.
+                Poster::Outside => task
+                    .pool_slot()
+                    .or_else(|| task.graph_work().map(|graph| graph.slot()))
+                    .map_or(0, |slot| slot as usize),
+            };
+            notify_shelf(shared, shelf, start, false);
+            Route::Queued
+        }
+    }
+}
+
+/// Posts the reference of a task of a graph in `band` (§3.6, §3.7), by the rules of `route`.
+#[inline]
+pub(crate) fn post_ref(
+    shared: &Shared,
+    task: TaskRef,
+    band: Band,
+    poster: Poster,
+    wake: bool,
+) -> Route {
+    route(shared, task, band, Shelf::Band(band), poster, wake)
+}
+
+/// What became of a push in the inbox of an attached thread.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Inboxed {
+    /// In the inbox: the caller wakes the thread.
+    Pushed,
+    /// The inbox is full.
+    Full,
+    /// The thread left, its inbox with it (or is leaving and holds it).
+    Gone,
+}
+
+/// Pushes `bits` in the inbox of band `band` of the attached thread of `place`.
+pub(crate) fn push_to_inbox(shared: &Shared, place: usize, bits: u64, band: Band) -> Inboxed {
+    let Some(inbox) = shared
+        .slots
+        .get(place)
+        .and_then(|slot| slot.inbox.try_borrow().ok())
+    else {
+        return Inboxed::Gone;
+    };
+    let Some(queue) = inbox.as_ref().and_then(|queues| queues.get(band.index())) else {
+        return Inboxed::Gone;
+    };
+    if queue.push(bits).is_ok() {
+        Inboxed::Pushed
+    } else {
+        Inboxed::Full
+    }
+}
+
 /// Posts `task` in `band` (§3.6).
 ///
 /// # Errors
@@ -159,42 +274,20 @@ pub(crate) fn post(
         .load(Ordering::Relaxed);
     let shelf = shelf_of(band, traits, frame_helps);
     let posted = shared.pool.put(task).map_err(|_| TaskError::PoolFull)?;
-    let task_ref = TaskRef::pooled(posted.slot);
-    match poster {
-        Poster::Participant(place) if band.is_frame() && serves_frame(shared, place) => {
-            let slot = &shared.slots[place];
-            if slot.queues[band.index()].push(task_ref).is_ok() {
-                shared.band_masks[band.index()].insert_owned(place);
-                notify_shelf(shared, shelf, place, true);
-                return Ok(Placed::Queued(posted));
-            }
-            if shared.globals.push(shelf, task_ref).is_ok() {
-                notify_shelf(shared, shelf, place, false);
-                return Ok(Placed::Queued(posted));
-            }
-            if shared.counting() {
-                slot.counters.add(Counter::OverflowInline, 1);
-            }
-            Ok(Placed::RunNow(posted))
-        }
-        _ => {
-            if shared.globals.push(shelf, task_ref).is_err() {
-                drop(shared.pool.take(posted.slot));
-                shared.pool.finish(posted.slot);
-                if let Poster::Participant(place) = poster
-                    && shared.counting()
-                    && let Some(slot) = shared.slots.get(place)
-                {
-                    slot.counters.add(Counter::QueueFullRefused, 1);
-                }
-                return Err(TaskError::QueueFull);
-            }
-            let start = match poster {
-                Poster::Participant(place) => place,
-                Poster::Outside => posted.slot as usize,
-            };
-            notify_shelf(shared, shelf, start, false);
-            Ok(Placed::Queued(posted))
+    match route(
+        shared,
+        TaskRef::pooled(posted.slot),
+        band,
+        shelf,
+        poster,
+        true,
+    ) {
+        Route::Queued => Ok(Placed::Queued(posted)),
+        Route::RunNow => Ok(Placed::RunNow(posted)),
+        Route::Refused => {
+            drop(shared.pool.take(posted.slot));
+            shared.pool.finish(posted.slot);
+            Err(TaskError::QueueFull)
         }
     }
 }
@@ -203,7 +296,8 @@ pub(crate) fn post(
 ///
 /// # Errors
 ///
-/// `task.pool_full`, `task.inbox_full` (no place is kept for a task of fixed payload).
+/// `task.pool_full`, `task.inbox_full` (no place is kept for a task of fixed payload),
+/// `task.bound_thread_gone` (the thread left).
 pub(crate) fn post_to_inbox(
     shared: &Shared,
     place: usize,
@@ -211,21 +305,15 @@ pub(crate) fn post_to_inbox(
     band: Band,
 ) -> Result<Posted, TaskError> {
     let posted = shared.pool.put(task).map_err(|_| TaskError::PoolFull)?;
-    let pushed = shared
-        .slots
-        .get(place)
-        .and_then(|slot| slot.inbox.try_borrow().ok())
-        .is_some_and(|inbox| {
-            inbox.as_ref().is_some_and(|queues| {
-                queues
-                    .get(band.index())
-                    .is_some_and(|queue| queue.push(TaskRef::pooled(posted.slot).to_bits()).is_ok())
-            })
-        });
-    if !pushed {
+    let refused = match push_to_inbox(shared, place, TaskRef::pooled(posted.slot).to_bits(), band) {
+        Inboxed::Pushed => None,
+        Inboxed::Full => Some(TaskError::InboxFull),
+        Inboxed::Gone => Some(TaskError::BoundThreadGone),
+    };
+    if let Some(error) = refused {
         drop(shared.pool.take(posted.slot));
         shared.pool.finish(posted.slot);
-        return Err(TaskError::InboxFull);
+        return Err(error);
     }
     unpark_participant(shared, place);
     Ok(posted)

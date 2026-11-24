@@ -530,8 +530,19 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
     - `reglages-L4` : arrêté avant le code, le design ne disait pas comment une commande
       `setting.*` atteint le registre ; amendement en écriture (`reglages-L4a` tout de suite, un
       lot de `t3dd_command`, puis `reglages-L4b`) ;
-    - en conformité : `ordonnanceur-L3` (graphe ; `ordonnanceur.md` amendements 12 à 19), `core-LT3` ;
-      en relecture : `scene-L3` ; DEC-235 : les lots
+    - `ordonnanceur-L3` (graphes : compilation, liaison, installation, lancement, nœuds
+      exclusifs, jalons et signaux, ports de fin ; une famille de traits d'atomiques ; modèles
+      loom sur le code du moteur) : **fusionné** (`719cc167`) après trois tours, trois
+      relectures ciblées de la course signal / libération / installation, la conformité et ses
+      corrections (`2b0c58f2`, non relues par un tour de plus) ; `ordonnanceur.md` amendements 12
+      à 20 ; corrige aussi `l2_probe` sous forte charge ; à surveiller :
+      `l2_threads::a_keeper_costs_no_wake_for_a_task` a compté 2 réveils au lieu de 1 une fois,
+      sous une charge de 30 à 47, puis 14 passages verts ; `ordonnanceur-L4` part ;
+    - `commandes-L11` (état prêté et catalogue figé, lectures et essais à blanc à S2, commandes
+      préparées ; `commandes.md` amendement 25) : première moitié faite, seconde en écriture
+      après le point 14 ; `reglages-L4a` en écriture ; `reglages-L4b` attend les deux ;
+    - `core-LT3` : conformité corrigée, relecture de ses corrections en cours ;
+      `scene-L3` : corrections du tour 1 (`scene.md` amendement 15) en cours ; DEC-235 : les lots
       de bancs passent après tous les lots du moteur, seuls `ecs-L9` et `frame-L8` avant la porte ;
     - `ordonnanceur-L2` (noyau d'exécution) : **fusionné** (`c11bfd30`) après trois tours et huit
       passages de conformité ; protocole de recherche et de sommeil écrit une fois
