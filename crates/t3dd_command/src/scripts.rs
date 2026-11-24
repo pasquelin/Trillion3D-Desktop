@@ -99,7 +99,11 @@ impl Registry {
     pub fn take_outbound(&self) -> Option<Box<Envelope>> {
         loop {
             let envelope = match self.outbound.pop() {
-                Some(envelope) => envelope,
+                Some(envelope) => {
+                    // A place freed: what node S2 left waiting for one can go on.
+                    self.outbound_room_made();
+                    envelope
+                }
                 // The overflow is read under its lock only when something went there.
                 None if self.overflowed.load(Ordering::Acquire) > 0 => {
                     let envelope = self.overflow.lock().ok()?.pop_front()?;

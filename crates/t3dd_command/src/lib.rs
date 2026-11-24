@@ -165,7 +165,9 @@ pub use record::{
     CallRecordEntry, CallsPage, LineResult, SCRIPT_FORMAT, Script, ScriptCall, ScriptCheckpoint,
     ScriptHeader, ScriptLine, ScriptRun,
 };
-pub use registry::{HostFacts, OutboundWaker, Registry, RegistryBuilder, ShippedOutput};
+pub use registry::{
+    HostFacts, OutboundWaker, Registry, RegistryBuilder, ServiceWaker, ShippedOutput,
+};
 pub use schema::{
     SCHEMA_DIALECT, SchemaStyle, envelope_schema, nested_schema, schema_of,
     unclassified_text_fields,

@@ -10,7 +10,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 use t3dd_base::{HostKind, HostProfile, KnownModule, MonotonicClock, SessionSeed, TrackId};
-use t3dd_collections::{BoundedQueue, ContentHash, FastMap, FastSet};
+use t3dd_collections::{BoundedQueue, ContentHash, FastMap, FastSet, SequencedRing};
 
 use crate::catalog::{self, Catalog, CatalogEntry};
 use crate::codes;
@@ -28,6 +28,7 @@ use crate::grammar::{
 use crate::jobs::{BackgroundRunner, JobTable};
 use crate::persist::{MemoryStorage, StorageBackend};
 use crate::play::{PlayLimits, PublishedPlayers, TimeBase, TimeBaseName};
+use crate::record::CallRecordEntry;
 use crate::search::SearchIndex;
 use crate::settings::{CommandSettingsChanged, CommandSettingsValues, LiveSettings};
 
@@ -199,19 +200,36 @@ pub struct Registry {
     pub(crate) tracks: TrackSlots<TrackInbound>,
     pub(crate) outbound: BoundedQueue<Box<Envelope>>,
     pub(crate) global_queue: BoundedQueue<Box<Envelope>>,
-    /// The prepared commands that wait, in their order of arrival: for what a job holds
-    /// (`Prepared::Later`), prepared again once an end applied at node S2 gave back what a
-    /// preparation took (before the next prepared command of the pass, or at its end); or,
-    /// prepared already, for room in the outbound queue for the `pending` their job starts
-    /// with (`start_held`), started again at the next pass. Read by node S2 only; bounded by
-    /// the capacity of the global queue. They make no lot run.
+    /// The prepared commands that wait for what a job holds (`Prepared::Later`), in their
+    /// order of arrival: prepared again once an end applied at node S2 gave back what a
+    /// preparation took (before the next prepared command of the pass, or at its end). Read
+    /// by node S2 only; bounded by the capacity of the global queue. They make no lot run.
     pub(crate) later: BoundedQueue<Box<Envelope>>,
-    /// A prepared job waits in `later` for room in the outbound queue: node S2 starts it
-    /// again at its next pass. Written and read by node S2 only.
-    pub(crate) start_held: core::sync::atomic::AtomicBool,
+    /// The prepared jobs readied whose `pending` waits for room in the outbound queue, in
+    /// their order, each kept whole (its place, its job's envelope, what its preparation
+    /// handed on): spawned by node S2 once the queue has room. A place per job of the table:
+    /// each holds one.
+    pub(crate) held_starts: BoundedQueue<crate::jobs::HeldStart>,
     /// The ends of global jobs applied in several slices, going on at the next pass of node
     /// S2: a place per job of the table, so that one is never lost to a full global queue.
     pub(crate) poses: BoundedQueue<Box<Envelope>>,
+    /// Node S2 left something that waits for room in the outbound queue (a start held, an
+    /// envelope in its waiting table): written at the end of each of its passes, read by the
+    /// entry point when it takes an envelope.
+    pub(crate) room_wanted: AtomicBool,
+    /// Room was made for what waits for it: node S2 has work. Raised by the entry point,
+    /// lowered at the start of a pass of node S2.
+    pub(crate) room_made: AtomicBool,
+    /// The preparations due again, not played before the deadline of the last pass: played
+    /// at the next.
+    pub(crate) retry_carried: AtomicBool,
+    /// What wakes the conductor when global work comes (`set_service_waker`): none by
+    /// default.
+    pub(crate) service_waker: OnceLock<Box<dyn ServiceWaker>>,
+    /// The reader of the record of the global commands, set when its ring is opened
+    /// (`open_global_record`); read by the commands of the session, never by a frame.
+    pub(crate) global_record:
+        std::sync::Mutex<Option<t3dd_collections::RingReader<crate::record::CallRecordEntry>>>,
     /// The envelopes delivered off the frame while the outbound queue was full: read after
     /// it, never lost.
     pub(crate) overflow: std::sync::Mutex<std::collections::VecDeque<Box<Envelope>>>,
@@ -259,6 +277,14 @@ pub struct Registry {
 /// the entry point with the form kept (§3.1.1); lock-free, never allocates.
 pub trait OutboundWaker: Send + Sync {
     /// Wakes the endpoint.
+    fn wake(&self);
+}
+
+/// What the registry calls to tell the conductor that global work waits for node S2: an end
+/// of a job entered the global queue, or room was made for what waits for it. Installed by
+/// the frame; lock-free, never allocates.
+pub trait ServiceWaker: Send + Sync {
+    /// Wakes the conductor.
     fn wake(&self);
 }
 
@@ -561,7 +587,12 @@ impl RegistryBuilder {
             outbound: BoundedQueue::new(outbound_capacity),
             global_queue: BoundedQueue::new(capacity(self.settings.inbound_capacity)),
             later: BoundedQueue::new(capacity(self.settings.inbound_capacity)),
-            start_held: core::sync::atomic::AtomicBool::new(false),
+            held_starts: BoundedQueue::new(capacity(job_slots)),
+            room_wanted: AtomicBool::new(false),
+            room_made: AtomicBool::new(false),
+            retry_carried: AtomicBool::new(false),
+            service_waker: OnceLock::new(),
+            global_record: std::sync::Mutex::new(None),
             poses: BoundedQueue::new(capacity(job_slots)),
             sleepers: BoundedQueue::new(capacity(self.settings.job_max_running)),
             refused: BoundedQueue::new(capacity(self.settings.job_max_running)),
@@ -1175,6 +1206,59 @@ impl Registry {
         if let Some(waker) = self.waker.get() {
             waker.wake();
         }
+    }
+
+    /// Installs what wakes the conductor when global work comes for node S2; once, `false`
+    /// after.
+    pub fn set_service_waker(&self, waker: Box<dyn ServiceWaker>) -> bool {
+        self.service_waker.set(waker).is_ok()
+    }
+
+    /// Wakes the conductor, when the frame installed its waker: global work came.
+    pub(crate) fn wake_service(&self) {
+        if let Some(waker) = self.service_waker.get() {
+            waker.wake();
+        }
+    }
+
+    /// Whether global work waits for node S2, for the conductor's look at the service of the
+    /// main track: commands or ends of jobs in the global queue, ends applied in several
+    /// slices going on, preparations due again past the last deadline, a start held whose
+    /// `pending` now finds room, or room made for what waits for it. A few atomic reads, no
+    /// lock. A command that waits for what a job holds (`Prepared::Later`) is no work.
+    pub fn global_work(&self) -> bool {
+        !self.global_queue.is_empty()
+            || !self.poses.is_empty()
+            || self.retry_carried.load(Ordering::Acquire)
+            || self.room_made.load(Ordering::Acquire)
+            || (!self.held_starts.is_empty() && !self.outbound.is_full())
+    }
+
+    /// The entry point took an envelope from the outbound queue: when node S2 left something
+    /// that waits for room there, node S2 has work, and the conductor is woken, once until
+    /// node S2 runs.
+    pub(crate) fn outbound_room_made(&self) {
+        // Against the end of a pass of node S2, which writes `room_wanted` then reads the
+        // room: one of the two sees the other.
+        core::sync::atomic::fence(Ordering::SeqCst);
+        if self.room_wanted.load(Ordering::Relaxed) && !self.room_made.swap(true, Ordering::AcqRel)
+        {
+            self.wake_service();
+        }
+    }
+
+    /// Opens the ring of the record of the global commands, `session.calls_capacity` places,
+    /// and keeps its reader for the commands of the session that read the record (as for the
+    /// ring of a track): the frame takes it once, at its start, and lends it to node S2 by
+    /// `GlobalInput::record`. Opened again, the reader follows the new ring.
+    pub fn open_global_record(&self) -> SequencedRing<CallRecordEntry> {
+        let record = SequencedRing::new(capacity(LiveSettings::get(
+            &self.live.session_calls_capacity,
+        )));
+        if let Ok(mut reader) = self.global_record.lock() {
+            *reader = Some(record.reader());
+        }
+        record
     }
 
     /// An error of a command that needs a runner of jobs and has none.

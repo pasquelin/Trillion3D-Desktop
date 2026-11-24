@@ -403,36 +403,61 @@ impl Registry {
     /// `limit`, read in place; the number to read after next time, and the calls the ring
     /// lost before they were read.
     pub fn calls_page(&self, track: TrackId, after: u64, limit: usize) -> CallsPage {
-        let mut page = CallsPage {
+        let Some(inbound) = self.tracks.get(usize::from(track.to_raw())) else {
+            return CallsPage::empty(after);
+        };
+        page_of(&inbound.record, after, limit)
+    }
+
+    /// The global commands applied at node S2, in their order, after the number `after` in
+    /// the global record, at most `limit`, read in place, as `calls_page` reads a track.
+    /// Empty until the frame opened the ring (`open_global_record`).
+    pub fn global_calls_page(&self, after: u64, limit: usize) -> CallsPage {
+        page_of(&self.global_record, after, limit)
+    }
+}
+
+impl CallsPage {
+    /// Nothing read: the next read starts after `after`.
+    fn empty(after: u64) -> Self {
+        Self {
             calls: Vec::new(),
             next: after,
             missed: 0,
-        };
-        let Some(inbound) = self.tracks.get(usize::from(track.to_raw())) else {
-            return page;
-        };
-        let Ok(reader) = inbound.record.lock() else {
-            return page;
-        };
-        let Some(reader) = reader.as_ref() else {
-            return page;
-        };
-        // `next` is the number of the last call given: the call the read stopped on is the
-        // first of the next page, never skipped.
-        let mut next = after;
-        let read = reader.read_after_while(after, |sequence, record| {
-            if page.calls.len() >= limit {
-                return core::ops::ControlFlow::Break(());
-            }
-            page.calls.push(record);
-            next = sequence;
-            core::ops::ControlFlow::Continue(())
-        });
-        page.next = next;
-        page.missed = read.missed;
-        page
+        }
     }
+}
 
+/// Reads a ring of the record through its reader, after `after`, at most `limit` calls.
+fn page_of(
+    reader: &std::sync::Mutex<Option<t3dd_collections::RingReader<CallRecordEntry>>>,
+    after: u64,
+    limit: usize,
+) -> CallsPage {
+    let mut page = CallsPage::empty(after);
+    let Ok(reader) = reader.lock() else {
+        return page;
+    };
+    let Some(reader) = reader.as_ref() else {
+        return page;
+    };
+    // `next` is the number of the last call given: the call the read stopped on is the first
+    // of the next page, never skipped.
+    let mut next = after;
+    let read = reader.read_after_while(after, |sequence, record| {
+        if page.calls.len() >= limit {
+            return core::ops::ControlFlow::Break(());
+        }
+        page.calls.push(record);
+        next = sequence;
+        core::ops::ControlFlow::Continue(())
+    });
+    page.next = next;
+    page.missed = read.missed;
+    page
+}
+
+impl Registry {
     /// Exports the calls of `source` on `track` as a script, with their arguments from the
     /// journal of the source; arguments lost to the turning of the journal are said, and so
     /// are the calls the ring of the record lost (the number given with the script).

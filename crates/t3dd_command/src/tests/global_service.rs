@@ -151,6 +151,7 @@ fn service_lot(
     main: &mut Track,
     lent: &mut TestWorld,
     waiting: &mut VecDeque<Box<Envelope>>,
+    record: &mut t3dd_collections::SequencedRing<crate::record::CallRecordEntry>,
 ) -> BoundaryReport {
     main.step(registry);
     crate::boundary::apply_global_writes(
@@ -161,6 +162,8 @@ fn service_lot(
             tick: TickIndex(main.tick),
             waiting,
             ids: &mut main.commands.ids,
+            record,
+            deadline: t3dd_base::Nanos(u64::MAX),
         },
     )
 }
@@ -264,6 +267,8 @@ fn global_observe_runs_at_service_with_lent_state() -> Outcome {
             tick: TickIndex(main.tick),
             waiting: &mut waiting,
             ids: &mut main.commands.ids,
+            record: &mut registry.open_global_record(),
+            deadline: t3dd_base::Nanos(u64::MAX),
         },
     );
     assert_eq!(report.applied, 1);
@@ -293,7 +298,13 @@ fn global_dry_run_planned_at_service() -> Outcome {
         CallRequest::json("gi.set", "{\"value\":9}").dry_run(),
     ))?;
     let last = queued(registry.call(&mut source, CallRequest::json("gi.set", "{\"value\":6}")))?;
-    let report = service_lot(&registry, &mut main, &mut lent, &mut waiting);
+    let report = service_lot(
+        &registry,
+        &mut main,
+        &mut lent,
+        &mut waiting,
+        &mut registry.open_global_record(),
+    );
     assert_eq!(report.applied, 3);
     let out = drain(&registry);
     let plan = answer_of(&out, dry)?;
@@ -339,7 +350,13 @@ fn global_order_kept_across_classes() -> Outcome {
         call("gi.set", "{\"value\":3}")?,
         call("gi.get", "{}")?,
     ];
-    let report = service_lot(&registry, &mut main, &mut lent, &mut waiting);
+    let report = service_lot(
+        &registry,
+        &mut main,
+        &mut lent,
+        &mut waiting,
+        &mut registry.open_global_record(),
+    );
     assert_eq!(report.applied, 6);
     let out = drain(&registry);
     let reads: Vec<Option<i64>> = [order[1], order[3], order[5]]
@@ -675,6 +692,8 @@ struct Prepared3 {
     lent: TestWorld,
     waiting: VecDeque<Box<Envelope>>,
     source: CallSource,
+    /// The record of the global commands, opened once.
+    record: t3dd_collections::SequencedRing<crate::record::CallRecordEntry>,
 }
 
 impl Prepared3 {
@@ -710,7 +729,9 @@ impl Prepared3 {
         }));
         let mut source = interface();
         source.set_grants(crate::endpoint::Grants::interface().grant_all());
+        let record = registry.open_global_record();
         Ok(Self {
+            record,
             registry,
             runner,
             storage,
@@ -740,6 +761,7 @@ impl Prepared3 {
             &mut self.main,
             &mut self.lent,
             &mut self.waiting,
+            &mut self.record,
         )
     }
 
@@ -1505,7 +1527,7 @@ fn second_pending_goes_out_before_the_final_answer() -> Outcome {
     }
     // `pending` with its job, then the final answer: never the other way round.
     assert_eq!(answers, [(Status::Pending, true), (Status::Done, true)]);
-    assert!(host.registry.later.is_empty());
+    assert!(host.registry.later.is_empty() && host.registry.held_starts.is_empty());
     Ok(())
 }
 
@@ -1535,7 +1557,7 @@ fn prepared_job_starts_once_its_pending_is_out() -> Outcome {
     host.lot();
     // Its job waits for room for its `pending`, with what its preparation handed on.
     assert_eq!(host.jobs(), 0);
-    assert_eq!(host.registry.later.len(), 1);
+    assert_eq!(host.registry.held_starts.len(), 1);
     assert_eq!(
         WITNESSES_DROPPED_HELD.load(core::sync::atomic::Ordering::SeqCst),
         0
@@ -1616,5 +1638,370 @@ fn unknown_command_in_the_global_queue_is_answered() -> Outcome {
     host.lot();
     let out = drain(&host.registry);
     assert_eq!(answer_of(&out, call)?.error_code(), Some(codes::INTERNAL));
+    Ok(())
+}
+
+/// The one place of the outbound queue, taken.
+fn fill_the_place_out(host: &Prepared3) -> Outcome {
+    let filler = Box::new(Envelope::new(
+        crate::ids::InvocationId::NONE,
+        MAIN,
+        crate::ids::CallOrigin::Local,
+        crate::ids::Author::FIRST_PERSON,
+    ));
+    host.registry
+        .outbound
+        .push(filler)
+        .map_err(|_| "a place out")?;
+    Ok(())
+}
+
+/// The conductor of test: it runs the service lot only when the registry says global work
+/// waits, as `frame-L3` does; whether it ran.
+fn conduct(host: &mut Prepared3) -> bool {
+    if !host.registry.global_work() {
+        return false;
+    }
+    host.lot();
+    true
+}
+
+/// A waker of the conductor that counts its wakes.
+struct CountingWaker(std::sync::Arc<core::sync::atomic::AtomicUsize>);
+
+impl crate::registry::ServiceWaker for CountingWaker {
+    fn wake(&self) {
+        self.0.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Installs a counting waker of the conductor on `host`: the count of its wakes.
+fn count_service_wakes(host: &Prepared3) -> std::sync::Arc<core::sync::atomic::AtomicUsize> {
+    let wakes = std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
+    host.registry
+        .set_service_waker(Box::new(CountingWaker(std::sync::Arc::clone(&wakes))));
+    wakes
+}
+
+/// How many times the conductor was woken.
+fn wakes_of(wakes: &core::sync::atomic::AtomicUsize) -> usize {
+    wakes.load(core::sync::atomic::Ordering::SeqCst)
+}
+
+#[test]
+fn prepared_job_is_known_before_its_number_is_given() -> Outcome {
+    let mut host = Prepared3::new()?;
+    let call = queued(
+        host.registry
+            .call(&mut host.source, CallRequest::json("gi.save_as", "{}")),
+    )?;
+    // The boundary of the main track hands it to S2; S2 readies its job.
+    host.main.step(&host.registry);
+    let mut envelope = host.registry.global_queue.pop().ok_or("the call at S2")?;
+    assert_eq!(envelope.invocation, call);
+    let ready = host
+        .registry
+        .ready_prepared(&mut envelope, &GI_KEEP)
+        .ok_or("readied")?;
+    // Readied, before its number is given to a wait or a `pending` goes out: `job.status`
+    // and `job.wait` know it.
+    let job = envelope.job.ok_or("its number")?;
+    assert_eq!(
+        host.registry.job_info(job).map(|info| info.state),
+        Some(JobState::Running)
+    );
+    assert_eq!(host.registry.job_report(job).state, "running");
+    assert!(host.registry.launch_prepared(ready).is_ok());
+    Ok(())
+}
+
+#[test]
+fn deadline_of_a_follower_names_a_job_it_knows() -> Outcome {
+    let mut host = Prepared3::new()?;
+    let request = CallRequest::json("gi.save_as", "{}").wait(1);
+    let call = queued(host.registry.call(&mut host.source, request))?;
+    host.lot();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let answered = host.registry.service_waits(&mut host.source);
+    let job = answer_of(&answered, call)?.job.ok_or("the job, told")?;
+    assert_eq!(
+        host.registry.job_info(job).map(|info| info.state),
+        Some(JobState::Running)
+    );
+    Ok(())
+}
+
+#[test]
+fn pass_with_a_start_held_allocates_nothing() -> Outcome {
+    let mut host = host_with_one_place_out(&WITNESSES_UNCOUNTED)?;
+    fill_the_place_out(&host)?;
+    let ticket = host
+        .registry
+        .call(&mut host.source, CallRequest::json("gi.save_as", "{}"));
+    let call = queued(ticket)?;
+    host.lot();
+    assert_eq!(host.registry.held_starts.len(), 1);
+    // The outbound queue stays full: each pass reads its room and makes nothing again.
+    host.lot();
+    for round in 0..8 {
+        let counted = allocation_counter::measure(|| {
+            host.lot();
+        })
+        .count_total;
+        assert_eq!(counted, 0, "round {round}");
+    }
+    assert_eq!(host.registry.held_starts.len(), 1);
+    // Then, room made, its `pending` goes out and its job runs.
+    drain(&host.registry);
+    host.lot();
+    host.runner.run_once(&host.registry);
+    let answers = answers_of(&drain(&host.registry), call);
+    assert_eq!(answers, [(Status::Pending, true), (Status::Done, true)]);
+    Ok(())
+}
+
+#[test]
+fn room_made_brings_the_service_lot_for_a_start_held() -> Outcome {
+    let mut host = host_with_one_place_out(&WITNESSES_UNCOUNTED)?;
+    let wakes = count_service_wakes(&host);
+    fill_the_place_out(&host)?;
+    let ticket = host
+        .registry
+        .call(&mut host.source, CallRequest::json("gi.save_as", "{}"));
+    let call = queued(ticket)?;
+    // The boundary of the main track hands the call to S2: its job waits for room.
+    host.lot();
+    assert_eq!(host.registry.held_starts.len(), 1);
+    // The queue full, nothing to do: no lot, no wake.
+    assert!(!conduct(&mut host));
+    assert_eq!(wakes_of(&wakes), 0);
+    // The reader takes an envelope: the conductor is woken, once, and runs the lot.
+    host.registry.take_outbound().ok_or("the filler")?;
+    assert_eq!(wakes_of(&wakes), 1);
+    assert!(conduct(&mut host));
+    let mut answers = answers_of(&drain(&host.registry), call);
+    host.runner.run_once(&host.registry);
+    answers.extend(answers_of(&drain(&host.registry), call));
+    assert_eq!(answers, [(Status::Pending, true), (Status::Done, true)]);
+    assert!(!conduct(&mut host));
+    Ok(())
+}
+
+#[test]
+fn end_in_slices_brings_the_service_lot_until_it_is_over() -> Outcome {
+    let mut host = Prepared3::new()?;
+    let wakes = count_service_wakes(&host);
+    let call = host.save(SLICED, false)?;
+    host.lot();
+    assert_eq!(
+        answer_of(&drain(&host.registry), call)?.status,
+        Status::Pending
+    );
+    assert!(!conduct(&mut host));
+    // The job ends: its end enters the global queue, and the conductor is woken.
+    host.runner.run_once(&host.registry);
+    assert_eq!(wakes_of(&wakes), 1);
+    // No lot run by hand: the conductor runs one for the end, its first slice.
+    assert!(conduct(&mut host));
+    // What the first slice put in the global queue taken away: the slice that goes on is
+    // work by itself.
+    while host.registry.global_queue.pop().is_some() {}
+    assert!(conduct(&mut host));
+    assert!(!conduct(&mut host));
+    let done = answer_of(&drain(&host.registry), call)?.status;
+    assert_eq!(done, Status::Done);
+    assert_eq!(host.slot()?.0, Some(7));
+    Ok(())
+}
+
+#[test]
+fn global_work_says_only_what_node_s2_can_do() -> Outcome {
+    let mut host = Prepared3::new()?;
+    assert!(!host.registry.global_work());
+    // A command waiting for what a job holds is no work.
+    host.save(1, false)?;
+    host.save(2, false)?;
+    host.lot();
+    assert_eq!(host.registry.later.len(), 1);
+    assert!(!host.registry.global_work());
+    // A call handed to S2 by the boundary is.
+    host.save(0, false)?;
+    host.main.step(&host.registry);
+    assert!(host.registry.global_work());
+    host.lot();
+    assert!(!host.registry.global_work());
+    // An end of a job entered the global queue is.
+    host.runner.run_once(&host.registry);
+    assert!(host.registry.global_work());
+    Ok(())
+}
+
+#[test]
+fn global_calls_written_once_to_the_global_record() -> Outcome {
+    let mut host = Prepared3::new()?;
+    let answered = host.save(0, false)?;
+    let started = host.save(5, false)?;
+    host.lot();
+    host.runner.run_once(&host.registry);
+    host.lot();
+    let page = host.registry.global_calls_page(0, usize::MAX);
+    let calls: Vec<_> = page
+        .calls
+        .iter()
+        .map(|call| (call.invocation(), call.rank))
+        .collect();
+    // One entry per call, the prepared one at its start, not again at its end; each with
+    // its rank in its pass.
+    assert_eq!(calls, [(answered, 0), (started, 1)]);
+    assert_eq!(page.missed, 0);
+    // A track's record keeps none of them.
+    assert!(host.registry.calls(MAIN).is_empty());
+    Ok(())
+}
+
+#[test]
+fn past_the_deadline_node_s2_leaves_the_calls_for_the_next_pass() -> Outcome {
+    let mut host = Prepared3::new()?;
+    let calls = [
+        host.save(0, false)?,
+        host.save(0, false)?,
+        host.save(0, false)?,
+    ];
+    host.main.step(&host.registry);
+    let report = crate::boundary::apply_global_writes(
+        &host.registry,
+        crate::boundary::GlobalInput {
+            lent: &mut host.lent,
+            steps: &mut host.main.history,
+            tick: TickIndex(host.main.tick),
+            waiting: &mut host.waiting,
+            ids: &mut host.main.commands.ids,
+            record: &mut host.record,
+            deadline: t3dd_base::Nanos(0),
+        },
+    );
+    // Nothing begun, nothing lost: the three wait at the head of the queue.
+    assert_eq!((report.applied, report.deferred_by_budget), (0, 3));
+    assert_eq!(host.registry.global_queue.len(), 3);
+    assert!(drain(&host.registry).is_empty());
+    assert!(host.registry.global_work());
+    host.lot();
+    let out = drain(&host.registry);
+    let order: Vec<_> = out.iter().map(|envelope| envelope.invocation).collect();
+    assert_eq!(order, calls);
+    Ok(())
+}
+
+#[test]
+fn subscribers_read_by_the_identity_of_a_topic() -> Outcome {
+    let host = Prepared3::new()?;
+    let applied = host
+        .registry
+        .topic("command.applied")
+        .ok_or("command.applied")?;
+    assert_eq!(host.registry.subscribers(applied), 0);
+    host.registry
+        .subscribe(crate::ids::SourceId::live(1), &[applied])
+        .ok_or("subscribed")?;
+    assert_eq!(host.registry.subscribers(applied), 1);
+    assert_eq!(
+        host.registry.subscribers(crate::events::TopicId(u16::MAX)),
+        0
+    );
+    Ok(())
+}
+
+/// The states handed on by `gi.save_as` in the hosts of tests that do not count them.
+static WITNESSES_UNCOUNTED: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
+
+/// A runner of jobs that takes none.
+struct RefusingRunner;
+
+impl crate::jobs::BackgroundRunner for RefusingRunner {
+    fn spawn(&self, task: crate::jobs::JobTask) -> Result<(), Box<crate::jobs::SpawnRefused>> {
+        Err(Box::new(crate::jobs::SpawnRefused {
+            task,
+            error: CommandError::new(
+                codes::BUSY,
+                t3dd_base::message!("the runner of test takes no job"),
+            ),
+        }))
+    }
+}
+
+/// How many states handed on by `gi.save_as` were dropped, in the hosts whose runner takes
+/// no job.
+static WITNESSES_DROPPED_REFUSED: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
+
+#[test]
+fn runner_refusal_after_the_pending_ends_the_call() -> Outcome {
+    let mut host = Prepared3::with(
+        &settings_with(|values| values.job_max_running = 1),
+        false,
+        &WITNESSES_DROPPED_REFUSED,
+    )?;
+    host.registry.set_runner(Box::new(RefusingRunner));
+    // Its `pending` is out when the runner refuses: then its end applied, failed.
+    let call = host.save(5, false)?;
+    host.lot();
+    let answers = answers_of(&drain(&host.registry), call);
+    assert_eq!(answers, [(Status::Pending, true), (Status::Failed, false)]);
+    // The tool is back, the end saw the failure, the place is free.
+    assert_eq!(host.slot()?, (Some(7), vec![(5, JobState::Failed, false)]));
+    let place = host.registry.reserve_job().map_err(|_| "a place")?;
+    host.registry.free_reserved_place(place);
+    // A caller that follows the job hears the failure alone, and the state handed on is
+    // let go once.
+    let before = WITNESSES_DROPPED_REFUSED.load(core::sync::atomic::Ordering::SeqCst);
+    let request = CallRequest::json("gi.save_as", "{}").wait(60_000);
+    let followed = queued(host.registry.call(&mut host.source, request))?;
+    host.lot();
+    let answers = answers_of(&drain(&host.registry), followed);
+    assert_eq!(answers, [(Status::Failed, false)]);
+    assert!(host.registry.service_waits(&mut host.source).is_empty());
+    assert!(host.source.waits.is_empty());
+    assert_eq!(
+        WITNESSES_DROPPED_REFUSED.load(core::sync::atomic::Ordering::SeqCst),
+        before + 1
+    );
+    let place = host.registry.reserve_job().map_err(|_| "a place")?;
+    host.registry.free_reserved_place(place);
+    Ok(())
+}
+
+#[test]
+fn start_held_keeps_its_one_place_and_gives_it_back() -> Outcome {
+    let mut host = Prepared3::with(
+        &settings_with(|values| {
+            values.outbound_capacity = 1;
+            values.job_max_running = 1;
+        }),
+        true,
+        &WITNESSES_UNCOUNTED,
+    )?;
+    fill_the_place_out(&host)?;
+    let first = queued(
+        host.registry
+            .call(&mut host.source, CallRequest::json("gi.save_as", "{}")),
+    )?;
+    host.lot();
+    // Held, its place counts: no other job starts meanwhile.
+    assert_eq!(host.registry.held_starts.len(), 1);
+    assert!(host.registry.reserve_job().is_err());
+    host.registry.take_outbound().ok_or("the filler")?;
+    assert!(conduct(&mut host));
+    host.runner.run_once(&host.registry);
+    let answers = answers_of(&drain(&host.registry), first);
+    assert_eq!(answers, [(Status::Pending, true), (Status::Done, true)]);
+    // Over, its one place is free: the next call starts its job.
+    let second = queued(
+        host.registry
+            .call(&mut host.source, CallRequest::json("gi.save_as", "{}")),
+    )?;
+    host.lot();
+    let pending = answers_of(&drain(&host.registry), second);
+    assert_eq!(pending, [(Status::Pending, true)]);
     Ok(())
 }
