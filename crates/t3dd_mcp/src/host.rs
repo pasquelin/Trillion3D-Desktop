@@ -16,19 +16,20 @@
 ///
 /// A connection of the host belongs to the server that holds this host: its scopes are those
 /// of the settings `mcp.grants` and `mcp.confirm_classes`, applied by the host, never by the
-/// surface.
-pub trait McpHost: Send {
+/// surface. The server may call it from several threads at once: a `job.wait` is served out
+/// of the reading loop, beside the other calls.
+pub trait McpHost: Send + Sync {
     /// The generation of the catalogue the host serves: a change says the catalogue was frozen
     /// again (a hot reload, a provider added). Cheap: read at each request.
-    fn generation(&mut self) -> u64;
+    fn generation(&self) -> u64;
 
     /// The whole catalogue `t3dd.catalog.v1` of the current generation, as JSON. Read once per
     /// generation.
-    fn catalog(&mut self) -> Vec<u8>;
+    fn catalog(&self) -> Vec<u8>;
 
     /// One call through the gate: the envelope `t3dd.result.v1` it answers, as JSON. Never
     /// fails: a broken link to the host is an envelope too (`link.interrupted`).
-    fn call(&mut self, call: &HostCall<'_>) -> Vec<u8>;
+    fn call(&self, call: &HostCall<'_>) -> Vec<u8>;
 }
 
 /// One call of a command, as the surface hands it to the gate.

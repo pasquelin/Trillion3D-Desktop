@@ -216,15 +216,15 @@ impl RegistryHost {
 }
 
 impl McpHost for RegistryHost {
-    fn generation(&mut self) -> u64 {
+    fn generation(&self) -> u64 {
         self.held().registry.generation()
     }
 
-    fn catalog(&mut self) -> Vec<u8> {
+    fn catalog(&self) -> Vec<u8> {
         self.held().registry.catalog().full.clone()
     }
 
-    fn call(&mut self, call: &HostCall<'_>) -> Vec<u8> {
+    fn call(&self, call: &HostCall<'_>) -> Vec<u8> {
         let mut held = self.held();
         let Held {
             registry,
@@ -441,6 +441,64 @@ pub fn every_tool(
                 drop(client_in);
                 serving.await??;
                 Ok(tools)
+            })
+        }
+    }
+}
+
+/// Every answer `server` writes to `messages`, sent all at once, in the order they come: a
+/// later request may be answered before an earlier one that waits.
+pub fn session_unwaited(
+    served: Served,
+    server: McpServer,
+    messages: &[Value],
+) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+    let requests = messages.iter().filter(|m| m.get("id").is_some()).count();
+    let mut input = Vec::new();
+    for message in messages {
+        input.extend(format!("{message}\n").into_bytes());
+    }
+    let answers = |written: Vec<Value>| -> Vec<Value> {
+        written
+            .into_iter()
+            .filter(|line| line.get("id").is_some())
+            .collect()
+    };
+    match served {
+        Served::PlanB => {
+            let mut server = server;
+            let mut written = Vec::new();
+            t3dd_mcp::serve_lines(&mut server, &mut input.as_slice(), &mut written)?;
+            Ok(answers(lines_of(&written)?))
+        }
+        Served::Rmcp => {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            runtime.block_on(async move {
+                use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+                let (mut client_in, server_in) = tokio::io::duplex(PIPE);
+                let (server_out, client_out) = tokio::io::duplex(PIPE);
+                let serving = tokio::spawn(t3dd_mcp::serve_rmcp(
+                    server,
+                    Box::new(server_in),
+                    Box::new(server_out),
+                ));
+                client_in.write_all(&input).await?;
+                client_in.flush().await?;
+                let mut lines = BufReader::new(client_out).lines();
+                let mut got = Vec::new();
+                while got.len() < requests {
+                    let line = lines.next_line().await?.ok_or("an answer")?;
+                    let value: Value = serde_json::from_str(&line)?;
+                    if value.get("id").is_some() {
+                        got.push(value);
+                    }
+                }
+                client_in.shutdown().await?;
+                drop(client_in);
+                serving.await??;
+                Ok(got)
             })
         }
     }

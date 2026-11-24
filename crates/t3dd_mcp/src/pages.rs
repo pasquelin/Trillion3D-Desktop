@@ -46,7 +46,11 @@ impl Catalogue {
         for command in commands {
             let name = command["name"].as_str().unwrap_or_default().to_owned();
             if exposed(&name, settings) {
-                tools.push(tool_of(&command, settings.grants()));
+                // The pinned tools of the mode `search` carry no `outputSchema` (amendment 26 of
+                // docs/design/commandes.md): the initial call stays under 8 KiB;
+                // `command.describe` gives the schema of a tool found by the search.
+                let output = settings.exposure() != Exposure::Search;
+                tools.push(tool_of(&command, settings.grants(), output));
             }
             views.push(CommandView {
                 name,
@@ -121,10 +125,10 @@ fn access(effect: Option<Effect>, admin: bool, grants: Grants) -> &'static str {
     }
 }
 
-/// The tool of `command`: its name, title and description, the schema of its arguments and
-/// that of the whole envelope (so that `structuredContent` conforms to it, even on failure),
-/// and the hints of its class, every one set.
-pub(crate) fn tool_of(command: &Value, grants: Grants) -> Value {
+/// The tool of `command`: its name, title and description, the schema of its arguments,
+/// with `output` that of the whole envelope (so that `structuredContent` conforms to it, even
+/// on failure), and the hints of its class, every one set.
+pub(crate) fn tool_of(command: &Value, grants: Grants, output: bool) -> Value {
     let effect_name = command["effect"].as_str().unwrap_or_default();
     let effect = effect_named(effect_name);
     let mut description = String::new();
@@ -144,14 +148,17 @@ pub(crate) fn tool_of(command: &Value, grants: Grants) -> Value {
         _ => Map::new(),
     };
     annotations.insert("title".to_owned(), command["title"].clone());
-    json!({
+    let mut tool = json!({
         "name": command["name"],
         "title": command["title"],
         "description": description,
         "inputSchema": command["input_schema"],
-        "outputSchema": envelope_schema(command["result_schema"].clone()),
         "annotations": annotations,
-    })
+    });
+    if output {
+        tool["outputSchema"] = envelope_schema(command["result_schema"].clone());
+    }
+    tool
 }
 
 /// The pages of `tools`: `mcp.list_page_size` tools each, in their order, the last without

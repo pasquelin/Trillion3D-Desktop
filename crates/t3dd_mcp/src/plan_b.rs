@@ -4,14 +4,14 @@
 //! server on `rmcp`: the pages, the tools, the results.
 
 use std::io::{self, BufRead, Write};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 
 use serde_json::{Value, json};
 
 use crate::server::{
     HEADER_MISMATCH, INVALID_REQUEST, LIST_CHANGED, LIST_TAIL, METHOD_NOT_FOUND, McpServer,
-    PARSE_ERROR, RpcError, answer, answer_error, list_body, list_head, progress_notification,
-    request_revision,
+    PARSE_ERROR, PreparedCall, RpcError, ToolOutcome, WaitSlot, answer, answer_error, list_body,
+    list_head, perform, progress_notification, request_revision,
 };
 
 /// One message the server writes: bytes already made, or the answer of `tools/list` whose
@@ -57,6 +57,20 @@ impl Line {
     }
 }
 
+/// A `job.wait` handed out of the reading loop: its call and its place.
+pub(crate) struct Deferred {
+    call: PreparedCall,
+    slot: WaitSlot,
+}
+
+/// What one message left for the loop that read it: the waits to serve out of it, and the
+/// requests the client cancelled.
+#[derive(Default)]
+pub(crate) struct Left {
+    handed: Vec<Deferred>,
+    cancelled: Vec<Value>,
+}
+
 /// The answer of `tools/list` to `id`, and the notification of a changed list before it.
 pub(crate) fn tools_list(
     server: &mut McpServer,
@@ -81,16 +95,16 @@ pub(crate) fn tools_list(
     });
 }
 
-/// The answer of `tools/call` to `id`, and the notifications before it.
-fn tools_call(server: &mut McpServer, id: &Value, params: &Value, lines: &mut Vec<Line>) {
-    let answered = request_revision(params).and_then(|latest| {
-        if server.refresh()? {
-            lines.push(Line::Bytes(LIST_CHANGED.to_vec()));
-        }
-        Ok((server.call_tool(params)?, latest))
-    });
-    match answered {
-        Ok((tool, latest)) => {
+/// The messages of the outcome of a call to `id`: the notification of progress, then the
+/// answer.
+fn outcome_lines(
+    id: &Value,
+    outcome: Result<ToolOutcome, RpcError>,
+    latest: bool,
+    lines: &mut Vec<Line>,
+) {
+    match outcome {
+        Ok(ToolOutcome::Answer(tool)) => {
             lines.extend(progress_notification(&tool).map(Line::Bytes));
             let mut result = tool.to_result();
             if latest {
@@ -98,12 +112,48 @@ fn tools_call(server: &mut McpServer, id: &Value, params: &Value, lines: &mut Ve
             }
             lines.push(Line::Bytes(answer(id, &result)));
         }
+        Ok(ToolOutcome::InputRequired(result)) => lines.push(Line::Bytes(answer(id, &result))),
         Err(error) => lines.push(Line::Bytes(answer_error(id, &error))),
     }
 }
 
+/// The answer of `tools/call` to `id`, and the notifications before it; a `job.wait` that
+/// waits is left for a thread of its own.
+fn tools_call(
+    server: &mut McpServer,
+    id: &Value,
+    params: &Value,
+    lines: &mut Vec<Line>,
+    left: &mut Left,
+) {
+    let prepared = request_revision(params).and_then(|_| {
+        if server.refresh()? {
+            lines.push(Line::Bytes(LIST_CHANGED.to_vec()));
+        }
+        server.prepare(id, params)
+    });
+    let mut call = match prepared {
+        Ok(call) => call,
+        Err(error) => {
+            lines.push(Line::Bytes(answer_error(id, &error)));
+            return;
+        }
+    };
+    if let Some(slot) = server.admit_wait(&mut call) {
+        left.handed.push(Deferred { call, slot });
+        return;
+    }
+    let outcome = server.run(&call);
+    outcome_lines(id, outcome, call.latest, lines);
+}
+
 /// What the server writes for one message it read: nothing for a notification.
-pub(crate) fn handle(server: &mut McpServer, message: &[u8], lines: &mut Vec<Line>) {
+pub(crate) fn handle(
+    server: &mut McpServer,
+    message: &[u8],
+    lines: &mut Vec<Line>,
+    left: &mut Left,
+) {
     let request: Value = match serde_json::from_slice(message) {
         Ok(request) => request,
         Err(error) => {
@@ -120,15 +170,18 @@ pub(crate) fn handle(server: &mut McpServer, message: &[u8], lines: &mut Vec<Lin
         lines.push(Line::Bytes(answer_error(&request["id"], &error)));
         return;
     };
-    // A notification has no identifier and gets no answer: those of the client (initialized,
-    // cancelled, progress) change nothing here, every call being answered before the next.
+    let params = &request["params"];
+    // A notification has no identifier and gets no answer. A cancelled request: the job it
+    // launched is cancelled, a wait it holds is not answered; the others change nothing here.
     let Some(id) = request
         .get("id")
         .filter(|id| id.is_string() || id.is_number())
     else {
+        if method == "notifications/cancelled" && !server.cancelled(&params["requestId"]) {
+            left.cancelled.push(params["requestId"].clone());
+        }
         return;
     };
-    let params = &request["params"];
     match method {
         "initialize" => {
             let requested = params["protocolVersion"].as_str().unwrap_or_default();
@@ -143,7 +196,7 @@ pub(crate) fn handle(server: &mut McpServer, message: &[u8], lines: &mut Vec<Lin
         }
         "ping" => lines.push(Line::Bytes(answer(id, &json!({})))),
         "tools/list" => tools_list(server, id, params, lines),
-        "tools/call" => tools_call(server, id, params, lines),
+        "tools/call" => tools_call(server, id, params, lines, left),
         _ => {
             let error = RpcError::new(
                 METHOD_NOT_FOUND,
@@ -154,30 +207,92 @@ pub(crate) fn handle(server: &mut McpServer, message: &[u8], lines: &mut Vec<Lin
     }
 }
 
+/// What reaches the loop of [`serve_lines`]: a line read, the end or a failure of the input,
+/// or the envelope of a wait served out of the loop.
+enum Event {
+    Line(Vec<u8>),
+    End,
+    Unreadable(io::Error),
+    Waited(Box<Deferred>, Vec<u8>),
+}
+
 /// Serves MCP over a stream of lines (`t3dd mcp`: the standard input and output of the
-/// tool), one message per line, until `input` ends.
+/// tool), one message per line, until `input` ends and every wait is answered.
+///
+/// The input is read on a thread of its own, and each `job.wait` that waits is served on a
+/// thread of its own too (at most `mcp.followed_jobs` at once): the requests that follow are
+/// answered meanwhile. When the output fails, the server stops at the end of the input.
 pub fn serve_lines(
     server: &mut McpServer,
-    input: &mut dyn BufRead,
+    input: &mut (dyn BufRead + Send),
     output: &mut dyn Write,
 ) -> io::Result<()> {
-    let mut message = Vec::new();
-    let mut lines = Vec::new();
-    loop {
-        message.clear();
-        if input.read_until(b'\n', &mut message)? == 0 {
-            return Ok(());
+    std::thread::scope(|scope| {
+        let (events, received) = mpsc::channel();
+        let reading = events.clone();
+        scope.spawn(move || {
+            loop {
+                let mut message = Vec::new();
+                let event = match input.read_until(b'\n', &mut message) {
+                    Ok(0) => Event::End,
+                    Ok(_) => Event::Line(message),
+                    Err(error) => Event::Unreadable(error),
+                };
+                let last = !matches!(event, Event::Line(_));
+                if reading.send(event).is_err() || last {
+                    return;
+                }
+            }
+        });
+        let host = server.host();
+        let mut lines = Vec::new();
+        let mut left = Left::default();
+        // The requests whose wait is served out of the loop, and those the client cancelled.
+        let mut waiting: Vec<Value> = Vec::new();
+        let mut cancelled: Vec<Value> = Vec::new();
+        let mut ended = false;
+        while !(ended && waiting.is_empty()) {
+            let Ok(event) = received.recv() else {
+                break;
+            };
+            match event {
+                Event::Line(message) if message.iter().all(u8::is_ascii_whitespace) => {}
+                Event::Line(message) => {
+                    handle(server, &message, &mut lines, &mut left);
+                    cancelled.extend(left.cancelled.drain(..).filter(|id| waiting.contains(id)));
+                    for deferred in left.handed.drain(..) {
+                        waiting.push(deferred.call.id.clone());
+                        let host = Arc::clone(&host);
+                        let events = events.clone();
+                        scope.spawn(move || {
+                            let answered = perform(host.as_ref(), &deferred.call);
+                            // The loop is gone only when the server stops: nothing to tell.
+                            let _unheard = events.send(Event::Waited(Box::new(deferred), answered));
+                        });
+                    }
+                }
+                Event::Waited(deferred, answered) => {
+                    let Deferred { call, slot } = *deferred;
+                    drop(slot);
+                    waiting.retain(|id| *id != call.id);
+                    if let Some(rank) = cancelled.iter().position(|id| *id == call.id) {
+                        cancelled.swap_remove(rank);
+                    } else {
+                        let outcome = server.finish(&call, &answered);
+                        outcome_lines(&call.id, outcome, call.latest, &mut lines);
+                    }
+                }
+                Event::End => ended = true,
+                Event::Unreadable(error) => return Err(error),
+            }
+            for line in lines.drain(..) {
+                line.write_to(output)?;
+                output.write_all(b"\n")?;
+            }
+            output.flush()?;
         }
-        if message.iter().all(u8::is_ascii_whitespace) {
-            continue;
-        }
-        handle(server, &message, &mut lines);
-        for line in lines.drain(..) {
-            line.write_to(output)?;
-            output.write_all(b"\n")?;
-        }
-        output.flush()?;
-    }
+        Ok(())
+    })
 }
 
 /// One exchange of MCP over HTTP (`POST /mcp`), as the server of HTTP of the tool hands it.
@@ -216,6 +331,7 @@ const HTTP_METHOD_NOT_ALLOWED: u16 = 405;
 /// Answers one exchange of MCP over HTTP: the answer in JSON (a notification of progress is
 /// not sent over a single answer), `202` for a notification, `400` when the headers
 /// `Mcp-Method` or `Mcp-Name` say otherwise than the body, `405` for any method but `POST`.
+/// A `job.wait` is answered within its exchange.
 pub fn answer_http(server: &mut McpServer, exchange: &HttpExchange<'_>) -> HttpReply {
     if exchange.method != "POST" {
         return HttpReply {
@@ -244,7 +360,14 @@ pub fn answer_http(server: &mut McpServer, exchange: &HttpExchange<'_>) -> HttpR
         }
     }
     let mut lines = Vec::new();
-    handle(server, exchange.body, &mut lines);
+    let mut left = Left::default();
+    handle(server, exchange.body, &mut lines, &mut left);
+    for Deferred { call, slot } in left.handed {
+        let answered = perform(server.host().as_ref(), &call);
+        drop(slot);
+        let outcome = server.finish(&call, &answered);
+        outcome_lines(&call.id, outcome, call.latest, &mut lines);
+    }
     // Over one answer of HTTP, only the answer itself goes: the last message.
     match lines.pop() {
         Some(last) => HttpReply {

@@ -1,7 +1,7 @@
 //! MCP server generated from the command registry.
 //!
 //! Work package P1, lot `commandes-L4`. Design: `docs/design/commandes.md` (§3.9.2, §3.9.4,
-//! §3.12.2, §9.4, §12, §14).
+//! §3.12.2, §9.4, §12, §14; amendment 26).
 //!
 //! An agent of AI reaches the commands of the engine as tools of MCP: one tool per command of
 //! the catalogue `t3dd.catalog.v1`, named as the command, with the schema of its arguments
@@ -26,16 +26,16 @@
 //! struct OneCommand;
 //!
 //! impl McpHost for OneCommand {
-//!     fn generation(&mut self) -> u64 {
+//!     fn generation(&self) -> u64 {
 //!         1
 //!     }
-//!     fn catalog(&mut self) -> Vec<u8> {
+//!     fn catalog(&self) -> Vec<u8> {
 //!         br#"{"commands": [{"name": "session.info", "title": "session.info",
 //!              "effect": "observe", "undo": "none", "input_schema": {"type": "object"},
 //!              "result_schema": {"type": "object"}}]}"#
 //!             .to_vec()
 //!     }
-//!     fn call(&mut self, _call: &HostCall<'_>) -> Vec<u8> {
+//!     fn call(&self, _call: &HostCall<'_>) -> Vec<u8> {
 //!         br#"{"format": "t3dd.result.v1", "status": "done", "result": {}}"#.to_vec()
 //!     }
 //! }
@@ -49,9 +49,17 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
-//! What is not served yet, each waiting for an amendment (the report of the lot says why):
-//! the confirmation by an elicitation of the client, the extension of tasks, the
-//! cancellation of a job by `notifications/cancelled`, `rmcp` over HTTP.
+//! - A change asked by an agent waits for a person: to a client that answers elicitations
+//!   (`2026-07-28`), the server shows the plan and the token of the confirmation, and confirms
+//!   nothing; a person confirms by `t3dd confirm` or at the interface.
+//! - A `notifications/cancelled` of a call that launched a job cancels it (`job.cancel`); a
+//!   connection follows at most `mcp.followed_jobs` jobs. A `job.wait` that waits is served
+//!   out of the reading loop, within the same bound: the other requests are answered
+//!   meanwhile.
+//!
+//! `rmcp` serves standard input and output; HTTP (`/mcp`) is served by [`answer_http`]. The
+//! extension of tasks of MCP is served by the tool, with the link of the host (`commandes-L6`);
+//! until then a client follows a job by its ticket and `job.wait`.
 
 mod host;
 mod pages;
@@ -70,7 +78,7 @@ pub use server::{
     SERVER_NAME,
 };
 pub use settings::{
-    DEFAULT_CONFIRMED, DEFAULT_GRANTED, DEFAULT_LIST_PAGE_SIZE, DEFAULT_LIST_TTL_MS,
-    DEFAULT_PINNED, Exposure, LIST_PAGE_SIZE_MAX, LIST_PAGE_SIZE_MIN, LIST_TTL_MS_MAX, McpSettings,
-    OutOfBounds, TextMirror,
+    DEFAULT_CONFIRMED, DEFAULT_FOLLOWED_JOBS, DEFAULT_GRANTED, DEFAULT_LIST_PAGE_SIZE,
+    DEFAULT_LIST_TTL_MS, DEFAULT_PINNED, Exposure, FOLLOWED_JOBS_MAX, FOLLOWED_JOBS_MIN,
+    LIST_PAGE_SIZE_MAX, LIST_PAGE_SIZE_MIN, LIST_TTL_MS_MAX, McpSettings, OutOfBounds, TextMirror,
 };

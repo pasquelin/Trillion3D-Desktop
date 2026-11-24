@@ -6,21 +6,24 @@
 
 use std::borrow::Cow;
 use std::io;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorCode,
-    Implementation, InitializeResult, ListToolsResult, PaginatedRequestParams,
-    ProgressNotificationParam, ProgressToken, ProtocolVersion, ServerCapabilities, ServerConfig,
+    CallToolRequestParams, CallToolResponse, CallToolResult, CancelledNotificationParam,
+    ContentBlock, ErrorCode, Implementation, InitializeResult, InputRequiredResult,
+    ListToolsResult, PaginatedRequestParams, ProgressNotificationParam, ProgressToken,
+    ProtocolVersion, ServerCapabilities, ServerConfig,
 };
-use rmcp::service::RequestContext;
+use rmcp::service::{NotificationContext, RequestContext};
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
 use crate::plan_b::{Line, tools_list};
-use crate::server::{INSTRUCTIONS, INTERNAL_ERROR, McpServer, RpcError, SERVER_NAME};
+use crate::server::{
+    INSTRUCTIONS, INTERNAL_ERROR, McpServer, RpcError, SERVER_NAME, ToolOutcome, perform,
+};
 
 /// The bytes the pipe between the adapter and `rmcp` holds before a writer waits: the size
 /// of a pipe of the system, a buffer that only paces the copy, never the answers.
@@ -38,6 +41,50 @@ const VERSIONS: [ProtocolVersion; 2] =
 #[derive(Clone)]
 struct Adapter {
     server: Arc<Mutex<McpServer>>,
+}
+
+impl Adapter {
+    /// Our server; a poisoned lock is taken as it is (a panic of another call left it whole).
+    fn lock(&self) -> MutexGuard<'_, McpServer> {
+        self.server.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The answer of `rmcp` of `outcome`: the result of the tool, after its notification of
+/// progress, or the question of an elicitation.
+async fn response_of(
+    outcome: ToolOutcome,
+    context: &RequestContext<RoleServer>,
+) -> Result<CallToolResponse, ErrorData> {
+    let answered = match outcome {
+        ToolOutcome::Answer(answered) => answered,
+        ToolOutcome::InputRequired(question) => {
+            let question: InputRequiredResult = serde_json::from_value(question)
+                .map_err(|error| error_of(RpcError::new(INTERNAL_ERROR, error.to_string())))?;
+            return Ok(question.into());
+        }
+    };
+    if let Some((token, done, total)) = &answered.progress
+        && let Ok(token) = serde_json::from_value::<ProgressToken>(token.clone())
+    {
+        let mut progress = ProgressNotificationParam::new(token, f64::from(*done));
+        progress.total = Some(f64::from(*total));
+        // Progress is told when it can be; the answer follows anyway.
+        let _untold = context.peer.notify_progress(progress).await;
+    }
+    let content = answered
+        .text
+        .iter()
+        .cloned()
+        .map(ContentBlock::text)
+        .collect();
+    let mut result = if answered.is_error {
+        CallToolResult::error(content)
+    } else {
+        CallToolResult::success(content)
+    };
+    result.structured_content = Some(answered.structured);
+    Ok(result.into())
 }
 
 /// The error of `rmcp` of our error of JSON-RPC.
@@ -72,42 +119,63 @@ impl ServerHandler for Adapter {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        let id = serde_json::to_value(&context.id).unwrap_or(Value::Null);
         let params = serde_json::json!({
             "name": request.name,
             "arguments": request.arguments,
+            "requestState": request.request_state,
             "_meta": context.meta.0,
         });
-        let (changed, answered) = {
-            let mut server = self.server.lock().unwrap_or_else(PoisonError::into_inner);
+        let (changed, mut call, echoed, host) = {
+            let mut server = self.lock();
             let changed = server.refresh().map_err(error_of)?;
-            (changed, server.call_tool(&params).map_err(error_of)?)
+            let call = server.prepare(&id, &params).map_err(error_of)?;
+            let echoed = server.echoed(&call);
+            (changed, call, echoed, server.host())
         };
+        if let Some(echoed) = echoed {
+            return response_of(echoed.map_err(error_of)?, &context).await;
+        }
         // A client that cannot be told keeps working on its list: a failed notification
         // changes nothing of the answer, and the next list it asks for is the new one.
         if changed {
             let _untold = context.peer.notify_tool_list_changed().await;
         }
-        if let Some((token, done, total)) = &answered.progress
-            && let Ok(token) = serde_json::from_value::<ProgressToken>(token.clone())
-        {
-            let mut progress = ProgressNotificationParam::new(token, f64::from(*done));
-            progress.total = Some(f64::from(*total));
-            // Progress is told when it can be; the answer follows anyway.
-            let _untold = context.peer.notify_progress(progress).await;
-        }
-        let content = answered
-            .text
-            .iter()
-            .cloned()
-            .map(ContentBlock::text)
-            .collect();
-        let mut result = if answered.is_error {
-            CallToolResult::error(content)
-        } else {
-            CallToolResult::success(content)
+        let slot = self.lock().admit_wait(&mut call);
+        // The host is called out of the thread of `rmcp`: a `job.wait` that waits holds
+        // neither the other calls nor the lists; its place is given back however it ends.
+        let (call, answered) = tokio::task::spawn_blocking(move || {
+            let answered = perform(host.as_ref(), &call);
+            drop(slot);
+            (call, answered)
+        })
+        .await
+        .map_err(|error| error_of(RpcError::new(INTERNAL_ERROR, error.to_string())))?;
+        let outcome = self.lock().finish(&call, &answered).map_err(error_of)?;
+        response_of(outcome, &context).await
+    }
+
+    async fn on_cancelled(
+        &self,
+        notification: CancelledNotificationParam,
+        _context: NotificationContext<RoleServer>,
+    ) {
+        let Some(id) = notification
+            .request_id
+            .and_then(|id| serde_json::to_value(id).ok())
+        else {
+            return;
         };
-        result.structured_content = Some(answered.structured);
-        Ok(result.into())
+        let server = Arc::clone(&self.server);
+        // `job.cancel` goes to the host out of the thread of `rmcp`; nothing answers a
+        // notification.
+        let _cancelled = tokio::task::spawn_blocking(move || {
+            server
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .cancelled(&id)
+        })
+        .await;
     }
 
     async fn list_tools(
@@ -135,16 +203,17 @@ pub async fn serve_rmcp(
     let (ours, theirs) = tokio::io::duplex(PIPE_BYTES);
     let (their_read, their_write) = tokio::io::split(theirs);
     let (our_read, mut our_write) = tokio::io::split(ours);
-    // `rmcp` waits for the first request of the client before it serves: it runs beside the
-    // router, which hands it that request.
+    // `rmcp` waits for the first request of the client that opens a session before it serves:
+    // it runs beside the router, which hands it that request. A client that opens none (lists
+    // and a discovery alone) ends without a session: `rmcp` then never served, which is no
+    // failure; a failure of a session it served is one.
     let adapter = Adapter {
         server: Arc::clone(&server),
     };
     let running = tokio::spawn(async move {
-        let service = adapter
-            .serve((their_read, their_write))
-            .await
-            .map_err(io::Error::other)?;
+        let Ok(service) = adapter.serve((their_read, their_write)).await else {
+            return Ok(());
+        };
         service.waiting().await.map_err(io::Error::other)?;
         Ok::<(), io::Error>(())
     });
@@ -180,9 +249,6 @@ pub async fn serve_rmcp(
     let mut requests = BufReader::new(input);
     let mut message = Vec::new();
     let mut answered = Vec::new();
-    // Whether `rmcp` got a message: one that got none closes without a handshake, which is
-    // the end of a session of lists alone, not a failure.
-    let mut forwarded = false;
     loop {
         message.clear();
         if requests.read_until(b'\n', &mut message).await? == 0 {
@@ -202,7 +268,6 @@ pub async fn serve_rmcp(
                 }
             }
         } else {
-            forwarded = true;
             our_write.write_all(&message).await?;
             if !message.ends_with(b"\n") {
                 our_write.write_all(b"\n").await?;
@@ -212,10 +277,7 @@ pub async fn serve_rmcp(
     }
     // The input ended: `rmcp` reads its end, answers what it holds, and stops.
     our_write.shutdown().await?;
-    let served = running.await.map_err(io::Error::other)?;
-    if forwarded {
-        served?;
-    }
+    running.await.map_err(io::Error::other)??;
     relay.await.map_err(io::Error::other)??;
     drop(lines);
     writer.await.map_err(io::Error::other)?

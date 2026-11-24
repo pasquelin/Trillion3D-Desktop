@@ -11,6 +11,15 @@ pub const LIST_PAGE_SIZE_MIN: u32 = 1;
 pub const LIST_PAGE_SIZE_MAX: u32 = 1_000;
 /// The longest freshness a list announces (`mcp.list_ttl_ms`): one day.
 pub const LIST_TTL_MS_MAX: u64 = 86_400_000;
+/// The fewest jobs a connection follows (`mcp.followed_jobs`).
+pub const FOLLOWED_JOBS_MIN: u32 = 1;
+/// The most jobs a connection follows (`mcp.followed_jobs`).
+pub const FOLLOWED_JOBS_MAX: u32 = 4_096;
+/// The jobs a connection follows by default (`mcp.followed_jobs`, amendment 26 of
+/// docs/design/commandes.md): the calls that launched a job, which a `notifications/cancelled`
+/// cancels, and the `job.wait` served out of the reading loop, each at most this many. One
+/// more forgets the oldest followed job, without cancelling it, and counts it.
+pub const DEFAULT_FOLLOWED_JOBS: u32 = 64;
 
 /// Which tools `tools/list` gives (`mcp.exposure`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +71,7 @@ pub struct McpSettings {
     list_page_size: u32,
     list_ttl_ms: u64,
     text_mirror: TextMirror,
+    followed_jobs: u32,
 }
 
 /// The classes a connection of MCP is granted by default (`mcp.grants`): `observe` only. A
@@ -115,6 +125,7 @@ impl Default for McpSettings {
             list_page_size: DEFAULT_LIST_PAGE_SIZE,
             list_ttl_ms: DEFAULT_LIST_TTL_MS,
             text_mirror: TextMirror::Json,
+            followed_jobs: DEFAULT_FOLLOWED_JOBS,
         }
     }
 }
@@ -181,6 +192,22 @@ impl McpSettings {
         }
         self.list_ttl_ms = ttl_ms;
         Ok(self)
+    }
+
+    /// `mcp.followed_jobs`, refused out of [`FOLLOWED_JOBS_MIN`]..=[`FOLLOWED_JOBS_MAX`].
+    pub fn with_followed_jobs(mut self, jobs: u32) -> Result<Self, OutOfBounds> {
+        if !(FOLLOWED_JOBS_MIN..=FOLLOWED_JOBS_MAX).contains(&jobs) {
+            return Err(OutOfBounds {
+                setting: "mcp.followed_jobs",
+            });
+        }
+        self.followed_jobs = jobs;
+        Ok(self)
+    }
+
+    /// `mcp.followed_jobs`.
+    pub fn followed_jobs(&self) -> u32 {
+        self.followed_jobs
     }
 
     /// `mcp.text_mirror`.
@@ -257,6 +284,14 @@ mod tests {
                 .with_list_ttl_ms(LIST_TTL_MS_MAX + 1)
                 .is_err()
         );
+        assert!(settings.clone().with_followed_jobs(0).is_err());
+        assert!(
+            settings
+                .clone()
+                .with_followed_jobs(FOLLOWED_JOBS_MAX + 1)
+                .is_err()
+        );
+        assert_eq!(settings.followed_jobs(), DEFAULT_FOLLOWED_JOBS);
         assert_eq!(
             settings
                 .with_list_page_size(LIST_PAGE_SIZE_MAX)

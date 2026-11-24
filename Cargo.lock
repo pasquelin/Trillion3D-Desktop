@@ -1745,6 +1745,7 @@ dependencies = [
  "t3dd_command",
  "t3dd_math",
  "t3dd_profiling",
+ "t3dd_reflect",
  "tokio",
 ]
 

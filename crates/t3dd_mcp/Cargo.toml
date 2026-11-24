@@ -30,11 +30,13 @@ tokio = { workspace = true }
 
 # For the tests only, never in what the crate ships: real registries behind a host of test,
 # the schemas validated by an independent validator, the third composition of modules drawn
-# by the engine's draws.
+# by the engine's draws; and the level "texts" of the reflection, so that the budget of the
+# initial call of the mode `search` is checked with the texts a tool's catalogue carries.
 [dev-dependencies]
 jsonschema = { workspace = true }
 t3dd_base = { path = "../t3dd_base" }
 t3dd_math = { path = "../t3dd_math" }
+t3dd_reflect = { path = "../t3dd_reflect", features = ["descriptions"] }
 
 [lints]
 workspace = true
