@@ -410,10 +410,7 @@ pub(crate) fn export_script(
     result: &mut ExportResult,
     ctx: &mut ObserveCtx<'_>,
 ) -> HandlerResult {
-    let track = args
-        .track
-        .and_then(|track| u16::try_from(track).ok())
-        .map_or(MAIN_TRACK, t3dd_base::TrackId::from_raw);
+    let track = crate::commands::track_of(args.track);
     let registry = ctx.site.registry;
     let source = ctx.site.source.as_deref_mut().ok_or_else(|| {
         built(

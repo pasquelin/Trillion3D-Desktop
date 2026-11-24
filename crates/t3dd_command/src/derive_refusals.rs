@@ -1,7 +1,7 @@
 //! The refusals of the macros of `t3dd_command_macros` at compile time
-//! (`docs/design/commandes.md` §14, lot L2; amendment 20): each an example of documentation
-//! that must not compile, in a module named after its test. Read only by the tests of the
-//! documentation (`cfg(doctest)`). They live here, and not in `t3dd_command_macros`, because
+//! (`docs/design/commandes.md` §14, lot L2; amendments 20 and 21): each an example of
+//! documentation that must not compile, in a module named after its test. Read only by the
+//! tests of the documentation (`cfg(doctest)`). They live here, and not in `t3dd_command_macros`, because
 //! they need the registry, which that crate may not depend on: the registry depends on it.
 //!
 //! A refusal of the expansion has no error code, so an example that does not compile proves
@@ -12,7 +12,7 @@
 //! proven by the tests of `t3dd_command_macros` (`src/set/tests.rs`).
 
 /// The twins of the examples refused below, each in a module named after it: the same text,
-/// its one defect removed. They compile.
+/// its one defect removed. They compile; so does a handler with a lifetime of its own.
 ///
 /// ```
 /// mod command_without_name_refused {
@@ -79,7 +79,7 @@
 ///     }
 /// }
 ///
-/// mod background_job_answers_in_place_refused {
+/// mod background_job_answering_by_return_refused {
 ///     #[t3dd_command::command_set(module = "demo")]
 ///     pub mod demo {
 ///         use t3dd_command::{CommandError, JobCtx, JobStep, NoArgs, NoResult};
@@ -314,6 +314,153 @@
 ///         }
 ///     }
 /// }
+///
+/// mod command_arguments_by_value_not_copy_refused {
+///     #[t3dd_command::command_set(module = "demo")]
+///     pub mod demo {
+///         use t3dd_command::{CommandError, NoResult, ObserveCtx};
+///
+///         #[t3dd_command::command_args]
+///         #[reflect(name = "demo.count_args", default)]
+///         #[derive(Clone, Copy, Default)]
+///         pub struct CountArgs {
+///             pub count: u32,
+///         }
+///
+///         /// Count in the demo.
+///         #[command(name = "demo.count.get", effect = observe, example(args = "{}"))]
+///         fn count(_args: CountArgs, _ctx: &ObserveCtx<'_>) -> Result<NoResult, CommandError> {
+///             Ok(NoResult::default())
+///         }
+///     }
+/// }
+///
+/// mod plan_arguments_by_value_not_copy_refused {
+///     #[t3dd_command::command_set(module = "demo")]
+///     pub mod demo {
+///         use t3dd_command::{CommandError, ControlCtx, NoResult, ObserveCtx, Plan};
+///
+///         #[t3dd_command::command_args]
+///         #[reflect(name = "demo.count_args", default)]
+///         #[derive(Clone, Copy, Default)]
+///         pub struct CountArgs {
+///             pub count: u32,
+///         }
+///
+///         /// Count in the demo.
+///         #[command(name = "demo.count.set", effect = control, example(args = "{}"))]
+///         fn count(_args: &CountArgs, _ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+///             Ok(NoResult::default())
+///         }
+///
+///         /// What `demo.count.set` would change.
+///         #[plan]
+///         fn count_plan(_args: CountArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+///             Ok(Plan::default())
+///         }
+///     }
+/// }
+///
+/// mod result_without_starting_value_refused {
+///     #[t3dd_command::command_result]
+///     #[reflect(name = "demo.count_result", default)]
+///     #[derive(Default)]
+///     pub struct CountResult {
+///         pub count: u32,
+///     }
+/// }
+///
+/// mod replacement_outside_the_grammar_refused {
+///     #[t3dd_command::command_set(module = "demo")]
+///     pub mod demo {
+///         use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
+///
+///         /// Read the demo.
+///         #[command(name = "demo.state.get", effect = observe, example(args = "{}"),
+///                   deprecated(replaced_by = "demo.state.read", until = "P3"))]
+///         fn state(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<NoResult, CommandError> {
+///             Ok(NoResult::default())
+///         }
+///     }
+/// }
+///
+/// mod end_applied_by_another_class_refused {
+///     #[t3dd_command::command_set(module = "demo")]
+///     pub mod demo {
+///         use t3dd_command::{
+///             CommandError, EditCtx, JobCtx, JobStep, NoArgs, NoResult, ObserveCtx, Plan,
+///         };
+///
+///         /// Bake the demo.
+///         #[command(name = "demo.bake.run", effect = edit, phase = background,
+///                   applied_at_boundary = bake_apply, example(args = "{}"))]
+///         fn bake(
+///             _args: &NoArgs,
+///             _result: &mut NoResult,
+///             _ctx: &mut JobCtx<'_>,
+///         ) -> Result<JobStep, CommandError> {
+///             Ok(JobStep::Done)
+///         }
+///
+///         /// What `demo.bake.run` would change.
+///         #[plan]
+///         fn bake_plan(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+///             Ok(Plan::default())
+///         }
+///
+///         fn bake_apply(
+///             _args: &NoArgs,
+///             _result: &mut NoResult,
+///             _ctx: &mut EditCtx<'_>,
+///         ) -> Result<JobStep, CommandError> {
+///             Ok(JobStep::Done)
+///         }
+///     }
+/// }
+///
+/// mod functions_naming_one_type_refused {
+///     #[t3dd_command::command_set(module = "demo")]
+///     pub mod demo {
+///         use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
+///
+///         /// Read the demo.
+///         #[command(name = "demo.state.get", effect = observe, example(args = "{}"))]
+///         fn state_read(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<NoResult, CommandError> {
+///             Ok(NoResult::default())
+///         }
+///
+///         /// List the demos.
+///         #[command(name = "demo.state.list", effect = observe, example(args = "{}"))]
+///         fn state_list(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<NoResult, CommandError> {
+///             Ok(NoResult::default())
+///         }
+///     }
+/// }
+///
+/// mod topic_named_as_the_set_refused {
+///     #[t3dd_command::command_set(module = "demo")]
+///     pub mod demo {
+///         /// The demo was set.
+///         #[event_topic(name = "demo.state.set")]
+///         pub type StateSet = t3dd_command::NoResult;
+///     }
+/// }
+///
+/// mod lifetime_of_a_handler_accepted {
+///     #[t3dd_command::command_set(module = "demo")]
+///     pub mod demo {
+///         use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
+///
+///         /// Read the demo.
+///         #[command(name = "demo.state.get", effect = observe, example(args = "{}"))]
+///         fn state<'a>(
+///             _args: &'a NoArgs,
+///             _ctx: &ObserveCtx<'_>,
+///         ) -> Result<NoResult, CommandError> {
+///             Ok(NoResult::default())
+///         }
+///     }
+/// }
 /// ```
 mod twins_compile {}
 
@@ -402,7 +549,8 @@ mod command_without_plan_refused {
 }
 
 mod plan_without_command_refused {
-    //! A plan whose name names no command of the set (twin: `command_without_plan_refused`):
+    //! A plan whose name names no command of the set, beside the plan of the command (twin:
+    //! `command_without_plan_refused`):
     //!
     //! ```compile_fail
     //! #[t3dd_command::command_set(module = "demo")]
@@ -416,6 +564,12 @@ mod plan_without_command_refused {
     //!     }
     //!
     //!     /// What `demo.state.clear` would change.
+    //!     #[plan]
+    //!     fn clear_plan(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+    //!         Ok(Plan::default())
+    //!     }
+    //!
+    //!     /// What a command `clean` would change.
     //!     #[plan]
     //!     fn clean_plan(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
     //!         Ok(Plan::default())
@@ -641,7 +795,7 @@ mod edit_applied_immediately_refused {
     //! ```
 }
 
-mod background_job_answers_in_place_refused {
+mod background_job_answering_by_return_refused {
     //! A background job that answers its result instead of running step by step:
     //!
     //! ```compile_fail
@@ -715,7 +869,7 @@ mod mark_outside_a_set_refused {
     //!
     //! /// Read the demo.
     //! #[t3dd_command::command(name = "demo.state.get", effect = observe,
-    //!                                example(args = "{}"))]
+    //!                         example(args = "{}"))]
     //! fn state(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<NoResult, CommandError> {
     //!     Ok(NoResult::default())
     //! }
@@ -1263,6 +1417,203 @@ mod unknown_capability_refused {
     //!     #[command(name = "demo.frame.get", effect = observe, requires(gpu, screen),
     //!               example(args = "{}"))]
     //!     fn frame(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<NoResult, CommandError> {
+    //!         Ok(NoResult::default())
+    //!     }
+    //! }
+    //! ```
+}
+
+mod command_arguments_by_value_not_copy_refused {
+    //! A command that takes by value arguments that are not `Copy`: a call copies them out of
+    //! the value the reader filled, never clones them.
+    //!
+    //! ```compile_fail,E0277
+    //! #[t3dd_command::command_set(module = "demo")]
+    //! pub mod demo {
+    //!     use t3dd_command::{CommandError, NoResult, ObserveCtx};
+    //!
+    //!     #[t3dd_command::command_args]
+    //!     #[reflect(name = "demo.count_args", default)]
+    //!     #[derive(Clone, Default)]
+    //!     pub struct CountArgs {
+    //!         pub count: u32,
+    //!     }
+    //!
+    //!     /// Count in the demo.
+    //!     #[command(name = "demo.count.get", effect = observe, example(args = "{}"))]
+    //!     fn count(_args: CountArgs, _ctx: &ObserveCtx<'_>) -> Result<NoResult, CommandError> {
+    //!         Ok(NoResult::default())
+    //!     }
+    //! }
+    //! ```
+}
+
+mod plan_arguments_by_value_not_copy_refused {
+    //! A plan that takes by value arguments that are not `Copy`:
+    //!
+    //! ```compile_fail,E0277
+    //! #[t3dd_command::command_set(module = "demo")]
+    //! pub mod demo {
+    //!     use t3dd_command::{CommandError, ControlCtx, NoResult, ObserveCtx, Plan};
+    //!
+    //!     #[t3dd_command::command_args]
+    //!     #[reflect(name = "demo.count_args", default)]
+    //!     #[derive(Clone, Default)]
+    //!     pub struct CountArgs {
+    //!         pub count: u32,
+    //!     }
+    //!
+    //!     /// Count in the demo.
+    //!     #[command(name = "demo.count.set", effect = control, example(args = "{}"))]
+    //!     fn count(_args: &CountArgs, _ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    //!         Ok(NoResult::default())
+    //!     }
+    //!
+    //!     /// What `demo.count.set` would change.
+    //!     #[plan]
+    //!     fn count_plan(_args: CountArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+    //!         Ok(Plan::default())
+    //!     }
+    //! }
+    //! ```
+}
+
+mod result_without_starting_value_refused {
+    //! A result without a starting value for the handler to fill:
+    //!
+    //! ```compile_fail,E0080
+    //! #[t3dd_command::command_result]
+    //! #[reflect(name = "demo.count_result")]
+    //! pub struct CountResult {
+    //!     pub count: u32,
+    //! }
+    //! ```
+}
+
+mod replacement_outside_the_grammar_refused {
+    //! A former name whose replacement is no command name: its last segment is no verb.
+    //!
+    //! ```compile_fail,E0080
+    //! #[t3dd_command::command_set(module = "demo")]
+    //! pub mod demo {
+    //!     use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
+    //!
+    //!     /// Read the demo.
+    //!     #[command(name = "demo.state.get", effect = observe, example(args = "{}"),
+    //!               deprecated(replaced_by = "demo.state.fetch", until = "P3"))]
+    //!     fn state(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<NoResult, CommandError> {
+    //!         Ok(NoResult::default())
+    //!     }
+    //! }
+    //! ```
+}
+
+mod end_applied_by_another_class_refused {
+    //! A job of class `control` whose end would be applied to a document at the boundary:
+    //! only a job of class `edit`, `persist` or `destroy` changes one.
+    //!
+    //! ```compile_fail
+    //! #[t3dd_command::command_set(module = "demo")]
+    //! pub mod demo {
+    //!     use t3dd_command::{
+    //!         CommandError, EditCtx, JobCtx, JobStep, NoArgs, NoResult, ObserveCtx, Plan,
+    //!     };
+    //!
+    //!     /// Bake the demo.
+    //!     #[command(name = "demo.bake.run", effect = control, phase = background,
+    //!               applied_at_boundary = bake_apply, example(args = "{}"))]
+    //!     fn bake(
+    //!         _args: &NoArgs,
+    //!         _result: &mut NoResult,
+    //!         _ctx: &mut JobCtx<'_>,
+    //!     ) -> Result<JobStep, CommandError> {
+    //!         Ok(JobStep::Done)
+    //!     }
+    //!
+    //!     /// What `demo.bake.run` would change.
+    //!     #[plan]
+    //!     fn bake_plan(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+    //!         Ok(Plan::default())
+    //!     }
+    //!
+    //!     fn bake_apply(
+    //!         _args: &NoArgs,
+    //!         _result: &mut NoResult,
+    //!         _ctx: &mut EditCtx<'_>,
+    //!     ) -> Result<JobStep, CommandError> {
+    //!         Ok(JobStep::Done)
+    //!     }
+    //! }
+    //! ```
+}
+
+mod command_under_condition_refused {
+    //! A command under `#[cfg(…)]`, whose declaration would stay when it goes (twin:
+    //! `command_without_name_refused`):
+    //!
+    //! ```compile_fail
+    //! #[t3dd_command::command_set(module = "demo")]
+    //! pub mod demo {
+    //!     use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
+    //!
+    //!     /// Read the demo.
+    //!     #[command(name = "demo.state.get", effect = observe, example(args = "{}"))]
+    //!     #[cfg(not(any()))]
+    //!     fn state(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<NoResult, CommandError> {
+    //!         Ok(NoResult::default())
+    //!     }
+    //! }
+    //! ```
+}
+
+mod functions_naming_one_type_refused {
+    //! Two functions that would name one type, `StateReadCommand`:
+    //!
+    //! ```compile_fail
+    //! #[t3dd_command::command_set(module = "demo")]
+    //! pub mod demo {
+    //!     use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
+    //!
+    //!     /// Read the demo.
+    //!     #[command(name = "demo.state.get", effect = observe, example(args = "{}"))]
+    //!     fn state_read(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<NoResult, CommandError> {
+    //!         Ok(NoResult::default())
+    //!     }
+    //!
+    //!     /// List the demos.
+    //!     #[command(name = "demo.state.list", effect = observe, example(args = "{}"))]
+    //!     fn state__read(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<NoResult, CommandError> {
+    //!         Ok(NoResult::default())
+    //!     }
+    //! }
+    //! ```
+}
+
+mod topic_named_as_the_set_refused {
+    //! A topic whose static would be the list of the set, `SET`:
+    //!
+    //! ```compile_fail
+    //! #[t3dd_command::command_set(module = "demo")]
+    //! pub mod demo {
+    //!     /// The demo was set.
+    //!     #[event_topic(name = "demo.state.set")]
+    //!     pub type Set = t3dd_command::NoResult;
+    //! }
+    //! ```
+}
+
+mod plain_module_only_refused {
+    //! A set marked `unsafe`: a set of commands is a plain module (twin:
+    //! `command_without_name_refused`):
+    //!
+    //! ```compile_fail
+    //! #[t3dd_command::command_set(module = "demo")]
+    //! pub unsafe mod demo {
+    //!     use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
+    //!
+    //!     /// Read the demo.
+    //!     #[command(name = "demo.state.get", effect = observe, example(args = "{}"))]
+    //!     fn state(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<NoResult, CommandError> {
     //!         Ok(NoResult::default())
     //!     }
     //! }

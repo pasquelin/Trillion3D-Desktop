@@ -33,7 +33,8 @@ pub const CALL_BY_NAME: &str = "command.call";
 pub const RUN_BATCH: &str = "command.run_batch";
 
 /// The commands a batch never holds: a person answers them, one by one, by their source.
-const CONFIRMATIONS: [&str; 2] = ["confirmation.approve", "confirmation.reject"];
+/// Checked at compile time against their declarations (`commands.rs`).
+pub(crate) const CONFIRMATIONS: [&str; 2] = ["confirmation.approve", "confirmation.reject"];
 
 /// The key of a reference to the result of an earlier step.
 const STEP_KEY: &str = "$step";

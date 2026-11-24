@@ -1,8 +1,9 @@
 //! What `#[command_args]` and `#[command_result]` write: the derivation of the reflection,
 //! and nothing else (`docs/design/commandes.md` §3.3.1). One description of a type serves
 //! the schema, the reading of the arguments, the writing of the result and their bounds. The
-//! expansion adds one check at compile time: the type has a starting value, which the reader
-//! fills (arguments) or the handler fills (result).
+//! derivation names the reflection through `t3dd_command` (`#[reflect(crate = "…")]`), as the
+//! rest of the expansion does. The expansion adds one check at compile time: the type has a
+//! starting value, which the reader fills (arguments) or the handler fills (result).
 
 use proc_macro2::{Span, TokenStream};
 use quote::{quote, quote_spanned};
@@ -11,6 +12,7 @@ use syn::{Data, DeriveInput, LitStr};
 
 use crate::Refusals;
 use crate::attrs::trust_keys;
+use crate::set::reflect_crate;
 
 /// What the type is to its command.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -141,15 +143,20 @@ pub(crate) fn command_type(
         ),
         Span::call_site(),
     );
+    let r = reflect_crate();
+    // The derivation names the reflection through this crate too (`ecs.md`, amendment 18
+    // point 6): the crate of the type depends on `t3dd_command` alone.
+    let path = LitStr::new(&r.to_string().replace(' ', ""), Span::call_site());
     let check = quote_spanned! {ident.span() =>
         ::core::assert!(
-            <#ident as ::t3dd_command::__macro_support::Reflected>::TYPE_DESC.default_value.is_some(),
+            <#ident as #r::Reflected>::TYPE_DESC.default_value.is_some(),
             "{}",
             #refusal
         );
     };
     Ok(quote! {
-        #[derive(::t3dd_command::__macro_support::Reflect)]
+        #[derive(#r::Reflect)]
+        #[reflect(crate = #path)]
         #input
         const _: () = { #check };
     })

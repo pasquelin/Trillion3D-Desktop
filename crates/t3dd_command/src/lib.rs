@@ -1,15 +1,30 @@
 //! Command registry: one declaration feeds the terminal, MCP and UTCP surfaces.
 //!
 //! Work package P1, lots `commandes-L1` and `commandes-L2`. Design:
-//! `docs/design/commandes.md` (§3 to §6, §9; amendments 1 to 20, §15).
+//! `docs/design/commandes.md` (§3 to §6, §9; amendments 1 to 21, §15).
 //!
 //! - **Declarations** (`CommandDecl`, `CommandSet`, `TopicDecl`): static, produced by the
 //!   macros of `t3dd_command_macros`, which this crate re-exports (`command_set`, `command`,
 //!   `plan`, `event_topic`, `command_args`, `command_result`; their keys are documented
 //!   there); the class of effect is the variant of the entry and fixes the context the
-//!   handler receives. This crate declares its own commands with them. The code they write
-//!   names this crate alone: a set of commands compiles in a crate that depends on
-//!   `t3dd_command` only.
+//!   handler receives. This crate declares its own commands with them.
+//! - **The registry** (`RegistryBuilder`, `Registry`): what the modules present put in it,
+//!   frozen before the first frame, its catalogue (`t3dd.catalog.v1`), its schemas (JSON
+//!   Schema 2020-12 from the reflection), its search (BM25F) and its OpenAPI form built once.
+//! - **The gate** (`Registry::call`): never panics, always an envelope (`t3dd.result.v1`),
+//!   stable codes; scopes, confirmation, keys of request, the stamp of a game action.
+//! - **The boundary** (`apply_surface_writes`, `play_boundary_reads`,
+//!   `apply_global_writes`): the work of the nodes of the graph of a step, without lock,
+//!   allocation or wait; the commands sent by systems (`run_sent`).
+//! - **Jobs, events, the record of calls and scripts, the history of undo, the writes of
+//!   files** (`persist`, `StorageBackend`), **the game actions** (`play`).
+//!
+//! The code the macros write names this crate alone (`__macro_support`, hidden, carries
+//! what it needs of the reflection and of the foundation): a crate that declares commands,
+//! their arguments and their results depends on `t3dd_command` only. `#[command_args]` and
+//! `#[command_result]` pose the derivation of the reflection with
+//! `#[reflect(crate = "::t3dd_command::__macro_support")]`, so that its code names this
+//! crate too.
 //!
 //! ```
 //! #[t3dd_command::command_set(module = "demo")]
@@ -32,16 +47,6 @@
 //! assert_eq!(demo::SET.commands[0].name, "demo.state.clear");
 //! assert_eq!(demo::ClearCommand::REF.name, "demo.state.clear");
 //! ```
-//! - **The registry** (`RegistryBuilder`, `Registry`): what the modules present put in it,
-//!   frozen before the first frame, its catalogue (`t3dd.catalog.v1`), its schemas (JSON
-//!   Schema 2020-12 from the reflection), its search (BM25F) and its OpenAPI form built once.
-//! - **The gate** (`Registry::call`): never panics, always an envelope (`t3dd.result.v1`),
-//!   stable codes; scopes, confirmation, keys of request, the stamp of a game action.
-//! - **The boundary** (`apply_surface_writes`, `play_boundary_reads`,
-//!   `apply_global_writes`): the work of the nodes of the graph of a step, without lock,
-//!   allocation or wait; the commands sent by systems (`run_sent`).
-//! - **Jobs, events, the record of calls and scripts, the history of undo, the writes of
-//!   files** (`persist`, `StorageBackend`), **the game actions** (`play`).
 //!
 //! The settings of this crate are declared by the facade (`CommandCoreSettings`); this
 //! crate receives their plain values (`CommandSettingsValues`) and never names
@@ -176,9 +181,10 @@ pub use t3dd_command_macros::{
 /// names this crate alone: not an interface to call by hand.
 #[doc(hidden)]
 pub mod __macro_support {
-    pub use t3dd_base::{ModuleName, message};
-    pub use t3dd_reflect::derive_support::is_name_segment;
-    pub use t3dd_reflect::{
-        FieldDesc, FieldFlags, Reflect, Reflected, TypeDesc, value_as, value_as_mut,
+    pub use crate::grammar::{
+        NAME_MIN_SEGMENTS, has_field, is_verb_segment, takes_path_at_first_level,
     };
+    pub use t3dd_base::{ModuleName, is_name_segment, message};
+    // Whatever the derivation of the reflection names, through `#[reflect(crate = "…")]`.
+    pub use t3dd_reflect::*;
 }

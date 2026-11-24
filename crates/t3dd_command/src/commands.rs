@@ -5,10 +5,15 @@
 //! 4 point 12, amendment 20); the facade adds `CORE_SET` to the registry at its step
 //! `declare`.
 
-pub use declared::*;
-
 /// The commands and topics of the foundation this crate owns.
 pub use declared::SET as CORE_SET;
+pub(crate) use declared::{COUNTER_RANGE, NODE1_READS, event_page, track_of};
+/// The results the tests of the crate read.
+#[cfg(test)]
+pub(crate) use declared::{
+    CallList, EventPage, GestureList, HistoryPage, JobList, ListResult, PlayerList,
+};
+pub use declared::{JobReport, NoArgs, NoResult};
 
 #[crate::command_set]
 mod declared {
@@ -39,7 +44,7 @@ mod declared {
     };
 
     /// The track named by a number, or the main one.
-    fn track_of(track: Option<u32>) -> TrackId {
+    pub(crate) fn track_of(track: Option<u32>) -> TrackId {
         track
             .and_then(|track| u16::try_from(track).ok())
             .map_or(MAIN_TRACK, TrackId::from_raw)
@@ -373,7 +378,7 @@ mod declared {
     /// Count the queues, the deferred and slow commands, the builds of the catalogue.
     #[command(name = "command.status", effect = observe, phase = immediate, example(args = "{}"))]
     fn command_status(
-        _raw: &NoArgs,
+        _args: &NoArgs,
         page: &mut StatusResult,
         ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
@@ -417,7 +422,7 @@ mod declared {
         example(args = "{}"),
     )]
     fn command_time_base_list(
-        _raw: &NoArgs,
+        _args: &NoArgs,
         page: &mut TimeBaseList,
         ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
@@ -465,7 +470,7 @@ mod declared {
     /// Say what the host is: kind, output, capabilities, level of API, catalogue.
     #[command(name = "session.info", effect = observe, phase = immediate, example(args = "{}"))]
     fn session_info(
-        _raw: &NoArgs,
+        _args: &NoArgs,
         page: &mut SessionInfo,
         ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
@@ -592,11 +597,11 @@ mod declared {
         example(args = "{\"script\":\"\"}"),
     )]
     fn script_validate(
-        raw: &ScriptArgs,
+        args: &ScriptArgs,
         out: &mut ScriptErrors,
         ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
-        let script = crate::record::Script::parse(&raw.script)?;
+        let script = crate::record::Script::parse(&args.script)?;
         let errors = ctx.registry().validate_script(&script);
         out.errors = errors
             .into_iter()
@@ -649,8 +654,8 @@ mod declared {
         phase = immediate,
         example(args = "{\"id\":\"0v1\"}"),
     )]
-    fn job_status(raw: &JobArgs, out: &mut JobReport, ctx: &mut ObserveCtx<'_>) -> HandlerResult {
-        let id = job_id(&raw.id)?;
+    fn job_status(args: &JobArgs, out: &mut JobReport, ctx: &mut ObserveCtx<'_>) -> HandlerResult {
+        let id = job_id(&args.id)?;
         let registry = ctx.registry();
         registry.job_info(id).ok_or_else(crate::jobs::unknown_job)?;
         *out = registry.job_report(id);
@@ -697,8 +702,8 @@ mod declared {
         phase = immediate,
         example(args = "{\"id\":\"0v1\"}"),
     )]
-    fn job_cancel(raw: &JobArgs, out: &mut JobReport, ctx: &mut ControlCtx<'_>) -> HandlerResult {
-        let id = job_id(&raw.id)?;
+    fn job_cancel(args: &JobArgs, out: &mut JobReport, ctx: &mut ControlCtx<'_>) -> HandlerResult {
+        let id = job_id(&args.id)?;
         let registry = ctx.registry();
         let stopped = registry.cancel_job(id)?;
         *out = JobReport {
@@ -724,8 +729,8 @@ mod declared {
         phase = immediate,
         example(args = "{\"id\":\"0v1\"}"),
     )]
-    fn job_pause(raw: &JobArgs, out: &mut JobReport, ctx: &mut ControlCtx<'_>) -> HandlerResult {
-        let id = job_id(&raw.id)?;
+    fn job_pause(args: &JobArgs, out: &mut JobReport, ctx: &mut ControlCtx<'_>) -> HandlerResult {
+        let id = job_id(&args.id)?;
         let registry = ctx.registry();
         registry.pause_job(id)?;
         *out = registry.job_report(id);
@@ -744,8 +749,8 @@ mod declared {
         phase = immediate,
         example(args = "{\"id\":\"0v1\"}"),
     )]
-    fn job_resume(raw: &JobArgs, out: &mut JobReport, ctx: &mut ControlCtx<'_>) -> HandlerResult {
-        let text = &raw.id;
+    fn job_resume(args: &JobArgs, out: &mut JobReport, ctx: &mut ControlCtx<'_>) -> HandlerResult {
+        let text = &args.id;
         let registry = ctx.site.registry;
         if let Ok(id) = JobId::parse(text) {
             registry.resume_job(id)?;
@@ -911,7 +916,7 @@ mod declared {
         example(args = "{}"),
     )]
     fn event_list_topics(
-        _raw: &NoArgs,
+        _args: &NoArgs,
         page: &mut TopicList,
         ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
@@ -1101,12 +1106,12 @@ mod declared {
         example(args = "{\"topics\":[\"job.finished\"]}"),
     )]
     fn event_subscribe(
-        raw: &EventArgs,
+        args: &EventArgs,
         out: &mut SubscriptionResult,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
         let registry = ctx.site.registry;
-        let topics = topics_of(registry, &raw.topics)?;
+        let topics = topics_of(registry, &args.topics)?;
         // Bound to its connection, which gives it back at its end.
         let source = ctx.site.source.as_deref_mut().ok_or_else(no_source)?;
         let subscription = registry.subscribe(source.id(), &topics).ok_or_else(|| {
@@ -1133,12 +1138,12 @@ mod declared {
         example(args = "{\"subscription\":1}"),
     )]
     fn event_unsubscribe(
-        raw: &UnsubscribeArgs,
+        args: &UnsubscribeArgs,
         _out: &mut NoResult,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
         let registry = ctx.site.registry;
-        let id = crate::events::SubscriptionId(raw.subscription);
+        let id = crate::events::SubscriptionId(args.subscription);
         let source = ctx.site.source.as_deref_mut().ok_or_else(no_source)?;
         // The table of the registry refuses another connection's number.
         registry.unsubscribe(source.id(), id)?;
@@ -1190,7 +1195,7 @@ mod declared {
         example(args = "{}"),
     )]
     fn confirmation_list(
-        _raw: &NoArgs,
+        _args: &NoArgs,
         out: &mut ConfirmationList,
         ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
@@ -1211,7 +1216,7 @@ mod declared {
         Ok(Applied::Done)
     }
 
-    fn token_of(ctx: &ControlCtx<'_>, raw: &TokenArgs) -> Result<u64, CommandError> {
+    fn token_of(ctx: &ControlCtx<'_>, args: &TokenArgs) -> Result<u64, CommandError> {
         // A person approves, by the source of the call: no source (a batch, a script, a system)
         // never approves.
         let approve = ctx
@@ -1225,7 +1230,7 @@ mod declared {
                 "only a person approves: this session has no scope approve".to_owned(),
             ));
         }
-        let text = &raw.token;
+        let text = &args.token;
         u64::from_str_radix(text, 16)
             .map_err(|_| built(codes::INVALID_ARGUMENTS, format!("not a token: {text}")))
     }
@@ -1238,11 +1243,11 @@ mod declared {
         example(args = "{\"token\":\"100000001\"}"),
     )]
     fn confirmation_approve(
-        raw: &TokenArgs,
+        args: &TokenArgs,
         _out: &mut NoResult,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
-        let token = token_of(ctx, raw)?;
+        let token = token_of(ctx, args)?;
         ctx.registry().approve(token)?;
         Ok(Applied::Done)
     }
@@ -1263,11 +1268,11 @@ mod declared {
         example(args = "{\"token\":\"100000001\"}"),
     )]
     fn confirmation_reject(
-        raw: &TokenArgs,
+        args: &TokenArgs,
         _out: &mut NoResult,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
-        let token = token_of(ctx, raw)?;
+        let token = token_of(ctx, args)?;
         ctx.registry().reject(token)?;
         Ok(Applied::Done)
     }
@@ -1384,11 +1389,11 @@ mod declared {
     /// List the steps of the history of a document, applied or undone.
     #[command(name = "history.list", effect = observe, example(args = "{\"document\":\"0v1\"}"))]
     fn history_list(
-        raw: &HistoryArgs,
+        args: &HistoryArgs,
         out: &mut HistoryPage,
         ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
-        history_steps(raw, out, ctx, None)?;
+        history_steps(args, out, ctx, None)?;
         Ok(Applied::Done)
     }
 
@@ -1399,12 +1404,12 @@ mod declared {
         example(args = "{\"document\":\"0v1\",\"step\":1}"),
     )]
     fn history_get(
-        raw: &HistoryArgs,
+        args: &HistoryArgs,
         out: &mut HistoryPage,
         ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
-        let wanted = raw.step.ok_or_else(crate::history::unknown_step)?;
-        history_steps(raw, out, ctx, Some(wanted))?;
+        let wanted = args.step.ok_or_else(crate::history::unknown_step)?;
+        history_steps(args, out, ctx, Some(wanted))?;
         if out.steps.is_empty() {
             return Err(crate::history::unknown_step());
         }
@@ -1496,12 +1501,12 @@ mod declared {
         ),
     )]
     fn history_undo(
-        raw: &HistoryArgs,
+        args: &HistoryArgs,
         out: &mut HistoryPage,
         ctx: &mut EditCtx<'_>,
     ) -> HandlerResult {
         history_edit(
-            raw,
+            args,
             out,
             ctx,
             codes::NOTHING_TO_UNDO,
@@ -1525,12 +1530,12 @@ mod declared {
         errors(codes::NOTHING_TO_REDO, codes::STEP_FAILED),
     )]
     fn history_redo(
-        raw: &HistoryArgs,
+        args: &HistoryArgs,
         out: &mut HistoryPage,
         ctx: &mut EditCtx<'_>,
     ) -> HandlerResult {
         history_edit(
-            raw,
+            args,
             out,
             ctx,
             codes::NOTHING_TO_REDO,
@@ -1552,12 +1557,12 @@ mod declared {
         errors(codes::NOTHING_TO_CLEAR),
     )]
     fn history_clear(
-        raw: &HistoryArgs,
+        args: &HistoryArgs,
         out: &mut HistoryPage,
         ctx: &mut EditCtx<'_>,
     ) -> HandlerResult {
         history_edit(
-            raw,
+            args,
             out,
             ctx,
             codes::NOTHING_TO_CLEAR,
@@ -1578,12 +1583,12 @@ mod declared {
         errors(codes::NOTHING_TO_RESTORE),
     )]
     fn history_restore(
-        raw: &HistoryArgs,
+        args: &HistoryArgs,
         out: &mut HistoryPage,
         ctx: &mut EditCtx<'_>,
     ) -> HandlerResult {
         history_edit(
-            raw,
+            args,
             out,
             ctx,
             codes::NOTHING_TO_RESTORE,
@@ -1666,11 +1671,11 @@ mod declared {
     /// Close a gesture.
     #[command(name = "gesture.close", effect = control, example(args = "{\"id\":1}"))]
     fn gesture_close(
-        raw: &GestureArgs,
+        args: &GestureArgs,
         _out: &mut GestureList,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
-        let id = crate::ids::GestureId(raw.id);
+        let id = crate::ids::GestureId(args.id);
         let gestures = ctx
             .site
             .gestures
@@ -1812,11 +1817,11 @@ mod declared {
         example(args = "{\"path\":\"project:scenes/a.toml\"}"),
     )]
     fn backup_list(
-        raw: &BackupArgs,
+        args: &BackupArgs,
         out: &mut BackupList,
         ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
-        let path = path_of(&raw.path)?;
+        let path = path_of(&args.path)?;
         let copies = copies_newest_first(&mut ctx.site().files()?, &path)?;
         out.copies = copies.iter().map(StoragePath::to_text).collect();
         Ok(Applied::Done)
@@ -1881,7 +1886,7 @@ mod declared {
         example(args = "{}"),
     )]
     fn pending_list(
-        _raw: &NoArgs,
+        _args: &NoArgs,
         out: &mut PendingList,
         ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
@@ -1996,7 +2001,7 @@ mod declared {
     /// List the players of the world of a track and their counters.
     #[command(name = "play.player.list", effect = observe, example(args = "{}"))]
     fn play_player_list(
-        _raw: &PlayArgs,
+        _args: &PlayArgs,
         out: &mut PlayerList,
         ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
@@ -2028,7 +2033,7 @@ mod declared {
         errors(codes::TOO_MANY_PLAYERS),
     )]
     fn play_player_add(
-        _raw: &PlayArgs,
+        _args: &PlayArgs,
         out: &mut PlayerList,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
@@ -2052,11 +2057,11 @@ mod declared {
     /// Remove a player; its actions still dated are refused.
     #[command(name = "play.player.remove", effect = control, example(args = "{\"player\":1}"))]
     fn play_player_remove(
-        raw: &PlayArgs,
+        args: &PlayArgs,
         out: &mut PlayerList,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
-        let player = PlayerId::from_raw(raw.player);
+        let player = PlayerId::from_raw(args.player);
         let removed = ctx.with_module_state::<PlayerTable, _>(|table| table.remove(player))?;
         out.player = player.to_raw();
         if !removed {
@@ -2123,11 +2128,11 @@ mod declared {
     /// Say the player the calling source is bound to, and whether it was removed.
     #[command(name = "play.binding.get", effect = observe, phase = immediate, example(args = "{}"))]
     fn play_binding_get(
-        raw: &PlayArgs,
+        args: &PlayArgs,
         page: &mut PlayerList,
         ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
-        let track = track_of(raw.track);
+        let track = track_of(args.track);
         let registry = ctx.site.registry;
         let player = ctx
             .site
@@ -2300,7 +2305,7 @@ mod declared {
         checked_by = check_call_by_name,
     )]
     fn call_by_name_unwrapped(
-        _raw: &crate::batch::CallByNameArgs,
+        _args: &crate::batch::CallByNameArgs,
         _out: &mut NoResult,
         _ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
@@ -2311,14 +2316,15 @@ mod declared {
     /// `command.call` takes the scopes of the command it names, checked when the gate runs it.
     fn check_call_by_name(
         _registry: &Registry,
-        _raw: &crate::batch::CallByNameArgs,
+        _args: &crate::batch::CallByNameArgs,
         _grants: crate::endpoint::Grants,
     ) -> Result<bool, CommandError> {
         Ok(false)
     }
 
-    // The gate and the batch know `command.call` and `command.run_batch` by the names of
-    // `batch.rs`: the declarations above carry the same, or the crate does not build.
+    // The gate and the batch know `command.call`, `command.run_batch` and the confirmations
+    // by the names of `batch.rs`: the declarations above carry the same, or the crate does not
+    // build.
     const _: () = assert!(
         t3dd_base::same_text(
             CallByNameUnwrappedCommand::REF.name.as_bytes(),
@@ -2326,11 +2332,19 @@ mod declared {
         ) && t3dd_base::same_text(
             ApplyBatchCommand::REF.name.as_bytes(),
             crate::batch::RUN_BATCH.as_bytes(),
+        ) && t3dd_base::same_text(
+            ConfirmationApproveCommand::REF.name.as_bytes(),
+            crate::batch::CONFIRMATIONS[0].as_bytes(),
+        ) && t3dd_base::same_text(
+            ConfirmationRejectCommand::REF.name.as_bytes(),
+            crate::batch::CONFIRMATIONS[1].as_bytes(),
         ),
-        "the names of command.call and command.run_batch differ from those of batch.rs",
+        "the names of command.call, command.run_batch and the confirmations differ from those \
+         of batch.rs",
     );
 
     /// The names of the reads that node 1 plays, not node 2: they read the history, which node 1
-    /// holds.
-    pub(crate) const NODE1_READS: [&str; 2] = ["history.list", "history.get"];
+    /// holds. Taken from their declarations, written once.
+    pub(crate) const NODE1_READS: [&str; 2] =
+        [HistoryListCommand::REF.name, HistoryGetCommand::REF.name];
 }

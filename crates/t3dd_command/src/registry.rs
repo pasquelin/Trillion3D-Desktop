@@ -253,6 +253,8 @@ pub struct RegistryBuilder {
     sets: Vec<&'static CommandSet>,
     /// The names of the commands of `sets`: a name declared twice is refused at once.
     names: FastSet<&'static str>,
+    /// The names of the topics of `sets`: a topic declared twice is refused at once.
+    topics: FastSet<&'static str>,
     time_bases: Vec<Box<dyn TimeBase>>,
     storage: Option<Box<dyn StorageBackend>>,
     /// The registry this one replaces: its generation, and each name with its own.
@@ -273,6 +275,7 @@ impl RegistryBuilder {
             host,
             sets: Vec::new(),
             names: FastSet::default(),
+            topics: FastSet::default(),
             time_bases: Vec::new(),
             storage: None,
             previous: None,
@@ -337,6 +340,7 @@ impl RegistryBuilder {
                 ));
             }
         }
+        let mut topics = FastSet::default();
         for topic in set.topics {
             check_topic_name(topic.name).map_err(|fault| {
                 refused(
@@ -345,8 +349,15 @@ impl RegistryBuilder {
                 )
             })?;
             check_owner(topic.name, module, extra, self.host.kind)?;
+            if self.topics.contains(topic.name) || !topics.insert(topic.name) {
+                return Err(refused(
+                    codes::NAME_DUPLICATE,
+                    format!("the topic {} is declared twice", topic.name),
+                ));
+            }
         }
         self.names.extend(names);
+        self.topics.extend(topics);
         self.sets.push(set);
         Ok(())
     }
@@ -680,7 +691,10 @@ fn check_decl(decl: &'static CommandDecl) -> Result<(), RegistrationError> {
         )
     };
     if decl.summary.is_empty() || decl.summary.chars().count() > grammar::SUMMARY_MAX_CHARS {
-        return Err(invalid("its summary is one line of 1 to 100 characters"));
+        return Err(invalid(&format!(
+            "its summary is one line of 1 to {} characters",
+            grammar::SUMMARY_MAX_CHARS
+        )));
     }
     if !decl.details.is_empty() && decl.details == decl.summary {
         return Err(invalid("its details say more than its summary"));
@@ -697,10 +711,25 @@ fn check_decl(decl: &'static CommandDecl) -> Result<(), RegistrationError> {
             "an edit is applied at the boundary of its track, which holds the documents",
         ));
     }
-    if decl.apply.is_some() && !matches!(decl.entry, crate::decl::Entry::Background { .. }) {
-        return Err(invalid(
-            "the end applied at a boundary or in the service lot is the end of a background job",
-        ));
+    if decl.apply.is_some() {
+        match decl.entry {
+            Entry::Background {
+                effect: Effect::Edit | Effect::Persist | Effect::Destroy,
+                ..
+            } => {}
+            Entry::Background { .. } => {
+                return Err(invalid(
+                    "the end applied at the boundary changes a document: the job is of class \
+                     edit, persist or destroy",
+                ));
+            }
+            _ => {
+                return Err(invalid(
+                    "the end applied at a boundary or in the service lot is the end of a \
+                     background job",
+                ));
+            }
+        }
     }
     if decl.args.default_value.is_none() {
         return Err(invalid("its arguments have no starting value"));

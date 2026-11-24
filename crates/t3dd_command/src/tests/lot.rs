@@ -2111,6 +2111,106 @@ fn only_an_external_command_is_declared_destructive() {
     );
 }
 
+/// A background job of class `effect`, its end applied at the boundary.
+const fn applied_job(effect: Effect) -> CommandDecl {
+    CommandDecl::new(
+        "gi.run",
+        "Make a value in a job, applied at a boundary.",
+        desc!(crate::commands::NoArgs),
+        desc!(ValueResult),
+        Entry::Background {
+            effect,
+            run: probe_run,
+        },
+    )
+    .examples(ONE)
+    .plan(plan)
+    .job(JobPriority::Background, Resumable::None)
+    .applied_at_boundary(probe_apply)
+}
+
+static APPLIED_CONTROL: CommandDecl = applied_job(Effect::Control);
+static APPLIED_EXTERNAL: CommandDecl = applied_job(Effect::External);
+static APPLIED_PERSIST: CommandDecl = applied_job(Effect::Persist);
+static APPLIED_DESTROY: CommandDecl = applied_job(Effect::Destroy);
+static APPLIED_CONTROL_SET: CommandSet = gi_set(&[&APPLIED_CONTROL]);
+static APPLIED_EXTERNAL_SET: CommandSet = gi_set(&[&APPLIED_EXTERNAL]);
+static APPLIED_PERSIST_SET: CommandSet = gi_set(&[&APPLIED_PERSIST]);
+static APPLIED_DESTROY_SET: CommandSet = gi_set(&[&APPLIED_DESTROY]);
+
+/// A set of the module `gi` holding `commands`.
+const fn gi_set(commands: &'static [&'static CommandDecl]) -> CommandSet {
+    CommandSet {
+        module: Some(ModuleName("gi")),
+        commands,
+        topics: &[],
+    }
+}
+
+#[test]
+fn end_applied_at_boundary_belongs_to_a_job_that_changes_a_document() {
+    for (set, accepted) in [
+        (&APPLIED_CONTROL_SET, false),
+        (&APPLIED_EXTERNAL_SET, false),
+        (&APPLIED_PERSIST_SET, true),
+        (&APPLIED_DESTROY_SET, true),
+    ] {
+        let answer = registry_with(&settings(), host(true), |builder| {
+            builder.add_set(set).map(|_| ())
+        });
+        assert_eq!(
+            answer.err().map(|error| error.code()),
+            (!accepted).then_some(codes::DECLARATION_INVALID),
+            "{:?}",
+            set.commands.first().map(|decl| decl.effect())
+        );
+    }
+}
+
+static GI_STEPPED: crate::decl::TopicDecl = crate::decl::TopicDecl {
+    name: "gi.stepped",
+    summary: "A value stepped.",
+    payload: desc!(ValueResult),
+};
+static GI_TOPICS: CommandSet = CommandSet {
+    module: Some(ModuleName("gi")),
+    commands: &[],
+    topics: &[&GI_STEPPED],
+};
+static GI_TOPICS_AGAIN: CommandSet = CommandSet {
+    module: Some(ModuleName("gi")),
+    commands: &[],
+    topics: &[&GI_STEPPED],
+};
+static GI_TOPIC_TWICE: CommandSet = CommandSet {
+    module: Some(ModuleName("gi")),
+    commands: &[],
+    topics: &[&GI_STEPPED, &GI_STEPPED],
+};
+
+#[test]
+fn topic_is_declared_once_among_the_sets() {
+    let twice_in_two_sets = registry_with(&settings(), host(true), |builder| {
+        builder.add_set(&GI_TOPICS)?;
+        builder.add_set(&GI_TOPICS_AGAIN).map(|_| ())
+    });
+    assert_eq!(
+        twice_in_two_sets.err().map(|error| error.code()),
+        Some(codes::NAME_DUPLICATE)
+    );
+    let twice_in_one_set = registry_with(&settings(), host(true), |builder| {
+        builder.add_set(&GI_TOPIC_TWICE).map(|_| ())
+    });
+    assert_eq!(
+        twice_in_one_set.err().map(|error| error.code()),
+        Some(codes::NAME_DUPLICATE)
+    );
+    let once = registry_with(&settings(), host(true), |builder| {
+        builder.add_set(&GI_TOPICS).map(|_| ())
+    });
+    assert!(once.is_ok());
+}
+
 /// Switches the module `demo` on: what a command of modules does, for a script of test.
 fn debug_switch(
     _raw: &dyn Reflect,

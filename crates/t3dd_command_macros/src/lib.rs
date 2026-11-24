@@ -4,7 +4,7 @@
 //! declaration.
 //!
 //! Work package P1, lot `commandes-L2`. Design: `docs/design/commandes.md` (§3.3, §3.3.1, §3.4,
-//! §3.6, §3.7.1, §3.9.4, §3.16, §3.18.4, §3.18.6, §4, §9.3, §14; amendments 1 to 20, §15).
+//! §3.6, §3.7.1, §3.9.4, §3.16, §3.18.4, §3.18.6, §4, §9.3, §14; amendments 1 to 21, §15).
 //!
 //! The expansion writes what a person would write by hand with the types of `t3dd_command`
 //! (as `t3dd_command` declares its own commands): a static `CommandDecl` per command, the
@@ -12,8 +12,9 @@
 //! `SET`, which its step `declare` gives the registry. `t3dd_command` re-exports every macro,
 //! and the code they write names `::t3dd_command` alone: what it needs of the reflection and
 //! of the foundation goes through `t3dd_command::__macro_support`, hidden (amendment 20).
-//! `#[command_args]` and `#[command_result]` pose the derivation of the reflection, whose own
-//! code names `t3dd_reflect`: a crate that declares its own types of arguments depends on it.
+//! `#[command_args]` and `#[command_result]` pose the derivation of the reflection with
+//! `#[reflect(crate = "::t3dd_command::__macro_support")]`: its code names `t3dd_command` too,
+//! and a crate that declares commands and their types depends on `t3dd_command` alone.
 //!
 //! ```text
 //! #[command_args]
@@ -48,7 +49,7 @@
 //! | Item | What it is |
 //! |------|------------|
 //! | `commands::SET` | the `CommandSet` of the module: its commands and topics, a static |
-//! | `commands::StepCommand` | the type of the command `frame.step`, named after its function in `UpperCamelCase` followed by `Command`, with the visibility of its function: `TypedCommand` (its arguments, its result, `DECL`), `StepCommand::REF` (its `CommandRef`), `SystemSendable` for what a system may send (a `control` of scope `track` applied at the boundary, or a game action), `PlayInput` when it is a game action |
+//! | `commands::StepCommand` | the type of the command `frame.step`, named after its function in `UpperCamelCase` followed by `Command`, with the visibility of its function: `TypedCommand` (its arguments, its result, `DECL`), `StepCommand::REF` (its `CommandRef`), `SystemSendable` for what a system may send (a `control` of scope `track`, outside a background job, or a game action), `PlayInput` when it is a game action |
 //! | a static `CommandDecl` per command | its address is the identity of the command, `StepCommand::DECL` and `SET` share it |
 //! | `commands::JOB_PROGRESS` | the `TopicDecl` of a topic, named after its type alias in `SCREAMING_SNAKE_CASE` |
 //!
@@ -59,7 +60,8 @@
 //!
 //! # A handler
 //!
-//! A command is a free function of the module, without type parameter. It takes its arguments
+//! A command is a free function of the module, without parameter of type or of constant (a
+//! lifetime is permitted). It takes its arguments
 //! by reference (or by value for a `Copy` type) and the context of its class, and either
 //! answers its result, `Result<R, CommandError>` (the call is then `Done`), or takes its
 //! result in place before its context, `result: &mut R`, and answers `HandlerResult`, to say
@@ -126,8 +128,9 @@
 //!
 //! # `#[command_args]` and `#[command_result]`
 //!
-//! Each poses `#[derive(Reflect)]` on the type, and only that: the bounds, the units and the
-//! documentation of the fields are those of the reflection (`#[reflect(…)]`). Each checks at
+//! Each poses `#[derive(Reflect)]` on the type, through `t3dd_command`
+//! (`#[reflect(crate = "::t3dd_command::__macro_support")]`), and only that: the bounds, the
+//! units and the documentation of the fields are those of the reflection (`#[reflect(…)]`). Each checks at
 //! compile time that the type has a starting value. On a result, `#[reflect(untrusted)]` marks
 //! a text that comes from data and `#[reflect(trusted)]` one that comes from the code; on
 //! arguments, both are refused.
@@ -139,15 +142,21 @@
 //! without its command; a context that is not the one of its class; a handler of another
 //! shape, generic or `async`; a key out of its place (`gesture` off an edit, `destructive` off
 //! an external command, `rate` off a game action, `priority`, `resumable` or
-//! `applied_at_boundary` off a background job); an edit `immediate`; a game action against
-//! one of its rules; two commands of one name in a set; a topic without name or description.
+//! `applied_at_boundary` off a background job of class `edit`, `persist` or `destroy`); an
+//! edit `immediate`; a game action against one of its rules; two commands or two topics of
+//! one name in a set; two functions that would name one type (`foo_bar` and `foo__bar`), a
+//! topic whose static would be `SET`; a command, a plan or a topic under `#[cfg(…)]`; a topic
+//! without name or description. A refused set is written without its marks: the compiler
+//! says the refusals, and nothing else.
 //!
-//! At compile time, by constants: a name outside the grammar of `t3dd_command::grammar` (its
-//! length, its segments, its verb), a kind of gesture of more than one segment, a summary too
-//! long, a type without a starting value, a gesture without its argument `phase`, arguments
-//! of a game action that are not `Copy`, too large, or that take a path. The registry checks
-//! the rest when the set enters it: the domain of a name and its owner, its uniqueness among
-//! the sets, a path deeper in the arguments of a game action.
+//! At compile time, by the constant functions of `t3dd_command::grammar`, its one copy of
+//! each rule: a name outside the grammar (its length, its segments, its verb), a kind of
+//! gesture of more than one segment, a summary too long, a gesture without its argument
+//! `phase`, arguments taken by value that are not `Copy`, arguments of a game action that are
+//! not `Copy`, too large, or that take a path. A type without a starting value is refused by
+//! its own attribute, `#[command_args]` or `#[command_result]`. The registry checks the rest
+//! when the set enters it: the domain of a name and its owner, its uniqueness among the sets,
+//! a path deeper in the arguments of a game action.
 //!
 //! The texts of the refusals are proven by the tests of this crate (`src/set/tests.rs`), on
 //! the expansion; the examples that must not compile, each beside a twin that does, by the

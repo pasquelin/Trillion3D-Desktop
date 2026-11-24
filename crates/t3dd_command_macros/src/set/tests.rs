@@ -15,18 +15,55 @@ fn compact(text: &str) -> String {
     text.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
-/// The code `#[command_set(arguments)]` writes for `item`, as text.
+/// The code `#[command_set(arguments)]` writes for `item`, as text; a failure when it is
+/// refused.
 fn written(arguments: TokenStream, item: TokenStream) -> Result<String, String> {
     let code = command_set(arguments, item).map_err(|error| format!("refused: {error}"))?;
-    // Valid Rust, whole.
-    syn::parse2::<syn::File>(code.clone()).map_err(|error| format!("{error}: {code}"))?;
+    // Valid Rust, whole, and no refusal in it.
+    let (refusals, _) = refusals_of(code.clone())?;
+    if !refusals.is_empty() {
+        return Err(format!("refused: {refusals:?}"));
+    }
     Ok(code.to_string())
 }
 
-/// The text of the refusal of `item`; a failure when the set accepts it.
+/// The refusals a set writes, each the text of a `compile_error!`, and the rest of its code.
+fn refusals_of(code: TokenStream) -> Result<(Vec<String>, String), String> {
+    let file =
+        syn::parse2::<syn::File>(code.clone()).map_err(|error| format!("{error}: {code}"))?;
+    let mut refusals = Vec::new();
+    let mut rest = TokenStream::new();
+    for item in file.items {
+        match &item {
+            syn::Item::Macro(call)
+                if call.mac.path.is_ident("compile_error")
+                    || call
+                        .mac
+                        .path
+                        .segments
+                        .last()
+                        .is_some_and(|last| last.ident == "compile_error") =>
+            {
+                let text: syn::LitStr = call.mac.parse_body().map_err(|error| error.to_string())?;
+                refusals.push(text.value());
+            }
+            _ => rest.extend(quote!(#item)),
+        }
+    }
+    Ok((refusals, rest.to_string()))
+}
+
+/// The text of the refusals of `item`; a failure when the set accepts it.
 fn refused(arguments: TokenStream, item: TokenStream) -> Result<String, String> {
     match command_set(arguments, item) {
-        Ok(code) => Err(format!("accepted: {code}")),
+        Ok(code) => {
+            let (refusals, rest) = refusals_of(code)?;
+            if refusals.is_empty() {
+                Err(format!("accepted: {rest}"))
+            } else {
+                Ok(refusals.join("\n"))
+            }
+        }
         Err(error) => Ok(error
             .into_iter()
             .map(|error| error.to_string())
@@ -131,34 +168,24 @@ fn accepted_set_writes_its_parts() -> Result<(), String> {
     )?;
     for part in [
         "static __T3DD_COMMAND_STEP : :: t3dd_command :: CommandDecl = :: t3dd_command :: CommandDecl {",
-        "name : \"demo.sim.step\"",
         "title : \"demo.step_title\"",
-        "summary : \"Advance the simulation by `steps` fixed steps, then stay paused.\"",
         "details : \"Answers the step reached;\\none step at least.\"",
-        "phase : :: t3dd_command :: Phase :: FrameBoundary",
-        "scope : :: t3dd_command :: Scope :: Track",
-        "args : < StepArgs as :: t3dd_command :: __macro_support :: Reflected > :: TYPE_DESC",
-        "result : < StepDone as :: t3dd_command :: __macro_support :: Reflected > :: TYPE_DESC",
         "examples : & [:: t3dd_command :: Example { args : r#\"{\"steps\": 1}\"# , result : :: core :: option :: Option :: Some (r#\"{\"tick\": 1}\"#) }]",
         "errors : & [& codes :: NOT_PAUSED]",
         "requires : :: t3dd_command :: Capabilities :: NONE . union (:: t3dd_command :: Capabilities :: GPU) . union (:: t3dd_command :: Capabilities :: DOCUMENT_OPEN)",
         "when_module_off : :: t3dd_command :: WhenModuleOff :: Allow",
         "admin : true",
-        "destructive : false",
         "idempotent : true",
         "alloc_free : true",
-        "play : :: t3dd_command :: PlayKind :: None",
-        "play_rate : 0u32",
-        "gesture : :: core :: option :: Option :: None",
-        "priority : :: t3dd_command :: JobPriority :: Normal",
-        "resumable : :: t3dd_command :: Resumable :: None",
         "since : 2u32",
         "deprecated : :: core :: option :: Option :: Some (:: t3dd_command :: Deprecation { replaced_by : \"demo.sim.advance_run\" , until : \"P3\" })",
-        "entry : :: t3dd_command :: Entry :: Control (__t3dd_run_step)",
         "plan : :: core :: option :: Option :: Some (__t3dd_plan_step)",
-        "available : :: core :: option :: Option :: Some (super :: when_paused)",
-        "apply : :: core :: option :: Option :: None",
-        "gate_check : :: core :: option :: Option :: None",
+        "available : :: core :: option :: Option :: Some (super :: when_paused) ,\
+         .. :: t3dd_command :: CommandDecl :: new (\"demo.sim.step\" , \
+         \"Advance the simulation by `steps` fixed steps, then stay paused.\" , \
+         < StepArgs as :: t3dd_command :: __macro_support :: Reflected > :: TYPE_DESC , \
+         < StepDone as :: t3dd_command :: __macro_support :: Reflected > :: TYPE_DESC , \
+         :: t3dd_command :: Entry :: Control (__t3dd_run_step) ,) }",
         "enum StepCommand { }",
         "impl :: t3dd_command :: TypedCommand for StepCommand { type Args = StepArgs ; type Result = StepDone ; const DECL : & 'static :: t3dd_command :: CommandDecl = & __T3DD_COMMAND_STEP ; }",
         "pub const REF : :: t3dd_command :: CommandRef = :: t3dd_command :: CommandRef :: new (\"demo.sim.step\")",
@@ -182,6 +209,23 @@ fn accepted_set_writes_its_parts() -> Result<(), String> {
     // Not a game action.
     lacks(&code, "PlayInput for")?;
     lacks(&code, "takes_path")?;
+    // A key not given keeps the default of `CommandDecl::new`, written there only.
+    for key in [
+        "phase :",
+        "scope :",
+        "undo :",
+        "destructive :",
+        "play :",
+        "play_rate :",
+        "gesture :",
+        "priority :",
+        "resumable :",
+        "deprecated : :: core :: option :: Option :: None",
+        "apply :",
+        "gate_check :",
+    ] {
+        lacks(&code, key)?;
+    }
     Ok(())
 }
 
@@ -235,8 +279,14 @@ fn names_follow_grammar() -> Result<(), String> {
          is_name_segment (\"sim\") && :: t3dd_command :: __macro_support :: \
          is_name_segment (\"step\")",
     )?;
-    holds(&code, "__t3dd_command_checks :: is_verb (\"step\")")?;
-    holds(&code, "let verbs = :: t3dd_command :: grammar :: VERBS")?;
+    holds(
+        &code,
+        ":: t3dd_command :: __macro_support :: is_verb_segment (\"step\")",
+    )?;
+    holds(
+        &code,
+        ":: t3dd_command :: __macro_support :: NAME_MIN_SEGMENTS <= 3usize",
+    )?;
     holds(
         &code,
         "the last segment `step` of the command `demo.sim.step` is no verb of \
@@ -265,8 +315,8 @@ fn names_follow_grammar() -> Result<(), String> {
         &code,
         "64usize <= :: t3dd_command :: grammar :: SUMMARY_MAX_CHARS",
     )?;
-    // A name of one segment is refused at once.
-    let text = refused(
+    // A name of one segment is refused against the least of the grammar, never a copy of it.
+    let code = written(
         module(),
         one_command(
             quote!(name = "step", effect = control, example(args = "{}")),
@@ -274,8 +324,13 @@ fn names_follow_grammar() -> Result<(), String> {
         ),
     )?;
     holds(
-        &text,
-        "the name `step` is `domain.verb` or `domain.verb_object`",
+        &code,
+        ":: t3dd_command :: __macro_support :: NAME_MIN_SEGMENTS <= 1usize",
+    )?;
+    holds(
+        &code,
+        "the name of the command `step` has fewer segments than \
+         `t3dd_command::grammar::NAME_MIN_SEGMENTS`: a domain, then its verb",
     )?;
     // A topic: the same grammar, without a verb.
     let code = written(
@@ -290,7 +345,17 @@ fn names_follow_grammar() -> Result<(), String> {
     )?;
     holds(&code, "is_name_segment (\"stepped\")")?;
     lacks(&code, "is_verb")?;
-    let text = refused(
+    // Its summary, against the bound of a command's.
+    holds(
+        &code,
+        "23usize <= :: t3dd_command :: grammar :: SUMMARY_MAX_CHARS",
+    )?;
+    holds(
+        &code,
+        "the summary of the topic `demo.sim.stepped` is longer than \
+         `t3dd_command::grammar::SUMMARY_MAX_CHARS`",
+    )?;
+    let code = written(
         module(),
         quote! {
             mod commands {
@@ -301,8 +366,36 @@ fn names_follow_grammar() -> Result<(), String> {
         },
     )?;
     holds(
-        &text,
-        "the topic `stepped` is `domain.event` or `domain.subdomain.event`",
+        &code,
+        "the name of the topic `stepped` has fewer segments than \
+         `t3dd_command::grammar::NAME_MIN_SEGMENTS`: a domain, then its event",
+    )?;
+    // The replacement of a former name follows the grammar of a command.
+    let code = written(
+        module(),
+        one_command(
+            quote!(
+                name = "demo.sim.step",
+                effect = control,
+                example(args = "{}"),
+                deprecated(replaced_by = "Demo.sim.jump", until = "P3")
+            ),
+            control_step(),
+        ),
+    )?;
+    holds(
+        &code,
+        "the name of the replacement of `demo.sim.step`, `Demo.sim.jump` is outside the grammar \
+         of names",
+    )?;
+    holds(
+        &code,
+        "the last segment `jump` of the replacement of `demo.sim.step`, `Demo.sim.jump` is no \
+         verb",
+    )?;
+    holds(
+        &code,
+        ":: t3dd_command :: __macro_support :: is_verb_segment (\"jump\")",
     )?;
     Ok(())
 }
@@ -317,17 +410,18 @@ fn play_inputs_follow_their_rules() -> Result<(), String> {
         ),
     )?;
     for part in [
-        "entry : :: t3dd_command :: Entry :: Play (__t3dd_run_step)",
+        ":: t3dd_command :: Entry :: Play (__t3dd_run_step)",
         "play : :: t3dd_command :: PlayKind :: Input",
         "play_rate : 30u32",
         "alloc_free : true",
-        "undo : :: t3dd_command :: UndoKind :: None",
         "impl :: t3dd_command :: PlayInput for StepCommand { }",
         "impl :: t3dd_command :: SystemSendable for StepCommand { }",
         "ctx : & mut :: t3dd_command :: PlayCtx < '_ >",
         // By value: copied out of the value the reader filled.
-        "* out = step (* args , ctx) ?",
+        "* out = step (copied (args) , ctx) ?",
+        "trait CopiedArguments : :: core :: marker :: Copy { }",
         "impl < T : :: core :: marker :: Copy > CopiedArguments for T { }",
+        "fn copied < T : CopiedArguments > (value : & T) -> T { * value }",
         "the arguments `{Self}` of the game action `demo.walk.run` are not `Copy` (DEC-136",
         ":: core :: mem :: size_of :: < StepArgs > () <= :: t3dd_command :: PLAY_ARGS_MAX_BYTES",
         "the arguments of the game action `demo.walk.run` are larger than \
@@ -427,6 +521,41 @@ fn play_inputs_follow_their_rules() -> Result<(), String> {
         &text,
         "a quota is written with its unit: `rate = <n> per second`",
     )?;
+    let text = refused(
+        module(),
+        one_command(
+            quote!(name = "demo.walk.run", play = input, rate = 30 per minute, alloc_free, example(args = "{}")),
+            walk(),
+        ),
+    )?;
+    holds(
+        &text,
+        "a quota is written with its unit: `rate = <n> per second`",
+    )?;
+    // Taken by reference, its arguments are checked `Copy` by a function only `Copy` passes.
+    let code = written(
+        module(),
+        one_command(
+            quote!(
+                name = "demo.walk.run",
+                play = input,
+                alloc_free,
+                example(args = "{}")
+            ),
+            quote! {
+                /// Walk the player of the stamp.
+                fn step(args: &StepArgs, ctx: &mut PlayCtx<'_>) -> Result<NoResult, CommandError> {
+                    Ok(NoResult::default())
+                }
+            },
+        ),
+    )?;
+    holds(&code, "* out = step (args , ctx) ?")?;
+    holds(&code, "copied :: < StepArgs >")?;
+    holds(
+        &code,
+        "the arguments `{Self}` of the game action `demo.walk.run` are not `Copy` (DEC-136",
+    )?;
     Ok(())
 }
 
@@ -446,20 +575,15 @@ fn play_input_refuses_path_argument() -> Result<(), String> {
     )?;
     holds(
         &code,
-        "! __t3dd_command_checks :: takes_path (< StepArgs as :: t3dd_command :: __macro_support :: Reflected > :: TYPE_DESC)",
+        "! :: t3dd_command :: __macro_support :: takes_path_at_first_level (< StepArgs as :: \
+         t3dd_command :: __macro_support :: Reflected > :: TYPE_DESC)",
     )?;
     holds(
         &code,
         "the game action `demo.walk.run` takes a path (command.path_in_play_input): a sound \
          plays by a named event",
     )?;
-    // The helper reads the flag of each field, and of each field of a variant.
-    holds(
-        &code,
-        "fields [rank] . flags . contains (:: t3dd_command :: __macro_support :: FieldFlags :: PATH)",
-    )?;
-    holds(&code, "flags_path (variants [rank] . fields)")?;
-    // A command that is not a game action does not look for one, nor writes the helper.
+    // A command that is not a game action does not look for one.
     let code = written(
         module(),
         one_command(
@@ -553,7 +677,76 @@ fn plan_pairs_with_its_command_by_name() -> Result<(), String> {
         &text,
         "the plan `step_plan` describes without applying: its context is `&ObserveCtx<'_>`",
     )?;
-    // An observation needs none, and may have one: its dry run then says what it found.
+    let text = refused(
+        module(),
+        quote! {
+            mod commands {
+                /// Advance.
+                #[command(name = "demo.sim.step", effect = control, example(args = "{}"))]
+                fn step(args: &StepArgs, ctx: &mut ControlCtx<'_>) -> Result<StepDone, CommandError> {
+                    Ok(StepDone::default())
+                }
+
+                /// What it would change.
+                #[plan]
+                fn step_plan(args: &StepArgs) -> Result<Plan, CommandError> {
+                    Ok(Plan::default())
+                }
+            }
+        },
+    )?;
+    holds(
+        &text,
+        "the plan `step_plan` takes the arguments of its command and a context of observation",
+    )?;
+    // A plan that takes its arguments by value: copied, by a function only `Copy` passes.
+    let code = written(
+        module(),
+        quote! {
+            mod commands {
+                /// Advance.
+                #[command(name = "demo.sim.step", effect = control, example(args = "{}"))]
+                fn step(args: &StepArgs, ctx: &mut ControlCtx<'_>) -> Result<StepDone, CommandError> {
+                    Ok(StepDone::default())
+                }
+
+                /// What it would change.
+                #[plan]
+                fn step_plan(args: StepArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+                    Ok(Plan::default())
+                }
+            }
+        },
+    )?;
+    holds(&code, "step_plan (copied (args) , ctx)")?;
+    holds(
+        &code,
+        "the plan `step_plan` takes its arguments `{Self}` by value, which are not `Copy`",
+    )?;
+    // An observation may have a plan: its dry run then says what it would read.
+    let code = written(
+        module(),
+        quote! {
+            mod commands {
+                /// Read.
+                #[command(name = "demo.sim.get", effect = observe, example(args = "{}"))]
+                fn get(args: &StepArgs, ctx: &ObserveCtx<'_>) -> Result<StepDone, CommandError> {
+                    Ok(StepDone::default())
+                }
+
+                /// What it would read.
+                #[plan]
+                fn get_plan(args: &StepArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+                    Ok(Plan::default())
+                }
+            }
+        },
+    )?;
+    holds(
+        &code,
+        "plan : :: core :: option :: Option :: Some (__t3dd_plan_get)",
+    )?;
+    // An observation needs none: its dry run then says what it found.
     let code = written(
         module(),
         quote! {
@@ -566,10 +759,10 @@ fn plan_pairs_with_its_command_by_name() -> Result<(), String> {
             }
         },
     )?;
-    holds(&code, "plan : :: core :: option :: Option :: None")?;
+    lacks(&code, "plan :")?;
     holds(
         &code,
-        "entry : :: t3dd_command :: Entry :: Observe (__t3dd_run_get)",
+        ":: t3dd_command :: Entry :: Observe (__t3dd_run_get)",
     )?;
     holds(&code, "phase : :: t3dd_command :: Phase :: Immediate")?;
     Ok(())
@@ -619,7 +812,7 @@ fn context_follows_the_class() -> Result<(), String> {
         )?;
         holds(
             &code,
-            &format!("entry : :: t3dd_command :: Entry :: {variant} (__t3dd_run_step)"),
+            &format!(":: t3dd_command :: Entry :: {variant} (__t3dd_run_step)"),
         )?;
         holds(
             &code,
@@ -653,7 +846,7 @@ fn background_job_runs_step_by_step() -> Result<(), String> {
         ),
     )?;
     for part in [
-        "entry : :: t3dd_command :: Entry :: Background { effect : :: t3dd_command :: Effect :: Edit , run : __t3dd_run_step }",
+        ":: t3dd_command :: Entry :: Background { effect : :: t3dd_command :: Effect :: Edit , run : __t3dd_run_step }",
         "phase : :: t3dd_command :: Phase :: Background",
         "priority : :: t3dd_command :: JobPriority :: Background",
         "resumable : :: t3dd_command :: Resumable :: Checkpoint",
@@ -683,6 +876,49 @@ fn background_job_runs_step_by_step() -> Result<(), String> {
         &text,
         "the command `demo.bake.run` receives `&mut JobCtx<'_>`",
     )?;
+    // Its end is applied to a document by a job that changes one, never by another class.
+    for effect in [quote!(edit), quote!(persist), quote!(destroy)] {
+        written(
+            module(),
+            one_command(
+                quote!(
+                    name = "demo.bake.run",
+                    effect = #effect,
+                    phase = background,
+                    applied_at_boundary = apply_bake,
+                    example(args = "{}")
+                ),
+                job.clone(),
+            ),
+        )?;
+    }
+    for (effect, word) in [
+        (quote!(observe), "observe"),
+        (quote!(control), "control"),
+        (quote!(external), "external"),
+    ] {
+        let text = refused(
+            module(),
+            one_command(
+                quote!(
+                    name = "demo.bake.run",
+                    effect = #effect,
+                    phase = background,
+                    applied_at_boundary = apply_bake,
+                    example(args = "{}")
+                ),
+                job.clone(),
+            ),
+        )?;
+        holds(
+            &text,
+            &format!(
+                "`applied_at_boundary` applies what the job `demo.bake.run` made to a document at \
+                 the boundary of its track: a job of class `edit`, `persist` or `destroy`, not \
+                 `{word}`"
+            ),
+        )?;
+    }
     Ok(())
 }
 
@@ -740,6 +976,26 @@ fn keys_stand_in_their_place() -> Result<(), String> {
             "a former name says its replacement",
         ),
         (quote!(since = 0), "a level of API, one at least"),
+        (
+            quote!(requires(gpu = true)),
+            "a capability is one word, without a value",
+        ),
+        (
+            quote!(requires(host::gpu)),
+            "a capability is one word: `gpu`, `window`, `editor`, `document_open`",
+        ),
+        (
+            quote!(example(args = "{}", output = "{}")),
+            "an example takes `args` and, when it is deterministic, `result`",
+        ),
+        (
+            quote!(deprecated(
+                replaced_by = "demo.sim.run",
+                until = "P3",
+                since = "P1"
+            )),
+            "a former name takes `replaced_by` and `until`",
+        ),
     ] {
         let text = refused(
             module(),
@@ -799,7 +1055,7 @@ fn gesture_command_names_its_phase() -> Result<(), String> {
         "gesture : :: core :: option :: Option :: Some (\"drag\")",
         "undo : :: t3dd_command :: UndoKind :: Step",
         ":: t3dd_command :: __macro_support :: is_name_segment (\"drag\")",
-        "__t3dd_command_checks :: has_field (< StepArgs as :: t3dd_command :: __macro_support :: Reflected > :: TYPE_DESC , \"phase\")",
+        ":: t3dd_command :: __macro_support :: has_field (< StepArgs as :: t3dd_command :: __macro_support :: Reflected > :: TYPE_DESC , \"phase\")",
         "the gesture command `demo.drag.run` takes the argument `phase`",
         "the kind of gesture `drag` of the command `demo.drag.run` is outside `[a-z][a-z0-9_]*`",
     ] {
@@ -882,7 +1138,21 @@ fn handler_shapes() -> Result<(), String> {
                 /// Advance.
                 fn step<T>(args: &StepArgs, ctx: &mut ControlCtx<'_>) -> Result<StepDone, CommandError> { todo() }
             },
-            "`step` has parameters of type",
+            "`step` has a parameter of type or of constant",
+        ),
+        (
+            quote! {
+                /// Advance.
+                fn step<const N: usize>(args: &StepArgs, ctx: &mut ControlCtx<'_>) -> Result<StepDone, CommandError> { todo() }
+            },
+            "`step` has a parameter of type or of constant",
+        ),
+        (
+            quote! {
+                /// Advance.
+                fn step(self, ctx: &mut ControlCtx<'_>) -> Result<StepDone, CommandError> { todo() }
+            },
+            "a command is a free function of its module, without `self`",
         ),
         (
             quote! {
@@ -926,6 +1196,25 @@ fn handler_shapes() -> Result<(), String> {
         &code,
         "the command `demo.sim.step` takes its arguments `{Self}` by value, which are not `Copy`",
     )?;
+    holds(&code, "* out = step (copied (args) , ctx) ?")?;
+    // A lifetime is permitted: the shim lets the compiler infer it.
+    let code = written(
+        module(),
+        one_command(
+            quote!(
+                name = "demo.sim.step",
+                effect = control,
+                example(args = "{}")
+            ),
+            quote! {
+                /// Advance.
+                fn step<'a>(args: &'a StepArgs, ctx: &mut ControlCtx<'_>) -> Result<StepDone, CommandError> {
+                    Ok(StepDone::default())
+                }
+            },
+        ),
+    )?;
+    holds(&code, "* out = step (args , ctx) ?")?;
     Ok(())
 }
 
@@ -986,6 +1275,68 @@ fn declaration_needs_its_parts() -> Result<(), String> {
         &text,
         "the command `demo.sim.step` is declared twice in the set",
     )?;
+    // Two functions that would name one type.
+    let text = refused(
+        module(),
+        quote! {
+            mod commands {
+                /// Read.
+                #[command(name = "demo.sim.get", effect = observe, example(args = "{}"))]
+                fn foo_bar(args: &StepArgs, ctx: &ObserveCtx<'_>) -> Result<StepDone, CommandError> {
+                    Ok(StepDone::default())
+                }
+
+                /// Read again.
+                #[command(name = "demo.sim.list", effect = observe, example(args = "{}"))]
+                fn foo__bar(args: &StepArgs, ctx: &ObserveCtx<'_>) -> Result<StepDone, CommandError> {
+                    Ok(StepDone::default())
+                }
+            }
+        },
+    )?;
+    holds(
+        &text,
+        "the functions `foo_bar` and `foo__bar` would both name the type `FooBarCommand`: rename \
+         one",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn refused_set_says_only_its_refusals() -> Result<(), String> {
+    let code = command_set(
+        module(),
+        one_command(
+            quote!(name = "demo.sim.step", effect = control),
+            control_step(),
+        ),
+    )
+    .map_err(|error| error.to_string())?;
+    let (refusals, rest) = refusals_of(code)?;
+    // One refusal, ours: nothing else of the set is written, so the compiler has nothing more
+    // to say.
+    if refusals.len() != 1 {
+        return Err(format!("{} refusals: {refusals:?}", refusals.len()));
+    }
+    holds(&refusals[0], "the command `demo.sim.step` shows no example")?;
+    // The module stays, its functions as written, without their marks.
+    holds(&rest, "mod commands {")?;
+    holds(
+        &rest,
+        "Advance the simulation by `steps` fixed steps, then stay paused.",
+    )?;
+    holds(
+        &rest,
+        "fn step (args : & StepArgs , ctx : & mut ControlCtx < '_ >)",
+    )?;
+    holds(
+        &rest,
+        "fn step_plan (args : & StepArgs , ctx : & ObserveCtx < '_ >)",
+    )?;
+    lacks(&rest, "# [command")?;
+    lacks(&rest, "# [plan]")?;
+    lacks(&rest, "__T3DD_COMMAND_STEP")?;
+    lacks(&rest, "static SET")?;
     Ok(())
 }
 
@@ -1042,6 +1393,67 @@ fn marks_stand_on_their_items() -> Result<(), String> {
             },
             "the topic `demo.sim.stepped` has one payload, its type known",
         ),
+        (
+            quote! {
+                /// Stepped.
+                #[event_topic(name = "demo.sim.stepped", payload = StepDone)]
+                pub type Stepped = StepDone;
+            },
+            "a topic takes `name = \"<domain>.<event>\"`",
+        ),
+        (
+            quote! {
+                /// Advance.
+                #[command(name = "demo.sim.get", effect = observe, example(args = "{}"))]
+                #[cfg(feature = "demo")]
+                fn get(args: &StepArgs, ctx: &ObserveCtx<'_>) -> Result<StepDone, CommandError> {
+                    Ok(StepDone::default())
+                }
+            },
+            "a command, a plan or a topic carries no `#[cfg(…)]`",
+        ),
+        (
+            quote! {
+                /// Stepped.
+                #[cfg_attr(test, doc = "In a test.")]
+                #[event_topic(name = "demo.sim.stepped")]
+                pub type Stepped = StepDone;
+            },
+            "a command, a plan or a topic carries no `#[cfg(…)]`",
+        ),
+        (
+            quote! {
+                /// Stepped.
+                #[event_topic(name = "demo.sim.stepped")]
+                pub type Stepped = StepDone;
+
+                /// Stepped again.
+                #[event_topic(name = "demo.sim.stepped")]
+                pub type SteppedAgain = StepDone;
+            },
+            "the topic `demo.sim.stepped` is declared twice in the set",
+        ),
+        (
+            quote! {
+                /// Stepped.
+                #[event_topic(name = "demo.sim.stepped")]
+                pub type SimStepped = StepDone;
+
+                /// Stepped, by another way of writing.
+                #[event_topic(name = "demo.sim.moved")]
+                pub type SIMStepped = StepDone;
+            },
+            "the topic aliases `SimStepped` and `SIMStepped` would both make the static \
+             `SIM_STEPPED`: rename one",
+        ),
+        (
+            quote! {
+                /// The set.
+                #[event_topic(name = "demo.sim.set")]
+                pub type Set = StepDone;
+            },
+            "the topic alias `Set` would make the static `SET`, which holds the list of the set",
+        ),
     ] {
         let text = refused(module(), quote!(mod commands { #item }))?;
         holds(&text, rule)?;
@@ -1054,6 +1466,9 @@ fn marks_stand_on_their_items() -> Result<(), String> {
         ),
     )?;
     holds(&text, "a set of commands is an inline module")?;
+    // A module marked with the keyword of unchecked code is refused too: proven by the
+    // tests of the documentation of `t3dd_command` (`plain_module_only_refused`), the
+    // keyword being admitted in this crate only in a comment.
     let text = refused(
         quote!(domain = "demo"),
         quote!(
@@ -1075,22 +1490,57 @@ fn marks_stand_on_their_items() -> Result<(), String> {
 }
 
 #[test]
-fn helpers_are_written_when_needed() -> Result<(), String> {
+fn rules_are_written_once_in_t3dd_command() -> Result<(), String> {
+    let code = written(
+        module(),
+        one_command(
+            quote!(
+                name = "demo.drag.run",
+                effect = edit,
+                gesture = "drag",
+                example(args = "{}")
+            ),
+            quote! {
+                /// Drag.
+                fn step(args: &StepArgs, ctx: &mut EditCtx<'_>) -> Result<StepDone, CommandError> {
+                    Ok(StepDone::default())
+                }
+            },
+        ),
+    )?;
+    // The verb, the field and the bounds are asked of `t3dd_command::grammar`: no module of
+    // helpers is written in the crate of the set.
+    lacks(&code, "__t3dd_command_checks")?;
+    lacks(&code, "const fn")?;
+    lacks(&code, "VERBS [")?;
+    lacks(&code, "VERBS . len")?;
+    holds(
+        &code,
+        ":: t3dd_command :: __macro_support :: is_verb_segment",
+    )?;
+    holds(&code, ":: t3dd_command :: __macro_support :: has_field")?;
+    Ok(())
+}
+
+#[test]
+fn raw_capability_is_read_as_its_word() -> Result<(), String> {
     let code = written(
         module(),
         one_command(
             quote!(
                 name = "demo.sim.step",
                 effect = control,
+                requires(r#gpu, window),
                 example(args = "{}")
             ),
             control_step(),
         ),
     )?;
-    holds(&code, "mod __t3dd_command_checks")?;
-    holds(&code, "const fn is_verb")?;
-    lacks(&code, "const fn has_field")?;
-    lacks(&code, "const fn takes_path")?;
+    holds(
+        &code,
+        "requires : :: t3dd_command :: Capabilities :: NONE . union (:: t3dd_command :: \
+         Capabilities :: GPU) . union (:: t3dd_command :: Capabilities :: WINDOW)",
+    )?;
     Ok(())
 }
 
@@ -1131,9 +1581,11 @@ fn command_types_pose_the_reflection_only() -> Result<(), String> {
         }
     };
     let code = typed(Role::Args, TokenStream::new(), item.clone())?;
+    // The derivation, named through `t3dd_command`, and told to name the reflection so.
     holds(
         &code,
-        "# [derive (:: t3dd_command :: __macro_support :: Reflect)] # [reflect (name = \"demo.step_args\" , default)]",
+        "# [derive (:: t3dd_command :: __macro_support :: Reflect)] # [reflect (crate = \
+         \"::t3dd_command::__macro_support\")] # [reflect (name = \"demo.step_args\" , default)]",
     )?;
     holds(
         &code,
@@ -1224,6 +1676,10 @@ fn command_types_pose_the_reflection_only() -> Result<(), String> {
     )?;
     holds(&code, "# [reflect (untrusted)] pub label : String")?;
     holds(&code, "# [reflect (trusted)] pub code : String")?;
+    holds(
+        &code,
+        "# [reflect (crate = \"::t3dd_command::__macro_support\")] pub struct Label",
+    )?;
     Ok(())
 }
 

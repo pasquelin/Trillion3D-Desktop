@@ -2,7 +2,11 @@
 //! topics, codes and settings share one space of domains. The lists of the domains of the
 //! foundation, of the tool and of the repository's tooling, the reserved domains and the
 //! subdomains ceded to a module are published here, their one copy: the freeze of the
-//! registry, `project.module.check` and `dev.crate_graph.check` read them.
+//! registry, `project.module.check` and `dev.crate_graph.check` read them. The checks the
+//! macros of the commands make at compile time (a verb, a field, a path at the first level)
+//! are constant functions here, the one copy of each rule.
+
+use t3dd_reflect::{FieldDesc, FieldFlags, TypeDesc};
 
 /// The longest name of a command or a topic, in bytes: a contract of naming, checked by
 /// test; changing it is an amendment of the design.
@@ -14,6 +18,9 @@ pub const SUMMARY_MAX_CHARS: usize = 100;
 
 /// The most segments of a name: a domain, at most two subdomains, the verb.
 pub const NAME_MAX_SEGMENTS: usize = 4;
+
+/// The fewest segments of a name: a domain, then a verb or an event.
+pub const NAME_MIN_SEGMENTS: usize = 2;
 
 /// The closed list of verbs, each with one meaning. It grows only by amendment.
 pub const VERBS: &[&str] = &[
@@ -176,15 +183,80 @@ impl NameFault {
     }
 }
 
-/// Whether `segment` is a verb of the list, alone or as `verb_object`.
-pub fn is_verb_segment(segment: &str) -> bool {
-    VERBS.iter().any(|verb| {
-        segment == *verb
-            || segment
-                .strip_prefix(verb)
-                .and_then(|rest| rest.strip_prefix('_'))
-                .is_some_and(|object| !object.is_empty())
-    })
+/// Whether `segment` is a verb of the list, alone or as `verb_object`. A constant function:
+/// the macros of the commands check a name with it at compile time.
+pub const fn is_verb_segment(segment: &str) -> bool {
+    let segment = segment.as_bytes();
+    let mut rank = 0;
+    while rank < VERBS.len() {
+        let verb = VERBS[rank].as_bytes();
+        if starts_with(segment, verb)
+            && (segment.len() == verb.len()
+                || (segment.len() > verb.len() + 1 && segment[verb.len()] == b'_'))
+        {
+            return true;
+        }
+        rank += 1;
+    }
+    false
+}
+
+/// Whether `text` starts with `prefix`.
+const fn starts_with(text: &[u8], prefix: &[u8]) -> bool {
+    if text.len() < prefix.len() {
+        return false;
+    }
+    let mut at = 0;
+    while at < prefix.len() {
+        if text[at] != prefix[at] {
+            return false;
+        }
+        at += 1;
+    }
+    true
+}
+
+/// Whether the type of `desc` has a field named `name`: what a gesture command is checked
+/// for, its argument `phase`, at compile time.
+pub const fn has_field(desc: &TypeDesc, name: &str) -> bool {
+    let fields = desc.fields;
+    let mut rank = 0;
+    while rank < fields.len() {
+        if t3dd_base::same_text(fields[rank].name.as_bytes(), name.as_bytes()) {
+            return true;
+        }
+        rank += 1;
+    }
+    false
+}
+
+/// Whether a field of the type of `desc`, or a field of one of its variants, is flagged a
+/// path (`FieldFlags::PATH`): the first level only, which compile time can read; the
+/// registry looks deeper when a set enters it.
+pub const fn takes_path_at_first_level(desc: &TypeDesc) -> bool {
+    if flags_path(desc.fields) {
+        return true;
+    }
+    let mut rank = 0;
+    while rank < desc.variants.len() {
+        if flags_path(desc.variants[rank].fields) {
+            return true;
+        }
+        rank += 1;
+    }
+    false
+}
+
+/// Whether a field of `fields` is flagged a path.
+const fn flags_path(fields: &[FieldDesc]) -> bool {
+    let mut rank = 0;
+    while rank < fields.len() {
+        if fields[rank].flags.contains(FieldFlags::PATH) {
+            return true;
+        }
+        rank += 1;
+    }
+    false
 }
 
 /// Checks the name of a command against the grammar.
@@ -210,7 +282,7 @@ fn check_segments(name: &str) -> Result<(), NameFault> {
         return Err(NameFault::TooLong);
     }
     let count = name.split('.').count();
-    if !(2..=NAME_MAX_SEGMENTS).contains(&count) {
+    if !(NAME_MIN_SEGMENTS..=NAME_MAX_SEGMENTS).contains(&count) {
         return Err(NameFault::Segments);
     }
     if name.split('.').all(t3dd_base::is_name_segment) {
@@ -278,6 +350,45 @@ mod tests {
         assert_eq!(check_command_name("world.cell.state"), Err(NameFault::Verb));
         let long = format!("a.{}", "x".repeat(NAME_MAX_BYTES));
         assert_eq!(check_command_name(&long), Err(NameFault::TooLong));
+    }
+
+    const PLAIN: &[FieldDesc] = &[FieldDesc::of::<u32>("phase")];
+    const PATH: &[FieldDesc] = &[FieldDesc::of::<u32>("sound").with_flags(FieldFlags::PATH)];
+    const PLAIN_DESC: TypeDesc = TypeDesc::structure("demo.plain", 1, PLAIN, None);
+    const PATH_DESC: TypeDesc = TypeDesc::structure("demo.path", 1, PATH, None);
+    const VARIANTS: &[t3dd_reflect::VariantDesc] = &[
+        t3dd_reflect::VariantDesc::unit("none"),
+        t3dd_reflect::VariantDesc::with_named("named", PATH),
+    ];
+    const VARIANT_DESC: TypeDesc = TypeDesc::enumeration("demo.choice", 1, VARIANTS, None);
+
+    // What the macros of the commands ask at compile time.
+    const _: () = assert!(is_verb_segment("save_as") && has_field(&PLAIN_DESC, "phase"));
+
+    #[test]
+    fn checks_of_compile_time_follow_the_rules() {
+        for (segment, verb) in [
+            ("step", true),
+            ("save_as", true),
+            ("list_topics", true),
+            ("step_", false),
+            ("stepped", false),
+            ("jump", false),
+            ("", false),
+        ] {
+            assert_eq!(is_verb_segment(segment), verb, "{segment}");
+            assert_eq!(
+                check_command_name(&format!("demo.{segment}")).is_ok(),
+                verb,
+                "{segment}"
+            );
+        }
+        assert!(has_field(&PLAIN_DESC, "phase"));
+        assert!(!has_field(&PLAIN_DESC, "phases"));
+        assert!(!has_field(&PATH_DESC, "phase"));
+        assert!(!takes_path_at_first_level(&PLAIN_DESC));
+        assert!(takes_path_at_first_level(&PATH_DESC));
+        assert!(takes_path_at_first_level(&VARIANT_DESC));
     }
 
     #[test]

@@ -20,8 +20,8 @@ use quote::{format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
 use syn::spanned::Spanned;
 use syn::{
-    Attribute, FnArg, GenericArgument, Ident, Item, ItemFn, ItemMod, ItemType, LitStr,
-    PathArguments, ReturnType, Type,
+    Attribute, FnArg, GenericArgument, GenericParam, Ident, Item, ItemFn, ItemMod, ItemType,
+    LitStr, PathArguments, ReturnType, Type,
 };
 
 use crate::Refusals;
@@ -37,8 +37,6 @@ const SET_STATIC: &str = "SET";
 const PLAN_SUFFIX: &str = "_plan";
 /// The argument a gesture command carries: `begin`, `update` or `end`.
 const GESTURE_PHASE_FIELD: &str = "phase";
-/// The fewest segments of a name: a domain, then a verb or an event.
-const NAME_MIN_SEGMENTS: usize = 2;
 /// The crate whose attributes the set reads, written in a path (`t3dd_command::command`).
 const COMMAND_CRATE: &str = "t3dd_command";
 
@@ -47,8 +45,9 @@ fn command_crate() -> TokenStream {
     quote!(::t3dd_command)
 }
 
-/// The path of the reflection, as the expansion names it.
-fn reflect_crate() -> TokenStream {
+/// The path of what the expansion names of the reflection and of the foundation, through
+/// `t3dd_command` (amendment 20, point 2).
+pub(crate) fn reflect_crate() -> TokenStream {
     quote!(::t3dd_command::__macro_support)
 }
 
@@ -298,15 +297,21 @@ fn plan_params(function: &ItemFn) -> syn::Result<Params> {
     }
 }
 
-/// Refuses what a typed function of a set may not be: generic, `async`, variadic.
+/// Refuses what a typed function of a set may not be: generic over a type or a constant,
+/// `async`, variadic. A lifetime is permitted: the shims let the compiler infer it.
 fn check_plain_function(function: &ItemFn, refusals: &mut Refusals) {
     let sig = &function.sig;
-    if !sig.generics.params.is_empty() || sig.generics.where_clause.is_some() {
+    if let Some(param) = sig
+        .generics
+        .params
+        .iter()
+        .find(|param| !matches!(param, GenericParam::Lifetime(_)))
+    {
         refusals.at(
-            sig.generics.span(),
+            param.span(),
             format!(
-                "`{}` has parameters of type: a command is one static declaration, its types \
-                 known",
+                "`{}` has a parameter of type or of constant: a command is one static \
+                 declaration, its types known; a lifetime is permitted",
                 sig.ident
             ),
         );
@@ -353,6 +358,8 @@ const PLAN_CTX: &str = "ObserveCtx";
 /// A command of the set, read and checked.
 struct Command {
     function: Ident,
+    /// The type that names it, `<Function>Command`.
+    marker: Ident,
     name: LitStr,
     /// The text of the name, read once.
     text: String,
@@ -370,19 +377,13 @@ struct Command {
 /// A topic of the set.
 struct Topic {
     alias: Ident,
+    /// The static it makes, its alias in `SCREAMING_SNAKE_CASE`.
+    static_name: Ident,
     name: LitStr,
     /// The text of the name, read once.
     text: String,
     summary: String,
     vis: syn::Visibility,
-}
-
-/// What a set needs of the helpers of its checks.
-#[derive(Default)]
-struct Helpers {
-    verbs: bool,
-    fields: bool,
-    paths: bool,
 }
 
 /// Writes the expansion of `#[command_set]`.
@@ -427,6 +428,16 @@ pub(crate) fn command_set(arguments: TokenStream, item: TokenStream) -> syn::Res
             Item::Use(it) => take_marks(&mut it.attrs),
             _ => Vec::new(),
         };
+        if !marks.is_empty()
+            && let Some(at) = conditioned(&item)
+        {
+            refusals.at(
+                at,
+                "a command, a plan or a topic carries no `#[cfg(…)]`: its declaration would stay \
+                 in the set when the item goes; put the condition on the whole set, \
+                 `#[cfg(…)] mod …`, or move the item to a set of its own",
+            );
+        }
         let mut marks = marks.into_iter();
         match (marks.next(), marks.next(), &item) {
             (None, _, _) => {}
@@ -485,15 +496,25 @@ pub(crate) fn command_set(arguments: TokenStream, item: TokenStream) -> syn::Res
         );
     }
     for (rank, command) in read.iter().enumerate() {
-        if read[..rank]
-            .iter()
-            .any(|earlier| earlier.text == command.text)
-        {
+        let earlier = &read[..rank];
+        if earlier.iter().any(|earlier| earlier.text == command.text) {
             refusals.at(
                 command.name.span(),
                 format!(
                     "the command `{}` is declared twice in the set",
                     command.text
+                ),
+            );
+        }
+        if let Some(other) = earlier
+            .iter()
+            .find(|earlier| earlier.marker == command.marker)
+        {
+            refusals.at(
+                command.function.span(),
+                format!(
+                    "the functions `{}` and `{}` would both name the type `{}`: rename one",
+                    other.function, command.function, command.marker
                 ),
             );
         }
@@ -504,10 +525,17 @@ pub(crate) fn command_set(arguments: TokenStream, item: TokenStream) -> syn::Res
             continue;
         };
         if let Some(topic) = read_topic(alias, attr, &mut refusals) {
+            check_topic(&topic, &read_topics, &mut refusals);
             read_topics.push(topic);
         }
     }
-    refusals.finish()?;
+    // A refusal leaves the module without its marks: the compiler says the refusals, and
+    // nothing else, the functions and types of the module still where they were.
+    if let Err(error) = refusals.finish() {
+        let errors = error.into_compile_error();
+        module.content = Some((brace, kept));
+        return Ok(quote!(#errors #module));
+    }
 
     let written = write_set(&set, &read, &read_topics);
     kept.push(Item::Verbatim(written));
@@ -615,6 +643,7 @@ fn read_command(
     };
     let command = Command {
         function: ident.clone(),
+        marker: marker_name(ident),
         name,
         text,
         attrs,
@@ -637,16 +666,6 @@ fn check_command(command: &Command, plan_name: &str, refusals: &mut Refusals) {
     let attrs = &command.attrs;
     let name = command.text.as_str();
     let span = command.name.span();
-    let segments = name.split('.').count();
-    if segments < NAME_MIN_SEGMENTS {
-        refusals.at(
-            span,
-            format!(
-                "the name `{name}` is `domain.verb` or `domain.verb_object`, with at most two \
-                 subdomains between them"
-            ),
-        );
-    }
     if command.effect != EffectWord::Observe && command.plan.is_none() {
         refusals.at(
             command.function.span(),
@@ -714,6 +733,22 @@ fn check_phase(command: &Command, refusals: &mut Refusals) {
             format!(
                 "the edit `{name}` is `immediate`: an edit is applied at the boundary of its \
                  track, which holds the documents"
+            ),
+        );
+    }
+    if background
+        && let Some(path) = &attrs.applied_at_boundary
+        && !matches!(
+            command.effect,
+            EffectWord::Edit | EffectWord::Persist | EffectWord::Destroy
+        )
+    {
+        refusals.at(
+            path.span(),
+            format!(
+                "`applied_at_boundary` applies what the job `{name}` made to a document at the \
+                 boundary of its track: a job of class `edit`, `persist` or `destroy`, not `{}`",
+                command.effect.word()
             ),
         );
     }
@@ -858,6 +893,51 @@ fn check_game_action(command: &Command, refusals: &mut Refusals) {
     }
 }
 
+/// Where `item` carries a condition of compilation, `#[cfg(…)]` or `#[cfg_attr(…)]`.
+fn conditioned(item: &Item) -> Option<Span> {
+    let attrs = match item {
+        Item::Fn(function) => &function.attrs,
+        Item::Type(alias) => &alias.attrs,
+        _ => return None,
+    };
+    attrs
+        .iter()
+        .find(|attr| attr.path().is_ident("cfg") || attr.path().is_ident("cfg_attr"))
+        .map(Spanned::span)
+}
+
+/// Refuses a topic that meets an earlier one of the set: the same name, or the same static;
+/// or whose static would be the list of the set, `SET`.
+fn check_topic(topic: &Topic, earlier: &[Topic], refusals: &mut Refusals) {
+    if earlier.iter().any(|other| other.text == topic.text) {
+        refusals.at(
+            topic.name.span(),
+            format!("the topic `{}` is declared twice in the set", topic.text),
+        );
+    }
+    if topic.static_name == SET_STATIC {
+        refusals.at(
+            topic.alias.span(),
+            format!(
+                "the topic alias `{}` would make the static `{SET_STATIC}`, which holds the list \
+                 of the set: rename it",
+                topic.alias
+            ),
+        );
+    } else if let Some(other) = earlier
+        .iter()
+        .find(|other| other.static_name == topic.static_name)
+    {
+        refusals.at(
+            topic.alias.span(),
+            format!(
+                "the topic aliases `{}` and `{}` would both make the static `{}`: rename one",
+                other.alias, topic.alias, topic.static_name
+            ),
+        );
+    }
+}
+
 /// Reads one topic.
 fn read_topic(alias: &ItemType, attr: &Attribute, refusals: &mut Refusals) -> Option<Topic> {
     let attrs = match TopicAttrs::read(attr) {
@@ -884,12 +964,6 @@ fn read_topic(alias: &ItemType, attr: &Attribute, refusals: &mut Refusals) -> Op
             format!("the topic `{text}` has one payload, its type known"),
         );
     }
-    if text.split('.').count() < NAME_MIN_SEGMENTS {
-        refusals.at(
-            name.span(),
-            format!("the topic `{text}` is `domain.event` or `domain.subdomain.event`"),
-        );
-    }
     let Some(description) = Description::read(&alias.attrs) else {
         refusals.at(
             ident.span(),
@@ -901,6 +975,7 @@ fn read_topic(alias: &ItemType, attr: &Attribute, refusals: &mut Refusals) -> Op
     };
     Some(Topic {
         alias: ident.clone(),
+        static_name: topic_static(ident),
         name,
         text,
         summary: description.summary,
@@ -971,27 +1046,87 @@ fn effect_variant(effect: EffectWord) -> Ident {
     Ident::new(variant, Span::call_site())
 }
 
-/// The expression that passes the arguments, downcast in `args`, to a typed function.
-fn pass_args(args: &Ident, by_value: bool) -> TokenStream {
-    if by_value {
-        quote!(*#args)
-    } else {
-        quote!(#args)
-    }
-}
-
 /// The name of the helper that answers a type that is not the declared one.
 fn mismatch_helper() -> Ident {
     format_ident!("__t3dd_types_mismatch")
 }
 
-/// The name of the module of the helpers of the checks.
-fn checks_module() -> Ident {
-    format_ident!("__t3dd_command_checks")
+/// What the shims of a command make: their code, the entry of the declaration, and the fields
+/// of the declaration they fill (plan, condition, application, check of scopes), only those
+/// given.
+struct Shims {
+    code: TokenStream,
+    entry: TokenStream,
+    fields: TokenStream,
 }
 
+/// The arguments, downcast in `args`, as a typed function takes them: by reference, or copied
+/// by a function that only a `Copy` type passes, its refusal saying `text` where the type `ty`
+/// is written (a trait of its own carries the message: the compiler names the rule, and says
+/// nothing else).
+fn pass_args(
+    args: &Ident,
+    ty: &Type,
+    by_value: bool,
+    text: &str,
+    label: &str,
+) -> (TokenStream, TokenStream) {
+    if !by_value {
+        return (TokenStream::new(), quote!(#args));
+    }
+    let (rule, copied) = (local("CopiedArguments"), local("copied"));
+    // The call is placed where the type is written, its names resolved as the shim's own.
+    let at = Span::mixed_site().located_at(ty.span());
+    let (copied_at, args_at) = (
+        Ident::new(&copied.to_string(), at),
+        Ident::new(&args.to_string(), at),
+    );
+    (
+        quote! {
+            #[diagnostic::on_unimplemented(message = #text, label = #label)]
+            trait #rule: ::core::marker::Copy {}
+            impl<T: ::core::marker::Copy> #rule for T {}
+            fn #copied<T: #rule>(value: &T) -> T {
+                *value
+            }
+        },
+        quote!(#copied_at(#args_at)),
+    )
+}
+
+/// What a refused copy says, and where it points.
+fn copy_refusal(command: &Command, plan: Option<&Ident>) -> (String, &'static str) {
+    let name = &command.text;
+    match (plan, command.play) {
+        (Some(plan), _) => (
+            format!(
+                "the plan `{plan}` takes its arguments `{{Self}}` by value, which are not `Copy`: \
+                 a call copies them out of the value the reader filled, never clones them"
+            ),
+            "derive `Clone, Copy` on this type, or take it by `&`",
+        ),
+        (None, PlayWord::Input) => (
+            format!(
+                "the arguments `{{Self}}` of the game action `{name}` are not `Copy` {COPY_RULE}"
+            ),
+            "derive `Clone, Copy` on this type",
+        ),
+        (None, PlayWord::None) => (
+            format!(
+                "the command `{name}` takes its arguments `{{Self}}` by value, which are not \
+                 `Copy`: a call copies them out of the value the reader filled, never clones them"
+            ),
+            "derive `Clone, Copy` on this type, or take it by `&`",
+        ),
+    }
+}
+
+/// Why the arguments of a game action are `Copy`.
+const COPY_RULE: &str = "(DEC-136: its arguments are copied into the lanes of the actions, kept \
+                         for a resimulation, sent over the network)";
+
 /// Writes the erased entry of a command, its plan, and the shims of its typed functions.
-fn write_shims(command: &Command) -> (TokenStream, TokenStream) {
+fn write_shims(command: &Command) -> Shims {
     let (c, r) = (command_crate(), reflect_crate());
     let (args, out, ctx, registry, grants) = (
         local("args"),
@@ -1006,7 +1141,8 @@ fn write_shims(command: &Command) -> (TokenStream, TokenStream) {
     let params = &command.params;
     let args_ty = &params.args;
     let result_ty = params.result.as_ref();
-    let pass = pass_args(&args, params.args_by_value);
+    let (text, label) = copy_refusal(command, None);
+    let (copy, pass) = pass_args(&args, args_ty, params.args_by_value, &text, label);
     let downcast_args = quote! {
         let ::core::option::Option::Some(#args) = #r::value_as::<#args_ty>(#args) else {
             return ::core::result::Result::Err(#mismatch());
@@ -1035,12 +1171,13 @@ fn write_shims(command: &Command) -> (TokenStream, TokenStream) {
         },
         ResultForm::InPlace => quote!(#function(#pass, #out, #ctx)),
     };
-    let mut shims = quote! {
+    let mut code = quote! {
         fn #run(
             #args: &dyn #r::Reflect,
             #out: &mut dyn #r::Reflect,
             #ctx: &mut #c::#ctx_ty<'_>,
         ) -> #answer {
+            #copy
             #downcast_args
             #downcast_out
             #call
@@ -1054,34 +1191,36 @@ fn write_shims(command: &Command) -> (TokenStream, TokenStream) {
     } else {
         quote!(#c::Entry::#variant(#run))
     };
-    let mut extra = quote!(entry: #entry,);
+    let mut fields = TokenStream::new();
 
-    let plan = match &command.plan {
-        Some((plan, plan_params)) => {
-            let shim = format_ident!("__t3dd_plan_{}", fn_text);
-            let pass = pass_args(&args, plan_params.args_by_value);
-            shims.extend(quote! {
-                fn #shim(
-                    #args: &dyn #r::Reflect,
-                    #ctx: &mut #c::ObserveCtx<'_>,
-                ) -> ::core::result::Result<#c::Plan, #c::CommandError> {
-                    #downcast_args
-                    #plan(#pass, #ctx)
-                }
-            });
-            Some(quote!(#shim))
-        }
-        None => None,
-    };
-    let plan = optional(plan);
-    extra.extend(quote!(plan: #plan,));
-
-    let available = optional(command.attrs.available.as_ref().map(|path| quote!(#path)));
-    extra.extend(quote!(available: #available,));
-
-    let apply = command.attrs.applied_at_boundary.as_ref().map(|path| {
+    if let Some((plan, plan_params)) = &command.plan {
+        let shim = format_ident!("__t3dd_plan_{}", fn_text);
+        let (text, label) = copy_refusal(command, Some(plan));
+        let (copy, pass) = pass_args(
+            &args,
+            &plan_params.args,
+            plan_params.args_by_value,
+            &text,
+            label,
+        );
+        code.extend(quote! {
+            fn #shim(
+                #args: &dyn #r::Reflect,
+                #ctx: &mut #c::ObserveCtx<'_>,
+            ) -> ::core::result::Result<#c::Plan, #c::CommandError> {
+                #copy
+                #downcast_args
+                #plan(#pass, #ctx)
+            }
+        });
+        fields.extend(quote!(plan: ::core::option::Option::Some(#shim),));
+    }
+    if let Some(path) = &command.attrs.available {
+        fields.extend(quote!(available: ::core::option::Option::Some(#path),));
+    }
+    if let Some(path) = &command.attrs.applied_at_boundary {
         let shim = format_ident!("__t3dd_apply_{}", fn_text);
-        shims.extend(quote! {
+        code.extend(quote! {
             fn #shim(
                 #args: &dyn #r::Reflect,
                 #out: &mut dyn #r::Reflect,
@@ -1092,14 +1231,11 @@ fn write_shims(command: &Command) -> (TokenStream, TokenStream) {
                 #path(#args, #out, #ctx)
             }
         });
-        quote!(#shim)
-    });
-    let apply = optional(apply);
-    extra.extend(quote!(apply: #apply,));
-
-    let gate_check = command.attrs.checked_by.as_ref().map(|path| {
+        fields.extend(quote!(apply: ::core::option::Option::Some(#shim),));
+    }
+    if let Some(path) = &command.attrs.checked_by {
         let shim = format_ident!("__t3dd_check_{}", fn_text);
-        shims.extend(quote! {
+        code.extend(quote! {
             fn #shim(
                 #registry: &#c::Registry,
                 #args: &dyn #r::Reflect,
@@ -1109,133 +1245,145 @@ fn write_shims(command: &Command) -> (TokenStream, TokenStream) {
                 #path(#registry, #args, #grants)
             }
         });
-        quote!(#shim)
-    });
-    let gate_check = optional(gate_check);
-    extra.extend(quote!(gate_check: #gate_check,));
-    (shims, extra)
+        fields.extend(quote!(gate_check: ::core::option::Option::Some(#shim),));
+    }
+    Shims {
+        code,
+        entry,
+        fields,
+    }
 }
 
-/// Writes the static declaration of a command.
-fn write_decl(command: &Command, decl: &Ident, extra: &TokenStream) -> TokenStream {
+/// Writes the static declaration of a command: the keys given, then the defaults of
+/// `CommandDecl::new`, the one place they are written.
+fn write_decl(command: &Command, decl: &Ident, shims: &Shims) -> TokenStream {
     let (c, r) = (command_crate(), reflect_crate());
     let attrs = &command.attrs;
     let name = &command.name;
-    let title = attrs.title.clone().unwrap_or_else(|| name.clone());
     let summary = LitStr::new(&command.description.summary, command.function.span());
-    let details = LitStr::new(&command.description.details, command.function.span());
     let args_ty = &command.params.args;
     let result_ty = &command.params.result;
-    let phase = match command.phase {
-        PhaseWord::Immediate => quote!(#c::Phase::Immediate),
-        PhaseWord::FrameBoundary => quote!(#c::Phase::FrameBoundary),
-        PhaseWord::Background => quote!(#c::Phase::Background),
-    };
-    let scope = match command.scope {
-        ScopeWord::Track => quote!(#c::Scope::Track),
-        ScopeWord::Global => quote!(#c::Scope::Global),
-    };
+    let entry = &shims.entry;
+    let mut fields = TokenStream::new();
+    if let Some(title) = &attrs.title {
+        fields.extend(quote!(title: #title,));
+    }
+    if !command.description.details.is_empty() {
+        let details = LitStr::new(&command.description.details, command.function.span());
+        fields.extend(quote!(details: #details,));
+    }
+    if attrs.phase.is_some() {
+        let phase = match command.phase {
+            PhaseWord::Immediate => quote!(#c::Phase::Immediate),
+            PhaseWord::FrameBoundary => quote!(#c::Phase::FrameBoundary),
+            PhaseWord::Background => quote!(#c::Phase::Background),
+        };
+        fields.extend(quote!(phase: #phase,));
+    }
+    if attrs.scope.is_some() {
+        let scope = match command.scope {
+            ScopeWord::Track => quote!(#c::Scope::Track),
+            ScopeWord::Global => quote!(#c::Scope::Global),
+        };
+        fields.extend(quote!(scope: #scope,));
+    }
     let examples = attrs.examples.iter().map(|ExampleAttr { args, result }| {
         let result = optional(result.as_ref().map(|result| quote!(#result)));
         quote!(#c::Example { args: #args, result: #result })
     });
-    let errors = attrs.errors.iter().flatten();
-    let undo = match attrs.undo.map_or(UndoWord::None, |undo| undo.value) {
-        UndoWord::None => quote!(#c::UndoKind::None),
-        UndoWord::Step => quote!(#c::UndoKind::Step),
-        UndoWord::Recoverable => quote!(#c::UndoKind::Recoverable),
-    };
-    let requires =
-        attrs
-            .requires
+    fields.extend(quote!(examples: &[#(#examples),*],));
+    if let Some(errors) = &attrs.errors {
+        fields.extend(quote!(errors: &[#(&#errors),*],));
+    }
+    if let Some(undo) = attrs.undo {
+        let undo = match undo.value {
+            UndoWord::None => quote!(#c::UndoKind::None),
+            UndoWord::Step => quote!(#c::UndoKind::Step),
+            UndoWord::Recoverable => quote!(#c::UndoKind::Recoverable),
+        };
+        fields.extend(quote!(undo: #undo,));
+    }
+    if let Some(requires) = &attrs.requires {
+        let requires = requires
             .iter()
-            .flatten()
             .fold(quote!(#c::Capabilities::NONE), |all, word| {
-                let constant = Ident::new(&word.to_string().to_uppercase(), word.span());
+                let constant = Ident::new(&word.unraw().to_string().to_uppercase(), word.span());
                 quote!(#all.union(#c::Capabilities::#constant))
             });
-    let when_module_off = match attrs.when_module_off.unwrap_or(ModuleOffWord::Refuse) {
-        ModuleOffWord::Refuse => quote!(#c::WhenModuleOff::Refuse),
-        ModuleOffWord::Allow => quote!(#c::WhenModuleOff::Allow),
-    };
-    let (admin, destructive, idempotent) = (
-        attrs.admin.is_some(),
-        attrs.destructive.is_some(),
-        attrs.idempotent.is_some(),
-    );
-    let input = command.play == PlayWord::Input;
-    let alloc_free = attrs.alloc_free.is_some();
-    let play = if input {
-        quote!(#c::PlayKind::Input)
-    } else {
-        quote!(#c::PlayKind::None)
-    };
-    let play_rate = attrs.rate.map_or(0, |rate| rate.value);
-    let gesture = optional(attrs.gesture.as_ref().map(|gesture| quote!(#gesture)));
-    let priority = match attrs
-        .priority
-        .map_or(PriorityWord::Normal, |priority| priority.value)
-    {
-        PriorityWord::Interactive => quote!(#c::JobPriority::Interactive),
-        PriorityWord::Normal => quote!(#c::JobPriority::Normal),
-        PriorityWord::Background => quote!(#c::JobPriority::Background),
-    };
-    let resumable = match attrs
-        .resumable
-        .map_or(ResumableWord::None, |resumable| resumable.value)
-    {
-        ResumableWord::None => quote!(#c::Resumable::None),
-        ResumableWord::InProcess => quote!(#c::Resumable::InProcess),
-        ResumableWord::Checkpoint => quote!(#c::Resumable::Checkpoint),
-    };
-    let since = attrs.since.unwrap_or(1);
-    let deprecated = optional(attrs.deprecated.as_ref().map(
-        |(replaced_by, until)| quote!(#c::Deprecation { replaced_by: #replaced_by, until: #until }),
-    ));
+        fields.extend(quote!(requires: #requires,));
+    }
+    if let Some(rule) = attrs.when_module_off {
+        let rule = match rule {
+            ModuleOffWord::Refuse => quote!(#c::WhenModuleOff::Refuse),
+            ModuleOffWord::Allow => quote!(#c::WhenModuleOff::Allow),
+        };
+        fields.extend(quote!(when_module_off: #rule,));
+    }
+    let flags = [
+        (attrs.admin, quote!(admin)),
+        (attrs.destructive, quote!(destructive)),
+        (attrs.idempotent, quote!(idempotent)),
+        (attrs.alloc_free, quote!(alloc_free)),
+    ];
+    for (_, field) in flags.iter().filter(|(given, _)| given.is_some()) {
+        fields.extend(quote!(#field: true,));
+    }
+    if command.play == PlayWord::Input {
+        fields.extend(quote!(play: #c::PlayKind::Input,));
+    }
+    if let Some(rate) = attrs.rate {
+        let rate = rate.value;
+        fields.extend(quote!(play_rate: #rate,));
+    }
+    if let Some(gesture) = &attrs.gesture {
+        fields.extend(quote!(gesture: ::core::option::Option::Some(#gesture),));
+    }
+    if let Some(priority) = attrs.priority {
+        let priority = match priority.value {
+            PriorityWord::Interactive => quote!(#c::JobPriority::Interactive),
+            PriorityWord::Normal => quote!(#c::JobPriority::Normal),
+            PriorityWord::Background => quote!(#c::JobPriority::Background),
+        };
+        fields.extend(quote!(priority: #priority,));
+    }
+    if let Some(resumable) = attrs.resumable {
+        let resumable = match resumable.value {
+            ResumableWord::None => quote!(#c::Resumable::None),
+            ResumableWord::InProcess => quote!(#c::Resumable::InProcess),
+            ResumableWord::Checkpoint => quote!(#c::Resumable::Checkpoint),
+        };
+        fields.extend(quote!(resumable: #resumable,));
+    }
+    if let Some(since) = attrs.since {
+        fields.extend(quote!(since: #since,));
+    }
+    if let Some((replaced_by, until)) = &attrs.deprecated {
+        fields.extend(quote!(deprecated: ::core::option::Option::Some(
+            #c::Deprecation { replaced_by: #replaced_by, until: #until }
+        ),));
+    }
+    fields.extend(shims.fields.clone());
     quote! {
         static #decl: #c::CommandDecl = #c::CommandDecl {
-            name: #name,
-            title: #title,
-            summary: #summary,
-            details: #details,
-            phase: #phase,
-            scope: #scope,
-            args: <#args_ty as #r::Reflected>::TYPE_DESC,
-            result: <#result_ty as #r::Reflected>::TYPE_DESC,
-            examples: &[#(#examples),*],
-            errors: &[#(&#errors),*],
-            undo: #undo,
-            requires: #requires,
-            when_module_off: #when_module_off,
-            admin: #admin,
-            destructive: #destructive,
-            idempotent: #idempotent,
-            alloc_free: #alloc_free,
-            play: #play,
-            play_rate: #play_rate,
-            gesture: #gesture,
-            priority: #priority,
-            resumable: #resumable,
-            since: #since,
-            deprecated: #deprecated,
-            #extra
+            #fields
+            ..#c::CommandDecl::new(
+                #name,
+                #summary,
+                <#args_ty as #r::Reflected>::TYPE_DESC,
+                <#result_ty as #r::Reflected>::TYPE_DESC,
+                #entry,
+            )
         };
     }
 }
 
 /// The checks that a dotted name follows the grammar of the names (`docs/design/commandes.md`
-/// §9.3), against the bounds and the segments of `t3dd_command::grammar`: its length, its
-/// segments, each lower snake_case, and, for a command, its verb.
-fn name_checks(
-    name: &LitStr,
-    value: &str,
-    what: &str,
-    verb: bool,
-    helpers: &mut Helpers,
-) -> TokenStream {
+/// §9.3), against the bounds, the segments and the verbs of `t3dd_command::grammar`, the one
+/// copy of each rule: its length, its count of segments, each segment lower snake_case, and,
+/// for a command, its verb.
+fn name_checks(name: &LitStr, value: &str, what: &str, verb: bool) -> TokenStream {
     let c = command_crate();
     let r = reflect_crate();
-    let checks_mod = checks_module();
     let span = name.span();
     let length = value.len();
     let count = value.split('.').count();
@@ -1246,6 +1394,19 @@ fn name_checks(
             "the name of the {what} `{value}` is longer than `t3dd_command::grammar::NAME_MAX_BYTES`"
         ),
     );
+    checks.extend(check_at(
+        span,
+        &quote!(#r::NAME_MIN_SEGMENTS <= #count),
+        &format!(
+            "the name of the {what} `{value}` has fewer segments than \
+             `t3dd_command::grammar::NAME_MIN_SEGMENTS`: a domain, then {}",
+            if verb {
+                "its verb, `domain.verb` or `domain.verb_object`"
+            } else {
+                "its event, `domain.event` or `domain.subdomain.event`"
+            }
+        ),
+    ));
     checks.extend(check_at(
         span,
         &quote!(#count <= #c::grammar::NAME_MAX_SEGMENTS),
@@ -1269,13 +1430,12 @@ fn name_checks(
         ),
     ));
     if verb {
-        helpers.verbs = true;
         let last = value.rsplit('.').next().unwrap_or_default();
         checks.extend(check_at(
             span,
-            &quote!(#checks_mod::is_verb(#last)),
+            &quote!(#r::is_verb_segment(#last)),
             &format!(
-                "the last segment `{last}` of the command `{value}` is no verb of \
+                "the last segment `{last}` of the {what} `{value}` is no verb of \
                  `t3dd_command::grammar::VERBS`, alone or as `verb_object`: each verb has one \
                  meaning, and the list grows only by amendment"
             ),
@@ -1292,8 +1452,8 @@ fn segment_check(text: &LitStr, refusal: &str) -> TokenStream {
 }
 
 /// The check that `ty` is `Copy`, placed where the type is written, its refusal saying
-/// `text` (a trait of its own carries the message: the compiler names the rule, not only
-/// the missing trait).
+/// `text`: the arguments of a game action taken by reference (taken by value, the copy of the
+/// shim checks them).
 fn copy_check(ty: &Type, text: &str, label: &str) -> TokenStream {
     quote_spanned! {ty.span() =>
         let _ = {
@@ -1306,66 +1466,34 @@ fn copy_check(ty: &Type, text: &str, label: &str) -> TokenStream {
     }
 }
 
-/// The checks at compile time of one command.
-fn command_checks(command: &Command, helpers: &mut Helpers) -> TokenStream {
+/// The summary of a command or a topic, against `SUMMARY_MAX_CHARS`.
+fn summary_check(span: Span, summary: &str, what: &str) -> TokenStream {
+    let c = command_crate();
+    let chars = summary.chars().count();
+    check_at(
+        span,
+        &quote!(#chars <= #c::grammar::SUMMARY_MAX_CHARS),
+        &format!(
+            "the summary of the {what} is longer than `t3dd_command::grammar::SUMMARY_MAX_CHARS` \
+             characters: one line for an agent; say the rest in the paragraphs after it"
+        ),
+    )
+}
+
+/// The checks at compile time of one command. The starting values of its types are checked
+/// by their own attributes, `#[command_args]` and `#[command_result]`, and by the registry.
+fn command_checks(command: &Command) -> TokenStream {
     let (c, r) = (command_crate(), reflect_crate());
-    let checks_mod = checks_module();
     let name = command.text.as_str();
     let attrs = &command.attrs;
-    let mut checks = name_checks(&command.name, &command.text, "command", true, helpers);
-    let summary_chars = command.description.summary.chars().count();
-    checks.extend(check_at(
+    let mut checks = name_checks(&command.name, &command.text, "command", true);
+    checks.extend(summary_check(
         command.function.span(),
-        &quote!(#summary_chars <= #c::grammar::SUMMARY_MAX_CHARS),
-        &format!(
-            "the summary of the command `{name}` is longer than \
-             `t3dd_command::grammar::SUMMARY_MAX_CHARS` characters: one line for an agent; say \
-             the rest in the paragraphs after it"
-        ),
+        &command.description.summary,
+        &format!("command `{name}`"),
     ));
     let args_ty = &command.params.args;
     let args_desc = quote!(<#args_ty as #r::Reflected>::TYPE_DESC);
-    checks.extend(check_at(
-        args_ty.span(),
-        &quote!(#args_desc.default_value.is_some()),
-        &format!(
-            "the arguments of the command `{name}` have no starting value, which the reader \
-             fills: `#[reflect(default)]` with `Default`, or a `default` on each field"
-        ),
-    ));
-    if let Some(result_ty) = &command.params.result {
-        checks.extend(check_at(
-            result_ty.span(),
-            &quote!(<#result_ty as #r::Reflected>::TYPE_DESC.default_value.is_some()),
-            &format!(
-                "the result of the command `{name}` has no starting value, which the handler \
-                 fills: `#[reflect(default)]` with `Default`, or a `default` on each field"
-            ),
-        ));
-    }
-    let by_reference = "derive `Clone, Copy` on this type, or take it by `&`";
-    if command.params.args_by_value && command.play != PlayWord::Input {
-        checks.extend(copy_check(
-            args_ty,
-            &format!(
-                "the command `{name}` takes its arguments `{{Self}}` by value, which are not \
-                 `Copy`: a call copies them out of the value the reader filled, never clones them"
-            ),
-            by_reference,
-        ));
-    }
-    if let Some((plan_fn, plan)) = &command.plan
-        && plan.args_by_value
-    {
-        checks.extend(copy_check(
-            &plan.args,
-            &format!(
-                "the plan `{plan_fn}` takes its arguments `{{Self}}` by value, which are not \
-                 `Copy`: a call copies them out of the value the reader filled, never clones them"
-            ),
-            by_reference,
-        ));
-    }
     if let Some(gesture) = &attrs.gesture {
         checks.extend(segment_check(
             gesture,
@@ -1374,10 +1502,9 @@ fn command_checks(command: &Command, helpers: &mut Helpers) -> TokenStream {
                 gesture.value()
             ),
         ));
-        helpers.fields = true;
         checks.extend(check_at(
             gesture.span(),
-            &quote!(#checks_mod::has_field(#args_desc, #GESTURE_PHASE_FIELD)),
+            &quote!(#r::has_field(#args_desc, #GESTURE_PHASE_FIELD)),
             &format!(
                 "the gesture command `{name}` takes the argument `{GESTURE_PHASE_FIELD}`, a choice \
                  of `begin`, `update` and `end`, which opens, feeds and closes its step"
@@ -1388,31 +1515,26 @@ fn command_checks(command: &Command, helpers: &mut Helpers) -> TokenStream {
         checks.extend(name_checks(
             replaced_by,
             &replaced_by.value(),
-            "command",
+            &format!("replacement of `{name}`,"),
             true,
-            helpers,
         ));
     }
     if command.play == PlayWord::Input {
-        let rule = "(DEC-136: its arguments are copied into the lanes of the actions, kept for \
-                    a resimulation, sent over the network)";
-        checks.extend(copy_check(
-            args_ty,
-            &format!("the arguments `{{Self}}` of the game action `{name}` are not `Copy` {rule}"),
-            "derive `Clone, Copy` on this type",
-        ));
+        if !command.params.args_by_value {
+            let (text, label) = copy_refusal(command, None);
+            checks.extend(copy_check(args_ty, &text, label));
+        }
         checks.extend(check_at(
             args_ty.span(),
             &quote!(::core::mem::size_of::<#args_ty>() <= #c::PLAY_ARGS_MAX_BYTES),
             &format!(
                 "the arguments of the game action `{name}` are larger than \
-                 `t3dd_command::PLAY_ARGS_MAX_BYTES` {rule}"
+                 `t3dd_command::PLAY_ARGS_MAX_BYTES` {COPY_RULE}"
             ),
         ));
-        helpers.paths = true;
         checks.extend(check_at(
             args_ty.span(),
-            &quote!(!#checks_mod::takes_path(#args_desc)),
+            &quote!(!#r::takes_path_at_first_level(#args_desc)),
             &format!(
                 "the game action `{name}` takes a path (command.path_in_play_input): a sound \
                  plays by a named event, an asset by its identity, never by a path"
@@ -1422,126 +1544,20 @@ fn command_checks(command: &Command, helpers: &mut Helpers) -> TokenStream {
     quote!(const _: () = { #checks };)
 }
 
-/// The helpers of the checks a set needs, and only those: an unused one would be dead code
-/// in the crate that declares the set.
-fn write_helpers(helpers: &Helpers) -> TokenStream {
-    if !helpers.verbs && !helpers.fields && !helpers.paths {
-        return TokenStream::new();
-    }
-    let (c, r) = (command_crate(), reflect_crate());
-    let checks_mod = checks_module();
-    let mut body = TokenStream::new();
-    if helpers.verbs || helpers.fields {
-        body.extend(quote! {
-            /// Whether `a` starts with `b`.
-            pub(super) const fn starts_with(a: &[u8], b: &[u8]) -> bool {
-                if a.len() < b.len() {
-                    return false;
-                }
-                let mut rank = 0;
-                while rank < b.len() {
-                    if a[rank] != b[rank] {
-                        return false;
-                    }
-                    rank += 1;
-                }
-                true
-            }
-        });
-    }
-    if helpers.verbs {
-        body.extend(quote! {
-            /// Whether `segment` is a verb of the closed list, alone or as `verb_object`.
-            pub(super) const fn is_verb(segment: &str) -> bool {
-                let segment = segment.as_bytes();
-                let verbs = #c::grammar::VERBS;
-                let mut rank = 0;
-                while rank < verbs.len() {
-                    let verb = verbs[rank].as_bytes();
-                    if starts_with(segment, verb)
-                        && (segment.len() == verb.len()
-                            || (segment.len() > verb.len() + 1 && segment[verb.len()] == b'_'))
-                    {
-                        return true;
-                    }
-                    rank += 1;
-                }
-                false
-            }
-        });
-    }
-    if helpers.fields {
-        body.extend(quote! {
-            /// Whether the type of `desc` has a field named `name`.
-            pub(super) const fn has_field(desc: &#r::TypeDesc, name: &str) -> bool {
-                let name = name.as_bytes();
-                let fields = desc.fields;
-                let mut rank = 0;
-                while rank < fields.len() {
-                    let field = fields[rank].name.as_bytes();
-                    if field.len() == name.len() && starts_with(field, name) {
-                        return true;
-                    }
-                    rank += 1;
-                }
-                false
-            }
-        });
-    }
-    if helpers.paths {
-        body.extend(quote! {
-            /// Whether a field of `fields` is flagged a path.
-            const fn flags_path(fields: &[#r::FieldDesc]) -> bool {
-                let mut rank = 0;
-                while rank < fields.len() {
-                    if fields[rank].flags.contains(#r::FieldFlags::PATH) {
-                        return true;
-                    }
-                    rank += 1;
-                }
-                false
-            }
-
-            /// Whether the type of `desc` takes a path: a field, or a field of a variant,
-            /// flagged `FieldFlags::PATH`. Deeper, the registry looks at its registration.
-            pub(super) const fn takes_path(desc: &#r::TypeDesc) -> bool {
-                if flags_path(desc.fields) {
-                    return true;
-                }
-                let variants = desc.variants;
-                let mut rank = 0;
-                while rank < variants.len() {
-                    if flags_path(variants[rank].fields) {
-                        return true;
-                    }
-                    rank += 1;
-                }
-                false
-            }
-        });
-    }
-    quote! {
-        /// The checks of the set at compile time.
-        mod #checks_mod {
-            #body
-        }
-    }
-}
-
 /// Writes what a set adds to its module.
 fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStream {
     let c = command_crate();
     let r = reflect_crate();
     let mut written = TokenStream::new();
-    let mut helpers = Helpers::default();
     let mut markers = Vec::with_capacity(commands.len());
     for command in commands {
         let fn_text = command.function.unraw().to_string();
-        let marker = marker_name(&command.function);
+        let marker = &command.marker;
         let decl = format_ident!("__T3DD_COMMAND_{}", fn_text.to_uppercase());
-        let (shims, extra) = write_shims(command);
-        let static_decl = write_decl(command, &decl, &extra);
-        let checks = command_checks(command, &mut helpers);
+        let shims = write_shims(command);
+        let static_decl = write_decl(command, &decl, &shims);
+        let shims = shims.code;
+        let checks = command_checks(command);
         let name = &command.name;
         let args_ty = &command.params.args;
         let result_ty = &command.params.result;
@@ -1556,7 +1572,7 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
             command.text
         );
         // What `run_sent` plays, and only that (amendment 20, point 4): a game action, or a
-        // control of its track applied at the boundary.
+        // `control` of scope `track`, outside a background job.
         let sendable = command.play == PlayWord::Input
             || (command.scope == ScopeWord::Track
                 && command.effect == EffectWord::Control
@@ -1596,11 +1612,16 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
     }
     let mut topic_statics = Vec::with_capacity(topics.len());
     for topic in topics {
-        let static_name = topic_static(&topic.alias);
+        let static_name = &topic.static_name;
         let (alias, name, vis) = (&topic.alias, &topic.name, &topic.vis);
         let summary = LitStr::new(&topic.summary, alias.span());
         let doc = format!("The topic `{}`: {}", topic.text, topic.summary);
-        let checks = name_checks(name, &topic.text, "topic", false, &mut helpers);
+        let mut checks = name_checks(name, &topic.text, "topic", false);
+        checks.extend(summary_check(
+            alias.span(),
+            &topic.summary,
+            &format!("topic `{}`", topic.text),
+        ));
         written.extend(quote! {
             #[doc = #doc]
             #vis static #static_name: #c::TopicDecl = #c::TopicDecl {
@@ -1621,14 +1642,13 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
             fn #mismatch() -> #c::CommandError {
                 #c::CommandError::new(
                     #c::codes::INTERNAL,
-                    ::t3dd_command::__macro_support::message!(
+                    #r::message!(
                         "a value is not of the types its command declares; a report is written to the log"
                     ),
                 )
             }
         });
     }
-    written.extend(write_helpers(&helpers));
     let (module, set_doc) = match &set.module {
         Some(module) => {
             let check = segment_check(
@@ -1640,7 +1660,7 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
             );
             written.extend(quote!(const _: () = { #check };));
             (
-                quote!(::core::option::Option::Some(::t3dd_command::__macro_support::ModuleName(#module))),
+                quote!(::core::option::Option::Some(#r::ModuleName(#module))),
                 format!(
                     "The commands and topics of the module `{}`: what its step `declare` gives the \
                      registry.",
