@@ -335,14 +335,12 @@ pub fn shown_result(written: &Path, root: &Path) -> String {
 }
 
 /// Refuses (2) a variable of the machine side that a series reads, set in the environment
-/// (`is_set` says whether one is): a series reads its settings from its options alone, and a
-/// variable would be taken for one. The message names the option that replaces it. The
+/// (`is_set` says whether one is): a series reads its settings from its arguments alone, and a
+/// variable would be taken for one. The message names the argument that replaces it. The
 /// variable of the pause after builds, which a series does not make, is left alone.
 fn refuse_bench_variables(is_set: &dyn Fn(&str) -> bool) -> Result<()> {
-    let set: Vec<String> = bench_runner::SETTINGS
-        .iter()
+    let set: Vec<String> = series_machine_settings()
         .filter(|setting| is_set(setting.variable))
-        .filter(|setting| **setting != bench_runner::COOLDOWN)
         .map(|setting| format!("{} (give the argument {})", setting.variable, setting.key))
         .collect();
     if set.is_empty() {

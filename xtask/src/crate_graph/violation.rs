@@ -438,7 +438,7 @@ impl Violation {
                 domain,
                 owner,
             } => vec![
-                ("name", text(name)),
+                ("crate", text(name)),
                 ("domain", text(domain)),
                 ("owner", text(owner)),
             ],

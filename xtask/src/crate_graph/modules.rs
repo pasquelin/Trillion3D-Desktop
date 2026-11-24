@@ -106,7 +106,7 @@ pub fn check(
     }
 
     check_domains(packages, &foundation_domains(), violations);
-    check_reserved_domains(packages, grammar::RESERVED_DOMAINS, violations);
+    check_reserved_domains(packages, violations);
     check_socle(workspace, packages, violations);
 }
 
@@ -160,26 +160,22 @@ fn foundation_domains() -> Vec<&'static str> {
         .collect()
 }
 
-/// A domain reserved for a module is taken by that module only: by its name or among its
-/// `extra-domains`. `reserved` holds each domain with the module it belongs to.
-fn check_reserved_domains(
-    packages: &[Package],
-    reserved: &[(&str, &str)],
-    violations: &mut Vec<Violation>,
-) {
+/// A domain reserved for a module (`grammar::reserved_owner`) is taken by that module only: by
+/// its name or among its `extra-domains`.
+fn check_reserved_domains(packages: &[Package], violations: &mut Vec<Violation>) {
     for package in packages {
         let Some(module) = &package.module else {
             continue;
         };
         let own = module.name.as_deref();
         for domain in module.domains() {
-            if let Some((_, owner)) = reserved.iter().find(|(name, _)| *name == domain)
-                && own != Some(*owner)
+            if let Some(owner) = grammar::reserved_owner(domain)
+                && own != Some(owner)
             {
                 violations.push(Violation::DomainReserved {
                     name: package.name.clone(),
                     domain: domain.to_owned(),
-                    owner: (*owner).to_owned(),
+                    owner: owner.to_owned(),
                 });
             }
         }

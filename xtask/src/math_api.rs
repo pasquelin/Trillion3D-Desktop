@@ -34,8 +34,8 @@ pub const MATH_SOURCE: &str = "crates/t3dd_math/src";
 /// The extension of a file of Rust source.
 const RUST_EXTENSION: &str = "rs";
 
-/// The attribute that keeps an item for the tests only.
-const TEST_CONFIGURATION: &str = "cfg(test)";
+/// The condition of the attribute `cfg` that keeps an item for the tests only.
+const TEST_CONFIGURATION: &str = "test";
 
 /// A public signature that names a wrapped library.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,10 +62,7 @@ pub fn check(source: &Path) -> Result<MathApiReport> {
     let mut report = MathApiReport::default();
     let mut parsed_files = Vec::new();
     for file in rust_files(source)? {
-        let text = fs::read_to_string(&file).map_err(Error::io("read", &file))?;
-        let parsed = syn::parse_file(&text).map_err(|error| Error::Failed {
-            message: format!("cannot read `{}` as Rust: {error}", file.display()),
-        })?;
+        let parsed = parse_rust_file(&file)?;
         parsed_files.push((file, parsed));
     }
     // The traits the crate keeps to itself, wherever they are defined.
@@ -132,6 +129,14 @@ pub fn rust_files(folder: &Path) -> Result<Vec<PathBuf>> {
     }
     files.sort();
     Ok(files)
+}
+
+/// The file of Rust source `file`, parsed.
+pub fn parse_rust_file(file: &Path) -> Result<syn::File> {
+    let text = fs::read_to_string(file).map_err(Error::io("read", file))?;
+    syn::parse_file(&text).map_err(|error| Error::Failed {
+        message: format!("cannot read `{}` as Rust: {error}", file.display()),
+    })
 }
 
 /// The names a file binds to a wrapped library, by `use` (renamed or not, a library itself
@@ -277,19 +282,18 @@ fn visit_bounds<'b>(
     }
 }
 
-/// Whether an item is kept for the tests only.
-fn for_tests(attributes: &[syn::Attribute]) -> bool {
+/// Whether an item is kept for the tests only: `#[cfg(test)]`.
+pub fn for_tests(attributes: &[syn::Attribute]) -> bool {
     attributes.iter().any(|attribute| {
         attribute.path().is_ident("cfg")
             && attribute
-                .meta
-                .require_list()
-                .is_ok_and(|list| format!("cfg({})", list.tokens) == TEST_CONFIGURATION)
+                .parse_args::<syn::Ident>()
+                .is_ok_and(|ident| ident == TEST_CONFIGURATION)
     })
 }
 
 /// Whether a visibility is public to every crate: `pub`, not `pub(crate)` nor `pub(super)`.
-fn public(visibility: &Visibility) -> bool {
+pub fn public(visibility: &Visibility) -> bool {
     matches!(visibility, Visibility::Public(_))
 }
 

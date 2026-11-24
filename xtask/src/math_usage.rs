@@ -19,20 +19,17 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use syn::{ImplItem, Item, Visibility};
+use syn::{ImplItem, Item};
 
 use crate::crate_graph::manifest::{self, Package};
 use crate::error::{Error, Result};
-use crate::math_api::{MATH_SOURCE, rust_files};
+use crate::math_api::{MATH_SOURCE, for_tests, parse_rust_file, public, rust_files};
 
 /// The name of the maths crate.
 const MATH_CRATE: &str = "t3dd_math";
 
 /// The folder of the crates of the engine, relative to the root of the workspace.
 const ENGINE_CRATES: &str = "crates";
-
-/// The attribute that keeps an item for the tests only.
-const TEST_CONFIGURATION: &str = "test";
 
 /// What one crate names of the maths crate.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,28 +110,9 @@ fn last_part(element: &str) -> &str {
 pub fn public_elements(source: &Path) -> Result<BTreeSet<String>> {
     let mut elements = BTreeSet::new();
     for file in rust_files(source)? {
-        let text = fs::read_to_string(&file).map_err(Error::io("read", &file))?;
-        let parsed = syn::parse_file(&text).map_err(|error| Error::Failed {
-            message: format!("cannot read `{}` as Rust: {error}", file.display()),
-        })?;
-        collect(&parsed.items, &mut elements);
+        collect(&parse_rust_file(&file)?.items, &mut elements);
     }
     Ok(elements)
-}
-
-/// Whether a visibility is public to every crate.
-fn public(visibility: &Visibility) -> bool {
-    matches!(visibility, Visibility::Public(_))
-}
-
-/// Whether an item is kept for the tests only.
-fn for_tests(attributes: &[syn::Attribute]) -> bool {
-    attributes.iter().any(|attribute| {
-        attribute.path().is_ident("cfg")
-            && attribute
-                .parse_args::<syn::Ident>()
-                .is_ok_and(|ident| ident == TEST_CONFIGURATION)
-    })
 }
 
 /// The type an implementation is for, by its last name.
@@ -333,28 +311,27 @@ fn after_quote(characters: &[char], index: usize) -> usize {
     }
 }
 
-/// Counts how many crates name each element.
-#[cfg(test)]
-fn named_counts(usage: &MathUsage) -> std::collections::BTreeMap<&str, usize> {
-    let mut counts: std::collections::BTreeMap<&str, usize> = usage
-        .elements
-        .iter()
-        .map(|element| (element.as_str(), 0))
-        .collect();
-    for crate_usage in &usage.crates {
-        for element in &crate_usage.named {
-            if let Some(count) = counts.get_mut(element.as_str()) {
-                *count += 1;
-            }
-        }
-    }
-    counts
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_support::TemporaryDirectory;
+
+    /// Counts how many crates name each element.
+    fn named_counts(usage: &MathUsage) -> std::collections::BTreeMap<&str, usize> {
+        let mut counts: std::collections::BTreeMap<&str, usize> = usage
+            .elements
+            .iter()
+            .map(|element| (element.as_str(), 0))
+            .collect();
+        for crate_usage in &usage.crates {
+            for element in &crate_usage.named {
+                if let Some(count) = counts.get_mut(element.as_str()) {
+                    *count += 1;
+                }
+            }
+        }
+        counts
+    }
 
     #[test]
     fn reads_the_identifiers_outside_comments_and_literals() {
