@@ -3,7 +3,7 @@
 //! not read it, each text that comes from data between the bounds `«untrusted:…»`; a failed
 //! command is `isError`.
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::settings::TextMirror;
 
@@ -25,18 +25,24 @@ pub(crate) struct ToolAnswer {
 }
 
 impl ToolAnswer {
-    /// The result of `tools/call`, as JSON.
-    pub(crate) fn to_result(&self) -> Value {
-        let content: Vec<Value> = self
+    /// The result of `tools/call`, as JSON: the envelope and the text block moved in, never
+    /// copied.
+    pub(crate) fn into_result(self) -> Value {
+        let content = self
             .text
-            .iter()
-            .map(|text| serde_json::json!({"type": "text", "text": text}))
+            .into_iter()
+            .map(|text| {
+                let mut block = Map::new();
+                block.insert("type".to_owned(), Value::from("text"));
+                block.insert("text".to_owned(), Value::String(text));
+                Value::Object(block)
+            })
             .collect();
-        serde_json::json!({
-            "content": content,
-            "structuredContent": self.structured,
-            "isError": self.is_error,
-        })
+        let mut result = Map::new();
+        result.insert("content".to_owned(), Value::Array(content));
+        result.insert("structuredContent".to_owned(), self.structured);
+        result.insert("isError".to_owned(), Value::Bool(self.is_error));
+        Value::Object(result)
     }
 }
 
@@ -98,18 +104,24 @@ fn bound_error(error: &mut Value) {
         if let Some(Value::String(text)) = error.get_mut(field)
             && cited.iter().any(|value| text.contains(value.as_str()))
         {
-            *text = format!("{UNTRUSTED_OPEN}{text}{UNTRUSTED_CLOSE}");
+            bound(text);
         }
     }
+}
+
+/// Puts `text` between the bounds `«untrusted:…»`.
+fn bound(text: &mut String) {
+    *text = format!("{UNTRUSTED_OPEN}{text}{UNTRUSTED_CLOSE}");
 }
 
 /// Bounds the value `text` of an error, and keeps it, when not empty, among what the message
 /// may cite.
 fn bound_cited(text: &mut String, cited: &mut Vec<String>) {
-    if !text.is_empty() {
-        cited.push(text.clone());
+    let bounded = format!("{UNTRUSTED_OPEN}{text}{UNTRUSTED_CLOSE}");
+    let value = std::mem::replace(text, bounded);
+    if !value.is_empty() {
+        cited.push(value);
     }
-    *text = format!("{UNTRUSTED_OPEN}{text}{UNTRUSTED_CLOSE}");
 }
 
 /// Puts between the bounds every text of `value` that `schema` marks `x-t3dd-untrusted`.
@@ -123,9 +135,7 @@ fn bound_untrusted(value: &mut Value, schema: &Value) {
         }
     }
     match value {
-        Value::String(text) if schema["x-t3dd-untrusted"] == true => {
-            *text = format!("{UNTRUSTED_OPEN}{text}{UNTRUSTED_CLOSE}");
-        }
+        Value::String(text) if schema["x-t3dd-untrusted"] == true => bound(text),
         Value::Object(fields) => {
             for (name, field) in fields.iter_mut() {
                 bound_untrusted(field, &schema["properties"][name]);

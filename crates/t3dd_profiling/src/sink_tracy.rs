@@ -61,10 +61,7 @@ impl CpuZone {
     }
 
     pub fn attach_text(&self, text: &str) {
-        let mut end = text.len().min(crate::ZONE_TEXT_MAX_BYTES);
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
+        let end = text.floor_char_boundary(crate::ZONE_TEXT_MAX_BYTES);
         self._span.emit_text(text.get(..end).unwrap_or_default());
     }
 }

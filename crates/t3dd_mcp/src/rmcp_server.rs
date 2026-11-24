@@ -44,10 +44,15 @@ struct Adapter {
 }
 
 impl Adapter {
-    /// Our server; a poisoned lock is taken as it is (a panic of another call left it whole).
+    /// Our server.
     fn lock(&self) -> MutexGuard<'_, McpServer> {
-        self.server.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.server)
     }
+}
+
+/// Our server; a poisoned lock is taken as it is (a panic of another call left it whole).
+fn lock(server: &Mutex<McpServer>) -> MutexGuard<'_, McpServer> {
+    server.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The answer of `rmcp` of `outcome`: the result of the tool, after its notification of
@@ -72,12 +77,7 @@ async fn response_of(
         // Progress is told when it can be; the answer follows anyway.
         let _untold = context.peer.notify_progress(progress).await;
     }
-    let content = answered
-        .text
-        .iter()
-        .cloned()
-        .map(ContentBlock::text)
-        .collect();
+    let content = answered.text.into_iter().map(ContentBlock::text).collect();
     let mut result = if answered.is_error {
         CallToolResult::error(content)
     } else {
@@ -126,12 +126,15 @@ impl ServerHandler for Adapter {
             "requestState": request.request_state,
             "_meta": context.meta.0,
         });
-        let (changed, mut call, echoed, host) = {
+        // One lock for all that reads the request; a call whose client echoes an elicitation
+        // takes no place among the waits (`admit_wait` leaves it).
+        let (changed, call, echoed, slot, host) = {
             let mut server = self.lock();
             let changed = server.refresh().map_err(error_of)?;
-            let call = server.prepare(&id, &params).map_err(error_of)?;
+            let mut call = server.prepare(&id, &params).map_err(error_of)?;
             let echoed = server.echoed(&call);
-            (changed, call, echoed, server.host())
+            let slot = server.admit_wait(&mut call);
+            (changed, call, echoed, slot, server.host())
         };
         if let Some(echoed) = echoed {
             return response_of(echoed.map_err(error_of)?, &context).await;
@@ -141,7 +144,6 @@ impl ServerHandler for Adapter {
         if changed {
             let _untold = context.peer.notify_tool_list_changed().await;
         }
-        let slot = self.lock().admit_wait(&mut call);
         // The host is called out of the thread of `rmcp`: a `job.wait` that waits holds
         // neither the other calls nor the lists; its place is given back however it ends.
         let (call, answered) = tokio::task::spawn_blocking(move || {
@@ -169,13 +171,7 @@ impl ServerHandler for Adapter {
         let server = Arc::clone(&self.server);
         // `job.cancel` goes to the host out of the thread of `rmcp`; nothing answers a
         // notification.
-        let _cancelled = tokio::task::spawn_blocking(move || {
-            server
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .cancelled(&id)
-        })
-        .await;
+        let _cancelled = tokio::task::spawn_blocking(move || lock(&server).cancelled(&id)).await;
     }
 
     async fn list_tools(
@@ -259,7 +255,7 @@ pub async fn serve_rmcp(
         }
         if let Some((id, params)) = list_request(&message) {
             {
-                let mut server = server.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut server = lock(&server);
                 tools_list(&mut server, &id, &params, &mut answered);
             }
             for line in answered.drain(..) {

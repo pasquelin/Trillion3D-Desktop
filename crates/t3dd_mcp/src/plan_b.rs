@@ -106,7 +106,7 @@ fn outcome_lines(
     match outcome {
         Ok(ToolOutcome::Answer(tool)) => {
             lines.extend(progress_notification(&tool).map(Line::Bytes));
-            let mut result = tool.to_result();
+            let mut result = tool.into_result();
             if latest {
                 result["resultType"] = Value::from("complete");
             }
@@ -154,14 +154,25 @@ pub(crate) fn handle(
     lines: &mut Vec<Line>,
     left: &mut Left,
 ) {
-    let request: Value = match serde_json::from_slice(message) {
-        Ok(request) => request,
-        Err(error) => {
-            let error = RpcError::new(PARSE_ERROR, format!("not JSON: {error}"));
-            lines.push(Line::Bytes(answer_error(&Value::Null, &error)));
-            return;
-        }
-    };
+    match serde_json::from_slice(message) {
+        Ok(request) => handle_request(server, &request, lines, left),
+        Err(error) => lines.push(not_json(&error)),
+    }
+}
+
+/// The answer to a message that is not JSON.
+fn not_json(error: &serde_json::Error) -> Line {
+    let error = RpcError::new(PARSE_ERROR, format!("not JSON: {error}"));
+    Line::Bytes(answer_error(&Value::Null, &error))
+}
+
+/// What the server writes for one message already read as JSON: nothing for a notification.
+fn handle_request(
+    server: &mut McpServer,
+    request: &Value,
+    lines: &mut Vec<Line>,
+    left: &mut Left,
+) {
     let Some(method) = request["method"].as_str() else {
         let error = RpcError::new(
             INVALID_REQUEST,
@@ -340,28 +351,32 @@ pub fn answer_http(server: &mut McpServer, exchange: &HttpExchange<'_>) -> HttpR
             body: Vec::new(),
         };
     }
-    if let Ok(request) = serde_json::from_slice::<Value>(exchange.body) {
-        let method = request["method"].as_str();
-        let name = request["params"]["name"].as_str();
-        let mismatch = exchange
-            .mcp_method
-            .is_some_and(|header| Some(header) != method)
-            || exchange.mcp_name.is_some_and(|header| Some(header) != name);
-        if mismatch {
-            let error = RpcError::new(
-                HEADER_MISMATCH,
-                "the headers Mcp-Method and Mcp-Name must say what the body says",
-            );
-            return HttpReply {
-                status: HTTP_BAD_REQUEST,
-                content_type: Some("application/json"),
-                body: answer_error(&request["id"], &error),
-            };
-        }
-    }
     let mut lines = Vec::new();
     let mut left = Left::default();
-    handle(server, exchange.body, &mut lines, &mut left);
+    // The body is read once: for the headers, then for the request itself.
+    match serde_json::from_slice::<Value>(exchange.body) {
+        Ok(request) => {
+            let method = request["method"].as_str();
+            let name = request["params"]["name"].as_str();
+            let mismatch = exchange
+                .mcp_method
+                .is_some_and(|header| Some(header) != method)
+                || exchange.mcp_name.is_some_and(|header| Some(header) != name);
+            if mismatch {
+                let error = RpcError::new(
+                    HEADER_MISMATCH,
+                    "the headers Mcp-Method and Mcp-Name must say what the body says",
+                );
+                return HttpReply {
+                    status: HTTP_BAD_REQUEST,
+                    content_type: Some("application/json"),
+                    body: answer_error(&request["id"], &error),
+                };
+            }
+            handle_request(server, &request, &mut lines, &mut left);
+        }
+        Err(error) => lines.push(not_json(&error)),
+    }
     for Deferred { call, slot } in left.handed {
         let answered = perform(server.host().as_ref(), &call);
         drop(slot);

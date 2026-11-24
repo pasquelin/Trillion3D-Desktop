@@ -41,20 +41,23 @@ impl Catalogue {
             Some(Value::Array(commands)) => commands,
             _ => Vec::new(),
         };
+        // The pinned tools of the mode `search` carry no `outputSchema` (amendment 26 of
+        // docs/design/commandes.md): the initial call stays under 8 KiB; `command.describe`
+        // gives the schema of a tool found by the search.
+        let output = settings.exposure() != Exposure::Search;
         let mut tools = Vec::new();
         let mut views = Vec::with_capacity(commands.len());
-        for command in commands {
+        for mut command in commands {
             let name = command["name"].as_str().unwrap_or_default().to_owned();
             if exposed(&name, settings) {
-                // The pinned tools of the mode `search` carry no `outputSchema` (amendment 26 of
-                // docs/design/commandes.md): the initial call stays under 8 KiB;
-                // `command.describe` gives the schema of a tool found by the search.
-                let output = settings.exposure() != Exposure::Search;
                 tools.push(tool_of(&command, settings.grants(), output));
             }
             views.push(CommandView {
                 name,
-                result_schema: command["result_schema"].clone(),
+                result_schema: command
+                    .get_mut("result_schema")
+                    .map(Value::take)
+                    .unwrap_or_default(),
             });
         }
         // The catalogue is written in the order of names; the lookup by name relies on it.
@@ -108,13 +111,6 @@ fn exposed(name: &str, settings: &McpSettings) -> bool {
     }
 }
 
-/// The class of effect named `name` in the catalogue.
-fn effect_named(name: &str) -> Option<Effect> {
-    Effect::ALL
-        .into_iter()
-        .find(|effect| effect.as_str() == name)
-}
-
 /// What `grants` let this connection do with a command of the class `effect`.
 fn access(effect: Option<Effect>, admin: bool, grants: Grants) -> &'static str {
     match effect {
@@ -130,7 +126,7 @@ fn access(effect: Option<Effect>, admin: bool, grants: Grants) -> &'static str {
 /// on failure), and the hints of its class, every one set.
 pub(crate) fn tool_of(command: &Value, grants: Grants, output: bool) -> Value {
     let effect_name = command["effect"].as_str().unwrap_or_default();
-    let effect = effect_named(effect_name);
+    let effect = Effect::parse(effect_name);
     let mut description = String::new();
     for text in [&command["summary"], &command["details"]] {
         if let Some(text) = text.as_str().filter(|text| !text.is_empty()) {

@@ -471,14 +471,12 @@ impl McpServer {
     /// A `notifications/cancelled` for the request `id`: the job it launched is cancelled
     /// (`job.cancel`) and no longer followed. Whether one was.
     pub(crate) fn cancelled(&mut self, id: &Value) -> bool {
-        let Some(rank) = self
+        let Some((_, job)) = self
             .followed
             .iter()
             .position(|(followed, _)| followed == id)
+            .and_then(|rank| self.followed.remove(rank))
         else {
-            return false;
-        };
-        let Some((_, job)) = self.followed.remove(rank) else {
             return false;
         };
         let args = json!({"id": job}).to_string();
@@ -530,18 +528,16 @@ fn progress_of(envelope: &Value) -> Option<(u32, u32)> {
     (envelope["status"] == "pending" && envelope["job"].is_string()).then_some((0, PROGRESS_SCALE))
 }
 
-/// The bytes of an answer of JSON-RPC carrying `result`.
+/// The bytes of an answer of JSON-RPC carrying `result`, written straight from it: the
+/// result, an envelope that may be large, is never copied into another value first.
 pub(crate) fn answer(id: &Value, result: &Value) -> Vec<u8> {
-    json!({"jsonrpc": "2.0", "id": id, "result": result})
-        .to_string()
-        .into_bytes()
+    format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{result}}}").into_bytes()
 }
 
 /// The bytes of an answer of JSON-RPC carrying `error`.
 pub(crate) fn answer_error(id: &Value, error: &RpcError) -> Vec<u8> {
-    json!({"jsonrpc": "2.0", "id": id, "error": error.to_value()})
-        .to_string()
-        .into_bytes()
+    let error = error.to_value();
+    format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"error\":{error}}}").into_bytes()
 }
 
 /// The head of the answer of `tools/list` to `id`: the page follows, then [`LIST_TAIL`]. A

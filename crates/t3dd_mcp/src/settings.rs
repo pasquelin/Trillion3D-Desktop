@@ -146,6 +146,19 @@ fn grants_of(granted: &[Effect], admin: bool, confirmed: &[Effect]) -> Grants {
     grants.without_approve()
 }
 
+/// `value` when it is within `bounds`; the setting named `setting` is refused otherwise.
+fn within<T: PartialOrd>(
+    value: T,
+    bounds: std::ops::RangeInclusive<T>,
+    setting: &'static str,
+) -> Result<T, OutOfBounds> {
+    if bounds.contains(&value) {
+        Ok(value)
+    } else {
+        Err(OutOfBounds { setting })
+    }
+}
+
 impl McpSettings {
     /// `mcp.grants` and `mcp.confirm_classes`: the classes granted, `admin`, and the classes
     /// that wait for a person. `approve` is never given to MCP.
@@ -174,34 +187,27 @@ impl McpSettings {
 
     /// `mcp.list_page_size`, refused out of [`LIST_PAGE_SIZE_MIN`]..=[`LIST_PAGE_SIZE_MAX`].
     pub fn with_list_page_size(mut self, size: u32) -> Result<Self, OutOfBounds> {
-        if !(LIST_PAGE_SIZE_MIN..=LIST_PAGE_SIZE_MAX).contains(&size) {
-            return Err(OutOfBounds {
-                setting: "mcp.list_page_size",
-            });
-        }
-        self.list_page_size = size;
+        self.list_page_size = within(
+            size,
+            LIST_PAGE_SIZE_MIN..=LIST_PAGE_SIZE_MAX,
+            "mcp.list_page_size",
+        )?;
         Ok(self)
     }
 
     /// `mcp.list_ttl_ms`, refused above [`LIST_TTL_MS_MAX`].
     pub fn with_list_ttl_ms(mut self, ttl_ms: u64) -> Result<Self, OutOfBounds> {
-        if ttl_ms > LIST_TTL_MS_MAX {
-            return Err(OutOfBounds {
-                setting: "mcp.list_ttl_ms",
-            });
-        }
-        self.list_ttl_ms = ttl_ms;
+        self.list_ttl_ms = within(ttl_ms, 0..=LIST_TTL_MS_MAX, "mcp.list_ttl_ms")?;
         Ok(self)
     }
 
     /// `mcp.followed_jobs`, refused out of [`FOLLOWED_JOBS_MIN`]..=[`FOLLOWED_JOBS_MAX`].
     pub fn with_followed_jobs(mut self, jobs: u32) -> Result<Self, OutOfBounds> {
-        if !(FOLLOWED_JOBS_MIN..=FOLLOWED_JOBS_MAX).contains(&jobs) {
-            return Err(OutOfBounds {
-                setting: "mcp.followed_jobs",
-            });
-        }
-        self.followed_jobs = jobs;
+        self.followed_jobs = within(
+            jobs,
+            FOLLOWED_JOBS_MIN..=FOLLOWED_JOBS_MAX,
+            "mcp.followed_jobs",
+        )?;
         Ok(self)
     }
 
