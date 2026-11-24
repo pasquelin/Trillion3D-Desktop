@@ -105,6 +105,23 @@ impl Component for HeldLink {
         &ComponentDecl::of_cloneable::<HeldLink>().with_role(Role::Authored);
 }
 
+/// A reference and a count, by rank: the format writes them as a list.
+#[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+#[reflect(name = "test.pair")]
+struct Pair(Option<RawHandle>, u32);
+
+/// A reference held in a tuple of two fields, in a component of its own.
+#[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+#[reflect(name = "test.pair_link")]
+struct PairLink {
+    pair: Pair,
+}
+
+impl Component for PairLink {
+    const DECL: &'static ComponentDecl =
+        &ComponentDecl::of_cloneable::<PairLink>().with_role(Role::Authored);
+}
+
 static TEST_TYPES: ComponentSet = ComponentSet {
     module: "test",
     components: &[
@@ -113,6 +130,7 @@ static TEST_TYPES: ComponentSet = ComponentSet {
         Hinge::DECL,
         Link::DECL,
         HeldLink::DECL,
+        PairLink::DECL,
     ],
 };
 
@@ -138,7 +156,13 @@ static EARLY_TYPES: ComponentSet = ComponentSet {
 /// The crate, the placement and the links, in the module that starts after it.
 static LATE_TYPES: ComponentSet = ComponentSet {
     module: "test",
-    components: &[Crate::DECL, Placement::DECL, Link::DECL, HeldLink::DECL],
+    components: &[
+        Crate::DECL,
+        Placement::DECL,
+        Link::DECL,
+        HeldLink::DECL,
+        PairLink::DECL,
+    ],
 };
 
 /// The component types of the tests, frozen.
@@ -4159,5 +4183,75 @@ fn an_inclusion_never_walked_still_refuses_a_detachment() -> Outcome {
             object: nail_seen
         })
     );
+    Ok(())
+}
+
+// ---- an override through a tuple of several fields (amendment 16 point 14) ----
+
+/// A room whose door adds a pair (a reference to the shelf's board, and 7), then sets its
+/// rank 0 to the shelf's nail.
+fn room_with_a_pair() -> String {
+    let shelf = id(0x9e10, 0x10);
+    let nail_seen = derived_id(&[shelf, shelf_board()], nail());
+    let board_seen = derived_id(&[shelf, shelf_board()], board());
+    room_with_a_door(&format!(
+        "\n[[object.override]]\ntarget = \"aaaa000000000000-0000000000000010\"\ncomponent = \"test.pair_link@1\"\nadd = {{ pair = [\"{board_seen}\", 7] }}\n\n[[object.override]]\ntarget = \"aaaa000000000000-0000000000000010\"\ncomponent = \"test.pair_link@1\"\nfield = \"pair.0\"\nvalue = \"{nail_seen}\"\n"
+    ))
+}
+
+/// An override of `pair.0`, a rank of a tuple of two fields, applies and leaves the other
+/// rank as it was.
+#[test]
+fn an_override_through_a_tuple_of_several_fields_applies() -> Outcome {
+    let shelf = id(0x9e10, 0x10);
+    let nail_seen = derived_id(&[shelf, shelf_board()], nail());
+    let detaching = Detaching::new(&[BOARD, SHELF], &room_with_a_pair(), &[])?;
+    let states: Vec<OverrideState> = detaching
+        .resolution
+        .overrides()
+        .filter(|view| view.owner == id(0x9e10, 0x11))
+        .map(|view| view.state)
+        .collect();
+    assert_eq!(states, vec![OverrideState::Applied; 2]);
+    let door_board = derived_id(&[id(0x9e10, 0x11)], board());
+    let index = detaching.resolution.find(door_board).ok_or("the board")?;
+    let mut handles = Handles::default();
+    let mut link = PairLink::default();
+    assert!(detaching.resolution.write_component(
+        index,
+        detaching.open.key::<PairLink>()?,
+        &detaching.open,
+        &mut ValueScratch::new(),
+        &mut link,
+        &mut handles,
+    )?);
+    assert_eq!(handles.id(link.pair.0), Some(nail_seen), "rank 0 set");
+    assert_eq!(link.pair.1, 7, "rank 1 untouched");
+    Ok(())
+}
+
+/// An override of `pair.0` that names an object copied names its copy after the
+/// detachment, and the object again once undone.
+#[test]
+fn an_override_through_a_tuple_of_several_fields_follows_the_copy() -> Outcome {
+    let shelf = id(0x9e10, 0x10);
+    let nail_seen = derived_id(&[shelf, shelf_board()], nail());
+    let board_seen = derived_id(&[shelf, shelf_board()], board());
+    let mut detaching = Detaching::new(&[BOARD, SHELF], &room_with_a_pair(), &[])?;
+    let before = written(&detaching.document)?;
+    let plan = detaching.plan(shelf)?;
+    let nail_copy = plan.new_id(nail_seen).ok_or("the nail copied")?;
+    let board_copy = plan.new_id(board_seen).ok_or("the board copied")?;
+    let mut undo = Detached::new();
+    detaching.apply(&plan, &mut undo)?;
+    assert_eq!(
+        door_overrides(&detaching.document)?,
+        vec![
+            (String::new(), format!("{{ pair = [\"{board_copy}\", 7] }}")),
+            ("pair.0".to_owned(), format!("\"{nail_copy}\"")),
+        ]
+    );
+    undo.revert(&mut detaching.document, &detaching.open.types)?;
+    assert_eq!(written(&detaching.document)?, before);
     Ok(())
 }

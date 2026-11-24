@@ -19,8 +19,8 @@ use crate::compose::keys::{has_settings, includes, is_projected_occurrence, vari
 use crate::compose::links::LinkKind;
 use crate::compose::overrides::{
     DecodeSink, FieldProbe, Followed, NONE, OrphanReason, OverrideEntry, OverrideKind,
-    OverrideState, Span, field_path, migrated_field, read_override, target_id, write_decode_item,
-    written_field,
+    OverrideState, Span, TupleText, field_path, migrated_field, read_override, target_id,
+    write_decode_item, written_field,
 };
 use crate::compose::resolution::{
     AddedEntry, CompositionSources, Decoded, HeldPlace, MissingEntry, NumberedIds, ObjectEntry,
@@ -187,8 +187,10 @@ pub struct Resolver {
     unapplied: Vec<(u32, OverrideState)>,
     holds: Vec<u8>,
     seen: Vec<&'static TypeDesc>,
-    /// A field as a block writes it (`written_field`).
+    /// A field as a block writes it (`written_field`), and the text of one through a tuple
+    /// of several fields.
     written: String,
+    tuple: TupleText,
     /// What follows a field through the migration steps, and the name it gives.
     probe: FieldProbe,
     field: String,
@@ -350,9 +352,12 @@ impl Resolver {
                 let Some(entry) = out.overrides.get(rank as usize) else {
                     continue;
                 };
-                // A field through a tuple of one field: written as the format writes it.
+                // A field through a tuple: written as the format writes it — a tuple of one
+                // field as that field, one of several whole, its other ranks at their
+                // default (amendment 16 points 13 and 14).
                 let component = out.text(entry.component);
                 let mut field = out.text(entry.field);
+                let mut value = out.text(entry.value);
                 let current = component_key(component).and_then(|(name, version)| {
                     let key = context.types.type_by_name(name).ok()?;
                     let desc = context.types.decl(key).ok()?.desc;
@@ -360,16 +365,20 @@ impl Resolver {
                 });
                 if entry.kind == OverrideKind::Field
                     && let Some(desc) = current
-                    && written_field(desc, field, &mut self.written)
                 {
-                    field = &self.written;
+                    if let Some(first) = self.tuple.make(desc, field, value) {
+                        field = first;
+                        value = &self.tuple.value;
+                    } else if written_field(desc, field, &mut self.written) {
+                        field = &self.written;
+                    }
                 }
                 write_decode_item(
                     rank as usize,
                     entry.kind,
                     component,
                     field,
-                    out.text(entry.value),
+                    value,
                     &mut self.text,
                 );
             }

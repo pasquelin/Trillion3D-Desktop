@@ -4,14 +4,18 @@
 //! the same migration steps — and said when they cannot apply. Nothing is ever dropped: an
 //! override that does not apply stays in its document, listed with why.
 
-use t3dd_base::{FieldPath, StableId};
-use t3dd_ecs::{ComponentKey, DetachedColumn, FrozenTypes};
-use t3dd_reflect::{FieldDesc, Reflect, TypeDesc, TypeKind};
+use core::num::NonZeroU32;
 
+use t3dd_base::{FieldPath, RawHandle, StableId};
+use t3dd_ecs::{ComponentKey, DetachedColumn, FrozenTypes};
+use t3dd_reflect::{FieldDesc, Reflect, TypeDesc, TypeKind, ValueKind, resolve_mut};
+
+use crate::document::values::{Level, ValueReader};
 use crate::document::{DocumentKey, OverrideTable};
 use crate::format::syntax::scalars::write_key;
 use crate::format::syntax::value::{NodeKind, ROOT, ValueTree};
-use crate::format::{KeptBlock, ObjectHead, RecordSink, SceneError};
+use crate::format::syntax::{SourceTree, TableKind};
+use crate::format::{ComponentWriter, EntityIds, KeptBlock, ObjectHead, RecordSink, SceneError};
 use crate::identity::derived_id;
 use crate::migrate::{BlockValue, MigrationRegistry};
 
@@ -496,4 +500,161 @@ fn migrated_probe(
         .migrate_block(&mut block, type_name, from, to)
         .ok()?;
     Some(node)
+}
+
+/// The text a field through a tuple of several fields is decoded from (amendment 16 point
+/// 14): the format writes such a tuple whole, as a list, so its other ranks are written at
+/// their default and only the field of the path is taken. The buffers are kept from one
+/// text to the next.
+#[derive(Default)]
+pub(crate) struct TupleText {
+    writer: ComponentWriter,
+    tree: SourceTree,
+    reader: ValueReader,
+    steps: Vec<u32>,
+    /// The value of the first field of the path, the value of the override inside.
+    pub(crate) value: String,
+}
+
+/// Any reference written as one placeholder identity: the default value a text is made
+/// from names nothing, and only the field of the path is taken from it.
+struct AnyEntity;
+
+impl EntityIds for AnyEntity {
+    fn handle_of(&mut self, _id: StableId) -> Option<RawHandle> {
+        None
+    }
+
+    fn id_of(&self, _handle: RawHandle) -> Option<StableId> {
+        Some(StableId::from_bits(0))
+    }
+}
+
+impl TupleText {
+    /// When the path of `field` in a value of `desc` goes through a tuple of several fields:
+    /// writes into `value` the value of its first field, the default of the type with the
+    /// text `value` at the end of the path, and gives the name of that first field. `None`
+    /// for another path, or one whose default cannot be written (an empty optional value
+    /// beside the field, which the format cannot write in a list).
+    pub(crate) fn make(
+        &mut self,
+        desc: &'static TypeDesc,
+        field: &str,
+        value: &str,
+    ) -> Option<&'static str> {
+        let mut current = desc;
+        let mut through = false;
+        for name in field.split('.') {
+            let found = current
+                .field_rank(name)
+                .and_then(|rank| current.fields.get(rank))?;
+            through |= current.kind == TypeKind::Tuple && !current.is_wrapper();
+            current = found.type_desc();
+        }
+        if !through {
+            return None;
+        }
+        let path = field_path(desc, field)?;
+        // The default of the type, its field filled: an empty optional value is no text in a
+        // list. A reference has no starting value: a placeholder, replaced below.
+        let mut component = (desc.default_value?)();
+        let leaf = resolve_mut(&mut *component, &path).ok()?;
+        if leaf.type_desc().value_kind == ValueKind::Optional
+            && leaf.item_count() == 0
+            && leaf.resize_items(1).is_err()
+        {
+            leaf.set_from(&RawHandle::new(0, NonZeroU32::MIN)).ok()?;
+        }
+        self.tree.clear();
+        self.tree.begin_object(StableId::from_bits(0));
+        let written = self
+            .writer
+            .write_component(&*component, &AnyEntity, &mut self.tree);
+        self.tree.end_object();
+        written.ok()?;
+        self.steps.clear();
+        self.steps.extend(path.steps());
+        let (&first, rest) = self.steps.split_first()?;
+        let first = desc.fields.get(first as usize)?;
+        let tree = &self.tree;
+        let text = tree.objects().first().and_then(|object| {
+            let table = tree
+                .tables(object)
+                .iter()
+                .find(|table| table.kind() == TableKind::Component)?;
+            tree.entry(table, first.name).map(|entry| tree.value(entry))
+        })?;
+        let node = self.reader.read_value(text)?;
+        self.value.clear();
+        let level = Level::of_field(first);
+        write_replacing(
+            &mut self.reader,
+            (node, level),
+            rest,
+            value,
+            &mut self.value,
+        )
+        .then_some(first.name)
+    }
+}
+
+/// Writes into `out` the value at `node`, of `level`, with the value at the end of the
+/// ranks `steps` written `value`: through a structure, only that field; through a tuple of
+/// one field, that field; through a tuple of several, every rank, the others as they are.
+/// `false` for a step through anything else.
+fn write_replacing(
+    reader: &mut ValueReader,
+    (node, level): (u32, Level),
+    steps: &[u32],
+    value: &str,
+    out: &mut String,
+) -> bool {
+    let Some((&step, rest)) = steps.split_first() else {
+        out.push_str(value);
+        return true;
+    };
+    let Level::Value(desc, _, _) = ValueReader::skip_optional(level) else {
+        return false;
+    };
+    match desc.kind {
+        TypeKind::Struct => {
+            let (Some(field), Some(inner)) = (
+                desc.fields.get(step as usize),
+                reader.enter(node, level, step),
+            ) else {
+                return false;
+            };
+            out.push_str("{ ");
+            write_key(field.name, out);
+            out.push_str(" = ");
+            let written = write_replacing(reader, inner, rest, value, out);
+            out.push_str(" }");
+            written
+        }
+        TypeKind::Tuple if desc.is_wrapper() => reader
+            .enter(node, level, step)
+            .is_some_and(|inner| write_replacing(reader, inner, rest, value, out)),
+        TypeKind::Tuple => {
+            out.push('[');
+            let count = reader.inner(node, level).count();
+            for at in 0..count {
+                let Some(inner) = reader.inner(node, level).nth(at) else {
+                    return false;
+                };
+                if at > 0 {
+                    out.push_str(", ");
+                }
+                if inner.step == step {
+                    if !write_replacing(reader, (inner.node, inner.level), rest, value, out) {
+                        return false;
+                    }
+                } else {
+                    reader.write(inner.node, out);
+                }
+            }
+            out.push(']');
+            true
+        }
+        _ => false,
+    }
 }
