@@ -49,6 +49,11 @@ t3dd_profiling = { path = "../t3dd_profiling" }
 t3dd_settings = { path = "../t3dd_settings" }
 t3dd_tasks = { path = "../t3dd_tasks" }
 
+# Linux and Android (frame.md §10, amendment 8, point 11): the futex wait of the conductor,
+# with an absolute deadline on the monotonic clock of the system (`thread::futex`, `time`).
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+rustix = { workspace = true }
+
 # For the tests only, never in what the crate ships: counts the allocations of one thread,
 # for the tests that prove the paths of a frame allocate nothing; the reflection of the set
 # of settings a test declares by hand; a machine given rather than read, for the scheduler

@@ -27,6 +27,9 @@ pub enum WaitMethod {
     /// Helpers sleep to the deadline and wake the conductor, which parks without a deadline
     /// (`HelperSleepWaiter`): the safe fallback of Windows.
     HelperSleep,
+    /// A futex wait with an absolute deadline on the monotonic clock of the system
+    /// (`FutexDeadlineWaiter`): Linux and Android.
+    FutexDeadline,
 }
 
 /// What the conductor's waits are worth: the lateness of its wakes past their deadline, at
@@ -51,19 +54,35 @@ pub struct WakeHandle {
     target: Arc<WakeTarget>,
 }
 
-/// What a wake reaches: the conductor's thread.
+/// What a wake reaches: the conductor's thread, or the word its futex wait sleeps on.
 #[derive(Debug)]
-struct WakeTarget {
-    thread: Thread,
+enum WakeTarget {
+    /// The thread, unparked.
+    Thread(Thread),
+    /// The word of a futex wait (Linux, Android).
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    Futex(Arc<super::futex::FutexWord>),
+}
+
+impl WakeTarget {
+    /// Wakes what it reaches.
+    #[inline]
+    fn wake_now(&self) {
+        match self {
+            Self::Thread(thread) => thread.unpark(),
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            Self::Futex(word) => word.wake(),
+        }
+    }
 }
 
 impl Wake for WakeTarget {
     fn wake(self: Arc<Self>) {
-        self.thread.unpark();
+        self.wake_now();
     }
 
     fn wake_by_ref(self: &Arc<Self>) {
-        self.thread.unpark();
+        self.wake_now();
     }
 }
 
@@ -71,9 +90,15 @@ impl WakeHandle {
     /// The handle of the thread that calls it: made on the conductor's thread.
     pub fn of_current_thread() -> Self {
         Self {
-            target: Arc::new(WakeTarget {
-                thread: std::thread::current(),
-            }),
+            target: Arc::new(WakeTarget::Thread(std::thread::current())),
+        }
+    }
+
+    /// The handle of the word a futex wait sleeps on.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(crate) fn of_futex(word: Arc<super::futex::FutexWord>) -> Self {
+        Self {
+            target: Arc::new(WakeTarget::Futex(word)),
         }
     }
 
@@ -81,7 +106,7 @@ impl WakeHandle {
     /// at once, so that no wake is lost.
     #[inline]
     pub fn wake(&self) {
-        self.target.thread.unpark();
+        self.target.wake_now();
     }
 
     /// The handle as a `Waker`, for the journal, which wakes the loop at rest: one count of

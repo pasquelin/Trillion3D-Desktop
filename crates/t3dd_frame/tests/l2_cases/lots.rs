@@ -274,3 +274,44 @@ fn conductor_never_runs_the_probe() {
         assert!(conductor.is_some_and(|record| record.participant.is_none()));
     });
 }
+
+#[test]
+fn close_takes_back_its_lots_and_unregisters_its_port() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let probe = Arc::new(Probe::default());
+        let service = idle_service(&rig.scheduler);
+        let track = rig.add_track("l2.close", Rate::whole(120), false, &probe, service);
+        let Some(slots) = rig.conductor.track_slots(track).cloned() else {
+            panic!("the slots of the track");
+        };
+        let port = rig.conductor.port_id();
+        // A lot in flight when the conductor closes: it waits for it.
+        probe.hold.store(true, Ordering::Release);
+        rig.cycle(rig.conductor.time());
+        assert!(rig.conductor.in_flight_of(track));
+        let holding = Arc::clone(&probe);
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            holding.hold.store(false, Ordering::Release);
+        });
+        let Rig {
+            conductor,
+            scheduler,
+            mut services,
+        } = rig;
+        if let Err(error) = conductor.close(&scheduler, &mut services) {
+            panic!("{error}");
+        }
+        assert!(releaser.join().is_ok());
+        assert_eq!(
+            probe.steps_of(track),
+            vec![0],
+            "the lot came back before the close"
+        );
+        // The port and the slots are the scheduler's again: unknown to it now.
+        assert!(scheduler.unregister_port(port).is_err());
+        assert!(scheduler.release_graph_slot(slots.step).is_err());
+        assert!(scheduler.release_graph_slot(slots.service).is_err());
+    });
+}

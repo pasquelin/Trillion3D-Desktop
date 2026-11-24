@@ -748,11 +748,52 @@ impl FrameConductor {
             let report = self.cycle(scheduler, services, now)?;
             self.sleep(report.deadline);
         }
+        self.drain(scheduler, services);
+        Ok(self.status)
+    }
+
+    /// Takes back every lot in flight, sleeping until each comes back: what the end of the
+    /// loop and `close` do, off the frame.
+    fn drain(&mut self, scheduler: &Scheduler, services: &mut dyn ServiceSource) {
+        self.stop.store(true, Ordering::Release);
         while self.in_flight > 0 {
             let now = self.clock.now();
             self.take_back(scheduler, services, now);
             if self.in_flight > 0 {
                 self.sleep(None);
+            }
+        }
+    }
+
+    /// The port of end the conductor registered at its start.
+    pub fn port_id(&self) -> PortId {
+        self.port_id
+    }
+
+    /// Closes the conductor (§3.5, amendment 8 point 3): every lot in flight is taken back
+    /// (waiting for it, off the frame), then its port of end is unregistered and the slots of
+    /// the graphs of its tracks are given back to the scheduler. The worlds go with the
+    /// conductor. Gives its last counts.
+    ///
+    /// # Errors
+    ///
+    /// The scheduler refused to unregister the port or to give back a slot (a run of it
+    /// still in flight, which the drain rules out).
+    pub fn close(
+        mut self,
+        scheduler: &Scheduler,
+        services: &mut dyn ServiceSource,
+    ) -> Result<ConductorStatus, FrameError> {
+        self.drain(scheduler, services);
+        scheduler
+            .unregister_port(self.port_id)
+            .map_err(|error| errors::graph(&error))?;
+        for entry in self.entries.iter().flatten() {
+            let slots = &entry.slots;
+            for slot in [slots.step, slots.service].iter().chain(&slots.more) {
+                scheduler
+                    .release_graph_slot(*slot)
+                    .map_err(|error| errors::graph(&error))?;
             }
         }
         Ok(self.status)
