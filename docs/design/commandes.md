@@ -4288,6 +4288,9 @@ le bloc « Validation » ne changent pas.
 | 8 | une commande du socle ou de l'outil porte l'étiquette de module `core` dans toutes les surfaces (UTCP comme OpenAPI) | §3.12 |
 | 9 | le programme du gabarit `cli` est `t3dd` par défaut ; un autre n'est admis que d'un seul mot simple (lettres, chiffres, `_ . / -`) | §3.12.3 |
 | 10 | (défaut de L1) le schéma publié d'une valeur optionnelle bornée garde la borne de son champ sur la valeur intérieure (`history.get`, `step` : un nombre, comme la porte le lit) ; un schéma imbriqué ne porte jamais `$schema` ; corrigés par `commandes-L5` dans `crates/t3dd_command/src/schema.rs` (exception à la propriété de L1, déjà fusionné) | §3.12, §14 |
+| 11 | le gabarit `cli` écrit `inherit_env_vars` : la liste par défaut du client plus `TMPDIR` et `XDG_RUNTIME_DIR` (où l'outil trouve l'hôte, §3.9.1), et sa liste propre sous Windows, portées par `UtcpEndpoints` ; sous Windows, les arguments passent par l'entrée standard (`t3dd call <nom> --args -`, que L6 lit), Windows PowerShell 5.1 ne protégeant pas les guillemets d'un argument natif ; le programme du gabarit admet aussi un chemin absolu Windows écrit `X:/…` (DEC-148) | §3.12.3 |
+| 12 | le gabarit `sse` envoie `Content-Type: application/json` ; une étiquette n'apparaît qu'une fois par outil ; le refus « aucun gabarit » dit `http.enable` si HTTP est éteint, et `utcp.templates` si les gabarits demandés ne couvrent pas la commande ; une commande `deprecated` le dit dans le manuel | §3.12.3 |
+| 13 | le corps de `POST /v1/commands/<nom>` est les arguments seuls, dans OpenAPI comme dans UTCP (`body_field: args`) ; une position dans le monde bornée par `range(..)` porte ses bornes dans le schéma publié | §3.12, §3.13 |
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
