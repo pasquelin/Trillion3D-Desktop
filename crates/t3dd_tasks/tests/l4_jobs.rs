@@ -834,7 +834,7 @@ fn a_blocking_step_posted_before_the_service_goes_is_never_left_waiting() {
         let _released = Released(Arc::clone(&release));
         // The worker of service busy: the first step of the job waits on its shelf.
         let busy = hold(&scheduler, Band::Service, &release)?;
-        let (job, ran, _) = steps(5);
+        let (job, ran, families) = steps(5);
         scheduler.job_spawner().spawn_job(
             job,
             JobTraits {
@@ -857,13 +857,24 @@ fn a_blocking_step_posted_before_the_service_goes_is_never_left_waiting() {
             ended,
             "a blocking step was left for the workers of service gone"
         );
+        // Every step ran on the attached participant: none was taken before the service went.
+        let families = families
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        assert!(
+            families.len() == 5 && families.iter().all(|family| *family == "other"),
+            "{families:?}"
+        );
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
 /// The table of the lanes asked past its bound is held to it, and so are the lists of the
-/// jobs sized on it (amendment 24 point 11): the scheduler starts.
+/// jobs sized on it (amendment 24 point 11): the scheduler starts. The size of the lists is not
+/// read by the state of the scheduler: on the code before, this test would not fail cleanly —
+/// the lists would ask for tens of gigabytes at start — so it is not played there.
 #[test]
 fn the_largest_number_of_lanes_starts() {
     within(|| {

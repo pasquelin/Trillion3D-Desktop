@@ -529,6 +529,9 @@ pub(crate) struct JobTable {
     paused: BoundedQueue<u32>,
     /// Whether the jobs of priority `Background` are paused.
     pause: AtomicBool,
+    /// The places paused now (amendment 24 point 12): one more before a step pauses, one less
+    /// at each exchange that wins a place out of its pause — a cancel included.
+    paused_now: AtomicU32,
     /// The fact `power.low_power_mode`: 0 absent, 1 off, 2 on.
     low_power: AtomicU8,
     /// The fact `power.thermal_state`, by `thermal_code`.
@@ -585,6 +588,7 @@ impl JobTable {
                 NonZeroUsize::new(total as usize).unwrap_or(NonZeroUsize::MIN),
             ),
             pause: AtomicBool::new(false),
+            paused_now: AtomicU32::new(0),
             low_power: AtomicU8::new(0),
             thermal: AtomicU8::new(0),
             respect_energy: AtomicBool::new(config.respect_energy),
@@ -639,7 +643,7 @@ impl JobTable {
         if let Some(place) = self.place(place) {
             let permille = (ratio.clamp(0.0, 1.0) * PERMILLE_DONE).round();
             // In [0, 1000] once clamped: the conversion keeps it.
-            place.permille.store(permille as u32, Ordering::Relaxed);
+            place.permille.store(permille as u32, Ordering::Release);
             // Never lost: a reader holds the stage for one copy (amendment 23 point 6).
             put_cell(&place.stage, Some(stage));
         }
@@ -653,14 +657,7 @@ impl JobTable {
             command_places: self.command_places,
             stepped_places: total - self.command_places,
             in_use: total.saturating_sub(u32::try_from(free).unwrap_or(u32::MAX)),
-            // The places paused now: an entry a cancel left in the list is not one.
-            paused: u32::try_from(
-                self.places
-                    .iter()
-                    .filter(|held| phase_of(held.word.load(Ordering::Acquire)) == PAUSED)
-                    .count(),
-            )
-            .unwrap_or(u32::MAX),
+            paused: self.paused_now.load(Ordering::Acquire),
             background_paused: self.pause.load(Ordering::Acquire),
             paused_for_low_power: self.respect_energy.load(Ordering::Relaxed) && low_power(self),
             paused_for_heat: self.respect_energy.load(Ordering::Relaxed) && hot(self),
@@ -746,6 +743,7 @@ fn resume_paused(shared: &Shared) {
                 )
                 .is_ok()
         {
+            table.paused_now.fetch_sub(1, Ordering::AcqRel);
             post_token(shared, place, generation_of(now), true);
         }
     }
@@ -932,12 +930,15 @@ pub(crate) fn run_step(
     {
         // Paused for energy: not run, not posted again until the pause is lifted — or until
         // it is cancelled.
+        // Counted before the word says so: every exchange out of the pause comes after.
+        table.paused_now.fetch_add(1, Ordering::AcqRel);
         match pause_unless_cancelled::<Hardware>(&held.word, &held.cancel, generation) {
             Paused::Stays => pause_place::<Hardware>(
                 &table.pause,
                 || {
-                    // Inscribed already (left there by a cancel that took it out of its
-                    // pause): that entry resumes it.
+                    // Inscribed already: the entry a cancel left in the list when it took the
+                    // place out of its pause stays there, the place marked as listed; it serves
+                    // this pause (amendment 24 point 12).
                     if !held.listed.swap(true, Ordering::SeqCst) {
                         let kept = table.paused.push(place).is_ok();
                         debug_assert!(kept, "the list of the pauses holds every place once");
@@ -945,7 +946,10 @@ pub(crate) fn run_step(
                 },
                 || resume_paused(shared),
             ),
-            Paused::Resumed => post_token(shared, place, generation, true),
+            Paused::Resumed => {
+                table.paused_now.fetch_sub(1, Ordering::AcqRel);
+                post_token(shared, place, generation, true);
+            }
             Paused::TakenByCancel => {}
         }
         return;
@@ -1079,6 +1083,7 @@ pub(crate) fn command_job_cancelled(shared: &Shared, id: JobId) -> bool {
             continue;
         }
         if cancel_place::<Hardware>(&held.word, &held.cancel, generation) == Cancelled::Resumed {
+            table.paused_now.fetch_sub(1, Ordering::AcqRel);
             post_token(shared, place, generation, true);
         }
         return true;
@@ -1197,6 +1202,7 @@ impl JobSpawner {
             Cancelled::Gone => false,
             Cancelled::Told => true,
             Cancelled::Resumed => {
+                shared.jobs.paused_now.fetch_sub(1, Ordering::AcqRel);
                 post_token(shared, handle.place, handle.generation, true);
                 true
             }
@@ -1299,6 +1305,26 @@ mod tests {
             assert!(
                 left_in_list == 0 || on_shelf == 1,
                 "a token left in the list over an empty shelf"
+            );
+        });
+    }
+
+    /// A cancel of the job of generation 1 races its end and a new job that takes the place
+    /// and is never cancelled (amendment 23 point 2): the new job reads no cancel.
+    #[test]
+    fn job_cancel_never_reaches_the_next_job_of_its_place() {
+        checker().check(|| {
+            let word_of = Arc::new(AtomicU64::new(word(1, RUNNING)));
+            let cancel = Arc::new(AtomicU64::new(0));
+            let late = {
+                let (word_of, cancel) = (Arc::clone(&word_of), Arc::clone(&cancel));
+                thread::spawn(move || cancel_place::<Explored>(&word_of, &cancel, 1))
+            };
+            word_of.store(word(2, QUEUED), Ordering::SeqCst);
+            assert!(late.join().is_ok());
+            assert!(
+                !cancelled::<Explored>(&cancel, 2),
+                "the new job of the place was cancelled"
             );
         });
     }

@@ -237,6 +237,11 @@ impl LaneTable {
         }
     }
 
+    /// The cases of the table: `task.max_lanes` held to its bounds.
+    pub(crate) fn cases(&self) -> u32 {
+        u32::try_from(self.cases.len()).unwrap_or(u32::MAX)
+    }
+
     #[inline]
     fn case(&self, case: u32) -> Option<&LaneCase> {
         self.cases.get(usize::try_from(case).ok()?)
@@ -463,7 +468,9 @@ pub(crate) fn resume_stopped<A: Atomics>(words: &LaneWords<'_, A>, ops: &impl La
     }
     ops.note_stopped(false);
     A::fence(Ordering::SeqCst);
-    if words.is_stopped() {
+    // Stopped in any generation: the bit is the case's, and the lane opened again in it since
+    // may have stopped (amendment 24 point 12).
+    if places_of(words.stopped.load(Ordering::SeqCst)) == STOPPED_HEAD {
         ops.note_stopped(true);
     }
     words.waiting.fetch_sub(1, Ordering::SeqCst);
@@ -679,7 +686,17 @@ pub(crate) fn runs_closed(shared: &Shared) {
             };
             let generation = case.word.load(Ordering::Acquire) >> PHASE_BITS;
             let words = case.words(&table.waiting, generation);
-            if !words.is_stopped() || !crate::graph::run_closed(shared, head_ticket(case)) {
+            if !words.is_stopped() {
+                // A bit left for a lane no longer stopped (amendment 24 point 12): cleared, a
+                // barrier, the stop read again, the bit put back if the lane stopped meanwhile.
+                table.stopped.remove(index, Ordering::SeqCst);
+                core::sync::atomic::fence(Ordering::SeqCst);
+                if words.is_stopped() {
+                    table.stopped.insert(index, Ordering::SeqCst);
+                }
+                return true;
+            }
+            if !crate::graph::run_closed(shared, head_ticket(case)) {
                 return true;
             }
             let queue = case.queue.try_borrow().ok();
@@ -723,7 +740,8 @@ pub(crate) fn open_lane(shared: &Arc<Shared>, spec: LaneSpec) -> Result<Lane, Ta
             continue;
         }
         let capacity = NonZeroUsize::new(spec.capacity.get() as usize).unwrap_or(NonZeroUsize::MIN);
-        // A drain that just left may hold the old queue a moment: the new one waits it out.
+        // A drain that just left, or a resume that came late (`runs_closed`), may hold the old
+        // queue a moment: the new one waits out that borrow.
         drop(put_cell(&case.queue, Some(BoundedQueue::new(capacity))));
         put_cell(&case.name, Some(spec.name));
         while case.head.pop().is_some() {}
@@ -1252,6 +1270,7 @@ mod tests {
             let lane = Arc::new(ModelLane::new(1, &[], false));
             lane.stopped
                 .store(places_word(1, STOPPED_HEAD), Ordering::SeqCst);
+            lane.marked.store(true, Ordering::SeqCst);
             lane.waiting.store(1, Ordering::SeqCst);
             let stale = {
                 let lane = Arc::clone(&lane);
@@ -1261,12 +1280,19 @@ mod tests {
             resume_stopped(&lane.words_of(1), lane.as_ref());
             lane.stopped
                 .swap(places_word(2, STOPPED_HEAD), Ordering::SeqCst);
+            loom::sync::atomic::fence(Ordering::SeqCst);
+            lane.note_stopped(true);
             lane.waiting.fetch_add(1, Ordering::SeqCst);
             assert!(stale.join().is_ok());
             assert!(
                 lane.words_of(2).is_stopped(),
                 "the stop of the lane opened again was taken"
             );
+            assert!(
+                lane.marked.load(Ordering::SeqCst),
+                "the lane opened again left the mask of the lanes that wait"
+            );
+            assert_eq!(lane.waiting.load(Ordering::SeqCst), 1);
         });
     }
 }

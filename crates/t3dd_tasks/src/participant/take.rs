@@ -353,11 +353,12 @@ pub(crate) enum SleeperWork {
     /// None.
     Nothing,
     /// Work any sleeper of the family takes — a worker as an attached participant serving
-    /// it: the bands, the tasks of a frame the service helps with, the shelf of steps when
-    /// the service family has no worker.
+    /// it: the bands, the tasks of a frame the service helps with, the shelf of steps and the
+    /// blocking tasks when the service family has no worker.
     Anyone,
     /// Work only the workers of the family take: the shelf of steps (between two runs for the
-    /// frame family) when the family has workers; the blocking tasks.
+    /// frame family) when the family has workers; the blocking tasks while the service family
+    /// has workers.
     WorkersOnly,
 }
 

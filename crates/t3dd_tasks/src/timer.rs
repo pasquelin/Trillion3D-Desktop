@@ -12,7 +12,9 @@ use atomic_refcell::AtomicRefCell;
 use t3dd_alloc::CacheAligned;
 use t3dd_base::{ModuleName, NanoDuration, Nanos};
 
-use crate::atomics::{AtomicWord, Atomics, CountingWord, Hardware, generation_of, phase_of, word};
+use crate::atomics::{
+    AtomicWord, Atomics, Backoff, CountingWord, Hardware, generation_of, phase_of, word,
+};
 use crate::fixed::{TaskKind, TaskPayload};
 use crate::participant::{
     Shared, TaskContext, TaskError, copy_cell, fraction_of, put_cell, real_of,
@@ -101,7 +103,8 @@ pub struct TimerStatus {
 
 /// A case free.
 const FREE: u64 = 0;
-/// A case being written: armed by `claim` and `publish`, or its period changed.
+/// A timer armed whose period is being changed (`retime`), or the case of `wake_service_at`
+/// being set: counted as armed.
 const SETTING: u64 = 1;
 /// A timer armed.
 const ARMED: u64 = 2;
@@ -113,6 +116,9 @@ const CANCELLING: u64 = 4;
 const REARMED: u64 = 5;
 /// A timer whose task runs, its period being changed: back to `FIRING` after two writes.
 const RETIMING: u64 = 6;
+/// A free case taken by `arm_timer` and not yet published (amendment 24 point 12): not a
+/// timer armed yet, neither counted nor listed.
+const CLAIMING: u64 = 7;
 
 /// The most cases of the table of the timers (§9: `task.max_timers`, 1 to 1 024).
 pub const MAX_TIMERS_MOST: u32 = 1_024;
@@ -150,7 +156,7 @@ impl<A: Atomics> TimerWords<A> {
         self.word
             .compare_exchange(
                 now,
-                word(generation, SETTING),
+                word(generation, CLAIMING),
                 Ordering::AcqRel,
                 Ordering::Acquire,
             )
@@ -170,6 +176,7 @@ impl<A: Atomics> TimerWords<A> {
     /// runs ends. Whether it was armed. A change of its period under way is waited out: two
     /// writes.
     pub(crate) fn disarm(&self, generation: u64) -> bool {
+        let mut wait = Backoff::default();
         let mut now = self.word.load(Ordering::Acquire);
         loop {
             if generation_of(now) != generation {
@@ -179,7 +186,7 @@ impl<A: Atomics> TimerWords<A> {
                 ARMED => word(generation + 1, FREE),
                 FIRING | REARMED => word(generation, CANCELLING),
                 SETTING | RETIMING => {
-                    A::relax();
+                    A::relax(&mut wait);
                     now = self.word.load(Ordering::Acquire);
                     continue;
                 }
@@ -221,6 +228,7 @@ impl<A: Atomics> TimerWords<A> {
         period: u64,
         tolerance: impl Fn(u64) -> Option<u64>,
     ) -> bool {
+        let mut wait = Backoff::default();
         let mut now = self.word.load(Ordering::Acquire);
         loop {
             if generation_of(now) != generation {
@@ -230,7 +238,7 @@ impl<A: Atomics> TimerWords<A> {
                 ARMED => (SETTING, ARMED),
                 FIRING => (RETIMING, FIRING),
                 SETTING | RETIMING => {
-                    A::relax();
+                    A::relax(&mut wait);
                     now = self.word.load(Ordering::Acquire);
                     continue;
                 }
@@ -261,6 +269,7 @@ impl<A: Atomics> TimerWords<A> {
     /// published. While its task runs, the new due waits for its end (`REARMED`): the keeper
     /// copied what it runs already.
     pub(crate) fn set_once(&self, due: u64, write: impl Fn()) {
+        let mut wait = Backoff::default();
         loop {
             let now = self.word.load(Ordering::Acquire);
             let generation = generation_of(now);
@@ -300,7 +309,7 @@ impl<A: Atomics> TimerWords<A> {
                         return;
                     }
                 }
-                _ => A::relax(),
+                _ => A::relax(&mut wait),
             }
         }
     }
@@ -328,8 +337,9 @@ impl<A: Atomics> TimerWords<A> {
 
     /// The period of the timer whose task runs, once its change under way ended.
     pub(crate) fn period_after_fire(&self) -> u64 {
+        let mut wait = Backoff::default();
         while phase_of(self.word.load(Ordering::Acquire)) == RETIMING {
-            A::relax();
+            A::relax(&mut wait);
         }
         self.period.load(Ordering::Acquire)
     }
@@ -340,13 +350,16 @@ impl<A: Atomics> TimerWords<A> {
     /// disarm or a setting that comes between the read and the write is never overwritten.
     /// Armed again, its tolerance — `tolerance` of its period, when it gives none — is written
     /// under the same exchange: a change of period meanwhile (`RETIMING`) makes it fail, and
-    /// the period is read again (amendment 24 point 11).
+    /// the period is read again (amendment 24 point 11). A change of period that comes after
+    /// the exchange may leave the tolerance of the old period until the next departure, which
+    /// derives it again (amendment 24 point 12).
     pub(crate) fn end_fire(
         &self,
         generation: u64,
         next: Option<u64>,
         tolerance: impl Fn(u64) -> Option<u64>,
     ) {
+        let mut wait = Backoff::default();
         let mut now = self.word.load(Ordering::Acquire);
         loop {
             if generation_of(now) != generation {
@@ -363,7 +376,7 @@ impl<A: Atomics> TimerWords<A> {
                 (FIRING | CANCELLING, _) => word(generation + 1, FREE),
                 (REARMED, _) => word(generation + 1, ARMED),
                 (RETIMING, _) => {
-                    A::relax();
+                    A::relax(&mut wait);
                     now = self.word.load(Ordering::Acquire);
                     continue;
                 }
@@ -985,6 +998,19 @@ mod tests {
                 FREE,
                 "a deadline cleared was armed again"
             );
+        });
+    }
+
+    /// A free case taken by `claim` and not yet published is not a timer armed (amendment 24
+    /// point 12): a reading between the two sees nothing.
+    #[test]
+    fn timer_a_case_claimed_is_not_armed_before_it_is_published() {
+        checker().check(|| {
+            let case = TimerWords::<Explored>::new();
+            let generation = case.claim().unwrap_or(0);
+            assert!(!case.is_armed(), "a case claimed counted as armed");
+            case.publish(generation, 10, 1, 0);
+            assert!(case.is_armed());
         });
     }
 

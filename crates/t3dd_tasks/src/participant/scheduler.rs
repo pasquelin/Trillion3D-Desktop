@@ -538,6 +538,9 @@ impl Scheduler {
             usize::try_from(arena_initial_rule(topology.page_bytes())).unwrap_or(usize::MAX)
         });
         let domains = topology.domains().len().max(1);
+        // The table of the lanes first: the reserves of the jobs are sized on its bound.
+        let lanes = crate::lane::LaneTable::new(&config.lanes);
+        let lane_cases = lanes.cases();
         let shared = Arc::new(Shared {
             clock: MonotonicClock::start(),
             provider,
@@ -632,14 +635,9 @@ impl Scheduler {
                 fallback_percentile: config.spin_fallback_percentile,
             },
             graphs: crate::graph::GraphRuntime::new(&config.graph, places),
-            lanes: crate::lane::LaneTable::new(&config.lanes),
+            lanes,
             timers: crate::timer::TimerTable::new(&config.timers),
-            jobs: crate::job::JobTable::new(
-                &config.jobs,
-                places,
-                // Sized on the value held to its bounds (amendment 24 point 11).
-                config.lanes.max_lanes.clamp(1, crate::lane::MAX_LANES_MOST),
-            ),
+            jobs: crate::job::JobTable::new(&config.jobs, places, lane_cases),
         });
         tune(&shared.tunables, config, &resolved);
         refresh_budgets(&shared);

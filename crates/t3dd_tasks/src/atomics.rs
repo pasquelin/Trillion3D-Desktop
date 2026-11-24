@@ -112,9 +112,10 @@ pub(crate) trait Atomics: Send + Sync + 'static {
     type Bool: AtomicWord<bool>;
     /// A fence.
     fn fence(order: Ordering);
-    /// A pause in a loop that waits for another thread: a hint to the processor here, a turn
-    /// given to the other threads under the model checker.
-    fn relax();
+    /// One turn of a loop that waits for another thread (amendment 24 point 12): on the
+    /// hardware, `wait` spins its bounded turns, then gives the hand back; under the model
+    /// checker, the hand is given back at once.
+    fn relax(wait: &mut Backoff);
 }
 
 /// Implements `AtomicWord<$value>` for `$atomic`, by its own methods.
@@ -209,12 +210,11 @@ impl Atomics for Hardware {
         core::sync::atomic::fence(order);
     }
 
-    /// The waits of a protocol on a case (a change of period, an end of departure) are rare
-    /// and the other thread holds the case for two writes: the hand is given back at once, so
-    /// that a holder preempted runs again.
+    /// The other thread holds the case for a few writes: a bounded spin, then the hand given
+    /// back, so that a holder preempted runs again.
     #[inline]
-    fn relax() {
-        std::thread::yield_now();
+    fn relax(wait: &mut Backoff) {
+        wait.snooze();
     }
 }
 
@@ -243,7 +243,7 @@ impl Atomics for Explored {
         loom::sync::atomic::fence(order);
     }
 
-    fn relax() {
+    fn relax(_wait: &mut Backoff) {
         loom::thread::yield_now();
     }
 }
