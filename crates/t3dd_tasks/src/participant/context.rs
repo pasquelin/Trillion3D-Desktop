@@ -31,6 +31,8 @@ pub struct TaskContext<'t> {
     pub(crate) started: Option<Nanos>,
     pub(crate) node_rank: NodeRank,
     pub(crate) version: u64,
+    /// The node of a graph the task runs for (lot L3).
+    pub(crate) node: Option<crate::graph::NodeOfTask<'t>>,
 }
 
 impl<'t> TaskContext<'t> {
@@ -71,6 +73,24 @@ impl<'t> TaskContext<'t> {
     pub fn is_cancelled(&self) -> bool {
         self.pooled
             .is_some_and(|slot| self.shared.pool.is_cancelled(slot))
+            || self
+                .node
+                .is_some_and(|node| crate::graph::run_failed(self.shared, node.slot))
+    }
+
+    /// Posts a child of the node this task runs for (§3.7, nesting): counted in the node,
+    /// which ends only after it. Outside a node of a graph, a task of fixed payload in the
+    /// band of this task.
+    ///
+    /// # Errors
+    ///
+    /// `task.pool_full`, `task.queue_full`.
+    pub fn spawn_child(
+        &self,
+        kind: &'static TaskKind,
+        payload: TaskPayload,
+    ) -> Result<(), TaskError> {
+        crate::graph::spawn_child(self, kind, payload)
     }
 
     /// Whether the task should give the hand back: the budget of its step spent (a task of
