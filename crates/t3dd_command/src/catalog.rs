@@ -233,11 +233,11 @@ pub fn catalog_to_openapi(catalog_full: &[u8]) -> Result<Vec<u8>, serde_json::Er
                 "requestBody".to_owned(),
                 json!({
                     "required": true,
-                    "content": {"application/json": {"schema": {
-                        "type": "object",
-                        "properties": {"args": nested_schema(command["input_schema"].clone())},
-                        "required": ["args"]
-                    }}}
+                    // The body is the arguments themselves, as the template `http` of the
+                    // manual UTCP sends them (`body_field: args`).
+                    "content": {"application/json": {
+                        "schema": nested_schema(command["input_schema"].clone())
+                    }}
                 }),
             );
             operation.insert(

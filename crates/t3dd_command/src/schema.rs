@@ -370,7 +370,13 @@ impl Writer {
                 }
             }
             ValueKind::WorldPosition => {
-                return json!({"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3});
+                // Three coordinates, each checked by the reader against the bounds.
+                let mut coordinate = Map::new();
+                coordinate.insert("type".to_owned(), Value::from("number"));
+                if let Some(bounds) = range {
+                    insert_bounds(&mut coordinate, bounds);
+                }
+                return json!({"type": "array", "items": coordinate, "minItems": 3, "maxItems": 3});
             }
             ValueKind::StableId => {
                 map.insert("type".to_owned(), Value::from("string"));
@@ -588,6 +594,36 @@ mod tests {
                 (r#"{"name": null}"#, true),
                 (r#"{"names": ["rose", "lily"]}"#, true),
                 (r#"{"names": ["rose", "Lily"]}"#, false),
+            ],
+        );
+    }
+
+    /// A position in the world, bounded.
+    #[crate::command_args]
+    #[reflect(name = "test.placed", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    struct Placed {
+        /// Where, each coordinate within ten meters of the origin.
+        #[reflect(range(-10.0..=10.0))]
+        at: t3dd_math::WorldPosition,
+    }
+
+    #[test]
+    fn a_bounded_position_keeps_its_bounds() {
+        let desc = <Placed as t3dd_reflect::Reflected>::TYPE_DESC;
+        let schema = schema_of(desc, SchemaStyle { texts: false });
+        let coordinate = &schema["properties"]["at"]["items"];
+        assert_eq!(coordinate["type"], "number", "{schema}");
+        assert_eq!(coordinate["minimum"], -10.0, "{schema}");
+        assert_eq!(coordinate["maximum"], 10.0, "{schema}");
+        agree(
+            desc,
+            &schema,
+            &[
+                (r#"{"at": [1.0, -2.5, 10.0]}"#, true),
+                (r#"{"at": [1.0, 2.0, 11.0]}"#, false),
+                (r#"{"at": [-10.5, 0.0, 0.0]}"#, false),
+                (r#"{"at": [1.0, 2.0]}"#, false),
             ],
         );
     }

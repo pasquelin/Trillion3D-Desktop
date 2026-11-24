@@ -6,7 +6,8 @@
 //! `t3dd.result.v1` around the result schema; both are the schemas of the catalogue, moved,
 //! only their `$schema` dropped where they nest, so the manual says what the gate reads. Its
 //! tags are its domain, its class of effect and its module (`core` for a command of the
-//! foundation or of the tool, as in OpenAPI). Its template is the first the endpoints offer
+//! foundation or of the tool, as in OpenAPI), each once; a deprecated command says what
+//! replaces it. Its template is the first the endpoints offer
 //! for it: `sse` for the command that streams, then `http`, then `cli`. Every template names,
 //! in `allowed_communication_protocols` (UTCP 1.1), exactly the protocols the manual uses.
 //!
@@ -15,7 +16,16 @@
 //! Python map, not JSON), and `--args` reads strict JSON only: under `cli`, `args` is
 //! therefore a string holding JSON, its schema given by `contentSchema`. Its `http` protocol
 //! sends every argument not in the body as a query parameter, which refuses a boolean: under
-//! `http`, `dry_run` is the text `true` or `false`, as the query of the route reads it.
+//! `http`, `dry_run` is the text `true` or `false`, as the query of the route reads it. Its
+//! `sse` protocol sends the body as JSON only when a header of the template says so: the
+//! template `sse` carries `Content-Type: application/json`.
+//!
+//! The `cli` template is written for the system of the client (`UtcpEndpoints::system`).
+//! Under Unix, bash passes the arguments as one argument of `--args`. Under Windows, Windows
+//! PowerShell does not keep the quotes inside an argument of a native program: the arguments
+//! go through the standard input, in UTF-8 (`--args -`). The client passes on to the program
+//! only the variables of the environment the template names (`inherit_env_vars`): its own
+//! default list, and where the tool finds its hosts.
 
 use serde_json::{Map, Value, json};
 use t3dd_base::MessageTemplate;
@@ -24,7 +34,7 @@ use t3dd_command::{
     grammar, nested_schema,
 };
 
-use crate::endpoints::{HttpEndpoint, Template, TemplateSet, UtcpEndpoints};
+use crate::endpoints::{ClientSystem, HttpEndpoint, Template, TemplateSet, UtcpEndpoints};
 use crate::refusal::refusal;
 
 /// The version of UTCP the manual declares: 1.1, the last published version of the
@@ -52,6 +62,17 @@ pub(crate) const ARGS_FIELD: &str = "args";
 
 /// The placeholder of [`ARGS_FIELD`] in the command of the `cli` template, as UTCP spells it.
 pub(crate) const ARGS_PLACEHOLDER: &str = "UTCP_ARG_args_UTCP_END";
+
+/// The value of `--args` that tells `t3dd call` to read the arguments on its standard input.
+const STANDARD_INPUT: &str = "-";
+
+/// What the `cli` template of a Windows client runs before piping the arguments: Windows
+/// PowerShell writes to the input of a native program in the encoding `$OutputEncoding`, not
+/// UTF-8 by default; this makes it UTF-8, without a byte-order mark.
+const WINDOWS_UTF8_PIPE: &str = "$OutputEncoding = New-Object System.Text.UTF8Encoding $false";
+
+/// The most tags a tool carries: its domain, its class of effect, its module.
+const TAGS_PER_TOOL: usize = 3;
 
 /// The field of the inputs of the `http` template that asks for a dry run, sent in the query.
 const DRY_RUN_FIELD: &str = "dry_run";
@@ -110,12 +131,23 @@ static NAME_OFF_GRAMMAR: MessageTemplate = MessageTemplate::checked(
     None,
 );
 
-/// The refusal of a command that no template asked for can call.
-static NO_TEMPLATE: MessageTemplate = MessageTemplate::checked(
-    "no template asked for can call {name}",
+/// The refusal of a command only a template over HTTP could call, with HTTP off.
+static HTTP_OFF: MessageTemplate = MessageTemplate::checked(
+    "the HTTP server of the tool is off: no template asked for can call {name}",
     &["name"],
-    Some("ask for the cli template, or turn the HTTP server of the tool on for http"),
+    Some("turn the HTTP server of the tool on, or ask for the cli template too"),
     Some("http.enable"),
+);
+
+/// The refusal of a command the templates asked for do not cover.
+static TEMPLATES_MISS: MessageTemplate = MessageTemplate::checked(
+    "the templates asked for do not cover {name}",
+    &["name"],
+    Some(
+        "ask for the cli template, which covers every command, in the setting utcp.templates \
+         or the argument templates",
+    ),
+    None,
 );
 
 /// The refusal of a catalogue whose command lacks a field.
@@ -137,6 +169,15 @@ enum Call {
     Sse(HttpEndpoint),
 }
 
+/// Why no template asked for can call a command.
+#[derive(Clone, Copy)]
+enum Uncovered {
+    /// A template over HTTP asked for would call it, with HTTP on.
+    HttpOff,
+    /// No template asked for would call it, HTTP on or not.
+    NotAsked,
+}
+
 impl Call {
     /// The template.
     const fn template(self) -> Template {
@@ -153,8 +194,9 @@ impl Call {
 ///
 /// Refused, with `command.invalid_arguments`, when the bytes are not a full catalogue or name
 /// a command off the grammar (a name enters the command of the `cli` template); with
-/// `command.unavailable`, when no template asked for can call a command (`http` alone with
-/// the HTTP server off).
+/// `command.unavailable`, when no template asked for can call a command: its hint is to ask
+/// for another template (`utcp.templates`) when HTTP on would not mend it, else to turn HTTP
+/// on (`http.enable`).
 pub fn utcp_manual(
     catalog_full: &[u8],
     endpoints: &UtcpEndpoints,
@@ -174,6 +216,7 @@ pub fn utcp_manual(
     // The calls first, so that each template names the protocols of the whole manual.
     let mut calls = Vec::with_capacity(commands.len());
     let mut used = TemplateSet::EMPTY;
+    let (mut not_asked, mut http_off) = (None, None);
     for command in &commands {
         let name = text_field(command, "name")?;
         if grammar::check_command_name(name).is_err() {
@@ -184,9 +227,21 @@ pub fn utcp_manual(
                 name.to_owned(),
             ));
         }
-        let call = call_for(name, endpoints)?;
-        used = used.with(call.template());
-        calls.push(call);
+        match call_for(name, endpoints) {
+            Ok(call) => {
+                used = used.with(call.template());
+                calls.push(call);
+            }
+            Err(Uncovered::NotAsked) => {
+                not_asked.get_or_insert(name);
+            }
+            Err(Uncovered::HttpOff) => {
+                http_off.get_or_insert(name);
+            }
+        }
+    }
+    if let Some(refused) = uncovered_refusal(not_asked, http_off) {
+        return Err(refused);
     }
     let protocols = Value::from(
         Template::ALL
@@ -198,7 +253,7 @@ pub fn utcp_manual(
     let tools = commands
         .into_iter()
         .zip(calls)
-        .map(|(command, call)| tool(command, call, endpoints.program(), &protocols))
+        .map(|(command, call)| tool(command, call, endpoints, &protocols))
         .collect::<Result<Vec<_>, _>>()?;
     let count = tools.len();
     let manual = json!({
@@ -240,7 +295,7 @@ fn text_field<'c>(command: &'c Value, field: &'static str) -> Result<&'c str, Co
 
 /// How the command `name` is called: the first template the endpoints offer for it, in the
 /// order `sse` (for the command that streams), `http`, `cli`.
-fn call_for(name: &str, endpoints: &UtcpEndpoints) -> Result<Call, CommandError> {
+fn call_for(name: &str, endpoints: &UtcpEndpoints) -> Result<Call, Uncovered> {
     let asked = endpoints.templates();
     match endpoints.http() {
         Some(http) if name == STREAMED_COMMAND && asked.contains(Template::Sse) => {
@@ -248,20 +303,41 @@ fn call_for(name: &str, endpoints: &UtcpEndpoints) -> Result<Call, CommandError>
         }
         Some(http) if asked.contains(Template::Http) => Ok(Call::Http(http)),
         _ if asked.contains(Template::Cli) => Ok(Call::Cli),
-        _ => Err(refusal(
-            codes::UNAVAILABLE,
-            &NO_TEMPLATE,
-            "name",
-            name.to_owned(),
-        )),
+        http => {
+            // HTTP off, and a template over HTTP asked for that would call it once on.
+            let over_http = asked.contains(Template::Http)
+                || (name == STREAMED_COMMAND && asked.contains(Template::Sse));
+            Err(if http.is_none() && over_http {
+                Uncovered::HttpOff
+            } else {
+                Uncovered::NotAsked
+            })
+        }
     }
+}
+
+/// The refusal of a manual some commands of which no template can call: that the templates
+/// asked for miss a command first, since turning HTTP on would not mend it; else that HTTP is
+/// off. Each names the first command it concerns.
+fn uncovered_refusal(not_asked: Option<&str>, http_off: Option<&str>) -> Option<CommandError> {
+    let (message, name) = match (not_asked, http_off) {
+        (Some(name), _) => (&TEMPLATES_MISS, name),
+        (None, Some(name)) => (&HTTP_OFF, name),
+        (None, None) => return None,
+    };
+    Some(refusal(
+        codes::UNAVAILABLE,
+        message,
+        "name",
+        name.to_owned(),
+    ))
 }
 
 /// The tool of one command of the catalogue, its schemas moved out of it.
 fn tool(
     mut command: Value,
     call: Call,
-    program: &str,
+    endpoints: &UtcpEndpoints,
     protocols: &Value,
 ) -> Result<Value, CommandError> {
     let input = take_schema(&mut command, "input_schema")?;
@@ -270,9 +346,12 @@ fn tool(
     let effect = text_field(&command, "effect")?;
     let undo = text_field(&command, "undo")?;
     let module = command["module"].as_str().unwrap_or(CORE_MODULE_LABEL);
-    let mut tags = vec![grammar::domain_of(name), effect];
-    if !tags.contains(&module) {
-        tags.push(module);
+    // Each tag once: a domain may share its name with a class of effect or a module.
+    let mut tags = Vec::with_capacity(TAGS_PER_TOOL);
+    for tag in [grammar::domain_of(name), effect, module] {
+        if !tags.contains(&tag) {
+            tags.push(tag);
+        }
     }
     Ok(json!({
         "name": name,
@@ -280,7 +359,7 @@ fn tool(
         "inputs": inputs(call.template(), input),
         "outputs": envelope_schema(result),
         "tags": tags,
-        "tool_call_template": call_template(call, name, program, protocols),
+        "tool_call_template": call_template(call, name, endpoints, protocols),
     }))
 }
 
@@ -292,8 +371,9 @@ fn take_schema(command: &mut Value, field: &'static str) -> Result<Value, Comman
     }
 }
 
-/// What the tool does, for a reader: the summary, the details, the class of effect and the
-/// undo of the command. A catalogue without texts gives the class and the undo only.
+/// What the tool does, for a reader: the summary, the details, whether it is deprecated and
+/// by what it is replaced, the class of effect and the undo of the command. A catalogue
+/// without texts gives the rest without the summary and the details.
 fn description(command: &Value, effect: &str, undo: &str) -> String {
     let mut text = String::new();
     for part in [&command["summary"], &command["details"]] {
@@ -301,6 +381,17 @@ fn description(command: &Value, effect: &str, undo: &str) -> String {
             text.push_str(part);
             text.push_str("\n\n");
         }
+    }
+    let deprecated = &command["deprecated"];
+    if let Some(replaced_by) = deprecated["replaced_by"].as_str() {
+        text.push_str("Deprecated: call ");
+        text.push_str(replaced_by);
+        text.push_str(" instead");
+        if let Some(until) = deprecated["until"].as_str() {
+            text.push_str("; this name goes at the end of ");
+            text.push_str(until);
+        }
+        text.push_str(".\n\n");
     }
     text.push_str("Effect: ");
     text.push_str(effect);
@@ -350,7 +441,7 @@ fn inputs(template: Template, args: Value) -> Value {
 }
 
 /// The call template of the command `name`.
-fn call_template(call: Call, name: &str, program: &str, protocols: &Value) -> Value {
+fn call_template(call: Call, name: &str, endpoints: &UtcpEndpoints, protocols: &Value) -> Value {
     let mut template = Map::new();
     template.insert("name".to_owned(), Value::from(PROVIDER_NAME));
     template.insert(
@@ -363,11 +454,20 @@ fn call_template(call: Call, name: &str, program: &str, protocols: &Value) -> Va
     );
     match call {
         Call::Cli => {
+            let program = endpoints.program();
+            let command = match endpoints.system() {
+                ClientSystem::Unix => {
+                    format!("{program} call {name} --{ARGS_FIELD} {ARGS_PLACEHOLDER}")
+                }
+                ClientSystem::Windows => format!(
+                    "{WINDOWS_UTF8_PIPE}; {ARGS_PLACEHOLDER} | {program} call {name} \
+                     --{ARGS_FIELD} {STANDARD_INPUT}"
+                ),
+            };
+            template.insert("commands".to_owned(), json!([{ "command": command }]));
             template.insert(
-                "commands".to_owned(),
-                json!([{
-                    "command": format!("{program} call {name} --{ARGS_FIELD} {ARGS_PLACEHOLDER}"),
-                }]),
+                "inherit_env_vars".to_owned(),
+                Value::from(endpoints.inherited_variables()),
             );
         }
         Call::Http(http) | Call::Sse(http) => {
@@ -376,6 +476,13 @@ fn call_template(call: Call, name: &str, program: &str, protocols: &Value) -> Va
             if let Call::Http(_) = call {
                 template.insert("http_method".to_owned(), Value::from("POST"));
                 template.insert("content_type".to_owned(), Value::from(JSON_MEDIA_TYPE));
+            } else {
+                // The template `sse` has no `content_type`: the reference client sends the
+                // body as JSON only when a header of the template says so.
+                template.insert(
+                    "headers".to_owned(),
+                    json!({ "Content-Type": JSON_MEDIA_TYPE }),
+                );
             }
             template.insert("body_field".to_owned(), Value::from(ARGS_FIELD));
             template.insert(

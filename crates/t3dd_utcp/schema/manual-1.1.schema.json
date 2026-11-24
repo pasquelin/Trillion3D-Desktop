@@ -27,7 +27,7 @@
       }
     },
     "json_schema": {
-      "$comment": "tool.md, class JsonSchema: every field optional; the typed ones are checked here.",
+      "$comment": "tool.md, class JsonSchema: every field optional; the typed ones are checked here. items is a schema or a list of schemas, never a boolean: the model of the reference client refuses items: false.",
       "type": "object",
       "properties": {
         "$schema": {"type": "string"},
@@ -36,7 +36,7 @@
         "description": {"type": "string"},
         "type": {"anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
         "properties": {"type": "object", "additionalProperties": {"$ref": "#/$defs/json_schema"}},
-        "items": {"anyOf": [{"$ref": "#/$defs/json_schema"}, {"type": "array", "items": {"$ref": "#/$defs/json_schema"}}, {"type": "boolean"}]},
+        "items": {"anyOf": [{"$ref": "#/$defs/json_schema"}, {"type": "array", "items": {"$ref": "#/$defs/json_schema"}}]},
         "required": {"type": "array", "items": {"type": "string"}},
         "enum": {"type": "array"},
         "examples": {"type": "array"},

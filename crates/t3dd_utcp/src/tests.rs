@@ -8,8 +8,9 @@ use t3dd_command::{CommandError, SCHEMA_DIALECT, codes};
 
 use crate::manual::{ARGS_FIELD, ARGS_PLACEHOLDER};
 use crate::{
-    HttpEndpoint, STREAMED_COMMAND, TOKEN_VARIABLE, Template, TemplateSet, UTCP_VERSION,
-    UtcpEndpoints, utcp_manual,
+    ClientSystem, HttpEndpoint, STREAMED_COMMAND, TOKEN_VARIABLE, Template, TemplateSet,
+    UNIX_INHERITED_VARIABLES, UTCP_VERSION, UtcpEndpoints, WINDOWS_INHERITED_VARIABLES,
+    utcp_manual,
 };
 
 type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -132,7 +133,7 @@ fn cli_alone_without_http() -> Outcome {
         asked(&[Template::Cli, Template::Http]),
         asked(&Template::ALL),
     ] {
-        let endpoints = UtcpEndpoints::new(templates);
+        let endpoints = UtcpEndpoints::new(templates).with_system(ClientSystem::Unix);
         let written = utcp_manual(&two_commands(), &endpoints)?;
         assert_eq!(written.protocols(), asked(&[Template::Cli]));
         let manual: Value = serde_json::from_slice(written.as_bytes())?;
@@ -142,9 +143,37 @@ fn cli_alone_without_http() -> Outcome {
             call["commands"][0]["command"],
             "t3dd call demo.sum.get --args UTCP_ARG_args_UTCP_END"
         );
+        assert_eq!(
+            call["inherit_env_vars"],
+            json!(UNIX_INHERITED_VARIABLES),
+            "{call}"
+        );
         assert_eq!(call["allowed_communication_protocols"], json!(["cli"]));
         assert!(call.get("url").is_none() && call.get("auth").is_none());
     }
+    Ok(())
+}
+
+#[test]
+fn a_windows_client_pipes_the_arguments_in_utf8() -> Outcome {
+    let endpoints = UtcpEndpoints::new(asked(&[Template::Cli]))
+        .with_system(ClientSystem::Windows)
+        .with_program("C:/tools/t3dd.exe")?;
+    let manual = manual_of(&endpoints)?;
+    let call = &manual["tools"][1]["tool_call_template"];
+    assert_eq!(
+        call["commands"][0]["command"],
+        "$OutputEncoding = New-Object System.Text.UTF8Encoding $false; \
+         UTCP_ARG_args_UTCP_END | C:/tools/t3dd.exe call demo.sum.get --args -"
+    );
+    assert_eq!(call["inherit_env_vars"], json!(WINDOWS_INHERITED_VARIABLES));
+    // A list chosen by the tool replaces the system's.
+    let chosen = endpoints.with_inherited_variables(&["PATH", "LOCALAPPDATA"])?;
+    let manual = manual_of(&chosen)?;
+    assert_eq!(
+        manual["tools"][1]["tool_call_template"]["inherit_env_vars"],
+        json!(["PATH", "LOCALAPPDATA"])
+    );
     Ok(())
 }
 
@@ -183,6 +212,16 @@ fn sse_only_for_the_streamed_command() -> Outcome {
         format!("http://127.0.0.1:{PORT}/v1/commands/{STREAMED_COMMAND}")
     );
     assert!(streamed["tool_call_template"].get("http_method").is_none());
+    assert_eq!(
+        streamed["tool_call_template"]["headers"],
+        json!({"Content-Type": "application/json"})
+    );
+    assert_eq!(streamed["tool_call_template"]["body_field"], ARGS_FIELD);
+    assert!(
+        manual["tools"][1]["tool_call_template"]
+            .get("headers")
+            .is_none()
+    );
     assert!(streamed["inputs"]["properties"].get("dry_run").is_none());
     for tool in manual["tools"].as_array().into_iter().flatten() {
         assert_eq!(
@@ -198,20 +237,48 @@ fn sse_only_for_the_streamed_command() -> Outcome {
 
 #[test]
 fn no_template_for_a_command_is_refused() -> Outcome {
-    for endpoints in [
-        UtcpEndpoints::new(asked(&[Template::Http])),
-        UtcpEndpoints::new(asked(&[Template::Sse])).with_http(http()?),
-        UtcpEndpoints::new(TemplateSet::EMPTY).with_http(http()?),
+    // HTTP off, a template over HTTP asked for: turn HTTP on. The templates asked for do not
+    // cover a command, HTTP on or not: ask for another template, never turn HTTP on.
+    for (endpoints, hint_command) in [
+        (
+            UtcpEndpoints::new(asked(&[Template::Http])),
+            Some("http.enable"),
+        ),
+        (
+            UtcpEndpoints::new(asked(&[Template::Sse, Template::Http])),
+            Some("http.enable"),
+        ),
+        (UtcpEndpoints::new(asked(&[Template::Sse])), None),
+        (
+            UtcpEndpoints::new(asked(&[Template::Sse])).with_http(http()?),
+            None,
+        ),
+        (
+            UtcpEndpoints::new(TemplateSet::EMPTY).with_http(http()?),
+            None,
+        ),
+        (UtcpEndpoints::new(TemplateSet::EMPTY), None),
     ] {
         let error = utcp_manual(&two_commands(), &endpoints).err();
         assert_eq!(
             error.as_ref().map(CommandError::code),
-            Some(codes::UNAVAILABLE)
+            Some(codes::UNAVAILABLE),
+            "{endpoints:?}"
         );
+        let template = error.map(|error| error.0.message.template());
         assert_eq!(
-            error.map(|error| error.0.message.template().hint_command),
-            Some(Some("http.enable"))
+            template.map(|template| template.hint_command),
+            Some(hint_command),
+            "{endpoints:?}"
         );
+        if hint_command.is_none() {
+            assert!(
+                template
+                    .and_then(|template| template.hint)
+                    .is_some_and(|hint| hint.contains("utcp.templates")),
+                "{endpoints:?}"
+            );
+        }
     }
     // An empty catalogue needs no template.
     let empty = utcp_manual(&catalog(&[]), &UtcpEndpoints::new(TemplateSet::EMPTY))?;
@@ -281,13 +348,38 @@ fn description_and_tags_follow_the_catalogue() -> Outcome {
         foundation["tools"][0]["tags"],
         json!(["event", "observe", "core"])
     );
+    // A domain named as its class of effect: each tag once.
+    let mut resume = command("persist.pending.resume", None, "Resume a write.");
+    resume["effect"] = Value::from("persist");
+    let persisted = self::manual(
+        &catalog(&[resume]),
+        &UtcpEndpoints::new(asked(&[Template::Cli])),
+    )?;
+    assert_eq!(persisted["tools"][0]["tags"], json!(["persist", "core"]));
+    Ok(())
+}
+
+#[test]
+fn a_deprecated_command_says_what_replaces_it() -> Outcome {
+    let mut old = command("demo.total.get", Some("demo"), "Add two numbers.");
+    old["deprecated"] = json!({"replaced_by": "demo.sum.get", "until": "P3"});
+    let manual = manual(
+        &catalog(&[old]),
+        &UtcpEndpoints::new(asked(&[Template::Cli])),
+    )?;
+    assert_eq!(
+        manual["tools"][0]["description"],
+        "Add two numbers.\n\nDeprecated: call demo.sum.get instead; this name goes at the end \
+         of P3.\n\nEffect: observe; undo: none."
+    );
     Ok(())
 }
 
 #[test]
 fn the_program_of_the_cli_template_is_the_one_given() -> Outcome {
-    let endpoints =
-        UtcpEndpoints::new(asked(&[Template::Cli])).with_program("target/debug/t3dd")?;
+    let endpoints = UtcpEndpoints::new(asked(&[Template::Cli]))
+        .with_system(ClientSystem::Unix)
+        .with_program("target/debug/t3dd")?;
     let manual = manual_of(&endpoints)?;
     assert_eq!(
         manual["tools"][1]["tool_call_template"]["commands"][0]["command"],

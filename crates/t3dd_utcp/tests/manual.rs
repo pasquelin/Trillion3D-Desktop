@@ -19,7 +19,7 @@ use t3dd_command::{
     RegistryBuilder, ShippedOutput, command_args, command_result, command_set, envelope_schema,
     nested_schema,
 };
-use t3dd_utcp::{HttpEndpoint, Template, TemplateSet, UtcpEndpoints, utcp_manual};
+use t3dd_utcp::{ClientSystem, HttpEndpoint, Template, TemplateSet, UtcpEndpoints, utcp_manual};
 
 type Outcome = Result<(), Box<dyn std::error::Error>>;
 
@@ -209,7 +209,8 @@ fn every_endpoint() -> Result<Vec<UtcpEndpoints>, Box<dyn std::error::Error>> {
     let v4 = http(IpAddr::V4(Ipv4Addr::LOCALHOST))?;
     let v6 = http(IpAddr::V6(Ipv6Addr::LOCALHOST))?;
     Ok(vec![
-        UtcpEndpoints::new(asked(&[Template::Cli])),
+        UtcpEndpoints::new(asked(&[Template::Cli])).with_system(ClientSystem::Unix),
+        UtcpEndpoints::new(asked(&[Template::Cli])).with_system(ClientSystem::Windows),
         UtcpEndpoints::new(asked(&Template::ALL)),
         UtcpEndpoints::new(asked(&[Template::Http])).with_http(v4),
         UtcpEndpoints::new(asked(&[Template::Cli, Template::Http])).with_http(v4),
@@ -322,23 +323,43 @@ fn utcp_manual_conforms() -> Outcome {
     Ok(())
 }
 
+#[test]
+fn our_schema_refuses_what_the_reference_client_refuses() -> Outcome {
+    let schema: Value = serde_json::from_str(MANUAL_SCHEMA)?;
+    let validator = jsonschema::validator_for(&schema).map_err(|error| error.to_string())?;
+    let manual = |items: Value| {
+        json!({
+            "utcp_version": "1.1.0",
+            "manual_version": "1.0.0",
+            "tools": [{
+                "name": "demo.pair.set",
+                "description": "Set a pair.",
+                "inputs": {"type": "object", "properties": {"args": {
+                    "type": "object", "properties": {"pair": {
+                        "type": "array", "prefixItems": [{"type": "number"}], "items": items
+                    }}
+                }}},
+                "outputs": {"type": "object"},
+                "tags": [],
+                "tool_call_template": {"call_template_type": "cli", "commands": [{"command": "t3dd"}]}
+            }]
+        })
+    };
+    // The model of the reference client takes a schema or a list of schemas, never `false`.
+    assert!(validator.is_valid(&manual(json!({"type": "number"}))));
+    assert!(!validator.is_valid(&manual(json!(false))));
+    Ok(())
+}
+
 /// The modules of the third composition: each module drawn by a seed written above, the
 /// same set at each run.
 fn drawn_modules() -> Vec<&'static str> {
-    let mut state = COMPOSITION_SEED;
-    let mut drawn = Vec::new();
-    for (module, _) in MODULES {
-        // One step of SplitMix64: a draw of the seed, the same on every machine.
-        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut mixed = state;
-        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        mixed ^= mixed >> 31;
-        if mixed & 1 == 1 {
-            drawn.push(module);
-        }
-    }
-    drawn
+    // One draw of the engine per module, the same on every machine.
+    (0_u64..)
+        .zip(MODULES)
+        .filter(|(rank, _)| t3dd_math::draw::word(COMPOSITION_SEED, 0, *rank) & 1 == 1)
+        .map(|(_, (module, _))| module)
+        .collect()
 }
 
 #[test]

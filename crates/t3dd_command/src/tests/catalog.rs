@@ -66,6 +66,26 @@ fn every_example_validates_against_its_published_schema() -> Outcome {
 }
 
 #[test]
+fn openapi_body_is_the_arguments() -> Outcome {
+    let registry = registry()?;
+    let openapi: serde_json::Value = serde_json::from_slice(&crate::catalog::catalog_to_openapi(
+        &registry.catalog().full,
+    )?)?;
+    for decl in registry.decls() {
+        let described: serde_json::Value = serde_json::from_slice(registry.describe(decl.name)?)?;
+        let body = &openapi["paths"][format!("/v1/commands/{}", decl.name)]["post"]["requestBody"]
+            ["content"]["application/json"]["schema"];
+        assert_eq!(
+            *body,
+            crate::schema::nested_schema(described["input_schema"].clone()),
+            "{}",
+            decl.name
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn nested_schemas_carry_no_dialect() -> Outcome {
     /// Every `$schema` of `value` but at its root (when `root`), by its path.
     fn dialects(value: &serde_json::Value, path: &str, root: bool, out: &mut Vec<String>) {

@@ -100,9 +100,126 @@ static NOT_LOOPBACK: MessageTemplate = MessageTemplate::checked(
 static PROGRAM_NOT_A_WORD: MessageTemplate = MessageTemplate::checked(
     "the program of the cli template is not one plain word: {program}",
     &["program"],
-    Some("name the tool by letters, digits, '_', '.', '/' and '-' only, not starting with '-'"),
+    Some(
+        "name the tool by letters, digits, '_', '.', '/' and '-' only, not starting with '-'; \
+         a Windows path starts with its drive written X:/",
+    ),
     None,
 );
+
+/// The refusal of a name of variable the client could not pass on.
+static VARIABLE_NOT_A_NAME: MessageTemplate = MessageTemplate::checked(
+    "not a name of environment variable: {variable}",
+    &["variable"],
+    Some("name a variable by letters, digits, '_' and parentheses only"),
+    None,
+);
+
+/// The variables of the environment the reference client of UTCP passes to a `cli` command
+/// under Unix when the template names none (`python-utcp`,
+/// `cli_communication_protocol.py`, `_DEFAULT_INHERITED_KEYS_UNIX`, read on 2026-11-24), and
+/// those where the tool finds its hosts (docs/design/commandes.md §3.9.1): `TMPDIR` (macOS),
+/// `XDG_RUNTIME_DIR` (Linux). A list given replaces the client's: it is complete.
+pub const UNIX_INHERITED_VARIABLES: &[&str] = &[
+    "PATH",
+    "HOME",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "TZ",
+    "TERM",
+    "TMPDIR",
+    "XDG_RUNTIME_DIR",
+];
+
+/// The variables the reference client passes to a `cli` command under Windows when the
+/// template names none (`_DEFAULT_INHERITED_KEYS_WINDOWS`, read on 2026-11-24): they already
+/// hold where the tool finds its hosts (`LOCALAPPDATA`, `TEMP`).
+pub const WINDOWS_INHERITED_VARIABLES: &[&str] = &[
+    "PATH",
+    "PATHEXT",
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "WINDIR",
+    "COMSPEC",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "USERNAME",
+    "USERDOMAIN",
+    "COMPUTERNAME",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+    "ALLUSERSPROFILE",
+    "PUBLIC",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "PROGRAMW6432",
+    "OS",
+    "PROCESSOR_ARCHITECTURE",
+    "PROCESSOR_IDENTIFIER",
+    "PROCESSOR_LEVEL",
+    "PROCESSOR_REVISION",
+    "NUMBER_OF_PROCESSORS",
+    "PSMODULEPATH",
+    "LOGONSERVER",
+    "SESSIONNAME",
+    "USERDNSDOMAIN",
+];
+
+/// The system the client of a manual runs on: it decides how the `cli` template passes the
+/// arguments and which variables it passes on.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ClientSystem {
+    /// macOS, Linux and the other Unix systems: the client runs the command with bash; the
+    /// arguments are one argument of the program.
+    Unix,
+    /// Windows: the client runs the command with Windows PowerShell, which does not keep the
+    /// quotes inside an argument of a native program; the arguments go through the standard
+    /// input (`--args -`), in UTF-8.
+    Windows,
+}
+
+impl ClientSystem {
+    /// The system this tool is built for: the client of a manual runs beside it.
+    pub const fn of_this_build() -> Self {
+        if cfg!(windows) {
+            Self::Windows
+        } else {
+            Self::Unix
+        }
+    }
+
+    /// The variables the reference client passes on, completed by where the tool finds its
+    /// hosts.
+    pub const fn inherited_variables(self) -> &'static [&'static str] {
+        match self {
+            Self::Unix => UNIX_INHERITED_VARIABLES,
+            Self::Windows => WINDOWS_INHERITED_VARIABLES,
+        }
+    }
+}
+
+/// Whether `program` is one word the shells of the clients read as itself: letters, digits,
+/// `_ . / -`, not starting with `-`, after an optional Windows drive written `X:/`.
+fn plain_program(program: &str) -> bool {
+    let bytes = program.as_bytes();
+    let rest = match bytes {
+        [drive, b':', b'/', rest @ ..] if drive.is_ascii_alphabetic() => rest,
+        _ => bytes,
+    };
+    !rest.is_empty()
+        && rest.first() != Some(&b'-')
+        && rest
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_./-".contains(byte))
+}
 
 impl HttpEndpoint {
     /// The server at `address`, refused unless it is a port of the loopback.
@@ -126,21 +243,32 @@ impl HttpEndpoint {
 }
 
 /// What a manual offers: the templates asked for, the HTTP server when it is on, the program
-/// of the `cli` template.
+/// of the `cli` template, the system of the client and the variables it passes on.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct UtcpEndpoints {
     templates: TemplateSet,
     http: Option<HttpEndpoint>,
     program: String,
+    system: ClientSystem,
+    inherited: Vec<String>,
+}
+
+/// The names `names`, owned.
+fn owned(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| (*name).to_owned()).collect()
 }
 
 impl UtcpEndpoints {
-    /// The templates `templates`, HTTP off, the program [`PROGRAM`].
+    /// The templates `templates`, HTTP off, the program [`PROGRAM`], a client on the system
+    /// of this build, with its variables.
     pub fn new(templates: TemplateSet) -> Self {
+        let system = ClientSystem::of_this_build();
         Self {
             templates,
             http: None,
             program: PROGRAM.to_owned(),
+            system,
+            inherited: owned(system.inherited_variables()),
         }
     }
 
@@ -151,15 +279,39 @@ impl UtcpEndpoints {
         self
     }
 
+    /// The same, for a client on `system`, with the variables of that system.
+    #[must_use]
+    pub fn with_system(mut self, system: ClientSystem) -> Self {
+        self.system = system;
+        self.inherited = owned(system.inherited_variables());
+        self
+    }
+
+    /// The same, with the `cli` template passing on exactly `variables` (they replace the
+    /// client's list: it must be complete); refused unless each is a name of variable.
+    pub fn with_inherited_variables(mut self, variables: &[&str]) -> Result<Self, CommandError> {
+        let named = |variable: &&str| {
+            !variable.is_empty()
+                && variable
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_()".contains(&byte))
+        };
+        if let Some(refused) = variables.iter().find(|variable| !named(variable)) {
+            return Err(refusal(
+                codes::INVALID_ARGUMENTS,
+                &VARIABLE_NOT_A_NAME,
+                "variable",
+                (*refused).to_owned(),
+            ));
+        }
+        self.inherited = owned(variables);
+        Ok(self)
+    }
+
     /// The same, with the `cli` template running `program`: refused unless the shell of a
     /// client reads it as one word, the same on every system.
     pub fn with_program(mut self, program: &str) -> Result<Self, CommandError> {
-        let plain = !program.is_empty()
-            && !program.starts_with('-')
-            && program
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"_./-".contains(&byte));
-        if !plain {
+        if !plain_program(program) {
             return Err(refusal(
                 codes::INVALID_ARGUMENTS,
                 &PROGRAM_NOT_A_WORD,
@@ -184,6 +336,16 @@ impl UtcpEndpoints {
     /// The program of the `cli` template.
     pub fn program(&self) -> &str {
         &self.program
+    }
+
+    /// The system of the client.
+    pub const fn system(&self) -> ClientSystem {
+        self.system
+    }
+
+    /// The variables the `cli` template passes on.
+    pub fn inherited_variables(&self) -> &[String] {
+        &self.inherited
     }
 }
 
@@ -250,6 +412,8 @@ mod tests {
         assert_eq!(endpoints.program(), PROGRAM);
         let built = endpoints.clone().with_program("../target/debug/t3dd")?;
         assert_eq!(built.program(), "../target/debug/t3dd");
+        let on_windows = endpoints.clone().with_program("C:/tools/t3dd.exe")?;
+        assert_eq!(on_windows.program(), "C:/tools/t3dd.exe");
         for refused in [
             "",
             "-x",
@@ -260,11 +424,63 @@ mod tests {
             "a'b",
             "C:\\t3dd",
             "é",
+            "C:/",
+            "C:/-x",
+            "C:t3dd",
+            "1:/t3dd",
+            "a/b:/t3dd",
         ] {
             assert_eq!(
                 endpoints
                     .clone()
                     .with_program(refused)
+                    .err()
+                    .map(|error| error.code()),
+                Some(codes::INVALID_ARGUMENTS),
+                "{refused}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_client_system_chooses_the_variables() -> Result<(), CommandError> {
+        let endpoints = UtcpEndpoints::new(TemplateSet::EMPTY.with(Template::Cli));
+        assert_eq!(endpoints.system(), ClientSystem::of_this_build());
+        assert_eq!(
+            endpoints.inherited_variables(),
+            ClientSystem::of_this_build().inherited_variables()
+        );
+        let unix = endpoints.clone().with_system(ClientSystem::Unix);
+        for variable in ["PATH", "HOME", "TMPDIR", "XDG_RUNTIME_DIR"] {
+            assert!(
+                unix.inherited_variables()
+                    .iter()
+                    .any(|name| name == variable)
+            );
+        }
+        let windows = unix.with_system(ClientSystem::Windows);
+        for variable in [
+            "PATH",
+            "PATHEXT",
+            "LOCALAPPDATA",
+            "TEMP",
+            "PROGRAMFILES(X86)",
+        ] {
+            assert!(
+                windows
+                    .inherited_variables()
+                    .iter()
+                    .any(|name| name == variable)
+            );
+        }
+        let chosen = windows.with_inherited_variables(&["PATH", "T3DD_HOME"])?;
+        assert_eq!(chosen.inherited_variables(), ["PATH", "T3DD_HOME"]);
+        for refused in ["", "A B", "A=B", "$X"] {
+            assert_eq!(
+                chosen
+                    .clone()
+                    .with_inherited_variables(&["PATH", refused])
                     .err()
                     .map(|error| error.code()),
                 Some(codes::INVALID_ARGUMENTS),
