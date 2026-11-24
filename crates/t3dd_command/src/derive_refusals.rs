@@ -13,7 +13,7 @@
 //! proven by the tests of `t3dd_command_macros` (`src/set/tests.rs`).
 
 /// The twins of the examples refused below, each in a module named after it: the same text,
-/// its one defect removed. They compile; so does a handler with a lifetime of its own.
+/// its one defect removed. They compile.
 ///
 /// ```
 /// mod command_without_name_refused {
@@ -447,23 +447,73 @@
 ///     }
 /// }
 ///
-/// mod lifetime_of_a_handler_accepted {
+/// mod named_lifetime_refused {
 ///     #[t3dd_command::command_set(module = "demo")]
 ///     pub mod demo {
 ///         use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
 ///
 ///         /// Read the demo.
 ///         #[command(name = "demo.state.get", effect = observe, example(args = "{}"))]
-///         fn state<'a>(
-///             _args: &'a NoArgs,
-///             _ctx: &ObserveCtx<'_>,
-///         ) -> Result<NoResult, CommandError> {
+///         fn state(_args: &'_ NoArgs, _ctx: &ObserveCtx<'_>) -> Result<NoResult, CommandError> {
 ///             Ok(NoResult::default())
 ///         }
 ///     }
 /// }
 /// ```
 mod twins_compile {}
+
+/// What the expansion names for itself stays out of the way of the module's own names: a
+/// command named `copied`, its arguments by value of a type named `CopiedArguments`, beside a
+/// game action that takes the same type by reference; two functions apart by case alone, each
+/// with its own declaration.
+///
+/// ```
+/// #[t3dd_command::command_set(module = "demo")]
+/// pub mod demo {
+///     use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx, Plan, PlayCtx};
+///
+///     #[t3dd_command::command_args]
+///     #[reflect(name = "demo.copied_args", default)]
+///     #[derive(Clone, Copy, Default)]
+///     pub struct CopiedArguments {
+///         pub count: u32,
+///     }
+///
+///     /// Copy the demo.
+///     #[command(name = "demo.copy.get", effect = observe, example(args = "{}"))]
+///     fn copied(_args: CopiedArguments, _ctx: &ObserveCtx<'_>) -> Result<NoResult, CommandError> {
+///         Ok(NoResult::default())
+///     }
+///
+///     /// Walk the player of the stamp.
+///     #[command(name = "demo.walk.run", play = input, alloc_free, example(args = "{}"))]
+///     fn walk(_args: &CopiedArguments, _ctx: &mut PlayCtx<'_>) -> Result<NoResult, CommandError> {
+///         Ok(NoResult::default())
+///     }
+///
+///     /// What `demo.walk.run` would change.
+///     #[plan]
+///     fn walk_plan(_args: &CopiedArguments, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+///         Ok(Plan::default())
+///     }
+///
+///     /// Read the demo.
+///     #[command(name = "demo.state.get", effect = observe, example(args = "{}"))]
+///     fn stateA(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<NoResult, CommandError> {
+///         Ok(NoResult::default())
+///     }
+///
+///     /// List the demos.
+///     #[command(name = "demo.state.list", effect = observe, example(args = "{}"))]
+///     fn statea(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<NoResult, CommandError> {
+///         Ok(NoResult::default())
+///     }
+/// }
+///
+/// assert_eq!(demo::SET.commands.len(), 4);
+/// assert!(!core::ptr::eq(demo::SET.commands[2], demo::SET.commands[3]));
+/// ```
+mod names_of_the_expansion_out_of_the_way {}
 
 mod command_without_name_refused {
     //! A command that does not say its name:
@@ -1568,7 +1618,10 @@ mod command_under_condition_refused {
 }
 
 mod functions_naming_one_type_refused {
-    //! Two functions that would name one type, `StateReadCommand`:
+    //! Two functions that would name one type, `StateReadCommand`. Without the check of the
+    //! set, the compiler fails anyway, on the type defined twice (`E0428`): this example proves
+    //! the refusal, not its text, which the tests of `t3dd_command_macros` prove
+    //! (`declaration_needs_its_parts`).
     //!
     //! ```compile_fail
     //! #[t3dd_command::command_set(module = "demo")]
@@ -1591,7 +1644,10 @@ mod functions_naming_one_type_refused {
 }
 
 mod topic_named_as_the_set_refused {
-    //! A topic whose static would be the list of the set, `SET`:
+    //! A topic whose static would be the list of the set, `SET`. Without the check of the set,
+    //! the compiler fails anyway, on the static defined twice (`E0428`): this example proves the
+    //! refusal, not its text, which the tests of `t3dd_command_macros` prove
+    //! (`marks_stand_on_their_items`).
     //!
     //! ```compile_fail
     //! #[t3dd_command::command_set(module = "demo")]
@@ -1603,18 +1659,18 @@ mod topic_named_as_the_set_refused {
     //! ```
 }
 
-mod plain_module_only_refused {
-    //! A set marked `unsafe`: a set of commands is a plain module (twin:
-    //! `command_without_name_refused`):
+mod named_lifetime_refused {
+    //! A handler that ties its arguments to its context by a lifetime it names: the shims give
+    //! each a lifetime of its own, so the set asks for `'_`.
     //!
     //! ```compile_fail
     //! #[t3dd_command::command_set(module = "demo")]
-    //! pub unsafe mod demo {
+    //! pub mod demo {
     //!     use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
     //!
     //!     /// Read the demo.
     //!     #[command(name = "demo.state.get", effect = observe, example(args = "{}"))]
-    //!     fn state(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<NoResult, CommandError> {
+    //!     fn state<'a>(_args: &'a NoArgs, _ctx: &ObserveCtx<'a>) -> Result<NoResult, CommandError> {
     //!         Ok(NoResult::default())
     //!     }
     //! }

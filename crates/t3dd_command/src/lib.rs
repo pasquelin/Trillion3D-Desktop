@@ -182,7 +182,8 @@ pub use t3dd_command_macros::{
 #[doc(hidden)]
 pub mod __macro_support {
     pub use crate::grammar::{
-        NAME_MIN_SEGMENTS, has_field, is_verb_segment, takes_path_at_first_level,
+        NAME_MAX_BYTES, NAME_MAX_SEGMENTS, NAME_MIN_SEGMENTS, SUMMARY_MAX_CHARS, has_field,
+        is_verb_segment, takes_path_at_first_level,
     };
     pub use t3dd_base::{ModuleName, is_name_segment, message};
     // Whatever the derivation of the reflection names, through `#[reflect(crate = "…")]`.

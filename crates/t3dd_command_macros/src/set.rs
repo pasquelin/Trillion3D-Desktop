@@ -18,10 +18,11 @@
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
+use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::{
     Attribute, FnArg, GenericArgument, GenericParam, Ident, Item, ItemFn, ItemMod, ItemType,
-    LitStr, PathArguments, ReturnType, Type,
+    LitStr, PathArguments, ReturnType, Token, Type,
 };
 
 use crate::Refusals;
@@ -45,10 +46,15 @@ fn command_crate() -> TokenStream {
     quote!(::t3dd_command)
 }
 
-/// The path of what the expansion names of the reflection and of the foundation, through
-/// `t3dd_command` (amendment 20, point 2).
+/// The path of what the expansion names of the reflection, of the grammar and of the
+/// foundation, through `t3dd_command` (amendment 20, point 2): written once, as text, since
+/// `#[reflect(crate = "…")]` takes it so.
+pub(crate) const MACRO_SUPPORT: &str = "::t3dd_command::__macro_support";
+
+/// The path `MACRO_SUPPORT`, as the expansion names it.
 pub(crate) fn reflect_crate() -> TokenStream {
-    quote!(::t3dd_command::__macro_support)
+    syn::parse_str::<syn::Path>(MACRO_SUPPORT)
+        .map_or_else(syn::Error::into_compile_error, |path| quote!(#path))
 }
 
 /// A local name of the expansion, invisible to the code of the module.
@@ -80,7 +86,11 @@ impl Mark {
 
     /// The mark `attr` is: `#[command(…)]`, or `#[t3dd_command::command(…)]`.
     fn of(attr: &Attribute) -> Option<Self> {
-        let path = attr.path();
+        Self::named(attr.path())
+    }
+
+    /// The mark the path of an attribute names.
+    fn named(path: &syn::Path) -> Option<Self> {
         let last = path.segments.last()?;
         let in_place = match path.segments.len() {
             1 => path.leading_colon.is_none(),
@@ -297,24 +307,25 @@ fn plan_params(function: &ItemFn) -> syn::Result<Params> {
     }
 }
 
-/// Refuses what a typed function of a set may not be: generic over a type or a constant,
-/// `async`, variadic. A lifetime is permitted: the shims let the compiler infer it.
+/// Refuses what a typed function of a set may not be: generic, `async`, variadic. A named
+/// lifetime is refused too: the shims give the arguments, the result and the context lifetimes
+/// of their own, which `'_` writes.
 fn check_plain_function(function: &ItemFn, refusals: &mut Refusals) {
     let sig = &function.sig;
-    if let Some(param) = sig
-        .generics
-        .params
-        .iter()
-        .find(|param| !matches!(param, GenericParam::Lifetime(_)))
-    {
-        refusals.at(
-            param.span(),
-            format!(
+    for param in &sig.generics.params {
+        let text = match param {
+            GenericParam::Lifetime(lifetime) => format!(
+                "`{}` names the lifetime `{}`: write `'_` instead; the shims give its arguments, \
+                 its result and its context lifetimes of their own, never one shared",
+                sig.ident, lifetime.lifetime
+            ),
+            GenericParam::Type(_) | GenericParam::Const(_) => format!(
                 "`{}` has a parameter of type or of constant: a command is one static \
-                 declaration, its types known; a lifetime is permitted",
+                 declaration, its types known",
                 sig.ident
             ),
-        );
+        };
+        refusals.at(param.span(), text);
     }
     if let Some(asyncness) = &sig.asyncness {
         refusals.at(
@@ -388,7 +399,6 @@ struct Topic {
 
 /// Writes the expansion of `#[command_set]`.
 pub(crate) fn command_set(arguments: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
-    let set = SetAttrs::read(arguments)?;
     let mut module: ItemMod = syn::parse2(item).map_err(|error| {
         syn::Error::new(
             error.span(),
@@ -409,6 +419,10 @@ pub(crate) fn command_set(arguments: TokenStream, item: TokenStream) -> syn::Res
     };
 
     let mut refusals = Refusals::default();
+    // An argument that does not read is a refusal as any other: the module stays.
+    let set = SetAttrs::read(arguments)
+        .map_err(|error| refusals.push(error))
+        .ok();
     // The items stay where they are; the marked ones are named by their rank among them.
     let mut kept = Vec::with_capacity(items.len());
     let mut commands: Vec<(usize, Attribute)> = Vec::new();
@@ -428,16 +442,7 @@ pub(crate) fn command_set(arguments: TokenStream, item: TokenStream) -> syn::Res
             Item::Use(it) => take_marks(&mut it.attrs),
             _ => Vec::new(),
         };
-        if !marks.is_empty()
-            && let Some(at) = conditioned(&item)
-        {
-            refusals.at(
-                at,
-                "a command, a plan or a topic carries no `#[cfg(…)]`: its declaration would stay \
-                 in the set when the item goes; put the condition on the whole set, \
-                 `#[cfg(…)] mod …`, or move the item to a set of its own",
-            );
-        }
+        check_conditions(&item, !marks.is_empty(), &mut refusals);
         let mut marks = marks.into_iter();
         match (marks.next(), marks.next(), &item) {
             (None, _, _) => {}
@@ -523,16 +528,29 @@ pub(crate) fn command_set(arguments: TokenStream, item: TokenStream) -> syn::Res
         };
         if let Some(topic) = read_topic(alias, attr, &mut refusals) {
             check_topic(&topic, &read_topics, &mut refusals);
+            if let Some(command) = read.iter().find(|command| command.marker == topic.alias) {
+                refusals.at(
+                    topic.alias.span(),
+                    format!(
+                        "the function `{}` would name the type `{}`, the alias of this topic: \
+                         rename one",
+                        command.function, command.marker
+                    ),
+                );
+            }
             read_topics.push(topic);
         }
     }
-    // A refusal leaves the module without its marks: the compiler says the refusals, and
-    // nothing else, the functions and types of the module still where they were.
-    if let Err(error) = refusals.finish() {
-        let errors = error.into_compile_error();
-        module.content = Some((brace, kept));
-        return Ok(quote!(#errors #module));
-    }
+    // A refusal leaves the module without its marks: the compiler says the refusals, the
+    // functions and types of the module still where they were.
+    let set = match (refusals.finish(), set) {
+        (Ok(()), Some(set)) => set,
+        (refused, _) => {
+            let errors = refused.err().map(syn::Error::into_compile_error);
+            module.content = Some((brace, kept));
+            return Ok(quote!(#errors #module));
+        }
+    };
 
     let written = write_set(&set, &read, &read_topics);
     kept.push(Item::Verbatim(written));
@@ -890,17 +908,75 @@ fn check_game_action(command: &Command, refusals: &mut Refusals) {
     }
 }
 
-/// Where `item` carries a condition of compilation, `#[cfg(…)]` or `#[cfg_attr(…)]`.
-fn conditioned(item: &Item) -> Option<Span> {
+/// What a `#[cfg_attr(…)]` poses that a set refuses.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Posed {
+    /// A condition, `cfg(…)`.
+    Condition,
+    /// A mark of the set, `command(…)`, `plan` or `event_topic(…)`.
+    Mark,
+}
+
+/// What `attr`, a `#[cfg_attr(predicate, …)]`, poses that a set refuses; the attributes it
+/// poses are read whole, a nested `cfg_attr` too. An attribute that does not read is left to
+/// the compiler.
+fn posed_by(attr: &Attribute) -> Option<Posed> {
+    let posed = attr
+        .parse_args_with(Punctuated::<syn::Meta, Token![,]>::parse_terminated)
+        .ok()?;
+    posed.iter().skip(1).find_map(|meta| {
+        let path = meta.path();
+        if path.is_ident("cfg") {
+            Some(Posed::Condition)
+        } else if Mark::named(path).is_some() {
+            Some(Posed::Mark)
+        } else if path.is_ident("cfg_attr") {
+            let syn::Meta::List(list) = meta else {
+                return None;
+            };
+            let nested: Attribute = syn::parse_quote!(#[#list]);
+            posed_by(&nested)
+        } else {
+            None
+        }
+    })
+}
+
+/// Refuses the conditions of compilation of `item` that a set cannot follow (amendment 21
+/// point 4): a `#[cfg(…)]` on a command, a plan or a topic (`marked`), whose declaration would
+/// stay in the set when the item goes, or a `#[cfg_attr(…)]` that poses one; a
+/// `#[cfg_attr(…)]` that poses a mark of the set, on any item. Any other `#[cfg_attr(…)]`
+/// passes.
+fn check_conditions(item: &Item, marked: bool, refusals: &mut Refusals) {
     let attrs = match item {
         Item::Fn(function) => &function.attrs,
         Item::Type(alias) => &alias.attrs,
-        _ => return None,
+        _ => return,
     };
-    attrs
-        .iter()
-        .find(|attr| attr.path().is_ident("cfg") || attr.path().is_ident("cfg_attr"))
-        .map(Spanned::span)
+    for attr in attrs {
+        let posed = if attr.path().is_ident("cfg") {
+            Some(Posed::Condition)
+        } else if attr.path().is_ident("cfg_attr") {
+            posed_by(attr)
+        } else {
+            None
+        };
+        match posed {
+            Some(Posed::Condition) if marked => refusals.at(
+                attr.span(),
+                "a command, a plan or a topic is not conditioned by `cfg`: its declaration \
+                 would stay in the set when the item goes; put the condition on the whole set, \
+                 `#[cfg(…)] mod …`, or move the item to a set of its own",
+            ),
+            Some(Posed::Mark) => refusals.at(
+                attr.span(),
+                "a mark of the set (`#[command]`, `#[plan]`, `#[event_topic]`) is not posed by \
+                 `#[cfg_attr(…)]`: the set reads its marks before any condition; put the \
+                 condition on the whole set, `#[cfg(…)] mod …`",
+            ),
+            _ => {}
+        }
+    }
 }
 
 /// Refuses a topic that meets an earlier one of the set: the same name, or the same static;
@@ -1057,10 +1133,34 @@ struct Shims {
     fields: TokenStream,
 }
 
+/// The name of the function that copies the arguments, and only a `Copy` type passes.
+const COPIED: &str = "__t3dd_copied";
+
+/// The rule that only a `Copy` type passes, its refusal saying `text` and `label`: a trait of
+/// its own carries the message, so that the compiler names the rule and says nothing else, and
+/// `__t3dd_copied` copies a value of a type that follows it. Its names are the expansion's,
+/// out of the way of the module's own.
+fn copy_rule(text: &str, label: &str) -> TokenStream {
+    let copied = Ident::new(COPIED, Span::call_site());
+    quote! {
+        #[diagnostic::on_unimplemented(message = #text, label = #label)]
+        trait __T3ddCopiedArguments: ::core::marker::Copy {}
+        impl<T: ::core::marker::Copy> __T3ddCopiedArguments for T {}
+        const fn #copied<T: __T3ddCopiedArguments>(value: &T) -> T {
+            *value
+        }
+    }
+}
+
+/// The name of `__t3dd_copied`, placed where `ty` is written: a refusal of the rule points
+/// there.
+fn copied_at(ty: &Type) -> Ident {
+    Ident::new(COPIED, Span::call_site().located_at(ty.span()))
+}
+
 /// The arguments, downcast in `args`, as the typed function of `command` (or its `plan`) takes
-/// them, read in `params`: by reference, or copied by a function that only a `Copy` type
-/// passes, its refusal written where the type is (a trait of its own carries the message: the
-/// compiler names the rule, and says nothing else).
+/// them, read in `params`: by reference, or copied by `__t3dd_copied`, its refusal written
+/// where the type is.
 fn pass_args(
     args: &Ident,
     params: &Params,
@@ -1071,24 +1171,13 @@ fn pass_args(
         return (TokenStream::new(), quote!(#args));
     }
     let (text, label) = copy_refusal(command, plan);
-    let (rule, copied) = (local("CopiedArguments"), local("copied"));
-    // The call is placed where the type is written, its names resolved as the shim's own.
-    let at = Span::mixed_site().located_at(params.args.span());
-    let (copied_at, args_at) = (
-        Ident::new(&copied.to_string(), at),
-        Ident::new(&args.to_string(), at),
+    // The argument is resolved as the shim's own, placed where the type is written.
+    let args_at = Ident::new(
+        &args.to_string(),
+        Span::mixed_site().located_at(params.args.span()),
     );
-    (
-        quote! {
-            #[diagnostic::on_unimplemented(message = #text, label = #label)]
-            trait #rule: ::core::marker::Copy {}
-            impl<T: ::core::marker::Copy> #rule for T {}
-            fn #copied<T: #rule>(value: &T) -> T {
-                *value
-            }
-        },
-        quote!(#copied_at(#args_at)),
-    )
+    let copied = copied_at(&params.args);
+    (copy_rule(&text, label), quote!(#copied(#args_at)))
 }
 
 /// What a refused copy says, and where it points.
@@ -1244,13 +1333,10 @@ fn write_shims(command: &Command) -> Shims {
 }
 
 /// Writes the static declaration of a command: the keys given, the fields its shims fill, then
-/// the defaults of `CommandDecl::new`, the one place they are written.
-fn write_decl(
-    command: &Command,
-    decl: &Ident,
-    entry: TokenStream,
-    shim_fields: TokenStream,
-) -> TokenStream {
+/// the defaults of `CommandDecl::new`, the one place they are written. The static is the value
+/// of `TypedCommand::DECL`, in its own scope: its address is the identity of the command, and it
+/// has no name that another command could meet.
+fn write_decl(command: &Command, entry: TokenStream, shim_fields: TokenStream) -> TokenStream {
     let (c, r) = (command_crate(), reflect_crate());
     let attrs = &command.attrs;
     let name = &command.name;
@@ -1357,16 +1443,19 @@ fn write_decl(
     }
     fields.extend(shim_fields);
     quote! {
-        static #decl: #c::CommandDecl = #c::CommandDecl {
-            #fields
-            ..#c::CommandDecl::new(
-                #name,
-                #summary,
-                <#args_ty as #r::Reflected>::TYPE_DESC,
-                <#result_ty as #r::Reflected>::TYPE_DESC,
-                #entry,
-            )
-        };
+        {
+            static DECL: #c::CommandDecl = #c::CommandDecl {
+                #fields
+                ..#c::CommandDecl::new(
+                    #name,
+                    #summary,
+                    <#args_ty as #r::Reflected>::TYPE_DESC,
+                    <#result_ty as #r::Reflected>::TYPE_DESC,
+                    #entry,
+                )
+            };
+            &DECL
+        }
     }
 }
 
@@ -1375,14 +1464,13 @@ fn write_decl(
 /// copy of each rule: its length, its count of segments, each segment lower snake_case, and,
 /// for a command, its verb.
 fn name_checks(name: &LitStr, value: &str, what: &str, verb: bool) -> TokenStream {
-    let c = command_crate();
     let r = reflect_crate();
     let span = name.span();
     let length = value.len();
     let count = value.split('.').count();
     let mut checks = check_at(
         span,
-        &quote!(#length <= #c::grammar::NAME_MAX_BYTES),
+        &quote!(#length <= #r::NAME_MAX_BYTES),
         &format!(
             "the name of the {what} `{value}` is longer than `t3dd_command::grammar::NAME_MAX_BYTES`"
         ),
@@ -1402,7 +1490,7 @@ fn name_checks(name: &LitStr, value: &str, what: &str, verb: bool) -> TokenStrea
     ));
     checks.extend(check_at(
         span,
-        &quote!(#count <= #c::grammar::NAME_MAX_SEGMENTS),
+        &quote!(#count <= #r::NAME_MAX_SEGMENTS),
         &format!(
             "the name of the {what} `{value}` has more segments than \
              `t3dd_command::grammar::NAME_MAX_SEGMENTS`: a domain, at most two subdomains, then \
@@ -1444,28 +1532,27 @@ fn segment_check(text: &LitStr, refusal: &str) -> TokenStream {
     check_at(text.span(), &quote!(#r::is_name_segment(#text)), refusal)
 }
 
-/// The check that `ty` is `Copy`, placed where the type is written, its refusal saying
-/// `text`: the arguments of a game action taken by reference (taken by value, the copy of the
-/// shim checks them).
+/// The check that `ty` is `Copy`, by the rule of the copy, its refusal written where the type
+/// is: the arguments of a game action taken by reference (taken by value, the copy of the shim
+/// checks them).
 fn copy_check(ty: &Type, text: &str, label: &str) -> TokenStream {
-    quote_spanned! {ty.span() =>
+    let rule = copy_rule(text, label);
+    let copied = copied_at(ty);
+    quote! {
         let _ = {
-            #[diagnostic::on_unimplemented(message = #text, label = #label)]
-            trait CopiedArguments {}
-            impl<T: ::core::marker::Copy> CopiedArguments for T {}
-            const fn copied<T: CopiedArguments>() {}
-            copied::<#ty>
+            #rule
+            #copied::<#ty>
         };
     }
 }
 
 /// The summary of a command or a topic, against `SUMMARY_MAX_CHARS`.
 fn summary_check(span: Span, summary: &str, what: &str) -> TokenStream {
-    let c = command_crate();
+    let r = reflect_crate();
     let chars = summary.chars().count();
     check_at(
         span,
-        &quote!(#chars <= #c::grammar::SUMMARY_MAX_CHARS),
+        &quote!(#chars <= #r::SUMMARY_MAX_CHARS),
         &format!(
             "the summary of the {what} is longer than `t3dd_command::grammar::SUMMARY_MAX_CHARS` \
              characters: one line for an agent; say the rest in the paragraphs after it"
@@ -1544,15 +1631,13 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
     let mut written = TokenStream::new();
     let mut markers = Vec::with_capacity(commands.len());
     for command in commands {
-        let fn_text = command.function.unraw().to_string();
         let marker = &command.marker;
-        let decl = format_ident!("__T3DD_COMMAND_{}", fn_text.to_uppercase());
         let Shims {
             code: shims,
             entry,
             fields,
         } = write_shims(command);
-        let static_decl = write_decl(command, &decl, entry, fields);
+        let decl = write_decl(command, entry, fields);
         let checks = command_checks(command);
         let name = &command.name;
         let args_ty = &command.params.args;
@@ -1590,7 +1675,7 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
             impl #c::TypedCommand for #marker {
                 type Args = #args_ty;
                 type Result = #result_ty;
-                const DECL: &'static #c::CommandDecl = &#decl;
+                const DECL: &'static #c::CommandDecl = #decl;
             }
 
             impl #marker {
@@ -1600,7 +1685,6 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
 
             #sendable
             #input
-            #static_decl
             #shims
             #checks
         });

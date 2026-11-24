@@ -12,7 +12,7 @@ use syn::{Data, DeriveInput, LitStr};
 
 use crate::Refusals;
 use crate::attrs::trust_keys;
-use crate::set::reflect_crate;
+use crate::set::{MACRO_SUPPORT, reflect_crate};
 
 /// What the type is to its command.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -146,7 +146,7 @@ pub(crate) fn command_type(
     let r = reflect_crate();
     // The derivation names the reflection through this crate too (`ecs.md`, amendment 18
     // point 6): the crate of the type depends on `t3dd_command` alone.
-    let path = LitStr::new(&r.to_string().replace(' ', ""), Span::call_site());
+    let path = LitStr::new(MACRO_SUPPORT, Span::call_site());
     let check = quote_spanned! {ident.span() =>
         ::core::assert!(
             <#ident as #r::Reflected>::TYPE_DESC.default_value.is_some(),

@@ -2131,19 +2131,24 @@ const fn applied_job(effect: Effect) -> CommandDecl {
 
 static APPLIED_CONTROL: CommandDecl = applied_job(Effect::Control);
 static APPLIED_EXTERNAL: CommandDecl = applied_job(Effect::External);
+static APPLIED_EDIT: CommandDecl = applied_job(Effect::Edit);
 static APPLIED_PERSIST: CommandDecl = applied_job(Effect::Persist);
 static APPLIED_DESTROY: CommandDecl = applied_job(Effect::Destroy);
-static APPLIED_CONTROL_SET: CommandSet = gi_set(&[&APPLIED_CONTROL]);
-static APPLIED_EXTERNAL_SET: CommandSet = gi_set(&[&APPLIED_EXTERNAL]);
-static APPLIED_PERSIST_SET: CommandSet = gi_set(&[&APPLIED_PERSIST]);
-static APPLIED_DESTROY_SET: CommandSet = gi_set(&[&APPLIED_DESTROY]);
+static APPLIED_CONTROL_SET: CommandSet = gi_set(&[&APPLIED_CONTROL], &[]);
+static APPLIED_EXTERNAL_SET: CommandSet = gi_set(&[&APPLIED_EXTERNAL], &[]);
+static APPLIED_EDIT_SET: CommandSet = gi_set(&[&APPLIED_EDIT], &[]);
+static APPLIED_PERSIST_SET: CommandSet = gi_set(&[&APPLIED_PERSIST], &[]);
+static APPLIED_DESTROY_SET: CommandSet = gi_set(&[&APPLIED_DESTROY], &[]);
 
-/// A set of the module `gi` holding `commands`.
-const fn gi_set(commands: &'static [&'static CommandDecl]) -> CommandSet {
+/// A set of the module `gi` holding `commands` and `topics`.
+const fn gi_set(
+    commands: &'static [&'static CommandDecl],
+    topics: &'static [&'static crate::decl::TopicDecl],
+) -> CommandSet {
     CommandSet {
         module: Some(ModuleName("gi")),
         commands,
-        topics: &[],
+        topics,
     }
 }
 
@@ -2152,6 +2157,7 @@ fn end_applied_at_boundary_belongs_to_a_job_that_changes_a_document() {
     for (set, accepted) in [
         (&APPLIED_CONTROL_SET, false),
         (&APPLIED_EXTERNAL_SET, false),
+        (&APPLIED_EDIT_SET, true),
         (&APPLIED_PERSIST_SET, true),
         (&APPLIED_DESTROY_SET, true),
     ] {
@@ -2167,32 +2173,24 @@ fn end_applied_at_boundary_belongs_to_a_job_that_changes_a_document() {
     }
 }
 
-static GI_STEPPED: crate::decl::TopicDecl = crate::decl::TopicDecl {
-    name: "gi.stepped",
-    summary: "A value stepped.",
-    payload: desc!(ValueResult),
-};
-static GI_TOPICS: CommandSet = CommandSet {
-    module: Some(ModuleName("gi")),
-    commands: &[],
-    topics: &[&GI_STEPPED],
-};
-static GI_TOPICS_AGAIN: CommandSet = CommandSet {
-    module: Some(ModuleName("gi")),
-    commands: &[],
-    topics: &[&GI_STEPPED],
-};
-static GI_TOPIC_TWICE: CommandSet = CommandSet {
-    module: Some(ModuleName("gi")),
-    commands: &[],
-    topics: &[&GI_STEPPED, &GI_STEPPED],
-};
+/// A topic of the module `gi`, its summary given.
+const fn gi_topic(summary: &'static str) -> crate::decl::TopicDecl {
+    crate::decl::TopicDecl {
+        name: "gi.stepped",
+        summary,
+        payload: desc!(ValueResult),
+    }
+}
+
+static GI_STEPPED: crate::decl::TopicDecl = gi_topic("A value stepped.");
+static GI_TOPICS: CommandSet = gi_set(&[], &[&GI_STEPPED]);
+static GI_TOPIC_TWICE: CommandSet = gi_set(&[], &[&GI_STEPPED, &GI_STEPPED]);
 
 #[test]
 fn topic_is_declared_once_among_the_sets() {
     let twice_in_two_sets = registry_with(&settings(), host(true), |builder| {
         builder.add_set(&GI_TOPICS)?;
-        builder.add_set(&GI_TOPICS_AGAIN).map(|_| ())
+        builder.add_set(&GI_TOPICS).map(|_| ())
     });
     assert_eq!(
         twice_in_two_sets.err().map(|error| error.code()),
@@ -2209,6 +2207,28 @@ fn topic_is_declared_once_among_the_sets() {
         builder.add_set(&GI_TOPICS).map(|_| ())
     });
     assert!(once.is_ok());
+}
+
+/// A summary longer than any bound of a summary the catalogue would hold.
+const WORDY: &str = "A value stepped, said at such length that the line goes on past the bound of a \
+                     summary, which an agent reads in the compact index of the catalogue.";
+static GI_SILENT: crate::decl::TopicDecl = gi_topic("");
+static GI_WORDY: crate::decl::TopicDecl = gi_topic(WORDY);
+static GI_SILENT_SET: CommandSet = gi_set(&[], &[&GI_SILENT]);
+static GI_WORDY_SET: CommandSet = gi_set(&[], &[&GI_WORDY]);
+
+#[test]
+fn topic_summary_is_one_line_within_its_bound() {
+    assert!(WORDY.chars().count() > crate::grammar::SUMMARY_MAX_CHARS);
+    for set in [&GI_SILENT_SET, &GI_WORDY_SET] {
+        let answer = registry_with(&settings(), host(true), |builder| {
+            builder.add_set(set).map(|_| ())
+        });
+        assert_eq!(
+            answer.err().map(|error| error.code()),
+            Some(codes::DECLARATION_INVALID)
+        );
+    }
 }
 
 /// Switches the module `demo` on: what a command of modules does, for a script of test.

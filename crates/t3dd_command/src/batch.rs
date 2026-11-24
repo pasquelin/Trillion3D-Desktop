@@ -306,13 +306,13 @@ fn check_step(
         Entry::Control(_) | Entry::Destroy(_) => !atomic,
         Entry::External(_) | Entry::Persist(_) | Entry::Background { .. } | Entry::Play(_) => false,
     };
+    // A confirmation and `command.call` are refused by their phase, `immediate`, which
+    // `commands.rs` checks at compile time.
     if !allowed
-        || crate::commands::CONFIRMATIONS.contains(&decl.name)
         || decl.scope != Scope::Track
         || decl.phase != Phase::FrameBoundary
         || decl.play == PlayKind::Input
         || decl.name == RUN_BATCH
-        || decl.name == CALL_BY_NAME
     {
         return Err(built(
             codes::INVALID_ARGUMENTS,

@@ -349,6 +349,18 @@ impl RegistryBuilder {
                 )
             })?;
             check_owner(topic.name, module, extra, self.host.kind)?;
+            if topic.summary.is_empty()
+                || topic.summary.chars().count() > grammar::SUMMARY_MAX_CHARS
+            {
+                return Err(refused(
+                    codes::DECLARATION_INVALID,
+                    format!(
+                        "the topic {}: its summary is one line of 1 to {} characters",
+                        topic.name,
+                        grammar::SUMMARY_MAX_CHARS
+                    ),
+                ));
+            }
             if self.topics.contains(topic.name) || !topics.insert(topic.name) {
                 return Err(refused(
                     codes::NAME_DUPLICATE,
@@ -780,16 +792,20 @@ fn has_path_argument(desc: &'static t3dd_reflect::TypeDesc, depth: usize) -> boo
     if depth > PATH_SEARCH_DEPTH_MAX {
         return false;
     }
-    let nested = |field: &'static t3dd_reflect::FieldDesc| {
-        field.flags.contains(t3dd_reflect::FieldFlags::PATH)
-            || has_path_argument(field.type_desc(), depth + 1)
-    };
-    desc.fields.iter().any(nested)
+    // The first level, by the rule the macros of the commands check at compile time.
+    if grammar::takes_path_at_first_level(desc) {
+        return true;
+    }
+    let deeper =
+        |field: &'static t3dd_reflect::FieldDesc| has_path_argument(field.type_desc(), depth + 1);
+    desc.fields.iter().any(deeper)
         || desc
             .variants
             .iter()
-            .any(|variant| variant.fields.iter().any(nested))
-        || desc.item().is_some_and(nested)
+            .any(|variant| variant.fields.iter().any(deeper))
+        || desc
+            .item()
+            .is_some_and(|item| item.flags.contains(t3dd_reflect::FieldFlags::PATH) || deeper(item))
 }
 
 impl Registry {

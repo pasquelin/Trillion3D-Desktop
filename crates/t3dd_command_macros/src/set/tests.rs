@@ -166,7 +166,7 @@ fn accepted_set_writes_its_parts() -> Result<(), String> {
         },
     )?;
     for part in [
-        "static __T3DD_COMMAND_STEP : :: t3dd_command :: CommandDecl = :: t3dd_command :: CommandDecl {",
+        "const DECL : & 'static :: t3dd_command :: CommandDecl = { static DECL : :: t3dd_command :: CommandDecl = :: t3dd_command :: CommandDecl {",
         "title : \"demo.step_title\"",
         "details : \"Answers the step reached;\\none step at least.\"",
         "examples : & [:: t3dd_command :: Example { args : r#\"{\"steps\": 1}\"# , result : :: core :: option :: Option :: Some (r#\"{\"tick\": 1}\"#) }]",
@@ -186,7 +186,9 @@ fn accepted_set_writes_its_parts() -> Result<(), String> {
          < StepDone as :: t3dd_command :: __macro_support :: Reflected > :: TYPE_DESC , \
          :: t3dd_command :: Entry :: Control (__t3dd_run_step) ,) }",
         "enum StepCommand { }",
-        "impl :: t3dd_command :: TypedCommand for StepCommand { type Args = StepArgs ; type Result = StepDone ; const DECL : & 'static :: t3dd_command :: CommandDecl = & __T3DD_COMMAND_STEP ; }",
+        "impl :: t3dd_command :: TypedCommand for StepCommand { type Args = StepArgs ; type Result = StepDone ;",
+        // The static in a scope of its own: its address the identity, no name to meet.
+        ":: t3dd_command :: Entry :: Control (__t3dd_run_step) ,) } ; & DECL } ; }",
         "pub const REF : :: t3dd_command :: CommandRef = :: t3dd_command :: CommandRef :: new (\"demo.sim.step\")",
         "impl :: t3dd_command :: SystemSendable for StepCommand { }",
         "* out = step (args , ctx) ? ; :: core :: result :: Result :: Ok (:: t3dd_command :: Applied :: Done)",
@@ -266,11 +268,11 @@ fn names_follow_grammar() -> Result<(), String> {
     // Against the bounds and the segments of the grammar, never a copy of them.
     holds(
         &code,
-        "13usize <= :: t3dd_command :: grammar :: NAME_MAX_BYTES",
+        "13usize <= :: t3dd_command :: __macro_support :: NAME_MAX_BYTES",
     )?;
     holds(
         &code,
-        "3usize <= :: t3dd_command :: grammar :: NAME_MAX_SEGMENTS",
+        "3usize <= :: t3dd_command :: __macro_support :: NAME_MAX_SEGMENTS",
     )?;
     holds(
         &code,
@@ -312,7 +314,7 @@ fn names_follow_grammar() -> Result<(), String> {
     // The summary, against its bound.
     holds(
         &code,
-        "64usize <= :: t3dd_command :: grammar :: SUMMARY_MAX_CHARS",
+        "64usize <= :: t3dd_command :: __macro_support :: SUMMARY_MAX_CHARS",
     )?;
     // A name of one segment is refused against the least of the grammar, never a copy of it.
     let code = written(
@@ -347,7 +349,7 @@ fn names_follow_grammar() -> Result<(), String> {
     // Its summary, against the bound of a command's.
     holds(
         &code,
-        "23usize <= :: t3dd_command :: grammar :: SUMMARY_MAX_CHARS",
+        "23usize <= :: t3dd_command :: __macro_support :: SUMMARY_MAX_CHARS",
     )?;
     holds(
         &code,
@@ -417,10 +419,10 @@ fn play_inputs_follow_their_rules() -> Result<(), String> {
         "impl :: t3dd_command :: SystemSendable for StepCommand { }",
         "ctx : & mut :: t3dd_command :: PlayCtx < '_ >",
         // By value: copied out of the value the reader filled.
-        "* out = step (copied (args) , ctx) ?",
-        "trait CopiedArguments : :: core :: marker :: Copy { }",
-        "impl < T : :: core :: marker :: Copy > CopiedArguments for T { }",
-        "fn copied < T : CopiedArguments > (value : & T) -> T { * value }",
+        "* out = step (__t3dd_copied (args) , ctx) ?",
+        "trait __T3ddCopiedArguments : :: core :: marker :: Copy { }",
+        "impl < T : :: core :: marker :: Copy > __T3ddCopiedArguments for T { }",
+        "const fn __t3dd_copied < T : __T3ddCopiedArguments > (value : & T) -> T { * value }",
         "the arguments `{Self}` of the game action `demo.walk.run` are not `Copy` (DEC-136",
         ":: core :: mem :: size_of :: < StepArgs > () <= :: t3dd_command :: PLAY_ARGS_MAX_BYTES",
         "the arguments of the game action `demo.walk.run` are larger than \
@@ -550,7 +552,11 @@ fn play_inputs_follow_their_rules() -> Result<(), String> {
         ),
     )?;
     holds(&code, "* out = step (args , ctx) ?")?;
-    holds(&code, "copied :: < StepArgs >")?;
+    holds(&code, "__t3dd_copied :: < StepArgs >")?;
+    holds(
+        &code,
+        "trait __T3ddCopiedArguments : :: core :: marker :: Copy { }",
+    )?;
     holds(
         &code,
         "the arguments `{Self}` of the game action `demo.walk.run` are not `Copy` (DEC-136",
@@ -717,7 +723,7 @@ fn plan_pairs_with_its_command_by_name() -> Result<(), String> {
             }
         },
     )?;
-    holds(&code, "step_plan (copied (args) , ctx)")?;
+    holds(&code, "step_plan (__t3dd_copied (args) , ctx)")?;
     holds(
         &code,
         "the plan `step_plan` takes its arguments `{Self}` by value, which are not `Copy`",
@@ -1195,8 +1201,31 @@ fn handler_shapes() -> Result<(), String> {
         &code,
         "the command `demo.sim.step` takes its arguments `{Self}` by value, which are not `Copy`",
     )?;
-    holds(&code, "* out = step (copied (args) , ctx) ?")?;
-    // A lifetime is permitted: the shim lets the compiler infer it.
+    holds(&code, "* out = step (__t3dd_copied (args) , ctx) ?")?;
+    // A named lifetime is refused, `'_` said: the shims give the arguments and the context
+    // lifetimes of their own, which a named one would tie.
+    let text = refused(
+        module(),
+        one_command(
+            quote!(
+                name = "demo.sim.step",
+                effect = control,
+                example(args = "{}")
+            ),
+            quote! {
+                /// Advance.
+                fn step<'a>(args: &'a StepArgs, ctx: &mut ControlCtx<'a>) -> Result<StepDone, CommandError> {
+                    Ok(StepDone::default())
+                }
+            },
+        ),
+    )?;
+    holds(
+        &text,
+        "`step` names the lifetime `'a`: write `'_` instead; the shims give its arguments, its \
+         result and its context lifetimes of their own, never one shared",
+    )?;
+    // Its twin, with `'_`, is accepted.
     let code = written(
         module(),
         one_command(
@@ -1207,7 +1236,7 @@ fn handler_shapes() -> Result<(), String> {
             ),
             quote! {
                 /// Advance.
-                fn step<'a>(args: &'a StepArgs, ctx: &mut ControlCtx<'_>) -> Result<StepDone, CommandError> {
+                fn step(args: &'_ StepArgs, ctx: &mut ControlCtx<'_>) -> Result<StepDone, CommandError> {
                     Ok(StepDone::default())
                 }
             },
@@ -1334,7 +1363,7 @@ fn refused_set_says_only_its_refusals() -> Result<(), String> {
     )?;
     lacks(&rest, "# [command")?;
     lacks(&rest, "# [plan]")?;
-    lacks(&rest, "__T3DD_COMMAND_STEP")?;
+    lacks(&rest, "static DECL")?;
     lacks(&rest, "static SET")?;
     Ok(())
 }
@@ -1409,16 +1438,61 @@ fn marks_stand_on_their_items() -> Result<(), String> {
                     Ok(StepDone::default())
                 }
             },
-            "a command, a plan or a topic carries no `#[cfg(…)]`",
+            "a command, a plan or a topic is not conditioned by `cfg`: its declaration would \
+             stay in the set when the item goes",
         ),
         (
             quote! {
                 /// Stepped.
-                #[cfg_attr(test, doc = "In a test.")]
+                #[cfg_attr(test, inline, cfg(feature = "demo"))]
                 #[event_topic(name = "demo.sim.stepped")]
                 pub type Stepped = StepDone;
             },
-            "a command, a plan or a topic carries no `#[cfg(…)]`",
+            "a command, a plan or a topic is not conditioned by `cfg`",
+        ),
+        (
+            quote! {
+                /// Stepped.
+                #[cfg_attr(test, cfg_attr(unix, cfg(feature = "demo")))]
+                #[event_topic(name = "demo.sim.stepped")]
+                pub type Stepped = StepDone;
+            },
+            "a command, a plan or a topic is not conditioned by `cfg`",
+        ),
+        (
+            quote! {
+                /// Stepped.
+                #[cfg_attr(feature = "demo", event_topic(name = "demo.sim.stepped"))]
+                pub type Stepped = StepDone;
+            },
+            "a mark of the set (`#[command]`, `#[plan]`, `#[event_topic]`) is not posed by \
+             `#[cfg_attr(…)]`",
+        ),
+        (
+            quote! {
+                /// Advance.
+                #[cfg_attr(feature = "demo", t3dd_command::command(name = "demo.sim.get"))]
+                fn get(args: &StepArgs, ctx: &ObserveCtx<'_>) -> Result<StepDone, CommandError> {
+                    Ok(StepDone::default())
+                }
+            },
+            "a mark of the set (`#[command]`, `#[plan]`, `#[event_topic]`) is not posed by \
+             `#[cfg_attr(…)]`",
+        ),
+        (
+            quote! {
+                /// Read.
+                #[command(name = "demo.sim.get", effect = observe, example(args = "{}"))]
+                fn step(args: &StepArgs, ctx: &ObserveCtx<'_>) -> Result<StepDone, CommandError> {
+                    Ok(StepDone::default())
+                }
+
+                /// Stepped.
+                #[event_topic(name = "demo.sim.stepped")]
+                pub type StepCommand = StepDone;
+            },
+            "the function `step` would name the type `StepCommand`, the alias of this topic: \
+             rename one",
         ),
         (
             quote! {
@@ -1822,5 +1896,128 @@ fn expansion_names_only_t3dd_command() -> Result<(), String> {
         }
         holds(code, ":: t3dd_command :: __macro_support ::")?;
     }
+    Ok(())
+}
+
+#[test]
+fn refused_argument_of_the_set_keeps_its_module() -> Result<(), String> {
+    let code = command_set(
+        quote!(modul = "demo"),
+        one_command(
+            quote!(
+                name = "demo.sim.step",
+                effect = control,
+                example(args = "{}")
+            ),
+            control_step(),
+        ),
+    )
+    .map_err(|error| error.to_string())?;
+    let (refusals, rest) = refusals_of(code)?;
+    // One refusal, ours: the module stays, so a call to its functions still resolves.
+    if refusals.len() != 1 {
+        return Err(format!("{} refusals: {refusals:?}", refusals.len()));
+    }
+    holds(&refusals[0], "a set takes `module = \"<name>\"`")?;
+    holds(
+        &rest,
+        "fn step (args : & StepArgs , ctx : & mut ControlCtx < '_ >)",
+    )?;
+    lacks(&rest, "# [command")?;
+    lacks(&rest, "static SET")?;
+    Ok(())
+}
+
+#[test]
+fn condition_that_poses_no_condition_nor_mark_passes() -> Result<(), String> {
+    let code = written(
+        module(),
+        quote! {
+            mod commands {
+                /// Read.
+                #[command(name = "demo.sim.get", effect = observe, example(args = "{}"))]
+                #[cfg_attr(test, inline)]
+                fn get(args: &StepArgs, ctx: &ObserveCtx<'_>) -> Result<StepDone, CommandError> {
+                    Ok(StepDone::default())
+                }
+
+                /// Stepped.
+                #[cfg_attr(docsrs, doc(alias = "moved"), cfg_attr(unix, must_use))]
+                #[event_topic(name = "demo.sim.stepped")]
+                pub type Stepped = StepDone;
+            }
+        },
+    )?;
+    holds(&code, "# [cfg_attr (test , inline)] fn get")?;
+    holds(&code, "static STEPPED")?;
+    Ok(())
+}
+
+#[test]
+fn names_of_the_expansion_stay_out_of_the_way() -> Result<(), String> {
+    // A command named `copied`, its arguments by value of a type `CopiedArguments`: the
+    // expansion's own copy is `__t3dd_copied`, its rule `__T3ddCopiedArguments`.
+    let code = written(
+        module(),
+        quote! {
+            mod commands {
+                /// Copy.
+                #[command(name = "demo.sim.get", effect = observe, example(args = "{}"))]
+                fn copied(args: CopiedArguments, ctx: &ObserveCtx<'_>) -> Result<StepDone, CommandError> {
+                    Ok(StepDone::default())
+                }
+            }
+        },
+    )?;
+    holds(&code, "* out = copied (__t3dd_copied (args) , ctx) ?")?;
+    holds(
+        &code,
+        "const fn __t3dd_copied < T : __T3ddCopiedArguments > (value : & T) -> T",
+    )?;
+    lacks(&code, "fn copied <")?;
+    lacks(&code, "trait CopiedArguments")?;
+    Ok(())
+}
+
+#[test]
+fn functions_apart_by_case_alone_have_declarations_apart() -> Result<(), String> {
+    let code = written(
+        module(),
+        quote! {
+            mod commands {
+                /// Read.
+                #[command(name = "demo.sim.get", effect = observe, example(args = "{}"))]
+                fn stepA(args: &StepArgs, ctx: &ObserveCtx<'_>) -> Result<StepDone, CommandError> {
+                    Ok(StepDone::default())
+                }
+
+                /// List.
+                #[command(name = "demo.sim.list", effect = observe, example(args = "{}"))]
+                fn stepa(args: &StepArgs, ctx: &ObserveCtx<'_>) -> Result<StepDone, CommandError> {
+                    Ok(StepDone::default())
+                }
+            }
+        },
+    )?;
+    // Each static lives in the value of its own `DECL`: no name of the module holds it.
+    holds(&code, "for StepACommand")?;
+    holds(&code, "for StepaCommand")?;
+    lacks(&code, "__T3DD_COMMAND")?;
+    if compact(&code).matches("staticDECL:").count() != 2 {
+        return Err(format!("two scoped statics expected: {code}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn plain_module_only() -> Result<(), String> {
+    // The keyword of unchecked code is posed by its type, never written here.
+    let mut module_item: syn::ItemMod = syn::parse2(quote!(
+        mod commands {}
+    ))
+    .map_err(|error| error.to_string())?;
+    module_item.unsafety = Some(Default::default());
+    let text = refused(module(), quote!(#module_item))?;
+    holds(&text, "a set of commands is a plain module")?;
     Ok(())
 }
