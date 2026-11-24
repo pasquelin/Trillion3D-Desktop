@@ -4,6 +4,7 @@
 //! code freezes a new registry and matches the old one by stable names.
 
 use core::any::TypeId;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use t3dd_base::{NameKey, is_name_segment};
 use t3dd_collections::FastMap;
@@ -105,6 +106,7 @@ impl TypeRegistry {
             names,
             by_type,
             modules,
+            stamp: NEXT_FREEZE.fetch_add(1, Ordering::Relaxed),
         })
     }
 }
@@ -230,9 +232,21 @@ pub struct FrozenTypes {
     names: FastMap<&'static str, ComponentKey>,
     by_type: FastMap<TypeId, ComponentKey>,
     modules: Vec<&'static str>,
+    /// The number of this freeze.
+    stamp: u64,
 }
 
+/// The number the next freeze takes: two freezes never share one.
+static NEXT_FREEZE: AtomicU64 = AtomicU64::new(1);
+
 impl FrozenTypes {
+    /// The number of this freeze, drawn from a counter at each `freeze`: a copy shares it, two
+    /// freezes never have the same, whatever their types. What a cache that depends on the
+    /// types knows them by, never by their address (ecs.md amendment 19 point 3).
+    pub fn stamp(&self) -> u64 {
+        self.stamp
+    }
+
     /// The count of types.
     pub fn len(&self) -> usize {
         self.entries.len()

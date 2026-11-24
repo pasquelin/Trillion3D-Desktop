@@ -557,7 +557,12 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
       `dev.target.check` à voir à la CI ;
     - `ordonnanceur-L4` : arrêté avant le code (branchement sur L2 et L3, `JobRunner` vers
       `Registry::step_job` sans cycle, réglages, codes, état d'énergie) ; amendement 21 en écriture ;
-      `scene-L3` : corrections du tour 1 (`scene.md` amendement 15) en cours ; DEC-235 : les lots
+      `scene-L3` (compositions : instances, surcharges, inclusions, résolution avec réserve
+      des valeurs décodées, détachement « tout ou refus ») : **fusionné** (`71c7b5c4`) après
+      trois tours, quatre lectures de conformité et une dernière correction relue par l'agent
+      qui conduit ; `scene.md` amendements 15 et 16 (points 1 à 18), `ecs.md` amendement 19
+      point 3 (`FrozenTypes::stamp`) ; limite écrite (point 18) : une surcharge de champ se
+      réécrit par tout son composant ; DEC-235 : les lots
       de bancs passent après tous les lots du moteur, seuls `ecs-L9` et `frame-L8` avant la porte ;
     - `ordonnanceur-L2` (noyau d'exécution) : **fusionné** (`c11bfd30`) après trois tours et huit
       passages de conformité ; protocole de recherche et de sommeil écrit une fois
