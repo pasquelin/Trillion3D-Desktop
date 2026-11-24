@@ -1,0 +1,200 @@
+//! The files of settings on the storage (`docs/design/reglages.md` §3.11, §3.19; DEC-215):
+//! every file is read through `StorageBackend`, by a logical path, never an absolute path of
+//! the system; every write goes through the one way of `t3dd_command::persist`
+//! (`PersistCtx::replace_file` in a command), which keeps the former version. This module
+//! gives the places of the files of the user, reads a file as text, checks that a file did
+//! not change since it was read, and sets an unreadable file aside.
+//!
+//! Shared or local (DEC-145): the files of the project are shared; the file of the user is
+//! local, outside the project, one per project for a host of development, so that a setting
+//! tried on one project does not leak onto another.
+
+use t3dd_collections::ContentHash;
+use t3dd_command::{StorageCalls, StoragePath, StorageRoot};
+
+use crate::address::UserProfileId;
+use crate::codes;
+use crate::file::{FileLimits, LineIndex, SettingsFileError, newer_format_in};
+use crate::source::{FileError, FileLayer, FileOrigin, FilePosition};
+
+/// The name of the file of the user: JSON (`prep-reglages-formats`, rule 2).
+pub const PLAYER_FILE_NAME: &str = "settings.json";
+
+/// The folder of the files of the user profiles, next to the file of the user.
+pub const USER_PROFILES_FOLDER: &str = "users";
+
+/// The extension of the file of a user profile.
+const PROFILE_FILE_EXTENSION: &str = ".json";
+
+/// Where the files of the user lie: the file of the user, and next to it the folder of the
+/// files of its profiles.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct UserFilePlace {
+    file: StoragePath,
+}
+
+impl UserFilePlace {
+    /// A shipped game: the file of the player at the root of the storage of the user, which
+    /// the host maps to `<studio>/<game>` in the folder of configuration of the user.
+    pub fn shipped() -> Option<Self> {
+        StoragePath::new(StorageRoot::User, PLAYER_FILE_NAME).map(|file| Self { file })
+    }
+
+    /// A host of development (editor, tool, game launched by the tool): one file per
+    /// project, under `dev_dir` (`setting.dev_user_dir`) in the storage of the user, never
+    /// in the project. `project` is the identity of the project, one segment of a path.
+    pub fn development(dev_dir: &str, project: &str) -> Option<Self> {
+        if project.is_empty() || project.contains('/') {
+            return None;
+        }
+        let relative = format!("{}/{project}/{PLAYER_FILE_NAME}", dev_dir.trim_matches('/'));
+        StoragePath::new(StorageRoot::User, &relative).map(|file| Self { file })
+    }
+
+    /// The file named by `setting.user_file`.
+    pub fn at(file: StoragePath) -> Self {
+        Self { file }
+    }
+
+    /// The file of the user.
+    pub fn file(&self) -> &StoragePath {
+        &self.file
+    }
+
+    /// The file of the user profile `profile`: `users/<profile>.json` next to the file of
+    /// the user.
+    pub fn profile_file(&self, profile: UserProfileId) -> Option<StoragePath> {
+        let name = format!(
+            "{USER_PROFILES_FOLDER}/{}{PROFILE_FILE_EXTENSION}",
+            profile.0.as_str()
+        );
+        self.file.sibling(&name)
+    }
+}
+
+/// A file read as text, with the hash of its content: what a later write checks against.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SettingsText {
+    /// The text.
+    pub text: String,
+    /// The hash of its bytes.
+    pub content: ContentHash,
+}
+
+/// Reads the file `path` as text; `None` when it does not exist. Off the frame: a background
+/// task, or the start of the host. A file past `limits.max_bytes` is refused once read, before
+/// its hash and its UTF-8; a file of a newer engine stays known as such
+/// (`SettingsFileError::VersionTooNew`), so that it is never set aside nor written over.
+pub fn read_settings_text(
+    storage: &mut StorageCalls<'_>,
+    path: &StoragePath,
+    limits: &FileLimits,
+) -> Result<Option<SettingsText>, SettingsFileError> {
+    let bytes = match storage.read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.not_found => return Ok(None),
+        Err(error) => return Err(SettingsFileError::Storage(error)),
+    };
+    limits.check_size(&bytes)?;
+    let content = ContentHash::of(&bytes);
+    match String::from_utf8(bytes) {
+        Ok(text) => Ok(Some(SettingsText { text, content })),
+        Err(error) if newer_format_in(error.as_bytes()) => Err(SettingsFileError::VersionTooNew),
+        Err(error) => {
+            // The place of the first wrong byte, from the valid text before it: no copy.
+            let valid = error.utf8_error().valid_up_to();
+            let before = error
+                .as_bytes()
+                .get(..valid)
+                .and_then(|bytes| core::str::from_utf8(bytes).ok())
+                .unwrap_or_default();
+            let lines = LineIndex::new(before);
+            let span = t3dd_reflect::TextSpan {
+                start: valid,
+                end: valid,
+            };
+            Err(SettingsFileError::Invalid(lines.error(
+                codes::FILE_INVALID,
+                span,
+                "the file is not UTF-8 text",
+            )))
+        }
+    }
+}
+
+/// The origin of a file of `layer` read at `path`.
+pub fn origin_of(layer: FileLayer, path: &StoragePath, read: &SettingsText) -> FileOrigin {
+    FileOrigin {
+        layer,
+        path: path.to_text().into_boxed_str(),
+        content: read.content,
+    }
+}
+
+/// Checks that the file `path` still holds what was read (`read`, `None` for a file that did
+/// not exist): a write over a file changed since would lose that change, and is refused with
+/// `command.conflict`.
+pub fn check_unchanged(
+    storage: &mut StorageCalls<'_>,
+    path: &StoragePath,
+    read: Option<ContentHash>,
+) -> Result<(), SettingsFileError> {
+    let now = match storage.read(path) {
+        Ok(bytes) => Some(ContentHash::of(&bytes)),
+        Err(error) if error.not_found => None,
+        Err(error) => return Err(SettingsFileError::Storage(error)),
+    };
+    if now == read {
+        Ok(())
+    } else {
+        Err(SettingsFileError::Conflict {
+            path: path.to_text().into_boxed_str(),
+        })
+    }
+}
+
+/// Sets the unreadable file `path` aside, under its name followed by `suffix`
+/// (`setting.unreadable_user_file_suffix`) and `stamp` (the date, given by the caller):
+/// never read again, never removed; the host then starts on the other sources. A copy set
+/// aside before under the same name is never written over: a counter follows the stamp
+/// (`.1`, `.2`…). A suffix or a stamp with `:` or `/` is no name of a file: give the date
+/// alone, `2026-11-24`; the copy stays next to the file, never in another folder.
+pub fn set_aside_unreadable(
+    storage: &mut StorageCalls<'_>,
+    path: &StoragePath,
+    suffix: &str,
+    stamp: &str,
+) -> Result<StoragePath, SettingsFileError> {
+    if let Some(part) = [suffix, stamp]
+        .into_iter()
+        .find(|part| part.contains([':', '/']))
+    {
+        return Err(SettingsFileError::Invalid(FileError {
+            code: codes::FILE_INVALID,
+            at: FilePosition::default(),
+            message: format!("{part}: a suffix or a stamp of a copy holds neither `:` nor `/`")
+                .into_boxed_str(),
+        }));
+    }
+    let base = format!("{}{suffix}.{stamp}", path.file_name());
+    let mut name = base.clone();
+    let mut counter: u64 = 0;
+    loop {
+        let aside = path.sibling(&name).ok_or_else(|| {
+            SettingsFileError::Invalid(FileError {
+                code: codes::FILE_INVALID,
+                at: FilePosition::default(),
+                message: format!("{name}: not the name of a file").into_boxed_str(),
+            })
+        })?;
+        // A copy set aside before under this name is never written over.
+        if !storage.exists(&aside).map_err(SettingsFileError::Storage)? {
+            storage
+                .rename(path, &aside)
+                .map_err(SettingsFileError::Storage)?;
+            return Ok(aside);
+        }
+        counter += 1;
+        name = format!("{base}.{counter}");
+    }
+}

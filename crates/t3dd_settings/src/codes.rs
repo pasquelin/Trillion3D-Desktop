@@ -151,6 +151,11 @@ t3dd_base::error_code!(
     pub FILE_FORMAT_UNKNOWN = "setting.file_format_unknown"
 );
 t3dd_base::error_code!(
+    /// An argument of the command line written wrong: a flag without its value, a value
+    /// without `name=`, a value that begins with a byte-order mark.
+    pub ARGUMENT_INVALID = "setting.argument_invalid"
+);
+t3dd_base::error_code!(
     /// A build that reads no author file (`setting.author_files` is off).
     pub AUTHOR_FILES_ABSENT = "setting.author_files_absent"
 );
@@ -198,6 +203,7 @@ pub static ALL: &[&ErrorCode] = &[
     &FILE_INVALID,
     &FILE_VERSION_TOO_NEW,
     &FILE_FORMAT_UNKNOWN,
+    &ARGUMENT_INVALID,
     &AUTHOR_FILES_ABSENT,
     &IMPOSED_BY_AUTHORITY,
 ];
