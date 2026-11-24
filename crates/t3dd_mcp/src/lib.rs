@@ -1,7 +1,7 @@
 //! MCP server generated from the command registry.
 //!
 //! Work package P1, lot `commandes-L4`. Design: `docs/design/commandes.md` (§3.9.2, §3.9.4,
-//! §3.12.2, §9.4, §12, §14; amendment 26).
+//! §3.12.2, §9.4, §12, §14; amendments 26 to 28).
 //!
 //! An agent of AI reaches the commands of the engine as tools of MCP: one tool per command of
 //! the catalogue `t3dd.catalog.v1`, named as the command, with the schema of its arguments
@@ -17,7 +17,8 @@
 //!   its envelope as `structuredContent`, a text block that bounds every text that comes from
 //!   data (`«untrusted:…»`); `server/discover` and `initialize`.
 //! - Two servers over the same code: [`serve_rmcp`] on `rmcp`, pinned exactly, and the plan B,
-//!   ours, [`serve_lines`] over standard input and output and [`answer_http`] over HTTP.
+//!   ours, [`serve_lines`] over standard input and output, and over HTTP [`answer_http`],
+//!   [`HttpCall::call_host`] (holding nothing of the server) and [`finish_http`].
 //!
 //! ```
 //! use t3dd_mcp::{HostCall, McpHost, McpServer, McpSettings, serve_lines};
@@ -53,9 +54,13 @@
 //!   (`2026-07-28`), the server shows the plan and the token of the confirmation, and confirms
 //!   nothing; a person confirms by `t3dd confirm` or at the interface.
 //! - A `notifications/cancelled` of a call that launched a job cancels it (`job.cancel`); a
-//!   connection follows at most `mcp.followed_jobs` jobs. A `job.wait` that waits is served
-//!   out of the reading loop, within the same bound: the other requests are answered
-//!   meanwhile.
+//!   connection follows at most `mcp.followed_jobs` jobs. Every `tools/call` is served out of
+//!   the reading loop, at most `mcp.concurrent_calls` at once: a wait (`job.wait`,
+//!   `event.read`) never holds the other requests; past that many, a call that waits is
+//!   served with no wait.
+//! - A message is read at most `mcp.max_message_bytes` long: a longer one is refused
+//!   (`-32600`) without being read whole. A text that comes from data never leaves its bound:
+//!   its own `«` and `»` are written `‹` and `›`.
 //!
 //! `rmcp` serves standard input and output; HTTP (`/mcp`) is served by [`answer_http`]. The
 //! extension of tasks of MCP is served by the tool, with the link of the host (`commandes-L6`);
@@ -70,7 +75,9 @@ mod server;
 mod settings;
 
 pub use host::{HostCall, McpHost, TraceContext};
-pub use plan_b::{HttpExchange, HttpReply, answer_http, serve_lines};
+pub use plan_b::{
+    HttpCall, HttpCalled, HttpExchange, HttpReply, HttpStep, answer_http, finish_http, serve_lines,
+};
 pub use result::{UNTRUSTED_CLOSE, UNTRUSTED_OPEN};
 pub use rmcp_server::serve_rmcp;
 pub use server::{
@@ -78,7 +85,9 @@ pub use server::{
     SERVER_NAME,
 };
 pub use settings::{
-    DEFAULT_CONFIRMED, DEFAULT_FOLLOWED_JOBS, DEFAULT_GRANTED, DEFAULT_LIST_PAGE_SIZE,
-    DEFAULT_LIST_TTL_MS, DEFAULT_PINNED, Exposure, FOLLOWED_JOBS_MAX, FOLLOWED_JOBS_MIN,
-    LIST_PAGE_SIZE_MAX, LIST_PAGE_SIZE_MIN, LIST_TTL_MS_MAX, McpSettings, OutOfBounds, TextMirror,
+    CONCURRENT_CALLS_MAX, CONCURRENT_CALLS_MIN, DEFAULT_CONCURRENT_CALLS, DEFAULT_CONFIRMED,
+    DEFAULT_FOLLOWED_JOBS, DEFAULT_GRANTED, DEFAULT_LIST_PAGE_SIZE, DEFAULT_LIST_TTL_MS,
+    DEFAULT_MAX_MESSAGE_BYTES, DEFAULT_PINNED, Exposure, FOLLOWED_JOBS_MAX, FOLLOWED_JOBS_MIN,
+    LIST_PAGE_SIZE_MAX, LIST_PAGE_SIZE_MIN, LIST_TTL_MS_MAX, MAX_MESSAGE_BYTES_MAX,
+    MAX_MESSAGE_BYTES_MIN, McpSettings, OutOfBounds, TextMirror,
 };

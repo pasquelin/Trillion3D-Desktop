@@ -10,7 +10,7 @@ use t3dd_command::{
     CommandSettingsValues, HostFacts, Registry, RegistryBuilder, ShippedOutput, command_args,
     command_result, command_set,
 };
-use t3dd_mcp::{HostCall, McpHost, McpServer, McpSettings};
+use t3dd_mcp::{HostCall, McpHost, McpServer, McpSettings, TraceContext};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines};
 use tokio::task::JoinHandle;
 
@@ -72,8 +72,11 @@ pub mod garden {
 
     /// What `garden.plant.move` would change.
     #[plan]
-    fn move_plant_plan(_args: &MoveArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        Ok(Plan::default())
+    fn move_plant_plan(args: &MoveArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        Ok(Plan {
+            summary: format!("move the plant {} by {} m", args.plant, args.meters),
+            ..Plan::default()
+        })
     }
 }
 
@@ -187,7 +190,7 @@ pub struct Held {
     pub registry: Registry,
     pub source: CallSource,
     /// The context of trace of the last call, as the gate received it.
-    pub last_trace: Option<String>,
+    pub last_trace: Option<TraceContext>,
 }
 
 /// A host over a registry in the process: the connection of MCP is a source of origin `link`,
@@ -233,17 +236,10 @@ impl McpHost for RegistryHost {
             source,
             last_trace,
         } = &mut *held;
-        *last_trace = call.trace.map(|trace| trace.traceparent().to_owned());
+        *last_trace = call.trace.cloned();
         // What a person approved since: taken again by this connection, which may call it now.
         let _answered = registry.service_waits(source);
-        let mut request = CallRequest::json(call.name, call.args).wait(call.wait_ms);
-        if call.dry_run {
-            request = request.dry_run();
-        }
-        if let Some(key) = call.request_key {
-            request = request.key(key);
-        }
-        match registry.call(source, request) {
+        match registry.call(source, CallRequest::json(call.name, call.args)) {
             CallTicket::Ready(envelope) => envelope.to_json(registry).into_bytes(),
             // No boundary runs in these tests: what waits for one stays pending.
             CallTicket::Queued(_) => {
@@ -267,6 +263,26 @@ pub fn approve(registry: &Registry, token: &str) -> Result<Value, Box<dyn std::e
         .ready()
         .ok_or("an answer now")?;
     Ok(serde_json::from_str(&answer.to_json(registry))?)
+}
+
+/// A person approves at the interface every confirmation that waits; how many.
+pub fn approve_every_waiting(registry: &Registry) -> Result<usize, Box<dyn std::error::Error>> {
+    let mut person = CallSource::interface(1);
+    let listed = registry
+        .call(&mut person, CallRequest::json("confirmation.list", "{}"))
+        .ready()
+        .ok_or("an answer now")?;
+    let listed: Value = serde_json::from_str(&listed.to_json(registry))?;
+    let waiting = listed["result"]["confirmations"]
+        .as_array()
+        .ok_or("the confirmations")?;
+    for confirmation in waiting {
+        let approved = approve(registry, confirmation["token"].as_str().ok_or("a token")?)?;
+        if approved["status"] != "done" {
+            return Err(format!("not approved: {approved}").into());
+        }
+    }
+    Ok(waiting.len())
 }
 
 /// A request of JSON-RPC.
@@ -325,6 +341,10 @@ pub fn plan_b_exchange(
 /// The bytes a pipe of the tests holds.
 const PIPE: usize = 1 << 20;
 
+/// How long a client of the tests waits for a message before it fails: wide, it only counts
+/// when a test fails (a server that never answers fails the test instead of holding it).
+pub const ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// A client of the server on `rmcp`, over two pipes of the tests.
 struct RmcpClient {
     to_server: DuplexStream,
@@ -356,10 +376,17 @@ impl RmcpClient {
         Ok(())
     }
 
+    /// The next line the server writes, as it wrote it.
+    async fn next_line(&mut self) -> Result<String, Box<dyn std::error::Error>> {
+        let line = tokio::time::timeout(ANSWER_WAIT, self.from_server.next_line())
+            .await
+            .map_err(|_| "no message in time")??;
+        Ok(line.ok_or("an answer")?)
+    }
+
     /// The next message the server writes.
     async fn next_message(&mut self) -> Result<Value, Box<dyn std::error::Error>> {
-        let line = self.from_server.next_line().await?.ok_or("an answer")?;
-        Ok(serde_json::from_str(&line)?)
+        Ok(serde_json::from_str(&self.next_line().await?)?)
     }
 
     /// The messages the server writes up to the answer to `id`, that answer included.
@@ -434,12 +461,30 @@ pub fn session(
     }
 }
 
-/// The answer among `lines`: the message with an identifier.
+/// The answer among `lines`: the message with an identifier; a message whose identifier is
+/// `null` (an answer to no request) fails the test.
 pub fn answer_of(lines: &[Value]) -> Result<&Value, Box<dyn std::error::Error>> {
+    if let Some(stray) = lines
+        .iter()
+        .find(|line| line.get("id") == Some(&Value::Null))
+    {
+        return Err(format!("an answer to no request: {stray}").into());
+    }
     Ok(lines
         .iter()
         .find(|line| line.get("id").is_some())
         .ok_or("an answer")?)
+}
+
+/// The answer to `id` among `lines`.
+pub fn answer_to<'a>(
+    lines: &'a [Value],
+    id: &Value,
+) -> Result<&'a Value, Box<dyn std::error::Error>> {
+    Ok(lines
+        .iter()
+        .find(|line| line.get("id") == Some(id))
+        .ok_or_else(|| format!("no answer to {id}"))?)
 }
 
 /// The request `tools/list` of the revision `2026-07-28` for the page at `cursor`.
@@ -451,44 +496,263 @@ fn list_page(id: u64, cursor: Option<&str>) -> Value {
     request(id, "tools/list", params)
 }
 
-/// Adds the tools of the page `answer` to `tools`; the cursor of the next page, if any.
-fn take_page(answer: &Value, tools: &mut Vec<Value>) -> Option<String> {
+/// Adds the tools of the page `answer` to `tools`; the cursor of the next page, if any. An
+/// answer that is an error fails the test.
+fn take_page(
+    answer: &Value,
+    tools: &mut Vec<Value>,
+) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    if answer.get("error").is_some() {
+        return Err(format!("a page refused: {answer}").into());
+    }
     let page = &answer["result"];
-    tools.extend(page["tools"].as_array().cloned().unwrap_or_default());
-    page["nextCursor"].as_str().map(str::to_owned)
+    tools.extend(
+        page["tools"]
+            .as_array()
+            .ok_or("a page of tools")?
+            .iter()
+            .cloned(),
+    );
+    Ok(page["nextCursor"].as_str().map(str::to_owned))
 }
 
-/// Every tool `tools/list` gives, page after page, each cursor read from the page before.
+/// Every tool `tools/list` gives, page after page, each cursor read from the page before; at
+/// most `max_pages` pages (a server that gives the same cursor again fails the test).
 pub fn every_tool(
     served: Served,
     server: McpServer,
+    max_pages: u64,
 ) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
     let mut tools = Vec::new();
     let mut cursor: Option<String> = None;
     match served {
         Served::PlanB => {
             let mut server = server;
-            loop {
+            for _ in 0..max_pages {
                 let lines = plan_b_exchange(&mut server, &list_page(1, cursor.as_deref()))?;
-                cursor = take_page(answer_of(&lines)?, &mut tools);
+                cursor = take_page(answer_of(&lines)?, &mut tools)?;
                 if cursor.is_none() {
                     return Ok(tools);
                 }
             }
+            Err("more pages than the catalogue holds".into())
         }
         Served::Rmcp => on_rmcp(async move {
             let mut client = RmcpClient::open(server);
-            for id in 1_u64.. {
+            for id in 1..=max_pages {
                 let page = list_page(id, cursor.as_deref());
                 client.send(&input_of(std::slice::from_ref(&page))).await?;
                 let lines = client.until_answer(&page["id"]).await?;
-                cursor = take_page(answer_of(&lines)?, &mut tools);
+                cursor = take_page(answer_of(&lines)?, &mut tools)?;
                 if cursor.is_none() {
-                    break;
+                    client.close().await?;
+                    return Ok(tools);
+                }
+            }
+            Err("more pages than the catalogue holds".into())
+        }),
+    }
+}
+
+/// One step of a scripted session ([`steps`]).
+pub enum Step {
+    /// A message, whose answer (if it is a request) is waited for.
+    Send(Value),
+    /// A message whose answer is not waited for (a call held, or cancelled).
+    Post(Value),
+    /// Something the test does between two messages, the session open (reload the registry,
+    /// wait for what the server does in the background).
+    Do(Box<dyn FnOnce() + Send>),
+}
+
+/// The messages `server` writes for each step, in order (the notifications before an answer);
+/// what a [`Step::Post`] or a [`Step::Do`] receives is empty.
+pub fn steps(
+    served: Served,
+    server: McpServer,
+    script: Vec<Step>,
+) -> Result<Vec<Vec<Value>>, Box<dyn std::error::Error>> {
+    match served {
+        Served::PlanB => plan_b_steps(server, script),
+        Served::Rmcp => on_rmcp(async move {
+            let mut client = RmcpClient::open(server);
+            let mut out = Vec::new();
+            for step in script {
+                match step {
+                    Step::Send(message) => {
+                        client
+                            .send(&input_of(std::slice::from_ref(&message)))
+                            .await?;
+                        out.push(match message.get("id") {
+                            Some(id) => client.until_answer(id).await?,
+                            None => Vec::new(),
+                        });
+                    }
+                    Step::Post(message) => {
+                        client
+                            .send(&input_of(std::slice::from_ref(&message)))
+                            .await?;
+                        out.push(Vec::new());
+                    }
+                    Step::Do(work) => {
+                        tokio::task::spawn_blocking(work).await?;
+                        out.push(Vec::new());
+                    }
                 }
             }
             client.close().await?;
-            Ok(tools)
+            Ok(out)
+        }),
+    }
+}
+
+/// An input of the tests fed message by message: what a client writes, in time.
+struct ChannelInput {
+    messages: std::sync::mpsc::Receiver<Vec<u8>>,
+    buffer: Vec<u8>,
+    read: usize,
+}
+
+impl std::io::Read for ChannelInput {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let available = std::io::BufRead::fill_buf(self)?;
+        let taken = available.len().min(out.len());
+        out[..taken].copy_from_slice(&available[..taken]);
+        std::io::BufRead::consume(self, taken);
+        Ok(taken)
+    }
+}
+
+impl std::io::BufRead for ChannelInput {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        if self.read == self.buffer.len() {
+            // The end of the input when the test closes it.
+            self.buffer = self.messages.recv().unwrap_or_default();
+            self.read = 0;
+        }
+        Ok(&self.buffer[self.read..])
+    }
+
+    fn consume(&mut self, taken: usize) {
+        self.read = (self.read + taken).min(self.buffer.len());
+    }
+}
+
+/// An output of the tests that hands each line written to the test.
+struct ChannelOutput {
+    lines: std::sync::mpsc::Sender<Vec<u8>>,
+    line: Vec<u8>,
+}
+
+impl std::io::Write for ChannelOutput {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        for byte in bytes {
+            if *byte == b'\n' {
+                let _gone = self.lines.send(std::mem::take(&mut self.line));
+            } else {
+                self.line.push(*byte);
+            }
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// [`steps`] on the plan B: `serve_lines` runs on a thread of its own over an input the test
+/// feeds in time, as a client does.
+fn plan_b_steps(
+    server: McpServer,
+    script: Vec<Step>,
+) -> Result<Vec<Vec<Value>>, Box<dyn std::error::Error>> {
+    let (feed, messages) = std::sync::mpsc::channel::<Vec<u8>>();
+    let (lines, written) = std::sync::mpsc::channel::<Vec<u8>>();
+    let serving = std::thread::spawn(move || {
+        let mut server = server;
+        let mut input = ChannelInput {
+            messages,
+            buffer: Vec::new(),
+            read: 0,
+        };
+        let mut output = ChannelOutput {
+            lines,
+            line: Vec::new(),
+        };
+        t3dd_mcp::serve_lines(&mut server, &mut input, &mut output).map_err(|e| e.to_string())
+    });
+    let mut out = Vec::new();
+    for step in script {
+        match step {
+            Step::Send(message) => {
+                feed.send(input_of(std::slice::from_ref(&message)))?;
+                let mut got = Vec::new();
+                if let Some(id) = message.get("id") {
+                    loop {
+                        let line = written.recv_timeout(ANSWER_WAIT)?;
+                        let value: Value = serde_json::from_slice(&line)?;
+                        let done = value.get("id") == Some(id);
+                        got.push(value);
+                        if done {
+                            break;
+                        }
+                    }
+                }
+                out.push(got);
+            }
+            Step::Post(message) => {
+                feed.send(input_of(std::slice::from_ref(&message)))?;
+                out.push(Vec::new());
+            }
+            Step::Do(work) => {
+                work();
+                out.push(Vec::new());
+            }
+        }
+    }
+    drop(feed);
+    serving.join().map_err(|_| "the server panicked")??;
+    Ok(out)
+}
+
+/// The bytes `server` writes for `messages`, each request answered before the next is sent,
+/// as written: line breaks counted.
+pub fn written_bytes(
+    served: Served,
+    server: McpServer,
+    messages: &[Value],
+) -> Result<usize, Box<dyn std::error::Error>> {
+    match served {
+        Served::PlanB => {
+            let mut server = server;
+            let mut bytes = 0;
+            for message in messages {
+                let input = input_of(std::slice::from_ref(message));
+                let mut written = Vec::new();
+                t3dd_mcp::serve_lines(&mut server, &mut input.as_slice(), &mut written)?;
+                bytes += written.len();
+            }
+            Ok(bytes)
+        }
+        Served::Rmcp => on_rmcp(async move {
+            let mut client = RmcpClient::open(server);
+            let mut bytes = 0;
+            for message in messages {
+                client
+                    .send(&input_of(std::slice::from_ref(message)))
+                    .await?;
+                loop {
+                    let line = client.next_line().await?;
+                    bytes += line.len() + 1;
+                    let value: Value = serde_json::from_str(&line)?;
+                    if value.get("id") == message.get("id") {
+                        break;
+                    }
+                }
+            }
+            client.close().await?;
+            Ok(bytes)
         }),
     }
 }

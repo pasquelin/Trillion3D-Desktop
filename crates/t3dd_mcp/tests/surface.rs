@@ -1,19 +1,12 @@
 //! The MCP surface over real registries, on both servers (`rmcp` and the plan B), through
-//! standard input and output as `t3dd mcp` serves it (docs/design/commandes.md §3.12.2, §12):
+//! standard input and output as `t3dd mcp` serves it (docs/design/commandes.md §3.12.2, §12,
+//! amendments 26 to 28). Every test runs on both servers, but those that read the inside of
+//! the plan B (its counters) or its HTTP.
 //!
-//! - `stdio_session_on_both_servers`: the handshake of `2025-11-25`, the discovery of
-//!   `2026-07-28`, a list, a call, a refusal, the same on both servers;
-//! - `mcp_default_is_read_only`, `destroy_from_mcp_needs_confirmation`: a connection of MCP
-//!   with the default settings changes nothing without a person (DEC-210);
-//! - `new_tool_needs_approval`: a command frozen after the connection opened waits for a
-//!   person at its first call, then is called;
-//! - `mcp_list_pages_prebuilt`: a list serializes nothing; a new catalogue makes new pages;
-//! - `mcp_search_mode_under_8k`: the initial exchange of the mode `search` stays under 8 KiB,
-//!   whatever the catalogue;
 //! - `parity_mcp_schemas` (C-8, run by the command-parity step): for three compositions of
-//!   modules, on both servers, each command present is a tool with the schemas of the
-//!   catalogue and the hints of its class, no command of an absent module is one, and its
-//!   domain answers `command.module_absent`.
+//!   modules, each command present is a tool with the schemas of the catalogue and its hints,
+//!   no command of an absent module is one, and every name of its domain answers
+//!   `command.module_absent`.
 
 mod common;
 
@@ -21,13 +14,15 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use common::{
-    MODULES, Outcome, RegistryHost, Served, answer_of, approve, every_tool, input_of, lines_of,
-    meta_latest, plan_b_exchange, registry, request, session, session_unwaited,
+    MODULES, Outcome, RegistryHost, Served, Step, answer_of, answer_to, approve_every_waiting,
+    every_tool, input_of, lines_of, meta_latest, plan_b_exchange, registry, request, session,
+    session_unwaited, steps, written_bytes,
 };
 use serde_json::{Value, json};
 use t3dd_command::{envelope_schema, grammar::domain_of};
 use t3dd_mcp::{
-    Exposure, HostCall, HttpExchange, McpHost, McpServer, McpSettings, answer_http, serve_lines,
+    Exposure, HostCall, HttpExchange, HttpStep, McpHost, McpServer, McpSettings, TraceContext,
+    UNTRUSTED_CLOSE, UNTRUSTED_OPEN, answer_http, finish_http, serve_lines,
 };
 
 const BOTH: [Served; 2] = [Served::PlanB, Served::Rmcp];
@@ -49,6 +44,15 @@ fn all_by(size: u32) -> Result<McpSettings, Box<dyn std::error::Error>> {
         .with_list_page_size(size)?)
 }
 
+/// A call of the tool `name` with `arguments` and the `_meta` `meta`.
+fn call_with_meta(id: u64, name: &str, arguments: Value, meta: Value) -> Value {
+    request(
+        id,
+        "tools/call",
+        json!({"name": name, "arguments": arguments, "_meta": meta}),
+    )
+}
+
 /// A call of the tool `name` with `arguments`, in a session opened by `initialize`.
 fn call(id: u64, name: &str, arguments: Value) -> Value {
     request(
@@ -60,11 +64,7 @@ fn call(id: u64, name: &str, arguments: Value) -> Value {
 
 /// A call of the tool `name` with `arguments`, of the revision `2026-07-28`: no session.
 fn call_latest(id: u64, name: &str, arguments: Value) -> Value {
-    request(
-        id,
-        "tools/call",
-        json!({"name": name, "arguments": arguments, "_meta": meta_latest()}),
-    )
+    call_with_meta(id, name, arguments, meta_latest())
 }
 
 /// The `_meta` of the revision `2026-07-28`, with `more`.
@@ -74,6 +74,21 @@ fn meta_with(more: Value) -> Value {
         meta.extend(more);
     }
     meta
+}
+
+/// The cancellation of the request `id`.
+fn cancel(id: u64) -> Value {
+    json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": id}})
+}
+
+/// The code of the error of the envelope of a result.
+fn code_of(answer: &Value) -> &Value {
+    &answer["result"]["structuredContent"]["error"]["code"]
+}
+
+/// The tools of the answer of a list.
+fn tools_of(answer: &Value) -> Result<&Vec<Value>, Box<dyn std::error::Error>> {
+    Ok(answer["result"]["tools"].as_array().ok_or("tools")?)
 }
 
 #[test]
@@ -100,15 +115,9 @@ fn stdio_session_on_both_servers() -> Outcome {
         let initialized = &answer_of(&lines[0])?["result"];
         assert_eq!(initialized["protocolVersion"], "2025-11-25", "{served:?}");
         assert_eq!(initialized["capabilities"]["tools"]["listChanged"], true);
-        assert!(
-            lines[1].is_empty(),
-            "{served:?}: a notification gets no answer"
-        );
         let listed = &answer_of(&lines[2])?["result"];
         assert!(listed.get("resultType").is_none(), "{served:?}: {listed}");
-        let names: Vec<&Value> = listed["tools"]
-            .as_array()
-            .ok_or("tools")?
+        let names: Vec<&Value> = tools_of(answer_of(&lines[2])?)?
             .iter()
             .map(|tool| &tool["name"])
             .collect();
@@ -166,15 +175,40 @@ fn plan_b_refuses_what_is_not_a_request() -> Outcome {
     Ok(())
 }
 
-/// The code of the error of the envelope of a result.
-fn code_of(answer: &Value) -> &Value {
-    &answer["result"]["structuredContent"]["error"]["code"]
+#[test]
+fn a_message_too_long_is_refused_and_the_server_goes_on() -> Outcome {
+    let settings =
+        McpSettings::default().with_max_message_bytes(t3dd_mcp::MAX_MESSAGE_BYTES_MIN)?;
+    let padding = "x".repeat(usize::try_from(t3dd_mcp::MAX_MESSAGE_BYTES_MIN)?);
+    for served in BOTH {
+        let (server, _host) = mcp_over(&[], settings.clone())?;
+        let answers = session_unwaited(
+            served,
+            server,
+            &[
+                request(1, "ping", json!({"padding": padding})),
+                call_latest(2, "session.info", json!({})),
+            ],
+        )?;
+        assert_eq!(answers.len(), 2, "{served:?}");
+        let refused = answers
+            .iter()
+            .find(|answer| answer["id"].is_null())
+            .ok_or("a refusal")?;
+        assert_eq!(refused["error"]["code"], -32600, "{served:?}: {refused}");
+        let served_after = answers
+            .iter()
+            .find(|answer| answer["id"] == 2)
+            .ok_or("the call after")?;
+        assert_eq!(served_after["result"]["isError"], false, "{served:?}");
+    }
+    Ok(())
 }
 
 #[test]
 fn mcp_default_is_read_only() -> Outcome {
     for served in BOTH {
-        let (server, _host) = mcp_over(&["garden"], McpSettings::default())?;
+        let (server, _host) = mcp_over(&["garden", "archive"], McpSettings::default())?;
         let lines = session(
             served,
             server,
@@ -185,11 +219,12 @@ fn mcp_default_is_read_only() -> Outcome {
                     json!({"plant": "rose", "meters": 1.0}),
                 ),
                 call_latest(2, "garden.water.run", json!({})),
-                call_latest(3, "garden.plant.list", json!({})),
-                call_latest(4, "confirmation.list", json!({})),
+                call_latest(3, "archive.save", json!({})),
+                call_latest(4, "garden.plant.list", json!({})),
+                call_latest(5, "confirmation.list", json!({})),
             ],
         )?;
-        for rank in [0, 1] {
+        for rank in [0, 1, 2] {
             let answer = answer_of(&lines[rank])?;
             assert_eq!(
                 code_of(answer),
@@ -198,16 +233,16 @@ fn mcp_default_is_read_only() -> Outcome {
             );
             assert_eq!(answer["result"]["isError"], true);
         }
-        let read = answer_of(&lines[2])?;
+        let read = answer_of(&lines[3])?;
         assert_eq!(
             read["result"]["structuredContent"]["status"], "done",
             "{served:?}"
         );
-        // Both changes wait for a person: none was applied.
-        let waiting = &answer_of(&lines[3])?["result"]["structuredContent"]["result"];
+        // The three changes wait for a person: none was applied.
+        let waiting = &answer_of(&lines[4])?["result"]["structuredContent"]["result"];
         assert_eq!(
             waiting["confirmations"].as_array().map(Vec::len),
-            Some(2),
+            Some(3),
             "{served:?}: {waiting}"
         );
     }
@@ -233,61 +268,109 @@ fn destroy_from_mcp_needs_confirmation() -> Outcome {
     Ok(())
 }
 
+/// The work of a step that freezes a new catalogue in `host`: the foundation and `present`.
+fn reload(host: &RegistryHost, present: &'static [&'static str]) -> Step {
+    let host = host.clone();
+    Step::Do(Box::new(move || {
+        let mut held = host.held();
+        if let Ok(reloaded) = registry(present, Some(&held.registry)) {
+            held.registry = reloaded;
+        }
+    }))
+}
+
 #[test]
 fn new_tool_needs_approval() -> Outcome {
-    let settings = all_by(1_000)?;
-    let (mut server, host) = mcp_over(&[], settings)?;
-    let first = plan_b_exchange(&mut server, &call(1, "session.info", json!({})))?;
-    assert_eq!(answer_of(&first)?["result"]["isError"], false);
-    // The host freezes a new catalogue: the module `weather` comes in.
-    {
-        let mut held = host.held();
-        let reloaded = registry(&["weather"], Some(&held.registry))?;
-        held.registry = reloaded;
+    for served in BOTH {
+        let (server, host) = mcp_over(&[], all_by(1_000)?)?;
+        let approving = host.clone();
+        let lines = steps(
+            served,
+            server,
+            vec![
+                Step::Send(call_latest(1, "session.info", json!({}))),
+                reload(&host, &["weather"]),
+                Step::Send(request(2, "tools/list", json!({"_meta": meta_latest()}))),
+                Step::Send(call_latest(3, "weather.cloud.list", json!({}))),
+                // A person approves the new tool at the interface.
+                Step::Do(Box::new(move || {
+                    let approved = approve_every_waiting(&approving.held().registry);
+                    assert_eq!(approved.ok(), Some(1));
+                })),
+                Step::Send(call_latest(4, "weather.cloud.list", json!({}))),
+            ],
+        )?;
+        assert_eq!(
+            answer_of(&lines[0])?["result"]["isError"],
+            false,
+            "{served:?}"
+        );
+        assert!(
+            lines[2]
+                .iter()
+                .any(|line| line["method"] == "notifications/tools/list_changed"),
+            "{served:?}: the client is told before its list: {:?}",
+            lines[2]
+        );
+        assert!(
+            tools_of(answer_of(&lines[2])?)?
+                .iter()
+                .any(|tool| tool["name"] == "weather.cloud.list")
+        );
+        let refused = answer_of(&lines[3])?;
+        assert_eq!(
+            code_of(refused),
+            "command.needs_confirmation",
+            "{served:?}: {refused}"
+        );
+        let called = answer_of(&lines[5])?;
+        assert_eq!(
+            called["result"]["structuredContent"]["status"], "done",
+            "{served:?}: {called}"
+        );
     }
-    let listed = plan_b_exchange(&mut server, &request(2, "tools/list", json!({})))?;
-    assert_eq!(
-        listed[0]["method"], "notifications/tools/list_changed",
-        "the client is told before its list: {listed:?}"
-    );
-    assert!(
-        answer_of(&listed)?["result"]["tools"]
-            .as_array()
-            .ok_or("tools")?
-            .iter()
-            .any(|tool| tool["name"] == "weather.cloud.list")
-    );
-    let new = plan_b_exchange(&mut server, &call(3, "weather.cloud.list", json!({})))?;
-    let refused = answer_of(&new)?;
-    assert_eq!(code_of(refused), "command.needs_confirmation", "{refused}");
-    // A person approves it: the connection may call it from now on.
-    let token = refused["result"]["structuredContent"]["error"]["details"]["token"]
-        .as_str()
-        .ok_or("a token")?
-        .to_owned();
-    let approved = approve(&host.held().registry, &token)?;
-    assert_eq!(approved["status"], "done", "{approved}");
-    let again = plan_b_exchange(&mut server, &call(4, "weather.cloud.list", json!({})))?;
-    assert_eq!(
-        answer_of(&again)?["result"]["structuredContent"]["status"],
-        "done",
-        "{again:?}"
-    );
+    Ok(())
+}
+
+#[test]
+fn a_changed_list_is_told_even_when_the_call_fails() -> Outcome {
+    for served in BOTH {
+        let (server, host) = mcp_over(&[], all_by(1_000)?)?;
+        let lines = steps(
+            served,
+            server,
+            vec![
+                Step::Send(request(1, "tools/list", json!({"_meta": meta_latest()}))),
+                reload(&host, &["weather"]),
+                // A `requestState` this server never gave: refused by the server itself.
+                Step::Send(request(
+                    2,
+                    "tools/call",
+                    json!({"name": "session.info", "arguments": {}, "requestState": "forged",
+                           "_meta": meta_latest()}),
+                )),
+            ],
+        )?;
+        assert!(
+            lines[2]
+                .iter()
+                .any(|line| line["method"] == "notifications/tools/list_changed"),
+            "{served:?}: {:?}",
+            lines[2]
+        );
+        assert_eq!(answer_of(&lines[2])?["error"]["code"], -32602, "{served:?}");
+    }
     Ok(())
 }
 
 #[test]
 fn mcp_list_pages_prebuilt() -> Outcome {
+    // The counter of the pages built, read on the plan B.
     let (mut server, host) = mcp_over(&["garden", "archive"], all_by(3)?)?;
-    let list = |server: &mut McpServer| -> Result<Vec<u8>, std::io::Error> {
-        let mut input: &[u8] = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n";
-        let mut written = Vec::new();
-        serve_lines(server, &mut input, &mut written)?;
-        Ok(written)
-    };
-    let first = list(&mut server)?;
+    let list = request(1, "tools/list", json!({}));
+    let first = plan_b_exchange(&mut server, &list)?;
     assert_eq!(server.page_builds(), 1);
-    let second = list(&mut server)?;
+    let second = plan_b_exchange(&mut server, &list)?;
     assert_eq!(server.page_builds(), 1, "a list serializes nothing");
     assert_eq!(first, second);
     {
@@ -295,9 +378,32 @@ fn mcp_list_pages_prebuilt() -> Outcome {
         let reloaded = registry(&["garden"], Some(&held.registry))?;
         held.registry = reloaded;
     }
-    let third = list(&mut server)?;
+    plan_b_exchange(&mut server, &list)?;
     assert_eq!(server.page_builds(), 2, "a new catalogue makes new pages");
-    assert_ne!(first, third);
+    // On both servers: the same page twice, then a page of the new catalogue only.
+    for served in BOTH {
+        let (server, host) = mcp_over(&["garden", "archive"], all_by(1_000)?)?;
+        let lines = steps(
+            served,
+            server,
+            vec![
+                Step::Send(request(1, "tools/list", json!({}))),
+                Step::Send(request(1, "tools/list", json!({}))),
+                reload(&host, &["garden"]),
+                Step::Send(request(1, "tools/list", json!({}))),
+            ],
+        )?;
+        assert_eq!(answer_of(&lines[0])?, answer_of(&lines[1])?, "{served:?}");
+        let third = tools_of(answer_of(&lines[3])?)?;
+        assert!(
+            third.iter().all(|tool| !tool["name"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("archive.")),
+            "{served:?}"
+        );
+        assert!(third.iter().any(|tool| tool["name"] == "garden.plant.list"));
+    }
     Ok(())
 }
 
@@ -317,23 +423,29 @@ impl McpHost for Large {
         self.inner.generation()
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "a host of test: a catalogue of another shape must fail the test, not shrink it"
+    )]
     fn catalog(&self) -> Vec<u8> {
         let mut catalogue: Value =
-            serde_json::from_slice(&self.inner.catalog()).unwrap_or_default();
-        if let Some(commands) = catalogue["commands"].as_array_mut() {
-            for rank in 0..LARGE_CATALOGUE {
-                commands.push(json!({
-                    "name": format!("bulk.item_{rank:04}.set"),
-                    "title": "bulk", "summary": "Set an item of the bulk.",
-                    "details": "A command of a large catalogue, never listed in the mode search.",
-                    "effect": "control", "undo": "none",
-                    "input_schema": {"type": "object", "properties": {"value": {"type": "number"}}},
-                    "result_schema": {"type": "object"},
-                }));
-            }
-            commands.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+            serde_json::from_slice(&self.inner.catalog()).expect("the catalogue is JSON");
+        let commands = catalogue["commands"]
+            .as_array_mut()
+            .expect("the catalogue lists its commands");
+        for rank in 0..LARGE_CATALOGUE {
+            commands.push(json!({
+                "name": format!("bulk.item_{rank:04}.set"),
+                "title": "bulk", "summary": "Set an item of the bulk.",
+                "details": "A command of a large catalogue, never listed in the mode search.",
+                "effect": "control", "undo": "none",
+                "input_schema": {"type": "object", "properties": {"value": {"type": "number"}}},
+                "result_schema": {"type": "object"},
+            }));
         }
-        serde_json::to_vec(&catalogue).unwrap_or_default()
+        commands.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+        assert!(commands.len() > LARGE_CATALOGUE);
+        serde_json::to_vec(&catalogue).expect("the catalogue writes")
     }
 
     fn call(&self, call: &HostCall<'_>) -> Vec<u8> {
@@ -343,38 +455,68 @@ impl McpHost for Large {
 
 #[test]
 fn mcp_search_mode_under_8k() -> Outcome {
+    // The budget holds with the texts a tool's catalogue carries.
+    assert!(t3dd_command::texts_present());
+    let exchanges = [
+        // A client of `2026-07-28`: the discovery, then the list.
+        vec![
+            request(1, "server/discover", json!({"_meta": meta_latest()})),
+            request(2, "tools/list", json!({"_meta": meta_latest()})),
+        ],
+        // A client of `2025-11-25`: the handshake, then the list.
+        vec![
+            request(
+                1,
+                "initialize",
+                json!({"protocolVersion": "2025-11-25",
+                "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}),
+            ),
+            request(2, "tools/list", json!({})),
+        ],
+    ];
     for served in BOTH {
-        let settings = McpSettings::default();
-        let inner = RegistryHost::new(
-            registry(&["garden", "weather", "archive"], None)?,
-            &settings,
-        );
-        // The budget holds with the texts a tool's catalogue carries.
-        assert!(t3dd_command::texts_present());
-        let server = McpServer::new(Box::new(Large { inner }), settings);
-        let lines = session(
-            served,
-            server,
-            &[
-                request(1, "server/discover", json!({"_meta": meta_latest()})),
-                request(2, "tools/list", json!({"_meta": meta_latest()})),
-            ],
-        )?;
-        let bytes: usize = lines
-            .iter()
-            .flatten()
-            .map(|line| line.to_string().len())
-            .sum();
-        assert!(bytes <= SEARCH_INITIAL_BYTES, "{served:?}: {bytes} bytes");
-        let tools = answer_of(&lines[1])?["result"]["tools"]
-            .as_array()
-            .ok_or("tools")?;
-        assert_eq!(tools.len(), t3dd_mcp::DEFAULT_PINNED.len(), "{served:?}");
-        // The pinned tools carry no schema of their result (amendment 26): the bulk of the
-        // envelope, each time, would pass the budget.
-        for tool in tools {
-            assert!(tool.get("outputSchema").is_none(), "{served:?}: {tool}");
+        for exchange in &exchanges {
+            let large = |settings: &McpSettings| -> Result<McpServer, Box<dyn std::error::Error>> {
+                let inner =
+                    RegistryHost::new(registry(&["garden", "weather", "archive"], None)?, settings);
+                Ok(McpServer::new(Box::new(Large { inner }), settings.clone()))
+            };
+            let settings = McpSettings::default();
+            let bytes = written_bytes(served, large(&settings)?, exchange)?;
+            assert!(bytes <= SEARCH_INITIAL_BYTES, "{served:?}: {bytes} bytes");
+            let lines = session(served, large(&settings)?, exchange)?;
+            let tools = tools_of(answer_of(&lines[1])?)?;
+            assert_eq!(tools.len(), t3dd_mcp::DEFAULT_PINNED.len(), "{served:?}");
+            // The pinned tools carry no schema of their result (amendment 26).
+            for tool in tools {
+                assert!(tool.get("outputSchema").is_none(), "{served:?}: {tool}");
+            }
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_mode_domains_lists_its_domains_and_the_pinned() -> Outcome {
+    let settings = McpSettings::default()
+        .with_exposure(Exposure::Domains)
+        .with_domains(vec!["weather".to_owned()]);
+    for served in BOTH {
+        let (server, _host) = mcp_over(&["garden", "weather"], settings.clone())?;
+        let lines = session(served, server, &[request(1, "tools/list", json!({}))])?;
+        let names: Vec<&str> = tools_of(answer_of(&lines[0])?)?
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        assert!(
+            names.contains(&"weather.cloud.list"),
+            "{served:?}: {names:?}"
+        );
+        assert!(names.contains(&"session.info"), "{served:?}: {names:?}");
+        assert!(
+            names.iter().all(|name| !name.starts_with("garden.")),
+            "{served:?}: {names:?}"
+        );
     }
     Ok(())
 }
@@ -387,45 +529,79 @@ fn trace_context_reaches_the_call() -> Outcome {
         session(
             served,
             server,
-            &[request(
+            &[call_with_meta(
                 1,
-                "tools/call",
-                json!({"name": "session.info", "arguments": {},
-                "_meta": meta_with(json!({"traceparent": PARENT, "tracestate": "t3dd=1"}))}),
+                "session.info",
+                json!({}),
+                meta_with(json!({"traceparent": PARENT, "tracestate": "t3dd=1"})),
             )],
         )?;
         assert_eq!(
-            host.held().last_trace.as_deref(),
-            Some(PARENT),
+            host.held().last_trace,
+            TraceContext::parse(PARENT, Some("t3dd=1")),
             "{served:?}"
         );
+        assert_eq!(
+            host.held()
+                .last_trace
+                .as_ref()
+                .and_then(TraceContext::tracestate),
+            Some("t3dd=1")
+        );
+        // A malformed one never reaches the host.
+        let server = McpServer::new(Box::new(host.clone()), McpSettings::default());
+        session(
+            served,
+            server,
+            &[call_with_meta(
+                2,
+                "session.info",
+                json!({}),
+                meta_with(json!({"traceparent": "00-zz"})),
+            )],
+        )?;
+        assert_eq!(host.held().last_trace, None, "{served:?}");
     }
     Ok(())
 }
 
 #[test]
-fn progress_told_for_a_job() -> Outcome {
+fn progress_told_for_a_job_before_its_answer() -> Outcome {
     for served in BOTH {
         let server = McpServer::new(Box::new(Jobs::default()), McpSettings::default());
         let lines = session(
             served,
             server,
-            &[request(
-                1,
-                "tools/call",
-                json!({"name": "bake.run", "arguments": {},
-                "_meta": meta_with(json!({"progressToken": "p1"}))}),
-            )],
+            &[
+                call_with_meta(
+                    1,
+                    "bake.run",
+                    json!({}),
+                    meta_with(json!({"progressToken": "p1"})),
+                ),
+                call_latest(2, "bake.run", json!({})),
+            ],
         )?;
-        let progress = lines[0]
-            .iter()
-            .find(|line| line["method"] == "notifications/progress")
-            .ok_or("a notification of progress")?;
+        let methods: Vec<&Value> = lines[0].iter().map(|line| &line["method"]).collect();
+        assert_eq!(
+            methods[0], "notifications/progress",
+            "{served:?}: {:?}",
+            lines[0]
+        );
+        let progress = &lines[0][0];
         assert_eq!(progress["params"]["progressToken"], "p1", "{served:?}");
         assert_eq!(progress["params"]["total"].as_f64(), Some(1000.0));
         assert_eq!(
-            answer_of(&lines[0])?["result"]["structuredContent"]["job"],
-            "2v1"
+            answer_to(&lines[0], &json!(1))?["result"]["structuredContent"]["job"],
+            "1v1"
+        );
+        // Without a token, no progress is told.
+        assert!(
+            lines[1]
+                .iter()
+                .all(|line| line["method"] != "notifications/progress"),
+            "{served:?}: {:?}",
+            lines[1]
         );
     }
     Ok(())
@@ -441,24 +617,44 @@ fn http_of_the_plan_b() -> Outcome {
         mcp_name: None,
         body,
     };
-    let answered = answer_http(&mut server, &exchange("POST", Some("tools/list"), list));
-    assert_eq!(answered.status, 200);
-    assert_eq!(answered.content_type, Some("application/json"));
-    let page: Value = serde_json::from_slice(&answered.body)?;
+    let answered = |step: HttpStep, server: &mut McpServer| match step {
+        HttpStep::Answered(reply) => reply,
+        HttpStep::Call(call) => finish_http(server, call.call_host()),
+    };
+    let step = answer_http(&mut server, &exchange("POST", Some("tools/list"), list));
+    let reply = answered(step, &mut server);
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.content_type, Some("application/json"));
+    let page: Value = serde_json::from_slice(&reply.body)?;
     assert!(page["result"]["tools"].is_array());
-    assert_eq!(
-        answer_http(&mut server, &exchange("GET", None, b"")).status,
-        405
-    );
-    assert_eq!(
-        answer_http(&mut server, &exchange("POST", Some("tools/call"), list)).status,
-        400
-    );
+    // A call: prepared, the host called without the server, finished.
+    let info = br#"{"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                    "params": {"name": "session.info", "arguments": {}}}"#;
+    let HttpStep::Call(call) = answer_http(&mut server, &exchange("POST", None, info)) else {
+        return Err("a call to serve without the server".into());
+    };
+    let reply = finish_http(&mut server, call.call_host());
+    let answer: Value = serde_json::from_slice(&reply.body)?;
+    assert_eq!(answer["id"], 2);
+    assert_eq!(answer["result"]["structuredContent"]["status"], "done");
+    let step = answer_http(&mut server, &exchange("GET", None, b""));
+    assert_eq!(answered(step, &mut server).status, 405);
+    let step = answer_http(&mut server, &exchange("POST", Some("tools/call"), list));
+    assert_eq!(answered(step, &mut server).status, 400);
     let notification = br#"{"jsonrpc": "2.0", "method": "notifications/initialized"}"#;
-    assert_eq!(
-        answer_http(&mut server, &exchange("POST", None, notification)).status,
-        202
+    let step = answer_http(&mut server, &exchange("POST", None, notification));
+    assert_eq!(answered(step, &mut server).status, 202);
+    // A body longer than `mcp.max_message_bytes` is refused unread.
+    let mut small = McpServer::new(
+        Box::new(Jobs::default()),
+        McpSettings::default().with_max_message_bytes(t3dd_mcp::MAX_MESSAGE_BYTES_MIN)?,
     );
+    let long = vec![b' '; usize::try_from(t3dd_mcp::MAX_MESSAGE_BYTES_MIN)? + 1];
+    let step = answer_http(&mut small, &exchange("POST", None, &long));
+    let reply = answered(step, &mut small);
+    assert_eq!(reply.status, 400);
+    let refused: Value = serde_json::from_slice(&reply.body)?;
+    assert_eq!(refused["error"]["code"], -32600);
     Ok(())
 }
 
@@ -489,10 +685,11 @@ fn parity_mcp_schemas() -> Outcome {
         let registry = registry(present, None)?;
         let catalogue: Value = serde_json::from_slice(&registry.catalog().full)?;
         let commands = catalogue["commands"].as_array().ok_or("commands")?;
+        let max_pages = u64::try_from(commands.len())? / u64::from(PARITY_PAGE) + 1;
         let mut lists = Vec::new();
         for served in BOTH {
             let (server, _host) = mcp_over(present, all_by(PARITY_PAGE)?)?;
-            let tools = every_tool(served, server)?;
+            let tools = every_tool(served, server, max_pages)?;
             assert_eq!(tools.len(), commands.len(), "{served:?} {present:?}");
             for (tool, command) in tools.iter().zip(commands) {
                 let name = command["name"].as_str().unwrap_or_default();
@@ -504,24 +701,23 @@ fn parity_mcp_schemas() -> Outcome {
                     "{name}"
                 );
                 let effect = command["effect"].as_str().unwrap_or_default();
-                let hints = &tool["annotations"];
+                assert!(!effect.is_empty(), "{name}: a class of effect");
+                // The hints are those of the catalogue, every one set, and the title.
+                let mut hints = tool["annotations"].clone();
+                assert_eq!(hints["title"], command["title"], "{name}");
+                if let Some(hints) = hints.as_object_mut() {
+                    hints.remove("title");
+                }
+                assert_eq!(hints, command["hints"], "{name}");
                 assert_eq!(hints["readOnlyHint"], effect == "observe", "{name}");
                 assert_eq!(hints["openWorldHint"], effect == "external", "{name}");
                 if effect == "destroy" {
                     assert_eq!(hints["destructiveHint"], true, "{name}");
                 }
-                for hint in [
-                    "readOnlyHint",
-                    "destructiveHint",
-                    "idempotentHint",
-                    "openWorldHint",
-                ] {
-                    assert!(hints[hint].is_boolean(), "{name}: {hint} set explicitly");
-                }
                 assert!(
                     tool["description"]
                         .as_str()
-                        .is_some_and(|text| text.contains(effect)),
+                        .is_some_and(|text| text.contains(&format!("Class of effect: {effect}."))),
                     "{name}"
                 );
             }
@@ -531,11 +727,17 @@ fn parity_mcp_schemas() -> Outcome {
                     assert_eq!(listed, present.contains(&module), "{}", decl.name);
                 }
             }
-            // Each domain of an absent module answers that the module is absent.
-            let absent: Vec<&str> = MODULES
+            // Each domain of an absent module answers that the module is absent: its commands,
+            // and any other name of the domain.
+            let absent: Vec<String> = MODULES
                 .iter()
                 .filter(|(module, _)| !present.contains(module))
-                .flat_map(|(_, set)| set.commands.iter().map(|decl| decl.name))
+                .flat_map(|(module, set)| {
+                    set.commands
+                        .iter()
+                        .map(|decl| decl.name.to_owned())
+                        .chain([format!("{module}.nothing.list")])
+                })
                 .collect();
             let (server, _host) = mcp_over(present, all_by(PARITY_PAGE)?)?;
             let calls: Vec<Value> = (1_u64..)
@@ -562,90 +764,117 @@ fn parity_mcp_schemas() -> Outcome {
 
 #[test]
 fn structured_content_conforms_even_failed() -> Outcome {
-    let (server, host) = mcp_over(&["garden"], all_by(1_000)?)?;
-    let catalogue: Value = serde_json::from_slice(&host.held().registry.catalog().full)?;
-    let schema_of = |name: &str| {
-        catalogue["commands"]
-            .as_array()
-            .and_then(|commands| commands.iter().find(|command| command["name"] == name))
-            .map(|command| envelope_schema(command["result_schema"].clone()))
-    };
-    let lines = session(
-        Served::PlanB,
-        server,
-        &[
-            call(1, "garden.plant.list", json!({})),
-            call(2, "garden.plant.move", json!({"meters": 1e9})),
-        ],
-    )?;
-    for (lines, name) in lines.iter().zip(["garden.plant.list", "garden.plant.move"]) {
-        let schema = schema_of(name).ok_or("a schema")?;
-        let validator = jsonschema::validator_for(&schema).map_err(|error| error.to_string())?;
-        let structured = &answer_of(lines)?["result"]["structuredContent"];
-        let faults: Vec<String> = validator
-            .iter_errors(structured)
-            .map(|error| format!("{error} at {}", error.instance_path()))
-            .collect();
-        assert!(faults.is_empty(), "{name}: {faults:#?}\n{structured}");
+    for served in BOTH {
+        let (server, host) = mcp_over(&["garden"], all_by(1_000)?)?;
+        let catalogue: Value = serde_json::from_slice(&host.catalog())?;
+        let schema_of = |name: &str| {
+            catalogue["commands"]
+                .as_array()
+                .and_then(|commands| commands.iter().find(|command| command["name"] == name))
+                .map(|command| envelope_schema(command["result_schema"].clone()))
+        };
+        let lines = session(
+            served,
+            server,
+            &[
+                call_latest(1, "garden.plant.list", json!({})),
+                call_latest(2, "garden.plant.move", json!({"meters": 1e9})),
+            ],
+        )?;
+        for (lines, name) in lines.iter().zip(["garden.plant.list", "garden.plant.move"]) {
+            let schema = schema_of(name).ok_or("a schema")?;
+            let validator =
+                jsonschema::validator_for(&schema).map_err(|error| error.to_string())?;
+            let structured = &answer_of(lines)?["result"]["structuredContent"];
+            let faults: Vec<String> = validator
+                .iter_errors(structured)
+                .map(|error| format!("{error} at {}", error.instance_path()))
+                .collect();
+            assert!(
+                faults.is_empty(),
+                "{served:?} {name}: {faults:#?}\n{structured}"
+            );
+        }
     }
     Ok(())
 }
 
 #[test]
 fn elicitation_shows_plan_and_token_without_confirming() -> Outcome {
+    let elicits =
+        || meta_with(json!({"io.modelcontextprotocol/clientCapabilities": {"elicitation": {}}}));
+    let moved = json!({"plant": "rose", "meters": 1.0});
     for served in BOTH {
         let (server, host) = mcp_over(&["garden"], McpSettings::default())?;
-        let elicits = meta_with(json!({"io.modelcontextprotocol/clientCapabilities":
-                                       {"elicitation": {}}}));
-        let first = request(
-            1,
-            "tools/call",
-            json!({"name": "garden.plant.move", "arguments": {"plant": "rose", "meters": 1.0},
-                   "_meta": elicits}),
-        );
-        let lines = session(served, server, &[first])?;
+        let lines = session(
+            served,
+            server,
+            &[call_with_meta(
+                1,
+                "garden.plant.move",
+                moved.clone(),
+                elicits(),
+            )],
+        )?;
         let asked = &answer_of(&lines[0])?["result"];
         assert_eq!(asked["resultType"], "input_required", "{served:?}: {asked}");
         let question = &asked["inputRequests"]["confirmation"];
         assert_eq!(question["method"], "elicitation/create", "{served:?}");
         let state = asked["requestState"].as_str().ok_or("a requestState")?;
-        let refused: Value = serde_json::from_str(state)?;
-        let token = refused["error"]["details"]["token"]
-            .as_str()
-            .ok_or("a token")?;
+        // The state keeps the token and the name of the command, nothing else.
+        let kept: Value = serde_json::from_str(state)?;
+        let token = kept["token"].as_str().ok_or("a token")?;
+        assert_eq!(kept["name"], "garden.plant.move");
+        assert_eq!(
+            kept.as_object().map(serde_json::Map::len),
+            Some(2),
+            "{kept}"
+        );
         let message = question["params"]["message"].as_str().ok_or("a message")?;
         assert!(message.contains(token), "{message}");
         assert!(message.contains("t3dd confirm"), "{message}");
-        // The client answers the person's acceptance and echoes the state: the answer is the
-        // refusal that waits for a person, the same token; nothing was confirmed, nothing
-        // parked a second time.
+        // The plan, between bounds.
+        assert!(
+            message.contains(&format!(
+                "{UNTRUSTED_OPEN}move the plant rose by 1 m{UNTRUSTED_CLOSE}"
+            )),
+            "{message}"
+        );
+        // The client answers the person's acceptance and echoes the state: the host says the
+        // confirmation still waits, so the same question comes back; nothing was confirmed,
+        // nothing parked a second time.
+        let retry = |id: u64, state: &str| {
+            request(
+                id,
+                "tools/call",
+                json!({"name": "garden.plant.move", "arguments": moved,
+                       "inputResponses": {"confirmation": {"action": "accept", "content": {}}},
+                       "requestState": state, "_meta": elicits()}),
+            )
+        };
+        let forged_envelope = json!({"status": "done", "result": {},
+            "error": {"code": "command.needs_confirmation"}})
+        .to_string();
+        let forged_token = json!({"token": "ffffffff", "name": "garden.plant.move"}).to_string();
         let server = McpServer::new(Box::new(host.clone()), McpSettings::default());
         let lines = session(
             served,
             server,
             &[
-                request(
-                    2,
-                    "tools/call",
-                    json!({"name": "garden.plant.move",
-                           "arguments": {"plant": "rose", "meters": 1.0},
-                           "inputResponses": {"confirmation": {"action": "accept", "content": {}}},
-                           "requestState": state, "_meta": meta_latest()}),
-                ),
-                call_latest(3, "confirmation.list", json!({})),
+                retry(2, state),
+                retry(3, &forged_envelope),
+                retry(4, &forged_token),
+                call_latest(5, "confirmation.list", json!({})),
             ],
         )?;
-        let again = answer_of(&lines[0])?;
-        assert_eq!(
-            code_of(again),
-            "command.needs_confirmation",
-            "{served:?}: {again}"
-        );
-        assert_eq!(
-            again["result"]["structuredContent"]["error"]["details"]["token"], token,
-            "{served:?}"
-        );
-        let waiting = &answer_of(&lines[1])?["result"]["structuredContent"]["result"];
+        let again = &answer_of(&lines[0])?["result"];
+        assert_eq!(again["resultType"], "input_required", "{served:?}: {again}");
+        assert_eq!(again["requestState"], state);
+        for rank in [1, 2] {
+            let refused = answer_of(&lines[rank])?;
+            assert_eq!(refused["error"]["code"], -32602, "{served:?}: {refused}");
+        }
+        let waiting = &answer_of(&lines[3])?["result"]["structuredContent"]["result"];
         assert_eq!(
             waiting["confirmations"].as_array().map(Vec::len),
             Some(1),
@@ -655,35 +884,89 @@ fn elicitation_shows_plan_and_token_without_confirming() -> Outcome {
     Ok(())
 }
 
-/// What a host of test that starts jobs and holds waits saw and holds.
+/// What the host of test that starts jobs and holds waits saw and holds.
 #[derive(Default)]
-struct Held {
+struct JobsSeen {
+    /// The jobs started, numbered from 1.
+    started: u32,
+    /// Whether `release.now` released the holds.
     released: bool,
+    /// The calls held now.
+    holding: u32,
+    /// The arguments of each `job.cancel`.
     cancels: Vec<String>,
 }
 
-/// A host whose `bake.run` starts a job, whose `job.wait` holds until `release.now` (or a
-/// time out), and which records each `job.cancel`.
+/// A host whose `bake.run` starts a job (`1v1`, `2v1`…), whose `job.wait` and `bake.hold` hold
+/// until `release.now` (or a time out), and which records each `job.cancel`.
 #[derive(Clone, Default)]
-struct Jobs(Arc<(Mutex<Held>, Condvar)>);
+struct Jobs(Arc<(Mutex<JobsSeen>, Condvar)>);
 
-/// How long a held `job.wait` of the tests waits for its release before it answers anyway.
-const HELD_WAIT: Duration = Duration::from_secs(5);
+/// How long a held call of the tests waits for its release before it answers anyway: wide,
+/// it only counts when a test fails.
+const HELD_WAIT: Duration = Duration::from_secs(30);
 
 impl Jobs {
-    fn held(&self) -> MutexGuard<'_, Held> {
+    fn seen(&self) -> MutexGuard<'_, JobsSeen> {
         self.0.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// What the host holds once a `job.cancel` came, or once `HELD_WAIT` passed without one.
-    fn after_a_cancel(&self) -> MutexGuard<'_, Held> {
-        let (held, _) = self
-            .0
+    /// Waits (bounded) until `done` holds of what the host saw.
+    fn until(&self, done: impl Fn(&JobsSeen) -> bool) -> MutexGuard<'_, JobsSeen> {
+        let seen = self.seen();
+        self.0
             .1
-            .wait_timeout_while(self.held(), HELD_WAIT, |held| held.cancels.is_empty())
-            .unwrap_or_else(PoisonError::into_inner);
-        held
+            .wait_timeout_while(seen, HELD_WAIT, |seen| !done(seen))
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
     }
+
+    /// A step that waits until `done` holds.
+    fn step_until(&self, done: impl Fn(&JobsSeen) -> bool + Send + 'static) -> Step {
+        let jobs = self.clone();
+        Step::Do(Box::new(move || {
+            drop(jobs.until(done));
+        }))
+    }
+
+    /// A started job.
+    fn start(&self) -> Vec<u8> {
+        let job = {
+            let mut seen = self.seen();
+            seen.started += 1;
+            seen.started
+        };
+        json!({"format": "t3dd.result.v1", "status": "pending", "result": null,
+               "job": format!("{job}v1")})
+        .to_string()
+        .into_bytes()
+    }
+}
+
+/// Whether the arguments `args` ask for a wait: a positive `wait_ms`, at any depth.
+fn waits(args: &str) -> bool {
+    fn within(value: &Value) -> bool {
+        match value {
+            Value::Object(fields) => fields.iter().any(|(name, value)| {
+                (name == "wait_ms" && value.as_u64().is_some_and(|wait| wait > 0)) || within(value)
+            }),
+            _ => false,
+        }
+    }
+    serde_json::from_str(args).is_ok_and(|args: Value| within(&args))
+}
+
+/// A call of the host that panics, as a host with a defect does.
+#[expect(clippy::panic, reason = "a host of test whose call fails")]
+fn fail_the_call() -> Vec<u8> {
+    panic!("the host of the test fails this call")
+}
+
+/// An envelope `done` with `result`.
+fn done(result: Value) -> Vec<u8> {
+    json!({"format": "t3dd.result.v1", "status": "done", "result": result})
+        .to_string()
+        .into_bytes()
 }
 
 impl McpHost for Jobs {
@@ -696,41 +979,45 @@ impl McpHost for Jobs {
             json!({"name": name, "title": name, "effect": "observe", "undo": "none",
                    "input_schema": {"type": "object"}, "result_schema": {"type": "object"}})
         };
-        json!({"commands": [command("bake.run"), command("job.cancel"), command("job.wait"),
-                            command("release.now")]})
+        json!({"commands": [command("bake.hold"), command("bake.run"), command("boom.now"),
+                            command("job.cancel"), command("job.wait"), command("release.now")]})
         .to_string()
         .into_bytes()
     }
 
     fn call(&self, call: &HostCall<'_>) -> Vec<u8> {
-        let done = |result: Value| {
-            json!({"format": "t3dd.result.v1", "status": "done", "result": result})
-                .to_string()
-                .into_bytes()
-        };
         match call.name {
-            "bake.run" => json!({"format": "t3dd.result.v1", "status": "pending",
-                                 "result": null, "job": format!("{}v1", call.args.len())})
-            .to_string()
-            .into_bytes(),
+            "bake.run" => self.start(),
+            "boom.now" => fail_the_call(),
             "job.cancel" => {
-                self.held().cancels.push(call.args.to_owned());
+                self.seen().cancels.push(call.args.to_owned());
                 self.0.1.notify_all();
                 done(json!({"stopped": true}))
             }
             "release.now" => {
-                self.held().released = true;
+                // It waits (bounded) for a call to be held, then releases it: a server that
+                // served the calls one after the other would see none.
+                let mut seen = self.until(|seen| seen.holding > 0);
+                let saw_a_wait = seen.holding > 0;
+                seen.released = true;
                 self.0.1.notify_all();
-                done(json!({}))
+                done(json!({"saw_a_wait": saw_a_wait}))
             }
-            _ => {
-                let held = self.held();
-                let (held, _) = self
-                    .0
-                    .1
-                    .wait_timeout_while(held, HELD_WAIT, |held| !held.released)
-                    .unwrap_or_else(PoisonError::into_inner);
-                done(json!({"released": held.released}))
+            "job.wait" if !waits(call.args) => {
+                done(json!({"released": self.seen().released, "waited": false}))
+            }
+            held => {
+                self.seen().holding += 1;
+                self.0.1.notify_all();
+                let mut seen = self.until(|seen| seen.released);
+                seen.holding -= 1;
+                let released = seen.released;
+                drop(seen);
+                if held == "bake.hold" {
+                    self.start()
+                } else {
+                    done(json!({"released": released, "waited": true}))
+                }
             }
         }
     }
@@ -741,58 +1028,82 @@ fn cancelled_call_cancels_its_job() -> Outcome {
     for served in BOTH {
         let host = Jobs::default();
         let server = McpServer::new(Box::new(host.clone()), McpSettings::default());
-        session(
+        steps(
             served,
             server,
-            &[
-                call_latest(1, "bake.run", json!({})),
-                json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
-                       "params": {"requestId": 1}}),
-                call_latest(2, "release.now", json!({})),
+            vec![
+                Step::Send(call_latest(1, "bake.run", json!({}))),
+                Step::Post(cancel(1)),
+                host.step_until(|seen| !seen.cancels.is_empty()),
             ],
         )?;
-        // `rmcp` serves a notification beside the requests: its cancel may land after the
-        // session.
-        assert_eq!(
-            host.after_a_cancel().cancels,
-            [r#"{"id":"2v1"}"#],
-            "{served:?}"
-        );
+        assert_eq!(host.seen().cancels, [r#"{"id":"1v1"}"#], "{served:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_cancel_during_the_call_cancels_the_job_it_launched() -> Outcome {
+    for served in BOTH {
+        let host = Jobs::default();
+        let server = McpServer::new(Box::new(host.clone()), McpSettings::default());
+        steps(
+            served,
+            server,
+            vec![
+                Step::Post(call_latest(1, "bake.hold", json!({}))),
+                host.step_until(|seen| seen.holding > 0),
+                Step::Post(cancel(1)),
+                Step::Send(call_latest(2, "release.now", json!({}))),
+                host.step_until(|seen| !seen.cancels.is_empty()),
+            ],
+        )?;
+        assert_eq!(host.seen().cancels, [r#"{"id":"1v1"}"#], "{served:?}");
     }
     Ok(())
 }
 
 #[test]
 fn followed_jobs_are_bounded() -> Outcome {
+    // The count of forgotten jobs, read on the plan B.
     let host = Jobs::default();
     let mut server = McpServer::new(
         Box::new(host.clone()),
         McpSettings::default().with_followed_jobs(2)?,
     );
-    let cancel = |id: u64| {
-        json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
-               "params": {"requestId": id}})
-    };
-    let input = input_of(&[
-        call_latest(1, "bake.run", json!({})),
-        call_latest(2, "bake.run", json!({})),
-        call_latest(3, "bake.run", json!({})),
-        cancel(1),
-        cancel(3),
-    ]);
+    for id in 1..=3 {
+        plan_b_exchange(&mut server, &call_latest(id, "bake.run", json!({})))?;
+    }
+    let input = input_of(&[cancel(1), cancel(3)]);
     let mut output = Vec::new();
     serve_lines(&mut server, &mut input.as_slice(), &mut output)?;
-    // The first job was forgotten for the third, never cancelled: only the third is.
     assert_eq!(server.forgotten_jobs(), 1);
-    assert_eq!(host.held().cancels.len(), 1);
+    // The first job was forgotten for the third, never cancelled: only the third is.
+    assert_eq!(host.seen().cancels, [r#"{"id":"3v1"}"#]);
+    for served in BOTH {
+        let host = Jobs::default();
+        let server = McpServer::new(
+            Box::new(host.clone()),
+            McpSettings::default().with_followed_jobs(2)?,
+        );
+        let mut script: Vec<Step> = (1..=3)
+            .map(|id| Step::Send(call_latest(id, "bake.run", json!({}))))
+            .collect();
+        script.extend([
+            Step::Post(cancel(1)),
+            Step::Post(cancel(3)),
+            host.step_until(|seen| !seen.cancels.is_empty()),
+        ]);
+        steps(served, server, script)?;
+        assert_eq!(host.seen().cancels, [r#"{"id":"3v1"}"#], "{served:?}");
+    }
     Ok(())
 }
 
 #[test]
 fn another_request_served_during_a_job_wait() -> Outcome {
     for served in BOTH {
-        let host = Jobs::default();
-        let server = McpServer::new(Box::new(host.clone()), McpSettings::default());
+        let server = McpServer::new(Box::new(Jobs::default()), McpSettings::default());
         let answers = session_unwaited(
             served,
             server,
@@ -801,12 +1112,148 @@ fn another_request_served_during_a_job_wait() -> Outcome {
                 call_latest(2, "release.now", json!({})),
             ],
         )?;
-        let ids: Vec<&Value> = answers.iter().map(|answer| &answer["id"]).collect();
-        assert_eq!(ids, [&json!(2), &json!(1)], "{served:?}: {answers:?}");
+        let result = |id| -> Result<Value, Box<dyn std::error::Error>> {
+            Ok(answer_to(&answers, &json!(id))?["result"]["structuredContent"]["result"].clone())
+        };
+        assert_eq!(result(2)?["saw_a_wait"], true, "{served:?}: {answers:?}");
+        assert_eq!(result(1)?["released"], true, "{served:?}: {answers:?}");
+    }
+    Ok(())
+}
+
+/// A step that releases the held calls of `host`, as `release.now` does, from the test.
+fn release(host: &Jobs) -> Step {
+    let host = host.clone();
+    Step::Do(Box::new(move || {
+        host.seen().released = true;
+        host.0.1.notify_all();
+    }))
+}
+
+#[test]
+fn past_the_concurrent_calls_a_wait_does_not_wait() -> Outcome {
+    // One place: the first wait holds it; the second, at any depth, is served at once with a
+    // wait of 0, while the first still waits.
+    for served in BOTH {
+        let host = Jobs::default();
+        let server = McpServer::new(
+            Box::new(host.clone()),
+            McpSettings::default().with_concurrent_calls(1)?,
+        );
+        let lines = steps(
+            served,
+            server,
+            vec![
+                Step::Post(call_latest(
+                    1,
+                    "job.wait",
+                    json!({"id": "1v1", "wait_ms": 60_000}),
+                )),
+                host.step_until(|seen| seen.holding > 0),
+                Step::Send(call_latest(
+                    2,
+                    "job.wait",
+                    json!({"args": {"id": "1v1", "wait_ms": 60_000}}),
+                )),
+                release(&host),
+            ],
+        )?;
+        let second = answer_to(&lines[2], &json!(2))?;
         assert_eq!(
-            answers[1]["result"]["structuredContent"]["result"]["released"], true,
+            second["result"]["structuredContent"]["result"],
+            json!({"released": false, "waited": false}),
+            "{served:?}: {second}"
+        );
+        assert_eq!(host.seen().holding, 0, "{served:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn repeated_cancels_of_a_wait_leave_nothing_behind() -> Outcome {
+    for served in BOTH {
+        let host = Jobs::default();
+        let server = McpServer::new(Box::new(host.clone()), McpSettings::default());
+        let lines = steps(
+            served,
+            server,
+            vec![
+                Step::Post(call_latest(
+                    1,
+                    "job.wait",
+                    json!({"id": "1v1", "wait_ms": 60_000}),
+                )),
+                host.step_until(|seen| seen.holding > 0),
+                Step::Post(cancel(1)),
+                Step::Post(cancel(1)),
+                Step::Post(cancel(1)),
+                Step::Send(call_latest(2, "release.now", json!({}))),
+                host.step_until(|seen| seen.holding == 0),
+                // The cancelled wait is over: a later request that reuses its identifier is
+                // answered.
+                Step::Send(call_latest(3, "bake.run", json!({}))),
+                Step::Send(call_latest(1, "bake.run", json!({}))),
+            ],
+        )?;
+        let reused = answer_to(&lines[8], &json!(1))?;
+        assert_eq!(
+            reused["result"]["structuredContent"]["status"], "pending",
+            "{served:?}: {reused}"
+        );
+        // The cancelled wait was never answered.
+        assert!(
+            lines
+                .iter()
+                .flatten()
+                .filter(|line| line["id"] == 1)
+                .all(|line| line["result"]["structuredContent"]["status"] == "pending"),
             "{served:?}"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_panic_of_the_host_answers_an_error() -> Outcome {
+    for served in BOTH {
+        let server = McpServer::new(Box::new(Jobs::default()), McpSettings::default());
+        let lines = steps(
+            served,
+            server,
+            vec![
+                Step::Send(call_latest(1, "boom.now", json!({}))),
+                Step::Send(call_latest(2, "bake.run", json!({}))),
+            ],
+        )?;
+        let failed = answer_of(&lines[0])?;
+        assert_eq!(failed["error"]["code"], -32603, "{served:?}: {failed}");
+        // The server goes on.
+        let next = answer_of(&lines[1])?;
+        assert_eq!(
+            next["result"]["structuredContent"]["job"], "1v1",
+            "{served:?}: {next}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_reused_identifier_cancels_its_latest_job() -> Outcome {
+    for served in BOTH {
+        let host = Jobs::default();
+        let server = McpServer::new(Box::new(host.clone()), McpSettings::default());
+        steps(
+            served,
+            server,
+            vec![
+                Step::Send(call_latest(1, "bake.run", json!({}))),
+                // The first call is answered: a client may take its identifier again.
+                Step::Send(call_latest(1, "bake.run", json!({}))),
+                Step::Post(cancel(1)),
+                host.step_until(|seen| !seen.cancels.is_empty()),
+            ],
+        )?;
+        assert_eq!(host.seen().cancels, [r#"{"id":"2v1"}"#], "{served:?}");
     }
     Ok(())
 }

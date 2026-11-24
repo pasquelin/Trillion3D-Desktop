@@ -24,6 +24,7 @@ public-deps = ["t3dd_command"]
 [dependencies]
 t3dd_command = { path = "../t3dd_command" }
 t3dd_profiling = { path = "../t3dd_profiling" }
+serde = { workspace = true }
 serde_json = { workspace = true }
 rmcp = { workspace = true }
 tokio = { workspace = true }

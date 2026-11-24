@@ -39,12 +39,6 @@ pub struct HostCall<'a> {
     pub name: &'a str,
     /// The arguments: a JSON object, as text.
     pub args: &'a str,
-    /// An essay without effect: the answer is a plan.
-    pub dry_run: bool,
-    /// How long the caller waits for its result, at most, in milliseconds.
-    pub wait_ms: u32,
-    /// The key of request: calling again with it gives the result already obtained.
-    pub request_key: Option<&'a str>,
     /// The context of trace the client sent (`traceparent`, `tracestate`).
     pub trace: Option<&'a TraceContext>,
 }
@@ -55,9 +49,6 @@ impl<'a> HostCall<'a> {
         Self {
             name,
             args,
-            dry_run: false,
-            wait_ms: 0,
-            request_key: None,
             trace: None,
         }
     }
@@ -66,10 +57,33 @@ impl<'a> HostCall<'a> {
 /// The length of a `traceparent` of version `00` (W3C Trace Context, level 1, §3.2):
 /// `00-<32 hex>-<16 hex>-<2 hex>`.
 const TRACEPARENT_LEN: usize = 55;
-/// The longest `tracestate` kept: 32 members of at most 256 characters, as the
-/// recommendation allows (W3C Trace Context, level 1, §3.3.1.5), bounded at 512 characters a
-/// propagator should keep at least.
+/// The longest `tracestate` kept: 512 characters, the length the recommendation asks a
+/// propagator to keep at least (W3C Trace Context, level 1, §3.3.1.5). A longer one keeps its
+/// first whole members that fit, as the recommendation advises, never a member cut.
 const TRACESTATE_MAX_LEN: usize = 512;
+
+/// The first whole members of `state` (separated by `,`) that fit in [`TRACESTATE_MAX_LEN`].
+fn members_that_fit(state: &str) -> Option<String> {
+    if state.len() <= TRACESTATE_MAX_LEN {
+        return Some(state.to_owned());
+    }
+    let mut kept = String::new();
+    for member in state
+        .split(',')
+        .map(str::trim)
+        .filter(|member| !member.is_empty())
+    {
+        let room = if kept.is_empty() { 0 } else { 1 };
+        if kept.len() + room + member.len() > TRACESTATE_MAX_LEN {
+            break;
+        }
+        if room == 1 {
+            kept.push(',');
+        }
+        kept.push_str(member);
+    }
+    (!kept.is_empty()).then_some(kept)
+}
 
 /// The context of trace of a call (`_meta.traceparent`, `_meta.tracestate`), as W3C Trace
 /// Context writes it: copied into the zone of profiling of the call, and handed to the host.
@@ -82,7 +96,8 @@ pub struct TraceContext {
 impl TraceContext {
     /// The context of `traceparent` and `tracestate`, when `traceparent` is well formed (a
     /// version `00`, a trace and a parent not all zeros, lower-case hexadecimal). A malformed
-    /// one is ignored, as the recommendation asks; a `tracestate` too long is dropped.
+    /// one is ignored, as the recommendation asks; a `tracestate` too long keeps its first whole
+    /// members.
     pub fn parse(traceparent: &str, tracestate: Option<&str>) -> Option<Self> {
         let bytes = traceparent.as_bytes();
         if bytes.len() != TRACEPARENT_LEN || !traceparent.starts_with("00-") {
@@ -101,8 +116,8 @@ impl TraceContext {
         Some(Self {
             traceparent: traceparent.to_owned(),
             tracestate: tracestate
-                .filter(|state| state.len() <= TRACESTATE_MAX_LEN && state.is_ascii())
-                .map(str::to_owned),
+                .filter(|state| state.is_ascii())
+                .and_then(members_that_fit),
         })
     }
 
@@ -141,10 +156,21 @@ mod tests {
         ] {
             assert_eq!(TraceContext::parse(bad, None), None, "{bad}");
         }
+        // One member longer than the bound: nothing whole fits.
         let long = "a".repeat(TRACESTATE_MAX_LEN + 1);
         assert_eq!(
             TraceContext::parse(GOOD, Some(&long)).and_then(|c| c.tracestate().map(str::len)),
             None
         );
+        // Members of 100 characters: the first five whole ones are kept, never a part of one.
+        let member = |rank: usize| format!("m{rank}={}", "v".repeat(96));
+        let many: Vec<String> = (0..8).map(member).collect();
+        let kept = TraceContext::parse(GOOD, Some(&many.join(",")));
+        let kept = kept
+            .as_ref()
+            .and_then(TraceContext::tracestate)
+            .unwrap_or_default();
+        assert!(kept.len() <= TRACESTATE_MAX_LEN);
+        assert_eq!(kept, many[..5].join(","));
     }
 }

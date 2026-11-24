@@ -15,11 +15,26 @@ pub const LIST_TTL_MS_MAX: u64 = 86_400_000;
 pub const FOLLOWED_JOBS_MIN: u32 = 1;
 /// The most jobs a connection follows (`mcp.followed_jobs`).
 pub const FOLLOWED_JOBS_MAX: u32 = 4_096;
-/// The jobs a connection follows by default (`mcp.followed_jobs`, amendment 26 of
+/// The jobs a connection follows by default (`mcp.followed_jobs`, amendments 26 and 28 of
 /// docs/design/commandes.md): the calls that launched a job, which a `notifications/cancelled`
-/// cancels, and the `job.wait` served out of the reading loop, each at most this many. One
-/// more forgets the oldest followed job, without cancelling it, and counts it.
+/// cancels. One more forgets the oldest followed job, without cancelling it, and counts it.
 pub const DEFAULT_FOLLOWED_JOBS: u32 = 64;
+/// The fewest calls of tools served at once (`mcp.concurrent_calls`).
+pub const CONCURRENT_CALLS_MIN: u32 = 1;
+/// The most calls of tools served at once (`mcp.concurrent_calls`).
+pub const CONCURRENT_CALLS_MAX: u32 = 256;
+/// The calls of tools served at once by default (`mcp.concurrent_calls`, amendment 28): every
+/// `tools/call` is served out of the reading loop, by a small group of threads; past this
+/// many, a call that waits is served with no wait and any other call waits for its place.
+pub const DEFAULT_CONCURRENT_CALLS: u32 = 16;
+/// The shortest bound of a message (`mcp.max_message_bytes`): 64 KiB.
+pub const MAX_MESSAGE_BYTES_MIN: u64 = 64 * 1024;
+/// The longest bound of a message (`mcp.max_message_bytes`): 1 GiB.
+pub const MAX_MESSAGE_BYTES_MAX: u64 = 1024 * 1024 * 1024;
+/// The longest message read by default (`mcp.max_message_bytes`, amendment 28): that of
+/// `link.max_message_bytes`, 64 MiB; a longer line or body is refused (`-32600`) without being
+/// read whole.
+pub const DEFAULT_MAX_MESSAGE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Which tools `tools/list` gives (`mcp.exposure`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +87,8 @@ pub struct McpSettings {
     list_ttl_ms: u64,
     text_mirror: TextMirror,
     followed_jobs: u32,
+    concurrent_calls: u32,
+    max_message_bytes: u64,
 }
 
 /// The classes a connection of MCP is granted by default (`mcp.grants`): `observe` only. A
@@ -126,6 +143,8 @@ impl Default for McpSettings {
             list_ttl_ms: DEFAULT_LIST_TTL_MS,
             text_mirror: TextMirror::Json,
             followed_jobs: DEFAULT_FOLLOWED_JOBS,
+            concurrent_calls: DEFAULT_CONCURRENT_CALLS,
+            max_message_bytes: DEFAULT_MAX_MESSAGE_BYTES,
         }
     }
 }
@@ -216,6 +235,37 @@ impl McpSettings {
         self.followed_jobs
     }
 
+    /// `mcp.concurrent_calls`, refused out of [`CONCURRENT_CALLS_MIN`]..=[`CONCURRENT_CALLS_MAX`].
+    pub fn with_concurrent_calls(mut self, calls: u32) -> Result<Self, OutOfBounds> {
+        self.concurrent_calls = within(
+            calls,
+            CONCURRENT_CALLS_MIN..=CONCURRENT_CALLS_MAX,
+            "mcp.concurrent_calls",
+        )?;
+        Ok(self)
+    }
+
+    /// `mcp.concurrent_calls`.
+    pub fn concurrent_calls(&self) -> u32 {
+        self.concurrent_calls
+    }
+
+    /// `mcp.max_message_bytes`, refused out of
+    /// [`MAX_MESSAGE_BYTES_MIN`]..=[`MAX_MESSAGE_BYTES_MAX`].
+    pub fn with_max_message_bytes(mut self, bytes: u64) -> Result<Self, OutOfBounds> {
+        self.max_message_bytes = within(
+            bytes,
+            MAX_MESSAGE_BYTES_MIN..=MAX_MESSAGE_BYTES_MAX,
+            "mcp.max_message_bytes",
+        )?;
+        Ok(self)
+    }
+
+    /// `mcp.max_message_bytes`.
+    pub fn max_message_bytes(&self) -> u64 {
+        self.max_message_bytes
+    }
+
     /// `mcp.text_mirror`.
     pub fn with_text_mirror(mut self, mirror: TextMirror) -> Self {
         self.text_mirror = mirror;
@@ -298,6 +348,27 @@ mod tests {
                 .is_err()
         );
         assert_eq!(settings.followed_jobs(), DEFAULT_FOLLOWED_JOBS);
+        assert!(settings.clone().with_concurrent_calls(0).is_err());
+        assert!(
+            settings
+                .clone()
+                .with_concurrent_calls(CONCURRENT_CALLS_MAX + 1)
+                .is_err()
+        );
+        assert!(
+            settings
+                .clone()
+                .with_max_message_bytes(MAX_MESSAGE_BYTES_MIN - 1)
+                .is_err()
+        );
+        assert!(
+            settings
+                .clone()
+                .with_max_message_bytes(MAX_MESSAGE_BYTES_MAX + 1)
+                .is_err()
+        );
+        assert_eq!(settings.concurrent_calls(), DEFAULT_CONCURRENT_CALLS);
+        assert_eq!(settings.max_message_bytes(), DEFAULT_MAX_MESSAGE_BYTES);
         assert_eq!(
             settings
                 .with_list_page_size(LIST_PAGE_SIZE_MAX)
