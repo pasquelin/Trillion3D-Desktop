@@ -13,6 +13,7 @@ use super::worker::run_inline;
 use super::{ParticipantIndex, Shared, TaskError};
 use crate::fixed::{PooledTask, TaskKind, TaskPayload, TaskTraits};
 use crate::queue::Band;
+use crate::timer::{TimerHandle, TimerSpec};
 
 /// The rank of a node in the order of its graph, stable while its spec does not change
 /// (§3.7); 0 for a task that is not a node.
@@ -85,12 +86,37 @@ impl<'t> TaskContext<'t> {
 
     /// Publishes the progress of the job in steps this task is a step of (§3.13): a ratio from
     /// 0 to 1 and the name of its stage, read by `JobSpawner::job_state`. Outside a job, it
-    /// does nothing. Two relaxed writes, never a wait.
+    /// does nothing. A relaxed write and the stage written; a reader holds it for one copy.
     #[inline]
     pub fn publish_progress(&self, ratio: f32, stage: &'static str) {
         if let Some(place) = self.job {
             self.shared.jobs.publish_progress(place, ratio, stage);
         }
+    }
+
+    /// Arms a timer from a task, as `Scheduler::arm_timer` does. The task of a timer that
+    /// arms again from the keeper of time wakes nobody (amendment 24 point 3).
+    ///
+    /// # Errors
+    ///
+    /// `task.timer_table_full`, `task.timer_period_invalid`, `task.stopping`.
+    pub fn arm_timer(&self, spec: TimerSpec) -> Result<TimerHandle, TaskError> {
+        crate::timer::arm_timer(self.shared, spec, Some(self.participant))
+    }
+
+    /// Disarms a timer from a task, as `Scheduler::disarm_timer` does: whether it was armed.
+    pub fn disarm_timer(&self, timer: TimerHandle) -> bool {
+        crate::timer::disarm_timer(self.shared, timer, Some(self.participant))
+    }
+
+    /// Changes the period of a timer from a task, as `Scheduler::retime_timer` does.
+    pub fn retime_timer(&self, timer: TimerHandle, period: NanoDuration) -> bool {
+        crate::timer::retime_timer(self.shared, timer, period, Some(self.participant))
+    }
+
+    /// Sets the deadline of `wake_service_at` from a task, as the scheduler's does.
+    pub fn wake_service_at(&self, at: Nanos, kind: &'static TaskKind, payload: TaskPayload) {
+        crate::timer::set_service_deadline(self.shared, at, kind, payload, Some(self.participant));
     }
 
     /// Posts a child of the node this task runs for (§3.7, nesting): counted in the node,

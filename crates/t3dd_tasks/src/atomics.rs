@@ -4,6 +4,39 @@
 
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 
+/// The bits of the phase in the word of a place moved by phases (a job, a timer): the
+/// generation above, the phase below.
+pub(crate) const PHASE_BITS: u32 = 3;
+/// The mask of the phase.
+const PHASE_MASK: u64 = (1 << PHASE_BITS) - 1;
+
+/// The word of generation `generation` in `phase`.
+#[inline]
+pub(crate) const fn word(generation: u64, phase: u64) -> u64 {
+    (generation << PHASE_BITS) | phase
+}
+
+/// The generation of `word`.
+#[inline]
+pub(crate) const fn generation_of(word: u64) -> u64 {
+    word >> PHASE_BITS
+}
+
+/// The phase of `word`.
+#[inline]
+pub(crate) const fn phase_of(word: u64) -> u64 {
+    word & PHASE_MASK
+}
+
+/// The model checker of a protocol: two switches where a thread could have gone on by
+/// default, `LOOM_MAX_PREEMPTIONS` up to three.
+#[cfg(test)]
+pub(crate) fn checker() -> loom::model::Builder {
+    let mut model = loom::model::Builder::new();
+    model.preemption_bound = Some(model.preemption_bound.map_or(2, |asked| asked.min(3)));
+    model
+}
+
 /// An atomic word holding a `T`.
 pub(crate) trait AtomicWord<T>: Send + Sync {
     /// A word holding `value`.

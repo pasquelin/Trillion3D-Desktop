@@ -27,14 +27,38 @@ fn counter(scheduler: &Scheduler, counter: Counter) -> u64 {
 /// Milliseconds in nanoseconds.
 const MS: u64 = 1_000_000;
 
+/// Waits until the workers sleep and stay asleep: the sleeps and wakes counted do not move
+/// for 50 ms.
+fn settled(scheduler: &Scheduler) -> bool {
+    let read = || {
+        (
+            counter(scheduler, Counter::Sleeps),
+            counter(scheduler, Counter::WakesReceived),
+        )
+    };
+    let mut seen = read();
+    until(|| {
+        std::thread::sleep(Duration::from_millis(50));
+        let now = read();
+        core::mem::replace(&mut seen, now) == now
+    })
+}
+
 #[test]
 fn no_timer_costs_no_wake() {
     within(|| {
         let scheduler = Scheduler::start(&workers(2, 2), &one_level(4))?;
-        std::thread::sleep(Duration::from_millis(100));
+        assert!(settled(&scheduler));
         let before = counter(&scheduler, Counter::WakesReceived);
+        let sleeps = counter(&scheduler, Counter::Sleeps);
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(counter(&scheduler, Counter::WakesReceived), before);
+        // A worker that woke by itself counts no wake received, but a sleep more.
+        assert_eq!(
+            counter(&scheduler, Counter::Sleeps),
+            sleeps,
+            "a worker woke"
+        );
         assert_eq!(scheduler.status().timers.armed, 0);
         assert!(scheduler.timer_list().is_empty());
         Ok::<(), TaskError>(())
@@ -43,7 +67,7 @@ fn no_timer_costs_no_wake() {
 }
 
 /// The clock of the scheduler of each test (each clock has its origin), by test.
-static CLOCKS: [Mutex<Option<MonotonicClock>>; 2] = [const { Mutex::new(None) }; 2];
+static CLOCKS: [Mutex<Option<MonotonicClock>>; 3] = [const { Mutex::new(None) }; 3];
 
 /// The clock of test `at`, now.
 fn now_of(at: usize) -> u64 {
@@ -60,7 +84,7 @@ fn keep_clock(at: usize, scheduler: &Scheduler) -> MonotonicClock {
     clock
 }
 
-/// What a timer saw when it left: its number, the instant, and the round's order.
+/// What a timer saw when it left: its number and the instant.
 static LEFT: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
 
 fn note_left(_ctx: &TaskContext<'_>, payload: TaskPayload) {
@@ -149,7 +173,7 @@ fn timers_coalesce_within_tolerance() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// The instants a one-shot timer left at, and its due.
+/// The instants a one-shot timer left at.
 static ONE_SHOT: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
 fn one_shot(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
@@ -354,18 +378,16 @@ fn wake_service_at_goes_through_the_table() {
             &DEADLINE_KIND,
             TaskPayload([1, 0, 0, 0]),
         );
-        let listed = scheduler.timer_list();
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].task, "test.deadline");
+        // Its case is not a timer armed: neither listed nor counted (amendment 24 point 7).
+        assert!(scheduler.timer_list().is_empty());
+        assert_eq!(scheduler.status().timers.armed, 0);
         // A newer setting replaces it: only the last one runs.
         scheduler.wake_service_at(
             Nanos(now + 20 * MS),
             &DEADLINE_KIND,
             TaskPayload([10, 0, 0, 0]),
         );
-        assert_eq!(scheduler.timer_list().len(), 1);
         assert!(until(|| DEADLINE_RAN.load(Ordering::Acquire) == 10));
-        assert!(until(|| scheduler.timer_list().is_empty()));
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(
             DEADLINE_RAN.load(Ordering::Acquire),
@@ -374,12 +396,12 @@ fn wake_service_at_goes_through_the_table() {
         );
         // Cleared, it never runs.
         scheduler.wake_service_at(
-            Nanos(scheduler.clock().now().0 + 30 * MS),
+            Nanos(scheduler.clock().now().0 + 300 * MS),
             &DEADLINE_KIND,
             TaskPayload([100, 0, 0, 0]),
         );
         scheduler.clear_service_deadline();
-        std::thread::sleep(Duration::from_millis(80));
+        std::thread::sleep(Duration::from_millis(400));
         assert_eq!(
             DEADLINE_RAN.load(Ordering::Acquire),
             10,
@@ -413,11 +435,189 @@ fn the_table_of_the_timers_refuses_when_full() {
             scheduler.arm_timer(spec).map(drop),
             Err(TaskError::TimerTableFull)
         );
-        // The case of `wake_service_at` is its own: still free.
+        // The case of `wake_service_at` is its own: still free, and never listed.
         scheduler.wake_service_at(far, &PERIODIC_KIND, TaskPayload::default());
-        assert_eq!(scheduler.timer_list().len(), 3);
+        assert_eq!(scheduler.timer_list().len(), 2);
+        assert_eq!(scheduler.status().timers.armed, 2);
         assert!(scheduler.disarm_timer(first));
         scheduler.arm_timer(spec)?;
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+static SHORT: AtomicU64 = AtomicU64::new(0);
+
+fn short(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    SHORT.fetch_add(1, Ordering::AcqRel);
+}
+
+static SHORT_KIND: TaskKind = TaskKind {
+    name: "test.short",
+    run: short,
+};
+
+/// A timer of 10 ms disarmed after it left a few times leaves no more; the last timer
+/// disarmed, no worker wakes again (amendment 24 point 3).
+#[test]
+fn a_disarmed_timer_of_10_ms_leaves_no_more_and_costs_no_wake() {
+    within(|| {
+        let scheduler = Scheduler::start(&workers(1, 2), &one_level(4))?;
+        let now = scheduler.clock().now().0;
+        let handle = scheduler.arm_timer(TimerSpec {
+            name: "test.short",
+            module: ModuleName("test"),
+            kind: &SHORT_KIND,
+            payload: TaskPayload::default(),
+            first_due: Nanos(now + 10 * MS),
+            period: Some(NanoDuration(10 * MS)),
+            tolerance_ns: Some(0),
+        })?;
+        assert!(until(|| SHORT.load(Ordering::Acquire) >= 3));
+        assert!(scheduler.disarm_timer(handle));
+        let disarmed = SHORT.load(Ordering::Acquire);
+        assert!(settled(&scheduler));
+        let sleeps = counter(&scheduler, Counter::Sleeps);
+        // Ten periods.
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            SHORT.load(Ordering::Acquire) <= disarmed + 1,
+            "a disarmed timer left"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(
+            counter(&scheduler, Counter::Sleeps),
+            sleeps,
+            "a worker woke with no timer armed"
+        );
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// The rounds of the timer that arms itself again.
+static AGAIN: AtomicU64 = AtomicU64::new(0);
+
+/// A timer of one due that arms itself again from its task, 20 ms later, by its context.
+fn again(ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    AGAIN.fetch_add(1, Ordering::AcqRel);
+    let _armed = ctx.arm_timer(TimerSpec {
+        name: "test.again",
+        module: ModuleName("test"),
+        kind: &AGAIN_KIND,
+        payload: TaskPayload::default(),
+        first_due: Nanos(now_of(2) + COUNTED_PERIOD),
+        period: None,
+        tolerance_ns: Some(0),
+    });
+}
+
+static AGAIN_KIND: TaskKind = TaskKind {
+    name: "test.again",
+    run: again,
+};
+
+/// A timer whose task arms it again from the keeper of time costs one wake per period too
+/// (amendment 24 point 3): its pose goes through the context of the task.
+#[test]
+fn a_timer_armed_again_by_its_task_wakes_once_per_period() {
+    within(|| {
+        let scheduler = Scheduler::start(&workers(1, 2), &one_level(6))?;
+        let clock = keep_clock(2, &scheduler);
+        assert!(settled(&scheduler));
+        let sleeps = counter(&scheduler, Counter::Sleeps);
+        let wakes = counter(&scheduler, Counter::WakesReceived);
+        scheduler.arm_timer(TimerSpec {
+            name: "test.again",
+            module: ModuleName("test"),
+            kind: &AGAIN_KIND,
+            payload: TaskPayload::default(),
+            first_due: Nanos(clock.now().0 + COUNTED_PERIOD),
+            period: None,
+            tolerance_ns: Some(0),
+        })?;
+        std::thread::sleep(COUNTED_FOR);
+        let rounds = AGAIN.load(Ordering::Acquire);
+        let sleeps = counter(&scheduler, Counter::Sleeps) - sleeps;
+        let wakes = counter(&scheduler, Counter::WakesReceived) - wakes;
+        let margin = rounds / 10 + 2;
+        assert!(rounds > 0, "the timer never left");
+        assert!(
+            sleeps <= rounds + margin && wakes <= margin,
+            "{sleeps} sleeps and {wakes} wakes received for {rounds} periods"
+        );
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+static PHASED: AtomicU64 = AtomicU64::new(0);
+
+fn phased(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    PHASED.fetch_add(1, Ordering::AcqRel);
+}
+
+static PHASED_KIND: TaskKind = TaskKind {
+    name: "test.phased",
+    run: phased,
+};
+
+/// A periodic timer keeps its phase (amendment 21 point 12): over a second, its departures
+/// plus the periods it skipped are the periods passed, within one — a lateness never adds up
+/// from one period to the next.
+#[test]
+fn a_periodic_timer_keeps_its_phase_over_a_second() {
+    within(|| {
+        let scheduler = Scheduler::start(&workers(1, 2), &one_level(4))?;
+        let period = 10 * MS;
+        let first = scheduler.clock().now().0 + period;
+        let handle = scheduler.arm_timer(TimerSpec {
+            name: "test.phased",
+            module: ModuleName("test"),
+            kind: &PHASED_KIND,
+            payload: TaskPayload::default(),
+            first_due: Nanos(first),
+            period: Some(NanoDuration(period)),
+            tolerance_ns: Some(0),
+        })?;
+        std::thread::sleep(Duration::from_millis(1_000));
+        assert!(scheduler.disarm_timer(handle));
+        let ended = scheduler.clock().now().0;
+        let left = PHASED.load(Ordering::Acquire) + scheduler.status().timers.skipped_periods;
+        let passed = (ended - first) / period + 1;
+        assert!(
+            left + 1 >= passed && left <= passed + 1,
+            "{left} departures and skipped periods for {passed} periods passed"
+        );
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A period of zero is refused (amendment 24 point 6).
+#[test]
+fn a_period_of_zero_is_refused() {
+    within(|| {
+        let scheduler = Scheduler::start(&workers(1, 1), &one_level(4))?;
+        let spec = TimerSpec {
+            name: "test.zero",
+            module: ModuleName("test"),
+            kind: &PHASED_KIND,
+            payload: TaskPayload::default(),
+            first_due: Nanos(scheduler.clock().now().0 + 60_000 * MS),
+            period: Some(NanoDuration(0)),
+            tolerance_ns: None,
+        };
+        assert_eq!(
+            scheduler.arm_timer(spec).map(drop),
+            Err(TaskError::TimerPeriodInvalid)
+        );
+        let handle = scheduler.arm_timer(TimerSpec {
+            period: Some(NanoDuration(60_000 * MS)),
+            ..spec
+        })?;
+        assert!(!scheduler.retime_timer(handle, NanoDuration(0)));
+        assert_eq!(scheduler.timer_list().len(), 1);
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));

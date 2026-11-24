@@ -277,9 +277,10 @@ pub(crate) fn stop_searching(shared: &Shared, family: Family, place: usize, why:
             wake_one(shared, family, place);
         }
         // No work left, but a deadline nobody keeps: the last searcher of service that
-        // leaves wakes a worker of service asleep, which keeps it (amendment 10 point 3). A
-        // keeper in place keeps it already: no wake.
-        (StopSearch::Leaving, SleeperWork::Nothing)
+        // leaves — or an attached participant that sleeps without keeping time — wakes a
+        // worker of service asleep, which keeps it (amendment 10 point 3, amendment 24 point
+        // 3). A keeper in place keeps it already: no wake.
+        (StopSearch::Leaving | StopSearch::Sleeping { attached: true }, SleeperWork::Nothing)
             if family == Family::Service
                 && shared.sleep.deadline().is_some()
                 && !shared.sleep.has_keeper()
@@ -308,16 +309,20 @@ pub(crate) fn keeper_leaves(shared: &Shared, place: usize) {
     }
 }
 
-/// A keeper of time that gave the role back when it woke, and takes work instead of sleeping
-/// again, hands the role over (amendment 22 point 1): the role given back, and the deadline it
-/// may have posed without a wake, then a barrier, then the looks at the deadline and at the
-/// keeper; a deadline left that nobody keeps goes to a worker of service asleep. A worker
-/// going to sleep orders its bit before its look at the deadline the same way: one of the two
-/// sees the other. Called only by one not counted as searching: counted, the chain of wakes
-/// sees to it (amendment 10 point 3).
-pub(crate) fn hand_over_time(shared: &Shared, place: usize) {
+/// A keeper of time that gave the role back when it woke, and takes work or joins a measure
+/// instead of sleeping again, hands the role over (amendment 22 point 1, amendment 24 point 3):
+/// the role given back, and the deadline it may have posed without a wake, then a barrier,
+/// then the looks at the deadline, at the keeper and at the searchers; a deadline left that
+/// nobody keeps, and that no other worker of service searching will see when it sleeps or
+/// pass on by the rule, goes to a worker of service asleep. A worker going to sleep orders its
+/// bit before its look at the deadline the same way: one of the two sees the other. `counted`:
+/// the caller counts among the searchers itself.
+pub(crate) fn hand_over_time(shared: &Shared, place: usize, counted: bool) {
     fence(Ordering::SeqCst);
-    if shared.sleep.deadline().is_some() && !shared.sleep.has_keeper() {
+    if shared.sleep.deadline().is_some()
+        && !shared.sleep.has_keeper()
+        && shared.sleep.searching(Family::Service) <= u32::from(counted)
+    {
         wake_worker(shared, Family::Service, place);
     }
 }
@@ -427,6 +432,7 @@ impl Sleep {
         shared: &Shared,
         at: Option<(Nanos, &'static TaskKind, TaskPayload)>,
     ) {
+        let cleared = at.is_none();
         shared.sleep.store_deadline(at);
         // The deadline written, then the look at the keeper (amendment 11 point 5): facing a
         // keeper that leaves — the role given back, a barrier, the look at the deadline —
@@ -434,6 +440,9 @@ impl Sleep {
         // left to nobody. The barrier also orders the write before the look at the sleepers.
         fence(Ordering::SeqCst);
         match shared.sleep.keeper.load(Ordering::Acquire) {
+            // A deadline cleared has nobody to keep it: the keeper alone is told (amendment
+            // 24 point 3).
+            0 if cleared => {}
             0 => {
                 wake_one(shared, Family::Service, 0);
             }
@@ -442,19 +451,32 @@ impl Sleep {
     }
 
     /// Sets the deadline as `set_deadline` does, posed by participant `poser`: when it is the
-    /// worker of service running what was due as the keeper of time, it is stored and nobody
-    /// is woken — that worker sees it when it sleeps again, or hands the role over if it takes
-    /// work instead (amendment 22 point 1).
+    /// worker of service running what was due as the keeper of time, no sleeper is woken —
+    /// that worker sees it when it sleeps again, or hands the role over if it takes work
+    /// instead (amendment 22 point 1). Only the wake of a sleeper is skipped (amendment 24
+    /// point 2): after a barrier, a keeper in place, another worker, is woken when the
+    /// deadline posed comes before the one in place, which it sleeps until.
     pub(crate) fn set_deadline_from(
         shared: &Shared,
         at: Option<(Nanos, &'static TaskKind, TaskPayload)>,
         poser: usize,
     ) {
-        let returning = shared.sleep.returning_keeper.load(Ordering::Relaxed);
-        if u64::try_from(poser).is_ok_and(|place| place + 1 == returning) {
-            shared.sleep.store_deadline(at);
-        } else {
+        let mark = u64::try_from(poser).map_or(0, |place| place + 1);
+        if mark == 0 || shared.sleep.returning_keeper.load(Ordering::Relaxed) != mark {
             Self::set_deadline(shared, at);
+            return;
+        }
+        let before = shared.sleep.deadline.load(Ordering::Acquire);
+        let nearer = at.is_some_and(|(at, _, _)| at.0 < before);
+        shared.sleep.store_deadline(at);
+        if !nearer {
+            return;
+        }
+        // The deadline written, then the look at the keeper, as `set_deadline` does.
+        fence(Ordering::SeqCst);
+        let keeper = shared.sleep.keeper.load(Ordering::Acquire);
+        if keeper != 0 && keeper != mark {
+            unpark_participant(shared, usize::try_from(keeper - 1).unwrap_or(0));
         }
     }
 
@@ -466,14 +488,19 @@ impl Sleep {
     }
 
     /// Becomes the keeper of time if a deadline is set and there is none: the deadline to
-    /// park until.
+    /// park until. The role taken, a barrier, then the deadline read again (amendment 24 point
+    /// 2): facing a poser — its deadline written, a barrier, the look at the keeper — one of
+    /// the two sees the other, so a nearer deadline posed as it takes the role is either read
+    /// here or told to it.
     pub(crate) fn become_keeper(&self, me: usize) -> Option<Nanos> {
-        let deadline = self.deadline()?;
+        self.deadline()?;
         let mark = u64::try_from(me).ok()? + 1;
         self.keeper
-            .compare_exchange(0, mark, Ordering::AcqRel, Ordering::Acquire)
-            .ok()
-            .map(|_| deadline)
+            .compare_exchange(0, mark, Ordering::SeqCst, Ordering::Acquire)
+            .ok()?;
+        fence(Ordering::SeqCst);
+        // Cleared meanwhile: the keeper parks until told, at the latest a deadline far away.
+        Some(self.deadline().unwrap_or(Nanos(NO_DEADLINE)))
     }
 
     /// Whether a participant keeps time.

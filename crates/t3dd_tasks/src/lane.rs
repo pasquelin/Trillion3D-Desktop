@@ -18,8 +18,8 @@ use crate::atomics::{AtomicWord, Atomics, CountingWord, Hardware};
 use crate::fixed::{TaskKind, TaskPayload};
 use crate::graph::RunTicket;
 use crate::job::post_background;
-use crate::participant::{NodeRank, Shared, TaskContext, TaskError, notify_shelf};
-use crate::queue::{Band, Shelf, TOKEN_GENERATION_MASK, TaskRef, Token};
+use crate::participant::{NodeRank, Shared, TaskContext, TaskError, copy_cell, put_cell};
+use crate::queue::{Band, ParticipantMask, Shelf, TOKEN_GENERATION_MASK, TaskRef, Token};
 
 /// The settings of the lanes (§9, amendment 21 point 15).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -33,6 +33,10 @@ impl Default for LaneConfig {
         Self { max_lanes: 64 }
     }
 }
+
+/// The most cases of the table of the lanes (§9: `task.max_lanes`, 1 to 4 096; a token names
+/// its case on 20 bits).
+pub const MAX_LANES_MOST: u32 = 4_096;
 
 /// What a lane is.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -69,7 +73,8 @@ pub struct LaneReading {
     pub waiting: usize,
     /// Whether its head waits for a prerequisite.
     pub stopped: bool,
-    /// The elements dropped at closes.
+    /// The elements dropped at the closes of the lanes this case of the table held, since
+    /// start: never reset when the case opens again (amendment 24 point 7).
     pub dropped: u64,
 }
 
@@ -105,18 +110,37 @@ const RUNNING_HEAD: u32 = 0;
 /// A lane whose head waits for a prerequisite.
 const STOPPED_HEAD: u32 = 1;
 
+/// The bits of the places in the word of the places, below the generation of the lane.
+const PLACE_BITS: u32 = 32;
+/// The mask of the places.
+const PLACE_MASK: u64 = (1 << PLACE_BITS) - 1;
+
+/// The word of the places of the lane of `generation`, `places` taken (amendment 24 point 4):
+/// the low bits of the generation above, so that a drain or a resume of a lane closed never
+/// takes nor gives back a place of the lane that opened again in its case.
+#[inline]
+const fn places_word(generation: u64, places: u64) -> u64 {
+    ((generation & PLACE_MASK) << PLACE_BITS) | places
+}
+
+/// The places of a word of the places.
+#[inline]
+const fn places_of(word: u64) -> u64 {
+    word & PLACE_MASK
+}
+
 /// One case of the table of the lanes.
 struct LaneCase {
     word: AtomicU64,
-    /// The places taken by drains, at most `max`.
-    active: AtomicU32,
+    /// The places taken by drains, at most `max`, under the generation of the lane.
+    active: AtomicU64,
     /// A drain pulls the head.
     pulling: AtomicBool,
     /// `STOPPED_HEAD` while the head waits for its prerequisite.
     stopped: AtomicU32,
     max: AtomicU32,
     band: AtomicU8,
-    name: AtomicRefCell<&'static str>,
+    name: AtomicRefCell<Option<&'static str>>,
     /// The queue of the lane, made when it opens, kept until the case opens again.
     queue: AtomicRefCell<Option<BoundedQueue<LaneItem>>>,
     /// The head stopped, in a queue of one place.
@@ -131,12 +155,12 @@ impl LaneCase {
     fn new() -> Self {
         Self {
             word: AtomicU64::new(word(1, FREE)),
-            active: AtomicU32::new(0),
+            active: AtomicU64::new(places_word(1, 0)),
             pulling: AtomicBool::new(false),
             stopped: AtomicU32::new(RUNNING_HEAD),
             max: AtomicU32::new(1),
             band: AtomicU8::new(0),
-            name: AtomicRefCell::new(""),
+            name: AtomicRefCell::new(None),
             queue: AtomicRefCell::new(None),
             head: BoundedQueue::new(NonZeroUsize::MIN),
             ticket_slot: AtomicU32::new(0),
@@ -158,14 +182,15 @@ impl LaneCase {
         self.word.load(Ordering::Acquire) & PHASE_MASK
     }
 
-    /// The words the protocol of the drains moves.
-    fn words<'a>(&'a self, waiting: &'a AtomicU32) -> LaneWords<'a, Hardware> {
+    /// The words the protocol of the drains of the lane of `generation` moves.
+    fn words<'a>(&'a self, waiting: &'a AtomicU32, generation: u64) -> LaneWords<'a, Hardware> {
         LaneWords {
             active: &self.active,
             pulling: &self.pulling,
             stopped: &self.stopped,
             waiting,
             max: self.max.load(Ordering::Relaxed),
+            generation,
         }
     }
 }
@@ -175,16 +200,29 @@ pub(crate) struct LaneTable {
     cases: Box<[LaneCase]>,
     /// The lanes whose head waits for a prerequisite: read once by each close of a run.
     waiting: CacheAligned<AtomicU32>,
+    /// Which lanes wait (amendment 24 point 5): a close of a run walks these only.
+    stopped: ParticipantMask,
 }
 
 impl LaneTable {
-    /// The table of `config`, made at start.
+    /// The table of `config`, made at start, `task.max_lanes` held to the bounds of §9 (a
+    /// value outside written to the journal).
     pub(crate) fn new(config: &LaneConfig) -> Self {
+        let max_lanes = config.max_lanes.clamp(1, MAX_LANES_MOST);
+        if max_lanes != config.max_lanes {
+            t3dd_journal::journal!(
+                warn,
+                "task",
+                "task.max_lanes = {} is out of 1 to {}: {} kept",
+                config.max_lanes,
+                MAX_LANES_MOST,
+                max_lanes
+            );
+        }
         Self {
-            cases: (0..config.max_lanes.max(1))
-                .map(|_| LaneCase::new())
-                .collect(),
+            cases: (0..max_lanes).map(|_| LaneCase::new()).collect(),
             waiting: CacheAligned(AtomicU32::new(0)),
+            stopped: ParticipantMask::new(max_lanes as usize),
         }
     }
 
@@ -197,11 +235,13 @@ impl LaneTable {
 /// The words of a lane the protocol of its drains moves. Over the atomics `A`: the hardware's
 /// in the engine, the model checker's in its models.
 pub(crate) struct LaneWords<'a, A: Atomics> {
-    pub(crate) active: &'a A::U32,
+    pub(crate) active: &'a A::U64,
     pub(crate) pulling: &'a A::Bool,
     pub(crate) stopped: &'a A::U32,
     pub(crate) waiting: &'a A::U32,
     pub(crate) max: u32,
+    /// The generation of the lane its drains and deposits belong to.
+    pub(crate) generation: u64,
 }
 
 /// What a drain does with the elements of its lane: the engine's over its queues and its
@@ -227,6 +267,10 @@ pub(crate) trait LaneOps {
     fn should_yield(&self) -> bool;
     /// Whether the lane closes: its drains leave.
     fn closing(&self) -> bool;
+    /// The lane is noted among the lanes that wait (`true`), or no longer (`false`).
+    fn note_stopped(&self, stopped: bool);
+    /// Drops the head stopped of a lane that closes, counted among the dropped.
+    fn drop_head(&self);
 }
 
 /// Starts a drain when a place is free and the head is not stopped: whether one was posted.
@@ -237,31 +281,53 @@ pub(crate) fn start_drain<A: Atomics>(words: &LaneWords<'_, A>, ops: &impl LaneO
     if words.stopped.load(Ordering::SeqCst) == STOPPED_HEAD {
         return false;
     }
-    let mut taken = words.active.load(Ordering::SeqCst);
+    let mut now = words.active.load(Ordering::SeqCst);
     loop {
-        if taken >= words.max {
+        // A lane closed whose case opened again: its place is never taken (amendment 24
+        // point 4).
+        if now >> PLACE_BITS != words.generation & PLACE_MASK
+            || places_of(now) >= u64::from(words.max)
+        {
             return false;
         }
         match words
             .active
-            .compare_exchange(taken, taken + 1, Ordering::SeqCst, Ordering::SeqCst)
+            .compare_exchange(now, now + 1, Ordering::SeqCst, Ordering::SeqCst)
         {
             Ok(_) => {
                 ops.post_drain();
                 return true;
             }
-            Err(now) => taken = now,
+            Err(seen) => now = seen,
+        }
+    }
+}
+
+/// Gives back a place of the lane of `words`: never one of a lane that opened again in its
+/// case. The places left, `None` for a place of a lane gone.
+pub(crate) fn give_place_back<A: Atomics>(words: &LaneWords<'_, A>) -> Option<u32> {
+    let mut now = words.active.load(Ordering::SeqCst);
+    loop {
+        if now >> PLACE_BITS != words.generation & PLACE_MASK || places_of(now) == 0 {
+            return None;
+        }
+        match words
+            .active
+            .compare_exchange(now, now - 1, Ordering::SeqCst, Ordering::SeqCst)
+        {
+            Ok(_) => return u32::try_from(places_of(now) - 1).ok(),
+            Err(seen) => now = seen,
         }
     }
 }
 
 /// A drain gives its place back, then — after a barrier — looks at the lane again and posts a
-/// drain when an element waits that nobody pulls: none is forgotten. The places left.
+/// drain when an element waits that nobody pulls: none is forgotten. The places left; a drain
+/// of a lane gone leaves nothing to free.
 pub(crate) fn leave_place<A: Atomics>(words: &LaneWords<'_, A>, ops: &impl LaneOps) -> u32 {
-    let left = words
-        .active
-        .fetch_sub(1, Ordering::SeqCst)
-        .saturating_sub(1);
+    let Some(left) = give_place_back(words) else {
+        return u32::MAX;
+    };
     A::fence(Ordering::SeqCst);
     if !ops.closing()
         && words.stopped.load(Ordering::SeqCst) != STOPPED_HEAD
@@ -314,13 +380,23 @@ pub(crate) fn drain<A: Atomics, O: LaneOps>(words: &LaneWords<'_, A>, ops: &O) -
             return DrainEnd::Left(leave_place(words, ops));
         };
         if !ops.prerequisite_closed(&item) {
-            // The head stops: noted, counted among the lanes that wait, a barrier, then the end
-            // of its run read again; ended meanwhile, it goes on itself (one winner).
+            // The head stops: noted, counted among the lanes that wait, a barrier, then the
+            // close of the lane and the end of its run read again. Closed meanwhile, the head
+            // is given back and dropped (amendment 24 point 4): facing the close — its phase
+            // written, a barrier, the head looked at — one of the two sees the other. Its run
+            // ended meanwhile, it goes on itself (one winner).
             ops.hold_head(item);
             words.stopped.store(STOPPED_HEAD, Ordering::SeqCst);
+            ops.note_stopped(true);
             words.waiting.fetch_add(1, Ordering::SeqCst);
             A::fence(Ordering::SeqCst);
-            if ops.head_closed() && resume_stopped(words) {
+            if ops.closing() {
+                resume_stopped(words, ops);
+                ops.drop_head();
+                words.pulling.store(false, Ordering::SeqCst);
+                return DrainEnd::Left(leave_place(words, ops));
+            }
+            if ops.head_closed() && resume_stopped(words, ops) {
                 continue;
             }
             words.pulling.store(false, Ordering::SeqCst);
@@ -342,7 +418,7 @@ pub(crate) fn drain<A: Atomics, O: LaneOps>(words: &LaneWords<'_, A>, ops: &O) -
 }
 
 /// A head stopped goes on: the one exchange that wins takes it out of the lanes that wait.
-pub(crate) fn resume_stopped<A: Atomics>(words: &LaneWords<'_, A>) -> bool {
+pub(crate) fn resume_stopped<A: Atomics>(words: &LaneWords<'_, A>, ops: &impl LaneOps) -> bool {
     if words
         .stopped
         .compare_exchange(
@@ -355,6 +431,7 @@ pub(crate) fn resume_stopped<A: Atomics>(words: &LaneWords<'_, A>) -> bool {
     {
         return false;
     }
+    ops.note_stopped(false);
     words.waiting.fetch_sub(1, Ordering::SeqCst);
     true
 }
@@ -429,6 +506,24 @@ impl LaneOps for EngineLane<'_> {
     fn closing(&self) -> bool {
         self.case.phase() != OPEN
     }
+
+    fn note_stopped(&self, stopped: bool) {
+        let mask = &self.shared.lanes.stopped;
+        let at = self.index as usize;
+        if stopped {
+            mask.insert(at, Ordering::SeqCst);
+        } else {
+            mask.remove(at, Ordering::SeqCst);
+        }
+    }
+
+    fn drop_head(&self) {
+        let mut dropped = 0;
+        while self.case.head.pop().is_some() {
+            dropped += 1;
+        }
+        self.case.dropped.fetch_add(dropped, Ordering::Relaxed);
+    }
 }
 
 /// The run the head of `case` waits for.
@@ -439,10 +534,11 @@ fn head_ticket(case: &LaneCase) -> RunTicket {
     }
 }
 
-/// Posts a token of drain of the lane of `index`, its place taken. Refused by a full shelf:
-/// with another drain in flight, the place is given back (that drain takes the elements);
-/// alone, the token waits in the list of resumes of the shelf — at most one per lane. A lane
-/// of a band of a frame, whose shelf has no list, takes the list of the band `Service`.
+/// Posts a token of drain of the lane of `index`, its place taken: on the shelf of its band
+/// and, refused there, in the list of resumes of that shelf (`post_background`) — at most one
+/// per lane. With another drain in flight, a refused token gives its place back instead (that
+/// drain takes the elements). A lane of a band of a frame, whose shelf has no list, takes the
+/// list of the band `Service`.
 fn post_drain_token(shared: &Shared, case: &LaneCase, index: u32, generation: u64) {
     let token = TaskRef::token(Token::Lane {
         case: index,
@@ -452,17 +548,17 @@ fn post_drain_token(shared: &Shared, case: &LaneCase, index: u32, generation: u6
     let shelf = Shelf::Band(band);
     let start = index as usize;
     if shared.globals.push(shelf, token).is_ok() {
-        notify_shelf(shared, shelf, start, false);
+        crate::participant::notify_shelf(shared, shelf, start, false);
         return;
     }
-    let mut taken = case.active.load(Ordering::SeqCst);
-    while taken > 1 {
+    let mut now = case.active.load(Ordering::SeqCst);
+    while now >> PLACE_BITS == generation & PLACE_MASK && places_of(now) > 1 {
         match case
             .active
-            .compare_exchange(taken, taken - 1, Ordering::SeqCst, Ordering::SeqCst)
+            .compare_exchange(now, now - 1, Ordering::SeqCst, Ordering::SeqCst)
         {
             Ok(_) => return,
-            Err(now) => taken = now,
+            Err(seen) => now = seen,
         }
     }
     let listed = if band.is_frame() {
@@ -470,7 +566,7 @@ fn post_drain_token(shared: &Shared, case: &LaneCase, index: u32, generation: u6
     } else {
         shelf
     };
-    post_background(shared, listed, token, start);
+    post_background(shared, listed, token, start, true);
 }
 
 /// Frees `case` once closed and its last drain gone: one winner.
@@ -523,7 +619,7 @@ pub(crate) fn run_drain(
         queue: queue.as_ref().and_then(|queue| queue.as_ref()),
         ctx: Some(&ctx),
     };
-    let words = case.words(&table.waiting);
+    let words = case.words(&table.waiting, full);
     if let DrainEnd::Left(0) = drain(&words, &lane)
         && case.phase() == CLOSING
     {
@@ -532,33 +628,42 @@ pub(crate) fn run_drain(
     }
 }
 
-/// After the close of a run (amendment 21 point 11): one read when no lane waits; otherwise
-/// each lane stopped whose prerequisite ended goes on, by one exchange, and a drain is posted.
+/// After the close of a run (amendment 21 point 11, amendment 24 point 5): one read when no
+/// lane waits; otherwise only the lanes that wait are walked, and each whose prerequisite
+/// ended goes on, by one exchange, and a drain is posted — of its own generation, read before
+/// the exchange: a lane closed meanwhile and opened again never takes the place.
 pub(crate) fn runs_closed(shared: &Shared) {
     let table = &shared.lanes;
     if table.waiting.load(Ordering::SeqCst) == 0 {
         return;
     }
-    for (index, case) in table.cases.iter().enumerate() {
-        if case.stopped.load(Ordering::SeqCst) != STOPPED_HEAD
-            || !crate::graph::run_closed(shared, head_ticket(case))
-        {
-            continue;
-        }
-        let words = case.words(&table.waiting);
-        if resume_stopped(&words) {
+    table
+        .stopped
+        .each_from(0, usize::MAX, crate::queue::Within::All, |index| {
+            let Some(case) = table.cases.get(index) else {
+                return true;
+            };
+            let generation = case.word.load(Ordering::Acquire) >> PHASE_BITS;
+            if case.stopped.load(Ordering::SeqCst) != STOPPED_HEAD
+                || !crate::graph::run_closed(shared, head_ticket(case))
+            {
+                return true;
+            }
+            let words = case.words(&table.waiting, generation);
             let queue = case.queue.try_borrow().ok();
             let lane = EngineLane {
                 shared,
                 case,
                 index: u32::try_from(index).unwrap_or(u32::MAX),
-                generation: case.word.load(Ordering::Acquire) >> PHASE_BITS,
+                generation,
                 queue: queue.as_ref().and_then(|queue| queue.as_ref()),
                 ctx: None,
             };
-            start_drain(&words, &lane);
-        }
-    }
+            if resume_stopped(&words, &lane) {
+                start_drain(&words, &lane);
+            }
+            true
+        });
 }
 
 /// Opens a lane (`Scheduler::open_lane`): a free case, its queue allocated. Off the frame.
@@ -587,30 +692,29 @@ pub(crate) fn open_lane(shared: &Arc<Shared>, spec: LaneSpec) -> Result<Lane, Ta
         }
         let capacity = NonZeroUsize::new(spec.capacity.get() as usize).unwrap_or(NonZeroUsize::MIN);
         // A drain that just left may hold the old queue a moment: the new one waits it out.
-        let old = loop {
-            if let Ok(mut held) = case.queue.try_borrow_mut() {
-                break held.replace(BoundedQueue::new(capacity));
-            }
-            std::thread::yield_now();
-        };
-        drop(old);
-        loop {
-            if let Ok(mut name) = case.name.try_borrow_mut() {
-                *name = spec.name;
-                break;
-            }
-            std::thread::yield_now();
-        }
+        drop(put_cell(&case.queue, Some(BoundedQueue::new(capacity))));
+        put_cell(&case.name, Some(spec.name));
         while case.head.pop().is_some() {}
         case.max.store(spec.max_concurrent.get(), Ordering::Relaxed);
         case.band.store(
             u8::try_from(spec.band.index()).unwrap_or(0),
             Ordering::Relaxed,
         );
-        case.stopped.store(RUNNING_HEAD, Ordering::SeqCst);
+        // A head left stopped leaves the lanes that wait by the same way (amendment 24 point 4).
+        let lane = EngineLane {
+            shared,
+            case,
+            index: u32::try_from(index).unwrap_or(u32::MAX),
+            generation,
+            queue: None,
+            ctx: None,
+        };
+        resume_stopped(&case.words(&table.waiting, generation), &lane);
         case.pulling.store(false, Ordering::SeqCst);
-        case.active.store(0, Ordering::SeqCst);
-        case.dropped.store(0, Ordering::Relaxed);
+        // A word of the places of this generation: a drain or a resume of the lane before
+        // never takes nor gives back a place of this one.
+        case.active
+            .swap(places_word(generation, 0), Ordering::SeqCst);
         case.word.store(word(generation, OPEN), Ordering::Release);
         return Ok(Lane {
             shared: Arc::clone(shared),
@@ -630,10 +734,10 @@ pub(crate) fn lane_list(shared: &Shared) -> Vec<LaneReading> {
         .iter()
         .filter(|case| case.phase() == OPEN)
         .map(|case| LaneReading {
-            name: case.name.try_borrow().map_or("", |name| *name),
+            name: copy_cell(&case.name).unwrap_or(""),
             band: case.band(),
             max_concurrent: case.max.load(Ordering::Relaxed),
-            active: case.active.load(Ordering::Acquire),
+            active: u32::try_from(places_of(case.active.load(Ordering::Acquire))).unwrap_or(0),
             waiting: case.head.len()
                 + case
                     .queue
@@ -688,7 +792,7 @@ impl Lane {
             queue: Some(queue),
             ctx: None,
         };
-        start_drain(&case.words(&shared.lanes.waiting), &lane);
+        start_drain(&case.words(&shared.lanes.waiting, self.generation), &lane);
         Ok(())
     }
 
@@ -720,16 +824,28 @@ fn close_case(shared: &Shared, index: u32, generation: u64) -> LaneClosed {
         .compare_exchange(
             word(generation, OPEN),
             word(generation, CLOSING),
-            Ordering::AcqRel,
+            Ordering::SeqCst,
             Ordering::Acquire,
         )
         .is_err()
     {
         return LaneClosed { dropped: 0 };
     }
-    let words = case.words(&table.waiting);
+    // The phase written, a barrier, then the head looked at: facing a drain that stops — the
+    // head noted, a barrier, the phase read — one of the two sees the other (amendment 24
+    // point 4).
+    core::sync::atomic::fence(Ordering::SeqCst);
+    let words = case.words(&table.waiting, generation);
+    let lane = EngineLane {
+        shared,
+        case,
+        index,
+        generation,
+        queue: None,
+        ctx: None,
+    };
     // A head stopped leaves the lanes that wait.
-    resume_stopped(&words);
+    resume_stopped(&words, &lane);
     let mut dropped = 0_u32;
     while case.head.pop().is_some() {
         dropped += 1;
@@ -744,7 +860,7 @@ fn close_case(shared: &Shared, index: u32, generation: u64) -> LaneClosed {
     case.dropped
         .fetch_add(u64::from(dropped), Ordering::Relaxed);
     core::sync::atomic::fence(Ordering::SeqCst);
-    if case.active.load(Ordering::SeqCst) == 0 {
+    if places_of(case.active.load(Ordering::SeqCst)) == 0 {
         free_case(case, generation);
     }
     LaneClosed { dropped }
@@ -754,24 +870,20 @@ fn close_case(shared: &Shared, index: u32, generation: u64) -> LaneClosed {
 mod tests {
     use std::collections::VecDeque;
 
-    use loom::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use loom::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
     use loom::sync::{Arc, Mutex};
     use loom::thread;
 
-    use super::{DrainEnd, LaneOps, LaneWords, drain, resume_stopped, start_drain};
-    use crate::atomics::Explored;
-
-    /// The depth of the models.
-    fn checker() -> loom::model::Builder {
-        let mut model = loom::model::Builder::new();
-        model.preemption_bound = Some(model.preemption_bound.map_or(2, |asked| asked.min(3)));
-        model
-    }
+    use super::{
+        DrainEnd, LaneOps, LaneWords, RUNNING_HEAD, STOPPED_HEAD, drain, give_place_back,
+        leave_place, places_word, resume_stopped, start_drain,
+    };
+    use crate::atomics::{Explored, checker};
 
     /// A lane of the model: its words, its elements (numbers, in the order of deposit), the
     /// prerequisite of element 0, what ran, and the drains posted.
     struct ModelLane {
-        active: AtomicU32,
+        active: AtomicU64,
         pulling: AtomicBool,
         stopped: AtomicU32,
         waiting: AtomicU32,
@@ -781,12 +893,16 @@ mod tests {
         closed: AtomicBool,
         ran: Mutex<Vec<u32>>,
         posted: AtomicU32,
+        /// The lane closes.
+        closing: AtomicBool,
+        /// The elements dropped.
+        dropped: AtomicU32,
     }
 
     impl ModelLane {
         fn new(max: u32, items: &[u32], closed: bool) -> Self {
             Self {
-                active: AtomicU32::new(0),
+                active: AtomicU64::new(places_word(1, 0)),
                 pulling: AtomicBool::new(false),
                 stopped: AtomicU32::new(0),
                 waiting: AtomicU32::new(0),
@@ -796,16 +912,38 @@ mod tests {
                 closed: AtomicBool::new(closed),
                 ran: Mutex::new(Vec::new()),
                 posted: AtomicU32::new(0),
+                closing: AtomicBool::new(false),
+                dropped: AtomicU32::new(0),
             }
         }
 
         fn words(&self) -> LaneWords<'_, Explored> {
+            self.words_of(1)
+        }
+
+        /// The words as the lane of `generation` sees them.
+        fn words_of(&self, generation: u64) -> LaneWords<'_, Explored> {
             LaneWords {
                 active: &self.active,
                 pulling: &self.pulling,
                 stopped: &self.stopped,
                 waiting: &self.waiting,
                 max: self.max,
+                generation,
+            }
+        }
+
+        /// `close_case`: the phase written, a barrier, the head stopped resumed and dropped,
+        /// what waits dropped.
+        fn close(&self) {
+            self.closing.store(true, Ordering::SeqCst);
+            loom::sync::atomic::fence(Ordering::SeqCst);
+            resume_stopped(&self.words(), self);
+            self.drop_head();
+            if let Ok(mut items) = self.items.lock() {
+                let left = u32::try_from(items.len()).unwrap_or(0);
+                items.clear();
+                self.dropped.fetch_add(left, Ordering::SeqCst);
             }
         }
 
@@ -870,7 +1008,17 @@ mod tests {
         }
 
         fn closing(&self) -> bool {
-            false
+            self.closing.load(Ordering::SeqCst)
+        }
+
+        fn note_stopped(&self, _stopped: bool) {}
+
+        fn drop_head(&self) {
+            if let Ok(mut head) = self.head.lock()
+                && head.take().is_some()
+            {
+                self.dropped.fetch_add(1, Ordering::SeqCst);
+            }
         }
     }
 
@@ -885,7 +1033,7 @@ mod tests {
         if lane.waiting.load(Ordering::SeqCst) == 0 {
             return;
         }
-        if lane.stopped.load(Ordering::SeqCst) == 1 && resume_stopped(&lane.words()) {
+        if lane.stopped.load(Ordering::SeqCst) == 1 && resume_stopped(&lane.words(), lane) {
             start_drain(&lane.words(), lane);
         }
     }
@@ -939,7 +1087,80 @@ mod tests {
             lane.drain_posted();
             let ran = lane.ran.lock().map(|ran| ran.clone()).unwrap_or_default();
             assert_eq!(ran, [0, 1], "a lane forgot or doubled an element");
-            assert_eq!(lane.active.load(Ordering::SeqCst), 0);
+            assert_eq!(lane.active.load(Ordering::SeqCst), places_word(1, 0));
+        });
+    }
+
+    /// A lane closes while its drain stops on a head (amendment 24 point 4): the head is
+    /// dropped and counted, the lane never stays among the lanes that wait.
+    #[test]
+    fn lane_closes_while_its_drain_stops() {
+        checker().check(|| {
+            let lane = Arc::new(ModelLane::new(1, &[0, 1], false));
+            assert!(start_drain(&lane.words(), lane.as_ref()));
+            let closer = {
+                let lane = Arc::clone(&lane);
+                thread::spawn(move || lane.close())
+            };
+            lane.drain_posted();
+            assert!(closer.join().is_ok());
+            assert_eq!(
+                lane.stopped.load(Ordering::SeqCst),
+                RUNNING_HEAD,
+                "a lane closed stays stopped"
+            );
+            assert_eq!(lane.waiting.load(Ordering::SeqCst), 0);
+            assert_eq!(
+                lane.dropped.load(Ordering::SeqCst),
+                2,
+                "an element of the lane closed was neither run nor dropped"
+            );
+        });
+    }
+
+    /// The close of a run resumes a lane as it closes and its case opens again (amendment 24
+    /// point 4): the drain of the old lane never takes nor gives back a place of the new one.
+    #[test]
+    fn lane_resume_of_a_lane_gone_never_touches_the_new_one() {
+        checker().check(|| {
+            let lane = Arc::new(ModelLane::new(1, &[], false));
+            lane.stopped.store(STOPPED_HEAD, Ordering::SeqCst);
+            lane.waiting.store(1, Ordering::SeqCst);
+            let resumer = {
+                let lane = Arc::clone(&lane);
+                thread::spawn(move || {
+                    if resume_stopped(&lane.words(), lane.as_ref()) {
+                        start_drain(&lane.words(), lane.as_ref());
+                    }
+                })
+            };
+            // Closed, freed and opened again: generation 2, no place taken.
+            resume_stopped(&lane.words(), lane.as_ref());
+            lane.active.swap(places_word(2, 0), Ordering::SeqCst);
+            assert!(resumer.join().is_ok());
+            assert_eq!(
+                lane.active.load(Ordering::SeqCst),
+                places_word(2, 0),
+                "the resume of the lane gone took a place of the new one"
+            );
+            // A drain of the old lane that was posted leaves.
+            while lane
+                .posted
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |posted| {
+                    posted.checked_sub(1)
+                })
+                .is_ok()
+            {
+                leave_place(&lane.words(), lane.as_ref());
+            }
+            assert_eq!(
+                lane.active.load(Ordering::SeqCst),
+                places_word(2, 0),
+                "the lane opened again lost or gained a place"
+            );
+            assert_eq!(lane.waiting.load(Ordering::SeqCst), 0);
+            // The new lane holds no place that would wait for a drain.
+            assert!(give_place_back(&lane.words_of(2)).is_none());
         });
     }
 }

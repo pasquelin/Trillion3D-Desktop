@@ -12,9 +12,11 @@ use atomic_refcell::AtomicRefCell;
 use t3dd_alloc::CacheAligned;
 use t3dd_base::{ModuleName, NanoDuration, Nanos};
 
-use crate::atomics::{AtomicWord, Atomics, CountingWord, Hardware};
+use crate::atomics::{AtomicWord, Atomics, CountingWord, Hardware, generation_of, phase_of, word};
 use crate::fixed::{TaskKind, TaskPayload};
-use crate::participant::{Shared, TaskContext, TaskError, fraction_of, real_of};
+use crate::participant::{
+    Shared, TaskContext, TaskError, copy_cell, fraction_of, put_cell, real_of,
+};
 use crate::sleep::Sleep;
 
 /// The settings of the timers (§9, amendment 21 point 15).
@@ -87,7 +89,7 @@ pub struct TimerReading {
 /// What the timers did, for `task.status`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct TimerStatus {
-    /// The timers armed now.
+    /// The timers armed now by `arm_timer`, their task running or not.
     pub armed: u32,
     /// The rounds of departures: the wakes the timers cost.
     pub rounds: u64,
@@ -97,13 +99,9 @@ pub struct TimerStatus {
     pub skipped_periods: u64,
 }
 
-/// The bits of the phase in the word of a case.
-const PHASE_BITS: u32 = 3;
-/// The mask of the phase.
-const PHASE_MASK: u64 = (1 << PHASE_BITS) - 1;
 /// A case free.
 const FREE: u64 = 0;
-/// A case being written.
+/// A case being written: armed by `claim` and `publish`, or its period changed.
 const SETTING: u64 = 1;
 /// A timer armed.
 const ARMED: u64 = 2;
@@ -113,27 +111,18 @@ const FIRING: u64 = 3;
 const CANCELLING: u64 = 4;
 /// The case of `wake_service_at` set again while its task runs: armed again at its end.
 const REARMED: u64 = 5;
+/// A timer whose task runs, its period being changed: back to `FIRING` after two writes.
+const RETIMING: u64 = 6;
 
-/// The word of generation `generation` in `phase`.
-#[inline]
-const fn word(generation: u64, phase: u64) -> u64 {
-    (generation << PHASE_BITS) | phase
-}
-
-/// The generation of `word`.
-#[inline]
-const fn generation_of(word: u64) -> u64 {
-    word >> PHASE_BITS
-}
-
-/// The phase of `word`.
-#[inline]
-const fn phase_of(word: u64) -> u64 {
-    word & PHASE_MASK
-}
+/// The most cases of the table of the timers (§9: `task.max_timers`, 1 to 1 024).
+pub const MAX_TIMERS_MOST: u32 = 1_024;
+/// The largest tolerance of a timer, a part of its period (§9:
+/// `task.timer.tolerance_fraction`, 0 to 1/2).
+pub const TOLERANCE_FRACTION_MOST: f64 = 0.5;
 
 /// The words of a case the protocol moves. Over the atomics `A`: the hardware's in the
-/// engine, the model checker's in its models.
+/// engine, the model checker's in its models. Every change of phase is a compare-and-swap
+/// (amendment 24 point 6): a writer that read a phase never writes over another's.
 pub(crate) struct TimerWords<A: Atomics = Hardware> {
     word: A::U64,
     due: A::U64,
@@ -178,7 +167,8 @@ impl<A: Atomics> TimerWords<A> {
     }
 
     /// Disarms the timer of `generation`: after the return, no departure begins; one that
-    /// runs ends. Whether it was armed.
+    /// runs ends. Whether it was armed. A change of its period under way is waited out: two
+    /// writes.
     pub(crate) fn disarm(&self, generation: u64) -> bool {
         let mut now = self.word.load(Ordering::Acquire);
         loop {
@@ -188,6 +178,11 @@ impl<A: Atomics> TimerWords<A> {
             let next = match phase_of(now) {
                 ARMED => word(generation + 1, FREE),
                 FIRING | REARMED => word(generation, CANCELLING),
+                SETTING | RETIMING => {
+                    A::relax();
+                    now = self.word.load(Ordering::Acquire);
+                    continue;
+                }
                 _ => return false,
             };
             match self
@@ -196,6 +191,120 @@ impl<A: Atomics> TimerWords<A> {
             {
                 Ok(_) => return true,
                 Err(seen) => now = seen,
+            }
+        }
+    }
+
+    /// Disarms whatever timer is armed here (the case of `wake_service_at`): a generation that
+    /// moved meanwhile — a task that ended and armed it again — is disarmed in turn. Whether
+    /// one was.
+    pub(crate) fn clear(&self) -> bool {
+        loop {
+            let now = self.word.load(Ordering::Acquire);
+            if matches!(phase_of(now), FREE | CANCELLING) {
+                return false;
+            }
+            if self.disarm(generation_of(now)) {
+                return true;
+            }
+        }
+    }
+
+    /// Changes the period of the timer of `generation` (amendment 24 point 6): the case held
+    /// by a compare-and-swap — `SETTING` when armed, `RETIMING` while its task runs — so that a
+    /// case freed and armed again meanwhile is never written; then the period, and the
+    /// tolerance `tolerance` derives from it when it gives one; then the phase back. Whether it
+    /// was there.
+    pub(crate) fn retime(
+        &self,
+        generation: u64,
+        period: u64,
+        tolerance: impl Fn(u64) -> Option<u64>,
+    ) -> bool {
+        let mut now = self.word.load(Ordering::Acquire);
+        loop {
+            if generation_of(now) != generation {
+                return false;
+            }
+            let (held, back) = match phase_of(now) {
+                ARMED => (SETTING, ARMED),
+                FIRING => (RETIMING, FIRING),
+                SETTING | RETIMING => {
+                    A::relax();
+                    now = self.word.load(Ordering::Acquire);
+                    continue;
+                }
+                _ => return false,
+            };
+            match self.word.compare_exchange(
+                now,
+                word(generation, held),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    self.period.store(period, Ordering::Relaxed);
+                    if let Some(tolerance) = tolerance(period) {
+                        self.tolerance.store(tolerance, Ordering::Relaxed);
+                    }
+                    self.word.store(word(generation, back), Ordering::Release);
+                    return true;
+                }
+                Err(seen) => now = seen,
+            }
+        }
+    }
+
+    /// Sets the case to its due `due`, armed again (the case of `wake_service_at`): `write`
+    /// writes what runs then. Free or armed, the case is taken (`SETTING`) — armed, under a new
+    /// generation, so that a keeper that read the old one never fires the new one — written,
+    /// published. While its task runs, the new due waits for its end (`REARMED`): the keeper
+    /// copied what it runs already.
+    pub(crate) fn set_once(&self, due: u64, write: impl Fn()) {
+        loop {
+            let now = self.word.load(Ordering::Acquire);
+            let generation = generation_of(now);
+            match phase_of(now) {
+                FREE | ARMED => {
+                    let next = if phase_of(now) == ARMED {
+                        generation + 1
+                    } else {
+                        generation
+                    };
+                    if self
+                        .word
+                        .compare_exchange(
+                            now,
+                            word(next, SETTING),
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        )
+                        .is_ok()
+                    {
+                        write();
+                        self.publish(next, due, 0, 0);
+                        return;
+                    }
+                }
+                FIRING | CANCELLING | REARMED => {
+                    write();
+                    self.due.store(due, Ordering::Relaxed);
+                    self.tolerance.store(0, Ordering::Relaxed);
+                    self.period.store(0, Ordering::Relaxed);
+                    if self
+                        .word
+                        .compare_exchange(
+                            now,
+                            word(generation, REARMED),
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        )
+                        .is_ok()
+                    {
+                        return;
+                    }
+                }
+                _ => A::relax(),
             }
         }
     }
@@ -221,31 +330,46 @@ impl<A: Atomics> TimerWords<A> {
             .map(|_| due)
     }
 
+    /// The period of the timer whose task runs, once its change under way ended.
+    pub(crate) fn period_after_fire(&self) -> u64 {
+        while phase_of(self.word.load(Ordering::Acquire)) == RETIMING {
+            A::relax();
+        }
+        self.period.load(Ordering::Acquire)
+    }
+
     /// Ends the departure of generation `generation`: armed again at `next`, or freed. A
     /// timer disarmed meanwhile is freed; the case of `wake_service_at` set again meanwhile
-    /// is armed at its new due.
+    /// is armed at its new due. In a loop of compare-and-swap (amendment 24 point 6): a
+    /// disarm or a setting that comes between the read and the write is never overwritten.
     pub(crate) fn end_fire(&self, generation: u64, next: Option<u64>) {
-        let firing = word(generation, FIRING);
-        let ended = match next {
-            Some(due) => {
-                self.due.store(due, Ordering::Relaxed);
-                word(generation, ARMED)
+        let mut now = self.word.load(Ordering::Acquire);
+        loop {
+            if generation_of(now) != generation {
+                return;
             }
-            None => word(generation + 1, FREE),
-        };
-        if self
-            .word
-            .compare_exchange(firing, ended, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-        {
-            return;
+            let ended = match (phase_of(now), next) {
+                (FIRING, Some(due)) => {
+                    self.due.store(due, Ordering::Relaxed);
+                    word(generation, ARMED)
+                }
+                (FIRING | CANCELLING, _) => word(generation + 1, FREE),
+                (REARMED, _) => word(generation + 1, ARMED),
+                (RETIMING, _) => {
+                    A::relax();
+                    now = self.word.load(Ordering::Acquire);
+                    continue;
+                }
+                _ => return,
+            };
+            match self
+                .word
+                .compare_exchange(now, ended, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return,
+                Err(seen) => now = seen,
+            }
         }
-        let now = self.word.load(Ordering::Acquire);
-        let settled = match phase_of(now) {
-            REARMED => word(generation + 1, ARMED),
-            _ => word(generation + 1, FREE),
-        };
-        self.word.store(settled, Ordering::Release);
     }
 
     /// The end of the window of the timer, when armed.
@@ -258,6 +382,14 @@ impl<A: Atomics> TimerWords<A> {
             self.due
                 .load(Ordering::Acquire)
                 .saturating_add(self.tolerance.load(Ordering::Relaxed)),
+        )
+    }
+
+    /// Whether a timer is armed here, its task running or not (amendment 24 point 7).
+    pub(crate) fn is_armed(&self) -> bool {
+        matches!(
+            phase_of(self.word.load(Ordering::Acquire)),
+            ARMED | FIRING | REARMED | RETIMING
         )
     }
 }
@@ -335,10 +467,23 @@ static FIRE: TaskKind = TaskKind {
 };
 
 impl TimerTable {
-    /// The table of `config`, with a case more for `wake_service_at`. At start.
+    /// The table of `config`, with a case more for `wake_service_at`. At start. The settings
+    /// are held to the bounds of §9, a value outside written to the journal (amendment 24
+    /// point 6).
     pub(crate) fn new(config: &TimerConfig) -> Self {
+        let max_timers = config.max_timers.clamp(1, MAX_TIMERS_MOST);
+        if max_timers != config.max_timers {
+            t3dd_journal::journal!(
+                warn,
+                "task",
+                "task.max_timers = {} is out of 1 to {}: {} kept",
+                config.max_timers,
+                MAX_TIMERS_MOST,
+                max_timers
+            );
+        }
         Self {
-            cases: (0..=config.max_timers.max(1))
+            cases: (0..=max_timers)
                 .map(|_| TimerCase {
                     words: TimerWords::new(),
                     entry: AtomicRefCell::new(None),
@@ -348,7 +493,7 @@ impl TimerTable {
                 .collect(),
             version: CacheAligned(AtomicU64::new(0)),
             order: AtomicU64::new(0),
-            fraction: AtomicU64::new(config.tolerance_fraction.to_bits()),
+            fraction: AtomicU64::new(bounded_fraction(config.tolerance_fraction).to_bits()),
             rounds: AtomicU64::new(0),
             fired: AtomicU64::new(0),
             skipped: AtomicU64::new(0),
@@ -358,8 +503,10 @@ impl TimerTable {
     /// The settings that move while it runs: the tolerance of the armings and departures
     /// that follow.
     pub(crate) fn apply(&self, config: &TimerConfig) {
-        self.fraction
-            .store(config.tolerance_fraction.to_bits(), Ordering::Relaxed);
+        self.fraction.store(
+            bounded_fraction(config.tolerance_fraction).to_bits(),
+            Ordering::Relaxed,
+        );
     }
 
     /// The case of `wake_service_at`.
@@ -377,12 +524,13 @@ impl TimerTable {
         fraction_of(NanoDuration(span), real_of(&self.fraction))
     }
 
-    /// What the timers did, for `task.status`.
+    /// What the timers did, for `task.status`: the timers armed by `arm_timer`, their task
+    /// running or not; the case of `wake_service_at` is not one (amendment 24 point 7).
     pub(crate) fn status(&self) -> TimerStatus {
         let armed = self
-            .cases
+            .armable()
             .iter()
-            .filter(|case| case.words.window_end().is_some())
+            .filter(|case| case.words.is_armed())
             .count();
         TimerStatus {
             armed: u32::try_from(armed).unwrap_or(u32::MAX),
@@ -391,6 +539,26 @@ impl TimerTable {
             skipped_periods: self.skipped.load(Ordering::Relaxed),
         }
     }
+}
+
+/// `task.timer.tolerance_fraction` held to 0 to 1/2 (§9), written to the journal outside.
+fn bounded_fraction(fraction: f64) -> f64 {
+    let bounded = if fraction.is_nan() {
+        0.0
+    } else {
+        fraction.clamp(0.0, TOLERANCE_FRACTION_MOST)
+    };
+    if bounded.to_bits() != fraction.to_bits() {
+        t3dd_journal::journal!(
+            warn,
+            "task",
+            "task.timer.tolerance_fraction = {} is out of 0 to {}: {} kept",
+            fraction,
+            TOLERANCE_FRACTION_MOST,
+            bounded
+        );
+    }
+    bounded
 }
 
 /// The deadline of the keeper set again from the table: only when it differs from the one
@@ -415,22 +583,17 @@ fn settle(shared: &Shared, poser: Option<usize>) {
     );
 }
 
-/// Writes `entry` into the case taken, waiting out a reader of the old one (a copy, a few
-/// loads): off the frame.
-fn write_entry(case: &TimerCase, entry: TimerEntry) {
-    loop {
-        if let Ok(mut held) = case.entry.try_borrow_mut() {
-            *held = Some(entry);
-            return;
-        }
-        std::thread::yield_now();
-    }
-}
-
-/// Arms a timer (`Scheduler::arm_timer`). Off the frame.
-pub(crate) fn arm_timer(shared: &Shared, spec: TimerSpec) -> Result<TimerHandle, TaskError> {
+/// Arms a timer (`Scheduler::arm_timer`, `TaskContext::arm_timer`: `poser`). Off the frame.
+pub(crate) fn arm_timer(
+    shared: &Shared,
+    spec: TimerSpec,
+    poser: Option<usize>,
+) -> Result<TimerHandle, TaskError> {
     if shared.stopping.load(Ordering::Acquire) {
         return Err(TaskError::Stopping);
+    }
+    if spec.period.is_some_and(|period| period.0 == 0) {
+        return Err(TaskError::TimerPeriodInvalid);
     }
     let table = &shared.timers;
     let now = shared.clock.now();
@@ -453,7 +616,7 @@ pub(crate) fn arm_timer(shared: &Shared, spec: TimerSpec) -> Result<TimerHandle,
         let Some(generation) = case.words.claim() else {
             continue;
         };
-        write_entry(case, entry);
+        put_cell(&case.entry, Some(entry));
         case.tolerance_given
             .store(spec.tolerance_ns.is_some(), Ordering::Relaxed);
         case.order.store(
@@ -463,7 +626,7 @@ pub(crate) fn arm_timer(shared: &Shared, spec: TimerSpec) -> Result<TimerHandle,
         case.words
             .publish(generation, spec.first_due.0, tolerance, period);
         table_changed::<Hardware>(&table.version);
-        settle(shared, None);
+        settle(shared, poser);
         return Ok(TimerHandle {
             case: u32::try_from(index).unwrap_or(u32::MAX),
             generation,
@@ -472,8 +635,8 @@ pub(crate) fn arm_timer(shared: &Shared, spec: TimerSpec) -> Result<TimerHandle,
     Err(TaskError::TimerTableFull)
 }
 
-/// Disarms the timer of `handle` (`Scheduler::disarm_timer`).
-pub(crate) fn disarm_timer(shared: &Shared, handle: TimerHandle) -> bool {
+/// Disarms the timer of `handle` (`Scheduler::disarm_timer`, `TaskContext::disarm_timer`).
+pub(crate) fn disarm_timer(shared: &Shared, handle: TimerHandle, poser: Option<usize>) -> bool {
     let table = &shared.timers;
     let Some(case) = table
         .armable()
@@ -484,14 +647,20 @@ pub(crate) fn disarm_timer(shared: &Shared, handle: TimerHandle) -> bool {
     let disarmed = case.words.disarm(handle.generation);
     if disarmed {
         table_changed::<Hardware>(&table.version);
-        settle(shared, None);
+        settle(shared, poser);
     }
     disarmed
 }
 
 /// Changes the period of the timer of `handle`, from its next due on
-/// (`Scheduler::retime_timer`).
-pub(crate) fn retime_timer(shared: &Shared, handle: TimerHandle, period: NanoDuration) -> bool {
+/// (`Scheduler::retime_timer`, `TaskContext::retime_timer`). A period of zero is refused
+/// (amendment 24 point 6).
+pub(crate) fn retime_timer(
+    shared: &Shared,
+    handle: TimerHandle,
+    period: NanoDuration,
+    poser: Option<usize>,
+) -> bool {
     let table = &shared.timers;
     let Some(case) = table
         .armable()
@@ -499,19 +668,18 @@ pub(crate) fn retime_timer(shared: &Shared, handle: TimerHandle, period: NanoDur
     else {
         return false;
     };
-    let now = case.words.word.load(Ordering::Acquire);
-    if generation_of(now) != handle.generation || !matches!(phase_of(now), ARMED | FIRING) {
+    if period.0 == 0 {
         return false;
     }
-    case.words.period.store(period.0, Ordering::Relaxed);
-    if !case.tolerance_given.load(Ordering::Relaxed) {
-        case.words
-            .tolerance
-            .store(table.derived_tolerance(period.0), Ordering::Relaxed);
+    let given = case.tolerance_given.load(Ordering::Relaxed);
+    let retimed = case.words.retime(handle.generation, period.0, |period| {
+        (!given).then(|| table.derived_tolerance(period))
+    });
+    if retimed {
+        table_changed::<Hardware>(&table.version);
+        settle(shared, poser);
     }
-    table_changed::<Hardware>(&table.version);
-    settle(shared, None);
-    true
+    retimed
 }
 
 /// Sets the case of `wake_service_at` to `at`, running `kind` then: a newer setting replaces
@@ -521,6 +689,7 @@ pub(crate) fn set_service_deadline(
     at: Nanos,
     kind: &'static TaskKind,
     payload: TaskPayload,
+    poser: Option<usize>,
 ) {
     let table = &shared.timers;
     let Some(case) = table.reserved() else {
@@ -532,92 +701,39 @@ pub(crate) fn set_service_deadline(
         kind,
         payload,
     };
-    let words = &case.words;
-    loop {
-        let now = words.word.load(Ordering::Acquire);
-        let generation = generation_of(now);
-        match phase_of(now) {
-            FREE | ARMED => {
-                // Armed, the generation moves: a keeper that read the old one never fires the
-                // new one.
-                let next = if phase_of(now) == ARMED {
-                    generation + 1
-                } else {
-                    generation
-                };
-                if words
-                    .word
-                    .compare_exchange(
-                        now,
-                        word(next, SETTING),
-                        Ordering::AcqRel,
-                        Ordering::Acquire,
-                    )
-                    .is_ok()
-                {
-                    write_entry(case, entry);
-                    case.order.store(
-                        table.order.fetch_add(1, Ordering::Relaxed),
-                        Ordering::Relaxed,
-                    );
-                    words.publish(next, at.0, 0, 0);
-                    break;
-                }
-            }
-            FIRING | CANCELLING | REARMED => {
-                // Its task runs: the keeper copied what it runs already; the new due waits for
-                // its end.
-                let Ok(mut held) = case.entry.try_borrow_mut() else {
-                    std::thread::yield_now();
-                    continue;
-                };
-                *held = Some(entry);
-                drop(held);
-                words.due.store(at.0, Ordering::Relaxed);
-                words.tolerance.store(0, Ordering::Relaxed);
-                words.period.store(0, Ordering::Relaxed);
-                if words
-                    .word
-                    .compare_exchange(
-                        now,
-                        word(generation, REARMED),
-                        Ordering::AcqRel,
-                        Ordering::Acquire,
-                    )
-                    .is_ok()
-                {
-                    break;
-                }
-            }
-            _ => std::thread::yield_now(),
-        }
-    }
+    case.order.store(
+        table.order.fetch_add(1, Ordering::Relaxed),
+        Ordering::Relaxed,
+    );
+    case.words.set_once(at.0, || {
+        put_cell(&case.entry, Some(entry));
+    });
     table_changed::<Hardware>(&table.version);
-    settle(shared, None);
+    settle(shared, poser);
 }
 
 /// Clears the case of `wake_service_at`.
-pub(crate) fn clear_service_deadline(shared: &Shared) {
+pub(crate) fn clear_service_deadline(shared: &Shared, poser: Option<usize>) {
     let table = &shared.timers;
     let Some(case) = table.reserved() else {
         return;
     };
-    let now = case.words.word.load(Ordering::Acquire);
-    if case.words.disarm(generation_of(now)) {
+    if case.words.clear() {
         table_changed::<Hardware>(&table.version);
-        settle(shared, None);
+        settle(shared, poser);
     }
 }
 
-/// The timers armed (`Scheduler::timer_list`). Off the frame: it allocates.
+/// The timers armed (`Scheduler::timer_list`): their task running or not; the case of
+/// `wake_service_at` is not one (amendment 24 point 7). Off the frame: it allocates.
 pub(crate) fn timer_list(shared: &Shared) -> Vec<TimerReading> {
     shared
         .timers
-        .cases
+        .armable()
         .iter()
+        .filter(|case| case.words.is_armed())
         .filter_map(|case| {
-            let end = case.words.window_end()?;
-            let entry = case.entry.try_borrow().ok().and_then(|entry| *entry)?;
+            let entry = copy_cell(&case.entry)?;
             let due = case.words.due.load(Ordering::Acquire);
             let period = case.words.period.load(Ordering::Relaxed);
             Some(TimerReading {
@@ -626,7 +742,7 @@ pub(crate) fn timer_list(shared: &Shared) -> Vec<TimerReading> {
                 task: entry.kind.name,
                 next_due: Nanos(due),
                 period: (period > 0).then_some(NanoDuration(period)),
-                tolerance: NanoDuration(end.saturating_sub(due)),
+                tolerance: NanoDuration(case.words.tolerance.load(Ordering::Relaxed)),
             })
         })
         .collect()
@@ -678,7 +794,7 @@ fn fire(ctx: &TaskContext<'_>, _payload: TaskPayload) {
 /// the departure begins by an exchange that proves nothing was written since.
 fn fire_case(ctx: &TaskContext<'_>, table: &TimerTable, case: &TimerCase, now: u64) {
     let seen = case.words.word.load(Ordering::Acquire);
-    let Some(entry) = case.entry.try_borrow().ok().and_then(|entry| *entry) else {
+    let Some(entry) = copy_cell(&case.entry) else {
         return;
     };
     let Some(due) = case.words.begin_fire(seen, now) else {
@@ -686,7 +802,7 @@ fn fire_case(ctx: &TaskContext<'_>, table: &TimerTable, case: &TimerCase, now: u
     };
     (entry.kind.run)(ctx, entry.payload);
     table.fired.fetch_add(1, Ordering::Relaxed);
-    let period = case.words.period.load(Ordering::Relaxed);
+    let period = case.words.period_after_fire();
     let next = (period > 0).then(|| {
         let (next, skipped) = next_due(due, period, now);
         table.skipped.fetch_add(skipped, Ordering::Relaxed);
@@ -706,15 +822,11 @@ mod tests {
     use loom::sync::atomic::{AtomicU64, Ordering};
     use loom::thread;
 
-    use super::{FREE, TimerWords, earliest, next_due, settle_deadline, table_changed, word};
-    use crate::atomics::Explored;
-
-    /// The depth of the models.
-    fn checker() -> loom::model::Builder {
-        let mut model = loom::model::Builder::new();
-        model.preemption_bound = Some(model.preemption_bound.map_or(2, |asked| asked.min(3)));
-        model
-    }
+    use super::{
+        ARMED, FIRING, FREE, REARMED, TimerWords, earliest, next_due, settle_deadline,
+        table_changed,
+    };
+    use crate::atomics::{Explored, checker, word};
 
     /// No deadline, in the model.
     const NONE: u64 = u64::MAX;
@@ -821,6 +933,81 @@ mod tests {
                 "a timer disarmed was armed again"
             );
             assert_eq!(table.deadline.load(Ordering::SeqCst), NONE);
+        });
+    }
+
+    /// A case whose task runs, in the word `phase` of generation 1.
+    fn firing_case(phase: u64) -> TimerWords<Explored> {
+        let case = TimerWords::<Explored>::new();
+        case.word.store(word(1, phase), Ordering::SeqCst);
+        case
+    }
+
+    /// The case of `wake_service_at` cleared then set again while its task ends (amendment 24
+    /// point 6): the later setting stands, never lost under a write of the end.
+    #[test]
+    fn timer_a_setting_after_a_clear_survives_the_end_of_the_task() {
+        checker().check(|| {
+            let case = Arc::new(firing_case(FIRING));
+            let ender = {
+                let case = Arc::clone(&case);
+                thread::spawn(move || case.end_fire(1, None))
+            };
+            case.clear();
+            case.set_once(50, || {});
+            assert!(ender.join().is_ok());
+            let now = case.word.load(Ordering::SeqCst);
+            assert_eq!(now & 7, ARMED, "the setting after the clear was lost");
+            assert_eq!(case.due.load(Ordering::SeqCst), 50);
+        });
+    }
+
+    /// The case of `wake_service_at` set again while its task runs, then cleared as the task
+    /// ends: the clear stands, the deadline never leaves.
+    #[test]
+    fn timer_a_clear_of_a_setting_survives_the_end_of_the_task() {
+        checker().check(|| {
+            let case = Arc::new(firing_case(REARMED));
+            let ender = {
+                let case = Arc::clone(&case);
+                thread::spawn(move || case.end_fire(1, None))
+            };
+            assert!(case.clear(), "the clear of a setting was refused");
+            assert!(ender.join().is_ok());
+            assert_eq!(
+                case.word.load(Ordering::SeqCst) & 7,
+                FREE,
+                "a deadline cleared was armed again"
+            );
+        });
+    }
+
+    /// A change of period races a disarm and a new timer armed in the same case: the new
+    /// timer keeps its own period, never the old one's.
+    #[test]
+    fn timer_a_retime_never_writes_a_case_armed_again() {
+        checker().check(|| {
+            let case = Arc::new(TimerWords::<Explored>::new());
+            let generation = case.claim().unwrap_or(0);
+            case.publish(generation, 10, 1, 10);
+            let retimer = {
+                let case = Arc::clone(&case);
+                thread::spawn(move || case.retime(generation, 99, |_| Some(5)))
+            };
+            assert!(case.disarm(generation));
+            let again = case.claim();
+            if let Some(again) = again {
+                case.publish(again, 20, 2, 20);
+            }
+            assert!(retimer.join().is_ok());
+            if again.is_some() {
+                assert_eq!(
+                    case.period.load(Ordering::SeqCst),
+                    20,
+                    "the new timer took the old one's period"
+                );
+                assert_eq!(case.tolerance.load(Ordering::SeqCst), 2);
+            }
         });
     }
 

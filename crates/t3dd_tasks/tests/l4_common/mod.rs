@@ -31,11 +31,15 @@ pub fn within<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T
 /// The pause between two tries of `until`.
 const POLL: Duration = Duration::from_millis(1);
 
-/// Waits until `done`, a millisecond between two tries, at most `LIMIT`: whether it came.
+/// The bound of a wait for a condition: shorter than `LIMIT`, so that a condition never met
+/// fails with its own message.
+pub const UNTIL_LIMIT: Duration = Duration::from_secs(60);
+
+/// Waits until `done`, a millisecond between two tries, at most `UNTIL_LIMIT`: whether it came.
 pub fn until(mut done: impl FnMut() -> bool) -> bool {
     let started = Instant::now();
     while !done() {
-        if started.elapsed() > LIMIT {
+        if started.elapsed() > UNTIL_LIMIT {
             return false;
         }
         std::thread::sleep(POLL);

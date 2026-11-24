@@ -70,6 +70,11 @@ pub mod codes {
         pub TIMER_TABLE_FULL = "task.timer_table_full"
     );
     t3dd_base::error_code!(
+        /// A timer asked with a period of zero (amendment 24 point 6): a period is at least
+        /// one nanosecond; a timer of one due gives none.
+        pub TIMER_PERIOD_INVALID = "task.timer_period_invalid"
+    );
+    t3dd_base::error_code!(
         /// Every place of the reserve of the jobs is taken (`task.job_slots`, or the places of
         /// the jobs of the commands).
         pub JOB_TABLE_FULL = "task.job_table_full"
@@ -91,6 +96,7 @@ pub mod codes {
         &LANE_FULL,
         &LANE_TABLE_FULL,
         &TIMER_TABLE_FULL,
+        &TIMER_PERIOD_INVALID,
         &JOB_TABLE_FULL,
     ];
 }
@@ -139,6 +145,8 @@ pub enum TaskError {
     LaneTableFull,
     /// `task.timer_table_full`.
     TimerTableFull,
+    /// `task.timer_period_invalid`.
+    TimerPeriodInvalid,
     /// `task.job_table_full`.
     JobTableFull,
     /// The tags of memory are all taken (`memory.accounts_full`): the arenas of the
@@ -166,6 +174,7 @@ impl HasErrorCode for TaskError {
             Self::LaneFull => codes::LANE_FULL,
             Self::LaneTableFull => codes::LANE_TABLE_FULL,
             Self::TimerTableFull => codes::TIMER_TABLE_FULL,
+            Self::TimerPeriodInvalid => codes::TIMER_PERIOD_INVALID,
             Self::JobTableFull => codes::JOB_TABLE_FULL,
             Self::AccountsFull => t3dd_alloc::codes::ACCOUNTS_FULL,
             Self::Topology(error) => error.code(),
@@ -221,6 +230,9 @@ impl fmt::Display for TaskError {
             ),
             Self::TimerTableFull => f.write_str(
                 "every case of the table of the timers is taken (`task.max_timers`): disarm a timer first",
+            ),
+            Self::TimerPeriodInvalid => f.write_str(
+                "a timer was asked with a period of zero: give a period of one nanosecond at least, or none for a timer of one due",
             ),
             Self::JobTableFull => f.write_str(
                 "every place of the reserve of the jobs is taken (`task.job_slots`, or `job.max_running` for the jobs of the commands): start it again once one ends",

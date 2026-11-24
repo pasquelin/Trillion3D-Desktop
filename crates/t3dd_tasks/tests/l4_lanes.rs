@@ -118,8 +118,8 @@ fn a_limiter_runs_at_most_its_places() {
         }
         assert!(until(|| LIMIT_DONE.load(Ordering::Acquire) == 100));
         assert!(
-            LIMIT_MOST.load(Ordering::Acquire) <= 2,
-            "more than its places at once"
+            LIMIT_MOST.load(Ordering::Acquire) == 2,
+            "not its two places at once"
         );
         drop(lane);
         Ok::<(), TaskError>(())
@@ -169,23 +169,29 @@ fn stopped_head(max: u32, test: usize) -> Result<(), TaskError> {
     for at in 1..=BEHIND {
         lane.push(&RECORD_START, TaskPayload([at, test_word, 0, 0]), None)?;
     }
-    std::thread::sleep(Duration::from_millis(50));
+    assert!(until(|| scheduler
+        .lane_list()
+        .iter()
+        .any(|lane| lane.stopped)));
     assert_eq!(
         STOPPED_DONE[test].load(Ordering::Acquire),
         0,
         "an element overtook a head stopped"
     );
-    assert!(scheduler.lane_list().iter().any(|lane| lane.stopped));
     release.store(true, Ordering::Release);
     assert!(until(|| me.is_done(ticket).is_some()));
     assert!(until(
         || STOPPED_DONE[test].load(Ordering::Acquire) == BEHIND + 1
     ));
-    assert_eq!(
-        HEAD_RANK[test].load(Ordering::Acquire),
-        0,
-        "the head did not run first"
-    );
+    // A sequencer starts its elements in their order; with more places, the lane keeps the
+    // order in which they are taken, not the one in which they start.
+    if max == 1 {
+        assert_eq!(
+            HEAD_RANK[test].load(Ordering::Acquire),
+            0,
+            "the head did not run first"
+        );
+    }
     drop(lane);
     Ok(())
 }
@@ -221,13 +227,32 @@ fn lane_resumes_when_its_run_closes() {
         let lane = scheduler.open_lane(spec("test.resumes", 1, 8, Band::Service))?;
         lane.push(&RESUMED_KIND, TaskPayload::default(), Some(ticket))?;
         // Every worker but the one that holds the run goes back to sleep: then nothing wakes
-        // while the lane waits — no polling.
-        std::thread::sleep(Duration::from_millis(100));
-        let before = counter(&scheduler, Counter::WakesReceived);
+        // while the lane waits — no polling, no timer.
+        assert!(until(|| scheduler
+            .lane_list()
+            .iter()
+            .any(|lane| lane.stopped)));
+        let read = || {
+            (
+                counter(&scheduler, Counter::WakesReceived),
+                counter(&scheduler, Counter::Sleeps),
+                scheduler.status().timers.rounds,
+            )
+        };
+        let mut seen = read();
+        assert!(until(|| {
+            std::thread::sleep(Duration::from_millis(50));
+            let now = read();
+            core::mem::replace(&mut seen, now) == now
+        }));
+        let before = read();
         std::thread::sleep(Duration::from_millis(200));
-        let during = counter(&scheduler, Counter::WakesReceived) - before;
         assert_eq!(RESUMED.load(Ordering::Acquire), 0);
-        assert_eq!(during, 0, "{during} wakes while the lane waited");
+        assert_eq!(
+            read(),
+            before,
+            "a wake, a sleep or a timer while the lane waited"
+        );
         release.store(true, Ordering::Release);
         assert!(
             until(|| RESUMED.load(Ordering::Acquire) == 1),
@@ -254,7 +279,10 @@ static NEVER_KIND: TaskKind = TaskKind {
 #[test]
 fn a_full_lane_refuses_and_a_closed_one_drops_what_waits() {
     within(|| {
-        let scheduler = Scheduler::start(&held_run_config(1, 1), &one_level(4))?;
+        // One case of lanes: opening again proves the case came back.
+        let mut config = held_run_config(1, 1);
+        config.lanes.max_lanes = 1;
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
         let mut me = scheduler
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
         let release = Arc::new(AtomicBool::new(false));
@@ -276,10 +304,19 @@ fn a_full_lane_refuses_and_a_closed_one_drops_what_waits() {
         assert_eq!(closed.dropped, 5);
         release.store(true, Ordering::Release);
         assert!(until(|| me.is_done(ticket).is_some()));
-        assert!(until(|| scheduler.lane_list().is_empty()));
         assert_eq!(NEVER.load(Ordering::Acquire), 0, "a dropped element ran");
-        // The case is free again: a lane opens in it.
-        let again = scheduler.open_lane(spec("test.again", 1, 4, Band::Deferred))?;
+        // The only case is free again: a lane opens in it, and reads what was dropped.
+        let mut again = None;
+        assert!(until(|| {
+            again = scheduler
+                .open_lane(spec("test.again", 1, 4, Band::Deferred))
+                .ok();
+            again.is_some()
+        }));
+        assert_eq!(
+            scheduler.lane_list().first().map(|lane| lane.dropped),
+            Some(5)
+        );
         drop(again);
         Ok::<(), TaskError>(())
     })

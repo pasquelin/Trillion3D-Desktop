@@ -1073,18 +1073,25 @@ impl Scheduler {
     /// timers, a timer of one due and no tolerance in its case of its own (amendment 21
     /// point 13).
     pub fn wake_service_at(&self, at: Nanos, kind: &'static TaskKind, payload: TaskPayload) {
-        crate::timer::set_service_deadline(&self.shared, at, kind, payload);
+        crate::timer::set_service_deadline(&self.shared, at, kind, payload, None);
     }
 
     /// Clears the deadline `wake_service_at` set.
     pub fn clear_service_deadline(&self) {
-        crate::timer::clear_service_deadline(&self.shared);
+        crate::timer::clear_service_deadline(&self.shared, None);
     }
 
     /// The runner of the background jobs of the commands (amendment 21 point 2), given to
     /// `Registry::set_runner`: it holds the registry weakly, never owns it.
     pub fn job_runner(&self, registry: Weak<t3dd_command::Registry>) -> JobRunner {
         JobRunner::new(Arc::clone(&self.shared), registry)
+    }
+
+    /// The job of a command `id` was cancelled (amendment 23 point 3): the facade calls it after
+    /// `Registry::cancel_job`. A job paused for energy is queued again, so that its last step
+    /// sees the cancel and gives its place back. Off the frame. Whether the runner held it.
+    pub fn command_job_cancelled(&self, id: t3dd_command::JobId) -> bool {
+        crate::job::command_job_cancelled(&self.shared, id)
     }
 
     /// What starts the jobs in steps of the engine (amendment 21 point 6).
@@ -1119,18 +1126,18 @@ impl Scheduler {
     ///
     /// `task.timer_table_full`, `task.stopping`.
     pub fn arm_timer(&self, spec: TimerSpec) -> Result<TimerHandle, TaskError> {
-        crate::timer::arm_timer(&self.shared, spec)
+        crate::timer::arm_timer(&self.shared, spec, None)
     }
 
     /// Disarms a timer: after the return no departure begins; one that runs ends. Whether it
     /// was armed.
     pub fn disarm_timer(&self, timer: TimerHandle) -> bool {
-        crate::timer::disarm_timer(&self.shared, timer)
+        crate::timer::disarm_timer(&self.shared, timer, None)
     }
 
     /// Changes the period of a timer, from its next due on. Whether it is armed.
     pub fn retime_timer(&self, timer: TimerHandle, period: NanoDuration) -> bool {
-        crate::timer::retime_timer(&self.shared, timer, period)
+        crate::timer::retime_timer(&self.shared, timer, period, None)
     }
 
     /// The timers armed (`task.timer.list`). Off the frame: it allocates.

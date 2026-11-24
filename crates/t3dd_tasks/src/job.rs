@@ -16,12 +16,16 @@ use t3dd_alloc::{CacheAligned, TaskScratch};
 use t3dd_base::{HasErrorCode, NanoDuration};
 use t3dd_collections::BoundedQueue;
 use t3dd_command::{
-    BackgroundRunner, CommandError, JobPoll, JobPriority, JobStep, JobTask, Registry, SpawnRefused,
+    BackgroundRunner, CommandError, JobId, JobPoll, JobPriority, JobStep, JobTask, Registry,
+    SpawnRefused,
 };
 use t3dd_topology::{EnergyState, ThermalLevel};
 
-use crate::atomics::{AtomicWord, Atomics, CountingWord, Hardware};
-use crate::participant::{Count, Family, NodeRank, Shared, TaskContext, TaskError, notify_shelf};
+use crate::atomics::{AtomicWord, Atomics, CountingWord, Hardware, generation_of, phase_of, word};
+use crate::participant::{
+    Count, Family, NodeRank, Occupant, Shared, TaskContext, TaskError, copy_cell, notify_shelf,
+    put_cell,
+};
 use crate::queue::{Band, Shelf, TOKEN_GENERATION_MASK, TaskRef, Token};
 
 /// `JOB_SLOTS_PER_PARTICIPANT` (§9, amendment 21 point 15): the places of the jobs in steps,
@@ -111,7 +115,8 @@ pub enum SteppedJobState {
 /// What the jobs did, for `task.status`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct JobStatus {
-    /// The places of the jobs of the commands, and of the jobs in steps.
+    /// The places of the jobs of the commands: `job.max_running`, plus one per participant
+    /// that may play a step at once (amendment 23 point 1).
     pub command_places: u32,
     /// The places of the jobs in steps.
     pub stepped_places: u32,
@@ -121,6 +126,10 @@ pub struct JobStatus {
     pub paused: u32,
     /// Whether the jobs of priority `Background` are paused for energy.
     pub background_paused: bool,
+    /// The pause is asked by the low power mode of the system (amendment 23 point 6).
+    pub paused_for_low_power: bool,
+    /// The pause is asked by the thermal state, at or past `task.background.pause_at_thermal`.
+    pub paused_for_heat: bool,
     /// The tokens a full shelf refused, kept in its list of resumes (`task.overflowed`).
     pub overflowed: u64,
     /// The jobs of the commands dropped because their registry was gone.
@@ -133,10 +142,6 @@ pub struct JobStatus {
     pub last_overran: Option<&'static str>,
 }
 
-/// The bits of the phase in the word of a place.
-const PHASE_BITS: u32 = 3;
-/// The mask of the phase.
-const PHASE_MASK: u64 = (1 << PHASE_BITS) - 1;
 /// A place free.
 const FREE: u64 = 0;
 /// A place whose token is posted, or kept in a list of resumes.
@@ -145,24 +150,6 @@ const QUEUED: u64 = 1;
 const RUNNING: u64 = 2;
 /// A place paused for energy, in the list of the pauses.
 const PAUSED: u64 = 3;
-
-/// The word of generation `generation` in `phase`.
-#[inline]
-const fn word(generation: u64, phase: u64) -> u64 {
-    (generation << PHASE_BITS) | phase
-}
-
-/// The generation of `word`.
-#[inline]
-const fn generation_of(word: u64) -> u64 {
-    word >> PHASE_BITS
-}
-
-/// The phase of `word`.
-#[inline]
-const fn phase_of(word: u64) -> u64 {
-    word & PHASE_MASK
-}
 
 /// The stored value of `priority`.
 const fn priority_code(priority: JobPriority) -> u8 {
@@ -205,14 +192,19 @@ enum Work {
     Stepped(Box<dyn SteppedJob>),
 }
 
-/// One place of a reserve of jobs.
+/// One place of a reserve of jobs, on its own line of cache: two jobs played at once never
+/// write the same line (amendment 23 point 7).
 struct JobPlace {
     /// Its generation and its phase.
     word: AtomicU64,
-    /// The job, in a queue of one place: moved between threads, never shared.
+    /// The job between two steps, in a queue of one place made at start: only the holder of
+    /// its token touches it. A queue rather than a cell: a job in steps is `Send`, not `Sync`.
     work: BoundedQueue<Work>,
-    /// Cancelled (a job in steps).
-    cancel: AtomicBool,
+    /// The generation cancelled, 0 for none: a cancel reaches that job only, never one that
+    /// took the place again since (amendment 23 point 2).
+    cancel: AtomicU64,
+    /// The job of a command it holds, by `job_code`; 0 for none.
+    command_job: AtomicU64,
     /// Its first step began.
     started: AtomicBool,
     /// Its progress, in thousandths.
@@ -236,7 +228,8 @@ impl JobPlace {
         Self {
             word: AtomicU64::new(word(1, FREE)),
             work: BoundedQueue::new(NonZeroUsize::MIN),
-            cancel: AtomicBool::new(false),
+            cancel: AtomicU64::new(0),
+            command_job: AtomicU64::new(0),
             started: AtomicBool::new(false),
             permille: AtomicU32::new(0),
             stage: AtomicRefCell::new(None),
@@ -343,26 +336,112 @@ pub(crate) fn refill<A: Atomics>(counts: &ResumeCounts<A>, shelf: &impl Overflow
     }
 }
 
-/// A take on a shelf that has a list of resumes: the pop, a barrier, then the look at
-/// `pending`; only when a token waits is the take counted — no shared write in the common
-/// case —, a barrier, and one token of the list moved back onto the room it made. The second
-/// barrier faces the one of a refill that put a token back: either it sees the take counted
-/// and tries again, or this refill sees the token back.
+/// A take on a shelf that has a list of resumes. An empty take made room for nobody: it ends
+/// on the pop, without a barrier (amendment 23 point 4); a token refused meanwhile is moved
+/// back by its own overflow, or by the take that empties the shelf after. A take that found
+/// a token: a barrier, then the look at `pending`; only when a token waits is the take
+/// counted — no shared write in the common case —, a barrier, and one token of the list moved
+/// back onto the room it made. The second barrier faces the one of a refill that put a token
+/// back: either it sees the take counted and tries again, or this refill sees the token back.
 pub(crate) fn take_resumed<A: Atomics>(
     counts: &ResumeCounts<A>,
     shelf: &impl OverflowShelf,
 ) -> Option<u64> {
-    let taken = shelf.pop_shelf();
+    let taken = shelf.pop_shelf()?;
     A::fence(Ordering::SeqCst);
     if counts.pending.load(Ordering::SeqCst) == 0 {
-        return taken;
+        return Some(taken);
     }
-    if taken.is_some() {
-        counts.takes.fetch_add(1, Ordering::SeqCst);
-        A::fence(Ordering::SeqCst);
-    }
+    counts.takes.fetch_add(1, Ordering::SeqCst);
+    A::fence(Ordering::SeqCst);
     refill(counts, shelf);
-    taken.or_else(|| shelf.pop_shelf())
+    Some(taken)
+}
+
+/// Whether the job of `generation` is the one `cancel` names.
+#[inline]
+fn cancelled<A: Atomics>(cancel: &A::U64, generation: u64) -> bool {
+    cancel.load(Ordering::Relaxed) == generation
+}
+
+/// What a cancel found (amendment 23 points 2 and 3).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Cancelled {
+    /// The job of that generation was gone.
+    Gone,
+    /// The job is told: it reads so between two steps.
+    Told,
+    /// The job was paused for energy: queued again, its token to post by the caller.
+    Resumed,
+}
+
+/// Cancels the job of `generation` in the place whose words are `word_of` and `cancel`: the
+/// generation written — never a flag a later job of the place would read —, a barrier, then a
+/// job paused for energy queued again, so that its next step sees the cancel. Facing a step
+/// that pauses (`pause_unless_cancelled`: the phase written, a barrier, the cancel read), one
+/// of the two sees the other; when both do, one exchange wins and one token is posted.
+pub(crate) fn cancel_place<A: Atomics>(
+    word_of: &A::U64,
+    cancel: &A::U64,
+    generation: u64,
+) -> Cancelled {
+    let mut now = word_of.load(Ordering::Acquire);
+    if generation_of(now) != generation || phase_of(now) == FREE {
+        return Cancelled::Gone;
+    }
+    cancel.store(generation, Ordering::SeqCst);
+    A::fence(Ordering::SeqCst);
+    now = word_of.load(Ordering::SeqCst);
+    loop {
+        if generation_of(now) != generation || phase_of(now) != PAUSED {
+            return Cancelled::Told;
+        }
+        match word_of.compare_exchange(
+            now,
+            word(generation, QUEUED),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => return Cancelled::Resumed,
+            Err(seen) => now = seen,
+        }
+    }
+}
+
+/// What a step that pauses for energy did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Paused {
+    /// Paused: posted again when the pause lifts.
+    Stays,
+    /// Cancelled meanwhile: queued again here, its token to post by the caller.
+    Resumed,
+    /// Cancelled meanwhile: the cancel queued it again and posts it.
+    TakenByCancel,
+}
+
+/// The step of the job of `generation` pauses for energy: the phase written, a barrier, then
+/// the cancel read again (amendment 23 point 3); cancelled meanwhile, the job is queued again
+/// by whoever of this and the cancel wins the exchange.
+pub(crate) fn pause_unless_cancelled<A: Atomics>(
+    word_of: &A::U64,
+    cancel: &A::U64,
+    generation: u64,
+) -> Paused {
+    let paused = word(generation, PAUSED);
+    word_of.store(paused, Ordering::SeqCst);
+    A::fence(Ordering::SeqCst);
+    if cancel.load(Ordering::SeqCst) != generation {
+        return Paused::Stays;
+    }
+    match word_of.compare_exchange(
+        paused,
+        word(generation, QUEUED),
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    ) {
+        Ok(_) => Paused::Resumed,
+        Err(_) => Paused::TakenByCancel,
+    }
 }
 
 /// A place paused for energy (amendment 21 point 9): inscribed, a barrier, then the flag
@@ -435,7 +514,7 @@ impl Resumes {
 /// The reserves of the jobs, the pause for energy and the lists of resumes.
 pub(crate) struct JobTable {
     /// The places of the jobs of the commands, then those of the jobs in steps.
-    places: Box<[JobPlace]>,
+    places: Box<[CacheAligned<JobPlace>]>,
     /// The places of the jobs of the commands.
     command_places: u32,
     free_command: BoundedQueue<u32>,
@@ -483,10 +562,16 @@ impl JobTable {
             Count::Set(slots) => slots,
         }
         .clamp(1, JOB_SLOTS_MAX);
-        let command = config.command_places.clamp(1, JOB_SLOTS_MAX);
-        let total = command + stepped;
+        // A job of a command that ends, or is parked, gives its place back to the registry
+        // before the place of this reserve: each participant that may play a step at once
+        // holds one more (amendment 23 point 1).
+        let command = config
+            .command_places
+            .clamp(1, JOB_SLOTS_MAX)
+            .saturating_add(participants);
+        let total = command.saturating_add(stepped);
         Self {
-            places: (0..total).map(|_| JobPlace::new()).collect(),
+            places: (0..total).map(|_| CacheAligned(JobPlace::new())).collect(),
             command_places: command,
             free_command: free_places(0..command),
             free_stepped: free_places(command..total),
@@ -526,14 +611,20 @@ impl JobTable {
 
     #[inline]
     fn place(&self, place: u32) -> Option<&JobPlace> {
-        self.places.get(usize::try_from(place).ok()?)
+        self.places
+            .get(usize::try_from(place).ok()?)
+            .map(|held| &held.0)
     }
 
-    /// Whether the job in steps of `place` was cancelled: one relaxed read.
+    /// Whether the job in steps of `place` was cancelled: two relaxed reads.
     #[inline]
     pub(crate) fn is_cancelled(&self, place: u32) -> bool {
-        self.place(place)
-            .is_some_and(|place| place.cancel.load(Ordering::Relaxed))
+        self.place(place).is_some_and(|held| {
+            cancelled::<Hardware>(
+                &held.cancel,
+                generation_of(held.word.load(Ordering::Relaxed)),
+            )
+        })
     }
 
     /// The progress of the job of `place`.
@@ -543,9 +634,8 @@ impl JobTable {
             let permille = (ratio.clamp(0.0, 1.0) * PERMILLE_DONE).round();
             // In [0, 1000] once clamped: the conversion keeps it.
             place.permille.store(permille as u32, Ordering::Relaxed);
-            if let Ok(mut held) = place.stage.try_borrow_mut() {
-                *held = Some(stage);
-            }
+            // Never lost: a reader holds the stage for one copy (amendment 23 point 6).
+            put_cell(&place.stage, Some(stage));
         }
     }
 
@@ -559,11 +649,13 @@ impl JobTable {
             in_use: total.saturating_sub(u32::try_from(free).unwrap_or(u32::MAX)),
             paused: u32::try_from(self.paused.len()).unwrap_or(u32::MAX),
             background_paused: self.pause.load(Ordering::Acquire),
+            paused_for_low_power: self.respect_energy.load(Ordering::Relaxed) && low_power(self),
+            paused_for_heat: self.respect_energy.load(Ordering::Relaxed) && hot(self),
             overflowed: self.overflowed.load(Ordering::Relaxed),
             registry_gone: self.registry_gone.load(Ordering::Relaxed),
             step_overruns: self.step_overruns.load(Ordering::Relaxed),
             demotions: self.demotions.load(Ordering::Relaxed),
-            last_overran: self.last_overran.try_borrow().ok().and_then(|name| *name),
+            last_overran: copy_cell(&self.last_overran),
         }
     }
 }
@@ -574,14 +666,19 @@ const PERMILLE_DONE: f32 = 1000.0;
 /// Whether the energy asks the jobs of priority `Background` to pause, by the facts and the
 /// settings: an absent fact pauses nothing.
 fn pause_wanted(table: &JobTable) -> bool {
-    if !table.respect_energy.load(Ordering::Relaxed) {
-        return false;
-    }
-    let low_power = table.low_power.load(Ordering::Relaxed) == LOW_POWER_ON;
+    table.respect_energy.load(Ordering::Relaxed) && (low_power(table) || hot(table))
+}
+
+/// Whether the low power mode of the system is on.
+fn low_power(table: &JobTable) -> bool {
+    table.low_power.load(Ordering::Relaxed) == LOW_POWER_ON
+}
+
+/// Whether the thermal state is at or past `task.background.pause_at_thermal`.
+fn hot(table: &JobTable) -> bool {
     // The stored values compare as their levels; 0, an absent fact, is never hot.
     let thermal = table.thermal.load(Ordering::Relaxed);
-    let hot = thermal != 0 && thermal >= table.pause_at_thermal.load(Ordering::Relaxed);
-    low_power || hot
+    thermal != 0 && thermal >= table.pause_at_thermal.load(Ordering::Relaxed)
 }
 
 /// The fact `power.low_power_mode` on.
@@ -633,14 +730,20 @@ fn resume_paused(shared: &Shared) {
                 )
                 .is_ok()
         {
-            post_token(shared, place, generation_of(now));
+            post_token(shared, place, generation_of(now), true);
         }
     }
 }
 
 /// Posts `token` on `shelf`, a background shelf; refused, it waits in the list of resumes of
-/// that shelf. Then who serves the shelf is told.
-pub(crate) fn post_background(shared: &Shared, shelf: Shelf, token: TaskRef, start: usize) {
+/// that shelf. Then who serves the shelf is told, when `tell`.
+pub(crate) fn post_background(
+    shared: &Shared,
+    shelf: Shelf,
+    token: TaskRef,
+    start: usize,
+    tell: bool,
+) {
     if shared.globals.push(shelf, token).is_err()
         && let Some(at) = resume_index(shelf)
     {
@@ -652,7 +755,9 @@ pub(crate) fn post_background(shared: &Shared, shelf: Shelf, token: TaskRef, sta
         };
         overflow(&shared.jobs.resumes.counts[at], &engine, token.to_bits());
     }
-    notify_shelf(shared, shelf, start, false);
+    if tell {
+        notify_shelf(shared, shelf, start, false);
+    }
 }
 
 /// A take on a global shelf: for a background shelf, one token of its list of resumes moved
@@ -687,7 +792,9 @@ fn shelf_of_place(shared: &Shared, held: &JobPlace, command: bool) -> Shelf {
         }
     } else if blocking {
         Shelf::Blocking(Band::Deferred)
-    } else if held.demoted.load(Ordering::Relaxed) {
+    } else if held.blocking.load(Ordering::Relaxed) || held.demoted.load(Ordering::Relaxed) {
+        // A blocking step with no worker of service left goes to the band `Deferred`, which
+        // an attached participant takes and a frame worker never does (amendment 23 point 5).
         Shelf::Band(Band::Deferred)
     } else {
         // The shelf of steps: the frame workers between two runs, the service always
@@ -696,8 +803,9 @@ fn shelf_of_place(shared: &Shared, held: &JobPlace, command: bool) -> Shelf {
     }
 }
 
-/// Posts the token of the next step of the job of `place`, of generation `generation`.
-fn post_token(shared: &Shared, place: u32, generation: u64) {
+/// Posts the token of the next step of the job of `place`, of generation `generation`; who
+/// serves the shelf is told when `tell`.
+fn post_token(shared: &Shared, place: u32, generation: u64, tell: bool) {
     let Some(held) = shared.jobs.place(place) else {
         return;
     };
@@ -707,7 +815,7 @@ fn post_token(shared: &Shared, place: u32, generation: u64) {
         place,
         generation: generation & TOKEN_GENERATION_MASK,
     });
-    post_background(shared, shelf, token, place as usize);
+    post_background(shared, shelf, token, place as usize, tell);
 }
 
 /// Takes a free place of `free` and gives it the traits of its job; the reserve full, `None`.
@@ -720,12 +828,11 @@ fn claim(
     let place = free.pop()?;
     let held = shared.jobs.place(place)?;
     let generation = generation_of(held.word.load(Ordering::Acquire));
-    held.cancel.store(false, Ordering::Relaxed);
+    // The cancel names a generation: a new job is never cancelled by the old one's.
     held.started.store(false, Ordering::Relaxed);
     held.permille.store(0, Ordering::Relaxed);
-    if let Ok(mut stage) = held.stage.try_borrow_mut() {
-        *stage = None;
-    }
+    put_cell(&held.stage, None);
+    held.command_job.store(0, Ordering::Relaxed);
     held.overruns.store(0, Ordering::Relaxed);
     held.demoted.store(false, Ordering::Relaxed);
     held.priority
@@ -734,18 +841,17 @@ fn claim(
     Some((place, generation))
 }
 
-/// Puts `work` in the place `claim` gave, then posts its first step. Refused — never, a free
-/// place's queue being empty — the place goes back free and the work comes back.
-fn start(shared: &Shared, place: u32, generation: u64, work: Work) -> Option<Work> {
-    let Some(held) = shared.jobs.place(place) else {
-        return Some(work);
-    };
-    if let Err(work) = held.work.push(work) {
-        end(shared, place, false);
-        return Some(work);
-    }
-    requeue(shared, held, place, generation);
-    None
+/// Puts `work` back in its place, empty while its step ran: never refused.
+fn put_work(held: &JobPlace, work: Work) {
+    let kept = held.work.push(work).is_ok();
+    debug_assert!(kept, "the place of a job holds its one job");
+}
+
+/// Puts `work` in the place `claim` gave — empty, a free place holding no job — then posts its
+/// first step.
+fn start(shared: &Shared, held: &JobPlace, place: u32, generation: u64, work: Work) {
+    put_work(held, work);
+    requeue(shared, held, place, generation, true);
 }
 
 /// Ends the job of `place`: its place is free again, its end kept for its handle.
@@ -777,9 +883,7 @@ fn count_step(shared: &Shared, name: &'static str, spent: NanoDuration) -> bool 
     }
     let table = &shared.jobs;
     table.step_overruns.fetch_add(1, Ordering::Relaxed);
-    if let Ok(mut last) = table.last_overran.try_borrow_mut() {
-        *last = Some(name);
-    }
+    put_cell(&table.last_overran, Some(name));
     true
 }
 
@@ -803,17 +907,24 @@ pub(crate) fn run_step(
     }
     let generation = generation_of(now);
     let background = priority_of(held.priority.load(Ordering::Relaxed)) == JobPriority::Background;
-    if background && !held.cancel.load(Ordering::Relaxed) && table.pause.load(Ordering::SeqCst) {
-        // Paused for energy: not run, not posted again until the pause is lifted.
-        held.word.store(word(generation, PAUSED), Ordering::Release);
-        pause_place::<Hardware>(
-            &table.pause,
-            || {
-                let kept = table.paused.push(place).is_ok();
-                debug_assert!(kept, "the list of the pauses holds every place");
-            },
-            || resume_paused(shared),
-        );
+    if background
+        && !cancelled::<Hardware>(&held.cancel, generation)
+        && table.pause.load(Ordering::SeqCst)
+    {
+        // Paused for energy: not run, not posted again until the pause is lifted — or until
+        // it is cancelled.
+        match pause_unless_cancelled::<Hardware>(&held.word, &held.cancel, generation) {
+            Paused::Stays => pause_place::<Hardware>(
+                &table.pause,
+                || {
+                    let kept = table.paused.push(place).is_ok();
+                    debug_assert!(kept, "the list of the pauses holds every place");
+                },
+                || resume_paused(shared),
+            ),
+            Paused::Resumed => post_token(shared, place, generation, true),
+            Paused::TakenByCancel => {}
+        }
         return;
     }
     held.word
@@ -822,6 +933,9 @@ pub(crate) fn run_step(
         end(shared, place, false);
         return;
     };
+    // A worker of service takes every background shelf at any time: the token it posts again
+    // after `Continue` it takes itself, nobody woken (amendment 23 point 4).
+    let tell = shared.slots[participant].occupant() != Occupant::ServiceWorker;
     match work {
         Work::Command { task, registry } => {
             let Some(owner) = registry.upgrade() else {
@@ -838,17 +952,17 @@ pub(crate) fn run_step(
             count_step(shared, name, shared.clock.now().saturating_since(started));
             match poll {
                 JobPoll::Continue(task) => {
-                    // The place held it: its one place is free again.
-                    let _ = held.work.push(Work::Command { task, registry });
-                    requeue(shared, held, place, generation);
+                    put_work(held, Work::Command { task, registry });
+                    requeue(shared, held, place, generation, tell);
                 }
                 // Parked, the registry keeps it and gives it back to `spawn` at its wake.
                 JobPoll::Done | JobPoll::Parked => end(shared, place, false),
             }
         }
         Work::Stepped(mut job) => {
-            let cancelled = held.cancel.load(Ordering::Relaxed);
-            if cancelled && !held.started.load(Ordering::Relaxed) {
+            if cancelled::<Hardware>(&held.cancel, generation)
+                && !held.started.load(Ordering::Relaxed)
+            {
                 // Never begun: taken out without running.
                 drop(job);
                 end(shared, place, true);
@@ -874,12 +988,16 @@ pub(crate) fn run_step(
             demote_on_overruns(shared, held, name, overran);
             match step {
                 JobStep::Continue => {
-                    let _ = held.work.push(Work::Stepped(job));
-                    requeue(shared, held, place, generation);
+                    put_work(held, Work::Stepped(job));
+                    requeue(shared, held, place, generation, tell);
                 }
                 JobStep::Done => {
                     drop(job);
-                    end(shared, place, held.cancel.load(Ordering::Relaxed));
+                    end(
+                        shared,
+                        place,
+                        cancelled::<Hardware>(&held.cancel, generation),
+                    );
                 }
             }
         }
@@ -909,10 +1027,40 @@ fn demote_on_overruns(shared: &Shared, held: &JobPlace, name: &'static str, over
 }
 
 /// The place of a job just started, or whose step answered `Continue`: queued, its token
-/// posted at the end of its shelf (each job has its turn).
-fn requeue(shared: &Shared, held: &JobPlace, place: u32, generation: u64) {
+/// posted at the end of its shelf (each job has its turn); who serves it told when `tell`.
+fn requeue(shared: &Shared, held: &JobPlace, place: u32, generation: u64, tell: bool) {
     held.word.store(word(generation, QUEUED), Ordering::Release);
-    post_token(shared, place, generation);
+    post_token(shared, place, generation, tell);
+}
+
+/// A job of a command, as a place keeps it: its slot and generation, never 0.
+fn job_code(id: JobId) -> u64 {
+    let raw = id.raw();
+    (u64::from(raw.index()) << 32) | u64::from(raw.generation().get())
+}
+
+/// The job of a command `id` was cancelled by its registry (amendment 23 point 3): paused for
+/// energy, it is queued again, so that its last step sees the cancel and gives its place back.
+/// Off the frame: it walks the places of the commands. Whether it was found.
+pub(crate) fn command_job_cancelled(shared: &Shared, id: JobId) -> bool {
+    let table = &shared.jobs;
+    let code = job_code(id);
+    for (place, held) in (0..table.command_places).zip(table.places.iter()) {
+        let now = held.word.load(Ordering::Acquire);
+        if phase_of(now) == FREE || held.command_job.load(Ordering::Acquire) != code {
+            continue;
+        }
+        let generation = generation_of(now);
+        // The code read belongs to that generation: the word did not move meanwhile.
+        if held.word.load(Ordering::Acquire) != now {
+            continue;
+        }
+        if cancel_place::<Hardware>(&held.word, &held.cancel, generation) == Cancelled::Resumed {
+            post_token(shared, place, generation, true);
+        }
+        return true;
+    }
+    false
 }
 
 /// The runner of the jobs of the commands (amendment 21 point 2): it holds the shared state of
@@ -957,13 +1105,16 @@ impl BackgroundRunner for JobRunner {
         else {
             return Err(refuse(job, TaskError::JobTableFull));
         };
+        let Some(held) = shared.jobs.place(place) else {
+            return Err(refuse(job, TaskError::JobTableFull));
+        };
+        held.command_job
+            .store(job_code(job.id()), Ordering::Release);
         let work = Work::Command {
             task: job,
             registry: Weak::clone(&self.registry),
         };
-        if let Some(Work::Command { task, .. }) = start(shared, place, generation, work) {
-            return Err(refuse(task, TaskError::JobTableFull));
-        }
+        start(shared, held, place, generation, work);
         Ok(())
     }
 }
@@ -1006,24 +1157,27 @@ impl JobSpawner {
             traits.blocking,
         )
         .ok_or(TaskError::JobTableFull)?;
-        if start(shared, place, generation, Work::Stepped(job)).is_some() {
-            return Err(TaskError::JobTableFull);
-        }
+        let held = shared.jobs.place(place).ok_or(TaskError::JobTableFull)?;
+        start(shared, held, place, generation, Work::Stepped(job));
         Ok(JobHandle { place, generation })
     }
 
     /// Cancels the job of `handle`: it reads so by `TaskContext::is_cancelled` between two
-    /// steps; a job never begun is taken out without running. Whether it was still there.
+    /// steps; a job never begun is taken out without running; a job paused for energy is
+    /// queued again to see it. Whether it was still there.
     pub fn cancel_job(&self, handle: JobHandle) -> bool {
-        let Some(held) = self.shared.jobs.place(handle.place) else {
+        let shared = &self.shared;
+        let Some(held) = shared.jobs.place(handle.place) else {
             return false;
         };
-        let now = held.word.load(Ordering::Acquire);
-        if generation_of(now) != handle.generation || phase_of(now) == FREE {
-            return false;
+        match cancel_place::<Hardware>(&held.word, &held.cancel, handle.generation) {
+            Cancelled::Gone => false,
+            Cancelled::Told => true,
+            Cancelled::Resumed => {
+                post_token(shared, handle.place, handle.generation, true);
+                true
+            }
         }
-        held.cancel.store(true, Ordering::Relaxed);
-        true
     }
 
     /// What the job of `handle` is now.
@@ -1033,10 +1187,13 @@ impl JobSpawner {
         };
         let now = held.word.load(Ordering::Acquire);
         if generation_of(now) == handle.generation && phase_of(now) != FREE {
-            return SteppedJobState::Running {
-                permille: held.permille.load(Ordering::Relaxed),
-                stage: held.stage.try_borrow().ok().and_then(|stage| *stage),
-            };
+            let permille = held.permille.load(Ordering::Acquire);
+            let stage = copy_cell(&held.stage);
+            // Read again: the place taken by another job meanwhile, its progress is not this
+            // one's (amendment 23 point 6).
+            if generation_of(held.word.load(Ordering::Acquire)) == handle.generation {
+                return SteppedJobState::Running { permille, stage };
+            }
         }
         let ended = held.ended.load(Ordering::Acquire);
         if ended >> 1 == handle.generation && ended & 1 == 1 {
@@ -1050,18 +1207,15 @@ impl JobSpawner {
 #[cfg(test)]
 mod tests {
     use loom::sync::Arc;
-    use loom::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use loom::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
     use loom::thread;
 
-    use super::{OverflowShelf, ResumeCounts, lift_pause, overflow, pause_place, take_resumed};
-    use crate::atomics::Explored;
-
-    /// The depth of the models.
-    fn checker() -> loom::model::Builder {
-        let mut model = loom::model::Builder::new();
-        model.preemption_bound = Some(model.preemption_bound.map_or(2, |asked| asked.min(3)));
-        model
-    }
+    use super::{
+        Cancelled, FREE, OverflowShelf, PAUSED, Paused, QUEUED, RUNNING, ResumeCounts,
+        cancel_place, cancelled, lift_pause, overflow, pause_place, pause_unless_cancelled,
+        take_resumed,
+    };
+    use crate::atomics::{Explored, checker, word};
 
     /// A shelf of one place and its list, as counters of the model checker.
     struct ModelShelf {
@@ -1122,6 +1276,55 @@ mod tests {
             assert!(
                 left_in_list == 0 || on_shelf == 1,
                 "a token left in the list over an empty shelf"
+            );
+        });
+    }
+
+    /// A cancel of the job of generation 1 races its end and a new job that takes the place
+    /// (amendment 23 point 2): the new job is never cancelled.
+    #[test]
+    fn job_cancel_never_reaches_the_next_job_of_its_place() {
+        checker().check(|| {
+            let word_of = Arc::new(AtomicU64::new(word(1, RUNNING)));
+            let cancel = Arc::new(AtomicU64::new(0));
+            let canceller = {
+                let (word_of, cancel) = (Arc::clone(&word_of), Arc::clone(&cancel));
+                thread::spawn(move || cancel_place::<Explored>(&word_of, &cancel, 1))
+            };
+            // The job ends, the place is taken by a new one, which is queued.
+            word_of.store(word(2, FREE), Ordering::SeqCst);
+            word_of.store(word(2, QUEUED), Ordering::SeqCst);
+            assert!(canceller.join().is_ok());
+            assert!(
+                !cancelled::<Explored>(&cancel, 2),
+                "the new job of the place was cancelled"
+            );
+        });
+    }
+
+    /// A cancel races a step that pauses for energy (amendment 23 point 3): the job is never
+    /// left paused with its cancel, and its token is posted once.
+    #[test]
+    fn job_cancel_reaches_a_job_that_pauses() {
+        checker().check(|| {
+            let word_of = Arc::new(AtomicU64::new(word(1, RUNNING)));
+            let cancel = Arc::new(AtomicU64::new(0));
+            let canceller = {
+                let (word_of, cancel) = (Arc::clone(&word_of), Arc::clone(&cancel));
+                thread::spawn(move || cancel_place::<Explored>(&word_of, &cancel, 1))
+            };
+            let paused = pause_unless_cancelled::<Explored>(&word_of, &cancel, 1);
+            let cancelled_with = canceller.join().unwrap_or(Cancelled::Gone);
+            let posts = u32::from(paused == Paused::Resumed)
+                + u32::from(cancelled_with == Cancelled::Resumed);
+            assert_ne!(
+                word_of.load(Ordering::SeqCst),
+                word(1, PAUSED),
+                "a cancelled job stays paused"
+            );
+            assert_eq!(
+                posts, 1,
+                "the token of the cancelled job posted {posts} times"
             );
         });
     }

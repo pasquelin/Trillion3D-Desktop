@@ -1,36 +1,36 @@
 //! No allocation in steady state for what lot L4 adds (docs/design/ordonnanceur.md §6;
-//! amendment 21 points 3, 4, 10, 12): a job in steps started, stepped, paused for energy and
-//! resumed, a lane fed and drained, timers armed, fired and disarmed allocate nothing on any
-//! thread of the process once warm. The boxes of the jobs are made before the window, as their
-//! owners make them off the frame. One test in this program, so that no other test allocates
-//! while its window is open.
+//! amendment 21 points 3, 4, 10, 12; amendment 24 point 8), in two phases of one program:
+//! first a keeper of time that only fires a periodic timer of 1 ms, with no frame, no change of
+//! stage and no other work, on an arena of 4 KiB; then jobs in steps started, stepped, paused
+//! for energy and resumed, a lane fed and drained, timers armed, fired and disarmed — the
+//! stage advanced only before the window. Nothing allocates on any thread of the process once
+//! warm. The boxes of the jobs are made before the window, as their owners make them off the
+//! frame. One test in this program, so that no other test allocates while its window is open.
+
+mod l4_common;
 
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
-use std::sync::mpsc;
-use std::time::Instant;
 
+use l4_common::{one_level, until, within, workers};
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_base::{ModuleName, NanoDuration, Nanos};
 use t3dd_command::{JobPriority, JobStep};
 use t3dd_tasks::{
-    Band, Count, JobTraits, LaneSpec, Scheduler, SchedulerConfig, SteppedJob, SteppedJobState,
-    TaskContext, TaskError, TaskKind, TaskPayload, TimerSpec,
+    Band, JobTraits, LaneSpec, Scheduler, SteppedJob, SteppedJobState, TaskContext, TaskError,
+    TaskKind, TaskPayload, TimerSpec,
 };
-use t3dd_topology::{
-    CpuTopology, EnergyState, LevelDescription, ThermalLevel, TopologyDescription,
-};
+use t3dd_topology::{EnergyState, ThermalLevel};
 
 t3dd_alloc::install_counting_allocator!();
 
-/// The bound of time of the test.
-const LIMIT: Duration = Duration::from_secs(120);
-
-/// The steps run, the elements of the lane run, the timers fired.
+/// The steps run, the elements of the lane run, the timers fired, the departures of the timer
+/// of the first phase.
 static STEPS: AtomicU64 = AtomicU64::new(0);
 static ELEMENTS: AtomicU64 = AtomicU64::new(0);
 static FIRED: AtomicU64 = AtomicU64::new(0);
+static TICKS: AtomicU64 = AtomicU64::new(0);
 
 /// A job of a few steps, each writing in the arena it is lent.
 struct Steps(u32);
@@ -54,7 +54,9 @@ impl SteppedJob for Steps {
 /// The steps of each job.
 const STEPS_EACH: u32 = 4;
 
-fn element(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+fn element(ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    // Each element writes in the arena too.
+    let _written = ctx.scratch().alloc_slice_fill_copy(8, 1_u32);
     ELEMENTS.fetch_add(1, Ordering::AcqRel);
 }
 
@@ -72,6 +74,23 @@ static FIRED_KIND: TaskKind = TaskKind {
     run: fired,
 };
 
+fn tick(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    TICKS.fetch_add(1, Ordering::AcqRel);
+}
+
+static TICK: TaskKind = TaskKind {
+    name: "test.tick",
+    run: tick,
+};
+
+/// The first phase: the period of its timer, its warm-up, its window, the departures it asks.
+const TICK_PERIOD: NanoDuration = NanoDuration(1_000_000);
+const TICK_WARM: Duration = Duration::from_millis(100);
+const TICK_WINDOW: Duration = Duration::from_millis(1_000);
+const TICKS_AT_LEAST: u64 = 500;
+/// The arena of a participant in the first phase: small, so that one that grows allocates.
+const SMALL_ARENA: usize = 4 << 10;
+
 /// Rounds of warm-up, then counted; jobs and elements per round.
 const WARM_ROUNDS: u64 = 50;
 const COUNTED_ROUNDS: u64 = 200;
@@ -80,42 +99,55 @@ const ELEMENTS_EACH: u64 = 16;
 
 #[test]
 fn job_steps_allocate_nothing() {
-    let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = sender.send(run());
-    });
-    match receiver.recv_timeout(LIMIT) {
-        Ok(Ok(allocated)) => assert_eq!(allocated, 0, "bytes allocated in steady state"),
-        Ok(Err(error)) => panic!("{error}"),
-        Err(_) => panic!("the test did not end within {LIMIT:?}"),
-    }
-}
-
-/// Waits until `done`, at most `LIMIT`.
-fn wait(started: Instant, done: impl Fn() -> bool) -> Result<(), TaskError> {
-    while !done() {
-        if started.elapsed() > LIMIT {
-            return Err(TaskError::Stopping);
-        }
-        std::thread::yield_now();
-    }
-    Ok(())
-}
-
-/// Runs the rounds; the bytes allocated by the process during the counted ones.
-fn run() -> Result<usize, TaskError> {
-    let description = TopologyDescription::of_levels(
-        vec![LevelDescription::cores("Performance", 4)],
-        128,
-        16_384,
+    let (ticks, timers_only, steps) =
+        within(|| Ok::<_, TaskError>((timers_only()?, steps_and_lanes()?)))
+            .map(|((ticks, timers_only), steps)| (ticks, timers_only, steps))
+            .unwrap_or_else(|error| panic!("{error}"));
+    assert!(
+        ticks >= TICKS_AT_LEAST,
+        "the timer of 1 ms left {ticks} times in the window: the phase played nothing"
     );
-    let topology = CpuTopology::from_description(&description)?;
-    let mut config = SchedulerConfig::default();
-    config.throttle.probe = false;
+    assert_eq!(
+        timers_only, 0,
+        "bytes allocated by a keeper that only fires a timer"
+    );
+    assert_eq!(
+        steps, 0,
+        "bytes allocated by the steps, the lanes and the timers"
+    );
+}
+
+/// The first phase: a periodic timer of 1 ms, tolerance 0, and nothing else; the departures in
+/// the window and the bytes allocated there.
+fn timers_only() -> Result<(u64, usize), TaskError> {
+    let mut config = workers(1, 2);
+    config.arena_initial_bytes = Some(SMALL_ARENA);
+    let scheduler = Scheduler::start(&config, &one_level(4))?;
+    let now = scheduler.clock().now().0;
+    let timer = scheduler.arm_timer(TimerSpec {
+        name: "test.tick",
+        module: ModuleName("test"),
+        kind: &TICK,
+        payload: TaskPayload::default(),
+        first_due: Nanos(now + TICK_PERIOD.0),
+        period: Some(TICK_PERIOD),
+        tolerance_ns: Some(0),
+    })?;
+    std::thread::sleep(TICK_WARM);
+    let before = TICKS.load(Ordering::Acquire);
+    let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
+    std::thread::sleep(TICK_WINDOW);
+    let allocated = window.allocated_bytes();
+    let ticks = TICKS.load(Ordering::Acquire) - before;
+    assert!(scheduler.disarm_timer(timer));
+    Ok((ticks, allocated))
+}
+
+/// The second phase: the bytes allocated by the process during the counted rounds.
+fn steps_and_lanes() -> Result<usize, TaskError> {
+    let mut config = workers(2, 2);
     config.arena_initial_bytes = Some(64 << 10);
-    config.frame_workers = Count::Set(2);
-    config.service_workers = Count::Set(2);
-    let scheduler = Scheduler::start(&config, &topology)?;
+    let scheduler = Scheduler::start(&config, &one_level(4))?;
     let spawner = scheduler.job_spawner();
     let lane = scheduler.open_lane(LaneSpec {
         name: "test.lane",
@@ -135,9 +167,19 @@ fn run() -> Result<usize, TaskError> {
         .map(|_| Box::new(Steps(STEPS_EACH)) as Box<dyn SteppedJob>)
         .collect();
     let mut handles = Vec::with_capacity(usize::try_from(JOBS).unwrap_or(0));
-    let started = Instant::now();
-    let mut round = |done: u64| -> Result<(), TaskError> {
-        scheduler.advance_stage();
+    // A short periodic timer that leaves several times a round, through the whole window.
+    let ticking = scheduler.arm_timer(TimerSpec {
+        name: "test.ticking",
+        module: ModuleName("test"),
+        kind: &TICK,
+        payload: TaskPayload::default(),
+        first_due: Nanos(scheduler.clock().now().0 + TICK_PERIOD.0),
+        period: Some(TICK_PERIOD),
+        tolerance_ns: Some(0),
+    })?;
+    // The stage moves once, before the window: the arenas never wait for a frame after.
+    scheduler.advance_stage();
+    let mut round = |done: u64, warm: bool| -> Result<(), TaskError> {
         handles.clear();
         // A job of the background band, paused by a heat and resumed by the cool.
         scheduler.set_energy_state(&hot);
@@ -178,29 +220,34 @@ fn run() -> Result<usize, TaskError> {
             tolerance_ns: None,
         })?;
         let steps = (done * JOBS + JOBS - 1) * u64::from(STEPS_EACH);
-        wait(started, || STEPS.load(Ordering::Acquire) >= steps)?;
+        let ran = until(|| STEPS.load(Ordering::Acquire) >= steps);
+        // While warm only (it reads the status, which allocates): the job of the background
+        // band was paused indeed.
+        let paused = !warm || until(|| scheduler.status().jobs.paused == 1);
         scheduler.set_energy_state(&cool);
-        wait(started, || {
+        let finished = until(|| {
             handles
                 .iter()
                 .all(|handle| spawner.job_state(*handle) == SteppedJobState::Finished)
-        })?;
-        wait(started, || {
+        });
+        let drained = until(|| {
             ELEMENTS.load(Ordering::Acquire) >= (done + 1) * ELEMENTS_EACH
                 && FIRED.load(Ordering::Acquire) > done
-        })?;
+        });
         scheduler.disarm_timer(timer);
         scheduler.disarm_timer(far);
+        assert!(ran && paused && finished && drained, "a round did not end");
         Ok(())
     };
     for done in 0..WARM_ROUNDS {
-        round(done)?;
+        round(done, true)?;
     }
     let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
     for done in WARM_ROUNDS..rounds {
-        round(done)?;
+        round(done, false)?;
     }
     let allocated = window.allocated_bytes();
+    assert!(scheduler.disarm_timer(ticking));
     drop(lane);
     drop(scheduler);
     Ok(allocated)

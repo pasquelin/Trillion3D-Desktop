@@ -72,4 +72,7 @@ pub use threads::{
     CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread, NativeThreads,
     NoThreads, PinState, ThreadKind, ThreadProvider, ThreadRecord, ThreadState,
 };
-pub use timer::{TimerConfig, TimerHandle, TimerReading, TimerSpec, TimerStatus};
+pub use timer::{
+    MAX_TIMERS_MOST, TOLERANCE_FRACTION_MOST, TimerConfig, TimerHandle, TimerReading, TimerSpec,
+    TimerStatus,
+};

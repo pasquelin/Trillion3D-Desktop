@@ -20,8 +20,8 @@ use t3dd_command::{
     HostFacts, JobPriority, JobStep, Registry, RegistryBuilder, ShippedOutput, Status, command_set,
 };
 use t3dd_tasks::{
-    Band, Count, JobTraits, Scheduler, SteppedJob, SteppedJobState, TaskContext, TaskError,
-    TaskTraits,
+    Band, Count, Counter, FrameHelpsBackground, JobTraits, Scheduler, SteppedJob, SteppedJobState,
+    TaskContext, TaskError, TaskTraits,
 };
 use t3dd_topology::{EnergyState, ThermalLevel};
 
@@ -300,13 +300,13 @@ fn a_job_cancelled_before_its_first_step_never_runs_and_one_cancelled_later_ends
         let (job, ran, _) = steps(1_000_000);
         let handle = spawner.spawn_job(job, traits(JobPriority::Normal))?;
         assert!(until(|| ran.load(Ordering::Acquire) > 3));
-        assert!(matches!(
+        assert!(until(|| matches!(
             spawner.job_state(handle),
             SteppedJobState::Running {
                 stage: Some("test.steps"),
                 ..
             }
-        ));
+        )));
         assert!(spawner.cancel_job(handle));
         assert!(until(
             || spawner.job_state(handle) == SteppedJobState::Cancelled
@@ -503,6 +503,81 @@ fn the_reserve_of_the_jobs_refuses_when_full() {
         assert!(until(|| scheduler.is_finished(busy)));
         assert!(until(|| scheduler.status().jobs.in_use == 0));
         spawner.spawn_job(steps(1).0, traits(JobPriority::Normal))?;
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// The sum of `counter` over the participants.
+fn counter(scheduler: &Scheduler, counter: Counter) -> u64 {
+    Counter::ALL
+        .iter()
+        .position(|known| *known == counter)
+        .map_or(0, |at| scheduler.status().counters[at])
+}
+
+/// A long job in steps played by the service alone wakes nobody between its steps (amendment
+/// 23 point 4): the worker of service that posts the next step takes it itself.
+#[test]
+fn a_long_job_in_steps_wakes_nobody_between_its_steps() {
+    within(|| {
+        let mut config = workers(1, 2);
+        config.frame_helps_background = FrameHelpsBackground::Never;
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        std::thread::sleep(Duration::from_millis(100));
+        let wakes = counter(&scheduler, Counter::WakesReceived);
+        const LONG: u64 = 2_000;
+        let (job, ran, _) = steps(LONG);
+        let handle = scheduler
+            .job_spawner()
+            .spawn_job(job, traits(JobPriority::Normal))?;
+        assert!(until(|| ran.load(Ordering::Acquire) == LONG));
+        assert!(until(
+            || scheduler.job_spawner().job_state(handle) == SteppedJobState::Finished
+        ));
+        let woken = counter(&scheduler, Counter::WakesReceived) - wakes;
+        // The spawn wakes one; a handful for the edges, never one per step.
+        assert!(woken <= 8, "{woken} wakes for {LONG} steps");
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A job of the background band paused for energy, then cancelled while still paused, ends
+/// at once (amendment 23 point 3).
+#[test]
+fn a_job_paused_for_energy_is_reached_by_its_cancel() {
+    within(|| {
+        let scheduler = Scheduler::start(&workers(2, 2), &one_level(4))?;
+        let spawner = scheduler.job_spawner();
+        let (job, ran, _) = working_steps(HOT_STEPS, Duration::from_millis(1));
+        let handle = spawner.spawn_job(job, traits(JobPriority::Background))?;
+        assert!(until(|| ran.load(Ordering::Acquire) >= 3));
+        scheduler.set_energy_state(&energy(ThermalLevel::Hot));
+        assert!(until(|| scheduler.status().jobs.paused == 1));
+        let status = scheduler.status().jobs;
+        assert!(status.paused_for_heat && !status.paused_for_low_power);
+        assert!(spawner.cancel_job(handle));
+        assert!(
+            until(|| !matches!(spawner.job_state(handle), SteppedJobState::Running { .. })),
+            "the cancel never reached the job paused"
+        );
+        assert!(ran.load(Ordering::Acquire) < HOT_STEPS);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// The places of the jobs of the commands: `job.max_running` plus one per participant that
+/// may play a step at once (amendment 23 point 1).
+#[test]
+fn the_places_of_the_commands_hold_one_more_per_participant() {
+    within(|| {
+        let mut config = workers(1, 2);
+        config.jobs.command_places = 1;
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        let status = scheduler.status();
+        assert!(status.jobs.command_places > 1 + 2);
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));
