@@ -667,8 +667,9 @@ impl Document {
     /// in place: found by the index of who refers to whom, never by a walk. The count of
     /// values changed. All or nothing: refused before any change when one of them is read
     /// only; when a value cannot take `to` (`Unwritable`), the values changed already name
-    /// `from` again (amendment 16 point 13). Giving `to` back to `from` undoes it, as long as
-    /// nothing else named `to`.
+    /// `from` again (amendment 16 point 13) — and so would a value that already named `to`,
+    /// which a detachment never meets: its copies have identities newly drawn. Giving `to`
+    /// back to `from` undoes it, as long as nothing else named `to`.
     pub fn retarget_references(
         &mut self,
         from: StableId,

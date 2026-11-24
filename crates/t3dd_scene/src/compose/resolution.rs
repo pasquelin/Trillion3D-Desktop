@@ -155,7 +155,7 @@ impl<'r> ResolvedObject<'r> {
 /// a second writing of the same types allocates nothing.
 #[derive(Default)]
 pub struct ValueScratch {
-    marks: TypeMarks,
+    marks: IdentityMarks,
     /// The types of an object, and whether each is there.
     keys: Vec<(ComponentKey, bool)>,
     hash: HashBuffers,
@@ -206,17 +206,52 @@ impl ValueScratch {
     }
 }
 
-/// What is known of each type: whether its values can hold a reference; and the identities
-/// each document of a resolution sees, for the references through nested instances.
+/// The identities each document of a resolution sees, for the references through nested
+/// instances: the final identity of each object by the identity a document at a depth of
+/// its chain names it, and the resolution it was built for.
 #[derive(Default)]
-struct TypeMarks {
-    seen: Vec<&'static TypeDesc>,
-    /// Per type: not yet known, or whether it holds a reference.
-    holds: Vec<Option<bool>>,
-    /// The final identity of each object by the identity a document at a depth of its chain
-    /// names it, and the resolution it was built for.
+struct IdentityMarks {
     composed: FastMap<StableId, u32>,
     composed_for: u64,
+}
+
+/// What is known of each type, the one place that knows it: whether its values can hold a
+/// reference, by rank of type, for the types of one stamp — made again when the stamp
+/// changes (amendment 16 point 15).
+#[derive(Default)]
+pub(crate) struct TypeMarks {
+    holds: Vec<bool>,
+    made_for: Option<u64>,
+    seen: Vec<&'static TypeDesc>,
+}
+
+impl TypeMarks {
+    /// Knows the types `types`: walked once per stamp, nothing done while it stays.
+    pub(crate) fn know(&mut self, types: &FrozenTypes) {
+        if self.made_for == Some(types.stamp()) {
+            return;
+        }
+        self.holds.clear();
+        for key in types.keys() {
+            let index = usize::from(key.raw());
+            if self.holds.len() <= index {
+                self.holds.resize(index + 1, false);
+            }
+            let holds = types
+                .decl(key)
+                .is_ok_and(|decl| holds_entities(decl.desc, &mut self.seen));
+            if let Some(known) = self.holds.get_mut(index) {
+                *known = holds;
+            }
+        }
+        self.made_for = Some(types.stamp());
+    }
+
+    /// Whether the values of the type of rank `index` can hold a reference; `None` for a
+    /// type it does not know.
+    pub(crate) fn holds(&self, index: usize) -> Option<bool> {
+        self.holds.get(index).copied()
+    }
 }
 
 /// The number the next resolution takes.
@@ -254,20 +289,6 @@ struct HashBuffers {
     ref_numbers: FastMap<StableId, u32>,
 }
 
-impl TypeMarks {
-    /// Whether the values of `key`, of descriptor `desc`, can hold a reference.
-    fn holds(&mut self, key: ComponentKey, desc: &'static TypeDesc) -> bool {
-        let index = usize::from(key.raw());
-        if self.holds.len() <= index {
-            self.holds.resize(index + 1, None);
-        }
-        let Some(mark) = self.holds.get_mut(index) else {
-            return holds_entities(desc, &mut self.seen);
-        };
-        *mark.get_or_insert_with(|| holds_entities(desc, &mut self.seen))
-    }
-}
-
 /// The resolved form of a document. Its buffers keep their capacity from one resolution to
 /// the next.
 #[derive(Default)]
@@ -278,6 +299,8 @@ pub struct Resolution {
     /// The documents the document resolved includes, and those they include, each once,
     /// open: their roots walked or not.
     pub(crate) included: Vec<DocumentKey>,
+    /// What is known of each type (`TypeMarks`): kept from one resolution to the next.
+    pub(crate) type_marks: TypeMarks,
     pub(crate) objects: Vec<ObjectEntry>,
     pub(crate) chains: Vec<StableId>,
     pub(crate) overrides: Vec<OverrideEntry>,
@@ -371,6 +394,7 @@ impl Resolution {
             values,
             value_refs,
             decoded,
+            type_marks,
             ..
         } = self;
         let DecodedTexts {
@@ -381,8 +405,6 @@ impl Resolution {
             row_entries,
             refs,
             numbers,
-            seen,
-            holds,
             ..
         } = decoded;
         // Where the rows of each column start in `row_entries`, which gives by row the entry
@@ -445,22 +467,11 @@ impl Resolution {
         // The references of the rows kept, numbered again: only in the types that hold any.
         refs.clear();
         numbers.clear();
-        if holds.len() < values.len() {
-            holds.resize(values.len(), 0);
-        }
-        for (column, known) in values.iter_mut().zip(holds.iter_mut()) {
+        for (index, column) in values.iter_mut().enumerate() {
             let Some(column) = column.as_mut() else {
                 continue;
             };
-            // Whether the type can hold a reference: walked once per type (1: no, 2: yes).
-            if *known == 0 {
-                *known = if holds_entities(column.desc(), seen) {
-                    2
-                } else {
-                    1
-                };
-            }
-            if column.is_empty() || *known != 2 {
+            if column.is_empty() || type_marks.holds(index) == Some(false) {
                 continue;
             }
             for row in 0..column.len() {
@@ -499,7 +510,6 @@ impl Resolution {
     pub(crate) fn forget_decoded_types(&mut self) {
         self.forget_decoded();
         self.values.clear();
-        self.decoded.holds.clear();
     }
 
     /// Writes into `out` the canonical text of the value of the override at `at` — the field
@@ -709,6 +719,16 @@ impl Resolution {
         let Some(value) = found.key.and_then(|key| self.decoded(key, found.row)) else {
             return;
         };
+        // A field: only what it sets, never the rest of the value it was decoded in, whose
+        // fields stand at their default (amendment 16 point 15).
+        let value = if found.kind == OverrideKind::Field && !found.path.is_empty() {
+            match resolve(value, &found.path) {
+                Ok(field) => field,
+                Err(_) => return,
+            }
+        } else {
+            value
+        };
         each_handle_at(value, buffers, &mut |handle, _| {
             if handle.generation() == VALUE_REFERENCE
                 && let Some(&id) = self.value_refs.get(handle.index() as usize)
@@ -817,7 +837,7 @@ impl Resolution {
     fn composed_id(
         &self,
         (id, derived): (StableId, StableId),
-        marks: &mut TypeMarks,
+        marks: &mut IdentityMarks,
     ) -> Option<StableId> {
         if !id.is_derived() {
             return None;
@@ -845,7 +865,7 @@ impl Resolution {
         &self,
         from: Origin<'_, '_>,
         key: ComponentKey,
-        marks: &mut TypeMarks,
+        marks: &mut IdentityMarks,
         out: &mut dyn Reflect,
         ids: &mut dyn EntityIds,
     ) -> Result<bool, ComposeError> {
@@ -880,7 +900,11 @@ impl Resolution {
         let Some(base) = base else {
             return Ok(false);
         };
-        let holds = marks.holds(key, out.type_desc());
+        // A type the resolution does not know is walked: nothing is missed.
+        let holds = self
+            .type_marks
+            .holds(usize::from(key.raw()))
+            .unwrap_or(true);
         match base {
             None => {
                 let value = origin.ok_or(ComposeError::Stale(entry.id))?;
@@ -937,7 +961,7 @@ impl Resolution {
         value: &mut dyn Reflect,
         found: &OverrideEntry,
         (chain, sources): (&[StableId], &dyn CompositionSources),
-        marks: &mut TypeMarks,
+        marks: &mut IdentityMarks,
         ids: &mut dyn EntityIds,
     ) -> Result<(), ComposeError> {
         let length = if found.variant {
@@ -984,7 +1008,7 @@ impl Resolution {
         chain: &[StableId],
         document: &Document,
         id: StableId,
-        marks: &mut TypeMarks,
+        marks: &mut IdentityMarks,
     ) -> StableId {
         if chain.is_empty() {
             return id;
@@ -1305,9 +1329,6 @@ pub(crate) struct DecodedTexts {
     row_entries: Vec<u32>,
     refs: Vec<StableId>,
     numbers: FastMap<StableId, u32>,
-    seen: Vec<&'static TypeDesc>,
-    /// By rank of type, whether its values can hold a reference: 0 not known yet, 1 no, 2 yes.
-    holds: Vec<u8>,
 }
 
 impl DecodedTexts {
@@ -1329,7 +1350,7 @@ impl DecodedTexts {
         // The last text runs to the end: only the first two need their length. Written
         // digit by digit, without the machinery of formatting (amendment 16 point 9).
         for text in [component, field] {
-            push_length(text.len(), &mut self.key);
+            push_decimal(text.len(), &mut self.key);
             self.key.push(':');
             self.key.push_str(text);
         }
@@ -1371,8 +1392,8 @@ impl DecodedTexts {
 /// The decimal digits of the largest `u64`, the widest `usize`.
 const U64_DIGITS: usize = 20;
 
-/// Pushes the decimal digits of `length` onto `out`.
-fn push_length(length: usize, out: &mut String) {
+/// Pushes the decimal digits of `length` onto `out`: no machinery of formatting.
+pub(crate) fn push_decimal(length: usize, out: &mut String) {
     let mut digits = [0_u8; U64_DIGITS];
     let mut at = digits.len();
     let mut rest = length;

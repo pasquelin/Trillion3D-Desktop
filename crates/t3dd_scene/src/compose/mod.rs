@@ -145,6 +145,13 @@ pub mod codes {
         pub DETACH_INCLUDED_REFERENCE = "scene.detach_included_reference"
     );
     t3dd_base::error_code!(
+        /// A detachment would cut an object of the instance that an override of another
+        /// instance names in its text, an override that cannot be read: nothing can write it
+        /// again, its reference would hang. Correct or remove that override first (amendment
+        /// 16 point 15).
+        pub DETACH_UNREADABLE_REFERENCE = "scene.detach_unreadable_reference"
+    );
+    t3dd_base::error_code!(
         /// A detachment took away the overrides of the instance that did not apply, orphaned
         /// or replaced, with its link: their count and their targets; the undo gives them
         /// back (amendment 16 points 7 and 12).
@@ -168,6 +175,7 @@ pub mod codes {
         &DETACH_FOREIGN_CHILD,
         &DETACH_DROPPED_OVERRIDES,
         &DETACH_INCLUDED_REFERENCE,
+        &DETACH_UNREADABLE_REFERENCE,
     ];
 }
 
@@ -203,7 +211,8 @@ pub enum ComposeError {
     ObjectNotFound(StableId),
     /// No object of the resolution has this rank.
     NoSuchObject(u32),
-    /// The object, or one of its overrides, changed since the resolution: resolve again.
+    /// The object, or one of its overrides, changed since the resolution: resolve again; or
+    /// a detachment's plan was made from another resolution than the one given: plan again.
     Stale(StableId),
     /// The object is not an instance of the document resolved: it cannot be detached.
     NotAnInstance(StableId),
@@ -237,6 +246,15 @@ pub enum ComposeError {
     /// A track of the instance `0`, or of an instance copied, targets no object copied: the
     /// detachment cannot give it a copy, and is refused.
     TrackUnwritable(StableId),
+    /// An override of the instance `owner`, kept unread, names the object `object` the
+    /// detachment copies in its text: nothing can write it again, and the detachment is
+    /// refused.
+    DetachUnreadableReference {
+        /// The instance the override belongs to.
+        owner: StableId,
+        /// The final identity of the object copied it names.
+        object: StableId,
+    },
     /// A detachment applied without a plan, or with a plan refused.
     NotPlanned,
     /// A detachment refused midway, by the first error, could not be given back by the
@@ -299,6 +317,7 @@ impl HasErrorCode for ComposeError {
             Self::DetachHeld(_) => codes::DETACH_HELD,
             Self::DetachForeignChild(_) => codes::DETACH_FOREIGN_CHILD,
             Self::DetachIncludedReference { .. } => codes::DETACH_INCLUDED_REFERENCE,
+            Self::DetachUnreadableReference { .. } => codes::DETACH_UNREADABLE_REFERENCE,
             Self::OverrideUnwritable(_) | Self::TrackUnwritable(_) => {
                 crate::format::codes::VALUE_UNWRITABLE
             }
@@ -345,7 +364,8 @@ impl fmt::Display for ComposeError {
             Self::NoSuchObject(rank) => write!(f, "the resolution has no object of rank {rank}"),
             Self::Stale(id) => write!(
                 f,
-                "{id} changed in its source since the resolution: resolve again"
+                "{id} changed in its source since the resolution, or the plan of its detachment \
+                 was made from another resolution: resolve again, then plan again"
             ),
             Self::NotAnInstance(id) => write!(
                 f,
@@ -385,6 +405,11 @@ impl fmt::Display for ComposeError {
                 f,
                 "an override of {owner} names an object copied and cannot be written again for \
                  its copy: the detachment is refused"
+            ),
+            Self::DetachUnreadableReference { owner, object } => write!(
+                f,
+                "an override of {owner} that cannot be read names {object}, which the \
+                 detachment copies: correct or remove that override first, then detach"
             ),
             Self::TrackUnwritable(owner) => write!(
                 f,

@@ -13,7 +13,7 @@ use t3dd_reflect::{FieldDesc, Reflect, TypeDesc, TypeKind, ValueKind, resolve_mu
 use crate::document::values::{Level, ValueReader};
 use crate::document::{DocumentKey, OverrideTable};
 use crate::format::syntax::scalars::write_key;
-use crate::format::syntax::value::{NodeKind, ROOT, ValueTree};
+use crate::format::syntax::value::{NodeKind, ROOT, ValueTree, WalkFrame};
 use crate::format::syntax::{SourceTree, TableKind};
 use crate::format::{ComponentWriter, EntityIds, KeptBlock, ObjectHead, RecordSink, SceneError};
 use crate::identity::derived_id;
@@ -372,6 +372,20 @@ pub(crate) struct FieldProbe {
     empty_type: String,
     empty_for: Option<(u32, u32, u64)>,
     value: String,
+    /// The node of the field followed in `with_field`, and the stack its value is written
+    /// with.
+    leaf: u32,
+    walk: Vec<WalkFrame>,
+}
+
+impl FieldProbe {
+    /// Writes into `out` the value of the field `migrated_field` last found, as the steps
+    /// left it: the value an override of an older version has at the version of the build.
+    pub(crate) fn write_found(&mut self, out: &mut String) {
+        out.clear();
+        self.with_field
+            .write_value(self.leaf, true, &mut self.walk, out);
+    }
 }
 
 /// The name, in the version `to` of the type `type_name`, of the field `field` (names
@@ -465,6 +479,7 @@ pub(crate) fn migrated_field(
         out.push_str(tree.key(next));
         at = next;
     }
+    probe.leaf = at;
     Followed::Found
 }
 
@@ -502,6 +517,14 @@ fn migrated_probe(
     Some(node)
 }
 
+/// The identity every reference of a default value is written as: no object; only the field
+/// of the path is taken from that value, and `override_names` reads that field alone.
+const PLACEHOLDER_ID: StableId = StableId::from_bits(0);
+
+/// The reference an empty optional reference at the end of a path is filled with, so that
+/// the default value writes: replaced by the value of the override in the text.
+const PLACEHOLDER_HANDLE: RawHandle = RawHandle::new(0, NonZeroU32::MIN);
+
 /// The text a field through a tuple of several fields is decoded from (amendment 16 point
 /// 14): the format writes such a tuple whole, as a list, so its other ranks are written at
 /// their default and only the field of the path is taken. The buffers are kept from one
@@ -526,7 +549,7 @@ impl EntityIds for AnyEntity {
     }
 
     fn id_of(&self, _handle: RawHandle) -> Option<StableId> {
-        Some(StableId::from_bits(0))
+        Some(PLACEHOLDER_ID)
     }
 }
 
@@ -563,10 +586,10 @@ impl TupleText {
             && leaf.item_count() == 0
             && leaf.resize_items(1).is_err()
         {
-            leaf.set_from(&RawHandle::new(0, NonZeroU32::MIN)).ok()?;
+            leaf.set_from(&PLACEHOLDER_HANDLE).ok()?;
         }
         self.tree.clear();
-        self.tree.begin_object(StableId::from_bits(0));
+        self.tree.begin_object(PLACEHOLDER_ID);
         let written = self
             .writer
             .write_component(&*component, &AnyEntity, &mut self.tree);
@@ -636,6 +659,8 @@ fn write_replacing(
             .is_some_and(|inner| write_replacing(reader, inner, rest, value, out)),
         TypeKind::Tuple => {
             out.push('[');
+            // True only once the rank of the path is met and written.
+            let mut replaced = false;
             let count = reader.inner(node, level).count();
             for at in 0..count {
                 let Some(inner) = reader.inner(node, level).nth(at) else {
@@ -648,12 +673,13 @@ fn write_replacing(
                     if !write_replacing(reader, (inner.node, inner.level), rest, value, out) {
                         return false;
                     }
+                    replaced = true;
                 } else {
                     reader.write(inner.node, out);
                 }
             }
             out.push(']');
-            true
+            replaced
         }
         _ => false,
     }

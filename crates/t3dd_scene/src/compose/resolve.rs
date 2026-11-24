@@ -11,7 +11,6 @@ use core::fmt::Write as _;
 use t3dd_base::{ErrorCode, StableId};
 use t3dd_collections::{FastMap, FastSet};
 use t3dd_ecs::{ComponentKey, FrozenTypes};
-use t3dd_reflect::TypeDesc;
 
 use crate::compose::ComposeError;
 use crate::compose::codes;
@@ -24,9 +23,8 @@ use crate::compose::overrides::{
 };
 use crate::compose::resolution::{
     AddedEntry, CompositionSources, Decoded, HeldPlace, MissingEntry, NumberedIds, ObjectEntry,
-    Resolution, final_id,
+    Resolution, final_id, push_decimal,
 };
-use crate::document::walk::holds_entities;
 use crate::document::{Document, DocumentKey, ObjectSlot, OverrideTable};
 use crate::format::syntax::read::{VERSION_SEPARATOR, component_key};
 use crate::format::syntax::{DocumentClass, DocumentFormat, LoadMode};
@@ -185,12 +183,13 @@ pub struct Resolver {
     /// by rank of type whether its values can hold a reference (0: not known yet, 1: no,
     /// 2: yes), with the buffer of that walk.
     unapplied: Vec<(u32, OverrideState)>,
-    holds: Vec<u8>,
-    seen: Vec<&'static TypeDesc>,
     /// A field as a block writes it (`written_field`), and the text of one through a tuple
-    /// of several fields.
+    /// of several fields; for one of an older version, its value and its type at the
+    /// version of the build.
     written: String,
     tuple: TupleText,
+    found: String,
+    current: String,
     /// What follows a field through the migration steps, and the name it gives.
     probe: FieldProbe,
     field: String,
@@ -308,13 +307,13 @@ impl Resolver {
     fn decode(&mut self, context: &ResolveContext<'_>, out: &mut Resolution) {
         // The types and the steps known by their stamps: others, and every value is read
         // again (amendment 16 point 1).
+        out.type_marks.know(context.types);
         let made_with = (context.types.stamp(), context.migrations.stamp());
         if out.decoded.made_with != Some(made_with) {
             // Other types: their columns too go (amendment 16 point 12), and so does the
             // reader, which keeps a value per rank of type.
             out.forget_decoded_types();
             self.reader = RecordReader::new();
-            self.holds.clear();
             out.decoded.made_with = Some(made_with);
         }
         out.decoded.epoch = out.decoded.epoch.wrapping_add(1);
@@ -355,22 +354,46 @@ impl Resolver {
                 // A field through a tuple: written as the format writes it — a tuple of one
                 // field as that field, one of several whole, its other ranks at their
                 // default (amendment 16 points 13 and 14).
-                let component = out.text(entry.component);
+                let mut component = out.text(entry.component);
                 let mut field = out.text(entry.field);
                 let mut value = out.text(entry.value);
-                let current = component_key(component).and_then(|(name, version)| {
+                let found = component_key(component).and_then(|(name, version)| {
                     let key = context.types.type_by_name(name).ok()?;
-                    let desc = context.types.decl(key).ok()?.desc;
-                    (desc.version == version).then_some(desc)
+                    Some((context.types.decl(key).ok()?.desc, version))
                 });
                 if entry.kind == OverrideKind::Field
-                    && let Some(desc) = current
+                    && let Some((desc, version)) = found
                 {
-                    if let Some(first) = self.tuple.make(desc, field, value) {
-                        field = first;
-                        value = &self.tuple.value;
-                    } else if written_field(desc, field, &mut self.written) {
-                        field = &self.written;
+                    if desc.version == version {
+                        if let Some(first) = self.tuple.make(desc, field, value) {
+                            field = first;
+                            value = &self.tuple.value;
+                        } else if written_field(desc, field, &mut self.written) {
+                            field = &self.written;
+                        }
+                    } else if version < desc.version
+                        && migrated_field(
+                            context.migrations,
+                            desc.stable_name,
+                            (version, desc.version),
+                            (field, value),
+                            &mut self.probe,
+                            &mut self.field,
+                        ) == Followed::Found
+                    {
+                        // Through a tuple of several fields, written at an older version: the
+                        // steps give its name and value at the version of the build, where
+                        // it is written whole (amendment 16 point 15).
+                        self.probe.write_found(&mut self.found);
+                        if let Some(first) = self.tuple.make(desc, &self.field, &self.found) {
+                            self.current.clear();
+                            self.current.push_str(desc.stable_name);
+                            self.current.push(VERSION_SEPARATOR);
+                            push_decimal(desc.version as usize, &mut self.current);
+                            component = &self.current;
+                            field = first;
+                            value = &self.tuple.value;
+                        }
                     }
                 }
                 write_decode_item(
@@ -519,10 +542,6 @@ impl Resolver {
         }
     }
 
-    /// Gives the override at `at`, decoded now, the path of its field in the version of its
-    /// type the build has: a field written with an older version is followed through the
-    /// migration steps of its type (amendment 15 point 9); a field the type lacks orphans it,
-    /// and a value not read leaves it unreadable.
     /// Marks to decode, as if applied, the overrides of the document resolved and of its
     /// inclusions that do not apply — their target missing or removed, their source missing
     /// — and whose type can hold a reference: a detachment's plan reads what they name
@@ -546,11 +565,25 @@ impl Resolver {
             if !waiting || !decodable || entry.variant || !top {
                 continue;
             }
-            let name = type_name(out.text(entry.component));
-            let Ok(key) = context.types.type_by_name(name) else {
+            // Its type: from the values kept for its text once read, by its name only the
+            // first time (amendment 16 point 15).
+            out.key_decoded(&entry);
+            let kept = out
+                .decoded
+                .find()
+                .and_then(|slot| out.decoded.entries.get(slot as usize))
+                .map(|kept| kept.key);
+            let key = match kept {
+                Some(key) => key,
+                None => context
+                    .types
+                    .type_by_name(type_name(out.text(entry.component)))
+                    .ok(),
+            };
+            let Some(key) = key else {
                 continue;
             };
-            if !self.holds_references(context.types, key) {
+            if out.type_marks.holds(usize::from(key.raw())) != Some(true) {
                 continue;
             }
             self.unapplied.push((to_index(at), entry.state));
@@ -560,26 +593,10 @@ impl Resolver {
         }
     }
 
-    /// Whether the values of the type `key` can hold a reference: walked once per type.
-    fn holds_references(&mut self, types: &FrozenTypes, key: ComponentKey) -> bool {
-        let index = usize::from(key.raw());
-        if self.holds.len() <= index {
-            self.holds.resize(index + 1, 0);
-        }
-        match self.holds.get(index) {
-            Some(1) => return false,
-            Some(2) => return true,
-            _ => {}
-        }
-        let holds = types
-            .decl(key)
-            .is_ok_and(|decl| holds_entities(decl.desc, &mut self.seen));
-        if let Some(known) = self.holds.get_mut(index) {
-            *known = if holds { 2 } else { 1 };
-        }
-        holds
-    }
-
+    /// Gives the override at `at`, decoded now, the path of its field in the version of its
+    /// type the build has: a field written with an older version is followed through the
+    /// migration steps of its type (amendment 15 point 9); a field the type lacks orphans it,
+    /// and a value not read leaves it unreadable.
     fn settle_decoded(&mut self, context: &ResolveContext<'_>, out: &mut Resolution, at: usize) {
         let Some(entry) = out.overrides.get(at).copied() else {
             return;

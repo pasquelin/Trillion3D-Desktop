@@ -20,7 +20,6 @@ use t3dd_collections::{FastMap, FastSet};
 use t3dd_ecs::{ComponentKey, FrozenTypes};
 
 use crate::compose::ComposeError;
-
 use crate::compose::overrides::{NONE, OverrideKind, OverrideState, target_id};
 use crate::compose::resolution::{AddedEntry, CompositionSources, Resolution, ValueScratch};
 use crate::document::{
@@ -62,9 +61,13 @@ pub struct DetachPlan {
     /// The overrides of other instances of the document whose values name objects copied,
     /// by rank in the resolution: given to the copies.
     retexts: Vec<u32>,
-    /// Buffers of the walk of a value.
+    /// Buffers of the walk of a value, of a chain and its identities, and of a value
+    /// written again.
     path: String,
     depths: Vec<usize>,
+    chain: Vec<StableId>,
+    chain_ids: Vec<StableId>,
+    text: String,
 }
 
 impl DetachPlan {
@@ -73,24 +76,132 @@ impl DetachPlan {
         Self::default()
     }
 
-    /// Plans the detachment of the instance `instance`, an object of the document
-    /// `resolution` resolved: a copy of every object the resolution shows under it, parents
-    /// first, each with an identity drawn from `ids`. Refused, the plan left empty, for an
-    /// object that is no instance of that document, for a source missing under it (its
-    /// own, a nested instance's, an inclusion's), and for an object of its composition
-    /// deferred: the copies would lose them.
+    /// Plans the detachment of the instance `instance`, an object of `document`, the
+    /// document `from.resolution` resolved: a copy of every object the resolution shows
+    /// under it, parents first, each with an identity drawn from `ids`. Refused, the plan
+    /// left empty, for an object that is no instance of that document, for a source missing
+    /// under it (its own, a nested instance's, an inclusion's), for an object of its
+    /// composition deferred, and for whatever `apply` could not write again — a track, an
+    /// override, a reference a document included or an unreadable override names: a plan
+    /// alone, a dry run, says what `apply` would do (amendment 16 point 15).
     pub fn plan(
         &mut self,
-        resolution: &Resolution,
-        sources: &dyn CompositionSources,
+        from: &DetachSources<'_>,
+        document: &Document,
         instance: StableId,
         ids: &mut IdSource,
+        scratch: &mut ValueScratch,
     ) -> Result<(), ComposeError> {
-        let planned = self.plan_copies(resolution, sources, instance, ids);
+        let planned = self
+            .plan_copies(from.resolution, from.sources, instance, ids)
+            .and_then(|()| self.refuse_unwritable(from, document, instance, scratch));
         if planned.is_err() {
             self.clear();
         }
         planned
+    }
+
+    /// Refuses what `apply` could not write again: a track of the instance or of an
+    /// instance copied that targets no object copied, an override of another instance whose
+    /// value cannot be written for the copies, an unreadable override of another instance
+    /// whose text names an object copied.
+    fn refuse_unwritable(
+        &mut self,
+        from: &DetachSources<'_>,
+        document: &Document,
+        instance: StableId,
+        scratch: &mut ValueScratch,
+    ) -> Result<(), ComposeError> {
+        let resolution = from.resolution;
+        // The tracks: those of the instance in the document, those of the instances copied
+        // in their sources, which their copies take.
+        let rank = resolution
+            .find(instance)
+            .ok_or(ComposeError::ObjectNotFound(instance))?;
+        let slot = document
+            .find(instance)
+            .ok_or(ComposeError::ObjectNotFound(instance))?;
+        self.refuse_tracks(resolution, (document, slot), rank)?;
+        for at in 0..self.entries.len() {
+            let Some(rank) = self.entries.get(at).map(|entry| entry.object) else {
+                continue;
+            };
+            let Some(object) = resolution.objects.get(rank as usize) else {
+                continue;
+            };
+            if !object.instance {
+                continue;
+            }
+            let key = resolution
+                .documents
+                .get(object.document as usize)
+                .copied()
+                .ok_or(ComposeError::NoSuchObject(rank))?;
+            let origin = from
+                .sources
+                .document(key)
+                .ok_or(ComposeError::DocumentNotFound(key))?;
+            self.refuse_tracks(resolution, (origin, object.origin), rank)?;
+        }
+        // The overrides given to the copies: each can be written again.
+        let copies = &self.copies;
+        let rename = |id: StableId| copies.get(&id).copied().unwrap_or(id);
+        for &rank in &self.retexts {
+            if !resolution.override_text(rank, from.types, scratch, &rename, &mut self.text)? {
+                let owner = resolution
+                    .overrides
+                    .get(rank as usize)
+                    .and_then(|entry| resolution.objects.get(entry.owner as usize))
+                    .map_or(instance, |owner| owner.id);
+                return Err(ComposeError::OverrideUnwritable(owner));
+            }
+        }
+        // An override of another instance kept unread whose text names an object copied:
+        // its reference would hang, and nothing can write it again.
+        for entry in &resolution.overrides {
+            let Some(owner) = resolution.objects.get(entry.owner as usize) else {
+                continue;
+            };
+            let top = owner.chain.0 == owner.chain.1;
+            let outside = owner.id != instance && !copies.contains_key(&owner.id);
+            if entry.state != OverrideState::Unreadable || entry.variant || !top || !outside {
+                continue;
+            }
+            if let Some(object) = named_identity(resolution.text(entry.value), copies) {
+                return Err(ComposeError::DetachUnreadableReference {
+                    owner: owner.id,
+                    object,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuses the tracks of `slot`, in `holder`, of the object at `rank` of the resolution,
+    /// an instance, when one targets no object copied (`TrackUnwritable`).
+    fn refuse_tracks(
+        &mut self,
+        resolution: &Resolution,
+        (holder, slot): (&Document, ObjectSlot),
+        rank: u32,
+    ) -> Result<(), ComposeError> {
+        let Some(object) = resolution.objects.get(rank as usize) else {
+            return Ok(());
+        };
+        self.chain.clear();
+        self.chain.extend_from_slice(resolution.chain(object.chain));
+        self.chain.push(object.origin_id);
+        let (chain, ids, copies) = (&self.chain, &mut self.chain_ids, &self.copies);
+        let mut unwritable = false;
+        holder.track_targets(slot, &mut |target| {
+            unwritable |= target.is_some_and(|target| {
+                target_id(chain, target, ids).is_none_or(|id| !copies.contains_key(&id))
+            });
+        });
+        if unwritable {
+            return Err(ComposeError::TrackUnwritable(object.id));
+        }
+        Ok(())
     }
 
     fn clear(&mut self) {
@@ -597,6 +708,30 @@ impl Detached {
     }
 }
 
+/// The first identity copied that the text `text` writes, as the format writes one: 16
+/// hexadecimal digits, a dash, 16 more.
+fn named_identity(text: &str, copies: &FastMap<StableId, StableId>) -> Option<StableId> {
+    let is_part = |byte: u8| byte.is_ascii_hexdigit() || byte == b'-';
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    while start < bytes.len() {
+        let end = bytes
+            .get(start..)
+            .and_then(|rest| rest.iter().position(|&byte| !is_part(byte)))
+            .map_or(bytes.len(), |length| start + length);
+        if end > start
+            && let Some(id) = text
+                .get(start..end)
+                .and_then(|word| StableId::parse(word).ok())
+            && copies.contains_key(&id)
+        {
+            return Some(id);
+        }
+        start = end + 1;
+    }
+    None
+}
+
 /// What a detachment reads: the resolution of the document, its sources, the types of the
 /// build.
 #[derive(Clone, Copy)]
@@ -617,9 +752,9 @@ impl DetachPlan {
     /// after the children copied, in their order; the references of the other objects of the
     /// document to objects copied given to the copies; the keys of composition of the
     /// instance taken away, in one writing. What it changed goes into `undo`. Refused before
-    /// any change without a plan, or when the copies would lose something (`kept`); a change
-    /// refused midway is given back, and a giving back that fails is said
-    /// (`scene.detach_revert_failed`).
+    /// any change without a plan, with a plan made from another resolution (`Stale`: plan
+    /// again), or when the copies would lose something (`kept`); a change refused midway is
+    /// given back, and a giving back that fails is said (`scene.detach_revert_failed`).
     pub fn apply(
         &self,
         from: &DetachSources<'_>,
