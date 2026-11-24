@@ -123,16 +123,12 @@ fn run() -> Result<usize, TaskError> {
         capacity: NonZeroU32::new(64).unwrap_or(NonZeroU32::MIN),
         band: Band::Deferred,
     })?;
-    let hot = EnergyState {
+    let energy = |thermal| EnergyState {
         low_power: Some(false),
-        thermal: Some(ThermalLevel::Hot),
+        thermal: Some(thermal),
         absent: Vec::new(),
     };
-    let cool = EnergyState {
-        low_power: Some(false),
-        thermal: Some(ThermalLevel::Cool),
-        absent: Vec::new(),
-    };
+    let (hot, cool) = (energy(ThermalLevel::Hot), energy(ThermalLevel::Cool));
     let rounds = WARM_ROUNDS + COUNTED_ROUNDS;
     // The boxes, made before: their owners make them off the frame.
     let mut boxes: Vec<Box<dyn SteppedJob>> = (0..rounds * JOBS)

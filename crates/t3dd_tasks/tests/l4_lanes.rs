@@ -19,9 +19,16 @@ use t3dd_tasks::{
     TaskKind, TaskPayload,
 };
 
-/// A count of places, never zero.
-fn places(count: u32) -> NonZeroU32 {
-    NonZeroU32::new(count).unwrap_or(NonZeroU32::MIN)
+/// A lane `name` of `max` places at once and `capacity` waiting, on `band`; a count of zero
+/// is one.
+fn spec(name: &'static str, max: u32, capacity: u32, band: Band) -> LaneSpec {
+    let places = |count| NonZeroU32::new(count).unwrap_or(NonZeroU32::MIN);
+    LaneSpec {
+        name,
+        max_concurrent: places(max),
+        capacity: places(capacity),
+        band,
+    }
 }
 
 /// The sum of `counter` over the participants.
@@ -62,12 +69,7 @@ const SEQUENCE: u64 = 500;
 fn a_sequencer_never_runs_two_at_once_and_keeps_the_order() {
     within(|| {
         let scheduler = Scheduler::start(&workers(3, 3), &one_level(8))?;
-        let lane = scheduler.open_lane(LaneSpec {
-            name: "test.sequencer",
-            max_concurrent: places(1),
-            capacity: places(1_024),
-            band: Band::Deferred,
-        })?;
+        let lane = scheduler.open_lane(spec("test.sequencer", 1, 1_024, Band::Deferred))?;
         for at in 0..SEQUENCE {
             lane.push(&IN_SEQUENCE, TaskPayload([at, 0, 0, 0]), None)?;
         }
@@ -110,12 +112,7 @@ static LIMITED: TaskKind = TaskKind {
 fn a_limiter_runs_at_most_its_places() {
     within(|| {
         let scheduler = Scheduler::start(&workers(4, 4), &one_level(8))?;
-        let lane = scheduler.open_lane(LaneSpec {
-            name: "test.limiter",
-            max_concurrent: places(2),
-            capacity: places(256),
-            band: Band::Service,
-        })?;
+        let lane = scheduler.open_lane(spec("test.limiter", 2, 256, Band::Service))?;
         for _ in 0..100 {
             lane.push(&LIMITED, TaskPayload::default(), None)?;
         }
@@ -162,12 +159,7 @@ fn stopped_head(max: u32, test: usize) -> Result<(), TaskError> {
         .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
     let release = Arc::new(AtomicBool::new(false));
     let ticket = held_run(&scheduler, &mut me, &release);
-    let lane = scheduler.open_lane(LaneSpec {
-        name: "test.stopped",
-        max_concurrent: places(max),
-        capacity: places(64),
-        band: Band::Deferred,
-    })?;
+    let lane = scheduler.open_lane(spec("test.stopped", max, 64, Band::Deferred))?;
     let test_word = u64::try_from(test).unwrap_or(0);
     lane.push(
         &RECORD_START,
@@ -226,12 +218,7 @@ fn lane_resumes_when_its_run_closes() {
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
         let release = Arc::new(AtomicBool::new(false));
         let ticket = held_run(&scheduler, &mut me, &release);
-        let lane = scheduler.open_lane(LaneSpec {
-            name: "test.resumes",
-            max_concurrent: places(1),
-            capacity: places(8),
-            band: Band::Service,
-        })?;
+        let lane = scheduler.open_lane(spec("test.resumes", 1, 8, Band::Service))?;
         lane.push(&RESUMED_KIND, TaskPayload::default(), Some(ticket))?;
         // Every worker but the one that holds the run goes back to sleep: then nothing wakes
         // while the lane waits — no polling.
@@ -272,12 +259,7 @@ fn a_full_lane_refuses_and_a_closed_one_drops_what_waits() {
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
         let release = Arc::new(AtomicBool::new(false));
         let ticket = held_run(&scheduler, &mut me, &release);
-        let lane = scheduler.open_lane(LaneSpec {
-            name: "test.full",
-            max_concurrent: places(1),
-            capacity: places(4),
-            band: Band::Deferred,
-        })?;
+        let lane = scheduler.open_lane(spec("test.full", 1, 4, Band::Deferred))?;
         lane.push(&NEVER_KIND, TaskPayload::default(), Some(ticket))?;
         assert!(until(|| scheduler
             .lane_list()
@@ -297,12 +279,7 @@ fn a_full_lane_refuses_and_a_closed_one_drops_what_waits() {
         assert!(until(|| scheduler.lane_list().is_empty()));
         assert_eq!(NEVER.load(Ordering::Acquire), 0, "a dropped element ran");
         // The case is free again: a lane opens in it.
-        let again = scheduler.open_lane(LaneSpec {
-            name: "test.again",
-            max_concurrent: places(1),
-            capacity: places(4),
-            band: Band::Deferred,
-        })?;
+        let again = scheduler.open_lane(spec("test.again", 1, 4, Band::Deferred))?;
         drop(again);
         Ok::<(), TaskError>(())
     })
@@ -315,20 +292,15 @@ fn the_table_of_the_lanes_refuses_when_full() {
         let mut config = workers(1, 1);
         config.lanes.max_lanes = 2;
         let scheduler = Scheduler::start(&config, &one_level(4))?;
-        let spec = LaneSpec {
-            name: "test.table",
-            max_concurrent: places(1),
-            capacity: places(4),
-            band: Band::Deferred,
-        };
-        let first = scheduler.open_lane(spec)?;
-        let second = scheduler.open_lane(spec)?;
+        let table = spec("test.table", 1, 4, Band::Deferred);
+        let first = scheduler.open_lane(table)?;
+        let second = scheduler.open_lane(table)?;
         assert_eq!(
-            scheduler.open_lane(spec).map(drop),
+            scheduler.open_lane(table).map(drop),
             Err(TaskError::LaneTableFull)
         );
         drop(first);
-        let third = scheduler.open_lane(spec)?;
+        let third = scheduler.open_lane(table)?;
         drop((second, third));
         Ok::<(), TaskError>(())
     })
