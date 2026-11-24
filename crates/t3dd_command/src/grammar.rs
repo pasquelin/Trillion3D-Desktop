@@ -209,7 +209,7 @@ pub const GESTURE_PHASE_FIELD: &str = "phase";
 /// reads.
 pub const GESTURE_PHASES: [&str; 3] = ["begin", "update", "end"];
 
-/// The rank of `update` among `GESTURE_PHASES`.
+/// The rank of `update` among `GESTURE_PHASES`; the boundary reads `begin` (rank 0) as it.
 pub const GESTURE_UPDATE: usize = 1;
 
 /// The rank of `end` among `GESTURE_PHASES`.

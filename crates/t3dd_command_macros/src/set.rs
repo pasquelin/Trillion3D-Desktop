@@ -1573,7 +1573,6 @@ fn command_checks(command: &Command) -> TokenStream {
         &command.description.summary,
         &format!("command `{name}`"),
     ));
-    let mut phase = TokenStream::new();
     let args_ty = &command.params.args;
     let args_desc = quote!(<#args_ty as #r::Reflected>::TYPE_DESC);
     if let Some(gesture) = &attrs.gesture {
@@ -1593,8 +1592,11 @@ fn command_checks(command: &Command) -> TokenStream {
                  `update` and `end`, which opens, feeds and closes its step"
             ),
         ));
-        phase = gesture_phase_check(command, gesture);
     }
+    let phase = attrs
+        .gesture
+        .as_ref()
+        .map(|gesture| gesture_phase_check(command, gesture));
     if let Some((replaced_by, _)) = &attrs.deprecated {
         checks.extend(name_checks(
             replaced_by,

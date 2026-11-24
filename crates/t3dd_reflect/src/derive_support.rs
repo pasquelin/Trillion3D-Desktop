@@ -129,27 +129,25 @@ const fn is_number(kind: ValueKind) -> bool {
 /// The bounds `range(min..=max)` give numbers of `kind` (`number_kind`): bounds of an
 /// integer for an integer, within what its width holds; finite bounds for a float or a
 /// position. `None` when the field holds no number, when the bounds do not fit its kind, when
-/// a bound of a float is not finite (a named one may be), or when `min` is above `max`. On a wrapper, the reader crosses them with the bounds of the
-/// field inside.
+/// a bound of a float is not finite (a named one may be), or when `min` is above `max`. On a
+/// wrapper, the reader crosses them with the bounds of the field inside.
 const fn number_range(kind: ValueKind, min: Bound, max: Bound) -> Option<NumericRange> {
     let range = match kind {
         ValueKind::Int { bits, signed } => match (min, max) {
             (Bound::Int(min), Bound::Int(max)) => integer_range(bits, signed, min, max),
             _ => None,
         },
-        ValueKind::Float { .. } | ValueKind::WorldPosition => {
-            let range = float_range(min, max);
-            match range {
-                NumericRange::Float { min, max } if !min.is_finite() || !max.is_finite() => None,
-                range => Some(range),
-            }
-        }
+        ValueKind::Float { .. } | ValueKind::WorldPosition => Some(float_range(min, max)),
         _ => None,
     };
     match range {
         Some(NumericRange::Signed { min, max }) if min > max => None,
         Some(NumericRange::Unsigned { min, max }) if min > max => None,
-        Some(NumericRange::Float { min, max }) if min > max => None,
+        Some(NumericRange::Float { min, max })
+            if !min.is_finite() || !max.is_finite() || min > max =>
+        {
+            None
+        }
         other => other,
     }
 }
