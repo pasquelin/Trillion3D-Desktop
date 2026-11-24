@@ -145,6 +145,16 @@ pub struct SchedulerStatus {
     pub timers: TimerStatus,
 }
 
+impl SchedulerStatus {
+    /// The count of `which`, summed over the participants.
+    pub fn counter(&self, which: Counter) -> u64 {
+        Counter::ALL
+            .iter()
+            .position(|known| *known == which)
+            .map_or(0, |at| self.counters[at])
+    }
+}
+
 /// What `Scheduler::apply` changed.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct ApplyReport {

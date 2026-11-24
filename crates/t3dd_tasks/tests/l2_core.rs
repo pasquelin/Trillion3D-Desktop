@@ -477,17 +477,29 @@ fn the_shelf_of_steps_is_taken_by_the_service_while_a_run_is_open() {
         ] {
             config.frame_helps_background = helps;
             scheduler.apply(&config, &topology)?;
+            let names = Arc::new(std::sync::Mutex::new(Vec::new()));
             let mut handles = Vec::new();
             for _ in 0..8 {
+                let names = Arc::clone(&names);
                 handles.push(scheduler.spawn_boxed(
                     Band::Deferred,
                     frame_family,
-                    Box::new(|_| {}),
+                    Box::new(move |_| {
+                        if let Ok(mut names) = names.lock() {
+                            names.push(thread_name());
+                        }
+                    }),
                 )?);
             }
             assert!(until(|| handles
                 .iter()
                 .all(|handle| scheduler.is_finished(*handle))));
+            // Who took the shelf: the worker of service, never the frame while the run is open.
+            let names = names.lock().map(|names| names.clone()).unwrap_or_default();
+            assert!(
+                names.len() == 8 && names.iter().all(|name| name.contains("service")),
+                "{helps:?}: {names:?}"
+            );
         }
         scheduler.close_frame_run();
         Ok::<(), TaskError>(())

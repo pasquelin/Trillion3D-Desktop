@@ -31,15 +31,6 @@ fn spec(name: &'static str, max: u32, capacity: u32, band: Band) -> LaneSpec {
     }
 }
 
-/// The sum of `counter` over the participants.
-fn counter(scheduler: &Scheduler, counter: Counter) -> u64 {
-    let at = Counter::ALL
-        .iter()
-        .position(|known| *known == counter)
-        .unwrap_or(0);
-    scheduler.status().counters[at]
-}
-
 /// The elements of the sequencer: the next expected, the ones running, the faults seen.
 static SEQ_NEXT: AtomicU64 = AtomicU64::new(0);
 static SEQ_RUNNING: AtomicU32 = AtomicU32::new(0);
@@ -234,8 +225,8 @@ fn lane_resumes_when_its_run_closes() {
             .any(|lane| lane.stopped)));
         let read = || {
             (
-                counter(&scheduler, Counter::WakesReceived),
-                counter(&scheduler, Counter::Sleeps),
+                scheduler.status().counter(Counter::WakesReceived),
+                scheduler.status().counter(Counter::Sleeps),
                 scheduler.status().timers.rounds,
             )
         };
@@ -339,6 +330,75 @@ fn the_table_of_the_lanes_refuses_when_full() {
         drop(first);
         let third = scheduler.open_lane(table)?;
         drop((second, third));
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// The elements run by the drain that gives the hand back, in their order, and what the
+/// element of the other task saw.
+static YIELDED: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
+static OTHER_SAW: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// An element of the band `Service` longer than the budget of a step.
+fn long_element(_ctx: &TaskContext<'_>, payload: TaskPayload) {
+    std::thread::sleep(Duration::from_millis(4));
+    YIELDED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(payload.0[0]);
+}
+
+static LONG_ELEMENT: TaskKind = TaskKind {
+    name: "test.long_element",
+    run: long_element,
+};
+
+/// Elements longer than the budget of a step: the drain gives the hand back between two of
+/// them and posts itself again at the end of its shelf (amendment 21 point 10), so that a task
+/// of the same band posted meanwhile runs before the lane ends; the elements keep their order.
+#[test]
+fn a_drain_gives_the_hand_back_and_keeps_its_place() {
+    within(|| {
+        let scheduler = Scheduler::start(&workers(1, 1), &one_level(4))?;
+        const LONG: u64 = 20;
+        let lane = scheduler.open_lane(spec("test.yields", 1, 64, Band::Service))?;
+        for at in 0..LONG {
+            lane.push(&LONG_ELEMENT, TaskPayload([at, 0, 0, 0]), None)?;
+        }
+        assert!(until(|| !YIELDED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()));
+        let other = scheduler.spawn_boxed(
+            Band::Service,
+            t3dd_tasks::TaskTraits::default(),
+            Box::new(|_| {
+                let seen = YIELDED
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .len();
+                OTHER_SAW.store(u64::try_from(seen).unwrap_or(0), Ordering::Release);
+            }),
+        )?;
+        assert!(until(|| scheduler.is_finished(other)));
+        let order = || {
+            YIELDED
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        };
+        assert!(until(|| order().len() == LONG as usize));
+        assert!(
+            OTHER_SAW.load(Ordering::Acquire) < LONG,
+            "the drain never gave the hand back"
+        );
+        assert_eq!(
+            order(),
+            (0..LONG).collect::<Vec<_>>(),
+            "an element left its order"
+        );
+        drop(lane);
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));

@@ -343,6 +343,17 @@ impl World {
         }
     }
 
+    /// `Sleep::set_deadline(None)`: the deadline cleared, a barrier, then the keeper alone told
+    /// (amendment 24 point 3): nobody else has anything to keep.
+    fn clear_deadline(&self) {
+        self.deadline.store(NO_DEADLINE, Ordering::Release);
+        fence(Ordering::SeqCst);
+        let keeper = self.keeper.load(Ordering::Acquire);
+        if keeper != 0 {
+            self.tell(keeper);
+        }
+    }
+
     /// `Sleep::set_deadline_from`: posed by the worker running what was due as the keeper, no
     /// sleeper is woken; a keeper in place, another, is told when the deadline comes before the
     /// one there. Posed by another, as `set_deadline`.
@@ -1280,4 +1291,24 @@ fn wake_protocol_targeted_the_shelf_of_steps_is_taken() {
     for (run_open, closes) in [(false, false), (true, false), (true, true)] {
         shelf_of_steps(run_open, closes);
     }
+}
+
+/// The last timer disarmed while nobody keeps time (amendment 24 point 3): the deadline is
+/// cleared, the participant asleep stays asleep — the clear tells the keeper alone.
+#[test]
+fn wake_protocol_targeted_a_cleared_deadline_wakes_nobody() {
+    checker(TARGETED_BOUND).check(|| {
+        // Place 0, an attached participant, never keeps time; place 1, a worker, is busy.
+        let world = targeted_world(vec![Kind::Attached, Kind::Worker], 0, 0);
+        let stayed_asleep = targeted(&world, 0, Vec::new(), |world| {
+            // The sleeper fell asleep; one is posed, its poser not yet at its
+            // wake, and the last timer is disarmed at once.
+            while world.sleepers.load(Ordering::SeqCst) & 1 == 0 {
+                thread::yield_now();
+            }
+            world.deadline.store(FAR, Ordering::SeqCst);
+            world.clear_deadline();
+        });
+        assert!(stayed_asleep, "a participant woken for a deadline cleared");
+    });
 }

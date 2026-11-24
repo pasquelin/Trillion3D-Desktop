@@ -15,15 +15,6 @@ use l4_common::{one_level, until, within, workers};
 use t3dd_base::{ModuleName, MonotonicClock, NanoDuration, Nanos};
 use t3dd_tasks::{Counter, Scheduler, TaskContext, TaskError, TaskKind, TaskPayload, TimerSpec};
 
-/// The sum of `counter` over the participants.
-fn counter(scheduler: &Scheduler, counter: Counter) -> u64 {
-    let at = Counter::ALL
-        .iter()
-        .position(|known| *known == counter)
-        .unwrap_or(0);
-    scheduler.status().counters[at]
-}
-
 /// Milliseconds in nanoseconds.
 const MS: u64 = 1_000_000;
 
@@ -32,8 +23,8 @@ const MS: u64 = 1_000_000;
 fn settled(scheduler: &Scheduler) -> bool {
     let read = || {
         (
-            counter(scheduler, Counter::Sleeps),
-            counter(scheduler, Counter::WakesReceived),
+            scheduler.status().counter(Counter::Sleeps),
+            scheduler.status().counter(Counter::WakesReceived),
         )
     };
     let mut seen = read();
@@ -49,13 +40,13 @@ fn no_timer_costs_no_wake() {
     within(|| {
         let scheduler = Scheduler::start(&workers(2, 2), &one_level(4))?;
         assert!(settled(&scheduler));
-        let before = counter(&scheduler, Counter::WakesReceived);
-        let sleeps = counter(&scheduler, Counter::Sleeps);
+        let before = scheduler.status().counter(Counter::WakesReceived);
+        let sleeps = scheduler.status().counter(Counter::Sleeps);
         std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(counter(&scheduler, Counter::WakesReceived), before);
+        assert_eq!(scheduler.status().counter(Counter::WakesReceived), before);
         // A worker that woke by itself counts no wake received, but a sleep more.
         assert_eq!(
-            counter(&scheduler, Counter::Sleeps),
+            scheduler.status().counter(Counter::Sleeps),
             sleeps,
             "a worker woke"
         );
@@ -140,6 +131,9 @@ fn six_timers(fraction: f64) -> Result<(u64, bool), TaskError> {
     // each departure is then not its count of departures, and only the lower bound holds.
     let exact = status.skipped_periods == 0;
     let mut in_window = true;
+    // The departures leave in the order of their dues, then of their arming (§12): the
+    // couples (due, number) never go down.
+    let mut last = (0, 0);
     for (timer, now) in left {
         let at = usize::try_from(timer).unwrap_or(0);
         let period = PERIODS_MS[at] * MS;
@@ -147,6 +141,15 @@ fn six_timers(fraction: f64) -> Result<(u64, bool), TaskError> {
         let due = start + period * fired[at];
         let tolerance = (t3dd_base::noise::real(period) * fraction) as u64;
         in_window &= now >= due && (!exact || now <= due + tolerance + LATE);
+        if exact {
+            assert!(
+                (due, timer) >= last,
+                "timer {timer} due at {due} left after ({}, {})",
+                last.0,
+                last.1
+            );
+            last = (due, timer);
+        }
     }
     assert!(
         fired.iter().all(|count| *count > 0),
@@ -312,8 +315,8 @@ fn wakes_of_a_timer(service: u32) -> Result<(u64, u64, u64), TaskError> {
     let scheduler = Scheduler::start(&workers(1, service), &one_level(6))?;
     // The workers settled asleep first.
     std::thread::sleep(Duration::from_millis(100));
-    let sleeps = counter(&scheduler, Counter::Sleeps);
-    let wakes = counter(&scheduler, Counter::WakesReceived);
+    let sleeps = scheduler.status().counter(Counter::Sleeps);
+    let wakes = scheduler.status().counter(Counter::WakesReceived);
     let rounds = scheduler.status().timers.rounds;
     let now = scheduler.clock().now().0;
     let handle = scheduler.arm_timer(TimerSpec {
@@ -327,8 +330,8 @@ fn wakes_of_a_timer(service: u32) -> Result<(u64, u64, u64), TaskError> {
     })?;
     std::thread::sleep(COUNTED_FOR);
     let counted = (
-        counter(&scheduler, Counter::Sleeps) - sleeps,
-        counter(&scheduler, Counter::WakesReceived) - wakes,
+        scheduler.status().counter(Counter::Sleeps) - sleeps,
+        scheduler.status().counter(Counter::WakesReceived) - wakes,
         scheduler.status().timers.rounds - rounds,
     );
     assert!(scheduler.disarm_timer(handle));
@@ -477,7 +480,7 @@ fn a_disarmed_timer_of_10_ms_leaves_no_more_and_costs_no_wake() {
         assert!(scheduler.disarm_timer(handle));
         let disarmed = SHORT.load(Ordering::Acquire);
         assert!(settled(&scheduler));
-        let sleeps = counter(&scheduler, Counter::Sleeps);
+        let sleeps = scheduler.status().counter(Counter::Sleeps);
         // Ten periods.
         std::thread::sleep(Duration::from_millis(100));
         assert!(
@@ -486,7 +489,7 @@ fn a_disarmed_timer_of_10_ms_leaves_no_more_and_costs_no_wake() {
         );
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(
-            counter(&scheduler, Counter::Sleeps),
+            scheduler.status().counter(Counter::Sleeps),
             sleeps,
             "a worker woke with no timer armed"
         );
@@ -525,8 +528,8 @@ fn a_timer_armed_again_by_its_task_wakes_once_per_period() {
         let scheduler = Scheduler::start(&workers(1, 2), &one_level(6))?;
         let clock = keep_clock(2, &scheduler);
         assert!(settled(&scheduler));
-        let sleeps = counter(&scheduler, Counter::Sleeps);
-        let wakes = counter(&scheduler, Counter::WakesReceived);
+        let sleeps = scheduler.status().counter(Counter::Sleeps);
+        let wakes = scheduler.status().counter(Counter::WakesReceived);
         scheduler.arm_timer(TimerSpec {
             name: "test.again",
             module: ModuleName("test"),
@@ -538,8 +541,8 @@ fn a_timer_armed_again_by_its_task_wakes_once_per_period() {
         })?;
         std::thread::sleep(COUNTED_FOR);
         let rounds = AGAIN.load(Ordering::Acquire);
-        let sleeps = counter(&scheduler, Counter::Sleeps) - sleeps;
-        let wakes = counter(&scheduler, Counter::WakesReceived) - wakes;
+        let sleeps = scheduler.status().counter(Counter::Sleeps) - sleeps;
+        let wakes = scheduler.status().counter(Counter::WakesReceived) - wakes;
         let margin = rounds / 10 + 2;
         assert!(rounds > 0, "the timer never left");
         assert!(
