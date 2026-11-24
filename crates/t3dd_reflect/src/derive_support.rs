@@ -12,7 +12,7 @@ use core::marker::PhantomData;
 pub use t3dd_base::is_name_segment;
 use t3dd_base::{ColorSpace, Rate, TimecodeFormat};
 
-use crate::desc::{NumericRange, TypeDesc, TypeKind, ValueKind};
+use crate::desc::{FieldDesc, NumericRange, TypeDesc, TypeKind, ValueKind};
 use crate::error::ReflectError;
 use crate::reflect::{Reflect, Reflected, boxed_default};
 use crate::text_form::dotted_segments;
@@ -69,6 +69,40 @@ pub enum Bound {
     Float(f64),
 }
 
+/// A bound of `range(a..=b)` named by a constant (ecs.md amendment 19): its value, of the
+/// type it is written in, made a `Bound` by `bound`, at compile time. One impl per type of
+/// number, each a widening that loses nothing; a constant of another type does not compile.
+#[derive(Clone, Copy, Debug)]
+pub struct NamedBound<T>(pub T);
+
+/// One `NamedBound::bound` per integer type: the integer, widened to `i128`, exactly.
+macro_rules! named_integer_bounds {
+    ($($ty:ty),*) => {$(
+        impl NamedBound<$ty> {
+            /// The bound, its value exact.
+            pub const fn bound(self) -> Bound {
+                Bound::Int(self.0 as i128)
+            }
+        }
+    )*};
+}
+
+named_integer_bounds!(u8, u16, u32, u64, i8, i16, i32, i64, i128);
+
+impl NamedBound<f32> {
+    /// The bound, its value exact.
+    pub const fn bound(self) -> Bound {
+        Bound::Float(self.0 as f64)
+    }
+}
+
+impl NamedBound<f64> {
+    /// The bound.
+    pub const fn bound(self) -> Bound {
+        Bound::Float(self.0)
+    }
+}
+
 /// The kind of the numbers of a field: the kind of its item (`Reflected::ITEM_KIND`), or,
 /// for a wrapper of one number (`desc`, the descriptor of the field's type), the kind of the
 /// number it wraps, read in that descriptor. Any other kind when the field holds no number.
@@ -93,10 +127,10 @@ const fn is_number(kind: ValueKind) -> bool {
 }
 
 /// The bounds `range(min..=max)` give numbers of `kind` (`number_kind`): bounds of an
-/// integer for an integer, within what its width holds; bounds of a float for a float or a
-/// position. `None` when the field holds no number, when the bounds do not fit its kind, or
-/// when `min` is above `max`. On a wrapper, the reader crosses them with the bounds of the
-/// field inside.
+/// integer for an integer, within what its width holds; finite bounds for a float or a
+/// position. `None` when the field holds no number, when the bounds do not fit its kind, when
+/// a bound of a float is not finite (a named one may be), or when `min` is above `max`. On a
+/// wrapper, the reader crosses them with the bounds of the field inside.
 const fn number_range(kind: ValueKind, min: Bound, max: Bound) -> Option<NumericRange> {
     let range = match kind {
         ValueKind::Int { bits, signed } => match (min, max) {
@@ -109,7 +143,11 @@ const fn number_range(kind: ValueKind, min: Bound, max: Bound) -> Option<Numeric
     match range {
         Some(NumericRange::Signed { min, max }) if min > max => None,
         Some(NumericRange::Unsigned { min, max }) if min > max => None,
-        Some(NumericRange::Float { min, max }) if min > max => None,
+        Some(NumericRange::Float { min, max })
+            if !min.is_finite() || !max.is_finite() || min > max =>
+        {
+            None
+        }
         other => other,
     }
 }
@@ -129,6 +167,25 @@ pub const fn checked_range(
         Some(range) => range,
         None => panic!("{}", refusal),
     }
+}
+
+/// `field` with the bounds `length(min..=max)` named by constants; at compile time, a refusal
+/// that says `refusal` when `min` is above `max` (ecs.md amendment 19). Two numbers written
+/// are checked at the expansion, and given to `FieldDesc::with_length` directly.
+///
+/// # Panics
+///
+/// When `min` is above `max`: in a constant, a compile error.
+pub const fn checked_length(
+    field: FieldDesc,
+    min: u32,
+    max: u32,
+    refusal: &'static str,
+) -> FieldDesc {
+    if min > max {
+        panic!("{}", refusal);
+    }
+    field.with_length(min, max)
 }
 
 /// Whether `length(a..=b)` fits a field of these kinds: a text, a list, or an optional text;
