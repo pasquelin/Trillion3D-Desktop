@@ -12,6 +12,29 @@ publish.workspace = true
 chantier = "P1"
 couche = 5
 design = "docs/design/commandes.md"
+# A crate of the `t3dd` tool, never in a program a host runs (docs/design/commandes.md §3.2).
+kind = "tool"
+# t3dd_command is public: the scopes of a connection are its `Grants` and `Effect`.
+public-deps = ["t3dd_command"]
+
+# The MCP surface (docs/design/commandes.md §3.12.2): the tools of the catalogue
+# `t3dd.catalog.v1`, listed by pages serialized once, called through a host the tool reaches
+# (`McpHost`); served by `rmcp`, pinned exactly, behind our trait, or by our minimal server
+# (the plan B), which share the same code.
+[dependencies]
+t3dd_command = { path = "../t3dd_command" }
+t3dd_profiling = { path = "../t3dd_profiling" }
+serde_json = { workspace = true }
+rmcp = { workspace = true }
+tokio = { workspace = true }
+
+# For the tests only, never in what the crate ships: real registries behind a host of test,
+# the schemas validated by an independent validator, the third composition of modules drawn
+# by the engine's draws.
+[dev-dependencies]
+jsonschema = { workspace = true }
+t3dd_base = { path = "../t3dd_base" }
+t3dd_math = { path = "../t3dd_math" }
 
 [lints]
 workspace = true
