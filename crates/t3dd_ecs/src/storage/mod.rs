@@ -35,8 +35,7 @@ use t3dd_reflect::{Reflect, Reflected};
 use crate::change::marks::ChunkMarks;
 use crate::entity::EntityHandle;
 use crate::registry::archetype::ArchetypeGraph;
-use crate::registry::decl::BundleValue;
-use crate::registry::decl::Tracking;
+use crate::registry::decl::{BundleValue, Tracking};
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::FrozenTypes;
 use crate::registry::{ArchetypeId, ComponentKey};
@@ -266,10 +265,8 @@ impl Stores {
     /// lower, so that the tasks of one node, which all write the same version, take the line
     /// once (docs/design/ecs.md §3.6).
     pub(crate) fn raise_type_version(&self, key: ComponentKey, version: u64) {
-        if let Some(slot) = self.stores.get(key.index())
-            && slot.0.version.load(Ordering::Relaxed) < version
-        {
-            slot.0.version.fetch_max(version, Ordering::AcqRel);
+        if let Some(slot) = self.stores.get(key.index()) {
+            raise_shared(&slot.0.version, version);
         }
     }
 
