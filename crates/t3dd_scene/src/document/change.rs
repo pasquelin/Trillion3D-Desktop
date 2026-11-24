@@ -129,14 +129,15 @@ impl Document {
         let range = self.store_text(name.unwrap_or_default());
         let revision = self.revision;
         if let Some(record) = self.records.get_mut(at as usize) {
-            if record.has(flag::NAMED) && !record.has(flag::SHARED_TEXTS) {
+            if record.has(flag::NAMED) && !record.has(flag::SHARED_NAME) {
                 self.waste.texts += record.name.len as usize;
             }
             record.name = range;
+            // A name of its own from now on.
             record.flags = match name {
                 Some(_) => record.flags | flag::NAMED,
                 None => record.flags & !flag::NAMED,
-            };
+            } & !flag::SHARED_NAME;
             record.revision = revision;
         }
         self.compact_if_wasteful();
@@ -437,10 +438,12 @@ impl Document {
         let range = self.store_text(order);
         let revision = self.revision;
         if let Some(record) = self.records.get_mut(at as usize) {
-            if !record.has(flag::SHARED_TEXTS) {
+            if !record.has(flag::SHARED_ORDER) {
                 self.waste.texts += record.order.len as usize;
             }
             record.order = range;
+            // A key of its own from now on.
+            record.flags &= !flag::SHARED_ORDER;
             record.revision = revision;
         }
     }
@@ -803,8 +806,8 @@ impl Document {
         replaced
     }
 
-    /// Whether the texts of the record `at` are shared with a copy, or with the source of
-    /// one: they still live when it lets them go.
+    /// Whether the texts of the kept blocks, unknown fields and comments of the record `at` are
+    /// shared with a copy, or with the source of one: they still live when it lets them go.
     fn shares_texts(&self, at: u32) -> bool {
         self.records
             .get(at as usize)
@@ -893,9 +896,12 @@ impl Document {
         let Some(record) = self.records.get(at as usize).copied() else {
             return;
         };
-        // A name or an order key shared with a copy, or with its source, still lives.
-        if !record.has(flag::SHARED_TEXTS) {
-            self.waste.texts += (record.name.len + record.order.len) as usize;
+        // A name or an order key still shared with a copy, or with its source, still lives.
+        if !record.has(flag::SHARED_NAME) {
+            self.waste.texts += record.name.len as usize;
+        }
+        if !record.has(flag::SHARED_ORDER) {
+            self.waste.texts += record.order.len as usize;
         }
         if let Some(aux) = self.aux.get(record.aux as usize).copied() {
             self.waste.aux += 1;
@@ -1101,13 +1107,24 @@ impl Document {
                 };
                 self.copy_component(copy_at, link, types, work)?;
             }
-            // Texts shared: those of its kept pieces, its name, an order key kept.
+            // Texts shared, each marked apart: those of its kept pieces, its name, an order key
+            // kept (the copy of a source has a key of its own).
             let aux_shared = self.copy_aux(&record, copy_at, new_id, &mut work.syntax);
-            if aux_shared || record.has(flag::NAMED) || !is_top {
+            let mut marks = 0;
+            if aux_shared {
+                marks |= flag::SHARED_TEXTS;
+            }
+            if record.has(flag::NAMED) {
+                marks |= flag::SHARED_NAME;
+            }
+            if !is_top {
+                marks |= flag::SHARED_ORDER;
+            }
+            if marks != 0 {
                 self.waste.shared = true;
                 for shared in [at, copy_at] {
                     if let Some(record) = self.records.get_mut(shared as usize) {
-                        record.flags |= flag::SHARED_TEXTS;
+                        record.flags |= marks;
                     }
                 }
             }
@@ -1350,7 +1367,7 @@ fn copy_within<T: Clone>(list: &mut Vec<T>, (start, end): (u32, u32)) -> (u32, u
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use t3dd_base::SessionSeed;
     use t3dd_ecs::{Component, ComponentDecl, ComponentSet, Role, TypeRegistry};
 
@@ -1391,7 +1408,7 @@ mod tests {
     };
 
     /// The types of the tests: a number, a pointer.
-    fn things() -> Result<FrozenTypes, EcsError> {
+    pub(crate) fn things() -> Result<FrozenTypes, EcsError> {
         let mut registry = TypeRegistry::new();
         registry.declare(&THINGS);
         registry.freeze()
@@ -1476,6 +1493,29 @@ mod tests {
         let mut document = Document::create(DocumentKey(StableId::from_parts(1, 1)));
         let slot =
             document.insert_object(StableId::from_parts(1, 2), None, None, Some("Start"), "a0")?;
+        renamed_a_thousand_times(&mut document, slot)
+    }
+
+    #[test]
+    fn a_thousand_renames_of_a_copy_keep_the_texts_bounded()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let types = things()?;
+        let (mut document, mut ids, roots) = named_roots(1, 56, Some("Start"))?;
+        let source = *roots.first().ok_or("a root")?;
+        let mut copies = Vec::new();
+        document.copy_subtrees(&[source], None, Some(source), &types, &mut ids, &mut copies)?;
+        let copy = *copies.first().ok_or("a copy")?;
+        // Its first name is shared with its source; the names it takes next are its own.
+        renamed_a_thousand_times(&mut document, copy)?;
+        assert_eq!(document.name(source), Some("Start"));
+        Ok(())
+    }
+
+    /// Names `slot` a thousand times; its texts stay bounded, never one name per edit.
+    fn renamed_a_thousand_times(
+        document: &mut Document,
+        slot: ObjectSlot,
+    ) -> Result<(), DocumentError> {
         let mut name = String::new();
         for rank in 0..1000_u32 {
             name.clear();
@@ -1702,21 +1742,33 @@ mod tests {
     }
 
     #[test]
-    fn a_removal_nothing_names_draws_no_mark_and_allocates_nothing()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn a_removal_nothing_names_allocates_nothing() -> Result<(), Box<dyn std::error::Error>> {
         let types = things()?;
-        let (mut document, mut ids, _) = rooted(0, 51)?;
+        let (mut document, mut ids, roots) = rooted(1, 51)?;
+        let outside = *roots.first().ok_or("a root")?;
+        let outside_id = document.id(outside).ok_or("an identity")?;
         let mut removed = crate::document::Removed::default();
         // A folder of a thousand objects nothing names, made and removed twice: the second
-        // time, the slots, the free list and the buffers of the removal are warm.
+        // time, the slots, the free list and the buffers of the removal are warm. One of them
+        // names an object outside the folder: the index is not empty, each object removed is
+        // looked for in it.
         let mut result = Ok(());
         let mut counted = 0;
         for round in 0..2 {
-            let folder = document.insert_object(ids.next(), None, None, None, "")?;
+            let folder = document.insert_object(ids.next(), None, Some(outside), None, "a1")?;
             let mut last = None;
             for _ in 0..1_000_u32 {
                 last = Some(document.insert_object(ids.next(), Some(folder), last, None, "")?);
             }
+            let pointing = last.ok_or("an object")?;
+            let handle = document.reference_to(outside_id);
+            document.set_component(
+                pointing,
+                &types,
+                &Pointer {
+                    target: Some(handle),
+                },
+            )?;
             if round == 0 {
                 document.remove_subtree(folder, &types, &mut removed)?;
                 continue;
@@ -1728,7 +1780,11 @@ mod tests {
         }
         result?;
         assert_eq!(removed.len(), 1_001);
-        assert_eq!(document.work.new_ids.len(), 0, "no identity marked");
+        assert_eq!(
+            document.referrers.named(),
+            0,
+            "the reference of the folder forgotten"
+        );
         assert_eq!(counted, 0);
         Ok(())
     }
@@ -1806,6 +1862,35 @@ mod tests {
             document.work.spare_texts.capacity(),
             0,
             "the texts never built again"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_duplication_taken_back_counts_the_keys_of_its_copies_dead()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let types = things()?;
+        // Named roots duplicated, then the copies removed (an undo), three times: their names
+        // are their sources', their keys were made for them and die with them.
+        let (mut document, mut ids, roots) = named_roots(100, 57, Some("A rather long name"))?;
+        let last = roots.last().copied();
+        let mut copies = Vec::new();
+        let mut removed = crate::document::Removed::default();
+        let mut keys = 0;
+        for _ in 0..3 {
+            copies.clear();
+            document.copy_subtrees(&roots, None, last, &types, &mut ids, &mut copies)?;
+            for &copy in &copies {
+                keys += document.order(copy).map_or(0, str::len);
+            }
+            for &copy in &copies {
+                document.remove_subtree(copy, &types, &mut removed)?;
+            }
+        }
+        assert!(keys > 0);
+        assert_eq!(
+            document.waste.texts, keys,
+            "the keys of the copies dead, not their names"
         );
         Ok(())
     }

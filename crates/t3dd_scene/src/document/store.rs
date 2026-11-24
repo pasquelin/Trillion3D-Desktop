@@ -49,11 +49,18 @@ pub(crate) mod flag {
     pub(crate) const DUPLICATE: u32 = 1 << 2;
     /// The slot reached its last generation: never given again.
     pub(crate) const RETIRED: u32 = 1 << 3;
-    /// Its texts — name, order key, kept blocks, unknown fields, comments — may be shared
-    /// with a copy, or with its source: they live while the other does, and are no dead room
-    /// when it goes.
-    /// Set by a copy, cleared by the compaction, which gives each its own.
+    /// The texts of its kept blocks, unknown fields and comments may be shared with a copy,
+    /// or with its source: they live while the other does, and are no dead room when it goes.
+    /// Set by a copy that shares them, cleared by the compaction, which gives each its own.
     pub(crate) const SHARED_TEXTS: u32 = 1 << 4;
+    /// Its name may be shared with a copy, or with its source, the same way. Cleared too when
+    /// it takes a new name.
+    pub(crate) const SHARED_NAME: u32 = 1 << 5;
+    /// Its order key may be shared with a copy, or with its source (the copy of an object
+    /// under a source keeps its key), the same way. Cleared too when it takes a new key.
+    pub(crate) const SHARED_ORDER: u32 = 1 << 6;
+    /// Every mark of a shared text: what the compaction clears.
+    pub(crate) const SHARED: u32 = SHARED_TEXTS | SHARED_NAME | SHARED_ORDER;
 }
 
 /// One object: eighty bytes (its identity aligned on sixteen), its values in the columns.

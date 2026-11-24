@@ -314,7 +314,7 @@ impl Document {
             if record.has(flag::LIVE) {
                 record.name = moved(old, record.name, &mut texts);
                 record.order = moved(old, record.order, &mut texts);
-                record.flags &= !flag::SHARED_TEXTS;
+                record.flags &= !flag::SHARED;
             }
         }
         for entry in aux.iter_mut() {
