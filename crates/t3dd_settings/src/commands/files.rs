@@ -161,6 +161,16 @@ fn exported(registry: &SettingsRegistry, args: &ExportArgs) -> (Vec<Exported>, S
                 .with_provenance
                 .then(|| position_text(registry, resolved.position)),
         });
+        // A setting fixed by the build is read, never written in a file.
+        let built = registry.info(key).is_some_and(|info| {
+            matches!(
+                info.decl.takes_effect,
+                crate::decl::TakesEffect::Build { .. }
+            )
+        });
+        if built {
+            continue;
+        }
         snapshot.values.push((
             key,
             SourceEntry {
@@ -359,7 +369,10 @@ pub(crate) fn import_run(
         (&index, &own, &limits),
     )?;
     let prepared = prepare_source(&SourceSnapshot::default(), parsed);
-    for error in &prepared.errors {
+    // The entries refused are said by the end applied, which swaps the file in; a dry run has
+    // none, so its job says what the reading refused.
+    let dry_run = ctx.dry_run();
+    for error in prepared.errors.iter().filter(|_| dry_run) {
         result.refused.push(RefusedEntry {
             name: String::from(&*error.message),
             code: error.code.to_string(),
@@ -403,7 +416,10 @@ pub(crate) fn import_apply(
         result.refused.push(RefusedEntry {
             name: String::from(&*error.message),
             code: error.code.to_string(),
-            message: format!("line {}, column {}", error.at.line, error.at.column),
+            message: format!(
+                "line {}, column {}: {}",
+                error.at.line, error.at.column, error.message
+            ),
         });
     }
     Ok(JobStep::Done)
@@ -1095,15 +1111,18 @@ fn freeze_for(
     for (name, reads) in &work.derived {
         builder.declare_derived_fact(name, reads);
     }
-    let mut added: Vec<*const crate::decl::SettingSetDecl> = vec![crate::registry::own_set()];
+    // The sets added, by the address of their static declaration: the set of the registry is
+    // added by the builder itself.
+    let mut added: Vec<usize> = vec![core::ptr::from_ref(crate::registry::own_set()).addr()];
     for key in (0..index.len()).filter_map(crate::registry::key_at) {
         let (Some((set, _)), Some(module)) = (index.location(key), index.module(key)) else {
             continue;
         };
-        if added.contains(&core::ptr::from_ref(set)) {
+        let address = core::ptr::from_ref(set).addr();
+        if added.contains(&address) {
             continue;
         }
-        added.push(core::ptr::from_ref(set));
+        added.push(address);
         builder.add_set(module, set)?;
     }
     builder.add_facts(machine.facts.clone());
