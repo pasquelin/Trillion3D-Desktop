@@ -12,13 +12,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::ThreadId;
 use std::time::Instant;
 
-use t3dd_base::{ModuleName, Nanos, Rate, TickIndex, TrackId};
+use t3dd_base::{ModuleName, NameKey, Nanos, Rate, TickIndex, TrackId};
 use t3dd_collections::intern;
 use t3dd_ecs::{EcsFacts, EcsRules, TypeRegistry, World};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{
-    ConductorDrive, CycleReport, FrameConductor, FrameSettings, ImageInput, ImageReport,
-    ImageRequest, NoServices, OutputStage, ParkWaiter, TrackGraphs, TrackLot,
+    ConductorDrive, FrameConductor, FrameSettings, ImageInput, ImageReport, ImageRequest,
+    NoServices, OutputId, OutputStage, ParkWaiter, TrackGraphs, TrackLot,
 };
 use t3dd_frame::track::{TrackRole, TrackSpec};
 use t3dd_settings::PublishedCopies;
@@ -371,8 +371,7 @@ pub fn main_service(scheduler: &Scheduler, script: &Arc<ServiceScript>) -> Bound
             && let Some(mut version) = settings.write(name, value)
         {
             locked(&script.versions).push(version.number());
-            let deltas: Vec<_> = version.drain().collect();
-            for delta in deltas {
+            for delta in version.drain() {
                 let target = delta.target();
                 let at = match target {
                     t3dd_settings::PublishTarget::Track(track) => load
@@ -450,32 +449,24 @@ pub fn image_graph(scheduler: &Scheduler, probe: &Arc<ImageProbe>) -> BoundGraph
     })
 }
 
-/// A stage of the tests: an image every `period` nanoseconds of the time it is given, unless
+/// A stage of the tests: an image every period of its rate, on the time it is given, unless
 /// stalled; it reads its cadence in its copies when a version sets it.
 pub struct TestStage {
     graph: GraphSlot,
-    period: Arc<AtomicU64>,
     next: u64,
-    rate: Option<Rate>,
+    rate: Rate,
     /// While set, the stage asks for no image.
     pub stalled: Arc<AtomicBool>,
-    /// The images back, and the last one's report: kept without allocation, since the
-    /// conductor's thread calls the stage.
-    pub reports: Arc<Mutex<(u64, Option<ImageReport>)>>,
 }
 
 impl TestStage {
     /// A stage at `hz` images per second, from `start`, its image graph in `graph`.
     pub fn new(graph: GraphSlot, hz: u32, start: Nanos) -> Self {
-        let rate = Rate::whole(hz);
-        let period = u64::try_from(rate.instant_ns(1)).unwrap_or(u64::MAX);
         Self {
             graph,
-            period: Arc::new(AtomicU64::new(period)),
             next: start.0,
-            rate: Some(rate),
+            rate: Rate::whole(hz),
             stalled: Arc::new(AtomicBool::new(false)),
-            reports: Arc::new(Mutex::new((0, None))),
         }
     }
 }
@@ -485,7 +476,9 @@ impl OutputStage for TestStage {
         if self.stalled.load(Ordering::Acquire) || now.0 < self.next {
             return None;
         }
-        let period = self.period.load(Ordering::Acquire).max(1);
+        let period = u64::try_from(self.rate.instant_ns(1))
+            .unwrap_or(u64::MAX)
+            .max(1);
         while self.next <= now.0 {
             self.next += period;
         }
@@ -497,29 +490,20 @@ impl OutputStage for TestStage {
     }
 
     fn rate(&self) -> Option<Rate> {
-        self.rate
+        Some(self.rate)
     }
 
     fn graph(&self) -> GraphSlot {
         self.graph
     }
 
-    fn image_done(&mut self, report: &ImageReport, copies: &PublishedCopies) {
-        let mut reports = locked(&self.reports);
-        reports.0 += 1;
-        reports.1 = Some(*report);
-        drop(reports);
+    fn image_done(&mut self, _: &ImageReport, copies: &PublishedCopies) {
         if let t3dd_settings::SettingValue::Unsigned(hz) =
             settings::value_of(copies, &settings::TRIAL_OUTPUT_SET)
             && let Ok(hz) = u32::try_from(hz)
             && hz > 0
         {
-            let rate = Rate::whole(hz);
-            self.rate = Some(rate);
-            self.period.store(
-                u64::try_from(rate.instant_ns(1)).unwrap_or(u64::MAX),
-                Ordering::Release,
-            );
+            self.rate = Rate::whole(hz);
         }
     }
 }
@@ -614,32 +598,43 @@ impl Rig {
     }
 
     /// One cycle at `now`.
-    pub fn cycle(&mut self, now: Nanos) -> CycleReport {
-        match self
+    pub fn cycle(&mut self, now: Nanos) {
+        if let Err(error) = self
             .conductor
             .cycle(&self.scheduler, &mut self.services, now)
         {
-            Ok(report) => report,
-            Err(error) => panic!("a cycle failed: {error}"),
+            panic!("a cycle failed: {error}");
         }
     }
 
     /// Cycles at `now` until no lot is in flight: what `now` makes due is played, and taken
     /// back.
-    pub fn settle(&mut self, now: Nanos) -> CycleReport {
+    pub fn settle(&mut self, now: Nanos) {
         let started = Instant::now();
-        let mut total = self.cycle(now);
+        self.cycle(now);
         while self.conductor.in_flight() > 0 {
             std::thread::yield_now();
-            let report = self.cycle(now);
-            total.returned += report.returned;
-            total.launched += report.launched;
-            total.images += report.images;
-            total.steps += report.steps;
-            total.deadline = report.deadline;
+            self.cycle(now);
             assert!(started.elapsed() < LIMIT, "the lots never came back");
         }
-        total
+    }
+
+    /// Adds the output stage `stage` under `name`.
+    pub fn add_stage(&mut self, name: NameKey, stage: TestStage) -> OutputId {
+        match self
+            .conductor
+            .add_output_stage(&self.scheduler, name, Box::new(stage))
+        {
+            Ok(output) => output,
+            Err(error) => panic!("the stage was not added: {error}"),
+        }
+    }
+
+    /// Asks for the lot of service of `track` at its next cycle at home.
+    pub fn ask_service(&mut self, track: TrackId) {
+        if let Some(lot) = self.conductor.track_lot(track) {
+            lot.wants_service = true;
+        }
     }
 }
 

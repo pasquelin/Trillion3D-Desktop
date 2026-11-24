@@ -68,12 +68,7 @@ fn output_stall_bounded() {
         let graph = rig.install(image_graph(&rig.scheduler, &images));
         let stage = TestStage::new(graph, 120, start);
         let stalled = Arc::clone(&stage.stalled);
-        if let Err(error) =
-            rig.conductor
-                .add_output_stage(&rig.scheduler, MAIN_OUTPUT, Box::new(stage))
-        {
-            panic!("{error}");
-        }
+        rig.add_stage(MAIN_OUTPUT, stage);
         let mut step = 0;
         let mut run = |rig: &mut Rig, count: u64| {
             for _ in 0..count {
@@ -205,13 +200,7 @@ fn lockstep_alternates_steps_and_images() {
         assert!(refused.is_err());
         let start = rig.conductor.time();
         let graph = rig.install(image_graph(&rig.scheduler, &images));
-        let stage = TestStage::new(graph, 60, start);
-        if let Err(error) =
-            rig.conductor
-                .add_output_stage(&rig.scheduler, MAIN_OUTPUT, Box::new(stage))
-        {
-            panic!("{error}");
-        }
+        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
         // Whatever the time, each image shows two steps, and the next steps wait for it.
         let started = Instant::now();
         // The cycle never rests: a lot is always in flight, steps or image.
@@ -316,13 +305,13 @@ fn close_takes_back_its_lots_and_unregisters_its_port() {
     });
 }
 
-/// The messages of the channel `frame` of the journal that hold a text.
-struct Holding<'a> {
+/// The search of a text among the messages of the journal.
+struct TextSearch<'a> {
     text: &'a str,
     found: bool,
 }
 
-impl t3dd_journal::JournalSink for Holding<'_> {
+impl t3dd_journal::JournalSink for TextSearch<'_> {
     fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
         let mut message = String::new();
         if entry.write_message(&mut message).is_ok() && message.contains(self.text) {
@@ -343,9 +332,9 @@ fn in_journal(text: &str) -> bool {
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(10) {
         let _ = t3dd_journal::drain();
-        let mut holding = Holding { text, found: false };
-        let _ = t3dd_journal::read_after(0, &filter, &mut holding);
-        if holding.found {
+        let mut search = TextSearch { text, found: false };
+        let _ = t3dd_journal::read_after(0, &filter, &mut search);
+        if search.found {
             return true;
         }
         std::thread::sleep(Duration::from_millis(5));

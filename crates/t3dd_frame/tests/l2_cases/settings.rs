@@ -12,16 +12,9 @@ use t3dd_frame::track::TrackState;
 use t3dd_tasks::GraphSlot;
 
 use crate::l2_common::{
-    ImageProbe, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, image_graph, locked,
-    main_service, within,
+    ImageProbe, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, idle_service, image_graph,
+    locked, main_service, within,
 };
-
-/// Asks for the main track's service lot at its next cycle at home.
-fn ask_service(rig: &mut Rig, main: TrackId) {
-    if let Some(lot) = rig.conductor.track_lot(main) {
-        lot.wants_service = true;
-    }
-}
 
 #[test]
 fn settings_mailbox_moves_allocate_nothing() {
@@ -32,19 +25,12 @@ fn settings_mailbox_moves_allocate_nothing() {
         let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
         let service = main_service(&rig.scheduler, &script);
         let main = rig.add_track("l2.main", Rate::whole(120), false, &main_probe, service);
-        let service = crate::l2_common::idle_service(&rig.scheduler);
+        let service = idle_service(&rig.scheduler);
         let other = rig.add_track("l2.other", Rate::whole(120), false, &other_probe, service);
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
         let graph = rig.install(image_graph(&rig.scheduler, &images));
-        let stage = match rig.conductor.add_output_stage(
-            &rig.scheduler,
-            MAIN_OUTPUT,
-            Box::new(TestStage::new(graph, 120, start)),
-        ) {
-            Ok(output) => output,
-            Err(error) => panic!("{error}"),
-        };
+        let stage = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         {
             let mut settings = locked(&script.settings);
             let _ = settings.track_born(main, "main");
@@ -62,7 +48,7 @@ fn settings_mailbox_moves_allocate_nothing() {
         let mut play = |rig: &mut Rig, lots: u64| {
             for _ in 0..lots {
                 step += 1;
-                ask_service(rig, main);
+                rig.ask_service(main);
                 rig.settle(Nanos(start.0 + step * STEP_120));
                 // The step after: the version reaches the other track's mailbox, then its lot.
                 step += 1;
@@ -93,7 +79,7 @@ fn service_due_wakes_the_conductor_once() {
         // The first lot of service gives a deadline 80 ms later; the second, none.
         let due = Nanos(rig.scheduler.clock().now().0 + 80 * MS);
         locked(&script.dues).push_back(Some(due));
-        ask_service(&mut rig, main);
+        rig.ask_service(main);
         let stop = rig.conductor.stop_handle();
         let stopper = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(400));
@@ -127,13 +113,13 @@ fn paused_track_takes_its_settings() {
         let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
         let service = main_service(&rig.scheduler, &script);
         let main = rig.add_track("l2.main", Rate::whole(120), false, &main_probe, service);
-        let service = crate::l2_common::idle_service(&rig.scheduler);
+        let service = idle_service(&rig.scheduler);
         let paused = rig.add_track("l2.paused", Rate::whole(120), true, &paused_probe, service);
         let _ = locked(&script.settings).track_born(paused, "paused");
         let start = rig.conductor.time();
         rig.settle(start);
         script.write("trial.track.weight@paused", 9);
-        ask_service(&mut rig, main);
+        rig.ask_service(main);
         rig.settle(Nanos(start.0 + STEP_120));
         rig.settle(Nanos(start.0 + 2 * STEP_120));
         // A lot of no step applied the version to the paused world, and it stays paused at
@@ -193,7 +179,7 @@ fn full_mailbox_holds_back_the_main_service() {
         let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
         let service = main_service(&rig.scheduler, &script);
         let main = rig.add_track("l2.main", Rate::whole(120), false, &main_probe, service);
-        let service = crate::l2_common::idle_service(&rig.scheduler);
+        let service = idle_service(&rig.scheduler);
         let held = rig.add_track("l2.held", Rate::whole(120), false, &held_probe, service);
         let _ = locked(&script.settings).track_born(held, "held");
         let holding = Arc::new(AtomicBool::new(true));
@@ -215,7 +201,7 @@ fn full_mailbox_holds_back_the_main_service() {
         let mut step = 0;
         for _ in 0..10 {
             step += 1;
-            ask_service(&mut rig, main);
+            rig.ask_service(main);
             rig.settle(Nanos(start.0 + step * STEP_120));
         }
         // Two versions fill the held track's mailbox, the third waits on the route: no lot of
@@ -236,7 +222,7 @@ fn full_mailbox_holds_back_the_main_service() {
         holding.store(false, Ordering::Release);
         for _ in 0..10 {
             step += 1;
-            ask_service(&mut rig, main);
+            rig.ask_service(main);
             rig.settle(Nanos(start.0 + step * STEP_120));
         }
         assert!(locked(&script.lots).len() >= 6);

@@ -111,13 +111,7 @@ fn hooks_cost_nothing_when_empty() {
         let track = rig.add_track("l2.empty_hooks", Rate::whole(120), false, &probe, service);
         let start = rig.conductor.time();
         let graph = rig.install(image_graph(&rig.scheduler, &images));
-        let stage = TestStage::new(graph, 120, start);
-        if let Err(error) =
-            rig.conductor
-                .add_output_stage(&rig.scheduler, MAIN_OUTPUT, Box::new(stage))
-        {
-            panic!("{error}");
-        }
+        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         for step in 0..10 {
             rig.settle(Nanos(start.0 + step * STEP_120));
         }

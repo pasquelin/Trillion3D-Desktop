@@ -24,13 +24,7 @@ fn conductor_passages_allocate_nothing() {
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
         let graph = rig.install(image_graph(&rig.scheduler, &images));
-        if let Err(error) = rig.conductor.add_output_stage(
-            &rig.scheduler,
-            MAIN_OUTPUT,
-            Box::new(TestStage::new(graph, 90, start)),
-        ) {
-            panic!("{error}");
-        }
+        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 90, start));
         let mut now = start.0;
         let mut play = |rig: &mut Rig, cycles: u64| {
             for cycle in 0..cycles {

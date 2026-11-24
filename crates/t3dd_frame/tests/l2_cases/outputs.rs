@@ -26,23 +26,9 @@ fn two_output_stages_keep_their_rates() {
         let main_images = Arc::new(ImageProbe::default());
         let wall_images = Arc::new(ImageProbe::default());
         let graph = rig.install(image_graph(&rig.scheduler, &main_images));
-        let main = match rig.conductor.add_output_stage(
-            &rig.scheduler,
-            MAIN_OUTPUT,
-            Box::new(TestStage::new(graph, 120, start)),
-        ) {
-            Ok(output) => output,
-            Err(error) => panic!("{error}"),
-        };
+        let main = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         let graph = rig.install(image_graph(&rig.scheduler, &wall_images));
-        let wall = match rig.conductor.add_output_stage(
-            &rig.scheduler,
-            key("wall"),
-            Box::new(TestStage::new(graph, 24, start)),
-        ) {
-            Ok(output) => output,
-            Err(error) => panic!("{error}"),
-        };
+        let wall = rig.add_stage(key("wall"), TestStage::new(graph, 24, start));
         for (output, name) in [(main, "main"), (wall, "wall")] {
             let copies = locked(&script.settings).output_born(name);
             if let Some(input) = rig.conductor.image_input(output) {
@@ -73,9 +59,7 @@ fn two_output_stages_keep_their_rates() {
         // A setting of the scope of the wall: it takes 30 images a second, the main stage keeps
         // its own.
         script.write("trial.output.rate@output:wall", 30);
-        if let Some(lot) = rig.conductor.track_lot(track) {
-            lot.wants_service = true;
-        }
+        rig.ask_service(track);
         for ms in 1_000..2_000 {
             rig.settle(Nanos(start.0 + ms * MS));
         }
@@ -112,23 +96,14 @@ fn output_settings_apply_at_image_start() {
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
         let graph = rig.install(image_graph(&rig.scheduler, &images));
-        let main = match rig.conductor.add_output_stage(
-            &rig.scheduler,
-            MAIN_OUTPUT,
-            Box::new(TestStage::new(graph, 120, start)),
-        ) {
-            Ok(output) => output,
-            Err(error) => panic!("{error}"),
-        };
+        let main = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         let copies = locked(&script.settings).output_born("main");
         if let Some(input) = rig.conductor.image_input(main) {
             input.copies = copies;
         }
         rig.settle(start);
         script.write("trial.output.rate", 77);
-        if let Some(lot) = rig.conductor.track_lot(track) {
-            lot.wants_service = true;
-        }
+        rig.ask_service(track);
         for step in 1..4 {
             rig.settle(Nanos(start.0 + step * STEP_120));
         }
@@ -152,9 +127,7 @@ fn output_settings_apply_at_image_start() {
                 .image_input(main)
                 .is_some_and(|input| input.returns.len() == 1)
         );
-        if let Some(lot) = rig.conductor.track_lot(track) {
-            lot.wants_service = true;
-        }
+        rig.ask_service(track);
         rig.settle(Nanos(start.0 + 4 * STEP_120));
         assert_eq!(script.given_back.load(Ordering::Acquire), 1);
         assert!(
@@ -175,14 +148,7 @@ fn frame_load_reports_gpu_when_given() {
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
         let graph = rig.install(image_graph(&rig.scheduler, &images));
-        let main = match rig.conductor.add_output_stage(
-            &rig.scheduler,
-            MAIN_OUTPUT,
-            Box::new(TestStage::new(graph, 120, start)),
-        ) {
-            Ok(output) => output,
-            Err(error) => panic!("{error}"),
-        };
+        let main = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         // Without a time of the graphics card, the processor limits.
         rig.settle(start);
         rig.settle(Nanos(start.0 + STEP_120));
