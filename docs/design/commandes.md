@@ -4257,6 +4257,14 @@ le bloc « Validation » ne changent pas.
 | 3 | la grammaire d'un verbe, la recherche d'un champ et d'un chemin au premier niveau, et le nombre minimum de segments d'un nom vivent dans `t3dd_command::grammar` en `const fn` ; la macro les appelle par `__macro_support`, sans en écrire de copie dans la crate qui déclare | §3.2 |
 | 4 | une marque `#[cfg(…)]` posée sur une commande est refusée avec un message (la macro ne la recopie pas sur ce qu'elle écrit) ; deux noms de fonction qui donneraient le même `<Fonction>Command` sont refusés avec un message | §3.2 |
 
+
+**Amendement 22 (2026-11-24, validé par DEC-233)** : ce que le tour 2 de la relecture de `commandes-L2` a précisé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | précise l'amendement 21 point 4 : `#[cfg(…)]` est refusé sur une commande, un plan ou un sujet ; un `#[cfg_attr(…)]` n'est refusé que s'il pose un `cfg` sur un élément marqué ou une marque de l'ensemble ; tout autre `cfg_attr` passe | §3.2 |
+| 2 | la déclaration d'une commande est un static sans nom global, écrit dans la valeur de `TypedCommand::DECL` : son adresse l'identifie, et aucun nom de l'expansion ne peut rencontrer ceux de l'auteur (les noms propres à l'expansion commencent par `__t3dd` / `__T3dd`) ; une fonction dont `<Fonction>Command` serait l'alias d'un sujet est refusée | §3.2 |
+| 3 | une durée de vie nommée dans la signature d'une commande ou d'un plan est refusée, avec un message qui dit d'écrire `'_` | §3.2 |
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
