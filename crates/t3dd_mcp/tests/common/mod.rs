@@ -11,6 +11,8 @@ use t3dd_command::{
     command_result, command_set,
 };
 use t3dd_mcp::{HostCall, McpHost, McpServer, McpSettings};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines};
+use tokio::task::JoinHandle;
 
 pub type Outcome = Result<(), Box<dyn std::error::Error>>;
 
@@ -290,6 +292,114 @@ pub enum Served {
     Rmcp,
 }
 
+/// The lines of `messages`, one message a line, as a client writes them.
+pub fn input_of(messages: &[Value]) -> Vec<u8> {
+    let mut input = Vec::new();
+    for message in messages {
+        input.extend(format!("{message}\n").into_bytes());
+    }
+    input
+}
+
+/// The messages of `written`, one per line.
+pub fn lines_of(written: &[u8]) -> Result<Vec<Value>, serde_json::Error> {
+    written
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(serde_json::from_slice)
+        .collect()
+}
+
+/// Every message the plan B writes for `message` alone, the notifications before its answer;
+/// `server` is kept for the next one.
+pub fn plan_b_exchange(
+    server: &mut McpServer,
+    message: &Value,
+) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+    let input = input_of(std::slice::from_ref(message));
+    let mut written = Vec::new();
+    t3dd_mcp::serve_lines(server, &mut input.as_slice(), &mut written)?;
+    Ok(lines_of(&written)?)
+}
+
+/// The bytes a pipe of the tests holds.
+const PIPE: usize = 1 << 20;
+
+/// A client of the server on `rmcp`, over two pipes of the tests.
+struct RmcpClient {
+    to_server: DuplexStream,
+    from_server: Lines<BufReader<DuplexStream>>,
+    serving: JoinHandle<std::io::Result<()>>,
+}
+
+impl RmcpClient {
+    /// Serves `server` on `rmcp`; called within the runtime of [`on_rmcp`].
+    fn open(server: McpServer) -> Self {
+        let (to_server, server_in) = tokio::io::duplex(PIPE);
+        let (server_out, from_server) = tokio::io::duplex(PIPE);
+        let serving = tokio::spawn(t3dd_mcp::serve_rmcp(
+            server,
+            Box::new(server_in),
+            Box::new(server_out),
+        ));
+        Self {
+            to_server,
+            from_server: BufReader::new(from_server).lines(),
+            serving,
+        }
+    }
+
+    /// Writes `input`, whole, to the server.
+    async fn send(&mut self, input: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+        self.to_server.write_all(input).await?;
+        self.to_server.flush().await?;
+        Ok(())
+    }
+
+    /// The next message the server writes.
+    async fn next_message(&mut self) -> Result<Value, Box<dyn std::error::Error>> {
+        let line = self.from_server.next_line().await?.ok_or("an answer")?;
+        Ok(serde_json::from_str(&line)?)
+    }
+
+    /// The messages the server writes up to the answer to `id`, that answer included.
+    async fn until_answer(&mut self, id: &Value) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+        let mut got = Vec::new();
+        loop {
+            let value = self.next_message().await?;
+            let done = value.get("id") == Some(id);
+            got.push(value);
+            if done {
+                return Ok(got);
+            }
+        }
+    }
+
+    /// Ends the input and waits for the server to stop, its output still read.
+    async fn close(self) -> Result<(), Box<dyn std::error::Error>> {
+        let Self {
+            mut to_server,
+            from_server,
+            serving,
+        } = self;
+        to_server.shutdown().await?;
+        drop(to_server);
+        serving.await??;
+        drop(from_server);
+        Ok(())
+    }
+}
+
+/// Runs `client` on a runtime of its own, as the tool runs `rmcp`.
+fn on_rmcp<T>(
+    client: impl Future<Output = Result<T, Box<dyn std::error::Error>>>,
+) -> Result<T, Box<dyn std::error::Error>> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(client)
+}
+
 /// Every message `server` writes for each of `messages`, in order, the notifications before
 /// their answer; a client of the server `served` over a stream of lines. Each request waits
 /// for its answer before the next one is sent.
@@ -301,73 +411,27 @@ pub fn session(
     match served {
         Served::PlanB => {
             let mut server = server;
+            messages
+                .iter()
+                .map(|message| plan_b_exchange(&mut server, message))
+                .collect()
+        }
+        Served::Rmcp => on_rmcp(async move {
+            let mut client = RmcpClient::open(server);
             let mut out = Vec::new();
             for message in messages {
-                let input = format!("{message}\n").into_bytes();
-                let mut written = Vec::new();
-                t3dd_mcp::serve_lines(&mut server, &mut input.as_slice(), &mut written)?;
-                out.push(lines_of(&written)?);
+                client
+                    .send(&input_of(std::slice::from_ref(message)))
+                    .await?;
+                out.push(match message.get("id") {
+                    Some(id) => client.until_answer(id).await?,
+                    None => Vec::new(),
+                });
             }
+            client.close().await?;
             Ok(out)
-        }
-        Served::Rmcp => {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()?;
-            runtime.block_on(rmcp_session(server, messages))
-        }
+        }),
     }
-}
-
-/// The messages of `written`, one per line.
-fn lines_of(written: &[u8]) -> Result<Vec<Value>, serde_json::Error> {
-    written
-        .split(|byte| *byte == b'\n')
-        .filter(|line| !line.is_empty())
-        .map(serde_json::from_slice)
-        .collect()
-}
-
-/// The bytes a pipe of the tests holds.
-const PIPE: usize = 1 << 20;
-
-async fn rmcp_session(
-    server: McpServer,
-    messages: &[Value],
-) -> Result<Vec<Vec<Value>>, Box<dyn std::error::Error>> {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    let (client_in, server_in) = tokio::io::duplex(PIPE);
-    let (server_out, client_out) = tokio::io::duplex(PIPE);
-    let serving = tokio::spawn(t3dd_mcp::serve_rmcp(
-        server,
-        Box::new(server_in),
-        Box::new(server_out),
-    ));
-    let mut client_in = client_in;
-    let mut answers = BufReader::new(client_out).lines();
-    let mut out = Vec::new();
-    for message in messages {
-        client_in
-            .write_all(format!("{message}\n").as_bytes())
-            .await?;
-        client_in.flush().await?;
-        let mut got = Vec::new();
-        if message.get("id").is_some() {
-            while let Some(line) = answers.next_line().await? {
-                let value: Value = serde_json::from_str(&line)?;
-                let done = value.get("id") == message.get("id");
-                got.push(value);
-                if done {
-                    break;
-                }
-            }
-        }
-        out.push(got);
-    }
-    client_in.shutdown().await?;
-    drop(client_in);
-    serving.await??;
-    Ok(out)
 }
 
 /// The answer among `lines`: the message with an identifier.
@@ -378,71 +442,54 @@ pub fn answer_of(lines: &[Value]) -> Result<&Value, Box<dyn std::error::Error>> 
         .ok_or("an answer")?)
 }
 
+/// The request `tools/list` of the revision `2026-07-28` for the page at `cursor`.
+fn list_page(id: u64, cursor: Option<&str>) -> Value {
+    let mut params = json!({"_meta": meta_latest()});
+    if let Some(cursor) = cursor {
+        params["cursor"] = Value::from(cursor);
+    }
+    request(id, "tools/list", params)
+}
+
+/// Adds the tools of the page `answer` to `tools`; the cursor of the next page, if any.
+fn take_page(answer: &Value, tools: &mut Vec<Value>) -> Option<String> {
+    let page = &answer["result"];
+    tools.extend(page["tools"].as_array().cloned().unwrap_or_default());
+    page["nextCursor"].as_str().map(str::to_owned)
+}
+
 /// Every tool `tools/list` gives, page after page, each cursor read from the page before.
 pub fn every_tool(
     served: Served,
     server: McpServer,
 ) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
     let mut tools = Vec::new();
+    let mut cursor: Option<String> = None;
     match served {
         Served::PlanB => {
             let mut server = server;
-            let mut cursor: Option<String> = None;
             loop {
-                let mut params = json!({"_meta": meta_latest()});
-                if let Some(cursor) = &cursor {
-                    params["cursor"] = Value::from(cursor.as_str());
-                }
-                let input = format!("{}\n", request(1, "tools/list", params)).into_bytes();
-                let mut written = Vec::new();
-                t3dd_mcp::serve_lines(&mut server, &mut input.as_slice(), &mut written)?;
-                let lines = lines_of(&written)?;
-                let page = &answer_of(&lines)?["result"];
-                tools.extend(page["tools"].as_array().cloned().unwrap_or_default());
-                match page["nextCursor"].as_str() {
-                    Some(next) => cursor = Some(next.to_owned()),
-                    None => return Ok(tools),
+                let lines = plan_b_exchange(&mut server, &list_page(1, cursor.as_deref()))?;
+                cursor = take_page(answer_of(&lines)?, &mut tools);
+                if cursor.is_none() {
+                    return Ok(tools);
                 }
             }
         }
-        Served::Rmcp => {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()?;
-            runtime.block_on(async move {
-                use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-                let (mut client_in, server_in) = tokio::io::duplex(PIPE);
-                let (server_out, client_out) = tokio::io::duplex(PIPE);
-                let serving = tokio::spawn(t3dd_mcp::serve_rmcp(
-                    server,
-                    Box::new(server_in),
-                    Box::new(server_out),
-                ));
-                let mut answers = BufReader::new(client_out).lines();
-                let mut cursor: Option<String> = None;
-                for id in 1.. {
-                    let mut params = json!({"_meta": meta_latest()});
-                    if let Some(cursor) = &cursor {
-                        params["cursor"] = Value::from(cursor.as_str());
-                    }
-                    client_in
-                        .write_all(format!("{}\n", request(id, "tools/list", params)).as_bytes())
-                        .await?;
-                    let line = answers.next_line().await?.ok_or("an answer")?;
-                    let answer: Value = serde_json::from_str(&line)?;
-                    let page = &answer["result"];
-                    tools.extend(page["tools"].as_array().cloned().unwrap_or_default());
-                    match page["nextCursor"].as_str() {
-                        Some(next) => cursor = Some(next.to_owned()),
-                        None => break,
-                    }
+        Served::Rmcp => on_rmcp(async move {
+            let mut client = RmcpClient::open(server);
+            for id in 1_u64.. {
+                let page = list_page(id, cursor.as_deref());
+                client.send(&input_of(std::slice::from_ref(&page))).await?;
+                let lines = client.until_answer(&page["id"]).await?;
+                cursor = take_page(answer_of(&lines)?, &mut tools);
+                if cursor.is_none() {
+                    break;
                 }
-                client_in.shutdown().await?;
-                drop(client_in);
-                serving.await??;
-                Ok(tools)
-            })
-        }
+            }
+            client.close().await?;
+            Ok(tools)
+        }),
     }
 }
 
@@ -453,51 +500,31 @@ pub fn session_unwaited(
     server: McpServer,
     messages: &[Value],
 ) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
-    let requests = messages.iter().filter(|m| m.get("id").is_some()).count();
-    let mut input = Vec::new();
-    for message in messages {
-        input.extend(format!("{message}\n").into_bytes());
-    }
-    let answers = |written: Vec<Value>| -> Vec<Value> {
-        written
-            .into_iter()
-            .filter(|line| line.get("id").is_some())
-            .collect()
-    };
+    let input = input_of(messages);
+    let is_answer = |line: &Value| line.get("id").is_some();
     match served {
         Served::PlanB => {
             let mut server = server;
             let mut written = Vec::new();
             t3dd_mcp::serve_lines(&mut server, &mut input.as_slice(), &mut written)?;
-            Ok(answers(lines_of(&written)?))
+            Ok(lines_of(&written)?.into_iter().filter(is_answer).collect())
         }
         Served::Rmcp => {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()?;
-            runtime.block_on(async move {
-                use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-                let (mut client_in, server_in) = tokio::io::duplex(PIPE);
-                let (server_out, client_out) = tokio::io::duplex(PIPE);
-                let serving = tokio::spawn(t3dd_mcp::serve_rmcp(
-                    server,
-                    Box::new(server_in),
-                    Box::new(server_out),
-                ));
-                client_in.write_all(&input).await?;
-                client_in.flush().await?;
-                let mut lines = BufReader::new(client_out).lines();
+            let requests = messages
+                .iter()
+                .filter(|&message| is_answer(message))
+                .count();
+            on_rmcp(async move {
+                let mut client = RmcpClient::open(server);
+                client.send(&input).await?;
                 let mut got = Vec::new();
                 while got.len() < requests {
-                    let line = lines.next_line().await?.ok_or("an answer")?;
-                    let value: Value = serde_json::from_str(&line)?;
-                    if value.get("id").is_some() {
+                    let value = client.next_message().await?;
+                    if is_answer(&value) {
                         got.push(value);
                     }
                 }
-                client_in.shutdown().await?;
-                drop(client_in);
-                serving.await??;
+                client.close().await?;
                 Ok(got)
             })
         }

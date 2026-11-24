@@ -21,8 +21,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use common::{
-    MODULES, Outcome, RegistryHost, Served, answer_of, approve, every_tool, meta_latest, registry,
-    request, session, session_unwaited,
+    MODULES, Outcome, RegistryHost, Served, answer_of, approve, every_tool, input_of, lines_of,
+    meta_latest, plan_b_exchange, registry, request, session, session_unwaited,
 };
 use serde_json::{Value, json};
 use t3dd_command::{envelope_schema, grammar::domain_of};
@@ -158,11 +158,10 @@ fn plan_b_refuses_what_is_not_a_request() -> Outcome {
         {\"io.modelcontextprotocol/protocolVersion\":\"2099-01-01\"}}}\n";
     let mut output = Vec::new();
     serve_lines(&mut server, &mut input, &mut output)?;
-    let codes: Vec<Value> = output
-        .split(|byte| *byte == b'\n')
-        .filter(|line| !line.is_empty())
-        .map(|line| serde_json::from_slice::<Value>(line).map(|v| v["error"]["code"].clone()))
-        .collect::<Result<_, _>>()?;
+    let codes: Vec<Value> = lines_of(&output)?
+        .iter()
+        .map(|line| line["error"]["code"].clone())
+        .collect();
     assert_eq!(codes, [-32700, -32600, -32601, -32602, -32022]);
     Ok(())
 }
@@ -175,7 +174,7 @@ fn code_of(answer: &Value) -> &Value {
 #[test]
 fn mcp_default_is_read_only() -> Outcome {
     for served in BOTH {
-        let (server, host) = mcp_over(&["garden"], McpSettings::default())?;
+        let (server, _host) = mcp_over(&["garden"], McpSettings::default())?;
         let lines = session(
             served,
             server,
@@ -211,7 +210,6 @@ fn mcp_default_is_read_only() -> Outcome {
             Some(2),
             "{served:?}: {waiting}"
         );
-        drop(host);
     }
     Ok(())
 }
@@ -239,19 +237,7 @@ fn destroy_from_mcp_needs_confirmation() -> Outcome {
 fn new_tool_needs_approval() -> Outcome {
     let settings = all_by(1_000)?;
     let (mut server, host) = mcp_over(&[], settings)?;
-    let script = |message: Value,
-                  server: &mut McpServer|
-     -> Result<Vec<Value>, Box<dyn std::error::Error>> {
-        let input = format!("{message}\n").into_bytes();
-        let mut written = Vec::new();
-        serve_lines(server, &mut input.as_slice(), &mut written)?;
-        Ok(written
-            .split(|byte| *byte == b'\n')
-            .filter(|line| !line.is_empty())
-            .map(serde_json::from_slice)
-            .collect::<Result<_, _>>()?)
-    };
-    let first = script(call(1, "session.info", json!({})), &mut server)?;
+    let first = plan_b_exchange(&mut server, &call(1, "session.info", json!({})))?;
     assert_eq!(answer_of(&first)?["result"]["isError"], false);
     // The host freezes a new catalogue: the module `weather` comes in.
     {
@@ -259,7 +245,7 @@ fn new_tool_needs_approval() -> Outcome {
         let reloaded = registry(&["weather"], Some(&held.registry))?;
         held.registry = reloaded;
     }
-    let listed = script(request(2, "tools/list", json!({})), &mut server)?;
+    let listed = plan_b_exchange(&mut server, &request(2, "tools/list", json!({})))?;
     assert_eq!(
         listed[0]["method"], "notifications/tools/list_changed",
         "the client is told before its list: {listed:?}"
@@ -271,7 +257,7 @@ fn new_tool_needs_approval() -> Outcome {
             .iter()
             .any(|tool| tool["name"] == "weather.cloud.list")
     );
-    let new = script(call(3, "weather.cloud.list", json!({})), &mut server)?;
+    let new = plan_b_exchange(&mut server, &call(3, "weather.cloud.list", json!({})))?;
     let refused = answer_of(&new)?;
     assert_eq!(code_of(refused), "command.needs_confirmation", "{refused}");
     // A person approves it: the connection may call it from now on.
@@ -281,7 +267,7 @@ fn new_tool_needs_approval() -> Outcome {
         .to_owned();
     let approved = approve(&host.held().registry, &token)?;
     assert_eq!(approved["status"], "done", "{approved}");
-    let again = script(call(4, "weather.cloud.list", json!({})), &mut server)?;
+    let again = plan_b_exchange(&mut server, &call(4, "weather.cloud.list", json!({})))?;
     assert_eq!(
         answer_of(&again)?["result"]["structuredContent"]["status"],
         "done",
@@ -382,15 +368,11 @@ fn mcp_search_mode_under_8k() -> Outcome {
         assert!(bytes <= SEARCH_INITIAL_BYTES, "{served:?}: {bytes} bytes");
         let tools = answer_of(&lines[1])?["result"]["tools"]
             .as_array()
-            .ok_or("tools")?
-            .len();
-        assert_eq!(tools, t3dd_mcp::DEFAULT_PINNED.len(), "{served:?}");
+            .ok_or("tools")?;
+        assert_eq!(tools.len(), t3dd_mcp::DEFAULT_PINNED.len(), "{served:?}");
         // The pinned tools carry no schema of their result (amendment 26): the bulk of the
         // envelope, each time, would pass the budget.
-        for tool in answer_of(&lines[1])?["result"]["tools"]
-            .as_array()
-            .ok_or("tools")?
-        {
+        for tool in tools {
             assert!(tool.get("outputSchema").is_none(), "{served:?}: {tool}");
         }
     }
@@ -421,30 +403,10 @@ fn trace_context_reaches_the_call() -> Outcome {
     Ok(())
 }
 
-/// A host whose one command starts a job.
-struct Starts;
-
-impl McpHost for Starts {
-    fn generation(&self) -> u64 {
-        1
-    }
-
-    fn catalog(&self) -> Vec<u8> {
-        br#"{"commands": [{"name": "bake.run", "title": "bake.run", "effect": "control",
-            "undo": "none", "input_schema": {"type": "object"}, "result_schema": {"type": "object"}}]}"#
-            .to_vec()
-    }
-
-    fn call(&self, _call: &HostCall<'_>) -> Vec<u8> {
-        br#"{"format": "t3dd.result.v1", "status": "pending", "result": null, "job": "3v1"}"#
-            .to_vec()
-    }
-}
-
 #[test]
 fn progress_told_for_a_job() -> Outcome {
     for served in BOTH {
-        let server = McpServer::new(Box::new(Starts), McpSettings::default());
+        let server = McpServer::new(Box::new(Jobs::default()), McpSettings::default());
         let lines = session(
             served,
             server,
@@ -463,7 +425,7 @@ fn progress_told_for_a_job() -> Outcome {
         assert_eq!(progress["params"]["total"].as_f64(), Some(1000.0));
         assert_eq!(
             answer_of(&lines[0])?["result"]["structuredContent"]["job"],
-            "3v1"
+            "2v1"
         );
     }
     Ok(())
@@ -600,9 +562,8 @@ fn parity_mcp_schemas() -> Outcome {
 
 #[test]
 fn structured_content_conforms_even_failed() -> Outcome {
-    let (server, _host) = mcp_over(&["garden"], all_by(1_000)?)?;
-    let registry = registry(&["garden"], None)?;
-    let catalogue: Value = serde_json::from_slice(&registry.catalog().full)?;
+    let (server, host) = mcp_over(&["garden"], all_by(1_000)?)?;
+    let catalogue: Value = serde_json::from_slice(&host.held().registry.catalog().full)?;
     let schema_of = |name: &str| {
         catalogue["commands"]
             .as_array()
@@ -713,6 +674,16 @@ impl Jobs {
     fn held(&self) -> MutexGuard<'_, Held> {
         self.0.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    /// What the host holds once a `job.cancel` came, or once `HELD_WAIT` passed without one.
+    fn after_a_cancel(&self) -> MutexGuard<'_, Held> {
+        let (held, _) = self
+            .0
+            .1
+            .wait_timeout_while(self.held(), HELD_WAIT, |held| held.cancels.is_empty())
+            .unwrap_or_else(PoisonError::into_inner);
+        held
+    }
 }
 
 impl McpHost for Jobs {
@@ -744,6 +715,7 @@ impl McpHost for Jobs {
             .into_bytes(),
             "job.cancel" => {
                 self.held().cancels.push(call.args.to_owned());
+                self.0.1.notify_all();
                 done(json!({"stopped": true}))
             }
             "release.now" => {
@@ -764,10 +736,6 @@ impl McpHost for Jobs {
     }
 }
 
-/// How many times, and how far apart, a test looks for a cancel served beside the requests.
-const CANCEL_TRIES: u32 = 200;
-const CANCEL_PAUSE: Duration = Duration::from_millis(10);
-
 #[test]
 fn cancelled_call_cancels_its_job() -> Outcome {
     for served in BOTH {
@@ -783,14 +751,13 @@ fn cancelled_call_cancels_its_job() -> Outcome {
                 call_latest(2, "release.now", json!({})),
             ],
         )?;
-        // `rmcp` serves a notification beside the requests: its cancel lands within a while.
-        for _ in 0..CANCEL_TRIES {
-            if !host.held().cancels.is_empty() {
-                break;
-            }
-            std::thread::sleep(CANCEL_PAUSE);
-        }
-        assert_eq!(host.held().cancels, [r#"{"id":"2v1"}"#], "{served:?}");
+        // `rmcp` serves a notification beside the requests: its cancel may land after the
+        // session.
+        assert_eq!(
+            host.after_a_cancel().cancels,
+            [r#"{"id":"2v1"}"#],
+            "{served:?}"
+        );
     }
     Ok(())
 }
@@ -802,20 +769,17 @@ fn followed_jobs_are_bounded() -> Outcome {
         Box::new(host.clone()),
         McpSettings::default().with_followed_jobs(2)?,
     );
-    let mut input = Vec::new();
-    for id in 1..=3 {
-        input.extend(format!("{}\n", call_latest(id, "bake.run", json!({}))).into_bytes());
-    }
-    for id in [1, 3] {
-        input.extend(
-            format!(
-                "{}\n",
-                json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
-                                    "params": {"requestId": id}})
-            )
-            .into_bytes(),
-        );
-    }
+    let cancel = |id: u64| {
+        json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
+               "params": {"requestId": id}})
+    };
+    let input = input_of(&[
+        call_latest(1, "bake.run", json!({})),
+        call_latest(2, "bake.run", json!({})),
+        call_latest(3, "bake.run", json!({})),
+        cancel(1),
+        cancel(3),
+    ]);
     let mut output = Vec::new();
     serve_lines(&mut server, &mut input.as_slice(), &mut output)?;
     // The first job was forgotten for the third, never cancelled: only the third is.
