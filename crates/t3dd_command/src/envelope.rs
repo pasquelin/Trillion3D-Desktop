@@ -153,6 +153,9 @@ pub struct Envelope {
     pub(crate) kind: CallKind,
     /// Counted once in `deferred_by_budget`.
     pub(crate) counted: bool,
+    /// Written once to the record of the global commands, by node S2: a prepared command at
+    /// its preparation, never again at its end.
+    pub(crate) recorded: bool,
     /// The scopes of its caller, set at the gate: what a job it starts may do in its name.
     pub(crate) grants: crate::endpoint::Grants,
     /// The caller of the job this call starts, reserved before it went on as a job.
@@ -274,6 +277,7 @@ impl Envelope {
             group: StepGroup::Call,
             kind: CallKind::Surface,
             counted: false,
+            recorded: false,
             grants: crate::endpoint::Grants::NONE,
             spawned: None,
             args_ref: ArgsRef::default(),
@@ -320,6 +324,7 @@ impl Envelope {
             group: self.group,
             kind: self.kind,
             counted: false,
+            recorded: false,
             grants: self.grants,
             spawned: self.spawned.take(),
             args_ref: self.args_ref,
@@ -376,6 +381,7 @@ impl Envelope {
             group: self.group,
             kind: self.kind,
             counted: self.counted,
+            recorded: self.recorded,
             grants: self.grants,
             // A copy never holds what the call took.
             spawned: None,

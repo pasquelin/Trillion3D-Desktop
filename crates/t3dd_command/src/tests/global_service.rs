@@ -388,6 +388,8 @@ struct ToolSlot {
     prepares: Vec<i64>,
     /// The slices of the end applied in several, played so far.
     slices: u32,
+    /// The values of `gi.import` whose end applied played its first slice.
+    imported: Vec<i64>,
     /// The count of the states `gi.save_as` hands on, dropped: one per host test.
     witnesses: &'static core::sync::atomic::AtomicUsize,
 }
@@ -628,6 +630,48 @@ static GI_RUN: CommandDecl = CommandDecl::new(
 .global()
 .applied_at_boundary(gi_run_apply);
 
+/// The end applied of `gi.import`: two slices for each value, the first left for the next pass.
+fn gi_import_apply(
+    raw: &dyn Reflect,
+    _out: &mut dyn Reflect,
+    ctx: &mut EditCtx<'_>,
+) -> Result<JobStep, CommandError> {
+    let value = value_as::<ValueArgs>(raw)
+        .ok_or_else(crate::gate::internal)?
+        .value;
+    let first = ctx.with_module_state::<ToolSlot, _>(|slot| {
+        let first = !slot.imported.contains(&value);
+        if first {
+            slot.imported.push(value);
+        }
+        first
+    })?;
+    Ok(if first {
+        JobStep::Continue
+    } else {
+        JobStep::Done
+    })
+}
+
+static GI_IMPORT: CommandDecl = CommandDecl::new(
+    "gi.import",
+    "Import a value, then apply it over two passes.",
+    desc!(ValueArgs),
+    desc!(crate::commands::NoResult),
+    Entry::Background {
+        effect: crate::decl::Effect::Edit,
+        run: gi_run_job,
+    },
+)
+.examples(&[Example {
+    args: "{\"value\":1}",
+    result: None,
+}])
+.plan(plan)
+.job(JobPriority::Normal, Resumable::None)
+.global()
+.applied_at_boundary(gi_import_apply);
+
 /// The state handed on by `gi.save_as`: counts its own end.
 struct Witness(&'static core::sync::atomic::AtomicUsize);
 
@@ -678,7 +722,7 @@ static GI_KEEP: CommandDecl = CommandDecl::new(
 
 static GI_WRITE_SET: CommandSet = CommandSet {
     module: Some(ModuleName("gi")),
-    commands: &[&GI_WRITE, &GI_RUN, &GI_KEEP],
+    commands: &[&GI_WRITE, &GI_RUN, &GI_KEEP, &GI_IMPORT],
     topics: &[],
 };
 
@@ -725,6 +769,7 @@ impl Prepared3 {
             poses: Vec::new(),
             prepares: Vec::new(),
             slices: 0,
+            imported: Vec::new(),
             witnesses,
         }));
         let mut source = interface();
@@ -762,6 +807,23 @@ impl Prepared3 {
             &mut self.lent,
             &mut self.waiting,
             &mut self.record,
+        )
+    }
+
+    /// One lot of service whose budget is spent before node S2 begins.
+    fn late_lot(&mut self) -> BoundaryReport {
+        self.main.step(&self.registry);
+        crate::boundary::apply_global_writes(
+            &self.registry,
+            crate::boundary::GlobalInput {
+                lent: &mut self.lent,
+                steps: &mut self.main.history,
+                tick: TickIndex(self.main.tick),
+                waiting: &mut self.waiting,
+                ids: &mut self.main.commands.ids,
+                record: &mut self.record,
+                deadline: t3dd_base::Nanos(0),
+            },
         )
     }
 
@@ -1867,29 +1929,35 @@ fn past_the_deadline_node_s2_leaves_the_calls_for_the_next_pass() -> Outcome {
         host.save(0, false)?,
         host.save(0, false)?,
     ];
-    host.main.step(&host.registry);
-    let report = crate::boundary::apply_global_writes(
-        &host.registry,
-        crate::boundary::GlobalInput {
-            lent: &mut host.lent,
-            steps: &mut host.main.history,
-            tick: TickIndex(host.main.tick),
-            waiting: &mut host.waiting,
-            ids: &mut host.main.commands.ids,
-            record: &mut host.record,
-            deadline: t3dd_base::Nanos(0),
-        },
-    );
-    // Nothing begun, nothing lost: the three wait at the head of the queue.
-    assert_eq!((report.applied, report.deferred_by_budget), (0, 3));
-    assert_eq!(host.registry.global_queue.len(), 3);
-    assert!(drain(&host.registry).is_empty());
+    // Each pass past its deadline still begins one call, the oldest; the others wait at the
+    // head of the queue, nothing lost.
+    let report = host.late_lot();
+    assert_eq!((report.applied, report.deferred_by_budget), (1, 2));
+    assert_eq!(host.registry.global_queue.len(), 2);
     assert!(host.registry.global_work());
+    let report = host.late_lot();
+    assert_eq!((report.applied, report.deferred_by_budget), (1, 1));
+    // Each call left is counted once, however many passes it waits.
+    assert_eq!(deferred(&host.registry), 2);
     host.lot();
     let out = drain(&host.registry);
     let order: Vec<_> = out.iter().map(|envelope| envelope.invocation).collect();
     assert_eq!(order, calls);
+    assert!(!host.registry.global_work());
+    // Three passes, each with its number in the record: rank 0 in each, told apart by it.
+    let recorded = global_record(&host.registry);
+    assert_eq!(recorded.len(), 3);
+    assert!(recorded.iter().all(|(_, rank, _)| *rank == 0));
+    assert!(recorded.windows(2).all(|pair| pair[0].2 + 1 == pair[1].2));
     Ok(())
+}
+
+/// What `command.status` reads of the calls left by a budget.
+fn deferred(registry: &Registry) -> u64 {
+    registry
+        .counters
+        .deferred_by_budget
+        .load(core::sync::atomic::Ordering::Relaxed)
 }
 
 #[test]
@@ -2003,5 +2071,211 @@ fn start_held_keeps_its_one_place_and_gives_it_back() -> Outcome {
     host.lot();
     let pending = answers_of(&drain(&host.registry), second);
     assert_eq!(pending, [(Status::Pending, true)]);
+    Ok(())
+}
+
+/// The invocations of the record of the global commands, with their rank and pass.
+fn global_record(registry: &Registry) -> Vec<(crate::ids::InvocationId, u32, u64)> {
+    registry
+        .global_calls_page(0, usize::MAX)
+        .calls
+        .iter()
+        .map(|call| (call.invocation(), call.rank, call.pass))
+        .collect()
+}
+
+#[test]
+fn global_calls_left_by_the_boundary_budget_are_recorded_once() -> Outcome {
+    let mut host = Prepared3::new()?;
+    // A budget spent by the first call: the boundary of the main track leaves the others.
+    host.main.budget = BoundaryBudget {
+        budget_permille: 1,
+        ..BoundaryBudget::with_defaults(1)
+    };
+    let _ = host.registry.call(
+        &mut host.source,
+        CallRequest::json("demo.set", "{\"value\":3}"),
+    );
+    let answered = host.save(0, false)?;
+    let started = host.save(5, false)?;
+    let report = host.main.step(&host.registry);
+    assert_eq!((report.applied, report.global), (1, 0));
+    host.lot();
+    host.runner.run_once(&host.registry);
+    host.lot();
+    // Each once: the answered one, the prepared one at its preparation, not at its end.
+    let recorded: Vec<_> = global_record(&host.registry)
+        .into_iter()
+        .map(|(invocation, _, _)| invocation)
+        .collect();
+    assert_eq!(recorded, [answered, started]);
+    Ok(())
+}
+
+#[test]
+fn start_held_is_recorded_at_its_preparation() -> Outcome {
+    let mut host = host_with_one_place_out(&WITNESSES_UNCOUNTED)?;
+    fill_the_place_out(&host)?;
+    let held = queued(
+        host.registry
+            .call(&mut host.source, CallRequest::json("gi.save_as", "{}")),
+    )?;
+    let newer = host.save(0, false)?;
+    host.lot();
+    assert_eq!(host.registry.held_starts.len(), 1);
+    // In their order of arrival, ranks 0 then 1, in one pass, though the held one's
+    // `pending` has not gone out.
+    let recorded = global_record(&host.registry);
+    let pass = recorded.first().map_or(0, |(_, _, pass)| *pass);
+    assert!(pass > 0);
+    assert_eq!(recorded, [(held, 0, pass), (newer, 1, pass)]);
+    // Its `pending` out later, it is not recorded again.
+    drain(&host.registry);
+    host.lot();
+    host.runner.run_once(&host.registry);
+    host.lot();
+    assert_eq!(global_record(&host.registry).len(), 2);
+    Ok(())
+}
+
+#[test]
+fn preparations_due_past_the_deadline_come_first_at_the_next_pass() -> Outcome {
+    let mut host = Prepared3::new()?;
+    host.save(1, false)?;
+    let waiting = host.save(2, false)?;
+    host.lot();
+    assert_eq!(host.registry.later.len(), 1);
+    // The holder's end, then a newer call, in the global queue.
+    host.runner.run_once(&host.registry);
+    let newer = host.save(3, false)?;
+    // Past its deadline, S2 applies the end, the one element of the pass: the preparation
+    // it made due and the newer call wait.
+    let report = host.late_lot();
+    assert_eq!(report.deferred_by_budget, 1);
+    assert!(
+        host.registry
+            .retry_carried
+            .load(core::sync::atomic::Ordering::SeqCst)
+    );
+    assert!(host.registry.global_work());
+    assert_eq!(host.prepares()?, [1, 2]);
+    // At the next pass, the one that waited takes the tool before the newer one.
+    host.lot();
+    assert_eq!(host.prepares()?, [1, 2, 2, 3]);
+    let out = drain(&host.registry);
+    assert_eq!(answer_of(&out, waiting)?.status, Status::Pending);
+    assert!(answer_of(&out, newer).is_err());
+    Ok(())
+}
+
+#[test]
+fn ends_in_slices_left_by_the_deadline_go_on_in_their_order() -> Outcome {
+    let mut host = Prepared3::new()?;
+    let import = |host: &mut Prepared3, value: i64| {
+        let args = format!("{{\"value\":{value}}}");
+        host.registry
+            .call(&mut host.source, CallRequest::json("gi.import", &args))
+            .ready()
+            .map(|envelope| envelope.invocation)
+    };
+    let first = import(&mut host, 1).ok_or("a job")?;
+    let second = import(&mut host, 2).ok_or("a job")?;
+    drain(&host.registry);
+    host.runner.run_once(&host.registry);
+    // Both first slices; then, past the deadline, the first end goes on, the second waits.
+    host.lot();
+    assert_eq!(host.registry.poses.len(), 2);
+    let report = host.late_lot();
+    assert_eq!((report.applied, report.deferred_by_budget), (1, 1));
+    assert_eq!(host.registry.poses.len(), 1);
+    assert!(host.registry.global_work());
+    host.lot();
+    assert!(host.registry.poses.is_empty());
+    assert_eq!(deferred(&host.registry), 1);
+    let out = drain(&host.registry);
+    let order: Vec<_> = out.iter().map(|envelope| envelope.invocation).collect();
+    assert_eq!(order, [first, second]);
+    Ok(())
+}
+
+#[test]
+fn start_held_left_by_the_deadline_with_room_brings_the_next_pass() -> Outcome {
+    let mut host = Prepared3::with(
+        &settings_with(|values| values.outbound_capacity = 2),
+        true,
+        &WITNESSES_UNCOUNTED,
+    )?;
+    let wakes = count_service_wakes(&host);
+    fill_the_place_out(&host)?;
+    fill_the_place_out(&host)?;
+    let call = |host: &mut Prepared3| {
+        queued(
+            host.registry
+                .call(&mut host.source, CallRequest::json("gi.save_as", "{}")),
+        )
+    };
+    let first = call(&mut host)?;
+    let second = call(&mut host)?;
+    host.lot();
+    assert_eq!(host.registry.held_starts.len(), 2);
+    // Room for both: the reader wakes the conductor once.
+    host.registry.take_outbound().ok_or("a filler")?;
+    host.registry.take_outbound().ok_or("a filler")?;
+    assert_eq!(wakes_of(&wakes), 1);
+    // Past the deadline, the first start goes, the second waits with room left for it: the
+    // pass says so itself, one wake.
+    let report = host.late_lot();
+    assert_eq!(report.deferred_by_budget, 1);
+    assert_eq!(host.registry.held_starts.len(), 1);
+    assert_eq!(wakes_of(&wakes), 2);
+    assert!(conduct(&mut host));
+    assert!(host.registry.held_starts.is_empty());
+    let out = drain(&host.registry);
+    let order: Vec<_> = out.iter().map(|envelope| envelope.invocation).collect();
+    assert_eq!(order, [first, second]);
+    Ok(())
+}
+
+#[test]
+fn room_made_falls_when_nothing_waits() -> Outcome {
+    let host = Prepared3::new()?;
+    // Room made during a pass that leaves nothing waiting: no lot for it.
+    host.registry
+        .room_made
+        .store(true, core::sync::atomic::Ordering::SeqCst);
+    crate::boundary::wait_for_room(&host.registry, false);
+    assert!(!host.registry.global_work());
+    Ok(())
+}
+
+#[test]
+fn list_calls_reads_the_global_record() -> Outcome {
+    let mut host = Prepared3::new()?;
+    let answered = host.save(0, false)?;
+    host.lot();
+    let read = |host: &mut Prepared3, args: &str| {
+        host.registry
+            .call(
+                &mut host.source,
+                CallRequest::json("session.list_calls", args),
+            )
+            .ready()
+            .and_then(|envelope| envelope.result_as::<crate::commands::CallList>().cloned())
+    };
+    let global = read(&mut host, r#"{"scope":"global"}"#).ok_or("a page")?;
+    let names: Vec<_> = global
+        .calls
+        .iter()
+        .map(|call| (call.invocation.clone(), call.name.clone(), call.pass > 0))
+        .collect();
+    assert_eq!(names, [(answered.to_string(), "gi.save".to_owned(), true)]);
+    // A track by default: the global command is not there.
+    let track = read(&mut host, "{}").ok_or("a page")?;
+    assert!(
+        track
+            .calls
+            .iter()
+            .all(|call| call.invocation != answered.to_string() && call.pass == 0)
+    );
     Ok(())
 }

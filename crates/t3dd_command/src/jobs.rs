@@ -852,8 +852,6 @@ pub(crate) struct HeldStart {
     pub(crate) pending: Box<Envelope>,
     /// The job, visible, its place counted among the running.
     pub(crate) ready: ReadyPrepared,
-    /// Its entry in the record of the global commands, written when its `pending` goes out.
-    pub(crate) entry: Option<crate::record::CallRecordEntry>,
 }
 
 /// What the job of a prepared command took of its call comes back to it.
@@ -1055,8 +1053,8 @@ impl Registry {
         if decl.prepare.is_some() {
             // What its preparation warned of goes with its final answer too.
             job_envelope.warnings = envelope.warnings.clone();
-            // Recorded at its start at node S2: its end is not recorded again.
-            job_envelope.counted = envelope.counted;
+            // Recorded at its preparation at node S2: its end is not recorded again.
+            job_envelope.recorded = envelope.recorded;
         }
         let mut storage = Box::new(StorageLog::new(wake_of(id)));
         storage.reads_only = job_envelope.dry_run;

@@ -223,6 +223,14 @@ pub struct Registry {
     /// The preparations due again, not played before the deadline of the last pass: played
     /// at the next.
     pub(crate) retry_carried: AtomicBool,
+    /// The number of the last pass of node S2, from 1: what orders the record of the global
+    /// commands, where passes may share a step.
+    pub(crate) service_passes: AtomicU64,
+    /// For each list node S2 serves from its head (the global queue, the ends in slices, the
+    /// starts held), how many of the elements at its head were counted already in
+    /// `deferred_by_budget`: an element left over several passes is counted once. Read and
+    /// written by node S2 only.
+    pub(crate) left_counted: [core::sync::atomic::AtomicUsize; 3],
     /// What wakes the conductor when global work comes (`set_service_waker`): none by
     /// default.
     pub(crate) service_waker: OnceLock<Box<dyn ServiceWaker>>,
@@ -591,6 +599,8 @@ impl RegistryBuilder {
             room_wanted: AtomicBool::new(false),
             room_made: AtomicBool::new(false),
             retry_carried: AtomicBool::new(false),
+            service_passes: AtomicU64::new(0),
+            left_counted: Default::default(),
             service_waker: OnceLock::new(),
             global_record: std::sync::Mutex::new(None),
             poses: BoundedQueue::new(capacity(job_slots)),

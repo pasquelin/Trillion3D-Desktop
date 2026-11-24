@@ -526,12 +526,27 @@ mod declared {
         Ok(Applied::Done)
     }
 
+    /// Which record of the calls `session.list_calls` reads.
+    #[crate::command_args]
+    #[reflect(name = "session.calls_scope", default)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    pub enum CallsScope {
+        /// The calls applied at the boundary of a track (`track`).
+        #[default]
+        Track,
+        /// The global commands applied by the service lot of the main track, in the order of
+        /// its passes.
+        Global,
+    }
+
     /// The arguments of `session.list_calls`.
     #[crate::command_args]
     #[reflect(name = "session.calls_args", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct CallsArgs {
-        /// The track; the main one when absent.
+        /// The record read: a track's, or the global commands'.
+        pub scope: CallsScope,
+        /// The track; the main one when absent. Not read for the global commands.
         #[reflect(range(0..=65_535))]
         pub track: Option<u32>,
         /// The calls after this number of the record (`next` of a previous page).
@@ -554,11 +569,15 @@ mod declared {
         pub name: String,
         /// The step.
         pub tick: u64,
-        /// Its rank at that step.
+        /// Its rank at that step; for a global command, in its pass of the service lot.
         pub rank: u32,
         /// Its status.
         #[reflect(trusted)]
         pub status: String,
+        /// For a global command, the number of the pass of the service lot that applied it:
+        /// passes may share a step. 0 at the boundary of a track.
+        #[reflect(range(0..=COUNTER_MAX))]
+        pub pass: u64,
     }
 
     /// The calls applied.
@@ -576,7 +595,7 @@ mod declared {
         pub missed: u64,
     }
 
-    /// List the calls applied on a track, in their total order.
+    /// List the calls applied on a track, or the global commands, in their total order.
     #[command(
         name = "session.list_calls",
         effect = observe,
@@ -596,11 +615,14 @@ mod declared {
             &registry.live.list_limit_max,
         );
         // Read in place in the ring of the record, one page: never a copy of the ring.
-        let read = registry.calls_page(
-            track,
+        let (from, limit) = (
             args.from.unwrap_or(0),
             usize::try_from(limit).unwrap_or(usize::MAX),
         );
+        let read = match args.scope {
+            CallsScope::Track => registry.calls_page(track, from, limit),
+            CallsScope::Global => registry.global_calls_page(from, limit),
+        };
         page.next = read.next;
         page.missed = read.missed;
         for call in read.calls {
@@ -611,6 +633,7 @@ mod declared {
                     .map_or_else(String::new, |decl| decl.name.to_owned()),
                 tick: call.tick,
                 rank: call.rank,
+                pass: call.pass,
                 // The record keeps the status by its rank in `Status`.
                 status: [Status::Done, Status::Unchanged, Status::Failed]
                     .get(usize::from(call.status))

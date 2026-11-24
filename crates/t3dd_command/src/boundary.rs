@@ -1407,6 +1407,11 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         registry.tell_expired(dropped);
     }
     flush_waiting(registry, waiting, &mut woke);
+    let left = core::array::from_fn(|list| LeftAtHead {
+        counted: registry.left_counted[list].load(Ordering::Relaxed),
+        taken: 0,
+        left: None,
+    });
     let mut pass = ServicePass {
         registry,
         lent,
@@ -1420,14 +1425,22 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         retry_due: registry.retry_carried.swap(false, Ordering::AcqRel),
         record,
         deadline,
+        number: registry.service_passes.fetch_add(1, Ordering::Relaxed) + 1,
+        begun: false,
+        left,
     };
     // The ends applied in several slices go on first, each once per pass.
     let mut left = registry.poses.len();
-    while left > 0 && !pass.past_deadline() {
+    while left > 0 {
+        if !pass.may_begin() {
+            pass.left[LEFT_POSES].left = Some(left);
+            break;
+        }
         left -= 1;
         let Some(envelope) = registry.poses.pop() else {
             break;
         };
+        pass.left[LEFT_POSES].taken += 1;
         match envelope.command.and_then(|id| registry.decl(id)) {
             Some(decl) => pass.end_applied(envelope, decl),
             None => pass.lost(envelope),
@@ -1439,14 +1452,15 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
     // stay at its head, in their order.
     let mut left = registry.global_queue.len();
     while left > 0 {
-        if pass.past_deadline() {
-            pass.report.deferred_by_budget = u32::try_from(left).unwrap_or(u32::MAX);
+        if !pass.may_begin() {
+            pass.left[LEFT_GLOBAL].left = Some(left);
             break;
         }
         left -= 1;
         let Some(envelope) = registry.global_queue.pop() else {
             break;
         };
+        pass.left[LEFT_GLOBAL].taken += 1;
         let Some(decl) = envelope.command.and_then(|id| registry.decl(id)) else {
             pass.lost(envelope);
             continue;
@@ -1465,6 +1479,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
     }
     pass.restart_held();
     pass.retry_later();
+    pass.count_left();
     let ServicePass {
         mut report,
         woke,
@@ -1482,11 +1497,12 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
 /// The end of a pass of node S2: says whether something it left waits for room in the
 /// outbound queue (a start held, an envelope of its waiting table), so that the entry point,
 /// taking an envelope, makes node S2 run again; room made already meanwhile, it is said at
-/// once.
-fn wait_for_room(registry: &Registry, waiting: bool) {
+/// once. Nothing waiting, room made means nothing more: it falls.
+pub(crate) fn wait_for_room(registry: &Registry, waiting: bool) {
     let wanted = waiting || !registry.held_starts.is_empty();
     registry.room_wanted.store(wanted, Ordering::Relaxed);
     if !wanted {
+        registry.room_made.store(false, Ordering::Release);
         return;
     }
     // Against the entry point, which takes an envelope then reads `room_wanted`: one of the
@@ -1495,6 +1511,25 @@ fn wait_for_room(registry: &Registry, waiting: bool) {
     if !registry.outbound.is_full() && !registry.room_made.swap(true, Ordering::AcqRel) {
         registry.wake_service();
     }
+}
+
+/// The list of the global queue, among those node S2 serves from their head.
+const LEFT_GLOBAL: usize = 0;
+/// The list of the ends applied in several slices.
+const LEFT_POSES: usize = 1;
+/// The list of the starts held for room.
+const LEFT_HELD: usize = 2;
+
+/// What node S2 leaves at the head of a list it serves, counted once per element in
+/// `deferred_by_budget`, over as many passes as it waits.
+#[derive(Clone, Copy)]
+struct LeftAtHead {
+    /// How many elements at its head were counted already, at the start of the pass.
+    counted: usize,
+    /// How many it took from its head in this pass.
+    taken: usize,
+    /// How many the budget left at its head, when it did.
+    left: Option<usize>,
 }
 
 /// What node S2 holds for one pass: what the lot lends, and the rank of the next command
@@ -1517,12 +1552,49 @@ struct ServicePass<'w> {
     record: &'w mut SequencedRing<CallRecordEntry>,
     /// The end of the budget of the lot.
     deadline: Nanos,
+    /// The number of this pass, from 1: in each entry of the record.
+    number: u64,
+    /// Whether an element began in this pass: the first always does, the budget spent or not.
+    begun: bool,
+    /// What it leaves at the head of each list it serves.
+    left: [LeftAtHead; 3],
 }
 
 impl ServicePass<'_> {
-    /// Whether the budget of the lot is spent: what is not begun waits for the next pass.
-    fn past_deadline(&self) -> bool {
-        self.registry.clock.now() >= self.deadline
+    /// Whether one more element may begin: the first of the pass always, as at the boundary
+    /// of a track, so that each pass moves on; the others while the budget of the lot lasts.
+    fn may_begin(&mut self) -> bool {
+        if self.begun && self.registry.clock.now() >= self.deadline {
+            return false;
+        }
+        self.begun = true;
+        true
+    }
+
+    /// Counts in `deferred_by_budget` what the budget left at the head of each list, each
+    /// element once however many passes it waits, and keeps how many are counted there.
+    fn count_left(&mut self) {
+        let mut newly = 0_u64;
+        let mut left_now = 0_usize;
+        for (list, left) in self.left.iter().enumerate() {
+            let still = left.counted.saturating_sub(left.taken);
+            let counted = match left.left {
+                Some(count) => {
+                    newly += u64::try_from(count.saturating_sub(still)).unwrap_or(u64::MAX);
+                    left_now = left_now.saturating_add(count);
+                    count
+                }
+                None => still,
+            };
+            self.registry.left_counted[list].store(counted, Ordering::Relaxed);
+        }
+        if newly > 0 {
+            self.registry
+                .counters
+                .deferred_by_budget
+                .fetch_add(newly, Ordering::Relaxed);
+        }
+        self.report.deferred_by_budget = u32::try_from(left_now).unwrap_or(u32::MAX);
     }
 
     /// A call done at this pass goes out: `command.applied` says its rank at S2, then the
@@ -1537,48 +1609,24 @@ impl ServicePass<'_> {
     }
 
     /// A call applied at this pass: `command.applied` with its rank at S2, counted, and its
-    /// entry in the record the first time S2 applies it.
+    /// entry in the record, the first time S2 applies it (`Envelope::recorded`), with the
+    /// same rank and the number of the pass.
     fn applied(&mut self, envelope: &mut Envelope) {
-        let entry = self.entry_once(envelope);
-        self.applied_as(
-            envelope.invocation,
-            envelope.command,
-            envelope.status,
-            entry,
-        );
-    }
-
-    /// The entry of `envelope` in the record, the first time only: a prepared command whose
-    /// job started is recorded once, not again at its end.
-    fn entry_once(&self, envelope: &mut Envelope) -> Option<CallRecordEntry> {
-        if core::mem::replace(&mut envelope.counted, true) {
-            return None;
-        }
-        Some(CallRecordEntry::of(self.registry, envelope, self.tick, 0))
-    }
-
-    /// `command.applied` of a call, its entry in the record when it has one, with its rank.
-    fn applied_as(
-        &mut self,
-        invocation: crate::ids::InvocationId,
-        command: Option<CommandId>,
-        status: Status,
-        entry: Option<CallRecordEntry>,
-    ) {
         let rank = self.rank;
         self.rank += 1;
-        if let Some(mut entry) = entry {
-            entry.rank = rank;
+        if !core::mem::replace(&mut envelope.recorded, true) {
+            let mut entry = CallRecordEntry::of(self.registry, envelope, self.tick, rank);
+            entry.pass = self.number;
             self.record.push(entry);
         }
         self.registry.emit_core(
             CoreTopic::Applied,
             crate::gate::MAIN_TRACK,
             self.tick,
-            invocation,
+            envelope.invocation,
             [
-                command.map_or(u64::MAX, |id| u64::from(id.0)),
-                status as u64,
+                envelope.command.map_or(u64::MAX, |id| u64::from(id.0)),
+                envelope.status as u64,
                 u64::from(rank),
                 APPLIED_AT_SERVICE,
             ],
@@ -1623,17 +1671,30 @@ impl ServicePass<'_> {
 
     /// Prepares again, in their order of arrival, the commands that wait for what a job
     /// holds, when an end applied gave something back since the last time (`retry_due`);
-    /// otherwise nothing. Past the deadline, that is left for the next pass.
+    /// otherwise nothing. Each counts as an element: past the deadline, the others are
+    /// prepared at the next pass, their order kept.
     fn retry_later(&mut self) {
         if !core::mem::take(&mut self.retry_due) {
             return;
         }
-        if self.past_deadline() {
-            self.registry.retry_carried.store(true, Ordering::Release);
-            return;
-        }
         let registry = self.registry;
-        for _ in 0..registry.later.len() {
+        let count = registry.later.len();
+        for done in 0..count {
+            if !self.may_begin() {
+                registry.retry_carried.store(true, Ordering::Release);
+                // Those prepared again and still waiting went behind: the others follow them,
+                // so that the list keeps its order of arrival.
+                for _ in done..count {
+                    let Some(envelope) = registry.later.pop() else {
+                        break;
+                    };
+                    if let Err(mut back) = registry.later.push(envelope) {
+                        back.fail(registry.busy());
+                        self.out(back);
+                    }
+                }
+                return;
+            }
             let Some(envelope) = registry.later.pop() else {
                 break;
             };
@@ -1649,13 +1710,19 @@ impl ServicePass<'_> {
     /// deadline, they wait for the next pass.
     fn restart_held(&mut self) {
         let registry = self.registry;
+        self.left[LEFT_HELD].left = None;
         for _ in 0..registry.held_starts.len() {
-            if registry.outbound.is_full() || self.past_deadline() {
+            if registry.outbound.is_full() {
+                return;
+            }
+            if !self.may_begin() {
+                self.left[LEFT_HELD].left = Some(registry.held_starts.len());
                 return;
             }
             let Some(held) = registry.held_starts.pop() else {
                 return;
             };
+            self.left[LEFT_HELD].taken += 1;
             self.announce(held);
         }
     }
@@ -1665,23 +1732,13 @@ impl ServicePass<'_> {
     /// node S2, which only changes the order of different invocations, never that of one.
     /// No room, the job stays readied as it is, its `pending` with it.
     fn announce(&mut self, held: HeldStart) {
-        let HeldStart {
-            pending,
-            ready,
-            entry,
-        } = held;
-        let (invocation, command) = (pending.invocation, pending.command);
+        let HeldStart { pending, ready } = held;
         match self.registry.outbound.push(pending) {
             Ok(()) => {
                 self.woke = true;
-                self.applied_as(invocation, command, Status::Pending, entry);
                 self.launch(ready);
             }
-            Err(pending) => self.hold(HeldStart {
-                pending,
-                ready,
-                entry,
-            }),
+            Err(pending) => self.hold(HeldStart { pending, ready }),
         }
     }
 
@@ -1690,9 +1747,7 @@ impl ServicePass<'_> {
     /// given back and its end applied, `busy`.
     fn hold(&mut self, held: HeldStart) {
         if let Err(held) = self.registry.held_starts.push(held) {
-            let HeldStart {
-                mut pending, ready, ..
-            } = held;
+            let HeldStart { mut pending, ready } = held;
             let decl = ready.decl();
             self.registry.unready_prepared(&mut pending, ready);
             pending.fail(self.registry.busy());
@@ -1817,29 +1872,28 @@ impl ServicePass<'_> {
     /// Starts the job of a prepared command, from node S2, with the state its preparation
     /// handed on (in its `PreparedCall`). The answers of its invocation go out in their order
     /// by one path: its `pending`, when one goes, is in the outbound queue before the job can
-    /// run, so its final answer comes after; the queue full, the job waits in `later` and
-    /// starts at the next pass.
+    /// run, so its final answer comes after; the queue full, the job waits readied with its
+    /// `pending` in `held_starts`, and is spawned once room is made.
     fn start_prepared(&mut self, mut envelope: Box<Envelope>, decl: &'static CommandDecl) {
         let registry = self.registry;
-        // Recorded once, now: the job takes the mark with it, and its end is not again.
-        let entry = self.entry_once(&mut envelope);
+        // Applied at its preparation: its rank in this pass, its entry in the record and
+        // `command.applied` now, whenever its `pending` goes out. Its job takes the mark of
+        // the record with it: its end is not recorded again.
+        envelope.status = Status::Pending;
+        self.applied(&mut envelope);
         // Its place taken now, in the order of arrival at S2, the job visible at once.
         let Some(ready) = registry.ready_prepared(&mut envelope, decl) else {
-            envelope.counted = false;
             self.not_started(envelope, decl);
             return;
         };
         if ready.decide_followed() {
             // The end of the job gives the answer its caller waits for: no `pending`.
-            let (invocation, command) = (envelope.invocation, envelope.command);
-            self.applied_as(invocation, command, Status::Pending, entry);
             self.launch(ready);
             return;
         }
         let held = HeldStart {
             pending: envelope,
             ready,
-            entry,
         };
         // A read of the room first: no room, nothing tried.
         if registry.outbound.is_full() || !registry.held_starts.is_empty() {
