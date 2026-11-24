@@ -21,8 +21,9 @@ kind = "socle"
 web-target = true
 # The interface shows t3dd_base (the clock's instants and durations, the error codes),
 # t3dd_alloc (the arena lent to each task), and t3dd_topology (the topology the scheduler
-# starts from, the classes of threads).
-public-deps = ["t3dd_base", "t3dd_alloc", "t3dd_topology"]
+# starts from, the classes of threads), and t3dd_command (lot L4: `JobRunner` implements its
+# `BackgroundRunner`, `job_runner` takes its registry, `JobTraits` carries its `JobPriority`).
+public-deps = ["t3dd_base", "t3dd_alloc", "t3dd_topology", "t3dd_command"]
 
 # Each lot of docs/design/ordonnanceur.md adds the lines of the dependencies its code
 # starts to use, with their targets from §10 (DEC-234, amendment 2), and names in
@@ -35,6 +36,8 @@ public-deps = ["t3dd_base", "t3dd_alloc", "t3dd_topology"]
 t3dd_base = { path = "../t3dd_base" }
 t3dd_alloc = { path = "../t3dd_alloc" }
 t3dd_collections = { path = "../t3dd_collections" }
+# Lot L4 (amendment 21 point 1): the background jobs of the commands run on the scheduler.
+t3dd_command = { path = "../t3dd_command" }
 t3dd_journal = { path = "../t3dd_journal" }
 t3dd_topology = { path = "../t3dd_topology" }
 atomic_refcell = { workspace = true }

@@ -1,0 +1,947 @@
+//! The background jobs (docs/design/ordonnanceur.md §3.13, §3.23 point 5, §3.24 point 3;
+//! amendment 21 points 2 to 9; lot L4): a job of a command never runs on a frame worker, and
+//! its job goes with a registry gone; a job in steps is taken by the service while a run is
+//! open, cancelled between two steps or before its first; only the jobs of priority
+//! `Background` give way to energy; a blocking task never runs on a frame worker; a token a
+//! full shelf refused comes back.
+
+mod l4_common;
+mod l4_holds;
+
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use l4_common::{one_level, until, within, workers};
+use l4_holds::{Released, family_of_thread, hold};
+use t3dd_base::{
+    HostKind, HostProfile, HostSet, KnownModule, ModuleName, NanoDuration, SessionSeed,
+};
+use t3dd_command::{
+    AuthorKind, CallOrigin, CallRequest, CallSource, Capabilities, CommandSettingsValues, Grants,
+    HostFacts, JobPriority, JobStep, Registry, RegistryBuilder, ShippedOutput, Status, command_set,
+};
+use t3dd_tasks::{
+    AttachedRole, Band, CoreOccupancy, Count, Counter, FrameHelpsBackground, JobTraits, Scheduler,
+    SteppedJob, SteppedJobState, TaskContext, TaskError, TaskTraits,
+};
+use t3dd_topology::{EnergyState, ThermalLevel};
+
+/// The families the steps of the jobs of the commands ran on, and the steps run.
+static COMMAND_FAMILIES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+static COMMAND_STEPS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+/// The steps of each job of a command.
+const COMMAND_STEPS_EACH: u64 = 20;
+
+/// Notes a step of the job of command `at`: its family; done after its own
+/// `COMMAND_STEPS_EACH`.
+fn command_step(at: usize) -> JobStep {
+    COMMAND_FAMILIES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(family_of_thread());
+    if COMMAND_STEPS[at].fetch_add(1, Ordering::AcqRel) % COMMAND_STEPS_EACH
+        == COMMAND_STEPS_EACH - 1
+    {
+        JobStep::Done
+    } else {
+        JobStep::Continue
+    }
+}
+
+/// The commands of the tests: a job of each priority.
+#[command_set(module = "demo")]
+pub mod demo {
+    use t3dd_command::{CommandError, JobCtx, JobStep, NoResult};
+
+    /// Bake, in the background band.
+    #[command(name = "demo.bake.run", effect = observe, phase = background,
+              priority = background, scope = global, example(args = "{}"))]
+    pub fn bake(
+        _args: &NoResult,
+        _result: &mut NoResult,
+        _ctx: &mut JobCtx<'_>,
+    ) -> Result<JobStep, CommandError> {
+        Ok(super::command_step(0))
+    }
+
+    /// Import, a person waiting.
+    #[command(name = "demo.import.run", effect = observe, phase = background,
+              priority = interactive, scope = global, example(args = "{}"))]
+    pub fn import(
+        _args: &NoResult,
+        _result: &mut NoResult,
+        _ctx: &mut JobCtx<'_>,
+    ) -> Result<JobStep, CommandError> {
+        Ok(super::command_step(1))
+    }
+
+    /// Index, at the default priority.
+    #[command(name = "demo.index.run", effect = observe, phase = background,
+              scope = global, example(args = "{}"))]
+    pub fn index(
+        _args: &NoResult,
+        _result: &mut NoResult,
+        _ctx: &mut JobCtx<'_>,
+    ) -> Result<JobStep, CommandError> {
+        Ok(super::command_step(2))
+    }
+}
+
+/// The directory of the modules of the tests.
+static DIRECTORY: &[KnownModule] = &[KnownModule {
+    name: ModuleName("demo"),
+    extra_domains: &[],
+    hosts: HostSet::of(&HostKind::ALL),
+}];
+
+/// A registry of the foundation and of `demo`, run by the jobs of `scheduler`.
+fn registry(
+    scheduler: &Scheduler,
+) -> Result<Arc<Registry>, Box<dyn std::error::Error + Send + Sync>> {
+    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
+    let host = HostFacts {
+        kind: HostKind::Game,
+        profile: HostProfile::Development,
+        output: ShippedOutput::Development,
+        capabilities: Capabilities::NONE,
+        caller_may_wait: true,
+        session_seed: SessionSeed(0xa1),
+        steps_per_second: 120,
+        project_fingerprint: 0x7e57,
+    };
+    let mut builder = RegistryBuilder::new(DIRECTORY, &settings, host);
+    builder.add_set(&t3dd_command::CORE_SET)?;
+    builder.add_set(&demo::SET)?;
+    let registry = Arc::new(builder.freeze()?);
+    assert!(registry.set_runner(Box::new(scheduler.job_runner(Arc::downgrade(&registry)))));
+    Ok(registry)
+}
+
+/// A source of calls of the tests.
+fn source() -> CallSource {
+    CallSource::new(
+        1,
+        CallOrigin::Local,
+        Grants::NONE.grant_all(),
+        (AuthorKind::Person, 0),
+        true,
+    )
+}
+
+/// Starts the job of `command`: its envelope says it is pending.
+fn start(registry: &Registry, source: &mut CallSource, command: &str) -> bool {
+    registry
+        .call(source, CallRequest::json(command, "{}"))
+        .ready()
+        .is_some_and(|envelope| envelope.status == Status::Pending)
+}
+
+#[test]
+fn command_job_never_on_frame_worker() {
+    within(|| {
+        let scheduler = Scheduler::start(&workers(3, 2), &one_level(8))?;
+        let registry = registry(&scheduler)?;
+        let mut source = source();
+        let commands = ["demo.bake.run", "demo.import.run", "demo.index.run"];
+        for command in commands {
+            assert!(
+                start(&registry, &mut source, command),
+                "{command} did not start"
+            );
+        }
+        // The steps of each job: each command its own count.
+        assert!(until(|| COMMAND_STEPS.iter().all(|steps| steps
+            .load(Ordering::Acquire)
+            >= COMMAND_STEPS_EACH)));
+        let families = COMMAND_FAMILIES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        assert!(
+            families.iter().all(|family| *family == "service"),
+            "a step of a job of a command ran elsewhere: {families:?}"
+        );
+        assert!(until(|| scheduler.status().jobs.in_use == 0));
+        Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+#[test]
+fn registry_gone_drops_its_jobs() {
+    within(|| {
+        let scheduler = Scheduler::start(&workers(1, 1), &one_level(4))?;
+        let release = Arc::new(AtomicBool::new(false));
+        let _released = Released(Arc::clone(&release));
+        // The worker of service busy: the job of the command waits on its shelf.
+        let busy = hold(&scheduler, Band::Service, &release)?;
+        let registry = registry(&scheduler)?;
+        let mut source = source();
+        assert!(start(&registry, &mut source, "demo.index.run"));
+        assert_eq!(scheduler.status().jobs.in_use, 1);
+        drop(source);
+        drop(registry);
+        release.store(true, Ordering::Release);
+        assert!(until(|| scheduler.is_finished(busy)));
+        assert!(until(|| scheduler.status().jobs.registry_gone == 1));
+        assert_eq!(scheduler.status().jobs.in_use, 0);
+        Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A job in steps of the tests: `steps` steps, each noting its family and counting in
+/// `ran`.
+struct Steps {
+    left: u64,
+    /// How long each step works.
+    work: Duration,
+    ran: Arc<AtomicU64>,
+    families: Arc<Mutex<Vec<&'static str>>>,
+}
+
+impl SteppedJob for Steps {
+    fn step(&mut self, ctx: &TaskContext<'_>) -> JobStep {
+        self.families
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(family_of_thread());
+        if !self.work.is_zero() {
+            std::thread::sleep(self.work);
+        }
+        self.ran.fetch_add(1, Ordering::AcqRel);
+        self.left = self.left.saturating_sub(1);
+        ctx.publish_progress(0.5, "test.steps");
+        if self.left == 0 || ctx.is_cancelled() {
+            JobStep::Done
+        } else {
+            JobStep::Continue
+        }
+    }
+}
+
+/// What a job in steps of the tests counts: the steps it ran, the families that ran them.
+type Counted = (Box<Steps>, Arc<AtomicU64>, Arc<Mutex<Vec<&'static str>>>);
+
+/// A job of `steps` steps, and what it counts.
+fn steps(steps: u64) -> Counted {
+    working_steps(steps, Duration::ZERO)
+}
+
+/// A job of `steps` steps of `work` each, and what it counts.
+fn working_steps(steps: u64, work: Duration) -> Counted {
+    let ran = Arc::new(AtomicU64::new(0));
+    let families = Arc::new(Mutex::new(Vec::new()));
+    (
+        Box::new(Steps {
+            left: steps,
+            work,
+            ran: Arc::clone(&ran),
+            families: Arc::clone(&families),
+        }),
+        ran,
+        families,
+    )
+}
+
+/// The traits of a job in steps of `priority`.
+fn traits(priority: JobPriority) -> JobTraits {
+    JobTraits {
+        priority,
+        blocking: false,
+    }
+}
+
+#[test]
+fn stepped_job_taken_by_service_while_a_run_is_open() {
+    within(|| {
+        let scheduler = Scheduler::start(&workers(2, 1), &one_level(4))?;
+        let spawner = scheduler.job_spawner();
+        scheduler.open_frame_run();
+        let (job, ran, families) = steps(50);
+        let handle = spawner.spawn_job(job, traits(JobPriority::Normal))?;
+        assert!(until(|| ran.load(Ordering::Acquire) == 50));
+        assert!(until(
+            || spawner.job_state(handle) == SteppedJobState::Finished
+        ));
+        let families = families
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        assert!(
+            families.iter().all(|family| *family == "service"),
+            "a frame worker took a step while a run was open: {families:?}"
+        );
+        scheduler.close_frame_run();
+        // Between two runs, the frame workers take steps too: the worker of service held,
+        // they alone run this one.
+        let release = Arc::new(AtomicBool::new(false));
+        let _released = Released(Arc::clone(&release));
+        let busy = hold(&scheduler, Band::Service, &release)?;
+        let (job, ran, families) = steps(50);
+        spawner.spawn_job(job, traits(JobPriority::Normal))?;
+        let ended = until(|| ran.load(Ordering::Acquire) == 50);
+        release.store(true, Ordering::Release);
+        assert!(until(|| scheduler.is_finished(busy)));
+        let families = families
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        assert!(ended, "the frame workers took no step between two runs");
+        assert!(
+            families.iter().all(|family| *family == "frame"),
+            "{families:?}"
+        );
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+#[test]
+fn a_job_cancelled_before_its_first_step_never_runs_and_one_cancelled_later_ends() {
+    within(|| {
+        let scheduler = Scheduler::start(&workers(1, 1), &one_level(4))?;
+        let spawner = scheduler.job_spawner();
+        let release = Arc::new(AtomicBool::new(false));
+        let _released = Released(Arc::clone(&release));
+        // Every worker busy: the job waits for its first step. The service first: on one
+        // level it helps the frame, and would take the task of frame held.
+        let service = hold(&scheduler, Band::Service, &release)?;
+        let frame = hold(&scheduler, Band::Frame, &release)?;
+        let (job, ran, _) = steps(10);
+        let handle = spawner.spawn_job(job, traits(JobPriority::Normal))?;
+        assert!(spawner.cancel_job(handle));
+        release.store(true, Ordering::Release);
+        assert!(until(
+            || scheduler.is_finished(frame) && scheduler.is_finished(service)
+        ));
+        assert!(until(
+            || spawner.job_state(handle) == SteppedJobState::Cancelled
+        ));
+        assert_eq!(ran.load(Ordering::Acquire), 0, "a cancelled job ran a step");
+        // Cancelled while it runs: it reads so between two steps and ends.
+        let (job, ran, _) = steps(1_000_000);
+        let handle = spawner.spawn_job(job, traits(JobPriority::Normal))?;
+        assert!(until(|| ran.load(Ordering::Acquire) > 3));
+        assert!(until(|| matches!(
+            spawner.job_state(handle),
+            SteppedJobState::Running {
+                stage: Some("test.steps"),
+                ..
+            }
+        )));
+        assert!(spawner.cancel_job(handle));
+        assert!(until(
+            || spawner.job_state(handle) == SteppedJobState::Cancelled
+        ));
+        assert!(!spawner.cancel_job(handle));
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// An energy state with the thermal level `thermal`.
+fn energy(thermal: ThermalLevel) -> EnergyState {
+    EnergyState {
+        low_power: Some(false),
+        thermal: Some(thermal),
+        absent: Vec::new(),
+    }
+}
+
+/// A job in steps of `priority` started while hot, then the machine cooled: how many steps it
+/// ran while hot, and whether it ended with all its steps once cool.
+fn while_hot(priority: JobPriority) -> Result<(u64, bool), TaskError> {
+    let scheduler = Scheduler::start(&workers(2, 2), &one_level(4))?;
+    let spawner = scheduler.job_spawner();
+    let (job, ran, _) = working_steps(HOT_STEPS, Duration::from_millis(1));
+    let handle = spawner.spawn_job(job, traits(priority))?;
+    assert!(until(|| ran.load(Ordering::Acquire) >= 3));
+    scheduler.set_energy_state(&energy(ThermalLevel::Hot));
+    // The step that ran at the heat ends: a job that gives way is then paused, its place in
+    // the list of the pauses; one that does not keeps stepping.
+    let paused = priority == JobPriority::Background;
+    if paused {
+        assert!(
+            until(|| scheduler.status().jobs.paused == 1),
+            "the job never paused"
+        );
+    } else {
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let at_heat = ran.load(Ordering::Acquire);
+    std::thread::sleep(Duration::from_millis(100));
+    let hot_steps = ran.load(Ordering::Acquire) - at_heat;
+    scheduler.set_energy_state(&energy(ThermalLevel::Cool));
+    let ended = until(|| spawner.job_state(handle) == SteppedJobState::Finished)
+        && ran.load(Ordering::Acquire) == HOT_STEPS;
+    Ok((hot_steps, ended))
+}
+
+/// The steps of a job played around a heat: long enough to outlast it.
+const HOT_STEPS: u64 = 500;
+
+#[test]
+fn background_yields_when_hot() {
+    within(|| {
+        let (hot_steps, ended) = while_hot(JobPriority::Background)?;
+        assert_eq!(hot_steps, 0, "a background job took steps while hot");
+        assert!(ended, "a step of the background job was lost");
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+#[test]
+fn normal_job_keeps_running_when_hot() {
+    within(|| {
+        let (hot_steps, ended) = while_hot(JobPriority::Normal)?;
+        assert!(ended, "a job of priority normal waited for the cool");
+        assert!(
+            hot_steps > 0,
+            "a job of priority normal paused for the heat"
+        );
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// The families blocking tasks and blocking steps ran on.
+static BLOCKING_FAMILIES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+/// The steps of the frame played around the blocking writes.
+const STEPS_OF_FRAME: u64 = 1_000;
+
+/// The blocking tasks and steps running now, and the most at once.
+static BLOCKING_NOW: AtomicU64 = AtomicU64::new(0);
+static BLOCKING_MOST: AtomicU64 = AtomicU64::new(0);
+
+/// A blocking piece of work: counted while it runs, long enough for two to meet if the
+/// ceiling let them.
+fn blocking_piece() {
+    let now = BLOCKING_NOW.fetch_add(1, Ordering::AcqRel) + 1;
+    BLOCKING_MOST.fetch_max(now, Ordering::AcqRel);
+    std::thread::sleep(Duration::from_micros(200));
+    BLOCKING_NOW.fetch_sub(1, Ordering::AcqRel);
+}
+
+/// A blocking job of `left` steps, each a blocking piece.
+struct BlockingSteps {
+    left: u64,
+    ran: Arc<AtomicU64>,
+}
+
+impl SteppedJob for BlockingSteps {
+    fn step(&mut self, _ctx: &TaskContext<'_>) -> JobStep {
+        BLOCKING_FAMILIES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(family_of_thread());
+        blocking_piece();
+        self.ran.fetch_add(1, Ordering::AcqRel);
+        self.left = self.left.saturating_sub(1);
+        if self.left == 0 {
+            JobStep::Done
+        } else {
+            JobStep::Continue
+        }
+    }
+}
+
+#[test]
+fn blocking_write_never_runs_on_a_frame_worker() {
+    within(|| {
+        let mut config = workers(3, 2);
+        config.max_blocking = Count::Set(1);
+        let scheduler = Scheduler::start(&config, &one_level(8))?;
+        let spawner = scheduler.job_spawner();
+        let blocking = TaskTraits {
+            blocking: true,
+            family: None,
+        };
+        let mut handles = Vec::new();
+        for _ in 0..STEPS_OF_FRAME {
+            // A step of a frame: a run open, a write of a save posted, the run closed — the
+            // frame workers idle between two runs.
+            scheduler.open_frame_run();
+            handles.push(scheduler.spawn_boxed(
+                Band::Deferred,
+                blocking,
+                Box::new(|_| {
+                    BLOCKING_FAMILIES
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push(family_of_thread());
+                    blocking_piece();
+                }),
+            )?);
+            scheduler.close_frame_run();
+        }
+        let ran = Arc::new(AtomicU64::new(0));
+        spawner.spawn_job(
+            Box::new(BlockingSteps {
+                left: 100,
+                ran: Arc::clone(&ran),
+            }),
+            JobTraits {
+                priority: JobPriority::Normal,
+                blocking: true,
+            },
+        )?;
+        assert!(until(|| handles
+            .iter()
+            .all(|handle| scheduler.is_finished(*handle))));
+        assert!(until(|| ran.load(Ordering::Acquire) == 100));
+        let all = BLOCKING_FAMILIES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        assert_eq!(all.len(), 1_100);
+        assert!(
+            all.iter().all(|family| *family == "service"),
+            "a blocking write ran on a frame worker"
+        );
+        // `task.service.max_blocking` = 1 holds for the tasks and the steps together.
+        assert_eq!(
+            BLOCKING_MOST.load(Ordering::Acquire),
+            1,
+            "more blocking work at once than the ceiling"
+        );
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+#[test]
+fn overflowed_token_comes_back() {
+    within(|| {
+        let mut config = workers(0, 1);
+        config.global_queue_slots = Count::Set(4);
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        let spawner = scheduler.job_spawner();
+        let release = Arc::new(AtomicBool::new(false));
+        let _released = Released(Arc::clone(&release));
+        // The one worker of service busy: the steps wait on a shelf of four places.
+        let busy = hold(&scheduler, Band::Service, &release)?;
+        let mut counts = Vec::new();
+        for _ in 0..12 {
+            let (job, ran, _) = steps(3);
+            spawner.spawn_job(job, traits(JobPriority::Normal))?;
+            counts.push(ran);
+        }
+        assert!(
+            scheduler.status().jobs.overflowed >= 8,
+            "no token was refused"
+        );
+        release.store(true, Ordering::Release);
+        assert!(until(|| scheduler.is_finished(busy)));
+        assert!(
+            until(|| counts.iter().all(|ran| ran.load(Ordering::Acquire) == 3)),
+            "a token refused by a full shelf was lost"
+        );
+        assert!(until(|| scheduler.status().jobs.in_use == 0));
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+#[test]
+fn the_reserve_of_the_jobs_refuses_when_full() {
+    within(|| {
+        let mut config = workers(0, 1);
+        // Below its bound of §9: held to it (amendment 24 point 13).
+        config.jobs.job_slots = Count::Set(2);
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        assert_eq!(
+            scheduler.status().jobs.stepped_places,
+            t3dd_tasks::JOB_SLOTS_LEAST
+        );
+        let spawner = scheduler.job_spawner();
+        let release = Arc::new(AtomicBool::new(false));
+        let _released = Released(Arc::clone(&release));
+        let busy = hold(&scheduler, Band::Service, &release)?;
+        for _ in 0..t3dd_tasks::JOB_SLOTS_LEAST {
+            spawner.spawn_job(steps(1).0, traits(JobPriority::Normal))?;
+        }
+        assert_eq!(
+            spawner
+                .spawn_job(steps(1).0, traits(JobPriority::Normal))
+                .map(drop),
+            Err(TaskError::JobTableFull)
+        );
+        release.store(true, Ordering::Release);
+        assert!(until(|| scheduler.is_finished(busy)));
+        assert!(until(|| scheduler.status().jobs.in_use == 0));
+        spawner.spawn_job(steps(1).0, traits(JobPriority::Normal))?;
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A long job in steps played by the service alone wakes nobody between its steps (amendment
+/// 23 point 4): the worker of service that posts the next step takes it itself.
+#[test]
+fn a_long_job_in_steps_wakes_nobody_between_its_steps() {
+    within(|| {
+        let mut config = workers(1, 2);
+        config.frame_helps_background = FrameHelpsBackground::Never;
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        std::thread::sleep(Duration::from_millis(100));
+        let wakes = scheduler.status().counter(Counter::WakesReceived);
+        const LONG: u64 = 2_000;
+        let (job, ran, _) = steps(LONG);
+        let handle = scheduler
+            .job_spawner()
+            .spawn_job(job, traits(JobPriority::Normal))?;
+        assert!(until(|| ran.load(Ordering::Acquire) == LONG));
+        assert!(until(
+            || scheduler.job_spawner().job_state(handle) == SteppedJobState::Finished
+        ));
+        let woken = scheduler.status().counter(Counter::WakesReceived) - wakes;
+        // The spawn wakes one; a handful for the edges, never one per step.
+        assert!(woken <= 8, "{woken} wakes for {LONG} steps");
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A job of the background band paused for energy, then cancelled while still paused, ends
+/// at once (amendment 23 point 3).
+#[test]
+fn a_job_paused_for_energy_is_reached_by_its_cancel() {
+    within(|| {
+        let scheduler = Scheduler::start(&workers(2, 2), &one_level(4))?;
+        let spawner = scheduler.job_spawner();
+        let (job, ran, _) = working_steps(HOT_STEPS, Duration::from_millis(1));
+        let handle = spawner.spawn_job(job, traits(JobPriority::Background))?;
+        assert!(until(|| ran.load(Ordering::Acquire) >= 3));
+        scheduler.set_energy_state(&energy(ThermalLevel::Hot));
+        assert!(until(|| scheduler.status().jobs.paused == 1));
+        let status = scheduler.status().jobs;
+        assert!(status.paused_for_heat && !status.paused_for_low_power);
+        assert!(spawner.cancel_job(handle));
+        assert!(
+            until(|| spawner.job_state(handle) == SteppedJobState::Cancelled),
+            "the cancel never reached the job paused"
+        );
+        assert!(ran.load(Ordering::Acquire) < HOT_STEPS);
+        assert!(
+            until(|| scheduler.status().jobs.paused == 0),
+            "a job cancelled is still counted paused"
+        );
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// The places of the jobs of the commands: `job.max_running` plus one per participant that
+/// may play a step at once (amendment 23 point 1).
+#[test]
+fn the_places_of_the_commands_hold_one_more_per_participant() {
+    within(|| {
+        let mut config = workers(1, 2);
+        config.jobs.command_places = 1;
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        let status = scheduler.status();
+        assert_eq!(
+            status.jobs.command_places as usize,
+            1 + status.participant_places
+        );
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A blocking job whose first step holds until it is let go, then steps that note their
+/// family.
+struct GatedSteps {
+    left: u64,
+    inside: Arc<AtomicBool>,
+    gate: Arc<AtomicBool>,
+    ran: Arc<AtomicU64>,
+    families: Arc<Mutex<Vec<&'static str>>>,
+}
+
+impl SteppedJob for GatedSteps {
+    fn step(&mut self, _ctx: &TaskContext<'_>) -> JobStep {
+        if !self.inside.swap(true, Ordering::AcqRel) {
+            let since = std::time::Instant::now();
+            while !self.gate.load(Ordering::Acquire) && since.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        self.families
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(family_of_thread());
+        self.ran.fetch_add(1, Ordering::AcqRel);
+        self.left = self.left.saturating_sub(1);
+        if self.left == 0 {
+            JobStep::Done
+        } else {
+            JobStep::Continue
+        }
+    }
+}
+
+/// A blocking job whose family of service goes to zero during a step never runs a step on a
+/// frame worker (amendment 23 point 5): the steps after go to the band `Deferred`, which the
+/// attached participant takes once it comes, never the idle frame worker.
+#[test]
+fn a_blocking_step_without_workers_of_service_never_runs_on_a_frame_worker() {
+    within(|| {
+        let mut config = workers(1, 1);
+        let topology = one_level(4);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        const BLOCKING_STEPS: u64 = 50;
+        let (inside, gate) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let ran = Arc::new(AtomicU64::new(0));
+        let families = Arc::new(Mutex::new(Vec::new()));
+        scheduler.job_spawner().spawn_job(
+            Box::new(GatedSteps {
+                left: BLOCKING_STEPS,
+                inside: Arc::clone(&inside),
+                gate: Arc::clone(&gate),
+                ran: Arc::clone(&ran),
+                families: Arc::clone(&families),
+            }),
+            JobTraits {
+                priority: JobPriority::Normal,
+                blocking: true,
+            },
+        )?;
+        assert!(until(|| inside.load(Ordering::Acquire)));
+        // The family of service goes to zero while the first step runs: the next is posted
+        // after.
+        config.service_workers = Count::Set(0);
+        scheduler.apply(&config, &topology)?;
+        gate.store(true, Ordering::Release);
+        assert!(until(|| ran.load(Ordering::Acquire) >= 1));
+        // The frame worker woken by work of its own looks at what it may take after.
+        let frame_task =
+            scheduler.spawn_boxed(Band::Frame, TaskTraits::default(), Box::new(|_| {}))?;
+        assert!(until(|| scheduler.is_finished(frame_task)));
+        std::thread::sleep(Duration::from_millis(200));
+        let on_frame = |families: &Mutex<Vec<&'static str>>| {
+            families
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .filter(|family| **family == "frame")
+                .count()
+        };
+        assert_eq!(
+            on_frame(&families),
+            0,
+            "a blocking step ran on a frame worker"
+        );
+        let mut me = scheduler
+            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
+        let ended = until(|| {
+            me.pump(NanoDuration(5_000_000));
+            ran.load(Ordering::Acquire) == BLOCKING_STEPS
+        });
+        drop(me);
+        assert!(ended, "the blocking job never ended");
+        assert_eq!(
+            on_frame(&families),
+            0,
+            "a blocking step ran on a frame worker"
+        );
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// On a machine of one core, a worker of frame and one of service: a job in steps ends
+/// (§12, "one core").
+#[test]
+fn a_job_in_steps_ends_on_one_core() {
+    within(|| {
+        let scheduler = Scheduler::start(&workers(1, 1), &one_level(1))?;
+        let spawner = scheduler.job_spawner();
+        let (job, ran, _) = steps(200);
+        let handle = spawner.spawn_job(job, traits(JobPriority::Normal))?;
+        assert!(until(|| ran.load(Ordering::Acquire) == 200));
+        assert!(until(
+            || spawner.job_state(handle) == SteppedJobState::Finished
+        ));
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// Jobs of the background band paused, then cancelled while the pause lasts, round after
+/// round, more than the list of the pauses has places (amendment 24 point 11): a place is
+/// inscribed once, the list never fills, the jobs paused after are resumed when it lifts.
+#[test]
+fn cancels_during_a_long_pause_never_fill_the_list_of_the_pauses() {
+    within(|| {
+        let mut config = workers(1, 1);
+        config.jobs.job_slots = Count::Set(t3dd_tasks::JOB_SLOTS_LEAST);
+        config.jobs.command_places = 1;
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        let spawner = scheduler.job_spawner();
+        let places = scheduler.status().jobs;
+        let rounds = (places.command_places + places.stepped_places) as usize;
+        scheduler.set_energy_state(&energy(ThermalLevel::Hot));
+        for _ in 0..rounds {
+            let mut handles = Vec::new();
+            for _ in 0..4 {
+                let (job, _, _) = steps(10);
+                handles.push(spawner.spawn_job(job, traits(JobPriority::Background))?);
+            }
+            assert!(until(|| scheduler.status().jobs.paused == 4));
+            for handle in &handles {
+                assert!(spawner.cancel_job(*handle));
+            }
+            assert!(until(|| handles.iter().all(|handle| spawner
+                .job_state(*handle)
+                == SteppedJobState::Cancelled)));
+        }
+        // Still hot: four more pause, then the cool resumes them all.
+        let mut counted = Vec::new();
+        for _ in 0..4 {
+            let (job, ran, _) = steps(10);
+            counted.push((
+                spawner.spawn_job(job, traits(JobPriority::Background))?,
+                ran,
+            ));
+        }
+        assert!(until(|| scheduler.status().jobs.paused == 4));
+        scheduler.set_energy_state(&energy(ThermalLevel::Cool));
+        assert!(
+            until(|| counted.iter().all(|(handle, ran)| {
+                spawner.job_state(*handle) == SteppedJobState::Finished
+                    && ran.load(Ordering::Acquire) == 10
+            })),
+            "a job paused after the cancels was never resumed"
+        );
+        assert_eq!(scheduler.status().jobs.paused, 0);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A blocking step posted for the workers of service before their family goes to zero is
+/// taken by the attached participant (amendment 24 point 11), never left waiting.
+#[test]
+fn a_blocking_step_posted_before_the_service_goes_is_never_left_waiting() {
+    within(|| {
+        let mut config = workers(1, 1);
+        let topology = one_level(4);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let release = Arc::new(AtomicBool::new(false));
+        let _released = Released(Arc::clone(&release));
+        // The worker of service busy: the first step of the job waits on its shelf.
+        let busy = hold(&scheduler, Band::Service, &release)?;
+        let (job, ran, families) = steps(5);
+        scheduler.job_spawner().spawn_job(
+            job,
+            JobTraits {
+                priority: JobPriority::Normal,
+                blocking: true,
+            },
+        )?;
+        config.service_workers = Count::Set(0);
+        scheduler.apply(&config, &topology)?;
+        release.store(true, Ordering::Release);
+        assert!(until(|| scheduler.is_finished(busy)));
+        let mut me = scheduler
+            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
+        let ended = until(|| {
+            me.pump(NanoDuration(5_000_000));
+            ran.load(Ordering::Acquire) == 5
+        });
+        drop(me);
+        assert!(
+            ended,
+            "a blocking step was left for the workers of service gone"
+        );
+        // Every step ran on the attached participant: none was taken before the service went.
+        let families = families
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        assert!(
+            families.len() == 5 && families.iter().all(|family| *family == "other"),
+            "{families:?}"
+        );
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// The table of the lanes asked past its bound is held to it, and so are the lists of the
+/// jobs sized on it (amendment 24 point 11): the scheduler starts. The size of the lists is not
+/// read by the state of the scheduler: on the code before, this test would not fail cleanly —
+/// the lists would ask for tens of gigabytes at start — so it is not played there.
+#[test]
+fn the_largest_number_of_lanes_starts() {
+    within(|| {
+        let mut config = workers(1, 1);
+        config.lanes.max_lanes = u32::MAX;
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        assert!(scheduler.status().jobs.stepped_places > 0);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// The messages of the channel `task` of the journal that hold a text.
+struct Holding<'a> {
+    text: &'a str,
+    found: bool,
+}
+
+impl t3dd_journal::JournalSink for Holding<'_> {
+    fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
+        let mut message = String::new();
+        if entry.write_message(&mut message).is_ok() && message.contains(self.text) {
+            self.found = true;
+        }
+    }
+
+    fn gap(&mut self, _: &t3dd_journal::JournalGap) {}
+}
+
+/// A setting brought back within its bounds says so in the journal (amendment 24 point 13).
+#[test]
+fn a_setting_brought_back_to_its_bounds_is_written_to_the_journal() {
+    within(|| {
+        // A value no other test asks for, below the least: the line is this test's own.
+        let asked = t3dd_tasks::JOB_SLOTS_LEAST - 1;
+        let expected = format!(
+            "task.job_slots = {asked} is out of {} to {}: {} kept",
+            t3dd_tasks::JOB_SLOTS_LEAST,
+            t3dd_tasks::JOB_SLOTS_MAX,
+            t3dd_tasks::JOB_SLOTS_LEAST
+        );
+        // Only the records written from now on are read.
+        let _ = t3dd_journal::drain();
+        let before = t3dd_journal::newest_sequence();
+        let mut config = workers(1, 1);
+        config.jobs.job_slots = Count::Set(asked);
+        let _scheduler = Scheduler::start(&config, &one_level(4))?;
+        let filter = t3dd_journal::JournalFilter {
+            channel: Some("task"),
+            ..t3dd_journal::JournalFilter::ALL
+        };
+        let written = until(|| {
+            let _ = t3dd_journal::drain();
+            let mut holding = Holding {
+                text: &expected,
+                found: false,
+            };
+            let _ = t3dd_journal::read_after(before, &filter, &mut holding);
+            holding.found
+        });
+        assert!(written, "the bound was kept without a word in the journal");
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}

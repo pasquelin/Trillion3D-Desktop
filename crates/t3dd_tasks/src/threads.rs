@@ -202,6 +202,9 @@ pub struct ThreadRecord {
     pub participant: Option<ParticipantIndex>,
     /// Whether it was fixed to its units.
     pub pinned: PinState,
+    /// The timer slack asked for it was refused (amendment 23 point 6): kept apart from the
+    /// state of its class, which a later change of class never clears.
+    pub slack_refused: bool,
 }
 
 /// A place of the list, and the generation it was taken at.
@@ -393,6 +396,7 @@ pub(crate) fn spawn_dedicated(
         occupancy: spec.occupancy,
         participant: None,
         pinned: PinState::NotAsked,
+        slack_refused: false,
     })?;
     let place = enlisted.at;
     let context = DedicatedContext {

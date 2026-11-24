@@ -14,4 +14,4 @@ pub use band::Band;
 pub(crate) use global::{GlobalQueues, Shelf};
 pub(crate) use mask::{ParticipantMask, Within};
 pub(crate) use steal::{StealQueue, Stolen};
-pub(crate) use task_ref::{HALF_WORD, START_SHIFT, TaskRef};
+pub(crate) use task_ref::{HALF_WORD, START_SHIFT, TOKEN_GENERATION_MASK, TaskRef, Token};
