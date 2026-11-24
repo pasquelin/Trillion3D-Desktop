@@ -3,4 +3,117 @@
 //! back-pressure, the track hook, the lockstep cycle, the output stages and their load,
 //! and the mode driven by a host, which never waits.
 //!
-//! Written by the lot frame-L2.
+//! Written by the lot frame-L2 (`docs/design/frame.md` §3.5, §3.6, §3.8, §3.15, §3.16,
+//! §3.17 point 9, amendment 7).
+//!
+//! The conductor only decides. At each wake it reads the clock once, takes back the lots
+//! that came back (by a queue without lock), launches for each track at home its lot of
+//! service if one waits, or at most one lot of steps if steps are due, launches an image for
+//! each output stage due with something new to show, and sleeps until its next deadline. It
+//! touches a world, a slot or a graph only to move it; it allocates nothing in a steady
+//! state; its work is a few comparisons and moves per track and per stage. Everything else
+//! runs in a lot, on the workers.
+
+mod config;
+mod cycle;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+mod helper;
+mod hook;
+mod lot;
+mod mail;
+mod output;
+mod port;
+mod service;
+mod waiter;
+
+pub use config::{ConductorDrive, FrameSettings, MAIN_OUTPUT};
+pub use cycle::{
+    ConductorStatus, ConductorStop, CycleReport, FrameConductor, ImageOutcome, LockstepPhase,
+    TrackGraphs, TrackSlots,
+};
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub use helper::HelperSleepWaiter;
+pub use hook::{LotChoice, TrackHook};
+pub use lot::{ImageInput, MainServiceLoad, ServiceLoad, SleepRequest, TrackLot};
+pub use mail::{RouteEntry, ServiceDue, SettingsMailbox, SettingsReturns, SettingsRoute};
+pub use output::{FrameLoad, ImageReport, ImageRequest, LoadLimit, OutputId, OutputStage};
+pub use port::{FrameCompletionPort, LotKind, RunEndHook};
+pub use service::{NoServices, ServiceBundle, ServiceDemand, ServiceSource};
+pub use waiter::{ConductorWaiter, ParkWaiter, WaitMethod, WaitPrecision, WakeCause, WakeHandle};
+
+/// The codes of the domain `frame` that the conductor gives.
+pub mod codes {
+    t3dd_base::error_code!(
+        /// The lockstep mode needs an output stage: its images pace its steps.
+        pub LOCKSTEP_NEEDS_OUTPUT = "frame.lockstep_needs_output"
+    );
+    t3dd_base::error_code!(
+        /// `run_one_image` called on a conductor that owns its loop, or `run` on one a host
+        /// drives.
+        pub WRONG_DRIVE = "frame.wrong_drive"
+    );
+    t3dd_base::error_code!(
+        /// No output stage has this identifier.
+        pub UNKNOWN_OUTPUT = "frame.unknown_output"
+    );
+    t3dd_base::error_code!(
+        /// The scheduler refused what the conductor asked at its start or when a track or a
+        /// stage was added: a slot of graph, an installation, the port, a thread.
+        pub SCHEDULER_REFUSED = "frame.scheduler_refused"
+    );
+}
+
+/// The errors of the conductor, built off the frame.
+pub(crate) mod errors {
+    use t3dd_base::{EngineError, HasErrorCode, message};
+    use t3dd_tasks::{GraphError, TaskError};
+
+    use super::codes;
+    use crate::track::FrameError;
+
+    /// The scheduler refused a thread.
+    pub(crate) fn scheduler(error: &TaskError) -> FrameError {
+        EngineError::new(
+            codes::SCHEDULER_REFUSED,
+            message!("the scheduler refused a thread of the frame loop: {code}", code = error.code();
+                     hint = "read the threads of the scheduler"; hint_command = "task.thread.list"),
+        )
+    }
+
+    /// The scheduler refused a graph or the port.
+    pub(crate) fn graph(error: &GraphError) -> FrameError {
+        EngineError::new(
+            codes::SCHEDULER_REFUSED,
+            message!("the scheduler refused a graph or the port of the frame loop: {code}", code = error.code();
+                     hint = "read the graphs of the scheduler"; hint_command = "task.graph.list"),
+        )
+    }
+
+    /// Lockstep without an output stage.
+    pub(crate) fn lockstep_needs_output() -> FrameError {
+        EngineError::new(
+            codes::LOCKSTEP_NEEDS_OUTPUT,
+            message!("the lockstep mode needs an output stage: its images pace its steps";
+                     hint = "add an output stage, or choose another clock mode"; hint_command = "setting.set"),
+        )
+    }
+
+    /// The wrong way of driving the conductor.
+    pub(crate) fn wrong_drive() -> FrameError {
+        EngineError::new(
+            codes::WRONG_DRIVE,
+            message!(
+                "this conductor is not driven this way: a host calls run_one_image, an owner calls run"
+            ),
+        )
+    }
+
+    /// No stage `output`.
+    pub(crate) fn unknown_output(output: u16) -> FrameError {
+        EngineError::new(
+            codes::UNKNOWN_OUTPUT,
+            message!("no output stage {output}", output = output;
+                     hint = "read the stages"; hint_command = "frame.status"),
+        )
+    }
+}

@@ -1,0 +1,152 @@
+//! The output stages (`docs/design/frame.md` §3.6, §3.16 points 5 and 8): what a stage says
+//! of its images, what an image reports, and the load of each stage, published at each image.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use t3dd_base::{Nanos, Rate};
+use t3dd_tasks::GraphSlot;
+
+/// The identifier of an output stage: its place among the stages, in the order they were
+/// added.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub struct OutputId(pub(crate) u16);
+
+impl OutputId {
+    /// The number of the stage.
+    #[inline]
+    pub const fn to_raw(self) -> u16 {
+        self.0
+    }
+}
+
+/// An image a stage asks for.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct ImageRequest {
+    /// The instant the image starts at: what its interpolation shows, less the delay.
+    pub at: Nanos,
+    /// The instant it is aimed to be shown at, when the platform says it.
+    pub display_at: Option<Nanos>,
+    /// Draw it even with nothing new to show (an animation of the stage itself).
+    pub redraw: bool,
+}
+
+impl ImageRequest {
+    /// An image that starts at `at`, without a display instant, drawn only with news.
+    pub const fn at(at: Nanos) -> Self {
+        Self {
+            at,
+            display_at: None,
+            redraw: false,
+        }
+    }
+}
+
+/// What an image reports when it comes back, given to its stage.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct ImageReport {
+    /// The number of the image.
+    pub image: u64,
+    /// The instant its lot left.
+    pub launched: Nanos,
+    /// The instant its lot came back, read at the cycle that took it.
+    pub returned: Nanos,
+    /// The time the graphics card spent on it, when known (P2; none in P1).
+    pub gpu_ns: Option<u64>,
+    /// The buffers of settings it applied at its start.
+    pub settings_applied: u32,
+    /// Whether it failed: a fault of a node, said by `frame.stage_failed`.
+    pub failed: bool,
+}
+
+/// An output stage: the test stage of P1, the preparation of the render in P3, a window of
+/// the editor. It decides when its images are due; the conductor decides whether one leaves
+/// (only with news, and never two of a stage at once).
+pub trait OutputStage: Send {
+    /// The image due at `now`, if one is: the stage moves its own schedule on.
+    fn image_due(&mut self, now: Nanos) -> Option<ImageRequest>;
+    /// When its next image is due, for the conductor's sleep; `None`: only on news.
+    fn next_due(&self) -> Option<Nanos>;
+    /// Its cadence (`frame.output.rate_hz` of its scope); `None`: no cadence of its own.
+    fn rate(&self) -> Option<Rate>;
+    /// The graph of its image.
+    fn graph(&self) -> GraphSlot;
+    /// An image came back: what it reports, and the copies of its settings, which the
+    /// image's root node may have changed (its cadence, its redraw).
+    fn image_done(&mut self, report: &ImageReport, copies: &t3dd_settings::PublishedCopies);
+}
+
+/// Which side limits a stage's images.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum LoadLimit {
+    /// The processor's share of an image is the longer.
+    Cpu,
+    /// The graphics card's is.
+    Gpu,
+}
+
+/// The load of a stage at its last image (DEC-173): the processor's time, the graphics card's
+/// when known, and the period of the stage. Read without a lock by the dispatcher of P2.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct FrameLoad {
+    /// The time of the image lot on the processor, from launch to return.
+    pub cpu_ns: u64,
+    /// The time on the graphics card, when the stage reported it.
+    pub gpu_ns: Option<u64>,
+    /// The time from the start of the previous image to the start of this one.
+    pub period_ns: u64,
+}
+
+impl FrameLoad {
+    /// The side that limits: the graphics card when its time is known and the longer.
+    pub fn limit(&self) -> LoadLimit {
+        match self.gpu_ns {
+            Some(gpu) if gpu > self.cpu_ns => LoadLimit::Gpu,
+            _ => LoadLimit::Cpu,
+        }
+    }
+}
+
+/// The marker of an absent time of the graphics card in the cell.
+const NO_GPU: u64 = u64::MAX;
+
+/// The published load of a stage: three words and a sequence, written by the conductor at
+/// each image, read by anyone without a lock; a reader that sees the sequence move reads
+/// again.
+#[derive(Debug, Default)]
+pub(crate) struct FrameLoadCell {
+    sequence: AtomicU64,
+    cpu_ns: AtomicU64,
+    gpu_ns: AtomicU64,
+    period_ns: AtomicU64,
+}
+
+impl FrameLoadCell {
+    /// Publishes `load`: the conductor alone writes.
+    pub(crate) fn publish(&self, load: FrameLoad) {
+        self.sequence.fetch_add(1, Ordering::AcqRel);
+        self.cpu_ns.store(load.cpu_ns, Ordering::Release);
+        self.gpu_ns
+            .store(load.gpu_ns.unwrap_or(NO_GPU), Ordering::Release);
+        self.period_ns.store(load.period_ns, Ordering::Release);
+        self.sequence.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// The last load published, whole.
+    pub(crate) fn read(&self) -> FrameLoad {
+        loop {
+            let before = self.sequence.load(Ordering::Acquire);
+            let load = FrameLoad {
+                cpu_ns: self.cpu_ns.load(Ordering::Acquire),
+                gpu_ns: match self.gpu_ns.load(Ordering::Acquire) {
+                    NO_GPU => None,
+                    gpu => Some(gpu),
+                },
+                period_ns: self.period_ns.load(Ordering::Acquire),
+            };
+            if before.is_multiple_of(2) && self.sequence.load(Ordering::Acquire) == before {
+                return load;
+            }
+            core::hint::spin_loop();
+        }
+    }
+}

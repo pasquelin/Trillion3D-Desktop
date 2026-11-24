@@ -1,4 +1,339 @@
 //! The ring of frame slots, each owned by one stage at a time and handed from the step
 //! lots to the output.
 //!
-//! Written by the lot frame-L2.
+//! Written by the lot frame-L2 (`docs/design/frame.md` §3.6).
+//!
+//! A slot carries what passes from the simulation to the output for some steps of a track:
+//! the index of their segments, one per step, reserved for `frame.pipeline.max_pending_ticks`
+//! steps when the ring is made, never grown. It moves, never copied, through four owners:
+//!
+//! ```text
+//! free ──(lot of steps)──► written ──(lot back)──► published ──(taken by an image)──► read ──(image back)──► free
+//! ```
+//!
+//! No stage waits for another: without a free slot, the next lot of steps takes back the last
+//! slot published and not yet taken, and adds its steps to it; the only back-pressure is the
+//! count of steps published and not taken, which the track's clock keeps under
+//! `max_pending_ticks`. With several output stages, a published slot passes through them in
+//! their order, each image taking what the stage before has read; without any stage, a slot
+//! is free again as soon as it is published.
+
+use std::collections::VecDeque;
+
+use t3dd_base::{TickIndex, TrackId};
+
+/// A slot of frame: the steps it holds and the index of their segments.
+#[derive(Debug)]
+pub struct FrameSlot {
+    track: TrackId,
+    first: TickIndex,
+    segments: Vec<u32>,
+    capacity: usize,
+}
+
+impl FrameSlot {
+    /// A slot of `track` whose segment index holds `capacity` steps, reserved now.
+    pub fn new(track: TrackId, capacity: usize) -> Self {
+        let capacity = capacity.max(1);
+        Self {
+            track,
+            first: TickIndex(0),
+            segments: Vec::with_capacity(capacity),
+            capacity,
+        }
+    }
+
+    /// The track that writes it.
+    #[inline]
+    pub fn track(&self) -> TrackId {
+        self.track
+    }
+
+    /// The first step it holds.
+    #[inline]
+    pub fn first(&self) -> TickIndex {
+        self.first
+    }
+
+    /// The steps it holds.
+    #[inline]
+    pub fn ticks(&self) -> u32 {
+        u32::try_from(self.segments.len()).unwrap_or(u32::MAX)
+    }
+
+    /// The steps it holds at most: its segment index, reserved once.
+    #[inline]
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// The step after the last it holds.
+    #[inline]
+    pub fn end(&self) -> TickIndex {
+        TickIndex(self.first.0.saturating_add(u64::from(self.ticks())))
+    }
+
+    /// The end of each step's segment in the lanes of the slot, by step.
+    #[inline]
+    pub fn segment_ends(&self) -> &[u32] {
+        &self.segments
+    }
+
+    /// Starts the slot again from step `first`, empty: when a lot of steps takes a free slot.
+    #[inline]
+    pub fn restart(&mut self, first: TickIndex) {
+        self.first = first;
+        self.segments.clear();
+    }
+
+    /// Closes a step: the end of its segment in the lanes. Refused when the index is full,
+    /// which the back-pressure never lets happen: the index never grows.
+    #[inline]
+    pub fn close_tick(&mut self, segment_end: u32) -> Result<(), SegmentIndexFull> {
+        if self.segments.len() >= self.capacity {
+            return Err(SegmentIndexFull);
+        }
+        self.segments.push(segment_end);
+        Ok(())
+    }
+}
+
+/// A step that a slot had no room for: refused rather than grown.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct SegmentIndexFull;
+
+/// A published slot and the rank of the output stage it waits for.
+#[derive(Debug)]
+struct Waiting {
+    slot: FrameSlot,
+    stage: u16,
+}
+
+/// The ring of the slots of one track: `frame.pipeline.slots` slots, those free and those
+/// published and not yet read by every stage; the others are in a lot.
+#[derive(Debug)]
+pub struct FrameRing {
+    track: TrackId,
+    free: Vec<FrameSlot>,
+    waiting: VecDeque<Waiting>,
+    slots: usize,
+    capacity: usize,
+    pending_ticks: u32,
+}
+
+impl FrameRing {
+    /// The ring of `track`: `slots` slots (at least two), each holding `capacity` steps
+    /// (`max_pending_ticks`), all reserved now.
+    pub fn new(track: TrackId, slots: usize, capacity: usize) -> Self {
+        let slots = slots.max(2);
+        Self {
+            track,
+            free: (0..slots)
+                .map(|_| FrameSlot::new(track, capacity))
+                .collect(),
+            waiting: VecDeque::with_capacity(slots),
+            slots,
+            capacity,
+            pending_ticks: 0,
+        }
+    }
+
+    /// The slots of the ring.
+    pub fn slots(&self) -> usize {
+        self.slots
+    }
+
+    /// The steps a slot holds at most.
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// The steps published and not yet taken by every stage: what the back-pressure counts.
+    #[inline]
+    pub fn pending_ticks(&self) -> u32 {
+        self.pending_ticks
+    }
+
+    /// The slots free.
+    pub fn free_slots(&self) -> usize {
+        self.free.len()
+    }
+
+    /// The slots published and waiting for a stage.
+    pub fn waiting_slots(&self) -> usize {
+        self.waiting.len()
+    }
+
+    /// A slot for a lot of steps from `first`: a free one, emptied; without one, the last
+    /// published and not yet taken by any stage, to which the lot adds its steps (its steps
+    /// leave the count of pending ones while it is written). `None` when every slot is in a
+    /// lot: the lot waits for an image to give one back.
+    #[inline]
+    pub fn take_for_steps(&mut self, first: TickIndex) -> Option<FrameSlot> {
+        if let Some(mut slot) = self.free.pop() {
+            slot.restart(first);
+            return Some(slot);
+        }
+        let last = self.waiting.back()?;
+        if last.stage != 0 || last.slot.end() != first {
+            return None;
+        }
+        let waiting = self.waiting.pop_back()?;
+        self.pending_ticks = self.pending_ticks.saturating_sub(waiting.slot.ticks());
+        Some(waiting.slot)
+    }
+
+    /// The slot of a lot of steps back: published for the first stage, or free at once when
+    /// there is no stage, or when it holds no step.
+    #[inline]
+    pub fn publish(&mut self, slot: FrameSlot, stages: usize) {
+        if stages == 0 || slot.ticks() == 0 {
+            self.free.push(slot);
+            return;
+        }
+        self.pending_ticks = self.pending_ticks.saturating_add(slot.ticks());
+        self.waiting.push_back(Waiting { slot, stage: 0 });
+    }
+
+    /// Whether a slot waits for stage `stage`.
+    #[inline]
+    pub fn has_for(&self, stage: u16) -> bool {
+        self.waiting.iter().any(|waiting| waiting.stage == stage)
+    }
+
+    /// The slots that wait for stage `stage`, oldest first, given to `take` one by one: an
+    /// image takes them. Their steps leave the count of pending ones when the last stage
+    /// takes them.
+    #[inline]
+    pub fn take_for_image(
+        &mut self,
+        stage: u16,
+        stages: usize,
+        mut take: impl FnMut(FrameSlot) -> Result<(), FrameSlot>,
+    ) {
+        let mut at = 0;
+        while at < self.waiting.len() {
+            let waits = self
+                .waiting
+                .get(at)
+                .is_some_and(|waiting| waiting.stage == stage);
+            if !waits {
+                at += 1;
+                continue;
+            }
+            let Some(waiting) = self.waiting.remove(at) else {
+                return;
+            };
+            let ticks = waiting.slot.ticks();
+            match take(waiting.slot) {
+                Ok(()) => {
+                    if usize::from(stage) + 1 >= stages {
+                        self.pending_ticks = self.pending_ticks.saturating_sub(ticks);
+                    }
+                }
+                Err(slot) => {
+                    self.waiting.insert(at, Waiting { slot, stage });
+                    return;
+                }
+            }
+        }
+    }
+
+    /// A slot an image of stage `stage` read: on to the next stage, or free after the last.
+    #[inline]
+    pub fn read_by(&mut self, slot: FrameSlot, stage: u16, stages: usize) {
+        let next = usize::from(stage) + 1;
+        match u16::try_from(next) {
+            Ok(next) if next_is_a_stage(next, stages) => {
+                self.waiting.push_back(Waiting { slot, stage: next });
+            }
+            _ => self.free.push(slot),
+        }
+    }
+
+    /// A slot an image of stage `stage` took but could not leave with (the scheduler refused
+    /// it): it waits again for that stage, first, and its steps count again as pending when
+    /// that stage was the last.
+    #[inline]
+    pub fn give_back_unread(&mut self, slot: FrameSlot, stage: u16, stages: usize) {
+        if usize::from(stage) + 1 >= stages {
+            self.pending_ticks = self.pending_ticks.saturating_add(slot.ticks());
+        }
+        self.waiting.push_front(Waiting { slot, stage });
+    }
+
+    /// The track of the ring.
+    pub fn track(&self) -> TrackId {
+        self.track
+    }
+}
+
+/// Whether `next` names a stage among `stages`.
+#[inline]
+fn next_is_a_stage(next: u16, stages: usize) -> bool {
+    usize::from(next) < stages
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TRACK: TrackId = TrackId::from_raw(0);
+
+    #[test]
+    fn a_slot_passes_through_every_stage_then_is_free() {
+        let mut ring = FrameRing::new(TRACK, 3, 16);
+        let Some(mut slot) = ring.take_for_steps(TickIndex(0)) else {
+            panic!("a free slot");
+        };
+        for end in 0..4 {
+            assert!(slot.close_tick(end).is_ok());
+        }
+        ring.publish(slot, 2);
+        assert_eq!(ring.pending_ticks(), 4);
+        let mut read = Vec::new();
+        ring.take_for_image(0, 2, |slot| {
+            read.push(slot);
+            Ok(())
+        });
+        assert_eq!(ring.pending_ticks(), 4, "the second stage has not taken it");
+        for slot in read.drain(..) {
+            ring.read_by(slot, 0, 2);
+        }
+        assert!(ring.has_for(1));
+        ring.take_for_image(1, 2, |slot| {
+            read.push(slot);
+            Ok(())
+        });
+        assert_eq!(ring.pending_ticks(), 0);
+        for slot in read.drain(..) {
+            ring.read_by(slot, 1, 2);
+        }
+        assert_eq!(ring.free_slots(), 3);
+    }
+
+    #[test]
+    fn without_a_free_slot_the_last_published_is_continued() {
+        let mut ring = FrameRing::new(TRACK, 2, 16);
+        let mut first = TickIndex(0);
+        for _ in 0..2 {
+            let Some(mut slot) = ring.take_for_steps(first) else {
+                panic!("a slot");
+            };
+            assert!(slot.close_tick(1).is_ok());
+            first = slot.end();
+            ring.publish(slot, 1);
+        }
+        let Some(mut slot) = ring.take_for_steps(first) else {
+            panic!("the last published, continued");
+        };
+        assert_eq!(slot.ticks(), 1);
+        assert_eq!(ring.pending_ticks(), 1);
+        assert!(slot.close_tick(2).is_ok());
+        ring.publish(slot, 1);
+        assert_eq!(ring.pending_ticks(), 3);
+        let mut full = FrameSlot::new(TRACK, 1);
+        assert!(full.close_tick(0).is_ok());
+        assert_eq!(full.close_tick(1), Err(SegmentIndexFull));
+    }
+}
