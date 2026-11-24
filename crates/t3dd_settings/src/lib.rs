@@ -24,7 +24,7 @@
 
 mod address;
 pub mod codes;
-mod commands;
+pub mod commands;
 mod containers;
 mod decl;
 #[cfg(doctest)]

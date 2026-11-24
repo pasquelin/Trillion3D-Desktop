@@ -181,13 +181,15 @@ fn unknown_name_gets_close_names() {
 #[test]
 fn source_not_allowed_and_build_time() {
     let mut registry = freeze(builder(HostProfile::Development));
+    // A setting fixed by the build is refused as such, before any source: the answer says to
+    // change the configuration of the build.
     assert!(matches!(
         write(
             &mut registry,
             "setting.author_files",
             SettingValue::Bool(false)
         ),
-        Err(Refusal::SourceNotAllowed { .. })
+        Err(Refusal::BuildTime)
     ));
     let (replies, _, _) = run(
         &mut registry,

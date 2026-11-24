@@ -430,7 +430,20 @@ fn check_field(
         .scope
         .as_ref()
         .map_or(ScopeWord::Global, |scope| scope.value);
+    // A setting fixed by the build is in no file: it needs no source, and says none.
+    let built = matches!(
+        attrs.takes_effect.as_ref().map(|effect| &effect.value),
+        Some(TakesEffectAttr::Build { .. })
+    );
     match &attrs.sources {
+        None if built => {}
+        Some(sources) if built => refusals.at(
+            sources.span,
+            format!(
+                "the setting `{name}` is fixed by the build: no file sets it, it declares no \
+                 source; remove `sources`"
+            ),
+        ),
         None => refusals.at(
             written_at,
             format!(
