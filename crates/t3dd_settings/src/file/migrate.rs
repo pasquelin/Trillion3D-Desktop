@@ -46,6 +46,14 @@ pub struct MigrationReport {
 }
 
 impl MigrationReport {
+    /// Records the entry `name`, written as `value`, as dropped.
+    pub(crate) fn drop_entry(&mut self, name: &str, value: &str) {
+        self.dropped.push(DroppedEntry {
+            name: Box::from(name),
+            value: Box::from(value),
+        });
+    }
+
     /// Records the entry `name`, written as `value`, under the current names of `index`;
     /// gives the name it keeps, or `None` when it is dropped. `seen` holds the names already
     /// kept in the same table.
@@ -62,18 +70,12 @@ impl MigrationReport {
             }
             Lookup::ModuleAbsent(_) => Box::from(name),
             Lookup::Unknown => {
-                self.dropped.push(DroppedEntry {
-                    name: Box::from(name),
-                    value: Box::from(value),
-                });
+                self.drop_entry(name, value);
                 return None;
             }
         };
         if seen.contains(&kept) {
-            self.dropped.push(DroppedEntry {
-                name: Box::from(name),
-                value: Box::from(value),
-            });
+            self.drop_entry(name, value);
             return None;
         }
         if &*kept == name {
@@ -95,25 +97,25 @@ pub fn migrate_player_file(
     text: &str,
     index: &DeclIndex,
 ) -> Result<(String, MigrationReport), SettingsFileError> {
-    let lines = LineIndex::new(text);
+    // The lines are counted only for an error; a value is copied by its bytes.
+    let invalid = |span: TextSpan, message: &'static str| {
+        SettingsFileError::Invalid(LineIndex::new(text).error(codes::FILE_INVALID, span, message))
+    };
+    let slice = |span: TextSpan| text.get(span.start..span.end).unwrap_or("");
     let depth = SECTION_DEPTH + ValueReader::new(index).max_value_depth();
     let document = json::parse(text, depth).map_err(|error| {
         let span = TextSpan {
             start: error.at,
             end: error.at,
         };
-        SettingsFileError::Invalid(lines.error(codes::FILE_INVALID, span, error.message))
+        invalid(span, error.message)
     })?;
     if document
         .tokens
         .first()
         .is_none_or(|root| root.kind != JsonKind::Object)
     {
-        return Err(SettingsFileError::Invalid(lines.error(
-            codes::FILE_INVALID,
-            TextSpan::NONE,
-            "a file of settings is an object",
-        )));
+        return Err(invalid(TextSpan::NONE, "a file of settings is an object"));
     }
     let mut report = MigrationReport::default();
     let mut out = String::from("{\n  \"format\": ");
@@ -139,7 +141,7 @@ pub fn migrate_player_file(
         json_string(name, &mut out);
         out.push_str(": ");
         if !matches!(name, "values" | "select") || value.kind != JsonKind::Object {
-            out.push_str(lines.slice(value.span));
+            out.push_str(slice(value.span));
             continue;
         }
         out.push('{');
@@ -150,13 +152,10 @@ pub fn migrate_player_file(
             let Some(entry_value) = document.tokens.get(entry + 1) else {
                 continue;
             };
-            let written = lines.slice(entry_value.span);
+            let written = slice(entry_value.span);
             let entry_name = document.text(&entry_token);
             let kept = if entry_token.duplicate {
-                report.dropped.push(DroppedEntry {
-                    name: Box::from(entry_name),
-                    value: Box::from(written),
-                });
+                report.drop_entry(entry_name, written);
                 None
             } else {
                 report.record(index, entry_name, written, &mut seen)

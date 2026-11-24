@@ -11,6 +11,7 @@ use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, Value};
 use crate::codes;
 use crate::file::author::{
     CONFLICT_BASE, CONFLICT_NAME, CONFLICT_OURS, CONFLICT_SECTION, CONFLICT_THEIRS, MERGE_CONFLICT,
+    put_value, span_of, table_at,
 };
 use crate::file::text::{FLOAT_64_BITS, float_text};
 use crate::file::toml_text::toml_string;
@@ -40,9 +41,6 @@ pub struct MergeOutcome {
     /// The conflicts, also kept in the file.
     pub conflicts: Vec<MergeConflict>,
 }
-
-/// Which version a text is, for its error.
-const VERSIONS: [&str; 3] = ["base", "ours", "theirs"];
 
 /// One entry: its section and its name.
 type Place = (Vec<String>, String);
@@ -95,12 +93,17 @@ impl Leaves {
         leaves
     }
 
-    /// The entries of the table `path`.
-    fn entries_of<'a>(&'a self, path: &'a [String]) -> impl Iterator<Item = &'a str> + 'a {
+    /// The canonical text of the entry at `place`.
+    fn text(&self, place: &Place) -> Option<&str> {
+        self.entries.get(place).map(|(text, _)| text.as_str())
+    }
+
+    /// The entries of the table `path`, in order: the name and the canonical text of each.
+    fn entries_of<'a>(&'a self, path: &'a [String]) -> impl Iterator<Item = (&'a str, &'a str)> {
         self.entries
-            .iter()
-            .filter(move |((section, _), _)| section.as_slice() == path)
-            .map(|((_, name), _)| name.as_str())
+            .range((path.to_vec(), String::new())..)
+            .take_while(move |((section, _), _)| section.as_slice() == path)
+            .map(|((_, name), (text, _))| (name.as_str(), text.as_str()))
     }
 }
 
@@ -148,53 +151,23 @@ fn write_canonical(value: &Value, out: &mut String) {
     }
 }
 
-/// Parses version `which` of the file.
-fn parse(text: &str, which: usize) -> Result<DocumentMut, SettingsFileError> {
+/// Parses the version `version` (`base`, `ours`, `theirs`) of the file.
+fn parse(text: &str, version: &str) -> Result<DocumentMut, SettingsFileError> {
     text.parse::<DocumentMut>().map_err(|error| {
         let lines = LineIndex::new(text);
-        let span = error.span().map_or(t3dd_reflect::TextSpan::NONE, |range| {
-            t3dd_reflect::TextSpan {
-                start: range.start,
-                end: range.end,
-            }
-        });
-        let version = VERSIONS.get(which).copied().unwrap_or_default();
         SettingsFileError::Invalid(lines.error(
             codes::FILE_INVALID,
-            span,
+            span_of(error.span()),
             format!("{version}: {}", error.message()),
         ))
     })
 }
 
-/// The table at `path` in `root`, created when absent: the tables on the way implicit.
-fn table_at<'d>(root: &'d mut Table, path: &[String]) -> Option<&'d mut Table> {
-    let mut at = root;
-    for (rank, part) in path.iter().enumerate() {
-        if !at.contains_key(part) {
-            let mut fresh = Table::new();
-            fresh.set_implicit(rank + 1 < path.len());
-            at.insert(part, Item::Table(fresh));
-        }
-        at = at.get_mut(part)?.as_table_mut()?;
-    }
-    Some(at)
-}
-
-/// The table at `path` in `root`, when present.
-fn table_of<'d>(root: &'d mut Table, path: &[String]) -> Option<&'d mut Table> {
-    let mut at = root;
-    for part in path {
-        at = at.get_mut(part)?.as_table_mut()?;
-    }
-    Some(at)
-}
-
 /// Merges three versions of a file of the author, by name of entry and by section.
 pub fn merge3(base: &str, ours: &str, theirs: &str) -> Result<MergeOutcome, SettingsFileError> {
-    let base_document = parse(base, 0)?;
-    let mut merged = parse(ours, 1)?;
-    let theirs_document = parse(theirs, 2)?;
+    let base_document = parse(base, "base")?;
+    let mut merged = parse(ours, "ours")?;
+    let theirs_document = parse(theirs, "theirs")?;
     let (base_leaves, our_leaves, their_leaves) = (
         Leaves::of(&base_document),
         Leaves::of(&merged),
@@ -208,8 +181,11 @@ pub fn merge3(base: &str, ours: &str, theirs: &str) -> Result<MergeOutcome, Sett
         .collect();
     let mut conflicts = Vec::new();
     for place in places {
-        let text = |leaves: &Leaves| leaves.entries.get(place).map(|(text, _)| text.clone());
-        let (b, o, t) = (text(&base_leaves), text(&our_leaves), text(&their_leaves));
+        let (b, o, t) = (
+            base_leaves.text(place),
+            our_leaves.text(place),
+            their_leaves.text(place),
+        );
         if o == t || t == b {
             continue;
         }
@@ -218,12 +194,12 @@ pub fn merge3(base: &str, ours: &str, theirs: &str) -> Result<MergeOutcome, Sett
             // Changed on their side only: theirs passes.
             match their_leaves.entries.get(place) {
                 Some((_, value)) => {
-                    if let Some(table) = table_at(merged.as_table_mut(), section) {
-                        put(table, name, value.clone());
+                    if let Some(table) = table_at(merged.as_table_mut(), section, true) {
+                        put_value(table, name, value.clone());
                     }
                 }
                 None => {
-                    if let Some(table) = table_of(merged.as_table_mut(), section) {
+                    if let Some(table) = table_at(merged.as_table_mut(), section, false) {
                         table.remove(name);
                     }
                 }
@@ -233,30 +209,24 @@ pub fn merge3(base: &str, ours: &str, theirs: &str) -> Result<MergeOutcome, Sett
         conflicts.push(MergeConflict {
             section: section.join(".").into_boxed_str(),
             name: Box::from(name.as_str()),
-            base: b.map(String::into_boxed_str),
-            ours: o.map(String::into_boxed_str),
-            theirs: t.map(String::into_boxed_str),
+            base: b.map(Box::from),
+            ours: o.map(Box::from),
+            theirs: t.map(Box::from),
         });
     }
     // A table they added, empty, comes too; a table they removed that we left as it was
     // goes too.
     for path in &their_leaves.tables {
         if !base_leaves.tables.contains(path) && !our_leaves.tables.contains(path) {
-            table_at(merged.as_table_mut(), path);
+            table_at(merged.as_table_mut(), path, true);
         }
     }
     for path in &base_leaves.tables {
-        let unchanged_here = base_leaves.entries_of(path).eq(our_leaves.entries_of(path))
-            && base_leaves.entries_of(path).all(|name| {
-                let place = (path.clone(), String::from(name));
-                base_leaves.entries.get(&place).map(|(text, _)| text)
-                    == our_leaves.entries.get(&place).map(|(text, _)| text)
-            });
         if !their_leaves.tables.contains(path)
             && our_leaves.tables.contains(path)
-            && unchanged_here
+            && base_leaves.entries_of(path).eq(our_leaves.entries_of(path))
             && let Some((last, parent)) = path.split_last()
-            && let Some(table) = table_of(merged.as_table_mut(), parent)
+            && let Some(table) = table_at(merged.as_table_mut(), parent, false)
         {
             table.remove(last);
         }
@@ -268,18 +238,11 @@ pub fn merge3(base: &str, ours: &str, theirs: &str) -> Result<MergeOutcome, Sett
     })
 }
 
-/// Puts `value` under `name`, keeping the spaces and the comment of the value it replaces.
-fn put(table: &mut Table, name: &str, mut value: Value) {
-    match table.get_mut(name) {
-        Some(Item::Value(former)) => {
-            *value.decor_mut() = former.decor().clone();
-            *former = value;
-        }
-        Some(item) => *item = Item::Value(value),
-        None => {
-            value.decor_mut().clear();
-            table.insert(name, Item::Value(value));
-        }
+/// The conflicts a merge kept in `document`.
+fn conflicts_of(document: &DocumentMut) -> Option<&ArrayOfTables> {
+    match document.get(MERGE_CONFLICT) {
+        Some(Item::ArrayOfTables(tables)) => Some(tables),
+        _ => None,
     }
 }
 
@@ -291,18 +254,20 @@ fn keep_conflicts(
     theirs: &DocumentMut,
     conflicts: &[MergeConflict],
 ) {
-    let held = |document: &DocumentMut| match document.get(MERGE_CONFLICT) {
-        Some(Item::ArrayOfTables(tables)) => tables.clone(),
-        _ => ArrayOfTables::new(),
-    };
-    let mut kept = held(merged);
-    let base_kept = held(base);
+    let mut kept = conflicts_of(merged).cloned().unwrap_or_default();
     let known: Vec<String> = kept
         .iter()
-        .chain(base_kept.iter())
+        .chain(
+            conflicts_of(base)
+                .into_iter()
+                .flat_map(|tables| tables.iter()),
+        )
         .map(Table::to_string)
         .collect();
-    for table in held(theirs).iter() {
+    for table in conflicts_of(theirs)
+        .into_iter()
+        .flat_map(|tables| tables.iter())
+    {
         if !known.contains(&table.to_string()) {
             kept.push(table.clone());
         }

@@ -96,9 +96,14 @@ pub fn read_settings_text(
     match String::from_utf8(bytes) {
         Ok(text) => Ok(Some(SettingsText { text, content })),
         Err(error) => {
+            // The place of the first wrong byte, from the valid text before it: no copy.
             let valid = error.utf8_error().valid_up_to();
-            let text = String::from_utf8_lossy(error.as_bytes());
-            let lines = LineIndex::new(&text);
+            let before = error
+                .as_bytes()
+                .get(..valid)
+                .and_then(|bytes| core::str::from_utf8(bytes).ok())
+                .unwrap_or_default();
+            let lines = LineIndex::new(before);
             let span = t3dd_reflect::TextSpan {
                 start: valid,
                 end: valid,

@@ -12,6 +12,7 @@ use crate::codes;
 use crate::fact::FactValue;
 use crate::file::meaning::{AUTO, EventSink, ValueReader, ValueSyntax};
 use crate::file::migrate::MigrationReport;
+use crate::file::text::{FLOAT_64_BITS, float_text};
 use crate::file::toml_text::toml_value;
 use crate::file::{
     FORMAT, FormatCheck, LineIndex, SettingsFileError, check_format, unknown_name_message,
@@ -78,7 +79,7 @@ fn sections_of(layer: FileLayer) -> &'static [&'static str] {
 }
 
 /// A span of `toml_edit`, or none.
-fn span_of(range: Option<core::ops::Range<usize>>) -> TextSpan {
+pub(crate) fn span_of(range: Option<core::ops::Range<usize>>) -> TextSpan {
     range.map_or(TextSpan::NONE, |range| TextSpan {
         start: range.start,
         end: range.end,
@@ -132,6 +133,13 @@ impl<'a> Node<'a> {
     /// date (no setting holds one). By an explicit stack: the text never decides the depth
     /// of a call.
     fn check(self, max_depth: usize) -> Result<(), (TextSpan, &'static str)> {
+        // Most entries are a scalar: no stack to make.
+        if let Self::Value(
+            Value::String(_) | Value::Integer(_) | Value::Float(_) | Value::Boolean(_),
+        ) = self
+        {
+            return Ok(());
+        }
         let mut stack: Vec<(Node<'a>, usize)> = vec![(self, 0)];
         while let Some((node, depth)) = stack.pop() {
             let deeper = |stack: &mut Vec<(Node<'a>, usize)>, child: Node<'a>| {
@@ -239,13 +247,10 @@ impl AuthorReading<'_, '_> {
 
     /// The place of the key `name` of `table`, or of `fallback`.
     fn key_place(&self, table: &dyn TableLike, name: &str, fallback: TextSpan) -> TextSpan {
-        table
-            .key(name)
-            .and_then(Key::span)
-            .map_or(fallback, |range| TextSpan {
-                start: range.start,
-                end: range.end,
-            })
+        match table.key(name).and_then(Key::span) {
+            Some(range) => span_of(Some(range)),
+            None => fallback,
+        }
     }
 
     /// Reads the value of `key` from `node`.
@@ -362,7 +367,7 @@ impl AuthorReading<'_, '_> {
     fn selector(&mut self, name: &str, span: TextSpan) -> Option<SettingKey> {
         let index = self.values.index();
         if let Lookup::Found { key, .. } = index.lookup(name)
-            && index.decl(key).is_some_and(|decl| decl.selects.is_some())
+            && self.values.is_selector(key)
         {
             return Some(key);
         }
@@ -817,16 +822,16 @@ fn toml_of(
     text.parse::<Value>().map_err(|_| value_error(index, key))
 }
 
-/// A text value.
-fn text_value(text: &str) -> Value {
-    Value::from(text)
-}
-
 /// The table at `path` under `root`, created when `create`: the tables on the way are
 /// implicit, so that the file shows one header, `[profiles.<selector>.<name>]`.
-fn table_at<'d>(root: &'d mut Table, path: &[&str], create: bool) -> Option<&'d mut Table> {
+pub(crate) fn table_at<'d, S: AsRef<str>>(
+    root: &'d mut Table,
+    path: &[S],
+    create: bool,
+) -> Option<&'d mut Table> {
     let mut at = root;
     for (rank, part) in path.iter().enumerate() {
+        let part = part.as_ref();
         if !at.contains_key(part) {
             if !create {
                 return None;
@@ -849,9 +854,16 @@ fn held_name(table: &Table, index: &DeclIndex, key: SettingKey) -> Option<String
         .map(String::from)
 }
 
+/// Removes from `table` the entries of `key`, under any of its names.
+fn remove_held(table: &mut Table, index: &DeclIndex, key: SettingKey) {
+    table.retain(
+        |name, _| !matches!(index.lookup(name), Lookup::Found { key: found, .. } if found == key),
+    );
+}
+
 /// Puts `value` under `name` in `table`, keeping the place, the spaces and the comment of the
-/// value it replaces.
-fn put_value(table: &mut Table, name: &str, mut value: Value) {
+/// value it replaces; a new entry takes the spaces of the file, not those `value` came with.
+pub(crate) fn put_value(table: &mut Table, name: &str, mut value: Value) {
     match table.get_mut(name) {
         Some(Item::Value(former)) => {
             *value.decor_mut() = former.decor().clone();
@@ -859,6 +871,7 @@ fn put_value(table: &mut Table, name: &str, mut value: Value) {
         }
         Some(item) => *item = Item::Value(value),
         None => {
+            value.decor_mut().clear();
             table.insert(name, Item::Value(value));
         }
     }
@@ -899,17 +912,16 @@ fn apply(
                 held_name(table, index, *key).unwrap_or_else(|| String::from(index.name(*key)));
             put_value(table, &name, value);
             if matches!(section, FileSection::Values | FileSection::Select) {
-                settle_conflicts(document, path.join(".").as_str(), &name);
+                let section = path.join(".");
+                settle_conflicts(document, &section, &name);
                 if name != index.name(*key) {
-                    settle_conflicts(document, path.join(".").as_str(), index.name(*key));
+                    settle_conflicts(document, &section, index.name(*key));
                 }
             }
         }
         FileEdit::Remove { section, key } => {
             if let Some(table) = table_at(document.as_table_mut(), &section.path(), false) {
-                while let Some(name) = held_name(table, index, *key) {
-                    table.remove(&name);
-                }
+                remove_held(table, index, *key);
             }
         }
         FileEdit::SetLimit { key, min, max } => {
@@ -928,9 +940,7 @@ fn apply(
         }
         FileEdit::RemoveLimit { key } => {
             if let Some(table) = table_at(document.as_table_mut(), &[LIMITS], false) {
-                while let Some(name) = held_name(table, index, *key) {
-                    table.remove(&name);
-                }
+                remove_held(table, index, *key);
             }
         }
         FileEdit::SetCondition { fact, test } => {
@@ -971,14 +981,14 @@ fn apply(
             extends,
             after,
         } => {
-            let path = [PROFILES, selector, name.as_str()];
+            let path = [PROFILES, &**selector, name.as_str()];
             let table = table_at(document.as_table_mut(), &path, true).ok_or_else(|| {
                 SettingsFileError::Value {
                     name: selector.clone(),
                 }
             })?;
             match extends {
-                Some(parent) => put_value(table, EXTENDS, text_value(parent.as_str())),
+                Some(parent) => put_value(table, EXTENDS, Value::from(parent.as_str())),
                 None => {
                     table.remove(EXTENDS);
                 }
@@ -991,7 +1001,8 @@ fn apply(
             }
         }
         FileEdit::RemoveProfile { selector, name } => {
-            if let Some(table) = table_at(document.as_table_mut(), &[PROFILES, selector], false) {
+            if let Some(table) = table_at(document.as_table_mut(), &[PROFILES, &**selector], false)
+            {
                 table.remove(name.as_str());
             }
         }
@@ -1005,7 +1016,7 @@ fn fact_toml(value: &FactValue) -> Option<Value> {
         FactValue::Bool(flag) => Value::from(*flag),
         FactValue::Unsigned(count) => Value::from(i64::try_from(*count).ok()?),
         FactValue::Float(number) => number_toml(*number),
-        FactValue::Text(text) => text_value(text),
+        FactValue::Text(text) => Value::from(&**text),
         FactValue::Absent | FactValue::Levels(_) => return None,
     })
 }
@@ -1013,7 +1024,7 @@ fn fact_toml(value: &FactValue) -> Option<Value> {
 /// A number in TOML: its shortest text.
 fn number_toml(number: f64) -> Value {
     let mut text = String::new();
-    crate::file::text::float_text(number, crate::file::text::FLOAT_64_BITS, &mut text);
+    float_text(number, FLOAT_64_BITS, &mut text);
     text.parse::<Value>()
         .unwrap_or_else(|_| Value::from(number))
 }
@@ -1065,9 +1076,8 @@ pub fn new_settings_file(
     let mut document = DocumentMut::new();
     document.insert(FORMAT_KEY, toml_edit::value(FORMAT));
     if let Some(directive) = directive
-        && let Some(format) = document.as_table_mut().key_mut(FORMAT_KEY)
+        && let Some(mut format) = document.as_table_mut().key_mut(FORMAT_KEY)
     {
-        let mut format = format;
         format
             .leaf_decor_mut()
             .set_prefix(format!("{SCHEMA_DIRECTIVE}{directive}\n"));
@@ -1079,7 +1089,7 @@ pub fn new_settings_file(
         apply(&mut document, edit, &mut values)?;
     }
     let mut text = document.to_string();
-    // A table's header is separated from what precedes it by an empty line.
+    // The file ends with a line break.
     if !text.ends_with('\n') {
         text.push('\n');
     }
