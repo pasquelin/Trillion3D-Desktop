@@ -1,6 +1,8 @@
 //! The commands of the tool through its entry points: the catalogue, the call, the help, the
 //! statuses; and the parity of every command across them.
 
+use std::io;
+
 use serde_json::Value;
 use t3dd_command::{Status, codes};
 
@@ -34,11 +36,28 @@ fn tool() -> Result<Tool> {
     })
 }
 
-/// The faults of parity of the tool: each command of its registry is in its catalogue with
-/// the schemas of its arguments and of its result, its examples are valid against the first,
-/// it is in the help, and a call with an argument it does not take is refused with status 2.
+/// The schema of the catalogue (`t3dd.catalog.v1`), kept by the command registry.
+const CATALOG_SCHEMA: &str =
+    include_str!("../../../crates/t3dd_command/schema/catalog-v1.schema.json");
+
+/// The faults of parity of the tool: its catalogue follows the schema of the catalogue; each
+/// command of its registry is in it with the schemas of its arguments and of its result, its
+/// examples are valid against the first, it is in the help, and a call with an argument it
+/// does not take is refused with status 2.
 fn parity_faults(registry: &Registry, catalog: &Value, help_text: &str) -> Vec<String> {
     let mut faults = Vec::new();
+    let schema = serde_json::from_str::<Value>(CATALOG_SCHEMA)
+        .map_err(|error| error.to_string())
+        .and_then(|schema| jsonschema::validator_for(&schema).map_err(|error| error.to_string()));
+    match schema {
+        Ok(validator) => faults.extend(validator.iter_errors(catalog).map(|error| {
+            format!(
+                "the catalogue breaks its schema at {}: {error}",
+                error.instance_path()
+            )
+        })),
+        Err(error) => faults.push(format!("the schema of the catalogue: {error}")),
+    }
     let described = catalog
         .get("commands")
         .and_then(Value::as_array)
@@ -117,6 +136,49 @@ fn parity_dev_commands_reach_every_surface_of_the_tool() -> Result<()> {
         commands.pop();
     }
     assert_eq!(parity_faults(&tool.registry, &lacking, &help_text).len(), 1);
+    // A catalogue that breaks its schema is refused.
+    let mut broken = catalog;
+    broken["commands"][0]["effect"] = Value::from("write");
+    assert_eq!(parity_faults(&tool.registry, &broken, &help_text).len(), 1);
+    Ok(())
+}
+
+/// A `persist` command runs as a job of the registry, which the call runs to its end on the
+/// thread of the process: its envelope is the final one, never `pending`.
+#[test]
+fn a_persist_command_runs_as_a_job_to_its_end() -> Result<()> {
+    let tool = tool()?;
+    for name in ["dev.build_time.run_series", "dev.crate_skeleton.create"] {
+        let effect = tool
+            .registry
+            .decls()
+            .find(|decl| decl.name == name)
+            .map(t3dd_command::CommandDecl::effect);
+        assert_eq!(effect, Some(t3dd_command::Effect::Persist), "{name}");
+    }
+    // A crate that exists: nothing made, from the job.
+    let envelope = tool
+        .call(
+            "dev.crate_skeleton.create",
+            r#"{"crate": "t3dd_base"}"#,
+            Box::new(io::sink()),
+        )
+        .map_err(|message| Error::Failed { message })?;
+    assert_eq!(envelope.status, Status::Unchanged, "{envelope:?}");
+    assert!(envelope.job.is_some());
+    assert_eq!(exit_status(&envelope), 0);
+    // Refused in the job: its final envelope says why.
+    let envelope = tool
+        .call(
+            "dev.crate_skeleton.create",
+            r#"{"crate": "t3dd_absent"}"#,
+            Box::new(io::sink()),
+        )
+        .map_err(|message| Error::Failed { message })?;
+    assert_eq!(envelope.status, Status::Failed);
+    assert_eq!(exit_status(&envelope), EXIT_USAGE);
+    // The tool answers each call once: no envelope left behind.
+    assert!(tool.registry.take_outbound().is_none());
     Ok(())
 }
 

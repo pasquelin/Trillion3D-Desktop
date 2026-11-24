@@ -37,7 +37,7 @@ cargo xtask help
 
 | Entry point | What it does |
 |-------------|--------------|
-| `catalog` | writes the catalogue of the commands on standard output: format `t3dd.catalog.v1`, each command with its class, the JSON schema of its arguments and of its result, its examples, its error codes |
+| `catalog` | writes the catalogue of the commands on standard output: format `t3dd.catalog.v1`, each command with its class, the JSON schema of its arguments and of its result, its examples, its error codes. The format is described by the JSON schema `crates/t3dd_command/schema/catalog-v1.schema.json` |
 | `call <name>` | runs one command. Its arguments are one JSON object, given with `--args` (none: every argument takes its default). It writes its envelope on standard output, format `t3dd.result.v1`: `status`, `result`, `error` (`code`, `message`, `details`). What the command says while it runs goes to standard error: lines of progress, and its events, one line each |
 | `call <name> --result-text <field>` | the same, but writes only the text of one field of the result, for a script that passes it on (`tools/check.sh` reads `argument` of `dev.features.list` this way) |
 | `help` (or `--help`, `-h`) | lists the commands with their class and their summary |
@@ -870,7 +870,7 @@ Without an argument, the script runs these steps in this order:
 | `test-all-features` | tests, every feature permitted on this system on, without `xtask` | `cargo test --workspace --exclude xtask $(cargo xtask call dev.features.list --result-text argument)` |
 | `doc` | documentation of the workspace's crates, every feature permitted on this system on | `cargo doc --workspace --no-deps $(cargo xtask call dev.features.list --result-text argument)` |
 | `profiling-full` | lints and tests of the profiler recording from the start: with every feature on, it records on demand | `cargo clippy --all-targets`, then `cargo test`, `--package t3dd_profiling --package p0-profilage --features p0-profilage/instrumentation`: the feature of the example turns on the profiler's, and runs the example's test of the exchange with a profiler |
-| `command-parity` | each command of the tooling is in its catalogue, its help and its gate; the parity tests of the surfaces of the tool `t3dd` join this step with their lots | `cargo xtask call dev.ignored_test.run` on the test `commands::tests::parity_dev_commands_reach_every_surface_of_the_tool` of `xtask` |
+| `command-parity` | the catalogue of the tooling follows the schema of the catalogue, and each command of the tooling is in it, in its help and in its gate; the parity tests of the surfaces of the tool `t3dd` join this step with their lots | `cargo xtask call dev.ignored_test.run` on the test `commands::tests::parity_dev_commands_reach_every_surface_of_the_tool` of `xtask` |
 | `conformity` | rules of the project, licences and sources included | `tools/check-conformite.sh` |
 | `deny` | licences, sources and bans of the dependencies | `cargo deny check bans licenses sources` |
 | `crate-graph` | the rules of the crate graph | `cargo xtask call dev.crate_graph.check` |

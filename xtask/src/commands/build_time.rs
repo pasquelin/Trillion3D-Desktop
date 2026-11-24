@@ -486,7 +486,7 @@ fn announce(registry: &Registry, invocation: InvocationId, event: ProgressEvent)
 pub mod commands {
     use std::io;
 
-    use t3dd_command::{CommandError, ControlCtx, ObserveCtx, Plan};
+    use t3dd_command::{CommandError, ControlCtx, ObserveCtx, PersistCtx, Plan};
 
     use super::{MeasureArgs, MeasureResult, SeriesArgs, SeriesResult, announce};
     use crate::build_time::series::{self, Seat};
@@ -563,19 +563,20 @@ pub mod commands {
     /// never over a file that exists. A refusal answers `unavailable` with its reason
     /// (`machine_locked`, `compiler_running`, `tree_changed`, `result_exists`,
     /// `results_dir_seen_by_git`, `load_unreadable`, `build_directory_in_use`).
-    #[command(name = "dev.build_time.run_series", effect = control, phase = immediate,
+    #[command(name = "dev.build_time.run_series", effect = persist, phase = immediate,
               scope = global, errors(SERIES_FAILED),
               example(args = r#"{"name": "moteur-cold", "mode": "cold", "trial": true}"#))]
     pub fn run_series(
         args: &SeriesArgs,
-        ctx: &mut ControlCtx<'_>,
+        ctx: &mut PersistCtx<'_>,
     ) -> Result<SeriesResult, CommandError> {
         let asked = args
             .series()
             .map_err(|error| command_error(&error, SERIES_FAILED))?;
         let start = start_directory().map_err(|error| command_error(&error, SERIES_FAILED))?;
-        let invocation = ctx.site().invocation();
-        let registry = ctx.registry();
+        let site = ctx.site();
+        let invocation = site.invocation();
+        let registry = site.registry();
         let lock = bench_runner::machine_lock();
         let cargo = process::cargo_program();
         let seat = Seat {

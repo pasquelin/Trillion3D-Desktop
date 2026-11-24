@@ -151,7 +151,8 @@ jobs:
         run: tools/check.sh clippy-all-features
       - name: Tests
         run: tools/check.sh test
-      # Each command of the tooling in its catalogue, its help and its gate (criterion C-8);
+      # The catalogue of the tooling against its schema, each command in it, in its help and
+      # in its gate (criterion C-8);
       # the parity tests of the surfaces of the tool `t3dd` join this step with their lots.
       # On the three systems: the commands present depend on the system.
       - name: Parity of the commands

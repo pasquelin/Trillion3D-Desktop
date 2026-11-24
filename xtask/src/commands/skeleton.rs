@@ -26,7 +26,7 @@ pub struct SkeletonResult {
 /// The command of the skeletons of crates.
 #[command_set]
 pub mod commands {
-    use t3dd_command::{Applied, CommandError, ControlCtx, HandlerResult, ObserveCtx, Plan};
+    use t3dd_command::{Applied, CommandError, HandlerResult, ObserveCtx, PersistCtx, Plan};
 
     use super::{SkeletonArgs, SkeletonResult};
     use crate::commands::{command_error, start_directory};
@@ -44,13 +44,13 @@ pub mod commands {
     /// and a library that says it is empty until its design is validated. A crate whose
     /// manifest exists is never touched: the command is safe to run again, and answers
     /// `unchanged` when it made nothing.
-    #[command(name = "dev.crate_skeleton.create", effect = control, phase = immediate,
+    #[command(name = "dev.crate_skeleton.create", effect = persist, phase = immediate,
               scope = global, idempotent, errors(CREATE_FAILED),
               example(args = r#"{"crate": "t3dd_sky"}"#))]
     pub fn create(
         args: &SkeletonArgs,
         result: &mut SkeletonResult,
-        _ctx: &mut ControlCtx<'_>,
+        _ctx: &mut PersistCtx<'_>,
     ) -> HandlerResult {
         result.created = start_directory()
             .and_then(|start| process::repository_root(&start))

@@ -15,7 +15,9 @@
 //! refused (the reason in `details.reason` of the error).
 //!
 //! Every command runs in the call, on the thread of the process: a command of the tool never
-//! waits for a boundary, and none runs as a job of the registry.
+//! waits for a boundary. A `persist` command always runs as a job of the registry
+//! (docs/design/commandes.md §3.4.1); the tool has no scheduler, so the job comes back to the
+//! call that started it, which runs it to its end before it answers.
 
 mod bench;
 mod build_time;
@@ -28,16 +30,18 @@ mod skeleton;
 #[cfg(test)]
 mod tests;
 
+use std::collections::VecDeque;
 use std::env;
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, Sender};
 
 use serde_json::Value;
 use t3dd_base::{BuiltDetail, HostKind, HostProfile, MessageTemplate, SessionSeed};
 use t3dd_command::{
-    AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, Capabilities, CommandError,
-    CommandSet, CommandSettingsValues, Envelope, Grants, HostFacts, RegistrationError, Registry,
-    RegistryBuilder, ShippedOutput, Status, codes,
+    AuthorKind, BackgroundRunner, CallOrigin, CallRequest, CallSource, CallTicket, Capabilities,
+    CommandError, CommandSet, CommandSettingsValues, Envelope, Grants, HostFacts, JobPoll, JobTask,
+    RegistrationError, Registry, RegistryBuilder, ShippedOutput, SpawnRefused, Status, codes,
 };
 
 use crate::error::{Answer, EXIT_FAILURE, EXIT_REFUSED, EXIT_USAGE, Error};
@@ -107,10 +111,30 @@ const HOST: HostFacts = HostFacts {
     project_fingerprint: PROJECT_FINGERPRINT,
 };
 
+/// The runner of the jobs of the registry: it hands each job back to the call that started
+/// it, through a channel, instead of a scheduler.
+struct CallRunner(Sender<JobTask>);
+
+impl BackgroundRunner for CallRunner {
+    fn spawn(&self, job: JobTask) -> Result<(), Box<SpawnRefused>> {
+        self.0.send(job).map_err(|returned| {
+            Box::new(SpawnRefused {
+                task: returned.0,
+                error: CommandError::new(
+                    codes::UNAVAILABLE,
+                    t3dd_base::message!("the tool no longer runs jobs"; hint = "run the command again"),
+                ),
+            })
+        })
+    }
+}
+
 /// The registry of the tool.
 pub struct Tool {
     /// The registry: the commands of [`SETS`].
     pub registry: Registry,
+    /// The jobs the registry started, which the call runs.
+    jobs: Receiver<JobTask>,
 }
 
 impl Tool {
@@ -121,8 +145,29 @@ impl Tool {
         for set in SETS {
             builder.add_set(set)?;
         }
-        Ok(Self {
-            registry: builder.freeze()?,
+        let registry = builder.freeze()?;
+        let (sender, jobs) = mpsc::channel();
+        // A registry just frozen has no runner yet: this one is always installed.
+        registry.set_runner(Box::new(CallRunner(sender)));
+        Ok(Self { registry, jobs })
+    }
+
+    /// Runs the jobs the registry started to their end, on this thread, then gives the final
+    /// envelope of the call `pending` started.
+    fn run_jobs(&self, pending: &Envelope) -> Option<Box<Envelope>> {
+        let mut queue: VecDeque<JobTask> = VecDeque::new();
+        loop {
+            queue.extend(self.jobs.try_iter());
+            let Some(task) = queue.pop_front() else {
+                break;
+            };
+            if let JobPoll::Continue(task) = self.registry.step_job(task) {
+                queue.push_back(task);
+            }
+        }
+        // A job that ended delivered its envelope; the pending one is answered already.
+        std::iter::from_fn(|| self.registry.take_outbound()).find(|envelope| {
+            envelope.invocation == pending.invocation && envelope.status != Status::Pending
         })
     }
 
@@ -146,16 +191,17 @@ impl Tool {
         let ticket = self
             .registry
             .call(&mut source, CallRequest::json(name, args));
+        let answer = match ticket {
+            CallTicket::Ready(envelope) if envelope.status != Status::Pending => Some(envelope),
+            // A `persist` command: its job runs here, to its end.
+            CallTicket::Ready(envelope) if envelope.job.is_some() => self.run_jobs(&envelope),
+            // No command of the tool waits for a boundary.
+            _ => None,
+        };
         if following {
             events::stop(&self.registry);
         }
-        match ticket {
-            CallTicket::Ready(envelope) if envelope.status != Status::Pending => Ok(envelope),
-            // Every command of the tool runs in the call: none waits for a boundary or a job.
-            _ => Err(format!(
-                "{name} did not end in the call: a defect of the tool"
-            )),
-        }
+        answer.ok_or_else(|| format!("{name} did not end in the call: a defect of the tool"))
     }
 }
 

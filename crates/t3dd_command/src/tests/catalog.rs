@@ -52,6 +52,35 @@ fn catalog_says_its_texts_and_fingerprint() -> Outcome {
     Ok(())
 }
 
+/// The schema of the catalogue, the file the tools validate a catalogue against.
+const CATALOG_SCHEMA: &str = include_str!("../../schema/catalog-v1.schema.json");
+
+#[test]
+fn the_catalogue_follows_its_schema() -> Outcome {
+    let schema: serde_json::Value = serde_json::from_str(CATALOG_SCHEMA)?;
+    assert_eq!(schema["title"], crate::catalog::CATALOG_FORMAT);
+    assert_eq!(
+        schema["properties"]["format"]["const"],
+        crate::catalog::CATALOG_FORMAT
+    );
+    let validator = jsonschema::validator_for(&schema).map_err(|error| error.to_string())?;
+    let registry = registry()?;
+    let full: serde_json::Value = serde_json::from_slice(&registry.catalog().full)?;
+    let faults: Vec<String> = validator
+        .iter_errors(&full)
+        .map(|error| format!("{}: {error}", error.instance_path()))
+        .collect();
+    assert!(faults.is_empty(), "{faults:#?}");
+    // The schema refuses what the writer of the catalogue never writes.
+    let mut wrong = full.clone();
+    wrong["commands"][0]["effect"] = serde_json::Value::from("write");
+    assert!(!validator.is_valid(&wrong));
+    let mut wrong = full;
+    wrong["commands"][0]["name"] = serde_json::Value::from("Command");
+    assert!(!validator.is_valid(&wrong));
+    Ok(())
+}
+
 #[test]
 fn events_ordered_per_topic_and_gap_reported() -> Outcome {
     let mut values = settings();

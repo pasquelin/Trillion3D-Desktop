@@ -180,8 +180,9 @@ profiler_capture() {
         "[\"--test\",\"run\",\"--features\",\"$capture_features\"]"
 }
 
-# The parity of the commands of the tooling: each is in its catalogue, its help and its gate
-# (criterion C-8; docs/design/workspace.md §15.8, request D2). The parity tests of the
+# The parity of the commands of the tooling: the catalogue follows its schema
+# (crates/t3dd_command/schema/catalog-v1.schema.json), each command is in it, in its help and
+# in its gate (criterion C-8; docs/design/workspace.md §15.8, request D2). The parity tests of the
 # surfaces of the tool `t3dd` join this list with the lots that write them.
 command_parity() {
     run_ignored_test xtask commands::tests::parity_dev_commands_reach_every_surface_of_the_tool
@@ -235,7 +236,7 @@ step() {
             description="no public signature of the maths crate names a library it wraps (glam, wide, ultraviolet)"
             set -- cargo xtask call dev.math_api.check ;;
         command-parity)
-            description="parity of the commands of the tooling: each in its catalogue, its help and its gate"
+            description="parity of the commands of the tooling: the catalogue follows its schema; each command in it, its help and its gate"
             shown="cargo xtask call dev.ignored_test.run, test commands::tests::parity_dev_commands_reach_every_surface_of_the_tool of xtask"
             set -- command_parity ;;
         release)
